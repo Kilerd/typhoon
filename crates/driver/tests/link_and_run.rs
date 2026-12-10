@@ -202,6 +202,94 @@ fn compile_source_reports_frontend_diagnostics() {
 }
 
 #[test]
+fn native_binary_statically_links_libgc() {
+    ensure_runtime_lib();
+    // Allocate a heap object so GC_init / GC_malloc are guaranteed to be
+    // referenced and linked into the resulting executable.
+    let src = "\
+class Boxed:
+    value: int
+
+fn main():
+    b = Boxed(value=42)
+    print(b.value)
+";
+    for opt_level in [0u8, 2u8] {
+        let opts = BuildOptions {
+            opt_level,
+            ..BuildOptions::default()
+        };
+        let artifact = compile_source("static_gc.ty", src, &opts)
+            .unwrap_or_else(|err| panic!("compile at -O{opt_level} failed: {err}"));
+        let ran = run_binary(artifact.binary(), &[]).unwrap();
+        assert_eq!(ran.status, 0, "-O{opt_level} stderr: {}", ran.stderr);
+        assert_eq!(ran.stdout, "42\n", "-O{opt_level}");
+
+        let deps = dynamic_library_deps(artifact.binary());
+        let gc_deps: Vec<&String> = deps.iter().filter(|line| is_libgc_dep(line)).collect();
+        assert!(
+            gc_deps.is_empty(),
+            "-O{opt_level} binary dynamically links libgc: {gc_deps:?}\nall deps:\n{}",
+            deps.join("\n")
+        );
+    }
+}
+
+/// Returns `true` if a `ldd` / `otool -L` line references Boehm GC (`libgc.so*`,
+/// `libgc.*.dylib`, etc.) rather than GCC's unwinder `libgcc_s`.
+fn is_libgc_dep(line: &str) -> bool {
+    line.split_whitespace().any(|token| {
+        let base = token
+            .rsplit('/')
+            .next()
+            .unwrap_or(token)
+            .to_ascii_lowercase();
+        base.starts_with("libgc.") || base.starts_with("libgc-")
+    })
+}
+
+/// Returns the dynamic library lines reported by `ldd` (Linux) or `otool -L`
+/// (macOS) for a compiled executable.
+fn dynamic_library_deps(binary: &std::path::Path) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    let out = std::process::Command::new("ldd")
+        .arg(binary)
+        .output()
+        .expect("failed to run ldd");
+
+    #[cfg(target_os = "macos")]
+    let out = std::process::Command::new("otool")
+        .args(["-L"])
+        .arg(binary)
+        .output()
+        .expect("failed to run otool -L");
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = binary;
+        return Vec::new();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        assert!(
+            out.status.success(),
+            "dynamic dependency check failed for {}: {}",
+            binary.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let skip = usize::from(cfg!(target_os = "macos"));
+        stdout
+            .lines()
+            .skip(skip)
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+}
+
+#[test]
 fn unified_diff_points_at_the_differing_line() {
     let diff = common::unified_diff("a\nb\nc\n", "a\nX\nc\n");
     assert!(diff.contains("-b"), "{diff}");

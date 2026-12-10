@@ -20,7 +20,8 @@
 //! # Environment overrides
 //!
 //! See [`toolchain`] for `TYPHOON_CLANG`, `TYPHOON_RUNTIME_LIB` and
-//! `TYPHOON_GC_LIB_DIR`.
+//! `TYPHOON_GC_LIB_DIR`. Set `TYPHOON_TIMINGS=1` (or `TYPHOON_TIMINGS=json`)
+//! to print per-phase compile timings to stderr.
 //!
 //! # Example
 //!
@@ -40,8 +41,10 @@ pub mod wasm;
 pub(crate) mod temp;
 
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use temp::TempDir;
 
@@ -240,7 +243,9 @@ pub fn compile_source(name: &str, src: &str, opts: &BuildOptions) -> Result<Arti
         return compile_source_wasm(name, src, opts);
     }
 
+    let frontend_start = Instant::now();
     let ir = compile_to_ir(name, src)?;
+    let frontend_ir = frontend_start.elapsed();
 
     let (binary, scratch) = match &opts.output {
         Some(path) => (path.clone(), None),
@@ -256,7 +261,16 @@ pub fn compile_source(name: &str, src: &str, opts: &BuildOptions) -> Result<Arti
         }
     };
 
+    let link_start = Instant::now();
     link_ll(&ir, &binary, opts)?;
+    let clang_link = link_start.elapsed();
+
+    if let Some(format) = timings_format() {
+        eprintln!(
+            "{}",
+            format_timings(format, frontend_ir, clang_link, opts.opt_level)
+        );
+    }
 
     Ok(Artifact {
         binary,
@@ -306,40 +320,27 @@ fn compile_source_wasm(
 /// Runs
 ///
 /// ```sh
-/// clang -O<n> -Wno-override-module module.ll libtyphoon_runtime.a \
-///     -L<gcdir> -lgc <native libs> -o <output>
+/// clang -O<n> -Wno-override-module -x ir - -x none libtyphoon_runtime.a \
+///     <gcdir>/libgc.a <native libs> -o <output>
 /// ```
+///
+/// When [`BuildOptions::keep_temps`] is set, the IR is written to
+/// `<output>.ll` and passed on the command line instead of stdin.
 ///
 /// # Errors
 ///
 /// [`DriverError::Link`] carrying `clang`'s own diagnostics when it fails,
-/// [`DriverError::Toolchain`] when `clang`, the runtime archive or Boehm GC
-/// cannot be found, [`DriverError::InvalidOptLevel`] for `opt_level > 3`.
+/// [`DriverError::Toolchain`] when `clang`, the runtime archive or static
+/// Boehm GC (`libgc.a`) cannot be found, [`DriverError::InvalidOptLevel`] for
+/// `opt_level > 3`.
 pub fn link_ll(ll_text: &str, output: &Path, opts: &BuildOptions) -> Result<(), DriverError> {
     if opts.opt_level > 3 {
         return Err(DriverError::InvalidOptLevel(opts.opt_level));
     }
 
     let runtime = toolchain::runtime_lib()?;
-    let gc_dir = toolchain::gc_lib_dir()?;
+    let gc_lib = toolchain::gc_static_lib()?;
     let clang = toolchain::clang();
-
-    let mut scratch = TempDir::new("typhoon-link")?;
-    if opts.keep_temps {
-        scratch.keep();
-    }
-    let stem = output
-        .file_stem()
-        .map_or_else(|| "module".into(), std::ffi::OsString::from);
-    let ll_path = if opts.keep_temps {
-        output.with_extension("ll")
-    } else {
-        scratch.path().join(stem).with_extension("ll")
-    };
-    if let Some(parent) = ll_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&ll_path, ll_text)?;
 
     if let Some(parent) = output.parent()
         && !parent.as_os_str().is_empty()
@@ -351,22 +352,37 @@ pub fn link_ll(ll_text: &str, output: &Path, opts: &BuildOptions) -> Result<(), 
     cmd.arg(format!("-O{}", opts.opt_level))
         // The generated module carries no target triple, so clang supplies the
         // host's; that is intended and must not warn.
-        .arg("-Wno-override-module")
-        .arg(&ll_path)
-        .arg(&runtime)
-        .arg(format!("-L{}", gc_dir.display()))
-        .arg("-lgc")
+        .arg("-Wno-override-module");
+
+    if opts.keep_temps {
+        let ll_path = output.with_extension("ll");
+        if let Some(parent) = ll_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&ll_path, ll_text)?;
+        cmd.arg(&ll_path);
+    } else {
+        // Feed LLVM IR over stdin to avoid temporary file churn; `-x none`
+        // resets the input language so the archives that follow are linked as
+        // static libraries rather than parsed as IR.
+        cmd.args(["-x", "ir", "-", "-x", "none"]);
+    }
+
+    // Argument order is load-bearing for single-pass linkers (GNU ld):
+    // user IR -> runtime archive (calls GC_*) -> libgc.a -> system libs.
+    cmd.arg(&runtime)
+        .arg(&gc_lib)
         .args(toolchain::native_static_libs())
         .arg("-o")
         .arg(output);
 
-    let out = cmd.output().map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            clang_not_found(&clang)
-        } else {
-            DriverError::Io(err)
-        }
-    })?;
+    let out = if opts.keep_temps {
+        run_clang_command(&mut cmd, &clang)?
+    } else {
+        run_clang_with_stdin(&mut cmd, &clang, ll_text.as_bytes())?
+    };
 
     if !out.status.success() {
         let mut message = String::new();
@@ -379,6 +395,104 @@ pub fn link_ll(ll_text: &str, output: &Path, opts: &BuildOptions) -> Result<(), 
     }
 
     Ok(())
+}
+
+fn run_clang_command(cmd: &mut Command, clang: &Path) -> Result<Output, DriverError> {
+    cmd.output().map_err(|err| map_clang_spawn_err(err, clang))
+}
+
+fn run_clang_with_stdin(cmd: &mut Command, clang: &Path, ir: &[u8]) -> Result<Output, DriverError> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| map_clang_spawn_err(err, clang))?;
+
+    let Some(mut stdin) = child.stdin.take() else {
+        return Err(DriverError::Io(std::io::Error::other(
+            "clang stdin was not captured",
+        )));
+    };
+
+    // Write IR on a scoped thread while the main thread drains stdout/stderr
+    // via `wait_with_output`, preventing pipe deadlocks on large modules.
+    let (write_res, output_res) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || -> std::io::Result<()> {
+            stdin.write_all(ir)?;
+            drop(stdin);
+            Ok(())
+        });
+        let output_res = child.wait_with_output();
+        let write_res = match writer.join() {
+            Ok(res) => res,
+            Err(_) => Err(std::io::Error::other("IR stdin writer thread panicked")),
+        };
+        (write_res, output_res)
+    });
+
+    let output = output_res?;
+    // If clang exited with an error after closing stdin early, surface clang's
+    // own diagnostics rather than a generic BrokenPipe error.
+    if let Err(err) = write_res
+        && (output.status.success() || err.kind() != std::io::ErrorKind::BrokenPipe)
+    {
+        return Err(DriverError::Io(err));
+    }
+    Ok(output)
+}
+
+fn map_clang_spawn_err(err: std::io::Error, clang: &Path) -> DriverError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        clang_not_found(clang)
+    } else {
+        DriverError::Io(err)
+    }
+}
+
+/// Output format selected by the `TYPHOON_TIMINGS` environment variable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimingsFormat {
+    Text,
+    Json,
+}
+
+fn timings_format() -> Option<TimingsFormat> {
+    let value = std::env::var("TYPHOON_TIMINGS").ok()?;
+    parse_timings_format(&value)
+}
+
+fn parse_timings_format(raw: &str) -> Option<TimingsFormat> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("json") {
+        Some(TimingsFormat::Json)
+    } else {
+        Some(TimingsFormat::Text)
+    }
+}
+
+fn format_timings(
+    format: TimingsFormat,
+    frontend_ir: Duration,
+    clang_link: Duration,
+    opt_level: u8,
+) -> String {
+    let frontend_ms = frontend_ir.as_secs_f64() * 1_000.0;
+    let clang_ms = clang_link.as_secs_f64() * 1_000.0;
+    let total_ms = frontend_ms + clang_ms;
+    match format {
+        TimingsFormat::Text => format!(
+            "timings: frontend_ir={frontend_ms:.2}ms clang_link={clang_ms:.2}ms \
+             total={total_ms:.2}ms (O{opt_level})"
+        ),
+        TimingsFormat::Json => format!(
+            "{{\"frontend_ir_ms\":{frontend_ms:.3},\"clang_link_ms\":{clang_ms:.3},\
+             \"total_ms\":{total_ms:.3},\"opt_level\":{opt_level}}}"
+        ),
+    }
 }
 
 /// The actionable error reported when the C compiler cannot be spawned.
@@ -542,5 +656,28 @@ mod tests {
             assert!(libs.contains(&"-lc"), "{libs:?}");
             assert!(libs.contains(&"-lm"), "{libs:?}");
         }
+    }
+
+    #[test]
+    fn timings_format_parsing_and_rendering() {
+        assert_eq!(parse_timings_format(""), None);
+        assert_eq!(parse_timings_format("0"), None);
+        assert_eq!(parse_timings_format(" 0 "), None);
+        assert_eq!(parse_timings_format("1"), Some(TimingsFormat::Text));
+        assert_eq!(parse_timings_format("json"), Some(TimingsFormat::Json));
+        assert_eq!(parse_timings_format("JSON"), Some(TimingsFormat::Json));
+
+        let fe = Duration::from_micros(1_250);
+        let cl = Duration::from_micros(42_500);
+        let text = format_timings(TimingsFormat::Text, fe, cl, 0);
+        assert_eq!(
+            text,
+            "timings: frontend_ir=1.25ms clang_link=42.50ms total=43.75ms (O0)"
+        );
+        let json = format_timings(TimingsFormat::Json, fe, cl, 2);
+        assert_eq!(
+            json,
+            r#"{"frontend_ir_ms":1.250,"clang_link_ms":42.500,"total_ms":43.750,"opt_level":2}"#
+        );
     }
 }

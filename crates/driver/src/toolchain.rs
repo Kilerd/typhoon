@@ -7,7 +7,7 @@
 //! |---|---|
 //! | `TYPHOON_CLANG` | the `clang` used to optimise and link `.ll` files |
 //! | `TYPHOON_RUNTIME_LIB` | the path of `libtyphoon_runtime.a` |
-//! | `TYPHOON_GC_LIB_DIR` | the directory holding Boehm GC (`libgc`) |
+//! | `TYPHOON_GC_LIB_DIR` | the directory holding static Boehm GC (`libgc.a`) |
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +17,9 @@ use crate::DriverError;
 
 /// File name of the Typhoon runtime archive produced by `cargo build`.
 pub const RUNTIME_LIB_NAME: &str = "libtyphoon_runtime.a";
+
+/// File name of the static Boehm GC archive linked into native executables.
+pub const GC_STATIC_LIB_NAME: &str = "libgc.a";
 
 /// Reads an environment variable, treating an empty value as unset.
 fn env_var(name: &str) -> Option<String> {
@@ -37,8 +40,9 @@ pub fn clang() -> PathBuf {
 ///
 /// 1. `TYPHOON_RUNTIME_LIB` (must exist, otherwise an error is reported);
 /// 2. next to the running executable — `target/debug/typhoon`;
-/// 3. its parent directory — this is what makes integration-test binaries in
-///    `target/debug/deps/` find the archive in `target/debug/`.
+/// 3. its parent directory — `target/debug/deps/<test-binary>`;
+/// 4. the profile directory above Cargo's `build/<pkg>/<hash>/out/<test-binary>`
+///    layout used by Cargo 1.100+.
 pub fn runtime_lib() -> Result<PathBuf, DriverError> {
     resolve_runtime_lib(
         env_var("TYPHOON_RUNTIME_LIB").as_deref(),
@@ -67,7 +71,14 @@ pub(crate) fn resolve_runtime_lib(
     if let Some(exe) = current_exe {
         let dir = exe.parent().map(Path::to_path_buf);
         let parent = dir.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        for candidate in [dir, parent].into_iter().flatten() {
+        // Cargo 1.100+ places test binaries in `<profile>/build/<pkg>/<hash>/out/<bin>`.
+        let cargo_profile = exe
+            .ancestors()
+            .nth(4)
+            .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        for candidate in [dir, parent, cargo_profile].into_iter().flatten() {
             let lib = candidate.join(RUNTIME_LIB_NAME);
             if lib.is_file() {
                 return Ok(lib);
@@ -88,9 +99,11 @@ pub(crate) fn resolve_runtime_lib(
     )))
 }
 
-/// Directories that are searched for Boehm GC when `TYPHOON_GC_LIB_DIR` is unset.
+/// Directories searched for `libgc.a` when `TYPHOON_GC_LIB_DIR` is unset.
 const GC_FALLBACK_DIRS: &[&str] = &[
+    "/opt/homebrew/opt/bdw-gc/lib",
     "/opt/homebrew/lib",
+    "/usr/local/opt/bdw-gc/lib",
     "/usr/local/lib",
     "/usr/lib/x86_64-linux-gnu",
     "/usr/lib/aarch64-linux-gnu",
@@ -98,14 +111,14 @@ const GC_FALLBACK_DIRS: &[&str] = &[
     "/usr/lib",
 ];
 
-fn has_libgc(dir: &Path) -> bool {
-    ["libgc.a", "libgc.so", "libgc.dylib"]
-        .iter()
-        .any(|name| dir.join(name).exists())
+fn static_libgc_path(dir: &Path) -> Option<PathBuf> {
+    let archive = dir.join(GC_STATIC_LIB_NAME);
+    archive.is_file().then_some(archive)
 }
 
-/// Cached result of `brew --prefix bdw-gc`; `brew` is only ever run once.
-fn brew_gc_lib_dir() -> Option<&'static Path> {
+/// Cached result of `brew --prefix bdw-gc`; `brew` is only invoked lazily as a
+/// last resort when fixed library directories do not contain `libgc.a`.
+fn brew_gc_static_lib() -> Option<&'static Path> {
     static CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
     CACHE
         .get_or_init(|| {
@@ -118,61 +131,97 @@ fn brew_gc_lib_dir() -> Option<&'static Path> {
             }
             let prefix = String::from_utf8(out.stdout).ok()?;
             let dir = PathBuf::from(prefix.trim()).join("lib");
-            has_libgc(&dir).then_some(dir)
+            static_libgc_path(&dir)
         })
         .as_deref()
 }
 
-/// Locates the directory containing Boehm GC (`libgc`).
+/// Locates the static Boehm GC archive (`libgc.a`).
 ///
-/// `TYPHOON_GC_LIB_DIR`, then `brew --prefix bdw-gc`, then the usual system
-/// library directories.
-pub fn gc_lib_dir() -> Result<PathBuf, DriverError> {
-    resolve_gc_lib_dir(env_var("TYPHOON_GC_LIB_DIR").as_deref(), brew_gc_lib_dir())
+/// Search order:
+///
+/// 1. `TYPHOON_GC_LIB_DIR` (must be a directory containing `libgc.a`);
+/// 2. the usual Homebrew and system library directories;
+/// 3. `brew --prefix bdw-gc`, invoked lazily only if none of the fixed
+///    directories contain `libgc.a`.
+pub fn gc_static_lib() -> Result<PathBuf, DriverError> {
+    resolve_gc_static_lib(
+        env_var("TYPHOON_GC_LIB_DIR").as_deref(),
+        GC_FALLBACK_DIRS,
+        || brew_gc_static_lib().map(Path::to_path_buf),
+    )
 }
 
-/// The pure core of [`gc_lib_dir`], parameterised over the environment so it
-/// can be tested without mutating process-global state.
-pub(crate) fn resolve_gc_lib_dir(
+/// Locates the directory containing the static Boehm GC archive (`libgc.a`).
+pub fn gc_lib_dir() -> Result<PathBuf, DriverError> {
+    let archive = gc_static_lib()?;
+    archive.parent().map(Path::to_path_buf).ok_or_else(|| {
+        DriverError::Toolchain(format!(
+            "resolved Boehm GC archive `{}` has no parent directory",
+            archive.display()
+        ))
+    })
+}
+
+/// The pure core of [`gc_static_lib`], parameterised over the environment and
+/// Homebrew lookup so it can be tested without mutating process-global state or
+/// spawning subprocesses.
+pub(crate) fn resolve_gc_static_lib<P, F>(
     explicit: Option<&str>,
-    brew: Option<&Path>,
-) -> Result<PathBuf, DriverError> {
+    fallback_dirs: &[P],
+    brew: F,
+) -> Result<PathBuf, DriverError>
+where
+    P: AsRef<Path>,
+    F: FnOnce() -> Option<PathBuf>,
+{
     if let Some(explicit) = explicit {
         let dir = PathBuf::from(explicit);
-        if dir.is_dir() {
-            return Ok(dir);
+        if !dir.is_dir() {
+            return Err(DriverError::Toolchain(format!(
+                "TYPHOON_GC_LIB_DIR points at `{}`, which is not a directory",
+                dir.display()
+            )));
         }
-        return Err(DriverError::Toolchain(format!(
-            "TYPHOON_GC_LIB_DIR points at `{}`, which is not a directory",
-            dir.display()
-        )));
+        return static_libgc_path(&dir).ok_or_else(|| {
+            DriverError::Toolchain(format!(
+                "TYPHOON_GC_LIB_DIR points at `{}`, which does not contain `{GC_STATIC_LIB_NAME}`\n\
+                 help: install the static Boehm GC archive (`brew install bdw-gc` / \
+                 `apt-get install libgc-dev`), or set TYPHOON_GC_LIB_DIR to the directory \
+                 containing {GC_STATIC_LIB_NAME}",
+                dir.display()
+            ))
+        });
     }
 
-    if let Some(dir) = brew {
-        return Ok(dir.to_path_buf());
-    }
-
-    for candidate in GC_FALLBACK_DIRS {
-        let dir = Path::new(candidate);
-        if has_libgc(dir) {
-            return Ok(dir.to_path_buf());
+    for candidate in fallback_dirs {
+        if let Some(archive) = static_libgc_path(candidate.as_ref()) {
+            return Ok(archive);
         }
     }
 
+    if let Some(archive) = brew() {
+        return Ok(archive);
+    }
+
+    let searched = fallback_dirs
+        .iter()
+        .map(|d| d.as_ref().display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     Err(DriverError::Toolchain(format!(
-        "cannot find the Boehm GC library `libgc`\n\
-         searched: {}\n\
+        "cannot find the static Boehm GC archive `{GC_STATIC_LIB_NAME}`\n\
+         searched: {searched}\n\
          help: install it (`brew install bdw-gc` / `apt-get install libgc-dev`), \
-         or set TYPHOON_GC_LIB_DIR to the directory containing libgc",
-        GC_FALLBACK_DIRS.join(", ")
+         or set TYPHOON_GC_LIB_DIR to the directory containing {GC_STATIC_LIB_NAME}"
     )))
 }
 
 /// The platform libraries that `libtyphoon_runtime.a` needs at the final link.
 ///
 /// Obtained from `cargo rustc -p typhoon-runtime --lib -- --print
-/// native-static-libs`; `-lgc` is reported there too but is passed separately
-/// by [`crate::link_ll`], together with its search path.
+/// native-static-libs`; `libgc.a` is passed explicitly as a static archive by
+/// [`crate::link_ll`].
 pub fn native_static_libs() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
         // native-static-libs: -lSystem -lc -lm -lgc
@@ -237,6 +286,20 @@ mod tests {
     }
 
     #[test]
+    fn runtime_lib_is_found_under_cargo_build_out_layout() {
+        // Cargo 1.100+ `target/debug/build/<pkg>/<hash>/out/<test-binary>` layout.
+        let dir = crate::temp::TempDir::new("typhoon-toolchain").unwrap();
+        let lib = dir.path().join(RUNTIME_LIB_NAME);
+        std::fs::write(&lib, b"!<arch>\n").unwrap();
+        let out_dir = dir.path().join("build/typhoon-driver/abc123/out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        assert_eq!(
+            resolve_runtime_lib(None, Some(out_dir.join("golden-abc123"))).unwrap(),
+            lib
+        );
+    }
+
+    #[test]
     fn missing_runtime_lib_message_is_actionable() {
         let dir = crate::temp::TempDir::new("typhoon-toolchain").unwrap();
         let err = resolve_runtime_lib(None, Some(dir.path().join("deps/t"))).unwrap_err();
@@ -247,29 +310,94 @@ mod tests {
 
     #[test]
     fn explicit_gc_dir_must_be_a_directory() {
-        let err = resolve_gc_lib_dir(Some("/definitely/not/a/dir"), None).unwrap_err();
+        let err = resolve_gc_static_lib(Some("/definitely/not/a/dir"), &[] as &[&Path], || {
+            panic!("brew must not be called when TYPHOON_GC_LIB_DIR is set")
+        })
+        .unwrap_err();
         assert!(err.to_string().contains("TYPHOON_GC_LIB_DIR"), "{err}");
     }
 
     #[test]
-    fn explicit_gc_dir_wins_over_brew() {
+    fn explicit_gc_dir_must_contain_static_archive() {
         let dir = crate::temp::TempDir::new("typhoon-toolchain").unwrap();
-        let brew = Path::new("/opt/homebrew/opt/bdw-gc/lib");
-        let found = resolve_gc_lib_dir(Some(dir.path().to_str().unwrap()), Some(brew)).unwrap();
-        assert_eq!(found, dir.path());
+        // A shared library alone is not sufficient for static linking.
+        std::fs::write(dir.path().join("libgc.so"), b"").unwrap();
+        let err =
+            resolve_gc_static_lib(Some(dir.path().to_str().unwrap()), &[] as &[&Path], || {
+                panic!("brew must not be called when TYPHOON_GC_LIB_DIR is set")
+            })
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("TYPHOON_GC_LIB_DIR"), "{msg}");
+        assert!(msg.contains(GC_STATIC_LIB_NAME), "{msg}");
+        assert!(msg.contains("libgc-dev"), "{msg}");
+        assert!(msg.contains("brew install bdw-gc"), "{msg}");
     }
 
     #[test]
-    fn brew_gc_dir_is_used_when_no_override() {
-        let brew = Path::new("/some/brew/prefix/lib");
-        assert_eq!(resolve_gc_lib_dir(None, Some(brew)).unwrap(), brew);
+    fn explicit_gc_dir_wins_without_invoking_brew() {
+        let dir = crate::temp::TempDir::new("typhoon-toolchain").unwrap();
+        let archive = dir.path().join(GC_STATIC_LIB_NAME);
+        std::fs::write(&archive, b"!<arch>\n").unwrap();
+        let found =
+            resolve_gc_static_lib(Some(dir.path().to_str().unwrap()), &[] as &[&Path], || {
+                panic!("brew must not be called when TYPHOON_GC_LIB_DIR is set")
+            })
+            .unwrap();
+        assert_eq!(found, archive);
     }
 
     #[test]
-    fn gc_lib_dir_is_discoverable_on_this_machine() {
-        // The build already links Boehm GC, so it must be findable.
-        let dir = gc_lib_dir().expect("bdw-gc should be installed");
-        assert!(has_libgc(&dir), "{} has no libgc", dir.display());
+    fn fallback_dir_wins_without_invoking_brew() {
+        let shared_only = crate::temp::TempDir::new("typhoon-toolchain-so").unwrap();
+        std::fs::write(shared_only.path().join("libgc.dylib"), b"").unwrap();
+        let with_static = crate::temp::TempDir::new("typhoon-toolchain-a").unwrap();
+        let archive = with_static.path().join(GC_STATIC_LIB_NAME);
+        std::fs::write(&archive, b"!<arch>\n").unwrap();
+
+        let found = resolve_gc_static_lib(None, &[shared_only.path(), with_static.path()], || {
+            panic!("brew must not be called when a fallback directory has libgc.a")
+        })
+        .unwrap();
+        assert_eq!(found, archive);
+    }
+
+    #[test]
+    fn brew_fallback_is_used_only_when_fixed_dirs_miss() {
+        let empty = crate::temp::TempDir::new("typhoon-toolchain-empty").unwrap();
+        let brew_archive = PathBuf::from("/some/brew/prefix/lib/libgc.a");
+        let mut called = false;
+        let found = resolve_gc_static_lib(None, &[empty.path()], || {
+            called = true;
+            Some(brew_archive.clone())
+        })
+        .unwrap();
+        assert!(called, "brew fallback should run when fixed dirs miss");
+        assert_eq!(found, brew_archive);
+    }
+
+    #[test]
+    fn missing_gc_static_lib_message_is_actionable() {
+        let empty = crate::temp::TempDir::new("typhoon-toolchain-none").unwrap();
+        let err = resolve_gc_static_lib(None, &[empty.path()], || None).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(GC_STATIC_LIB_NAME), "{msg}");
+        assert!(msg.contains("brew install bdw-gc"), "{msg}");
+        assert!(msg.contains("libgc-dev"), "{msg}");
+        assert!(msg.contains("TYPHOON_GC_LIB_DIR"), "{msg}");
+    }
+
+    #[test]
+    fn gc_static_lib_is_discoverable_on_this_machine() {
+        // The build already links Boehm GC, so libgc.a must be findable.
+        let archive = gc_static_lib().expect("bdw-gc static archive should be installed");
+        assert!(archive.is_file(), "{} is not a file", archive.display());
+        assert_eq!(
+            archive.file_name().and_then(|n| n.to_str()),
+            Some(GC_STATIC_LIB_NAME)
+        );
+        let dir = gc_lib_dir().expect("gc_lib_dir should succeed");
+        assert_eq!(Some(dir.as_path()), archive.parent());
     }
 
     #[test]
