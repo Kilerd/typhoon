@@ -1,3 +1,5 @@
+//! Unit tests of the `Diagnostic` builder, its labels and the `Diagnostics` collector.
+
 use super::*;
 use crate::span::FileId;
 

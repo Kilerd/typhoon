@@ -1,3 +1,5 @@
+//! Unit tests of the `SourceMap`: file ids, line and column lookup, line text and span text.
+
 use super::*;
 
 #[test]

@@ -321,8 +321,8 @@ comments (`docs/DESIGN.md` §7.1). Each file becomes its own named test case.
 
 | Directory | Must | Declares |
 |---|---|---|
-| `tests/run/*.ty` | Compile, run, exit 0 | `# expect: <line>` — one per line of stdout, in order, compared exactly |
-| `examples/*.ty` | Compile, run, exit 0 | Same as `tests/run` — so the documentation examples can never rot |
+| `tests/run/*.ty` | Compile, run, exit 0 unless `# exit:` says otherwise | `# expect: <line>` — one per line of stdout, in order, compared exactly; optionally `# exit: <code>` and `# stderr: <substring>` |
+| `examples/*.ty` | Compile, run, exit 0 unless `# exit:` says otherwise | Same as `tests/run` — so the documentation examples can never rot |
 | `tests/fail/*.ty` | Fail to compile | `# error: <substring>` — every substring must appear in the diagnostics |
 
 A case can also be a directory holding a `main.ty` (`tests/run/modules_imports/`):

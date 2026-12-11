@@ -1,3 +1,5 @@
+//! Unit tests of the toolchain lookup: the runtime library, static Boehm GC and `clang`.
+
 use super::*;
 
 #[test]
