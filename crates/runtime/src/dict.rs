@@ -212,48 +212,36 @@ impl KeyShape {
 // Raw memory access
 // ---------------------------------------------------------------------------
 
-/// Reads the `u64` at `p`, whatever its alignment.
-///
 /// # Safety
 ///
-/// `p` must be valid for reading 8 initialised bytes.
+/// `p` must be valid for reading 8 initialised bytes, at any alignment.
 unsafe fn read_u64(p: *const u8) -> u64 {
-    // SAFETY: the caller guarantees 8 readable, initialised bytes at `p`, and
-    // `read_unaligned` places no requirement on `p`'s alignment.
+    // SAFETY: guaranteed by the caller; `read_unaligned` needs no alignment.
     unsafe { std::ptr::read_unaligned(p as *const u64) }
 }
 
-/// Writes `value` as a `u64` at `p`, whatever its alignment.
-///
 /// # Safety
 ///
-/// `p` must be valid for writing 8 bytes.
+/// `p` must be valid for writing 8 bytes, at any alignment.
 unsafe fn write_u64(p: *mut u8, value: u64) {
-    // SAFETY: the caller guarantees 8 writable bytes at `p`, and
-    // `write_unaligned` places no requirement on `p`'s alignment.
+    // SAFETY: guaranteed by the caller; `write_unaligned` needs no alignment.
     unsafe { std::ptr::write_unaligned(p as *mut u64, value) }
 }
 
-/// Reads the pointer stored at `p`, whatever its alignment.
-///
 /// # Safety
 ///
-/// `p` must be valid for reading [`PTR_SIZE`] initialised bytes.
+/// `p` must be valid for reading [`PTR_SIZE`] initialised bytes, at any
+/// alignment. The pointer read is returned, not followed.
 unsafe fn read_ptr(p: *const u8) -> *const u8 {
-    // SAFETY: the caller guarantees `PTR_SIZE` readable, initialised bytes at
-    // `p`, and `read_unaligned` places no requirement on `p`'s alignment. The
-    // pointer read is only returned, not followed.
+    // SAFETY: guaranteed by the caller; `read_unaligned` needs no alignment.
     unsafe { std::ptr::read_unaligned(p as *const *const u8) }
 }
 
-/// Stores the pointer `value` at `p`, whatever its alignment.
-///
 /// # Safety
 ///
-/// `p` must be valid for writing [`PTR_SIZE`] bytes.
+/// `p` must be valid for writing [`PTR_SIZE`] bytes, at any alignment.
 unsafe fn write_ptr(p: *mut u8, value: *const u8) {
-    // SAFETY: the caller guarantees `PTR_SIZE` writable bytes at `p`, and
-    // `write_unaligned` places no requirement on `p`'s alignment.
+    // SAFETY: guaranteed by the caller; `write_unaligned` needs no alignment.
     unsafe { std::ptr::write_unaligned(p as *mut *const u8, value) }
 }
 
@@ -281,10 +269,9 @@ fn mum(a: u64, b: u64) -> u64 {
 #[inline(always)]
 fn r8(p: &[u8], at: usize) -> u64 {
     debug_assert!(at + 8 <= p.len());
-    // SAFETY: `at + 8 <= p.len()`, so the 8 bytes read lie inside `p`, which
-    // is initialised; `read_unaligned` needs no alignment. Only the debug
-    // assertion checks the bound: this private helper's one caller,
-    // `hash_bytes`, derives every offset from `p.len()` (see there).
+    // SAFETY: `at + 8 <= p.len()`, so the read stays inside `p`. Only debug
+    // builds check it: the one caller, `hash_bytes`, keeps every offset in
+    // bounds (see there). `read_unaligned` needs no alignment.
     unsafe { std::ptr::read_unaligned(p.as_ptr().add(at) as *const u64) }.to_le()
 }
 
@@ -306,11 +293,11 @@ fn r4(p: &[u8], at: usize) -> u64 {
 pub fn hash_bytes(p: &[u8]) -> u64 {
     let len = p.len();
     let mut seed = P0;
-    // Every `r4` / `r8` read below stays inside `p`, which their unchecked
-    // reads rely on. With 4 to 16 bytes, `quarter` is 0 (under 8 bytes) or 4,
-    // so `quarter + 4 <= len` and `len - 4 - quarter` does not underflow.
-    // Past 16, the loop reads `at..at + 16` only while more than 16 bytes
-    // remain, and the tail reads the last 16.
+    // Every `r4` / `r8` read below stays inside `p`, as their unchecked reads
+    // need. With 4 to 16 bytes, `quarter` is 0, 4 or 8 (for 4..=7, 8..=15 and
+    // 16 bytes), never more than `len - 4`, so `quarter + 4 <= len` and
+    // `len - 4 - quarter` does not underflow. Past 16, the loop reads
+    // `at..at + 16` only while more than 16 bytes remain; the tail, the last 16.
     let (a, b) = if len <= 16 {
         if len >= 4 {
             let quarter = (len >> 3) << 2;
@@ -347,19 +334,16 @@ pub fn hash_int(value: u64) -> u64 {
 /// # Safety
 ///
 /// `p` must be valid for reading the `shape.size` bytes of a value laid out
-/// as `shape` describes, with every member initialised and every `str`
-/// member pointing at a well-formed string. `shape` must come from a
-/// descriptor built of `KEY_*` kinds only: any other kind is laid out as a
-/// pointer but read as 8 bytes, past the member on a 32-bit target.
+/// as `shape` describes, members initialised and `str` members well-formed.
+/// `shape` must use `KEY_*` kinds only: any other is laid out as a pointer
+/// but read as 8 bytes, past the member on a 32-bit target.
 unsafe fn hash_fields(shape: &KeyShape, p: *const u8) -> u64 {
     let mut h = P2;
     for (kind, offset) in shape.fields() {
-        // SAFETY: `offset` is a member offset of `shape`, below `shape.size`,
-        // so `field` stays inside the value at `p`.
+        // SAFETY: `offset < shape.size`, so `field` stays inside the value.
         let field = unsafe { p.add(offset) };
         let fh = match kind {
-            // SAFETY: a `bool` member is one initialised byte, read as a `u8`,
-            // so any stored value is valid.
+            // SAFETY: a `bool` member is one byte, read as a `u8` (any value).
             KEY_BOOL => hash_int(u64::from(unsafe { *field })),
             // SAFETY: a `str` member is one pointer to a well-formed string.
             KEY_STR => hash_bytes(unsafe { str_bytes(read_ptr(field)) }),
@@ -381,11 +365,8 @@ unsafe fn hash_fields(shape: &KeyShape, p: *const u8) -> u64 {
 ///
 /// As for [`hash_fields`], for both values.
 unsafe fn fields_equal(shape: &KeyShape, a: *const u8, b: *const u8) -> bool {
-    // SAFETY: `offset` is a member offset of `shape`, so `x` and `y` address
-    // the same member inside the two values the caller vouches for. Each arm
-    // reads that member at its own width (a `bool` as a `u8`, so any byte is
-    // valid); `str` members are well-formed strings, and class members are
-    // compared as addresses without being followed.
+    // SAFETY: as in `hash_fields`, for the same member of both values; class
+    // members are compared as addresses, never followed.
     shape.fields().all(|(kind, offset)| unsafe {
         let (x, y) = (a.add(offset), b.add(offset));
         match kind {
@@ -401,13 +382,11 @@ unsafe fn fields_equal(shape: &KeyShape, a: *const u8, b: *const u8) -> bool {
 ///
 /// # Safety
 ///
-/// `p` must point at an initialised member of kind `kind`: one byte for
-/// `KEY_BOOL`, a pointer to a well-formed string for `KEY_STR`, 8 bytes for
-/// `KEY_INT` and `KEY_FLOAT`. A `KEY_CLASS` member is not read.
+/// `p` must point at an initialised member of kind `kind`, as for
+/// [`hash_fields`]. A `KEY_CLASS` member is not read.
 unsafe fn write_field(w: &mut Vec<u8>, kind: u64, p: *const u8) {
-    // SAFETY: by the caller's contract `p` holds a member of kind `kind`, and
-    // each arm reads it at exactly that width (a `bool` as a `u8`, so any byte
-    // is valid); the class arm prints a placeholder without touching `p`.
+    // SAFETY: each arm reads the member at its kind's width (a `bool` as a
+    // `u8`), which the caller guarantees; the class arm does not touch `p`.
     unsafe {
         let _ = match kind {
             KEY_BOOL => w.write_all(if *p != 0 { b"True" } else { b"False" }),
@@ -448,17 +427,17 @@ const ENTRY_HASH: usize = 8;
 /// * **Allocation.** The header is a [`ty_alloc`] block, so the collector,
 ///   which never moves a block, scans it and sees `entries`, `index` and
 ///   `cache_word`. `entries` and `index` are null until the first insertion
-///   and never null again. From then on `entries` holds
-///   `entry_cap * entry_size` bytes, in an atomic block only when neither
-///   keys nor values hold a pointer (`FLAG_ENTRIES_ATOMIC`), and `index`
-///   holds `mask + 1` 8-aligned `u64` slots in an atomic block, `mask + 1`
-///   being a power of two of at least 8.
-/// * **Counts.** `0 <= len <= used <= entry_cap == capacity_for(mask + 1)`.
+///   and never null again. Then `entries` holds `entry_cap * entry_size`
+///   bytes, in an atomic block only when neither keys nor values hold a
+///   pointer (`FLAG_ENTRIES_ATOMIC`), and `index` holds `mask + 1` (a power
+///   of two, at least 8) 8-aligned `u64` slots in an atomic block.
+/// * **Counts.** `0 <= len <= used <= entry_cap`; `entry_cap` is 0 while the
+///   index is null and `capacity_for(mask + 1)` once it is allocated.
 ///   Entries `0..used` have an initialised hash and key; exactly `len` of
 ///   them are live (hash != 0), and a deleted one has hash 0 and a zeroed
 ///   key. A live entry's value is initialised once the caller of the
 ///   insertion that created it has stored it.
-/// * **Index.** A slot is 0 (empty), `TOMBSTONE`, or
+/// * **Index.** Once allocated, a slot is 0 (empty), `TOMBSTONE`, or
 ///   `(hash & 0xFFFF_FFFF_0000_0000) | (i + 1)` for a live entry `i < used`
 ///   with that hash, and every live entry has exactly one such slot. Exactly
 ///   `used` slots are non-empty, so at least `mask + 1 - entry_cap` of them
@@ -467,15 +446,14 @@ const ENTRY_HASH: usize = 8;
 ///   members point at well-formed strings, and a class key is an instance's
 ///   address. The entry array is scanned whenever a key holds a pointer, so
 ///   the table keeps those objects alive.
-/// * **Cache.** `cache_valid != 0` only when `fast != FAST_GENERIC` — a tuple
-///   key word is the address of a reused buffer, which does not identify the
-///   key — and then the `cache_*` fields describe the current table:
-///   `cache_entry >= 0` is a live entry referenced from slot `cache_pos`,
-///   and -1 means `cache_pos` is the empty slot that ends the probe sequence
-///   of `cache_hash`. `insert_at` overwrites the cache and `delete_at` and
-///   `rebuild` clear it, so no mutation leaves it stale; a cached `str`
-///   address stays reachable through `cache_word`, so the collector cannot
-///   hand it to a different string.
+/// * **Cache.** `cache_valid != 0` only when `fast != FAST_GENERIC` (a tuple
+///   key word is a reused buffer's address, not the key's identity), and
+///   then the `cache_*` fields describe the current table: `cache_entry >= 0`
+///   is a live entry referenced from slot `cache_pos`, -1 means `cache_pos`
+///   is the empty slot ending `cache_hash`'s probe sequence. `insert_at`
+///   overwrites the cache and `delete_at` and `rebuild` clear it, so it is
+///   never stale; `cache_word` keeps a cached `str` reachable, so the
+///   collector cannot hand its address to a different string.
 #[repr(C)]
 pub struct TyDict {
     /// The number of live entries: `len(d)`. The compiler reads it inline.
@@ -549,9 +527,8 @@ impl TyDict {
     /// `entries` must be non-null and `idx <= entry_cap`.
     #[inline(always)]
     unsafe fn entry(&self, idx: usize) -> *mut u8 {
-        // SAFETY: `entries` is a block of `entry_cap * entry_size` bytes
-        // (allocation invariant) and `idx <= entry_cap`, so the offset stays
-        // within it, or one past its end.
+        // SAFETY: `entries` holds `entry_cap * entry_size` bytes (allocation
+        // invariant), so the offset stays within it or one past its end.
         unsafe { self.entries.add(idx * self.entry_size as usize) }
     }
 
@@ -562,9 +539,8 @@ impl TyDict {
     /// `entries` must be non-null and `idx < entry_cap`.
     #[inline(always)]
     unsafe fn value_of(&self, idx: usize) -> *mut u8 {
-        // SAFETY: entry `idx` lies inside the entry array (`idx < entry_cap`),
-        // and `ty_dict_new` places the value at `val_off`, with
-        // `val_off + val_size <= entry_size`, so the slot is inside the entry.
+        // SAFETY: entry `idx` is in the array, and `ty_dict_new` makes
+        // `val_off + val_size <= entry_size`, so the slot is inside it.
         unsafe { self.entry(idx).add(self.val_off as usize) }
     }
 
@@ -591,20 +567,18 @@ impl TyDict {
     ///
     /// # Safety
     ///
-    /// `word` must be a key word of this table's key type (see the module
-    /// docs): for a `str` key the address of a well-formed string, for a tuple
-    /// key the address of `key_size` initialised bytes laid out as `desc`
-    /// describes. Class-key tables (`FAST_EXTERN`) never come here: the
-    /// generated code hashes their keys.
+    /// `word` must be a key word of this table's key type (module docs): a
+    /// `str` key's is a well-formed string's address, a tuple key's the
+    /// address of `key_size` initialised bytes laid out as `desc` describes.
+    /// Never called for `FAST_EXTERN` tables: generated code hashes those.
     #[inline(always)]
     unsafe fn hash_word(&self, word: u64) -> u64 {
         let h = match self.fast {
             FAST_INT | FAST_BOOL => hash_int(word),
             // SAFETY: a `str` key word is the address of a well-formed string.
             FAST_STR => hash_bytes(unsafe { str_bytes(word_ptr(word)) }),
-            // SAFETY: a tuple key word is the address of the key laid out as
-            // `desc` describes (a stack slot natively, `ty_key_buf` on wasm),
-            // which is what `hash_fields` reads.
+            // SAFETY: a tuple key word addresses the key laid out as `desc`
+            // describes, which is what `hash_fields` reads.
             _ => unsafe { hash_fields(&KeyShape::of(self.desc), word_ptr(word)) },
         };
         h.max(1)
@@ -618,11 +592,9 @@ impl TyDict {
     /// key word as for [`TyDict::hash_word`].
     #[inline(always)]
     unsafe fn key_matches(&self, stored: *const u8, word: u64) -> bool {
-        // SAFETY: `stored` is a live entry's key (caller), so it holds a value
-        // of the key type whose `str` members are well-formed (keys
-        // invariant), and `word` stands for a key of the same type; each arm
-        // reads both at the key type's width without alignment requirements
-        // (a `bool` as a `u8`, so any byte is valid).
+        // SAFETY: `stored` holds a valid key (keys invariant) and `word` one of
+        // the same type (caller); each arm reads both at the key type's width,
+        // unaligned, a `bool` as a `u8`.
         unsafe {
             match self.fast {
                 FAST_INT => read_u64(stored) == word,
@@ -640,16 +612,13 @@ impl TyDict {
     ///
     /// # Safety
     ///
-    /// `dst` must be valid for writing `key_size` bytes: the key slot of the
-    /// entry being appended. `word` must be a key word as for
-    /// [`TyDict::hash_word`], or for a class key the instance's address,
-    /// which is stored as is.
+    /// `dst` must be valid for writing `key_size` bytes, the key slot of the
+    /// entry being appended. `word` is as for [`TyDict::hash_word`], or for a
+    /// class key the instance's address, stored as is.
     unsafe fn store_key(&self, dst: *mut u8, word: u64) {
-        // SAFETY: each arm writes exactly the key type's width into the
-        // `key_size` bytes at `dst` (caller), without alignment requirements.
-        // A tuple key is copied from the buffer its key word addresses (a
-        // stack slot or `ty_key_buf`, never a GC block), so the source cannot
-        // overlap the entry array `dst` points into.
+        // SAFETY: each arm writes the key type's width into the `key_size`
+        // bytes at `dst`, unaligned. A tuple key is copied from a stack slot
+        // or `ty_key_buf`, never a GC block, so it cannot overlap `dst`.
         unsafe {
             match self.fast {
                 FAST_INT => write_u64(dst, word),
@@ -662,11 +631,9 @@ impl TyDict {
 
     /// Walks the probe sequence of `h`. The index must exist.
     ///
-    /// The loop ends because at least one slot is empty (index invariant).
-    ///
     /// # Safety
     ///
-    /// The index must be non-null, and `word` must be a key word as for
+    /// The index must be non-null, and `word` a key word as for
     /// [`TyDict::hash_word`].
     #[inline(always)]
     unsafe fn probe(&self, word: u64, h: u64) -> Probe {
@@ -674,8 +641,9 @@ impl TyDict {
         let tag = (h >> 32) as u32;
         let mut pos = h as usize & mask;
         loop {
-            // SAFETY: the index is non-null (caller) and holds `mask + 1`
-            // aligned `u64` slots; `pos` is always masked into that range.
+            // SAFETY: the index is non-null with `mask + 1` aligned `u64`
+            // slots, `pos` is masked, and an empty slot ends the loop (index
+            // invariant).
             let slot = unsafe { *self.index.add(pos) };
             if slot == 0 {
                 return Probe::Miss { pos };
@@ -683,10 +651,8 @@ impl TyDict {
             let idx = slot as u32;
             if (slot >> 32) as u32 == tag && idx != TOMBSTONE {
                 let entry = idx as usize - 1;
-                // SAFETY: a slot that is neither empty nor a tombstone holds
-                // `i + 1` for a live entry `i < used` (index invariant), so
-                // `entry` is in bounds and live: its hash is initialised and
-                // its key is a valid key, as `key_matches` requires.
+                // SAFETY: this slot names a live entry `entry < used` (index
+                // invariant), whose hash and key `key_matches` may read.
                 unsafe {
                     let e = self.entry(entry);
                     if read_u64(e) == h && self.key_matches(e.add(ENTRY_HASH), word) {
@@ -712,8 +678,7 @@ impl TyDict {
         }
         // SAFETY: `word` is a key word of this table's type (caller).
         let h = unsafe { self.hash_word(word) };
-        // SAFETY: `len > 0`, so a key has been inserted and the index is
-        // non-null (allocation invariant); `word` is as above.
+        // SAFETY: `len > 0`, so the index is non-null (allocation invariant).
         match unsafe { self.probe(word, h) } {
             Probe::Hit { pos, entry } => {
                 self.remember(word, h, pos, entry as i64);
@@ -730,18 +695,15 @@ impl TyDict {
     ///
     /// # Safety
     ///
-    /// `word` must be a key word as for [`TyDict::hash_word`]. A new entry's
-    /// value slot is uninitialised, and any insertion may move the entries to
-    /// a fresh array: the caller stores the value before the table is used
-    /// again.
+    /// `word` must be a key word as for [`TyDict::hash_word`]. A new value
+    /// slot is uninitialised and the next insertion may move the entries, so
+    /// the caller stores the value before the table is used again.
     unsafe fn insert(&mut self, word: u64) -> *mut u8 {
         // SAFETY: a valid cache describes the current table (cache
-        // invariant): a cached hit is a live entry below `entry_cap`, and a
-        // cached miss carries the key's hash and the empty slot that ends its
-        // probe sequence, which is what `insert_at` needs. Otherwise the
-        // index is created if missing before `probe` walks it, and a miss
-        // hands `insert_at` the empty slot the probe ended at; `word` is a key
-        // word of this table's type (caller) throughout.
+        // invariant): a hit is a live entry, a miss carries the key's hash and
+        // the empty slot ending its probe, as `insert_at` needs. Otherwise the
+        // index exists before `probe` walks it, and a miss hands `insert_at`
+        // the empty slot the probe ended at.
         unsafe {
             if self.cached(word) {
                 if self.cache_entry >= 0 {
@@ -768,19 +730,16 @@ impl TyDict {
     ///
     /// # Safety
     ///
-    /// `word` must be a key word as for [`TyDict::store_key`], and `h` its
-    /// nonzero table hash. `pos` must be the empty slot that ends `h`'s probe
-    /// sequence in the current index; it is not used when the entry array is
-    /// full (or the index still null), because growing re-finds it. The
-    /// returned slot is uninitialised, as for [`TyDict::insert`].
+    /// `word` must be a key word as for [`TyDict::store_key`], `h` its nonzero
+    /// table hash, and `pos` the empty slot ending `h`'s probe sequence in the
+    /// current index (ignored when the array is full, as growing re-finds it).
+    /// The returned slot is uninitialised, as for [`TyDict::insert`].
     unsafe fn insert_at(&mut self, word: u64, h: u64, pos: usize) -> *mut u8 {
         // SAFETY: after the capacity check `used < entry_cap` and the index is
-        // non-null (a null index means `entry_cap == 0`, which forces `grow`),
-        // so entry `idx` lies inside the entry array and its key slot holds
-        // `key_size` bytes for `store_key`. `pos` is an empty slot of the
-        // current index: the caller's, or the one `empty_slot` re-finds after
-        // `grow` replaced the index. Filling it with `idx + 1` and a nonzero
-        // `h` gives the new live entry its one slot (index invariant).
+        // non-null (a null one has `entry_cap == 0`, which forces `grow`), so
+        // entry `idx` and its `key_size` key slot are in the array. `pos` is
+        // an empty slot of the current index, the caller's or re-found after
+        // `grow`; filling it gives the new live entry its one slot.
         unsafe {
             let mut pos = pos;
             if self.used >= self.entry_cap {
@@ -807,9 +766,8 @@ impl TyDict {
     unsafe fn empty_slot(&self, h: u64) -> usize {
         let mask = self.mask as usize;
         let mut pos = h as usize & mask;
-        // SAFETY: the index is non-null (caller) and holds `mask + 1` aligned
-        // `u64` slots; `pos` is always masked into that range, and an empty
-        // slot exists (index invariant), so the loop ends.
+        // SAFETY: as in `probe`: a non-null index, a masked `pos`, and an
+        // empty slot that ends the loop.
         while unsafe { *self.index.add(pos) } != 0 {
             pos = (pos + 1) & mask;
         }
@@ -821,9 +779,8 @@ impl TyDict {
     ///
     /// # Safety
     ///
-    /// Only the table invariants, and that the entry array is full
-    /// (`used == entry_cap`), as it is when `insert_at` calls this. Every
-    /// value slot handed out before is left behind in the old array.
+    /// The entry array must be full (`used == entry_cap`), as when `insert_at`
+    /// calls this. Value slots handed out before stay in the old array.
     unsafe fn grow(&mut self) {
         let slots = if self.index.is_null() {
             0
@@ -837,11 +794,10 @@ impl TyDict {
         } else {
             slots * 2
         };
-        // SAFETY: `new_slots` is 8 (no index yet, so `len == 0`) or the
-        // current power-of-two slot count, kept or doubled, and its capacity
-        // exceeds `len`: doubling doubles `capacity_for` past
-        // `entry_cap == used >= len`, and compacting at the same size happens
-        // only when `len * 2 <= used == entry_cap`.
+        // SAFETY: `new_slots` is 8 (no index yet, so `len == 0`) or the slot
+        // count kept or doubled, with capacity above `len`: doubling doubles
+        // it past `entry_cap == used >= len`, and compacting needs
+        // `len * 2 <= used == entry_cap`.
         unsafe { self.rebuild(new_slots) };
     }
 
@@ -851,9 +807,8 @@ impl TyDict {
     /// # Safety
     ///
     /// `slots` must be a power of two, at least 8, with
-    /// `capacity_for(slots) > len` so that every live entry fits and an empty
-    /// slot remains. Every value slot handed out before points into the old
-    /// array afterwards, no longer the table's.
+    /// `capacity_for(slots) > len`. Value slots handed out before stay in the
+    /// old array, no longer the table's.
     unsafe fn rebuild(&mut self, slots: usize) {
         let cap = capacity_for(slots);
         let entry_size = self.entry_size as usize;
@@ -864,18 +819,13 @@ impl TyDict {
             ty_alloc(bytes)
         };
         let mut live = 0usize;
-        // SAFETY: the new `entries` holds `cap * entry_size` bytes and
-        // `cap > len`, so the `len` live entries copied into it stay in
-        // bounds (with `used == len`, all `used` entries are live). When
-        // `used > 0` the old array is non-null with entries `0..used`
-        // initialised (counts invariant), and old and new arrays are distinct
-        // blocks, so no copy overlaps. The new index holds `slots` aligned
-        // `u64`s, zeroed first because an atomic block is not cleared; every
-        // position is masked into it, and with `live < slots` each
-        // re-insertion finds an empty slot. The new `entries` is held only by
-        // this frame until it is stored in the header, which the collector's
-        // conservative scan of the stack and registers covers across the
-        // `ty_alloc_atomic` call.
+        // SAFETY: the new array has room for `cap > len` entries, so the `len`
+        // live ones fit; when `used > 0` the old array is non-null with
+        // `0..used` initialised (counts invariant), and the two never overlap.
+        // The index is zeroed (an atomic block is not cleared), positions are
+        // masked, and `live < slots` leaves an empty slot for each probe. Until
+        // it is stored in the header, the new array is held by this frame,
+        // which the collector scans conservatively during `ty_alloc_atomic`.
         unsafe {
             if self.used > 0 {
                 if self.used == self.len {
@@ -936,17 +886,14 @@ impl TyDict {
         } else {
             // SAFETY: `word` is a key word of this table's type (caller).
             let h = unsafe { self.hash_word(word) };
-            // SAFETY: `len > 0`, so the index is non-null (allocation
-            // invariant); `word` is as above.
+            // SAFETY: `len > 0`, so the index is non-null (allocation invariant).
             match unsafe { self.probe(word, h) } {
                 Probe::Hit { pos, entry } => (pos, entry),
                 Probe::Miss { .. } => return None,
             }
         };
-        // SAFETY: `pos` and `entry` are a hit in the current table: from the
-        // probe just made, or from the cache, which describes the current
-        // table (cache invariant). That is the live entry and its slot
-        // `delete_at` requires.
+        // SAFETY: a hit in the current table, from the probe or the cache
+        // (cache invariant): the live entry and slot `delete_at` requires.
         unsafe { self.delete_at(pos, entry) };
         Some(entry)
     }
@@ -958,12 +905,10 @@ impl TyDict {
     /// `entry` must be a live entry and `pos` the index slot referencing it.
     #[inline(always)]
     unsafe fn delete_at(&mut self, pos: usize, entry: usize) {
-        // SAFETY: `pos` is a slot of the non-null index and `entry < used`
-        // (caller), so both addresses are in bounds, and the key's `key_size`
-        // bytes follow the hash inside the entry. The tombstone keeps later
+        // SAFETY: slot `pos` and entry `entry < used`, with its `key_size`
+        // key after the hash, are in bounds (caller). The tombstone keeps
         // probes walking past the slot; the zero hash marks the entry deleted
-        // for `collect`, `rebuild` and `entry_at` (counts invariant), and the
-        // zeroed key lets the collector reclaim what it pointed at.
+        // (counts invariant), and the zeroed key frees what it pointed at.
         unsafe {
             *self.index.add(pos) = u64::from(TOMBSTONE);
             let e = self.entry(entry);
@@ -982,24 +927,22 @@ impl TyDict {
     ///
     /// # Safety
     ///
-    /// Only the table invariants: `h` and `pos` may be any value, since the
-    /// position is bounds-checked and its slot re-validated before use.
+    /// Only the table invariants: `h` and `pos` may be anything, as `pos` is
+    /// bounds-checked and its slot re-validated before use.
     #[inline(always)]
     unsafe fn entry_at(&self, h: u64, pos: i64) -> Option<usize> {
         if pos < 0 || self.index.is_null() || pos as u64 > self.mask {
             return None;
         }
-        // SAFETY: the index is non-null and `0 <= pos <= mask`, both checked
-        // just above.
+        // SAFETY: the index is non-null and `0 <= pos <= mask`, checked above.
         let slot = unsafe { *self.index.add(pos as usize) };
         let idx = slot as u32;
         if slot == 0 || idx == TOMBSTONE || i64::from(idx) > self.used {
             return None;
         }
         let entry = idx as usize - 1;
-        // SAFETY: a slot that is neither empty nor a tombstone holds `i + 1`
-        // (index invariant), so `idx >= 1`, and `idx <= used` was checked:
-        // `entry < used`, whose hash is initialised.
+        // SAFETY: such a slot holds `i + 1` (index invariant), so `idx >= 1`,
+        // and `idx <= used` was checked: `entry < used`.
         (unsafe { read_u64(self.entry(entry)) } == h).then_some(entry)
     }
 
@@ -1007,20 +950,15 @@ impl TyDict {
     ///
     /// # Safety
     ///
-    /// The field `offset..offset + size` must lie inside an entry and be
-    /// initialised in every live entry, apart from padding (a value once its
-    /// insertion's caller has stored it); the bytes are copied untyped.
-    /// `atomic` may be true only when the field holds no pointer, or the
-    /// collector would not see the references copied out.
+    /// The field `offset..offset + size` must lie inside an entry and, padding
+    /// aside, be initialised in every live entry. `atomic` may be true only
+    /// when the field holds no pointer the collector must see.
     unsafe fn collect(&self, offset: usize, size: usize, atomic: bool) -> *mut TyList {
         let list = ty_list_new(size as i64, u8::from(atomic), self.len);
-        // SAFETY: `list` is a fresh, non-null header with room for `len`
-        // elements of `size` bytes, and exactly `len` of the `used`
-        // initialised entries are live (counts invariant), so `n` never
-        // passes its capacity; with `len == 0` nothing is copied and the
-        // null `data` is never offset. Entry `i < used` is inside the entry
-        // array, the field lies inside it (caller), and source and destination
-        // are distinct blocks.
+        // SAFETY: the fresh list has room for `len` elements and exactly `len`
+        // entries are live (counts invariant), so `n` stays within it; with
+        // `len == 0` the null `data` is never offset. Each field lies inside
+        // an entry below `used` (caller), in a block distinct from the list's.
         unsafe {
             let data = (*list).data;
             let mut n = 0usize;
@@ -1043,12 +981,10 @@ impl TyDict {
     /// `word` must be a key word as for [`TyDict::hash_word`].
     unsafe fn missing(&self, word: u64) -> ! {
         let mut msg = b"key not found: ".to_vec();
-        // SAFETY: an `int` or `bool` key is copied into a local and read from
-        // there at its own width. A `str` key word is the address of a
-        // well-formed string, and a tuple key word the address of the key laid
-        // out as `desc` describes (caller), so every member `write_field`
-        // reads lies inside it at its member offset. `msg` is alive and
-        // initialised for `ty_panic`, which does not return.
+        // SAFETY: an `int` or `bool` key is read from a local at its width; a
+        // `str` or tuple key word addresses the key as for `hash_word`
+        // (caller), so each member `write_field` reads is inside it. `msg`
+        // outlives `ty_panic`, which does not return.
         unsafe {
             match self.fast {
                 FAST_INT => write_field(&mut msg, KEY_INT, (&raw const word) as *const u8),
@@ -1120,13 +1056,10 @@ pub extern "C" fn ty_dict_new(
         flags |= FLAG_ENTRIES_ATOMIC;
     }
     let d = ty_alloc(size_of::<TyDict>()) as *mut TyDict;
-    // SAFETY: `ty_alloc` never returns null (it aborts when memory runs out)
-    // and returns `size_of::<TyDict>()` bytes aligned to at least 8 (Boehm's
-    // granule, or the 8-aligned layout of the test and wasm allocator), which
-    // is `TyDict`'s alignment. `ptr::write` initialises every field without
-    // reading or dropping the uninitialised block. The block is scanned, so
-    // the `entries` and `index` pointers stored in it later keep their arrays
-    // alive.
+    // SAFETY: `ty_alloc` never returns null and its blocks are at least
+    // 8-aligned (Boehm's granule, or the 8-aligned test and wasm layout), as
+    // `TyDict` needs; `ptr::write` fills every field without reading the
+    // uninitialised block, which is scanned (allocation invariant).
     unsafe {
         std::ptr::write(
             d,
@@ -1161,24 +1094,20 @@ pub extern "C" fn ty_dict_new(
 ///
 /// # Safety
 ///
-/// * `d` must come from [`ty_dict_new`], called with the descriptor and value
-///   layout of the table's key and value types (`val_atomic` 1 only when a
-///   value holds no pointer), and must not be a [`KEY_CLASS`] table: class
-///   keys go through [`ty_dict_probe`] and the other `ty_dict_probe_*` calls.
-/// * `key` must be a key word of that key type (see the module docs): an
-///   `int`, a `bool` as 0 or 1, the address of a well-formed `str`, or for a
-///   tuple the address of the key laid out as the descriptor describes (a
-///   stack slot natively, [`ty_key_buf`] on wasm), unchanged during the call.
-/// * Nothing else may use `d` during the call. Typhoon programs are
-///   single-threaded and these entry points never call back into generated
-///   code, so the `&mut TyDict` they create is the only reference to the
-///   header while they run.
+/// * `d` must come from [`ty_dict_new`], called with the layout of the
+///   table's key and value types (`val_atomic` 1 only for pointer-free
+///   values), and not be a [`KEY_CLASS`] table, whose keys go through
+///   [`ty_dict_probe`] and the other `ty_dict_probe_*` calls.
+/// * `key` must be a key word of that key type (module docs): an `int`, a
+///   `bool` as 0 or 1, a well-formed `str`'s address, or a tuple key laid out
+///   in a stack slot natively, [`ty_key_buf`] on wasm, unchanged meanwhile.
+/// * Nothing else may use `d` during the call: Typhoon programs are
+///   single-threaded and these entry points never call generated code, so
+///   the `&mut TyDict` they create is the header's only reference.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_find(d: *mut TyDict, key: i64) -> *mut u8 {
-    // SAFETY: `d` is a live header from `ty_dict_new` that nothing else uses
-    // during the call (contract above), so `&mut *d` is the only reference
-    // to it; `lookup` gets a key word of the table's type, and `value_of` an
-    // entry `lookup` found live, below `used <= entry_cap`.
+    // SAFETY: by the contract above `&mut *d` is the header's only reference
+    // and `lookup` gets a valid key word; `value_of` gets a live entry.
     unsafe {
         let d = &mut *d;
         match d.lookup(key as u64) {
@@ -1196,8 +1125,7 @@ pub unsafe extern "C" fn ty_dict_find(d: *mut TyDict, key: i64) -> *mut u8 {
 /// As for [`ty_dict_find`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_get(d: *mut TyDict, key: i64) -> *mut u8 {
-    // SAFETY: as in `ty_dict_find`; on a miss `missing` reads the same key
-    // word and never returns.
+    // SAFETY: as in `ty_dict_find`; `missing` reads the same key word.
     unsafe {
         let d = &mut *d;
         match d.lookup(key as u64) {
@@ -1216,15 +1144,11 @@ pub unsafe extern "C" fn ty_dict_get(d: *mut TyDict, key: i64) -> *mut u8 {
 ///
 /// # Safety
 ///
-/// As for [`ty_dict_find`]. In addition, the caller must store the value into
-/// the returned slot before `d` is used again: until then a new entry's value
-/// is uninitialised, and the next insertion may move the entries to a fresh
-/// array.
+/// As for [`ty_dict_find`], and the caller must store the value before `d` is
+/// used again: the next insertion may move the entries to a fresh array.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_insert(d: *mut TyDict, key: i64) -> *mut u8 {
-    // SAFETY: as in `ty_dict_find`, `(*d)` is borrowed mutably only for this
-    // call, which nothing else overlaps, and `insert` gets a key word of the
-    // table's type.
+    // SAFETY: as in `ty_dict_find`, for `insert`.
     unsafe { (*d).insert(key as u64) }
 }
 
@@ -1237,9 +1161,8 @@ pub unsafe extern "C" fn ty_dict_insert(d: *mut TyDict, key: i64) -> *mut u8 {
 /// As for [`ty_dict_find`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_remove(d: *mut TyDict, key: i64) -> *mut u8 {
-    // SAFETY: as in `ty_dict_find`. `value_of` gets the entry `remove` just
-    // deleted, still below `used`: deletion clears only its hash and key, so
-    // the value stays in place until an insertion rebuilds the array.
+    // SAFETY: as in `ty_dict_find`; the entry `remove` deleted is still below
+    // `used`, its value in place (only the hash and key are cleared).
     unsafe {
         let d = &mut *d;
         match d.remove(key as u64) {
@@ -1258,8 +1181,7 @@ pub unsafe extern "C" fn ty_dict_remove(d: *mut TyDict, key: i64) -> *mut u8 {
 /// As for [`ty_dict_find`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_pop(d: *mut TyDict, key: i64) -> *mut u8 {
-    // SAFETY: as in `ty_dict_remove`; on a miss `missing` reads the same key
-    // word and never returns.
+    // SAFETY: as in `ty_dict_remove`; `missing` reads the same key word.
     unsafe {
         let d = &mut *d;
         match d.remove(key as u64) {
@@ -1274,15 +1196,13 @@ pub unsafe extern "C" fn ty_dict_pop(d: *mut TyDict, key: i64) -> *mut u8 {
 ///
 /// # Safety
 ///
-/// `d` must come from [`ty_dict_new`], called with the descriptor and value
-/// layout of the table's key and value types, and every value slot an
-/// insertion handed out must have been stored to. Nothing may mutate `d`
-/// during the call (Typhoon programs are single-threaded).
+/// `d` must come from [`ty_dict_new`] as for [`ty_dict_find`] (a class-key
+/// table is fine), with every value slot an insertion handed out stored to,
+/// and nothing may mutate `d` during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_keys(d: *const TyDict) -> *mut TyList {
-    // SAFETY: `d` is a live header (contract above), only read here. A key is
-    // the `key_size` bytes after the hash, initialised in every live entry,
-    // and the list is scanned whenever the descriptor has a pointer member.
+    // SAFETY: `d` is a live header, only read. A key is the `key_size` bytes
+    // after the hash, and the list is scanned if a key member is a pointer.
     unsafe {
         let d = &*d;
         let atomic = !KeyShape::of(d.desc).has_pointers;
@@ -1297,9 +1217,8 @@ pub unsafe extern "C" fn ty_dict_keys(d: *const TyDict) -> *mut TyList {
 /// As for [`ty_dict_keys`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_values(d: *const TyDict) -> *mut TyList {
-    // SAFETY: `d` is a live header (contract above), only read here. A value
-    // is the `val_size` bytes at `val_off`, stored by the caller of every
-    // insertion, and the list is atomic only when `ty_dict_new` was told the
+    // SAFETY: `d` is a live header, only read. A value is the stored
+    // `val_size` bytes at `val_off`, and the list is atomic only when the
     // values hold no pointer (or there are none, for a set).
     unsafe {
         let d = &*d;
@@ -1316,11 +1235,9 @@ pub unsafe extern "C" fn ty_dict_values(d: *const TyDict) -> *mut TyList {
 /// As for [`ty_dict_keys`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_items(d: *const TyDict) -> *mut TyList {
-    // SAFETY: `d` is a live header (contract above), only read here. The
-    // `pair_size` bytes after the hash are `{ key, value }`, laid out as
-    // `tuple<K, V>` and initialised apart from padding, which is copied as
-    // plain bytes; the list is atomic only when the entry array itself is,
-    // i.e. neither keys nor values hold a pointer.
+    // SAFETY: `d` is a live header, only read. The `pair_size` bytes after
+    // the hash are `{ key, value }`, and the list is atomic only when the
+    // entry array is, i.e. neither keys nor values hold a pointer.
     unsafe {
         let d = &*d;
         let atomic = d.flags & FLAG_ENTRIES_ATOMIC != 0;
@@ -1350,18 +1267,15 @@ fn class_hash(h: i64) -> u64 {
 ///
 /// # Safety
 ///
-/// `d` must come from [`ty_dict_new`] with the [`KEY_CLASS`] descriptor and
-/// the value layout of the table's value type, and nothing else may use it
-/// during the call (as for [`ty_dict_find`]). `h` and `after` may be any
-/// value: a position is masked into the index before it is read.
+/// `d` must come from [`ty_dict_new`] with the [`KEY_CLASS`] descriptor, and
+/// nothing else may use it during the call, as for [`ty_dict_find`]. `h` and
+/// `after` may be anything: a position is masked before it is read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_probe(d: *const TyDict, h: i64, after: i64) -> i64 {
-    // SAFETY: `d` is a live header (contract above), only read here. With
-    // `len > 0` a key has been inserted, so the index is non-null
-    // (allocation invariant), and every `pos` is masked into its `mask + 1`
-    // slots, whatever `after` was. A slot that is neither empty nor a
-    // tombstone references a live entry below `used` (index invariant),
-    // whose hash is initialised; an empty slot exists, so the loop ends.
+    // SAFETY: `d` is a live header, only read. `len > 0` means the index is
+    // non-null (allocation invariant) and every `pos` is masked into it; a
+    // non-empty, non-tombstone slot names a live entry below `used`, and an
+    // empty slot ends the loop (index invariant).
     unsafe {
         let d = &*d;
         if d.len == 0 {
@@ -1401,13 +1315,10 @@ pub unsafe extern "C" fn ty_dict_probe(d: *const TyDict, h: i64, after: i64) -> 
 /// reference a live entry panics instead of being read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_probe_key(d: *const TyDict, pos: i64) -> *const u8 {
-    // SAFETY: `d` is a live header (contract above), only read here. The
-    // index is read only once `pos` is checked to be one of its slots. A
-    // slot that is neither empty nor a tombstone holds `i + 1` for a live
-    // entry (index invariant), so `idx >= 1`, and `idx <= used` is checked:
-    // the entry is in bounds and its key, right after the hash, is the
-    // instance address `store_key` wrote. Every other slot panics first, and
-    // `ty_panic` gets a static message and does not return.
+    // SAFETY: `d` is a live header, only read; the index is read only at a
+    // checked `pos`. A slot past the panic check holds `i + 1` for a live
+    // entry `i < used` (index invariant), whose key is the instance address
+    // `store_key` wrote; `ty_panic` gets a static message and never returns.
     unsafe {
         let d = &*d;
         let slot = if pos >= 0 && !d.index.is_null() && pos as u64 <= d.mask {
@@ -1436,9 +1347,8 @@ pub unsafe extern "C" fn ty_dict_probe_key(d: *const TyDict, pos: i64) -> *const
 /// not reference a live entry with that hash counts as a miss.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_probe_slot(d: *mut TyDict, h: i64, pos: i64) -> *mut u8 {
-    // SAFETY: `d` is a live header (contract above), only read here;
-    // `entry_at` re-validates `pos` against the current table, so `value_of`
-    // only sees a live entry below `used`.
+    // SAFETY: `d` is a live header, only read; `entry_at` re-validates `pos`,
+    // so `value_of` only sees a live entry.
     unsafe {
         let d = &*d;
         match d.entry_at(class_hash(h), pos) {
@@ -1454,9 +1364,9 @@ pub unsafe extern "C" fn ty_dict_probe_slot(d: *mut TyDict, h: i64, pos: i64) ->
 ///
 /// # Safety
 ///
-/// As for [`ty_dict_probe_slot`]; `key` is the address of the instance being
-/// looked up, which a miss stores as the new key. As for [`ty_dict_insert`],
-/// the caller must store the value before `d` is used again.
+/// As for [`ty_dict_probe_slot`]; `key` is the looked-up instance's address,
+/// which a miss stores as the new key. As for [`ty_dict_insert`], the caller
+/// must store the value before `d` is used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_probe_insert(
     d: *mut TyDict,
@@ -1464,13 +1374,10 @@ pub unsafe extern "C" fn ty_dict_probe_insert(
     h: i64,
     pos: i64,
 ) -> *mut u8 {
-    // SAFETY: nothing else uses `d` during the call (contract above), so
-    // `&mut *d` is the only reference to it. A hit is re-validated by
-    // `entry_at`. Otherwise the index is created if missing (a table without
-    // one has no entries, so 8 slots suit `rebuild`), and `empty_slot` re-finds
-    // the empty slot ending `h`'s probe sequence in the current index, which
-    // is what `insert_at` needs; `class_hash` is never 0, and `key` is an
-    // instance address, the class key word `store_key` stores.
+    // SAFETY: `&mut *d` is the header's only reference (contract above). A
+    // hit is re-validated by `entry_at`; otherwise the index is created if
+    // missing (no entries yet, so 8 slots suit `rebuild`) and `empty_slot`
+    // re-finds the empty slot `insert_at` needs, for a nonzero `class_hash`.
     unsafe {
         let d = &mut *d;
         let h = class_hash(h);
@@ -1496,11 +1403,9 @@ pub unsafe extern "C" fn ty_dict_probe_insert(
 /// As for [`ty_dict_probe_slot`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_probe_remove(d: *mut TyDict, h: i64, pos: i64) -> *mut u8 {
-    // SAFETY: nothing else uses `d` during the call (contract above), so
-    // `&mut *d` is the only reference to it. `entry_at` checked that slot
-    // `pos` references the live entry `entry` with hash `h`, exactly what
-    // `delete_at` requires; the deleted entry's value stays in place, below
-    // `used`, for `value_of`.
+    // SAFETY: `&mut *d` is the header's only reference (contract above), and
+    // `entry_at` checked that slot `pos` names the live `entry`, as
+    // `delete_at` requires; its value stays in place for `value_of`.
     unsafe {
         let d = &mut *d;
         match d.entry_at(class_hash(h), pos) {
@@ -1524,8 +1429,7 @@ pub unsafe extern "C" fn ty_dict_key_missing(repr: *const u8) -> ! {
     let mut msg = b"key not found: ".to_vec();
     // SAFETY: `repr` points at a well-formed string (caller).
     msg.extend_from_slice(unsafe { str_bytes(repr) });
-    // SAFETY: `msg`'s `len` bytes are initialised and stay alive for the call,
-    // which never returns.
+    // SAFETY: `msg`'s bytes are initialised and outlive the call.
     unsafe { ty_panic(msg.as_ptr(), msg.len()) }
 }
 
@@ -1540,8 +1444,7 @@ pub unsafe extern "C" fn ty_dict_key_missing(repr: *const u8) -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn ty_key_buf() -> *mut u8 {
     // `&raw mut` takes the address without creating a reference, so no
-    // `&KeyBuf` or `&mut KeyBuf` ever exists and the static is never
-    // accessed here; see `KEY_BUF` for how the buffer is used.
+    // `&KeyBuf` or `&mut KeyBuf` ever exists; see `KEY_BUF`.
     (&raw mut KEY_BUF) as *mut u8
 }
 
@@ -1550,14 +1453,13 @@ pub extern "C" fn ty_key_buf() -> *mut u8 {
 struct KeyBuf([u8; MAX_KEY_FIELDS * 8]);
 
 // Only generated wasm code writes this buffer, and only the `ty_dict_*` call
-// it makes next reads it, through the key word: Rust code never names
-// `KEY_BUF` except to take its address. One static buffer is sound because a
-// Typhoon program is single-threaded and the use is not reentrant: the
-// members are evaluated into locals before they are stored, nothing runs
-// between the stores and the call, and that call runs no user code and keeps
-// no pointer into the buffer (an insertion copies the key into the table).
-// It also means every tuple key word on wasm is the same address, which is
-// why the lookup cache never serves a `FAST_GENERIC` table.
+// it makes next reads it, through the key word; Rust code only takes its
+// address. One static buffer is sound because a Typhoon program is
+// single-threaded and the use is not reentrant: the members are evaluated
+// into locals before they are stored, nothing runs between the stores and
+// the call, and that call runs no user code and keeps no pointer into the
+// buffer (an insertion copies the key). As every tuple key word on wasm is
+// this one address, the lookup cache never serves a `FAST_GENERIC` table.
 static mut KEY_BUF: KeyBuf = KeyBuf([0; MAX_KEY_FIELDS * 8]);
 
 #[cfg(test)]
