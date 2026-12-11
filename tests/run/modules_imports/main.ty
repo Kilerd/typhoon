@@ -1,0 +1,17 @@
+# Importing modules and items (RFC-0005 3.1): `import a.b` binds `b`, `as`
+# renames, and a path whose module file is missing names an item of the
+# module one segment up.
+# milestone: M3
+# expect: Circle(r=2.0) 15.71
+# expect: 31.42
+
+import geo
+import geo.shapes as sh
+import geo.shapes.Circle
+import geo.shapes.total_area as sum_area
+
+fn main() {
+    let cs = [Circle(r=1.0), sh.Circle(r=2.0)]
+    print(cs[1], f"{sum_area(cs):.2f}")
+    print(f"{geo.scale(sh.total_area(cs), 2.0):.2f}")
+}

@@ -46,7 +46,7 @@ impl Checker<'_> {
                 Some(self.check_type_call(callee, args, expected, expr.span))
             }
             ast::ExprKind::AssocCall(call) => Some(self.check_assoc_call(
-                &call.target,
+                call.target.last(),
                 Some(&call.type_args),
                 &call.method,
                 &call.args,
@@ -62,9 +62,9 @@ impl Checker<'_> {
     /// no local variable of that name hides it.
     fn is_type_call(&self, callee: &ast::Expr) -> bool {
         match &callee.kind {
-            ast::ExprKind::Name(name) => name.as_str() == "Self" && self.names_type("Self"),
+            ast::ExprKind::Name(name) => name.as_str() == "Self" && self.names_type(name),
             ast::ExprKind::Attribute { base, .. } => match &base.kind {
-                ast::ExprKind::Name(name) => self.names_type(name.as_str()),
+                ast::ExprKind::Name(name) => self.names_type(name),
                 _ => false,
             },
             _ => false,
@@ -72,9 +72,12 @@ impl Checker<'_> {
     }
 
     /// Whether the bare name `name` in an expression stands for a type.
-    fn names_type(&self, name: &str) -> bool {
-        !self.fn_state.scope.contains(name)
-            && (name == "Self" || self.classes.contains_key(name) || self.generics.has_class(name))
+    fn names_type(&self, name: &ast::Ident) -> bool {
+        let key = self.key_of(name);
+        !self.fn_state.scope.contains(name.as_str())
+            && (name.as_str() == "Self"
+                || self.classes.contains_key(&key)
+                || self.generics.has_class(&key))
     }
 
     /// `Self(...)` or `Name.f(...)`, once [`Checker::is_type_call`] said so.
@@ -134,7 +137,7 @@ impl Checker<'_> {
         let text = name.as_str();
         let what = if text == "Self" && self.type_param("Self").is_some() {
             "`Self`".to_string()
-        } else if self.classes.contains_key(text) || self.generics.has_class(text) {
+        } else if self.classes.contains_key(&self.key_of(name)) || self.has_template(name) {
             format!("struct `{text}`")
         } else {
             return None;
@@ -167,7 +170,7 @@ impl Checker<'_> {
             }
             return self.self_target(target);
         }
-        if let Some(class) = self.classes.get(text).map(|c| c.id) {
+        if let Some(class) = self.classes.get(&self.key_of(target)).map(|c| c.id) {
             if let Some(span) = written {
                 self.error(
                     Diagnostic::error(format!(
@@ -180,7 +183,7 @@ impl Checker<'_> {
             }
             return Target::Struct(class);
         }
-        if self.generics.has_class(text) {
+        if self.has_template(target) {
             let Some(written_args) = type_args else {
                 return Target::Template;
             };
@@ -192,7 +195,7 @@ impl Checker<'_> {
                 _ => Target::Error,
             };
         }
-        if !self.poisoned.contains(text) {
+        if !self.poisoned.contains(&self.key_of(target)) {
             // Only `Name<T>.f()` gets here: the parser made it an associated
             // call whatever `Name` is.
             self.error(
@@ -247,7 +250,7 @@ impl Checker<'_> {
             .or_else(|| self.instantiate_method(class, method));
         match func {
             Some(func) if self.sigs[func.index()].has_receiver => {
-                let struct_name = self.types.class(class).name.clone();
+                let struct_name = self.types.struct_name(class);
                 self.method_on_type(&struct_name, method, args);
                 self.discard_call(args, span)
             }
@@ -255,7 +258,7 @@ impl Checker<'_> {
             // It exists but could not be instantiated; that was reported.
             None if self.is_generic_method(class, method.as_str()) => self.discard_call(args, span),
             None => {
-                let struct_name = self.types.class(class).name.clone();
+                let struct_name = self.types.struct_name(class);
                 let is_field = self.types.field_index(class, method.as_str()).is_some();
                 self.no_assoc_fn(&struct_name, method, is_field);
                 self.discard_call(args, span)
@@ -274,14 +277,15 @@ impl Checker<'_> {
         expected: Option<TypeId>,
         span: Span,
     ) -> hir::Expr {
-        let name = target.as_str();
+        let key = self.key_of(target);
+        let name = key.as_str();
         let Some(found) = self.template_assoc_fn(name, method, args) else {
             return self.discard_call(args, span);
         };
         // `Self` is `Name<A1, ..., An>` in the `impl` block's own names.
         let self_ty = ast::TypeExpr::new(
             ast::TypeExprKind::Named {
-                name: target.clone(),
+                name: target.clone().into(),
                 args: found.params.iter().map(param_type).collect(),
             },
             target.span,
@@ -403,7 +407,7 @@ impl Checker<'_> {
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
-        let struct_name = self.types.class(class).name.clone();
+        let struct_name = self.types.struct_name(class);
         let name = method.as_str();
         self.error(
             Diagnostic::error(format!(
@@ -456,7 +460,7 @@ impl Checker<'_> {
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
-        let class_name = self.types.class(class).name.clone();
+        let class_name = self.types.struct_name(class);
         let fields: Vec<(String, TypeId)> = self
             .types
             .class(class)
@@ -466,7 +470,7 @@ impl Checker<'_> {
             .collect();
         let defaults = self
             .classes
-            .get(&class_name)
+            .get(&self.types.struct_key(class))
             .map(|c| c.defaults.clone())
             .unwrap_or_default();
 
@@ -574,7 +578,7 @@ impl Checker<'_> {
 fn param_type(param: &ast::GenericParam) -> ast::TypeExpr {
     ast::TypeExpr::new(
         ast::TypeExprKind::Named {
-            name: param.name.clone(),
+            name: param.name.clone().into(),
             args: Vec::new(),
         },
         param.name.span,
@@ -584,7 +588,7 @@ fn param_type(param: &ast::GenericParam) -> ast::TypeExpr {
 /// `ty` with every `Self` replaced by `with`.
 fn replace_self(ty: &ast::TypeExpr, with: &ast::TypeExpr) -> ast::TypeExpr {
     let kind = match &ty.kind {
-        ast::TypeExprKind::Named { name, args } if name.as_str() == "Self" && args.is_empty() => {
+        ast::TypeExprKind::Named { name, args } if name.is("Self") && args.is_empty() => {
             with.kind.clone()
         }
         ast::TypeExprKind::Named { name, args } => ast::TypeExprKind::Named {

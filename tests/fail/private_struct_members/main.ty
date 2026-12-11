@@ -1,0 +1,37 @@
+# A template of another module uses a struct of this module only as far as
+# that module can see it (RFC-0005 4.3 #6, 4.4 #2): the fields of a private
+# struct are private to this module, and so are its `pub` methods, while
+# the methods of a `pub` trait it implements stay callable.
+# milestone: M3
+# errors: 3
+# error: field `n` of `Secret` is private to module `main`
+# error: field `m` of `Secret` is private to module `main`
+# error: method `peek` of `Secret` is private to module `main`
+# error: make `Secret` pub; every field of a `pub struct` is public
+
+import util
+import util.Named
+
+struct Secret {
+    n: int
+    m: int
+}
+
+impl Secret {
+    pub fn peek(self) -> int {
+        return self.n
+    }
+}
+
+impl Named for Secret {
+    fn name(self) -> str {
+        return "secret"
+    }
+}
+
+fn main() {
+    let s = Secret(n=1, m=1)
+    print(util.read(s))
+    util.write(s)
+    print(util.call(s), util.named(s))
+}

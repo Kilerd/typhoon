@@ -1,0 +1,7 @@
+pub fn show<T>(x: T) -> str {
+    return x.secret()
+}
+
+pub fn count<T>(x: T) -> int {
+    return helper()
+}

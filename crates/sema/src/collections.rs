@@ -308,11 +308,12 @@ impl Checker<'_> {
         let ast::ExprKind::Name(name) = &callee.kind else {
             return None;
         };
+        let key = self.key_of(name);
         let name = name.as_str();
         let builtin = matches!(name, "set" | "dict")
             && !self.fn_state.scope.contains(name)
-            && !self.fn_index.contains_key(name)
-            && !self.classes.contains_key(name);
+            && !self.fn_index.contains_key(&key)
+            && !self.classes.contains_key(&key);
         builtin.then_some(name)
     }
 

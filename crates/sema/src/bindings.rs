@@ -606,7 +606,7 @@ impl Checker<'_> {
     /// constant, or a variable that was never declared (RFC-0003 §4.6 #1).
     fn reject_unbound_target(&mut self, name: &ast::Ident, span: Span) {
         let text = name.as_str();
-        if self.consts.contains_key(text) {
+        if self.consts.contains_key(&self.key_of(name)) {
             self.error(
                 Diagnostic::error(format!("cannot assign to the constant `{text}`"))
                     .with_label(span, "constants are immutable")

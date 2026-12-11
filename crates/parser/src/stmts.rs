@@ -150,9 +150,25 @@ impl Parser<'_> {
             {
                 self.reject_retired_class()
             }
-            TokenKind::Import
-            | TokenKind::From
-            | TokenKind::Try
+            TokenKind::Import => {
+                let span = self.span();
+                self.report(
+                    Diagnostic::error("imports are only allowed at the top of a module")
+                        .with_label(span, "an `import` inside a function")
+                        .with_help("move the `import` to the top of the file"),
+                );
+                self.sync_to_newline();
+                None
+            }
+            TokenKind::From => {
+                self.reject_from();
+                None
+            }
+            TokenKind::Pub => {
+                self.reject_pub_in_body();
+                self.parse_stmt()
+            }
+            TokenKind::Try
             | TokenKind::Except
             | TokenKind::Finally
             | TokenKind::Raise
@@ -704,9 +720,6 @@ impl Parser<'_> {
         let note = match self.kind() {
             TokenKind::Match | TokenKind::Case => {
                 "pattern matching is an open question, see DESIGN.md section 9"
-            }
-            TokenKind::Import | TokenKind::From => {
-                "modules are planned for milestone M4, see DESIGN.md section 3.10"
             }
             _ => "typhoon handles recoverable errors with `Result<T, E>` and `?`, see RFC-0004",
         };

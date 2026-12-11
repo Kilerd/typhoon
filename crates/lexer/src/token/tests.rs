@@ -3,10 +3,10 @@ use super::*;
 #[test]
 fn keywords_round_trip() {
     for text in [
-        "fn", "struct", "impl", "trait", "let", "mut", "const", "if", "elif", "else", "while",
-        "for", "in", "not", "and", "or", "return", "break", "continue", "pass", "True", "False",
-        "None", "Ok", "Err", "is", "import", "from", "try", "except", "finally", "raise", "match",
-        "case", "as",
+        "fn", "struct", "impl", "trait", "let", "mut", "const", "pub", "if", "elif", "else",
+        "while", "for", "in", "not", "and", "or", "return", "break", "continue", "pass", "True",
+        "False", "None", "Ok", "Err", "is", "import", "from", "try", "except", "finally", "raise",
+        "match", "case", "as",
     ] {
         let kind = TokenKind::keyword(text).unwrap_or_else(|| panic!("`{text}` is not a keyword"));
         assert!(kind.is_keyword(), "`{text}` should be a keyword");

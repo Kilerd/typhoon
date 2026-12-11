@@ -1,0 +1,11 @@
+# Imports must not form a cycle (RFC-0005 3.5, 4.2 #6).
+# milestone: M3
+# error: import cycle: main -> a -> b -> a
+# error: move the declarations that both modules need into a third module
+# errors: 1
+
+import a
+
+fn main() {
+    print(a.ping())
+}

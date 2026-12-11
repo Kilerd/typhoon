@@ -13,4 +13,5 @@ typhoon-diag = { path = "../diag" }
 
 [dev-dependencies]
 insta = "1.48.0"
+typhoon-loader = { path = "../loader" }
 typhoon-parser = { path = "../parser" }

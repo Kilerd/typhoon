@@ -1,0 +1,41 @@
+# Implementing traits across modules (RFC-0005 3.4): a local trait for a
+# foreign struct, a foreign trait for a local struct, and a trait default
+# that calls a private helper of the trait's own module.
+# milestone: M3
+# expect: small shape of area 3.14 6.28
+# expect: large shape of area 16.00 4.0
+
+import geo.Circle
+import geo.Shape
+
+trait Perimeter {
+    fn perimeter(self) -> float
+}
+
+impl Perimeter for Circle {
+    fn perimeter(self) -> float {
+        return 2.0 * 3.14159 * self.r
+    }
+}
+
+struct Square { side: float }
+
+impl Shape for Square {
+    fn area(self) -> float {
+        return self.side * self.side
+    }
+}
+
+fn largest<T: Shape>(xs: list<T>) -> float {
+    let mut best = 0.0
+    for x in xs {
+        best = max(best, x.area())
+    }
+    return best
+}
+
+fn main() {
+    let c = Circle(r=1.0)
+    print(c.describe(), f"{c.perimeter():.2f}")
+    print(Square(side=4.0).describe(), largest([Square(side=1.0), Square(side=2.0)]))
+}

@@ -1,0 +1,19 @@
+# The flat member namespace of a struct spans every module (RFC-0005
+# 4.5 #4): a trait impl here conflicts with a private method there.
+# milestone: M3
+# error: `geo.Circle` has two members named `describe`
+# errors: 1
+
+import geo.Circle
+
+trait Describe {
+    fn describe(self) -> str
+}
+
+impl Describe for Circle {
+    fn describe(self) -> str {
+        return "a circle"
+    }
+}
+
+fn main() {}

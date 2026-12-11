@@ -18,7 +18,7 @@ fn name_expr(name: &str) -> Expr {
 fn ty(name: &str) -> TypeExpr {
     TypeExpr::new(
         TypeExprKind::Named {
-            name: ident(name),
+            name: ident(name).into(),
             args: vec![],
         },
         sp(0, 3),
@@ -34,6 +34,7 @@ fn body() -> Block {
 
 fn fn_decl(name: &str, params: Vec<Param>) -> FnDecl {
     FnDecl {
+        is_pub: false,
         name: ident(name),
         generics: vec![],
         params,
@@ -70,6 +71,7 @@ fn item_span_and_name() {
 
     let c = Item::Struct(StructDecl {
         derives: vec![],
+        is_pub: false,
         name: ident("Point"),
         generics: vec![],
         fields: vec![],
@@ -81,7 +83,7 @@ fn item_span_and_name() {
     let i = Item::Impl(ImplDecl {
         generics: vec![],
         trait_name: None,
-        target_name: Ident::new("Point", sp(26, 31)),
+        target_name: Ident::new("Point", sp(26, 31)).into(),
         target_args: vec![],
         methods: vec![],
         span: sp(21, 34),
@@ -90,6 +92,7 @@ fn item_span_and_name() {
     assert_eq!(i.span(), sp(21, 34));
 
     let k = Item::Const(ConstDecl {
+        is_pub: false,
         name: ident("PI"),
         ty: ty("float"),
         value: Expr::new(ExprKind::Float(3.0), sp(0, 3)),
@@ -104,7 +107,7 @@ fn impl_header_span_reaches_the_target() {
     let mut decl = ImplDecl {
         generics: vec![],
         trait_name: None,
-        target_name: Ident::new("Stack", sp(8, 13)),
+        target_name: Ident::new("Stack", sp(8, 13)).into(),
         target_args: vec![],
         methods: vec![],
         span: sp(0, 30),
@@ -112,7 +115,7 @@ fn impl_header_span_reaches_the_target() {
     assert_eq!(decl.header_span(), sp(0, 13));
     decl.target_args.push(TypeExpr::new(
         TypeExprKind::Named {
-            name: Ident::new("T", sp(14, 15)),
+            name: Ident::new("T", sp(14, 15)).into(),
             args: vec![],
         },
         sp(14, 15),
@@ -191,4 +194,48 @@ fn nodes_are_clone_and_eq() {
     let mut c = a.clone();
     c.name = ident("other");
     assert_ne!(a, c);
+}
+
+#[test]
+fn a_path_spans_and_prints_its_segments() {
+    let path = Path::new(vec![
+        Ident::new("geo", sp(0, 3)),
+        Ident::new("shapes", sp(4, 10)),
+        Ident::new("Circle", sp(11, 17)),
+    ]);
+    assert_eq!(path.text(), "geo.shapes.Circle");
+    assert_eq!(path.to_string(), "geo.shapes.Circle");
+    assert_eq!(path.first().as_str(), "geo");
+    assert_eq!(path.last().as_str(), "Circle");
+    assert_eq!(path.span(), sp(0, 17));
+    assert_eq!(path.as_ident(), None);
+
+    let single = Path::from(ident("Point"));
+    assert_eq!(single.as_ident(), Some(&ident("Point")));
+    assert_eq!(single.text(), "Point");
+    assert_eq!(single.span(), ident("Point").span);
+}
+
+#[test]
+#[should_panic(expected = "a path has at least one segment")]
+fn an_empty_path_is_rejected() {
+    let _ = Path::new(Vec::new());
+}
+
+#[test]
+fn an_import_binds_its_alias_or_its_last_segment() {
+    let path = Path::new(vec![
+        Ident::new("geo", sp(7, 10)),
+        Ident::new("shapes", sp(11, 17)),
+    ]);
+    let mut import = ImportDecl {
+        path,
+        alias: None,
+        kind: ImportKind::default(),
+        span: sp(0, 17),
+    };
+    assert_eq!(import.kind, ImportKind::Unresolved);
+    assert_eq!(import.binding().as_str(), "shapes");
+    import.alias = Some(Ident::new("sh", sp(21, 23)));
+    assert_eq!(import.binding().as_str(), "sh");
 }

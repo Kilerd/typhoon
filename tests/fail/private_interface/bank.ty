@@ -1,0 +1,15 @@
+pub const MIN: int = 10
+
+struct Audit { count: int }
+
+trait Secret {
+    fn s(self) -> int
+}
+
+pub fn last_audit() -> Audit {
+    return Audit(count=0)
+}
+
+pub fn pick<T: Secret>(x: T) -> int {
+    return x.s()
+}

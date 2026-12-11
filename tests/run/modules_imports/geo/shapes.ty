@@ -1,0 +1,20 @@
+pub trait Shape {
+    fn area(self) -> float
+}
+
+@derive(Repr)
+pub struct Circle { r: float }
+
+impl Shape for Circle {
+    fn area(self) -> float {
+        return 3.14159 * self.r * self.r
+    }
+}
+
+pub fn total_area<T: Shape>(xs: list<T>) -> float {
+    let mut total = 0.0
+    for item in xs {
+        total = total + item.area()
+    }
+    return total
+}

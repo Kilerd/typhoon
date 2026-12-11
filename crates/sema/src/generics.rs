@@ -38,6 +38,7 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::{Checker, ConstValue, FnSig, ParamSig, StructEntry};
 use crate::hir;
 use crate::structs::{Method, StructDef};
+use crate::symbols::symbol_safe;
 use crate::types::{FieldInfo, StructId, Type, TypeId};
 
 /// How deep a chain of instantiations may get before it is treated as
@@ -257,7 +258,7 @@ impl Checker<'_> {
     /// names, before any type is resolved.
     pub(crate) fn collect_generic_class(&mut self, def: &StructDef) {
         let decl = &def.decl;
-        let name = decl.name.as_str();
+        let name = &self.decl_key(&decl.name);
         if self.duplicate_name(name, decl.name.span) {
             self.poisoned.insert(name.to_string());
             return;
@@ -277,7 +278,7 @@ impl Checker<'_> {
 
     /// Registers a generic free function and validates its signature.
     pub(crate) fn collect_generic_fn(&mut self, decl: &ast::FnDecl) {
-        let name = decl.name.as_str();
+        let name = &self.decl_key(&decl.name);
         if decl.is_method() {
             self.self_outside_impl(decl);
             return;
@@ -306,7 +307,7 @@ impl Checker<'_> {
             class: None,
             outer: Vec::new(),
             name: name.to_string(),
-            symbol: crate::mangle(name),
+            symbol: crate::mangle(&crate::symbols::symbol_of_key(name)),
             poisoned: self.generics.errors != before,
             instances: HashMap::new(),
         });
@@ -546,7 +547,8 @@ impl Checker<'_> {
         args: &[TypeId],
         span: Span,
     ) -> TypeId {
-        let Some(template) = self.generics.classes.get(name.as_str()) else {
+        let key = self.key_of(name);
+        let Some(template) = self.generics.classes.get(&key) else {
             return TypeId::ERROR;
         };
         if template.poisoned {
@@ -576,7 +578,7 @@ impl Checker<'_> {
             );
             return TypeId::ERROR;
         }
-        self.instantiate_class(name.as_str(), args.to_vec(), span)
+        self.instantiate_class(&key, args.to_vec(), span)
     }
 
     // -- instantiation ----------------------------------------------------------
@@ -620,7 +622,9 @@ impl Checker<'_> {
 
         // Register the instance before resolving its fields, so that a
         // self-referential field (`next: Node<T> | None`) finds it.
-        let (id, ty) = self.types.declare_class(&what);
+        let (id, ty) = self
+            .types
+            .declare_struct(self.instance_path(template, &args));
         self.generics.count += 1;
         if let Some(entry) = self.generics.classes.get_mut(template) {
             entry.instances.insert(args.clone(), id);
@@ -647,7 +651,7 @@ impl Checker<'_> {
         // source name can ever look it up; the constructor finds its field
         // defaults here.
         self.classes.insert(
-            what,
+            self.types.struct_key(id),
             StructEntry {
                 id,
                 ty,
@@ -678,8 +682,8 @@ impl Checker<'_> {
         let (what, symbol) = if decl.generics.is_empty() {
             (name, symbol)
         } else {
-            let list = self.type_list(&args);
-            (format!("{name}<{list}>"), format!("{symbol}<{list}>"))
+            let (list, symbols) = (self.type_list(&args), self.symbol_list(&args));
+            (format!("{name}<{list}>"), format!("{symbol}<{symbols}>"))
         };
         if !self.check_type_args(&what, &args, at) {
             return None;
@@ -905,8 +909,7 @@ impl Checker<'_> {
         match &callee.kind {
             ast::ExprKind::Name(name) => {
                 !self.fn_state.scope.contains(name.as_str())
-                    && (self.generics.has_fn(name.as_str())
-                        || self.generics.has_class(name.as_str()))
+                    && (self.generics.has_fn(&self.key_of(name)) || self.has_template(name))
             }
             _ => false,
         }
@@ -946,22 +949,22 @@ impl Checker<'_> {
                 return self.error_expr(span);
             }
         };
-        let text = name.as_str();
+        let (text, key) = (name.as_str(), self.key_of(name));
         if !self.fn_state.scope.contains(text) {
-            if self.generics.has_class(text) {
+            if self.generics.has_class(&key) {
                 return self.check_generic_construct(name, type_args, args, expected, span);
             }
-            if let Some(index) = self.generics.fns.get(text).copied() {
+            if let Some(index) = self.generics.fns.get(&key).copied() {
                 return self.check_generic_fn_call(index, name, type_args, args, expected, span);
             }
         }
         // Explicit type arguments on something that is not generic.
         self.check_args_plain(args);
         let known = self.fn_state.scope.contains(text)
-            || self.classes.contains_key(text)
-            || self.fn_index.contains_key(text)
+            || self.classes.contains_key(&key)
+            || self.fn_index.contains_key(&key)
             || crate::exprs::is_builtin(text);
-        if self.poisoned.contains(text) {
+        if self.poisoned.contains(&key) {
             return self.error_expr(span);
         }
         if !known {
@@ -1064,7 +1067,8 @@ impl Checker<'_> {
         expected: Option<TypeId>,
         span: Span,
     ) -> hir::Expr {
-        let template = &self.generics.classes[name.as_str()];
+        let key = self.key_of(name);
+        let template = &self.generics.classes[&key];
         let decl = Rc::clone(&template.decl);
         if template.poisoned {
             self.check_args_plain(args);
@@ -1088,10 +1092,10 @@ impl Checker<'_> {
                     return self.error_expr(span);
                 }
             },
-            None => expected.and_then(|ty| self.instance_args_of(name.as_str(), ty)),
+            None => expected.and_then(|ty| self.instance_args_of(&key, ty)),
         };
         if let Some(targs) = direct {
-            let ty = self.instantiate_class(name.as_str(), targs, span);
+            let ty = self.instantiate_class(&key, targs, span);
             return match self.types.get(ty) {
                 Type::Struct(class) => self.check_construct(class, name.span, args, span),
                 _ => {
@@ -1121,17 +1125,17 @@ impl Checker<'_> {
         ) else {
             return self.error_expr(span);
         };
-        let ty = self.instantiate_class(name.as_str(), bindings, span);
+        let ty = self.instantiate_class(&key, bindings, span);
         let Type::Struct(class) = self.types.get(ty) else {
             return self.error_expr(span);
         };
-        let info = self.types.class(class);
-        let instance = info.name.clone();
+        let instance = self.types.struct_name(class);
         let defaults = self
             .classes
-            .get(&instance)
+            .get(&self.types.struct_key(class))
             .map(|c| c.defaults.clone())
             .unwrap_or_default();
+        let info = self.types.class(class);
         let params: Vec<(String, TypeId, Span, Option<ConstValue>)> = info
             .fields
             .iter()
@@ -1185,14 +1189,14 @@ impl Checker<'_> {
                 // The type parameters as the method's `impl` block names them.
                 let outer = bind(&method.params, &args);
                 let method = Rc::clone(&method.decl);
-                let class_name = self.types.class(class).name.clone();
+                let class_name = self.types.qualified_struct_name(class);
                 let index = self.generics.templates.len();
                 self.generics.templates.push(FnTemplate {
                     decl: method,
                     class: Some(class),
                     outer,
                     name: format!("{class_name}.{}", name.as_str()),
-                    symbol: crate::method_symbol(&class_name, name.as_str()),
+                    symbol: crate::method_symbol(&self.types.struct_symbol(class), name.as_str()),
                     poisoned: false,
                     instances: HashMap::new(),
                 });
@@ -1652,7 +1656,7 @@ impl Checker<'_> {
                 (inner != TypeId::UNIT).then(|| self.types.optional_of(inner))
             }
             ast::TypeExprKind::Named { name, args } => {
-                let text = name.as_str();
+                let (text, key) = (name.last().as_str(), self.key_of(name.last()));
                 if let Some(index) = generics.iter().position(|g| *g == text) {
                     return if args.is_empty() {
                         bindings[index]
@@ -1696,8 +1700,8 @@ impl Checker<'_> {
                         let err = self.subst(&args[1], generics, bindings)?;
                         Some(self.types.result_of(ok, err))
                     }
-                    _ if self.generics.has_class(text) => {
-                        let wanted = self.generics.classes[text].decl.generics.len();
+                    _ if self.generics.has_class(&key) => {
+                        let wanted = self.generics.classes[&key].decl.generics.len();
                         if args.len() != wanted {
                             return None;
                         }
@@ -1707,14 +1711,14 @@ impl Checker<'_> {
                         }
                         // Only a hint: an argument that breaks a bound is
                         // reported where the instance is really requested.
-                        let params = self.generics.classes[text].decl.generics.clone();
+                        let params = self.generics.classes[&key].decl.generics.clone();
                         if !self.bounds_hold(&params, &targs) {
                             return None;
                         }
-                        let ty = self.instantiate_class(text, targs, te.span);
+                        let ty = self.instantiate_class(&key, targs, te.span);
                         (ty != TypeId::ERROR).then_some(ty)
                     }
-                    _ if args.is_empty() => self.classes.get(text).map(|c| c.ty),
+                    _ if args.is_empty() => self.classes.get(&key).map(|c| c.ty),
                     _ => None,
                 }
             }
@@ -1737,7 +1741,7 @@ impl Checker<'_> {
         }
         match &te.kind {
             ast::TypeExprKind::Named { name, args } => {
-                let text = name.as_str();
+                let (text, key) = (name.last().as_str(), self.key_of(name.last()));
                 if let Some(index) = generics.iter().position(|g| *g == text) {
                     if args.is_empty() && bindings[index].is_none() {
                         bindings[index] = Some(ty);
@@ -1773,7 +1777,7 @@ impl Checker<'_> {
                         let Some((origin, targs)) = self.generics.origins.get(&class) else {
                             return;
                         };
-                        if origin == text && targs.len() == args.len() {
+                        if *origin == key && targs.len() == args.len() {
                             let targs = targs.clone();
                             for (arg, targ) in args.iter().zip(targs) {
                                 self.unify(arg, targ, generics, bindings);
@@ -1809,7 +1813,7 @@ impl Checker<'_> {
     /// `int, list<str>`.
     fn type_list(&self, args: &[TypeId]) -> String {
         args.iter()
-            .map(|t| self.types.name(*t))
+            .map(|t| self.types.qualified_name(*t))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -1819,7 +1823,7 @@ impl Checker<'_> {
 fn mentions(te: &ast::TypeExpr, name: &str) -> bool {
     match &te.kind {
         ast::TypeExprKind::Named { name: n, args } => {
-            n.as_str() == name || args.iter().any(|a| mentions(a, name))
+            n.is(name) || args.iter().any(|a| mentions(a, name))
         }
         ast::TypeExprKind::Union(members) => members.iter().any(|m| mentions(m, name)),
         ast::TypeExprKind::None | ast::TypeExprKind::Error => false,
@@ -1895,34 +1899,6 @@ fn shorten(name: &str) -> String {
         .count()
         .saturating_sub(head.matches('>').count());
     format!("{head}…{}", ">".repeat(open))
-}
-
-/// Turns an instance name such as `ty_user_max<list<int>>` into a symbol
-/// that is a plain LLVM identifier and a valid wasm name.
-///
-/// Every piece of type punctuation becomes a `.` escape. No identifier may
-/// contain a `.`, so the mapping is injective and an instance symbol can never
-/// collide with a non-generic one:
-///
-/// | source | symbol |
-/// |---|---|
-/// | `<` | `.L` |
-/// | `>` | `.G` |
-/// | `, ` | `.C` |
-/// | ` \| ` | `.U` |
-pub(crate) fn symbol_safe(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 8);
-    for c in name.chars() {
-        match c {
-            '<' => out.push_str(".L"),
-            '>' => out.push_str(".G"),
-            ',' => out.push_str(".C"),
-            '|' => out.push_str(".U"),
-            ' ' => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

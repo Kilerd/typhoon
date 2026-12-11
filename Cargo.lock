@@ -1375,6 +1375,7 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "typhoon-diag",
+ "typhoon-loader",
  "typhoon-parser",
  "typhoon-sema",
 ]
@@ -1385,6 +1386,7 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "typhoon-diag",
+ "typhoon-loader",
  "typhoon-parser",
  "typhoon-sema",
  "wasm-encoder 0.258.0",
@@ -1408,6 +1410,10 @@ dependencies = [
  "libtest-mimic",
  "typhoon-codegen",
  "typhoon-codegen-wasm",
+ "typhoon-diag",
+ "typhoon-loader",
+ "typhoon-parser",
+ "typhoon-sema",
  "wasmtime",
 ]
 
@@ -1417,6 +1423,15 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "typhoon-diag",
+]
+
+[[package]]
+name = "typhoon-loader"
+version = "0.1.0"
+dependencies = [
+ "typhoon-ast",
+ "typhoon-diag",
+ "typhoon-parser",
 ]
 
 [[package]]
@@ -1459,6 +1474,7 @@ dependencies = [
  "insta",
  "typhoon-ast",
  "typhoon-diag",
+ "typhoon-loader",
  "typhoon-parser",
 ]
 

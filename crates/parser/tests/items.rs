@@ -124,7 +124,7 @@ fn impl_with_methods_and_associated_functions() {
     let decl = only_impl(
         "impl Point {\n    fn origin() -> Self {\n        return Self(x=0.0, y=0.0)\n    }\n\n    fn scale(self, factor: float) {\n        self.x = self.x * factor\n    }\n}\n",
     );
-    assert_eq!(decl.target_name.name, "Point");
+    assert_eq!(decl.target_name.text(), "Point");
     assert!(decl.trait_name.is_none());
     assert!(decl.generics.is_empty() && decl.target_args.is_empty());
     assert_eq!(decl.methods.len(), 2);
@@ -188,11 +188,11 @@ fn trait_impl_for_a_generic_target() {
         "impl<T: Shape> Describe for Box<T> {\n    fn describe(self) -> str {\n        return \"box\"\n    }\n}\n",
     );
     assert_eq!(
-        decl.trait_name.as_ref().map(|t| t.as_str()),
+        decl.trait_name.as_ref().map(|t| t.text()).as_deref(),
         Some("Describe")
     );
-    assert_eq!(decl.target_name.name, "Box");
-    let bounds: Vec<&str> = decl.generics[0].bounds.iter().map(|b| b.as_str()).collect();
+    assert_eq!(decl.target_name.text(), "Box");
+    let bounds: Vec<String> = decl.generics[0].bounds.iter().map(|b| b.text()).collect();
     assert_eq!(bounds, ["Shape"]);
     assert_eq!(decl.methods.len(), 1);
 }
@@ -203,7 +203,7 @@ fn empty_struct_and_impl_bodies() {
     assert!(decl.fields.is_empty());
     let decl = only_impl("impl Printable for Label {}\n");
     assert_eq!(
-        decl.trait_name.as_ref().map(|t| t.as_str()),
+        decl.trait_name.as_ref().map(|t| t.text()).as_deref(),
         Some("Printable")
     );
     assert!(decl.methods.is_empty());
@@ -374,7 +374,7 @@ fn generic_parameters_take_bounds() {
     let module = module("fn f<T: Eq + Hash, U>(a: T, b: U) {}\n");
     match &module.items[0] {
         Item::Fn(decl) => {
-            let bounds: Vec<&str> = decl.generics[0].bounds.iter().map(|b| b.as_str()).collect();
+            let bounds: Vec<String> = decl.generics[0].bounds.iter().map(|b| b.text()).collect();
             assert_eq!(bounds, ["Eq", "Hash"]);
             assert!(decl.generics[1].bounds.is_empty());
         }

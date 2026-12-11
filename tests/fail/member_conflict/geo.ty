@@ -1,0 +1,7 @@
+pub struct Circle { r: float }
+
+impl Circle {
+    fn describe(self) -> str {
+        return "circle"
+    }
+}

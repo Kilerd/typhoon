@@ -297,3 +297,75 @@ fn version_exits_zero() {
     assert_eq!(code(&out), 0);
     assert!(stdout(&out).contains(env!("CARGO_PKG_VERSION")));
 }
+
+// -- programs of several modules (RFC-0005) --------------------------------
+
+/// Writes `files` below a fresh temporary directory, returning it.
+fn temp_program(label: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = temp_output(label);
+    let _ = std::fs::remove_dir_all(&root);
+    for (path, text) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().expect("a file has a parent")).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    root
+}
+
+#[test]
+fn every_subcommand_loads_the_modules_beside_the_entry_file() {
+    ensure_runtime_lib();
+    let root = temp_program(
+        "modules",
+        &[
+            (
+                "main.ty",
+                "import stats\n\nfn main() {\n    print(stats.average(2.0, 5.0))\n}\n",
+            ),
+            (
+                "stats.ty",
+                "pub fn average(a: float, b: float) -> float { return (a + b) / 2.0 }\n\n\
+                 fn main() { print(average(1.0, 2.0)) }\n",
+            ),
+        ],
+    );
+    let main = root.join("main.ty");
+    let main = main.to_str().expect("a UTF-8 temp path");
+    let out = typhoon(&["run", main]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "3.5\n");
+    // Any module can be the entry file; its own `main` then runs.
+    let stats = root.join("stats.ty");
+    let out = typhoon(&["run", stats.to_str().expect("a UTF-8 temp path")]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "1.5\n");
+    let out = typhoon(&["emit-ir", main]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("@ty_user_stats$average"),
+        "{}",
+        stdout(&out)
+    );
+    let out = typhoon(&["check", main]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_missing_module_is_a_compile_error() {
+    let root = temp_program(
+        "missing-module",
+        &[("main.ty", "import nope\n\nfn main() {}\n")],
+    );
+    let out = typhoon(&[
+        "check",
+        root.join("main.ty").to_str().expect("a UTF-8 temp path"),
+    ]);
+    assert_eq!(code(&out), 1);
+    assert!(
+        stderr(&out).contains("cannot find module `nope`"),
+        "{}",
+        stderr(&out)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

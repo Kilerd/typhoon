@@ -23,125 +23,17 @@
 use typhoon_diag::Span;
 
 use crate::check::{Checker, FnSig, ParamSig};
-use crate::generics::symbol_safe;
 use crate::hir;
+use crate::symbols::symbol_safe;
 use crate::traits::{Builtin, SynthJob, SynthKind};
 use crate::types::{StructId, Type, TypeId};
 
-/// FNV-1a's 64-bit offset basis and prime, the field / member hash mixer.
-const HASH_SEED: i64 = 0xcbf2_9ce4_8422_2325_u64 as i64;
-const HASH_PRIME: i64 = 0x0000_0100_0000_01b3;
+mod build;
 
-/// Small constructors for synthesized HIR.
-fn expr(kind: hir::ExprKind, ty: TypeId, span: Span) -> hir::Expr {
-    hir::Expr { kind, ty, span }
-}
-
-fn local(id: hir::LocalId, ty: TypeId, span: Span) -> hir::Expr {
-    expr(hir::ExprKind::Local(id), ty, span)
-}
-
-fn int(value: i64, span: Span) -> hir::Expr {
-    expr(hir::ExprKind::Int(value), TypeId::INT, span)
-}
-
-fn boolean(value: bool, span: Span) -> hir::Expr {
-    expr(hir::ExprKind::Bool(value), TypeId::BOOL, span)
-}
-
-fn not(value: hir::Expr) -> hir::Expr {
-    let span = value.span;
-    expr(hir::ExprKind::Not(Box::new(value)), TypeId::BOOL, span)
-}
-
-fn and(lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
-    let span = lhs.span;
-    expr(
-        hir::ExprKind::And {
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
-        },
-        TypeId::BOOL,
-        span,
-    )
-}
-
-fn or(lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
-    let span = lhs.span;
-    expr(
-        hir::ExprKind::Or {
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
-        },
-        TypeId::BOOL,
-        span,
-    )
-}
-
-fn int_cmp(op: hir::CmpOp, lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
-    let span = lhs.span;
-    expr(
-        hir::ExprKind::IntCmp {
-            op,
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
-        },
-        TypeId::BOOL,
-        span,
-    )
-}
-
-fn assign(local: hir::LocalId, value: hir::Expr) -> hir::Stmt {
-    hir::Stmt::Assign { local, value }
-}
-
-/// Adds a local to a synthesized function. The names are distinct within
-/// each function, since the native backend names its stack slots after them.
-fn push_local(locals: &mut Vec<hir::Local>, name: &str, ty: TypeId, span: Span) -> hir::LocalId {
-    locals.push(hir::Local {
-        name: name.to_string(),
-        ty,
-        span,
-        is_param: false,
-    });
-    hir::LocalId(locals.len() as u32 - 1)
-}
-
-/// `(acc ^ value) * PRIME`, wrapping.
-fn mix(acc: hir::Expr, value: hir::Expr) -> hir::Expr {
-    let span = acc.span;
-    let xored = expr(
-        hir::ExprKind::IntBin {
-            op: hir::IntOp::BitXor,
-            lhs: Box::new(acc),
-            rhs: Box::new(value),
-        },
-        TypeId::INT,
-        span,
-    );
-    expr(
-        hir::ExprKind::IntBin {
-            op: hir::IntOp::Mul,
-            lhs: Box::new(xored),
-            rhs: Box::new(int(HASH_PRIME, span)),
-        },
-        TypeId::INT,
-        span,
-    )
-}
-
-fn ret(value: hir::Expr) -> hir::Stmt {
-    hir::Stmt::Return(Some(value))
-}
-
-/// `if cond: then`.
-fn when(cond: hir::Expr, then: Vec<hir::Stmt>) -> hir::Stmt {
-    hir::Stmt::If {
-        cond,
-        then: hir::Block { stmts: then },
-        else_: None,
-    }
-}
+use build::{
+    HASH_SEED, and, assign, boolean, expr, int, int_cmp, local, member, mix, not, or, push_local,
+    ret, when,
+};
 
 impl Checker<'_> {
     // -- method lookup --------------------------------------------------------
@@ -176,6 +68,7 @@ impl Checker<'_> {
             return None;
         }
         let func = self.class_method(class, builtin.method(), at)?;
+        self.check_member(func, at);
         let class_ty = self.types.class_ty(class);
         let want_ret = match builtin {
             Builtin::Eq | Builtin::Ord => TypeId::BOOL,
@@ -435,7 +328,7 @@ impl Checker<'_> {
         span: Span,
     ) -> hir::FuncId {
         let class_ty = self.types.class_ty(class);
-        let class_name = self.types.class(class).name.clone();
+        let class_name = self.types.qualified_struct_name(class);
         let method = builtin.method();
         let mut params = vec![ParamSig {
             name: "self".to_string(),
@@ -459,7 +352,10 @@ impl Checker<'_> {
         let id = hir::FuncId(self.sigs.len() as u32);
         self.sigs.push(FnSig {
             name: format!("{class_name}.{method}"),
-            symbol: symbol_safe(&crate::method_symbol(&class_name, method)),
+            symbol: symbol_safe(&crate::method_symbol(
+                &self.types.struct_symbol(class),
+                method,
+            )),
             params,
             ret,
             name_span: span,
@@ -481,7 +377,7 @@ impl Checker<'_> {
         if let Some(func) = self.traits.synth.get(&(kind, ty)) {
             return *func;
         }
-        let name = self.types.name(ty);
+        let (name, symbol) = (self.types.qualified_name(ty), self.types.symbol_name(ty));
         let (label, params, ret) = match kind {
             SynthKind::TupleOrder(op) => {
                 let label = match op {
@@ -514,7 +410,7 @@ impl Checker<'_> {
         self.sigs.push(FnSig {
             name: display.clone(),
             // `ty_builtin_` never collides with a user symbol (`ty_user_`).
-            symbol: symbol_safe(&format!("ty_builtin_{display}")),
+            symbol: symbol_safe(&format!("ty_builtin_{label}<{symbol}>")),
             params: params
                 .into_iter()
                 .map(|(name, ty)| ParamSig {
@@ -970,9 +866,10 @@ impl Checker<'_> {
             }
             _ => {
                 // `Point(x=1, y=2)`, named after the template for an instance
-                // of a generic class, like Python's dataclasses.
+                // of a generic class, like Python's dataclasses, and never
+                // qualified by its module (RFC-0005 §4.3 #7).
                 let name = match self.generics.origins.get(&class) {
-                    Some((template, _)) => template.clone(),
+                    Some((template, _)) => crate::modules::bare(template).to_string(),
                     None => self.types.class(class).name.clone(),
                 };
                 let mut parts = Vec::with_capacity(fields.len() * 2 + 1);
@@ -997,22 +894,4 @@ impl Checker<'_> {
             }
         }
     }
-}
-
-/// Member `index` of the tuple local `tuple`.
-fn member(
-    tuple: hir::LocalId,
-    ty: TypeId,
-    index: usize,
-    member_ty: TypeId,
-    span: Span,
-) -> hir::Expr {
-    expr(
-        hir::ExprKind::TupleGet {
-            tuple: Box::new(local(tuple, ty, span)),
-            index: index as u32,
-        },
-        member_ty,
-        span,
-    )
 }

@@ -199,13 +199,13 @@ impl Checker<'_> {
             // §4.3 #5).
             return self.narrowed_read(id, read);
         }
-        if let Some(entry) = self.consts.get(name.as_str()) {
+        if let Some(entry) = self.consts.get(&self.key_of(name)) {
             return entry.value.to_expr(span);
         }
-        if self.poisoned.contains(name.as_str()) {
+        if self.poisoned.contains(&self.key_of(name)) {
             return self.error_expr(span);
         }
-        if self.fn_index.contains_key(name.as_str()) || self.generics.has_fn(name.as_str()) {
+        if self.names_fn(name) {
             self.error(
                 Diagnostic::error(format!("`{}` is a function, not a value", name.as_str()))
                     .with_label(span, "functions cannot be used as values")
@@ -1203,7 +1203,7 @@ impl Checker<'_> {
     ) -> Option<(StructId, u32)> {
         match self.types.get(obj.ty) {
             Type::Error => None,
-            Type::Struct(class) => match self.types.field_index(class, name.as_str()) {
+            Type::Struct(class) => match self.visible_field(class, name) {
                 Some(index) => Some((class, index)),
                 None => {
                     let class_name = self.types.class(class).name.clone();
@@ -1711,10 +1711,10 @@ impl Checker<'_> {
             );
             return self.error_expr(span);
         }
-        if let Some(class) = self.classes.get(name.as_str()).map(|c| c.id) {
+        if let Some(class) = self.classes.get(&self.key_of(name)).map(|c| c.id) {
             return self.check_construct(class, callee.span, args, span);
         }
-        if let Some(func) = self.fn_index.get(name.as_str()).copied() {
+        if let Some(func) = self.fn_index.get(&self.key_of(name)).copied() {
             return self.check_user_call(func, callee.span, args, span, None);
         }
         if is_builtin(name.as_str()) {
@@ -1747,14 +1747,14 @@ impl Checker<'_> {
         span: Span,
         receiver: Option<hir::Expr>,
     ) -> hir::Expr {
-        let sig_name = self.sigs[func.index()].name.clone();
-        let ret = self.sigs[func.index()].ret;
-        let mut params: Vec<(String, TypeId, Span, Option<crate::check::ConstValue>)> = self.sigs
-            [func.index()]
-        .params
-        .iter()
-        .map(|p| (p.name.clone(), p.ty, p.span, p.default.clone()))
-        .collect();
+        self.check_member(func, callee_span);
+        let sig = &self.sigs[func.index()];
+        let (sig_name, ret) = (sig.name.clone(), sig.ret);
+        let mut params: Vec<(String, TypeId, Span, Option<crate::check::ConstValue>)> = sig
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty, p.span, p.default.clone()))
+            .collect();
         if receiver.is_some() && !params.is_empty() {
             params.remove(0);
         }

@@ -36,6 +36,8 @@ Write and run Typhoon in your browser: <https://kilerd.github.io/typhoon/>.
 The real compiler runs as WebAssembly in the page: it shows diagnostics,
 tokens, AST, HIR and LLVM IR as you type, and the Run button compiles your
 program with the WebAssembly backend and executes it in a Web Worker.
+The playground compiles a single file, so `import` needs the command-line
+compiler.
 
 ## WebAssembly target
 
@@ -59,7 +61,7 @@ tracked by milestone; each one has a measurable exit criterion
 | **M1** Numeric core | lexer/parser, `fn`, `int`/`float`/`bool`, operators, `if`/`while`/`for range`, recursion, `print`, type checking | fib / nbody / mandelbrot / spectral-norm ≤ 1.0x Go | **Done** — `fib` 0.82x, `nbody` 0.68x, `mandelbrot` 0.99x and `spectral-norm` 0.81x all meet the target. `loops` sits at 1.04x and is accepted as an LLVM-vs-`gc` codegen gap rather than a defect: `clang -O2` on the identical C loop is no faster than the emitted IR |
 | **M2** Data | `struct` / `impl` (`class` before RFC-0001), `str`, `list<T>`, `tuple`, `for-in`, Boehm GC in anger | binary-trees ≤ 2.0x, fannkuch ≤ 1.0x | **Done** — `binary_trees` 1.06x (target ≤ 2.0x) and `fannkuch` 0.99x. Includes an early slice of M3's `T \| None`: a struct reference may be written `C \| None` and is narrowed by `is None` |
 | **M3** Generics & inference | Monomorphised generics, `dict`/`set`, comprehensions, `T \| None`, comparison chains, nominal traits and operator overloading | k-nucleotide ≤ 1.5x | **Done** — `k_nucleotide` 0.91x–1.07x across runs, with output byte-identical to Go's |
-| M4 Errors & modules | `Result<T, E>` + `?` ([RFC-0004](docs/rfcs/0004-error-handling.md)), `import`, C FFI | fasta / k-nucleotide ≤ 1.0x | In progress — error handling is done; `import` and C FFI are not started |
+| M4 Errors & modules | `Result<T, E>` + `?` ([RFC-0004](docs/rfcs/0004-error-handling.md)), modules and `import` ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)), C FFI | fasta / k-nucleotide ≤ 1.0x | In progress — error handling and modules are done; C FFI is not started |
 | M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter | binary-trees ≤ 1.0x | Not started |
 | M6 Concurrency | Model undecided | TBD | Not started |
 
@@ -139,6 +141,46 @@ fn main() -> Result<None, str> {
 }
 ```
 
+Modules ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)) are in place
+ahead of M4:
+
+* **One file per module**, rooted at the entry file's directory: module
+  `geo.shapes` is `geo/shapes.ty`. `import geo.shapes` binds `shapes` (or
+  the name after `as`) and items are used as `shapes.Circle`;
+  `import geo.shapes.Circle` imports one `pub` item by name. There is no
+  `from ... import`.
+* **Private by default**: top-level items and inherent methods need `pub` to
+  be used from another module; a `pub struct` exposes all of its fields.
+  Inherent `impl` blocks live in the struct's module and trait impls follow
+  Rust's orphan rule. Import cycles are compile errors.
+* Bodies resolve names where they are declared, so trait default methods and
+  generic templates never see the names of the module that uses them.
+* A program is still one `.ll` file and one `clang` run (or one wasm
+  module); items of other modules get `$`-qualified symbols
+  (`ty_user_geo$area`), and single-file programs compile exactly as before.
+
+```typhoon
+# geo.ty
+pub struct Point {
+    x: float
+    y: float
+}
+
+pub fn norm(p: Point) -> float {
+    return (p.x * p.x + p.y * p.y) ** 0.5
+}
+```
+
+```typhoon
+# main.ty — `typhoon run main.ty` loads geo.ty from the same directory
+import geo
+import geo.Point
+
+fn main() {
+    print(geo.norm(Point(x=3.0, y=4.0)))    # 5.0
+}
+```
+
 Local variables are declared explicitly
 ([RFC-0003](docs/rfcs/0003-explicit-variable-bindings.md)): `let x = v` is
 immutable and `let mut x = v` may be assigned again, every `{ ... }` block is
@@ -154,8 +196,8 @@ access and the `str` header reads. The runtime only handles the slow paths
 TBAA metadata so LLVM can keep a list's length and data pointer in registers
 across a loop that stores into its elements.
 
-Everything else (`import`, `match`, trait objects, `s[i]`) is rejected at
-compile time with a diagnostic; `try` / `except` / `finally` / `raise` stay
+Everything else (`match`, trait objects, `s[i]`, `from ... import`) is
+rejected at compile time with a diagnostic; `try` / `except` / `finally` / `raise` stay
 reserved and point at `Result` and `?`.
 
 ## Building
@@ -197,6 +239,11 @@ typhoon check   main.ty
 | `emit-ir` | Stops after codegen and prints the textual LLVM IR (`docs/DESIGN.md` §6.3) |
 | `check` | Runs the frontend only; prints diagnostics and produces no binary |
 
+The file given is the program's entry file: every module it imports is
+loaded from that file's directory (`import geo.shapes` reads
+`geo/shapes.ty`), and its `fn main()` is the entry point. Any module can be
+compiled as an entry file on its own; its own `main` then runs.
+
 Exit codes: `0` success, `1` compile or link error (diagnostics on stderr),
 `2` usage error — including an input file that cannot be read.
 
@@ -224,6 +271,12 @@ comments (`docs/DESIGN.md` §7.1). Each file becomes its own named test case.
 | `examples/*.ty` | Compile, run, exit 0 | Same as `tests/run` — so the documentation examples can never rot |
 | `tests/fail/*.ty` | Fail to compile | `# error: <substring>` — every substring must appear in the diagnostics |
 
+A case can also be a directory holding a `main.ty` (`tests/run/modules_imports/`):
+`main.ty` is the entry file and carries the directives, the other `.ty` files
+are its modules, and the case is named after the directory. The harness
+rejects layouts in which a case could silently not run, such as a directory
+without `main.ty` or a module that `main.ty` never imports.
+
 A running case may also declare `# exit: <code>` (the expected exit status,
 `0` when absent) and `# stderr: <substring>`, which is how runtime panics are
 tested: `tests/run/panic_div_zero.ty` expects exit 101 and
@@ -248,6 +301,7 @@ cargo test -p typhoon-driver --test golden -- --ignored   # run the future cases
 | `crates/lexer` | Hand-written lexer (`NEWLINE` + tokens, spans) |
 | `crates/ast` | AST data structures |
 | `crates/parser` | Hand-written recursive-descent + Pratt parser |
+| `crates/loader` | Module discovery: resolves `import` paths from the entry file, checks for cycles, and loads each module once |
 | `crates/sema` | Name resolution, type inference and checking, definite assignment; produces the typed HIR |
 | `crates/codegen` | Typed HIR → textual LLVM IR |
 | `crates/runtime` | `staticlib` runtime: `ty_alloc`, `ty_print_*`, `ty_panic`, `ty_int_parse` / `ty_float_parse`, `ty_main_error` |

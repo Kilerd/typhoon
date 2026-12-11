@@ -29,7 +29,7 @@ fn named_ty(n: &str, a: u32, args: Vec<TypeExpr>) -> TypeExpr {
         .unwrap_or(a + n.len() as u32);
     TypeExpr::new(
         TypeExprKind::Named {
-            name: ident(n, a),
+            name: ident(n, a).into(),
             args,
         },
         sp(a, end),
@@ -148,6 +148,7 @@ fn dumps_a_full_module() {
 
     // PI: float = 3.5
     items.push(Item::Const(ConstDecl {
+        is_pub: false,
         name: ident("PI", 0),
         ty: named_ty("float", 4, vec![]),
         value: Expr::new(ExprKind::Float(3.5), sp(12, 15)),
@@ -157,6 +158,7 @@ fn dumps_a_full_module() {
     // @derive(Repr) struct Stack<T> { items: list<T> = [] }
     // impl<T> Stack<T> { fn push(self, value: T = 1) { ... } }
     let push = FnDecl {
+        is_pub: false,
         name: ident("push", 100),
         generics: vec![],
         params: vec![
@@ -186,6 +188,7 @@ fn dumps_a_full_module() {
     };
     items.push(Item::Struct(StructDecl {
         derives: vec![ident("Repr", 17)],
+        is_pub: false,
         name: ident("Stack", 22),
         generics: vec![GenericParam {
             name: ident("T", 28),
@@ -203,11 +206,11 @@ fn dumps_a_full_module() {
     items.push(Item::Impl(ImplDecl {
         generics: vec![GenericParam {
             name: ident("T", 63),
-            bounds: vec![ident("Eq", 66)],
+            bounds: vec![ident("Eq", 66).into()],
             span: sp(63, 68),
         }],
-        trait_name: Some(ident("Pushable", 70)),
-        target_name: ident("Stack", 83),
+        trait_name: Some(ident("Pushable", 70).into()),
+        target_name: ident("Stack", 83).into(),
         target_args: vec![named_ty("T", 89, vec![])],
         methods: vec![push],
         span: sp(58, 134),
@@ -393,7 +396,7 @@ fn dumps_a_full_module() {
         Stmt {
             kind: StmtKind::Expr(Expr::new(
                 ExprKind::AssocCall(Box::new(AssocCall {
-                    target: ident("Stack", 375),
+                    target: ident("Stack", 375).into(),
                     type_args: vec![named_ty("int", 381, vec![])],
                     method: ident("empty", 386),
                     args: vec![Arg {
@@ -408,6 +411,7 @@ fn dumps_a_full_module() {
         },
     ];
     items.push(Item::Fn(FnDecl {
+        is_pub: false,
         name: ident("main", 143),
         generics: vec![],
         params: vec![],
@@ -420,6 +424,7 @@ fn dumps_a_full_module() {
     }));
 
     let module = Module {
+        imports: vec![],
         items,
         span: sp(0, 394),
     };
@@ -440,8 +445,44 @@ fn dumps_a_statement_on_its_own() {
 #[test]
 fn dump_has_no_trailing_newline() {
     let module = Module {
+        imports: vec![],
         items: vec![],
         span: sp(0, 0),
     };
     assert_eq!(dump(&module), "Module @0..0");
+}
+
+#[test]
+fn dumps_imports_and_pub_items() {
+    let import = |segments: &[(&str, u32)], alias: Option<(&str, u32)>, span: Span| ImportDecl {
+        path: Path::new(segments.iter().map(|(n, a)| ident(n, *a)).collect()),
+        alias: alias.map(|(n, a)| ident(n, a)),
+        kind: ImportKind::Unresolved,
+        span,
+    };
+    let module = Module {
+        imports: vec![
+            import(&[("geo", 7)], None, sp(0, 10)),
+            import(&[("geo", 18), ("shapes", 22)], Some(("sh", 32)), sp(11, 34)),
+        ],
+        items: vec![Item::Const(ConstDecl {
+            is_pub: true,
+            name: ident("PI", 46),
+            ty: TypeExpr::new(
+                TypeExprKind::Named {
+                    name: Path::new(vec![ident("geo", 50), ident("Unit", 54)]),
+                    args: vec![],
+                },
+                sp(50, 58),
+            ),
+            value: int(3, 61),
+            span: sp(35, 62),
+        })],
+        span: sp(0, 62),
+    };
+    assert_eq!(
+        dump(&module),
+        "Module @0..62\n  ImportDecl `geo` @0..10\n  ImportDecl `geo.shapes` as `sh` @11..34\n  \
+         pub ConstDecl `PI` @35..62\n    type Named `geo.Unit` @50..58\n    value Int 3 @61..62"
+    );
 }

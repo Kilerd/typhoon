@@ -1,0 +1,22 @@
+# Private by default (RFC-0005 4.4 #1, #2): constants, functions, methods,
+# associated functions, and the methods of a private trait.
+# milestone: M3
+# error: constant `FEE` is private to module `bank`
+# error: method `audit` of `bank.Account` is private
+# error: associated function `blank` of `bank.Account` is private
+# error: function `main` is private to module `stats`
+# error: method `secret` comes from the private trait `bank.Hidden`
+# errors: 5
+
+import bank
+import bank.Account
+import stats
+
+fn main() {
+    let a = Account.open("ada")
+    print(bank.FEE)
+    print(a.audit())
+    let b = Account.blank()
+    stats.main()
+    print(a.secret(), b.balance)
+}

@@ -2,7 +2,7 @@
 //! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001, RFC-0003).
 
 use typhoon_ast::{
-    Block, ConstDecl, Field, FnDecl, Ident, ImplDecl, Item, Param, StructDecl, TraitDecl,
+    Block, ConstDecl, Field, FnDecl, Ident, ImplDecl, Item, Param, Path, StructDecl, TraitDecl,
     TraitMethod, TypeExpr, TypeExprKind,
 };
 use typhoon_diag::{Diagnostic, Span};
@@ -38,6 +38,7 @@ impl Parser<'_> {
                 None
             }
             TokenKind::At => self.parse_attributed_item(),
+            TokenKind::Pub => self.parse_pub_item(),
             TokenKind::Ident(name) if name == "def" => {
                 let span = self.span();
                 self.report(
@@ -83,9 +84,18 @@ impl Parser<'_> {
                 );
                 self.parse_const_decl(span).map(Item::Const)
             }
-            TokenKind::Import
-            | TokenKind::From
-            | TokenKind::Try
+            // An `import` after `pub @derive(...)`, or `from`: the module
+            // loop handles both at the start of a declaration.
+            TokenKind::Import | TokenKind::From => {
+                let span = self.span();
+                self.report(
+                    Diagnostic::error("expected a declaration after the attribute")
+                        .with_label(span, "an attribute applies to a `struct`"),
+                );
+                self.sync_to_item();
+                None
+            }
+            TokenKind::Try
             | TokenKind::Except
             | TokenKind::Finally
             | TokenKind::Raise
@@ -138,6 +148,7 @@ impl Parser<'_> {
         }
         let span = start.merge(body.span);
         Some(FnDecl {
+            is_pub: false,
             name,
             generics,
             params,
@@ -227,7 +238,7 @@ impl Parser<'_> {
 
     /// `NAME: T = value` at the top level, after `const` (or where `const`
     /// is missing); `start` is where the declaration began.
-    fn parse_const_decl(&mut self, start: Span) -> Option<ConstDecl> {
+    pub(crate) fn parse_const_decl(&mut self, start: Span) -> Option<ConstDecl> {
         let name = self.expect_ident("a constant name")?;
         self.expect(&TokenKind::Colon, "`:` after the constant name");
         self.skip_newlines();
@@ -241,6 +252,7 @@ impl Parser<'_> {
         let span = self.span_from(start);
         self.expect_stmt_end("a constant declaration");
         Some(ConstDecl {
+            is_pub: false,
             name,
             ty,
             value,
@@ -271,10 +283,18 @@ impl Parser<'_> {
             }
             self.skip_newlines();
         }
+        // RFC-0005 §4.1: `@derive(...)` comes before `pub`.
+        let is_pub = self.at(&TokenKind::Pub) && matches!(self.kind_at(1), TokenKind::Struct);
+        if is_pub {
+            self.bump(); // `pub`
+        }
         if self.at(&TokenKind::Struct) {
             return self
                 .parse_struct_decl(derives, Some(start))
-                .map(Item::Struct);
+                .map(|mut decl| {
+                    decl.is_pub = is_pub;
+                    Item::Struct(decl)
+                });
         }
         if let Some(first) = first {
             let span = self.error_span();
@@ -378,6 +398,7 @@ impl Parser<'_> {
         if !self.expect_lbrace("the struct header", true) {
             return Some(StructDecl {
                 derives,
+                is_pub: false,
                 name,
                 generics,
                 fields: Vec::new(),
@@ -389,6 +410,7 @@ impl Parser<'_> {
         self.expect_stmt_end("the struct body");
         Some(StructDecl {
             derives,
+            is_pub: false,
             name,
             generics,
             fields,
@@ -407,6 +429,17 @@ impl Parser<'_> {
             }
             let before = p.pos();
             match p.kind() {
+                TokenKind::Pub
+                    if matches!(p.kind_at(1), TokenKind::Ident(_))
+                        && matches!(p.kind_at(2), TokenKind::Colon) =>
+                {
+                    p.reject_pub_field();
+                    p.parse_field_group(fields);
+                }
+                TokenKind::Pub if matches!(p.kind_at(1), TokenKind::Fn) => {
+                    p.bump(); // `pub`
+                    p.reject_method_in_struct(name);
+                }
                 TokenKind::Fn => p.reject_method_in_struct(name),
                 TokenKind::Pass => {
                     p.report_retired_pass();
@@ -451,7 +484,7 @@ impl Parser<'_> {
 
     /// Parses one or more comma-separated field declarations inside a struct
     /// body: `field_decl (',' NEWLINE* field_decl)* ','?`.
-    fn parse_field_group(&mut self, fields: &mut Vec<Field>) {
+    pub(crate) fn parse_field_group(&mut self, fields: &mut Vec<Field>) {
         loop {
             let before = self.pos();
             if let Some(field) = self.parse_field() {
@@ -557,23 +590,25 @@ impl Parser<'_> {
 
     /// The rest of an `impl` header after its generic parameters,
     /// `[Trait for] Name<args>`: the trait, the target and its arguments.
-    fn parse_impl_header(&mut self) -> Option<(Option<Ident>, Ident, Vec<TypeExpr>)> {
-        let mut trait_name = None;
-        if matches!(self.kind(), TokenKind::Ident(_)) && matches!(self.kind_at(1), TokenKind::For) {
-            trait_name = self.expect_ident("a trait name");
-            self.bump(); // `for`
-        }
+    /// Both names may be qualified, `impl geo.Shape for Square` (RFC-0005
+    /// §4.1 #3): a path is read first, and it names the trait exactly when
+    /// `for` follows it.
+    fn parse_impl_header(&mut self) -> Option<(Option<Path>, Path, Vec<TypeExpr>)> {
         let (name, args) = self.parse_impl_target()?;
         if !self.at(&TokenKind::For) {
-            return Some((trait_name, name, args));
+            return Some((None, name, args));
         }
-        // `impl<T> Into<T> for Foo`: a trait with type arguments.
-        let end = args.last().map_or(name.span, |a| a.span);
-        self.report(
-            Diagnostic::error("generic traits are not supported")
-                .with_label(name.span.merge(end), "a trait takes no type parameters")
-                .with_note("see DESIGN.md section 3.11"),
-        );
+        if let Some(last) = args.last() {
+            // `impl<T> Into<T> for Foo`: a trait with type arguments.
+            self.report(
+                Diagnostic::error("generic traits are not supported")
+                    .with_label(
+                        name.span().merge(last.span),
+                        "a trait takes no type parameters",
+                    )
+                    .with_note("see DESIGN.md section 3.11"),
+            );
+        }
         self.bump(); // `for`
         let (target_name, target_args) = self.parse_impl_target()?;
         Some((Some(name), target_name, target_args))
@@ -590,6 +625,23 @@ impl Parser<'_> {
             }
             let before = p.pos();
             match p.kind() {
+                // RFC-0005 §4.1: only an inherent `impl` takes `pub fn`.
+                TokenKind::Pub if matches!(p.kind_at(1), TokenKind::Fn) => {
+                    let is_pub = decl.trait_name.is_none();
+                    let start = p.span();
+                    if is_pub {
+                        p.bump(); // `pub`
+                    } else {
+                        p.reject_pub_trait_method();
+                    }
+                    if let Some(mut method) = p.parse_fn_decl(false) {
+                        if is_pub {
+                            method.is_pub = true;
+                            method.span = start.merge(method.span);
+                        }
+                        decl.methods.push(method);
+                    }
+                }
                 TokenKind::Fn => {
                     if let Some(method) = p.parse_fn_decl(false) {
                         decl.methods.push(method);
@@ -607,7 +659,7 @@ impl Parser<'_> {
                             .with_label(span, "a field declaration")
                             .with_help(format!(
                                 "declare fields in `struct {} {{ ... }}`",
-                                decl.target_name.as_str()
+                                decl.target_name
                             )),
                     );
                     p.recover_from_stray_header();
@@ -629,9 +681,9 @@ impl Parser<'_> {
         p.prev_span()
     }
 
-    /// `Name` or `Name<A, B>`: the target of an `impl`, or the trait of a
-    /// `impl Trait<..> for` that sema never sees.
-    fn parse_impl_target(&mut self) -> Option<(Ident, Vec<TypeExpr>)> {
+    /// `Name` or `Name<A, B>`, possibly qualified: the target of an `impl`,
+    /// or its trait when `for` follows.
+    fn parse_impl_target(&mut self) -> Option<(Path, Vec<TypeExpr>)> {
         let ty = self.parse_type();
         match ty.kind {
             TypeExprKind::Named { name, args } => Some((name, args)),
@@ -669,6 +721,7 @@ impl Parser<'_> {
         }
         if !self.expect_lbrace("the trait header", true) {
             return Some(TraitDecl {
+                is_pub: false,
                 name,
                 methods: Vec::new(),
                 span: start.merge(self.prev_span()),
@@ -684,6 +737,12 @@ impl Parser<'_> {
                 }
                 let before = p.pos();
                 match p.kind() {
+                    TokenKind::Pub if matches!(p.kind_at(1), TokenKind::Fn) => {
+                        p.reject_pub_trait_method();
+                        if let Some(method) = p.parse_trait_method() {
+                            methods.push(method);
+                        }
+                    }
                     TokenKind::Fn => {
                         if let Some(method) = p.parse_trait_method() {
                             methods.push(method);
@@ -713,6 +772,7 @@ impl Parser<'_> {
         };
         self.expect_stmt_end("the trait body");
         Some(TraitDecl {
+            is_pub: false,
             name,
             methods,
             span: start.merge(end),
@@ -746,6 +806,7 @@ impl Parser<'_> {
             let span = start.merge(body.span);
             return Some(TraitMethod {
                 decl: FnDecl {
+                    is_pub: false,
                     name,
                     generics,
                     params,
@@ -774,6 +835,7 @@ impl Parser<'_> {
         }
         Some(TraitMethod {
             decl: FnDecl {
+                is_pub: false,
                 name,
                 generics,
                 params,

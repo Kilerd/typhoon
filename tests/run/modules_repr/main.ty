@@ -1,0 +1,21 @@
+# Run-time text never names a module (RFC-0005 4.3 #7): the derived `Repr`
+# of a struct from another module prints its bare name, for an instance of a
+# generic struct and for its type arguments too, on both backends.
+# milestone: M3
+# expect: Point(x=1, y=2)
+# expect: Box(item=3) Box(item=Point(x=0, y=5))
+# expect: [Box(item="s")] Pair(left=Box(item=1), right=Point(x=2, y=3))
+# expect: Box(item=Point(x=4, y=4)) True
+
+import boxes
+import geo.shapes
+import geo.shapes.Point
+
+fn main() {
+    print(Point(x=1, y=2))
+    print(boxes.Box(item=3), boxes.Box(item=shapes.Point.origin(5)))
+    let p = shapes.Pair(left=boxes.Box(item=1), right=Point(x=2, y=3))
+    print([boxes.Box(item="s")], p)
+    let b = boxes.Box(item=Point(x=4, y=4))
+    print(f"{b}", repr(b) == "Box(item=Point(x=4, y=4))")
+}

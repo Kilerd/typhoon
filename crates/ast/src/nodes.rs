@@ -1,6 +1,8 @@
 //! The syntax tree: pure data, every node carries a [`Span`].
 
-use typhoon_diag::Span;
+use std::fmt;
+
+use typhoon_diag::{FileId, Span};
 
 use crate::ops::{BinOp, BoolOp, CmpOp, UnaryOp, Variant};
 
@@ -28,13 +30,146 @@ impl Ident {
     }
 }
 
+/// A dotted name, e.g. `geo.shapes.Circle` (RFC-0005 §4.1): the path of an
+/// `import`, or a possibly qualified type, trait bound or `impl` header.
+///
+/// A path is never empty; a plain name is a path of one segment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Path {
+    /// The segments, in source order; at least one.
+    pub segments: Vec<Ident>,
+}
+
+impl Path {
+    /// A path of the given segments.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `segments` is empty: every path names something.
+    pub fn new(segments: Vec<Ident>) -> Path {
+        assert!(!segments.is_empty(), "a path has at least one segment");
+        Path { segments }
+    }
+
+    /// The first segment, `geo` in `geo.Point`.
+    pub fn first(&self) -> &Ident {
+        &self.segments[0]
+    }
+
+    /// The last segment, `Point` in `geo.Point`.
+    pub fn last(&self) -> &Ident {
+        &self.segments[self.segments.len() - 1]
+    }
+
+    /// The only segment of a plain name, `None` for a qualified path.
+    pub fn as_ident(&self) -> Option<&Ident> {
+        match self.segments.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    /// Whether this is the plain name `name`.
+    pub fn is(&self, name: &str) -> bool {
+        self.as_ident().is_some_and(|ident| ident.as_str() == name)
+    }
+
+    /// Span from the first segment to the last.
+    pub fn span(&self) -> Span {
+        self.first().span.merge(self.last().span)
+    }
+
+    /// The segments joined by `.`, as written: `geo.shapes.Circle`.
+    pub fn text(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl From<Ident> for Path {
+    fn from(ident: Ident) -> Path {
+        Path {
+            segments: vec![ident],
+        }
+    }
+}
+
+impl fmt::Display for Path {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, segment) in self.segments.iter().enumerate() {
+            if index > 0 {
+                f.write_str(".")?;
+            }
+            f.write_str(&segment.name)?;
+        }
+        Ok(())
+    }
+}
+
 /// A whole source file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Module {
+    /// The `import` declarations, in source order (RFC-0005 §4.1).
+    pub imports: Vec<ImportDecl>,
     /// The top-level declarations, in source order.
     pub items: Vec<Item>,
     /// The span of the whole file.
     pub span: Span,
+}
+
+/// One module of a program, as the loader hands it to sema (RFC-0005 §4.2,
+/// §4.6): its syntax tree, where it came from, and what the loader learned
+/// about the files around it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedModule {
+    /// The dotted module path, `geo.shapes` for `<root>/geo/shapes.ty`; for
+    /// the entry module, the stem of the entry file.
+    pub path: String,
+    /// Whether this is the entry module, the one whose `main` runs and whose
+    /// symbols keep their bare names (RFC-0005 §4.2 #9, §4.6 #3).
+    pub is_entry: bool,
+    /// The file the module was parsed from.
+    pub file: FileId,
+    /// The syntax tree, with the [`ImportKind`] of every import resolved.
+    pub module: Module,
+    /// The stems of the module files directly below this module,
+    /// `["shapes"]` for `geo` when `<root>/geo/shapes.ty` exists. Sema uses
+    /// them to suggest an import for `geo.shapes.Circle`.
+    pub submodules: Vec<String>,
+}
+
+/// What an `import` path names, which only the file layout can tell
+/// (RFC-0005 §4.2 #4). The parser leaves it [`ImportKind::Unresolved`]; the
+/// loader records the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImportKind {
+    /// Not yet looked up, or the path names nothing.
+    #[default]
+    Unresolved,
+    /// The path names a module file: `import geo.shapes`.
+    Module,
+    /// The path names an item of the module named by all but its last
+    /// segment: `import geo.shapes.Circle`.
+    Item,
+}
+
+/// `import path [as name]` (RFC-0005 §4.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportDecl {
+    /// The imported path.
+    pub path: Path,
+    /// The name after `as`, when written.
+    pub alias: Option<Ident>,
+    /// Whether the path names a module or an item; set by the loader.
+    pub kind: ImportKind,
+    /// Span from `import` to the end of the declaration.
+    pub span: Span,
+}
+
+impl ImportDecl {
+    /// The name the declaration binds: the alias, or the last segment.
+    pub fn binding(&self) -> &Ident {
+        self.alias.as_ref().unwrap_or_else(|| self.path.last())
+    }
 }
 
 /// A top-level declaration. DESIGN 3.3: only declarations may appear at the
@@ -71,7 +206,7 @@ impl Item {
         match self {
             Item::Fn(d) => &d.name,
             Item::Struct(d) => &d.name,
-            Item::Impl(d) => &d.target_name,
+            Item::Impl(d) => d.target_name.last(),
             Item::Const(d) => &d.name,
             Item::Trait(d) => &d.name,
         }
@@ -84,8 +219,9 @@ impl Item {
 pub struct GenericParam {
     /// The parameter name.
     pub name: Ident,
-    /// The trait bounds after `:`, empty for an unbounded parameter.
-    pub bounds: Vec<Ident>,
+    /// The trait bounds after `:`, empty for an unbounded parameter; each
+    /// one possibly qualified, `geo.Shape` (RFC-0005).
+    pub bounds: Vec<Path>,
     /// Span of the parameter, including its bounds.
     pub span: Span,
 }
@@ -116,6 +252,9 @@ pub struct Param {
 /// A function or method declaration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnDecl {
+    /// Whether it was declared `pub`: a top-level function, or a function of
+    /// an inherent `impl` (RFC-0005 §4.4).
+    pub is_pub: bool,
     /// The function name.
     pub name: Ident,
     /// Generic parameters, empty for a non-generic function.
@@ -158,6 +297,9 @@ pub struct StructDecl {
     /// order; empty when there is none. Whether each one is derivable is for
     /// sema to say.
     pub derives: Vec<Ident>,
+    /// Whether it was declared `pub`, which exposes the type, its keyword
+    /// constructor and every field (RFC-0005 §4.4).
+    pub is_pub: bool,
     /// The struct name.
     pub name: Ident,
     /// Generic parameters, empty for a non-generic struct.
@@ -177,10 +319,10 @@ pub struct ImplDecl {
     /// The `impl<...>` type parameters, empty when there are none.
     pub generics: Vec<GenericParam>,
     /// The trait after `impl` in `impl Trait for Name`; `None` for an
-    /// inherent `impl Name`.
-    pub trait_name: Option<Ident>,
-    /// The struct the block is for.
-    pub target_name: Ident,
+    /// inherent `impl Name`. Possibly qualified, `geo.Shape` (RFC-0005).
+    pub trait_name: Option<Path>,
+    /// The struct the block is for, possibly qualified: `geo.Circle`.
+    pub target_name: Path,
     /// The type arguments written on the target, `[T]` in `impl<T> Stack<T>`.
     pub target_args: Vec<TypeExpr>,
     /// The functions of the block, in source order. One whose first parameter
@@ -197,7 +339,7 @@ impl ImplDecl {
         let end = self
             .target_args
             .last()
-            .map_or(self.target_name.span, |arg| arg.span);
+            .map_or(self.target_name.span(), |arg| arg.span);
         Span::new(
             self.span.file,
             self.span.start,
@@ -220,6 +362,9 @@ pub struct TraitMethod {
 /// default bodies. Traits have no fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraitDecl {
+    /// Whether it was declared `pub`; its methods take its visibility
+    /// (RFC-0005 §4.4).
+    pub is_pub: bool,
     /// The trait name.
     pub name: Ident,
     /// The methods, in declaration order.
@@ -231,6 +376,8 @@ pub struct TraitDecl {
 /// A top-level constant, e.g. `const PI: float = 3.14159` (RFC-0003).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConstDecl {
+    /// Whether it was declared `pub` (RFC-0005 §4.4).
+    pub is_pub: bool,
     /// The constant name.
     pub name: Ident,
     /// Its declared type; constants are always annotated (DESIGN 3.3).
@@ -390,8 +537,9 @@ pub enum FStringPart {
 /// The parts of an [`ExprKind::AssocCall`], `Stack<int>.empty()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssocCall {
-    /// The struct the function belongs to.
-    pub target: Ident,
+    /// The struct the function belongs to, possibly qualified:
+    /// `collections.Stack` (RFC-0005).
+    pub target: Path,
     /// The type arguments written on `target`; never empty.
     pub type_args: Vec<TypeExpr>,
     /// The associated function.
@@ -647,10 +795,10 @@ impl TypeExpr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypeExprKind {
     /// A named type with optional type arguments: `int`, `list<int>`,
-    /// `dict<str, list<int>>`, `Stack<T>`.
+    /// `dict<str, list<int>>`, `Stack<T>`, `geo.Point` (RFC-0005).
     Named {
-        /// The type name.
-        name: Ident,
+        /// The type name, possibly qualified.
+        name: Path,
         /// Type arguments, empty when none were written.
         args: Vec<TypeExpr>,
     },

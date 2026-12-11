@@ -1,0 +1,11 @@
+# One meaning per path (RFC-0005 4.2 #5): no item of a module may share its
+# path with a module file.
+# milestone: M3
+# error: item `shapes` of module `geo` has the same path as the module file `geo/shapes.ty`
+# error: rename the item or the file
+# errors: 1
+
+import geo
+import geo.shapes
+
+fn main() {}

@@ -1,0 +1,14 @@
+# Qualified names in types and values (RFC-0005 4.3 #5).
+# milestone: M3
+# error: cannot find module `nope`
+# error: module `geo` is not a type
+# error: struct `geo.Point` is a type, not a value
+# errors: 3
+
+import geo
+
+fn f(p: nope.Point, g: geo) {}
+
+fn main() {
+    let x = geo.Point
+}

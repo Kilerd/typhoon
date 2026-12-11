@@ -1,0 +1,9 @@
+pub fn describe<T>(x: T) -> str {
+    return f"{tag()}: {x.label()}"
+}
+
+pub fn shout<T>(x: T) -> str {
+    return f"{tag()}: {x.greet()}"
+}
+
+fn tag() -> str { return "util" }

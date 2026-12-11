@@ -1,0 +1,14 @@
+# `main` in another module is an ordinary function (RFC-0005 3.5, 4.2 #9):
+# only the entry module's `main` runs, and any other may take parameters and
+# return a value.
+# milestone: M3
+# expect: 3.5
+# expect: 8
+
+import stats
+import twice
+
+fn main() {
+    print(stats.average(2.0, 5.0))
+    print(twice.main(4))
+}

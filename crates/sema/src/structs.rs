@@ -116,7 +116,7 @@ impl Checker<'_> {
         // its `impl` blocks go to the first declaration.
         let mut by_name: StructNames = HashMap::new();
         for (index, decl) in decls.iter().enumerate() {
-            by_name.entry(decl.name.name.clone()).or_insert(index);
+            by_name.entry(self.decl_key(&decl.name)).or_insert(index);
         }
         let mut pending: Vec<Pending> = decls
             .iter()
@@ -129,6 +129,9 @@ impl Checker<'_> {
             let Some(index) = self.impl_target(decl, &by_name) else {
                 continue;
             };
+            if !self.impl_at_home(decl, &pending[index].def.decl) {
+                continue;
+            }
             let Some(params) = self.impl_params(decl, &pending[index].def.decl) else {
                 continue;
             };
@@ -200,7 +203,7 @@ impl Checker<'_> {
         structs: &StructNames,
     ) -> Option<Builtin> {
         let text = name.as_str();
-        if let Some(id) = self.trait_id(text) {
+        if let Some(id) = self.trait_of(name) {
             if let Some(builtin) = Builtin::of_id(id).filter(|b| b.derivable()) {
                 return Some(builtin);
             }
@@ -223,7 +226,7 @@ impl Checker<'_> {
             );
             return None;
         }
-        let diag = if structs.contains_key(text) {
+        let diag = if structs.contains_key(&self.key_of(name)) {
             Diagnostic::error(format!("`{text}` is a struct, not a trait"))
                 .with_label(name.span, "not a trait")
         } else {
@@ -237,12 +240,16 @@ impl Checker<'_> {
     /// The struct an `impl` block is for, or `None` after reporting a target
     /// that is not a struct of this module (RFC-0001 §4.5.2).
     fn impl_target(&mut self, decl: &ast::ImplDecl, by_name: &StructNames) -> Option<usize> {
-        let target = &decl.target_name;
-        if let Some(index) = by_name.get(target.as_str()) {
+        let target = decl.target_name.last();
+        let key = self.key_of(target);
+        if let Some(index) = by_name.get(&key) {
             return Some(*index);
         }
         let text = target.as_str();
-        let diag = if self.trait_id(text).is_some() && decl.trait_name.is_none() {
+        if self.poisoned.contains(&key) {
+            return None;
+        }
+        let diag = if self.trait_of(target).is_some() && decl.trait_name.is_none() {
             Diagnostic::error(format!("`{text}` is a trait, not a struct"))
                 .with_label(target.span, "an `impl` block is for a struct")
                 .with_help(format!(
@@ -304,17 +311,17 @@ impl Checker<'_> {
                 .zip(&decl.generics)
                 .all(|(arg, param)| {
                     matches!(&arg.kind, ast::TypeExprKind::Named { name, args }
-                    if args.is_empty() && name.name == param.name.name)
+                    if args.is_empty() && name.is(param.name.as_str()))
                 });
         if !applied {
             let span = decl
                 .target_args
                 .first()
                 .zip(decl.target_args.last())
-                .map_or(decl.target_name.span, |(a, b)| a.span.merge(b.span));
+                .map_or(decl.target_name.span(), |(a, b)| a.span.merge(b.span));
             let specialized = decl.target_args.iter().any(|arg| {
                 !matches!(&arg.kind, ast::TypeExprKind::Named { name, args }
-                    if args.is_empty() && decl.generics.iter().any(|g| g.name.name == name.name))
+                    if args.is_empty() && decl.generics.iter().any(|g| name.is(g.name.as_str())))
             });
             let message = if decl.target_args.is_empty() {
                 format!("missing type arguments for `{name}`")
@@ -374,10 +381,10 @@ impl Checker<'_> {
         name: &str,
     ) {
         for bound in &declared.bounds {
-            if param.bounds.iter().any(|b| b.name == bound.name) {
+            if param.bounds.iter().any(|b| self.same_trait(b, bound)) {
                 continue;
             }
-            let (p, b) = (param.name.as_str(), bound.as_str());
+            let (p, b) = (param.name.as_str(), bound.last().as_str());
             self.error(
                 Diagnostic::error(format!(
                     "the `impl` is missing the bound `{p}: {b}` that `{name}` declares"
@@ -391,12 +398,15 @@ impl Checker<'_> {
             );
         }
         for bound in &param.bounds {
-            if declared.bounds.iter().any(|b| b.name == bound.name) {
+            if declared.bounds.iter().any(|b| self.same_trait(b, bound)) {
                 continue;
             }
             self.error(
                 Diagnostic::error("conditional impls are not supported")
-                    .with_label(bound.span, format!("`{name}` does not declare this bound"))
+                    .with_label(
+                        bound.span(),
+                        format!("`{name}` does not declare this bound"),
+                    )
                     .with_secondary(
                         declared.span,
                         format!("`{name}` declares its parameter here"),
@@ -431,9 +441,13 @@ impl Checker<'_> {
             }
             return;
         };
+        let trait_ident = trait_ident.last();
         let Some(id) = self.impl_trait(trait_ident, decl, pending, structs) else {
             return;
         };
+        if !self.trait_impl_allowed(id, trait_ident, decl, &pending.def.decl) {
+            return;
+        }
         pending.trait_impls.push((id, decl.header_span()));
         pending.def.traits.push((id, trait_ident.span));
         let declared = self.trait_methods(id);
@@ -461,6 +475,7 @@ impl Checker<'_> {
                 },
             };
             if self.add_member(pending, member) && *has_body {
+                self.record_member(method, &pending.def.decl, Some(id));
                 pending.def.methods.push(Method {
                     decl: Rc::clone(method),
                     params: Rc::clone(params),
@@ -483,6 +498,11 @@ impl Checker<'_> {
             origin,
         };
         if self.add_member(pending, member) {
+            let via = match origin {
+                Origin::Trait(id) => Some(id),
+                _ => None,
+            };
+            self.record_member(method, &pending.def.decl, via);
             pending.def.methods.push(Method {
                 decl: Rc::new(method.clone()),
                 params: Rc::clone(params),
@@ -527,12 +547,12 @@ impl Checker<'_> {
         structs: &StructNames,
     ) -> Option<TraitId> {
         let text = trait_ident.as_str();
-        let struct_name = decl.target_name.as_str();
-        let Some(id) = self.trait_id(text) else {
-            if self.poisoned.contains(text) {
+        let struct_name = decl.target_name.last().as_str();
+        let Some(id) = self.trait_of(trait_ident) else {
+            if self.poisoned.contains(&self.key_of(trait_ident)) {
                 return None;
             }
-            let diag = if structs.contains_key(text) {
+            let diag = if structs.contains_key(&self.key_of(trait_ident)) {
                 Diagnostic::error("inheritance is not supported")
                     .with_label(
                         trait_ident.span,
@@ -613,8 +633,8 @@ impl Checker<'_> {
                 .with_help(help)
                 .with_note(format!(
                     "a method of `{}` that is not part of `{trait_name}` belongs in `impl {} {{ ... }}`",
-                    decl.target_name.as_str(),
-                    decl.target_name.as_str()
+                    decl.target_name,
+                    decl.target_name
                 )),
             );
             return false;
@@ -640,8 +660,9 @@ impl Checker<'_> {
             pending.members.push(member);
             return true;
         };
-        let struct_name = pending.def.decl.name.as_str();
-        let diag = self.member_conflict(struct_name, previous, &member);
+        // Named as the module of the later member reads it (RFC-0005 §4.3 #7).
+        let struct_name = self.display_item(&self.decl_key(&pending.def.decl.name), member.span);
+        let diag = self.member_conflict(&struct_name, previous, &member);
         self.error(diag);
         false
     }

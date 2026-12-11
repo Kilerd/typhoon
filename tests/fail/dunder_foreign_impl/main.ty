@@ -1,0 +1,19 @@
+# Every dunder method of a struct comes from the struct's own module
+# (RFC-0005 4.5 #5), even through a local trait.
+# milestone: M3
+# error: dunder method `__repr__` of `geo.K` must be defined in module `geo`
+# errors: 1
+
+import geo.K
+
+trait Show {
+    fn __repr__(self) -> str
+}
+
+impl Show for K {
+    fn __repr__(self) -> str {
+        return "K"
+    }
+}
+
+fn main() {}

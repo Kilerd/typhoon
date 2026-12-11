@@ -24,6 +24,7 @@
 #![warn(missing_docs)]
 
 mod exprs;
+mod imports;
 mod items;
 mod parser;
 mod results;
@@ -33,6 +34,7 @@ mod types;
 use typhoon_ast::{Expr, Module};
 use typhoon_diag::{Diagnostics, FileId, Span};
 
+use crate::imports::TopDecl;
 use crate::parser::Parser;
 
 /// Parses a whole source file into a [`Module`].
@@ -45,15 +47,24 @@ use crate::parser::Parser;
 pub fn parse_module(file: FileId, src: &str, diags: &mut Diagnostics) -> Module {
     let tokens = typhoon_lexer::tokenize(file, src, diags);
     let mut parser = Parser::new(file, tokens, diags);
-    let mut items = Vec::new();
+    let mut imports = Vec::new();
+    let mut items: Vec<typhoon_ast::Item> = Vec::new();
     loop {
         parser.skip_newlines();
         if parser.at_eof() {
             break;
         }
         let before = parser.pos();
-        if let Some(item) = parser.parse_item() {
-            items.push(item);
+        match parser.parse_top_decl() {
+            Some(TopDecl::Import(import)) => {
+                // RFC-0005 §4.1 #3: reported, and still imported.
+                if let Some(first) = items.first() {
+                    parser.import_after_item(import.span, first.span());
+                }
+                imports.push(import);
+            }
+            Some(TopDecl::Item(item)) => items.push(item),
+            None => {}
         }
         // Guarantee progress even if an item parser consumed nothing.
         if parser.pos() == before {
@@ -61,6 +72,7 @@ pub fn parse_module(file: FileId, src: &str, diags: &mut Diagnostics) -> Module 
         }
     }
     Module {
+        imports,
         items,
         span: Span::new(file, 0, src.len() as u32),
     }

@@ -82,6 +82,8 @@ pub enum TokenKind {
     Mut,
     /// `const` (RFC-0003)
     Const,
+    /// `pub` (RFC-0005)
+    Pub,
     /// `if`
     If,
     /// `elif` (retired reserved keyword; rejected by the parser in favour of `else if`)
@@ -120,9 +122,9 @@ pub enum TokenKind {
     Err,
     /// `is`
     Is,
-    /// `import` (reserved, M4)
+    /// `import` (RFC-0005)
     Import,
-    /// `from` (reserved, M4)
+    /// `from` (reserved; `from ... import` gets a migration diagnostic, RFC-0005)
     From,
     /// `try` (reserved, M4)
     Try,
@@ -136,7 +138,7 @@ pub enum TokenKind {
     Match,
     /// `case` (reserved, open question)
     Case,
-    /// `as` (reserved, M4)
+    /// `as` (RFC-0005: `import path as name`)
     As,
 
     // ---- literals ----
@@ -243,6 +245,7 @@ impl TokenKind {
             "let" => TokenKind::Let,
             "mut" => TokenKind::Mut,
             "const" => TokenKind::Const,
+            "pub" => TokenKind::Pub,
             "if" => TokenKind::If,
             "elif" => TokenKind::Elif,
             "else" => TokenKind::Else,
@@ -288,6 +291,7 @@ impl TokenKind {
             TokenKind::Let => "let",
             TokenKind::Mut => "mut",
             TokenKind::Const => "const",
+            TokenKind::Pub => "pub",
             TokenKind::If => "if",
             TokenKind::Elif => "elif",
             TokenKind::Else => "else",
@@ -369,6 +373,7 @@ impl TokenKind {
                 | TokenKind::Let
                 | TokenKind::Mut
                 | TokenKind::Const
+                | TokenKind::Pub
                 | TokenKind::If
                 | TokenKind::Elif
                 | TokenKind::Else

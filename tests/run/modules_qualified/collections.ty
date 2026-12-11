@@ -1,0 +1,18 @@
+pub struct Stack<T> {
+    items: list<T>
+}
+
+impl<T> Stack<T> {
+    pub fn empty() -> Self {
+        let items: list<T> = []
+        return Self(items=items)
+    }
+
+    pub fn push(self, value: T) {
+        self.items.append(value)
+    }
+
+    pub fn pop(self) -> T {
+        return self.items.pop()
+    }
+}

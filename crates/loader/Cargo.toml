@@ -1,0 +1,13 @@
+[package]
+name = "typhoon-loader"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "typhoon_loader"
+path = "src/lib.rs"
+
+[dependencies]
+typhoon-ast = { path = "../ast" }
+typhoon-diag = { path = "../diag" }
+typhoon-parser = { path = "../parser" }

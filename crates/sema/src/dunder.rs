@@ -112,6 +112,7 @@ impl Checker<'_> {
             self.no_dunder(class, op.as_str(), builtin, op_span);
             return self.error_expr(span);
         };
+        self.check_member(func, op_span);
         let Some(rhs) = self.dunder_operand(func, op.as_str(), op_span, rhs) else {
             return self.error_expr(span);
         };
@@ -135,6 +136,7 @@ impl Checker<'_> {
             self.no_dunder(class, op.as_str(), builtin, op_span);
             return self.error_expr(span);
         };
+        self.check_member(func, op_span);
         let count = self.sigs[func.index()].params.len();
         if count != 1 {
             let name = self.sigs[func.index()].name.clone();
@@ -204,6 +206,7 @@ impl Checker<'_> {
                     self.cannot_compare(lhs.ty, ast_op, op_span);
                     return self.error_expr(span);
                 };
+                self.check_member(func, op_span);
                 let Some(rhs) = self.dunder_operand(func, text, op_span, rhs) else {
                     return self.error_expr(span);
                 };
@@ -257,6 +260,7 @@ impl Checker<'_> {
             self.cannot_compare(blamed, ast_op, op_span);
             return self.error_expr(span);
         };
+        self.check_member(func, op_span);
         let Some(param) = self.operand_param(func, ast_op.as_str(), op_span) else {
             return self.error_expr(span);
         };

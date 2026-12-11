@@ -1,0 +1,12 @@
+# No private types in public interfaces (RFC-0005 4.4 #4).
+# milestone: M3
+# error: private struct `Audit` in the public interface of `last_audit`
+# error: make `Audit` pub, or make `last_audit` private
+# error: private trait `Secret` in the public interface of `pick`
+# errors: 2
+
+import bank
+
+fn main() {
+    print(bank.MIN)
+}

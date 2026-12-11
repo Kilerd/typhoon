@@ -1,0 +1,14 @@
+pub trait Greeter {
+    fn name(self) -> str
+    fn greet(self) -> str {
+        return f"{prefix()} {self.name()}"
+    }
+}
+
+fn prefix() -> str { return "hello from geo," }
+
+const LIMIT: int = 3
+
+pub fn limit(x: int = LIMIT) -> int { return x }
+
+pub struct Box { n: int = LIMIT }

@@ -1,0 +1,289 @@
+//! The playground pipeline over single files and the repository examples.
+
+use super::*;
+
+use std::fs;
+use std::path::PathBuf;
+
+/// The repository's `examples/` directory.
+fn examples_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples")
+}
+
+/// All diagnostics of one run, joined, for substring assertions.
+fn all_diagnostics(output: &PlaygroundOutput) -> String {
+    output.diagnostics.join("\n")
+}
+
+#[test]
+fn hello_world_compiles() {
+    let out = compile_playground("fn main() {\n    print(\"Hello, Typhoon!\")\n}\n");
+    assert!(out.ok, "diagnostics: {}", all_diagnostics(&out));
+    assert!(out.diagnostics.is_empty());
+    let ir = out.llvm_ir.expect("hello world produces IR");
+    assert!(ir.contains("ty_print_str"), "IR was:\n{ir}");
+    assert!(out.hir.expect("hello world type-checks").contains("main"));
+    assert!(out.tokens.contains("Fn @0..2"));
+    assert!(out.ast.starts_with("Module"));
+}
+
+#[test]
+fn syntax_error_still_dumps_tokens_and_ast() {
+    let out = compile_playground("def main() {\n    print(1)\n}\n");
+    assert!(!out.ok);
+    assert!(
+        all_diagnostics(&out).contains("`fn`"),
+        "expected a hint about `fn`, got: {}",
+        all_diagnostics(&out)
+    );
+    assert!(!out.tokens.is_empty(), "tokens are dumped even on error");
+    assert!(
+        !out.ast.is_empty(),
+        "the parser recovers and returns a tree"
+    );
+    // Type checking is skipped once the parser reported an error.
+    assert!(out.hir.is_none());
+    assert!(out.llvm_ir.is_none());
+}
+
+#[test]
+fn type_error_is_reported() {
+    let out = compile_playground("fn main() {\n    let x: str = 1\n}\n");
+    assert!(!out.ok);
+    assert!(
+        all_diagnostics(&out).contains("mismatched types"),
+        "got: {}",
+        all_diagnostics(&out)
+    );
+    // The tree parsed, so both dumps are there and only the IR is missing.
+    assert!(!out.ast.is_empty());
+    assert!(out.llvm_ir.is_none());
+}
+
+#[test]
+fn current_milestone_examples_compile() {
+    let mut checked = 0;
+    for entry in fs::read_dir(examples_dir()).expect("examples/ is readable") {
+        let path = entry.expect("readable entry").path();
+        if path.extension().is_none_or(|ext| ext != "ty") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("readable example");
+        // Each example declares the milestone it belongs to (DESIGN 7.1);
+        // later ones are expected to be rejected with a diagnostic.
+        if !source.contains("# milestone: M0") && !source.contains("# milestone: M1") {
+            continue;
+        }
+        let out = compile_playground(&source);
+        assert!(
+            out.ok,
+            "{} should compile, got:\n{}",
+            path.display(),
+            all_diagnostics(&out)
+        );
+        assert!(out.llvm_ir.is_some());
+        checked += 1;
+    }
+    assert!(
+        checked > 0,
+        "found no M0/M1 examples in {:?}",
+        examples_dir()
+    );
+}
+
+#[test]
+fn hostile_input_never_panics() {
+    // The playground compiles on every keystroke, so it sees half-written
+    // and plainly broken programs constantly: each must come back as an
+    // output, never as a panic (which on wasm is an unrecoverable trap).
+    let sources = [
+        "",
+        "\n\n\n",
+        "fn",
+        "fn main(",
+        "fn main():",
+        "fn main() {\n    print(1)\n",            // unclosed brace
+        "fn main() {\n    print(\"unclosed\n}\n", // unterminated string
+        "fn main() {\n    print(999999999999999999999999)\n}\n",
+        "fn main() {\n    print(0x)\n}\n",
+        "fn main() {\n    }\n}\n", // stray closing brace
+        "struct C {\n    x: int\n}\n",
+        "fn main() {\n    print(f\"{1 +}\")\n}\n",
+        "🌀 = 1\n",
+        "fn main() {\n    return\n}\n\nfn main() {\n    return\n}\n", // duplicate name
+    ];
+    for source in sources {
+        let out = compile_playground(source);
+        // Whatever the verdict, the two invariants the page relies on hold.
+        assert_eq!(
+            out.ok,
+            out.llvm_ir.is_some(),
+            "`ok` and `llvm_ir` disagree for {source:?}"
+        );
+        assert!(
+            out.ok || !out.diagnostics.is_empty(),
+            "{source:?} failed without a diagnostic"
+        );
+        assert!(!out.ast.is_empty(), "no AST dump for {source:?}");
+    }
+}
+
+#[test]
+fn later_milestone_features_report_the_milestone() {
+    // Constructs the parser accepts but the current subset does not
+    // implement are rejected with a diagnostic naming the milestone they
+    // arrive in, rather than a panic (README, "Status"). Skipped once the
+    // feature lands, so that this test does not fight the compiler's own
+    // progress.
+    let out = compile_playground("fn main() {\n    let xs = {1: 2}\n    print(xs)\n}\n");
+    if !out.ok {
+        assert!(
+            all_diagnostics(&out).contains('M'),
+            "expected a milestone in: {}",
+            all_diagnostics(&out)
+        );
+    }
+}
+
+#[test]
+fn output_round_trips_through_json() {
+    let out = compile_playground("fn main() {\n    print(1 + 2)\n}\n");
+    let json = compile("fn main() {\n    print(1 + 2)\n}\n");
+    let parsed: PlaygroundOutput = serde_json::from_str(&json).expect("valid JSON");
+    assert_eq!(parsed.ok, out.ok);
+    assert_eq!(parsed.llvm_ir, out.llvm_ir);
+    assert_eq!(parsed.tokens, out.tokens);
+    assert_eq!(parsed.ast, out.ast);
+    assert_eq!(parsed.hir, out.hir);
+    assert_eq!(parsed.diagnostics, out.diagnostics);
+
+    let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+    for key in [
+        "ok",
+        "diagnostics",
+        "tokens",
+        "ast",
+        "hir",
+        "llvm_ir",
+        "timings_ms",
+    ] {
+        assert!(value.get(key).is_some(), "missing key `{key}`");
+    }
+    assert!(value["timings_ms"]["codegen"].is_number());
+}
+
+#[test]
+fn empty_source_is_an_error_not_a_panic() {
+    let out = compile_playground("");
+    assert!(!out.ok);
+    assert!(all_diagnostics(&out).contains("main"));
+}
+
+/// The bytes of a [`WasmOutput`], decoded from its base64 field.
+fn wasm_bytes(output: &WasmOutput) -> Vec<u8> {
+    let encoded = output.wasm.as_ref().expect("a module was produced");
+    BASE64.decode(encoded).expect("valid standard base64")
+}
+
+#[test]
+fn hello_world_compiles_to_a_wasm_module() {
+    let out = compile_wasm_playground("fn main() {\n    print(\"Hello, Typhoon!\")\n}\n");
+    assert!(out.ok, "diagnostics: {}", out.diagnostics.join("\n"));
+    assert!(out.diagnostics.is_empty());
+    // The magic number is all this crate checks: `compile_to_wasm`
+    // validates the module itself before returning it.
+    assert_eq!(&wasm_bytes(&out)[..4], b"\0asm");
+}
+
+#[test]
+fn type_error_produces_no_wasm() {
+    let out = compile_wasm_playground("fn main() {\n    let x: str = 1\n}\n");
+    assert!(!out.ok);
+    assert!(out.wasm.is_none());
+    assert!(
+        out.diagnostics.join("\n").contains("mismatched types"),
+        "got: {:?}",
+        out.diagnostics
+    );
+}
+
+#[test]
+fn wasm_output_round_trips_through_json() {
+    let source = "fn main() {\n    print(1 + 2)\n}\n";
+    let json = compile_wasm(source);
+    let parsed: WasmOutput = serde_json::from_str(&json).expect("valid JSON");
+    assert!(parsed.ok);
+    assert_eq!(
+        wasm_bytes(&parsed),
+        wasm_bytes(&compile_wasm_playground(source))
+    );
+
+    // The page reads these four keys and nothing else.
+    let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+    for key in ["ok", "diagnostics", "wasm", "compile_ms"] {
+        assert!(value.get(key).is_some(), "missing key `{key}`");
+    }
+    assert!(value["compile_ms"].is_number());
+    assert!(value["wasm"].is_string());
+
+    let broken = compile_wasm("fn main() {\n    let x: str = 1\n}\n");
+    let value: serde_json::Value = serde_json::from_str(&broken).expect("valid JSON");
+    assert_eq!(value["ok"], serde_json::Value::Bool(false));
+    assert!(value["wasm"].is_null());
+    assert!(
+        !value["diagnostics"]
+            .as_array()
+            .expect("an array")
+            .is_empty()
+    );
+}
+
+#[test]
+fn hostile_input_never_panics_in_the_wasm_backend() {
+    // Same contract as `hostile_input_never_panics`: the Run button
+    // compiles whatever is in the editor, so every one of these must come
+    // back as an output rather than as a trap.
+    let sources = [
+        "",
+        "fn main(",
+        "fn main():\n    print(1)\n",
+        "fn main() {\n    print(\"unclosed\n}\n",
+        "struct C {\n    x: int\n}\n",
+        "🌀 = 1\n",
+    ];
+    for source in sources {
+        let out = compile_wasm_playground(source);
+        assert_eq!(
+            out.ok,
+            out.wasm.is_some(),
+            "`ok` and `wasm` disagree for {source:?}"
+        );
+        assert!(
+            out.ok || !out.diagnostics.is_empty(),
+            "{source:?} failed without a diagnostic"
+        );
+    }
+}
+
+#[test]
+fn an_import_is_reported_instead_of_type_checking() {
+    let source = "import geo\n\nfn main() {\n    print(geo.area())\n}\n";
+    let out = compile_playground(source);
+    assert!(!out.ok);
+    assert_eq!(out.diagnostics.len(), 1, "{}", all_diagnostics(&out));
+    assert!(
+        all_diagnostics(&out).contains(
+            "the playground compiles a single file; `import` needs the command-line compiler"
+        ),
+        "got: {}",
+        all_diagnostics(&out)
+    );
+    assert!(out.hir.is_none());
+    assert!(!out.ast.is_empty());
+
+    let run = compile_wasm_playground(source);
+    assert!(!run.ok);
+    assert!(run.wasm.is_none());
+    assert_eq!(run.diagnostics.len(), 1, "{:?}", run.diagnostics);
+    assert!(run.diagnostics[0].contains("`import` needs the command-line compiler"));
+}

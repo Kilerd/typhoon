@@ -1,0 +1,25 @@
+# Qualified types and generic associated functions (RFC-0005 3.3): a
+# qualified name works wherever a type is written, and an associated function
+# is called on a qualified generic struct, with or without type arguments.
+# milestone: M3
+# expect: 10 Point(x=0.0, y=0.0) 5.0
+
+import collections
+import geo
+
+fn farthest(points: list<geo.Point>) -> float {
+    let mut best = 0.0
+    for p in points {
+        best = max(best, (p.x * p.x + p.y * p.y) ** 0.5)
+    }
+    return best
+}
+
+fn main() {
+    let s: collections.Stack<int> = collections.Stack<int>.empty()
+    s.push(10)
+    let path: collections.Stack<geo.Point> = collections.Stack.empty()
+    path.push(geo.Point(x=3.0, y=4.0))
+    path.push(geo.Point.origin())
+    print(s.pop(), path.pop(), farthest(path.items))
+}

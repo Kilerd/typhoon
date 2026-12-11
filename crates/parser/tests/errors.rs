@@ -429,7 +429,6 @@ fn unclosed_delimiters_terminate() {
 
 #[test]
 fn reserved_but_unimplemented_keywords() {
-    has_error("import foo\n", "`import` is not supported yet");
     has_error(
         "fn main() {\n    raise x\n}\n",
         "`raise` is not supported yet",

@@ -1,0 +1,4 @@
+@derive(Repr)
+pub struct Box<T> {
+    item: T
+}
