@@ -2,10 +2,11 @@
 
 - **RFC Number**: 0003
 - **Title**: Explicit Variable Bindings (`let` and `let mut`)
-- **Status**: Draft
+- **Status**: Accepted
 - **Start Date**: 2026-12-11
+- **Decision Date**: 2026-12-11
 - **Depends on**: RFC-0002 (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)), RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55))
-- **Tracking**: TBD
+- **Tracking**: [#57](https://github.com/Kilerd/typhoon/pull/57)
 
 ## 1. Summary
 
@@ -13,8 +14,8 @@ This RFC replaces Typhoon's Python-style implicit declare-on-first-assignment va
 
 1. **Explicit local bindings**: Every local variable is introduced with `let` (immutable by default) or `let mut` (rebindable), with optional type annotation (`let x = 1`, `let x: float = 2.0`, `let mut total = 0`). Bare assignment (`x = 1`) only updates an already-declared variable and rejects undeclared names at compile time.
 2. **Lexical block scope, shadowing, and deferred initialization**: Every `{ ... }` block (`fn`, `if`/`else`, `while`, `for`) opens a lexical scope. New `let` bindings may shadow earlier bindings in the same or enclosing scopes, and deferred `let [mut] x: T` declarations are verified by single-assignment definite-assignment analysis.
-3. **Honest shallow binding-level mutability on GC references**: `let` freezes the variable's binding slot and everything stored inline inside it—scalars (including fixed-width numerics), immutable `str`, `T | None` slots, `tuple` structure, and future inline `@value struct` fields—while preventing rebinding (without disallowing in-place heap mutation) on default GC heap references (`struct`, `list`, `dict`, `set`) and on heap objects referenced through a tuple or struct.
-4. **Consistent binding syntax across constructs**: Tuple destructuring uses `let (a, mut b) = pair` while simultaneous reassignment keeps `a, b = b, a`; `for [mut] x in xs` and `fn f([mut] x: T)` default to immutable bindings; comprehension variables are immutable; top-level constants adopt `const NAME: T = expr` while top-level `let`/`let mut` remain forbidden. Companion design axes are evaluated in §6 and listed for sign-off in §7.
+3. **Honest shallow binding-level immutability**: `let` freezes the variable's binding slot and everything stored inline in it—scalars (including fixed-width numerics), immutable `str`, `T | None` slots, `tuple` structure, and the direct fields of future inline `@value struct`s. For default GC heap references (`struct`, `list`, `dict`, `set`), `let` fixes which object the variable refers to but does not freeze that object: in-place mutation remains allowed, whether the object is reached directly or through a tuple element or struct field.
+4. **Consistent binding syntax across constructs**: Tuple destructuring uses `let (a, mut b) = pair` while simultaneous reassignment keeps `a, b = b, a`; `for [mut] x in xs` and `fn f([mut] x: T)` default to immutable bindings; comprehension variables are immutable; top-level constants adopt `const NAME: T = expr` while top-level `let`/`let mut` remain forbidden. Companion design axes are evaluated in §6, and the accepted choices are recorded in §8.
 
 ## 2. Motivation
 
@@ -424,7 +425,7 @@ Upon acceptance, `docs/DESIGN.md` (§3.2, §3.3, §3.4, §3.5, §3.8, §3.10, pl
 ### 4.9 Interactions with other RFCs
 
 - **`RFC-0002` (Brace-Delimited Blocks, Accepted [#54](https://github.com/Kilerd/typhoon/pull/54))**: Builds directly on `expr_delim_depth`, semicolon-free termination, non-call expression-statement rejection, and the ban on standalone `{ ... }` statements (reconciled in §4.8), while extending §4.4 #2's `for` header recovery to `for 'mut'? <ident> in`.
-- **`RFC-0001` (`struct` Replaces `class`, Accepted [#55](https://github.com/Kilerd/typhoon/pull/55))**: Default GC heap `struct` methods keep plain `self` (no `mut self` signature split). As anticipated by `RFC-0001` §4.7 and §4.10 #5, if this RFC adopts binding-level immutability (Option M1), the three redundant `let mut` bindings in `RFC-0001` §3.2 (`let mut p` before `p.translate`) and §3.5 (`let mut ints` and `let mut words` before `.push`, including the prose reference in §3.5) will be calibrated to `let` upon acceptance.
+- **`RFC-0001` (`struct` Replaces `class`, Accepted [#55](https://github.com/Kilerd/typhoon/pull/55))**: Default GC heap `struct` methods keep plain `self` (no `mut self` signature split). As anticipated by `RFC-0001` §4.7 and §4.10 #5, because this RFC adopts binding-level immutability (Option M1), the three redundant `let mut` bindings in `RFC-0001` §3.2 (`let mut p` before `p.translate`) and §3.5 (`let mut ints` and `let mut words` before `.push`, including the prose reference in §3.5) have been calibrated to `let`.
 - **Planned `@value struct` RFC (`RFC-0001` §6.3 Option C)**: Shallow binding-slot immutability (§4.3) establishes the foundation for freezing direct inline fields of `@value struct` under `let`, while `mut self` receiver syntax (revisiting §4.3 #2's rejection) and container lvalue projection (such as `xs[0].x = ...` on `list<@value>`) will be designed explicitly in that follow-up RFC.
 - **`RFC-0004` (Error Handling)**: Caught error bindings (e.g., `except E as e { ... }`) or `Result` pattern bindings will follow §4.2–§4.3 (immutable block-scoped bindings by default).
 - **`RFC-0005` (Modules & `import`)**: Explicit `const` declarations give module-level exports (`pub const` or equivalent) a uniform keyword anchor alongside `fn`, `struct`, and `trait`.
@@ -481,7 +482,7 @@ The design axes below are independent except that **§6.2 (Shadowing: W1/W2/W3) 
 
 ## 7. Unresolved questions
 
-The following design choices are open for decision during review (see §6 for trade-offs):
+All design questions below were resolved on 2026-12-11 (see §8; trade-offs in §6):
 
 1. **Scoping model (§6.1)**: S1 lexical block scope (Recommended) vs. S2 function-level scope?
 2. **Variable shadowing (§6.2, applies under S1 only)**: W1 same-block + inner-block shadowing (Recommended) vs. W2 inner-block only vs. W3 forbid all local shadowing?
@@ -495,7 +496,7 @@ The following design choices are open for decision during review (see §6 for tr
 
 | Field | Value |
 |---|---|
-| **Date** | Pending review |
-| **Status** | Draft |
-| **Outcome** | *(To be recorded upon review decision.)* |
-| **Decision rationale** | *(To be recorded upon review decision.)* |
+| **Date** | 2026-12-11 |
+| **Status** | Accepted |
+| **Outcome** | Accepted with all seven recommended options: (1) lexical block scope for every `{ ... }` block, with `for` variables scoped to the loop body (§6.1 Option S1); (2) Rust-style same-block and inner-block shadowing (§6.2 Option W1); (3) shallow binding-level immutability, with immutability of direct inline fields reserved for the planned opt-in `@value struct` RFC (§6.3 Option M1); (4) deferred `let [mut] x: T` declarations verified by definite single-assignment analysis (§6.4 Option D1); (5) mandatory parentheses for tuple destructuring declarations, `let (a, mut b) = pair` (§6.5 Option T1); (6) immutable-by-default function parameters and `for` loop variables with opt-in `fn f(mut x: T)` and `for mut x in xs` (§6.6 Option P1a); (7) top-level `const NAME: T = expr`, with top-level `let` / `let mut` forbidden (§6.7 Option C-top1). |
+| **Decision rationale** | The project maintainer required Rust-style `let` and `let mut` variable declarations and approved all seven recommended choices specified in §4 and §6. Explicit declarations turn assignment typos into compile errors, lexical block scope aligns binding lifetimes with `RFC-0002` brace blocks, and binding-level immutability keeps `let` honest on GC heap references without a borrow checker or a `mut self` split in `RFC-0001`, while leaving field-level immutability to the planned opt-in `@value struct` RFC. |

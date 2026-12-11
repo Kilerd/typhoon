@@ -5,7 +5,7 @@
 - **Status**: Accepted
 - **Start Date**: 2026-12-11
 - **Decision Date**: 2026-12-11
-- **Depends on**: RFC-0002 (Brace-Delimited Blocks, Accepted [#54](https://github.com/Kilerd/typhoon/pull/54)); RFC-0003 (Explicit Variable Bindings, Draft)
+- **Depends on**: RFC-0002 (Brace-Delimited Blocks, Accepted [#54](https://github.com/Kilerd/typhoon/pull/54)); RFC-0003 (Explicit Variable Bindings, Accepted [#57](https://github.com/Kilerd/typhoon/pull/57))
 - **Tracking**: [#55](https://github.com/Kilerd/typhoon/pull/55)
 
 ## 1. Summary
@@ -31,7 +31,7 @@ Adopting Rust's structural separation (`struct` + `impl` + `@derive`) with brace
 
 ## 3. Guide-level explanation
 
-All examples below use Typhoon's brace-delimited block syntax (`RFC-0002`): blocks use `{ ... }` with no semicolons and no `pass` or `elif` (`else if` is used instead), while colons remain for type annotations, dictionary literals, slices, f-string format specs, and generic bounds. Examples also use `let` / `let mut` local bindings to align with the upcoming `RFC-0003`; exact mutability, binding, and scoping semantics are defined by `RFC-0003` and are not presupposed by this RFC.
+All examples below use Typhoon's brace-delimited block syntax (`RFC-0002`): blocks use `{ ... }` with no semicolons and no `pass` or `elif` (`else if` is used instead), while colons remain for type annotations, dictionary literals, slices, f-string format specs, and generic bounds. Examples also use `let` / `let mut` local bindings as specified by Accepted `RFC-0003` ([#57](https://github.com/Kilerd/typhoon/pull/57)), which defines their exact mutability, binding, and scoping semantics.
 
 ### 3.1 Pure-data `struct`, keyword constructors, and default fields
 
@@ -94,7 +94,7 @@ impl Point {
 }
 
 fn main() {
-    let mut p = Point.origin()
+    let p = Point.origin()
     p.translate(3.0, 4.0)
     print(f"({p.x}, {p.y}) dist={p.dist():.2f}")
 
@@ -110,7 +110,7 @@ Expected output:
 1.0 2.0
 ```
 
-Because `struct` instances use reference semantics, `p.translate(3.0, 4.0)` mutates `p` in place.
+Because `struct` instances use reference semantics, `p.translate(3.0, 4.0)` mutates `p` in place; an immutable `let` binding fixes only which object `p` refers to, not the object's fields (`RFC-0003` §4.3).
 
 ### 3.3 Compiler-derived traits with `@derive(...)`
 
@@ -229,7 +229,7 @@ fn main() {
 
 ### 3.5 Generic structs, generic `impl` blocks, and bounded generics
 
-Generic structs and their `impl` blocks declare type parameters in `<>`. Associated functions infer type arguments from call arguments or expected types (`let mut ints: Stack<int> = Stack.empty()`), or accept explicit arguments on the struct name (`Stack<str>.empty()`). Bounded generics (`fn total_area<T: Shape>`) remain checked once at definition and monomorphized.
+Generic structs and their `impl` blocks declare type parameters in `<>`. Associated functions infer type arguments from call arguments or expected types (`let ints: Stack<int> = Stack.empty()`), or accept explicit arguments on the struct name (`Stack<str>.empty()`). Bounded generics (`fn total_area<T: Shape>`) remain checked once at definition and monomorphized.
 
 ```typhoon
 trait Shape {
@@ -278,12 +278,12 @@ fn total_area<T: Shape>(xs: list<T>) -> float {
 }
 
 fn main() {
-    let mut ints: Stack<int> = Stack.empty()
+    let ints: Stack<int> = Stack.empty()
     ints.push(10)
     ints.push(20)
     print(ints.size(), ints.pop(), ints.pop())
 
-    let mut words = Stack<str>.empty()
+    let words = Stack<str>.empty()
     words.push("typhoon")
     print(words.pop())
 
@@ -536,7 +536,7 @@ Unchanged from `docs/DESIGN.md` §3.9 and §3.11: generic items with at least on
 ### 4.7 Tooling and migration principles
 
 - **Web playground**: Register `struct`, `trait`, `impl`, and `@derive` in the custom brace-aware tokenizer/indenter introduced by `RFC-0002` in `web/main.js`, and verify `web/build.sh`.
-- **Sequencing with `RFC-0002` / `RFC-0003` and atomic migration**: `RFC-0002` (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)) lands brace-delimited blocks first; `RFC-0001` then migrates the compiler crates, snapshots, `.ty` golden tests, examples, benchmarks, playground, and documentation from `class` to `struct` + `impl` + `@derive` in one atomic PR. Examples in §3 use `let` / `let mut` in anticipation of `RFC-0003` (`Explicit Variable Bindings`, Draft) and will be calibrated if `RFC-0003` finalizes differently.
+- **Sequencing with `RFC-0002` / `RFC-0003` and atomic migration**: `RFC-0002` (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)) lands brace-delimited blocks first; `RFC-0001` then migrates the compiler crates, snapshots, `.ty` golden tests, examples, benchmarks, playground, and documentation from `class` to `struct` + `impl` + `@derive` in one atomic PR. Examples in §3 use `let` / `let mut` per Accepted `RFC-0003` (`Explicit Variable Bindings`, [#57](https://github.com/Kilerd/typhoon/pull/57)) and have been calibrated to its binding-level immutability (Option M1).
 - **Verification gate**: Full CI (native + wasmtime differential tests), playground build, and all 8 Go-comparison benchmarks (`bench/run.sh`) must pass with zero performance regression.
 
 ### 4.8 Superseded decisions in `docs/DESIGN.md`
@@ -557,7 +557,7 @@ Upon acceptance, a full repository sweep will update every `class` reference acr
 
 ### 4.9 Interactions with future RFCs
 
-- **Variable bindings and mutability (`RFC-0003`)**: Whether an immutable `let` binding permits direct field mutation on a heap-referenced `struct` (for example, writing `p.x = 3.0` after `let p = Point(x=1.0, y=2.0)`), and whether calling a method that mutates fields requires a `let mut` binding or an explicit `mut self` receiver, will be decided in `RFC-0003`. This RFC does not presuppose those rules.
+- **Variable bindings and mutability (`RFC-0003`, Accepted [#57](https://github.com/Kilerd/typhoon/pull/57))**: An immutable `let` binding freezes only the reference to a heap-allocated `struct`, so direct field mutation (for example, writing `p.x = 3.0` after `let p = Point(x=1.0, y=2.0)`) and calling field-mutating methods do not require `let mut`; methods keep plain `self`, and `mut self` is not introduced (`RFC-0003` §4.3, Option M1).
 - **Error handling (`RFC-0004`, `docs/DESIGN.md` §3.10, §9.2)**: Without class inheritance, future error handling cannot rely on subclass hierarchies (`except BaseError`); it will instead match concrete `struct` error types, an error `enum`, or a `Result<T, E>` / trait-based design.
 - **Modules, visibility, and orphan rules (`RFC-0005`)**: This RFC scopes `impl` targets to the current module; `RFC-0005` will define field/constructor visibility (e.g., private fields vs. public associated constructors) and coherence/orphan rules for cross-module `impl Trait for S`.
 - **`enum` / sum types and `match` (`docs/DESIGN.md` §9.7)**: `struct` covers product types only; a future sum-type / pattern-matching RFC can attach `impl` and `@derive` to `enum` types cleanly without disturbing `struct`.
@@ -566,20 +566,20 @@ Upon acceptance, a full repository sweep will update every `class` reference acr
 
 ### 4.10 Dependencies on `RFC-0002` and `RFC-0003`
 
-This RFC builds on four contracts satisfied by **Accepted `RFC-0002`** ([Brace-Delimited Blocks](0002-brace-delimited-blocks.md), [#54](https://github.com/Kilerd/typhoon/pull/54)) and notes one forward dependency on **Draft `RFC-0003`** (`Explicit Variable Bindings`):
+This RFC builds on four contracts satisfied by **Accepted `RFC-0002`** ([Brace-Delimited Blocks](0002-brace-delimited-blocks.md), [#54](https://github.com/Kilerd/typhoon/pull/54)) and aligns with **Accepted `RFC-0003`** (`Explicit Variable Bindings`, [#57](https://github.com/Kilerd/typhoon/pull/57)):
 
 1. **Declaration-block `NEWLINE` preservation (`RFC-0002`, satisfied)**: `struct`, `impl`, and `trait` `{ ... }` bodies are parsed as declaration blocks (resetting `expr_delim_depth = 0`) so `NEWLINE` tokens remain visible inside them—required by newline-separated `struct` fields, `NEWLINE+` method separators in `impl`/`trait` bodies, required `trait_method` termination, and `sync_to_item` line-start recovery. Only expression-level `{ ... }` (`dict`/`set` literals and comprehensions) and parenthesized/bracketed constructs (including `@derive(...)`) ignore interior `NEWLINE`s.
 2. **Expression-statement call whitelist (`RFC-0002`, satisfied)**: `ExprKind::AssocCall` (§4.4) is accepted alongside `ExprKind::Call` in `RFC-0002`'s expression-statement call check, so standalone associated calls such as `Registry<int>.reset()` do not trigger `"value is not used"`.
 3. **Accepted `RFC-0002` companion choices (satisfied)**: All examples, empty `{}` bodies, `expect_lbrace` colon-header diagnostics, and playground tokenizer hooks in this RFC match `RFC-0002`'s accepted choices (`else if` replacing `elif` and `{}` replacing `pass`, with `elif`/`pass` kept as rejected reserved tokens; no semicolons).
 4. **Acceptance ordering (`RFC-0002`, satisfied)**: `RFC-0002` reached `Accepted` in [#54](https://github.com/Kilerd/typhoon/pull/54) prior to `RFC-0001`'s acceptance.
-5. **Alignment with `RFC-0003` (`Explicit Variable Bindings`, Draft)**: Examples in §3 use `let` / `let mut` local bindings to stay consistent with the upcoming `RFC-0003`. Mutability rules for `let` bindings on `struct` fields and method receivers remain governed by `RFC-0003` (§4.9), and the examples in §3 will be calibrated if `RFC-0003` finalizes differently.
+5. **Alignment with `RFC-0003` (`Explicit Variable Bindings`, Accepted, satisfied)**: Examples in §3 use `let` / `let mut` local bindings as specified by `RFC-0003`. Mutability rules for `let` bindings on `struct` fields and method receivers are governed by `RFC-0003` (§4.9), and the examples in §3 have been calibrated to its binding-level immutability: bindings that are never reassigned use `let`.
 
 ## 5. Drawbacks
 
 1. **One-time migration churn**: Rewriting `class` declarations, in-body methods, and parenthesized trait lists across the compiler, golden suite, and docs is more invasive than a pure keyword rename.
 2. **Behavior spread across multiple blocks**: Splitting `struct S { ... }`, `impl S { ... }`, and `impl Trait for S { ... }` scatters a single type's definition across multiple top-level blocks, making small types less compact to read than Python classes or an in-body method style.
 3. **Reference-semantic `struct` layout and GC cost**: Unlike Go's default by-value `struct` (where `[]Point` is contiguous inline memory), Typhoon's `list<Point>` is an array of heap pointers: each element is separately allocated on the GC heap, iteration incurs pointer chasing, and the GC must trace pointer arrays. Planned M5 escape analysis only stack-allocates non-escaping locals and **cannot** eliminate heap allocations for structs stored inside containers (`list`, `dict`, `set`) or embedded as fields of other heap structs. This cost is mitigated—not eliminated in RFC-0001—by the committed follow-up RFC for opt-in value structs (§6.3 Option C). It also differs from Rust/Swift/C# value-`struct` expectations.
-4. **No `mut self` / immutability boundary in this RFC**: Because this RFC does not introduce borrow or receiver-mutability syntax (`docs/DESIGN.md` §5.3), any method taking `self` may currently mutate fields, and mutating a struct already stored as a `dict` key remains a runtime logic error (memory-safe, like Python/Java). Whether `let` / `let mut` bindings or `mut self` receivers constrain field mutation is left to `RFC-0003` (§4.9).
+4. **No `mut self` / immutability boundary in this RFC**: Because this RFC does not introduce borrow or receiver-mutability syntax (`docs/DESIGN.md` §5.3), any method taking `self` may currently mutate fields, and mutating a struct already stored as a `dict` key remains a runtime logic error (memory-safe, like Python/Java). Accepted `RFC-0003` keeps this boundary: `let` / `let mut` constrain only rebinding, not field mutation, and no `mut self` receiver is introduced (§4.9).
 5. **No multi-trait same-method-name disambiguation**: Because all methods on a struct share one flat namespace (§4.5.3) with no qualified-call syntax, a struct cannot implement two traits that declare a method with the same name.
 6. **Deferred `impl` capabilities**: Conditional generic impls, specialized impls, and retroactive impls are deferred to later RFCs.
 
