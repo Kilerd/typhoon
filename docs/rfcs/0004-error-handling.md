@@ -7,6 +7,7 @@
 - **Decision Date**: 2026-12-11
 - **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0002 (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57))
 - **Implementation Order**: After RFC-0001 and RFC-0003 land
+- **Tracking**: [#59](https://github.com/Kilerd/typhoon/pull/59)
 
 ## 1. Summary
 
