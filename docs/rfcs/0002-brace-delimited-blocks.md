@@ -6,7 +6,7 @@
 - **Start Date**: 2026-12-11
 - **Decision Date**: 2026-12-11
 - **Implementation Order**: Lands before RFC-0001 (`struct` replaces `class`)
-- **Tracking**: TBD
+- **Tracking**: [#54](https://github.com/Kilerd/typhoon/pull/54)
 
 ## 1. Summary
 
