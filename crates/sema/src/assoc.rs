@@ -73,7 +73,7 @@ impl Checker<'_> {
 
     /// Whether the bare name `name` in an expression stands for a type.
     fn names_type(&self, name: &str) -> bool {
-        !self.scope.contains(name)
+        !self.fn_state.scope.contains(name)
             && (name == "Self" || self.classes.contains_key(name) || self.generics.has_class(name))
     }
 

@@ -70,8 +70,8 @@ pub mod types;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 
-use crate::bindings::{Assigned, Binding};
-use crate::check::{Checker, ConstEntry, ConstValue, FnSig, ParamSig, StructEntry};
+use crate::bindings::Binding;
+use crate::check::{Checker, ConstEntry, ConstValue, FnSig, FnState, ParamSig, StructEntry};
 use crate::structs::StructDef;
 use crate::types::{FieldInfo, StructId, Type, TypeId};
 
@@ -485,22 +485,16 @@ impl<'a> Checker<'a> {
 
     /// Second pass: check one function body.
     fn check_function(&mut self, decl: &ast::FnDecl, id: hir::FuncId) -> hir::Function {
-        self.locals.clear();
-        self.bindings.clear();
-        self.scope.clear();
-        self.assigned = Assigned::default();
-        self.narrowed.clear();
-        self.loop_depth = 0;
-        self.ret_ty = self.sigs[id.index()].ret;
-        self.fn_name = self.sigs[id.index()].name.clone();
+        let sig = &self.sigs[id.index()];
+        self.fn_state = FnState::new(sig.name.clone(), sig.ret);
         // A copy of a trait default that failed its own check would only
         // repeat those diagnostics (DESIGN §3.11).
         if self.is_poisoned_default(decl) {
             return hir::Function {
-                name: self.fn_name.clone(),
+                name: self.fn_state.fn_name.clone(),
                 symbol: self.sigs[id.index()].symbol.clone(),
                 params: Vec::new(),
-                ret: self.ret_ty,
+                ret: self.fn_state.ret_ty,
                 locals: Vec::new(),
                 body: hir::Block::default(),
                 span: decl.span,
@@ -528,12 +522,12 @@ impl<'a> Checker<'a> {
             .collect();
 
         let (body, flow) = self.check_block(&decl.body);
-        if self.ret_ty != TypeId::UNIT
-            && self.ret_ty != TypeId::ERROR
+        if self.fn_state.ret_ty != TypeId::UNIT
+            && self.fn_state.ret_ty != TypeId::ERROR
             && flow != check::Flow::Diverges
         {
-            let ret_name = self.types.name(self.ret_ty);
-            let fn_name = self.fn_name.clone();
+            let ret_name = self.types.name(self.fn_state.ret_ty);
+            let fn_name = self.fn_state.fn_name.clone();
             self.error(
                 Diagnostic::error(format!(
                     "missing return in function `{fn_name}` returning `{ret_name}`"
@@ -550,11 +544,11 @@ impl<'a> Checker<'a> {
         }
 
         hir::Function {
-            name: self.fn_name.clone(),
+            name: self.fn_state.fn_name.clone(),
             symbol: self.sigs[id.index()].symbol.clone(),
             params: param_ids,
-            ret: self.ret_ty,
-            locals: std::mem::take(&mut self.locals),
+            ret: self.fn_state.ret_ty,
+            locals: std::mem::take(&mut self.fn_state.locals),
             body,
             span: decl.span,
         }

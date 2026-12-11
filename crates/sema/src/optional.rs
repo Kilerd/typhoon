@@ -95,7 +95,7 @@ impl Checker<'_> {
         let Some(id) = local else {
             return value;
         };
-        let declared = self.locals[id.index()].ty;
+        let declared = self.fn_state.locals[id.index()].ty;
         if declared == value.ty || self.types.as_optional(declared).is_none() {
             return value;
         }

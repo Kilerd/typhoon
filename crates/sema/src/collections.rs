@@ -310,7 +310,7 @@ impl Checker<'_> {
         };
         let name = name.as_str();
         let builtin = matches!(name, "set" | "dict")
-            && !self.scope.contains(name)
+            && !self.fn_state.scope.contains(name)
             && !self.fn_index.contains_key(name)
             && !self.classes.contains_key(name);
         builtin.then_some(name)

@@ -150,14 +150,14 @@ impl Checker<'_> {
 
     fn check_name(&mut self, name: &ast::Ident) -> hir::Expr {
         let span = name.span;
-        if let Some(id) = self.scope.get(name.as_str()) {
-            let ty = self.locals[id.index()].ty;
+        if let Some(id) = self.fn_state.scope.get(name.as_str()) {
+            let ty = self.fn_state.locals[id.index()].ty;
             if ty == TypeId::ERROR {
                 // The declaration was already rejected.
                 return self.error_expr(span);
             }
-            if !self.assigned.is_definite(id) {
-                let decl = self.locals[id.index()].span;
+            if !self.fn_state.assigned.is_definite(id) {
+                let decl = self.fn_state.locals[id.index()].span;
                 self.error(
                     Diagnostic::error(format!(
                         "use of possibly-uninitialized variable `{}`",
@@ -184,7 +184,7 @@ impl Checker<'_> {
             // plain `T` (DESIGN §3.8): the same pointer for a reference, the
             // payload of the pair otherwise.
             return match self.types.get(ty) {
-                crate::types::Type::Optional(inner) if self.narrowed.contains(&id) => {
+                crate::types::Type::Optional(inner) if self.fn_state.narrowed.contains(&id) => {
                     if self.types.is_tagged_optional(ty) {
                         hir::Expr {
                             kind: hir::ExprKind::OptionalValue(Box::new(read)),
@@ -1670,8 +1670,11 @@ impl Checker<'_> {
             }
         };
 
-        if let Some(local) = self.scope.get(name.as_str()) {
-            let ty = self.types.name(self.locals[local.index()].ty).to_string();
+        if let Some(local) = self.fn_state.scope.get(name.as_str()) {
+            let ty = self
+                .types
+                .name(self.fn_state.locals[local.index()].ty)
+                .to_string();
             for arg in args {
                 self.check_expr(&arg.value);
             }

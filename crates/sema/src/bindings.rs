@@ -103,12 +103,6 @@ impl Scopes {
         self.undo.push((name.to_string(), previous));
     }
 
-    /// Forgets every name, at the start of a function.
-    pub(crate) fn clear(&mut self) {
-        self.names.clear();
-        self.undo.clear();
-    }
-
     /// Undoes every binding made after `mark` was taken.
     fn restore(&mut self, mark: usize) {
         while self.undo.len() > mark {
@@ -189,9 +183,9 @@ impl Checker<'_> {
     /// afterwards, and every name it shadowed is visible again. The scope
     /// ends however `f` returns.
     pub(crate) fn in_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let mark = self.scope.undo.len();
+        let mark = self.fn_state.scope.undo.len();
         let out = f(self);
-        self.scope.restore(mark);
+        self.fn_state.scope.restore(mark);
         out
     }
 
@@ -200,17 +194,17 @@ impl Checker<'_> {
         Binding {
             kind: BindingKind::Let,
             mutable,
-            loop_depth: self.loop_depth,
+            loop_depth: self.fn_state.loop_depth,
         }
     }
 
     /// Adds a local with its binding; `assigned` is whether it holds a value
     /// from the start. The local is not bound to any name.
     fn push_local(&mut self, local: hir::Local, binding: Binding, assigned: bool) -> hir::LocalId {
-        let id = hir::LocalId(self.locals.len() as u32);
-        self.locals.push(local);
-        self.bindings.push(binding);
-        self.assigned.declare(id, assigned);
+        let id = hir::LocalId(self.fn_state.locals.len() as u32);
+        self.fn_state.locals.push(local);
+        self.fn_state.bindings.push(binding);
+        self.fn_state.assigned.declare(id, assigned);
         id
     }
 
@@ -232,7 +226,7 @@ impl Checker<'_> {
             is_param,
         };
         let id = self.push_local(local, binding, assigned);
-        self.scope.bind(name, id);
+        self.fn_state.scope.bind(name, id);
         id
     }
 
@@ -240,7 +234,7 @@ impl Checker<'_> {
     /// source name can reach (identifiers have no `.`). It counts as
     /// assigned.
     pub(crate) fn declare_hidden(&mut self, prefix: &str, ty: TypeId, span: Span) -> hir::LocalId {
-        let index = self.locals.len();
+        let index = self.fn_state.locals.len();
         let local = hir::Local {
             name: format!("{prefix}.{index}"),
             ty,
@@ -273,7 +267,7 @@ impl Checker<'_> {
 
     /// [`Checker::bind_poisoned`], unless a local of that name is in scope.
     pub(crate) fn declare_poisoned_local(&mut self, name: &ast::Ident) {
-        if !self.scope.contains(name.as_str()) {
+        if !self.fn_state.scope.contains(name.as_str()) {
             self.bind_poisoned(name);
         }
     }
@@ -281,16 +275,16 @@ impl Checker<'_> {
     /// Records that `local` now holds `value`, updating both the
     /// definite-assignment state and the `is None` narrowing.
     pub(crate) fn mark_assigned(&mut self, local: hir::LocalId, value: &hir::Expr) {
-        self.assigned.set(local);
+        self.fn_state.assigned.set(local);
         // Storing a `T` into a `T | None` local proves it non-null; storing
         // anything else (including a `T | None`) forgets what we knew.
-        let declared = self.locals[local.index()].ty;
+        let declared = self.fn_state.locals[local.index()].ty;
         let proven = matches!(self.types.get(declared), Type::Optional(want)
             if value.ty == want);
         if proven {
-            self.narrowed.insert(local);
+            self.fn_state.narrowed.insert(local);
         } else {
-            self.narrowed.remove(&local);
+            self.fn_state.narrowed.remove(&local);
         }
     }
 
@@ -547,19 +541,19 @@ impl Checker<'_> {
         name: &ast::Ident,
         value: &ast::Expr,
     ) -> Option<hir::Stmt> {
-        let Some(id) = self.scope.get(name.as_str()) else {
+        let Some(id) = self.fn_state.scope.get(name.as_str()) else {
             self.check_expr(value);
             self.reject_unbound_target(name, target_span);
             return None;
         };
-        let declared = self.locals[id.index()].ty;
+        let declared = self.fn_state.locals[id.index()].ty;
         // The value is checked before the local counts as assigned, so a
         // deferred `let x: int` followed by `x = x + 1` reads it too early.
         let value = self.check_expr_hint(value, Some(declared));
         self.check_rebind(id, name);
         if !self.assignable(declared, value.ty) {
             let span = value.span;
-            let decl_span = self.locals[id.index()].span;
+            let decl_span = self.fn_state.locals[id.index()].span;
             let (d, v) = (self.types.name(declared), self.types.name(value.ty));
             self.error(
                 Diagnostic::error(format!("mismatched types: expected `{d}`, found `{v}`"))
@@ -588,12 +582,12 @@ impl Checker<'_> {
         target_span: Span,
         value: hir::Expr,
     ) -> Option<hir::Stmt> {
-        let Some(id) = self.scope.get(name.as_str()) else {
+        let Some(id) = self.fn_state.scope.get(name.as_str()) else {
             self.reject_unbound_target(name, target_span);
             return None;
         };
         self.check_rebind(id, name);
-        let declared = self.locals[id.index()].ty;
+        let declared = self.fn_state.locals[id.index()].ty;
         if !self.assignable(declared, value.ty) {
             self.mismatch(value.span, declared, value.ty);
             return None;
@@ -630,15 +624,15 @@ impl Checker<'_> {
     /// second one to an immutable binding, or the initialization of an outer
     /// immutable binding inside a loop (RFC-0003 §4.4 #3).
     fn check_rebind(&mut self, id: hir::LocalId, name: &ast::Ident) {
-        let binding = self.bindings[id.index()];
-        let local = &self.locals[id.index()];
+        let binding = self.fn_state.bindings[id.index()];
+        let local = &self.fn_state.locals[id.index()];
         if binding.mutable || local.ty == TypeId::ERROR {
             return;
         }
         let text = name.as_str();
         let decl = local.span;
         let ty = self.types.name(local.ty);
-        let diag = if self.assigned.is_maybe(id) {
+        let diag = if self.fn_state.assigned.is_maybe(id) {
             match binding.kind {
                 BindingKind::Let => Diagnostic::error(format!(
                     "cannot assign twice to immutable variable `{text}`"
@@ -669,7 +663,7 @@ impl Checker<'_> {
                     .with_help("assign to a field instead, e.g. `self.x = ...`"),
                 BindingKind::Hidden => return,
             }
-        } else if self.loop_depth > binding.loop_depth {
+        } else if self.fn_state.loop_depth > binding.loop_depth {
             Diagnostic::error(format!(
                 "cannot initialize outer immutable variable `{text}` inside a loop"
             ))
