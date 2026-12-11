@@ -1,3 +1,5 @@
+//! Unit tests of `Span`: bound ordering, merging, shrinking, slicing and display.
+
 use super::*;
 
 const F0: FileId = FileId(0);

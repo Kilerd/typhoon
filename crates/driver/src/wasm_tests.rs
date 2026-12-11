@@ -1,3 +1,5 @@
+//! Unit tests of the wasm build output: the JS loaders, the README and the runtime module.
+
 use super::*;
 
 #[test]

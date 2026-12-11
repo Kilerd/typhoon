@@ -1,3 +1,5 @@
+//! Unit tests of the token dump: variant names, payload heads and the line layout.
+
 use typhoon_diag::{FileId, Span};
 
 use super::*;
