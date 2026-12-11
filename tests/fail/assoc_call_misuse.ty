@@ -23,9 +23,9 @@ impl Point {
 }
 
 fn main() {
-    p = Point(x=1)
+    let p = Point(x=1)
     print(Point.dist(p))
     print(p.origin().x)
-    q = Point
+    let q = Point
     print(Point.scale())
 }

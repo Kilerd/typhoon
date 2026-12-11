@@ -7,5 +7,5 @@ struct Box<T> {
 }
 
 fn main() {
-    b: Box<None> = Box(item=None)
+    let b: Box<None> = Box(item=None)
 }

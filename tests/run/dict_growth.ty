@@ -8,13 +8,13 @@
 # expect: 300 7 6
 
 fn main() {
-    d: dict<int, int> = {}
+    let d: dict<int, int> = {}
     for i in range(1000) {
         d[i * 7] = i
     }
     print(len(d))
 
-    total = 0
+    let mut total = 0
     for i in range(0, 1000, 2) {
         total = total + d.pop(i * 7)
     }
@@ -25,16 +25,16 @@ fn main() {
             d[i * 7] = 0 - i
         }
     }
-    keys = d.keys()
+    let keys = d.keys()
     print(len(keys), keys[0], keys[499], keys[500], keys[999])
 
-    s = 0
+    let mut s = 0
     for k in d {
         s = s + d[k]
     }
     print(s)
 
-    words: dict<str, int> = {}
+    let words: dict<str, int> = {}
     for i in range(2000) {
         words[str(i % 300)] = words.get(str(i % 300), 0) + 1
     }

@@ -1,5 +1,5 @@
-//! Top-level declarations: `fn`, `struct`, `impl`, `trait` and constants
-//! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001).
+//! Top-level declarations: `fn`, `struct`, `impl`, `trait` and `const`
+//! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001, RFC-0003).
 
 use typhoon_ast::{
     Block, ConstDecl, Field, FnDecl, Ident, ImplDecl, Item, Param, StructDecl, TraitDecl,
@@ -18,6 +18,25 @@ impl Parser<'_> {
             TokenKind::Struct => self.parse_struct_decl(Vec::new(), None).map(Item::Struct),
             TokenKind::Impl => self.parse_impl_decl().map(Item::Impl),
             TokenKind::Trait => self.parse_trait_decl().map(Item::Trait),
+            TokenKind::Const => {
+                let start = self.span();
+                self.bump(); // `const`
+                self.parse_const_decl(start).map(Item::Const)
+            }
+            TokenKind::Let => {
+                let span = self.span();
+                self.report(
+                    Diagnostic::error("top-level `let` declarations are not allowed")
+                        .with_label(span, "a `let` outside of a function")
+                        .with_help(
+                            "declare a compile-time constant with `const NAME: T = ...` \
+                             or move `let` inside `fn main() {}`",
+                        ),
+                );
+                self.bump();
+                self.sync_to_item();
+                None
+            }
             TokenKind::At => self.parse_attributed_item(),
             TokenKind::Ident(name) if name == "def" => {
                 let span = self.span();
@@ -51,8 +70,18 @@ impl Parser<'_> {
                 self.sync_to_item();
                 None
             }
-            TokenKind::Ident(_) if matches!(self.kind_at(1), TokenKind::Colon) => {
-                self.parse_const_decl().map(Item::Const)
+            // RFC-0003 §4.6 #4: the constant form before `const`.
+            TokenKind::Ident(name) if matches!(self.kind_at(1), TokenKind::Colon) => {
+                let name = name.clone();
+                let span = self.span();
+                self.report(
+                    Diagnostic::error(format!(
+                        "expected `const` before top-level constant `{name}`"
+                    ))
+                    .with_label(span, "a constant without `const`")
+                    .with_help(format!("write `const {name}: T = ...`")),
+                );
+                self.parse_const_decl(span).map(Item::Const)
             }
             TokenKind::Import
             | TokenKind::From
@@ -71,7 +100,7 @@ impl Parser<'_> {
                     Diagnostic::error("top-level statements are not allowed")
                         .with_label(
                             span,
-                            "only `fn`, `struct`, `impl`, `trait` and constant declarations \
+                            "only `fn`, `struct`, `impl`, `trait` and `const` declarations \
                              may appear here",
                         )
                         .with_help("put code in `fn main() {}`"),
@@ -153,9 +182,22 @@ impl Parser<'_> {
 
     fn parse_param(&mut self) -> Option<Param> {
         let start = self.span();
+        let mut_span = self.span();
+        let mutable = self.eat(&TokenKind::Mut);
         let name = self.expect_ident("a parameter name")?;
         // DESIGN 3.8: the `self` receiver carries no type annotation.
         let is_self = name.name == "self" && !self.at(&TokenKind::Colon);
+        if is_self && mutable {
+            // RFC-0003 §4.3 #2: `self` of a heap struct is never rebound.
+            self.report(
+                Diagnostic::error("`self` cannot be marked `mut`")
+                    .with_label(mut_span, "remove this `mut`")
+                    .with_help(
+                        "heap struct fields can be modified through `self` directly; \
+                         to rebind a local copy, use `let mut cur = self`",
+                    ),
+            );
+        }
         let ty = if is_self {
             None
         } else if self.expect(&TokenKind::Colon, "`:` after the parameter name") {
@@ -178,13 +220,14 @@ impl Parser<'_> {
             ty,
             default,
             is_self,
+            mutable: mutable && !is_self,
             span: self.span_from(start),
         })
     }
 
-    /// `NAME: T = value` at the top level.
-    fn parse_const_decl(&mut self) -> Option<ConstDecl> {
-        let start = self.span();
+    /// `NAME: T = value` at the top level, after `const` (or where `const`
+    /// is missing); `start` is where the declaration began.
+    fn parse_const_decl(&mut self, start: Span) -> Option<ConstDecl> {
         let name = self.expect_ident("a constant name")?;
         self.expect(&TokenKind::Colon, "`:` after the constant name");
         self.skip_newlines();
@@ -715,6 +758,20 @@ impl Parser<'_> {
         }
         let span = self.span_from(start);
         self.expect_stmt_end("a required method signature");
+        // RFC-0003 §4.3 #2: `mut` only matters to a body.
+        for param in params.iter().filter(|p| p.mutable) {
+            self.report(
+                Diagnostic::error(format!(
+                    "the parameter `{}` of a required method cannot be `mut`",
+                    param.name.as_str()
+                ))
+                .with_label(param.span, "`mut` in a signature without a body")
+                .with_help(
+                    "remove `mut` from the trait signature; implementations may mark \
+                     local parameters `mut` independently",
+                ),
+            );
+        }
         Some(TraitMethod {
             decl: FnDecl {
                 name,

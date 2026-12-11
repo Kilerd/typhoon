@@ -91,14 +91,14 @@ fn noisy(c: Celsius, label: str) -> Celsius {
 }
 
 fn main() {
-    v = Vec(x=2.0, y=3.0)
-    w = Vec(x=2.0, y=3.0)
+    let v = Vec(x=2.0, y=3.0)
+    let w = Vec(x=2.0, y=3.0)
     print(v + w, v - w, v)
     print(v / 2.0, -v, v // 2.0, v % 1.5)
     print(v.dot(v * 1.0))
     print(v == w, v != w, v * 2.0 == v + w)
-    cold = Celsius(deg=-3.5)
-    hot = Celsius(deg=40.0)
+    let cold = Celsius(deg=-3.5)
+    let hot = Celsius(deg=40.0)
     print(cold < hot, cold > hot, cold >= hot, cold <= hot)
     print(hot == 40.0, cold != 40.0)
     print(noisy(cold, "a") < noisy(Celsius(deg=1.0), "b") < noisy(hot, "c"))

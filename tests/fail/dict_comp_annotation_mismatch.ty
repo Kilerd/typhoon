@@ -3,7 +3,7 @@
 # error: mismatched types: expected `str`, found `int`
 
 fn main() {
-    xs = [1, 2]
-    d: dict<int, str> = {x: x * 2 for x in xs}
+    let xs = [1, 2]
+    let d: dict<int, str> = {x: x * 2 for x in xs}
     print(len(d))
 }

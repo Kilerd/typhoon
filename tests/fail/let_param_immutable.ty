@@ -1,0 +1,16 @@
+# A parameter is immutable unless it is declared `mut` (RFC-0003 §4.3 #2).
+# milestone: M1
+# errors: 1
+# error: cannot assign to immutable parameter `n`
+# error: consider making this parameter mutable: `mut n: int`
+
+fn countdown(n: int) -> int {
+    while n > 0 {
+        n = n - 1
+    }
+    return n
+}
+
+fn main() {
+    print(countdown(3))
+}

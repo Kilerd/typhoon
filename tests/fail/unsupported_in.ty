@@ -3,7 +3,7 @@
 # error: `in` on a `str` tests for a substring, found `int`
 
 fn main() {
-    s = "typhoon"
+    let s = "typhoon"
     if 1 in s {
         print("yes")
     }

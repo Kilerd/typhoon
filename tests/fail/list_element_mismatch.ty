@@ -8,6 +8,6 @@ fn total(xs: list<float>) -> int {
 }
 
 fn main() {
-    xs: list<int> = [1, 2]
+    let xs: list<int> = [1, 2]
     print(total(xs))
 }

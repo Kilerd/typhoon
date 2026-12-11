@@ -7,6 +7,6 @@ struct Stack {
 }
 
 fn main() {
-    s: Stack<int> = Stack(n=0)
+    let s: Stack<int> = Stack(n=0)
     print(s.n)
 }

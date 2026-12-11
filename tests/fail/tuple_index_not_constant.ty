@@ -4,7 +4,7 @@
 # error: a tuple index must be a constant
 
 fn main() {
-    t: tuple<int, str> = (1, "a")
-    i = 0
+    let t: tuple<int, str> = (1, "a")
+    let i = 0
     print(t[i])
 }

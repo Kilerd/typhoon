@@ -47,7 +47,7 @@ pub enum Item {
     Struct(StructDecl),
     /// `impl Name { ... }` or `impl Trait for Name { ... }` (RFC-0001)
     Impl(ImplDecl),
-    /// `NAME: T = value`
+    /// `const NAME: T = value` (RFC-0003)
     Const(ConstDecl),
     /// `trait Name { ... }` (DESIGN 3.11)
     Trait(TraitDecl),
@@ -106,6 +106,9 @@ pub struct Param {
     pub default: Option<Expr>,
     /// Whether this parameter is the `self` receiver of a method.
     pub is_self: bool,
+    /// Whether it was written `mut x: T`, which lets the body assign it
+    /// (RFC-0003). It is not part of the function's signature.
+    pub mutable: bool,
     /// Span of the whole parameter, including type and default.
     pub span: Span,
 }
@@ -225,7 +228,7 @@ pub struct TraitDecl {
     pub span: Span,
 }
 
-/// A top-level constant, e.g. `PI: float = 3.14159`.
+/// A top-level constant, e.g. `const PI: float = 3.14159` (RFC-0003).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConstDecl {
     /// The constant name.
@@ -282,13 +285,15 @@ pub enum StmtKind {
         /// The assigned value.
         value: Expr,
     },
-    /// `name: T` or `name: T = value`.
-    AnnAssign {
-        /// The declared name.
-        name: Ident,
-        /// The declared type.
-        ty: TypeExpr,
-        /// The initializer; `None` only after an error inside a function body.
+    /// `let [mut] x [: T] [= value]` or `let (a, mut b) [: T] = value`
+    /// (RFC-0003). A single name has a type, a value or both; a tuple pattern
+    /// always has a value (both checked by the parser).
+    Let {
+        /// The bound name or names.
+        pattern: LetPattern,
+        /// The declared type, if written.
+        ty: Option<TypeExpr>,
+        /// The initializer; `None` for a deferred `let x: T`.
         value: Option<Expr>,
     },
     /// `return` or `return value`.
@@ -311,10 +316,13 @@ pub enum StmtKind {
         /// The loop body.
         body: Block,
     },
-    /// `for var in iter { ... }`.
+    /// `for [mut] var in iter { ... }`.
     For {
         /// The loop variable.
         var: Ident,
+        /// Whether it was written `for mut var`, which lets the body assign
+        /// it (RFC-0003).
+        mutable: bool,
         /// The iterated expression.
         iter: Expr,
         /// The loop body.
@@ -324,6 +332,35 @@ pub enum StmtKind {
     Break,
     /// `continue`.
     Continue,
+}
+
+/// One name bound by a `let`, with its own `mut` (RFC-0003).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LetElem {
+    /// The bound name.
+    pub name: Ident,
+    /// Whether it was written `mut name`.
+    pub mutable: bool,
+}
+
+/// What a `let` binds (RFC-0003 §4.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LetPattern {
+    /// `let [mut] x`.
+    Single(LetElem),
+    /// `let (a, mut b)` or the 1-tuple `let (a,)`. Nested patterns and `_`
+    /// are not part of the language.
+    Tuple(Vec<LetElem>),
+}
+
+impl LetPattern {
+    /// The bound names, in source order.
+    pub fn elems(&self) -> &[LetElem] {
+        match self {
+            LetPattern::Single(elem) => std::slice::from_ref(elem),
+            LetPattern::Tuple(elems) => elems,
+        }
+    }
 }
 
 /// One part of an f-string.
@@ -659,6 +696,7 @@ mod tests {
             ty: if is_self { None } else { Some(ty("int")) },
             default: None,
             is_self,
+            mutable: false,
             span: sp(0, 1),
         }
     }
@@ -777,6 +815,19 @@ mod tests {
             sp(0, 3),
         );
         assert!(!call.is_assign_target());
+    }
+
+    #[test]
+    fn let_pattern_lists_its_names_in_order() {
+        let elem = |name: &str, mutable| LetElem {
+            name: ident(name),
+            mutable,
+        };
+        let single = LetPattern::Single(elem("x", true));
+        assert_eq!(single.elems(), &[elem("x", true)]);
+        let tuple = LetPattern::Tuple(vec![elem("a", false), elem("b", true)]);
+        let names: Vec<&str> = tuple.elems().iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
     }
 
     #[test]

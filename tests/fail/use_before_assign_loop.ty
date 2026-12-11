@@ -1,10 +1,11 @@
 # A loop body may run zero times, so a variable first assigned inside it is
-# not definitely assigned after it (DESIGN 3.4).
+# not definitely assigned after it (DESIGN 3.4, RFC-0003 §4.4).
 # milestone: M1
 # error: possibly-uninitialized
 # error: last
 
 fn main() {
+    let mut last: int
     for i in range(3) {
         last = i
     }

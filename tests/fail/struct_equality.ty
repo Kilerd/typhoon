@@ -8,8 +8,8 @@ struct Point {
 }
 
 fn main() {
-    p = Point(x=1.0)
-    q = Point(x=2.0)
+    let p = Point(x=1.0)
+    let q = Point(x=2.0)
     if p == q {
         print("same")
     }

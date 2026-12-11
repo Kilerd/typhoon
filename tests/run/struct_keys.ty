@@ -81,10 +81,10 @@ fn traced_table(trace: list<str>, s: set<Point>) -> set<Point> {
 }
 
 fn main() {
-    d: dict<Point, str> = {Point(x=1, y=2): "a", Point(x=3, y=4): "b"}
+    let d: dict<Point, str> = {Point(x=1, y=2): "a", Point(x=3, y=4): "b"}
     print(d, len(d))
     print(d[Point(x=1, y=2)], d[Point(x=3, y=4)], Point(x=3, y=4) in d, Point(x=4, y=3) in d, Point(x=9, y=9) not in d)
-    found = d.get(Point(x=1, y=9))
+    let found = d.get(Point(x=1, y=9))
     print(d.get(Point(x=3, y=4), "missing"), d.get(Point(x=0, y=0), "missing"), found, found is None)
     # Overwriting keeps the original position.
     d[Point(x=1, y=2)] = "c"
@@ -94,14 +94,14 @@ fn main() {
     print(d.pop(Point(x=3, y=4)), d, d.pop(Point(x=3, y=4), "gone"), len(d))
     d[Point(x=3, y=4)] = "again"
     print(d)
-    parts: list<str> = []
+    let parts: list<str> = []
     for k in d {
         parts.append(f"{k.x},{k.y}")
     }
     print(" ".join(parts))
 
     # Sets: literal duplicates collapse, add / discard / remove.
-    s = {Point(x=0, y=0), Point(x=1, y=1), Point(x=0, y=0)}
+    let s = {Point(x=0, y=0), Point(x=1, y=1), Point(x=0, y=0)}
     s.add(Point(x=2, y=4))
     s.add(Point(x=1, y=1))
     print(s, len(s), Point(x=2, y=4) in s, Point(x=4, y=2) in s)
@@ -113,13 +113,13 @@ fn main() {
 
     # Colliding hashes, growth well past the first table, removal of half the
     # keys, then re-insertion.
-    b: dict<Bucket, int> = {}
+    let b: dict<Bucket, int> = {}
     for i in range(300) {
         b[Bucket(n=i)] = i * i
     }
-    three = Bucket(n=3)
+    let three = Bucket(n=3)
     print(three, Bucket(n=3), b[Bucket(n=2)] - 2)
-    total = 0
+    let mut total = 0
     for key in b {
         total = total + b[key] - key.n * key.n
     }
@@ -131,24 +131,24 @@ fn main() {
     for i in range(0, 300, 2) {
         b[Bucket(n=i)] = i
     }
-    acc = 0
+    let mut acc = 0
     for v in b.values() {
         acc = acc + v
     }
-    order = b.keys()
+    let order = b.keys()
     print(len(b), acc)
     print(order[0].n, order[149].n, order[150].n, order[299].n)
 
     # A comprehension builds a table of struct keys; every hash is equal.
-    names = ["ada", "bob", "ada"]
-    counts = {Name(text=w): 0 for w in names}
+    let names = ["ada", "bob", "ada"]
+    let counts = {Name(text=w): 0 for w in names}
     for w in names {
         counts[Name(text=w)] = counts[Name(text=w)] + 1
     }
     print(counts, Name(text="ada") in counts)
-    grid = {Point(x=i % 8, y=i // 8) for i in range(64)}
-    moved = {Point(x=p.y, y=p.x) for p in grid}
-    missing = 0
+    let grid = {Point(x=i % 8, y=i // 8) for i in range(64)}
+    let moved = {Point(x=p.y, y=p.x) for p in grid}
+    let mut missing = 0
     for p in moved {
         if p not in grid {
             missing = missing + 1
@@ -158,9 +158,9 @@ fn main() {
 
     # `in` evaluates its left operand first, as in Python; `__hash__` and
     # `__eq__` run once both are known.
-    trace: list<str> = []
-    pts = {Point(x=1, y=0)}
-    hit = traced_key(trace, 1) in traced_table(trace, pts)
-    miss = traced_key(trace, 2) in traced_table(trace, pts)
+    let trace: list<str> = []
+    let pts = {Point(x=1, y=0)}
+    let hit = traced_key(trace, 1) in traced_table(trace, pts)
+    let miss = traced_key(trace, 2) in traced_table(trace, pts)
     print(hit, miss, trace)
 }

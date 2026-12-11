@@ -65,12 +65,12 @@ fn main() {
     print(float(1.5 * 2.0) + 0.5)
 
     # IEEE-754 division by zero: inf / -inf / nan, never a panic
-    zero = 0.0
+    let zero = 0.0
     print(1.0 / zero)
     print(-1.0 / zero)
     print(zero / zero)
     print(div(3.0, 0.0), div(-3.0, 0.0))
-    nz = -0.0
+    let nz = -0.0
     print(1.0 / nz)
 
     # floor `//` and `%` on floats, Python semantics
@@ -101,7 +101,7 @@ fn main() {
     print(-0.0 * -1.0)
 
     # float(int) and int(float) round trips
-    n = 42
+    let n = 42
     print(float(n))
     print(int(float(n)))
     print(int(2.9), int(-2.9), int(0.5), int(-0.5))

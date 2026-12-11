@@ -1,9 +1,11 @@
-# There is no shadowing inside a function (DESIGN 3.4).
+# A `let` may shadow an earlier binding (RFC-0003 §4.2), but one tuple pattern
+# binds each name at most once (§4.1).
 # milestone: M1
-# error: already declared in this function
+# error: the name `y` is bound more than once in this pattern
 
 fn main() {
-    x: int = 1
-    x: float = 2.0
-    print(x)
+    let x: int = 1
+    let x: float = 2.0
+    let (y, y) = (x, x)
+    print(y)
 }

@@ -1,0 +1,11 @@
+# A top-level constant is declared with `const` (RFC-0003 §4.6 #4).
+# milestone: M1
+# errors: 1
+# error: expected `const` before top-level constant `PI`
+# error: write `const PI: T = ...`
+
+PI: float = 3.14159
+
+fn main() {
+    print(PI)
+}

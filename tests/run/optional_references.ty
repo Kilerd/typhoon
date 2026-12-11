@@ -29,22 +29,22 @@ fn push(xs: list<int> | None, v: int) -> list<int> | None {
 }
 
 fn main() {
-    names: list<str | None> = ["a", None]
+    let names: list<str | None> = ["a", None]
     print(names, names == ["a", None], names == [None, "a"])
 
-    xs: list<int> | None = [1, 2]
+    let xs: list<int> | None = [1, 2]
     print(push(xs, 3))
     print(push(None, 4))
 
-    t1: tuple<str | None, int> = ("x", 1)
-    t2: tuple<str | None, int> = (None, 2)
+    let t1: tuple<str | None, int> = ("x", 1)
+    let t2: tuple<str | None, int> = (None, 2)
     print(t1, t2)
 
-    head = Node(value=1)
+    let mut head = Node(value=1)
     head = Node(value=2, next=head)
     head = Node(value=3, next=head)
-    cur: Node | None = head
-    out: list<int> = []
+    let mut cur: Node | None = head
+    let out: list<int> = []
     for i in range(10) {
         if cur is None {
             break
@@ -55,10 +55,10 @@ fn main() {
     print(out[0], out[1], out[2])
 
     # A unit call still runs when its `None` fills a `T | None`.
-    gone: str | None = note("done")
+    let gone: str | None = note("done")
     print(gone)
 
-    a: str | None = "k"
-    b: str | None = None
+    let a: str | None = "k"
+    let b: str | None = None
     print(a == "k", a == b)
 }

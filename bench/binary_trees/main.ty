@@ -20,13 +20,13 @@
 # expect: 48 trees of depth 18 check: 25165776
 # expect: long lived tree of depth 18 check: 524287
 
-MIN_DEPTH: int = 4
-MAX_DEPTH: int = 18
+const MIN_DEPTH: int = 4
+const MAX_DEPTH: int = 18
 # Trees built per depth, as a multiple of the classic
 # `1 << (MAX_DEPTH - depth + MIN_DEPTH)`. See README.md: the classic count is
 # a pure power of two, so MAX_DEPTH alone moves the running time in steps of
 # 2x (0.50 s / 1.00 s / 2.33 s here) and cannot be aimed at 1.5 s.
-SCALE: int = 3
+const SCALE: int = 3
 
 struct Node {
     left: Node | None
@@ -41,11 +41,11 @@ fn bottom_up_tree(depth: int) -> Node {
 }
 
 fn item_check(t: Node) -> int {
-    left = t.left
+    let left = t.left
     if left is None {
         return 1
     }
-    right = t.right
+    let right = t.right
     if right is None {
         return 1
     }
@@ -53,15 +53,15 @@ fn item_check(t: Node) -> int {
 }
 
 fn main() {
-    stretch_depth = MAX_DEPTH + 1
-    stretch = bottom_up_tree(stretch_depth)
+    let stretch_depth = MAX_DEPTH + 1
+    let stretch = bottom_up_tree(stretch_depth)
     print(f"stretch tree of depth {stretch_depth} check: {item_check(stretch)}")
 
-    long_lived_tree = bottom_up_tree(MAX_DEPTH)
+    let long_lived_tree = bottom_up_tree(MAX_DEPTH)
 
     for depth in range(MIN_DEPTH, MAX_DEPTH + 1, 2) {
-        iterations = SCALE << (MAX_DEPTH - depth + MIN_DEPTH)
-        check = 0
+        let iterations = SCALE << (MAX_DEPTH - depth + MIN_DEPTH)
+        let mut check = 0
         for i in range(iterations) {
             check = check + item_check(bottom_up_tree(depth))
         }

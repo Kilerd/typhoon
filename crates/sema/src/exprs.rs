@@ -150,13 +150,13 @@ impl Checker<'_> {
 
     fn check_name(&mut self, name: &ast::Ident) -> hir::Expr {
         let span = name.span;
-        if let Some(id) = self.scope.get(name.as_str()).copied() {
+        if let Some(id) = self.scope.get(name.as_str()) {
             let ty = self.locals[id.index()].ty;
             if ty == TypeId::ERROR {
                 // The declaration was already rejected.
                 return self.error_expr(span);
             }
-            if !self.assigned.get(id.index()).copied().unwrap_or(false) {
+            if !self.assigned.is_definite(id) {
                 let decl = self.locals[id.index()].span;
                 self.error(
                     Diagnostic::error(format!(
@@ -1670,7 +1670,7 @@ impl Checker<'_> {
             }
         };
 
-        if let Some(local) = self.scope.get(name.as_str()).copied() {
+        if let Some(local) = self.scope.get(name.as_str()) {
             let ty = self.types.name(self.locals[local.index()].ty).to_string();
             for arg in args {
                 self.check_expr(&arg.value);

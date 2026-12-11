@@ -12,7 +12,7 @@ struct Cell {
 }
 
 fn churn(rounds: int) -> int {
-    total = 0
+    let mut total = 0
     for i in range(rounds) {
         total = total + len(f"garbage {i} {i * 7}")
     }
@@ -20,16 +20,16 @@ fn churn(rounds: int) -> int {
 }
 
 fn main() {
-    cells: dict<Cell, int> = {}
+    let cells: dict<Cell, int> = {}
     for i in range(2000) {
         cells[Cell(name=f"c{i}", n=i)] = i
     }
     churn(300000)
     print(len(cells), Cell(name="c0", n=0) in cells, Cell(name="c1999", n=1999) in cells)
-    total = 0
-    bad = 0
+    let mut total = 0
+    let mut bad = 0
     for i in range(2000) {
-        v = cells.get(Cell(name=f"c{i}", n=i), -1)
+        let v = cells.get(Cell(name=f"c{i}", n=i), -1)
         if v != i {
             bad = bad + 1
         }

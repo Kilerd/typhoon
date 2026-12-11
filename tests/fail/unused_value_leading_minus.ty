@@ -4,9 +4,9 @@
 # error: put the operator at the end of the previous line
 
 fn main() {
-    a = 10
-    b = 3
-    total = a
+    let a = 10
+    let b = 3
+    let total = a
         - b
     print(total)
 }

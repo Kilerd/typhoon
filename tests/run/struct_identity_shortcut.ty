@@ -36,17 +36,17 @@ impl Hash for N {
 }
 
 fn main() {
-    n = N(v=1)
-    m = N(v=2)
-    xs = [m, n]
+    let n = N(v=1)
+    let m = N(v=2)
+    let xs = [m, n]
     print(n in xs, N(v=1) in xs)
     print([n] == [n], [n] == [N(v=1)], (n, 1) == (n, 1))
-    s: set<N> = set()
+    let s: set<N> = set()
     s.add(n)
     s.add(n)
     s.add(m)
     print(len(s), n in s, N(v=1) in s)
-    d = {n: "a"}
+    let d = {n: "a"}
     d[n] = "b"
     print(len(d), d[n], d.get(N(v=1), "none"))
     print(n == n)

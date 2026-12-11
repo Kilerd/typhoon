@@ -24,7 +24,7 @@
 # expect: 4.0
 # expect: 6.0
 
-MINI: int = -9223372036854775807 - 1
+const MINI: int = -9223372036854775807 - 1
 
 fn clamp(value: int, lo: int, hi: int) -> int {
     return min(max(value, lo), hi)
@@ -54,14 +54,14 @@ fn main() {
     print(abs(-1.0 / 0.0), min(-1.0 / 0.0, 1.0), max(1.0 / 0.0, 1.0))
 
     # folded into larger expressions
-    x = -12
-    y = 30
+    let x = -12
+    let y = 30
     print(abs(x) + max(x, y))
     print(min(abs(x), 10) * 2)
     print(max(x * 2, -x) - min(x, y))
     print(abs(min(x, y) - max(x, y)))
     print(clamp(42, 0, 10), clamp(-42, 0, 10), clamp(7, 0, 10))
-    d = 3.5
+    let d = 3.5
     print(max(abs(-d), 1.0) + min(d, 0.5))
     print(abs(float(x)) / 2.0)
 }

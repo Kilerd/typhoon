@@ -141,7 +141,12 @@ impl Dumper {
             d.generic_params(&decl.generics);
             for p in &decl.params {
                 let flag = if p.is_self { " (self)" } else { "" };
-                d.line("param", &format!("`{}`{}", p.name.name, flag), p.span);
+                let mutable = if p.mutable { "mut " } else { "" };
+                d.line(
+                    "param",
+                    &format!("{mutable}`{}`{flag}", p.name.name),
+                    p.span,
+                );
                 d.nested(|d| {
                     if let Some(ty) = &p.ty {
                         d.ty("type", ty);
@@ -224,10 +229,12 @@ impl Dumper {
                     d.expr("value", value);
                 });
             }
-            StmtKind::AnnAssign { name, ty, value } => {
-                self.line("", &format!("AnnAssign `{}`", name.name), stmt.span);
+            StmtKind::Let { pattern, ty, value } => {
+                self.line("", &format!("Let {}", let_pattern(pattern)), stmt.span);
                 self.nested(|d| {
-                    d.ty("type", ty);
+                    if let Some(ty) = ty {
+                        d.ty("type", ty);
+                    }
                     if let Some(value) = value {
                         d.expr("value", value);
                     }
@@ -268,8 +275,14 @@ impl Dumper {
                     d.block("body", body);
                 });
             }
-            StmtKind::For { var, iter, body } => {
-                self.line("", &format!("For `{}`", var.name), stmt.span);
+            StmtKind::For {
+                var,
+                mutable,
+                iter,
+                body,
+            } => {
+                let mutable = if *mutable { "mut " } else { "" };
+                self.line("", &format!("For {mutable}`{}`", var.name), stmt.span);
                 self.nested(|d| {
                     d.expr("iter", iter);
                     d.block("body", body);
@@ -541,6 +554,22 @@ impl Dumper {
             }
             TypeExprKind::None => self.line(label, "NoneType", ty.span),
             TypeExprKind::Error => self.line(label, "ErrorType", ty.span),
+        }
+    }
+}
+
+/// `mut `x`` or `(`a`, mut `b`)`: the names a `let` binds, as written.
+fn let_pattern(pattern: &LetPattern) -> String {
+    let elem = |e: &LetElem| {
+        let mutable = if e.mutable { "mut " } else { "" };
+        format!("{mutable}`{}`", e.name.name)
+    };
+    match pattern {
+        LetPattern::Single(e) => elem(e),
+        LetPattern::Tuple(elems) => {
+            let list: Vec<String> = elems.iter().map(elem).collect();
+            let trailing = if elems.len() == 1 { "," } else { "" };
+            format!("({}{trailing})", list.join(", "))
         }
     }
 }

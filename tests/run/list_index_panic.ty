@@ -23,12 +23,12 @@ fn at(xs: list<int>, i: int) -> int {
 
 fn main() {
     # both ends of the list are readable
-    xs = [10, 20, 30]
+    let xs = [10, 20, 30]
     print(at(xs, 0), at(xs, len(xs) - 1))
     print(at(xs, -3))
 
     # a guarded read never reaches the panicking path
-    i = len(xs)
+    let i = len(xs)
     if i < len(xs) {
         print(at(xs, i))
     } else {
@@ -41,7 +41,7 @@ fn main() {
     }
 
     # pop shrinks the list, so an index that was valid a moment ago panics
-    last = xs.pop()
+    let last = xs.pop()
     print(last, len(xs))
     print(at(xs, 2))
     print("unreachable")

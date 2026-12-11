@@ -14,7 +14,7 @@ impl Vec {
 }
 
 fn main() {
-    v = Vec(x=1.0)
+    let v = Vec(x=1.0)
     print((v * 2.0).x)
     print((2.0 * v).x)
 }

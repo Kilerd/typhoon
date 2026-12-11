@@ -1,0 +1,11 @@
+# A `for` loop variable is scoped to the loop body (RFC-0003 §4.2 #3).
+# milestone: M1
+# errors: 1
+# error: cannot find value `i` in this scope
+
+fn main() {
+    for i in range(3) {
+        print(i)
+    }
+    print(i)
+}

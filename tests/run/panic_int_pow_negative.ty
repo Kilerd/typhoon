@@ -13,9 +13,9 @@ fn power(base: int, exp: int) -> int {
 }
 
 fn main() {
-    e = 3
+    let e = 3
     print(f"2 ** {e} = {power(2, e)}")
-    zero = e - 3
+    let zero = e - 3
     print(f"2 ** {zero} = {power(2, zero)}")
     print(f"raising 2 to the power {-e}")
     print(power(2, -e))

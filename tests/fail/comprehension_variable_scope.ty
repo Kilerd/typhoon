@@ -3,6 +3,6 @@
 # error: cannot find value `x` in this scope
 
 fn main() {
-    ys = [x * 2 for x in range(3)]
+    let ys = [x * 2 for x in range(3)]
     print(ys, x)
 }

@@ -106,7 +106,7 @@ fn rem(a: int, b: int) -> int {
 }
 
 fn main() {
-    lo = -9223372036854775807 - 1
+    let lo = -9223372036854775807 - 1
     print(div(lo, -1))
     print(rem(lo, -1))
     print(lo // -1, lo % -1)
@@ -187,7 +187,7 @@ fn main() {
     print(2 ** 10, 2 ** 62, 0 ** 0, (0 - 2) ** 3)
     # `3 ** 40` overflows an i64 and wraps (DESIGN 4.3).
     print(pow(2, 63), pow(3, 40), pow(1, 100))
-    n = 5
+    let n = 5
     print(n ** 2, n ** 3)
 }
 ",
@@ -204,9 +204,9 @@ fn div(a: float, b: float) -> float {
 }
 
 fn main() {
-    zero = 0.0
+    let zero = 0.0
     print(div(1.0, zero), div(-1.0, zero))
-    nan = div(zero, zero)
+    let nan = div(zero, zero)
     print(nan)
     print(nan == nan, nan != nan, nan < 1.0, nan > 1.0, nan <= nan)
     # `min`/`max` select on an ordered comparison, so a NaN on the left wins
@@ -248,7 +248,7 @@ fn pow(a: float, b: float) -> float {
 }
 
 fn main() {
-    x = 2.0
+    let x = 2.0
     print(x ** 0.5, x ** 2.0, x ** 3.0)
     print(pow(9.0, 0.5), pow(2.0, 1024.0), pow(0.0, 0.0))
     print(pow(-8.0, 2.0), pow(1.0, 0.0))
@@ -267,10 +267,10 @@ fn to_int(x: float) -> int {
 fn main() {
     print(to_int(1.9), to_int(-1.9), to_int(0.0))
     print(to_int(1e300), to_int(-1e300))
-    zero = 0.0
+    let zero = 0.0
     print(to_int(zero / zero))
     print(float(3), float(-3))
-    big = 9007199254740993
+    let big = 9007199254740993
     print(float(big))
 }
 ",
@@ -296,7 +296,7 @@ differential!(
     list_indexing_at_the_boundaries,
     "\
 fn main() {
-    xs = [10, 20, 30]
+    let xs = [10, 20, 30]
     print(xs[0], xs[2], xs[-1], xs[-3])
     xs.insert(-100, 5)
     xs.insert(100, 40)
@@ -304,7 +304,7 @@ fn main() {
     xs[-1] = 41
     print(xs, len(xs))
     print(xs.pop(), xs)
-    ys: list<int> = []
+    let ys: list<int> = []
     ys.append(1)
     print(ys + xs, [1, 2] == [1, 2], [1, 2] == [1, 3])
 }
@@ -320,7 +320,7 @@ fn get(xs: list<int>, i: int) -> int {
 }
 
 fn main() {
-    xs = [1, 2]
+    let xs = [1, 2]
     print(get(xs, -2))
     print(get(xs, -3))
 }
@@ -343,10 +343,10 @@ fn nested() -> tuple<int, tuple<bool, str>> {
 fn main() {
     print(one(), one() == (7,))
     print(nested())
-    a, b = nested()
+    let (a, b) = nested()
     print(a, b)
     print(nested() == (1, (True, \"x\")), nested() != (1, (False, \"x\")))
-    pairs = [(1, True), (2, False)]
+    let pairs = [(1, True), (2, False)]
     print(pairs, pairs[1], pairs == [(1, True), (2, False)])
 }
 ",
@@ -355,13 +355,13 @@ fn main() {
 
 differential!(
     tuples_as_parameters_fields_and_elements,
-    "struct Pair {\n    p: tuple<int, bool>\n    n: int\n}\n\nfn add(p: tuple<int, int>, q: tuple<int, int>) -> tuple<int, int> {\n    a, b = p\n    c, d = q\n    return (a + c, b + d)\n}\n\nfn label(t: tuple<tuple<int, bool>, str>) -> str {\n    inner, name = t\n    v, flag = inner\n    return f\"{name}:{v}:{flag}\"\n}\n\nfn main() {\n    print(add((1, 2), (3, 4)))\n    print(label(((7, True), \"x\")))\n    box = Pair(p=(1, False), n=9)\n    print(box.p, box.n)\n    box.p = (2, True)\n    print(box.p, box.p == (2, True))\n    grid = [(1, (2, 3)), (4, (5, 6))]\n    print(grid, grid[1], grid[0] == (1, (2, 3)))\n}\n",
+    "struct Pair {\n    p: tuple<int, bool>\n    n: int\n}\n\nfn add(p: tuple<int, int>, q: tuple<int, int>) -> tuple<int, int> {\n    let (a, b) = p\n    let (c, d) = q\n    return (a + c, b + d)\n}\n\nfn label(t: tuple<tuple<int, bool>, str>) -> str {\n    let (inner, name) = t\n    let (v, flag) = inner\n    return f\"{name}:{v}:{flag}\"\n}\n\nfn main() {\n    print(add((1, 2), (3, 4)))\n    print(label(((7, True), \"x\")))\n    let box = Pair(p=(1, False), n=9)\n    print(box.p, box.n)\n    box.p = (2, True)\n    print(box.p, box.p == (2, True))\n    let grid = [(1, (2, 3)), (4, (5, 6))]\n    print(grid, grid[1], grid[0] == (1, (2, 3)))\n}\n",
     "(4, 6)\nx:7:True\n(1, False) 9\n(2, True) True\n[(1, (2, 3)), (4, (5, 6))] (4, (5, 6)) True\n"
 );
 
 differential!(
     bools_are_one_byte_in_containers,
-    "struct Flags {\n    a: bool\n    n: int\n    b: bool\n}\n\nfn main() {\n    flags = [True, False, True]\n    print(flags, flags[0] and flags[2], flags[1] or flags[0])\n    f = Flags(a=True, n=-1, b=False)\n    print(f.a, f.n, f.b)\n    f.b = True\n    print(f.a and f.b, (True, False, True))\n    print(True in flags, False in flags)\n}\n",
+    "struct Flags {\n    a: bool\n    n: int\n    b: bool\n}\n\nfn main() {\n    let flags = [True, False, True]\n    print(flags, flags[0] and flags[2], flags[1] or flags[0])\n    let f = Flags(a=True, n=-1, b=False)\n    print(f.a, f.n, f.b)\n    f.b = True\n    print(f.a and f.b, (True, False, True))\n    print(True in flags, False in flags)\n}\n",
     "[True, False, True] True True\nTrue -1 False\nTrue (True, False, True)\nTrue True\n"
 );
 
@@ -369,7 +369,7 @@ differential!(
     unicode_strings,
     "\
 fn main() {
-    s = \"héllo, 台风!\"
+    let s = \"héllo, 台风!\"
     print(s, len(s))
     # `upper` is ASCII-only (DESIGN 4.6), so the `é` is left alone.
     print(s.upper(), s.find(\"台\"), \"台\" in s)
@@ -377,7 +377,7 @@ fn main() {
     for ch in \"aé台\" {
         print(ch, len(ch))
     }
-    parts = \"a,é,台\".split(\",\")
+    let parts = \"a,é,台\".split(\",\")
     print(parts, \"-\".join(parts))
     print(\"a\" < \"b\", \"é\" < \"台\", \"\" == \"\")
 }
@@ -387,13 +387,13 @@ fn main() {
 
 differential!(
     class_identity_and_aliasing,
-    "struct Node {\n    value: int\n    tag: str = \"n\"\n}\n\nfn main() {\n    a = Node(value=1)\n    b = a\n    c = Node(value=1)\n    b.value = 2\n    print(a.value, b.value, c.value)\n    print(a is b, a is not c, a is c)\n    print(a.tag, c.tag)\n}\n",
+    "struct Node {\n    value: int\n    tag: str = \"n\"\n}\n\nfn main() {\n    let a = Node(value=1)\n    let b = a\n    let c = Node(value=1)\n    b.value = 2\n    print(a.value, b.value, c.value)\n    print(a is b, a is not c, a is c)\n    print(a.tag, c.tag)\n}\n",
     "2 2 1\nTrue True False\nn n\n"
 );
 
 differential!(
     an_optional_class_reference_is_a_null_pointer,
-    "struct Node {\n    value: int\n}\n\nfn pick(flag: bool) -> Node | None {\n    if flag {\n        return Node(value=7)\n    }\n    return None\n}\n\nfn describe(n: Node | None) -> str {\n    if n is None {\n        return \"none\"\n    }\n    return \"some\"\n}\n\nfn main() {\n    a = pick(True)\n    b = pick(False)\n    print(describe(a), describe(b))\n    print(a is None, b is None, a is not None)\n    if a is not None {\n        print(a.value)\n    }\n}\n",
+    "struct Node {\n    value: int\n}\n\nfn pick(flag: bool) -> Node | None {\n    if flag {\n        return Node(value=7)\n    }\n    return None\n}\n\nfn describe(n: Node | None) -> str {\n    if n is None {\n        return \"none\"\n    }\n    return \"some\"\n}\n\nfn main() {\n    let a = pick(True)\n    let b = pick(False)\n    print(describe(a), describe(b))\n    print(a is None, b is None, a is not None)\n    if a is not None {\n        print(a.value)\n    }\n}\n",
     "some none\nFalse True True\n7\n"
 );
 
@@ -423,7 +423,7 @@ differential!(
     loops_with_every_exit,
     "\
 fn main() {
-    total = 0
+    let mut total = 0
     for i in range(10, 0, -3) {
         if i == 4 {
             continue
@@ -431,12 +431,12 @@ fn main() {
         total = total + i
     }
     print(total)
-    step = -3
+    let step = -3
     for j in range(10, 0, step) {
         total = total + j
     }
     print(total)
-    i = 0
+    let mut i = 0
     while True == True {
         i = i + 1
         if i > 3 {
@@ -444,8 +444,8 @@ fn main() {
         }
     }
     print(i)
-    xs = [1, 2, 3, 4]
-    seen = 0
+    let xs = [1, 2, 3, 4]
+    let mut seen = 0
     for x in xs {
         if x == 2 {
             continue
@@ -466,7 +466,7 @@ differential!(
     "\
 fn main() {
     print(1)
-    step = 0
+    let step = 0
     for i in range(0, 10, step) {
         print(i)
     }

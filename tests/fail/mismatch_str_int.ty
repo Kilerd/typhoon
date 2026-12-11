@@ -5,6 +5,6 @@
 # error: expected `str`, found `int`
 
 fn main() {
-    label = "count: " + 3
+    let label = "count: " + 3
     print(label)
 }

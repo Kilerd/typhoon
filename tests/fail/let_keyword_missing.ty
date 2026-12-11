@@ -1,0 +1,11 @@
+# A local variable is declared with `let` (RFC-0003 §4.6 #2).
+# milestone: M1
+# errors: 1
+# error: expected `let` to declare local variable `count`
+# error: write `let count: T = ...` or `let mut count: T = ...`
+
+fn main() {
+    count: int = 0
+    count = count + 1
+    print(count)
+}

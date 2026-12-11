@@ -54,9 +54,13 @@ const FALLBACK_SOURCE = `fn fib(n: int) -> int {
 
 fn main() {
     print(fib(30))
+    let mut total = 0
     for i in range(5) {
-        print(fib(i))
+        let f = fib(i)
+        total = total + f
+        print(f)
     }
+    print(total)
 }
 `;
 
@@ -104,6 +108,9 @@ const TYPHOON_KEYWORDS = new Set([
   "struct",
   "impl",
   "trait",
+  "let",
+  "mut",
+  "const",
   "if",
   "else",
   "while",
@@ -125,7 +132,6 @@ const TYPHOON_KEYWORDS = new Set([
   "match",
   "case",
   "as",
-  // Extension slot for upcoming keywords (e.g. let, mut).
 ]);
 
 const TYPHOON_ATOMS = new Set(["True", "False", "None", "self", "Self"]);

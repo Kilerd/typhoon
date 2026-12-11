@@ -3,6 +3,6 @@
 # error: cannot infer the element type of an empty set
 
 fn main() {
-    s = set()
+    let s = set()
     print(len(s))
 }

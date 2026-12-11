@@ -76,6 +76,12 @@ pub enum TokenKind {
     Impl,
     /// `trait` (M3, DESIGN 3.11)
     Trait,
+    /// `let` (RFC-0003)
+    Let,
+    /// `mut` (RFC-0003)
+    Mut,
+    /// `const` (RFC-0003)
+    Const,
     /// `if`
     If,
     /// `elif` (retired reserved keyword; rejected by the parser in favour of `else if`)
@@ -228,6 +234,9 @@ impl TokenKind {
             "struct" => TokenKind::Struct,
             "impl" => TokenKind::Impl,
             "trait" => TokenKind::Trait,
+            "let" => TokenKind::Let,
+            "mut" => TokenKind::Mut,
+            "const" => TokenKind::Const,
             "if" => TokenKind::If,
             "elif" => TokenKind::Elif,
             "else" => TokenKind::Else,
@@ -268,6 +277,9 @@ impl TokenKind {
             TokenKind::Struct => "struct",
             TokenKind::Impl => "impl",
             TokenKind::Trait => "trait",
+            TokenKind::Let => "let",
+            TokenKind::Mut => "mut",
+            TokenKind::Const => "const",
             TokenKind::If => "if",
             TokenKind::Elif => "elif",
             TokenKind::Else => "else",
@@ -343,6 +355,9 @@ impl TokenKind {
                 | TokenKind::Struct
                 | TokenKind::Impl
                 | TokenKind::Trait
+                | TokenKind::Let
+                | TokenKind::Mut
+                | TokenKind::Const
                 | TokenKind::If
                 | TokenKind::Elif
                 | TokenKind::Else
@@ -412,9 +427,10 @@ mod tests {
     #[test]
     fn keywords_round_trip() {
         for text in [
-            "fn", "struct", "impl", "trait", "if", "elif", "else", "while", "for", "in", "not",
-            "and", "or", "return", "break", "continue", "pass", "True", "False", "None", "is",
-            "import", "from", "try", "except", "finally", "raise", "match", "case", "as",
+            "fn", "struct", "impl", "trait", "let", "mut", "const", "if", "elif", "else", "while",
+            "for", "in", "not", "and", "or", "return", "break", "continue", "pass", "True",
+            "False", "None", "is", "import", "from", "try", "except", "finally", "raise", "match",
+            "case", "as",
         ] {
             let kind =
                 TokenKind::keyword(text).unwrap_or_else(|| panic!("`{text}` is not a keyword"));

@@ -4,7 +4,7 @@
 # error: `in` is not defined for `tuple<int, str>`
 
 fn main() {
-    t: tuple<int, str> = (1, "a")
+    let t: tuple<int, str> = (1, "a")
     if 1 in t {
         print("yes")
     }

@@ -15,7 +15,7 @@ fn find(flag: bool) -> Point | None {
 }
 
 fn main() {
-    p = find(True)
+    let p = find(True)
     if p is not None and p.x > 0.0 {
         print("positive")
     }

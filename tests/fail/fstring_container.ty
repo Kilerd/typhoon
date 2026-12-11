@@ -8,6 +8,6 @@ struct Point {
 }
 
 fn main() {
-    xs = [Point(x=1)]
+    let xs = [Point(x=1)]
     print(f"{xs}")
 }

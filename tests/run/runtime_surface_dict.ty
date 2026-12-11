@@ -8,12 +8,12 @@
 # expect: {(1, True)} ["bc"]
 
 fn main() {
-    d = {"a": 1}
+    let d = {"a": 1}
     d["b"] = 2
     print(d, d["b"])
     print("a" in d, d.get("z", 0), d.pop("a"))
     print(len(d), d.pop("z", -1), d.keys(), d.values(), d.items())
-    s = {(1, True)}
+    let s = {(1, True)}
     s.discard((2, False))
     print(s, sorted(["abc"[1:3]]))
 }

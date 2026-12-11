@@ -3,6 +3,6 @@
 # error: `set<int>` has no method `append`
 
 fn main() {
-    s = {1}
+    let s = {1}
     s.append(2)
 }

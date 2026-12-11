@@ -3,6 +3,6 @@
 # error: a list index must be an `int`, found `float`
 
 fn main() {
-    xs: list<int> = [1, 2]
+    let xs: list<int> = [1, 2]
     print(xs[1.0])
 }

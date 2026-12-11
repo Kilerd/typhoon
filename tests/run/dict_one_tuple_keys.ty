@@ -9,20 +9,20 @@
 # expect: [(1,), (2,)]
 
 fn main() {
-    d: dict<tuple<int>, str> = {}
+    let d: dict<tuple<int>, str> = {}
     d[(1,)] = "one"
     d[(2,)] = "two"
     print(len(d), d)
     print((1,) in d, (3,) in d)
     print(d[(1,)])
 
-    b: set<tuple<bool>> = set()
+    let b: set<tuple<bool>> = set()
     b.add((True,))
     b.add((False,))
     b.add((True,))
     print(len(b), b, (True,) in b)
 
-    s: set<tuple<str>> = set()
+    let s: set<tuple<str>> = set()
     s.add(("a",))
     s.add(("b",))
     s.add(("a",))

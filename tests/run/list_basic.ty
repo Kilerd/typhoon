@@ -18,7 +18,7 @@
 # expect: [True, False, True] 3 False
 
 fn total(xs: list<int>) -> int {
-    s = 0
+    let mut s = 0
     for x in xs {
         s = s + x
     }
@@ -26,7 +26,7 @@ fn total(xs: list<int>) -> int {
 }
 
 fn doubled(xs: list<int>) -> list<int> {
-    out: list<int> = []
+    let out: list<int> = []
     for x in xs {
         out.append(x * 2)
     }
@@ -35,7 +35,7 @@ fn doubled(xs: list<int>) -> list<int> {
 
 fn main() {
     # a literal, its length and its elements by index
-    xs = [10, 20, 30]
+    let xs = [10, 20, 30]
     print(len(xs), xs[0], xs[1], xs[2])
 
     # append grows the list at the end
@@ -47,7 +47,7 @@ fn main() {
     print(xs, xs[1])
 
     # pop returns the last element and shortens the list
-    last = xs.pop()
+    let last = xs.pop()
     print(last, xs, len(xs))
 
     # iteration visits the remaining elements in order
@@ -56,7 +56,7 @@ fn main() {
     }
 
     # an empty literal needs an annotation, then a loop can fill it
-    squares: list<int> = []
+    let squares: list<int> = []
     for i in range(1, 5) {
         squares.append(i * i)
     }
@@ -66,18 +66,18 @@ fn main() {
     print(total(squares), doubled(squares), total(doubled(squares)))
 
     # the degenerate sizes: one element and none at all
-    one = [7]
+    let one = [7]
     print(one, len(one), one[0], one[-1])
-    empty: list<int> = []
+    let empty: list<int> = []
     print(empty, len(empty), empty == [])
 
     # the same API on the other element types
-    fs = [1.5, 2.0]
+    let fs = [1.5, 2.0]
     fs.append(0.25)
     print(fs, len(fs), fs[2])
-    ss = ["ty", "phoon"]
+    let ss = ["ty", "phoon"]
     print(ss, len(ss), ss[0] + ss[1])
-    bs = [True, False]
+    let bs = [True, False]
     bs.append(True)
     print(bs, len(bs), bs[1])
 }

@@ -4,6 +4,6 @@
 # error: indexing a str by position is not supported yet
 
 fn main() {
-    s = "abc"
+    let s = "abc"
     print(s[0])
 }

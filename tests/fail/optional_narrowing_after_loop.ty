@@ -4,7 +4,7 @@
 # error: `float | None` may be `None` here
 
 fn main() {
-    x: float | None = None
+    let x: float | None = None
     for i in range(3) {
         if x is None {
             return

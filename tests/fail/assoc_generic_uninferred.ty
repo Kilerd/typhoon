@@ -17,6 +17,6 @@ impl<T> Stack<T> {
 }
 
 fn main() {
-    s = Stack.empty()
-    t = Self.empty()
+    let s = Stack.empty()
+    let t = Self.empty()
 }

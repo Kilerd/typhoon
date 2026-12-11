@@ -15,7 +15,7 @@ fn find(flag: bool) -> Point | None {
 }
 
 fn main() {
-    p = find(True)
+    let mut p = find(True)
     while p is not None {
         print(p.x)
         p = None

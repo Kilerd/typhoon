@@ -61,7 +61,7 @@ struct Point {
 #[test]
 fn derived_methods_are_ordinary_functions() {
     let program = ok(&format!(
-        "{POINT}fn main() {{\n    p = Point(x=1, y=2)\n    print(p == p, p < p, hash(p))\n}}\n"
+        "{POINT}fn main() {{\n    let p = Point(x=1, y=2)\n    print(p == p, p < p, hash(p))\n}}\n"
     ));
     let names: Vec<&str> = program.functions.iter().map(|f| f.name.as_str()).collect();
     for method in ["__eq__", "__lt__", "__hash__", "__repr__"] {
@@ -93,7 +93,7 @@ impl<T: Shape> Box<T> {
 }
 
 fn total<T: Shape, U>(xs: list<T>, extra: U) -> float {
-    s = 0.0
+    let mut s = 0.0
     for x in xs {
         s = s + x.twice()
     }
@@ -120,7 +120,7 @@ fn main() {
 #[test]
 fn containers_of_classes_register_their_protocols() {
     let program = ok(&format!(
-        "{POINT}fn main() {{\n    xs = [Point(x=1, y=2)]\n    print(xs, xs == xs, Point(x=0, y=0) in xs)\n}}\n"
+        "{POINT}fn main() {{\n    let xs = [Point(x=1, y=2)]\n    print(xs, xs == xs, Point(x=0, y=0) in xs)\n}}\n"
     ));
     let point = program
         .types
@@ -142,7 +142,7 @@ fn containers_of_classes_register_their_protocols() {
 #[test]
 fn reversed_comparisons_keep_left_to_right_evaluation() {
     let program = ok(&format!(
-        "{POINT}fn main() {{\n    a = Point(x=1, y=2)\n    b = Point(x=2, y=0)\n    print(a > b)\n}}\n"
+        "{POINT}fn main() {{\n    let a = Point(x=1, y=2)\n    let b = Point(x=2, y=0)\n    print(a > b)\n}}\n"
     ));
     let main = program.function(program.main);
     let Some(Stmt::Expr(print)) = main.body.stmts.last() else {
@@ -181,7 +181,7 @@ fn ad<T: Add>(a: T, b: T) -> T {
 }
 
 fn main() {
-    o_int: int | None = 1
+    let o_int: int | None = 1
     print(h(1), h(True), h(\"s\"), h((1, \"a\")))
     print(o(1, 2), o(1.5, 2.5), o(\"a\", \"b\"), o(False, True), o((1, 2), (1, 3)))
     print(r([1]), r((1, \"a\")), r(o_int), r({\"k\": 1}))
@@ -257,7 +257,7 @@ fn main() {
 #[test]
 fn class_keys_register_their_hash_and_probe() {
     let program = ok(&format!(
-        "{POINT}fn main() {{\n    s = {{Point(x=1, y=2)}}\n    print(Point(x=1, y=2) in s)\n}}\n"
+        "{POINT}fn main() {{\n    let s = {{Point(x=1, y=2)}}\n    print(Point(x=1, y=2) in s)\n}}\n"
     ));
     let point = program
         .types

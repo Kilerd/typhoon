@@ -10,7 +10,7 @@
 # expect: 14
 
 fn sum_all(xs: list<int>) -> int {
-    total = 0
+    let mut total = 0
     for x in xs {
         total = total + x
     }
@@ -18,7 +18,7 @@ fn sum_all(xs: list<int>) -> int {
 }
 
 fn main() {
-    xs: list<int> = [10, 20]
+    let xs: list<int> = [10, 20]
     xs.append(30)
     print(len(xs))
     print(xs[0])
@@ -30,7 +30,7 @@ fn main() {
     print(sum_all(xs))
 
     # an empty literal needs an annotation: inference is local, not global
-    squares: list<int> = []
+    let squares: list<int> = []
     for i in range(1, 4) {
         squares.append(i * i)
     }

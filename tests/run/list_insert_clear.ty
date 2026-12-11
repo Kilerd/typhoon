@@ -27,7 +27,7 @@
 
 fn main() {
     # Inserting into an empty list places the element first.
-    xs: list<int> = []
+    let xs: list<int> = []
     xs.insert(0, 5)
     print(xs, len(xs))
 
@@ -54,12 +54,12 @@ fn main() {
     print(xs, len(xs))
 
     # insert interleaved with append and pop.
-    ys: list<int> = [2]
+    let ys: list<int> = [2]
     ys.append(4)
     ys.insert(1, 3)
     ys.append(5)
     print(ys, len(ys))
-    last = ys.pop()
+    let last = ys.pop()
     print(last, ys, len(ys))
     ys.insert(0, last)
     print(ys)
@@ -67,7 +67,7 @@ fn main() {
     print(ys, len(ys))
 
     # Any index at all lands at position 0 while the list is empty.
-    zs: list<int> = []
+    let zs: list<int> = []
     zs.insert(-42, 1)
     print(zs)
     zs.clear()
@@ -75,7 +75,7 @@ fn main() {
     print(zs)
 
     # The same clamping for a list<str>.
-    ws: list<str> = []
+    let ws: list<str> = []
     ws.insert(7, "mid")
     print(ws)
     ws.insert(-7, "pre")
@@ -92,8 +92,8 @@ fn main() {
 
     # A list is a reference: clearing through one name empties the alias too,
     # and inserting through the alias is visible from both.
-    src: list<int> = [1, 2, 3]
-    alias = src
+    let src: list<int> = [1, 2, 3]
+    let alias = src
     print(src, alias, len(src), len(alias))
     src.clear()
     print(src, alias, len(src), len(alias))

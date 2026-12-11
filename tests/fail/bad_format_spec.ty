@@ -5,6 +5,6 @@
 # error: use `float(x)`
 
 fn main() {
-    n = 3
+    let n = 3
     print(f"{n:.2f}")
 }

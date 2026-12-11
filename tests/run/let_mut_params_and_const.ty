@@ -1,0 +1,24 @@
+# RFC-0003 §3.7: a parameter is immutable unless written `mut`, which does
+# not change the function's signature; a module-level constant is a `const`.
+# milestone: M1
+# expect: 6 22.00
+
+const TAX_RATE: float = 0.1
+const MAX_STEPS: int = 3
+
+fn countdown_sum(mut n: int) -> int {
+    let mut acc = 0
+    while n > 0 {
+        acc = acc + n
+        n = n - 1                   # `mut` allows rebinding local parameter `n`
+    }
+    return acc
+}
+
+fn with_tax(price: float) -> float {
+    return price * (1.0 + TAX_RATE)
+}
+
+fn main() {
+    print(countdown_sum(MAX_STEPS), f"{with_tax(20.0):.2f}")
+}

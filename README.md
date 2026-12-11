@@ -67,7 +67,7 @@ The whole pipeline is in place for the M3 language subset: `lexer` → `parser`
 → `sema` (name resolution, type checking, definite assignment, `is None`
 narrowing) → `codegen` (textual LLVM IR) → `clang -O2` → native binary. On top
 of M1's numeric core — `int`, `float`, `bool`, functions with default and
-keyword arguments, top-level constants, `if`/`while`/`for range`, recursion,
+keyword arguments, top-level `const` constants, `if`/`while`/`for range`, recursion,
 f-strings — M2 adds:
 
 * **`struct`** with annotated fields, constant field defaults, a generated
@@ -84,7 +84,8 @@ f-strings — M2 adds:
   `startswith` / `endswith` / `find` / `replace`, `for c in s` over code
   points, and `str(x)`.
 * **`tuple<A, B, …>`** as a by-value aggregate: literals, constant indexing,
-  unpacking (`a, b = t`), parameters and return values, `==` and `print`.
+  destructuring (`let (a, b) = t`), simultaneous assignment (`a, b = b, a`),
+  parameters and return values, `==` and `print`.
 
 M3 adds:
 
@@ -106,6 +107,14 @@ M3 adds:
   value type such as `int | None` is a tag plus the value, never boxed.
 * **Comprehensions** for lists, dicts and sets, **comparison chains**
   (`a < b < c`), `sorted`, and **string slicing** (`s[a:b]`, by code point).
+
+Local variables are declared explicitly
+([RFC-0003](docs/rfcs/0003-explicit-variable-bindings.md)): `let x = v` is
+immutable and `let mut x = v` may be assigned again, every `{ ... }` block is
+a lexical scope, `let` may shadow an outer name, a typed `let x: T` may be
+initialized later as long as every path assigns it exactly once, and
+parameters and `for` variables are immutable unless written `mut`. Assigning
+to an undeclared name is a compile-time error rather than a new variable.
 
 The hot paths are emitted inline, never as a runtime call per element: the
 bounds check, element load and store, `len`, the `append` fast path, field

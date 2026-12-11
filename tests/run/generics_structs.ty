@@ -74,9 +74,9 @@ impl<T> LinkedList<T> {
     }
 
     fn sum_with(self, zero: T) -> T {
-        acc = zero
-        cur = self.head
-        done = False
+        let mut acc = zero
+        let mut cur = self.head
+        let mut done = False
         while not done {
             if cur is None {
                 done = True
@@ -108,7 +108,7 @@ impl<T> Counter<T> {
 
 # A generic function over a generic struct.
 fn drain<T>(s: Stack<T>) -> list<T> {
-    out: list<T> = []
+    let out: list<T> = []
     while s.size() > 0 {
         out.append(s.pop())
     }
@@ -120,52 +120,52 @@ fn sizes<T>(s: Stack<T>, t: Stack<T>) -> int {
 }
 
 fn main() {
-    s: Stack<int> = Stack(items=[])
+    let s: Stack<int> = Stack(items=[])
     s.push(1)
     s.push(2)
     s.push(3)
     print(s.size())
     print(s.pop(), s.pop(), s.size() - 1)
-    t: Stack<str> = Stack<str>(items=[])
+    let t: Stack<str> = Stack<str>(items=[])
     print(t.peek_or("none"))
 
-    p = Pair(key="k", value=42)
-    q = p.flip()
+    let p = Pair(key="k", value=42)
+    let q = p.flip()
     print(q.key, q.value)
     print(q.flip().key, q.flip().value)
 
-    ll: LinkedList<int> = LinkedList()
+    let ll: LinkedList<int> = LinkedList()
     ll.push(1)
     ll.push(2)
     ll.push(3)
     print(ll.size, ll.sum_with(0))
-    lf: LinkedList<float> = LinkedList()
+    let lf: LinkedList<float> = LinkedList()
     lf.push(1.25)
     lf.push(2.25)
     print(lf.sum_with(0.0))
 
-    nested: Stack<list<int>> = Stack(items=[])
+    let nested: Stack<list<int>> = Stack(items=[])
     nested.push([1, 2])
     nested.push([3])
     print(nested.pop(), nested.size())
-    deep: Stack<list<list<int>>>= Stack<list<list<int>>>(items=[[[1]]])
+    let deep: Stack<list<list<int>>>= Stack<list<list<int>>>(items=[[[1]]])
     print(deep.peek_or([]))
 
-    pts = Stack(items=[Point(x=1, y=2), Point(x=3, y=4)])
+    let pts = Stack(items=[Point(x=1, y=2), Point(x=3, y=4)])
     print(pts.pop().x, pts.peek_or(Point(x=0, y=0)).x)
     print(drain(Stack(items=[5, 6, 7]))[0])
 
-    c = Counter(key="kiwi")
+    let c = Counter(key="kiwi")
     c.bump()
     c.bump(by=3)
     print(c.count, c.key)
 
-    boxes: Stack<Pair<str, int>> = Stack(items=[Pair(key="a", value=10)])
+    let boxes: Stack<Pair<str, int>> = Stack(items=[Pair(key="a", value=10)])
     boxes.push(Pair(key="b", value=20))
-    second = boxes.pop()
+    let second = boxes.pop()
     print(boxes.pop().value, second.value)
 
-    maybe: Node<int> | None = Node(value=1)
+    let maybe: Node<int> | None = Node(value=1)
     print(maybe is not None)
     print(sizes(Stack(items=[1, 2]), Stack(items=[3, 4, 5])))
 }

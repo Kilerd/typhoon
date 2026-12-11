@@ -17,7 +17,7 @@ fn max<T>(a: T, b: T) -> T {
 }
 
 fn main() {
-    p = Point(x=1.0)
-    q = Point(x=2.0)
+    let p = Point(x=1.0)
+    let q = Point(x=2.0)
     print(max(p, q).x)
 }

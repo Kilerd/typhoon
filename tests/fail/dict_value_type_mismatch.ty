@@ -3,6 +3,6 @@
 # error: mismatched types: expected `int`, found `str`
 
 fn main() {
-    d = {"a": 1}
+    let d = {"a": 1}
     d["b"] = "two"
 }

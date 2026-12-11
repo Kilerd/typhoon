@@ -1,0 +1,13 @@
+# Mutable module-level state does not exist: a top-level `let` is rejected,
+# and the next one is reported too (RFC-0003 §4.6 #4).
+# milestone: M1
+# errors: 2
+# error: top-level `let` declarations are not allowed
+# error: declare a compile-time constant with `const NAME: T = ...`
+
+let counter = 0
+let mut total = 0
+
+fn main() {
+    print(1)
+}

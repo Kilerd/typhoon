@@ -1,0 +1,9 @@
+# The annotation of a tuple pattern is a `tuple` with one member per name
+# (RFC-0003 §4.1).
+# milestone: M1
+# error: a tuple pattern of 2 names needs a `tuple` of 2 members
+
+fn main() {
+    let (a, b): tuple<int> = (1,)
+    print(a, b)
+}

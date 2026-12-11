@@ -7,6 +7,6 @@
 # error: use `float(x)`
 
 fn main() {
-    total = 1 + 2.0
+    let total = 1 + 2.0
     print(total)
 }

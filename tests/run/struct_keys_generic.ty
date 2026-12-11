@@ -43,7 +43,7 @@ fn most<T: Hash + Ord>(c: Counter<T>) -> list<T> {
 }
 
 fn tally<T>(xs: list<T>) -> dict<T, int> {
-    counts: dict<T, int> = {}
+    let counts: dict<T, int> = {}
     for x in xs {
         if x in counts {
             counts[x] = counts[x] + 1
@@ -55,8 +55,8 @@ fn tally<T>(xs: list<T>) -> dict<T, int> {
 }
 
 fn uniques<T: Hash>(xs: list<T>) -> set<T> {
-    seen: set<T> = set()
-    twice: set<T> = set()
+    let seen: set<T> = set()
+    let twice: set<T> = set()
     for x in xs {
         if x in seen {
             twice.add(x)
@@ -70,24 +70,24 @@ fn uniques<T: Hash>(xs: list<T>) -> set<T> {
 }
 
 fn main() {
-    cards: Counter<Card> = Counter(counts={})
+    let cards: Counter<Card> = Counter(counts={})
     cards.add(Card(rank=1, suit="s"))
     cards.add(Card(rank=12, suit="h"))
     cards.add(Card(rank=1, suit="s"))
     print(cards.count(Card(rank=1, suit="s")), cards.count(Card(rank=12, suit="h")), cards.count(Card(rank=2, suit="s")))
     print(cards.counts)
-    words: Counter<str> = Counter(counts={})
+    let words: Counter<str> = Counter(counts={})
     for w in ["x", "y", "x"] {
         words.add(w)
     }
     print(words.count("x"), words.count("y"), words.counts)
     print(most(cards))
 
-    flags = {Pair(first=1, second="a"): True, Pair(first=2, second="b"): False}
+    let flags = {Pair(first=1, second="a"): True, Pair(first=2, second="b"): False}
     print(flags)
     print(flags[Pair(first=1, second="a")], flags[Pair(first=2, second="b")], len(flags))
 
     print(tally([Card(rank=3, suit="c"), Card(rank=4, suit="d"), Card(rank=3, suit="c")]))
-    u = uniques([Card(rank=3, suit="c"), Card(rank=4, suit="d"), Card(rank=3, suit="c")])
+    let u = uniques([Card(rank=3, suit="c"), Card(rank=4, suit="d"), Card(rank=3, suit="c")])
     print(u, len(u))
 }

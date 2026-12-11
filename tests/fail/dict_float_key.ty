@@ -3,6 +3,6 @@
 # error: `float` cannot be a dict key
 
 fn main() {
-    d = {1.5: "a"}
+    let d = {1.5: "a"}
     print(len(d))
 }

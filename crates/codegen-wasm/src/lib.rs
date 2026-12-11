@@ -122,7 +122,8 @@ mod tests {
 
     #[test]
     fn a_type_error_is_rendered() {
-        let errors = compile_to_wasm("bad.ty", "fn main() {\n    x = 1 + 1.0\n}\n").unwrap_err();
+        let errors =
+            compile_to_wasm("bad.ty", "fn main() {\n    let x = 1 + 1.0\n}\n").unwrap_err();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("mismatched types"), "{}", errors[0]);
         assert!(errors[0].contains("bad.ty:2"), "{}", errors[0]);

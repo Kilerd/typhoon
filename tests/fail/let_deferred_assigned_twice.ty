@@ -1,0 +1,15 @@
+# A deferred immutable `let` is assigned at most once: after an `if` that may
+# have assigned it, assigning it again is rejected (RFC-0003 §4.4 #3, #4).
+# milestone: M1
+# errors: 1
+# error: cannot assign twice to immutable variable `x`
+
+fn main() {
+    let c = True
+    let x: int
+    if c {
+        x = 1
+    }
+    x = 2
+    print(x)
+}

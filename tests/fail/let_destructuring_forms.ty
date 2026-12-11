@@ -1,0 +1,15 @@
+# The malformed `let` forms of RFC-0003 §4.6 #3, each reported once.
+# milestone: M1
+# errors: 4
+# error: tuple destructuring requires parentheses
+# error: `mut` applies to individual bindings inside the tuple
+# error: expected `,` in tuple destructuring pattern
+# error: expected `:` or `=` in `let` declaration
+
+fn main() {
+    let pair = (1, 2)
+    let a, b = pair
+    let mut (c, d) = pair
+    let (e) = 1
+    let f
+}

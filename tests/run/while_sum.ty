@@ -5,24 +5,24 @@
 # expect: 10
 
 fn main() {
-    i = 0
-    total = 0
+    let mut i = 0
+    let mut total = 0
     while i < 10 {
         total = total + i
         i = i + 1
     }
     print(total)
 
-    n = 1
-    squares = 0
+    let mut n = 1
+    let mut squares = 0
     while n <= 4 {
         squares = squares + n * n
         n = n + 1
     }
     print(squares)
 
-    countdown = 10
-    steps = 0
+    let mut countdown = 10
+    let mut steps = 0
     while countdown > 0 {
         countdown = countdown - 1
         steps = steps + 1

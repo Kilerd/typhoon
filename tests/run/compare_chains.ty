@@ -21,9 +21,9 @@ fn clamp_ok(x: float) -> bool {
 }
 
 fn main() {
-    a = 1
-    b = 2
-    c = 3
+    let a = 1
+    let b = 2
+    let c = 3
     print(a < b < c, a < c < b, c > b > a)
 
     if 0 <= a < 10 {
@@ -35,11 +35,11 @@ fn main() {
     # The first false link skips the rest: `never` is not evaluated.
     print(trace("low", 1) > trace("mid", 3) > trace("never", 0))
 
-    xs = [1, 2, 3]
+    let xs = [1, 2, 3]
     print(0 < len(xs) in xs, "a" < "b" != "c")
 
-    i = 0
-    seen: list<int> = []
+    let mut i = 0
+    let seen: list<int> = []
     while 0 <= i < 3 and clamp_ok(0.5) {
         seen.append(i)
         i = i + 1

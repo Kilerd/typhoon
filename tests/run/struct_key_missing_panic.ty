@@ -12,7 +12,7 @@ struct Point {
 }
 
 fn main() {
-    d = {Point(x=1, y=2): 1}
+    let d = {Point(x=1, y=2): 1}
     print(d[Point(x=1, y=2)])
     print(d[Point(x=5, y=6)])
 }

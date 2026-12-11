@@ -1,0 +1,29 @@
+# RFC-0003 §3.5: `let (a, mut b) = ...` declares from a tuple, with an
+# optional whole-tuple annotation, a 1-tuple and a multi-line pattern, while
+# `a, b = b, a` keeps updating existing bindings.
+# milestone: M2
+# expect: 3 3 ok 200 99 3 10 [2, 1]
+
+fn divmod(n: int, d: int) -> tuple<int, int> {
+    return n // d, n % d
+}
+
+fn main() {
+    let (quot, mut rem) = divmod(17, 5)
+    rem = rem + 1
+    let (
+        tag,
+        code,
+    ): tuple<str, int> = ("ok", 200)
+    let (only,) = (99,)
+
+    let mut lo = 10
+    let mut hi = 3
+    if lo > hi {
+        lo, hi = hi, lo             # simultaneous swap of existing `let mut` locals
+    }
+    let xs = [1, 2]
+    xs[0], xs[1] = xs[1], xs[0]     # list element swap remains valid
+
+    print(quot, rem, tag, code, only, lo, hi, xs)
+}

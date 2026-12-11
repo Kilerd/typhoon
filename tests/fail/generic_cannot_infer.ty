@@ -4,7 +4,7 @@
 # error: cannot infer the type argument `T` of `empty`
 
 fn empty<T>() -> list<T> {
-    xs: list<T> = []
+    let xs: list<T> = []
     return xs
 }
 

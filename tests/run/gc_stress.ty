@@ -14,8 +14,8 @@ fn label(n: int) -> str {
 }
 
 fn main() {
-    kept = "typhoon"
-    last = ""
+    let kept = "typhoon"
+    let mut last = ""
     for i in range(200000) {
         last = label(i)
     }
@@ -26,8 +26,8 @@ fn main() {
 
     # A string built by repeated concatenation keeps every intermediate alive
     # for exactly one iteration.
-    grown = ""
-    count = 0
+    let mut grown = ""
+    let mut count = 0
     for i in range(20) {
         grown = grown + "ab"
         count = count + 1

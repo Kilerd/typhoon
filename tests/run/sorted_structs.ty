@@ -51,26 +51,26 @@ fn sorted_ok(xs: list<Ver>) -> bool {
 }
 
 fn main() {
-    empty: list<Job> = []
+    let empty: list<Job> = []
     print(sorted(empty), sorted([Job(priority=1, name="only")]))
-    jobs = [Job(priority=2, name="a"), Job(priority=1, name="b"), Job(priority=2, name="c"), Job(priority=1, name="d"), Job(priority=3, name="e")]
+    let jobs = [Job(priority=2, name="a"), Job(priority=1, name="b"), Job(priority=2, name="c"), Job(priority=1, name="d"), Job(priority=3, name="e")]
     print(sorted(jobs))
     # The input list itself is untouched.
     print(jobs)
     print(sorted([Ver(major=2, minor=0), Ver(major=1, minor=10), Ver(major=1, minor=2)]))
     print(sorted([(Ver(major=3, minor=1), "a"), (Ver(major=1, minor=2), "y"), (Ver(major=1, minor=2), "x")]))
-    d = {Ver(major=4, minor=4): 1, Ver(major=0, minor=1): 2}
-    s = {Ver(major=5, minor=0), Ver(major=2, minor=2)}
+    let d = {Ver(major=4, minor=4): 1, Ver(major=0, minor=1): 2}
+    let s = {Ver(major=5, minor=0), Ver(major=2, minor=2)}
     print(sorted(d), sorted(s))
     # A longer list, scrambled by a multiplicative step, against `int` order.
-    many: list<Ver> = []
+    let many: list<Ver> = []
     for i in range(200) {
-        k = (i * 7919) % 200
+        let k = (i * 7919) % 200
         many.append(Ver(major=k // 10, minor=k % 10))
     }
-    out = sorted(many)
+    let out = sorted(many)
     print(sorted_ok(out), len(out), out[0] == Ver(major=0, minor=0) and out[199] == Ver(major=19, minor=9))
-    ints: list<int> = []
+    let ints: list<int> = []
     for v in out {
         ints.append(v.major * 10 + v.minor)
     }

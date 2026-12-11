@@ -43,9 +43,9 @@ impl Point {
 }
 
 fn main() {
-    pair = Pair(a=1, b=2)
+    let pair = Pair(a=1, b=2)
     print(pair.a, pair.b)
-    p = Point(x=3, y=4)
+    let p = Point(x=3, y=4)
     print(p.norm2())
     p.scale(2)
     print(p.x, p.y, p.norm2())

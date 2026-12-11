@@ -64,7 +64,7 @@ impl Repr for V {
 
 fn main() {
     print(Thing().describe())
-    rex = Dog(called="Rex")
+    let rex = Dog(called="Rex")
     print(rex.shout())
     print(rex.name())
     print(V(x=1, y=2) + V(x=3, y=4), -V(x=1, y=2))

@@ -13,7 +13,7 @@
 
 fn first_divisor(n: int) -> int {
     # returns n itself when n is prime
-    d = 2
+    let mut d = 2
     while d < n {
         if n % d == 0 {
             return d
@@ -24,8 +24,8 @@ fn first_divisor(n: int) -> int {
 }
 
 fn collatz_steps(n: int) -> int {
-    steps = 0
-    x = n
+    let mut steps = 0
+    let mut x = n
     while x != 1 {
         if x % 2 == 0 {
             x = x // 2
@@ -39,8 +39,8 @@ fn collatz_steps(n: int) -> int {
 
 fn main() {
     # a condition that is false to begin with runs the body zero times
-    i = 10
-    ran = 0
+    let mut i = 10
+    let mut ran = 0
     while i < 5 {
         ran = ran + 1
         i = i + 1
@@ -49,8 +49,8 @@ fn main() {
 
     # break from the middle: the statements after it are skipped, the ones
     # before it already ran
-    n = 0
-    total = 0
+    let mut n = 0
+    let mut total = 0
     while n < 100 {
         n = n + 1
         if total > 20 {
@@ -61,9 +61,9 @@ fn main() {
     print(n, total)
 
     # continue skips the rest of the body but not the update above it
-    k = 0
-    odd_sum = 0
-    skipped = 0
+    let mut k = 0
+    let mut odd_sum = 0
+    let mut skipped = 0
     while k < 10 {
         k = k + 1
         if k % 2 == 0 {
@@ -75,9 +75,9 @@ fn main() {
     print(odd_sum, skipped)
 
     # a nested if / else inside the loop body
-    small = 0
-    big = 0
-    m = 0
+    let mut small = 0
+    let mut big = 0
+    let mut m = 0
     while m < 8 {
         if m < 4 {
             if m % 2 == 0 {
@@ -91,7 +91,7 @@ fn main() {
     print(small, big)
 
     # `while True` whose only exit is a break in the middle
-    guess = 1
+    let mut guess = 1
     while True {
         if guess * guess > 500 {
             break
@@ -105,8 +105,8 @@ fn main() {
     print(collatz_steps(27), collatz_steps(1), collatz_steps(6))
 
     # a loop that both continues and breaks
-    v = 0
-    seen = 0
+    let mut v = 0
+    let mut seen = 0
     while v < 50 {
         v = v + 1
         if v % 7 != 0 {

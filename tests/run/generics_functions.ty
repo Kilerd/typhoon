@@ -50,12 +50,12 @@ fn swap<A, B>(pair: tuple<A, B>) -> tuple<B, A> {
 # `T` appears only in the return type: it comes from the expected type or
 # from an explicit `empty<str>()`.
 fn empty<T>() -> list<T> {
-    xs: list<T> = []
+    let xs: list<T> = []
     return xs
 }
 
 fn repeat<T>(value: T, times: int = 2) -> list<T> {
-    out: list<T> = []
+    let out: list<T> = []
     for i in range(times) {
         out.append(value)
     }
@@ -63,7 +63,7 @@ fn repeat<T>(value: T, times: int = 2) -> list<T> {
 }
 
 fn total<T>(xs: list<T>, zero: T) -> T {
-    acc = zero
+    let mut acc = zero
     for x in xs {
         acc = acc + x
     }
@@ -84,8 +84,8 @@ fn contains<T>(xs: list<T>, wanted: T) -> bool {
 }
 
 fn reversed<T>(xs: list<T>) -> list<T> {
-    out: list<T> = []
-    i = len(xs) - 1
+    let out: list<T> = []
+    let mut i = len(xs) - 1
     while i >= 0 {
         out.append(xs[i])
         i = i - 1
@@ -105,10 +105,10 @@ fn main() {
     print(max3(4, 9, 2))
     print(max3("pear", "apple", "zoo"))
     print(max<float>(2.5, 1.5))
-    pair = (1, "a")
+    let pair = (1, "a")
     print(first(pair), second(pair))
     print(swap(pair))
-    xs: list<int> = empty()
+    let xs: list<int> = empty()
     xs.append(7)
     print(xs)
     print(empty<str>())
@@ -116,7 +116,7 @@ fn main() {
     print(repeat(1.5, times=3))
     print(total([1, 2, 3], 0))
     print(total([0.5, 0.25], 0.0))
-    nested: list<list<int>>= [[1, 2]]
+    let mut nested: list<list<int>>= [[1, 2]]
     nested = nested + repeat<list<int>>([3], times=1)
     print(nested)
     print(last<list<int>>(nested))

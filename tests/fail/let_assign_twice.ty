@@ -1,0 +1,12 @@
+# A `let` binding is immutable: assigning it again is rejected, with a hint
+# to declare it `let mut` (RFC-0003 §4.4 #3).
+# milestone: M1
+# errors: 1
+# error: cannot assign twice to immutable variable `total`
+# error: consider making this binding mutable: `let mut total`
+
+fn main() {
+    let total = 0
+    total = total + 1
+    print(total)
+}

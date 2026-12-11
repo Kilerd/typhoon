@@ -3,6 +3,6 @@
 # error: mismatched types: expected `int`, found `str`
 
 fn main() {
-    xs: list<int> = [1, 2]
+    let xs: list<int> = [1, 2]
     xs.append("three")
 }

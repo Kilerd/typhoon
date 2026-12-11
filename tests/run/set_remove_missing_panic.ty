@@ -7,7 +7,7 @@
 # stderr: panic: key not found: (1, True)
 
 fn main() {
-    s: set<tuple<int, bool>> = {(1, False)}
+    let s: set<tuple<int, bool>> = {(1, False)}
     print(len(s))
     s.discard((1, True))
     print(len(s))

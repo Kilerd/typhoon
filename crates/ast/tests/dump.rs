@@ -165,6 +165,7 @@ fn dumps_a_full_module() {
                 ty: None,
                 default: None,
                 is_self: true,
+                mutable: false,
                 span: sp(105, 109),
             },
             Param {
@@ -172,6 +173,7 @@ fn dumps_a_full_module() {
                 ty: Some(named_ty("T", 118, vec![])),
                 default: Some(int(1, 122)),
                 is_self: false,
+                mutable: true,
                 span: sp(111, 123),
             },
         ],
@@ -214,12 +216,26 @@ fn dumps_a_full_module() {
     // fn main() {}: every statement kind
     let stmts = vec![
         Stmt {
-            kind: StmtKind::AnnAssign {
-                name: ident("x", 150),
-                ty: named_ty("int", 153, vec![]),
+            kind: StmtKind::Let {
+                pattern: LetPattern::Single(LetElem {
+                    name: ident("x", 150),
+                    mutable: true,
+                }),
+                ty: Some(named_ty("int", 153, vec![])),
                 value: Some(int(1, 159)),
             },
-            span: sp(150, 160),
+            span: sp(142, 160),
+        },
+        Stmt {
+            kind: StmtKind::Let {
+                pattern: LetPattern::Tuple(vec![LetElem {
+                    name: ident("y", 161),
+                    mutable: false,
+                }]),
+                ty: None,
+                value: Some(Expr::new(ExprKind::Tuple(vec![int(4, 163)]), sp(163, 164))),
+            },
+            span: sp(161, 164),
         },
         Stmt {
             kind: StmtKind::Assign {
@@ -297,6 +313,7 @@ fn dumps_a_full_module() {
         Stmt {
             kind: StmtKind::For {
                 var: ident("i", 280),
+                mutable: false,
                 iter: Expr::new(
                     ExprKind::Call {
                         callee: Box::new(name("range", 285)),

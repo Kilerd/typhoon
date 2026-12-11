@@ -4,6 +4,6 @@
 # error: `list<int>.append` takes 1 argument but 0 were supplied
 
 fn main() {
-    xs: list<int> = [1]
+    let xs: list<int> = [1]
     xs.append()
 }

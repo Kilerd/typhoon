@@ -4,6 +4,6 @@
 # error: tuple index 2 is out of range for `tuple<int, str>`
 
 fn main() {
-    t: tuple<int, str> = (1, "a")
+    let t: tuple<int, str> = (1, "a")
     print(t[2])
 }

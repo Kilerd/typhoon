@@ -3,7 +3,7 @@
 # error: mismatched types: expected `int`, found `str`
 
 fn main() {
-    xs: list<int> = [1, 2]
+    let xs: list<int> = [1, 2]
     if "1" in xs {
         print("found")
     }

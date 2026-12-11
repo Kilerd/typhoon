@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn type_error_is_reported() {
-        let out = compile_playground("fn main() {\n    x: str = 1\n}\n");
+        let out = compile_playground("fn main() {\n    let x: str = 1\n}\n");
         assert!(!out.ok);
         assert!(
             all_diagnostics(&out).contains("mismatched types"),
@@ -409,7 +409,7 @@ mod tests {
         // arrive in, rather than a panic (README, "Status"). Skipped once the
         // feature lands, so that this test does not fight the compiler's own
         // progress.
-        let out = compile_playground("fn main() {\n    xs = {1: 2}\n    print(xs)\n}\n");
+        let out = compile_playground("fn main() {\n    let xs = {1: 2}\n    print(xs)\n}\n");
         if !out.ok {
             assert!(
                 all_diagnostics(&out).contains('M'),
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn type_error_produces_no_wasm() {
-        let out = compile_wasm_playground("fn main() {\n    x: str = 1\n}\n");
+        let out = compile_wasm_playground("fn main() {\n    let x: str = 1\n}\n");
         assert!(!out.ok);
         assert!(out.wasm.is_none());
         assert!(
@@ -500,7 +500,7 @@ mod tests {
         assert!(value["compile_ms"].is_number());
         assert!(value["wasm"].is_string());
 
-        let broken = compile_wasm("fn main() {\n    x: str = 1\n}\n");
+        let broken = compile_wasm("fn main() {\n    let x: str = 1\n}\n");
         let value: serde_json::Value = serde_json::from_str(&broken).expect("valid JSON");
         assert_eq!(value["ok"], serde_json::Value::Bool(false));
         assert!(value["wasm"].is_null());

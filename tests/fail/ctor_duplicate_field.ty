@@ -9,6 +9,6 @@ struct Point {
 }
 
 fn main() {
-    p = Point(x=1.0, x=2.0, y=3.0)
+    let p = Point(x=1.0, x=2.0, y=3.0)
     print(p.x)
 }

@@ -4,7 +4,7 @@
 # error: cannot unpack a `list<int>`
 
 fn main() {
-    xs: list<int> = [1, 2]
-    a, b = xs
+    let xs: list<int> = [1, 2]
+    let (a, b) = xs
     print(1)
 }

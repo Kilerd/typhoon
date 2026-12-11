@@ -1,0 +1,12 @@
+# The value of an assignment is checked before the variable counts as
+# assigned, so a deferred `let` cannot be read to initialize itself
+# (RFC-0003 §4.4 #3).
+# milestone: M1
+# errors: 1
+# error: use of possibly-uninitialized variable `x`
+
+fn main() {
+    let mut x: int
+    x = x + 1
+    print(x)
+}

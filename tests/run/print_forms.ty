@@ -81,11 +81,11 @@ fn main() {
     print(1 < 2, "and", not True)
 
     # The same value twice in one call, and twice in a row.
-    x = 11
+    let x = 11
     print(x, x)
     print(x)
     print(x)
-    s = "echo"
+    let s = "echo"
     print(s, s, s)
 
     # Each print terminates its own line.

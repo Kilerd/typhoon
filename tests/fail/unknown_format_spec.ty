@@ -3,6 +3,6 @@
 # error: unsupported format spec `x`
 
 fn main() {
-    n = 255
+    let n = 255
     print(f"{n:x}")
 }

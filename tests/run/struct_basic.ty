@@ -56,7 +56,7 @@ fn describe(s: Sensor) -> str {
 
 fn main() {
     # The constructor is keyword-only; here the arguments are in field order.
-    s = Sensor(id=1, scale=0.5, name="north", active=True)
+    let s = Sensor(id=1, scale=0.5, name="north", active=True)
 
     # Reading each field on its own, then all four at once.
     print(s.id)
@@ -66,7 +66,7 @@ fn main() {
     print(s.id, s.scale, s.name, s.active)
 
     # The same fields, with the keywords written in a different order.
-    t = Sensor(active=True, name="north", scale=0.5, id=1)
+    let t = Sensor(active=True, name="north", scale=0.5, id=1)
     print(t.id, t.scale, t.name, t.active)
 
     # Methods that return a value, alone and inside larger expressions.
@@ -86,12 +86,12 @@ fn main() {
     print(s is s)
     print(s is t)
     print(s is not t)
-    u = s
+    let u = s
     print(u is s)
     print(u is not s)
 
     # Constructor arguments may be arbitrary expressions.
-    v = Sensor(id=1 + 2, scale=3.0 / 2.0, name="w" + "est", active=1 > 2)
+    let v = Sensor(id=1 + 2, scale=3.0 / 2.0, name="w" + "est", active=1 > 2)
     print(v.id, v.scale, v.name, v.active)
     print(describe(v))
 }

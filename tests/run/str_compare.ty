@@ -33,7 +33,7 @@ fn label() -> str {
 fn main() {
     # == and != on literals, then on a computed string.
     print("abc" == "abc", "abc" != "abc")
-    x = "ab" + "c"
+    let x = "ab" + "c"
     print(x == "abc", x != "abc", x == "abd")
 
     # The empty string equals itself and is below every other string.
@@ -57,8 +57,8 @@ fn main() {
     print("café" > "cafe", "台风" == "台风")
 
     # A literal and an equal concatenation are equal and neither is smaller.
-    a = "typhoon"
-    b = "ty" + "phoon"
+    let a = "typhoon"
+    let b = "ty" + "phoon"
     print(a == b, a < b, a > b, a <= b, a >= b)
 
     # Across a function boundary, and on a value returned from a function.
@@ -66,14 +66,14 @@ fn main() {
     print(label() == "typhoon", label() < "typhoons")
 
     # The same relations reached through variables.
-    p = "storm"
-    q = "surge"
+    let p = "storm"
+    let q = "surge"
     print(p < q, p > q, p != q)
 
     # Ordering used to pick the smallest and the largest of a list<str>.
-    words: list<str> = ["pear", "apple", "fig"]
-    smallest = words[0]
-    largest = words[0]
+    let words: list<str> = ["pear", "apple", "fig"]
+    let mut smallest = words[0]
+    let mut largest = words[0]
     for w in words {
         if w < smallest {
             smallest = w

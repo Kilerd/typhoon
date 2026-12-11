@@ -5,7 +5,7 @@
 # error: compare explicitly
 
 fn main() {
-    n = 3
+    let n = 3
     if n {
         print("non-zero")
     }

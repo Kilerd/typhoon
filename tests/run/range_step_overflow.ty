@@ -11,7 +11,7 @@
 # expect: [0, 3, 6, 9]
 
 fn walk(start: int, stop: int, step: int) -> list<int> {
-    out: list<int> = []
+    let out: list<int> = []
     for i in range(start, stop, step) {
         out.append(i)
     }
@@ -19,12 +19,12 @@ fn walk(start: int, stop: int, step: int) -> list<int> {
 }
 
 fn main() {
-    big = 9223372036854775807
+    let big = 9223372036854775807
     print([i for i in range(-big, big, 4611686018427387904)])
     print(walk(0, big, 3074457345618258603))
     print(walk(big, -big - 1, -6148914691236517203))
-    n = 0
-    skipped = 0
+    let mut n = 0
+    let mut skipped = 0
     for i in range(1, big, 4611686018427387904) {
         n = n + 1
         if i > 0 {

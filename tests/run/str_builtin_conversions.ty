@@ -41,8 +41,8 @@ fn tenth(n: int) -> float {
 fn main() {
     # str() on int: both signs, zero, and the i64 extremes.
     print(str(42), str(-42), str(0), str(-0))
-    big = 9223372036854775807
-    small = -9223372036854775808
+    let big = 9223372036854775807
+    let small = -9223372036854775808
     print(str(big), str(small))
     print(len(str(big)), len(str(small)))
 
@@ -73,7 +73,7 @@ fn main() {
     # Conversions as function arguments and inside a container.
     print(label("count", 12), label("neg", int(-4.7)))
     print(tenth(25), str(tenth(25)) == "2.5")
-    texts: list<str> = [str(1), str(2.5), str(True), str("")]
+    let texts: list<str> = [str(1), str(2.5), str(True), str("")]
     print(texts, len(texts))
 
     # Conversions compared with ==: str(7) is "7" but str(7.0) is "7.0".
@@ -81,8 +81,8 @@ fn main() {
 
     # str(x) writes exactly what print(x) writes for a scalar, which is also
     # what an f-string hole produces.
-    v = -12
-    f = 2.5
+    let v = -12
+    let f = 2.5
     print(v)
     print(str(v))
     print(f"{v}", str(v) == f"{v}")
@@ -91,6 +91,6 @@ fn main() {
     print(f"{f}", str(f) == f"{f}")
 
     # A bare str prints unquoted, and str() of it is the same value.
-    s = "quoted?"
+    let s = "quoted?"
     print(s, str(s), s == str(s))
 }

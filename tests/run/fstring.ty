@@ -44,10 +44,10 @@ fn ratio(a: int, b: int) -> float {
 }
 
 fn main() {
-    n = 42
-    v = 3.5
-    flag = True
-    s = "storm"
+    let n = 42
+    let v = 3.5
+    let flag = True
+    let s = "storm"
 
     # One hole of each type, no spec: rendered exactly like print renders it.
     print(f"{n}")
@@ -84,8 +84,8 @@ fn main() {
     print(f"no holes at all")
 
     # Arbitrary expressions inside holes.
-    a = 7
-    b = 3
+    let a = 7
+    let b = 3
     print(f"{a + b} {a - b} {a * b} {a // b} {a % b}")
     print(f"{double(2)} {double(double(3))}")
     print(f"{a > b} {a == b} {not flag}")

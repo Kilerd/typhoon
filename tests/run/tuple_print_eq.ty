@@ -64,9 +64,9 @@ fn main() {
 
     # Alongside other arguments in one print, and inside a list.
     print("pair:", (1, 2), "and", (3, 4), "done")
-    rows: list<tuple<int, str>> = [(1, "a"), (2, "b")]
-    singles: list<tuple<int, int>> = [(1, 2)]
-    empty: list<tuple<int, int>> = []
+    let rows: list<tuple<int, str>> = [(1, "a"), (2, "b")]
+    let singles: list<tuple<int, int>> = [(1, 2)]
+    let empty: list<tuple<int, int>> = []
     print(rows, singles, empty, len(rows))
 
     # ==/!= : identical, one element different, and the same elements in a
@@ -76,8 +76,8 @@ fn main() {
     print(("a", "b") == ("b", "a"), ("a", "b") == ("a", "b"))
 
     # Tuples built from variables and expressions versus literals.
-    x = 3
-    y = 4
+    let x = 3
+    let y = 4
     print((x, y) == (3, 4), (x + 1, y - 1) == (4, 3), (x * y, "n") == (12, "n"))
     print((x, y) != (3, 4), (x, y) == (y, x))
 

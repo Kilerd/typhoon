@@ -16,7 +16,7 @@
 
 use typhoon_diag::Span;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::types::{StructId, TypeId};
 
@@ -115,14 +115,51 @@ pub struct Function {
     pub span: Span,
 }
 
+impl Function {
+    /// A distinct name per local, indexed by [`LocalId`], for the stack slots
+    /// of the native backend (RFC-0003 §4.5 #1).
+    ///
+    /// Block scopes and shadowing give one function several locals with the
+    /// same source name. The first one keeps its name, a later one is
+    /// `<name>-<index>`. No identifier and no hidden local
+    /// (`<prefix>.<index>`) contains a `-`, and the index is unique, so no
+    /// two names are equal.
+    pub fn slot_names(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.locals
+            .iter()
+            .enumerate()
+            .map(|(index, local)| {
+                if seen.insert(local.name.as_str()) {
+                    local.name.clone()
+                } else {
+                    format!("{}-{index}", local.name)
+                }
+            })
+            .collect()
+    }
+
+    /// The name [`Function::slot_names`] gives the local `id`.
+    pub fn slot_name(&self, id: LocalId) -> String {
+        let name = &self.locals[id.index()].name;
+        let shadows = self.locals[..id.index()].iter().any(|l| &l.name == name);
+        if shadows {
+            format!("{name}-{}", id.index())
+        } else {
+            name.clone()
+        }
+    }
+}
+
 /// One local variable (or parameter) of a function.
 #[derive(Debug, Clone)]
 pub struct Local {
-    /// The name as written in the source.
+    /// The name as written in the source; several locals of a function may
+    /// share it (see [`Function::slot_names`]).
     pub name: String,
-    /// Its type, fixed at the first assignment (DESIGN §3.4).
+    /// Its type, fixed by its declaration (DESIGN §3.4, RFC-0003).
     pub ty: TypeId,
-    /// Span of the declaration (the first assignment).
+    /// Span of the declaration.
     pub span: Span,
     /// Whether this local is a parameter.
     pub is_param: bool,
@@ -835,6 +872,39 @@ impl StrMethod {
             StrMethod::EndsWith => "endswith",
             StrMethod::Find => "find",
             StrMethod::Replace => "replace",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use typhoon_diag::FileId;
+
+    #[test]
+    fn slot_names_are_distinct_and_keep_the_first_name() {
+        let span = Span::new(FileId(0), 0, 0);
+        let local = |name: &str| Local {
+            name: name.to_string(),
+            ty: TypeId::INT,
+            span,
+            is_param: false,
+        };
+        // A comprehension `i` (hidden `i.1`), then two `for i` loops and a
+        // shadowing `x`.
+        let func = Function {
+            name: "main".to_string(),
+            symbol: "ty_user_main".to_string(),
+            params: Vec::new(),
+            ret: TypeId::UNIT,
+            locals: ["x", "i.1", "i", "i", "x"].map(local).to_vec(),
+            body: Block::default(),
+            span,
+        };
+        let names = func.slot_names();
+        assert_eq!(names, ["x", "i.1", "i", "i-3", "x-4"]);
+        for (index, name) in names.iter().enumerate() {
+            assert_eq!(&func.slot_name(LocalId(index as u32)), name);
         }
     }
 }
