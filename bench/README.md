@@ -66,6 +66,27 @@ implicit matrix), so it lands with M2 and keeps its `<= 1.0x` target; `nbody` an
 `mandelbrot` carried the float target until then. `binary_trees` needs `struct` and
 nullable references, `fannkuch` needs `list<int>` and `tuple`.
 
+## Compile time
+
+`compile_time.py` times `typhoon build` instead of the binaries it produces:
+one warm-up build and five timed builds per program at `-O0` and `-O2`, the
+median split into frontend+IR and clang+link, next to a warm-cache `go build`
+of the matching Go program where there is one.
+
+```sh
+python3 compile_time.py --check    # exit non-zero on a miss
+```
+
+| case | program | `-O0` budget | `-O2` budget |
+|---|---|---:|---:|
+| `traits` | `examples/traits.ty` | 300 ms | 800 ms |
+| `k_nucleotide` | `k_nucleotide/main.ty` | 500 ms | 1500 ms |
+| `nbody` | `nbody/main.ty` | 500 ms | 1500 ms |
+| `prototype` | `examples/prototype/main.ty` and its five modules | 500 ms | 1500 ms |
+
+`--check` also fails when a binary links `libgc` dynamically (`ldd` on Linux,
+`otool -L` on macOS): the collector must be linked in statically.
+
 ## Go baseline
 
 Measured with `./run.sh --runs 5 --no-typhoon` on:

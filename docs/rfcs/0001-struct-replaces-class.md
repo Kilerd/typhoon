@@ -533,6 +533,8 @@ Unchanged from `docs/DESIGN.md` §3.9 and §3.11: generic items with at least on
 - **LLVM IR & WebAssembly**: Allocation (`ty_alloc` / `ty_alloc_atomic`), 1-byte minimum size, field offsets, and null-pointer `S | None` layouts are unchanged. Internal LLVM names (`%C.<idx>` -> `%S.<idx>`, `!"class.field"` -> `!"struct.field"`) and snapshot fixtures update accordingly.
 - **Missing-key panic fallback**: Both `crates/codegen/src/emit/dict.rs` and `crates/codegen-wasm/src/emit/dict.rs` keep `<Name object>` for keys lacking `__repr__` and must stay byte-for-byte identical.
 
+**Implementation note.** The implementation deliberately did not carry out the three internal renames listed above: the LLVM struct type names stay `%C.<idx>`, the TBAA type descriptor stays `!"class.field"`, and the runtime's dict key kind stays `KEY_CLASS = 5`. None of them is visible to a Typhoon program. Keeping the two LLVM names leaves the IR of every existing program byte-for-byte identical, which is how the migration from `class` to `struct` was verified; `KEY_CLASS` only names the descriptor kind that the generated code passes as the integer `5`, so renaming it would change nothing a program can observe. `docs/DESIGN.md` §3.11 records the same decision.
+
 ### 4.7 Tooling and migration principles
 
 - **Web playground**: Register `struct`, `trait`, `impl`, and `@derive` in the custom brace-aware tokenizer/indenter introduced by `RFC-0002` in `web/main.js`, and verify `web/build.sh`.

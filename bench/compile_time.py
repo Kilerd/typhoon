@@ -2,7 +2,9 @@
 """Measure Typhoon compile times and verify static libgc linkage.
 
 Compiles a fixed set of representative `.ty` programs at `-O0` and `-O2`
-(1 warm-up build plus `--runs` timed builds, reporting the median), splits
+(1 warm-up build plus `--runs` timed builds, reporting the median) -- small
+single-file programs and the multi-module prototype under
+`examples/prototype/`, built from its entry file -- splits
 each build into frontend+IR and clang+link via `TYPHOON_TIMINGS=json`,
 optionally measures warm-cache `go build` on matching Go benchmarks, and
 verifies via `ldd` / `otool -L` that produced binaries do not dynamically
@@ -26,6 +28,9 @@ BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(BENCH_DIR)
 
 # (name, ty_relpath, go_relpath_or_none, budgets_ms_by_opt_level)
+#
+# A `main.ty` entry is a whole program: every module under its directory is
+# compiled with it and counted in its lines.
 CASES = [
     (
         "traits",
@@ -43,6 +48,12 @@ CASES = [
         "nbody",
         os.path.join("bench", "nbody", "main.ty"),
         os.path.join("bench", "nbody", "main.go"),
+        {0: 500.0, 2: 1500.0},
+    ),
+    (
+        "prototype",
+        os.path.join("examples", "prototype", "main.ty"),
+        None,
         {0: 500.0, 2: 1500.0},
     ),
 ]
@@ -102,6 +113,21 @@ def parse_opt_levels(raw):
     if not levels:
         die("--opt-levels must specify at least one level")
     return levels
+
+
+def program_lines(entry):
+    """Line count of the program compiled from `entry`, all modules included."""
+    if os.path.basename(entry) == "main.ty":
+        sources = []
+        for dirpath, _, files in os.walk(os.path.dirname(entry)):
+            sources.extend(os.path.join(dirpath, f) for f in files if f.endswith(".ty"))
+    else:
+        sources = [entry]
+    total = 0
+    for source in sources:
+        with open(source, "r", encoding="utf-8") as handle:
+            total += len(handle.read().splitlines())
+    return total
 
 
 def parse_timing_json(stderr_text):
@@ -343,8 +369,7 @@ def main():
         ty_path = os.path.join(REPO_ROOT, ty_rel)
         if not os.path.isfile(ty_path):
             die("missing source file: %s" % ty_path)
-        with open(ty_path, "r", encoding="utf-8") as handle:
-            lines = len(handle.read().splitlines())
+        lines = program_lines(ty_path)
 
         go_result = None
         if go is not None and go_rel is not None:

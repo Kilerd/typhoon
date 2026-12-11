@@ -14,21 +14,75 @@ parity with Go on single-threaded benchmarks. Typhoon deliberately borrows
 Python's ergonomics without its dynamic semantics or ecosystem; see
 [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 
+A program is a set of modules, one per file. Data lives in a `struct`,
+behavior in `impl` blocks, and `@derive` writes equality, ordering, hashing
+and printing field by field:
+
 ```typhoon
-fn fib(n: int) -> int {
-    if n < 2 {
-        return n
-    }
-    return fib(n - 1) + fib(n - 2)
+# stats.ty
+@derive(Eq, Hash, Ord, Repr)
+pub struct Route {
+    method: str
+    path: str
 }
 
-fn main() {
-    print(fib(30))
-    for i in range(5) {
-        print(fib(i))
+pub struct Counter<K: Hash + Ord> {
+    counts: dict<K, int>
+}
+
+impl<K: Hash + Ord> Counter<K> {
+    pub fn empty() -> Self {
+        return Self(counts={})
+    }
+
+    pub fn add(self, key: K) {
+        self.counts[key] = self.counts.get(key, 0) + 1
     }
 }
 ```
+
+Locals are `let` or `let mut`, and errors are values: a `Result` is returned,
+propagated with `?`, and a `main` that returns `Err` exits with code 1.
+
+```typhoon
+# main.ty — `typhoon run main.ty` compiles stats.ty along with it
+import stats
+import stats.Route
+
+fn parse(line: str) -> Result<tuple<Route, int>, str> {
+    let parts = line.split(" ")
+    if len(parts) != 3 {
+        return Err(f"expected 3 fields: `{line}`")
+    }
+    let status = int.parse(parts[2])?
+    return Ok((Route(method=parts[0], path=parts[1]), status))
+}
+
+fn main() -> Result<None, str> {
+    let hits: stats.Counter<Route> = stats.Counter.empty()
+    let mut failed = 0
+    for line in ["GET /users 200", "POST /orders 503", "GET /users 404"] {
+        let (route, status) = parse(line)?
+        hits.add(route)
+        if 500 <= status <= 599 {
+            failed = failed + 1
+        }
+    }
+    print(hits.counts, f"{failed} failed")
+    print(parse("GET /users 2xx"))    # Err("invalid digit")
+    return Ok(None)
+}
+```
+
+```text
+{Route(method="GET", path="/users"): 2, Route(method="POST", path="/orders"): 1} 1 failed
+Err("invalid digit")
+```
+
+[`examples/prototype/`](examples/prototype/) puts the whole language together:
+an access-log analyzer of about 600 lines across six modules, with traits and
+default methods, generics, comprehensions, `T | None`, and errors carried
+across module boundaries. It runs on both backends as part of the test suite.
 
 ## Playground
 
@@ -307,7 +361,7 @@ cargo test -p typhoon-driver --test golden -- --ignored   # run the future cases
 | `crates/runtime` | `staticlib` runtime: `ty_alloc`, `ty_print_*`, `ty_panic`, `ty_int_parse` / `ty_float_parse`, `ty_main_error` |
 | `crates/driver` | Compile → link → run pipeline, plus the golden test harness |
 | `crates/cli` | The `typhoon` binary |
-| `examples/` | Runnable, tested example programs |
+| `examples/` | Runnable, tested example programs; `examples/prototype/` is the multi-module showcase |
 | `docs/DESIGN.md` | The authoritative design document |
 
 ## License
