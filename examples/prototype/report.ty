@@ -1,0 +1,135 @@
+# Plain-text rendering: every block of the report is a `Section`. The default
+# `render` uses this module's private constants even when it is inherited by
+# a struct of another module, because a body resolves names where declared.
+
+import errors.ParseError
+import logs.entry.Entry
+import logs.entry.Route
+import stats
+import stats.Latency
+
+pub const LABEL_WIDTH: int = 20
+
+const INDENT: str = "  "
+const BAR_CELL: str = "#"
+
+pub trait Section {
+    fn title(self) -> str
+    fn rows(self) -> list<str>
+
+    # A titled block; `(none)` stands in for an empty section.
+    fn render(self) -> list<str> {
+        let rows = self.rows()
+        let out = [f"-- {self.title()} --"]
+        if len(rows) == 0 {
+            out.append(INDENT + "(none)")
+        }
+        for line in rows {
+            out.append(INDENT + line)
+        }
+        return out
+    }
+}
+
+# Prints any section, one line per row.
+pub fn emit<S: Section>(section: S) {
+    for line in section.render() {
+        print(line)
+    }
+}
+
+# `label` padded to the label column, then `value`.
+pub fn row(label: str, value: str, width: int = LABEL_WIDTH) -> str {
+    return pad(label, width) + value
+}
+
+fn pad(mut text: str, width: int) -> str {
+    while len(text) < width {
+        text = text + " "
+    }
+    return text
+}
+
+# A bar of `n` cells, capped at `limit` so one outlier cannot wrap the line.
+fn bar(n: int, limit: int = 12) -> str {
+    let mut out = ""
+    for _ in range(min(n, limit)) {
+        out = out + BAR_CELL
+    }
+    return out
+}
+
+pub struct Rejects {
+    errors: list<ParseError>
+}
+
+impl Section for Rejects {
+    fn title(self) -> str {
+        return f"rejected lines ({len(self.errors)})"
+    }
+
+    fn rows(self) -> list<str> {
+        return [err.describe() for err in self.errors]
+    }
+}
+
+pub struct RouteTable {
+    hits: stats.Counter<Route>
+    top: int
+}
+
+impl Section for RouteTable {
+    fn title(self) -> str {
+        return f"top {self.top} of {len(self.hits.counts)} routes"
+    }
+
+    fn rows(self) -> list<str> {
+        let out: list<str> = []
+        for pair in self.hits.most_common(self.top) {
+            let (route, n) = pair
+            out.append(row(route.label(), f"{n:d} {bar(n)}"))
+        }
+        return out
+    }
+}
+
+# `Section` is declared here and `Latency` in `stats`: the orphan rule lets a
+# module implement its own trait for another module's struct.
+impl Section for Latency {
+    fn title(self) -> str {
+        return f"latency over {len(self.samples)} requests"
+    }
+
+    fn rows(self) -> list<str> {
+        let rows = [row(f"p{p}", f"{self.percentile(p)}ms", width=6) for p in [50, 90, 99]]
+        rows.append(row("mean", f"{self.mean():.1f}ms", width=6))
+        return rows
+    }
+}
+
+pub struct SlowLog {
+    requests: list<Entry>
+    threshold_ms: int
+}
+
+impl Section for SlowLog {
+    fn title(self) -> str {
+        return f"slower than {self.threshold_ms}ms"
+    }
+
+    # Slowest first; equally slow requests in line order.
+    fn rows(self) -> list<str> {
+        let by_line = {e.line: e for e in self.requests}
+        let ranked = sorted([
+            (-e.latency_ms, e.line) for e in self.requests if e.latency_ms > self.threshold_ms
+        ])
+        let out: list<str> = []
+        for pair in ranked {
+            let (_, line) = pair
+            let e = by_line[line]
+            let detail = f"{e.latency_ms}ms {e.route.label()} -> {e.status}"
+            out.append(row(f"line {line}", detail, width=9))
+        }
+        return out
+    }
+}

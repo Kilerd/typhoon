@@ -1,0 +1,37 @@
+# The error types the analyzer reports through `Result`. Both derive `Repr`,
+# so `main` can return an `AppError` to stop the program with exit code 1.
+
+# A log line that could not be parsed, and why.
+@derive(Repr)
+pub struct ParseError {
+    line: int
+    reason: str
+}
+
+impl ParseError {
+    pub fn at(line: int, reason: str) -> Self {
+        return Self(line=line, reason=reason)
+    }
+
+    pub fn describe(self) -> str {
+        return f"line {self.line}: {self.reason}"
+    }
+}
+
+# A failure that stops the whole run: bad settings, or input too broken to
+# analyze. `stage` names the step that gave up.
+@derive(Repr)
+pub struct AppError {
+    stage: str
+    detail: str
+}
+
+impl AppError {
+    pub fn config(detail: str) -> Self {
+        return Self(stage="config", detail=detail)
+    }
+
+    pub fn input(err: ParseError) -> Self {
+        return Self(stage="input", detail=err.describe())
+    }
+}

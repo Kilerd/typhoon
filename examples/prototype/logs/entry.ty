@@ -1,0 +1,118 @@
+# One request of the access log, parsed from a line of the form
+# `<timestamp> <method> <path> <status> <latency>ms [key=value ...]`.
+# A line that does not fit is a `ParseError` naming the line and the field.
+
+import errors.ParseError
+
+# The endpoint a request hit, with numeric path segments folded into `:id`.
+# The derived `Hash` and `Eq` make it a dict key; `Ord` breaks ranking ties.
+@derive(Eq, Hash, Ord, Repr)
+pub struct Route {
+    method: str
+    path: str
+}
+
+impl Route {
+    pub fn new(method: str, raw_path: str) -> Self {
+        let segments = [id_or(segment) for segment in raw_path.split("/")]
+        return Self(method=method, path="/".join(segments))
+    }
+
+    pub fn label(self) -> str {
+        return f"{self.method} {self.path}"
+    }
+}
+
+@derive(Repr)
+pub struct Entry {
+    line: int
+    minute: str
+    route: Route
+    status: int
+    latency_ms: int
+    user: str | None = None
+}
+
+impl Entry {
+    pub fn parse(line: int, raw: str) -> Result<Self, ParseError> {
+        let fields = [field for field in raw.strip().split(" ") if field != ""]
+        if len(fields) < 5 {
+            return Err(ParseError.at(line, f"expected 5 fields, found {len(fields)}"))
+        }
+        let (stamp, method, path) = (fields[0], fields[1], fields[2])
+        if method not in ["GET", "POST", "PUT", "DELETE"] {
+            return Err(ParseError.at(line, f"unknown method `{method}`"))
+        }
+        if not path.startswith("/") {
+            return Err(ParseError.at(line, f"path `{path}` is not absolute"))
+        }
+        let status = field_int(line, "status", fields[3])?
+        if not (100 <= status <= 599) {
+            return Err(ParseError.at(line, f"status {status} is out of range"))
+        }
+        let latency_ms = parse_latency(line, fields[4])?
+        let attrs = parse_attrs(line, fields)?
+        return Ok(Self(
+            line=line,
+            minute=stamp[:16],
+            route=Route.new(method, path),
+            status=status,
+            latency_ms=latency_ms,
+            user=attrs.get("user"),
+        ))
+    }
+
+    pub fn failed(self) -> bool {
+        return self.status >= 500
+    }
+
+    pub fn status_class(self) -> str {
+        return f"{self.status // 100}xx"
+    }
+
+    # The team of a `user=<team>/<name>` attribute: `None` for an anonymous
+    # request, and for a user outside any team.
+    pub fn team(self) -> str | None {
+        let user = self.user?
+        let slash = user.find("/")
+        if slash <= 0 {
+            return None
+        }
+        return user[:slash]
+    }
+}
+
+fn id_or(segment: str) -> str {
+    if int.parse(segment).is_ok() {
+        return ":id"
+    }
+    return segment
+}
+
+fn field_int(line: int, name: str, raw: str) -> Result<int, ParseError> {
+    let n = int.parse(raw)
+    if n is Err {
+        return Err(ParseError.at(line, f"{name} `{raw}`: {n}"))
+    }
+    return Ok(n)
+}
+
+fn parse_latency(line: int, raw: str) -> Result<int, ParseError> {
+    if not raw.endswith("ms") {
+        return Err(ParseError.at(line, f"latency `{raw}` has no `ms` unit"))
+    }
+    return field_int(line, "latency", raw[:-2])
+}
+
+# The `key=value` attributes after the five fixed fields.
+fn parse_attrs(line: int, fields: list<str>) -> Result<dict<str, str>, ParseError> {
+    let attrs: dict<str, str> = {}
+    for i in range(5, len(fields)) {
+        let pair = fields[i].split("=")
+        if len(pair) != 2 or pair[0] == "" {
+            return Err(ParseError.at(line, f"attribute `{fields[i]}` is not key=value"))
+        }
+        attrs[pair[0]] = pair[1]
+    }
+    return Ok(attrs)
+}

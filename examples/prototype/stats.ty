@@ -1,0 +1,75 @@
+# Aggregation over parsed requests: a counter keyed by any hashable, ordered
+# value, and order statistics over latencies. Nothing here knows about logs.
+
+# `part` as a percentage of `whole`; an empty whole is 0%.
+pub fn percent(part: int, whole: int) -> float {
+    if whole == 0 {
+        return 0.0
+    }
+    return 100.0 * float(part) / float(whole)
+}
+
+# How often each key was seen. The bounds are checked once, here: `Hash`
+# makes `K` a dict key, `Ord` ranks keys that were seen equally often.
+pub struct Counter<K: Hash + Ord> {
+    counts: dict<K, int>
+}
+
+impl<K: Hash + Ord> Counter<K> {
+    pub fn empty() -> Self {
+        return Self(counts={})
+    }
+
+    pub fn add(self, key: K) {
+        self.counts[key] = self.counts.get(key, 0) + 1
+    }
+
+    pub fn count(self, key: K) -> int {
+        return self.counts.get(key, 0)
+    }
+
+    # The `n` most frequent keys with their counts, most frequent first and
+    # ties in key order.
+    pub fn most_common(self, n: int) -> list<tuple<K, int>> {
+        let ranked = sorted([(-self.counts[key], key) for key in self.counts])
+        let top: list<tuple<K, int>> = []
+        for pair in ranked {
+            if len(top) == n {
+                break
+            }
+            let (negated, key) = pair
+            top.append((key, -negated))
+        }
+        return top
+    }
+}
+
+# Latency samples in milliseconds, kept sorted for the percentiles.
+pub struct Latency {
+    samples: list<int>
+}
+
+impl Latency {
+    pub fn of(samples: list<int>) -> Self {
+        return Self(samples=sorted(samples))
+    }
+
+    # Nearest-rank percentile: the smallest sample that at least `p` percent
+    # of all samples do not exceed.
+    pub fn percentile(self, p: int) -> int {
+        let n = len(self.samples)
+        if n == 0 {
+            return 0
+        }
+        let rank = (p * n + 99) // 100
+        return self.samples[max(rank, 1) - 1]
+    }
+
+    pub fn mean(self) -> float {
+        let mut total = 0
+        for ms in self.samples {
+            total = total + ms
+        }
+        return total / max(len(self.samples), 1)
+    }
+}

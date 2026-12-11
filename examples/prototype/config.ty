@@ -1,0 +1,85 @@
+# Analyzer settings: public defaults, overridden by `key=value` arguments.
+# Anything that does not parse is an `AppError` before any log line is read.
+
+import errors.AppError
+
+pub const SLOW_MS: int = 250
+pub const TOP_ROUTES: int = 3
+pub const MAX_REJECT_PERCENT: int = 25
+# The percentage of failed requests a healthy service may serve.
+pub const ERROR_BUDGET: float = 5.0
+
+# The longest ranking the report renders; private to this module.
+const MAX_TOP: int = 10
+
+@derive(Repr)
+pub struct Settings {
+    slow_ms: int = SLOW_MS
+    top: int = TOP_ROUTES
+    max_reject_percent: int = MAX_REJECT_PERCENT
+    error_budget: float = ERROR_BUDGET
+}
+
+impl Settings {
+    # The defaults with each `key=value` in `args` applied in order.
+    pub fn parse(args: list<str>) -> Result<Self, AppError> {
+        let settings = Self()
+        for arg in args {
+            let arg = arg.strip()
+            let (key, raw) = split_pair(arg)?
+            # `settings` is an immutable binding to a mutable struct.
+            if key == "slow" {
+                settings.slow_ms = number(key, raw)?
+            } else if key == "top" {
+                settings.top = number(key, raw)?
+            } else if key == "reject" {
+                settings.max_reject_percent = number(key, raw)?
+            } else if key == "budget" {
+                settings.error_budget = percentage(key, raw)?
+            } else {
+                return Err(AppError.config(f"unknown setting `{key}`"))
+            }
+        }
+        settings.validate()?
+        return Ok(settings)
+    }
+
+    fn validate(self) -> Result<None, AppError> {
+        if not (1 <= self.top <= MAX_TOP) {
+            return Err(AppError.config(f"top must be within 1..{MAX_TOP}, got {self.top}"))
+        }
+        if not (0 <= self.max_reject_percent <= 100) {
+            return Err(AppError.config(f"reject is a percentage, got {self.max_reject_percent}"))
+        }
+        return Ok(None)
+    }
+}
+
+fn split_pair(arg: str) -> Result<tuple<str, str>, AppError> {
+    let at = arg.find("=")
+    if at <= 0 {
+        return Err(AppError.config(f"expected key=value, got `{arg}`"))
+    }
+    return Ok((arg[:at], arg[at + 1:]))
+}
+
+# `int.parse` reports a bare `str`; `?` never converts error types, so the
+# conversion into `AppError` is spelled out.
+fn number(key: str, raw: str) -> Result<int, AppError> {
+    let n = int.parse(raw)
+    if n is Err {
+        return Err(AppError.config(f"{key}: {n} in `{raw}`"))
+    }
+    return Ok(n)
+}
+
+fn percentage(key: str, raw: str) -> Result<float, AppError> {
+    let p = float.parse(raw)
+    if p is Err {
+        return Err(AppError.config(f"{key}: {p} in `{raw}`"))
+    }
+    if not (0.0 <= p <= 100.0) {
+        return Err(AppError.config(f"{key} is a percentage, got {p}"))
+    }
+    return Ok(p)
+}

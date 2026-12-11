@@ -1,0 +1,236 @@
+# Access-log analytics across six modules: `config` reads the settings,
+# `logs.entry` parses each request line, `stats` aggregates and `report`
+# renders. A malformed line is rejected with a reason; bad settings or a
+# mostly broken log end `main` with an `AppError` and exit code 1.
+# milestone: M3
+# expect: == access log report: Settings(slow_ms=200, top=3, max_reject_percent=30, error_budget=2.5) ==
+# expect: -- overview --
+# expect:   lines read          20
+# expect:   requests            15
+# expect:   rejected            5 (25.0%)
+# expect:   failed              2 (13.3%)
+# expect:   status classes      2xx 12, 4xx 1, 5xx 2
+# expect:   distinct users      5
+# expect:   requests by team    mobile 2, ops 2, web 7
+# expect:   busiest minute      2026-12-01T10:01 (6 requests)
+# expect:   verdict             failing, budget is 2.5%
+# expect: -- rejected lines (5) --
+# expect:   line 7: unknown method `FETCH`
+# expect:   line 10: status `2OO`: invalid digit
+# expect:   line 15: expected 5 fields, found 3
+# expect:   line 16: latency `fast` has no `ms` unit
+# expect:   line 22: status 700 is out of range
+# expect: -- top 3 of 6 routes --
+# expect:   GET /api/orders     4 ####
+# expect:   GET /api/users/:id  4 ####
+# expect:   POST /api/orders    3 ###
+# expect: -- latency over 15 requests --
+# expect:   p50   95ms
+# expect:   p90   1250ms
+# expect:   p99   2210ms
+# expect:   mean  313.1ms
+# expect: -- slower than 200ms --
+# expect:   line 14  2210ms POST /api/orders -> 503
+# expect:   line 6   1250ms GET /api/orders -> 500
+# expect:   line 4   310ms POST /api/orders -> 201
+# expect:   line 18  280ms POST /api/orders -> 201
+# expect: -- override checks --
+# expect:   ["slow=400", "top=5"]   ok, slow=400ms top=5
+# expect:   ["top=0"]               config error: top must be within 1..10, got 0
+# expect:   ["budget=high"]         config error: budget: invalid float literal in `high`
+# expect:   ["colour=red"]          config error: unknown setting `colour`
+# expect:   ["verbose"]             config error: expected key=value, got `verbose`
+
+import config.Settings
+import errors.AppError
+import errors.ParseError
+import logs.entry
+import logs.entry.Entry
+import report as rpt
+import stats.Counter
+import stats.Latency
+import stats.percent as pct
+
+# Lists of overrides need a wider label column than the report's default.
+const ARGS_WIDTH: int = rpt.LABEL_WIDTH + 4
+
+# The log under analysis: one request per line, `#` starts a comment.
+fn access_log() -> list<str> {
+    return [
+        "# edge-01 access log, 2026-12-01 (UTC)",
+        "2026-12-01T09:58:12 GET /api/users/17 200 42ms user=web/ana",
+        "2026-12-01T09:58:40 GET /api/orders 200 120ms user=web/ana",
+        "2026-12-01T09:59:03 POST /api/orders 201 310ms user=web/bo",
+        "2026-12-01T09:59:30 GET /health 200 3ms",
+        "2026-12-01T10:00:05 GET /api/orders 500 1250ms user=web/bo",
+        "2026-12-01T10:00:09 FETCH /api/orders 200 15ms",
+        "2026-12-01T10:00:15 GET /api/users/17 404 12ms user=guest",
+        "2026-12-01T10:00:21 PUT /api/users/17 200 95ms user=web/ana",
+        "2026-12-01T10:00:33 GET /api/orders 2OO 80ms",
+        "",
+        "2026-12-01T10:00:52 DELETE /api/orders/9 204 60ms user=ops/cy",
+        "2026-12-01T10:01:02 GET /api/users/42 200 41ms user=mobile/dee  # retried",
+        "2026-12-01T10:01:10 POST /api/orders 503 2210ms user=mobile/dee",
+        "2026-12-01T10:01:11 GET /api/orders",
+        "2026-12-01T10:01:19 GET /api/orders 200 fast user=web/bo",
+        "2026-12-01T10:01:25 GET /health 200 2ms",
+        "2026-12-01T10:01:40 POST /api/orders 201 280ms user=web/ana",
+        "2026-12-01T10:01:44 GET /api/orders 200 130ms user=ops/cy",
+        "2026-12-01T10:01:58 GET /api/orders 200 105ms user=web/bo",
+        "2026-12-01T10:02:03 GET /api/users/42 200 36ms",
+        "2026-12-01T10:02:10 GET /api/orders 700 90ms",
+    ]
+}
+
+# Every line of one log: the requests that parsed and the lines that did not.
+struct Batch {
+    read: int = 0
+    requests: list<Entry>
+    rejected: list<ParseError>
+}
+
+impl Batch {
+    fn ingest(lines: list<str>) -> Self {
+        let batch = Self(requests=[], rejected=[])
+        let mut line_no = 0
+        for mut raw in lines {
+            line_no = line_no + 1
+            let comment = raw.find("#")
+            if comment >= 0 {
+                raw = raw[:comment]
+            }
+            if raw.strip() == "" {
+                continue
+            }
+            batch.read = batch.read + 1
+            let parsed = Entry.parse(line_no, raw)
+            if parsed is Ok {
+                batch.requests.append(parsed)
+            } else {
+                batch.rejected.append(parsed)
+            }
+        }
+        return batch
+    }
+
+    fn reject_percent(self) -> float {
+        return pct(len(self.rejected), self.read)
+    }
+
+    # Too many malformed lines and the numbers cannot be trusted.
+    fn check(self, settings: Settings) -> Result<None, AppError> {
+        if len(self.requests) == 0 {
+            return Err(AppError(stage="input", detail="no request line parsed"))
+        }
+        if self.reject_percent() > float(settings.max_reject_percent) {
+            return Err(AppError.input(self.rejected[0]))
+        }
+        return Ok(None)
+    }
+}
+
+# The headline numbers: a struct of this module rendered through the trait
+# of `report`, which the orphan rule allows.
+struct Overview {
+    batch: Batch
+    settings: Settings
+}
+
+impl rpt.Section for Overview {
+    fn title(self) -> str {
+        return "overview"
+    }
+
+    fn rows(self) -> list<str> {
+        let requests = self.batch.requests
+        let failed = len([r for r in requests if r.failed()])
+        let error_rate = pct(failed, len(requests))
+
+        # The `if` clause narrows `str | None` to `str` for the element.
+        let users = {user for user in [r.user for r in requests] if user is not None}
+        let classes = Counter<str>.empty()
+        let teams = Counter<str>.empty()
+        let minutes = Counter<str>.empty()
+        for r in requests {
+            classes.add(r.status_class())
+            minutes.add(r.minute)
+            let team = r.team()
+            if team is not None {
+                teams.add(team)
+            }
+        }
+        let (minute, peak) = minutes.most_common(1)[0]
+        let by_class = [f"{c} {classes.count(c)}" for c in sorted(classes.counts)]
+        let by_team = [f"{t} {teams.count(t)}" for t in sorted(teams.counts)]
+
+        let verdict: str
+        if failed == 0 {
+            verdict = "healthy"
+        } else if error_rate <= self.settings.error_budget {
+            verdict = "degraded"
+        } else {
+            verdict = f"failing, budget is {self.settings.error_budget:.1f}%"
+        }
+
+        return [
+            rpt.row("lines read", f"{self.batch.read}"),
+            rpt.row("requests", f"{len(requests)}"),
+            rpt.row("rejected", f"{len(self.batch.rejected)} ({self.batch.reject_percent():.1f}%)"),
+            rpt.row("failed", f"{failed} ({error_rate:.1f}%)"),
+            rpt.row("status classes", ", ".join(by_class)),
+            rpt.row("distinct users", f"{len(users)}"),
+            rpt.row("requests by team", ", ".join(by_team)),
+            rpt.row("busiest minute", f"{minute} ({peak} requests)"),
+            rpt.row("verdict", verdict),
+        ]
+    }
+}
+
+# What other overrides would have done: each one parses to settings or to the
+# error that would have stopped the run.
+struct OverrideCheck {
+    attempts: list<list<str>>
+}
+
+impl rpt.Section for OverrideCheck {
+    fn title(self) -> str {
+        return "override checks"
+    }
+
+    fn rows(self) -> list<str> {
+        let out: list<str> = []
+        for args in self.attempts {
+            let parsed = Settings.parse(args)
+            let outcome: str
+            if parsed is Err {
+                outcome = f"{parsed.stage} error: {parsed.detail}"
+            } else {
+                outcome = f"ok, slow={parsed.slow_ms}ms top={parsed.top}"
+            }
+            out.append(rpt.row(f"{args}", outcome, width=ARGS_WIDTH))
+        }
+        return out
+    }
+}
+
+fn main() -> Result<None, AppError> {
+    # The `key=value` overrides this run was started with.
+    let settings = Settings.parse(["slow=200", "reject=30", "budget=2.5"])?
+    let batch = Batch.ingest(access_log())
+    batch.check(settings)?
+
+    let routes: Counter<entry.Route> = Counter.empty()
+    for request in batch.requests {
+        routes.add(request.route)
+    }
+
+    print(f"== access log report: {settings} ==")
+    rpt.emit(Overview(batch=batch, settings=settings))
+    rpt.emit(rpt.Rejects(errors=batch.rejected))
+    rpt.emit(rpt.RouteTable(hits=routes, top=settings.top))
+    rpt.emit(Latency.of([r.latency_ms for r in batch.requests]))
+    rpt.emit(rpt.SlowLog(requests=batch.requests, threshold_ms=settings.slow_ms))
+    let attempts = [["slow=400", "top=5"], ["top=0"], ["budget=high"], ["colour=red"], ["verbose"]]
+    rpt.emit(OverrideCheck(attempts=attempts))
+    return Ok(None)
+}
