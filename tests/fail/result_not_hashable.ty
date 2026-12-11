@@ -1,0 +1,15 @@
+# `Result` implements neither `Hash` nor `Ord` (RFC-0004 4.2 #5): like a
+# `T | None`, it cannot be a set element or a dict key, and `sorted` rejects
+# it.
+# milestone: M3
+# errors: 3
+# error: `Result<int, str>` cannot be a set element
+# error: `Result<int, str>` is not hashable
+# error: `sorted` cannot order `Result<int, str>` values
+
+fn main() {
+    let seen: set<Result<int, str>> = set()
+    let index: dict<Result<int, str>, int> = {}
+    let xs: list<Result<int, str>> = [Ok(2), Ok(1)]
+    print(sorted(xs))
+}

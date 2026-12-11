@@ -119,7 +119,7 @@ impl Checker<'_> {
         hint: Option<TypeId>,
         span: Span,
     ) -> hir::Expr {
-        let narrowed = self.narrowed.clone();
+        let narrowed = self.fn_state.narrowed.clone();
         let acc = self.declare_hidden("comp", TypeId::ERROR, span);
         let (elem_hint, value_hint) = match kind {
             CompKind::List => (hint.and_then(|ty| self.types.as_list(ty)), None),
@@ -145,7 +145,7 @@ impl Checker<'_> {
             matches!(kind, CompKind::List) && matches!(clauses, [ast::CompClause::For { .. }]);
         // The comprehension is a scope of its own.
         let body = self.in_scope(|checker| checker.comp_clauses(clauses, elem, &mut comp, presize));
-        self.narrowed = narrowed;
+        self.fn_state.narrowed = narrowed;
 
         let (Some(body), Some(elem)) = (body, comp.elem) else {
             return self.error_expr(span);
@@ -330,7 +330,7 @@ impl Checker<'_> {
         }
         let value = self.coerce(value, elem_ty);
         let list_ty = self.types.list_of(elem_ty);
-        self.locals[comp.acc.index()].ty = list_ty;
+        self.fn_state.locals[comp.acc.index()].ty = list_ty;
         comp.elem = Some(elem_ty);
         let span = value.span;
         Some(hir::Stmt::Expr(hir::Expr {
@@ -375,7 +375,7 @@ impl Checker<'_> {
         match value {
             None => {
                 let set_ty = self.types.set_of(elem_ty);
-                self.locals[comp.acc.index()].ty = set_ty;
+                self.fn_state.locals[comp.acc.index()].ty = set_ty;
                 Some(hir::Stmt::Expr(hir::Expr {
                     kind: hir::ExprKind::SetAdd {
                         set: Box::new(local(set_ty)),
@@ -388,7 +388,7 @@ impl Checker<'_> {
             Some(value) => {
                 let value = value?;
                 let dict_ty = self.types.dict_of(elem_ty, value.ty);
-                self.locals[comp.acc.index()].ty = dict_ty;
+                self.fn_state.locals[comp.acc.index()].ty = dict_ty;
                 comp.value = Some(value.ty);
                 Some(hir::Stmt::DictSet {
                     dict: local(dict_ty),
@@ -440,7 +440,7 @@ impl Checker<'_> {
     /// later comprehension of the same function. Nothing can assign it.
     fn bind_comp_var(&mut self, var: &ast::Ident, ty: TypeId) -> Option<hir::LocalId> {
         let id = self.declare_hidden(var.as_str(), ty, var.span);
-        self.scope.bind(var.as_str(), id);
+        self.fn_state.scope.bind(var.as_str(), id);
         (ty != TypeId::ERROR).then_some(id)
     }
 

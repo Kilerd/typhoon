@@ -125,6 +125,8 @@ pub(crate) struct Generics {
     pub(crate) errors: usize,
     /// Instances created so far.
     count: usize,
+    /// The must-use rule's view of generic code (RFC-0004 §4.5 #3).
+    pub(crate) must_use: crate::must_use::MustUse,
 }
 
 /// What [`Generics::snapshot`] records, so that the definition-time check of
@@ -167,6 +169,17 @@ impl Generics {
 }
 
 impl Generics {
+    /// The record of reported diagnostics, which a pass whose diagnostics
+    /// are discarded restores afterwards.
+    pub(crate) fn report_state(&self) -> (HashSet<(String, Option<Span>)>, usize) {
+        (self.seen.clone(), self.errors)
+    }
+
+    /// Restores what [`Generics::report_state`] returned.
+    pub(crate) fn restore_report_state(&mut self, state: (HashSet<(String, Option<Span>)>, usize)) {
+        (self.seen, self.errors) = state;
+    }
+
     /// Whether `name` is a generic function.
     pub(crate) fn has_fn(&self, name: &str) -> bool {
         self.fns.contains_key(name)
@@ -891,7 +904,7 @@ impl Checker<'_> {
         }
         match &callee.kind {
             ast::ExprKind::Name(name) => {
-                !self.scope.contains(name.as_str())
+                !self.fn_state.scope.contains(name.as_str())
                     && (self.generics.has_fn(name.as_str())
                         || self.generics.has_class(name.as_str()))
             }
@@ -934,7 +947,7 @@ impl Checker<'_> {
             }
         };
         let text = name.as_str();
-        if !self.scope.contains(text) {
+        if !self.fn_state.scope.contains(text) {
             if self.generics.has_class(text) {
                 return self.check_generic_construct(name, type_args, args, expected, span);
             }
@@ -944,7 +957,7 @@ impl Checker<'_> {
         }
         // Explicit type arguments on something that is not generic.
         self.check_args_plain(args);
-        let known = self.scope.contains(text)
+        let known = self.fn_state.scope.contains(text)
             || self.classes.contains_key(text)
             || self.fn_index.contains_key(text)
             || crate::exprs::is_builtin(text);
@@ -1308,15 +1321,17 @@ impl Checker<'_> {
         }
 
         for index in deferred {
-            let slot = assigned[index].expect("only assigned arguments are deferred");
+            let Some(slot) = assigned[index] else {
+                continue;
+            };
             let declared = slots[slot].ty;
-            let hint = declared.and_then(|te| self.subst(te, &generics, &bindings));
-            let value = self.check_expr_hint(&args[index].value, hint);
-            if hint.is_none()
-                && let Some(te) = declared
-            {
-                self.unify_from(te, &value, &generics, &mut bindings, &mut origin);
-            }
+            let value = self.check_deferred_arg(
+                declared,
+                &args[index].value,
+                &generics,
+                &mut bindings,
+                &mut origin,
+            );
             checked[index] = Some(value);
         }
         let had_error = checked.iter().flatten().any(|v| v.ty == TypeId::ERROR);
@@ -1369,9 +1384,37 @@ impl Checker<'_> {
         Some((bindings, checked))
     }
 
+    /// An argument that waited for the other arguments: checked against its
+    /// parameter type when that is now known. Otherwise an `Ok(...)` /
+    /// `Err(...)` for a parameter `Result<T, E>` infers its own side from
+    /// its payload (RFC-0004 §4.2 #2), and anything else infers what it can.
+    fn check_deferred_arg(
+        &mut self,
+        declared: Option<&ast::TypeExpr>,
+        arg: &ast::Expr,
+        generics: &[&str],
+        bindings: &mut [Option<TypeId>],
+        origin: &mut [Option<Span>],
+    ) -> hir::Expr {
+        let hint = declared.and_then(|te| self.subst(te, generics, bindings));
+        if hint.is_none()
+            && let Some(te) = declared
+            && let Some(value) = self.deferred_result_ctor(te, arg, generics, bindings, origin)
+        {
+            return value;
+        }
+        let value = self.check_expr_hint(arg, hint);
+        if hint.is_none()
+            && let Some(te) = declared
+        {
+            self.unify_from(te, &value, generics, bindings, origin);
+        }
+        value
+    }
+
     /// [`Checker::unify`] for one argument, recording it as the origin of
     /// every type parameter it binds.
-    fn unify_from(
+    pub(crate) fn unify_from(
         &mut self,
         te: &ast::TypeExpr,
         value: &hir::Expr,
@@ -1571,7 +1614,7 @@ impl Checker<'_> {
                 items.is_empty() || items.iter().all(|item| self.needs_hint(item))
             }
             ast::ExprKind::Tuple(items) => items.iter().any(|item| self.needs_hint(item)),
-            ast::ExprKind::None => true,
+            ast::ExprKind::None | ast::ExprKind::ResultCtor { .. } => true,
             ast::ExprKind::Call {
                 callee,
                 type_args: None,
@@ -1586,7 +1629,7 @@ impl Checker<'_> {
     /// unknown (or the type is one this best-effort hint does not cover). It
     /// reports nothing: it only provides expected types for arguments, and the
     /// instance's real signature is resolved later.
-    fn subst(
+    pub(crate) fn subst(
         &mut self,
         te: &ast::TypeExpr,
         generics: &[&str],
@@ -1648,6 +1691,11 @@ impl Checker<'_> {
                         let elem = self.subst(&args[0], generics, bindings)?;
                         self.is_key_type(elem).then(|| self.types.set_of(elem))
                     }
+                    "Result" if args.len() == 2 => {
+                        let ok = self.subst(&args[0], generics, bindings)?;
+                        let err = self.subst(&args[1], generics, bindings)?;
+                        Some(self.types.result_of(ok, err))
+                    }
                     _ if self.generics.has_class(text) => {
                         let wanted = self.generics.classes[text].decl.generics.len();
                         if args.len() != wanted {
@@ -1703,7 +1751,9 @@ impl Checker<'_> {
                     ("list", Type::List(elem)) | ("set", Type::Set(elem)) if args.len() == 1 => {
                         self.unify(&args[0], elem, generics, bindings);
                     }
-                    ("dict", Type::Dict(key, value)) if args.len() == 2 => {
+                    ("dict", Type::Dict(key, value)) | ("Result", Type::Result(key, value))
+                        if args.len() == 2 =>
+                    {
                         self.unify(&args[0], key, generics, bindings);
                         self.unify(&args[1], value, generics, bindings);
                     }
@@ -1876,65 +1926,4 @@ pub(crate) fn symbol_safe(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn symbols_escape_type_punctuation() {
-        assert_eq!(symbol_safe("ty_user_max<int>"), "ty_user_max.Lint.G");
-        assert_eq!(
-            symbol_safe("ty_user_f<list<int>, tuple<str, float>>"),
-            "ty_user_f.Llist.Lint.G.Ctuple.Lstr.Cfloat.G.G"
-        );
-        assert_eq!(
-            symbol_safe("ty_method_Stack<Node | None>.push"),
-            "ty_method_Stack.LNode.UNone.G.push"
-        );
-        // Every character is an LLVM identifier character.
-        let symbol = symbol_safe("ty_user_g<tuple<int, list<str>>, Node | None>");
-        assert!(
-            symbol
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'),
-            "{symbol}"
-        );
-    }
-
-    #[test]
-    fn distinct_instances_get_distinct_symbols() {
-        let names = [
-            "f<list<int>>",
-            "f<list<int>, int>",
-            "f<tuple<int, int>>",
-            "f<tuple<int>, int>",
-            "f<Pair<int, int>>",
-            "f<Pair<int>, int>",
-        ];
-        let symbols: HashSet<String> = names.iter().map(|n| symbol_safe(n)).collect();
-        assert_eq!(symbols.len(), names.len());
-    }
-
-    #[test]
-    fn long_names_are_shortened_on_a_char_boundary() {
-        let short = "max<int>";
-        assert_eq!(shorten(short), short);
-        let long = format!("f<{}int{}>", "list<".repeat(30), ">".repeat(30));
-        let shortened = shorten(&long);
-        assert!(shortened.starts_with("f<list<list<"), "{shortened}");
-        assert!(shortened.contains('…'), "{shortened}");
-        assert!(shortened.len() < long.len());
-        // The brackets stay balanced.
-        assert_eq!(
-            shortened.matches('<').count(),
-            shortened.matches('>').count(),
-            "{shortened}"
-        );
-    }
-
-    #[test]
-    fn counts_are_pluralized() {
-        assert_eq!(count(1, "type argument"), "1 type argument");
-        assert_eq!(count(2, "argument"), "2 arguments");
-        assert_eq!(count(0, "argument"), "0 arguments");
-    }
-}
+mod tests;

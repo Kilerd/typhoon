@@ -183,6 +183,12 @@ impl<'a> Parser<'a> {
         self.effective_pos()
     }
 
+    /// Whether newlines were skipped to reach the current token, i.e. it
+    /// starts a new line inside expression delimiters.
+    pub(crate) fn skipped_newline(&self) -> bool {
+        self.effective_pos() != self.pos
+    }
+
     pub(crate) fn kind(&self) -> &TokenKind {
         &self.tokens[self.effective_pos()].kind
     }

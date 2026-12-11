@@ -76,8 +76,9 @@ impl<'p> Emitter<'p> {
                 self.ins(Instruction::LocalGet(address));
                 self.ins(Instruction::I32Load(mem(offset, 4)));
             }
-            Type::Tuple(_) => {
-                let members = self.layout.tuple_members(ty);
+            // A `Result` is its tag, stored like a `bool`, then its payloads.
+            Type::Tuple(_) | Type::Result(..) => {
+                let members = self.layout.aggregate_members(ty);
                 let offsets = self.layout.field_offsets(&members);
                 for (member, member_offset) in members.iter().zip(offsets) {
                     self.load_value(address, *member, offset + member_offset);
@@ -122,8 +123,8 @@ impl<'p> Emitter<'p> {
                 self.ins(Instruction::LocalGet(value[0]));
                 self.ins(Instruction::I32Store(mem(offset, 4)));
             }
-            Type::Tuple(_) => {
-                let members = self.layout.tuple_members(ty);
+            Type::Tuple(_) | Type::Result(..) => {
+                let members = self.layout.aggregate_members(ty);
                 let offsets = self.layout.field_offsets(&members);
                 let mut start = 0;
                 for (member, member_offset) in members.iter().zip(offsets) {
@@ -152,7 +153,7 @@ impl<'p> Emitter<'p> {
 
     /// Pushes the pointer to a `str`'s bytes and its byte length, the two
     /// arguments `ty_print_str` takes.
-    fn str_parts(&mut self, value: u32) {
+    pub(crate) fn str_parts(&mut self, value: u32) {
         self.ins(Instruction::LocalGet(value));
         self.ins(Instruction::I32Const(STR_HEADER as i32));
         self.ins(Instruction::I32Add);
@@ -659,6 +660,7 @@ impl<'p> Emitter<'p> {
                 }
             }
             Type::List(elem) => self.lists_equal(elem, lhs[0], rhs[0]),
+            Type::Result(..) => self.results_equal(ty, lhs, rhs),
             // Both present with equal payloads, or both `None`. The payloads
             // are only compared when both are present, since a `None` payload
             // may be a null `str`.
@@ -900,6 +902,7 @@ impl<'p> Emitter<'p> {
             Type::List(elem) => self.print_list(elem, value[0]),
             Type::Dict(key, value_ty) => self.print_dict(key, value_ty, value[0]),
             Type::Set(elem) => self.print_set(elem, value[0]),
+            Type::Result(..) => self.print_result(ty, value),
             Type::Tuple(_) => {
                 let members = self.layout.tuple_members(ty);
                 self.print_raw("(");

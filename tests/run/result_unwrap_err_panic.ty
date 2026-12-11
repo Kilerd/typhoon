@@ -1,0 +1,18 @@
+# `r.unwrap_err()` on an `Ok` panics with the success payload's repr
+# (RFC-0004 4.6 #1); a `str` payload is quoted.
+# milestone: M3
+# expect: 404
+# exit: 101
+# stderr: panic: called unwrap_err() on an Ok value: "found"
+
+fn lookup(key: str) -> Result<str, int> {
+    if key == "missing" {
+        return Err(404)
+    }
+    return Ok("found")
+}
+
+fn main() {
+    print(lookup("missing").unwrap_err())
+    print(lookup("present").unwrap_err())
+}

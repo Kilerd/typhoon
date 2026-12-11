@@ -114,6 +114,10 @@ pub enum TokenKind {
     False,
     /// `None`
     None,
+    /// `Ok`, the success constructor and variant of `Result` (RFC-0004)
+    Ok,
+    /// `Err`, the failure constructor and variant of `Result` (RFC-0004)
+    Err,
     /// `is`
     Is,
     /// `import` (reserved, M4)
@@ -218,6 +222,8 @@ pub enum TokenKind {
     Semi,
     /// `@`, which introduces an attribute such as `@derive(Eq)` (RFC-0001)
     At,
+    /// `?`, the postfix propagation operator (RFC-0004)
+    Question,
 
     // ---- layout ----
     /// End of a logical line.
@@ -253,6 +259,8 @@ impl TokenKind {
             "True" => TokenKind::True,
             "False" => TokenKind::False,
             "None" => TokenKind::None,
+            "Ok" => TokenKind::Ok,
+            "Err" => TokenKind::Err,
             "is" => TokenKind::Is,
             "import" => TokenKind::Import,
             "from" => TokenKind::From,
@@ -296,6 +304,8 @@ impl TokenKind {
             TokenKind::True => "True",
             TokenKind::False => "False",
             TokenKind::None => "None",
+            TokenKind::Ok => "Ok",
+            TokenKind::Err => "Err",
             TokenKind::Is => "is",
             TokenKind::Import => "import",
             TokenKind::From => "from",
@@ -342,6 +352,7 @@ impl TokenKind {
             TokenKind::SlashEq => "/=",
             TokenKind::Semi => ";",
             TokenKind::At => "@",
+            TokenKind::Question => "?",
             _ => return Option::None,
         };
         Some(text)
@@ -374,6 +385,8 @@ impl TokenKind {
                 | TokenKind::True
                 | TokenKind::False
                 | TokenKind::None
+                | TokenKind::Ok
+                | TokenKind::Err
                 | TokenKind::Is
                 | TokenKind::Import
                 | TokenKind::From
@@ -421,64 +434,4 @@ impl fmt::Display for TokenKind {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keywords_round_trip() {
-        for text in [
-            "fn", "struct", "impl", "trait", "let", "mut", "const", "if", "elif", "else", "while",
-            "for", "in", "not", "and", "or", "return", "break", "continue", "pass", "True",
-            "False", "None", "is", "import", "from", "try", "except", "finally", "raise", "match",
-            "case", "as",
-        ] {
-            let kind =
-                TokenKind::keyword(text).unwrap_or_else(|| panic!("`{text}` is not a keyword"));
-            assert!(kind.is_keyword(), "`{text}` should be a keyword");
-            assert_eq!(kind.fixed_text(), Some(text));
-        }
-    }
-
-    #[test]
-    fn non_keywords() {
-        // `class` and `def` are not keywords: the parser explains them when
-        // they start a declaration, and they stay usable as plain names.
-        for text in [
-            "def", "class", "self", "print", "iff", "Fn", "lambda", "int", "list",
-        ] {
-            assert_eq!(
-                TokenKind::keyword(text),
-                None,
-                "`{text}` must not be a keyword"
-            );
-        }
-    }
-
-    #[test]
-    fn identifiers_are_not_keywords() {
-        assert!(!TokenKind::Ident("fnord".into()).is_keyword());
-        assert_eq!(TokenKind::Ident("fnord".into()).ident_name(), Some("fnord"));
-        assert_eq!(TokenKind::Int(1).ident_name(), None);
-    }
-
-    #[test]
-    fn describe_is_diagnostic_friendly() {
-        assert_eq!(TokenKind::Colon.describe(), "`:`");
-        assert_eq!(TokenKind::Fn.describe(), "`fn`");
-        assert_eq!(TokenKind::Ident("x".into()).describe(), "`x`");
-        assert_eq!(TokenKind::Int(42).describe(), "`42`");
-        assert_eq!(TokenKind::Float(1.5).describe(), "`1.5`");
-        assert_eq!(TokenKind::Str("hi".into()).describe(), "string literal");
-        assert_eq!(TokenKind::FString(vec![]).describe(), "f-string");
-        assert_eq!(TokenKind::Newline.describe(), "end of line");
-        assert_eq!(TokenKind::Eof.describe(), "end of file");
-        assert_eq!(TokenKind::GtGt.to_string(), "`>>`");
-    }
-
-    #[test]
-    fn fixed_text_is_none_for_variable_tokens() {
-        assert_eq!(TokenKind::Ident("x".into()).fixed_text(), None);
-        assert_eq!(TokenKind::Int(1).fixed_text(), None);
-        assert_eq!(TokenKind::Newline.fixed_text(), None);
-    }
-}
+mod tests;

@@ -1,0 +1,9 @@
+# `raise` stays reserved: a fallible function returns `Err(error)` (RFC-0004).
+# milestone: M1
+# errors: 1
+# error: `raise` is not supported yet
+# error: help: return `Err(error)` instead
+
+fn main() {
+    raise "boom"
+}

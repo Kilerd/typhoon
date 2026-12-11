@@ -115,7 +115,8 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 - 注释用 `#`，到行尾结束。没有块注释。
 - 语句以换行或闭合 `}` 结束，**禁止分号 `;`**。冒号 `:` 仅保留在类型标注、泛型约束、字典字面量/推导式、字符串切片与 f-string 格式说明符中。
 - 多行续行由 parser 驱动：`()`、`[]` 与表达式 `{}`（字典、集合、推导式）内部忽略换行；行尾二元/比较/逻辑运算符、`=`、`:`、`->`、`.` 及 `for x in` 后可换行续行；方法链允许行首 `.` 跨行续行（如 `s\n    .strip()`）；`return` 后紧跟换行/闭合 `}` 恒为空返回；行首 `+`/`-`/`~`/`not`/`(`/`[`/`{` 恒开启新语句。
-- 为防止错误折行（如 `total = a\n    - b`）静默丢弃计算结果，**丢弃值的表达式语句必须为调用表达式**，其他裸表达式语句在编译期报 `value is not used`。
+- 为防止错误折行（如 `total = a\n    - b`）静默丢弃计算结果，**丢弃值的表达式语句必须为调用表达式**（或其后跟 `?` 的调用，如 `validate(x)?`，RFC-0004），其他裸表达式语句在编译期报 `value is not used`。
+- **`Result` 不能被静默丢弃**（RFC-0004）：顶层类型为 `Result<T, E>` 的表达式语句报 ``unused `Result` value``，要么用 `?` 传播、用 `if r is Err { ... }` 处理、用 `.expect("...")` 断言，要么写 `let _ = f()` 显式丢弃（`_` 是普通名字）。只看顶层类型：`Result<T, E> | None` 与含 `Result` 的 tuple 不算。泛型条目按代入前的类型判断，类型参数永远不触发：检查型泛型在定义处判断一次，模板泛型由一遍只保留该诊断的定义处检查判断，实例只重判那一遍定不了类型的语句。
 
 ```typhoon
 # this is a comment
@@ -162,7 +163,7 @@ fn main() {
 
 ### 3.3 程序结构与入口
 
-- 每个程序必须有 `fn main() {}`，它是入口；返回 unit。
+- 每个程序必须有 `fn main()`，它是入口；不写返回类型（返回 unit），或写成 `fn main() -> Result<None, E>`（RFC-0004，`E` 须实现 `Repr`），其他返回类型报 `` `main` must return nothing or `Result<None, E>` ``。后一种写法让 `?` 一直传播到顶层：返回 `Ok(None)` 时退出码为 0，与不写返回类型时相同；返回 `Err(e)` 时先刷新 stdout，再向 stderr 写 `error: <repr(e)>` 并以退出码 1 退出，与 panic（`panic: <msg>`、退出码 101）区分开，两个后端一致。返回 unit 的 `main` 里不能用 `?`。
 - **顶层只允许声明**：`fn`、`struct`（可带一行 `@derive(...)`）、`impl`、`trait`、`import`、`const`。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用），也不允许顶层 `let` / `let mut`：没有可变的模块级全局状态。
 
 ```typhoon
@@ -262,7 +263,8 @@ fn main() {
 |---|---|
 | 算术 | `+` `-` `*` `/` `//` `%` `**` |
 | 比较 | `==` `!=` `<` `<=` `>` `>=` |
-| 身份 | `is` `is not`（用于 `None` 与引用相等） |
+| 身份 | `is` `is not`（用于 `None` 与引用相等）；变体测试 `r is Ok` / `r is not Err`（RFC-0004） |
+| 错误传播 | 后缀 `?`（RFC-0004） |
 | 逻辑 | `and` `or` `not`（短路求值，操作数必须是 `bool`） |
 | 成员 | `in` `not in`（`list` / `dict` / `set` / `str`） |
 | 位运算 | `&` `\|` `^` `<<` `>>` `~`（仅整数类型） |
@@ -270,13 +272,15 @@ fn main() {
 优先级（由低到高，Pratt 解析器按此实现）：
 
 ```
-or  <  and  <  not  <  comparison/in/is  <  |  <  ^  <  &  <  << >>  <  + -  <  * / // %  <  unary - + ~  <  **  <  call/index/attribute
+or  <  and  <  not  <  comparison/in/is  <  |  <  ^  <  &  <  << >>  <  + -  <  * / // %  <  unary - + ~  <  **  <  call/index/attribute/?
 ```
 
 - `**` 右结合，其余二元运算符左结合。
 - `/` 作用于两个 `int` 时结果是 `float`（Python 语义）；`//` 是整除，结果类型与操作数一致。
 - `and` / `or` 的操作数必须是 `bool`，**没有 truthiness**：`if xs {}` 不合法，要写 `if len(xs) > 0 {}`。这是刻意的，避免为每个类型定义「真值」语义。
 - 比较链 `a < b < c` 计划在 M3 支持，MVP 需要写成 `a < b and b < c`。
+- 后缀 `?`（RFC-0004）与调用、索引、属性访问同级，最紧、从左到右：`a.b()?.c` 即 `((a.b())?).c`，`-x?` 即 `-(x?)`，`x ** y?` 即 `x ** (y?)`。`?` 必须与它作用的表达式在同一行，即使在 `()`、`[]` 与表达式 `{}` 内部也是如此，行首不能是 `?`。
+- 变体测试 `r is Ok` / `r is Err`（及 `is not`）只能是比较的唯一尾部，`x < r is Ok` 与 `r is Ok is True` 报 ``a variant test cannot be chained``；`r is Ok(1)` 是普通的 `is` 比较，报错并提示改写成 `r == Ok(1)` 或 `r is Ok`。
 
 ### 3.7 字面量
 
@@ -342,7 +346,9 @@ fn main() {
 - 没有 `__init__` 自定义钩子；需要校验逻辑时写关联函数 `fn new(...) -> Self { ... }`。
 - 实例是引用类型，分配在 GC 堆上；字段全是标量时用 `ty_alloc_atomic` 分配，GC 不扫描该块。
 
-**M2 提前放开的可空 struct 引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 struct 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`，且**只在 `if` 内生效**——`if x is None { ... } else { ... }` 与 `if x is None { return }` 之后的早返回形式都能收窄；`and` / `or` 内部与循环条件不收窄，循环体若给该局部重新赋值（含嵌套块；循环体里用 `let` 或 `for` 遮蔽的同名新变量不算，RFC-0003）也会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。`int | None` 等其余联合类型仍然留在 M3。
+**M2 提前放开的可空 struct 引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 struct 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`（前面可以有任意个 `not`）：`if x is None { ... } else { ... }` 与 `if x is None { return }` 之后的早返回形式都能收窄——`if` 的各分支合并时只保留所有**不发散**的分支都成立的收窄，以 `return`、`break`、`continue` 或 `panic(...)` 结束的分支不参与合并；`while` 的条件收窄循环体，推导式的 `if` 子句收窄其后的子句与元素；`and` / `or` 的操作数之间不收窄。循环体若给该局部重新赋值（含嵌套块；循环体里用 `let` 或 `for` 遮蔽的同名新变量不算，RFC-0003）会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。
+
+**`is Ok` / `is Err` 收窄（RFC-0004）。** 同一套机制也作用于 `Result<T, E>`：声明类型为 `Result<T, E>` 的局部（参数、`let`、`for` 变量、推导式变量）在 `r is Ok` 成立的区域里读作 `T`，在 `r is Err` 成立的区域里读作 `E`（作方法接收者时也一样），`is not` 与 `not` 交换两边。一个局部同时只有一种收窄状态（非 `None`、`Ok`、`Err` 之一），而且只作用于局部**声明类型**的最外一层：`Result<T, E> | None` 经 `is not None` 后读作 `Result<T, E>`，要再测它的变体须先绑定新局部（`let inner = x`）再测；对已收窄的局部写 `is None` / `is Ok` 测的仍是声明的那一层，失败时诊断会给出这条提示。字段、索引与调用可以测试，但不收窄；任何赋值都丢弃收窄。`int | None` 等其余联合类型仍然留在 M3。
 
 **M2 不提供的两件事。** `print(obj)` 与 `obj == obj` 都报错：前者提示「显式格式化字段」，后者提示「用 `is` 比较身份」。两者都要等 M3 的 repr / eq 协议定下来——一旦定了，容器的 repr 与相等性也要跟着走同一套规则，现在草率给一个 `Point(x=1.0)` 式的默认实现，将来会成为兼容性包袱。`obj is obj` 一直可用。M3 用 3.11 的 `Eq` / `Repr`（及其派生）解决了这两件事：struct 有了 `__repr__` / `__eq__`（`@derive` 生成或手写）才能打印 / 比较。
 
@@ -404,7 +410,7 @@ fn main() {
 | 推导式 | `[x * x for x in xs if x > 0]`、dict/set 推导式 | M3 |
 | 可空类型 | `T \| None`，配合 `is None` / `is not None` 做流敏感收窄 | M3 |
 | 比较链 | `a < b < c` | M3 |
-| 异常 | `try` / `except E as e` / `finally` / `raise` | M4 |
+| 错误处理 | `Result<T, E>`、`Ok(x)` / `Err(e)`、后缀 `?`、`is Ok` / `is Err`（RFC-0004，取代 `try` / `except E as e` / `finally` / `raise`，这四个词仍是保留字） | M4（已提前实现） |
 | 模块 | `import foo`、`from foo import bar` | M4 |
 | 模式匹配 | `match` / `case` | 开放 |
 
@@ -438,7 +444,7 @@ fn main() {
 - **dict / set 推导式**：`{k: v for x in it if cond ...}` 与 `{e for x in it ...}`，子句、作用域与遮蔽规则与列表推导式完全相同；元素 / key 必须满足上面的 key 规则，dict 推导式先求值 key 再求值 value，重复的 key 保留最后一个 value。所有推导式与 `for` 语句一样可以遍历 dict（key）与 set。
 - **`sorted(xs)`**：返回新 list，稳定排序；元素为 `int`、`float`、`bool`、`str` 或它们的扁平 tuple（按成员逐个比较，由运行时排序），或任何其他实现了 `Ord` 的类型——有 `__lt__` / `__eq__` 的 struct、含这种 struct 的 tuple（见 3.11，单态化的归并排序，只调用 `__lt__`）；也接受 set 与 dict（排序其 key）。`float` 按 `<` 排序，NaN 排在最后。
 - **`str` 切片 `s[a:b]`**：见第 9 节第 5 条。
-
+- **`Result<T, E>` 与 `?`（RFC-0004）**：内建的值类型，两个类型实参都可以是 `None`；`Result` 这个名字保留给它，用作值报 `` `Result` is a type, not a value ``。`Ok(x)` / `Err(e)` 只接受一个位置实参，按期望的 `Result<T, E>` 检查载荷（标注、赋值、参数、`return`、容器元素、`==` 的另一侧、`in` 的左侧、`?` 的操作数），没有期望类型时报 ``cannot infer the error type of `Ok(...)` ``（与 `[]` 相同）；它们不是常量表达式。`T` 不会隐式包装成 `Result<T, E>`（`return 5` 提示 ``wrap it: `return Ok(5)` ``）。`expr?` 作用于 `Result<T, E>` 时要求所在函数返回 `Result<U, E>` 且 `E` 完全相同，`Err` 原样返回；作用于 `T | None` 时要求函数返回 `U | None`，`None` 原样返回；两者之间从不自动转换。`?` 经由普通的返回路径退出，没有展开（unwinding），在比较链与推导式里同样可用（推导式里的 `?` 从外层函数返回）。内建方法 `is_ok` / `is_err` / `unwrap` / `expect(msg)` / `unwrap_or(default)` / `unwrap_err`，后三种失败时 panic，消息带另一侧载荷的 `repr`（因此要求它实现 `Repr`）。`None` 载荷不能绑定到变量（``cannot declare `x` with type `None` ``），只能作表达式语句或返回 unit 的函数里 `return` 的操作数——此时操作数会被求值。
 ### 3.11 trait 与运算符重载（M3，2026-10-12 决定，同日实现）
 
 类型抽象采用**名义 trait**：一个类型满足某个 trait，当且仅当它显式实现了这一点，「恰好有同名方法」不算。**不引入继承。** 运算符重载通过 dunder 方法实现，**静态分派**。struct 用 `@derive(...)` 让编译器派生内建 trait，用 `impl Trait for S { ... }` 手写实现（RFC-0001）。这取代了 2026-10-12 参照 Mojo 定下的括号 trait 列表 `class C(T1, T2)`：括号读起来像 Python 的继承；派生与手写实现混在一起，把 `__eq__` 拼错会静默退回派生的实现；独立的 `impl` 块也给关联函数与将来的条件实现留出了位置。
@@ -527,7 +533,7 @@ fn main() {
 - **在具体类型上，运算符只看 dunder 方法是否存在**（写在固有 `impl` 还是 `impl Add for S` 里都行）：`a + b`（`a` 是 struct）直接编译成对 `a.__add__(b)` 的调用，`b` 按方法的参数类型检查，所以 `fn __mul__(self, k: float) -> Vec` 可以支持 `v * 2.0`、`fn __eq__(self, other: float) -> bool` 可以支持 `c == 40.0`。比较的改写保持操作数从左到右求值，而且只用于 struct：内建类型上的 `<=` / `>=` 直接比较，tuple 像 Python 一样由第一对不相等的成员决定（全部相等时 `<=` / `>=` 成立），所以成员里有 NaN 时也不会把 `a <= b` 算成 `not (b < a)`；比较链 `a < b < c` 照常只求值中间操作数一次。没有反射运算符：`2.0 * v` 是类型错误（不会去找 `__rmul__`）。在内建类型上以方法调用语法写 dunder，`(3).__lt__(4)`、`"a".__hash__()`，等同于对应的运算符 / 内建函数，这样带约束的泛型里 `x.__hash__()` 对每个满足约束的类型都成立。
 - **容器里的 struct**：`print` / `==` / `in` 穿过 `list`、tuple、`dict` 的值与 `T | None` 到达元素时，使用元素 struct 的 `__repr__` / `__eq__`，比较元素时与 CPython 一样先看是不是同一个实例（`x is y` 成立就不调用 `__eq__`；单独写的 `a == b` 仍然直接调用 `__eq__`）；这要求方法是标准签名（`__eq__(self, other: C) -> bool`、`__repr__(self) -> str`），写在哪个 `impl` 里都行。没有 `__repr__` 的 struct `print` 仍报 `cannot print`，没有 `__eq__` 的 struct 写 `==` 仍报错并提示用 `is`。
 - **派生**：`struct` 上一行写 `@derive(Eq, Ord, Hash, Repr)`（任选其中几个，顺序无关），编译器按字段逐个生成对应方法，要求每个字段的类型都**实现**该 trait（struct 字段须派生或实现它），否则逐个字段报错：`Eq` 逐字段 `==`（没有字段时为 `True`）；`Ord` 与 tuple 相同的字典序，按字段声明顺序取第一个不相等的字段比 `<`；`Hash` 用 FNV 式的乘法混合组合各字段哈希（确定性，但不承诺跨版本稳定）；`Repr` 输出 dataclass 风格的 `Point(x=1, y=2)`，`str` 字段像在容器里一样带引号，泛型 struct 实例用模板名（`Box(item=1)`）；派生的 `Repr` 不检测循环，经由字段指回自身的对象（`a.next = a`）打印时会一直递归到栈溢出，不像 Python 的 dataclass 那样输出 `...`。派生出的方法是普通方法，也可以直接调用（`p.__eq__(q)`）。只有这四个 trait 可以派生（`@derive(Add)` 报错并提示写 `impl Add for S`），同一个 trait 不能写两次；派生与手写互斥：`@derive(Eq)` 与 `impl Eq for S`、或固有 `impl` 里的 `__eq__` 同时出现都报错。不派生也不实现就没有默认实现——这正是 M2 拒绝给 `print(obj)` / `obj == obj` 一个隐式默认值的原因，现在改为显式选择加入。
-- **内建类型的实现**（约束检查用）：`int` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`、`Sub`、`Mul`、`FloorDiv`、`Mod`、`Neg`（不实现 `Div`：`int / int` 是 `float`，不是 `Self`）；`float` 实现 `Eq`、`Ord`、`Repr` 与全部六个算术 trait，不实现 `Hash`（NaN 无法满足哈希一致性）；`bool` 实现 `Eq`、`Ord`（`False < True`）、`Hash`、`Repr`；`str` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`；`tuple` 在所有元素都满足时实现 `Eq`、`Ord`（字典序）、`Repr`，只有由 `int`、`bool`、`str` 组成的扁平 tuple 实现 `Hash`；`list` 在元素满足时实现 `Eq`、`Repr`（可变，不实现 `Hash`），并实现 `Add`（拼接）；`dict` / `set` 在元素满足时实现 `Repr`（它们还没有 `==`，见 3.10）；`T | None` 在 `T` 满足时实现 `Eq`、`Repr`。`Hash` 恰好是 dict 的 key 与 set 的元素所需要的，所以它跟着 3.10 的 key 规则走：`T | None` 与含 struct 成员的 tuple 暂不实现 `Hash`（`hash(x)`、`T: Hash` 约束与派生的 `Hash` 都拒绝它们），等它们能作 key 时再一起放开。用户 trait 只能由写了 `impl Trait for S` 的 struct 实现。
+- **内建类型的实现**（约束检查用）：`int` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`、`Sub`、`Mul`、`FloorDiv`、`Mod`、`Neg`（不实现 `Div`：`int / int` 是 `float`，不是 `Self`）；`float` 实现 `Eq`、`Ord`、`Repr` 与全部六个算术 trait，不实现 `Hash`（NaN 无法满足哈希一致性）；`bool` 实现 `Eq`、`Ord`（`False < True`）、`Hash`、`Repr`；`str` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`；`tuple` 在所有元素都满足时实现 `Eq`、`Ord`（字典序）、`Repr`，只有由 `int`、`bool`、`str` 组成的扁平 tuple 实现 `Hash`；`list` 在元素满足时实现 `Eq`、`Repr`（可变，不实现 `Hash`），并实现 `Add`（拼接）；`dict` / `set` 在元素满足时实现 `Repr`（它们还没有 `==`，见 3.10）；`T | None` 在 `T` 满足时实现 `Eq`、`Repr`；`Result<T, E>` 在 `T`、`E` 都满足时实现 `Eq`（先比标签，再比活跃的载荷）、`Repr`（`Ok(...)` / `Err(...)`，载荷按容器内的形式），`None` 载荷视为两者都满足，不实现 `Ord`、`Hash`（RFC-0004）。`Hash` 恰好是 dict 的 key 与 set 的元素所需要的，所以它跟着 3.10 的 key 规则走：`T | None`、`Result<T, E>` 与含 struct 成员的 tuple 暂不实现 `Hash`（`hash(x)`、`T: Hash` 约束与派生的 `Hash` 都拒绝它们），等它们能作 key 时再一起放开。用户 trait 只能由写了 `impl Trait for S` 的 struct 实现。
 - `is` 仍然比较身份，与 `Eq` 无关。
 - 新增内建函数 `repr(x)`（`x` 在容器里会被打印成的文本，作为 `str`）与 `hash(x)`（`int`；接受的正是能作 key 的类型，见上；`int` 的哈希是它自己，`str` 与 dict 的 key 用同一个哈希函数）。
 
@@ -561,19 +567,20 @@ fn main() {
 | `dict<K, V>` | 哈希表 | 引用类型，插入有序的紧凑哈希表（runtime 的 `dict.rs`，见 3.10） |
 | `set<T>` | 哈希集合 | 引用类型，同一张表，value 为零字节 |
 | `tuple<A, B, ...>` | 定长异构元组 | **值类型**，按字段展开 |
+| `Result<T, E>` | `{ i8, T, E }` | **值类型**（RFC-0004）：标签 0 为 `Ok`、1 为 `Err`，两个载荷不重叠，`None` 载荷不占位，非活跃一侧填零；wasm 上展开为标签加两侧载荷 |
 | `None` | unit | 唯一值 `None`，零大小 |
 
 ### 4.2 值语义与引用语义
 
 | 分类 | 类型 | 赋值/传参行为 |
 |---|---|---|
-| 值 | `int` `float` `bool`、定宽数值、`tuple` | 复制 |
+| 值 | `int` `float` `bool`、定宽数值、`tuple`、`Result<T, E>` | 复制 |
 | 不可变引用 | `str` | 共享指针，内容不可变，语义上等价于值 |
 | 可变引用 | `struct` 实例、`list` `dict` `set` | 共享指针，一处修改处处可见 |
 
 这条划分和 Python 直觉一致（改 list 会影响调用方，改 int 不会），但**原因不同**：Python 是「一切皆对象 + 不可变性」，typhoon 是「小的定长数据按值，堆上容器按引用」。
 
-`bool` 在寄存器与局部变量槽中是 `i1`，在 struct 字段、list 元素与 tuple 成员中存储为 `i8`（存入 `zext`、取出 `trunc`）；这样容器元素有确定的字节大小，同时布尔运算仍在一位上完成。`tuple` 作为 LLVM 的一等聚合值（first-class aggregate）按值传参与返回，成员用 `insertvalue` / `extractvalue` 访问，不经过内存。
+`bool` 在寄存器与局部变量槽中是 `i1`，在 struct 字段、list 元素与 tuple 成员中存储为 `i8`（存入 `zext`、取出 `trunc`）；这样容器元素有确定的字节大小，同时布尔运算仍在一位上完成。`tuple` 作为 LLVM 的一等聚合值（first-class aggregate）按值传参与返回，成员用 `insertvalue` / `extractvalue` 访问，不经过内存；`Result<T, E>` 同样如此。`Result<T, E>` 只有在两个载荷都不含指针时才不含指针，所以 `list<Result<int, int>>` 走 `ty_alloc_atomic`，`list<Result<int, str>>` 交给 GC 扫描。
 
 ### 4.3 数值语义
 
@@ -582,7 +589,7 @@ fn main() {
 - 混合宽度运算非法：`a: i32 + b: i64` 报错，需要显式转换。
 - `/` 在两个整数上返回 `float`；`//` 与 `%` 采用 Python 的向下取整（floor）语义，商向负无穷取整、余数符号跟随除数。
 - **除零 panic**（整数除零、`%` 零）；浮点除零遵循 IEEE 754，得到 `inf` / `nan`，不 panic。
-- **索引越界 panic**，`dict` 取不存在的 key panic。panic 打印消息与位置后以非零码退出（MVP 不可捕获，M4 与异常体系合并考虑）。
+- **索引越界 panic**，`dict` 取不存在的 key panic。panic 先刷新 stdout，再向 stderr 打印 `panic: <msg>`（不带位置）并以退出码 101 退出。panic **永远不可捕获**，它表示程序自身的 bug；可预期的失败用 `Result<T, E>` 表达（RFC-0004）。用户代码可以用语句 `panic(msg)` 主动 panic。
 - **list / str 的负索引采用 Python 语义**：`xs[-1]` 是最后一个元素，`xs[-len(xs)]` 是第一个；调整后仍越界则 panic（`list index out of range`）。边界检查内联为一次无符号比较（负索引同时被它挡下），负索引的 `+ len` 修正放在冷路径上，因此不使用负索引的循环不为该特性付出代价。
 - **`len(str)` 按 Unicode 码点计数**（Python 语义），长度缓存在字符串头部 `{byte_len, char_len}` 中，因此是 O(1)，不需要扫描 UTF-8。
 - **`for c in s` 产出长度为 1 的 `str`**（一个码点一个值）；ASCII 走运行时的 128 项静态字符串表，整个扫描不分配。
@@ -602,9 +609,15 @@ fn main() {
 
 ### 4.6 内建函数与输出格式
 
-MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换、`sorted`、`abs`、`min`、`max`、`str`；M3 加入 `repr` 与 `hash`（见 3.11）。
+MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换、`sorted`、`abs`、`min`、`max`、`str`；M3 加入 `repr` 与 `hash`（见 3.11）。RFC-0004 加入：
 
-容器方法（MVP）：`list` 有 `append` / `pop` / `insert` / `clear`；`str` 有 `upper` / `lower` / `split(sep)` / `join(parts)` / `strip`（`str` 不可变，方法一律返回新串）；`dict` 有 `keys` / `values` / `items` / `get` / `pop`；`set` 有 `add` / `remove` / `discard`。
+- `panic(msg: str)`：只能作语句，发散（之后不需要 `return`）；同名的用户函数会遮蔽它。
+- `int.parse(s) -> Result<int, str>`：严格匹配 `sign? digit+`（不去空白，不接受 `_` 与进制前缀，允许前导零），先查语法再查范围；错误为 `"empty string"`、`"invalid digit"`、`"out of range"`，解析从不回绕。
+- `float.parse(s) -> Result<float, str>`：十进制字面量（`1.`、`.5`、`1e3` 等）或不分大小写的 `inf` / `infinity` / `nan`，都可带符号；正确舍入，超出范围得到带符号的 `inf` / `0.0` 而不是错误；错误为 `"empty string"`、`"invalid float literal"`。作用域里有名为 `int` / `float` 的局部时，`int.parse(...)` 是该局部上的方法调用。
+
+两者由运行时的 `ty_int_parse` / `ty_float_parse` 实现，结果写进调用方提供的格子（原生是入口块的 `alloca`，wasm 是 `_start` 只在程序用到 `.parse` 时才分配的 8 字节格子），错误是运行时的静态字符串，整个过程不分配。
+
+容器方法（MVP）：`list` 有 `append` / `pop` / `insert` / `clear`；`str` 有 `upper` / `lower` / `split(sep)` / `join(parts)` / `strip`（`str` 不可变，方法一律返回新串）；`dict` 有 `keys` / `values` / `items` / `get` / `pop`；`set` 有 `add` / `remove` / `discard`。`Result<T, E>` 有 `is_ok` / `is_err` / `unwrap` / `expect(msg)` / `unwrap_or(default)` / `unwrap_err`（RFC-0004，只接受位置实参）。
 
 `print` 的输出格式（golden test 依赖它，必须稳定）：
 
@@ -616,6 +629,7 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | `str` | 原文，不加引号 |
 | `None` | `None` |
 | 容器 | 类 Python 的 repr：`[1, 2]`、`{"a": 1}`、`{1, 2}`（空 set 为 `set()`）、`(1, "a")`，`str` 元素带引号；dict / set 按插入顺序输出 |
+| `Result` | `Ok(<载荷>)` / `Err(<载荷>)`，载荷按容器内的形式输出（`str` 带引号，`None` 载荷写作 `None`） |
 | struct 实例 | `__repr__` 的结果（`@derive(Repr)` 生成 dataclass 风格的 `Point(x=1, y=2)`，见 3.11）；没有 `__repr__` 时 `print` 报 `cannot print` |
 
 `print` 接受多个实参时以单个空格分隔，末尾换行。
@@ -762,7 +776,7 @@ fn main() {
 | M2 数据 | `struct` / `impl`（RFC-0001 前为 `class`）、`str`、`list<T>`、`tuple`、`for-in`、Boehm 接入 | binary-trees ≤ 2.0x、fannkuch ≤ 1.0x |
 | W1 wasm 后端 | HIR → wasm、共享 runtime、CLI `--target wasm`、playground 在线执行 | 全部 golden 用例在 wasmtime 下与原生输出一致 |
 | M3 泛型与推断 | 泛型单态化、`dict`/`set`、推导式、`T \| None`、比较链、名义 trait 与运算符重载 | k-nucleotide ≤ 1.5x |
-| M4 错误与模块 | `try`/`except`/`raise`、`import`、C FFI、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
+| M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已提前实现）、`import`、C FFI、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
 | M5 性能与体验 | 逃逸分析、GC 替换评估、JIT `run`、诊断（ariadne / miette 风格）、formatter | binary-trees ≤ 1.0x |
 | M6 并发 | 模型待定（见开放问题） | 待定 |
 
@@ -775,7 +789,7 @@ fn main() {
 以下问题尚未决定，标注了希望决策的时点。
 
 1. ~~**继承 vs traits/protocols**~~ **已决定（2026-10-12）**：名义 trait，不做继承，只有静态分派，见 3.11。仍然开放的子问题：带虚表的 trait 对象、retroactive impl、条件 impl、supertrait。
-2. **异常 vs Result**：`try/except/raise` 是 Python 观感的核心，但零成本异常实现复杂、且与「错误必须显式处理」的静态语言直觉冲突。可能的折中：底层用 `Result` + `?` 风格传播，语法层保留 `raise`/`except` 皮肤。**M4 前必须决定。**
+2. ~~**异常 vs Result**~~ **已决定（2026-12-11，RFC-0004）**：`Result<T, E>` + 后缀 `?`，用 `is Ok` / `is Err` 收窄，panic 保持不可捕获；两个后端都没有展开机制。不做 `raise` / `except` 语法皮肤，`try` / `except` / `finally` / `raise` 继续保留为关键字，留给将来可能的皮肤 RFC。
 3. **并发模型**：goroutine + channel（需要可增长栈、调度器，与保守 GC 冲突）？async/await（需要状态机变换与运行时）？还是只提供 OS 线程 + 通道？该选择直接约束 GC 与栈设计，**必须与 M5 的 GC 决策一起做**。
 4. ~~**运算符重载**~~ **已决定（2026-10-12）**：允许，dunder 方法、静态分派，见 3.11。反射运算符（`__radd__`）尚未决定。
 5. **`str` 的索引语义**（**部分决定，M3**）：`s[i]` 是字节、码点还是字素簇？Rust 选择禁止整数索引，Go 返回字节，Python 返回码点。UTF-8 存储下按码点索引是 O(n)，与性能目标冲突。倾向禁止整数索引、只提供切片与迭代器。**已决定的部分——切片 `s[a:b]`**：偏移以**码点**为单位，与 `len(s)`、`s.find(sub)` 的单位一致（`s[s.find(x):]` 即字面意思）；沿用 Python 语义：负偏移从末尾数，越界偏移截断到 `[0, len]` 而不是报错，省略的界即开头 / 结尾，空区间得到空串；不支持步长（`s[a:b:c]` 报错），list 切片暂不支持。码点偏移天然落在 UTF-8 边界上，不会切开字符。代价：纯 ASCII 串（`byte_len == char_len`）是 O(b − a) 的拷贝，非 ASCII 串需要一次 O(n) 扫描；单个 ASCII 字符的切片取自 runtime 的静态表，整串切片返回原串，两者都不分配。**仍未决定**：`s[i]` 本身——M3 依旧报错并提示改用迭代、切片或 `find` / `split`。

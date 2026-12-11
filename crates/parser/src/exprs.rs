@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! or < and < not < comparison/in/is < | < ^ < & < << >> < + - < * / // % <
-//! unary - + ~ < ** < call/index/attribute
+//! unary - + ~ < ** < call/index/attribute/postfix `?`
 //! ```
 //!
 //! `**` is right associative and binds tighter than a unary operator on its
@@ -12,12 +12,13 @@
 
 use typhoon_ast::{
     Arg, AssocCall, BinOp, BoolOp, CmpOp, CompClause, CompareTail, Expr, ExprKind, FStringPart,
-    Ident, TypeExpr, UnaryOp,
+    Ident, TypeExpr, UnaryOp, Variant,
 };
 use typhoon_diag::{Diagnostic, Diagnostics, Span};
 use typhoon_lexer::{RawFStringPart, TokenKind};
 
 use crate::parser::Parser;
+use crate::results::VariantTest;
 
 impl<'a> Parser<'a> {
     /// Parses a full expression.
@@ -75,6 +76,10 @@ impl<'a> Parser<'a> {
     fn parse_comparison(&mut self) -> Expr {
         let left = self.parse_bit_or();
         let mut tail = Vec::new();
+        // RFC-0004: an `is [not] Ok` / `is [not] Err` tail, which must be
+        // the only one.
+        let mut variant_test: Option<VariantTest> = None;
+        let mut chained = false;
         loop {
             let start = self.span();
             let op = match self.kind() {
@@ -105,8 +110,26 @@ impl<'a> Parser<'a> {
                 op => (op, start),
             };
             self.skip_newlines();
+            if matches!(op, CmpOp::Is | CmpOp::IsNot)
+                && let Some(variant) = self.variant_test_keyword()
+            {
+                let span = op_span.merge(self.span());
+                self.bump();
+                chained |= variant_test.is_some() || !tail.is_empty();
+                variant_test.get_or_insert(VariantTest {
+                    variant,
+                    negated: op == CmpOp::IsNot,
+                    span,
+                });
+                continue;
+            }
+            chained |= variant_test.is_some();
             let rhs = self.parse_bit_or();
             tail.push(CompareTail { op, op_span, rhs });
+        }
+        if let Some(test) = variant_test {
+            let end = self.prev_span();
+            return self.finish_variant_test(left, test, chained, end);
         }
         if tail.is_empty() {
             return left;
@@ -309,6 +332,7 @@ impl<'a> Parser<'a> {
                         span,
                     );
                 }
+                TokenKind::Question => expr = self.parse_propagate(expr),
                 // DESIGN 3.9: `Name <` may open an explicit instantiation.
                 TokenKind::Lt
                     if !was_bracketed
@@ -419,7 +443,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses `(a, b=1)`, including keyword arguments and a trailing comma.
-    fn parse_call_args(&mut self) -> Vec<Arg> {
+    pub(crate) fn parse_call_args(&mut self) -> Vec<Arg> {
         let mut args = Vec::new();
         if !self.eat(&TokenKind::LParen) {
             return args;
@@ -515,7 +539,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn parse_primary(&mut self) -> Expr {
+    pub(crate) fn parse_primary(&mut self) -> Expr {
         let span = self.span();
         match self.kind().clone() {
             TokenKind::Int(value) => {
@@ -551,6 +575,9 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Expr::new(ExprKind::Name(Ident::new(name, span)), span)
             }
+            TokenKind::Ok => self.parse_result_ctor(Variant::Ok),
+            TokenKind::Err => self.parse_result_ctor(Variant::Err),
+            TokenKind::Question if self.at_line_start() => self.parse_stray_question(),
             TokenKind::LParen => self.parse_paren_or_tuple(),
             TokenKind::LBracket => self.parse_list(),
             TokenKind::LBrace => self.parse_dict_or_set(),

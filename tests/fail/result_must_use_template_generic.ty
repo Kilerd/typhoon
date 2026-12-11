@@ -1,0 +1,29 @@
+# A template generic item gets the same definition-time judgement from a
+# must-use-only pass (RFC-0004 4.5 #3): the statement is reported once even
+# when the template is never instantiated, and a statement typed by a type
+# parameter is not reported.
+# milestone: M3
+# errors: 2
+# error: unused `Result` value
+
+fn parse_each<T>(xs: list<T>, raw: str) {
+    int.parse(raw)
+    xs.pop()
+}
+
+struct Parser<T> {
+    items: list<T>
+}
+
+impl<T> Parser<T> {
+    fn step(self) {
+        float.parse("1.5")
+        self.items.pop()
+    }
+}
+
+fn main() {
+    let xs: list<Result<int, str>> = [Ok(1)]
+    parse_each(xs, "1")
+    parse_each([1], "2")
+}

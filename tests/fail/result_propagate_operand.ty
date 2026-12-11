@@ -1,0 +1,12 @@
+# `?` applies only to a `Result<T, E>` or a `T | None` (RFC-0004 4.4 #3).
+# milestone: M3
+# errors: 1
+# error: `?` applies to `Result<T, E>` or `T | None`, found `int`
+
+fn f(n: int) -> Result<int, str> {
+    return Ok(n?)
+}
+
+fn main() {
+    let _ = f(1)
+}

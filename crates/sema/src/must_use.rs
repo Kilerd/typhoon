@@ -1,0 +1,188 @@
+//! Expression statements (RFC-0002 §4.3 #3) and the must-use rule for
+//! `Result` values (RFC-0004 §4.5).
+//!
+//! Must-use is judged on a statement's type before substitution: a type
+//! parameter never triggers it. Non-generic code and the definition-time
+//! check of a generic item (type parameters opaque) judge every statement;
+//! an instance with concrete type arguments judges only the statements its
+//! template's definition-time pass could not type, which
+//! [`Checker::check_template_must_use`] records.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use crate::check::{Checker, Flow};
+use crate::generics::bind;
+use crate::hir;
+use crate::types::{Type, TypeId};
+
+/// The message of the must-use diagnostic.
+const UNUSED_RESULT: &str = "unused `Result` value";
+
+/// The must-use rule's view of generic code.
+#[derive(Default)]
+pub(crate) struct MustUse {
+    /// Statements of template bodies whose type the definition-time pass
+    /// could not determine; every instance judges them with its own types.
+    recheck: HashSet<Span>,
+    /// Statements already reported: a body checked more than once (a
+    /// template, a trait default) reports each statement once.
+    reported: HashSet<Span>,
+    /// Set during the definition-time pass over template bodies.
+    in_pass: bool,
+}
+
+impl Checker<'_> {
+    /// An expression statement: `panic(msg)`, or a call (possibly behind
+    /// `?`) whose value is discarded, which must not be a `Result`.
+    pub(crate) fn check_expr_stmt(&mut self, expr: &ast::Expr) -> (Option<hir::Stmt>, Flow) {
+        if matches!(expr.kind, ast::ExprKind::Error) {
+            return (None, Flow::Falls);
+        }
+        if let Some(args) = self.builtin_panic_args(expr) {
+            return self.check_panic(args, expr.span);
+        }
+        let value = self.check_expr(expr);
+        if discardable(expr) {
+            self.check_must_use(&value);
+        } else if value.ty != TypeId::ERROR {
+            self.error(
+                Diagnostic::error("value is not used")
+                    .with_label(expr.span, "this expression's value is discarded")
+                    .with_help(
+                        "to continue a multi-line expression, put the operator at the end of the previous line or wrap the expression in parentheses",
+                    ),
+            );
+        }
+        (Some(hir::Stmt::Expr(value)), Flow::Falls)
+    }
+
+    /// Reports a discarded `Result` (RFC-0004 §4.5 #2). Only the top level
+    /// counts: a `Result<T, E> | None` or a tuple holding a `Result` is not
+    /// flagged.
+    fn check_must_use(&mut self, value: &hir::Expr) {
+        let span = value.span;
+        if value.ty == TypeId::ERROR {
+            if self.generics.must_use.in_pass {
+                self.generics.must_use.recheck.insert(span);
+            }
+            return;
+        }
+        if self.types.as_result(value.ty).is_none()
+            || !self.judges_must_use(span)
+            || !self.generics.must_use.reported.insert(span)
+        {
+            return;
+        }
+        let name = self.types.name(value.ty);
+        self.error(
+            Diagnostic::error(UNUSED_RESULT)
+                .with_label(
+                    span,
+                    format!("this `{name}` may hold an error that would be silently dropped"),
+                )
+                .with_help(
+                    "propagate it with `?`, handle it with `if r is Err { ... }`, assert it \
+                     with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+                ),
+        );
+    }
+
+    /// Whether the body being checked judges the statement at `span`: it is
+    /// not generic, or every type parameter is opaque (a definition-time
+    /// check), or the statement is one its template could not type.
+    fn judges_must_use(&self, span: Span) -> bool {
+        if self.generics.stack.is_empty() || self.generics.must_use.recheck.contains(&span) {
+            return true;
+        }
+        self.generics
+            .env
+            .iter()
+            .filter(|(name, _)| name != "Self")
+            .all(|(_, ty)| matches!(self.types.get(*ty), Type::Struct(class) if self.is_opaque(class)))
+    }
+
+    /// The definition-time must-use judgement of every template generic
+    /// item, i.e. one without a bound (RFC-0004 §4.5 #3): its body is checked
+    /// once with opaque type parameters, and every diagnostic but must-use
+    /// is discarded. A bounded item gets the judgement from its ordinary
+    /// definition check.
+    pub(crate) fn check_template_must_use(&mut self) {
+        for index in 0..self.generics.templates.len() {
+            let template = &self.generics.templates[index];
+            if template.class.is_some() || template.poisoned || has_bounds(&template.decl.generics)
+            {
+                continue;
+            }
+            let decl = Rc::clone(&template.decl);
+            self.must_use_pass(|checker| {
+                let args = checker.opaque_params(&decl.generics);
+                let env = bind(&decl.generics, &args);
+                checker.check_at_definition(&decl, None, env, decl.name.name.clone());
+            });
+        }
+        for name in self.generics.class_order.clone() {
+            let Some(template) = self.generics.classes.get(&name) else {
+                continue;
+            };
+            if template.poisoned || has_bounds(&template.decl.generics) {
+                continue;
+            }
+            let decl = Rc::clone(&template.decl);
+            let methods = template.methods.clone();
+            self.must_use_pass(|checker| {
+                let args = checker.opaque_params(&decl.generics);
+                let ty = checker.instantiate_class(&name, args.clone(), decl.name.span);
+                let Type::Struct(class) = checker.types.get(ty) else {
+                    return;
+                };
+                let class_name = checker.types.class(class).name.clone();
+                for method in methods.iter().filter(|m| m.decl.generics.is_empty()) {
+                    let mut env = bind(&method.params, &args);
+                    env.push(("Self".to_string(), ty));
+                    let display = format!("{class_name}.{}", method.decl.name.as_str());
+                    checker.check_at_definition(&method.decl, Some(class), env, display);
+                }
+            });
+        }
+    }
+
+    /// Runs `check` with every effect rolled back afterwards, except the
+    /// must-use diagnostics it reports.
+    fn must_use_pass(&mut self, check: impl FnOnce(&mut Self)) {
+        let before = self.diags.len();
+        let reports = self.generics.report_state();
+        let mark = self.mark();
+        self.generics.must_use.in_pass = true;
+        check(self);
+        self.generics.must_use.in_pass = false;
+        self.rollback(mark);
+        let kept: Vec<Diagnostic> = self.diags.as_slice()[before..]
+            .iter()
+            .filter(|d| d.message == UNUSED_RESULT)
+            .cloned()
+            .collect();
+        self.diags.truncate(before);
+        self.generics.restore_report_state(reports);
+        for diag in kept {
+            self.error(diag);
+        }
+    }
+}
+
+/// Whether an expression may stand as a statement: a call, or `?` on one.
+fn discardable(expr: &ast::Expr) -> bool {
+    match &expr.kind {
+        ast::ExprKind::Call { .. } | ast::ExprKind::AssocCall(_) => true,
+        ast::ExprKind::Propagate(inner) => discardable(inner),
+        _ => false,
+    }
+}
+
+/// Whether any type parameter has a bound.
+fn has_bounds(params: &[ast::GenericParam]) -> bool {
+    params.iter().any(|p| !p.bounds.is_empty())
+}

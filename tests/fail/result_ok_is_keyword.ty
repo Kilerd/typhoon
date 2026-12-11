@@ -1,0 +1,8 @@
+# `Ok` and `Err` are reserved keywords, like `None` (RFC-0004 4.1 #2): they
+# cannot name a binding, a struct or a function.
+# milestone: M3
+# error: expected
+
+fn main() {
+    let Ok = 1
+}

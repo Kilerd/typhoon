@@ -1,0 +1,81 @@
+# `Result` in generic code (RFC-0004 4.2 #2, #6, 4.5 #3): substitution and
+# inference treat it structurally, `Ok(x)` infers its own side from a generic
+# parameter while the other side comes from elsewhere, `?` works inside a
+# generic function, a checked generic compares `Result`s under `Eq` bounds,
+# and a statement whose type is a type parameter is never must-use, so
+# `xs.pop()` is accepted in a checked and a template generic instantiated
+# with `T = Result<int, str>`.
+# milestone: M3
+# expect: Ok(3) Err("no") Ok("x")
+# expect: Ok([1, 2]) Err("invalid digit")
+# expect: [Ok(1)] [Ok(1)]
+# expect: True False
+# expect: Ok(1) 1
+# expect: Ok(7)
+
+fn wrap<T>(x: T) -> Result<T, str> {
+    return Ok(x)
+}
+
+fn fail<T>(msg: str) -> Result<T, str> {
+    return Err(msg)
+}
+
+fn collect<T, E>(rs: list<Result<T, E>>) -> Result<list<T>, E> {
+    let mut out: list<T> = []
+    for r in rs {
+        out.append(r?)
+    }
+    return Ok(out)
+}
+
+fn drop_last<T>(xs: list<T>) {
+    xs.pop()
+}
+
+fn drop_last_checked<T: Repr>(xs: list<T>) {
+    xs.pop()
+}
+
+fn same<T: Eq, E: Eq>(a: Result<T, E>, b: Result<T, E>) -> bool {
+    return a == b
+}
+
+struct Slot<T> {
+    items: list<T>
+}
+
+impl<T> Slot<T> {
+    fn take(self) -> Result<T, str> {
+        if len(self.items) == 0 {
+            return Err("empty")
+        }
+        return Ok(self.items.pop())
+    }
+}
+
+fn first<T>(xs: list<T>) -> Result<T, int> {
+    if len(xs) == 0 {
+        return Err(0)
+    }
+    return Ok(xs[0])
+}
+
+fn main() {
+    print(wrap(3), fail<int>("no"), wrap("x"))
+    let rs: list<Result<int, str>> = [Ok(1), Ok(2)]
+    print(collect(rs), collect([int.parse("1"), int.parse("x")]))
+
+    let a: list<Result<int, str>> = [Ok(1), Err("dropped")]
+    let b: list<Result<int, str>> = [Ok(1), Err("dropped")]
+    drop_last(a)
+    drop_last_checked(b)
+    print(a, b)
+
+    let x: Result<int, str> = Ok(1)
+    print(same(x, Ok(1)), same(x, Err("1")))
+
+    let slot = Slot(items=[5, 1])
+    print(slot.take(), len(slot.items))
+    print(first([7, 8]))
+}

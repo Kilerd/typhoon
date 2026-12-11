@@ -13,6 +13,7 @@ use typhoon_diag::{Diagnostic, Diagnostics, Span};
 
 use crate::bindings::{Assigned, Binding, BindingKind, Scopes};
 use crate::hir;
+use crate::narrow::{self, Narrowed};
 use crate::types::{StructId, Type, TypeId, TypeTable};
 
 /// A compile-time constant value: what a top-level constant or a default
@@ -124,23 +125,8 @@ pub(crate) struct Checker<'a> {
     /// Names whose declaration was rejected. Reading one is silent: the
     /// diagnostic that killed the declaration is the only one worth having.
     pub(crate) poisoned: std::collections::HashSet<String>,
-
-    // -- state of the function being checked ------------------------------
-    pub(crate) locals: Vec<hir::Local>,
-    /// How each local was bound, parallel to `locals` (RFC-0003).
-    pub(crate) bindings: Vec<Binding>,
-    /// The names in scope at the current point (RFC-0003 §4.2).
-    pub(crate) scope: Scopes,
-    /// Which locals hold a value at the current point (DESIGN §3.4,
-    /// RFC-0003 §4.4).
-    pub(crate) assigned: Assigned,
-    pub(crate) ret_ty: TypeId,
-    pub(crate) fn_name: String,
-    pub(crate) loop_depth: u32,
-    /// Locals of type `C | None` that the control flow has proved non-`None`
-    /// at the current point (DESIGN §3.8).
-    pub(crate) narrowed: HashSet<hir::LocalId>,
-
+    /// The state of the function being checked.
+    pub(crate) fn_state: FnState,
     /// Generic templates, their instances and the type parameters in scope
     /// (DESIGN §3.9, §4.5).
     pub(crate) generics: crate::generics::Generics,
@@ -155,6 +141,48 @@ pub(crate) struct Checker<'a> {
     /// Traits, bounds, derived methods and the protocol tables codegen reads
     /// (DESIGN §3.11).
     pub(crate) traits: crate::traits::Traits,
+}
+
+/// What the checker knows about the function whose body it is checking; it
+/// starts afresh with every function.
+pub(crate) struct FnState {
+    pub(crate) locals: Vec<hir::Local>,
+    /// How each local was bound, parallel to `locals` (RFC-0003).
+    pub(crate) bindings: Vec<Binding>,
+    /// The names in scope at the current point (RFC-0003 §4.2).
+    pub(crate) scope: Scopes,
+    /// Which locals hold a value at the current point (DESIGN §3.4,
+    /// RFC-0003 §4.4).
+    pub(crate) assigned: Assigned,
+    pub(crate) ret_ty: TypeId,
+    /// Span of the written return type, when there is one.
+    pub(crate) ret_span: Option<Span>,
+    pub(crate) fn_name: String,
+    /// Whether this is the entry point `main` (DESIGN §3.3, RFC-0004 §4.4).
+    pub(crate) is_main: bool,
+    pub(crate) loop_depth: u32,
+    /// What the control flow has proved about locals at the current point:
+    /// `T | None` ones that are not `None` (DESIGN §3.8), `Result` ones whose
+    /// variant is known (RFC-0004 §4.3).
+    pub(crate) narrowed: Narrowed,
+}
+
+impl FnState {
+    /// The state at the start of the body of `fn_name`, returning `ret_ty`.
+    pub(crate) fn new(fn_name: String, ret_ty: TypeId) -> FnState {
+        FnState {
+            locals: Vec::new(),
+            bindings: Vec::new(),
+            scope: Scopes::default(),
+            assigned: Assigned::default(),
+            ret_ty,
+            ret_span: None,
+            fn_name,
+            is_main: false,
+            loop_depth: 0,
+            narrowed: Narrowed::new(),
+        }
+    }
 }
 
 /// Whether control can fall out of the bottom of a block.
@@ -183,14 +211,7 @@ impl<'a> Checker<'a> {
             classes: HashMap::new(),
             methods: HashMap::new(),
             poisoned: HashSet::new(),
-            locals: Vec::new(),
-            bindings: Vec::new(),
-            scope: Scopes::default(),
-            assigned: Assigned::default(),
-            ret_ty: TypeId::UNIT,
-            fn_name: String::new(),
-            loop_depth: 0,
-            narrowed: HashSet::new(),
+            fn_state: FnState::new(String::new(), TypeId::UNIT),
             generics: crate::generics::Generics::default(),
             chain_operands: HashMap::new(),
             const_unreached: 0,
@@ -364,6 +385,10 @@ impl<'a> Checker<'a> {
                 }
                 self.types.tuple_of(args)
             }
+            // RFC-0004: the builtin `Result<T, E>`. A type parameter named
+            // `Result` was already reported as reserved; its uses stay quiet.
+            "Result" if self.type_param(text).is_some() => TypeId::ERROR,
+            "Result" => self.resolve_result(args, span),
             "int" | "float" | "bool" | "str" if !args.is_empty() => {
                 arity_error(self, "no type arguments");
                 TypeId::ERROR
@@ -534,28 +559,7 @@ impl<'a> Checker<'a> {
 
     fn check_stmt(&mut self, stmt: &ast::Stmt) -> (Option<hir::Stmt>, Flow) {
         match &stmt.kind {
-            ast::StmtKind::Expr(expr) => {
-                if matches!(expr.kind, ast::ExprKind::Error) {
-                    return (None, Flow::Falls);
-                }
-                let value = self.check_expr(expr);
-                // RFC-0002: only a call may discard its value (RFC-0001 adds
-                // `Name<T>.f()`).
-                let is_call = matches!(
-                    expr.kind,
-                    ast::ExprKind::Call { .. } | ast::ExprKind::AssocCall(_)
-                );
-                if !is_call && value.ty != TypeId::ERROR {
-                    self.error(
-                        Diagnostic::error("value is not used")
-                            .with_label(expr.span, "this expression's value is discarded")
-                            .with_help(
-                                "to continue a multi-line expression, put the operator at the end of the previous line or wrap the expression in parentheses",
-                            ),
-                    );
-                }
-                (Some(hir::Stmt::Expr(value)), Flow::Falls)
-            }
+            ast::StmtKind::Expr(expr) => self.check_expr_stmt(expr),
             ast::StmtKind::Assign { target, value } => {
                 (self.check_assign(target, value), Flow::Falls)
             }
@@ -580,7 +584,7 @@ impl<'a> Checker<'a> {
                 body,
             } => self.check_for(var, *mutable, iter, body),
             ast::StmtKind::Break => {
-                if self.loop_depth == 0 {
+                if self.fn_state.loop_depth == 0 {
                     self.error(
                         Diagnostic::error("`break` outside of a loop")
                             .with_label(stmt.span, "not inside a `while` or `for` loop"),
@@ -590,7 +594,7 @@ impl<'a> Checker<'a> {
                 (Some(hir::Stmt::Break), Flow::Diverges)
             }
             ast::StmtKind::Continue => {
-                if self.loop_depth == 0 {
+                if self.fn_state.loop_depth == 0 {
                     self.error(
                         Diagnostic::error("`continue` outside of a loop")
                             .with_label(stmt.span, "not inside a `while` or `for` loop"),
@@ -773,11 +777,11 @@ impl<'a> Checker<'a> {
     }
 
     fn check_return(&mut self, span: Span, value: Option<&ast::Expr>) -> Option<hir::Stmt> {
-        match (value, self.ret_ty) {
+        match (value, self.fn_state.ret_ty) {
             (None, TypeId::UNIT) => Some(hir::Stmt::Return(None)),
             (None, ret) => {
                 let name = self.types.name(ret);
-                let fn_name = self.fn_name.clone();
+                let fn_name = self.fn_state.fn_name.clone();
                 self.error(
                     Diagnostic::error(format!(
                         "`return` with no value in function `{fn_name}` returning `{name}`"
@@ -790,7 +794,7 @@ impl<'a> Checker<'a> {
             (Some(expr), TypeId::UNIT) => {
                 let value = self.check_expr(expr);
                 if value.ty != TypeId::ERROR && value.ty != TypeId::UNIT {
-                    let fn_name = self.fn_name.clone();
+                    let fn_name = self.fn_state.fn_name.clone();
                     let ty = self.types.name(value.ty);
                     self.error(
                         Diagnostic::error(format!(
@@ -801,12 +805,31 @@ impl<'a> Checker<'a> {
                     );
                     return None;
                 }
-                Some(hir::Stmt::Return(None))
+                // A unit operand is still evaluated, e.g. `return r.unwrap()`
+                // or `return log(x)` (RFC-0004 §4.2 #4).
+                if matches!(value.kind, hir::ExprKind::Unit) {
+                    return Some(hir::Stmt::Return(None));
+                }
+                Some(hir::Stmt::Group(hir::Block {
+                    stmts: vec![hir::Stmt::Expr(value), hir::Stmt::Return(None)],
+                }))
             }
             (Some(expr), ret) => {
                 let value = self.check_expr_hint(expr, Some(ret));
                 if !self.assignable(ret, value.ty) {
-                    self.mismatch(value.span, ret, value.ty);
+                    match self.wrap_help(ret, value.ty, expr) {
+                        Some(help) => {
+                            let (e, f) = (self.types.name(ret), self.types.name(value.ty));
+                            self.error(
+                                Diagnostic::error(format!(
+                                    "mismatched types: expected `{e}`, found `{f}`"
+                                ))
+                                .with_label(value.span, format!("expected `{e}`, found `{f}`"))
+                                .with_help(help),
+                            );
+                        }
+                        None => self.mismatch(value.span, ret, value.ty),
+                    }
                     return None;
                 }
                 let value = self.coerce(value, ret);
@@ -824,13 +847,13 @@ impl<'a> Checker<'a> {
     ) -> (Option<hir::Stmt>, Flow) {
         let narrow = self.narrowing_of(cond);
         let cond = self.check_condition(cond);
-        let entry = self.assigned.clone();
-        let entry_narrow = self.narrowed.clone();
+        let entry = self.fn_state.assigned.clone();
+        let entry_narrow = self.fn_state.narrowed.clone();
 
         self.apply_narrowing(narrow, true);
         let (then_block, then_flow) = self.check_block(then);
-        let then_assigned = std::mem::replace(&mut self.assigned, entry);
-        let then_narrow = std::mem::replace(&mut self.narrowed, entry_narrow.clone());
+        let then_assigned = std::mem::replace(&mut self.fn_state.assigned, entry);
+        let then_narrow = std::mem::replace(&mut self.fn_state.narrowed, entry_narrow.clone());
         self.apply_narrowing(narrow, false);
 
         // `elif` chains lower to a nested `if` in the `else` branch.
@@ -850,14 +873,14 @@ impl<'a> Checker<'a> {
                 None => (None, Flow::Falls),
             },
         };
-        self.assigned = Assigned::join(then_flow, &then_assigned, else_flow, &self.assigned);
-        let else_narrow = std::mem::replace(&mut self.narrowed, entry_narrow);
-        self.narrowed = match (then_flow.diverges(), else_flow.diverges()) {
-            (true, true) => HashSet::new(),
-            (true, false) => else_narrow,
-            (false, true) => then_narrow,
-            (false, false) => then_narrow.intersection(&else_narrow).copied().collect(),
-        };
+        self.fn_state.assigned = Assigned::join(
+            then_flow,
+            &then_assigned,
+            else_flow,
+            &self.fn_state.assigned,
+        );
+        let else_narrow = std::mem::replace(&mut self.fn_state.narrowed, entry_narrow);
+        self.fn_state.narrowed = narrow::join(then_flow, then_narrow, else_flow, else_narrow);
         let flow = if then_flow.diverges() && else_flow.diverges() && else_block.is_some() {
             Flow::Diverges
         } else {
@@ -873,76 +896,6 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// The narrowing an `if` condition performs when it holds: the local it
-    /// talks about, and whether a true condition proves it is *not* `None`.
-    ///
-    /// Only the two shapes DESIGN §3.8 promises are recognised — `x is None`
-    /// and `x is not None`, optionally behind a `not` — because they are the
-    /// ones that make `C | None` usable without a general flow analysis.
-    pub(crate) fn narrowing_of(&self, cond: &ast::Expr) -> Option<(hir::LocalId, bool)> {
-        match &cond.kind {
-            ast::ExprKind::Unary {
-                op: ast::UnaryOp::Not,
-                expr,
-                ..
-            } => {
-                let (id, non_none) = self.narrowing_of(expr)?;
-                Some((id, !non_none))
-            }
-            ast::ExprKind::Compare { left, tail } if tail.len() == 1 => {
-                let non_none = match tail[0].op {
-                    ast::CmpOp::Is => false,
-                    ast::CmpOp::IsNot => true,
-                    _ => return None,
-                };
-                let (name, other) = match (&left.kind, &tail[0].rhs.kind) {
-                    (ast::ExprKind::Name(name), other) => (name, other),
-                    (other, ast::ExprKind::Name(name)) => (name, other),
-                    _ => return None,
-                };
-                if !matches!(other, ast::ExprKind::None) {
-                    return None;
-                }
-                let id = self.scope.get(name.as_str())?;
-                match self.types.get(self.locals[id.index()].ty) {
-                    Type::Optional(_) => Some((id, non_none)),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// Applies the narrowing of a condition to the current state; `holds` is
-    /// whether the condition is known true on this path.
-    pub(crate) fn apply_narrowing(&mut self, narrow: Option<(hir::LocalId, bool)>, holds: bool) {
-        if let Some((id, non_none)) = narrow {
-            if non_none == holds {
-                self.narrowed.insert(id);
-            } else {
-                self.narrowed.remove(&id);
-            }
-        }
-    }
-
-    /// Forgets what is known about every local the block assigns, because a
-    /// loop body runs an unknown number of times. `loop_var` is the variable
-    /// of a `for` loop whose body this is.
-    ///
-    /// The names are resolved here, at the loop header (RFC-0003 §4.5 #2): a
-    /// name the body binds itself with `let` or `for` is skipped, so a
-    /// shadowing local never costs an outer one its narrowing.
-    fn forget_narrowing_assigned_in(&mut self, body: &ast::Block, loop_var: Option<&ast::Ident>) {
-        let mut shadowed: Vec<&str> = loop_var.map(ast::Ident::as_str).into_iter().collect();
-        let mut names = HashSet::new();
-        assigned_names(body, &mut shadowed, &mut names);
-        for name in names {
-            if let Some(id) = self.scope.get(name) {
-                self.narrowed.remove(&id);
-            }
-        }
-    }
-
     fn check_while(&mut self, cond: &ast::Expr, body: &ast::Block) -> (Option<hir::Stmt>, Flow) {
         let narrow = self.narrowing_of(cond);
         // The condition runs again after every iteration, so it sees what the
@@ -950,20 +903,20 @@ impl<'a> Checker<'a> {
         // keeps the narrowing of a local only if the body never assigns it.
         self.forget_narrowing_assigned_in(body, None);
         let cond = self.check_condition(cond);
-        let entry = self.assigned.clone();
-        let entry_narrow = self.narrowed.clone();
+        let entry = self.fn_state.assigned.clone();
+        let entry_narrow = self.fn_state.narrowed.clone();
         // The condition holds inside the body, but the body may reassign the
         // local, so anything it touches loses its narrowing.
         self.apply_narrowing(narrow, true);
         self.forget_narrowing_assigned_in(body, None);
-        self.loop_depth += 1;
+        self.fn_state.loop_depth += 1;
         let (body, _) = self.check_block(body);
-        self.loop_depth -= 1;
+        self.fn_state.loop_depth -= 1;
         // The body may run zero times, so nothing it assigns is definite; and
         // it can assign only what it declares or what is `mut`, which is not
         // worth remembering either.
-        self.assigned = entry;
-        self.narrowed = entry_narrow;
+        self.fn_state.assigned = entry;
+        self.fn_state.narrowed = entry_narrow;
         (Some(hir::Stmt::While { cond, body }), Flow::Falls)
     }
 
@@ -1043,26 +996,26 @@ impl<'a> Checker<'a> {
         elem: TypeId,
         body: &ast::Block,
     ) -> (hir::LocalId, hir::Block) {
-        let entry = self.assigned.clone();
+        let entry = self.fn_state.assigned.clone();
         // The body runs an unknown number of times: neither it nor the code
         // after the loop knows more about what it assigns than their types.
         self.forget_narrowing_assigned_in(body, Some(var.name));
-        let entry_narrow = self.narrowed.clone();
+        let entry_narrow = self.fn_state.narrowed.clone();
         let binding = Binding {
             kind: BindingKind::LoopVar,
             mutable: var.mutable,
-            loop_depth: self.loop_depth,
+            loop_depth: self.fn_state.loop_depth,
         };
         let checked = self.in_scope(|checker| {
             let name = var.name;
             let id = checker.declare_local(name.as_str(), elem, name.span, binding, true);
-            checker.loop_depth += 1;
+            checker.fn_state.loop_depth += 1;
             let (body, _) = checker.check_block(body);
-            checker.loop_depth -= 1;
+            checker.fn_state.loop_depth -= 1;
             (id, body)
         });
-        self.assigned = entry;
-        self.narrowed = entry_narrow;
+        self.fn_state.assigned = entry;
+        self.fn_state.narrowed = entry_narrow;
         checked
     }
 
@@ -1074,9 +1027,9 @@ impl<'a> Checker<'a> {
     fn check_dead_loop_body(&mut self, var: &ast::Ident, body: &ast::Block) -> Option<hir::Stmt> {
         self.in_scope(|checker| {
             checker.bind_poisoned(var);
-            checker.loop_depth += 1;
+            checker.fn_state.loop_depth += 1;
             let _ = checker.check_block(body);
-            checker.loop_depth -= 1;
+            checker.fn_state.loop_depth -= 1;
         });
         None
     }
@@ -1087,7 +1040,7 @@ impl<'a> Checker<'a> {
             return false;
         };
         matches!(&callee.kind, ast::ExprKind::Name(n) if n.as_str() == "range")
-            && !self.scope.contains("range")
+            && !self.fn_state.scope.contains("range")
     }
 
     /// Checks the `range(...)` header of a `for` loop (DESIGN §3.5).
@@ -1173,60 +1126,4 @@ impl<'a> Checker<'a> {
 struct LoopVar<'a> {
     name: &'a ast::Ident,
     mutable: bool,
-}
-
-/// Collects every name a block assigns, at any depth, so that a loop can
-/// forget the narrowing of the locals its body may overwrite.
-///
-/// `shadowed` holds the names bound inside the loop body at the current
-/// point (a `let` of the block, the variable of a nested `for`, ...): an
-/// assignment to one of them writes that inner local, never an outer one, so
-/// it is not collected. Every block drops what it added before returning,
-/// so an inner `let x` never hides a later assignment to an outer `x`.
-fn assigned_names<'a>(
-    block: &'a ast::Block,
-    shadowed: &mut Vec<&'a str>,
-    out: &mut HashSet<&'a str>,
-) {
-    fn target_names<'a>(expr: &'a ast::Expr, shadowed: &[&'a str], out: &mut HashSet<&'a str>) {
-        match &expr.kind {
-            ast::ExprKind::Name(name) if !shadowed.contains(&name.as_str()) => {
-                out.insert(name.as_str());
-            }
-            ast::ExprKind::Tuple(items) => {
-                for item in items {
-                    target_names(item, shadowed, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mark = shadowed.len();
-    for stmt in &block.stmts {
-        match &stmt.kind {
-            ast::StmtKind::Assign { target, .. } => target_names(target, shadowed, out),
-            ast::StmtKind::Let { pattern, .. } => {
-                shadowed.extend(pattern.elems().iter().map(|e| e.name.as_str()));
-            }
-            ast::StmtKind::If {
-                then, elifs, else_, ..
-            } => {
-                assigned_names(then, shadowed, out);
-                for elif in elifs {
-                    assigned_names(&elif.body, shadowed, out);
-                }
-                if let Some(else_) = else_ {
-                    assigned_names(else_, shadowed, out);
-                }
-            }
-            ast::StmtKind::While { body, .. } => assigned_names(body, shadowed, out),
-            ast::StmtKind::For { var, body, .. } => {
-                shadowed.push(var.as_str());
-                assigned_names(body, shadowed, out);
-                shadowed.pop();
-            }
-            _ => {}
-        }
-    }
-    shadowed.truncate(mark);
 }

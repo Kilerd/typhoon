@@ -1,0 +1,23 @@
+# `Ok(...)` and `Err(...)` take exactly one positional argument (RFC-0004
+# 4.1 #4).
+# milestone: M3
+# errors: 3
+# error: `Ok(...)` takes exactly one positional argument
+# error: `Err(...)` takes exactly one positional argument
+# error: help: use `Ok(None)` for `Result<None, E>`
+
+fn a() -> Result<None, str> {
+    return Ok()
+}
+
+fn b() -> Result<int, str> {
+    return Err("x", "y")
+}
+
+fn c() -> Result<int, str> {
+    return Ok(value=1)
+}
+
+fn main() {
+    print(a(), b(), c())
+}

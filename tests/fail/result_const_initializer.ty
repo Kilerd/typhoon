@@ -1,0 +1,9 @@
+# `Ok` / `Err` are not constant expressions (RFC-0004 4.2 #2).
+# milestone: M3
+# error: const
+
+const DEFAULT: Result<int, str> = Ok(0)
+
+fn main() {
+    print(DEFAULT)
+}

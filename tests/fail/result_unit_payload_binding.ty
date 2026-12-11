@@ -1,0 +1,23 @@
+# A `None` payload cannot be bound (RFC-0004 4.2 #4).
+# milestone: M3
+# errors: 2
+# error: cannot declare `x` with type `None`
+# error: cannot declare `v` with type `None`
+
+fn validate(n: int) -> Result<None, str> {
+    if n < 0 {
+        return Err("negative")
+    }
+    return Ok(None)
+}
+
+fn run(n: int) -> Result<None, str> {
+    let x = validate(n)?
+    return Ok(None)
+}
+
+fn main() {
+    let r = validate(1)
+    let v = r.unwrap()
+    print(run(1))
+}

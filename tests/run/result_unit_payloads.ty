@@ -1,0 +1,55 @@
+# `Result<None, E>` (RFC-0004 4.2 #4): `Ok(None)` is its only `Ok` value, a
+# call to it may stand alone behind `?`, and a unit payload prints as `None`.
+# A `return` whose unit operand has side effects now evaluates it.
+# milestone: M3
+# expect: checking 5
+# expect: Ok(None)
+# expect: checking -1
+# expect: Err("negative")
+# expect: noted early
+# expect: done
+# expect: Ok(None) Err(None) True
+# expect: True False
+# expect: checking 3
+# expect: checking 4
+
+fn validate(n: int) -> Result<None, str> {
+    print("checking", n)
+    if n < 0 {
+        return Err("negative")
+    }
+    return Ok(None)
+}
+
+fn run(n: int) -> Result<None, str> {
+    validate(n)?
+    return Ok(None)
+}
+
+fn note(msg: str) {
+    print(msg)
+}
+
+fn finish(early: bool) {
+    if early {
+        return note("noted early")
+    }
+    print("done")
+}
+
+fn require(r: Result<None, str>) {
+    return r.unwrap()
+}
+
+fn main() {
+    print(run(5))
+    print(run(-1))
+    finish(True)
+    finish(False)
+    let ok: Result<None, None> = Ok(None)
+    let err: Result<None, None> = Err(None)
+    print(ok, err, Err(None) == err)
+    print(ok == Ok(None), ok == err)
+    require(validate(3))
+    validate(4).unwrap()
+}

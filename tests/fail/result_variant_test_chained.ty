@@ -1,0 +1,11 @@
+# A variant test must be the comparison's only tail (RFC-0004 4.1 #4).
+# milestone: M3
+# errors: 2
+# error: a variant test cannot be chained
+
+fn main() {
+    let r: Result<int, str> = Ok(1)
+    let x = 0
+    print(x < r is Ok)
+    print(r is Ok is True)
+}

@@ -21,6 +21,9 @@
 /** Exit code the runtime reports for a Typhoon panic (`ty_panic`). */
 export const PANIC_EXIT_CODE = 101;
 
+/** Exit code of a `main` that returned an `Err` (`ty_main_error`). */
+export const MAIN_ERROR_EXIT_CODE = 1;
+
 /** Exit code reported when the module traps instead of exiting. */
 export const TRAP_EXIT_CODE = 134;
 
@@ -92,9 +95,11 @@ async function toModule(source) {
  *        the compiled `.ty` file.
  * @param {(text: string) => void} [options.stdout] receives standard output.
  * @param {(text: string) => void} [options.stderr] receives standard error,
- *        which is where a panic message goes.
+ *        which is where a panic message and the `error:` line of a `main`
+ *        that returned an `Err` go.
  * @returns {Promise<{exitCode: number, trapped: boolean}>} the program's exit
- *          code: 0 normally, 101 for a panic, 134 if the module trapped.
+ *          code: 0 normally, 1 when `main` returned an `Err`, 101 for a
+ *          panic, 134 if the module trapped.
  */
 export async function runTyphoon(options) {
   const { runtime, program } = options;

@@ -1,0 +1,12 @@
+# `Result` is a type: it cannot be used as a value (RFC-0004 4.2 #1), and it
+# takes exactly two type arguments.
+# milestone: M3
+# errors: 2
+# error: `Result` is a type, not a value
+# error: help: construct one with `Ok(...)` or `Err(...)`
+# error: `Result` takes exactly two type arguments
+
+fn main() {
+    let r = Result
+    let s: Result<int> = Ok(1)
+}

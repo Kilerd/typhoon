@@ -20,6 +20,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::types::{StructId, TypeId};
 
+pub use typhoon_ast::Variant;
+
 /// Index of a function in [`Program::functions`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FuncId(pub u32);
@@ -261,6 +263,9 @@ pub enum Stmt {
     Group(Block),
     /// `return` or `return value`.
     Return(Option<Expr>),
+    /// `panic(msg)`: flushes stdout, writes `panic: <msg>` to stderr and
+    /// exits with code 101; never falls through (RFC-0004 §4.6 #2).
+    Panic(Expr),
     /// `break`.
     Break,
     /// `continue`.
@@ -833,6 +838,89 @@ pub enum ExprKind {
         /// The end code point, exclusive.
         stop: Box<Expr>,
     },
+
+    // -- Result (RFC-0004) ---------------------------------------------------
+    /// `Ok(value)` / `Err(value)`; the node has the `Result` type, and the
+    /// payload of the other variant is zero-filled.
+    ResultCtor {
+        /// Which variant is built.
+        variant: Variant,
+        /// The payload, of the variant's payload type.
+        value: Box<Expr>,
+    },
+    /// `r is Ok` / `r is not Err`, and `r.is_ok()` / `r.is_err()`: a test of
+    /// the tag.
+    IsVariant {
+        /// The tested `Result`.
+        value: Box<Expr>,
+        /// The variant tested for.
+        variant: Variant,
+        /// Whether the test is negated.
+        negated: bool,
+    },
+    /// The `variant` payload of a `Result` the control flow has proved holds
+    /// that variant: the read of a narrowed local (RFC-0004 §4.3).
+    ResultPayload {
+        /// The `Result`.
+        value: Box<Expr>,
+        /// Whose payload is read.
+        variant: Variant,
+    },
+    /// `value?`: the `Ok` (or non-`None`) payload of `value`, or an early
+    /// return of its `Err` (or of `None`) from the enclosing function, whose
+    /// return type the backends know. Never a [`Stmt::Return`], so a
+    /// [`ExprKind::Seq`] may contain it.
+    Propagate {
+        /// The `Result<T, E>` or `T | None` operand.
+        value: Box<Expr>,
+        /// Which of the two it is.
+        kind: PropagateKind,
+    },
+    /// `r.unwrap()`, `r.expect(msg)` and `r.unwrap_err()`: the `expected`
+    /// payload, or a panic whose message ends with the repr of the other
+    /// payload (RFC-0004 §4.6 #1).
+    ResultUnwrap {
+        /// The `Result`.
+        value: Box<Expr>,
+        /// The variant whose payload is returned.
+        expected: Variant,
+        /// The `expect` message, a `str`; `None` for `unwrap` / `unwrap_err`.
+        message: Option<Box<Expr>>,
+    },
+    /// `r.unwrap_or(default)`: the `Ok` payload, or `default`, which is
+    /// evaluated either way.
+    ResultUnwrapOr {
+        /// The `Result`.
+        value: Box<Expr>,
+        /// The fallback, of the `Ok` payload type.
+        default: Box<Expr>,
+    },
+    /// `int.parse(s)` / `float.parse(s)`: a `Result<int, str>` or
+    /// `Result<float, str>` (RFC-0004 §4.6 #3).
+    ParseNumber {
+        /// Which number is parsed.
+        kind: NumberKind,
+        /// The text, a `str`.
+        text: Box<Expr>,
+    },
+}
+
+/// What a [`ExprKind::Propagate`] unwraps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropagateKind {
+    /// A `Result<T, E>` in a function returning `Result<U, E>`.
+    Result,
+    /// A `T | None` in a function returning `U | None`.
+    Optional,
+}
+
+/// The number type of an [`ExprKind::ParseNumber`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberKind {
+    /// `int.parse`.
+    Int,
+    /// `float.parse`.
+    Float,
 }
 
 /// The `str` methods of DESIGN §4.6. `str` is immutable, so each one returns a

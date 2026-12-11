@@ -1,0 +1,47 @@
+# Recoverable errors vs. `panic` (RFC-0004 3.6): a business outcome is an
+# `Err`, a caller bug is `panic(msg)`, which flushes stdout, prints
+# `panic: <msg>` and exits with code 101; `let _ = ...` discards a `Result`
+# deliberately.
+# milestone: M3
+# expect: Ok(70)
+# expect: Err(WithdrawError(needed=500, available=70))
+# expect: 50 Account(owner="ada", balance=50)
+# expect: 40
+# exit: 101
+# stderr: panic: withdraw amount must be positive
+
+@derive(Repr)
+struct Account {
+    owner: str
+    balance: int
+}
+
+@derive(Repr)
+struct WithdrawError {
+    needed: int
+    available: int
+}
+
+impl Account {
+    fn withdraw(self, amount: int) -> Result<int, WithdrawError> {
+        if amount <= 0 {
+            panic("withdraw amount must be positive")
+        }
+        if amount > self.balance {
+            return Err(WithdrawError(needed=amount, available=self.balance))
+        }
+        self.balance = self.balance - amount
+        return Ok(self.balance)
+    }
+}
+
+fn main() {
+    let acct = Account(owner="ada", balance=100)
+    print(acct.withdraw(30))
+    print(acct.withdraw(500))
+    let left = acct.withdraw(20).expect("balance checked above")
+    print(left, acct)
+    let _ = acct.withdraw(10)
+    print(acct.balance)
+    print(acct.withdraw(0))
+}

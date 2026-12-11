@@ -1,0 +1,16 @@
+# A checked generic item is judged once, at its definition, with its type
+# parameters opaque (RFC-0004 4.5 #3): a concrete `Result` statement is
+# reported once however many instances there are.
+# milestone: M3
+# errors: 1
+# error: unused `Result` value
+
+fn log_all<T: Repr>(xs: list<T>, raw: str) {
+    int.parse(raw)
+    print(xs)
+}
+
+fn main() {
+    log_all([1], "1")
+    log_all(["a"], "2")
+}

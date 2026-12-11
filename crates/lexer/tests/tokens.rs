@@ -44,6 +44,8 @@ fn every_keyword_is_its_own_token() {
         ("match", K::Match),
         ("case", K::Case),
         ("as", K::As),
+        ("Ok", K::Ok),
+        ("Err", K::Err),
     ];
     for (text, kind) in keywords {
         assert_eq!(
@@ -71,7 +73,7 @@ fn class_and_def_are_identifiers() {
 fn keywords_only_match_whole_words() {
     for text in [
         "fnord", "iffy", "structs", "impls", "_fn", "None2", "istrue", "As", "letter", "mutable",
-        "constant", "Let",
+        "constant", "Let", "ok", "err", "OK", "Okay", "Error", "Result",
     ] {
         assert_eq!(
             content_kinds(text),
@@ -154,6 +156,7 @@ fn every_operator_and_punctuation() {
         ("/=", K::SlashEq),
         (";", K::Semi),
         ("@", K::At),
+        ("?", K::Question),
     ];
     for (text, kind) in ops {
         assert_eq!(
@@ -172,6 +175,27 @@ fn semi_is_lexed_without_a_diagnostic() {
     assert_eq!(
         content_kinds("a;b"),
         vec![K::Ident("a".into()), K::Semi, K::Ident("b".into())]
+    );
+}
+
+/// RFC-0004: `?` is a postfix operator that hugs its operand, so it lexes as
+/// its own token right after an identifier, a call or another `?`.
+#[test]
+fn question_mark_is_postfix_punctuation() {
+    assert_eq!(
+        content_kinds("f(x)??"),
+        vec![
+            K::Ident("f".into()),
+            K::LParen,
+            K::Ident("x".into()),
+            K::RParen,
+            K::Question,
+            K::Question,
+        ]
+    );
+    assert_eq!(
+        content_kinds("Ok(1)"),
+        vec![K::Ok, K::LParen, K::Int(1), K::RParen]
     );
 }
 

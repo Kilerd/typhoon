@@ -61,8 +61,12 @@ mod dunder;
 mod exprs;
 mod generics;
 pub mod hir;
+mod must_use;
+mod narrow;
 mod optional;
 mod protocols;
+mod result;
+mod result_api;
 mod structs;
 mod traits;
 pub mod types;
@@ -70,8 +74,8 @@ pub mod types;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 
-use crate::bindings::{Assigned, Binding};
-use crate::check::{Checker, ConstEntry, ConstValue, FnSig, ParamSig, StructEntry};
+use crate::bindings::Binding;
+use crate::check::{Checker, ConstEntry, ConstValue, FnSig, FnState, ParamSig, StructEntry};
 use crate::structs::StructDef;
 use crate::types::{FieldInfo, StructId, Type, TypeId};
 
@@ -96,6 +100,7 @@ pub fn check_module(
     // Trait names first, so that `impl Trait for S` and `@derive(...)`
     // resolve; then every struct gathers its `impl` blocks (RFC-0001).
     checker.register_traits(module);
+    checker.check_reserved_names(module);
     let structs = checker.lower_structs(module);
 
     let fn_decls = checker.collect_items(module, &structs);
@@ -104,6 +109,9 @@ pub fn check_module(
     // default and every generic item with a bound (DESIGN §3.11).
     checker.check_conformance(&structs);
     checker.check_definitions();
+    // The definition-time must-use judgement of the unbounded generic items
+    // (RFC-0004 §4.5 #3).
+    checker.check_template_must_use();
     let mut functions = Vec::with_capacity(fn_decls.len());
     for (id, decl) in fn_decls.iter().enumerate() {
         functions.push(checker.check_function(decl, hir::FuncId(id as u32)));
@@ -117,6 +125,9 @@ pub fn check_module(
     checker.register_class_keys(whole_file);
     checker.check_instances(&mut functions);
     let main = checker.check_entry_point(&fn_decls, whole_file);
+    // The `Repr` of the error type of a `main` returning `Result` may be a
+    // derived method still to build.
+    checker.check_instances(&mut functions);
 
     let types = checker.types.clone();
     let protocols = checker.protocols();
@@ -485,22 +496,18 @@ impl<'a> Checker<'a> {
 
     /// Second pass: check one function body.
     fn check_function(&mut self, decl: &ast::FnDecl, id: hir::FuncId) -> hir::Function {
-        self.locals.clear();
-        self.bindings.clear();
-        self.scope.clear();
-        self.assigned = Assigned::default();
-        self.narrowed.clear();
-        self.loop_depth = 0;
-        self.ret_ty = self.sigs[id.index()].ret;
-        self.fn_name = self.sigs[id.index()].name.clone();
+        let sig = &self.sigs[id.index()];
+        self.fn_state = FnState::new(sig.name.clone(), sig.ret);
+        self.fn_state.ret_span = decl.ret.as_ref().map(|ty| ty.span);
+        self.fn_state.is_main = self.fn_index.get("main") == Some(&id);
         // A copy of a trait default that failed its own check would only
         // repeat those diagnostics (DESIGN §3.11).
         if self.is_poisoned_default(decl) {
             return hir::Function {
-                name: self.fn_name.clone(),
+                name: self.fn_state.fn_name.clone(),
                 symbol: self.sigs[id.index()].symbol.clone(),
                 params: Vec::new(),
-                ret: self.ret_ty,
+                ret: self.fn_state.ret_ty,
                 locals: Vec::new(),
                 body: hir::Block::default(),
                 span: decl.span,
@@ -528,12 +535,12 @@ impl<'a> Checker<'a> {
             .collect();
 
         let (body, flow) = self.check_block(&decl.body);
-        if self.ret_ty != TypeId::UNIT
-            && self.ret_ty != TypeId::ERROR
+        if self.fn_state.ret_ty != TypeId::UNIT
+            && self.fn_state.ret_ty != TypeId::ERROR
             && flow != check::Flow::Diverges
         {
-            let ret_name = self.types.name(self.ret_ty);
-            let fn_name = self.fn_name.clone();
+            let ret_name = self.types.name(self.fn_state.ret_ty);
+            let fn_name = self.fn_state.fn_name.clone();
             self.error(
                 Diagnostic::error(format!(
                     "missing return in function `{fn_name}` returning `{ret_name}`"
@@ -550,11 +557,11 @@ impl<'a> Checker<'a> {
         }
 
         hir::Function {
-            name: self.fn_name.clone(),
+            name: self.fn_state.fn_name.clone(),
             symbol: self.sigs[id.index()].symbol.clone(),
             params: param_ids,
-            ret: self.ret_ty,
-            locals: std::mem::take(&mut self.locals),
+            ret: self.fn_state.ret_ty,
+            locals: std::mem::take(&mut self.fn_state.locals),
             body,
             span: decl.span,
         }
@@ -582,14 +589,8 @@ impl<'a> Checker<'a> {
                     .with_label(param.span, "unexpected parameter"),
             );
         }
-        if let Some(ret) = &decl.ret
-            && self.resolve_type(ret) != TypeId::UNIT
-        {
-            self.error(
-                Diagnostic::error("`main` must not have a return type")
-                    .with_label(ret.span, "unexpected return type")
-                    .with_help("the process exit code is not the value of `main`"),
-            );
+        if let Some(ret) = &decl.ret {
+            self.check_main_return(self.sigs[id.index()].ret, ret.span);
         }
         Some(id)
     }

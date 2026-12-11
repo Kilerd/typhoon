@@ -1,0 +1,54 @@
+# `Result` values in memory and in comparisons (RFC-0004 4.2 #5, 4.7 #1):
+# payloads of every width in lists, tuples, struct fields and dict values,
+# `==` comparing the tag and then the active payload, `in`, `repr` and
+# `str`, `unwrap_or` on a multi-value payload, and `is not`.
+# milestone: M3
+# expect: [Ok(True), Err(2.5), Ok(False)] [Ok(None), Err("e")]
+# expect: Ok((1, True)) Err("t") (1, False)
+# expect: Box(r=Ok([1, 2]), s=Err(Ok(3))) Ok([1, 2])
+# expect: True False True True
+# expect: True False True
+# expect: Ok(Ok("a")) Err(None) Ok(Err("inner"))
+# expect: True False
+# expect: Ok(1) | None
+# expect: 3 {"x": Ok(1), "y": Err("no")}
+# expect: True True False
+
+@derive(Repr, Eq)
+struct Box {
+    r: Result<list<int>, str>
+    s: Result<int, Result<int, str>>
+}
+
+fn tagged(n: int) -> Result<tuple<int, bool>, str> {
+    if n > 0 {
+        return Ok((n, n % 2 == 1))
+    }
+    return Err("t")
+}
+
+fn main() {
+    let flags: list<Result<bool, float>> = [Ok(True), Err(2.5), Ok(False)]
+    let units: list<Result<None, str>> = [Ok(None), Err("e")]
+    print(flags, units)
+    print(tagged(1), tagged(0), tagged(0).unwrap_or((1, False)))
+
+    let b = Box(r=Ok([1, 2]), s=Err(Ok(3)))
+    print(b, b.r)
+    print(b == Box(r=Ok([1, 2]), s=Err(Ok(3))), b == Box(r=Ok([1]), s=Err(Ok(3))), Ok(True) in flags, Err(2.5) in flags)
+    print(Err("x") not in units, Ok(None) not in units, units[1] is not Ok)
+
+    let nested: list<Result<Result<str, int>, None>> = [Ok(Ok("a")), Err(None)]
+    let deep: Result<Result<int, str>, int> = Ok(Err("inner"))
+    print(repr(nested[0]), str(nested[1]), deep)
+    print(deep == Ok(Err("inner")), deep == Ok(Ok(0)))
+
+    let maybe: Result<int, str> | None = Ok(1)
+    let absent: Result<int, str> | None = None
+    print(f"{maybe} | {absent}")
+
+    let mut table: dict<str, Result<int, str>> = {"x": Ok(1)}
+    table["y"] = Err("no")
+    print(len(table) + 1, table)
+    print(table["x"] == Ok(1), table.get("y") == Err("no"), table.get("z") == Ok(1))
+}

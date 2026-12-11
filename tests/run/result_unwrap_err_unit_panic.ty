@@ -1,0 +1,10 @@
+# A unit `Ok` payload renders as `None` in the `unwrap_err()` panic message
+# (RFC-0004 4.6 #1).
+# milestone: M3
+# exit: 101
+# stderr: panic: called unwrap_err() on an Ok value: None
+
+fn main() {
+    let r: Result<None, int> = Ok(None)
+    print(r.unwrap_err())
+}

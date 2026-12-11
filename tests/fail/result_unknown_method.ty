@@ -1,0 +1,10 @@
+# A `Result` has exactly the methods of RFC-0004 4.6 #1.
+# milestone: M3
+# errors: 1
+# error: `Result<int, str>` has no method `map`
+# error: help: a `Result` has `is_ok`, `is_err`, `unwrap`, `expect`, `unwrap_or` and `unwrap_err`
+
+fn main() {
+    let r: Result<int, str> = Ok(1)
+    print(r.map(2))
+}

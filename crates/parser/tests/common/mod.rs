@@ -107,6 +107,16 @@ pub fn sexpr(e: &Expr) -> String {
         ExprKind::None => "None".to_string(),
         ExprKind::Name(n) => n.name.clone(),
         ExprKind::Error => "<error>".to_string(),
+        ExprKind::ResultCtor { variant, value } => format!("({variant} {})", sexpr(value)),
+        ExprKind::Propagate(value) => format!("(? {})", sexpr(value)),
+        ExprKind::IsVariant {
+            value,
+            variant,
+            negated,
+        } => {
+            let op = if *negated { "is not" } else { "is" };
+            format!("({op} {} {variant})", sexpr(value))
+        }
         ExprKind::Unary { op, expr, .. } => format!("({op} {})", sexpr(expr)),
         ExprKind::Binary { op, lhs, rhs, .. } => {
             format!("({op} {} {})", sexpr(lhs), sexpr(rhs))

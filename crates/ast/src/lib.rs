@@ -29,4 +29,4 @@ pub use nodes::{
     FStringPart, Field, FnDecl, GenericParam, Ident, ImplDecl, Item, LetElem, LetPattern, Module,
     Param, Stmt, StmtKind, StructDecl, TraitDecl, TraitMethod, TypeExpr, TypeExprKind,
 };
-pub use ops::{BinOp, BoolOp, CmpOp, UnaryOp};
+pub use ops::{BinOp, BoolOp, CmpOp, UnaryOp, Variant};

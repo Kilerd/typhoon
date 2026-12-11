@@ -1,6 +1,7 @@
-# `main` returns unit; the process exit code is not its value (DESIGN 3.3).
+# `main` returns nothing or `Result<None, E>`; the process exit code is not
+# its value (DESIGN 3.3, RFC-0004).
 # milestone: M1
-# error: `main` must not have a return type
+# error: `main` must return nothing or `Result<None, E>`
 
 fn main() -> int {
     return 0

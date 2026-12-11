@@ -2,9 +2,7 @@
 //! (DESIGN §3.8, §3.10): comparing with `None`, `==` between a `T | None` and
 //! a `T`, and refusing an un-narrowed value where a `T` is required.
 //!
-//! Narrowing itself lives with the statements that perform it (`if` in
-//! `check.rs`, the `if` clauses of a comprehension in `comp.rs`); reading a
-//! narrowed local is `check_name`'s job.
+//! Narrowing itself lives in `narrow.rs`.
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
@@ -78,31 +76,5 @@ impl Checker<'_> {
             .with_note("see DESIGN.md section 3.8"),
         );
         self.error_expr(span)
-    }
-
-    /// The un-narrowed reading of `value`: when it reads a `T | None` local
-    /// that the flow has narrowed to `T`, the local itself with its declared
-    /// type. `x is None` tests the local, whatever is known about it.
-    pub(crate) fn unnarrowed(&self, value: hir::Expr) -> hir::Expr {
-        let local = match &value.kind {
-            hir::ExprKind::Local(id) => Some(*id),
-            hir::ExprKind::OptionalValue(inner) => match inner.kind {
-                hir::ExprKind::Local(id) => Some(id),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some(id) = local else {
-            return value;
-        };
-        let declared = self.locals[id.index()].ty;
-        if declared == value.ty || self.types.as_optional(declared).is_none() {
-            return value;
-        }
-        hir::Expr {
-            kind: hir::ExprKind::Local(id),
-            ty: declared,
-            span: value.span,
-        }
     }
 }

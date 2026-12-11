@@ -1,0 +1,41 @@
+# `?` on a `Result` (RFC-0004 3.2): it unwraps an `Ok` payload or returns the
+# `Err` from the enclosing function, and a call returning `Result<None, E>`
+# may stand alone as `validate(x)?`.
+# milestone: M3
+# expect: Ok((4, 8080))
+# expect: Err(ConfigError(key="workers", msg="invalid digit"))
+# expect: Err(ConfigError(key="port", msg="out of range"))
+
+@derive(Repr)
+struct ConfigError {
+    key: str
+    msg: str
+}
+
+fn field(key: str, raw: str) -> Result<int, ConfigError> {
+    let n = int.parse(raw)
+    if n is Err {
+        return Err(ConfigError(key=key, msg=n))
+    }
+    return Ok(n)
+}
+
+fn validate_port(port: int) -> Result<None, ConfigError> {
+    if port < 1 or port > 65535 {
+        return Err(ConfigError(key="port", msg="out of range"))
+    }
+    return Ok(None)
+}
+
+fn load(workers_raw: str, port_raw: str) -> Result<tuple<int, int>, ConfigError> {
+    let workers = field("workers", workers_raw)?
+    let port = field("port", port_raw)?
+    validate_port(port)?
+    return Ok((workers, port))
+}
+
+fn main() {
+    print(load("4", "8080"))
+    print(load("x", "8080"))
+    print(load("4", "70000"))
+}

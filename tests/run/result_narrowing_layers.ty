@@ -1,0 +1,99 @@
+# `is Ok` / `is Err` narrowing (RFC-0004 4.3): one layer deep, so the inner
+# `Result` of a `Result<Result<T, E>, E>` or of a `Result<T, E> | None` is
+# narrowed through a new local; a narrowed local re-tests its declared layer
+# while a plain read sees the payload; `not` and `is not` swap the states; a
+# `while` condition narrows a body that does not reassign the local, and a
+# reassigned local is narrowed again before use.
+# milestone: M3
+# expect: inner 5
+# expect: inner error x
+# expect: outer error 9
+# expect: True False
+# expect: 7 absent
+# expect: 3 2 1 stop
+# expect: 10
+# expect: 4 bad
+# expect: 6
+
+fn layers(r: Result<Result<int, str>, int>) {
+    if r is Ok {
+        let inner = r
+        if inner is Ok {
+            print("inner", inner)
+        } else {
+            print("inner error", inner)
+        }
+    } else {
+        print("outer error", r)
+    }
+}
+
+fn reads_inner(r: Result<Result<int, str>, int>) {
+    if r is Ok {
+        print(r.is_ok(), r is Err)
+    }
+}
+
+fn maybe(x: Result<int, str> | None) -> str {
+    if x is not None {
+        let inner = x
+        if not (inner is not Ok) {
+            return str(inner + 2)
+        }
+        return "error"
+    }
+    return "absent"
+}
+
+fn countdown(start: int) {
+    let mut r: Result<int, str> = Ok(start)
+    let mut out = ""
+    while True {
+        if r is Err {
+            out = out + r
+            break
+        }
+        out = out + str(r) + " "
+        if r == 1 {
+            r = Err("stop")
+        } else {
+            r = Ok(r - 1)
+        }
+    }
+    print(out)
+}
+
+fn first_ok(r: Result<int, str>) -> int {
+    let mut seen = 0
+    while r is Ok {
+        seen = r * 2
+        break
+    }
+    return seen
+}
+
+fn main() {
+    layers(Ok(Ok(5)))
+    layers(Ok(Err("x")))
+    layers(Err(9))
+    reads_inner(Ok(Ok(1)))
+    print(maybe(Ok(5)), maybe(None))
+    countdown(3)
+    print(first_ok(Ok(5)))
+    let mut total = 0
+    let mut errors = ""
+    for r in [int.parse("4"), int.parse("bad")] {
+        if r is Ok {
+            total = total + r
+        } else {
+            errors = errors + "bad"
+        }
+    }
+    print(total, errors)
+    let rs: list<Result<int, str>> = [Ok(1), Err("e"), Ok(5)]
+    let mut sum = 0
+    for n in [r for r in rs if r is not Err] {
+        sum = sum + n
+    }
+    print(sum)
+}

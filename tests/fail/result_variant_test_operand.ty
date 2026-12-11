@@ -1,0 +1,13 @@
+# A variant test needs exactly a `Result<T, E>` operand (RFC-0004 4.3 #2),
+# not an `int` and not a `Result<T, E> | None`.
+# milestone: M3
+# errors: 2
+# error: `is Ok` applies to `Result<T, E>`, found `int`
+# error: `is not Err` applies to `Result<T, E>`, found `Result<int, str> | None`
+# error: help: test it with `is None` first
+
+fn main() {
+    let n = 5
+    let x: Result<int, str> | None = None
+    print(n is Ok, x is not Err)
+}

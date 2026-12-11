@@ -1,0 +1,12 @@
+# With no expected `Result` type, `Ok(...)` cannot infer its error type and
+# `Err(...)` its success type (RFC-0004 4.2 #2).
+# milestone: M3
+# errors: 2
+# error: cannot infer the error type of `Ok(...)`
+# error: cannot infer the success type of `Err(...)`
+# error: help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`
+
+fn main() {
+    let r = Ok(1)
+    let e = Err("bad")
+}

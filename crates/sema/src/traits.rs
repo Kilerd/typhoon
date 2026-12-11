@@ -271,7 +271,7 @@ pub(crate) struct Traits {
 
 /// The state [`Checker::check_definitions`] rolls back to. The queues are
 /// set aside rather than measured, so that the check drains only its own work.
-struct Mark {
+pub(crate) struct Mark {
     types: TypeTable,
     sigs: usize,
     classes: usize,
@@ -1145,6 +1145,14 @@ impl Checker<'_> {
                     && self.satisfies(key, builtin.id())
                     && self.satisfies(value, builtin.id())
             }
+            // RFC-0004 §4.2 #5: `Eq` and `Repr` when both payloads are; a
+            // unit payload counts as implementing both.
+            Type::Result(ok, err) => {
+                matches!(builtin, Eq | Repr)
+                    && [ok, err]
+                        .into_iter()
+                        .all(|p| p == TypeId::UNIT || self.satisfies(p, builtin.id()))
+            }
             Type::Error => true,
             Type::Unit | Type::Struct(_) => false,
         }
@@ -1250,7 +1258,7 @@ impl Checker<'_> {
     }
 
     /// Checks the body of `decl` once under `env`, as a throwaway function.
-    fn check_at_definition(
+    pub(crate) fn check_at_definition(
         &mut self,
         decl: &ast::FnDecl,
         class: Option<StructId>,
@@ -1270,7 +1278,7 @@ impl Checker<'_> {
     }
 
     /// One opaque type per type parameter.
-    fn opaque_params(&mut self, params: &[ast::GenericParam]) -> Vec<TypeId> {
+    pub(crate) fn opaque_params(&mut self, params: &[ast::GenericParam]) -> Vec<TypeId> {
         params
             .iter()
             .map(|param| {
@@ -1342,7 +1350,7 @@ impl Checker<'_> {
     }
 
     /// Records the state a definition-time check rolls back to.
-    fn mark(&mut self) -> Mark {
+    pub(crate) fn mark(&mut self) -> Mark {
         Mark {
             types: self.types.clone(),
             sigs: self.sigs.len(),
@@ -1355,7 +1363,7 @@ impl Checker<'_> {
 
     /// Forgets every type, signature, instance and synthesized function
     /// created since `mark`; only the diagnostics remain.
-    fn rollback(&mut self, mark: Mark) {
+    pub(crate) fn rollback(&mut self, mark: Mark) {
         let (sigs, classes) = (mark.sigs, mark.classes);
         self.types = mark.types;
         self.sigs.truncate(sigs);

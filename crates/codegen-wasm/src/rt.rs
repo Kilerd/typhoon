@@ -145,11 +145,19 @@ pub enum Rt {
     ReprSuspend,
     /// `ty_repr_resume()`: back to the open capture.
     ReprResume,
+    /// `ty_int_parse(s, out) -> error`: `int.parse(s)`, writing the number
+    /// to `out` and returning 0, or returning a static error `str`.
+    IntParse,
+    /// `ty_float_parse(s, out) -> error`: `float.parse(s)`, likewise.
+    FloatParse,
+    /// `ty_main_error(msg, len)`: the `error: <msg>` exit, code 1, of a
+    /// `main` that returned an `Err`.
+    MainError,
 }
 
 impl Rt {
     /// Every runtime function, in import order.
-    pub const ALL: [Rt; 59] = [
+    pub const ALL: [Rt; 62] = [
         Rt::Init,
         Rt::Exit,
         Rt::Panic,
@@ -209,6 +217,9 @@ impl Rt {
         Rt::DictKeyMissing,
         Rt::ReprSuspend,
         Rt::ReprResume,
+        Rt::IntParse,
+        Rt::FloatParse,
+        Rt::MainError,
     ];
 
     /// The exported symbol name.
@@ -273,6 +284,9 @@ impl Rt {
             Rt::DictKeyMissing => "ty_dict_key_missing",
             Rt::ReprSuspend => "ty_repr_suspend",
             Rt::ReprResume => "ty_repr_resume",
+            Rt::IntParse => "ty_int_parse",
+            Rt::FloatParse => "ty_float_parse",
+            Rt::MainError => "ty_main_error",
         }
     }
 
@@ -289,13 +303,15 @@ impl Rt {
             Rt::StrHash => (&[I], &[L]),
 
             Rt::Exit | Rt::PrintBool | Rt::PrintStrRepr => (&[I], &[]),
-            Rt::Panic | Rt::PrintStr => (&[I, I], &[]),
+            Rt::Panic | Rt::PrintStr | Rt::MainError => (&[I, I], &[]),
             Rt::Alloc | Rt::AllocAtomic => (&[I], &[I]),
             Rt::PrintInt => (&[L], &[]),
             Rt::PrintFloat => (&[F], &[]),
             Rt::IntPow => (&[L, L], &[L]),
             Rt::FloatPow => (&[F, F], &[F]),
             Rt::StrConcat
+            | Rt::IntParse
+            | Rt::FloatParse
             | Rt::StrSplit
             | Rt::StrJoin
             | Rt::StrEq
@@ -331,37 +347,4 @@ impl Rt {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_variant_is_listed_once() {
-        let mut names: Vec<&str> = Rt::ALL.iter().map(|r| r.name()).collect();
-        let count = names.len();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), count, "duplicate runtime name");
-        assert_eq!(count, Rt::ALL.len());
-    }
-
-    #[test]
-    fn names_are_the_c_abi_symbols() {
-        // Every import must be a `ty_*` symbol the runtime exports; a typo
-        // here would only show up as a failed instantiation.
-        for rt in Rt::ALL {
-            assert!(rt.name().starts_with("ty_"), "{}", rt.name());
-        }
-        assert_eq!(Rt::AllocAtomic.name(), "ty_alloc_atomic");
-        assert_eq!(Rt::ListInsertSlot.signature().0.len(), 4);
-    }
-
-    #[test]
-    fn pointer_arguments_are_i32() {
-        // `ty_print_str(ptr, len)` takes two wasm32 pointers-sized values.
-        assert_eq!(Rt::PrintStr.signature(), (&[I, I][..], &[][..]));
-        // `ty_alloc(size) -> ptr`.
-        assert_eq!(Rt::Alloc.signature(), (&[I][..], &[I][..]));
-        // `ty_str_char_at(str, byte_offset: i64) -> str`.
-        assert_eq!(Rt::StrCharAt.signature(), (&[I, L][..], &[I][..]));
-    }
-}
+mod tests;

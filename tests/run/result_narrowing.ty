@@ -1,0 +1,54 @@
+# Consuming results (RFC-0004 3.3): `is Ok` / `is Err` narrow a local to its
+# payload inside the branch and after an early return, a nested layer is
+# narrowed through a new local, and the built-in methods cover the rest;
+# `unwrap()` on an `Err` panics with the error's repr.
+# milestone: M3
+# expect: value 3 error bad
+# expect: 42 0
+# expect: 80 -1 8080
+# expect: True False True
+# expect: 42 42 -1
+# expect: invalid digit
+# exit: 101
+# stderr: panic: called unwrap() on an Err value: "invalid digit"
+
+fn describe(r: Result<int, str>) -> str {
+    if r is Ok {
+        return f"value {r}"
+    } else {
+        return f"error {r}"
+    }
+}
+
+fn double_or_zero(raw: str) -> int {
+    let r = int.parse(raw)
+    if r is Err {
+        return 0
+    }
+    let val = r
+    return val * 2
+}
+
+fn port_or(x: Result<int, str> | None, fallback: int) -> int {
+    if x is None {
+        return fallback
+    }
+    let inner = x
+    if inner is Err {
+        return -1
+    }
+    return inner
+}
+
+fn main() {
+    print(describe(Ok(3)), describe(Err("bad")))
+    print(double_or_zero("21"), double_or_zero("x"))
+    print(port_or(None, 80), port_or(Err("bad"), 80), port_or(Ok(8080), 80))
+
+    let good = int.parse("42")
+    let bad = int.parse("4 2")
+    print(good.is_ok(), good.is_err(), bad.is_err())
+    print(good.unwrap(), good.expect("checked above"), bad.unwrap_or(-1))
+    print(bad.unwrap_err())
+    print(bad.unwrap())
+}

@@ -2,7 +2,7 @@
 
 use typhoon_diag::Span;
 
-use crate::ops::{BinOp, BoolOp, CmpOp, UnaryOp};
+use crate::ops::{BinOp, BoolOp, CmpOp, UnaryOp, Variant};
 
 /// An identifier together with the span it was written at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -603,6 +603,25 @@ pub enum ExprKind {
     },
     /// `(a, b)`.
     Tuple(Vec<Expr>),
+    /// `Ok(value)` / `Err(value)`: a `Result` constructor (RFC-0004).
+    ResultCtor {
+        /// Which variant is built.
+        variant: Variant,
+        /// The payload.
+        value: Box<Expr>,
+    },
+    /// `value?`: unwraps an `Ok` / non-`None` payload or returns the error
+    /// or `None` from the enclosing function (RFC-0004).
+    Propagate(Box<Expr>),
+    /// `value is Ok`, `value is not Err`: a variant test (RFC-0004).
+    IsVariant {
+        /// The tested expression.
+        value: Box<Expr>,
+        /// The variant tested for.
+        variant: Variant,
+        /// `true` for `is not`.
+        negated: bool,
+    },
     /// A placeholder produced by parser error recovery. A diagnostic has
     /// already been reported; later phases should ignore these nodes.
     Error,
@@ -644,199 +663,4 @@ pub enum TypeExprKind {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use typhoon_diag::FileId;
-
-    const F: FileId = FileId(0);
-
-    fn sp(a: u32, b: u32) -> Span {
-        Span::new(F, a, b)
-    }
-
-    fn ident(name: &str) -> Ident {
-        Ident::new(name, sp(0, name.len() as u32))
-    }
-
-    fn name_expr(name: &str) -> Expr {
-        Expr::new(ExprKind::Name(ident(name)), sp(0, name.len() as u32))
-    }
-
-    fn ty(name: &str) -> TypeExpr {
-        TypeExpr::new(
-            TypeExprKind::Named {
-                name: ident(name),
-                args: vec![],
-            },
-            sp(0, 3),
-        )
-    }
-
-    fn body() -> Block {
-        Block {
-            stmts: vec![],
-            span: sp(0, 0),
-        }
-    }
-
-    fn fn_decl(name: &str, params: Vec<Param>) -> FnDecl {
-        FnDecl {
-            name: ident(name),
-            generics: vec![],
-            params,
-            ret: None,
-            body: body(),
-            span: sp(0, 10),
-        }
-    }
-
-    fn param(name: &str, is_self: bool) -> Param {
-        Param {
-            name: ident(name),
-            ty: if is_self { None } else { Some(ty("int")) },
-            default: None,
-            is_self,
-            mutable: false,
-            span: sp(0, 1),
-        }
-    }
-
-    #[test]
-    fn ident_accessors() {
-        let i = ident("total");
-        assert_eq!(i.as_str(), "total");
-        assert_eq!(i.name, "total");
-        assert_eq!(i.span, sp(0, 5));
-    }
-
-    #[test]
-    fn item_span_and_name() {
-        let f = Item::Fn(fn_decl("main", vec![]));
-        assert_eq!(f.name().as_str(), "main");
-        assert_eq!(f.span(), sp(0, 10));
-
-        let c = Item::Struct(StructDecl {
-            derives: vec![],
-            name: ident("Point"),
-            generics: vec![],
-            fields: vec![],
-            span: sp(3, 20),
-        });
-        assert_eq!(c.name().as_str(), "Point");
-        assert_eq!(c.span(), sp(3, 20));
-
-        let i = Item::Impl(ImplDecl {
-            generics: vec![],
-            trait_name: None,
-            target_name: Ident::new("Point", sp(26, 31)),
-            target_args: vec![],
-            methods: vec![],
-            span: sp(21, 34),
-        });
-        assert_eq!(i.name().as_str(), "Point");
-        assert_eq!(i.span(), sp(21, 34));
-
-        let k = Item::Const(ConstDecl {
-            name: ident("PI"),
-            ty: ty("float"),
-            value: Expr::new(ExprKind::Float(3.0), sp(0, 3)),
-            span: sp(1, 9),
-        });
-        assert_eq!(k.name().as_str(), "PI");
-        assert_eq!(k.span(), sp(1, 9));
-    }
-
-    #[test]
-    fn impl_header_span_reaches_the_target() {
-        let mut decl = ImplDecl {
-            generics: vec![],
-            trait_name: None,
-            target_name: Ident::new("Stack", sp(8, 13)),
-            target_args: vec![],
-            methods: vec![],
-            span: sp(0, 30),
-        };
-        assert_eq!(decl.header_span(), sp(0, 13));
-        decl.target_args.push(TypeExpr::new(
-            TypeExprKind::Named {
-                name: Ident::new("T", sp(14, 15)),
-                args: vec![],
-            },
-            sp(14, 15),
-        ));
-        assert_eq!(decl.header_span(), sp(0, 15));
-    }
-
-    #[test]
-    fn is_method_checks_the_first_param() {
-        assert!(!fn_decl("free", vec![]).is_method());
-        assert!(!fn_decl("free", vec![param("a", false)]).is_method());
-        assert!(fn_decl("dist", vec![param("self", true)]).is_method());
-        // `self` in a later position is not a receiver.
-        assert!(!fn_decl("odd", vec![param("a", false), param("self", true)]).is_method());
-    }
-
-    #[test]
-    fn self_param_has_no_type() {
-        let p = param("self", true);
-        assert!(p.is_self);
-        assert!(p.ty.is_none());
-    }
-
-    #[test]
-    fn assign_targets() {
-        assert!(name_expr("x").is_assign_target());
-
-        let attr = Expr::new(
-            ExprKind::Attribute {
-                base: Box::new(name_expr("p")),
-                attr: ident("x"),
-            },
-            sp(0, 3),
-        );
-        assert!(attr.is_assign_target());
-
-        let index = Expr::new(
-            ExprKind::Index {
-                base: Box::new(name_expr("xs")),
-                index: Box::new(Expr::new(ExprKind::Int(0), sp(3, 4))),
-            },
-            sp(0, 5),
-        );
-        assert!(index.is_assign_target());
-
-        assert!(!Expr::new(ExprKind::Int(1), sp(0, 1)).is_assign_target());
-        let call = Expr::new(
-            ExprKind::Call {
-                callee: Box::new(name_expr("f")),
-                type_args: None,
-                args: vec![],
-            },
-            sp(0, 3),
-        );
-        assert!(!call.is_assign_target());
-    }
-
-    #[test]
-    fn let_pattern_lists_its_names_in_order() {
-        let elem = |name: &str, mutable| LetElem {
-            name: ident(name),
-            mutable,
-        };
-        let single = LetPattern::Single(elem("x", true));
-        assert_eq!(single.elems(), &[elem("x", true)]);
-        let tuple = LetPattern::Tuple(vec![elem("a", false), elem("b", true)]);
-        let names: Vec<&str> = tuple.elems().iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["a", "b"]);
-    }
-
-    #[test]
-    fn nodes_are_clone_and_eq() {
-        let a = fn_decl("main", vec![param("a", false)]);
-        let b = a.clone();
-        assert_eq!(a, b);
-        let mut c = a.clone();
-        c.name = ident("other");
-        assert_ne!(a, c);
-    }
-}
+mod tests;

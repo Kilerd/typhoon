@@ -238,6 +238,7 @@ impl<'p> Emitter<'p> {
                     .collect();
                 format!("{{ {} }}", members.join(", "))
             }
+            Type::Result(ok, err) => self.result_llvm_ty(ok, err),
             Type::Unit | Type::Error => "void".to_string(),
         }
     }
@@ -275,6 +276,11 @@ impl<'p> Emitter<'p> {
                 .map(|m| self.store_align_of(*m))
                 .max()
                 .unwrap_or(1),
+            Type::Result(ok, err) => Self::result_members(ok, err)
+                .iter()
+                .map(|m| self.store_align_of(*m))
+                .max()
+                .unwrap_or(1),
             _ => 8,
         }
     }
@@ -302,6 +308,7 @@ impl<'p> Emitter<'p> {
                 let members = self.types.tuple_members(id).to_vec();
                 self.struct_size(&members)
             }
+            Type::Result(ok, err) => self.struct_size(&Self::result_members(ok, err)),
             Type::Unit | Type::Error => 0,
             _ => 8,
         }
@@ -335,6 +342,11 @@ impl<'p> Emitter<'p> {
 
     /// The C `main`: start the runtime, run the user's `main`, flush and exit.
     fn emit_entry_point(&mut self) {
+        let ret = self.program.function(self.program.main).ret;
+        if ret != TypeId::UNIT {
+            self.emit_result_entry_point(ret);
+            return;
+        }
         let user_main = &self.program.function(self.program.main).symbol;
         self.decls.insert("declare void @ty_rt_init()");
         self.decls
@@ -509,16 +521,13 @@ impl<'p> Emitter<'p> {
             hir::Stmt::Expr(expr) => {
                 self.expr(func, expr);
             }
-            hir::Stmt::Return(None) => {
-                self.emit("ret void");
-                self.terminated = true;
-            }
+            hir::Stmt::Return(None) => self.emit_return(TypeId::UNIT, None),
             hir::Stmt::Return(Some(value)) => {
-                let ty = self.llvm_ty(value.ty);
+                let ty = value.ty;
                 let value = self.expr(func, value);
-                self.emit(&format!("ret {ty} {value}"));
-                self.terminated = true;
+                self.emit_return(ty, Some(&value));
             }
+            hir::Stmt::Panic(message) => self.emit_panic_stmt(func, message),
             hir::Stmt::If { cond, then, else_ } => self.emit_if(func, cond, then, else_.as_ref()),
             hir::Stmt::While { cond, body } => self.emit_while(func, cond, body),
             hir::Stmt::ForRange {
@@ -853,3 +862,4 @@ pub(crate) fn float_literal(value: f64) -> String {
 mod data;
 mod dict;
 mod exprs;
+mod result;

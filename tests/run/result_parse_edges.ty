@@ -1,0 +1,36 @@
+# The strict grammars of `int.parse` and `float.parse` (RFC-0004 4.6 #3): no
+# whitespace, `_` or radix prefix; the integer grammar is checked before the
+# range, and a float out of range becomes `inf` or `0.0` with its sign.
+# milestone: M3
+# expect: Ok(-9223372036854775808) Ok(9223372036854775807)
+# expect: Err("out of range") Err("out of range")
+# expect: Ok(0) Ok(0) Ok(7) Ok(42)
+# expect: Err("empty string") Err("invalid digit") Err("invalid digit") Err("invalid digit")
+# expect: Err("invalid digit") Err("invalid digit") Err("invalid digit") Err("invalid digit")
+# expect: Err("invalid digit") Err("invalid digit") Err("invalid digit")
+# expect: Ok(inf) Ok(-inf) Ok(inf) Ok(nan) Ok(nan)
+# expect: Ok(-0.0) Ok(inf) Ok(-inf) Ok(0.0) Ok(-0.0)
+# expect: Ok(0.5) Ok(5.0) Ok(150.0) Ok(0.0025) Ok(7.0)
+# expect: Err("empty string") Err("invalid float literal") Err("invalid float literal") Err("invalid float literal")
+# expect: Err("invalid float literal") Err("invalid float literal") Err("invalid float literal") Err("invalid float literal")
+# expect: Err("invalid float literal") Err("invalid float literal") Err("invalid float literal")
+# expect: 0.30000000000000004 True
+
+fn main() {
+    print(int.parse("-9223372036854775808"), int.parse("9223372036854775807"))
+    print(int.parse("9223372036854775808"), int.parse("-9223372036854775809"))
+    print(int.parse("-0"), int.parse("+0"), int.parse("007"), int.parse("+42"))
+    print(int.parse(""), int.parse("-"), int.parse("+"), int.parse("99999999999999999999x"))
+    print(int.parse(" 42"), int.parse("42 "), int.parse("1_000"), int.parse("0x1F"))
+    print(int.parse("４２"), int.parse("1e3"), int.parse("--1"))
+
+    print(float.parse("inf"), float.parse("-Infinity"), float.parse("+INF"), float.parse("NaN"), float.parse("-nan"))
+    print(float.parse("-0"), float.parse("1e400"), float.parse("-1e400"), float.parse("1e-400"), float.parse("-1e-400"))
+    print(float.parse(".5"), float.parse("5."), float.parse("+1.5E+2"), float.parse("2.5e-3"), float.parse("7"))
+    print(float.parse(""), float.parse("."), float.parse("e5"), float.parse("1e"))
+    print(float.parse(" 1.0"), float.parse("1.0 "), float.parse("1_0.5"), float.parse("0x10"))
+    print(float.parse("infinit"), float.parse("１.５"), float.parse("1.2.3"))
+
+    let sum = float.parse("0.1").unwrap() + float.parse("0.2").unwrap()
+    print(sum, float.parse("0.30000000000000004") == Ok(sum))
+}

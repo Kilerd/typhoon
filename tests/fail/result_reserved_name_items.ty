@@ -1,0 +1,19 @@
+# The name `Result` is reserved for the builtin type (RFC-0004 4.2 #1): a
+# trait, a function or a constant cannot take it either. The three items
+# also clash with each other, which is reported as well.
+# milestone: M3
+# errors: 5
+# error: the name `Result` is reserved for the builtin type
+# error: the name `Result` is defined multiple times
+
+trait Result {
+    fn get(self) -> int
+}
+
+fn Result() {
+}
+
+const Result: int = 1
+
+fn main() {
+}

@@ -134,7 +134,7 @@ const TYPHOON_KEYWORDS = new Set([
   "as",
 ]);
 
-const TYPHOON_ATOMS = new Set(["True", "False", "None", "self", "Self"]);
+const TYPHOON_ATOMS = new Set(["True", "False", "None", "Ok", "Err", "self", "Self"]);
 
 const TYPHOON_TYPES = new Set([
   "int",
@@ -145,6 +145,7 @@ const TYPHOON_TYPES = new Set([
   "dict",
   "set",
   "tuple",
+  "Result",
 ]);
 
 const TYPHOON_BUILTINS = new Set([
@@ -157,6 +158,7 @@ const TYPHOON_BUILTINS = new Set([
   "sorted",
   "hash",
   "repr",
+  "panic",
 ]);
 
 function createTyphoonMode(language) {
@@ -199,7 +201,7 @@ function createTyphoonMode(language) {
         state.depth = Math.max(0, state.depth - 1);
         return "bracket";
       }
-      if ("+-*/%=<>!&|^~:.".includes(ch)) {
+      if ("+-*/%=<>!&|^~:.?".includes(ch)) {
         stream.eatWhile(/[=<>/*-]/);
         return "operator";
       }

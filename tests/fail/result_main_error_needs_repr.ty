@@ -1,0 +1,13 @@
+# The error type of a `main` returning `Result<None, E>` is printed with
+# `repr`, so it must implement `Repr` (RFC-0004 4.4 #6).
+# milestone: M3
+# errors: 1
+# error: `main` returning `Result<None, AppError>` needs `AppError` to implement `Repr`
+
+struct AppError {
+    code: int
+}
+
+fn main() -> Result<None, AppError> {
+    return Ok(None)
+}

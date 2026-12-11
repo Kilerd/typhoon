@@ -26,7 +26,9 @@
 //! memory, and every reference (`str`, `list<T>`, a class instance, and the
 //! `T | None` of one) is an `i32` address into the shared linear memory, with
 //! `None` as 0. Any other `T | None` is an `i32` tag (1 when present) followed
-//! by the values of `T`, laid out in memory as `{ tag: u8, T }`.
+//! by the values of `T`, laid out in memory as `{ tag: u8, T }`. A
+//! `Result<T, E>` is an `i32` tag (0 for `Ok`, 1 for `Err`) followed by the
+//! values of `T` and then of `E`, the inactive side zero-filled.
 //!
 //! A `tuple` is a value aggregate with no wasm counterpart, so it is
 //! *scalarised*: a tuple-typed expression leaves one wasm value per (recursive)
@@ -53,12 +55,17 @@ use crate::rt::Rt;
 mod data;
 mod dict;
 mod exprs;
+mod result;
 
 /// Placeholder base for a call to a runtime import, resolved by
 /// [`Emitter::resolve_calls`] once the import list is known.
 const RT_CALL_BASE: u32 = 0x8000_0000;
 /// Placeholder base for a call to a user function.
 const USER_CALL_BASE: u32 = 0x4000_0000;
+/// Placeholder index of the global holding the `.parse` scratch cell,
+/// resolved by [`Emitter::resolve_calls`]: the cell's global comes after
+/// every literal's, so its index is known only once emission is over.
+const PARSE_CELL: u32 = u32::MAX;
 
 /// The name the entry point is exported under.
 pub const START_EXPORT: &str = "_start";
@@ -226,9 +233,10 @@ impl<'p> Emitter<'p> {
         }
         module.section(&functions);
 
-        if !self.literals.is_empty() {
+        let parse_cell = usize::from(self.uses_parse());
+        if self.literals.len() + parse_cell > 0 {
             let mut globals = GlobalSection::new();
-            for _ in &self.literals {
+            for _ in 0..self.literals.len() + parse_cell {
                 globals.global(
                     GlobalType {
                         val_type: ValType::I32,
@@ -312,8 +320,14 @@ impl<'p> Emitter<'p> {
         for (index, rt) in order.iter().enumerate() {
             rt_index.insert(*rt as u32, index as u32);
         }
+        let parse_cell = self.literals.len() as u32;
         for body in &mut self.bodies {
             for instruction in &mut body.code {
+                if let Instruction::GlobalGet(index) | Instruction::GlobalSet(index) = instruction
+                    && *index == PARSE_CELL
+                {
+                    *index = parse_cell;
+                }
                 if let Instruction::Call(target) = instruction {
                     if *target >= RT_CALL_BASE {
                         let ordinal = *target - RT_CALL_BASE;
@@ -387,6 +401,12 @@ impl<'p> Emitter<'p> {
                 for member in self.types.tuple_members(id).to_vec() {
                     self.flatten_into(member, out);
                 }
+            }
+            // The tag, then both payloads (RFC-0004 §4.7 #1).
+            Type::Result(ok, err) => {
+                out.push(ValType::I32);
+                self.flatten_into(ok, out);
+                self.flatten_into(err, out);
             }
             Type::Unit | Type::Error => {}
         }
@@ -550,20 +570,36 @@ impl<'p> Emitter<'p> {
         self.depth = 0;
         self.n_params = 0;
 
+        // The tail of a `main` returning `Result` renders the error, which
+        // may intern literals: emit it first so they are initialised below.
+        let ret = self.program.function(self.program.main).ret;
+        let result_tail = self.types.as_result(ret).map(|_| {
+            self.emit_result_main(ret);
+            std::mem::take(&mut self.code)
+        });
+
         self.call_rt(Rt::Init);
 
         for index in 0..self.literals.len() {
             self.emit_literal_init(index);
         }
+        if self.uses_parse() {
+            self.alloc_parse_cell();
+        }
 
-        let main = USER_CALL_BASE + self.program.main.index() as u32;
-        self.ins(Instruction::Call(main));
+        match result_tail {
+            Some(tail) => self.code.extend(tail),
+            None => {
+                let main = USER_CALL_BASE + self.program.main.index() as u32;
+                self.ins(Instruction::Call(main));
 
-        self.ins(Instruction::I32Const(0));
-        self.call_rt(Rt::Exit);
-        // `ty_rt_exit` traps rather than returning; wasm cannot express that,
-        // so make the fall-through path a trap too.
-        self.ins(Instruction::Unreachable);
+                self.ins(Instruction::I32Const(0));
+                self.call_rt(Rt::Exit);
+                // `ty_rt_exit` traps rather than returning; wasm cannot
+                // express that, so make the fall-through path a trap too.
+                self.ins(Instruction::Unreachable);
+            }
+        }
 
         let type_index = self.signature_index(&[], &[]);
         let body = Body {
@@ -734,6 +770,7 @@ impl<'p> Emitter<'p> {
             } => self.emit_set_field(func, obj, *class, *field, value),
             hir::Stmt::DictSet { dict, key, value } => self.emit_dict_set(func, dict, key, value),
             hir::Stmt::Group(block) => self.block(func, block),
+            hir::Stmt::Panic(message) => self.emit_panic_stmt(func, message),
             hir::Stmt::Break => {
                 let target = self.loops.last().expect("`break` inside a loop").0;
                 self.br(target);
@@ -916,99 +953,4 @@ impl<'p> Emitter<'p> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn compile(source: &str) -> Vec<u8> {
-        crate::compile_to_wasm("test.ty", source).expect("the program compiles")
-    }
-
-    #[test]
-    fn hello_world_is_a_valid_module() {
-        let module = compile("fn main() {\n    print(\"hi\")\n}\n");
-        assert_eq!(&module[..4], b"\0asm");
-        wasmparser::Validator::new()
-            .validate_all(&module)
-            .expect("valid");
-    }
-
-    #[test]
-    fn the_entry_point_is_exported() {
-        let module = compile("fn main() {\n    print(1)\n}\n");
-        let mut exports = Vec::new();
-        for payload in wasmparser::Parser::new(0).parse_all(&module) {
-            if let wasmparser::Payload::ExportSection(section) = payload.unwrap() {
-                for export in section {
-                    exports.push(export.unwrap().name.to_string());
-                }
-            }
-        }
-        assert_eq!(exports, [START_EXPORT]);
-    }
-
-    /// `tests/run/runtime_surface.ty` exists to call every runtime entry point
-    /// exactly once — together with its M3 companions
-    /// `tests/run/runtime_surface_dict.ty` for the dict / set / sorted /
-    /// slicing calls and `tests/run/runtime_surface_traits.ty` for `repr` and
-    /// `hash` (DESIGN §3.11); if they stop doing so, part of the C ABI is no
-    /// longer covered by the golden suite on either backend.
-    #[test]
-    fn the_runtime_surface_program_imports_every_runtime_function() {
-        let mut imported = Vec::new();
-        for program in [
-            "runtime_surface.ty",
-            "runtime_surface_dict.ty",
-            "runtime_surface_traits.ty",
-        ] {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(std::path::Path::parent)
-                .expect("crates/codegen-wasm always has two ancestors")
-                .join("tests/run")
-                .join(program);
-            let source = std::fs::read_to_string(&path)
-                .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
-            let module = compile(&source);
-
-            for payload in wasmparser::Parser::new(0).parse_all(&module) {
-                if let wasmparser::Payload::ImportSection(section) = payload.unwrap() {
-                    for import in section.into_imports() {
-                        imported.push(import.unwrap().name.to_string());
-                    }
-                }
-            }
-        }
-        let missing: Vec<&str> = Rt::ALL
-            .iter()
-            .map(|rt| rt.name())
-            .filter(|name| !imported.iter().any(|import| import == name))
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "tests/run/runtime_surface.ty no longer calls {missing:?}"
-        );
-    }
-
-    #[test]
-    fn only_used_runtime_functions_are_imported() {
-        let module = compile("fn main() {\n    print(1)\n}\n");
-        let mut imports = Vec::new();
-        for payload in wasmparser::Parser::new(0).parse_all(&module) {
-            if let wasmparser::Payload::ImportSection(section) = payload.unwrap() {
-                for import in section.into_imports() {
-                    let import = import.unwrap();
-                    imports.push(format!("{}.{}", import.module, import.name));
-                }
-            }
-        }
-        assert!(imports.contains(&"env.memory".to_string()), "{imports:?}");
-        assert!(
-            imports.contains(&"env.ty_print_int".to_string()),
-            "{imports:?}"
-        );
-        assert!(
-            !imports.contains(&"env.ty_str_split".to_string()),
-            "{imports:?}"
-        );
-    }
-}
+mod tests;

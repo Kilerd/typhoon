@@ -162,63 +162,30 @@ impl fmt::Display for CmpOp {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The two variants of a `Result` (RFC-0004): `Ok(...)` and `Err(...)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Variant {
+    /// `Ok`
+    Ok,
+    /// `Err`
+    Err,
+}
 
-    #[test]
-    fn unary_op_strings() {
-        assert_eq!(UnaryOp::Neg.to_string(), "-");
-        assert_eq!(UnaryOp::Pos.as_str(), "+");
-        assert_eq!(UnaryOp::Not.as_str(), "not");
-        assert_eq!(UnaryOp::BitNot.as_str(), "~");
-    }
-
-    #[test]
-    fn bin_op_strings() {
-        let all = [
-            (BinOp::Add, "+"),
-            (BinOp::Sub, "-"),
-            (BinOp::Mul, "*"),
-            (BinOp::Div, "/"),
-            (BinOp::FloorDiv, "//"),
-            (BinOp::Mod, "%"),
-            (BinOp::Pow, "**"),
-            (BinOp::BitAnd, "&"),
-            (BinOp::BitOr, "|"),
-            (BinOp::BitXor, "^"),
-            (BinOp::Shl, "<<"),
-            (BinOp::Shr, ">>"),
-        ];
-        for (op, s) in all {
-            assert_eq!(op.as_str(), s);
-            assert_eq!(op.to_string(), s);
-        }
-    }
-
-    #[test]
-    fn bool_op_strings() {
-        assert_eq!(BoolOp::And.as_str(), "and");
-        assert_eq!(BoolOp::Or.to_string(), "or");
-    }
-
-    #[test]
-    fn cmp_op_strings() {
-        let all = [
-            (CmpOp::Eq, "=="),
-            (CmpOp::Ne, "!="),
-            (CmpOp::Lt, "<"),
-            (CmpOp::Le, "<="),
-            (CmpOp::Gt, ">"),
-            (CmpOp::Ge, ">="),
-            (CmpOp::Is, "is"),
-            (CmpOp::IsNot, "is not"),
-            (CmpOp::In, "in"),
-            (CmpOp::NotIn, "not in"),
-        ];
-        for (op, s) in all {
-            assert_eq!(op.as_str(), s);
-            assert_eq!(op.to_string(), s);
+impl Variant {
+    /// The variant as it is written in source.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Variant::Ok => "Ok",
+            Variant::Err => "Err",
         }
     }
 }
+
+impl fmt::Display for Variant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests;

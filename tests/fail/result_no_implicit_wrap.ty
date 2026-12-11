@@ -1,0 +1,18 @@
+# A `T` never widens to `Result<T, E>` (RFC-0004 4.2 #3): the mismatch
+# suggests wrapping it.
+# milestone: M3
+# errors: 2
+# error: mismatched types
+# error: help: wrap it: `return Ok(5)`
+# error: help: wrap it: `return Err("bad")`
+
+fn f(n: int) -> Result<int, str> {
+    if n > 0 {
+        return 5
+    }
+    return "bad"
+}
+
+fn main() {
+    print(f(1))
+}
