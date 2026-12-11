@@ -8,4 +8,5 @@ Major language changes—syntax, type system and semantics, data model, error ha
 |---|---|---|---|
 | [0001](0001-struct-replaces-class.md) | Struct Replaces Class | Accepted | [#55](https://github.com/Kilerd/typhoon/pull/55) |
 | [0002](0002-brace-delimited-blocks.md) | Brace-Delimited Blocks | Accepted | [#54](https://github.com/Kilerd/typhoon/pull/54) |
-| 0003 | Explicit Variable Bindings (`let` and `let mut`) | Draft | TBD |
+| [0003](0003-explicit-variable-bindings.md) | Explicit Variable Bindings (`let` and `let mut`) | Accepted | [#57](https://github.com/Kilerd/typhoon/pull/57) |
+| 0004 | Error Handling | Draft | TBD |
