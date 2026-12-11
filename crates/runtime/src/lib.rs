@@ -1376,10 +1376,11 @@ pub unsafe extern "C" fn ty_list_concat(
 }
 
 // ---------------------------------------------------------------------------
-// dict / set, sorted(), str slicing
+// dict / set, sorted(), str slicing, `int.parse` and `main`'s `Err` exit
 // ---------------------------------------------------------------------------
 
 pub mod dict;
+pub mod result;
 pub mod slice;
 pub mod sort;
 
