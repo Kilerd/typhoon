@@ -1,0 +1,17 @@
+@derive(Repr)
+pub struct Point {
+    x: int
+    y: int
+}
+
+impl Point {
+    pub fn origin(y: int) -> Point {
+        return Point(x=0, y=y)
+    }
+}
+
+@derive(Repr)
+pub struct Pair<A, B> {
+    left: A
+    right: B
+}

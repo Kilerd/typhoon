@@ -866,9 +866,10 @@ impl Checker<'_> {
             }
             _ => {
                 // `Point(x=1, y=2)`, named after the template for an instance
-                // of a generic class, like Python's dataclasses.
+                // of a generic class, like Python's dataclasses, and never
+                // qualified by its module (RFC-0005 §4.3 #7).
                 let name = match self.generics.origins.get(&class) {
-                    Some((template, _)) => template.clone(),
+                    Some((template, _)) => crate::modules::bare(template).to_string(),
                     None => self.types.class(class).name.clone(),
                 };
                 let mut parts = Vec::with_capacity(fields.len() * 2 + 1);
