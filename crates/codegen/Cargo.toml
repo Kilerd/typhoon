@@ -14,3 +14,4 @@ typhoon-sema = { path = "../sema" }
 
 [dev-dependencies]
 insta = "1.48.0"
+typhoon-loader = { path = "../loader" }

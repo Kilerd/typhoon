@@ -4,6 +4,12 @@
 //! its own named test case, so `cargo test` reports `run/while_sum`,
 //! `examples/fib`, `fail/undefined_name`, … individually.
 //!
+//! A subdirectory holding a `main.ty` is one case too, named after the
+//! directory (`run/geometry`): a program of several modules, compiled from
+//! `main.ty` as its entry file, whose other `.ty` files are its modules
+//! (RFC-0005 §4.7 #2). Its directives live in `main.ty` alone, and its
+//! `# error:` lines match diagnostics from any of its files.
+//!
 //! # File directives
 //!
 //! Directives are whole-line comments anywhere in the file:
@@ -48,13 +54,18 @@
 //! file.
 
 mod common;
+#[path = "golden/layout.rs"]
+mod layout;
 
 use std::path::{Path, PathBuf};
 
 use libtest_mimic::{Arguments, Failed, Trial};
-use typhoon_driver::{BuildOptions, DriverError, compile_source, compile_to_ir, run_binary};
+use typhoon_driver::{
+    BuildOptions, DriverError, compile_path, compile_path_to_ir, compile_path_to_wasm,
+    compile_source, compile_to_ir, run_binary,
+};
 
-use common::wasm::{compile_and_run, is_available as wasm_is_available};
+use common::wasm::{compile_and_run, is_available as wasm_is_available, run_wasm};
 use common::{Scratch, repo_root, unified_diff};
 
 /// The milestone whose test cases are currently enforced (DESIGN section 8).
@@ -71,13 +82,17 @@ enum Kind {
     Fail,
 }
 
-/// One collected `.ty` file.
+/// One collected `.ty` file, or directory of modules.
 #[derive(Debug, Clone)]
 struct Case {
     name: String,
+    /// The file, or the `main.ty` of a directory case.
     path: PathBuf,
     kind: Kind,
     directives: Directives,
+    /// Whether this is a directory case, compiled from its entry file with
+    /// the modules around it.
+    dir: bool,
 }
 
 /// Everything a `.ty` file declares about itself.
@@ -176,30 +191,43 @@ fn parse_directives(source: &str) -> Directives {
     directives
 }
 
-/// Collects every `.ty` file in `dir`, naming the cases `<prefix>/<stem>`.
+/// Collects every `.ty` file in `dir`, naming the cases `<prefix>/<stem>`,
+/// and every subdirectory holding a `main.ty`, naming it `<prefix>/<dir>`.
+/// A subdirectory without one is no case; [`manifest_check`] reports it.
 fn collect_dir(dir: &Path, prefix: &str, kind: Kind, into: &mut Vec<Case>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "ty"))
-        .collect();
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
 
     for path in paths {
-        let source = match std::fs::read_to_string(&path) {
+        let (entry, is_dir) = if path.is_dir() {
+            (path.join("main.ty"), true)
+        } else if path.extension().is_some_and(|e| e == "ty") {
+            (path.clone(), false)
+        } else {
+            continue;
+        };
+        if !entry.is_file() {
+            continue;
+        }
+        let source = match std::fs::read_to_string(&entry) {
             Ok(s) => s,
-            Err(err) => panic!("cannot read {}: {err}", path.display()),
+            Err(err) => panic!("cannot read {}: {err}", entry.display()),
         };
         let directives = parse_directives(&source);
-        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let name = if is_dir {
+            path.file_name().unwrap().to_string_lossy().into_owned()
+        } else {
+            path.file_stem().unwrap().to_string_lossy().into_owned()
+        };
         into.push(Case {
-            name: format!("{prefix}/{stem}"),
-            path,
+            name: format!("{prefix}/{name}"),
+            path: entry,
             kind,
             directives,
+            dir: is_dir,
         });
     }
 }
@@ -229,8 +257,13 @@ fn run_case(case: &Case) -> Result<(), Failed> {
         output: Some(scratch.join(case.path.file_stem().unwrap().to_string_lossy().as_ref())),
         ..BuildOptions::default()
     };
-    let artifact = compile_source(&file_name, &source, &opts)
-        .map_err(|err| Failed::from(format!("{} did not compile:\n{err}", case.name)))?;
+    let built = if case.dir {
+        compile_path(&case.path, &opts)
+    } else {
+        compile_source(&file_name, &source, &opts)
+    };
+    let artifact =
+        built.map_err(|err| Failed::from(format!("{} did not compile:\n{err}", case.name)))?;
 
     let output = run_binary(artifact.binary(), &[])?;
 
@@ -283,8 +316,14 @@ fn run_wasm_case(case: &Case) -> Result<(), Failed> {
         .to_string_lossy()
         .into_owned();
 
-    let output = compile_and_run(&file_name, &source)
-        .map_err(|err| Failed::from(format!("wasm/{}: {err}", case.name)))?;
+    let output = if case.dir {
+        compile_path_to_wasm(&case.path)
+            .map_err(|err| err.to_string())
+            .and_then(|wasm| run_wasm(&wasm))
+    } else {
+        compile_and_run(&file_name, &source)
+    }
+    .map_err(|err| Failed::from(format!("wasm/{}: {err}", case.name)))?;
 
     let expected_exit = case.directives.exit();
     if output.status != expected_exit {
@@ -333,7 +372,12 @@ fn fail_case(case: &Case) -> Result<(), Failed> {
         .to_string_lossy()
         .into_owned();
 
-    match compile_to_ir(&file_name, &source) {
+    let compiled = if case.dir {
+        compile_path_to_ir(&case.path)
+    } else {
+        compile_to_ir(&file_name, &source)
+    };
+    match compiled {
         Ok(_) => Err(Failed::from(format!(
             "{} compiled successfully, but it must be rejected",
             case.name
@@ -392,6 +436,7 @@ fn manifest_check() -> Result<(), Failed> {
         if cases.is_empty() {
             problems.push(format!("{} contains no .ty files", dir.display()));
         }
+        layout::check(&dir, prefix, &mut problems);
         for case in cases {
             if case.directives.milestone.is_none() {
                 problems.push(format!("{} has no `# milestone:` line", case.name));
@@ -540,12 +585,7 @@ fn main() {
         // Every running case is also a wasm case, unless it says why not.
         if kind == Kind::Run {
             let skipped = case.directives.wasm_skip.is_some();
-            let wasm_case = Case {
-                name: case.name.clone(),
-                path: case.path.clone(),
-                kind,
-                directives: case.directives.clone(),
-            };
+            let wasm_case = case.clone();
             trials.push(
                 Trial::test(format!("wasm/{name}"), move || run_wasm_case(&wasm_case))
                     .with_kind("wasm")

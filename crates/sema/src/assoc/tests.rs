@@ -5,7 +5,7 @@ fn named(name: &str, args: Vec<ast::TypeExpr>) -> ast::TypeExpr {
     let span = Span::new(FileId(0), 0, 1);
     ast::TypeExpr::new(
         ast::TypeExprKind::Named {
-            name: ast::Ident::new(name, span),
+            name: ast::Ident::new(name, span).into(),
             args,
         },
         span,
@@ -14,10 +14,10 @@ fn named(name: &str, args: Vec<ast::TypeExpr>) -> ast::TypeExpr {
 
 fn spelled(ty: &ast::TypeExpr) -> String {
     match &ty.kind {
-        ast::TypeExprKind::Named { name, args } if args.is_empty() => name.name.clone(),
+        ast::TypeExprKind::Named { name, args } if args.is_empty() => name.text(),
         ast::TypeExprKind::Named { name, args } => {
             let args: Vec<String> = args.iter().map(spelled).collect();
-            format!("{}<{}>", name.name, args.join(", "))
+            format!("{name}<{}>", args.join(", "))
         }
         ast::TypeExprKind::Union(members) => {
             let members: Vec<String> = members.iter().map(spelled).collect();

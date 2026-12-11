@@ -115,7 +115,9 @@ pub struct FieldInfo {
 /// The layout and members of one user class (DESIGN §3.8).
 #[derive(Debug, Clone)]
 pub struct StructInfo {
-    /// The class name as written.
+    /// The class name as run-time text spells it: the bare name, with the
+    /// bare names of its type arguments (`Stack<Point>`), whatever module
+    /// declares it (RFC-0005 §4.3 #7).
     pub name: String,
     /// The fields, in declaration order; the generated keyword constructor
     /// takes exactly these.
@@ -124,6 +126,36 @@ pub struct StructInfo {
     /// all pointer-free is allocated with `ty_alloc_atomic` and never scanned
     /// (DESIGN §5.1).
     pub has_pointers: bool,
+    /// Where the class is declared and what it instantiates; see
+    /// [`StructPath`].
+    pub path: StructPath,
+}
+
+/// The parts of a class name that depend on who reads it (RFC-0005 §4.3 #7,
+/// §4.6 #3).
+#[derive(Debug, Clone, Default)]
+pub struct StructPath {
+    /// The dotted path of the declaring module; empty for the entry module.
+    pub module: String,
+    /// The bare name of the class, or of its template.
+    pub base: String,
+    /// The type arguments of a generic instance; empty otherwise.
+    pub args: Vec<TypeId>,
+}
+
+/// How [`TypeTable::render`] spells a class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spelling {
+    /// For a diagnostic: bare in the display module and the entry module,
+    /// qualified elsewhere (`geo.Point`).
+    Display,
+    /// As the entry module reads it: qualified outside the entry module.
+    Qualified,
+    /// For run-time text: always bare.
+    Bare,
+    /// For a symbol: qualified with `$` outside the entry module
+    /// (`geo$Point`).
+    Symbol,
 }
 
 /// The interning table mapping [`Type`]s to [`TypeId`]s and back.
@@ -151,6 +183,9 @@ pub struct TypeTable {
     tuples: Vec<Vec<TypeId>>,
     tuple_index: HashMap<Vec<TypeId>, TupleId>,
     classes: Vec<StructInfo>,
+    /// The module whose classes [`TypeTable::name`] spells bare, besides
+    /// the entry module's.
+    display: String,
 }
 
 impl Default for TypeTable {
@@ -168,6 +203,7 @@ impl TypeTable {
             tuples: Vec::new(),
             tuple_index: HashMap::new(),
             classes: Vec::new(),
+            display: String::new(),
         };
         for ty in [
             Type::Error,
@@ -373,11 +409,23 @@ impl TypeTable {
     /// Field types are filled in afterwards with [`TypeTable::set_fields`], so
     /// that classes may refer to each other and to themselves.
     pub fn declare_class(&mut self, name: &str) -> (StructId, TypeId) {
+        self.declare_struct(StructPath {
+            module: String::new(),
+            base: name.to_string(),
+            args: Vec::new(),
+        })
+    }
+
+    /// [`TypeTable::declare_class`] for a class of the module `path.module`,
+    /// or an instance of a template with `path.args` (RFC-0005 §4.6 #2).
+    pub fn declare_struct(&mut self, path: StructPath) -> (StructId, TypeId) {
         let id = StructId(self.classes.len() as u32);
+        let name = self.render_struct(&path, Spelling::Bare);
         self.classes.push(StructInfo {
-            name: name.to_string(),
+            name,
             fields: Vec::new(),
             has_pointers: false,
+            path,
         });
         let ty = self.intern(Type::Struct(id));
         (id, ty)
@@ -573,8 +621,68 @@ impl TypeTable {
         }
     }
 
-    /// The name of `id` as it is spelled in source and in diagnostics.
+    /// The name of `id` as it is spelled in source and in diagnostics: a
+    /// class of another module than the display module is qualified
+    /// (RFC-0005 §4.3 #7).
     pub fn name(&self, id: TypeId) -> String {
+        self.render(id, Spelling::Display)
+    }
+
+    /// The name of `id` as the entry module reads it: every class of a
+    /// non-entry module qualified, whatever the display module.
+    pub fn qualified_name(&self, id: TypeId) -> String {
+        self.render(id, Spelling::Qualified)
+    }
+
+    /// The name of `id` as a symbol spells it: [`TypeTable::name`] with every
+    /// class of a non-entry module qualified by `$` (RFC-0005 §4.6 #3).
+    pub fn symbol_name(&self, id: TypeId) -> String {
+        self.render(id, Spelling::Symbol)
+    }
+
+    /// The diagnostic name of the class `id`, [`TypeTable::name`] of its
+    /// type.
+    pub fn struct_name(&self, id: StructId) -> String {
+        self.render_struct(&self.class(id).path, Spelling::Display)
+    }
+
+    /// The name of the class `id` as the entry module reads it, qualified
+    /// unless it belongs to the entry module.
+    pub fn qualified_struct_name(&self, id: StructId) -> String {
+        self.render_struct(&self.class(id).path, Spelling::Qualified)
+    }
+
+    /// The symbol name of the class `id`, `geo$Point`.
+    pub fn struct_symbol(&self, id: StructId) -> String {
+        self.render_struct(&self.class(id).path, Spelling::Symbol)
+    }
+
+    /// The name the checker files the class `id` under: the key of its item
+    /// (`geo.Point`), with the symbol names of an instance's type arguments
+    /// (`collections.Stack<geo$Point>`), so that no two classes share one.
+    pub(crate) fn struct_key(&self, id: StructId) -> String {
+        let path = &self.class(id).path;
+        let mut key = match path.module.as_str() {
+            "" => path.base.clone(),
+            module => format!("{module}.{}", path.base),
+        };
+        if !path.args.is_empty() {
+            let args: Vec<String> = path.args.iter().map(|a| self.symbol_name(*a)).collect();
+            key.push_str(&format!("<{}>", args.join(", ")));
+        }
+        key
+    }
+
+    /// Makes [`TypeTable::name`] spell the classes of `module` bare; the
+    /// empty path is the entry module.
+    pub fn set_display_module(&mut self, module: &str) {
+        if self.display != module {
+            self.display = module.to_string();
+        }
+    }
+
+    fn render(&self, id: TypeId, spelling: Spelling) -> String {
+        let name = |ty: TypeId| self.render(ty, spelling);
         match self.get(id) {
             Type::Error => "{unknown}".to_string(),
             Type::Unit => "None".to_string(),
@@ -582,23 +690,41 @@ impl TypeTable {
             Type::Float => "float".to_string(),
             Type::Bool => "bool".to_string(),
             Type::Str => "str".to_string(),
-            Type::List(elem) => format!("list<{}>", self.name(elem)),
+            Type::List(elem) => format!("list<{}>", name(elem)),
             Type::Tuple(members) => {
                 let inner: Vec<String> = self
                     .tuple_members(members)
                     .iter()
-                    .map(|m| self.name(*m))
+                    .map(|m| name(*m))
                     .collect();
                 format!("tuple<{}>", inner.join(", "))
             }
-            Type::Struct(c) => self.class(c).name.clone(),
-            Type::Optional(inner) => format!("{} | None", self.name(inner)),
-            Type::Dict(key, value) => {
-                format!("dict<{}, {}>", self.name(key), self.name(value))
-            }
-            Type::Set(elem) => format!("set<{}>", self.name(elem)),
-            Type::Result(ok, err) => format!("Result<{}, {}>", self.name(ok), self.name(err)),
+            Type::Struct(c) => self.render_struct(&self.class(c).path, spelling),
+            Type::Optional(inner) => format!("{} | None", name(inner)),
+            Type::Dict(key, value) => format!("dict<{}, {}>", name(key), name(value)),
+            Type::Set(elem) => format!("set<{}>", name(elem)),
+            Type::Result(ok, err) => format!("Result<{}, {}>", name(ok), name(err)),
         }
+    }
+
+    fn render_struct(&self, path: &StructPath, spelling: Spelling) -> String {
+        let mut out = match spelling {
+            _ if path.module.is_empty() => String::new(),
+            Spelling::Display if path.module == self.display => String::new(),
+            Spelling::Display | Spelling::Qualified => format!("{}.", path.module),
+            Spelling::Symbol => format!("{}$", path.module.replace('.', "$")),
+            Spelling::Bare => String::new(),
+        };
+        out.push_str(&path.base);
+        if !path.args.is_empty() {
+            let args: Vec<String> = path
+                .args
+                .iter()
+                .map(|a| self.render(*a, spelling))
+                .collect();
+            out.push_str(&format!("<{}>", args.join(", ")));
+        }
+        out
     }
 }
 

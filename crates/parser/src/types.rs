@@ -3,7 +3,7 @@
 //! In type context a `<` *always* opens a type-argument list, so no
 //! speculation is needed here; the ambiguity only exists in expressions.
 
-use typhoon_ast::{Ident, TypeExpr, TypeExprKind};
+use typhoon_ast::{Ident, Path, TypeExpr, TypeExprKind};
 use typhoon_diag::Span;
 use typhoon_lexer::TokenKind;
 
@@ -49,7 +49,17 @@ impl Parser<'_> {
             }
             TokenKind::Ident(name) => {
                 self.bump();
-                let name = Ident::new(name, start);
+                // RFC-0005: a qualified type, `geo.Point`.
+                let mut segments = vec![Ident::new(name, start)];
+                while self.at(&TokenKind::Dot) {
+                    let TokenKind::Ident(next) = self.kind_at(1).clone() else {
+                        break;
+                    };
+                    self.bump(); // `.`
+                    segments.push(Ident::new(next, self.span()));
+                    self.bump();
+                }
+                let name = Path::new(segments);
                 let mut args = Vec::new();
                 if self.eat(&TokenKind::Lt) {
                     loop {
@@ -131,10 +141,10 @@ impl Parser<'_> {
             let before = self.pos();
             match self.expect_ident("a generic parameter name") {
                 Some(name) => {
-                    // `T: A + B` (DESIGN 3.11).
+                    // `T: A + B` (DESIGN 3.11), `T: geo.Shape` (RFC-0005).
                     let mut bounds = Vec::new();
                     if self.eat(&TokenKind::Colon) {
-                        while let Some(bound) = self.expect_ident("a trait name") {
+                        while let Some(bound) = self.parse_path("a trait name") {
                             bounds.push(bound);
                             if !self.eat(&TokenKind::Plus) {
                                 break;
@@ -142,7 +152,7 @@ impl Parser<'_> {
                         }
                     }
                     let span = match bounds.last() {
-                        Some(last) => name.span.merge(last.span),
+                        Some(last) => name.span.merge(last.span()),
                         None => name.span,
                     };
                     generics.push(typhoon_ast::GenericParam { name, bounds, span });

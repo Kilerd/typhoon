@@ -1,0 +1,173 @@
+---
+source: crates/codegen-wasm/tests/modules_wat.rs
+expression: wat
+---
+(module $typhoon
+  (type (;0;) (func (result i32)))
+  (type (;1;) (func (param i32) (result i32)))
+  (type (;2;) (func (param i32) (result i64)))
+  (type (;3;) (func))
+  (type (;4;) (func (param i64)))
+  (type (;5;) (func (param i32 i32)))
+  (type (;6;) (func (param i64) (result i32)))
+  (type (;7;) (func (param i32 i32) (result i32)))
+  (type (;8;) (func (param i32)))
+  (import "env" "memory" (memory (;0;) 0))
+  (import "env" "ty_rt_init" (func $ty_rt_init (;0;) (type 3)))
+  (import "env" "ty_rt_exit" (func $ty_rt_exit (;1;) (type 8)))
+  (import "env" "ty_alloc_atomic" (func $ty_alloc_atomic (;2;) (type 1)))
+  (import "env" "ty_print_int" (func $ty_print_int (;3;) (type 4)))
+  (import "env" "ty_print_str" (func $ty_print_str (;4;) (type 5)))
+  (import "env" "ty_print_sep" (func $ty_print_sep (;5;) (type 3)))
+  (import "env" "ty_print_end" (func $ty_print_end (;6;) (type 3)))
+  (import "env" "ty_str_concat" (func $ty_str_concat (;7;) (type 7)))
+  (import "env" "ty_str_from_int" (func $ty_str_from_int (;8;) (type 6)))
+  (global (;0;) (mut i32) i32.const 0)
+  (global (;1;) (mut i32) i32.const 0)
+  (global (;2;) (mut i32) i32.const 0)
+  (export "_start" (func $_start))
+  (func $ty_method_geo$Point.origin (;9;) (type 0) (result i32)
+    (local i64 i64 i32)
+    i64.const 3
+    local.set 0
+    i64.const 4
+    local.set 1
+    i32.const 16
+    call $ty_alloc_atomic
+    local.set 2
+    local.get 2
+    local.get 0
+    i64.store
+    local.get 2
+    local.get 1
+    i64.store offset=8
+    local.get 2
+    return
+    unreachable
+  )
+  (func $ty_user_geo$norm (;10;) (type 2) (param i32) (result i64)
+    (local i32 i32 i32 i32)
+    local.get 0
+    local.set 1
+    local.get 1
+    i64.load
+    local.get 0
+    local.set 2
+    local.get 2
+    i64.load
+    i64.mul
+    local.get 0
+    local.set 3
+    local.get 3
+    i64.load offset=8
+    local.get 0
+    local.set 4
+    local.get 4
+    i64.load offset=8
+    i64.mul
+    i64.add
+    return
+    unreachable
+  )
+  (func $ty_user_main (;11;) (type 3)
+    (local i32 i64 i32 i32)
+    call $ty_method_geo$Point.origin
+    local.set 0
+    local.get 0
+    call $ty_user_geo$norm
+    local.set 1
+    local.get 0
+    local.set 2
+    local.get 1
+    call $ty_print_int
+    call $ty_print_sep
+    local.get 2
+    call $ty_method_geo$Point.__repr__
+    local.set 3
+    local.get 3
+    i32.const 16
+    i32.add
+    local.get 3
+    i64.load
+    i32.wrap_i64
+    call $ty_print_str
+    call $ty_print_end
+  )
+  (func $ty_method_geo$Point.__repr__ (;12;) (type 1) (param i32) (result i32)
+    (local i32 i32)
+    global.get 0
+    local.get 0
+    local.set 1
+    local.get 1
+    i64.load
+    call $ty_str_from_int
+    call $ty_str_concat
+    global.get 1
+    call $ty_str_concat
+    local.get 0
+    local.set 2
+    local.get 2
+    i64.load offset=8
+    call $ty_str_from_int
+    call $ty_str_concat
+    global.get 2
+    call $ty_str_concat
+    return
+    unreachable
+  )
+  (func $_start (;13;) (type 3)
+    call $ty_rt_init
+    i32.const 24
+    call $ty_alloc_atomic
+    global.set 0
+    global.get 0
+    i64.const 8
+    i64.store
+    global.get 0
+    i64.const 8
+    i64.store offset=8
+    global.get 0
+    i32.const 16
+    i32.add
+    i32.const 0
+    i32.const 8
+    memory.init 0
+    i32.const 20
+    call $ty_alloc_atomic
+    global.set 1
+    global.get 1
+    i64.const 4
+    i64.store
+    global.get 1
+    i64.const 4
+    i64.store offset=8
+    global.get 1
+    i32.const 16
+    i32.add
+    i32.const 0
+    i32.const 4
+    memory.init 1
+    i32.const 17
+    call $ty_alloc_atomic
+    global.set 2
+    global.get 2
+    i64.const 1
+    i64.store
+    global.get 2
+    i64.const 1
+    i64.store offset=8
+    global.get 2
+    i32.const 16
+    i32.add
+    i32.const 0
+    i32.const 1
+    memory.init 2
+    call $ty_user_main
+    i32.const 0
+    call $ty_rt_exit
+    unreachable
+  )
+  (data (;0;) "Point(x=")
+  (data (;1;) ", y=")
+  (data (;2;) ")")
+)

@@ -12,7 +12,7 @@
 
 use typhoon_ast::{
     Arg, AssocCall, BinOp, BoolOp, CmpOp, CompClause, CompareTail, Expr, ExprKind, FStringPart,
-    Ident, TypeExpr, UnaryOp, Variant,
+    Ident, Path, TypeExpr, UnaryOp, Variant,
 };
 use typhoon_diag::{Diagnostic, Diagnostics, Span};
 use typhoon_lexer::{RawFStringPart, TokenKind};
@@ -352,11 +352,9 @@ impl<'a> Parser<'a> {
     /// `callee<T, ...>(args)`, or `Name<T, ...>.f(args)` (RFC-0001), after
     /// `callee`; `Err` gives `callee` back when the `<` is a comparison.
     fn parse_type_arg_call(&mut self, callee: Expr) -> Result<Expr, Expr> {
-        // RFC-0001: only a bare name takes `<...>.f(...)`.
-        let target = match &callee.kind {
-            ExprKind::Name(name) => Some(name.clone()),
-            _ => None,
-        };
+        // RFC-0001: only a name takes `<...>.f(...)`; RFC-0005 §4.1 #3: a
+        // dotted one too, `collections.Stack<int>.empty()`.
+        let target = dotted_path(&callee);
         let Some((type_args, after)) = self.try_type_args(target.is_some()) else {
             return Err(callee);
         };
@@ -377,7 +375,7 @@ impl<'a> Parser<'a> {
 
     /// `.method(args)` after `Name<T, ...>`: an associated function called on
     /// an explicitly instantiated struct (RFC-0001), e.g. `Stack<int>.empty()`.
-    fn parse_assoc_call(&mut self, target: Ident, type_args: Vec<TypeExpr>, start: Span) -> Expr {
+    fn parse_assoc_call(&mut self, target: Path, type_args: Vec<TypeExpr>, start: Span) -> Expr {
         self.bump(); // `.`
         let Some(method) = self.expect_ident("an associated function name") else {
             return Expr::new(ExprKind::Error, self.span_from(start));
@@ -397,7 +395,8 @@ impl<'a> Parser<'a> {
     /// Speculatively parses `<T, U>` in expression context (DESIGN 3.9 point 3,
     /// the C# rule): it is a type-argument list only if the whole list parses as
     /// types and the matching `>` is immediately followed by `(`, or — when
-    /// `assoc` says the base is a bare name — by `.name(` (RFC-0001). `.` cannot
+    /// `assoc` says the base is a name, bare or dotted — by `.name(` (RFC-0001,
+    /// RFC-0005 §4.1 #3). `.` cannot
     /// start the right operand of `>`, so neither reading clashes with a
     /// comparison chain. Otherwise the parser rewinds and `<` stays a
     /// comparison operator.
@@ -859,6 +858,20 @@ enum TypeArgsEnd {
     Call,
     /// `.name(`: an associated function call, `Stack<int>.empty()`.
     AssocCall,
+}
+
+/// The path a dotted name spells, `a.b.c` for the attributes `a.b.c`; `None`
+/// for any other expression.
+fn dotted_path(expr: &Expr) -> Option<Path> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(Path::from(name.clone())),
+        ExprKind::Attribute { base, attr } => {
+            let mut path = dotted_path(base)?;
+            path.segments.push(attr.clone());
+            Some(path)
+        }
+        _ => None,
+    }
 }
 
 fn bin_op(op: BinOp, op_span: Span, lhs: Expr, rhs: Expr) -> Expr {

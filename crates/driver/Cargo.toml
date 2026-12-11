@@ -6,9 +6,13 @@ edition.workspace = true
 [dependencies]
 typhoon-codegen = { path = "../codegen" }
 typhoon-codegen-wasm = { path = "../codegen-wasm" }
+typhoon-diag = { path = "../diag" }
+typhoon-loader = { path = "../loader" }
+typhoon-sema = { path = "../sema" }
 
 [dev-dependencies]
 libtest-mimic = "0.8"
+typhoon-parser = { path = "../parser" }
 # The golden suite runs every program on the wasm backend as well, under a real
 # engine, and compares its output with the native one byte for byte.
 wasmtime = "48"

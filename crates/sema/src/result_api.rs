@@ -191,10 +191,11 @@ impl Checker<'_> {
         let ast::ExprKind::Name(name) = &callee.kind else {
             return None;
         };
+        let key = self.key_of(name);
         let shadowed = self.fn_state.scope.get("panic").is_some()
-            || self.classes.contains_key("panic")
-            || self.fn_index.contains_key("panic")
-            || self.generics.has_fn("panic");
+            || self.classes.contains_key(&key)
+            || self.fn_index.contains_key(&key)
+            || self.generics.has_fn(&key);
         (name.as_str() == "panic" && !shadowed).then_some(args.as_slice())
     }
 

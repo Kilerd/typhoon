@@ -12,50 +12,10 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, Span};
 
 use crate::bindings::{Assigned, Binding, BindingKind, Scopes};
+pub(crate) use crate::consts::ConstValue;
 use crate::hir;
 use crate::narrow::{self, Narrowed};
 use crate::types::{StructId, Type, TypeId, TypeTable};
-
-/// A compile-time constant value: what a top-level constant or a default
-/// parameter evaluates to (DESIGN §3.2, §3.3).
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ConstValue {
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-    Str(String),
-    /// The literal `None`. Only useful as the default of a `C | None` field or
-    /// parameter, where [`Checker::coerce`] turns it into a null reference.
-    Unit,
-}
-
-impl ConstValue {
-    pub(crate) fn ty(&self) -> TypeId {
-        match self {
-            ConstValue::Int(_) => TypeId::INT,
-            ConstValue::Float(_) => TypeId::FLOAT,
-            ConstValue::Bool(_) => TypeId::BOOL,
-            ConstValue::Str(_) => TypeId::STR,
-            ConstValue::Unit => TypeId::UNIT,
-        }
-    }
-
-    /// The literal HIR expression this constant is folded into at every use.
-    pub(crate) fn to_expr(&self, span: Span) -> hir::Expr {
-        let kind = match self {
-            ConstValue::Int(v) => hir::ExprKind::Int(*v),
-            ConstValue::Float(v) => hir::ExprKind::Float(*v),
-            ConstValue::Bool(v) => hir::ExprKind::Bool(*v),
-            ConstValue::Str(v) => hir::ExprKind::Str(v.clone()),
-            ConstValue::Unit => hir::ExprKind::Unit,
-        };
-        hir::Expr {
-            kind,
-            ty: self.ty(),
-            span,
-        }
-    }
-}
 
 /// `a `float`` / `an `int``: the article a type name needs in a sentence.
 pub(crate) fn a_type(name: &str) -> String {
@@ -141,6 +101,8 @@ pub(crate) struct Checker<'a> {
     /// Traits, bounds, derived methods and the protocol tables codegen reads
     /// (DESIGN §3.11).
     pub(crate) traits: crate::traits::Traits,
+    /// The modules of the program and what their imports bind (RFC-0005).
+    pub(crate) modules: crate::modules::Modules,
 }
 
 /// What the checker knows about the function whose body it is checking; it
@@ -216,6 +178,7 @@ impl<'a> Checker<'a> {
             chain_operands: HashMap::new(),
             const_unreached: 0,
             traits: crate::traits::Traits::default(),
+            modules: crate::modules::Modules::default(),
         }
     }
 
@@ -287,7 +250,7 @@ impl<'a> Checker<'a> {
             ast::TypeExprKind::Union(members) => self.resolve_union(members, ty.span),
             ast::TypeExprKind::Named { name, args } => {
                 let args: Vec<TypeId> = args.iter().map(|a| self.resolve_type(a)).collect();
-                self.resolve_named(name, &args, ty.span)
+                self.resolve_named(name.last(), &args, ty.span)
             }
         }
     }
@@ -405,13 +368,13 @@ impl<'a> Checker<'a> {
             }
             // DESIGN §3.9: a type parameter in scope, or a generic class.
             _ if self.type_param(text).is_some() => self.resolve_type_param(name, args, span),
-            _ if self.generics.has_class(text) => self.resolve_generic_class(name, args, span),
-            _ if !args.is_empty() && self.classes.contains_key(text) => {
+            _ if self.has_template(name) => self.resolve_generic_class(name, args, span),
+            _ if !args.is_empty() && self.classes.contains_key(&self.key_of(name)) => {
                 arity_error(self, "no type arguments; it is not generic");
                 TypeId::ERROR
             }
             _ if !args.is_empty() => {
-                if self.poisoned.contains(text) {
+                if self.poisoned.contains(&self.key_of(name)) {
                     return TypeId::ERROR;
                 }
                 self.error(
@@ -420,10 +383,10 @@ impl<'a> Checker<'a> {
                 );
                 TypeId::ERROR
             }
-            _ => match self.classes.get(text) {
+            _ => match self.classes.get(&self.key_of(name)) {
                 Some(entry) => entry.ty,
                 None => {
-                    if self.poisoned.contains(text) {
+                    if self.poisoned.contains(&self.key_of(name)) {
                         return TypeId::ERROR;
                     }
                     if self.trait_as_type(text, span) {

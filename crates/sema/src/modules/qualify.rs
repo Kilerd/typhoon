@@ -1,0 +1,456 @@
+//! Qualified names, `alias.Item` (RFC-0005 §4.3 #4–#5).
+//!
+//! Before the checker runs, every qualified name of a module is looked up and
+//! replaced by a plain name whose text is the item's key, so that the checker
+//! never sees a module alias. A name that cannot be resolved becomes an error
+//! node, or the poisoned [`UNRESOLVED`] name where the tree has no error
+//! node, after one diagnostic; so does every use of a name whose import
+//! failed, which was reported with the import.
+
+use std::collections::HashSet;
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use super::{Binding, ModuleId, UNRESOLVED};
+use crate::check::Checker;
+
+/// The walk over one module's tree.
+pub(crate) struct Qualify<'q, 'a> {
+    checker: &'q mut Checker<'a>,
+    module: ModuleId,
+    /// Module aliases a local of the function being walked was declared
+    /// with; that was reported, and the name reads as the local from then on.
+    shadowed: HashSet<String>,
+}
+
+impl<'q, 'a> Qualify<'q, 'a> {
+    pub(crate) fn new(checker: &'q mut Checker<'a>, module: ModuleId) -> Self {
+        Qualify {
+            checker,
+            module,
+            shadowed: HashSet::new(),
+        }
+    }
+
+    /// Rewrites every qualified name of `module`.
+    pub(crate) fn module(&mut self, module: &mut ast::Module) {
+        for item in &mut module.items {
+            match item {
+                ast::Item::Fn(decl) => self.function(decl),
+                ast::Item::Struct(decl) => {
+                    self.generics(&mut decl.generics);
+                    for field in &mut decl.fields {
+                        self.ty(&mut field.ty);
+                        if let Some(default) = &mut field.default {
+                            self.expr(default);
+                        }
+                    }
+                }
+                ast::Item::Impl(decl) => {
+                    self.generics(&mut decl.generics);
+                    if let Some(name) = &mut decl.trait_name {
+                        self.path(name);
+                    }
+                    self.path(&mut decl.target_name);
+                    for arg in &mut decl.target_args {
+                        self.ty(arg);
+                    }
+                    for method in &mut decl.methods {
+                        self.function(method);
+                    }
+                }
+                ast::Item::Trait(decl) => {
+                    for method in &mut decl.methods {
+                        self.function(&mut method.decl);
+                    }
+                }
+                ast::Item::Const(decl) => {
+                    self.ty(&mut decl.ty);
+                    self.expr(&mut decl.value);
+                }
+            }
+        }
+    }
+
+    /// The module alias or failed import `name` stands for in this module,
+    /// unless a local shadows it.
+    fn alias(&self, name: &ast::Ident) -> Option<&Binding> {
+        if self.shadowed.contains(name.as_str()) {
+            return None;
+        }
+        let binding = self
+            .checker
+            .modules
+            .get(self.module)
+            .bindings
+            .get(name.as_str())?;
+        matches!(binding, Binding::Module { .. } | Binding::Poisoned { .. }).then_some(binding)
+    }
+
+    fn function(&mut self, decl: &mut ast::FnDecl) {
+        self.shadowed.clear();
+        self.generics(&mut decl.generics);
+        for param in &mut decl.params {
+            if !param.is_self {
+                self.declare(&param.name);
+            }
+            if let Some(ty) = &mut param.ty {
+                self.ty(ty);
+            }
+            if let Some(default) = &mut param.default {
+                self.expr(default);
+            }
+        }
+        if let Some(ret) = &mut decl.ret {
+            self.ty(ret);
+        }
+        self.block(&mut decl.body);
+        self.shadowed.clear();
+    }
+
+    fn generics(&mut self, generics: &mut [ast::GenericParam]) {
+        for param in generics {
+            self.declare(&param.name);
+            for bound in &mut param.bounds {
+                self.path(bound);
+            }
+        }
+    }
+
+    /// Reports a local, parameter or type parameter named like a module
+    /// alias of this module (§4.3 #4).
+    fn declare(&mut self, name: &ast::Ident) {
+        let Some(Binding::Module { module, .. }) = self.alias(name) else {
+            return;
+        };
+        let path = self.checker.modules.get(*module).path.clone();
+        let text = name.as_str();
+        self.checker.error(
+            Diagnostic::error(format!(
+                "the name `{text}` already refers to the module `{path}`"
+            ))
+            .with_label(name.span, format!("`{text}` is imported as a module"))
+            .with_help("rename the variable, or import the module under another name with `as`"),
+        );
+        self.shadowed.insert(text.to_string());
+    }
+
+    fn block(&mut self, block: &mut ast::Block) {
+        for stmt in &mut block.stmts {
+            self.stmt(stmt);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &mut ast::Stmt) {
+        match &mut stmt.kind {
+            ast::StmtKind::Expr(expr) | ast::StmtKind::Return(Some(expr)) => self.expr(expr),
+            ast::StmtKind::Assign { target, value } => {
+                self.expr(target);
+                self.expr(value);
+            }
+            ast::StmtKind::Let { pattern, ty, value } => {
+                if let Some(ty) = ty {
+                    self.ty(ty);
+                }
+                if let Some(value) = value {
+                    self.expr(value);
+                }
+                for elem in pattern.elems() {
+                    self.declare(&elem.name);
+                }
+            }
+            ast::StmtKind::If {
+                cond,
+                then,
+                elifs,
+                else_,
+            } => {
+                self.expr(cond);
+                self.block(then);
+                for elif in elifs {
+                    self.expr(&mut elif.cond);
+                    self.block(&mut elif.body);
+                }
+                if let Some(block) = else_ {
+                    self.block(block);
+                }
+            }
+            ast::StmtKind::While { cond, body } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            ast::StmtKind::For {
+                var, iter, body, ..
+            } => {
+                self.expr(iter);
+                self.declare(var);
+                self.block(body);
+            }
+            ast::StmtKind::Return(None) | ast::StmtKind::Break | ast::StmtKind::Continue => {}
+        }
+    }
+
+    fn expr(&mut self, expr: &mut ast::Expr) {
+        if let Some(kind) = self.qualified(expr) {
+            expr.kind = kind;
+            return;
+        }
+        match &mut expr.kind {
+            ast::ExprKind::Name(name) => match self.alias(name) {
+                Some(Binding::Module { .. }) => {
+                    let text = name.as_str();
+                    self.checker.error(
+                        Diagnostic::error(format!("module `{text}` is not a value"))
+                            .with_label(name.span, "a module cannot be used as a value")
+                            .with_help(format!("access an item with `{text}.name`")),
+                    );
+                    expr.kind = ast::ExprKind::Error;
+                }
+                Some(_) => expr.kind = ast::ExprKind::Error,
+                None => {}
+            },
+            ast::ExprKind::Attribute { base, .. } => self.expr(base),
+            ast::ExprKind::Call {
+                callee,
+                type_args,
+                args,
+            } => {
+                self.expr(callee);
+                for ty in type_args.iter_mut().flatten() {
+                    self.ty(ty);
+                }
+                self.args(args);
+            }
+            ast::ExprKind::AssocCall(call) => {
+                self.path(&mut call.target);
+                for ty in &mut call.type_args {
+                    self.ty(ty);
+                }
+                self.args(&mut call.args);
+            }
+            ast::ExprKind::FString(parts) => {
+                for part in parts {
+                    if let ast::FStringPart::Expr { expr, .. } = part {
+                        self.expr(expr);
+                    }
+                }
+            }
+            ast::ExprKind::Index { base, index } => {
+                self.expr(base);
+                self.expr(index);
+            }
+            ast::ExprKind::Slice { base, start, stop } => {
+                self.expr(base);
+                for bound in [start, stop].into_iter().flatten() {
+                    self.expr(bound);
+                }
+            }
+            ast::ExprKind::Unary { expr, .. }
+            | ast::ExprKind::Propagate(expr)
+            | ast::ExprKind::ResultCtor { value: expr, .. }
+            | ast::ExprKind::IsVariant { value: expr, .. } => self.expr(expr),
+            ast::ExprKind::Binary { lhs, rhs, .. } | ast::ExprKind::BoolOp { lhs, rhs, .. } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            ast::ExprKind::Compare { left, tail } => {
+                self.expr(left);
+                for link in tail {
+                    self.expr(&mut link.rhs);
+                }
+            }
+            ast::ExprKind::List(items)
+            | ast::ExprKind::Set(items)
+            | ast::ExprKind::Tuple(items) => {
+                for item in items {
+                    self.expr(item);
+                }
+            }
+            ast::ExprKind::Dict(pairs) => {
+                for (key, value) in pairs {
+                    self.expr(key);
+                    self.expr(value);
+                }
+            }
+            ast::ExprKind::ListComp { elem, clauses }
+            | ast::ExprKind::SetComp { elem, clauses } => {
+                self.clauses(clauses);
+                self.expr(elem);
+            }
+            ast::ExprKind::DictComp {
+                key,
+                value,
+                clauses,
+            } => {
+                self.clauses(clauses);
+                self.expr(key);
+                self.expr(value);
+            }
+            ast::ExprKind::Int(_)
+            | ast::ExprKind::Float(_)
+            | ast::ExprKind::Str(_)
+            | ast::ExprKind::Bool(_)
+            | ast::ExprKind::None
+            | ast::ExprKind::Error => {}
+        }
+    }
+
+    fn args(&mut self, args: &mut [ast::Arg]) {
+        for arg in args {
+            self.expr(&mut arg.value);
+        }
+    }
+
+    fn clauses(&mut self, clauses: &mut [ast::CompClause]) {
+        for clause in clauses {
+            match clause {
+                ast::CompClause::For { var, iter, .. } => {
+                    self.expr(iter);
+                    self.declare(var);
+                }
+                ast::CompClause::If { cond, .. } => self.expr(cond),
+            }
+        }
+    }
+
+    /// What `alias.Item` becomes: the item's key as a plain name, or an
+    /// error node after a diagnostic; `None` for any other expression.
+    fn qualified(&mut self, expr: &ast::Expr) -> Option<ast::ExprKind> {
+        let ast::ExprKind::Attribute { base, attr } = &expr.kind else {
+            return None;
+        };
+        let ast::ExprKind::Name(alias) = &base.kind else {
+            return None;
+        };
+        let key = match self.alias(alias)?.clone() {
+            Binding::Module { module, .. } => self.item(module, attr, expr.span),
+            _ => None,
+        };
+        Some(match key {
+            Some(key) => ast::ExprKind::Name(ast::Ident::new(key, expr.span)),
+            None => ast::ExprKind::Error,
+        })
+    }
+
+    /// The key of the item `name` of `module`, written in this module at
+    /// `at`; `None` after reporting an item that does not exist. A private
+    /// item is reported and still resolved, which keeps its uses quiet.
+    fn item(&mut self, module: ModuleId, name: &ast::Ident, at: Span) -> Option<String> {
+        let info = self.checker.modules.get(module);
+        let Some(item) = info.items.get(name.as_str()).copied() else {
+            self.checker.no_such_item(module, name, name.span);
+            return None;
+        };
+        if !item.is_pub && module != self.module {
+            self.checker.private_item(item, name, module, at);
+        }
+        Some(self.checker.modules.key(module, name.as_str()))
+    }
+
+    fn ty(&mut self, ty: &mut ast::TypeExpr) {
+        match &mut ty.kind {
+            ast::TypeExprKind::Named { name, args } => {
+                for arg in args.iter_mut() {
+                    self.ty(arg);
+                }
+                let resolved = match name.as_ident() {
+                    Some(ident) => self.plain_type(ident),
+                    None => self.resolve(name),
+                };
+                if !resolved {
+                    ty.kind = ast::TypeExprKind::Error;
+                }
+            }
+            ast::TypeExprKind::Union(members) => {
+                for member in members {
+                    self.ty(member);
+                }
+            }
+            ast::TypeExprKind::None | ast::TypeExprKind::Error => {}
+        }
+    }
+
+    /// Whether the plain type name `name` may stand: not a module alias,
+    /// which is reported, nor a failed import.
+    fn plain_type(&mut self, name: &ast::Ident) -> bool {
+        match self.alias(name) {
+            Some(Binding::Module { .. }) => {
+                let text = name.as_str();
+                self.checker.error(
+                    Diagnostic::error(format!("module `{text}` is not a type"))
+                        .with_label(name.span, "a module cannot be used as a type")
+                        .with_help(format!("name a struct of it: `{text}.Name`")),
+                );
+                false
+            }
+            Some(_) => false,
+            None => true,
+        }
+    }
+
+    /// Rewrites a qualified trait bound or `impl` path; an unresolved one
+    /// becomes the poisoned name.
+    fn path(&mut self, path: &mut ast::Path) {
+        if path.as_ident().is_none() && !self.resolve(path) {
+            *path = ast::Ident::new(UNRESOLVED, path.span()).into();
+        }
+    }
+
+    /// Rewrites the qualified `path` into its key, returning `false` after
+    /// reporting a path that names no item.
+    fn resolve(&mut self, path: &mut ast::Path) -> bool {
+        let span = path.span();
+        let [alias, name, rest @ ..] = path.segments.as_slice() else {
+            return true;
+        };
+        let key = match self.alias(alias).cloned() {
+            Some(Binding::Module { module, .. }) => match self.item(module, name, span) {
+                Some(_) if !rest.is_empty() => {
+                    self.not_a_module(path, name);
+                    None
+                }
+                key => key,
+            },
+            Some(_) => Some(UNRESOLVED.to_string()),
+            None => {
+                self.unknown_module(alias);
+                None
+            }
+        };
+        match key {
+            Some(key) => {
+                *path = ast::Ident::new(key, span).into();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Reports `geo.Point.Inner`: a qualified name is exactly `alias.Item`.
+    fn not_a_module(&mut self, path: &ast::Path, item: &ast::Ident) {
+        self.checker.error(
+            Diagnostic::error(format!("cannot find `{path}`"))
+                .with_label(
+                    item.span,
+                    format!("`{}` is an item, not a module", item.as_str()),
+                )
+                .with_note("a qualified name is `module.Item`"),
+        );
+    }
+
+    /// Reports the base of a qualified name that is no module alias.
+    fn unknown_module(&mut self, alias: &ast::Ident) {
+        let text = alias.as_str();
+        let info = self.checker.modules.get(self.module);
+        let known = info.items.contains_key(text) || info.bindings.contains_key(text);
+        let mut diag = Diagnostic::error(format!("cannot find module `{text}`"));
+        diag = if known {
+            diag.with_label(alias.span, format!("`{text}` is not a module"))
+        } else {
+            diag.with_label(alias.span, "not an imported module")
+                .with_help(format!("import it with `import {text}`"))
+        };
+        self.checker.error(diag);
+    }
+}

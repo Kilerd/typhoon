@@ -108,6 +108,7 @@ const TYPHOON_KEYWORDS = new Set([
   "struct",
   "impl",
   "trait",
+  "pub",
   "let",
   "mut",
   "const",

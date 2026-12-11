@@ -535,7 +535,7 @@ fn result_side(te: &ast::TypeExpr, variant: ast::Variant) -> Option<&ast::TypeEx
     let ast::TypeExprKind::Named { name, args } = &te.kind else {
         return None;
     };
-    match (name.as_str(), args.as_slice(), variant) {
+    match (name.last().as_str(), args.as_slice(), variant) {
         ("Result", [ok, _], ast::Variant::Ok) => Some(ok),
         ("Result", [_, err], ast::Variant::Err) => Some(err),
         _ => None,

@@ -45,6 +45,26 @@ mod rt;
 pub use emit::START_EXPORT;
 
 use typhoon_diag::{Diagnostics, SourceMap, render};
+use typhoon_sema::hir;
+
+/// Lowers a checked program to a binary wasm module, one module whatever
+/// number of source modules the program has (RFC-0005 §4.6 #4), and
+/// validates it.
+///
+/// # Errors
+///
+/// A single `internal error` string if the emitted module fails validation,
+/// which is always a bug in this crate.
+pub fn emit_program(program: &hir::Program) -> Result<Vec<u8>, String> {
+    let wasm = emit::emit_module(program);
+    match validate(&wasm) {
+        Ok(()) => Ok(wasm),
+        Err(message) => Err(format!(
+            "internal error: the generated wasm module is invalid: {message}\n\
+             note: this is a bug in typhoon-codegen-wasm, please report it"
+        )),
+    }
+}
 
 /// Compiles one Typhoon source file to a binary wasm module.
 ///
@@ -70,16 +90,7 @@ pub fn compile_to_wasm(file_name: &str, source: &str) -> Result<Vec<u8>, Vec<Str
     };
 
     match program {
-        Some(program) if !diags.has_errors() => {
-            let wasm = emit::emit_module(&program);
-            match validate(&wasm) {
-                Ok(()) => Ok(wasm),
-                Err(message) => Err(vec![format!(
-                    "internal error: the generated wasm module is invalid: {message}\n\
-                     note: this is a bug in typhoon-codegen-wasm, please report it"
-                )]),
-            }
-        }
+        Some(program) if !diags.has_errors() => emit_program(&program).map_err(|e| vec![e]),
         _ => Err(render_all(&diags, &sources)),
     }
 }
@@ -107,35 +118,4 @@ fn render_all(diags: &Diagnostics, sources: &SourceMap) -> Vec<String> {
         return vec!["internal error: compilation failed without a diagnostic".to_string()];
     }
     rendered
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hello_world_compiles_and_validates() {
-        let wasm = compile_to_wasm("hello.ty", "fn main() {\n    print(\"hi\")\n}\n").unwrap();
-        assert_eq!(&wasm[..4], b"\0asm");
-        validate(&wasm).unwrap();
-    }
-
-    #[test]
-    fn a_type_error_is_rendered() {
-        let errors =
-            compile_to_wasm("bad.ty", "fn main() {\n    let x = 1 + 1.0\n}\n").unwrap_err();
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("mismatched types"), "{}", errors[0]);
-        assert!(errors[0].contains("bad.ty:2"), "{}", errors[0]);
-    }
-
-    #[test]
-    fn a_syntax_error_stops_before_sema() {
-        let errors = compile_to_wasm("bad.ty", "def main() {}\n").unwrap_err();
-        assert!(!errors.is_empty());
-        assert!(
-            errors.iter().all(|e| !e.contains("cannot find")),
-            "{errors:?}"
-        );
-    }
 }

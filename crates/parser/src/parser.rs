@@ -565,6 +565,9 @@ impl<'a> Parser<'a> {
                 | TokenKind::Const
                 | TokenKind::Let
                 | TokenKind::At
+                | TokenKind::Pub
+                | TokenKind::Import
+                | TokenKind::From
                     if depth <= 0 && self.at_line_start() =>
                 {
                     return;

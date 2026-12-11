@@ -20,5 +20,6 @@ wasmparser = "0.258"
 
 [dev-dependencies]
 insta = "1.48.0"
+typhoon-loader = { path = "../loader" }
 wasmprinter = "0.258"
 wasmtime = "48"

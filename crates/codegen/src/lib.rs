@@ -4,10 +4,11 @@
 //! (LLVM 18+ syntax, opaque `ptr`) and hands it to the system `clang` for
 //! optimisation and linking. There is no `llvm-sys` / `inkwell` dependency.
 //!
-//! The crate owns the last two steps of the pipeline and nothing else: it runs
-//! [`typhoon_parser::parse_module`] and [`typhoon_sema::check_module`], then
-//! lowers the resulting typed IR. It never looks at the AST itself
-//! (DESIGN §6.1).
+//! The crate owns the last step of the pipeline and nothing else:
+//! [`emit_program`] lowers a checked [`hir::Program`], one file or a whole
+//! multi-module program (RFC-0005 §4.6 #4), and [`compile_to_llvm_ir`] runs
+//! [`typhoon_parser::parse_module`] and [`typhoon_sema::check_module`] on one
+//! file first. It never looks at the AST itself (DESIGN §6.1).
 //!
 //! ```
 //! let ir = typhoon_codegen::compile_to_llvm_ir(
@@ -34,6 +35,13 @@
 mod emit;
 
 use typhoon_diag::{Diagnostics, SourceMap, render};
+use typhoon_sema::hir;
+
+/// Lowers a checked program to textual LLVM IR: one module, whatever number
+/// of source modules the program has, every symbol taken from the HIR.
+pub fn emit_program(program: &hir::Program) -> String {
+    emit::emit_module(program)
+}
 
 /// Compiles one Typhoon source file to textual LLVM IR.
 ///
@@ -58,7 +66,7 @@ pub fn compile_to_llvm_ir(file_name: &str, source: &str) -> Result<String, Vec<S
     };
 
     match program {
-        Some(program) if !diags.has_errors() => Ok(emit::emit_module(&program)),
+        Some(program) if !diags.has_errors() => Ok(emit_program(&program)),
         _ => Err(render_all(&diags, &sources)),
     }
 }
@@ -74,33 +82,4 @@ fn render_all(diags: &Diagnostics, sources: &SourceMap) -> Vec<String> {
         return vec!["internal error: compilation failed without a diagnostic".to_string()];
     }
     rendered
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hello_world_compiles() {
-        let ir = compile_to_llvm_ir("hello.ty", "fn main() {\n    print(\"hi\")\n}\n").unwrap();
-        assert!(ir.contains("define internal void @ty_user_main()"), "{ir}");
-        assert!(ir.contains("@ty_print_str"), "{ir}");
-        assert!(ir.contains("call void @ty_rt_init()"), "{ir}");
-    }
-
-    #[test]
-    fn a_type_error_is_rendered() {
-        let errors =
-            compile_to_llvm_ir("bad.ty", "fn main() {\n    let x = 1 + 1.0\n}\n").unwrap_err();
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("mismatched types"), "{}", errors[0]);
-        assert!(errors[0].contains("bad.ty:2"), "{}", errors[0]);
-    }
-
-    #[test]
-    fn a_syntax_error_stops_before_sema() {
-        let errors = compile_to_llvm_ir("bad.ty", "def main() {}\n").unwrap_err();
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].contains("def"), "{}", errors[0]);
-    }
 }

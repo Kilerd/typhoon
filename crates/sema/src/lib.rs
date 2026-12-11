@@ -61,6 +61,7 @@ mod dunder;
 mod exprs;
 mod generics;
 pub mod hir;
+mod modules;
 mod must_use;
 mod narrow;
 mod optional;
@@ -68,6 +69,7 @@ mod protocols;
 mod result;
 mod result_api;
 mod structs;
+mod symbols;
 mod traits;
 pub mod types;
 
@@ -76,10 +78,13 @@ use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 
 use crate::bindings::Binding;
 use crate::check::{Checker, ConstEntry, ConstValue, FnSig, FnState, ParamSig, StructEntry};
+use crate::modules::{ImportMode, ModuleId, Modules, Qualify, UNRESOLVED};
 use crate::structs::StructDef;
-use crate::types::{FieldInfo, StructId, Type, TypeId};
+use crate::types::{FieldInfo, StructId, StructPath, Type, TypeId};
 
 pub use dump::dump_program;
+pub use symbols::mangle;
+pub(crate) use symbols::method_symbol;
 
 /// Type-checks a parsed module and lowers it to the typed IR.
 ///
@@ -87,15 +92,71 @@ pub use dump::dump_program;
 /// diagnostics describing them have been pushed into `diags`. `file` must be
 /// the [`FileId`] the module was parsed from, so that synthesized diagnostics
 /// point at the right file.
+///
+/// The module is checked on its own: an `import` in it reports that no
+/// module is loaded (RFC-0005 §4.6 #2).
 pub fn check_module(
     module: &ast::Module,
     file: FileId,
     diags: &mut Diagnostics,
 ) -> Option<hir::Program> {
+    let parsed = ast::ParsedModule {
+        path: "main".to_string(),
+        is_entry: true,
+        file,
+        module: module.clone(),
+        submodules: Vec::new(),
+    };
+    check_modules(&[parsed], ImportMode::SingleFile, diags)
+}
+
+/// Type-checks a whole program, the modules the loader produced in load
+/// order (dependencies first, the entry module last), and lowers it to one
+/// typed IR (RFC-0005 §4.6 #2).
+///
+/// Returns `None` when the program contains errors, as [`check_module`]
+/// does. Items of the entry module keep their bare symbols; those of a
+/// module `a.b` are qualified as `a$b$Name` (RFC-0005 §4.6 #3).
+pub fn check_program(
+    modules: &[ast::ParsedModule],
+    diags: &mut Diagnostics,
+) -> Option<hir::Program> {
+    check_modules(modules, ImportMode::Program, diags)
+}
+
+fn check_modules(
+    modules: &[ast::ParsedModule],
+    mode: ImportMode,
+    diags: &mut Diagnostics,
+) -> Option<hir::Program> {
     let errors_before = diags.iter().filter(|d| d.is_error()).count();
     let mut checker = Checker::new(diags);
-    // Diagnostics about the module as a whole point at the start of the file.
-    let whole_file = Span::new(file, 0, 0);
+    checker.modules = Modules::new(modules);
+    checker.poisoned.insert(UNRESOLVED.to_string());
+    // What every import binds, then every qualified name rewritten into the
+    // key of its item (RFC-0005 §4.3); the checker sees the items of all
+    // modules as one list, in load order.
+    checker.bind_imports(modules, mode);
+    let entry = checker.modules.entry();
+    let mut all = Vec::new();
+    for (index, parsed) in modules.iter().enumerate() {
+        let module = ModuleId(index as u32);
+        let mut tree = parsed.module.clone();
+        checker.display_module(module);
+        Qualify::new(&mut checker, module).module(&mut tree);
+        checker.check_interfaces(module, &tree.items);
+        all.extend(tree.items);
+    }
+    let entry_file = modules.get(entry.0 as usize).map_or(FileId(0), |m| m.file);
+    let module = ast::Module {
+        imports: Vec::new(),
+        items: all,
+        span: Span::new(entry_file, 0, 0),
+    };
+    let module = &module;
+    // Diagnostics about the program as a whole point at the start of the
+    // entry file.
+    let whole_file = Span::new(entry_file, 0, 0);
 
     // Trait names first, so that `impl Trait for S` and `@derive(...)`
     // resolve; then every struct gathers its `impl` blocks (RFC-0001).
@@ -122,13 +183,16 @@ pub fn check_module(
     // Every struct used as a dict key or a set element gets the probe
     // function codegen calls (DESIGN §3.11); building it may instantiate a
     // derived `__hash__` / `__eq__` / `__repr__` in turn.
+    checker.modules.exempt = true;
     checker.register_class_keys(whole_file);
+    checker.modules.exempt = false;
     checker.check_instances(&mut functions);
     let main = checker.check_entry_point(&fn_decls, whole_file);
     // The `Repr` of the error type of a `main` returning `Result` may be a
     // derived method still to build.
     checker.check_instances(&mut functions);
 
+    checker.types.set_display_module("");
     let types = checker.types.clone();
     let protocols = checker.protocols();
     let errors_after = diags.iter().filter(|d| d.is_error()).count();
@@ -204,7 +268,8 @@ impl<'a> Checker<'a> {
         if !def.decl.generics.is_empty() {
             return;
         }
-        let Some(class) = self.classes.get(def.decl.name.as_str()).map(|c| c.id) else {
+        let key = self.decl_key(&def.decl.name);
+        let Some(class) = self.classes.get(&key).map(|c| c.id) else {
             return;
         };
         for method in &def.methods {
@@ -223,13 +288,19 @@ impl<'a> Checker<'a> {
         }
         // A repeated struct name is reported too: `duplicate_name` knows the
         // structs registered so far.
-        if self.duplicate_name(decl.name.as_str(), decl.name.span) {
-            self.poisoned.insert(decl.name.name.clone());
+        let key = self.decl_key(&decl.name);
+        if self.duplicate_name(&key, decl.name.span) {
+            self.poisoned.insert(key);
             return;
         }
-        let (id, ty) = self.types.declare_class(decl.name.as_str());
+        let module = self.modules.path_of_key(&key).to_string();
+        let (id, ty) = self.types.declare_struct(StructPath {
+            module,
+            base: decl.name.name.clone(),
+            args: Vec::new(),
+        });
         self.classes.insert(
-            decl.name.name.clone(),
+            key,
             StructEntry {
                 id,
                 ty,
@@ -241,9 +312,11 @@ impl<'a> Checker<'a> {
 
     /// Resolves the field types and constant defaults of a struct (DESIGN §3.8).
     fn collect_struct_fields(&mut self, decl: &ast::StructDecl) {
-        let Some(id) = self.classes.get(decl.name.as_str()).map(|c| c.id) else {
+        let key = self.decl_key(&decl.name);
+        let Some(id) = self.classes.get(&key).map(|c| c.id) else {
             return;
         };
+        self.display_from(decl.name.span);
         let mut fields: Vec<FieldInfo> = Vec::with_capacity(decl.fields.len());
         let mut defaults: Vec<Option<ConstValue>> = Vec::with_capacity(decl.fields.len());
         for field in &decl.fields {
@@ -289,15 +362,17 @@ impl<'a> Checker<'a> {
             defaults.push(default);
         }
         self.types.set_fields(id, fields);
-        if let Some(entry) = self.classes.get_mut(decl.name.as_str()) {
+        if let Some(entry) = self.classes.get_mut(&key) {
             entry.defaults = defaults;
         }
     }
 
     fn collect_const(&mut self, decl: &ast::ConstDecl) {
+        let key = self.decl_key(&decl.name);
+        self.display_from(decl.name.span);
         let declared = self.resolve_type(&decl.ty);
         let Some(value) = self.eval_const(&decl.value) else {
-            self.poisoned.insert(decl.name.name.clone());
+            self.poisoned.insert(key);
             return;
         };
         if declared != TypeId::ERROR
@@ -305,18 +380,18 @@ impl<'a> Checker<'a> {
             && value.ty() != declared
         {
             self.mismatch(decl.value.span, declared, value.ty());
-            self.poisoned.insert(decl.name.name.clone());
+            self.poisoned.insert(key);
             return;
         }
         if declared == TypeId::ERROR {
-            self.poisoned.insert(decl.name.name.clone());
+            self.poisoned.insert(key);
             return;
         }
-        if self.duplicate_name(decl.name.as_str(), decl.name.span) {
+        if self.duplicate_name(&key, decl.name.span) {
             return;
         }
         self.consts.insert(
-            decl.name.name.clone(),
+            key,
             ConstEntry {
                 value,
                 span: decl.name.span,
@@ -335,6 +410,8 @@ impl<'a> Checker<'a> {
             self.reject_generic_method(decl);
             return false;
         }
+        self.display_from(decl.name.span);
+        let key = self.decl_key(&decl.name);
         let (qualified, symbol) = match class {
             Some(class) => {
                 // `lower_structs` reported every repeated name already.
@@ -349,11 +426,12 @@ impl<'a> Checker<'a> {
                     );
                     return false;
                 }
-                let class_name = self.types.class(class).name.clone();
+                let class_name = self.types.qualified_struct_name(class);
+                let class_symbol = self.types.struct_symbol(class);
                 self.methods.insert((class, decl.name.name.clone()), id);
                 (
                     format!("{class_name}.{}", decl.name.as_str()),
-                    crate::generics::symbol_safe(&method_symbol(&class_name, decl.name.as_str())),
+                    symbols::symbol_safe(&method_symbol(&class_symbol, decl.name.as_str())),
                 )
             }
             None => {
@@ -361,11 +439,11 @@ impl<'a> Checker<'a> {
                     self.self_outside_impl(decl);
                     return false;
                 }
-                if self.duplicate_name(decl.name.as_str(), decl.name.span) {
+                if self.duplicate_name(&key, decl.name.span) {
                     return false;
                 }
-                self.poisoned.remove(decl.name.as_str());
-                (decl.name.name.clone(), mangle(decl.name.as_str()))
+                self.poisoned.remove(&key);
+                (key.clone(), mangle(&symbols::symbol_of_key(&key)))
             }
         };
 
@@ -448,7 +526,7 @@ impl<'a> Checker<'a> {
             has_receiver: decl.is_method(),
         });
         if class.is_none() {
-            self.fn_index.insert(decl.name.name.clone(), id);
+            self.fn_index.insert(key, id);
         }
         true
     }
@@ -471,10 +549,16 @@ impl<'a> Checker<'a> {
             .or_else(|| self.consts.get(name).map(|c| c.span))
             .or_else(|| self.classes.get(name).map(|c| c.name_span))
             .or_else(|| self.generics.name_span(name))
-            .or_else(|| self.trait_name_span(name));
+            .or_else(|| self.trait_name_span(name))
+            // A builtin trait is named bare in every module.
+            .or_else(|| {
+                self.trait_name_span(modules::bare(name))
+                    .filter(|s| s.is_dummy())
+            });
         match previous {
             // A builtin trait has no definition to point at (DESIGN §3.11).
             Some(previous) if previous.is_dummy() => {
+                let name = modules::display_key(name, self.modules.path_of_key(name));
                 self.error(
                     Diagnostic::error(format!("`{name}` is the name of a builtin trait"))
                         .with_label(span, "pick another name")
@@ -483,6 +567,7 @@ impl<'a> Checker<'a> {
                 true
             }
             Some(previous) => {
+                let name = modules::display_key(name, self.modules.path_of_key(name));
                 self.error(
                     Diagnostic::error(format!("the name `{name}` is defined multiple times"))
                         .with_label(span, format!("`{name}` redefined here"))
@@ -496,15 +581,18 @@ impl<'a> Checker<'a> {
 
     /// Second pass: check one function body.
     fn check_function(&mut self, decl: &ast::FnDecl, id: hir::FuncId) -> hir::Function {
+        self.display_from(decl.span);
         let sig = &self.sigs[id.index()];
-        self.fn_state = FnState::new(sig.name.clone(), sig.ret);
+        let own = self.modules.qualifier(self.module_of(decl.span));
+        let shown = modules::strip_qualifier(&sig.name, own);
+        self.fn_state = FnState::new(shown, sig.ret);
         self.fn_state.ret_span = decl.ret.as_ref().map(|ty| ty.span);
         self.fn_state.is_main = self.fn_index.get("main") == Some(&id);
         // A copy of a trait default that failed its own check would only
         // repeat those diagnostics (DESIGN §3.11).
         if self.is_poisoned_default(decl) {
             return hir::Function {
-                name: self.fn_state.fn_name.clone(),
+                name: self.sigs[id.index()].name.clone(),
                 symbol: self.sigs[id.index()].symbol.clone(),
                 params: Vec::new(),
                 ret: self.fn_state.ret_ty,
@@ -557,7 +645,7 @@ impl<'a> Checker<'a> {
         }
 
         hir::Function {
-            name: self.fn_state.fn_name.clone(),
+            name: self.sigs[id.index()].name.clone(),
             symbol: self.sigs[id.index()].symbol.clone(),
             params: param_ids,
             ret: self.fn_state.ret_ty,
@@ -594,21 +682,4 @@ impl<'a> Checker<'a> {
         }
         Some(id)
     }
-}
-
-/// The symbol of the method or associated function `method` of the struct
-/// `class` before escaping: `ty_method_<struct>.<method>`. Its own prefix
-/// keeps it apart from every free function (`ty_user_<name>`), and a `.` —
-/// which no identifier contains — separates the struct from the method, so
-/// that `A.b__c` and `A__b.c` stay distinct; [`generics::symbol_safe`]
-/// escapes the punctuation of a generic struct instance's name
-/// (`Stack<int>`).
-pub(crate) fn method_symbol(class: &str, method: &str) -> String {
-    format!("ty_method_{class}.{method}")
-}
-
-/// Mangles a user function name into its symbol (`ty_user_<name>`), so that no
-/// user function can collide with a C symbol such as `main` or `write`.
-pub fn mangle(name: &str) -> String {
-    format!("ty_user_{name}")
 }

@@ -12,7 +12,50 @@
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use crate::check::{Checker, ConstValue};
+use crate::check::Checker;
+use crate::hir;
+use crate::types::TypeId;
+
+/// A compile-time constant value: what a top-level constant or a default
+/// parameter evaluates to (DESIGN §3.2, §3.3).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ConstValue {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    /// The literal `None`. Only useful as the default of a `C | None` field or
+    /// parameter, where [`Checker::coerce`] turns it into a null reference.
+    Unit,
+}
+
+impl ConstValue {
+    pub(crate) fn ty(&self) -> TypeId {
+        match self {
+            ConstValue::Int(_) => TypeId::INT,
+            ConstValue::Float(_) => TypeId::FLOAT,
+            ConstValue::Bool(_) => TypeId::BOOL,
+            ConstValue::Str(_) => TypeId::STR,
+            ConstValue::Unit => TypeId::UNIT,
+        }
+    }
+
+    /// The literal HIR expression this constant is folded into at every use.
+    pub(crate) fn to_expr(&self, span: Span) -> hir::Expr {
+        let kind = match self {
+            ConstValue::Int(v) => hir::ExprKind::Int(*v),
+            ConstValue::Float(v) => hir::ExprKind::Float(*v),
+            ConstValue::Bool(v) => hir::ExprKind::Bool(*v),
+            ConstValue::Str(v) => hir::ExprKind::Str(v.clone()),
+            ConstValue::Unit => hir::ExprKind::Unit,
+        };
+        hir::Expr {
+            kind,
+            ty: self.ty(),
+            span,
+        }
+    }
+}
 
 impl Checker<'_> {
     /// Evaluates `expr` as a constant, reporting why it is not one.
@@ -27,7 +70,7 @@ impl Checker<'_> {
             ast::ExprKind::Float(v) => Some(ConstValue::Float(*v)),
             ast::ExprKind::Bool(v) => Some(ConstValue::Bool(*v)),
             ast::ExprKind::Str(v) => Some(ConstValue::Str(v.clone())),
-            ast::ExprKind::Name(name) => match self.consts.get(name.as_str()) {
+            ast::ExprKind::Name(name) => match self.consts.get(&self.key_of(name)) {
                 Some(entry) => Some(entry.value.clone()),
                 None => {
                     self.not_constant(expr.span, "only constants declared earlier may be used");
@@ -321,37 +364,5 @@ pub(crate) fn int_pow(mut base: i64, mut exp: i64) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn floor_division_matches_python() {
-        assert_eq!(floor_div(7, 2), 3);
-        assert_eq!(floor_div(-7, 2), -4);
-        assert_eq!(floor_div(7, -2), -4);
-        assert_eq!(floor_div(-7, -2), 3);
-        assert_eq!(floor_div(6, 3), 2);
-        assert_eq!(floor_div(-6, 3), -2);
-        assert_eq!(floor_div(i64::MIN, -1), i64::MIN);
-    }
-
-    #[test]
-    fn floor_modulo_matches_python() {
-        assert_eq!(floor_mod(7, 2), 1);
-        assert_eq!(floor_mod(-7, 2), 1);
-        assert_eq!(floor_mod(7, -2), -1);
-        assert_eq!(floor_mod(-7, -2), -1);
-        assert_eq!(floor_mod(6, 3), 0);
-        assert_eq!(floor_mod(i64::MIN, -1), 0);
-    }
-
-    #[test]
-    fn integer_power_wraps() {
-        assert_eq!(int_pow(2, 10), 1024);
-        assert_eq!(int_pow(3, 0), 1);
-        assert_eq!(int_pow(-2, 3), -8);
-        assert_eq!(int_pow(0, 0), 1);
-        assert_eq!(int_pow(2, 63), i64::MIN);
-        assert_eq!(int_pow(10, 19), 10i64.wrapping_pow(19));
-    }
-}
+#[path = "consts_tests.rs"]
+mod tests;

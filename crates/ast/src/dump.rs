@@ -98,6 +98,17 @@ impl Dumper {
     fn module(&mut self, module: &Module) {
         self.line("", "Module", module.span);
         self.nested(|d| {
+            for import in &module.imports {
+                let alias = match &import.alias {
+                    Some(alias) => format!(" as `{}`", alias.name),
+                    None => String::new(),
+                };
+                d.line(
+                    "",
+                    &format!("ImportDecl `{}`{alias}", import.path),
+                    import.span,
+                );
+            }
             for item in &module.items {
                 d.item(item);
             }
@@ -119,14 +130,15 @@ impl Dumper {
             self.line("generic", &format!("`{}`", g.name.name), g.span);
             self.nested(|d| {
                 for bound in &g.bounds {
-                    d.line("bound", &format!("`{}`", bound.name), bound.span);
+                    d.line("bound", &format!("`{bound}`"), bound.span());
                 }
             });
         }
     }
 
     fn trait_decl(&mut self, decl: &TraitDecl) {
-        self.line("", &format!("TraitDecl `{}`", decl.name.name), decl.span);
+        let header = format!("{}TraitDecl `{}`", vis(decl.is_pub), decl.name.name);
+        self.line("", &header, decl.span);
         self.nested(|d| {
             for m in &decl.methods {
                 let label = if m.has_body { "default" } else { "required" };
@@ -136,7 +148,8 @@ impl Dumper {
     }
 
     fn fn_decl(&mut self, label: &str, decl: &FnDecl) {
-        self.line(label, &format!("FnDecl `{}`", decl.name.name), decl.span);
+        let header = format!("{}FnDecl `{}`", vis(decl.is_pub), decl.name.name);
+        self.line(label, &header, decl.span);
         self.nested(|d| {
             d.generic_params(&decl.generics);
             for p in &decl.params {
@@ -164,7 +177,8 @@ impl Dumper {
     }
 
     fn struct_decl(&mut self, decl: &StructDecl) {
-        self.line("", &format!("StructDecl `{}`", decl.name.name), decl.span);
+        let header = format!("{}StructDecl `{}`", vis(decl.is_pub), decl.name.name);
+        self.line("", &header, decl.span);
         self.nested(|d| {
             for t in &decl.derives {
                 d.line("derive", &format!("`{}`", t.name), t.span);
@@ -184,8 +198,8 @@ impl Dumper {
 
     fn impl_decl(&mut self, decl: &ImplDecl) {
         let header = match &decl.trait_name {
-            Some(t) => format!("ImplDecl `{}` for `{}`", t.name, decl.target_name.name),
-            None => format!("ImplDecl `{}`", decl.target_name.name),
+            Some(t) => format!("ImplDecl `{t}` for `{}`", decl.target_name),
+            None => format!("ImplDecl `{}`", decl.target_name),
         };
         self.line("", &header, decl.span);
         self.nested(|d| {
@@ -200,7 +214,8 @@ impl Dumper {
     }
 
     fn const_decl(&mut self, decl: &ConstDecl) {
-        self.line("", &format!("ConstDecl `{}`", decl.name.name), decl.span);
+        let header = format!("{}ConstDecl `{}`", vis(decl.is_pub), decl.name.name);
+        self.line("", &header, decl.span);
         self.nested(|d| {
             d.ty("type", &decl.ty);
             d.expr("value", &decl.value);
@@ -514,7 +529,7 @@ impl Dumper {
 
     /// `Name<T, ...>.f(args)`.
     fn assoc_call(&mut self, label: &str, call: &AssocCall, span: Span) {
-        let header = format!("AssocCall `{}`.`{}`", call.target.name, call.method.name);
+        let header = format!("AssocCall `{}`.`{}`", call.target, call.method.name);
         self.line(label, &header, span);
         self.nested(|d| {
             for ty in &call.type_args {
@@ -554,7 +569,7 @@ impl Dumper {
     fn ty(&mut self, label: &str, ty: &TypeExpr) {
         match &ty.kind {
             TypeExprKind::Named { name, args } => {
-                self.line(label, &format!("Named `{}`", name.name), ty.span);
+                self.line(label, &format!("Named `{name}`"), ty.span);
                 self.nested(|d| {
                     for arg in args {
                         d.ty("arg", arg);
@@ -595,4 +610,10 @@ impl std::fmt::Display for Module {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&dump(self))
     }
+}
+
+/// `pub ` for a public declaration; nothing otherwise, so that the dump of
+/// a program without `pub` stays as it was (RFC-0005).
+fn vis(is_pub: bool) -> &'static str {
+    if is_pub { "pub " } else { "" }
 }

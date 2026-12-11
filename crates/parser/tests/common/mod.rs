@@ -165,7 +165,7 @@ pub fn sexpr(e: &Expr) -> String {
                 args,
             } = &**call;
             let list: Vec<String> = type_args.iter().map(stype).collect();
-            let mut out = format!("(assoc {}<{}>.{}", target.name, list.join(","), method.name);
+            let mut out = format!("(assoc {}<{}>.{}", target, list.join(","), method.name);
             for arg in args {
                 match &arg.name {
                     Some(name) => out.push_str(&format!(" {}={}", name.name, sexpr(&arg.value))),
@@ -241,10 +241,10 @@ pub fn stype(t: &TypeExpr) -> String {
     match &t.kind {
         TypeExprKind::Named { name, args } => {
             if args.is_empty() {
-                name.name.clone()
+                name.to_string()
             } else {
                 let list: Vec<String> = args.iter().map(stype).collect();
-                format!("{}<{}>", name.name, list.join(","))
+                format!("{}<{}>", name, list.join(","))
             }
         }
         TypeExprKind::Union(members) => {
