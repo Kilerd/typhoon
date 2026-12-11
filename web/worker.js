@@ -12,10 +12,11 @@
 //   out  { type: "stdout" | "stderr", text: string }   zero or more, in order
 //   out  { type: "exit", code, ms, note?, error? }     exactly one, last
 //
-// `note` names an abnormal exit ("panic" or "trap"); `error` is set instead
-// when the program never got to run at all.
+// `note` names an abnormal exit ("error" for an `Err` returned from `main`,
+// "panic" or "trap"); `error` is set instead when the program never got to
+// run at all.
 
-import { PANIC_EXIT_CODE, runTyphoon } from "./pkg/loader.js";
+import { MAIN_ERROR_EXIT_CODE, PANIC_EXIT_CODE, runTyphoon } from "./pkg/loader.js";
 
 /** Flush the buffer once it holds this many characters. */
 const FLUSH_CHARS = 8192;
@@ -105,6 +106,8 @@ self.onmessage = async (event) => {
     note = "trap";
   } else if (result.exitCode === PANIC_EXIT_CODE) {
     note = "panic";
+  } else if (result.exitCode === MAIN_ERROR_EXIT_CODE) {
+    note = "error";
   }
   self.postMessage({
     type: "exit",

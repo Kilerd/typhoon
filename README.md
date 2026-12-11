@@ -59,13 +59,13 @@ tracked by milestone; each one has a measurable exit criterion
 | **M1** Numeric core | lexer/parser, `fn`, `int`/`float`/`bool`, operators, `if`/`while`/`for range`, recursion, `print`, type checking | fib / nbody / mandelbrot / spectral-norm ≤ 1.0x Go | **Done** — `fib` 0.82x, `nbody` 0.68x, `mandelbrot` 0.99x and `spectral-norm` 0.81x all meet the target. `loops` sits at 1.04x and is accepted as an LLVM-vs-`gc` codegen gap rather than a defect: `clang -O2` on the identical C loop is no faster than the emitted IR |
 | **M2** Data | `struct` / `impl` (`class` before RFC-0001), `str`, `list<T>`, `tuple`, `for-in`, Boehm GC in anger | binary-trees ≤ 2.0x, fannkuch ≤ 1.0x | **Done** — `binary_trees` 1.06x (target ≤ 2.0x) and `fannkuch` 0.99x. Includes an early slice of M3's `T \| None`: a struct reference may be written `C \| None` and is narrowed by `is None` |
 | **M3** Generics & inference | Monomorphised generics, `dict`/`set`, comprehensions, `T \| None`, comparison chains, nominal traits and operator overloading | k-nucleotide ≤ 1.5x | **Done** — `k_nucleotide` 0.91x–1.07x across runs, with output byte-identical to Go's |
-| M4 Errors & modules | `try`/`except`/`raise`, `import`, C FFI | fasta / k-nucleotide ≤ 1.0x | Not started |
+| M4 Errors & modules | `Result<T, E>` + `?` ([RFC-0004](docs/rfcs/0004-error-handling.md)), `import`, C FFI | fasta / k-nucleotide ≤ 1.0x | In progress — error handling is done; `import` and C FFI are not started |
 | M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter | binary-trees ≤ 1.0x | Not started |
 | M6 Concurrency | Model undecided | TBD | Not started |
 
 The whole pipeline is in place for the M3 language subset: `lexer` → `parser`
-→ `sema` (name resolution, type checking, definite assignment, `is None`
-narrowing) → `codegen` (textual LLVM IR) → `clang -O2` → native binary. On top
+→ `sema` (name resolution, type checking, definite assignment, `is None` /
+`is Ok` / `is Err` narrowing) → `codegen` (textual LLVM IR) → `clang -O2` → native binary. On top
 of M1's numeric core — `int`, `float`, `bool`, functions with default and
 keyword arguments, top-level `const` constants, `if`/`while`/`for range`, recursion,
 f-strings — M2 adds:
@@ -108,6 +108,37 @@ M3 adds:
 * **Comprehensions** for lists, dicts and sets, **comparison chains**
   (`a < b < c`), `sorted`, and **string slicing** (`s[a:b]`, by code point).
 
+Error handling ([RFC-0004](docs/rfcs/0004-error-handling.md)) is in place
+ahead of M4:
+
+* **`Result<T, E>`** with `Ok(x)` / `Err(e)`, postfix **`?`** to return an
+  `Err` early (or a `None`, in a function returning `U | None`), and
+  **`is Ok` / `is Err`** narrowing, under which `r` reads as its payload. A
+  `Result` is a by-value aggregate, `?` exits through the ordinary return
+  path on both backends, and discarding a `Result` is a compile error.
+* `is_ok` / `is_err` / `unwrap` / `expect` / `unwrap_or` / `unwrap_err`,
+  `int.parse` / `float.parse`, and `panic(msg)` for bugs, which stays
+  uncatchable (exit code 101).
+* `fn main() -> Result<None, E>` reports an `Err` as `error: <repr(e)>` on
+  stderr and exits with code 1.
+
+```typhoon
+fn port(raw: str) -> Result<int, str> {
+    let n = int.parse(raw)?
+    if n < 1 or n > 65535 {
+        return Err("port out of range")
+    }
+    return Ok(n)
+}
+
+fn main() -> Result<None, str> {
+    print(port("8080"), port("x"))    # Ok(8080) Err("invalid digit")
+    let p = port("443")?
+    print(p + 1)
+    return Ok(None)
+}
+```
+
 Local variables are declared explicitly
 ([RFC-0003](docs/rfcs/0003-explicit-variable-bindings.md)): `let x = v` is
 immutable and `let mut x = v` may be assigned again, every `{ ... }` block is
@@ -123,8 +154,9 @@ access and the `str` header reads. The runtime only handles the slow paths
 TBAA metadata so LLVM can keep a list's length and data pointer in registers
 across a loop that stores into its elements.
 
-Everything else (`import`, `try` / `except`, `match`, trait objects,
-`s[i]`) is rejected at compile time with a diagnostic.
+Everything else (`import`, `match`, trait objects, `s[i]`) is rejected at
+compile time with a diagnostic; `try` / `except` / `finally` / `raise` stay
+reserved and point at `Result` and `?`.
 
 ## Building
 
@@ -195,7 +227,8 @@ comments (`docs/DESIGN.md` §7.1). Each file becomes its own named test case.
 A running case may also declare `# exit: <code>` (the expected exit status,
 `0` when absent) and `# stderr: <substring>`, which is how runtime panics are
 tested: `tests/run/panic_div_zero.ty` expects exit 101 and
-`panic: integer division by zero`.
+`panic: integer division by zero`, and `tests/run/result_main_err.ty` expects
+exit 1 and `error: "invalid digit"` from a `main` that returned an `Err`.
 
 Every file also declares `# milestone: M0` … `M6`. Cases above the harness's
 current milestone are reported as **ignored** rather than failed, so the suite
@@ -217,7 +250,7 @@ cargo test -p typhoon-driver --test golden -- --ignored   # run the future cases
 | `crates/parser` | Hand-written recursive-descent + Pratt parser |
 | `crates/sema` | Name resolution, type inference and checking, definite assignment; produces the typed HIR |
 | `crates/codegen` | Typed HIR → textual LLVM IR |
-| `crates/runtime` | `staticlib` runtime: `ty_alloc`, `ty_print_*`, `ty_panic` |
+| `crates/runtime` | `staticlib` runtime: `ty_alloc`, `ty_print_*`, `ty_panic`, `ty_int_parse` / `ty_float_parse`, `ty_main_error` |
 | `crates/driver` | Compile → link → run pipeline, plus the golden test harness |
 | `crates/cli` | The `typhoon` binary |
 | `examples/` | Runnable, tested example programs |
