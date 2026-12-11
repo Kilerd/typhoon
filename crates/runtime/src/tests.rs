@@ -805,8 +805,7 @@ fn replace_follows_python() {
 #[test]
 fn ty_str_replace_counts_the_new_code_points() {
     ty_rt_init();
-    let out =
-        unsafe { ty_str_replace(str_new(b"a-b"), str_new(b"-"), str_new("台".as_bytes())) };
+    let out = unsafe { ty_str_replace(str_new(b"a-b"), str_new(b"-"), str_new("台".as_bytes())) };
     assert_eq!(read(out), "a台b");
     assert_eq!(byte_len(out), 5);
     assert_eq!(unsafe { str_char_len(out) }, 3);
