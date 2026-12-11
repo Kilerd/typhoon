@@ -165,6 +165,8 @@ fn main() {
 
 - 每个程序必须有 `fn main()`，它是入口；不写返回类型（返回 unit），或写成 `fn main() -> Result<None, E>`（RFC-0004，`E` 须实现 `Repr`），其他返回类型报 `` `main` must return nothing or `Result<None, E>` ``。后一种写法让 `?` 一直传播到顶层：返回 `Ok(None)` 时退出码为 0，与不写返回类型时相同；返回 `Err(e)` 时先刷新 stdout，再向 stderr 写 `error: <repr(e)>` 并以退出码 1 退出，与 panic（`panic: <msg>`、退出码 101）区分开，两个后端一致。返回 unit 的 `main` 里不能用 `?`。
 - **顶层只允许声明**：`fn`、`struct`（可带一行 `@derive(...)`）、`impl`、`trait`、`import`、`const`。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用），也不允许顶层 `let` / `let mut`：没有可变的模块级全局状态。
+- **`import` 在最前，条目默认私有**（RFC-0005）：一个程序由入口文件与它（传递地）导入的模块组成，`import` 必须写在其他声明之前。顶层的 `fn`、`struct`、`trait`、`const` 与固有 `impl` 里的函数默认只在本模块可见，加 `pub` 才能被其他模块使用；`pub struct` 连同它的全部字段与关键字构造器一起公开，`impl` 块与 trait 方法没有自己的可见性。模块的规则见 3.10。
+- **入口是入口模块的 `main`**：只在入口文件里找 `fn main()`，缺失时的诊断指向入口文件，导入的 `main` 不算。其他模块里的 `main` 是普通函数，可见性照常，也不受上面的签名规则约束，所以任何一个模块都可以直接当作入口文件编译运行，运行的是它自己的 `main`。
 
 ```typhoon
 const PI: float = 3.14159
@@ -338,7 +340,7 @@ fn main() {
 - 构造器**只接受关键字实参**，顺序无关，缺一不可（有默认值的字段可省略）。
 - 字段可以带默认值：`count: int = 0`。
 - `struct` 体内只有字段：写 `fn` 报 `methods cannot be declared inside a struct body` 并提示移进 `impl Name { ... }`；`struct Name(T) { ... }` 式的括号列表报错（派生用 `@derive(...)`，实现 trait 用 `impl Trait for Name`，见 3.11）。`class` 不是关键字：`class Name` 报 `unknown keyword class` 并提示改用 `struct`，单独的 `class` 是普通名字。
-- 一个 `struct` 可以有多个 `impl` 块，与 `struct` 的先后顺序无关，检查前合并成一组成员。`impl` 只能针对本文件声明的 `struct`：`impl Shape for int` 这种给内建类型补的实现报错，`impl X for S` 里的 `X` 是 struct 时报 `inheritance is not supported`——**没有继承**（M3 起为既定决定）。
+- 一个 `struct` 可以有多个 `impl` 块，与 `struct` 的先后顺序无关，检查前合并成一组成员。固有 `impl S` 必须写在声明 `S` 的模块里，`impl Trait for S` 遵循孤儿规则（3.10，RFC-0005）；`impl Shape for int` 这种给内建类型补的实现报错，`impl X for S` 里的 `X` 是 struct 时报 `inheritance is not supported`——**没有继承**（M3 起为既定决定）。
 - **`Self`**：在 `impl` 块里，`Self` 在类型位置指代目标 struct（泛型时是 `Name<T1, ...>`），在表达式位置可以构造（`Self(x=1)`）与调用关联函数（`Self.origin()`）；`impl` 与 trait 之外不能写 `Self`，trait 默认方法体里的 `Self` 不能构造（见 3.11）。
 - **调用规则**：方法只能在实例上调用，`Point.dist(p)` 报错并提示 `p.dist()`；关联函数只能在类型上调用，`p.origin()` 报错。泛型 struct 的关联函数从实参或期望类型推断类型实参（`let s: Stack<int> = Stack.empty()`），推不出来时显式写 `Stack<int>.empty()`（见 3.9）。struct 名单独出现在值的位置（`let x = Point`）报 `struct Point is a type, not a value`。
 - **一个成员名只有一个含义**：字段、方法、关联函数、`@derive` 生成的方法、`impl Trait for S` 里写的方法，以及没有覆盖、从 trait 带进来的默认方法，共享同一个扁平命名空间，重名即报错（规则见 3.11）。
@@ -411,7 +413,7 @@ fn main() {
 | 可空类型 | `T \| None`，配合 `is None` / `is not None` 做流敏感收窄 | M3 |
 | 比较链 | `a < b < c` | M3 |
 | 错误处理 | `Result<T, E>`、`Ok(x)` / `Err(e)`、后缀 `?`、`is Ok` / `is Err`（RFC-0004，取代 `try` / `except E as e` / `finally` / `raise`，这四个词仍是保留字） | M4（已提前实现） |
-| 模块 | `import foo`、`from foo import bar` | M4 |
+| 模块 | `import a.b`（绑定 `b`）、`import a.b as x`、`import a.b.Item`（导入一个 `pub` 条目）；`from foo import bar` 写作 `import foo.bar`（RFC-0005） | M4（已提前实现） |
 | 模式匹配 | `match` / `case` | 开放 |
 
 ```typhoon
@@ -445,6 +447,40 @@ fn main() {
 - **`sorted(xs)`**：返回新 list，稳定排序；元素为 `int`、`float`、`bool`、`str` 或它们的扁平 tuple（按成员逐个比较，由运行时排序），或任何其他实现了 `Ord` 的类型——有 `__lt__` / `__eq__` 的 struct、含这种 struct 的 tuple（见 3.11，单态化的归并排序，只调用 `__lt__`）；也接受 set 与 dict（排序其 key）。`float` 按 `<` 排序，NaN 排在最后。
 - **`str` 切片 `s[a:b]`**：见第 9 节第 5 条。
 - **`Result<T, E>` 与 `?`（RFC-0004）**：内建的值类型，两个类型实参都可以是 `None`；`Result` 这个名字保留给它，用作值报 `` `Result` is a type, not a value ``。`Ok(x)` / `Err(e)` 只接受一个位置实参，按期望的 `Result<T, E>` 检查载荷（标注、赋值、参数、`return`、容器元素、`==` 的另一侧、`in` 的左侧、`?` 的操作数），没有期望类型时报 ``cannot infer the error type of `Ok(...)` ``（与 `[]` 相同）；它们不是常量表达式。`T` 不会隐式包装成 `Result<T, E>`（`return 5` 提示 ``wrap it: `return Ok(5)` ``）。`expr?` 作用于 `Result<T, E>` 时要求所在函数返回 `Result<U, E>` 且 `E` 完全相同，`Err` 原样返回；作用于 `T | None` 时要求函数返回 `U | None`，`None` 原样返回；两者之间从不自动转换。`?` 经由普通的返回路径退出，没有展开（unwinding），在比较链与推导式里同样可用（推导式里的 `?` 从外层函数返回）。内建方法 `is_ok` / `is_err` / `unwrap` / `expect(msg)` / `unwrap_or(default)` / `unwrap_err`，后三种失败时 panic，消息带另一侧载荷的 `repr`（因此要求它实现 `Repr`）。`None` 载荷不能绑定到变量（``cannot declare `x` with type `None` ``），只能作表达式语句或返回 unit 的函数里 `return` 的操作数——此时操作数会被求值。
+
+**模块与 `import`（RFC-0005，M4 已提前实现）。**
+
+```typhoon
+# geo.ty
+pub struct Point {
+    x: float
+    y: float
+}
+
+pub fn norm(p: Point) -> float {
+    return (p.x * p.x + p.y * p.y) ** 0.5
+}
+```
+
+```typhoon
+# main.ty
+import geo
+import geo.Point
+
+fn main() {
+    print(geo.norm(Point(x=3.0, y=4.0)))    # 5.0
+}
+```
+
+- **文件即模块**：入口文件所在的目录是根，模块 `a.b` 就是文件 `<root>/a/b.ty`，与导入它的文件在哪里无关；`a.ty` 与目录 `a/` 可以并存，没有 `__init__.ty`。`import x.y.z` 在文件 `x/y/z.ty` 存在时导入这个模块，否则在 `x/y.ty` 存在时导入它的 `pub` 条目 `z`（方法与关联函数不能导入）。一个路径只有一种含义：模块文件 `F.ty`（入口文件也一样）不能声明与文件 `F/c.ty` 同名的顶层条目 `c`。文件只经由目录列表查找、按字节比较大小写，所以在 macOS 上能编译的程序在 Linux 上也能编译；首段 `std` 保留给将来的标准库，路径段不能是关键字、`self` / `Self` 或内建 trait 名。`from ... import`、`import a, b`、通配符、相对导入与函数体里的 `import` 都各有专门的诊断。
+- **导入图**：从入口文件出发，按源码顺序深度优先、后序加载，每个模块只读一次；依赖先于使用者，入口模块最后。这个顺序决定常量求值、诊断与函数生成的顺序，输出因而确定；模块顶层只有声明，所以没有模块初始化代码。导入不能成环，环报 `import cycle: main -> a -> b -> a` 并标出其中每一个 `import`；入口模块可以从任何模块到达，所以导入它（或它的条目）总是成环，并附注 `the entry module cannot be imported`。
+- **名字**：每个模块一个命名空间，本模块的声明与导入绑定不能重名（提示用 `as` 改名）。条目导入绑定的名字与本模块声明的条目完全一样，可以被局部遮蔽；模块导入绑定的别名只能以 `alias.Item` 的形式使用，`geo` 单独作值报 ``module `geo` is not a value``，局部变量、参数、循环变量与类型参数也不能与模块别名同名，所以 `x.y` 的含义从不取决于局部变量。`const` 的初始值可以使用导入模块的可见常量（`const TAU: float = 2.0 * geo.PI`）。
+- **函数体在声明处解析名字**：函数与方法体、trait 默认方法（包括复制进实现者的副本）、模板泛型的每个实例、字段与参数的默认值，都在声明它们的模块里解析名字、检查可见性，与使用处或实例化处的名字无关：别的模块实现 trait 时，默认方法照样能调用 trait 所在模块的私有辅助函数，实现者模块里的同名条目也不会捕获它。
+- **可见性**：使用别的模块的私有条目报错，如 ``constant `FEE` is private to module `bank` ``，并提示 ``mark it `pub` ``。trait 方法的可见性随 trait（不需要导入 trait 就能调用它的方法，只有在约束与 `impl` 头里提到 trait 时才要写 `geo.Shape` 或导入它）；内建 trait 的方法与全部派生方法处处可见。运算符与 `print` / `hash` / `sorted` 等内建函数调用的 dunder 方法在使用处同样必须可见：固有 `impl` 里不带 `pub` 的 `__mul__` 让 `v * 2.0` 在别的模块里报错。`pub` 条目的接口（参数与返回类型、泛型约束、`pub struct` 的字段类型、`pub trait` 的方法签名、`pub const` 的类型）不能提到私有的 struct 或 trait。没有再导出：`pub import` 报错，一个模块的导入绑定对其他模块不可见，所以每个公开条目只有一条路径。
+- **跨模块的 `impl`**：固有 `impl S` 必须写在声明 `S` 的模块里；`impl Trait for S` 遵循孤儿规则，`Trait` 与 `S` 至少有一个声明在当前模块，所以给别的模块的 struct 实现内建 trait 只能在那个模块里做。`S` 的全部 dunder 方法都必须来自 `S` 的模块（派生、固有 `impl` 或那里的 `impl Trait for S`），因此一个 struct 怎么打印、比较、哈希只由它自己的模块决定。成员命名空间（3.8）与重复实现在整个程序范围内检查。
+- **显示名与运行时文本**：诊断里与主标签同一模块的 struct / trait 用裸名，其他模块的用完整路径（`geo.shapes.Circle`），所以单文件程序的诊断不变；运行时文本（派生的 `Repr` 与 `<Point object>`）在两个后端都只用裸名。两个模块里的同名 struct 是不同的类型。
+- **工具**：`typhoon build` / `run` / `emit-ir` / `check` 都以入口文件的路径编译整个程序（一个 `.ll`、一次 `clang`，或一个 wasm 模块），单文件程序的 LLVM IR 与 wasm 输出逐字节不变。playground 只编译单个文件，遇到 `import` 时报 ``the playground compiles a single file; `import` needs the command-line compiler``。
+
 ### 3.11 trait 与运算符重载（M3，2026-10-12 决定，同日实现）
 
 类型抽象采用**名义 trait**：一个类型满足某个 trait，当且仅当它显式实现了这一点，「恰好有同名方法」不算。**不引入继承。** 运算符重载通过 dunder 方法实现，**静态分派**。struct 用 `@derive(...)` 让编译器派生内建 trait，用 `impl Trait for S { ... }` 手写实现（RFC-0001）。这取代了 2026-10-12 参照 Mojo 定下的括号 trait 列表 `class C(T1, T2)`：括号读起来像 Python 的继承；派生与手写实现混在一起，把 `__eq__` 拼错会静默退回派生的实现；独立的 `impl` 块也给关联函数与将来的条件实现留出了位置。
@@ -508,7 +544,7 @@ fn main() {
 
 **trait 与实现**
 
-1. `trait Name { ... }` 声明一组方法签名：没有方法体的是必需方法，同行紧跟 `{ ... }` 方法体的是默认实现（`impl Trait for S` 里可以覆盖）。签名里用 `Self` 指代实现类型，如 `fn __eq__(self, other: Self) -> bool`；`impl` 块里同样可以写 `Self`。trait 方法必须以 `self` 开头，trait 没有字段、不能带类型参数。**默认方法在 trait 定义处检查一次**：`Self` 是一个只拥有该 trait 方法的不透明类型（不能构造，`Self(...)` 报错）；检查通过后，它被复制进每个实现了该 trait 却没有覆盖它的 struct。
+1. `trait Name { ... }` 声明一组方法签名：没有方法体的是必需方法，同行紧跟 `{ ... }` 方法体的是默认实现（`impl Trait for S` 里可以覆盖）。签名里用 `Self` 指代实现类型，如 `fn __eq__(self, other: Self) -> bool`；`impl` 块里同样可以写 `Self`。trait 方法必须以 `self` 开头，trait 没有字段、不能带类型参数。**默认方法在 trait 定义处检查一次**：`Self` 是一个只拥有该 trait 方法的不透明类型（不能构造，`Self(...)` 报错）；检查通过后，它被复制进每个实现了该 trait 却没有覆盖它的 struct；副本仍在 trait 所在的模块里解析名字（3.10，RFC-0005）。
 2. `impl T1 for C { ... }` 声明 `C` 实现 `T1`；泛型 struct 写作 `impl<T> Sized for Stack<T> { ... }`（类型参数规则同 3.9）。块里只能写 `T1` 声明过的方法，每个都以 `self` 开头——拼错或多写的名字立即报错（`__qe__ is not a method of the trait Eq`），不会变成普通方法；必需方法必须写在这个块里，没有覆盖的默认方法被带进 `C`，空块 `impl T1 for C {}` 即全部采用默认实现。编译器检查签名一致——把 `Self` 换成 `C` 之后，`self` 之外的参数类型逐个相同、返回类型相同（参数名与默认值不比较）；缺失或不匹配时报错并指出是哪个 trait 的哪个方法。`T1` 是 struct 时报 `inheritance is not supported`，是未知名字时报 `cannot find trait`；同一个 trait 对同一个 struct 只能实现一次。实现 `Ord` 或 `Hash`（派生或手写）必须同时实现 `Eq`。不加约束的泛型 struct 在每个实例上检查一致性（模板语义，错误带实例化栈）。
    **成员命名空间**：字段、方法、关联函数、派生方法、trait 方法与带进来的默认方法共享一个扁平命名空间（3.8）。固有 `impl` 里的 `describe` 与 `impl Shape for S {}` 带进来的默认 `describe` 冲突，提示把它移进 `impl Shape for S { ... }` 去覆盖；两个 trait 声明了同名方法（必需或默认）时，同一个 struct 不能同时实现它们——用户 trait 要求 `__eq__`、struct 又实现了 `Eq` 也是这种情形。这取代了早先「已有同名方法就静默跳过默认方法」的规则。
 3. **泛型约束与「检查型」泛型**：`fn f<T: Shape>(...)`、`struct Box<T: Repr>`，多个约束写 `T: Eq + Hash`。规则按**整个条目**（一个泛型函数，或一个泛型 struct 连同它全部 `impl` 块里的方法与关联函数）划分：
@@ -516,7 +552,7 @@ fn main() {
    - **一个约束都没有**的条目保持 3.9 的模板语义（单态化之后再检查），已有泛型代码不受影响。
    - 调用处与实例化处检查每个类型实参是否实现了对应约束：struct 必须用 `@derive` 或 `impl Trait for S` **实现**了该 trait（只在固有 `impl` 里写了 dunder 方法不算）；内建类型按下文的表格。两种写法都单态化，零运行时开销。
 4. **只有静态分派**：trait 只能用作泛型约束，不能作为值的类型（`list<Shape>` 报 `the trait Shape cannot be used as a type`）。带虚表的 trait 对象等出现真实需求时再设计。
-5. **M3 不做**：给已有类型补实现（`impl Shape for int` 式的 retroactive impl）、特化 impl（`impl Stack<int>`）与条件 impl（`impl<T: Eq> Eq for Box<T>`）、用户 trait 之间的继承（supertrait）、关联类型、泛型 trait（`trait Into<T>`）、泛型方法、反射运算符。
+5. **M3 不做**：给内建类型补实现（`impl Shape for int`）、特化 impl（`impl Stack<int>`）与条件 impl（`impl<T: Eq> Eq for Box<T>`）、用户 trait 之间的继承（supertrait）、关联类型、泛型 trait（`trait Into<T>`）、泛型方法、反射运算符。跨模块给已有 struct 实现 trait 由孤儿规则决定（3.10，RFC-0005）：`Trait` 或 `S` 声明在当前模块即可，所以一个模块可以为别的模块的 struct 实现自己的 trait。
 
 **运算符与内建 trait**
 
@@ -605,7 +641,7 @@ fn main() {
 
 ### 4.5 泛型的实现：单态化
 
-每个 `(泛型函数, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
+每个 `(泛型函数, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。入口模块的条目保持这些裸名字；非入口模块 `a.b` 的条目在符号里凡是出现条目名的地方都写作 `a$b$Name`（RFC-0005）：`ty_user_geo$area`、`ty_method_geo$shapes$Circle.area`、类型实参里的 `ty_user_first.Lgeo$Point.G`。`$` 可以出现在不加引号的 LLVM 标识符里，却不会出现在 Typhoon 标识符里，所以限定的符号之间、与裸符号之间都不会冲突，单文件程序的输出也不变。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
 
 ### 4.6 内建函数与输出格式
 
@@ -668,12 +704,15 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | `lexer` | 手写词法器；每物理行至多产出一个 `NEWLINE`，每个 token 带 span |
 | `parser` | 手写递归下降 + Pratt 表达式解析；通过 `expr_delim_depth` 区分表达式与块换行；带错误恢复（按 `{}` 深度同步到行尾/顶层项）；泛型 `<>` 的推测解析与 `>>` 拆分 |
 | `ast` | 纯数据结构，无逻辑；节点带 span |
-| `sema` | 名字解析、类型推断与检查、定值分析、单态化；类型经 interning 表示为 `TypeId` |
+| `loader` | 模块发现（RFC-0005）：经 `SourceProvider`（读文件、列目录；driver 用文件系统，测试用内存）从入口文件解析 `import` 路径、检查导入环与路径冲突，把每个模块读一次、解析一次，按依赖顺序交给 sema |
+| `sema` | 名字解析、类型推断与检查、定值分析、单态化；类型经 interning 表示为 `TypeId`。`check_program` 把全部模块当作一个程序检查，`check_module` 检查单个文件 |
 | `ir` | 带类型的中间表示（CFG + 简单 SSA），后端无关；逃逸分析等优化在此层。**推迟到 M3**（排在逃逸分析之前）：M0–M2 没有独立的 IR crate，`codegen` 直接下降 `sema` 输出的 typed HIR |
-| `codegen` | IR → LLVM IR（M0–M2 是 typed HIR → LLVM IR） |
-| `codegen-wasm` | typed HIR → WebAssembly 二进制（`wasm-encoder` 直出），与 `codegen` 语义对齐；用于浏览器执行与 `typhoon build --target wasm` |
+| `codegen` | IR → LLVM IR（M0–M2 是 typed HIR → LLVM IR）；`emit_program` 接受检查过的 `hir::Program`，源码入口是它的单文件包装 |
+| `codegen-wasm` | typed HIR → WebAssembly 二进制（`wasm-encoder` 直出），与 `codegen` 语义对齐；用于浏览器执行与 `typhoon build --target wasm`；同样有 HIR 入口 `emit_program` |
 | `runtime` | Rust `staticlib`，`extern "C"` 导出 `ty_alloc`、str/list/dict 操作、`ty_print_*`、`ty_panic` |
-| `cli` | `typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>` |
+| `driver` | 串起整条管线：`compile_path` 从入口文件路径经 loader 编译整个程序，`compile_source` 编译内存里的单个文件；调用 `clang` 链接或打包 wasm |
+| `cli` | `typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>`、`typhoon check <file>`，`<file>` 是入口文件 |
+| `playground` | 浏览器里的单文件编译（不用 loader），遇到 `import` 时报错并提示改用命令行编译器 |
 
 **手写 lexer/parser 而不是用 parser generator**：无分号换行终止、表达式 `{}` 与块 `{}` 的上下文区分、泛型 `<>` 推测与 `>>` 拆分、以及精准的错误恢复与诊断只有手写才能完全掌控。这也意味着放弃早期基于 nom 的解析实现。
 
@@ -712,17 +751,18 @@ clang -O2 out.ll libtyphoon_runtime.a -lgc -o out
 2. **双模块共享内存**：用户程序是独立的第二个 wasm 模块，`import` runtime 实例的 `env.memory` 与用到的每个 `env.ty_*`。加载器先实例化 runtime（提供 `host_write` / `host_exit`），再用它的导出实例化用户模块，然后调用用户模块导出的 `_start`。加载器 JS 只有一份（`crates/driver/assets/loader.js`），CLI 内嵌它，playground 也用它。
 3. **`wasm-encoder` 直出**：不经过 LLVM、也不经过文本 WAT，`codegen-wasm` 把 typed HIR 直接下降成二进制模块——HIR 的结构化控制流与 wasm 的 `block` / `loop` / `if` / `br` 一一对应。指针是 i32，因此布局是 target-aware 的：指针 4 字节，`str` / `list` 的头部字段顺序与原生一致，只有指针宽度不同；`int` = i64、`float` = f64、`bool` 在局部变量里是 i32、在内存里是 i8。
 4. **字符串字面量用被动数据段**：用户字符串字面量放进 passive data segment，`_start` 里先 `ty_alloc_atomic` 分配、写入 `{byte_len, char_len}` 头部，再用 `memory.init` 拷贝字节，指针存进 wasm global。这样字面量与运行时分配共用同一个堆，不需要为静态数据预留地址空间。
-5. **差分测试**：`tests/run/*.ty` 与 `examples/*.ty` 的每个用例都在 wasmtime 下再跑一遍 wasm 后端，stdout 与 `# expect:` 逐字节比对，`# exit:` / `# stderr:` 同样生效，测试名为 `wasm/run/<name>`。需要 GC 才能跑的用例用 `# wasm: skip <reason>` 显式跳过（v1 wasm 后端不回收内存）。此外每个产出的模块都用 `wasmparser` 校验，并对约 10 个小程序做 `wasmprinter` 的 WAT 快照。
+5. **差分测试**：`tests/run/*.ty` 与 `examples/*.ty` 的每个用例，以及多文件的目录用例（7.1），都在 wasmtime 下再跑一遍 wasm 后端，stdout 与 `# expect:` 逐字节比对，`# exit:` / `# stderr:` 同样生效，测试名为 `wasm/run/<name>`（目录用例是 `wasm/run/<dir>`）。需要 GC 才能跑的用例用 `# wasm: skip <reason>` 显式跳过（v1 wasm 后端不回收内存）。此外每个产出的模块都用 `wasmparser` 校验，并对约 10 个小程序做 `wasmprinter` 的 WAT 快照。
 
 wasm 输出的性能不是 v1 的目标——第 2 节的基准比值一律只针对原生后端——正确性对齐才是：同一个程序在 wasmtime 与原生下必须给出逐字节相同的输出。
 
 ### 6.3 编译管线
 
 ```
-source (.ty)
-  → lexer      (tokens + NEWLINE, spans)
-  → parser     (AST)
-  → sema       (name resolution → type inference/check → definite assignment → monomorphization ⇒ typed AST)
+entry file (.ty)
+  → loader     (module graph: resolve imports, cycle check, load order)
+  → lexer      (tokens + NEWLINE, spans; once per file)
+  → parser     (AST; once per file)
+  → sema       (whole program: name resolution → type inference/check → definite assignment → monomorphization ⇒ typed AST)
   → ir lowering(typed CFG / SSA, escape analysis @M5)          （M3 起）
   → codegen    (text LLVM IR)
   → clang -O2  (optimize + link with runtime & GC)
@@ -748,6 +788,7 @@ typed AST
 
 - 成功用例放 `tests/run/*.ty`，在文件内用 `# expect: <line>` 注释声明期望的 stdout，**逐行比对**（顺序、数量都要一致）。
 - 失败用例放 `tests/fail/*.ty`，用 `# error: <substring>` 声明期望的诊断信息子串（子串匹配，避免绑定完整措辞）。
+- 多文件用例是 `tests/run`、`tests/fail` 或 `examples` 下含 `main.ty` 的子目录，用例名取子目录名（`run/<dir>`、`wasm/run/<dir>`）；目录里的其他 `.ty` 文件是它的模块，指令只能写在 `main.ty` 里，`# error:` 匹配任何一个模块的诊断。测试驱动的清单检查拒绝一切会让用例静默不跑的布局：没有 `main.ty` 的子目录、与 `foo/` 用例并存的 `foo.ty`、写在 `main.ty` 之外的指令、`main.ty` 导入不到的 `.ty` 文件，以及顶层单文件用例里的 `import`（它的根会是所有用例共用的目录）。
 - 测试驱动统一编译并运行每个文件，比对实际输出。`examples/` 下的示例同样带 `# expect:` 注释，纳入同一套驱动，保证文档里的例子永远是可运行且正确的。
 
 ```typhoon
@@ -776,7 +817,7 @@ fn main() {
 | M2 数据 | `struct` / `impl`（RFC-0001 前为 `class`）、`str`、`list<T>`、`tuple`、`for-in`、Boehm 接入 | binary-trees ≤ 2.0x、fannkuch ≤ 1.0x |
 | W1 wasm 后端 | HIR → wasm、共享 runtime、CLI `--target wasm`、playground 在线执行 | 全部 golden 用例在 wasmtime 下与原生输出一致 |
 | M3 泛型与推断 | 泛型单态化、`dict`/`set`、推导式、`T \| None`、比较链、名义 trait 与运算符重载 | k-nucleotide ≤ 1.5x |
-| M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已提前实现）、`import`、C FFI、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
+| M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已提前实现）、模块与 `import`（RFC-0005，已提前实现）、C FFI、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
 | M5 性能与体验 | 逃逸分析、GC 替换评估、JIT `run`、诊断（ariadne / miette 风格）、formatter | binary-trees ≤ 1.0x |
 | M6 并发 | 模型待定（见开放问题） | 待定 |
 
@@ -788,7 +829,7 @@ fn main() {
 
 以下问题尚未决定，标注了希望决策的时点。
 
-1. ~~**继承 vs traits/protocols**~~ **已决定（2026-10-12）**：名义 trait，不做继承，只有静态分派，见 3.11。仍然开放的子问题：带虚表的 trait 对象、retroactive impl、条件 impl、supertrait。
+1. ~~**继承 vs traits/protocols**~~ **已决定（2026-10-12）**：名义 trait，不做继承，只有静态分派，见 3.11。仍然开放的子问题：带虚表的 trait 对象、条件 impl、supertrait。retroactive impl 由 RFC-0005 的孤儿规则解决（3.10）。
 2. ~~**异常 vs Result**~~ **已决定（2026-12-11，RFC-0004）**：`Result<T, E>` + 后缀 `?`，用 `is Ok` / `is Err` 收窄，panic 保持不可捕获；两个后端都没有展开机制。不做 `raise` / `except` 语法皮肤，`try` / `except` / `finally` / `raise` 继续保留为关键字，留给将来可能的皮肤 RFC。
 3. **并发模型**：goroutine + channel（需要可增长栈、调度器，与保守 GC 冲突）？async/await（需要状态机变换与运行时）？还是只提供 OS 线程 + 通道？该选择直接约束 GC 与栈设计，**必须与 M5 的 GC 决策一起做**。
 4. ~~**运算符重载**~~ **已决定（2026-10-12）**：允许，dunder 方法、静态分派，见 3.11。反射运算符（`__radd__`）尚未决定。
