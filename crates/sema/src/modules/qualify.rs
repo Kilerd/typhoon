@@ -14,6 +14,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use super::{Binding, ModuleId, UNRESOLVED};
 use crate::check::Checker;
+use crate::generics::is_builtin_type;
 
 /// The walk over one module's tree.
 pub(crate) struct Qualify<'q, 'a> {
@@ -371,9 +372,13 @@ impl<'q, 'a> Qualify<'q, 'a> {
         }
     }
 
-    /// Whether the plain type name `name` may stand: not a module alias,
-    /// which is reported, nor a failed import.
+    /// Whether the plain type name `name` may stand: a builtin type, which
+    /// resolves before any name of the module (§4.3 #3), or a name that is
+    /// neither a module alias, which is reported, nor a failed import.
     fn plain_type(&mut self, name: &ast::Ident) -> bool {
+        if is_builtin_type(name.as_str()) || name.as_str() == "Result" {
+            return true;
+        }
         match self.alias(name) {
             Some(Binding::Module { .. }) => {
                 let text = name.as_str();

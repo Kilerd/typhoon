@@ -251,3 +251,19 @@ fn locals_shadow_imported_items_but_not_module_aliases() {
         "{rendered}"
     );
 }
+
+#[test]
+fn builtin_type_names_resolve_before_a_module_alias() {
+    let program = ok(&[
+        (
+            "main.ty",
+            "import str\n\nfn main() {\n    let s: str = str.shout(\"a\")\n    \
+             let xs: list<str> = [s]\n    print(xs)\n}\n",
+        ),
+        (
+            "str.ty",
+            "pub fn shout(s: str) -> str { return s + \"!\" }\n",
+        ),
+    ]);
+    assert!(symbols(&program).contains(&"ty_user_str$shout"));
+}
