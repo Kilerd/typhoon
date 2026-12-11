@@ -28,11 +28,20 @@ pub fn float_order(a: f64, b: f64) -> Ordering {
 ///
 /// # Safety
 ///
-/// Both pointers must point at such values, with well-formed `str` members.
+/// Both pointers must be valid for reading the `shape.size` bytes of such a
+/// value, with every member initialised and every `str` member pointing at a
+/// well-formed string. `shape` must come from a descriptor of `KEY_INT`,
+/// `KEY_FLOAT`, `KEY_BOOL` and `KEY_STR` members only: any other kind is laid
+/// out as a pointer but read as 8 bytes, past the member on a 32-bit target.
 unsafe fn compare(shape: &KeyShape, a: *const u8, b: *const u8) -> Ordering {
     for (i, offset) in shape.offsets().iter().enumerate() {
         let offset = usize::from(*offset);
         let kind = shape.kind(i);
+        // SAFETY: `offset` is member `i`'s offset, below `shape.size`, so `x`
+        // and `y` address that member inside both values (caller). Each arm
+        // reads it at its own width without alignment requirements (a `bool`
+        // as a `u8`, so any byte is valid), and `str` members are well-formed
+        // strings.
         let order = unsafe {
             let (x, y) = (a.add(offset), b.add(offset));
             match kind {
@@ -67,11 +76,24 @@ unsafe fn compare(shape: &KeyShape, a: *const u8, b: *const u8) -> Ordering {
 /// # Safety
 ///
 /// `list` must point at a well-formed [`TyList`] whose elements are laid out
-/// as `desc` describes.
+/// as `desc` describes: `len <= cap`, and `data` holds `len` initialised
+/// elements of `KeyShape::of(desc).size` bytes whose `str` members point at
+/// well-formed strings. `desc` must describe a scalar or a flat tuple of
+/// `int`, `float`, `bool` and `str`, the kinds `compare` reads.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_list_sorted(list: *const TyList, desc: i64) -> *mut TyList {
     let shape = KeyShape::of(desc as u64);
     let size = shape.size;
+    // SAFETY: `list` is well-formed (caller), so with `n > 0` `src` holds `n`
+    // initialised elements of `size` bytes. `out` is a fresh list with room
+    // for `n` elements of the same size, a different block from `src`, so
+    // every `i * size` offset below `n * size` is in bounds on both sides
+    // and no copy overlaps. A `KEY_INT` element is 8 bytes and a `KEY_STR`
+    // element one pointer (`size`), read and written unaligned. The `str`
+    // pointers in the `Vec` sit in Rust's heap, which the collector does not
+    // scan, but each one is still held by `list`'s buffer, which the caller
+    // keeps alive, and nothing allocates from the collector while the `Vec`
+    // lives.
     unsafe {
         let n = (*list).len.max(0) as usize;
         let out = ty_list_new(size as i64, u8::from(!shape.has_pointers), n as i64);

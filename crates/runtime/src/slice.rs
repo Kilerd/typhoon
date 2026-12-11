@@ -60,9 +60,23 @@ static EMPTY_STR: [i64; 2] = [0, 0];
 ///
 /// # Safety
 ///
-/// `s` must point at a well-formed string header.
+/// `s` must point at a well-formed string header: its `byte_len` payload
+/// bytes follow it, initialised. For the result to be well-formed too, the
+/// payload must be UTF-8 and `char_len` its true code point count, as every
+/// string the runtime builds guarantees.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_slice(s: *const u8, start: i64, stop: i64) -> *const u8 {
+    // SAFETY: `s` is a well-formed string (caller), so `str_char_len` and
+    // `str_bytes` read its header and its `byte_len` payload bytes. Every
+    // range below is bounds-checked slicing of that payload. The result is
+    // `s` itself, the static `EMPTY_STR` (a zero-length header, never
+    // written since `str` is immutable), a static one-byte ASCII string, or
+    // a fresh copy, so nothing returned borrows `bytes`. `bytes` points into
+    // `s`'s GC block with an unbounded lifetime. The collector never moves a
+    // block, and it does not reclaim this one during the allocation in
+    // `str_new_with_char_len`, because the stack and registers still point
+    // into it (`bytes` itself is an interior pointer, which Boehm recognises
+    // in its default `ALL_INTERIOR_POINTERS` configuration).
     unsafe {
         let n = str_char_len(s);
         let a = clamp_bound(start, n);
