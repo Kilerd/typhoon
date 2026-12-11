@@ -6,7 +6,7 @@
 - **Start Date**: 2026-12-11
 - **Decision Date**: 2026-12-11
 - **Depends on**: RFC-0002 (Brace-Delimited Blocks, Accepted [#54](https://github.com/Kilerd/typhoon/pull/54)); RFC-0003 (Explicit Variable Bindings, Draft)
-- **Tracking**: TBD
+- **Tracking**: [#55](https://github.com/Kilerd/typhoon/pull/55)
 
 ## 1. Summary
 
