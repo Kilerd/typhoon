@@ -6,6 +6,7 @@
 # error: expected `int`, found `float`
 # error: use `float(x)`
 
-fn main():
+fn main() {
     total = 1 + 2.0
     print(total)
+}

@@ -3,14 +3,19 @@
 # milestone: M2
 # error: narrow it first: assign it to a local
 
-class Point:
+class Point {
     x: float
+}
 
-fn find(flag: bool) -> Point | None:
-    if flag:
+fn find(flag: bool) -> Point | None {
+    if flag {
         return Point(x=1.0)
+    }
     return None
+}
 
-fn main():
-    if find(True) is not None:
+fn main() {
+    if find(True) is not None {
         print(find(True).x)
+    }
+}

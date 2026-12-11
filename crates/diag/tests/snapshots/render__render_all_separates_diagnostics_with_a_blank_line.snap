@@ -9,7 +9,7 @@ error: first problem
   |     ^^^^^^^^^ here
 
 error: second problem
- --> main.ty:5:11
+ --> main.ty:6:11
   |
-5 |     print(totl)
+6 |     print(totl)
   |           ^^^^ and here

@@ -2,6 +2,7 @@
 # milestone: M2
 # error: the empty tuple `()` has no type
 
-fn main():
+fn main() {
     pair = ()
     print(1)
+}

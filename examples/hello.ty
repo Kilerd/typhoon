@@ -2,5 +2,6 @@
 # milestone: M0
 # expect: Hello, Typhoon!
 
-fn main():
+fn main() {
     print("Hello, Typhoon!")
+}

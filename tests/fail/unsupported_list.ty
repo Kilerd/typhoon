@@ -3,6 +3,7 @@
 # milestone: M2
 # error: cannot infer the element type of an empty list
 
-fn main():
+fn main() {
     xs = []
     print(len(xs))
+}

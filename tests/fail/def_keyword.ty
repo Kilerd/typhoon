@@ -6,5 +6,6 @@
 # error: def
 # error: fn
 
-def main():
+def main() {
     print(1)
+}

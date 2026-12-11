@@ -5,16 +5,21 @@
 # error: required by the bound `T: Ord` of `largest`
 # error: `class Point(Eq, Ord):`
 
-class Point:
+class Point {
     x: int
 
-    fn __lt__(self, other: Point) -> bool:
+    fn __lt__(self, other: Point) -> bool {
         return self.x < other.x
+    }
+}
 
-fn largest<T: Ord>(a: T, b: T) -> T:
-    if a < b:
+fn largest<T: Ord>(a: T, b: T) -> T {
+    if a < b {
         return b
+    }
     return a
+}
 
-fn main():
+fn main() {
     print(largest(Point(x=1), Point(x=2)).x)
+}

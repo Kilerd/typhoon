@@ -50,33 +50,41 @@
 BASE: int = 10
 UNIT: str = "kg"
 
-fn one(a: int = 3) -> int:
+fn one(a: int = 3) -> int {
     return a
+}
 
-fn two(a: int, b: int = 2 * 3) -> int:
+fn two(a: int, b: int = 2 * 3) -> int {
     return a * 100 + b
+}
 
-fn three(a: int, b: str = "-", c: bool = True) -> str:
-    if c:
+fn three(a: int, b: str = "-", c: bool = True) -> str {
+    if c {
         return f"{a}{b}yes"
+    }
     return f"{a}{b}no"
+}
 
-fn four(a: int, b: int = BASE, c: float = 0.5, d: str = UNIT) -> str:
+fn four(a: int, b: int = BASE, c: float = 0.5, d: str = UNIT) -> str {
     return f"{a} {b} {c:.2f} {d}"
+}
 
-fn mark(tag: str, value: int) -> int:
+fn mark(tag: str, value: int) -> int {
     print(tag)
     return value
+}
 
-fn mark_str(tag: str, value: str) -> str:
+fn mark_str(tag: str, value: str) -> str {
     print(tag)
     return value
+}
 
-fn mark_bool(tag: str, value: bool) -> bool:
+fn mark_bool(tag: str, value: bool) -> bool {
     print(tag)
     return value
+}
 
-fn main():
+fn main() {
     # Every default omitted.
     print(one())
     print(two(7))
@@ -131,3 +139,4 @@ fn main():
     # A default still applies when the other argument has a side effect.
     print("call 5")
     print(two(mark("only", 5)))
+}

@@ -1,15 +1,56 @@
-//! The parser state machine: token access, error reporting and recovery.
+//! The parser state machine: token access, delimiter depth, error reporting and recovery.
+
+use std::ops::{Deref, DerefMut};
 
 use typhoon_ast::Ident;
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 use typhoon_lexer::{Token, TokenKind};
 
-/// A saved parser position, used for the speculative parse of generic type
-/// arguments (DESIGN 3.9).
+/// A saved parser position, used for speculative parsing (generic type
+/// arguments, leading-`{` control-flow headers, and standalone block recovery).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Checkpoint {
     pos: usize,
     patches: usize,
+    expr_delim_depth: u32,
+    diag_count: usize,
+    silence: u32,
+    depth_exceeded: bool,
+}
+
+impl Checkpoint {
+    /// The diagnostic count at the moment the checkpoint was taken.
+    pub(crate) fn diag_count(&self) -> usize {
+        self.diag_count
+    }
+}
+
+/// RAII guard that adjusts [`Parser::expr_delim_depth`] and restores the
+/// previous depth on drop, preventing leaks across early returns and error
+/// recovery paths.
+pub(crate) struct ExprDelimGuard<'p, 'a> {
+    parser: &'p mut Parser<'a>,
+    saved_depth: u32,
+}
+
+impl<'a> Deref for ExprDelimGuard<'_, 'a> {
+    type Target = Parser<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        self.parser
+    }
+}
+
+impl DerefMut for ExprDelimGuard<'_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.parser
+    }
+}
+
+impl Drop for ExprDelimGuard<'_, '_> {
+    fn drop(&mut self) {
+        self.parser.expr_delim_depth = self.saved_depth;
+    }
 }
 
 /// The recursive-descent parser.
@@ -20,6 +61,10 @@ pub(crate) struct Parser<'a> {
     /// Tokens replaced by [`Parser::patch`] (used when splitting `>>`), so that
     /// a rewind can restore them.
     patches: Vec<(usize, Token)>,
+    /// Nesting depth of expression delimiters (`(...)`, `[...]`, and expression
+    /// `{...}`). While non-zero, interior `Newline` tokens are skipped via
+    /// [`Parser::effective_pos`].
+    expr_delim_depth: u32,
     /// While non-zero, diagnostics are dropped (speculative parsing).
     silence: u32,
     /// Current nesting depth of expressions and blocks.
@@ -40,10 +85,33 @@ impl<'a> Parser<'a> {
             tokens,
             pos: 0,
             patches: Vec::new(),
+            expr_delim_depth: 0,
             silence: 0,
             depth: 0,
             depth_exceeded: false,
             diags,
+        }
+    }
+
+    /// Enters an expression delimiter (`(...)`, `[...]`, or expression `{...}`),
+    /// incrementing `expr_delim_depth` until the returned guard is dropped.
+    pub(crate) fn enter_expr_delim(&mut self) -> ExprDelimGuard<'_, 'a> {
+        let saved_depth = self.expr_delim_depth;
+        self.expr_delim_depth += 1;
+        ExprDelimGuard {
+            parser: self,
+            saved_depth,
+        }
+    }
+
+    /// Enters a statement or declaration block `{ ... }`, resetting
+    /// `expr_delim_depth` to `0` until the returned guard is dropped.
+    pub(crate) fn enter_block_delim(&mut self) -> ExprDelimGuard<'_, 'a> {
+        let saved_depth = self.expr_delim_depth;
+        self.expr_delim_depth = 0;
+        ExprDelimGuard {
+            parser: self,
+            saved_depth,
         }
     }
 
@@ -85,24 +153,60 @@ impl<'a> Parser<'a> {
         self.diags
     }
 
+    /// Current number of recorded diagnostics.
+    pub(crate) fn diag_count(&self) -> usize {
+        self.diags.len()
+    }
+
+    /// Whether diagnostics are currently suppressed for speculative parsing.
+    pub(crate) fn is_silenced(&self) -> bool {
+        self.silence > 0
+    }
+
     // ---- token access -------------------------------------------------
 
-    /// The index of the current token, used by progress guards.
+    /// Resolves the logical current token index, skipping `Newline` tokens when
+    /// inside expression delimiters (`expr_delim_depth > 0`).
+    fn effective_pos(&self) -> usize {
+        let mut idx = self.pos;
+        if self.expr_delim_depth > 0 {
+            let last = self.tokens.len().saturating_sub(1);
+            while idx < last && matches!(self.tokens[idx].kind, TokenKind::Newline) {
+                idx += 1;
+            }
+        }
+        idx
+    }
+
+    /// The logical index of the current token, used by progress guards.
     pub(crate) fn pos(&self) -> usize {
-        self.pos
+        self.effective_pos()
     }
 
     pub(crate) fn kind(&self) -> &TokenKind {
-        &self.tokens[self.pos].kind
+        &self.tokens[self.effective_pos()].kind
     }
 
     pub(crate) fn kind_at(&self, n: usize) -> &TokenKind {
-        let i = (self.pos + n).min(self.tokens.len() - 1);
-        &self.tokens[i].kind
+        let last = self.tokens.len().saturating_sub(1);
+        if self.expr_delim_depth == 0 {
+            let i = (self.pos + n).min(last);
+            return &self.tokens[i].kind;
+        }
+        let mut idx = self.effective_pos();
+        let mut remaining = n;
+        while remaining > 0 && idx < last {
+            idx += 1;
+            while idx < last && matches!(self.tokens[idx].kind, TokenKind::Newline) {
+                idx += 1;
+            }
+            remaining -= 1;
+        }
+        &self.tokens[idx].kind
     }
 
     pub(crate) fn span(&self) -> Span {
-        self.tokens[self.pos].span
+        self.tokens[self.effective_pos()].span
     }
 
     /// The span of the last consumed token (the current one at the start of
@@ -130,10 +234,18 @@ impl<'a> Parser<'a> {
 
     /// Consumes and returns the current token. At `Eof` the position does not
     /// advance, which guarantees termination of every recovery loop.
+    ///
+    /// Advances `self.pos` to `effective_pos() + 1` without skipping trailing
+    /// `Newline` tokens after the consumed token, so a `Newline` immediately
+    /// following `)` / `]` / `}` remains intact once `expr_delim_depth` returns
+    /// to `0`.
     pub(crate) fn bump(&mut self) -> Token {
-        let token = self.tokens[self.pos].clone();
-        if self.pos + 1 < self.tokens.len() {
-            self.pos += 1;
+        let idx = self.effective_pos();
+        let token = self.tokens[idx].clone();
+        if idx + 1 < self.tokens.len() {
+            self.pos = idx + 1;
+        } else {
+            self.pos = idx;
         }
         token
     }
@@ -157,6 +269,14 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Some(Ident::new(name, span))
             }
+            TokenKind::Elif => {
+                self.report_retired_elif();
+                None
+            }
+            TokenKind::Pass => {
+                self.report_retired_pass();
+                None
+            }
             _ => {
                 self.expected(what);
                 None
@@ -174,12 +294,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Replaces the current token, remembering the old one so that
+    /// Replaces the current logical token, remembering the old one so that
     /// [`Parser::rewind`] can restore it. Used to split `>>` into two `>`.
     pub(crate) fn patch(&mut self, kind: TokenKind, span: Span) {
-        let old = self.tokens[self.pos].clone();
-        self.patches.push((self.pos, old));
-        self.tokens[self.pos] = Token::new(kind, span);
+        let idx = self.effective_pos();
+        let old = self.tokens[idx].clone();
+        self.patches.push((idx, old));
+        self.tokens[idx] = Token::new(kind, span);
+        self.pos = idx;
     }
 
     // ---- speculation --------------------------------------------------
@@ -188,6 +310,10 @@ impl<'a> Parser<'a> {
         Checkpoint {
             pos: self.pos,
             patches: self.patches.len(),
+            expr_delim_depth: self.expr_delim_depth,
+            diag_count: self.diags.len(),
+            silence: self.silence,
+            depth_exceeded: self.depth_exceeded,
         }
     }
 
@@ -197,6 +323,10 @@ impl<'a> Parser<'a> {
             self.tokens[index] = token;
         }
         self.pos = cp.pos;
+        self.expr_delim_depth = cp.expr_delim_depth;
+        self.diags.truncate(cp.diag_count);
+        self.silence = cp.silence;
+        self.depth_exceeded = cp.depth_exceeded;
     }
 
     /// Runs `f` without reporting any diagnostic.
@@ -215,27 +345,44 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Reports the retired `elif` keyword diagnostic.
+    pub(crate) fn report_retired_elif(&mut self) {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("unknown keyword `elif`")
+                .with_label(span, "`elif` is not a typhoon keyword")
+                .with_help("use `else if` instead"),
+        );
+    }
+
+    /// Reports the retired `pass` keyword diagnostic.
+    pub(crate) fn report_retired_pass(&mut self) {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("unknown keyword `pass`")
+                .with_label(span, "`pass` is not a typhoon keyword")
+                .with_help("use an empty block `{}` instead"),
+        );
+    }
+
     /// The span to point a diagnostic at for the current token.
     ///
-    /// Layout tokens (`Newline`, `Indent`, `Dedent`, `Eof`) are collapsed to an
-    /// empty span at their start, so that "expected ..., found end of line"
-    /// renders a single caret at the end of the line instead of underlining the
-    /// line break itself.
+    /// Layout tokens (`Newline`, `Eof`) are collapsed to an empty span at their
+    /// start, so that "expected ..., found end of line" renders a single caret
+    /// at the end of the line instead of underlining the line break itself.
     pub(crate) fn error_span(&self) -> Span {
         let span = self.span();
         match self.kind() {
-            TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof => {
-                span.shrink_to_start()
-            }
+            TokenKind::Newline | TokenKind::Eof => span.shrink_to_start(),
             _ => span,
         }
     }
 
-    /// Reports `expected <what>, found <token>` at the current token and
-    /// returns its span.
+    /// Reports `expected <what>, found <token>` at the current logical token
+    /// and returns its span.
     pub(crate) fn expected(&mut self, what: &str) -> Span {
         let span = self.error_span();
-        let found = self.tokens[self.pos].describe();
+        let found = self.tokens[self.effective_pos()].describe();
         self.report(
             Diagnostic::error(format!("expected {what}, found {found}"))
                 .with_label(span, format!("expected {what}")),
@@ -246,7 +393,7 @@ impl<'a> Parser<'a> {
     /// Like [`Parser::expected`], plus a `help` line.
     pub(crate) fn expected_with_help(&mut self, what: &str, help: &str) -> Span {
         let span = self.error_span();
-        let found = self.tokens[self.pos].describe();
+        let found = self.tokens[self.effective_pos()].describe();
         self.report(
             Diagnostic::error(format!("expected {what}, found {found}"))
                 .with_label(span, format!("expected {what}"))
@@ -255,35 +402,59 @@ impl<'a> Parser<'a> {
         span
     }
 
-    /// Expects `:` at the end of a block header, with a dedicated hint when the
-    /// author wrote a brace instead.
-    pub(crate) fn expect_colon(&mut self, after: &str) -> bool {
-        if self.eat(&TokenKind::Colon) {
+    /// Expects `{` on the same logical line as a block header, with dedicated
+    /// recovery for Allman-style `\n{` and old colon-and-indentation `:` headers.
+    ///
+    /// Returns `true` when `{` was consumed and the caller should parse the
+    /// block contents through its closing `}`. Returns `false` after reporting
+    /// and synchronizing past a missing or `:` header.
+    pub(crate) fn expect_lbrace(&mut self, after: &str, top_level: bool) -> bool {
+        if self.eat(&TokenKind::LBrace) {
             return true;
         }
-        if self.at(&TokenKind::LBrace) {
-            self.expected_with_help(
-                &format!("`:` after {after}"),
-                "typhoon uses indentation blocks, not braces",
+        if self.at(&TokenKind::Newline) && matches!(self.kind_at(1), TokenKind::LBrace) {
+            self.bump(); // `Newline`
+            let span = self.span();
+            self.report(
+                Diagnostic::error("opening `{` must be on the same line as the header")
+                    .with_label(span, "move this `{` onto the previous line")
+                    .with_help("move `{` to the end of the previous line"),
             );
-            // Swallow the brace so the block behind it still parses and the
-            // author gets one diagnostic instead of a cascade.
-            self.bump();
+            self.bump(); // `{`
+            return true;
+        }
+        if self.at(&TokenKind::Colon) {
+            self.expected_with_help(
+                &format!("`{{` after {after}"),
+                "typhoon uses brace blocks `{ ... }`, not `:` and indentation",
+            );
+            self.bump(); // `:` (never skip_newlines here)
+            if top_level {
+                self.sync_to_item();
+            } else {
+                self.sync_to_newline();
+            }
+            return false;
+        }
+        self.expected(&format!("`{{` after {after}"));
+        if top_level {
+            self.sync_to_item();
         } else {
-            self.expected(&format!("`:` after {after}"));
+            self.sync_to_newline();
         }
         false
     }
 
     // ---- recovery -----------------------------------------------------
 
-    /// Consumes the newline that ends a simple statement. If something else is
-    /// there, reports it once and skips to the end of the line.
-    pub(crate) fn expect_newline(&mut self, after: &str) {
+    /// Consumes the newline that ends a statement or top-level declaration, or
+    /// succeeds without consuming at `}` or `Eof`. Rejects `;` with a targeted
+    /// diagnostic.
+    pub(crate) fn expect_stmt_end(&mut self, after: &str) {
         if self.eat(&TokenKind::Newline) {
             return;
         }
-        if matches!(self.kind(), TokenKind::Eof | TokenKind::Dedent) {
+        if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
             return;
         }
         if self.at(&TokenKind::Semi) {
@@ -302,17 +473,17 @@ impl<'a> Parser<'a> {
     }
 
     /// Skips tokens until just past the end of the current logical line,
-    /// staying inside the current block.
+    /// staying inside the current brace block and skipping any balanced nested
+    /// `{ ... }` regions encountered on the broken line.
     pub(crate) fn sync_to_newline(&mut self) {
         loop {
             match self.kind() {
-                TokenKind::Eof | TokenKind::Dedent => return,
+                TokenKind::Eof | TokenKind::RBrace => return,
                 TokenKind::Newline => {
                     self.bump();
                     return;
                 }
-                TokenKind::Indent => {
-                    // A nested block opened on a broken line: skip all of it.
+                TokenKind::LBrace => {
                     self.skip_block();
                 }
                 _ => {
@@ -322,20 +493,25 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Skips a whole `Indent ... Dedent` region, including nested ones.
+    /// Skips a balanced `{ ... }` region starting at `{`.
     pub(crate) fn skip_block(&mut self) {
-        if !self.eat(&TokenKind::Indent) {
+        if !self.eat(&TokenKind::LBrace) {
             return;
         }
+        self.skip_remaining_braces();
+    }
+
+    /// Skips tokens until the matching `}` of an already-opened `{` is consumed.
+    pub(crate) fn skip_remaining_braces(&mut self) {
         let mut depth = 1usize;
         while depth > 0 {
             match self.kind() {
                 TokenKind::Eof => return,
-                TokenKind::Indent => {
+                TokenKind::LBrace => {
                     depth += 1;
                     self.bump();
                 }
-                TokenKind::Dedent => {
+                TokenKind::RBrace => {
                     depth -= 1;
                     self.bump();
                 }
@@ -347,17 +523,17 @@ impl<'a> Parser<'a> {
     }
 
     /// Skips forward to the next plausible top-level item: a `fn` / `class` /
-    /// `NAME :` at the start of a line and at nesting depth zero.
+    /// `trait` / `NAME :` at the start of a line and at brace depth `<= 0`.
     pub(crate) fn sync_to_item(&mut self) {
         let mut depth = 0i32;
         loop {
             match self.kind() {
                 TokenKind::Eof => return,
-                TokenKind::Indent => {
+                TokenKind::LBrace => {
                     depth += 1;
                     self.bump();
                 }
-                TokenKind::Dedent => {
+                TokenKind::RBrace => {
                     depth -= 1;
                     self.bump();
                 }
@@ -380,16 +556,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether the current token is the first one of its logical line.
+    /// Whether the current logical token is the first one of its logical line.
     pub(crate) fn at_line_start(&self) -> bool {
-        self.pos == 0
+        let idx = self.effective_pos();
+        idx == 0
             || matches!(
-                self.tokens[self.pos - 1].kind,
-                TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent
+                self.tokens[idx - 1].kind,
+                TokenKind::Newline | TokenKind::RBrace
             )
     }
 
-    /// Skips blank logical lines.
+    /// Skips any `Newline` tokens at the current position.
     pub(crate) fn skip_newlines(&mut self) {
         while self.eat(&TokenKind::Newline) {}
     }

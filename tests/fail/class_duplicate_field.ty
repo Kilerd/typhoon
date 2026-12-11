@@ -2,9 +2,11 @@
 # milestone: M2
 # error: the field `x` is declared twice
 
-class Point:
+class Point {
     x: float
     x: int
+}
 
-fn main():
+fn main() {
     print(Point(x=1.0).x)
+}

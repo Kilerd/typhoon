@@ -16,11 +16,12 @@
 # exit: 101
 # stderr: panic: list index out of range
 
-fn at(xs: list<int>, i: int) -> int:
+fn at(xs: list<int>, i: int) -> int {
     print(f"reading index {i} of a list of {len(xs)}")
     return xs[i]
+}
 
-fn main():
+fn main() {
     # both ends of the list are readable
     xs = [10, 20, 30]
     print(at(xs, 0), at(xs, len(xs) - 1))
@@ -28,17 +29,20 @@ fn main():
 
     # a guarded read never reaches the panicking path
     i = len(xs)
-    if i < len(xs):
+    if i < len(xs) {
         print(at(xs, i))
-    else:
+    } else {
         print("index", i, "is out of range, skipping")
+    }
 
     # every index below the length is fine
-    for j in range(len(xs)):
+    for j in range(len(xs)) {
         print(j, xs[j])
+    }
 
     # pop shrinks the list, so an index that was valid a moment ago panics
     last = xs.pop()
     print(last, len(xs))
     print(at(xs, 2))
     print("unreachable")
+}

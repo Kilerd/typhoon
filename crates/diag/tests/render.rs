@@ -3,11 +3,13 @@
 use typhoon_diag::{Diagnostic, FileId, SourceMap, Span, render, render_all};
 
 const SRC: &str = "\
-fn main():
+fn main() {
     total = 0
-    for i in range(10):
+    for i in range(10) {
         total = total + i
+    }
     print(totl)
+}
 ";
 
 fn sources() -> (SourceMap, FileId) {
@@ -82,7 +84,7 @@ fn diagnostic_without_labels() {
 fn multi_line_span() {
     let (sm, f) = sources();
     let d = Diagnostic::error("this loop never terminates").with_label(
-        span(f, "for i in range(10):\n        total = total + i"),
+        span(f, "for i in range(10) {\n        total = total + i\n    }"),
         "loop body",
     );
     insta::assert_snapshot!(render(&d, &sm, false));
@@ -91,10 +93,10 @@ fn multi_line_span() {
 #[test]
 fn labels_in_two_files() {
     let mut sm = SourceMap::new();
-    let a = sm.add("a.ty", "fn helper() -> int:\n    return 1\n");
-    let b = sm.add("b.ty", "fn main():\n    helper(1)\n");
+    let a = sm.add("a.ty", "fn helper() -> int {\n    return 1\n}\n");
+    let b = sm.add("b.ty", "fn main() {\n    helper(1)\n}\n");
     let d = Diagnostic::error("this function takes 0 arguments but 1 was supplied")
-        .with_label(Span::new(b, 22, 23), "unexpected argument")
+        .with_label(Span::new(b, 23, 24), "unexpected argument")
         .with_secondary(Span::new(a, 0, 18), "function defined here");
     insta::assert_snapshot!(render(&d, &sm, false));
 }
@@ -102,7 +104,7 @@ fn labels_in_two_files() {
 #[test]
 fn utf8_source_underlines_the_right_columns() {
     let mut sm = SourceMap::new();
-    let text = "fn main():\n    s = \"héllo wörld\"\n";
+    let text = "fn main() {\n    s = \"héllo wörld\"\n}\n";
     let f = sm.add("utf8.ty", text);
     let start = text.find("wörld").unwrap() as u32;
     let d = Diagnostic::error("unknown word")

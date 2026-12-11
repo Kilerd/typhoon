@@ -8,20 +8,26 @@
 # error: `a=` names a parameter of `sub`
 # error: pass it positionally
 
-trait Sub2:
+trait Sub2 {
     fn sub(self, a: int, b: int) -> int
+}
 
-class C(Sub2):
+class C(Sub2) {
     k: int
 
-    fn sub(self, b: int, a: int) -> int:
+    fn sub(self, b: int, a: int) -> int {
         return a - b
+    }
+}
 
-fn same<T: Eq>(a: T, b: T) -> bool:
+fn same<T: Eq>(a: T, b: T) -> bool {
     return a.__eq__(other=b)
+}
 
-fn go<T: Sub2>(x: T) -> int:
+fn go<T: Sub2>(x: T) -> int {
     return x.sub(a=10, b=1)
+}
 
-fn main():
+fn main() {
     print(same(1, 1), go(C(k=0)))
+}

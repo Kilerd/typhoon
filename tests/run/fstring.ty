@@ -35,13 +35,15 @@
 # expect: emoji 🌀 storm 🌀
 # expect: π ≈ 3.142
 
-fn double(n: int) -> int:
+fn double(n: int) -> int {
     return n * 2
+}
 
-fn ratio(a: int, b: int) -> float:
+fn ratio(a: int, b: int) -> float {
     return float(a) / float(b)
+}
 
-fn main():
+fn main() {
     n = 42
     v = 3.5
     flag = True
@@ -98,3 +100,4 @@ fn main():
     print(f"台风 {n} 级")
     print(f"emoji 🌀 {s} 🌀")
     print(f"π ≈ {3.14159:.3f}")
+}

@@ -45,8 +45,8 @@ fn the_csharp_rule_inside_an_argument_list() {
 #[test]
 fn generic_declarations_keep_their_parameters_in_order() {
     let module = module(
-        "class Pair<K, V>:\n    key: K\n    value: V\n\n    fn flip(self) -> Pair<V, K>:\n        return Pair(key=self.value, value=self.key)\n\n\
-         fn zip<A, B>(xs: list<A>, ys: list<B>) -> list<tuple<A, B>>:\n    return []\n",
+        "class Pair<K, V> {\n    key: K\n    value: V\n\n    fn flip(self) -> Pair<V, K> {\n        return Pair(key=self.value, value=self.key)\n    }\n}\n\n\
+         fn zip<A, B>(xs: list<A>, ys: list<B>) -> list<tuple<A, B>> {\n    return []\n}\n",
     );
     let Item::Class(class) = &module.items[0] else {
         panic!("expected a class")
@@ -72,7 +72,7 @@ fn generic_declarations_keep_their_parameters_in_order() {
 fn nested_instances_close_next_to_equals() {
     // `>>=` lexes as `>>` then `=`; both `>` close a list, `=` stays.
     let module = module(
-        "fn main():\n    s: Stack<list<int>>= Stack(items=[])\n    t: Box<Stack<list<int>>>= make()\n",
+        "fn main() {\n    s: Stack<list<int>>= Stack(items=[])\n    t: Box<Stack<list<int>>>= make()\n}\n",
     );
     let Item::Fn(main) = &module.items[0] else {
         panic!("expected a function")

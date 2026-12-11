@@ -24,7 +24,7 @@
 # expect: ["a", "b", "c"] True
 # expect: [1, 2, 3, 4] True
 
-fn main():
+fn main() {
     # == and != compare element by element, in order.
     a: list<int> = [1, 2, 3]
     print(a == [1, 2, 3], a != [1, 2, 3])
@@ -80,3 +80,4 @@ fn main():
     more: list<str> = ["b", "c"]
     print(parts + more, parts + more == ["a", "b", "c"])
     print(a + [4], a + [4] == [1, 2, 3, 4])
+}

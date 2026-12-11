@@ -453,8 +453,9 @@ fn directive_parser_check() -> Result<(), Failed> {
 # stderr: panic: integer division by zero
 # wasm: skip needs a collector
 
-fn main():
+fn main() {
     print(1)        # expect: not a directive, this is a trailing comment
+}
 ";
     let parsed = parse_directives(source);
     let mut problems = Vec::new();
@@ -485,7 +486,7 @@ fn main():
     if Directives::default().exit() != 0 || Directives::default().milestone() != 0 {
         problems.push("an absent `# exit:` must default to 0".into());
     }
-    if parse_directives("fn main():\n    pass\n") != Directives::default() {
+    if parse_directives("fn main() {}\n") != Directives::default() {
         problems.push("a file without directives must parse as the default".into());
     }
     if milestone_rank("M10") != 10 || milestone_rank("M0") != 0 {

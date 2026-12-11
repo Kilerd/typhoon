@@ -3,11 +3,14 @@
 # milestone: M2
 # error: the method `bump` must take `self` as its first parameter
 
-class Counter:
+class Counter {
     n: int
 
-    fn bump(this: int) -> int:
+    fn bump(this: int) -> int {
         return this
+    }
+}
 
-fn main():
+fn main() {
     print(Counter(n=0).n)
+}

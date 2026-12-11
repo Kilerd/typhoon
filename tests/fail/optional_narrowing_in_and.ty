@@ -3,15 +3,20 @@
 # milestone: M2
 # error: `Point | None` may be `None` here
 
-class Point:
+class Point {
     x: float
+}
 
-fn find(flag: bool) -> Point | None:
-    if flag:
+fn find(flag: bool) -> Point | None {
+    if flag {
         return Point(x=1.0)
+    }
     return None
+}
 
-fn main():
+fn main() {
     p = find(True)
-    if p is not None and p.x > 0.0:
+    if p is not None and p.x > 0.0 {
         print("positive")
+    }
+}

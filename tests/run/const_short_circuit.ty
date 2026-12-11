@@ -15,10 +15,12 @@ E: bool = 1 < 2 > 3 < 1 << -1
 F: bool = False and 1 / 0 > 0.5
 G: bool = 2 < 3 or 1 // 0 == 0
 
-fn f(x: bool = 0 > 1 < 1 // 0) -> bool:
+fn f(x: bool = 0 > 1 < 1 // 0) -> bool {
     return x
+}
 
-fn main():
+fn main() {
     print(A, B, C, D, E)
     print(F, G)
     print(f())
+}

@@ -1,0 +1,12 @@
+# Leading `-` starts a new statement and is caught by the unused-value check.
+# milestone: M1
+# error: value is not used
+# error: put the operator at the end of the previous line
+
+fn main() {
+    a = 10
+    b = 3
+    total = a
+        - b
+    print(total)
+}

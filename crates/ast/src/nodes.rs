@@ -195,7 +195,7 @@ pub struct ConstDecl {
     pub span: Span,
 }
 
-/// An indented block of statements.
+/// A brace-delimited block of statements.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
     /// The statements of the block.
@@ -250,25 +250,25 @@ pub enum StmtKind {
     },
     /// `return` or `return value`.
     Return(Option<Expr>),
-    /// `if` / `elif` / `else`.
+    /// `if` / `else if` / `else`.
     If {
         /// The `if` condition.
         cond: Expr,
         /// The `if` body.
         then: Block,
-        /// Zero or more `elif` arms.
+        /// Zero or more `else if` arms.
         elifs: Vec<ElifBranch>,
         /// The optional `else` body.
         else_: Option<Block>,
     },
-    /// `while cond:`.
+    /// `while cond { ... }`.
     While {
         /// The loop condition.
         cond: Expr,
         /// The loop body.
         body: Block,
     },
-    /// `for var in iter:`.
+    /// `for var in iter { ... }`.
     For {
         /// The loop variable.
         var: Ident,
@@ -281,8 +281,6 @@ pub enum StmtKind {
     Break,
     /// `continue`.
     Continue,
-    /// `pass`.
-    Pass,
 }
 
 /// One part of an f-string.

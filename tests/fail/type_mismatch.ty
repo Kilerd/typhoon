@@ -8,6 +8,7 @@
 # error: int
 # error: str
 
-fn main():
+fn main() {
     x: int = "not an int"
     print(x)
+}

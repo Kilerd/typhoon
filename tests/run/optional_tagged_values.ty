@@ -14,26 +14,33 @@
 # expect: None|0
 # expect: 12
 
-class Cell:
+class Cell {
     v: int | None = None
     on: bool | None = None
     pair: tuple<int, bool> | None = None
+}
 
-fn pick(n: int | None = None) -> int | None:
+fn pick(n: int | None = None) -> int | None {
     return n
+}
 
-fn describe(f: float | None) -> str:
-    if f is None:
+fn describe(f: float | None) -> str {
+    if f is None {
         return "none"
+    }
     return f"some {f}"
+}
 
-fn first_set(xs: list<int | None>) -> int:
-    for x in xs:
-        if x is not None:
+fn first_set(xs: list<int | None>) -> int {
+    for x in xs {
+        if x is not None {
             return x
+        }
+    }
     return -1
+}
 
-fn main():
+fn main() {
     print(pick(), pick(7))
     flags: list<bool | None> = [None, True, False]
     print(flags)
@@ -58,13 +65,18 @@ fn main():
 
     # Reassigning drops what was known; testing again narrows again.
     w: int | None = 1
-    if w is not None:
+    if w is not None {
         w = None
-        if w is None:
+        if w is None {
             print(f"{w}|{0}")
+        }
+    }
 
     total = 0
-    for v in [pick(4), pick(), pick(8)]:
-        if v is not None:
+    for v in [pick(4), pick(), pick(8)] {
+        if v is not None {
             total = total + v
+        }
+    }
     print(total)
+}

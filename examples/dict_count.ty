@@ -7,28 +7,34 @@
 # expect: 6
 # expect: 0
 
-fn count_words(words: list<str>) -> dict<str, int>:
+fn count_words(words: list<str>) -> dict<str, int> {
     counts: dict<str, int> = {}
-    for w in words:
-        if w in counts:
+    for w in words {
+        if w in counts {
             counts[w] = counts[w] + 1
-        else:
+        } else {
             counts[w] = 1
+        }
+    }
     return counts
+}
 
-fn main():
+fn main() {
     words: list<str> = ["typhoon", "is", "fast", "typhoon", "fast", "typhoon"]
     counts = count_words(words)
 
-    for key in sorted(counts.keys()):
+    for key in sorted(counts.keys()) {
         print(f"{key}: {counts[key]}")
+    }
 
     print(len(counts))
 
     total = 0
-    for key in counts.keys():
+    for key in counts.keys() {
         total = total + counts[key]
+    }
     print(total)
 
     empty: dict<str, int> = {}
     print(len(empty))
+}

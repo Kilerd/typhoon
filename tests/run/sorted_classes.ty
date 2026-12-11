@@ -12,30 +12,38 @@
 # expect: True
 
 # Ordered by priority only, so equal priorities keep their input order.
-class Job(Eq, Ord, Repr):
+class Job(Eq, Ord, Repr) {
     priority: int
     name: str
 
-    fn __eq__(self, other: Job) -> bool:
+    fn __eq__(self, other: Job) -> bool {
         return self.priority == other.priority
+    }
 
-    fn __lt__(self, other: Job) -> bool:
+    fn __lt__(self, other: Job) -> bool {
         return self.priority < other.priority
+    }
 
-    fn __repr__(self) -> str:
+    fn __repr__(self) -> str {
         return f"Job({self.priority}, {repr(self.name)})"
+    }
+}
 
-class Ver(Eq, Ord, Hash, Repr):
+class Ver(Eq, Ord, Hash, Repr) {
     major: int
     minor: int
+}
 
-fn sorted_ok(xs: list<Ver>) -> bool:
-    for i in range(1, len(xs)):
-        if xs[i] < xs[i - 1]:
+fn sorted_ok(xs: list<Ver>) -> bool {
+    for i in range(1, len(xs)) {
+        if xs[i] < xs[i - 1] {
             return False
+        }
+    }
     return True
+}
 
-fn main():
+fn main() {
     empty: list<Job> = []
     print(sorted(empty), sorted([Job(priority=1, name="only")]))
     jobs = [Job(priority=2, name="a"), Job(priority=1, name="b"), Job(priority=2, name="c"), Job(priority=1, name="d"), Job(priority=3, name="e")]
@@ -49,12 +57,15 @@ fn main():
     print(sorted(d), sorted(s))
     # A longer list, scrambled by a multiplicative step, against `int` order.
     many: list<Ver> = []
-    for i in range(200):
+    for i in range(200) {
         k = (i * 7919) % 200
         many.append(Ver(major=k // 10, minor=k % 10))
+    }
     out = sorted(many)
     print(sorted_ok(out), len(out), out[0] == Ver(major=0, minor=0) and out[199] == Ver(major=19, minor=9))
     ints: list<int> = []
-    for v in out:
+    for v in out {
         ints.append(v.major * 10 + v.minor)
+    }
     print(ints == sorted(ints))
+}

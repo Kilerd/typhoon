@@ -1,11 +1,11 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"class Node:\\n    next: Node | None\\n\\nfn main():\\n    n = Node(next=None)\\n    print(n.next.next)\\n\")"
+expression: "err(\"class Node {\\n    next: Node | None\\n}\\n\\nfn main() {\\n    n = Node(next=None)\\n    print(n.next.next)\\n}\\n\")"
 ---
 error: `Node | None` may be `None` here
- --> main.ty:6:11
+ --> main.ty:7:11
   |
-6 |     print(n.next.next)
+7 |     print(n.next.next)
   |           ^^^^^^ this is `Node | None`, not `Node`
   |
   = note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8

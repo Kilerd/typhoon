@@ -3,12 +3,12 @@ source: crates/diag/tests/render.rs
 expression: "render(&d, &sm, false)"
 ---
 error[E0425]: cannot find value `totl` in this scope
- --> main.ty:5:11
+ --> main.ty:6:11
   |
 2 |     total = 0
   |     --------- a similar name is declared here
 ...
-5 |     print(totl)
+6 |     print(totl)
   |           ^^^^ not found in this scope
   |
   = note: names are resolved per function

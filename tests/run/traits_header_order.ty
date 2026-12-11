@@ -6,25 +6,32 @@
 # expect: True False Box(item="a")
 # expect: True True
 
-trait MyEq:
+trait MyEq {
     fn __eq__(self, other: Self) -> bool
+}
 
-trait Shown:
+trait Shown {
     fn __repr__(self) -> str
+}
 
-class C(MyEq, Shown, Repr, Eq):
+class C(MyEq, Shown, Repr, Eq) {
     x: int
+}
 
-class Box<T>(Shown, MyEq, Eq, Repr):
+class Box<T>(Shown, MyEq, Eq, Repr) {
     item: T
+}
 
-fn same<T: MyEq>(a: T, b: T) -> bool:
+fn same<T: MyEq>(a: T, b: T) -> bool {
     return a.__eq__(b)
+}
 
-fn show<T: Shown>(x: T) -> str:
+fn show<T: Shown>(x: T) -> str {
     return x.__repr__()
+}
 
-fn main():
+fn main() {
     print(same(C(x=1), C(x=1)), same(C(x=1), C(x=2)), show(C(x=1)))
     print(same(Box(item="a"), Box(item="a")), C(x=1) != C(x=1), show(Box(item="a")))
     print(C(x=3) == C(x=3), [C(x=3)] == [C(x=3)])
+}

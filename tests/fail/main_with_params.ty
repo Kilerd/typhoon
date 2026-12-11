@@ -2,5 +2,6 @@
 # milestone: M1
 # error: `main` must not take parameters
 
-fn main(argc: int):
+fn main(argc: int) {
     print(argc)
+}

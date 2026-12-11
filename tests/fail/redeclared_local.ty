@@ -2,7 +2,8 @@
 # milestone: M1
 # error: already declared in this function
 
-fn main():
+fn main() {
     x: int = 1
     x: float = 2.0
     print(x)
+}

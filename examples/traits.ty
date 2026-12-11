@@ -9,56 +9,71 @@
 # expect: Point(x=3, y=0)
 # expect: Vec(x=4.0, y=6.0) Vec(x=2.0, y=3.0)
 
-trait Shape:
+trait Shape {
     fn area(self) -> float
     fn name(self) -> str
-    fn describe(self) -> str:
+    fn describe(self) -> str {
         return f"{self.name()} of area {self.area()}"
+    }
+}
 
-class Circle(Shape):
+class Circle(Shape) {
     r: float
 
-    fn area(self) -> float:
+    fn area(self) -> float {
         return 3.14159 * self.r * self.r
+    }
 
-    fn name(self) -> str:
+    fn name(self) -> str {
         return "circle"
+    }
+}
 
-class Square(Shape):
+class Square(Shape) {
     side: float
 
-    fn area(self) -> float:
+    fn area(self) -> float {
         return self.side * self.side
+    }
 
-    fn name(self) -> str:
+    fn name(self) -> str {
         return "square"
+    }
 
-    fn describe(self) -> str:
+    fn describe(self) -> str {
         return f"square of area {self.area()}"
+    }
+}
 
 # Checked once, here: `x.area()` is what `Shape` provides.
-fn total_area<T: Shape>(xs: list<T>) -> float:
+fn total_area<T: Shape>(xs: list<T>) -> float {
     s = 0.0
-    for x in xs:
+    for x in xs {
         s = s + x.area()
+    }
     return s
+}
 
 # Declared but not written: derived field by field.
-class Point(Eq, Ord, Hash, Repr):
+class Point(Eq, Ord, Hash, Repr) {
     x: int
     y: int
+}
 
-class Vec(Repr):
+class Vec(Repr) {
     x: float
     y: float
 
-    fn __add__(self, other: Vec) -> Vec:
+    fn __add__(self, other: Vec) -> Vec {
         return Vec(x=self.x + other.x, y=self.y + other.y)
+    }
 
-    fn __mul__(self, k: float) -> Vec:
+    fn __mul__(self, k: float) -> Vec {
         return Vec(x=self.x * k, y=self.y * k)
+    }
+}
 
-fn main():
+fn main() {
     print(total_area([Circle(r=1.0), Circle(r=2.0)]))
     print(Circle(r=1.0).describe())
     print(Square(side=2.0).describe())
@@ -69,3 +84,4 @@ fn main():
     print(max(p, Point(x=3, y=0)))
     v = Vec(x=2.0, y=3.0)
     print(v * 2.0, v)
+}

@@ -3,13 +3,17 @@
 # milestone: M3
 # error: `str | None` may be `None` here
 
-fn label(n: int) -> str | None:
-    if n > 0:
+fn label(n: int) -> str | None {
+    if n > 0 {
         return "pos"
+    }
     return None
+}
 
-fn main():
+fn main() {
     s = label(1)
-    if s is not None:
+    if s is not None {
         s = label(0)
         print(s.upper())
+    }
+}

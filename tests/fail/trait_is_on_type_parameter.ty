@@ -4,8 +4,10 @@
 # milestone: M3
 # error: `is` cannot compare values of the type parameter `T`
 
-fn same<T: Eq>(a: T, b: T) -> bool:
+fn same<T: Eq>(a: T, b: T) -> bool {
     return a is b
+}
 
-fn main():
+fn main() {
     print(same(1, 1))
+}

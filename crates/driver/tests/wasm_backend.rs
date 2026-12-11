@@ -28,7 +28,7 @@ fn hello_world() {
         return;
     }
     assert_eq!(
-        output("fn main():\n    print(\"Hello, Typhoon!\")\n"),
+        output("fn main() {\n    print(\"Hello, Typhoon!\")\n}\n"),
         "Hello, Typhoon!\n"
     );
 }
@@ -39,19 +39,23 @@ fn arithmetic_and_control_flow() {
         return;
     }
     let source = "\
-fn fib(n: int) -> int:
-    if n < 2:
+fn fib(n: int) -> int {
+    if n < 2 {
         return n
+    }
     return fib(n - 1) + fib(n - 2)
+}
 
-fn main():
+fn main() {
     total = 0
-    for i in range(10):
+    for i in range(10) {
         total = total + fib(i)
+    }
     print(total)
     print(7 // 2, -7 // 2, 7 % 3, -7 % 3)
     print(2 ** 10, 2.0 ** 0.5)
     print(1 / 4, 3.5 % 2.0)
+}
 ";
     assert_eq!(
         output(source),
@@ -65,7 +69,7 @@ fn strings_lists_and_tuples() {
         return;
     }
     let source = "\
-fn main():
+fn main() {
     xs = [1, 2, 3]
     xs.append(4)
     print(xs, len(xs), xs[-1])
@@ -74,6 +78,7 @@ fn main():
     pair = (1, \"two\")
     print(pair, pair[1])
     print(f\"{len(words)} words, pi is {3.14159:.2f}\")
+}
 ";
     assert_eq!(
         output(source),
@@ -88,7 +93,7 @@ fn a_panic_exits_with_101_and_writes_to_stderr() {
     }
     let result = compile_and_run(
         "boom.ty",
-        "fn main():\n    print(\"before\")\n    xs = [1]\n    print(xs[5])\n",
+        "fn main() {\n    print(\"before\")\n    xs = [1]\n    print(xs[5])\n}\n",
     )
     .expect("the program runs");
     assert_eq!(result.status, 101);
@@ -106,7 +111,7 @@ fn division_by_zero_panics() {
     if !is_available() {
         return;
     }
-    let result = compile_and_run("div.ty", "fn main():\n    d = 0\n    print(1 // d)\n")
+    let result = compile_and_run("div.ty", "fn main() {\n    d = 0\n    print(1 // d)\n}\n")
         .expect("the program runs");
     assert_eq!(result.status, 101);
     assert!(
@@ -125,9 +130,11 @@ fn output_is_line_buffered_across_a_long_run() {
     // More than the runtime's 8 KiB buffer, so the host sees several writes and
     // has to stitch them together.
     let source = "\
-fn main():
-    for i in range(2000):
+fn main() {
+    for i in range(2000) {
         print(i, \"台风\")
+    }
+}
 ";
     let result = compile_and_run("many.ty", source).expect("the program runs");
     assert_eq!(result.status, 0);
@@ -148,11 +155,13 @@ fn without_a_collector_an_allocation_loop_panics_instead_of_trapping() {
     // reports `panic: out of memory` with exit code 101, the same as any other
     // Typhoon panic, rather than trapping somewhere inside the allocator.
     let source = "\
-fn main():
+fn main() {
     last = \"\"
-    for i in range(2000000):
+    for i in range(2000000) {
         last = f\"{i}-{i}\"
+    }
     print(last)
+}
 ";
     let module = typhoon_codegen_wasm::compile_to_wasm("hog.ty", source).expect("it compiles");
     let result = common::wasm::run_wasm_with_limit(&module, Some(32 * 1024 * 1024))
@@ -180,14 +189,17 @@ fn deep_recursion_traps_instead_of_running_away() {
     // output written so far, not as a silent failure — the JS loader turns the
     // engine's error into the same thing.
     let source = "\
-fn down(n: int) -> int:
-    if n <= 0:
+fn down(n: int) -> int {
+    if n <= 0 {
         return 0
+    }
     return 1 + down(n - 1)
+}
 
-fn main():
+fn main() {
     print(down(1000))
     print(down(10000000))
+}
 ";
     let result = compile_and_run("deep.ty", source).expect("the program runs");
     assert_eq!(result.status, TRAP_EXIT_CODE, "stderr: {}", result.stderr);

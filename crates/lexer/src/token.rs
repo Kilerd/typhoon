@@ -9,8 +9,9 @@ use typhoon_diag::Span;
 pub struct Token {
     /// What kind of token this is.
     pub kind: TokenKind,
-    /// The source range of the token. Layout tokens ([`TokenKind::Indent`],
-    /// [`TokenKind::Dedent`], [`TokenKind::Eof`]) are empty spans.
+    /// The source range of the token. Synthetic layout tokens
+    /// ([`TokenKind::Eof`], or a synthesized trailing [`TokenKind::Newline`])
+    /// have empty spans.
     pub span: Span,
 }
 
@@ -75,7 +76,7 @@ pub enum TokenKind {
     Trait,
     /// `if`
     If,
-    /// `elif`
+    /// `elif` (retired reserved keyword; rejected by the parser in favour of `else if`)
     Elif,
     /// `else`
     Else,
@@ -97,7 +98,7 @@ pub enum TokenKind {
     Break,
     /// `continue`
     Continue,
-    /// `pass`
+    /// `pass` (retired reserved keyword; rejected by the parser in favour of `{}`)
     Pass,
     /// `True`
     True,
@@ -211,10 +212,6 @@ pub enum TokenKind {
     // ---- layout ----
     /// End of a logical line.
     Newline,
-    /// Start of a deeper indented block.
-    Indent,
-    /// End of an indented block.
-    Dedent,
     /// End of input.
     Eof,
 }
@@ -385,8 +382,6 @@ impl TokenKind {
             TokenKind::Str(_) => "string literal".to_string(),
             TokenKind::FString(_) => "f-string".to_string(),
             TokenKind::Newline => "end of line".to_string(),
-            TokenKind::Indent => "indented block".to_string(),
-            TokenKind::Dedent => "end of block".to_string(),
             TokenKind::Eof => "end of file".to_string(),
             other => match other.fixed_text() {
                 Some(text) => format!("`{text}`"),
@@ -448,8 +443,6 @@ mod tests {
         assert_eq!(TokenKind::Str("hi".into()).describe(), "string literal");
         assert_eq!(TokenKind::FString(vec![]).describe(), "f-string");
         assert_eq!(TokenKind::Newline.describe(), "end of line");
-        assert_eq!(TokenKind::Indent.describe(), "indented block");
-        assert_eq!(TokenKind::Dedent.describe(), "end of block");
         assert_eq!(TokenKind::Eof.describe(), "end of file");
         assert_eq!(TokenKind::GtGt.to_string(), "`>>`");
     }

@@ -18,59 +18,75 @@
 # expect: False
 # expect: Celsius(-3.5) Celsius(40.0)
 
-class Vec:
+class Vec {
     x: float
     y: float
 
-    fn __add__(self, other: Vec) -> Vec:
+    fn __add__(self, other: Vec) -> Vec {
         return Vec(x=self.x + other.x, y=self.y + other.y)
+    }
 
-    fn __sub__(self, other: Vec) -> Vec:
+    fn __sub__(self, other: Vec) -> Vec {
         return Vec(x=self.x - other.x, y=self.y - other.y)
+    }
 
     # A mixed signature: `v * 2.0` works; `2.0 * v` would need `__rmul__`.
-    fn __mul__(self, k: float) -> Vec:
+    fn __mul__(self, k: float) -> Vec {
         return Vec(x=self.x * k, y=self.y * k)
+    }
 
-    fn __truediv__(self, k: float) -> Vec:
+    fn __truediv__(self, k: float) -> Vec {
         return Vec(x=self.x / k, y=self.y / k)
+    }
 
-    fn __floordiv__(self, k: float) -> Vec:
+    fn __floordiv__(self, k: float) -> Vec {
         return Vec(x=self.x // k, y=self.y // k)
+    }
 
-    fn __mod__(self, k: float) -> Vec:
+    fn __mod__(self, k: float) -> Vec {
         return Vec(x=self.x % k, y=self.y % k)
+    }
 
-    fn __neg__(self) -> Vec:
+    fn __neg__(self) -> Vec {
         return Vec(x=-self.x, y=-self.y)
+    }
 
-    fn __eq__(self, other: Vec) -> bool:
+    fn __eq__(self, other: Vec) -> bool {
         return self.x == other.x and self.y == other.y
+    }
 
-    fn __repr__(self) -> str:
+    fn __repr__(self) -> str {
         return f"Vec({self.x}, {self.y})"
+    }
 
-    fn dot(self, other: Vec) -> float:
+    fn dot(self, other: Vec) -> float {
         return self.x * other.x + self.y * other.y
+    }
+}
 
-class Celsius:
+class Celsius {
     deg: float
 
-    fn __lt__(self, other: Celsius) -> bool:
+    fn __lt__(self, other: Celsius) -> bool {
         return self.deg < other.deg
+    }
 
     # `==` against a plain number.
-    fn __eq__(self, other: float) -> bool:
+    fn __eq__(self, other: float) -> bool {
         return self.deg == other
+    }
 
-    fn __repr__(self) -> str:
+    fn __repr__(self) -> str {
         return f"Celsius({self.deg})"
+    }
+}
 
-fn noisy(c: Celsius, label: str) -> Celsius:
+fn noisy(c: Celsius, label: str) -> Celsius {
     print("eval", label)
     return c
+}
 
-fn main():
+fn main() {
     v = Vec(x=2.0, y=3.0)
     w = Vec(x=2.0, y=3.0)
     print(v + w, v - w, v)
@@ -84,3 +100,4 @@ fn main():
     print(noisy(cold, "a") < noisy(Celsius(deg=1.0), "b") < noisy(hot, "c"))
     print(noisy(hot, "c") < noisy(cold, "b") < noisy(hot, "never"))
     print(cold, hot)
+}

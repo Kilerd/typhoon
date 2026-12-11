@@ -42,67 +42,67 @@ macro_rules! snapshot_wat {
 
 snapshot_wat!(
     hello_and_the_entry_point,
-    "fn main():\n    print(\"Hello, Typhoon!\")\n"
+    "fn main() {\n    print(\"Hello, Typhoon!\")\n}\n"
 );
 
 snapshot_wat!(
     recursive_fib,
-    "fn fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nfn main():\n    print(fib(10))\n"
+    "fn fib(n: int) -> int {\n    if n < 2 {\n        return n\n    }\n    return fib(n - 1) + fib(n - 2)\n}\n\nfn main() {\n    print(fib(10))\n}\n"
 );
 
 snapshot_wat!(
     integer_floor_division_and_modulo,
-    "fn divide(a: int, b: int) -> int:\n    return a // b\n\nfn main():\n    print(divide(-7, 2))\n    print(-7 % 2)\n    print(7 / 2)\n"
+    "fn divide(a: int, b: int) -> int {\n    return a // b\n}\n\nfn main() {\n    print(divide(-7, 2))\n    print(-7 % 2)\n    print(7 / 2)\n}\n"
 );
 
 snapshot_wat!(
     float_arithmetic_has_no_contraction,
-    "fn main():\n    a = 1.5\n    b = 2.5\n    print(a * b + a)\n    print(a % b)\n    print(float(a) * b)\n"
+    "fn main() {\n    a = 1.5\n    b = 2.5\n    print(a * b + a)\n    print(a % b)\n    print(float(a) * b)\n}\n"
 );
 
 snapshot_wat!(
     powers_use_sqrt_multiply_and_the_runtime,
-    "fn main():\n    x = 2.0\n    n = 3\n    print(x ** 0.5)\n    print(x ** 2.0)\n    print(x ** 3.0)\n    print(n ** 2)\n    print(n ** n)\n"
+    "fn main() {\n    x = 2.0\n    n = 3\n    print(x ** 0.5)\n    print(x ** 2.0)\n    print(x ** 3.0)\n    print(n ** 2)\n    print(n ** n)\n}\n"
 );
 
 snapshot_wat!(
     for_range_is_a_counting_loop,
-    "fn main():\n    total = 0\n    for i in range(10):\n        total = total + i\n    print(total)\n"
+    "fn main() {\n    total = 0\n    for i in range(10) {\n        total = total + i\n    }\n    print(total)\n}\n"
 );
 
 snapshot_wat!(
     while_with_break_and_continue,
-    "fn main():\n    i = 0\n    while i < 10:\n        i = i + 1\n        if i == 3:\n            continue\n        if i > 5:\n            break\n        print(i)\n"
+    "fn main() {\n    i = 0\n    while i < 10 {\n        i = i + 1\n        if i == 3 {\n            continue\n        }\n        if i > 5 {\n            break\n        }\n        print(i)\n    }\n}\n"
 );
 
 snapshot_wat!(
     short_circuit_operators,
-    "fn side(n: int) -> bool:\n    print(n)\n    return n > 0\n\nfn main():\n    print(side(1) and side(2))\n"
+    "fn side(n: int) -> bool {\n    print(n)\n    return n > 0\n}\n\nfn main() {\n    print(side(1) and side(2))\n}\n"
 );
 
 snapshot_wat!(
     f_strings_build_a_string,
-    "fn main():\n    n = 2\n    x = 1.5\n    print(f\"n={n} x={x:.2f}\")\n"
+    "fn main() {\n    n = 2\n    x = 1.5\n    print(f\"n={n} x={x:.2f}\")\n}\n"
 );
 
 snapshot_wat!(
     a_list_literal_and_an_index,
-    "fn main():\n    xs = [1, 2, 3]\n    xs.append(4)\n    print(xs[-1], len(xs))\n"
+    "fn main() {\n    xs = [1, 2, 3]\n    xs.append(4)\n    print(xs[-1], len(xs))\n}\n"
 );
 
 snapshot_wat!(
     a_class_instance_and_its_fields,
-    "class Point:\n    x: int\n    y: int = 0\n\nfn main():\n    p = Point(x=1)\n    p.y = 2\n    print(p.x + p.y)\n"
+    "class Point {\n    x: int\n    y: int = 0\n}\n\nfn main() {\n    p = Point(x=1)\n    p.y = 2\n    print(p.x + p.y)\n}\n"
 );
 
 snapshot_wat!(
     tuples_are_scalarised_into_locals,
-    "fn pair(n: int) -> tuple<int, bool>:\n    return (n, n > 0)\n\nfn main():\n    a, b = pair(2)\n    print(a, b)\n    print(pair(1) == pair(1))\n"
+    "fn pair(n: int) -> tuple<int, bool> {\n    return (n, n > 0)\n}\n\nfn main() {\n    a, b = pair(2)\n    print(a, b)\n    print(pair(1) == pair(1))\n}\n"
 );
 
 snapshot_wat!(
     builtins_without_a_wasm_instruction,
-    "fn main():\n    n = -3\n    x = -1.5\n    print(abs(n), abs(x))\n    print(min(1, 2), max(1.0, 2.0))\n    print(float(n), int(x))\n"
+    "fn main() {\n    n = -3\n    x = -1.5\n    print(abs(n), abs(x))\n    print(min(1, 2), max(1.0, 2.0))\n    print(float(n), int(x))\n}\n"
 );
 
 // ---------------------------------------------------------------------------
@@ -181,7 +181,8 @@ fn every_repository_program_emits_a_valid_module() {
 
 #[test]
 fn the_emitted_module_carries_names_for_its_functions() {
-    let text = wat("fn helper() -> int:\n    return 1\n\nfn main():\n    print(helper())\n");
+    let text =
+        wat("fn helper() -> int {\n    return 1\n}\n\nfn main() {\n    print(helper())\n}\n");
     assert!(text.contains("$ty_user_main"), "{text}");
     assert!(text.contains("$ty_user_helper"), "{text}");
     assert!(text.contains("$_start"), "{text}");
@@ -196,7 +197,7 @@ fn an_optional_value_is_a_tag_and_a_payload() {
     // DESIGN 3.10: a value `T | None` is scalarised like a tuple, tag first; a
     // reference `T | None` is one `i32` address with `None` as 0.
     let text = wat(
-        "fn half(n: int) -> int | None:\n    if n % 2 == 0:\n        return n // 2\n    return None\n\nfn name(n: int) -> str | None:\n    if n > 0:\n        return \"x\"\n    return None\n\nfn main():\n    print(half(4), name(0))\n",
+        "fn half(n: int) -> int | None {\n    if n % 2 == 0 {\n        return n // 2\n    }\n    return None\n}\n\nfn name(n: int) -> str | None {\n    if n > 0 {\n        return \"x\"\n    }\n    return None\n}\n\nfn main() {\n    print(half(4), name(0))\n}\n",
     );
     assert!(text.contains("(param i64) (result i32 i64)"), "{text}");
     assert!(text.contains("(param i64) (result i32)"), "{text}");

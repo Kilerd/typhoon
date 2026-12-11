@@ -11,15 +11,16 @@
 
 LIMIT: int = 3
 
-fn main():
+fn main() {
     x = "outer"
     doubled = [x * 2 for x in range(3)]
     print(doubled, x)
 
     n: int | None = 7
-    if n is not None:
+    if n is not None {
         tens = [n * 10 for n in [1, 2]]
         print(n, tens)
+    }
 
     i = 5
     m = [[1], [2, 3]]
@@ -28,7 +29,9 @@ fn main():
     print(LIMIT, [LIMIT for LIMIT in ["a", "b"]], LIMIT + 1)
 
     total = 0
-    for v in [1, 2]:
+    for v in [1, 2] {
         squares = [v * v for v in range(3)]
         total = total + v + len(squares)
+    }
     print(total)
+}

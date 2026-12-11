@@ -14,63 +14,83 @@
 # expect: True True True 5 -2.5
 # expect: Money(cents=1)
 
-trait Named:
+trait Named {
     fn name(self) -> str
-    fn greet(self) -> str:
+    fn greet(self) -> str {
         return "hello " + self.name()
+    }
+}
 
-class Dog(Named, Eq, Repr):
+class Dog(Named, Eq, Repr) {
     n: str
 
-    fn name(self) -> str:
+    fn name(self) -> str {
         return self.n
+    }
+}
 
-class Money(Add, Eq, Ord, Hash, Repr):
+class Money(Add, Eq, Ord, Hash, Repr) {
     cents: int
 
-    fn __add__(self, other: Money) -> Money:
+    fn __add__(self, other: Money) -> Money {
         return Money(cents=self.cents + other.cents)
+    }
+}
 
-fn show<T: Repr>(x: T) -> str:
+fn show<T: Repr>(x: T) -> str {
     return "<" + repr(x) + ">"
+}
 
-fn count_eq<T: Eq>(xs: list<T>, x: T) -> int:
+fn count_eq<T: Eq>(xs: list<T>, x: T) -> int {
     n = 0
-    for y in xs:
-        if y == x:
+    for y in xs {
+        if y == x {
             n = n + 1
+        }
+    }
     return n
+}
 
-fn has<T: Eq>(xs: list<T>, x: T) -> bool:
+fn has<T: Eq>(xs: list<T>, x: T) -> bool {
     return x in xs
+}
 
-fn sum_all<T: Add>(xs: list<T>, zero: T) -> T:
+fn sum_all<T: Add>(xs: list<T>, zero: T) -> T {
     s = zero
-    for x in xs:
+    for x in xs {
         s = s + x
+    }
     return s
+}
 
-fn largest<T: Ord>(xs: list<T>) -> T:
+fn largest<T: Ord>(xs: list<T>) -> T {
     best = xs[0]
-    for x in xs:
-        if x > best:
+    for x in xs {
+        if x > best {
             best = x
+        }
+    }
     return best
+}
 
 # `hash(x)` and `x.__hash__()` are the same call for every `Hash` type.
-fn same_hash<T: Hash>(x: T) -> bool:
+fn same_hash<T: Hash>(x: T) -> bool {
     return hash(x) == x.__hash__()
+}
 
-fn describe<T: Named + Repr>(x: T) -> str:
+fn describe<T: Named + Repr>(x: T) -> str {
     return x.greet() + " " + repr(x)
+}
 
 # An unbounded parameter in a checked item may only be moved around.
-fn first_or<T: Repr, U>(xs: list<U>, d: U, tag: T) -> U:
-    if len(xs) > 0:
+fn first_or<T: Repr, U>(xs: list<U>, d: U, tag: T) -> U {
+    if len(xs) > 0 {
         return xs[0]
+    }
     return d
+}
 
-fn main():
+fn main() {
     print(show(1), show("x"), show(Dog(n="d")), show([1, 2]))
     print(count_eq([1, 2, 1], 1), count_eq([Dog(n="a"), Dog(n="b")], Dog(n="a")))
     print(has(["a"], "a"), has([(1, 2)], (1, 2)), has([Dog(n="q")], Dog(n="z")))
@@ -82,3 +102,4 @@ fn main():
     print(describe(Dog(n="fido")))
     print((1).__eq__(1), "a".__lt__("b"), (2).__hash__() == hash(2), (2).__add__(3), (2.5).__neg__())
     print(first_or([Money(cents=1)], Money(cents=2), 0))
+}

@@ -32,51 +32,122 @@ fn has_error(src: &str, needle: &str) {
 
 #[test]
 fn def_is_not_a_keyword() {
-    has_error("def main():\n    pass\n", "unknown keyword `def`");
-    let (_, diags) = module_with_diags("def main():\n    pass\n");
+    has_error("def main() {}\n", "unknown keyword `def`");
+    let (_, diags) = module_with_diags("def main() {}\n");
     let help = &diags.iter().next().expect("a diagnostic").help;
     assert_eq!(help, &vec!["use `fn` to declare a function".to_string()]);
 }
 
 #[test]
-fn braces_instead_of_indentation() {
+fn colon_block_headers_are_rejected_with_migration_help() {
     for src in [
-        "fn main() {\n    pass\n}\n",
-        "fn main():\n    if x {\n        pass\n    }\n",
-        "fn main():\n    while x {\n        pass\n    }\n",
+        "fn main():\n    print(1)\n",
+        "fn main() {\n    if x:\n        print(1)\n}\n",
+        "fn main() {\n    while x:\n        print(1)\n}\n",
+        "fn main() {\n    for i in xs:\n        print(i)\n}\n",
+        "class C:\n    x: int\n",
+        "trait T:\n    fn f(self)\n",
     ] {
         let (_, diags) = module_with_diags(src);
         let has_brace_help = diags.iter().any(|d| {
             d.help
                 .iter()
-                .any(|h| h.contains("indentation blocks, not braces"))
+                .any(|h| h.contains("brace blocks `{ ... }`, not `:` and indentation"))
         });
         assert!(
             has_brace_help,
-            "expected the brace help for {src:?}, got {diags:?}"
+            "expected the brace migration help for {src:?}, got {diags:?}"
         );
     }
+    // Nested `if cond:` must not cascade into extra diagnostics.
+    let msgs = messages("fn main() {\n    if x:\n        if y:\n            print(1)\n}\n");
+    assert_eq!(msgs.len(), 2, "expected 2 colon diagnostics, got {msgs:?}");
 }
 
 #[test]
-fn missing_colon_after_a_header() {
+fn allman_newline_before_lbrace_is_diagnosed_and_recovered() {
+    one_error(
+        "fn main()\n{\n    print(1)\n}\n",
+        "opening `{` must be on the same line as the header",
+    );
+    one_error(
+        "fn main() {\n    if True\n    {\n        print(1)\n    }\n}\n",
+        "opening `{` must be on the same line as the header",
+    );
+    let (module, diags) = module_with_diags(
+        "trait Shape {\n    fn describe(self) -> str\n    {\n        return \"x\"\n    }\n}\n",
+    );
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let Item::Trait(tr) = &module.items[0] else {
+        panic!("expected trait")
+    };
+    assert_eq!(tr.methods.len(), 1);
+    assert!(tr.methods[0].has_body);
+}
+
+#[test]
+fn standalone_block_is_diagnosed_and_recovered() {
+    one_error(
+        "fn main() {\n    {\n        x = 1\n    }\n    print(2)\n}\n",
+        "standalone blocks are not supported",
+    );
+}
+
+#[test]
+fn retired_elif_and_pass_are_rejected_with_help() {
+    let (_, diags) = module_with_diags(
+        "fn main() {\n    if a {\n        print(1)\n    } elif b {\n        print(2)\n    } else {\n        print(3)\n    }\n}\n",
+    );
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let diag = diags.iter().next().expect("one diagnostic");
+    assert_eq!(diag.message, "unknown keyword `elif`");
+    assert!(diag.help.iter().any(|h| h.contains("else if")), "{diag:?}");
+
+    let (_, diags) = module_with_diags("fn main() {\n    pass\n}\n");
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let diag = diags.iter().next().expect("one diagnostic");
+    assert_eq!(diag.message, "unknown keyword `pass`");
+    assert!(diag.help.iter().any(|h| h.contains("{}")), "{diag:?}");
+}
+
+#[test]
+fn missing_control_flow_condition_before_brace() {
+    one_error(
+        "fn main() {\n    if { x = 1 }\n}\n",
+        "missing condition before `{`",
+    );
+    one_error(
+        "fn main() {\n    while { break }\n}\n",
+        "missing condition before `{`",
+    );
+    one_error(
+        "fn main() {\n    for x in { print(x) }\n}\n",
+        "missing iterable before `{`",
+    );
+}
+
+#[test]
+fn missing_lbrace_after_a_header() {
     has_error(
-        "fn main()\n    pass\n",
-        "expected `:` after the function header",
+        "fn main()\n    print(1)\n",
+        "expected `{` after the function header",
     );
     has_error(
-        "fn main():\n    if x\n        pass\n",
-        "expected `:` after the `if` condition",
+        "fn main() {\n    if x\n        print(1)\n}\n",
+        "expected `{` after the `if` condition",
     );
     has_error(
-        "fn main():\n    while x\n        pass\n",
-        "expected `:` after the `while` condition",
+        "fn main() {\n    while x\n        print(1)\n}\n",
+        "expected `{` after the `while` condition",
     );
     has_error(
-        "fn main():\n    for i in xs\n        pass\n",
-        "expected `:` after the `for` header",
+        "fn main() {\n    for i in xs\n        print(i)\n}\n",
+        "expected `{` after the `for` header",
     );
-    has_error("class C\n    pass\n", "expected `:` after the class header");
+    has_error(
+        "class C\n    x: int\n",
+        "expected `{` after the class header",
+    );
 }
 
 #[test]
@@ -87,7 +158,7 @@ fn augmented_assignment_is_rejected_with_a_hint() {
         ("x *= 2", "*="),
         ("x /= 2", "/="),
     ] {
-        let src = format!("fn main():\n    {src}\n");
+        let src = format!("fn main() {{\n    {src}\n}}\n");
         let (_, diags) = module_with_diags(&src);
         let diag = diags.iter().next().expect("a diagnostic");
         assert_eq!(diag.message, "augmented assignment is not supported yet");
@@ -100,19 +171,25 @@ fn augmented_assignment_is_rejected_with_a_hint() {
 #[test]
 fn semicolons_are_rejected() {
     one_error(
-        "fn main():\n    x = 1;\n",
+        "fn main() {\n    x = 1;\n}\n",
         "semicolons are not used in typhoon",
     );
 }
 
 #[test]
-fn elif_and_else_without_if() {
-    one_error(
-        "fn main():\n    elif x:\n        pass\n",
-        "`elif` without a matching `if`",
+fn multiple_statements_or_items_on_one_line_are_rejected() {
+    has_error("fn a() {} fn b() {}\n", "expected end of line");
+    has_error(
+        "fn main() {\n    if True { x = 1 } y = 2\n}\n",
+        "expected end of line",
     );
+}
+
+#[test]
+fn stray_elif_and_else_without_if() {
+    one_error("fn main() {\n    elif x {}\n}\n", "unknown keyword `elif`");
     one_error(
-        "fn main():\n    else:\n        pass\n",
+        "fn main() {\n    else {}\n}\n",
         "`else` without a matching `if`",
     );
 }
@@ -125,13 +202,13 @@ fn top_level_statements_are_rejected() {
     assert!(
         diags
             .iter()
-            .any(|d| d.help.iter().any(|h| h.contains("fn main()")))
+            .any(|d| d.help.iter().any(|h| h.contains("fn main() {}")))
     );
 }
 
 #[test]
 fn a_top_level_statement_does_not_hide_the_rest_of_the_file() {
-    let (module, diags) = module_with_diags("print(1)\n\nfn main():\n    pass\n");
+    let (module, diags) = module_with_diags("print(1)\n\nfn main() {}\n");
     assert_eq!(diags.len(), 1);
     assert_eq!(module.items.len(), 1);
     assert_eq!(module.items[0].name().name, "main");
@@ -139,19 +216,18 @@ fn a_top_level_statement_does_not_hide_the_rest_of_the_file() {
 
 #[test]
 fn two_independent_errors_are_both_reported() {
-    let src = "fn a():\n    x ++\n\nfn b():\n    y = = 2\n";
+    let src = "fn a() {\n    x ++\n}\n\nfn b() {\n    y = = 2\n}\n";
     let (module, diags) = module_with_diags(src);
     assert!(
         diags.len() >= 2,
         "expected at least two diagnostics, got {diags:?}"
     );
-    // Both functions still made it into the tree.
     assert_eq!(module.items.len(), 2);
 }
 
 #[test]
 fn an_error_inside_a_function_does_not_swallow_the_next_function() {
-    let src = "fn broken():\n    x = \nfn ok():\n    pass\n";
+    let src = "fn broken() {\n    x = \n}\nfn ok() {}\n";
     let (module, diags) = module_with_diags(src);
     assert!(!diags.is_empty());
     assert_eq!(module.items.len(), 2);
@@ -159,8 +235,17 @@ fn an_error_inside_a_function_does_not_swallow_the_next_function() {
 }
 
 #[test]
+fn unclosed_paren_inside_function_is_bounded_by_closing_brace() {
+    let src = "fn broken() {\n    f(1\n}\nfn ok() {\n    print(2)\n}\n";
+    let (module, diags) = module_with_diags(src);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(module.items.len(), 2);
+    assert_eq!(module.items[1].name().name, "ok");
+}
+
+#[test]
 fn an_error_in_a_class_body_does_not_swallow_the_next_item() {
-    let src = "class C:\n    1 + 1\n\nfn main():\n    pass\n";
+    let src = "class C {\n    1 + 1\n}\n\nfn main() {}\n";
     let (module, diags) = module_with_diags(src);
     assert!(!diags.is_empty());
     assert_eq!(module.items.len(), 2);
@@ -169,55 +254,43 @@ fn an_error_in_a_class_body_does_not_swallow_the_next_item() {
 #[test]
 fn positional_after_keyword_argument() {
     one_error(
-        "fn main():\n    f(a=1, 2)\n",
+        "fn main() {\n    f(a=1, 2)\n}\n",
         "positional argument follows keyword argument",
     );
 }
 
 #[test]
 fn invalid_assignment_target() {
-    one_error("fn main():\n    1 = 2\n", "invalid assignment target");
-    one_error("fn main():\n    f() = 2\n", "invalid assignment target");
+    one_error("fn main() {\n    1 = 2\n}\n", "invalid assignment target");
+    one_error("fn main() {\n    f() = 2\n}\n", "invalid assignment target");
 }
 
 #[test]
 fn local_declaration_without_an_initializer() {
     one_error(
-        "fn main():\n    x: int\n",
+        "fn main() {\n    x: int\n}\n",
         "a local variable declaration must have an initializer",
     );
 }
 
 #[test]
 fn class_fields_may_omit_the_initializer() {
-    let (_, diags) = module_with_diags("class C:\n    x: int\n");
+    let (_, diags) = module_with_diags("class C {\n    x: int\n}\n");
     assert!(diags.is_empty(), "{diags:?}");
 }
 
 #[test]
 fn parameter_without_a_type_annotation() {
-    has_error("fn f(a):\n    pass\n", "needs a type annotation");
-}
-
-#[test]
-fn missing_indented_block() {
-    has_error("fn main():\npass\n", "expected an indented block");
-}
-
-#[test]
-fn unexpected_indentation() {
-    has_error(
-        "fn main():\n    x = 1\n        y = 2\n",
-        "unexpected indentation",
-    );
+    has_error("fn f(a) {}\n", "needs a type annotation");
 }
 
 #[test]
 fn unclosed_delimiters_terminate() {
     for src in [
-        "fn main():\n    f(1\n",
-        "fn main():\n    xs = [1, 2\n",
-        "fn main():\n    d = {1: 2\n",
+        "fn main() {\n    f(1\n}\n",
+        "fn main() {\n    xs = [1, 2\n}\n",
+        "fn main() {\n    d = {1: 2\n}\n",
+        "fn main() {\n    print(1)\n",
     ] {
         let (_, diags) = module_with_diags(src);
         assert!(!diags.is_empty(), "expected a diagnostic for {src:?}");
@@ -227,13 +300,16 @@ fn unclosed_delimiters_terminate() {
 #[test]
 fn reserved_but_unimplemented_keywords() {
     has_error("import foo\n", "`import` is not supported yet");
-    has_error("fn main():\n    raise x\n", "`raise` is not supported yet");
     has_error(
-        "fn main():\n    try:\n        pass\n",
+        "fn main() {\n    raise x\n}\n",
+        "`raise` is not supported yet",
+    );
+    has_error(
+        "fn main() {\n    try {\n        print(1)\n    }\n}\n",
         "`try` is not supported yet",
     );
     has_error(
-        "fn main():\n    match x:\n        pass\n",
+        "fn main() {\n    match x {\n        print(1)\n    }\n}\n",
         "`match` is not supported yet",
     );
 }
@@ -241,7 +317,7 @@ fn reserved_but_unimplemented_keywords() {
 #[test]
 fn nested_functions_are_rejected() {
     has_error(
-        "fn main():\n    fn inner():\n        pass\n    pass\n",
+        "fn main() {\n    fn inner() {}\n}\n",
         "nested functions are not supported",
     );
 }
@@ -255,11 +331,11 @@ fn garbage_input_terminates_and_reports() {
         ":::",
         "fn main(:\n",
         "class:\n",
-        "fn main():\n        \n",
+        "fn main() {\n",
         "]]]]",
         "= = =",
-        "fn <T>():\n    pass\n",
-        "fn main():\n    x = (((\n",
+        "fn <T>() {}\n",
+        "fn main() {\n    x = (((\n}\n",
         "\u{1}\u{2}",
     ];
     for src in inputs {
@@ -270,8 +346,6 @@ fn garbage_input_terminates_and_reports() {
 
 #[test]
 fn random_token_soup_always_terminates() {
-    // A deterministic pseudo-random soup of tokens: the parser must always
-    // finish and never panic, whatever the input looks like.
     let pieces = [
         "fn",
         "class",
@@ -348,7 +422,6 @@ fn random_token_soup_always_terminates() {
             src.push(' ');
         }
         let mut diags = typhoon_diag::Diagnostics::new();
-        // The assertion is that this returns at all.
         let _ = typhoon_parser::parse_module(common::FILE, &src, &mut diags);
     }
 }
@@ -356,7 +429,7 @@ fn random_token_soup_always_terminates() {
 #[test]
 fn moderately_nested_input_parses() {
     let src = format!(
-        "fn main():\n    x = {}1{}\n",
+        "fn main() {{\n    x = {}1{}\n}}\n",
         "(".repeat(30),
         ")".repeat(30)
     );
@@ -367,7 +440,7 @@ fn moderately_nested_input_parses() {
 #[test]
 fn absurdly_nested_input_is_rejected_instead_of_overflowing_the_stack() {
     let src = format!(
-        "fn main():\n    x = {}1{}\n",
+        "fn main() {{\n    x = {}1{}\n}}\n",
         "(".repeat(5_000),
         ")".repeat(5_000)
     );
@@ -378,13 +451,14 @@ fn absurdly_nested_input_is_rejected_instead_of_overflowing_the_stack() {
 
 #[test]
 fn deeply_nested_blocks_are_rejected_instead_of_overflowing_the_stack() {
-    let mut src = String::from("fn main():\n");
-    for depth in 0..2_000 {
-        src.push_str(&"    ".repeat(depth + 1));
-        src.push_str("if x:\n");
+    let mut src = String::from("fn main() {\n");
+    for _ in 0..2_000 {
+        src.push_str("if x {\n");
     }
-    src.push_str(&"    ".repeat(2_001));
-    src.push_str("pass\n");
+    for _ in 0..2_000 {
+        src.push_str("}\n");
+    }
+    src.push_str("}\n");
     let messages = messages(&src);
     assert!(
         messages.iter().any(|m| m.contains("nested too deeply")),
@@ -405,7 +479,7 @@ fn empty_file_is_an_empty_module() {
 
 #[test]
 fn recovery_keeps_the_good_parts_of_a_class() {
-    let src = "class C:\n    x: int\n    1 + 1\n    fn m(self):\n        pass\n";
+    let src = "class C {\n    x: int\n    1 + 1\n    fn m(self) {}\n}\n";
     let (module, diags) = module_with_diags(src);
     assert!(!diags.is_empty());
     let Item::Class(decl) = &module.items[0] else {
@@ -417,17 +491,17 @@ fn recovery_keeps_the_good_parts_of_a_class() {
 
 #[test]
 fn rendered_diagnostics_snapshot() {
-    insta::assert_snapshot!(rendered_errors("def main():\n    pass\n"));
+    insta::assert_snapshot!(rendered_errors("def main() {}\n"));
 }
 
 #[test]
-fn rendered_brace_diagnostic_snapshot() {
-    insta::assert_snapshot!(rendered_errors("fn main() {\n    print(1)\n}\n"));
+fn rendered_colon_diagnostic_snapshot() {
+    insta::assert_snapshot!(rendered_errors("fn main():\n    print(1)\n"));
 }
 
 #[test]
 fn rendered_augmented_assignment_snapshot() {
-    insta::assert_snapshot!(rendered_errors("fn main():\n    total += 1\n"));
+    insta::assert_snapshot!(rendered_errors("fn main() {\n    total += 1\n}\n"));
 }
 
 #[test]
@@ -438,25 +512,24 @@ fn rendered_top_level_statement_snapshot() {
 #[test]
 fn rendered_two_errors_snapshot() {
     insta::assert_snapshot!(rendered_errors(
-        "fn a():\n    x = \n\nfn b():\n    y = 1;\n"
+        "fn a() {\n    x = \n}\n\nfn b() {\n    y = 1;\n}\n"
     ));
 }
 
 #[test]
 fn lexer_diagnostics_reach_the_caller() {
-    // `parse_module` runs the lexer, so its diagnostics land in the same sink.
-    let messages = messages("fn main():\n\tpass\n");
+    let messages = messages("fn main() {\n    x = 0x\n}\n");
     assert!(
         messages
             .iter()
-            .any(|m| m.contains("tabs are not allowed in indentation")),
+            .any(|m| m.contains("missing digits after the `0x` base prefix")),
         "{messages:?}"
     );
 }
 
 #[test]
 fn parsing_continues_after_a_lexer_error() {
-    let (module, diags) = module_with_diags("fn main():\n    x = \"unterminated\n    y = 1\n");
+    let (module, diags) = module_with_diags("fn main() {\n    x = \"unterminated\n    y = 1\n}\n");
     assert!(!diags.is_empty());
     let Item::Fn(decl) = &module.items[0] else {
         panic!("expected a function")
@@ -466,7 +539,7 @@ fn parsing_continues_after_a_lexer_error() {
 
 #[test]
 fn an_unknown_character_does_not_derail_the_parse() {
-    let (module, diags) = module_with_diags("fn main():\n    x = 1 @ 2\n    y = 2\n");
+    let (module, diags) = module_with_diags("fn main() {\n    x = 1 @ 2\n    y = 2\n}\n");
     assert!(!diags.is_empty());
     let Item::Fn(decl) = &module.items[0] else {
         panic!("expected a function")
@@ -477,11 +550,10 @@ fn an_unknown_character_does_not_derail_the_parse() {
 
 #[test]
 fn f_string_hole_errors_point_into_the_file() {
-    let src = "fn main():\n    print(f\"{1 +}\")\n";
+    let src = "fn main() {\n    print(f\"{1 +}\")\n}\n";
     let (_, diags) = module_with_diags(src);
     let diag = diags.iter().next().expect("a diagnostic");
     let span = diag.span().expect("a span");
-    // The error must point inside the f-string, not at offset 0 of a fragment.
     assert!(span.start > 20, "{diag:?}");
     assert!(span.end as usize <= src.len(), "{diag:?}");
 }

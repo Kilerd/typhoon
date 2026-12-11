@@ -2,11 +2,14 @@
 # milestone: M1
 # error: missing return in function `classify` returning `int`
 
-fn classify(n: int) -> int:
-    if n > 0:
+fn classify(n: int) -> int {
+    if n > 0 {
         return 1
-    elif n < 0:
+    } else if n < 0 {
         return -1
+    }
+}
 
-fn main():
+fn main() {
     print(classify(0))
+}

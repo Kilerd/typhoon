@@ -4,9 +4,11 @@
 # error: `Point` has no field `z`
 # error: `Point` has one field, `x`
 
-class Point:
+class Point {
     x: float
+}
 
-fn main():
+fn main() {
     p = Point(x=1.0)
     p.z = 2.0
+}

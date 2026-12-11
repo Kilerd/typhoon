@@ -26,10 +26,11 @@
 
 MINI: int = -9223372036854775807 - 1
 
-fn clamp(value: int, lo: int, hi: int) -> int:
+fn clamp(value: int, lo: int, hi: int) -> int {
     return min(max(value, lo), hi)
+}
 
-fn main():
+fn main() {
     # ints
     print(abs(5), abs(-5), abs(0))
     print(min(2, 3), max(2, 3))
@@ -63,3 +64,4 @@ fn main():
     d = 3.5
     print(max(abs(-d), 1.0) + min(d, 0.5))
     print(abs(float(x)) / 2.0)
+}

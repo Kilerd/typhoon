@@ -15,7 +15,7 @@ fn energy(x0: float, y0: float, z0: float, vx0: float, vy0: float, vz0: float, m
           x1: float, y1: float, z1: float, vx1: float, vy1: float, vz1: float, m1: float,
           x2: float, y2: float, z2: float, vx2: float, vy2: float, vz2: float, m2: float,
           x3: float, y3: float, z3: float, vx3: float, vy3: float, vz3: float, m3: float,
-          x4: float, y4: float, z4: float, vx4: float, vy4: float, vz4: float, m4: float) -> float:
+          x4: float, y4: float, z4: float, vx4: float, vy4: float, vz4: float, m4: float) -> float {
     e = 0.0
     e = e + 0.5 * m0 * (vx0 * vx0 + vy0 * vy0 + vz0 * vz0)
     dx = x0 - x1
@@ -63,8 +63,9 @@ fn energy(x0: float, y0: float, z0: float, vx0: float, vy0: float, vz0: float, m
     e = e - m3 * m4 / ((dx * dx + dy * dy + dz * dz) ** 0.5)
     e = e + 0.5 * m4 * (vx4 * vx4 + vy4 * vy4 + vz4 * vz4)
     return e
+}
 
-fn main():
+fn main() {
     pi = 3.141592653589793
     solar_mass = 4.0 * pi * pi
     days_per_year = 365.24
@@ -130,7 +131,7 @@ fn main():
                       x4, y4, z4, vx4, vy4, vz4, m4)
     print(f"{e_before:.9f}")
 
-    for step in range(N):
+    for step in range(N) {
         dx = x0 - x1
         dy = y0 - y1
         dz = z0 - z1
@@ -256,6 +257,7 @@ fn main():
         x4 = x4 + dt * vx4
         y4 = y4 + dt * vy4
         z4 = z4 + dt * vz4
+    }
 
     e_after = energy(x0, y0, z0, vx0, vy0, vz0, m0,
                      x1, y1, z1, vx1, vy1, vz1, m1,
@@ -263,3 +265,4 @@ fn main():
                      x3, y3, z3, vx3, vy3, vz3, m3,
                      x4, y4, z4, vx4, vy4, vz4, m4)
     print(f"{e_after:.9f}")
+}

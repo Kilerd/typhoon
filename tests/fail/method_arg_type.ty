@@ -3,12 +3,15 @@
 # milestone: M2
 # error: mismatched types: expected `float`, found `int`
 
-class Point:
+class Point {
     x: float
 
-    fn shift(self, dx: float):
+    fn shift(self, dx: float) {
         self.x = self.x + dx
+    }
+}
 
-fn main():
+fn main() {
     p = Point(x=1.0)
     p.shift(1)
+}

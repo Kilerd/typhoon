@@ -2,8 +2,10 @@
 # milestone: M1
 # error: expected `bool`, found `int`
 
-fn main():
+fn main() {
     a = 1
     b = 2
-    if a and b:
+    if a and b {
         print("both")
+    }
+}

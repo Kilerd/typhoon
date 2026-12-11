@@ -19,79 +19,99 @@
 # expect: True
 # expect: 5
 
-class Stack<T>:
+class Stack<T> {
     items: list<T>
 
-    fn push(self, value: T):
+    fn push(self, value: T) {
         self.items.append(value)
+    }
 
-    fn pop(self) -> T:
+    fn pop(self) -> T {
         return self.items.pop()
+    }
 
-    fn size(self) -> int:
+    fn size(self) -> int {
         return len(self.items)
+    }
 
     # A method calling another method of the same instance.
-    fn peek_or(self, fallback: T) -> T:
-        if self.size() == 0:
+    fn peek_or(self, fallback: T) -> T {
+        if self.size() == 0 {
             return fallback
+        }
         return self.items[-1]
+    }
+}
 
-class Pair<K, V>:
+class Pair<K, V> {
     key: K
     value: V
 
     # A method returning a different instance of its own class.
-    fn flip(self) -> Pair<V, K>:
+    fn flip(self) -> Pair<V, K> {
         return Pair(key=self.value, value=self.key)
+    }
+}
 
-class Node<T>:
+class Node<T> {
     value: T
     next: Node<T> | None = None
+}
 
-class LinkedList<T>:
+class LinkedList<T> {
     head: Node<T> | None = None
     size: int = 0
 
-    fn push(self, value: T):
+    fn push(self, value: T) {
         self.head = Node(value=value, next=self.head)
         self.size = self.size + 1
+    }
 
-    fn sum_with(self, zero: T) -> T:
+    fn sum_with(self, zero: T) -> T {
         acc = zero
         cur = self.head
         done = False
-        while not done:
-            if cur is None:
+        while not done {
+            if cur is None {
                 done = True
-            else:
+            } else {
                 acc = acc + cur.value
                 cur = cur.next
+            }
+        }
         return acc
+    }
+}
 
-class Point:
+class Point {
     x: int
     y: int
+}
 
-class Counter<T>:
+class Counter<T> {
     key: T
     count: int = 0
 
-    fn bump(self, by: int = 1) -> int:
+    fn bump(self, by: int = 1) -> int {
         self.count = self.count + by
         return self.count
+    }
+}
 
 # A generic function over a generic class.
-fn drain<T>(s: Stack<T>) -> list<T>:
+fn drain<T>(s: Stack<T>) -> list<T> {
     out: list<T> = []
-    while s.size() > 0:
+    while s.size() > 0 {
         out.append(s.pop())
+    }
     return out
+}
 
-fn sizes<T>(s: Stack<T>, t: Stack<T>) -> int:
+fn sizes<T>(s: Stack<T>, t: Stack<T>) -> int {
     return s.size() + t.size()
+}
 
-fn main():
+fn main() {
     s: Stack<int> = Stack(items=[])
     s.push(1)
     s.push(2)
@@ -140,3 +160,4 @@ fn main():
     maybe: Node<int> | None = Node(value=1)
     print(maybe is not None)
     print(sizes(Stack(items=[1, 2]), Stack(items=[3, 4, 5])))
+}

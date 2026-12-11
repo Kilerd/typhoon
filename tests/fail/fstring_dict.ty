@@ -3,9 +3,11 @@
 # milestone: M3
 # error: cannot interpolate a `dict<str, Point>`
 
-class Point:
+class Point {
     x: int
+}
 
-fn main():
+fn main() {
     d = {"x": Point(x=1)}
     print(f"{d}")
+}

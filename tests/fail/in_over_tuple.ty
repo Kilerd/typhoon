@@ -3,7 +3,9 @@
 # milestone: M2
 # error: `in` is not defined for `tuple<int, str>`
 
-fn main():
+fn main() {
     t: tuple<int, str> = (1, "a")
-    if 1 in t:
+    if 1 in t {
         print("yes")
+    }
+}

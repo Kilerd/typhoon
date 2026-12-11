@@ -3,6 +3,7 @@
 # milestone: M2
 # error: indexing a str by position is not supported yet
 
-fn main():
+fn main() {
     s = "abc"
     print(s[0])
+}

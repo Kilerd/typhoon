@@ -29,14 +29,16 @@
 
 MINI: int = -9223372036854775807 - 1
 
-fn is_nan(x: float) -> bool:
+fn is_nan(x: float) -> bool {
     return x != x
+}
 
-fn between(lo: int, x: int, hi: int) -> bool:
+fn between(lo: int, x: int, hi: int) -> bool {
     # typhoon has no comparison chains, `lo < x < hi` is spelled out
     return lo < x and x < hi
+}
 
-fn main():
+fn main() {
     # ints
     print(1 == 1, 1 == 2, 1 != 2, 1 != 1)
     print(1 < 2, 2 < 1, 2 <= 2, 3 <= 2)
@@ -75,3 +77,4 @@ fn main():
     n = 7
     parity = n % 2 == 1
     print(parity, parity == (n % 2 != 0))
+}

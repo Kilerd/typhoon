@@ -3,6 +3,7 @@
 # milestone: M2
 # error: `list<int>.append` takes 1 argument but 0 were supplied
 
-fn main():
+fn main() {
     xs: list<int> = [1]
     xs.append()
+}

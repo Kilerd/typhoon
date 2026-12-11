@@ -3,9 +3,12 @@
 # milestone: M2
 # error: cannot iterate over a `Point`
 
-class Point:
+class Point {
     x: float
+}
 
-fn main():
-    for c in Point(x=1.0):
+fn main() {
+    for c in Point(x=1.0) {
         print(1)
+    }
+}

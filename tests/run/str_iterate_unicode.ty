@@ -24,19 +24,23 @@
 # expect: Ähnlich 台风 storm
 # expect: 5 5 True
 
-fn count_chars(s: str) -> int:
+fn count_chars(s: str) -> int {
     n = 0
-    for c in s:
+    for c in s {
         n = n + 1
+    }
     return n
+}
 
-fn rebuild(s: str) -> str:
+fn rebuild(s: str) -> str {
     out = ""
-    for c in s:
+    for c in s {
         out = out + c
+    }
     return out
+}
 
-fn main():
+fn main() {
     # len() is a code point count, so a multi-byte string is much shorter than
     # its UTF-8 encoding: "héllo" is 6 bytes but 5 characters.
     ascii_s = "hello"
@@ -48,10 +52,12 @@ fn main():
     print(len("é"), len("台风"), len(""))
 
     # Iteration yields one code point at a time, each of length 1.
-    for c in cjk:
+    for c in cjk {
         print(c, len(c))
-    for c in emoji:
+    }
+    for c in emoji {
         print(c, len(c))
+    }
 
     # The number of rounds equals len(), and the pieces rebuild the original.
     print(count_chars(mixed), len(mixed), count_chars(mixed) == len(mixed))
@@ -60,14 +66,16 @@ fn main():
 
     # The empty string iterates zero times.
     rounds = 0
-    for c in "":
+    for c in "" {
         rounds = rounds + 1
+    }
     print(rounds, rebuild("") == "", len(rebuild("")))
 
     # Collected into a list<str>; inside a container each piece prints quoted.
     cps: list<str> = []
-    for c in mixed:
+    for c in mixed {
         cps.append(c)
+    }
     print(cps, len(cps), cps[0], cps[-1])
 
     # find() reports a CODE POINT index, and -1 when the needle is absent.
@@ -80,12 +88,15 @@ fn main():
 
     # Counting a non-ASCII needle by hand, one code point per round.
     hits = 0
-    for c in "台风台风台":
-        if c == "台":
+    for c in "台风台风台" {
+        if c == "台" {
             hits = hits + 1
+        }
+    }
     print(hits)
 
     # upper()/lower() are ASCII-only: non-ASCII code points pass through.
     print(latin.upper(), cjk.upper(), emoji.upper(), mixed.upper())
     print("Ähnlich".lower(), "台风 STORM".lower())
     print(len(latin), len(latin.upper()), len(mixed) == len(mixed.upper()))
+}

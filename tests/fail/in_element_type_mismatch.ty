@@ -2,7 +2,9 @@
 # milestone: M2
 # error: mismatched types: expected `int`, found `str`
 
-fn main():
+fn main() {
     xs: list<int> = [1, 2]
-    if "1" in xs:
+    if "1" in xs {
         print("found")
+    }
+}

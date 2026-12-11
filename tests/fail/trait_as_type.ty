@@ -4,11 +4,14 @@
 # error: the trait `Shape` cannot be used as a type
 # error: `fn f<T: Shape>(x: T)`
 
-trait Shape:
+trait Shape {
     fn area(self) -> float
+}
 
-fn total(xs: list<Shape>) -> float:
+fn total(xs: list<Shape>) -> float {
     return 0.0
+}
 
-fn main():
+fn main() {
     print(1)
+}

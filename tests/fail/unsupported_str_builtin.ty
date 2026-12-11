@@ -3,9 +3,11 @@
 # milestone: M2
 # error: `str` is not defined for `list<Point>`
 
-class Point:
+class Point {
     x: int
+}
 
-fn main():
+fn main() {
     xs = [Point(x=1)]
     print(str(xs))
+}

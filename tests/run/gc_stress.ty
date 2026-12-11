@@ -9,14 +9,16 @@
 # expect: True
 # expect: 20
 
-fn label(n: int) -> str:
+fn label(n: int) -> str {
     return f"{n}-{n}"
+}
 
-fn main():
+fn main() {
     kept = "typhoon"
     last = ""
-    for i in range(200000):
+    for i in range(200000) {
         last = label(i)
+    }
     print(kept == "typhoon")
     print(last)
     print(f"kept: {kept}")
@@ -26,7 +28,9 @@ fn main():
     # for exactly one iteration.
     grown = ""
     count = 0
-    for i in range(20):
+    for i in range(20) {
         grown = grown + "ab"
         count = count + 1
+    }
     print(count)
+}

@@ -3,9 +3,11 @@
 # milestone: M3
 # error: the trait `Hash` requires `Eq`
 
-class Tag(Hash):
+class Tag(Hash) {
     name: str
+}
 
-fn main():
+fn main() {
     s = {Tag(name="a")}
     print(len(s))
+}

@@ -3,8 +3,10 @@
 # milestone: M2
 # error: `str` is not defined for `Point`
 
-class Point:
+class Point {
     x: float
+}
 
-fn main():
+fn main() {
     print(str(Point(x=1.0)))
+}

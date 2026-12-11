@@ -33,46 +33,57 @@
 # expect: liftoff
 # expect: == done ==
 
-fn banner(title: str):
+fn banner(title: str) {
     # a unit function that only prints
     print("==", title, "==")
+}
 
-fn describe(n: int):
+fn describe(n: int) {
     # a bare `return` in the middle skips everything after it
-    if n < 0:
+    if n < 0 {
         print(n, "is negative, nothing more to say")
         return
+    }
     print(n, "is not negative")
-    if n % 2 == 0:
+    if n % 2 == 0 {
         print(n, "is even")
-    else:
+    } else {
         print(n, "is odd")
+    }
     print("end of describe for", n)
+}
 
-fn report(prefix: str, value: int):
+fn report(prefix: str, value: int) {
     # a unit function calling other unit functions
     banner(prefix)
     describe(value)
+}
 
-fn tick(i: int):
+fn tick(i: int) {
     print("tick", i)
+}
 
-fn note(label: str, times: int = 2):
-    for i in range(times):
+fn note(label: str, times: int = 2) {
+    for i in range(times) {
         print(label, i)
+    }
+}
 
-fn countdown(n: int):
+fn countdown(n: int) {
     # early return out of a loop-carrying unit function
     i = n
-    while True:
-        if i == 0:
+    while True {
+        if i == 0 {
             print("liftoff")
             return
+        }
         print(i)
         i = i - 1
+    }
     print("never reached")
+}
 
-fn main():
+fn main() {
     banner("start")
 
     describe(4)
@@ -81,13 +92,15 @@ fn main():
 
     report("pair", 10)
 
-    for i in range(3):
+    for i in range(3) {
         tick(i)
+    }
 
     n = 0
-    while n < 2:
+    while n < 2 {
         tick(n * 10)
         n = n + 1
+    }
 
     note("twice")
     note("once", 1)
@@ -97,3 +110,4 @@ fn main():
     countdown(0)
 
     banner("done")
+}

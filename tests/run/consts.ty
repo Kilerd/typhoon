@@ -47,17 +47,20 @@ WIDE: bool = WIDTH > MAX_LEVEL
 
 NAME: str = "typhoon"
 
-fn scaled(x: int, factor: int = STEP) -> int:
+fn scaled(x: int, factor: int = STEP) -> int {
     return x * factor + WIDTH
+}
 
-fn banner(level: int) -> str:
+fn banner(level: int) -> str {
     return f"{NAME} level={level}/{MAX_LEVEL} width={WIDTH}"
+}
 
-fn area(height: int) -> int:
+fn area(height: int) -> int {
     # WIDTH is used here as well as in scaled().
     return WIDTH * height
+}
 
-fn main():
+fn main() {
     # The constants themselves.
     print(MAX_LEVEL, STEP, WIDTH)
     print(SPAN, QUOTIENT, REMAINDER)
@@ -68,15 +71,18 @@ fn main():
 
     # A constant as a range bound, in all three range forms.
     total = 0
-    for i in range(MAX_LEVEL):
+    for i in range(MAX_LEVEL) {
         total = total + i
+    }
     print(total)
 
-    for j in range(STEP, MAX_LEVEL):
+    for j in range(STEP, MAX_LEVEL) {
         print(j)
+    }
 
-    for k in range(0, WIDTH, MAX_LEVEL):
+    for k in range(0, WIDTH, MAX_LEVEL) {
         print(k)
+    }
 
     # A constant as a default parameter value, omitted and overridden.
     print(scaled(3))
@@ -92,3 +98,4 @@ fn main():
     print(banner(1))
     print(f"{NAME}: {WIDTH:d} wide, ratio {RATIO:.2f}, eighth {EIGHTH:.3f}")
     print(f"enabled={ENABLED} wide={WIDE} span={SPAN}")
+}

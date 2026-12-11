@@ -11,20 +11,24 @@
 # expect: None
 # expect: True False
 
-class Node:
+class Node {
     value: int
     next: Node | None = None
+}
 
-fn note(text: str):
+fn note(text: str) {
     print(text)
+}
 
-fn push(xs: list<int> | None, v: int) -> list<int> | None:
-    if xs is None:
+fn push(xs: list<int> | None, v: int) -> list<int> | None {
+    if xs is None {
         return None
+    }
     xs.append(v)
     return xs
+}
 
-fn main():
+fn main() {
     names: list<str | None> = ["a", None]
     print(names, names == ["a", None], names == [None, "a"])
 
@@ -41,11 +45,13 @@ fn main():
     head = Node(value=3, next=head)
     cur: Node | None = head
     out: list<int> = []
-    for i in range(10):
-        if cur is None:
+    for i in range(10) {
+        if cur is None {
             break
+        }
         out.append(cur.value)
         cur = cur.next
+    }
     print(out[0], out[1], out[2])
 
     # A unit call still runs when its `None` fills a `T | None`.
@@ -55,3 +61,4 @@ fn main():
     a: str | None = "k"
     b: str | None = None
     print(a == "k", a == b)
+}

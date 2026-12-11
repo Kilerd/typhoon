@@ -2,7 +2,8 @@
 # milestone: M2
 # error: cannot assign through an index into `tuple<int, str>`
 
-fn main():
+fn main() {
     t: tuple<int, str> = (1, "a")
     t[0] = 2
     print(t[0])
+}

@@ -3,7 +3,9 @@
 # milestone: M3
 # error: use `is None` to compare with `None`, not `==`
 
-fn main():
+fn main() {
     n: int | None = None
-    if n == None:
+    if n == None {
         print("absent")
+    }
+}

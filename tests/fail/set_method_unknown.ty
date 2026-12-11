@@ -2,6 +2,7 @@
 # milestone: M3
 # error: `set<int>` has no method `append`
 
-fn main():
+fn main() {
     s = {1}
     s.append(2)
+}

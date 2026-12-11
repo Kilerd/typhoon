@@ -2,6 +2,7 @@
 # milestone: M2
 # error: `list<None>` has no values
 
-fn main():
+fn main() {
     xs: list<None> = [None]
     print(len(xs))
+}

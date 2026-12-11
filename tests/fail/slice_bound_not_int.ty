@@ -2,6 +2,7 @@
 # milestone: M3
 # error: a slice bound must be an `int`, found `str`
 
-fn main():
+fn main() {
     s = "typhoon"
     print(s["a":])
+}

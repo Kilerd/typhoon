@@ -4,12 +4,16 @@
 # error: `int | None` may be `None` here
 # error: narrow it first
 
-fn find(xs: list<int>, target: int) -> int | None:
-    for i in range(len(xs)):
-        if xs[i] == target:
+fn find(xs: list<int>, target: int) -> int | None {
+    for i in range(len(xs)) {
+        if xs[i] == target {
             return i
+        }
+    }
     return None
+}
 
-fn main():
+fn main() {
     i = find([1, 2], 2)
     print(i + 1)
+}

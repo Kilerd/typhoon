@@ -7,15 +7,20 @@
 # expect: True False
 # expect: False True False
 
-fn main():
+fn main() {
     y: int | None = 3
     s: str | None = "b"
-    if y is not None:
-        if s is not None:
+    if y is not None {
+        if s is not None {
             print(0 < y is not None, "a" < s is not None)
             print(1 <= y < 5 != y + 1, 5 < y is None)
+        }
+    }
     f: float | None = 2.5
     b: bool | None = False
-    if f is not None:
-        if b is not None:
+    if f is not None {
+        if b is not None {
             print(3.0 < f is not None, False == b is not None, True == b is None)
+        }
+    }
+}

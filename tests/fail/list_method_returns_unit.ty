@@ -3,6 +3,7 @@
 # milestone: M2
 # error: cannot declare `n` with type `None`
 
-fn main():
+fn main() {
     xs: list<int> = [1]
     n = xs.append(2)
+}

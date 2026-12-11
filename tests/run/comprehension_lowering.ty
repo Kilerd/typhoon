@@ -14,14 +14,16 @@
 # expect: ["a=1", "b=2"]
 # expect: [1, 2, 3]
 
-fn source() -> list<int>:
+fn source() -> list<int> {
     print("source")
     return [1, 2, 3]
+}
 
-fn evens(n: int) -> list<int>:
+fn evens(n: int) -> list<int> {
     return [i for i in range(n) if i % 2 == 0]
+}
 
-fn main():
+fn main() {
     n = 3
     print(
         [i for i in range(n)],
@@ -39,16 +41,19 @@ fn main():
 
     # The loop re-reads the length, as a `for` statement does.
     grow = [1, 2]
-    for v in [x for x in grow]:
+    for v in [x for x in grow] {
         grow.append(v)
+    }
     print(grow)
 
     i = 0
-    while len(evens(i)) < 2:
+    while len(evens(i)) < 2 {
         i = i + 1
+    }
     j = 0
-    while len([g for g in grow if g > j]) > 0:
+    while len([g for g in grow if g > j]) > 0 {
         j = j + 1
+    }
     print(i, j)
 
     print([[m for m in range(k + 1)] for k in range(3)])
@@ -56,13 +61,18 @@ fn main():
     names = ["a", "b"]
     print([f"{s}={idx + 1}" for s in names for idx in range(2) if names[idx] == s])
     print(sorted_copy([3, 1, 2]))
+}
 
-fn sorted_copy(xs: list<int>) -> list<int>:
+fn sorted_copy(xs: list<int>) -> list<int> {
     out = [x for x in xs]
-    for a in range(len(out)):
-        for b in range(len(out) - 1):
-            if out[b] > out[b + 1]:
+    for a in range(len(out)) {
+        for b in range(len(out) - 1) {
+            if out[b] > out[b + 1] {
                 t = out[b]
                 out[b] = out[b + 1]
                 out[b + 1] = t
+            }
+        }
+    }
     return out
+}

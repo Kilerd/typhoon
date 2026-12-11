@@ -3,9 +3,11 @@
 # milestone: M2
 # error: cannot interpolate a `list<Point>`
 
-class Point:
+class Point {
     x: int
+}
 
-fn main():
+fn main() {
     xs = [Point(x=1)]
     print(f"{xs}")
+}

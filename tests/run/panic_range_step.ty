@@ -9,14 +9,17 @@
 
 LIMIT: int = 5
 
-fn zero_step(n: int) -> int:
+fn zero_step(n: int) -> int {
     # Not a constant expression, so the compiler cannot fold the step away.
     return n - n
+}
 
-fn main():
+fn main() {
     print("scanning levels")
     step = zero_step(3)
     print(f"limit={LIMIT} step is computed at runtime")
-    for i in range(0, LIMIT, step):
+    for i in range(0, LIMIT, step) {
         print(i)
+    }
     print("never reached")
+}

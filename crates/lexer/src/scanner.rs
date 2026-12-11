@@ -1,10 +1,9 @@
-//! The hand-written, indentation-aware scanner.
+//! The hand-written scanner.
 //!
-//! The scanner walks the source text once, from left to right, keeping four
-//! pieces of state: the byte cursor [`Scanner::pos`], the indentation stack
-//! [`Scanner::indents`], the bracket nesting depth [`Scanner::brackets`] and
-//! whether the logical line being scanned has produced a token yet
-//! ([`Scanner::line_has_tokens`]). Everything else is local to one method.
+//! The scanner walks the source text once, from left to right, keeping two
+//! pieces of state: the byte cursor [`Scanner::pos`] and whether the physical
+//! line being scanned has produced a token yet ([`Scanner::line_has_tokens`]).
+//! Everything else is local to one method.
 //!
 //! See the crate documentation for the token stream shape that comes out.
 
@@ -60,17 +59,7 @@ pub(crate) struct Scanner<'a> {
     pos: usize,
     /// The tokens produced so far.
     tokens: Vec<Token>,
-    /// Open indentation columns, smallest first. Never empty; `indents[0]` is
-    /// the column of the outermost (top level) block, normally `0`.
-    indents: Vec<u32>,
-    /// Indentation column of the current line, held back until the line
-    /// actually produces a token. A line that produces no token at all (blank,
-    /// comment only, or only invalid characters) never touches `indents`.
-    pending_indent: Option<u32>,
-    /// How many `(`, `[` or `{` are currently open. Line breaks produce no
-    /// layout tokens while this is non-zero (implicit line continuation).
-    brackets: u32,
-    /// Whether the current logical line has produced at least one token, i.e.
+    /// Whether the current physical line has produced at least one token, i.e.
     /// whether it still needs a terminating [`TokenKind::Newline`].
     line_has_tokens: bool,
     /// Where diagnostics go.
@@ -91,9 +80,6 @@ impl<'a> Scanner<'a> {
             base,
             pos: 0,
             tokens: Vec::new(),
-            indents: vec![0],
-            pending_indent: None,
-            brackets: 0,
             line_has_tokens: false,
             diags,
         }
@@ -177,129 +163,22 @@ impl<'a> Scanner<'a> {
 
     // ----------------------------------------------------------------- output
 
-    /// Pushes a token, flushing the pending indentation change first.
+    /// Pushes a token for the current physical line.
     fn emit(&mut self, kind: TokenKind, start: usize, end: usize) {
         let span = self.span(start, end);
-        if let Some(col) = self.pending_indent.take() {
-            self.flush_indent(col, span);
-        }
         self.line_has_tokens = true;
         self.tokens.push(Token::new(kind, span));
-    }
-
-    /// Emits the `Indent` / `Dedent` tokens for a line whose first token spans
-    /// `first`, and updates the indentation stack.
-    fn flush_indent(&mut self, col: u32, first: Span) {
-        let at = first.shrink_to_start();
-        let current = *self.indents.last().expect("indent stack is never empty");
-        if col > current {
-            self.indents.push(col);
-            self.tokens.push(Token::new(TokenKind::Indent, at));
-            return;
-        }
-        if col == current {
-            return;
-        }
-        while self.indents.len() > 1 && *self.indents.last().expect("non empty") > col {
-            self.indents.pop();
-            self.tokens.push(Token::new(TokenKind::Dedent, at));
-        }
-        if *self.indents.last().expect("non empty") != col {
-            let levels = self
-                .indents
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            let plural = if col == 1 { "space" } else { "spaces" };
-            self.error(
-                Diagnostic::error("unindent does not match any outer indentation level")
-                    .with_label(first, format!("this line is indented by {col} {plural}"))
-                    .with_note(format!("the open indentation levels are {levels}")),
-            );
-            *self.indents.last_mut().expect("non empty") = col;
-        }
     }
 
     // ------------------------------------------------------------------- main
 
     /// Scans the whole input and returns the token stream.
     pub(crate) fn run(mut self) -> Vec<Token> {
-        loop {
-            if self.brackets == 0 && !self.start_line() {
-                break;
-            }
-            if !self.scan_line() {
-                break;
-            }
-        }
+        while self.scan_line() {}
         self.finish()
     }
 
-    /// Handles the start of a logical line: measures the indentation and skips
-    /// blank and comment-only lines. Returns `false` at end of input.
-    fn start_line(&mut self) -> bool {
-        loop {
-            let (col, tab) = self.scan_indentation();
-            if self.at_eof() {
-                return false;
-            }
-            if self.at_line_break() {
-                self.skip_line_break();
-                continue;
-            }
-            if self.peek() == Some('#') {
-                self.skip_comment();
-                if self.at_eof() {
-                    return false;
-                }
-                self.skip_line_break();
-                continue;
-            }
-            // Only a line that carries code is indented at all, so a tab on a
-            // blank or comment-only line is not worth a diagnostic.
-            if let Some(at) = tab {
-                self.error(
-                    Diagnostic::error("tabs are not allowed in indentation")
-                        .with_label(self.span(at, at + 1), "tab used here")
-                        .with_help("use 4 spaces per indentation level"),
-                );
-            }
-            self.pending_indent = Some(col);
-            self.line_has_tokens = false;
-            return true;
-        }
-    }
-
-    /// Consumes the leading whitespace of a line and returns its column
-    /// together with the offset of its first tab, if any.
-    ///
-    /// Only spaces count as indentation. A tab counts as a single space (and is
-    /// reported by the caller, once per line); a lone `\r` is ordinary
-    /// whitespace and does not count at all.
-    fn scan_indentation(&mut self) -> (u32, Option<usize>) {
-        let mut col = 0u32;
-        let mut tab = None;
-        loop {
-            match self.byte_at(self.pos) {
-                Some(b' ') => {
-                    self.pos += 1;
-                    col += 1;
-                }
-                Some(b'\t') => {
-                    if tab.is_none() {
-                        tab = Some(self.pos);
-                    }
-                    self.pos += 1;
-                    col += 1;
-                }
-                Some(b'\r') if !self.at_line_break() => self.pos += 1,
-                _ => return (col, tab),
-            }
-        }
-    }
-
-    /// Scans one logical line. Returns `false` at end of input.
+    /// Scans one physical line. Returns `false` at end of input.
     fn scan_line(&mut self) -> bool {
         loop {
             self.skip_inline_whitespace();
@@ -312,9 +191,6 @@ impl<'a> Scanner<'a> {
             if self.at_line_break() {
                 let start = self.pos;
                 self.skip_line_break();
-                if self.brackets > 0 {
-                    continue;
-                }
                 if self.line_has_tokens {
                     self.tokens
                         .push(Token::new(TokenKind::Newline, self.span(start, self.pos)));
@@ -326,7 +202,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Skips spaces, tabs and lone `\r` inside a line.
+    /// Skips spaces, tabs and lone `\r` anywhere on a line.
     fn skip_inline_whitespace(&mut self) {
         loop {
             match self.byte_at(self.pos) {
@@ -344,17 +220,13 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Emits the trailing `Newline`, `Dedent`s and `Eof`.
+    /// Emits the trailing `Newline` (if needed) and `Eof`.
     fn finish(mut self) -> Vec<Token> {
         let end = self.src.len();
         let at = self.span(end, end);
         if self.line_has_tokens {
             self.tokens.push(Token::new(TokenKind::Newline, at));
             self.line_has_tokens = false;
-        }
-        while self.indents.len() > 1 {
-            self.indents.pop();
-            self.tokens.push(Token::new(TokenKind::Dedent, at));
         }
         self.tokens.push(Token::new(TokenKind::Eof, at));
         self.tokens
@@ -471,22 +343,12 @@ impl<'a> Scanner<'a> {
             '&' => TokenKind::Amp,
             '^' => TokenKind::Caret,
             '~' => TokenKind::Tilde,
-            '(' | '[' | '{' => {
-                self.brackets += 1;
-                match c {
-                    '(' => TokenKind::LParen,
-                    '[' => TokenKind::LBracket,
-                    _ => TokenKind::LBrace,
-                }
-            }
-            ')' | ']' | '}' => {
-                self.brackets = self.brackets.saturating_sub(1);
-                match c {
-                    ')' => TokenKind::RParen,
-                    ']' => TokenKind::RBracket,
-                    _ => TokenKind::RBrace,
-                }
-            }
+            '(' => TokenKind::LParen,
+            '[' => TokenKind::LBracket,
+            '{' => TokenKind::LBrace,
+            ')' => TokenKind::RParen,
+            ']' => TokenKind::RBracket,
+            '}' => TokenKind::RBrace,
             other => {
                 self.error(
                     Diagnostic::error(format!("unknown character {}", quoted(other)))
@@ -1200,21 +1062,20 @@ mod tests {
     }
 
     #[test]
-    fn indentation_counts_spaces_and_reports_the_first_tab() {
+    fn inline_whitespace_skips_spaces_tabs_and_lone_cr() {
         let mut diags = Diagnostics::new();
-        assert_eq!(scanner("    x", &mut diags).scan_indentation(), (4, None));
-        assert_eq!(scanner("x", &mut diags).scan_indentation(), (0, None));
-        assert_eq!(
-            scanner(" \t x", &mut diags).scan_indentation(),
-            (3, Some(1))
-        );
-        assert_eq!(
-            scanner("\t\tx", &mut diags).scan_indentation(),
-            (2, Some(0))
-        );
-        // A lone `\r` is whitespace but does not count as a column.
-        assert_eq!(scanner("\r  x", &mut diags).scan_indentation(), (2, None));
-        assert!(diags.is_empty(), "scan_indentation itself never reports");
+        for (src, expected_pos) in [
+            ("    x", 4),
+            ("x", 0),
+            (" \t x", 3),
+            ("\t\tx", 2),
+            ("\r  x", 3),
+        ] {
+            let mut s = scanner(src, &mut diags);
+            s.skip_inline_whitespace();
+            assert_eq!(s.pos, expected_pos, "{src:?}");
+        }
+        assert!(diags.is_empty());
     }
 
     #[test]
@@ -1232,20 +1093,15 @@ mod tests {
     }
 
     #[test]
-    fn the_indent_stack_never_empties() {
-        // Recovery may rewrite the outermost level but must never pop it.
-        let (tokens, diags) = run("if a:\n        x\n    y\nz\n");
-        assert_eq!(diags.len(), 2, "two mismatched dedents");
-        assert_eq!(
-            tokens
-                .iter()
-                .filter(|t| t.kind == TokenKind::Indent)
-                .count(),
-            tokens
-                .iter()
-                .filter(|t| t.kind == TokenKind::Dedent)
-                .count()
-        );
+    fn at_most_one_newline_between_lines() {
+        let (tokens, diags) = run("if a {\n\n    # comment\n    x\n}\n");
+        assert!(diags.is_empty());
+        for pair in tokens.windows(2) {
+            assert!(
+                !(pair[0].kind == TokenKind::Newline && pair[1].kind == TokenKind::Newline),
+                "unexpected consecutive newlines: {tokens:?}"
+            );
+        }
         assert_eq!(tokens.last().map(|t| t.kind.clone()), Some(TokenKind::Eof));
     }
 

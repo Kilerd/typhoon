@@ -6,13 +6,13 @@ Fn @84..86
 Ident `main` @87..91
 LParen @91..92
 RParen @92..93
-Colon @93..94
-Newline @94..95
-Indent @99..99
-Ident `print` @99..104
-LParen @104..105
-Str "Hello, Typhoon!" @105..122
-RParen @122..123
-Newline @123..124
-Dedent @124..124
-Eof @124..124
+LBrace @94..95
+Newline @95..96
+Ident `print` @100..105
+LParen @105..106
+Str "Hello, Typhoon!" @106..123
+RParen @123..124
+Newline @124..125
+RBrace @125..126
+Newline @126..127
+Eof @127..127

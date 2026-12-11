@@ -4,18 +4,25 @@
 # milestone: M3
 # error: `Self` has no method `nme`
 
-trait Greeter:
+trait Greeter {
     fn name(self) -> str
-    fn greet(self) -> str:
+    fn greet(self) -> str {
         return "hi " + self.nme()
+    }
+}
 
-class A(Greeter):
-    fn name(self) -> str:
+class A(Greeter) {
+    fn name(self) -> str {
         return "a"
+    }
+}
 
-class B(Greeter):
-    fn name(self) -> str:
+class B(Greeter) {
+    fn name(self) -> str {
         return "b"
+    }
+}
 
-fn main():
+fn main() {
     print(A().greet(), B().greet())
+}

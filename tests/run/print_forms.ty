@@ -31,19 +31,23 @@
 # expect: line 2
 # expect: line 3
 
-fn square(n: int) -> int:
+fn square(n: int) -> int {
     return n * n
+}
 
-fn half(n: int) -> float:
+fn half(n: int) -> float {
     return float(n) / 2.0
+}
 
-fn positive(n: int) -> bool:
+fn positive(n: int) -> bool {
     return n > 0
+}
 
-fn tag() -> str:
+fn tag() -> str {
     return "tag"
+}
 
-fn main():
+fn main() {
     # No arguments at all: just the newline, so an empty line.
     print()
     print("between two empty lines")
@@ -88,3 +92,4 @@ fn main():
     print("line 1")
     print("line 2")
     print("line 3")
+}

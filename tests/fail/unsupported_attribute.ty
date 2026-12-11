@@ -2,6 +2,7 @@
 # milestone: M2
 # error: `float` has no field `imag`
 
-fn main():
+fn main() {
     x = 1.0
     print(x.imag)
+}

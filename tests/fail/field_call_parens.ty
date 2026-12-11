@@ -3,9 +3,11 @@
 # milestone: M2
 # error: `x` is a field; drop the `()`
 
-class Point:
+class Point {
     x: float
+}
 
-fn main():
+fn main() {
     p = Point(x=1.0)
     print(p.x())
+}

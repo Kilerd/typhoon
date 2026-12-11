@@ -48,66 +48,83 @@ IC: int = 29573
 IM_F: float = 139968.0
 
 # fasta's random number generator: `next` is `random(1.0)`.
-class Lcg:
+class Lcg {
     last: int
 
-    fn next(self) -> float:
+    fn next(self) -> float {
         self.last = (self.last * IA + IC) % IM
         return float(self.last) / IM_F
+    }
+}
 
 # The first letter whose cumulative probability exceeds `r`, else the last.
-fn pick(cumulative: list<float>, r: float) -> int:
-    for i in range(len(cumulative)):
-        if r < cumulative[i]:
+fn pick(cumulative: list<float>, r: float) -> int {
+    for i in range(len(cumulative)) {
+        if r < cumulative[i] {
             return i
+        }
+    }
     return len(cumulative) - 1
+}
 
 # Section THREE of `fasta n`, upper-cased.
-fn make_sequence(n: int) -> str:
+fn make_sequence(n: int) -> str {
     rng = Lcg(last=42)
     # Section ONE repeats a fixed string and draws nothing; section TWO
     # draws one random number per nucleotide.
-    for i in range(3 * n):
+    for i in range(3 * n) {
         rng.next()
+    }
     probabilities: list<float> = [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008]
     letters: list<str> = ["A", "C", "G", "T"]
     cumulative: list<float> = []
     acc = 0.0
-    for p in probabilities:
+    for p in probabilities {
         acc = acc + p
         cumulative.append(acc)
+    }
     parts: list<str> = []
-    for i in range(5 * n):
+    for i in range(5 * n) {
         parts.append(letters[pick(cumulative, rng.next())])
+    }
     return "".join(parts)
+}
 
 # Every k-mer of length `frame` with its number of occurrences.
-fn frequencies(seq: str, frame: int) -> dict<str, int>:
+fn frequencies(seq: str, frame: int) -> dict<str, int> {
     counts: dict<str, int> = {}
     n = len(seq) - frame + 1
-    for i in range(n):
+    for i in range(n) {
         key = seq[i:i + frame]
         counts[key] = counts.get(key, 0) + 1
+    }
     return counts
+}
 
 # The k-mers of length `frame` by descending frequency, ties by name.
-fn write_frequencies(seq: str, frame: int):
+fn write_frequencies(seq: str, frame: int) {
     counts = frequencies(seq, frame)
     total = len(seq) - frame + 1
     order: list<tuple<int, str>> = []
-    for item in counts.items():
+    for item in counts.items() {
         order.append((-item[1], item[0]))
-    for entry in sorted(order):
+    }
+    for entry in sorted(order) {
         print(f"{entry[1]} {100.0 * float(-entry[0]) / float(total):.3f}")
+    }
     print("")
+}
 
-fn write_count(seq: str, target: str):
+fn write_count(seq: str, target: str) {
     counts = frequencies(seq, len(target))
     print(f"{counts.get(target, 0)}\t{target}")
+}
 
-fn main():
+fn main() {
     seq = make_sequence(N)
     write_frequencies(seq, 1)
     write_frequencies(seq, 2)
-    for target in ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"]:
+    for target in ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"] {
         write_count(seq, target)
+    }
+}

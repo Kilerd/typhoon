@@ -172,9 +172,9 @@ mod tests {
     #[test]
     fn name_and_text_round_trip() {
         let mut sm = SourceMap::new();
-        let f = sm.add("main.ty", "fn main():\n    pass\n");
+        let f = sm.add("main.ty", "fn main() {}\n");
         assert_eq!(sm.name(f), "main.ty");
-        assert_eq!(sm.text(f), "fn main():\n    pass\n");
+        assert_eq!(sm.text(f), "fn main() {}\n");
         assert_eq!(sm.try_name(FileId(7)), None);
         assert_eq!(sm.try_text(FileId(7)), None);
     }
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn span_text_extracts_source() {
         let mut sm = SourceMap::new();
-        let f = sm.add("a.ty", "fn main():");
+        let f = sm.add("a.ty", "fn main() {}");
         assert_eq!(sm.span_text(Span::new(f, 3, 7)), Some("main"));
         assert_eq!(sm.span_text(Span::new(f, 3, 100)), None);
         assert_eq!(sm.span_text(Span::dummy()), None);

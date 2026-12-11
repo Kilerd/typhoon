@@ -23,11 +23,12 @@
 # expect: True True True True
 # expect: True True True True
 
-fn roundtrips(s: str, sep: str) -> bool:
+fn roundtrips(s: str, sep: str) -> bool {
     parts: list<str> = s.split(sep)
     return sep.join(parts) == s
+}
 
-fn main():
+fn main() {
     # A plain single-character separator.
     p1: list<str> = "a-b-c".split("-")
     print(p1, len(p1), "-".join(p1), roundtrips("a-b-c", "-"))
@@ -84,3 +85,4 @@ fn main():
     print(roundtrips("a-b-c", "-"), roundtrips("aXXbXXc", "XX"), roundtrips("ab", "ab"), roundtrips("abc", "-"))
     print(roundtrips("", "-"), roundtrips("-a-b-", "-"), roundtrips("a--b", "-"), roundtrips("---", "-"))
     print(roundtrips("世界-你好-台风", "-"), roundtrips("a世b世c", "世"), roundtrips("one", ","), roundtrips("-", "-"))
+}

@@ -12,13 +12,15 @@
 # expect: 1 True 2 0
 # expect: [Key(1)]
 
-class Key(Eq, Hash):
+class Key(Eq, Hash) {
     n: int
 
-    fn __repr__(self) -> str:
+    fn __repr__(self) -> str {
         return f"Key({self.n})"
+    }
+}
 
-fn main():
+fn main() {
     text = repr(["a", "b"])
     print(text, len(text))
     print(hash("typhoon") == hash("typ" + "hoon"), hash("a") == hash("b"))
@@ -27,3 +29,4 @@ fn main():
     d[Key(n=2)] = 2
     print(d[Key(n=1)], Key(n=2) in d, d.pop(Key(n=2)), len(d) - 1)
     print([Key(n=1)])
+}

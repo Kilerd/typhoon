@@ -4,11 +4,14 @@
 # error: `T` cannot be a set element
 # error: bound the type parameter: `T: Hash`
 
-fn uniques<T: Repr>(xs: list<T>) -> int:
+fn uniques<T: Repr>(xs: list<T>) -> int {
     seen: set<T> = set()
-    for x in xs:
+    for x in xs {
         seen.add(x)
+    }
     return len(seen)
+}
 
-fn main():
+fn main() {
     print(uniques([1, 2, 1]))
+}

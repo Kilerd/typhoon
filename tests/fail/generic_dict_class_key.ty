@@ -3,14 +3,18 @@
 # milestone: M3
 # error: `Point` cannot be a dict key
 
-class Point:
+class Point {
     x: int
+}
 
-fn count<T>(xs: list<T>) -> dict<T, int>:
+fn count<T>(xs: list<T>) -> dict<T, int> {
     counts: dict<T, int> = {}
-    for x in xs:
+    for x in xs {
         counts[x] = counts.get(x, 0) + 1
+    }
     return counts
+}
 
-fn main():
+fn main() {
     print(len(count([Point(x=1)])))
+}

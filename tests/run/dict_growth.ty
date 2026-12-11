@@ -7,29 +7,36 @@
 # expect: 500
 # expect: 300 7 6
 
-fn main():
+fn main() {
     d: dict<int, int> = {}
-    for i in range(1000):
+    for i in range(1000) {
         d[i * 7] = i
+    }
     print(len(d))
 
     total = 0
-    for i in range(0, 1000, 2):
+    for i in range(0, 1000, 2) {
         total = total + d.pop(i * 7)
+    }
     print(len(d), total)
 
-    for i in range(1000):
-        if i % 2 == 0:
+    for i in range(1000) {
+        if i % 2 == 0 {
             d[i * 7] = 0 - i
+        }
+    }
     keys = d.keys()
     print(len(keys), keys[0], keys[499], keys[500], keys[999])
 
     s = 0
-    for k in d:
+    for k in d {
         s = s + d[k]
+    }
     print(s)
 
     words: dict<str, int> = {}
-    for i in range(2000):
+    for i in range(2000) {
         words[str(i % 300)] = words.get(str(i % 300), 0) + 1
+    }
     print(len(words), words["0"], words["299"])
+}

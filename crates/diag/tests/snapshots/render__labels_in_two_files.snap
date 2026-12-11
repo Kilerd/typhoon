@@ -10,5 +10,5 @@ error: this function takes 0 arguments but 1 was supplied
   |
  ::: a.ty:1:1
   |
-1 | fn helper() -> int:
+1 | fn helper() -> int {
   | ------------------ function defined here

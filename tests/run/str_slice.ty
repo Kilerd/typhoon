@@ -9,7 +9,7 @@
 # expect: typhoon
 # expect: ["GGT", "GTA", "TAT", "ATT", "TTT", "TTT", "TTA", "TAA", "AAT", "ATT"]
 
-fn main():
+fn main() {
     s = "typhoon"
     print(s[0:3], s[3:], s[:3], s[-4:], s[:-1], s[:])
     print(s[2:2] == "", s[5:2] == "", s[10:20] == "", len(s[-100:100]))
@@ -25,6 +25,8 @@ fn main():
 
     dna = "GGTATTTTAATT"
     kmers: list<str> = []
-    for i in range(len(dna) - 3 + 1):
+    for i in range(len(dna) - 3 + 1) {
         kmers.append(dna[i:i + 3])
+    }
     print(kmers)
+}

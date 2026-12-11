@@ -2,5 +2,6 @@
 # milestone: M1
 # error: `main` must not have a return type
 
-fn main() -> int:
+fn main() -> int {
     return 0
+}

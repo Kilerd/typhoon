@@ -24,7 +24,7 @@
 # expect: {"a": {"x": 1, "y": 2}}
 # expect: {"k": 3, "j": 2} 2
 
-fn main():
+fn main() {
     d: dict<str, int> = {"one": 1, "two": 2, "three": 3}
     print(d)
     print(len(d), d["two"])
@@ -41,8 +41,9 @@ fn main():
 
     print(d.pop("two"), d.pop("three", -1), d.pop("three", -1))
     print(d)
-    for k in d:
+    for k in d {
         print(k, d[k])
+    }
 
     # a key deleted and inserted again moves to the end, as in Python
     d.pop("one")
@@ -51,8 +52,9 @@ fn main():
     print("one" not in d)
 
     squares: dict<int, float> = {}
-    for i in range(5):
+    for i in range(5) {
         squares[i * i] = float(i) / 2.0
+    }
     print(squares)
     print(sorted(squares))
 
@@ -63,8 +65,9 @@ fn main():
     print(grid)
 
     groups: dict<bool, list<int>> = {True: [], False: []}
-    for n in range(7):
+    for n in range(7) {
         groups[n % 2 == 0].append(n)
+    }
     print(groups)
 
     nested: dict<str, dict<str, int>> = {}
@@ -75,3 +78,4 @@ fn main():
     # a repeated key in a literal keeps its first position and its last value
     dup = {"k": 1, "j": 2, "k": 3}
     print(dup, len(dup))
+}

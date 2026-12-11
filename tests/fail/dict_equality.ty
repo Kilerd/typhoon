@@ -2,7 +2,8 @@
 # milestone: M3
 # error: `dict<str, int>` values cannot be compared with `==`
 
-fn main():
+fn main() {
     a = {"x": 1}
     b = {"x": 1}
     print(a == b)
+}

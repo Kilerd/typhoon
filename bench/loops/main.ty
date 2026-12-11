@@ -10,9 +10,12 @@
 N: int = 60000
 M: int = 60000
 
-fn main():
+fn main() {
     acc = 0
-    for i in range(N):
-        for j in range(M):
+    for i in range(N) {
+        for j in range(M) {
             acc = acc + (i * j) % 7
+        }
+    }
     print(acc)
+}

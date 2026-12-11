@@ -7,7 +7,7 @@ use typhoon_ast::{Item, StmtKind};
 
 /// The type of the single annotated declaration in `fn main()`.
 fn ann_type(decl: &str) -> String {
-    let src = format!("fn main():\n    {decl}\n");
+    let src = format!("fn main() {{\n    {decl}\n}}\n");
     let module = module(&src);
     let Item::Fn(decl) = &module.items[0] else {
         panic!("expected a function")
@@ -20,7 +20,7 @@ fn ann_type(decl: &str) -> String {
 
 /// The return type of a function declared with `-> ty`.
 fn ret_type(ty: &str) -> String {
-    let src = format!("fn f() -> {ty}:\n    pass\n");
+    let src = format!("fn f() -> {ty} {{}}\n");
     let module = module(&src);
     let Item::Fn(decl) = &module.items[0] else {
         panic!("expected a function")
@@ -96,7 +96,7 @@ fn a_generic_annotation_directly_followed_by_equals() {
 #[test]
 fn class_fields_and_parameters_use_the_same_type_grammar() {
     let module = module(
-        "class Registry<K, V>:\n    entries: dict<K, list<V>>\n    fallback: V | None = None\n",
+        "class Registry<K, V> {\n    entries: dict<K, list<V>>\n    fallback: V | None = None\n}\n",
     );
     let Item::Class(decl) = &module.items[0] else {
         panic!("expected a class")
@@ -107,7 +107,7 @@ fn class_fields_and_parameters_use_the_same_type_grammar() {
 
 #[test]
 fn missing_type_is_reported() {
-    let messages = messages("fn main():\n    x: = 1\n");
+    let messages = messages("fn main() {\n    x: = 1\n}\n");
     assert!(
         messages.iter().any(|m| m.contains("expected a type")),
         "{messages:?}"
@@ -116,7 +116,7 @@ fn missing_type_is_reported() {
 
 #[test]
 fn a_literal_is_not_a_type() {
-    let messages = messages("fn f() -> 1:\n    pass\n");
+    let messages = messages("fn f() -> 1 {}\n");
     assert!(
         messages.iter().any(|m| m.contains("expected a type")),
         "{messages:?}"
@@ -125,12 +125,12 @@ fn a_literal_is_not_a_type() {
 
 #[test]
 fn an_empty_type_argument_list_is_rejected() {
-    let messages = messages("fn f() -> list<>:\n    pass\n");
+    let messages = messages("fn f() -> list<> {}\n");
     assert!(!messages.is_empty(), "expected a diagnostic");
 }
 
 #[test]
 fn unclosed_type_argument_list_is_reported() {
-    let messages = messages("fn f() -> list<int:\n    pass\n");
+    let messages = messages("fn f() -> list<int {}\n");
     assert!(!messages.is_empty(), "expected a diagnostic");
 }

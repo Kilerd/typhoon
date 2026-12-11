@@ -3,7 +3,7 @@
 //
 // Programs run here too, but not in this file: `Run` compiles with the wasm
 // backend (DESIGN 6.2.1) and hands the module to ./worker.js, because a
-// Typhoon `while True:` would freeze a tab that ran it on the main thread.
+// Typhoon `while True {}` would freeze a tab that ran it on the main thread.
 //
 // No bundler and no npm: this file is an ES module the browser loads directly,
 // CodeMirror comes from a CDN (with a <textarea> fallback when it does not),
@@ -20,7 +20,6 @@
 const CDN = {
   codemirror: "https://esm.sh/codemirror@6.0.2",
   language: "https://esm.sh/@codemirror/language@^6.0.0",
-  python: "https://esm.sh/@codemirror/legacy-modes@6.5.1/mode/python",
 };
 
 const DEFAULT_EXAMPLE = "fib.ty";
@@ -46,15 +45,19 @@ const OUTPUT_PLACEHOLDER =
   "wasm backend and execute the program here.";
 
 // Shown when web/examples/ has not been generated (build.sh copies it there).
-const FALLBACK_SOURCE = `fn fib(n: int) -> int:
-    if n < 2:
+const FALLBACK_SOURCE = `fn fib(n: int) -> int {
+    if n < 2 {
         return n
+    }
     return fib(n - 1) + fib(n - 2)
+}
 
-fn main():
+fn main() {
     print(fib(30))
-    for i in range(5):
+    for i in range(5) {
         print(fib(i))
+    }
+}
 `;
 
 const els = {
@@ -94,22 +97,128 @@ function setPanel(name, text, placeholder) {
 
 // ------------------------------------------------------------------ editor
 
+// Typhoon syntax highlighter and 4-space brace indenter built on
+// `@codemirror/language`'s `StreamLanguage`.
+const TYPHOON_KEYWORDS = new Set([
+  "fn",
+  "class",
+  "trait",
+  "if",
+  "else",
+  "while",
+  "for",
+  "in",
+  "not",
+  "and",
+  "or",
+  "return",
+  "break",
+  "continue",
+  "is",
+  "import",
+  "from",
+  "try",
+  "except",
+  "finally",
+  "raise",
+  "match",
+  "case",
+  "as",
+  // Extension slot for upcoming keywords (e.g. struct, impl, let, mut).
+]);
+
+const TYPHOON_ATOMS = new Set(["True", "False", "None", "self", "Self"]);
+
+const TYPHOON_TYPES = new Set([
+  "int",
+  "float",
+  "bool",
+  "str",
+  "list",
+  "dict",
+  "set",
+  "tuple",
+]);
+
+const TYPHOON_BUILTINS = new Set([
+  "print",
+  "len",
+  "range",
+  "abs",
+  "min",
+  "max",
+  "sorted",
+  "hash",
+  "repr",
+]);
+
+function createTyphoonMode(language) {
+  return language.StreamLanguage.define({
+    startState: () => ({ depth: 0 }),
+    copyState: (state) => ({ depth: state.depth }),
+    token(stream, state) {
+      if (stream.eatSpace()) return null;
+      if (stream.peek() === "#") {
+        stream.skipToEnd();
+        return "comment";
+      }
+      if (stream.match(/^@[A-Za-z_][A-Za-z0-9_]*/)) {
+        return "meta";
+      }
+      if (stream.match(/^f?(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)/)) {
+        return "string";
+      }
+      if (
+        stream.match(
+          /^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?)/,
+        )
+      ) {
+        return "number";
+      }
+      if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
+        const word = stream.current();
+        if (TYPHOON_KEYWORDS.has(word)) return "keyword";
+        if (TYPHOON_ATOMS.has(word)) return "atom";
+        if (TYPHOON_TYPES.has(word)) return "typeName";
+        if (TYPHOON_BUILTINS.has(word)) return "builtin";
+        return "variableName";
+      }
+      const ch = stream.next();
+      if (ch === "{" || ch === "(" || ch === "[") {
+        state.depth += 1;
+        return "bracket";
+      }
+      if (ch === "}" || ch === ")" || ch === "]") {
+        state.depth = Math.max(0, state.depth - 1);
+        return "bracket";
+      }
+      if ("+-*/%=<>!&|^~:.".includes(ch)) {
+        stream.eatWhile(/[=<>/*-]/);
+        return "operator";
+      }
+      return null;
+    },
+    indent(state, textAfter, cx) {
+      const closing = /^\s*[})\]]/.test(textAfter) ? 1 : 0;
+      return Math.max(0, state.depth - closing) * cx.unit;
+    },
+    languageData: {
+      commentTokens: { line: "#" },
+      indentOnInput: /^\s*[})\]]$/,
+    },
+  });
+}
+
 // Both editor implementations expose the same three methods, so the rest of
 // the page never learns which one it got.
 async function createEditor(host, initialDoc, onChange) {
   try {
-    const [cm, language, mode] = await Promise.all([
+    const [cm, language] = await Promise.all([
       import(CDN.codemirror),
       import(CDN.language),
-      import(CDN.python),
     ]);
 
-    // Typhoon is Python-flavoured syntax with `fn` instead of `def`
-    // (DESIGN 3.2), so the legacy Python mode plus one extra keyword is a
-    // faithful highlighter.
-    const typhoon = language.StreamLanguage.define(
-      mode.mkPython({ extra_keywords: ["fn"] }),
-    );
+    const typhoon = createTyphoonMode(language);
 
     const editor = new cm.EditorView({
       doc: initialDoc,
@@ -117,8 +226,6 @@ async function createEditor(host, initialDoc, onChange) {
       extensions: [
         cm.basicSetup,
         typhoon,
-        // Four spaces, and never a tab: the lexer rejects tabs outright
-        // (DESIGN 3.1).
         language.indentUnit.of("    "),
         cm.EditorView.lineWrapping,
         cm.EditorView.updateListener.of((update) => {

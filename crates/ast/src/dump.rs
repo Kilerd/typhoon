@@ -262,7 +262,6 @@ impl Dumper {
             }
             StmtKind::Break => self.line("", "Break", stmt.span),
             StmtKind::Continue => self.line("", "Continue", stmt.span),
-            StmtKind::Pass => self.line("", "Pass", stmt.span),
         }
     }
 

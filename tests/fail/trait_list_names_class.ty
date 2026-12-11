@@ -4,11 +4,14 @@
 # error: inheritance is not supported
 # error: `Animal` is a class, not a trait
 
-class Animal:
+class Animal {
     legs: int
+}
 
-class Dog(Eq, Animal):
+class Dog(Eq, Animal) {
     name: str
+}
 
-fn main():
+fn main() {
     print(Dog(name="rex").name)
+}

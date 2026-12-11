@@ -119,7 +119,11 @@ impl Parser<'_> {
             }
             if matches!(
                 self.kind(),
-                TokenKind::Eof | TokenKind::Newline | TokenKind::Colon | TokenKind::LParen
+                TokenKind::Eof
+                    | TokenKind::Newline
+                    | TokenKind::LBrace
+                    | TokenKind::RBrace
+                    | TokenKind::LParen
             ) {
                 self.expected("`>`");
                 break;

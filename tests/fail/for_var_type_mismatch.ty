@@ -3,7 +3,9 @@
 # milestone: M2
 # error: mismatched types: expected `int`, found `str`
 
-fn main():
+fn main() {
     i = 0
-    for i in ["a", "b"]:
+    for i in ["a", "b"] {
         print(i)
+    }
+}

@@ -2,5 +2,6 @@
 # milestone: M1
 # error: cannot find function `helper` in this scope
 
-fn main():
+fn main() {
     print(helper(1))
+}

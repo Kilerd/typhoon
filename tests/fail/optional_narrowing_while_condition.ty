@@ -3,11 +3,15 @@
 # milestone: M3
 # error: `Point | None` may be `None` here
 
-class Point:
+class Point {
     x: int
+}
 
-fn main():
+fn main() {
     p: Point | None = Point(x=1)
-    if p is not None:
-        while p.x > 0:
+    if p is not None {
+        while p.x > 0 {
             p = None
+        }
+    }
+}

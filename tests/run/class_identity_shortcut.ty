@@ -18,17 +18,20 @@
 # expect: eq 1 1
 # expect: False
 
-class N(Eq, Hash):
+class N(Eq, Hash) {
     v: int
 
-    fn __eq__(self, other: N) -> bool:
+    fn __eq__(self, other: N) -> bool {
         print("eq", self.v, other.v)
         return False
+    }
 
-    fn __hash__(self) -> int:
+    fn __hash__(self) -> int {
         return 1
+    }
+}
 
-fn main():
+fn main() {
     n = N(v=1)
     m = N(v=2)
     xs = [m, n]
@@ -43,3 +46,4 @@ fn main():
     d[n] = "b"
     print(len(d), d[n], d.get(N(v=1), "none"))
     print(n == n)
+}

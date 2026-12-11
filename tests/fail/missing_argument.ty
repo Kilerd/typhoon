@@ -3,8 +3,10 @@
 # error: missing argument `b`
 # error: add
 
-fn add(a: int, b: int) -> int:
+fn add(a: int, b: int) -> int {
     return a + b
+}
 
-fn main():
+fn main() {
     print(add(1))
+}

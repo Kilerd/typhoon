@@ -51,28 +51,33 @@ fn errors(rendered: &str) -> usize {
     rendered.matches("error: ").count()
 }
 
-const MAX: &str = "fn max<T>(a: T, b: T) -> T:\n    if a > b:\n        return a\n    return b\n\n";
+const MAX: &str =
+    "fn max<T>(a: T, b: T) -> T {\n    if a > b {\n        return a\n    }\n    return b\n}\n\n";
 
-const STACK: &str = "class Stack<T>:
+const STACK: &str = "class Stack<T> {
     items: list<T>
 
-    fn push(self, value: T):
+    fn push(self, value: T) {
         self.items.append(value)
+    }
 
-    fn pop(self) -> T:
+    fn pop(self) -> T {
         return self.items.pop()
+    }
 
-    fn size(self) -> int:
+    fn size(self) -> int {
         return len(self.items)
+    }
+}
 
 ";
 
 fn with_max(main_body: &str) -> String {
-    format!("{MAX}fn main():\n{}", indent(main_body))
+    format!("{MAX}fn main() {{\n{}}}\n", indent(main_body))
 }
 
 fn with_stack(main_body: &str) -> String {
-    format!("{STACK}fn main():\n{}", indent(main_body))
+    format!("{STACK}fn main() {{\n{}}}\n", indent(main_body))
 }
 
 fn indent(body: &str) -> String {
@@ -110,8 +115,16 @@ fn instances_are_memoized() {
 
 #[test]
 fn instance_symbols_are_plain_identifiers_that_cannot_collide() {
-    let src = "fn id<T>(x: T) -> T:\n    return x\n\n\
-               fn main():\n    print(id(1))\n    print(id([1]))\n    print(id((1, \"a\")))\n";
+    let src = "fn id<T>(x: T) -> T {
+    return x
+}
+
+fn main() {
+    print(id(1))
+    print(id([1]))
+    print(id((1, \"a\")))
+}
+";
     let program = check(src).unwrap();
     let symbol = |name: &str| {
         program
@@ -134,7 +147,7 @@ fn instance_symbols_are_plain_identifiers_that_cannot_collide() {
 #[test]
 fn unused_templates_and_methods_produce_nothing() {
     let dump = ok(&format!(
-        "{MAX}{STACK}fn main():\n    s: Stack<int> = Stack(items=[])\n    s.push(1)\n"
+        "{MAX}{STACK}fn main() {{\n    s: Stack<int> = Stack(items=[])\n    s.push(1)\n}}\n"
     ));
     assert!(
         dump.contains("fn Stack<int>.push(self: Stack<int>, value: int)"),
@@ -148,8 +161,8 @@ fn unused_templates_and_methods_produce_nothing() {
 #[test]
 fn a_generic_function_calls_a_generic_function() {
     let src = format!(
-        "{MAX}fn max3<T>(a: T, b: T, c: T) -> T:\n    return max(max(a, b), c)\n\n\
-         fn main():\n    print(max3(1, 2, 3))\n    print(max3(\"a\", \"b\", \"c\"))\n"
+        "{MAX}fn max3<T>(a: T, b: T, c: T) -> T {{\n    return max(max(a, b), c)\n}}\n\n\
+         fn main() {{\n    print(max3(1, 2, 3))\n    print(max3(\"a\", \"b\", \"c\"))\n}}\n"
     );
     let dump = ok(&src);
     for name in ["max3<int>", "max<int>", "max3<str>", "max<str>"] {
@@ -189,8 +202,16 @@ fn nested_type_arguments_split_the_shift_token() {
 
 #[test]
 fn a_self_referential_generic_class() {
-    let src = "class Node<T>:\n    value: T\n    next: Node<T> | None = None\n\n\
-               fn main():\n    n = Node(value=1, next=Node(value=2))\n    print(n.value)\n";
+    let src = "class Node<T> {
+    value: T
+    next: Node<T> | None = None
+}
+
+fn main() {
+    n = Node(value=1, next=Node(value=2))
+    print(n.value)
+}
+";
     let dump = ok(src);
     assert!(dump.contains("local n: Node<int>"), "{dump}");
 }
@@ -201,8 +222,15 @@ fn a_self_referential_generic_class() {
 
 #[test]
 fn type_arguments_come_from_the_arguments() {
-    let src = "fn first<A, B>(pair: tuple<A, B>) -> A:\n    return pair[0]\n\n\
-               fn main():\n    x = first((1, \"a\"))\n    y = first((\"b\", 2.5))\n";
+    let src = "fn first<A, B>(pair: tuple<A, B>) -> A {
+    return pair[0]
+}
+
+fn main() {
+    x = first((1, \"a\"))
+    y = first((\"b\", 2.5))
+}
+";
     let dump = ok(src);
     assert!(dump.contains("local x: int"), "{dump}");
     assert!(dump.contains("local y: str"), "{dump}");
@@ -211,8 +239,16 @@ fn type_arguments_come_from_the_arguments() {
 
 #[test]
 fn type_arguments_come_from_the_expected_type() {
-    let src = "fn empty<T>() -> list<T>:\n    xs: list<T> = []\n    return xs\n\n\
-               fn main():\n    xs: list<str> = empty()\n    print(xs)\n";
+    let src = "fn empty<T>() -> list<T> {
+    xs: list<T> = []
+    return xs
+}
+
+fn main() {
+    xs: list<str> = empty()
+    print(xs)
+}
+";
     let dump = ok(src);
     assert!(dump.contains("fn empty<str>() -> list<str>"), "{dump}");
 
@@ -232,9 +268,22 @@ fn constructor_type_arguments_come_from_the_fields() {
 
 #[test]
 fn an_optional_parameter_binds_the_class() {
-    let src = "class Node:\n    v: int\n\n\
-               fn or_else<T>(x: T | None, fallback: T) -> T:\n    if x is None:\n        return fallback\n    return x\n\n\
-               fn main():\n    n: Node | None = None\n    print(or_else(n, Node(v=1)).v)\n";
+    let src = "class Node {
+    v: int
+}
+
+fn or_else<T>(x: T | None, fallback: T) -> T {
+    if x is None {
+        return fallback
+    }
+    return x
+}
+
+fn main() {
+    n: Node | None = None
+    print(or_else(n, Node(v=1)).v)
+}
+";
     let dump = ok(src);
     assert!(
         dump.contains("fn or_else<Node>(x: Node | None, fallback: Node) -> Node"),
@@ -246,9 +295,23 @@ fn an_optional_parameter_binds_the_class() {
 fn an_optional_parameter_binds_any_type() {
     // DESIGN 3.10: every `T` may be optional, so `T` is inferred through
     // `T | None` from an `int | None`, a `str` or a `list<float | None>`.
-    let src = "fn or_else<T>(x: T | None, fallback: T) -> T:\n    if x is None:\n        return fallback\n    return x\n\n\
-               fn present<T>(xs: list<T | None>) -> list<T>:\n    return [x for x in xs if x is not None]\n\n\
-               fn main():\n    n: int | None = None\n    fs: list<float | None> = [1.5, None]\n    print(or_else(n, 1), or_else(\"s\", \"t\"), present(fs))\n";
+    let src = "fn or_else<T>(x: T | None, fallback: T) -> T {
+    if x is None {
+        return fallback
+    }
+    return x
+}
+
+fn present<T>(xs: list<T | None>) -> list<T> {
+    return [x for x in xs if x is not None]
+}
+
+fn main() {
+    n: int | None = None
+    fs: list<float | None> = [1.5, None]
+    print(or_else(n, 1), or_else(\"s\", \"t\"), present(fs))
+}
+";
     let dump = ok(src);
     for signature in [
         "fn or_else<int>(x: int | None, fallback: int) -> int",
@@ -258,15 +321,21 @@ fn an_optional_parameter_binds_any_type() {
         assert!(dump.contains(signature), "{signature} missing:\n{dump}");
     }
     // An explicit instantiation may name an optional type argument ...
-    let dump = ok("fn keep<T>(x: T) -> T:\n    return x\n\n\
-                   fn main():\n    print(keep<int | None>(None) is None)\n");
+    let dump = ok("fn keep<T>(x: T) -> T {
+    return x
+}
+
+fn main() {
+    print(keep<int | None>(None) is None)
+}
+");
     assert!(
         dump.contains("fn keep<int | None>(x: int | None) -> int | None"),
         "{dump}"
     );
     // ... and the instance is checked like any other: no ordering of `None`.
     rejects(
-        &format!("{MAX}fn main():\n    print(max<int | None>(None, 1))\n"),
+        &format!("{MAX}fn main() {{\n    print(max<int | None>(None, 1))\n}}\n"),
         &[
             "`int | None` may be `None` here",
             "in instantiation of `max<int | None>`",
@@ -276,8 +345,19 @@ fn an_optional_parameter_binds_any_type() {
 
 #[test]
 fn defaults_of_generic_functions_are_filled_in() {
-    let src = "fn repeat<T>(value: T, times: int = 2) -> list<T>:\n    out: list<T> = []\n    for i in range(times):\n        out.append(value)\n    return out\n\n\
-               fn main():\n    print(repeat(\"a\"))\n    print(repeat(1, times=3))\n";
+    let src = "fn repeat<T>(value: T, times: int = 2) -> list<T> {
+    out: list<T> = []
+    for i in range(times) {
+        out.append(value)
+    }
+    return out
+}
+
+fn main() {
+    print(repeat(\"a\"))
+    print(repeat(1, times=3))
+}
+";
     let dump = ok(src);
     assert!(dump.contains("repeat<str>(\"a\":str, 2:int)"), "{dump}");
     assert!(dump.contains("repeat<int>(1:int, 3:int)"), "{dump}");
@@ -285,8 +365,15 @@ fn defaults_of_generic_functions_are_filled_in() {
 
 #[test]
 fn an_uninferrable_type_argument_asks_for_an_explicit_one() {
-    let src = "fn empty<T>() -> list<T>:\n    xs: list<T> = []\n    return xs\n\n\
-               fn main():\n    print(len(empty()))\n";
+    let src = "fn empty<T>() -> list<T> {
+    xs: list<T> = []
+    return xs
+}
+
+fn main() {
+    print(len(empty()))
+}
+";
     let rendered = rejects(
         src,
         &[
@@ -316,7 +403,7 @@ fn a_conflicting_argument_points_at_where_the_type_was_inferred() {
 #[test]
 fn an_operator_is_checked_per_instance_with_the_instantiation_stack() {
     let src = format!(
-        "class Point:\n    x: float\n\n{MAX}fn main():\n    print(max(1, 2))\n    p = Point(x=1.0)\n    print(max(p, p).x)\n"
+        "class Point {{\n    x: float\n}}\n\n{MAX}fn main() {{\n    print(max(1, 2))\n    p = Point(x=1.0)\n    print(max(p, p).x)\n}}\n"
     );
     let rendered = rejects(
         &src,
@@ -332,9 +419,18 @@ fn an_operator_is_checked_per_instance_with_the_instantiation_stack() {
 
 #[test]
 fn the_stack_lists_every_enclosing_instantiation() {
-    let src = "fn add<T>(a: T, b: T) -> T:\n    return a + b\n\n\
-               fn twice<T>(x: T) -> T:\n    return add(x, x)\n\n\
-               fn main():\n    print(twice(True))\n";
+    let src = "fn add<T>(a: T, b: T) -> T {
+    return a + b
+}
+
+fn twice<T>(x: T) -> T {
+    return add(x, x)
+}
+
+fn main() {
+    print(twice(True))
+}
+";
     let rendered = rejects(
         src,
         &[
@@ -351,29 +447,61 @@ fn the_stack_lists_every_enclosing_instantiation() {
 #[test]
 fn a_mistake_in_a_template_is_reported_once() {
     // The same mistake in two instances is one diagnostic, not two.
-    let src = "fn f<T>(x: T) -> T:\n    print(nope)\n    return x\n\n\
-               fn main():\n    print(f(1))\n    print(f(\"a\"))\n";
+    let src = "fn f<T>(x: T) -> T {
+    print(nope)
+    return x
+}
+
+fn main() {
+    print(f(1))
+    print(f(\"a\"))
+}
+";
     let rendered = rejects(src, &["cannot find value `nope` in this scope"]);
     assert_eq!(errors(&rendered), 1, "{rendered}");
 }
 
 #[test]
 fn a_bad_signature_poisons_the_template() {
-    let src = "fn f<T>(x: Nope) -> T:\n    return x\n\n\
-               fn main():\n    print(f(1))\n    print(f<int>(2))\n";
+    let src = "fn f<T>(x: Nope) -> T {
+    return x
+}
+
+fn main() {
+    print(f(1))
+    print(f<int>(2))
+}
+";
     let rendered = rejects(src, &["cannot find type `Nope` in this scope"]);
     assert_eq!(errors(&rendered), 1, "{rendered}");
 
-    let src = "class Box<T>:\n    item: T\n    item: int\n\n\
-               fn main():\n    b = Box(item=1)\n    c: Box<str> = Box(item=\"a\")\n";
+    let src = "class Box<T> {
+    item: T
+    item: int
+}
+
+fn main() {
+    b = Box(item=1)
+    c: Box<str> = Box(item=\"a\")
+}
+";
     let rendered = rejects(src, &["the field `item` is declared twice"]);
     assert_eq!(errors(&rendered), 1, "{rendered}");
 }
 
 #[test]
 fn polymorphic_recursion_hits_the_depth_limit() {
-    let src = "fn nest<T>(x: T, n: int) -> int:\n    if n == 0:\n        return 0\n    return nest([x], n - 1)\n\n\
-               fn main():\n    print(nest(1, 3))\n";
+    let src = "fn nest<T>(x: T, n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    return nest([x], n - 1)
+}
+
+fn main() {
+    print(nest(1, 3))
+}
+";
     let rendered = rejects(
         src,
         &[
@@ -388,8 +516,17 @@ fn polymorphic_recursion_hits_the_depth_limit() {
 
 #[test]
 fn recursion_with_the_same_type_arguments_is_fine() {
-    let src = "fn count<T>(xs: list<T>, i: int) -> int:\n    if i == len(xs):\n        return 0\n    return 1 + count(xs, i + 1)\n\n\
-               fn main():\n    print(count([1, 2, 3], 0))\n";
+    let src = "fn count<T>(xs: list<T>, i: int) -> int {
+    if i == len(xs) {
+        return 0
+    }
+    return 1 + count(xs, i + 1)
+}
+
+fn main() {
+    print(count([1, 2, 3], 0))
+}
+";
     let dump = ok(src);
     assert_eq!(dump.matches("fn count<int>(").count(), 1, "{dump}");
 }
@@ -397,7 +534,7 @@ fn recursion_with_the_same_type_arguments_is_fine() {
 #[test]
 fn a_template_body_is_only_checked_through_its_instances() {
     // Like a C++ template: an instance nobody asks for is never checked.
-    let src = "fn unused<T>(x: T) -> T:\n    return x + nope\n\nfn main():\n    pass\n";
+    let src = "fn unused<T>(x: T) -> T {\n    return x + nope\n}\n\nfn main() {}\n";
     ok(src);
 }
 
@@ -429,8 +566,20 @@ fn explicit_type_arguments_are_counted() {
 
 #[test]
 fn type_arguments_on_something_that_is_not_generic() {
-    let src = "fn identity(a: int) -> int:\n    return a\n\nclass P:\n    x: int\n\n\
-               fn main():\n    print(identity<int>(1))\n    p: P<int> = P(x=1)\n    print(len<int>([1]))\n";
+    let src = "fn identity(a: int) -> int {
+    return a
+}
+
+class P {
+    x: int
+}
+
+fn main() {
+    print(identity<int>(1))
+    p: P<int> = P(x=1)
+    print(len<int>([1]))
+}
+";
     rejects(
         src,
         &[
@@ -440,7 +589,7 @@ fn type_arguments_on_something_that_is_not_generic() {
         ],
     );
     rejects(
-        "fn main():\n    x: int<str> = 1\n",
+        "fn main() {\n    x: int<str> = 1\n}\n",
         &["`int` takes no type arguments"],
     );
     rejects(
@@ -464,32 +613,32 @@ fn none_is_not_a_type_argument() {
 #[test]
 fn type_parameters_are_checked_at_the_declaration() {
     rejects(
-        "fn f<int>(x: int) -> int:\n    return x\n\nfn main():\n    pass\n",
+        "fn f<int>(x: int) -> int {\n    return x\n}\n\nfn main() {}\n",
         &["the type parameter `int` would hide the builtin type `int`"],
     );
     rejects(
-        "fn f<T, T>(x: T) -> T:\n    return x\n\nfn main():\n    pass\n",
+        "fn f<T, T>(x: T) -> T {\n    return x\n}\n\nfn main() {}\n",
         &["the type parameter `T` is declared twice"],
     );
     rejects(
-        "fn f<T>(x: T<int>) -> int:\n    return 1\n\nfn main():\n    pass\n",
+        "fn f<T>(x: T<int>) -> int {\n    return 1\n}\n\nfn main() {}\n",
         &["the type parameter `T` takes no type arguments"],
     );
-    rejects("fn main<T>():\n    pass\n", &["`main` cannot be generic"]);
+    rejects("fn main<T>() {}\n", &["`main` cannot be generic"]);
 }
 
 #[test]
 fn methods_take_the_type_parameters_of_their_class() {
     rejects(
-        "class Box<T>:\n    item: T\n\n    fn map<U>(self, u: U) -> U:\n        return u\n\nfn main():\n    pass\n",
+        "class Box<T> {\n    item: T\n\n    fn map<U>(self, u: U) -> U {\n        return u\n    }\n}\n\nfn main() {}\n",
         &["the method `map` cannot have type parameters of its own"],
     );
     rejects(
-        "class Box:\n    item: int\n\n    fn map<U>(self, u: U) -> U:\n        return u\n\nfn main():\n    pass\n",
+        "class Box {\n    item: int\n\n    fn map<U>(self, u: U) -> U {\n        return u\n    }\n}\n\nfn main() {}\n",
         &["the method `map` cannot have type parameters of its own"],
     );
     rejects(
-        "class Box<T>:\n    item: T\n\n    fn get() -> int:\n        return 1\n\nfn main():\n    pass\n",
+        "class Box<T> {\n    item: T\n\n    fn get() -> int {\n        return 1\n    }\n}\n\nfn main() {}\n",
         &["the method `get` must take `self` as its first parameter"],
     );
 }
@@ -497,11 +646,11 @@ fn methods_take_the_type_parameters_of_their_class() {
 #[test]
 fn generic_names_share_the_namespace() {
     rejects(
-        "fn f<T>(x: T) -> T:\n    return x\n\nfn f(x: int) -> int:\n    return x\n\nfn main():\n    pass\n",
+        "fn f<T>(x: T) -> T {\n    return x\n}\n\nfn f(x: int) -> int {\n    return x\n}\n\nfn main() {}\n",
         &["the name `f` is defined multiple times"],
     );
     rejects(
-        "class f<T>:\n    x: T\n\nfn f(x: int) -> int:\n    return x\n\nfn main():\n    pass\n",
+        "class f<T> {\n    x: T\n}\n\nfn f(x: int) -> int {\n    return x\n}\n\nfn main() {}\n",
         &["the name `f` is defined multiple times"],
     );
     rejects(&with_max("m = max"), &["`max` is a function, not a value"]);

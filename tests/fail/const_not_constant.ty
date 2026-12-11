@@ -3,10 +3,12 @@
 # milestone: M1
 # error: expected a constant expression
 
-fn compute() -> int:
+fn compute() -> int {
     return 42
+}
 
 LIMIT: int = compute()
 
-fn main():
+fn main() {
     print(LIMIT)
+}

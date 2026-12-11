@@ -27,7 +27,7 @@
 # expect: [9, 2, 3]
 # expect: [] 0
 
-fn main():
+fn main() {
     # list<int>: several elements, one element, negatives.
     ints: list<int> = [1, 2, 3]
     print(ints)
@@ -80,3 +80,4 @@ fn main():
     print(ints)
     ints.clear()
     print(ints, len(ints))
+}

@@ -2,6 +2,7 @@
 # milestone: M3
 # error: `{}` is an empty dict, not an empty set
 
-fn main():
+fn main() {
     s: set<int> = {}
     print(len(s))
+}

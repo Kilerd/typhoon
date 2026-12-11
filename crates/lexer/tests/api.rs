@@ -9,7 +9,7 @@ use typhoon_lexer::{
     RawFStringPart, Token, TokenKind as K, dump_tokens, tokenize, tokenize_fragment,
 };
 
-const SAMPLE: &str = "fn f(a: int) -> int:\n    # a comment\n    return a * 2 + 0x10\n";
+const SAMPLE: &str = "fn f(a: int) -> int {\n    # a comment\n    return a * 2 + 0x10\n}\n";
 
 #[test]
 fn tokenize_is_tokenize_fragment_with_a_zero_offset() {
@@ -23,7 +23,7 @@ fn tokenize_is_tokenize_fragment_with_a_zero_offset() {
 
 #[test]
 fn every_stream_ends_with_exactly_one_eof() {
-    for src in ["", "\n", "x", SAMPLE, "if a:\n    b", "@", "\"oops"] {
+    for src in ["", "\n", "x", SAMPLE, "if a {\n    b\n}", "@", "\"oops"] {
         let (tokens, _) = lex(src);
         assert_eq!(
             tokens.last().map(|t| t.kind.clone()),
@@ -221,21 +221,21 @@ fn dump_uses_debug_for_string_and_float_payloads() {
 #[test]
 fn dump_of_the_readme_example() {
     assert_eq!(
-        dump("fn main():\n    print(42)\n"),
+        dump("fn main() {\n    print(42)\n}\n"),
         "Fn @0..2\n\
          Ident `main` @3..7\n\
          LParen @7..8\n\
          RParen @8..9\n\
-         Colon @9..10\n\
-         Newline @10..11\n\
-         Indent @15..15\n\
-         Ident `print` @15..20\n\
-         LParen @20..21\n\
-         Int 42 @21..23\n\
-         RParen @23..24\n\
-         Newline @24..25\n\
-         Dedent @25..25\n\
-         Eof @25..25"
+         LBrace @10..11\n\
+         Newline @11..12\n\
+         Ident `print` @16..21\n\
+         LParen @21..22\n\
+         Int 42 @22..24\n\
+         RParen @24..25\n\
+         Newline @25..26\n\
+         RBrace @26..27\n\
+         Newline @27..28\n\
+         Eof @28..28"
     );
 }
 
@@ -300,7 +300,7 @@ fn a_large_file_terminates() {
     let mut src = String::new();
     for i in 0..2_000 {
         src.push_str(&format!(
-            "fn f{i}(a: int) -> int:\n    return a + {i} * 0x1f\n\n"
+            "fn f{i}(a: int) -> int {{\n    return a + {i} * 0x1f\n}}\n\n"
         ));
     }
     let (tokens, diags) = lex(&src);

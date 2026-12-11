@@ -4,10 +4,13 @@
 # error: mismatched types: expected `int`, found `float`
 # error: `T` is inferred as `int` from this argument
 
-fn max<T>(a: T, b: T) -> T:
-    if a > b:
+fn max<T>(a: T, b: T) -> T {
+    if a > b {
         return a
+    }
     return b
+}
 
-fn main():
+fn main() {
     print(max(1, 2.5))
+}

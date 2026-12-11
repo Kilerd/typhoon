@@ -42,16 +42,18 @@
 # expect: 9223372036854775807 -9223372036854775808
 # expect: 3.0
 
-fn div(a: float, b: float) -> float:
+fn div(a: float, b: float) -> float {
     return a / b
+}
 
-fn poly(a: float, b: float, c: float) -> float:
+fn poly(a: float, b: float, c: float) -> float {
     # `+`, `-` and `*` carry LLVM's `contract` flag, so the multiply may be
     # fused into the add; every value here is an exact dyadic rational, so
     # fusing cannot change the result.
     return a * b + c
+}
 
-fn main():
+fn main() {
     # `+ - * /` and precedence
     print(1.5 + 2.25)
     print(1.5 - 2.25)
@@ -106,3 +108,4 @@ fn main():
     print(float(9223372036854775807))
     print(int(1e30), int(-1e30))
     print(float(int(3.75)))
+}

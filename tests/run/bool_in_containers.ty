@@ -37,30 +37,36 @@
 # expect: False True
 # expect: first=False last=True
 
-class Task:
+class Task {
     name: str
     tries: int
     done: bool = False
     urgent: bool = True
 
-    fn finish(self):
+    fn finish(self) {
         self.done = True
+    }
 
-    fn overdue(self) -> bool:
+    fn overdue(self) -> bool {
         return self.urgent and not self.done
+    }
+}
 
-class Sheet:
+class Sheet {
     title: str
     marks: list<bool>
     flags: tuple<bool, bool>
+}
 
-fn is_even(n: int) -> bool:
+fn is_even(n: int) -> bool {
     return n % 2 == 0
+}
 
-fn both(pair: tuple<bool, bool>) -> bool:
+fn both(pair: tuple<bool, bool>) -> bool {
     return pair[0] and pair[1]
+}
 
-fn main():
+fn main() {
     # a list<bool> literal: repr, len, positive and negative indexing
     flags: list<bool> = [True, False, True]
     print(flags, len(flags))
@@ -80,16 +86,19 @@ fn main():
 
     # iteration yields usable conditions, and `not` works on a reloaded element
     trues = 0
-    for f in flags:
-        if f:
+    for f in flags {
+        if f {
             trues = trues + 1
+        }
+    }
     print(trues)
     print(not flags[0], not flags[1])
 
     # bools computed from a comparison inside a function, then stored
     computed: list<bool> = []
-    for i in range(5):
+    for i in range(5) {
         computed.append(is_even(i))
+    }
     print(computed)
     print(computed[0], computed[4], len(computed))
 
@@ -134,8 +143,9 @@ fn main():
     print(second.urgent, not second.urgent)
     states: list<bool> = []
     tasks: list<Task> = [first, second]
-    for task in tasks:
+    for task in tasks {
         states.append(task.done)
+    }
     print(states, states == [True, True])
 
     # class fields that are themselves containers of bools
@@ -148,3 +158,4 @@ fn main():
     # and rendered back out as text
     print(str(flags[0]), str(flags[1]))
     print(f"first={flags[0]} last={flags[-1]}")
+}

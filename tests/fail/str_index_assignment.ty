@@ -3,7 +3,8 @@
 # milestone: M2
 # error: cannot assign through an index into `str`
 
-fn main():
+fn main() {
     s = "abc"
     s[0] = "z"
     print(s)
+}

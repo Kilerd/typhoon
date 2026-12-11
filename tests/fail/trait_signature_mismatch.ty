@@ -5,14 +5,18 @@
 # error: expected `fn same(self, other: Tag) -> bool`
 # error: found `fn same(self, other: int) -> bool`
 
-trait Same:
+trait Same {
     fn same(self, other: Self) -> bool
+}
 
-class Tag(Same):
+class Tag(Same) {
     v: int
 
-    fn same(self, other: int) -> bool:
+    fn same(self, other: int) -> bool {
         return self.v == other
+    }
+}
 
-fn main():
+fn main() {
     print(Tag(v=1).same(1))
+}

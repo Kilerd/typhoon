@@ -1,0 +1,103 @@
+# Brace-delimited block syntax, control-flow header `{}` literals, multi-line
+# continuations, empty and single-line blocks, generic vs. comparison newline
+# boundary, comma-separated fields, and tab indentation.
+# milestone: M3
+# expect: hit
+# expect: indexed
+# expect: a
+# expect: b
+# expect: typhoon 6 [12, 20]
+# expect: 0 7 4
+# expect: True 42 7 10
+
+trait Marker {}
+
+class Empty {}
+
+class Pair { a: int, b: int }
+
+fn noop() {}
+
+fn id<T>(x: T) -> T { return x }
+
+fn compute(
+    a: int,
+    b: int,
+    c: int,
+) ->
+    int {
+    total =
+        a +
+        b +
+        c
+    return total
+}
+
+fn clamp_zero(x: int) -> int {
+    if x < 0 { return 0 }
+    return x
+}
+
+fn pick(a: int, b: int) -> int {
+    if a < b { return a } else { return b }
+}
+
+fn tabbed() -> int {
+	x = 10
+	if x > 5 {
+		return x
+	}
+	return 0
+}
+
+fn main() {
+    noop()
+    e = Empty()
+    if False {}
+
+    x = 2
+    if x in {1, 2, 3} {
+        print("hit")
+    }
+    if {"a": 1}["a"] == 1 {
+        print("indexed")
+    }
+    for k in {"a": 1, "b": 2} {
+        print(k)
+    }
+
+    scores: dict<str, int> = {
+        "alice": compute(
+            1,
+            2,
+            3,
+        ),
+        "bob": 10,
+    }
+    doubled = {
+        v * 2
+        for v in scores.values()
+        if v > 5
+    }
+    label = "  Typhoon  "
+        .strip()
+        .lower()
+    print(label, scores["alice"], sorted(doubled))
+
+    if e is Empty() {
+        print("unexpected")
+    }
+    else {
+        print(clamp_zero(-5), clamp_zero(7), pick(9, 4))
+    }
+
+    a = 1
+    b = 5
+    c = 3
+    cmp_res = a<b>
+(c)
+    call_res = (id<int>
+(42))
+    p = Pair(a=3, b=4)
+    print(cmp_res, call_res, p.a + p.b, tabbed())
+}

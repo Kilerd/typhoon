@@ -8,10 +8,11 @@
 # exit: 101
 # stderr: panic: negative exponent in integer power
 
-fn power(base: int, exp: int) -> int:
+fn power(base: int, exp: int) -> int {
     return base ** exp
+}
 
-fn main():
+fn main() {
     e = 3
     print(f"2 ** {e} = {power(2, e)}")
     zero = e - 3
@@ -19,3 +20,4 @@ fn main():
     print(f"raising 2 to the power {-e}")
     print(power(2, -e))
     print("unreachable")
+}

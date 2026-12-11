@@ -4,6 +4,7 @@
 
 LIMIT: int = 10
 
-fn main():
+fn main() {
     LIMIT = 11
     print(LIMIT)
+}

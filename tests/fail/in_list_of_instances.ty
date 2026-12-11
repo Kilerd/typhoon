@@ -4,11 +4,14 @@
 # error: `in` is not defined for `list<Point>`
 # error: `in` over a list needs `int`, `float`, `bool` or `str` elements
 
-class Point:
+class Point {
     x: float
+}
 
-fn main():
+fn main() {
     p = Point(x=1.0)
     ps: list<Point> = [p]
-    if p in ps:
+    if p in ps {
         print("found")
+    }
+}
