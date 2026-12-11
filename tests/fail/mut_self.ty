@@ -1,0 +1,20 @@
+# `self` of a heap struct cannot be marked `mut`: its fields are assignable
+# through `self` already (RFC-0003 §4.3 #2).
+# milestone: M2
+# errors: 1
+# error: `self` cannot be marked `mut`
+# error: to rebind a local copy, use `let mut cur = self`
+
+struct Counter {
+    n: int
+}
+
+impl Counter {
+    fn bump(mut self) {
+        self.n = self.n + 1
+    }
+}
+
+fn main() {
+    Counter(n=1).bump()
+}

@@ -1,0 +1,14 @@
+# Every block is a scope: a `let` inside an `if` is gone after its `}`
+# (RFC-0003 §4.2).
+# milestone: M1
+# errors: 1
+# error: cannot find value `inner` in this scope
+
+fn main() {
+    let c = True
+    if c {
+        let inner = 1
+        print(inner)
+    }
+    print(inner)
+}

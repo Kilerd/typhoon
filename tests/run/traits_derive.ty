@@ -38,21 +38,21 @@ struct Pair<T> {
 }
 
 fn main() {
-    ada = Person(name="Ada", age=36, tags=["math", "code"], boss=None)
-    bob = Person(name="Bob", age=40, tags=[], boss=ada)
+    let ada = Person(name="Ada", age=36, tags=["math", "code"], boss=None)
+    let bob = Person(name="Bob", age=40, tags=[], boss=ada)
     print(ada)
     print(bob)
-    ada2 = Person(name="Ada", age=36, tags=["math", "code"], boss=None)
+    let ada2 = Person(name="Ada", age=36, tags=["math", "code"], boss=None)
     print(ada == ada2, ada == bob, ada != bob)
     print(bob == Person(name="Bob", age=40, tags=[], boss=ada2), ada is ada2)
-    k1 = Key(a=1, b="x")
-    k2 = Key(a=1, b="y")
-    k3 = Key(a=2, b="a")
+    let k1 = Key(a=1, b="x")
+    let k2 = Key(a=1, b="y")
+    let k3 = Key(a=2, b="a")
     print(k1, k2, k3)
     print(k1 < k2, k2 < k3, k3 < k1, k1 < k1, k1 <= k1)
     print(hash(k1) == hash(Key(a=1, b="x")), hash(k1) == hash(k2))
     print(Empty(), Empty() == Empty(), Empty() < Empty())
     print(Pair(first=1, second=2), Pair(first="a", second="b"), Pair(first=1, second=2) == Pair(first=1, second=2), Pair(first=1, second=2) == Pair(first=2, second=1))
-    p = Pair(first=k1, second=k3)
+    let p = Pair(first=k1, second=k3)
     print(p, p == Pair(first=Key(a=1, b="x"), second=k3))
 }

@@ -42,29 +42,29 @@ fn first_set(xs: list<int | None>) -> int {
 
 fn main() {
     print(pick(), pick(7))
-    flags: list<bool | None> = [None, True, False]
+    let flags: list<bool | None> = [None, True, False]
     print(flags)
-    t: tuple<int | None, float | None> = (None, 2.5)
+    let t: tuple<int | None, float | None> = (None, 2.5)
     print(t)
 
-    c = Cell()
+    let c = Cell()
     print(c.pair, (1, False))
     c.pair = (1, False)
     c.on = True
     print(describe(1.5), describe(None))
     print(f"n={c.v} b={c.on}", c.pair)
 
-    x: int | None = None
-    y: int | None = None
-    z: int | None = 5
+    let x: int | None = None
+    let y: int | None = None
+    let z: int | None = 5
     print(x == y, x == z, z == 5, z != 5)
-    nan: float | None = 0.0 / 0.0
+    let nan: float | None = 0.0 / 0.0
     print(x is None, z is not None, nan == nan)
 
     print(first_set([None, None, 3, 4]))
 
     # Reassigning drops what was known; testing again narrows again.
-    w: int | None = 1
+    let mut w: int | None = 1
     if w is not None {
         w = None
         if w is None {
@@ -72,7 +72,7 @@ fn main() {
         }
     }
 
-    total = 0
+    let mut total = 0
     for v in [pick(4), pick(), pick(8)] {
         if v is not None {
             total = total + v

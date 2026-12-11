@@ -3,6 +3,6 @@
 # error: a slice bound must be an `int`, found `str`
 
 fn main() {
-    s = "typhoon"
+    let s = "typhoon"
     print(s["a":])
 }

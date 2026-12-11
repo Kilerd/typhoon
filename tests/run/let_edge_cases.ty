@@ -1,0 +1,174 @@
+# RFC-0003 corner cases: definite single-assignment across diverging branches
+# and per loop iteration, a shadowing local inside a loop keeping the outer
+# narrowing (§4.5 #2), sibling blocks reusing a name with different types,
+# `for mut` never changing what is iterated (§4.2 #3), a local shadowing a
+# constant (§4.2 #4), and locals of one function sharing a name (§4.5 #1).
+# milestone: M3
+# expect: neg zero pos
+# expect: 8 -1
+# expect: small medium big
+# expect: 4 3
+# expect: 42
+# expect: 11 -1
+# expect: 19 -1
+# expect: text
+# expect: 1.5
+# expect: 2.5
+# expect: 39
+# expect: [0, 100, 200, 300]
+# expect: ["aa", "bb", "cc"]
+# expect: [10, 20, 30] [1, 2, 3]
+# expect: 2 10
+
+const LIMIT: int = 10
+
+fn sign(n: int) -> str {
+    let label: str
+    if n < 0 {
+        label = "neg"
+    } else if n == 0 {
+        return "zero"
+    } else {
+        label = "pos"
+    }
+    return label
+}
+
+fn first_even(xs: list<int>) -> int {
+    let mut found = -1
+    for x in xs {
+        let half: int               # a fresh binding on every iteration
+        if x % 2 == 0 {
+            half = x // 2
+        } else {
+            continue
+        }
+        found = half * 2
+        break
+    }
+    return found
+}
+
+fn classify(n: int) -> str {
+    let kind: str
+    if n > 100 {
+        kind = "big"
+    } else {
+        if n > 10 {
+            kind = "medium"
+        } else {
+            kind = "small"
+        }
+    }
+    return kind
+}
+
+fn early(n: int) -> int {
+    let x: int
+    if n > 0 {
+        x = n
+        return x
+    }
+    x = 0 - n                       # the branch that assigned `x` returned
+    return x
+}
+
+fn mutable_deferred(n: int) -> int {
+    let mut acc: int
+    acc = n
+    acc = acc * 2
+    return acc
+}
+
+fn for_shadow(v: int | None) -> int {
+    let x = v
+    if x is None {
+        return -1
+    }
+    let mut total = 0
+    for i in range(3) {
+        let mut x = i               # assigning this `x` leaves the outer one narrowed
+        x = x + 1
+        total = total + x
+    }
+    return total + x
+}
+
+fn while_shadow(v: int | None) -> int {
+    let x = v
+    if x is None {
+        return -1
+    }
+    let mut n = 0
+    while n < 2 {
+        let mut x = n * 10
+        x = x + 1
+        n = n + x
+    }
+    return n + x
+}
+
+fn collide(i: int) -> int {
+    let squares = [i * i for i in range(3)]
+    let mut total = i
+    for i in range(2) {
+        total = total + i
+    }
+    for i in range(3) {
+        total = total + i * 10
+    }
+    let i = total
+    return i + len(squares)
+}
+
+fn shadow_const() -> int {
+    let mut LIMIT = 1
+    LIMIT = LIMIT + 1
+    return LIMIT
+}
+
+fn main() {
+    print(sign(-5), sign(0), sign(3))
+    print(first_even([3, 5, 8, 10]), first_even([1, 3]))
+    print(classify(5), classify(50), classify(500))
+    print(early(4), early(-3))
+    print(mutable_deferred(21))
+    print(for_shadow(5), for_shadow(None))
+    print(while_shadow(7), while_shadow(None))
+
+    let flag = True
+    if flag {
+        let tmp = "text"
+        print(tmp)
+    } else {
+        let tmp = 1
+        print(tmp)
+    }
+    for tmp in [1.5, 2.5] {
+        print(tmp)
+    }
+
+    print(collide(5))
+
+    let seen: list<int> = []
+    for mut i in range(4) {
+        i = i * 100
+        seen.append(i)
+    }
+    print(seen)
+    let words: list<str> = []
+    for mut c in "abc" {
+        c = c + c
+        words.append(c)
+    }
+    print(words)
+    let ys = [1, 2, 3]
+    let out: list<int> = []
+    for mut y in ys {
+        y = y * 10
+        out.append(y)
+    }
+    print(out, ys)
+
+    print(shadow_const(), LIMIT)
+}

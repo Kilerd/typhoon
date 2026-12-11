@@ -534,9 +534,11 @@ impl<'a> Parser<'a> {
     }
 
     /// Skips forward to the next plausible top-level item at the start of a
-    /// line and at brace depth `<= 0`: `fn`, `struct`, `impl`, `trait`, an
-    /// `@` attribute, `NAME :`, or a legacy `def` / `class Name` declaration
-    /// (so that a file full of them gets one diagnostic each).
+    /// line and at brace depth `<= 0`: `fn`, `struct`, `impl`, `trait`,
+    /// `const`, an `@` attribute, or a declaration that gets its own
+    /// diagnostic: a top-level `let`, a constant `NAME :` without `const`, or
+    /// a legacy `def` / `class Name` (so that a file full of them gets one
+    /// diagnostic each).
     pub(crate) fn sync_to_item(&mut self) {
         let mut depth = 0i32;
         loop {
@@ -554,6 +556,8 @@ impl<'a> Parser<'a> {
                 | TokenKind::Struct
                 | TokenKind::Impl
                 | TokenKind::Trait
+                | TokenKind::Const
+                | TokenKind::Let
                 | TokenKind::At
                     if depth <= 0 && self.at_line_start() =>
                 {

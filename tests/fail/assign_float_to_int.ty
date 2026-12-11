@@ -1,4 +1,4 @@
-# A local's type is fixed by its first assignment (DESIGN 3.4); assigning a
+# A local's type is fixed by its declaration (DESIGN 3.4); assigning a
 # `float` to it later is an error, and the diagnostic shows where the type
 # was fixed.
 # milestone: M1
@@ -7,7 +7,7 @@
 # error: declared with type `int`
 
 fn main() {
-    x = 1
+    let mut x = 1
     x = 1.5
     print(x)
 }

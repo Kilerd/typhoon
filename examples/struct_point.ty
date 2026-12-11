@@ -28,7 +28,7 @@ impl Point {
 }
 
 fn main() {
-    p = Point.new(3.0, 4.0)
+    let p = Point.new(3.0, 4.0)
     print(f"Point({p.x}, {p.y})")
     print(p.dist())
     print(f"dist={p.dist():.3f}")

@@ -29,14 +29,14 @@ fn bump(b: Box, by: int) {
     b.v = b.v + by
 }
 
-fn rebind(b: Box) {
+fn rebind(mut b: Box) {
     # Rebinding the parameter binds a brand new object; the argument the caller
     # passed keeps pointing at its own object.
     b = Box(v=-1, tag="fresh")
     b.v = 7
 }
 
-fn added(n: int) -> int {
+fn added(mut n: int) -> int {
     n = n + 100
     return n
 }
@@ -47,8 +47,8 @@ fn copy_of(b: Box) -> Box {
 
 fn main() {
     # Two names for one object see each other's writes, in both directions.
-    a = Box(v=1, tag="a")
-    b = a
+    let a = Box(v=1, tag="a")
+    let b = a
     b.v = 5
     print(a.v, b.v)
     a.tag = "renamed"
@@ -64,16 +64,16 @@ fn main() {
 
     # A scalar field copied into a local is a copy: writing the local, or
     # handing the value to a function, leaves the field alone.
-    n = a.v
+    let mut n = a.v
     n = n + 1
     print(n, a.v)
     print(added(a.v), a.v)
-    t = a.tag
+    let t = a.tag
     a.tag = "changed"
     print(t, a.tag)
 
     # An instance stored in a list is the very same object as the local.
-    xs: list<Box> = [a, Box(v=2, tag="b")]
+    let xs: list<Box> = [a, Box(v=2, tag="b")]
     xs[0].v = 99
     print(a.v, xs[0] is a)
     bump(xs[1], 3)
@@ -89,14 +89,14 @@ fn main() {
     print(a.tag, len(xs))
 
     # A fresh instance with equal field values is a distinct identity.
-    c = Box(v=198, tag="third")
+    let c = Box(v=198, tag="third")
     print(c.v == a.v, c.tag == a.tag)
     print(c is a, c is not a)
     c.v = 0
     print(a.v, c.v)
 
     # Copying field by field is what actually breaks the aliasing.
-    d = copy_of(a)
+    let d = copy_of(a)
     d.v = 1
     print(a.v, d.v, d is a)
 }

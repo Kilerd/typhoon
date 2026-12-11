@@ -310,6 +310,7 @@ fn builtin_decl(builtin: Builtin) -> ast::FnDecl {
         ty: None,
         default: None,
         is_self: true,
+        mutable: false,
         span,
     }];
     if builtin.binary() {
@@ -318,6 +319,7 @@ fn builtin_decl(builtin: Builtin) -> ast::FnDecl {
             ty: Some(named("Self")),
             default: None,
             is_self: false,
+            mutable: false,
             span,
         });
     }

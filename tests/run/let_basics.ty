@@ -1,0 +1,17 @@
+# RFC-0003 §3.1: `let` declares an immutable binding, `let mut` a rebindable
+# one, with the type inferred or written out; an annotation types an empty
+# literal.
+# milestone: M1
+# expect: 10 2.5 15 []
+
+fn main() {
+    let base = 10                   # immutable; inferred as int
+    let scale: float = 2.5          # immutable with explicit type
+    let mut total = 0               # mutable; can be reassigned
+
+    total = total + base
+    total = total + 5
+
+    let empty: list<int> = []       # annotation supplies element type for empty literal
+    print(base, scale, total, empty)
+}

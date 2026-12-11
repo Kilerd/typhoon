@@ -272,10 +272,15 @@ fn invalid_assignment_target() {
 }
 
 #[test]
-fn local_declaration_without_an_initializer() {
+fn local_declaration_without_let() {
+    // RFC-0003 §4.6 #2: the declaration form before `let`.
     one_error(
         "fn main() {\n    x: int\n}\n",
-        "a local variable declaration must have an initializer",
+        "expected `let` to declare local variable `x`",
+    );
+    one_error(
+        "fn main() {\n    x: int = 1\n}\n",
+        "expected `let` to declare local variable `x`",
     );
 }
 

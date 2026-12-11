@@ -891,7 +891,7 @@ impl Checker<'_> {
         }
         match &callee.kind {
             ast::ExprKind::Name(name) => {
-                !self.scope.contains_key(name.as_str())
+                !self.scope.contains(name.as_str())
                     && (self.generics.has_fn(name.as_str())
                         || self.generics.has_class(name.as_str()))
             }
@@ -934,7 +934,7 @@ impl Checker<'_> {
             }
         };
         let text = name.as_str();
-        if !self.scope.contains_key(text) {
+        if !self.scope.contains(text) {
             if self.generics.has_class(text) {
                 return self.check_generic_construct(name, type_args, args, expected, span);
             }
@@ -944,7 +944,7 @@ impl Checker<'_> {
         }
         // Explicit type arguments on something that is not generic.
         self.check_args_plain(args);
-        let known = self.scope.contains_key(text)
+        let known = self.scope.contains(text)
             || self.classes.contains_key(text)
             || self.fn_index.contains_key(text)
             || crate::exprs::is_builtin(text);

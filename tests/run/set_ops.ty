@@ -14,7 +14,7 @@
 # expect: 2
 
 fn main() {
-    s = {3, 1, 2, 1}
+    let s = {3, 1, 2, 1}
     print(s)
     print(len(s), 2 in s, 4 in s)
     s.add(5)
@@ -26,14 +26,14 @@ fn main() {
     print(s, len(s))
 
     # `{}` is an empty dict; an empty set is `set()`
-    empty: set<str> = set()
+    let empty: set<str> = set()
     print(empty)
 
-    seen: set<str> = set()
+    let seen: set<str> = set()
     for w in "typhoon is fast typhoon fast typhoon".split(" ") {
         seen.add(w)
     }
-    total = 0
+    let mut total = 0
     for w in seen {
         total = total + len(w)
     }
@@ -41,7 +41,7 @@ fn main() {
     print(sorted(seen))
     print(seen)
 
-    pairs: set<tuple<str, int>> = {("a", 1), ("b", 2)}
+    let pairs: set<tuple<str, int>> = {("a", 1), ("b", 2)}
     print(("a", 1) in pairs, ("a", 2) in pairs)
     pairs.add(("a", 1))
     print(len(pairs))

@@ -128,7 +128,7 @@ fn sum_of(a: Acc, b: Acc) -> int {
 
 fn main() {
     # Mutating methods layered on top of each other.
-    a = Acc(name="run")
+    let a = Acc(name="run")
     a.add(3)
     print(a.total, a.steps)
     a.add_twice(5)
@@ -150,7 +150,7 @@ fn main() {
 
     # A method result feeding another method call, without touching the
     # receiver the chain started from.
-    b = a.scaled(2)
+    let b = a.scaled(2)
     print(b.describe())
     print(a.describe())
     print(b is a)
@@ -159,7 +159,7 @@ fn main() {
     print(decorate(a.scaled(0).describe()))
 
     # The empty accumulator takes the guarded branch of `average`.
-    e = Acc()
+    let e = Acc()
     print(e.describe())
     print(e.average())
 

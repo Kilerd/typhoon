@@ -22,11 +22,11 @@
 //! statement, for the clauses after it and the element, so
 //! `[x for x in xs if x is not None]` is a `list<T>` (DESIGN §3.8).
 //!
-//! The comprehension variables are scoped to the comprehension, as in
-//! Python 3: they are gone once it ends, and one that reuses the name of a
-//! variable (or a constant) in scope hides it only inside the comprehension —
-//! the outer binding is untouched, so this is the one place a name may be
-//! bound twice in a function (DESIGN §3.4, §3.10).
+//! The comprehension variables are immutable and scoped to the comprehension,
+//! like the variable of a `for` loop to its body (RFC-0003 §4.2 #3): they are
+//! gone once it ends, and one that reuses the name of a variable (or a
+//! constant) in scope hides it only inside the comprehension — the outer
+//! binding is untouched (DESIGN §3.10).
 //!
 //! When the final length is known before the loop runs — a single `for`
 //! clause and no `if`, over a `list`, a `str` or a `range` with a literal
@@ -68,9 +68,6 @@ struct Comp<'e> {
     /// The value type of a dict comprehension, once the value has been
     /// checked.
     value: Option<TypeId>,
-    /// Every comprehension variable bound so far, with the binding it hides
-    /// until the comprehension ends.
-    bound: Vec<(String, Option<hir::LocalId>)>,
     /// Statements run before the list is allocated: the temporaries a
     /// pre-sized loop evaluates its iterable into.
     prelude: Vec<hir::Stmt>,
@@ -139,7 +136,6 @@ impl Checker<'_> {
             value_hint,
             elem: None,
             value: None,
-            bound: Vec::new(),
             prelude: Vec::new(),
             capacity: None,
         };
@@ -147,15 +143,8 @@ impl Checker<'_> {
         // a list is allocated at a capacity.
         let presize =
             matches!(kind, CompKind::List) && matches!(clauses, [ast::CompClause::For { .. }]);
-        let body = self.comp_clauses(clauses, elem, &mut comp, presize);
-
-        // The comprehension's scope ends here.
-        for (name, previous) in comp.bound.drain(..).rev() {
-            match previous {
-                Some(id) => self.scope.insert(name, id),
-                None => self.scope.remove(&name),
-            };
-        }
+        // The comprehension is a scope of its own.
+        let body = self.in_scope(|checker| checker.comp_clauses(clauses, elem, &mut comp, presize));
         self.narrowed = narrowed;
 
         let (Some(body), Some(elem)) = (body, comp.elem) else {
@@ -251,7 +240,7 @@ impl Checker<'_> {
             ast::CompClause::For { var, iter, .. } => {
                 if self.is_range_call(iter) {
                     let header = self.check_range(iter);
-                    let id = self.bind_comp_var(var, TypeId::INT, comp);
+                    let id = self.bind_comp_var(var, TypeId::INT);
                     let body = self.comp_clauses(rest, elem, comp, false);
                     let (start, stop, step) = header?;
                     let (start, stop) = if presize {
@@ -293,7 +282,7 @@ impl Checker<'_> {
                     }
                 };
                 let var_ty = walk.map_or(TypeId::ERROR, |(_, elem)| elem);
-                let id = self.bind_comp_var(var, var_ty, comp);
+                let id = self.bind_comp_var(var, var_ty);
                 let body = self.comp_clauses(rest, elem, comp, false);
                 let (over, _) = walk?;
                 let iterable = if presize {
@@ -443,21 +432,15 @@ impl Checker<'_> {
     }
 
     /// Binds a comprehension variable for the rest of the comprehension,
-    /// hiding any variable of the same name until the comprehension ends.
+    /// hiding any variable of the same name until the comprehension's scope
+    /// ends.
     ///
     /// The HIR local is a fresh one named `<name>.<index>`: the outer variable
     /// keeps its own slot and value, and the same name may be bound again by a
-    /// later comprehension of the same function.
-    fn bind_comp_var(
-        &mut self,
-        var: &ast::Ident,
-        ty: TypeId,
-        comp: &mut Comp<'_>,
-    ) -> Option<hir::LocalId> {
-        let name = var.as_str();
-        let id = self.declare_hidden(name, ty, var.span);
-        let previous = self.scope.insert(name.to_string(), id);
-        comp.bound.push((name.to_string(), previous));
+    /// later comprehension of the same function. Nothing can assign it.
+    fn bind_comp_var(&mut self, var: &ast::Ident, ty: TypeId) -> Option<hir::LocalId> {
+        let id = self.declare_hidden(var.as_str(), ty, var.span);
+        self.scope.bind(var.as_str(), id);
         (ty != TypeId::ERROR).then_some(id)
     }
 

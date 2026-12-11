@@ -154,102 +154,104 @@ Float 1.5 @598..601
 RParen @601..602
 RParen @602..603
 Newline @632..633
-Ident `s` @637..638
-Colon @638..639
-Ident `Stack` @640..645
-Lt @645..646
-Ident `int` @646..649
-Gt @649..650
-Eq @651..652
-Ident `Stack` @653..658
-LParen @658..659
-Ident `items` @659..664
-Eq @664..665
-LBracket @665..666
-RBracket @666..667
-RParen @667..668
-Newline @668..669
-Ident `s` @673..674
-Dot @674..675
-Ident `push` @675..679
-LParen @679..680
-Int 1 @680..681
-RParen @681..682
-Newline @682..683
-Ident `s` @687..688
-Dot @688..689
-Ident `push` @689..693
-LParen @693..694
-Int 2 @694..695
-RParen @695..696
-Newline @696..697
-Ident `print` @701..706
-LParen @706..707
-Ident `s` @707..708
-Dot @708..709
-Ident `size` @709..713
-LParen @713..714
-RParen @714..715
-RParen @715..716
-Newline @716..717
-Ident `print` @721..726
-LParen @726..727
-Ident `s` @727..728
-Dot @728..729
-Ident `pop` @729..732
-LParen @732..733
-RParen @733..734
-RParen @734..735
-Newline @735..736
-Ident `print` @740..745
-LParen @745..746
-Ident `s` @746..747
-Dot @747..748
-Ident `pop` @748..751
-LParen @751..752
-RParen @752..753
-RParen @753..754
-Newline @754..755
-Ident `print` @759..764
-LParen @764..765
-Ident `s` @765..766
-Dot @766..767
-Ident `size` @767..771
-LParen @771..772
-RParen @772..773
-RParen @773..774
-Newline @774..775
-Ident `names` @780..785
-Colon @785..786
-Ident `Stack` @787..792
-Lt @792..793
-Ident `str` @793..796
-Gt @796..797
-Eq @798..799
-Ident `Stack` @800..805
-LParen @805..806
-Ident `items` @806..811
-Eq @811..812
-LBracket @812..813
-RBracket @813..814
-RParen @814..815
-Newline @815..816
-Ident `names` @820..825
-Dot @825..826
-Ident `push` @826..830
-LParen @830..831
-Str "b" @831..834
-RParen @834..835
-Newline @835..836
-Ident `print` @840..845
-LParen @845..846
-Ident `names` @846..851
-Dot @851..852
-Ident `pop` @852..855
-LParen @855..856
-RParen @856..857
-RParen @857..858
-Newline @858..859
-RBrace @859..860
-Newline @860..861
-Eof @861..861
+Let @637..640
+Ident `s` @641..642
+Colon @642..643
+Ident `Stack` @644..649
+Lt @649..650
+Ident `int` @650..653
+Gt @653..654
+Eq @655..656
+Ident `Stack` @657..662
+LParen @662..663
+Ident `items` @663..668
+Eq @668..669
+LBracket @669..670
+RBracket @670..671
+RParen @671..672
+Newline @672..673
+Ident `s` @677..678
+Dot @678..679
+Ident `push` @679..683
+LParen @683..684
+Int 1 @684..685
+RParen @685..686
+Newline @686..687
+Ident `s` @691..692
+Dot @692..693
+Ident `push` @693..697
+LParen @697..698
+Int 2 @698..699
+RParen @699..700
+Newline @700..701
+Ident `print` @705..710
+LParen @710..711
+Ident `s` @711..712
+Dot @712..713
+Ident `size` @713..717
+LParen @717..718
+RParen @718..719
+RParen @719..720
+Newline @720..721
+Ident `print` @725..730
+LParen @730..731
+Ident `s` @731..732
+Dot @732..733
+Ident `pop` @733..736
+LParen @736..737
+RParen @737..738
+RParen @738..739
+Newline @739..740
+Ident `print` @744..749
+LParen @749..750
+Ident `s` @750..751
+Dot @751..752
+Ident `pop` @752..755
+LParen @755..756
+RParen @756..757
+RParen @757..758
+Newline @758..759
+Ident `print` @763..768
+LParen @768..769
+Ident `s` @769..770
+Dot @770..771
+Ident `size` @771..775
+LParen @775..776
+RParen @776..777
+RParen @777..778
+Newline @778..779
+Let @784..787
+Ident `names` @788..793
+Colon @793..794
+Ident `Stack` @795..800
+Lt @800..801
+Ident `str` @801..804
+Gt @804..805
+Eq @806..807
+Ident `Stack` @808..813
+LParen @813..814
+Ident `items` @814..819
+Eq @819..820
+LBracket @820..821
+RBracket @821..822
+RParen @822..823
+Newline @823..824
+Ident `names` @828..833
+Dot @833..834
+Ident `push` @834..838
+LParen @838..839
+Str "b" @839..842
+RParen @842..843
+Newline @843..844
+Ident `print` @848..853
+LParen @853..854
+Ident `names` @854..859
+Dot @859..860
+Ident `pop` @860..863
+LParen @863..864
+RParen @864..865
+RParen @865..866
+Newline @866..867
+RBrace @867..868
+Newline @868..869
+Eof @869..869

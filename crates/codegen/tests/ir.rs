@@ -51,17 +51,17 @@ snapshot_ir!(
 
 snapshot_ir!(
     float_arithmetic_is_contracted,
-    "fn main() {\n    a = 1.5\n    b = 2.5\n    print(a * b + a)\n    print(a - b)\n    print(a / b)\n    print(float(a) * b + a)\n}\n"
+    "fn main() {\n    let a = 1.5\n    let b = 2.5\n    print(a * b + a)\n    print(a - b)\n    print(a / b)\n    print(float(a) * b + a)\n}\n"
 );
 
 snapshot_ir!(
     float_floor_division_and_modulo,
-    "fn main() {\n    a = 7.0\n    b = 2.0\n    print(a // b)\n    print(a % b)\n}\n"
+    "fn main() {\n    let a = 7.0\n    let b = 2.0\n    print(a // b)\n    print(a % b)\n}\n"
 );
 
 snapshot_ir!(
     powers_use_sqrt_multiply_and_the_runtime,
-    "fn main() {\n    x = 2.0\n    n = 3\n    print(x ** 0.5)\n    print(x ** 2.0)\n    print(x ** 3.0)\n    print(n ** 2)\n    print(n ** n)\n}\n"
+    "fn main() {\n    let x = 2.0\n    let n = 3\n    print(x ** 0.5)\n    print(x ** 2.0)\n    print(x ** 3.0)\n    print(n ** 2)\n    print(n ** n)\n}\n"
 );
 
 snapshot_ir!(
@@ -71,22 +71,22 @@ snapshot_ir!(
 
 snapshot_ir!(
     for_range_is_a_counting_loop,
-    "fn main() {\n    total = 0\n    for i in range(10) {\n        total = total + i\n    }\n    for j in range(10, 0, -2) {\n        total = total + j\n    }\n    print(total)\n}\n"
+    "fn main() {\n    let mut total = 0\n    for i in range(10) {\n        total = total + i\n    }\n    for j in range(10, 0, -2) {\n        total = total + j\n    }\n    print(total)\n}\n"
 );
 
 snapshot_ir!(
     while_with_break_and_continue,
-    "fn main() {\n    i = 0\n    while i < 10 {\n        i = i + 1\n        if i == 3 {\n            continue\n        }\n        if i > 5 {\n            break\n        }\n        print(i)\n    }\n}\n"
+    "fn main() {\n    let mut i = 0\n    while i < 10 {\n        i = i + 1\n        if i == 3 {\n            continue\n        }\n        if i > 5 {\n            break\n        }\n        print(i)\n    }\n}\n"
 );
 
 snapshot_ir!(
     f_strings_build_a_string,
-    "fn main() {\n    n = 2\n    x = 1.5\n    print(f\"n={n} x={x:.2f} {{literal}}\")\n}\n"
+    "fn main() {\n    let n = 2\n    let x = 1.5\n    print(f\"n={n} x={x:.2f} {{literal}}\")\n}\n"
 );
 
 snapshot_ir!(
     string_concatenation_and_equality,
-    "fn main() {\n    a = \"Hello, \"\n    b = a + \"Typhoon!\"\n    print(b)\n    print(b == \"Hello, Typhoon!\")\n    print(b != a)\n}\n"
+    "fn main() {\n    let a = \"Hello, \"\n    let b = a + \"Typhoon!\"\n    print(b)\n    print(b == \"Hello, Typhoon!\")\n    print(b != a)\n}\n"
 );
 
 snapshot_ir!(
@@ -96,7 +96,7 @@ snapshot_ir!(
 
 snapshot_ir!(
     constants_are_folded,
-    "LIMIT: int = 2 * 5\nNAME: str = \"ty\" + \"phoon\"\n\nfn main() {\n    for i in range(LIMIT) {\n        print(i)\n    }\n    print(NAME)\n}\n"
+    "const LIMIT: int = 2 * 5\nconst NAME: str = \"ty\" + \"phoon\"\n\nfn main() {\n    for i in range(LIMIT) {\n        print(i)\n    }\n    print(NAME)\n}\n"
 );
 
 snapshot_ir!(
@@ -106,12 +106,12 @@ snapshot_ir!(
 
 snapshot_ir!(
     bitwise_operations_and_shifts,
-    "fn main() {\n    n = 5\n    k = 2\n    print(n & 3, n | 8, n ^ 1, ~n)\n    print(n << 2, n >> 1)\n    print(n << k)\n}\n"
+    "fn main() {\n    let n = 5\n    let k = 2\n    print(n & 3, n | 8, n ^ 1, ~n)\n    print(n << 2, n >> 1)\n    print(n << k)\n}\n"
 );
 
 snapshot_ir!(
     builtins_lower_to_intrinsics,
-    "fn main() {\n    n = -3\n    x = -1.5\n    print(abs(n), abs(x))\n    print(min(1, 2), max(1.0, 2.0))\n    print(float(n), int(x))\n}\n"
+    "fn main() {\n    let n = -3\n    let x = -1.5\n    print(abs(n), abs(x))\n    print(min(1, 2), max(1.0, 2.0))\n    print(float(n), int(x))\n}\n"
 );
 
 snapshot_ir!(
@@ -260,7 +260,7 @@ fn every_repository_program_compiles_to_valid_llvm_ir() {
 
 #[test]
 fn the_ir_is_deterministic() {
-    let source = "LIMIT: int = 3\n\nfn main() {\n    for i in range(LIMIT) {\n        print(f\"{i}\", \"x\", 1.0)\n    }\n}\n";
+    let source = "const LIMIT: int = 3\n\nfn main() {\n    for i in range(LIMIT) {\n        print(f\"{i}\", \"x\", 1.0)\n    }\n}\n";
     assert_eq!(ir(source), ir(source));
 }
 
@@ -339,11 +339,11 @@ impl Point {
 }
 
 fn main() {
-    p = Point(x=3.0, y=4.0)
+    let p = Point(x=3.0, y=4.0)
     print(p.norm())
     p.shift(1.0)
     print(p.x, p.y)
-    q = Point(x=3.0)
+    let q = Point(x=3.0)
     print(p is q, p is not q)
 }
 "#,
@@ -357,7 +357,7 @@ fn main() {
 
 impl Row {
     fn total(self) -> int {
-        sum = 0
+        let mut sum = 0
         for n in self.counts {
             sum = sum + n
         }
@@ -366,7 +366,7 @@ impl Row {
 }
 
 fn main() {
-    r = Row(name="a", counts=[1, 2, 3])
+    let r = Row(name="a", counts=[1, 2, 3])
     r.counts.append(4)
     print(r.name, r.total(), r.counts)
 }
@@ -379,13 +379,13 @@ fn main() {
 }
 
 fn main() {
-    n: Node | None = Node(value=1)
+    let n: Node | None = Node(value=1)
     if n is None {
         print("empty")
     } else {
         print(n.value)
     }
-    m: Node | None = None
+    let m: Node | None = None
     if m is not None {
         print(m.value)
     }
@@ -408,8 +408,8 @@ fn head(n: Node | None) -> int {
 }
 
 fn main() {
-    tail = Node(value=2)
-    first = Node(value=1, next=tail)
+    let tail = Node(value=2)
+    let first = Node(value=1, next=tail)
     print(head(first))
     print(head(None))
     print(head(first.next))
@@ -424,14 +424,14 @@ fn main() {
 }
 
 fn main() {
-    third = Node(value=3)
-    second = Node(value=2, next=third)
-    first = Node(value=1, next=second)
-    cur: Node | None = first
+    let third = Node(value=3)
+    let second = Node(value=2, next=third)
+    let first = Node(value=1, next=second)
+    let mut cur: Node | None = first
     for i in range(3) {
         if cur is not None {
             print(cur.value)
-            step: Node | None = cur.next
+            let step: Node | None = cur.next
             cur = step
         }
     }
@@ -441,8 +441,8 @@ fn main() {
     (
         "list literal index and store",
         r#"fn main() {
-    xs = [1, 2, 3]
-    i = 1
+    let xs = [1, 2, 3]
+    let i = 1
     print(xs[i], xs[-1])
     xs[0] = 9
     xs[-1] = 8
@@ -453,7 +453,7 @@ fn main() {
     (
         "list append pop insert clear",
         r#"fn main() {
-    xs: list<int> = []
+    let xs: list<int> = []
     for i in range(5) {
         xs.append(i * i)
     }
@@ -467,12 +467,12 @@ fn main() {
     (
         "list concat membership and equality",
         r#"fn main() {
-    xs = [1, 2]
-    ys = [3]
-    both = xs + ys
+    let xs = [1, 2]
+    let ys = [3]
+    let both = xs + ys
     print(both, 3 in both, 4 not in both)
     print(both == [1, 2, 3], both != xs)
-    names = ["a", "b"]
+    let names = ["a", "b"]
     print("a" in names, names == ["a", "b"])
 }
 "#,
@@ -480,7 +480,7 @@ fn main() {
     (
         "nested lists",
         r#"fn main() {
-    grid = [[1, 2], [3]]
+    let grid = [[1, 2], [3]]
     grid[0][1] = 7
     grid.append([4, 5])
     print(grid, grid[0], len(grid[2]))
@@ -491,10 +491,10 @@ fn main() {
     (
         "list of floats and of bools",
         r#"fn main() {
-    xs = [1.5, 2.5]
+    let xs = [1.5, 2.5]
     xs.append(3.5)
     print(xs, xs[0] + xs[1])
-    flags = [True, False]
+    let flags = [True, False]
     flags.append(True)
     print(flags, flags[0], True in flags)
 }
@@ -503,9 +503,9 @@ fn main() {
     (
         "list of strings",
         r#"fn main() {
-    names = ["a", "bb"]
+    let names = ["a", "bb"]
     names.append("ccc")
-    total = 0
+    let mut total = 0
     for name in names {
         total = total + len(name)
     }
@@ -516,15 +516,15 @@ fn main() {
     (
         "tuple literal index and unpack",
         r#"fn main() {
-    t = (1, "a", True)
+    let t = (1, "a", True)
     print(t[0], t[1], t[2], t[-1])
-    a, b, c = t
+    let (a, b, c) = t
     print(a, b, c)
-    x = 1
-    y = 2
+    let mut x = 1
+    let mut y = 2
     x, y = y, x
     print(x, y)
-    single = (7,)
+    let single = (7,)
     print(single, len(single))
 }
 "#,
@@ -540,7 +540,7 @@ fn origin() -> tuple<float, float> {
 }
 
 fn main() {
-    s, n = swap((1, "x"))
+    let (s, n) = swap((1, "x"))
     print(s, n)
     print(origin())
     print(swap((2, "y")) == ("y", 2))
@@ -550,11 +550,11 @@ fn main() {
     (
         "tuple with a bool member",
         r#"fn main() {
-    t = (True, 1)
-    flag, n = t
+    let t = (True, 1)
+    let (flag, n) = t
     print(flag, n, t)
     print(t == (True, 1))
-    pairs = [(1, True), (2, False)]
+    let pairs = [(1, True), (2, False)]
     print(pairs[1], len(pairs))
 }
 "#,
@@ -567,7 +567,7 @@ fn main() {
 }
 
 fn main() {
-    c = Cell(at=(0, 0))
+    let c = Cell(at=(0, 0))
     c.alive = True
     c.at = (1, 2)
     print(c.alive, c.at, c.at[0])
@@ -577,7 +577,7 @@ fn main() {
     (
         "for over a list",
         r#"fn main() {
-    total = 0
+    let mut total = 0
     for n in [1, 2, 3] {
         if n == 2 {
             continue
@@ -594,7 +594,7 @@ fn main() {
     (
         "for over a str",
         r#"fn main() {
-    count = 0
+    let mut count = 0
     for c in "héllo wörld" {
         if c == " " {
             break
@@ -611,10 +611,10 @@ fn main() {
     (
         "every str method",
         r#"fn main() {
-    s = "  Hello World  "
-    t = s.strip()
+    let s = "  Hello World  "
+    let t = s.strip()
     print(t.upper(), t.lower())
-    parts = t.split(" ")
+    let parts = t.split(" ")
     print(parts, "-".join(parts))
     print(t.startswith("Hello"), t.endswith("World"))
     print(t.find("World"), t.find("nope"))
@@ -653,9 +653,9 @@ fn main() {
     (
         "empty containers",
         r#"fn main() {
-    xs: list<int> = []
-    ys: list<str> = []
-    grid: list<list<int>> = []
+    let xs: list<int> = []
+    let ys: list<str> = []
+    let grid: list<list<int>> = []
     print(len(xs), len(ys), len(grid))
     print(xs, ys, grid)
     grid.append(xs)
@@ -666,9 +666,9 @@ fn main() {
     (
         "len of every shape",
         r#"fn main() {
-    xs = [1, 2, 3]
-    s = "héllo"
-    t = (1, 2)
+    let xs = [1, 2, 3]
+    let s = "héllo"
+    let t = (1, 2)
     print(len(xs), len(s), len(t))
 }
 "#,
@@ -692,7 +692,7 @@ impl Board {
 }
 
 fn main() {
-    b = Board(cells=[0, 0, 0], size=(1, 3))
+    let b = Board(cells=[0, 0, 0], size=(1, 3))
     b.set(1, 5)
     print(b.label, b.size, b.at(1), b.cells)
 }
@@ -701,8 +701,8 @@ fn main() {
     (
         "f-strings over the new types",
         r#"fn main() {
-    xs = [1, 2]
-    s = "hi"
+    let xs = [1, 2]
+    let s = "hi"
     print(f"{len(xs)} {s} {s.upper()} {xs[0]:d} {float(xs[1]):.2f}")
 }
 "#,
@@ -774,7 +774,7 @@ fn no_runtime_calls(ir: &str, prefixes: &[&str], allowed: &[&str]) {
 
 #[test]
 fn indexing_a_list_is_an_inline_bounds_check_and_a_load() {
-    let text = ir("fn main() {\n    xs = [1, 2, 3]\n    i = 1\n    print(xs[i])\n}\n");
+    let text = ir("fn main() {\n    let xs = [1, 2, 3]\n    let i = 1\n    print(xs[i])\n}\n");
     // The bounds check is one unsigned comparison against the length, inline,
     // branching to an inline panic (DESIGN 4.3).
     assert!(
@@ -794,7 +794,8 @@ fn indexing_a_list_is_an_inline_bounds_check_and_a_load() {
 
 #[test]
 fn appending_to_a_list_calls_the_runtime_only_when_it_is_full() {
-    let text = ir("fn main() {\n    xs: list<int> = []\n    xs.append(1)\n    print(len(xs))\n}\n");
+    let text =
+        ir("fn main() {\n    let xs: list<int> = []\n    xs.append(1)\n    print(len(xs))\n}\n");
     // The capacity is read inline and compared with the length…
     assert!(
         text.contains("getelementptr inbounds %TyList, ptr"),
@@ -826,7 +827,7 @@ fn appending_to_a_list_calls_the_runtime_only_when_it_is_full() {
 
 #[test]
 fn len_is_a_load_and_never_a_call() {
-    let text = ir("fn main() {\n    xs = [1, 2]\n    print(len(xs), len(\"héllo\"))\n}\n");
+    let text = ir("fn main() {\n    let xs = [1, 2]\n    print(len(xs), len(\"héllo\"))\n}\n");
     // `len(xs)` is the first field of the list header.
     assert!(text.contains("load i64, ptr"), "{text}");
     // `len(s)` is the code-point count in the string header, at offset 8, so
@@ -841,7 +842,7 @@ fn len_is_a_load_and_never_a_call() {
 #[test]
 fn a_field_access_is_a_getelementptr_on_the_class_type() {
     let text = ir(
-        "struct Point {\n    x: float\n    y: float\n}\n\nfn main() {\n    p = Point(x=1.0, y=2.0)\n    p.y = p.x\n    print(p.y)\n}\n",
+        "struct Point {\n    x: float\n    y: float\n}\n\nfn main() {\n    let p = Point(x=1.0, y=2.0)\n    p.y = p.x\n    print(p.y)\n}\n",
     );
     // One named struct type per class, and every access is a `getelementptr`
     // into it — no accessor call.
@@ -856,7 +857,7 @@ fn a_field_access_is_a_getelementptr_on_the_class_type() {
 #[test]
 fn a_bool_is_an_i1_in_a_register_and_an_i8_in_a_container() {
     let text = ir(
-        "struct Flag {\n    on: bool\n}\n\nfn main() {\n    f = Flag(on=True)\n    b = f.on\n    flags = [b, False]\n    print(b, f.on, flags[0])\n}\n",
+        "struct Flag {\n    on: bool\n}\n\nfn main() {\n    let f = Flag(on=True)\n    let b = f.on\n    let flags = [b, False]\n    print(b, f.on, flags[0])\n}\n",
     );
     // DESIGN 4.1/4.2: `bool` is `i1` in registers, `i8` in memory.
     assert!(text.contains("%C.0 = type { i8 }"), "{text}");
@@ -872,7 +873,7 @@ fn a_bool_is_an_i1_in_a_register_and_an_i8_in_a_container() {
 fn a_pointer_free_class_is_allocated_atomically() {
     // DESIGN 5.1: a block with no pointers in it is never scanned.
     let scalars = ir(
-        "struct Point {\n    x: float\n    n: int\n    on: bool\n}\n\nfn main() {\n    p = Point(x=1.0, n=1, on=True)\n    print(p.n)\n}\n",
+        "struct Point {\n    x: float\n    n: int\n    on: bool\n}\n\nfn main() {\n    let p = Point(x=1.0, n=1, on=True)\n    print(p.n)\n}\n",
     );
     assert!(
         scalars.contains("call ptr @ty_alloc_atomic(i64 "),
@@ -881,7 +882,7 @@ fn a_pointer_free_class_is_allocated_atomically() {
     assert!(!scalars.contains("@ty_alloc(i64 "), "{scalars}");
 
     let pointers = ir(
-        "struct Row {\n    name: str\n    n: int\n}\n\nfn main() {\n    r = Row(name=\"a\", n=1)\n    print(r.n)\n}\n",
+        "struct Row {\n    name: str\n    n: int\n}\n\nfn main() {\n    let r = Row(name=\"a\", n=1)\n    print(r.n)\n}\n",
     );
     assert!(pointers.contains("call ptr @ty_alloc(i64 "), "{pointers}");
     assert!(!pointers.contains("@ty_alloc_atomic("), "{pointers}");
@@ -890,23 +891,23 @@ fn a_pointer_free_class_is_allocated_atomically() {
 #[test]
 fn a_list_payload_is_atomic_only_when_the_elements_hold_no_pointers() {
     // `ty_list_new(elem_size, atomic, cap)`; the `i8` is the atomic flag.
-    let ints = ir("fn main() {\n    xs = [1, 2]\n    print(len(xs))\n}\n");
+    let ints = ir("fn main() {\n    let xs = [1, 2]\n    print(len(xs))\n}\n");
     assert!(ints.contains("@ty_list_new(i64 8, i8 1,"), "{ints}");
 
-    let strings = ir("fn main() {\n    xs = [\"a\"]\n    print(len(xs))\n}\n");
+    let strings = ir("fn main() {\n    let xs = [\"a\"]\n    print(len(xs))\n}\n");
     assert!(strings.contains("@ty_list_new(i64 8, i8 0,"), "{strings}");
 
-    let nested = ir("fn main() {\n    xs = [[1]]\n    print(len(xs))\n}\n");
+    let nested = ir("fn main() {\n    let xs = [[1]]\n    print(len(xs))\n}\n");
     assert!(nested.contains("@ty_list_new(i64 8, i8 0,"), "{nested}");
 
-    let pairs = ir("fn main() {\n    xs = [(1, 2)]\n    print(len(xs))\n}\n");
+    let pairs = ir("fn main() {\n    let xs = [(1, 2)]\n    print(len(xs))\n}\n");
     assert!(pairs.contains("@ty_list_new(i64 16, i8 1,"), "{pairs}");
 }
 
 #[test]
 fn a_tuple_is_a_first_class_aggregate() {
     let text = ir(
-        "fn swap(t: tuple<int, str>) -> tuple<str, int> {\n    return (t[1], t[0])\n}\n\nfn main() {\n    a, b = swap((1, \"x\"))\n    print(a, b)\n}\n",
+        "fn swap(t: tuple<int, str>) -> tuple<str, int> {\n    return (t[1], t[0])\n}\n\nfn main() {\n    let (a, b) = swap((1, \"x\"))\n    print(a, b)\n}\n",
     );
     // DESIGN 4.2: a tuple is a value, passed and returned by value.
     assert!(
@@ -947,14 +948,14 @@ fn a_str_method_is_a_runtime_call_but_iteration_is_not() {
     // DESIGN 2.2: string algorithms allocate and are not hot, so they are
     // calls; walking a list is a loop the emitter writes itself.
     let text = ir(
-        "fn main() {\n    s = \"a b\"\n    print(s.upper(), s.split(\" \"), s.find(\"b\"))\n}\n",
+        "fn main() {\n    let s = \"a b\"\n    print(s.upper(), s.split(\" \"), s.find(\"b\"))\n}\n",
     );
     for symbol in ["ty_str_upper", "ty_str_split", "ty_str_find"] {
         assert!(text.contains(&format!("@{symbol}(")), "{text}");
     }
 
     let walk = ir(
-        "fn main() {\n    total = 0\n    for n in [1, 2] {\n        total = total + n\n    }\n    print(total)\n}\n",
+        "fn main() {\n    let mut total = 0\n    for n in [1, 2] {\n        total = total + n\n    }\n    print(total)\n}\n",
     );
     assert!(walk.contains("each.cond"), "{walk}");
     assert!(walk.contains("each.body"), "{walk}");
@@ -987,10 +988,65 @@ fn an_optional_is_a_tagged_pair_or_a_nullable_pointer() {
 
 #[test]
 fn a_comprehension_of_known_length_allocates_its_list_once() {
-    let text = ir("fn main() {\n    n = 8\n    print([i * i for i in range(n)])\n}\n");
+    let text = ir("fn main() {\n    let n = 8\n    print([i * i for i in range(n)])\n}\n");
     assert!(
         text.contains("call ptr @ty_list_new(i64 8, i8 1, i64 %t"),
         "{text}"
     );
     assert!(text.contains("for.cond"), "{text}");
+}
+
+/// The `%<name>.addr` stack slots of the function `symbol`, in order.
+fn stack_slots(text: &str, symbol: &str) -> Vec<String> {
+    let start = text
+        .find(&format!("@{symbol}("))
+        .unwrap_or_else(|| panic!("no function {symbol}:\n{text}"));
+    let body = &text[start..];
+    let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
+    body.lines()
+        .filter_map(|line| line.trim().split_once(" = alloca"))
+        .map(|(slot, _)| slot.to_string())
+        .filter(|slot| slot.ends_with(".addr"))
+        .collect()
+}
+
+#[test]
+fn shadowed_locals_never_share_a_stack_slot() {
+    // RFC-0003 §4.5 #1: the comprehension `i` is the hidden `i.<id>`, so the
+    // later `for i` loops and the shadowing `let i` must not take `%i.1.addr`
+    // (or each other's slot): the first source `i` keeps `%i.addr`, a later
+    // one is `%i-<id>.addr`.
+    let src = "fn main() {\n    let squares = [i * i for i in range(3)]\n    let mut total = 0\n    for i in range(2) {\n        total = total + i\n    }\n    for i in range(3) {\n        let i = i * 2\n        total = total + i\n    }\n    print(squares, total)\n}\n";
+    let text = ir(src);
+    let slots = stack_slots(&text, "ty_user_main");
+    let mut unique = slots.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), slots.len(), "{slots:?}");
+    assert!(slots.contains(&"%i.addr".to_string()), "{slots:?}");
+    assert!(
+        slots.iter().any(|s| s.starts_with("%i.") && s != "%i.addr"),
+        "{slots:?}"
+    );
+    assert_eq!(
+        slots.iter().filter(|s| s.starts_with("%i-")).count(),
+        2,
+        "{slots:?}"
+    );
+    insta::assert_snapshot!(text);
+}
+
+#[test]
+fn a_parameter_shadowed_by_a_let_keeps_its_own_slot() {
+    let text = ir(
+        "fn f(n: int) -> int {\n    let n = n + 1\n    return n\n}\n\nfn main() {\n    print(f(1))\n}\n",
+    );
+    assert!(
+        text.contains("define internal i64 @ty_user_f(i64 %n.arg)"),
+        "{text}"
+    );
+    assert!(text.contains("store i64 %n.arg, ptr %n.addr"), "{text}");
+    let slots = stack_slots(&text, "ty_user_f");
+    assert_eq!(slots.len(), 2, "{slots:?}");
+    assert!(slots[1].starts_with("%n-"), "{slots:?}");
 }

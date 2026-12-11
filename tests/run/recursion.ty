@@ -58,7 +58,7 @@ fn power(base: int, exp: int) -> int {
     if exp == 0 {
         return 1
     }
-    half = power(base, exp // 2)
+    let half = power(base, exp // 2)
     if exp % 2 == 0 {
         return half * half
     }
@@ -108,7 +108,7 @@ fn main() {
     print(is_even(7), is_odd(7))
 
     # recursion driven from a loop
-    total = 0
+    let mut total = 0
     for j in range(1, 11) {
         total = total + gcd(j, 12)
     }

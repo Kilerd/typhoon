@@ -1,0 +1,9 @@
+# A comprehension variable is always immutable (RFC-0003 §4.1).
+# milestone: M2
+# errors: 1
+# error: a comprehension variable cannot be `mut`
+
+fn main() {
+    let ys = [x * 2 for mut x in [1, 2]]
+    print(ys)
+}

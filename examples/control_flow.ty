@@ -24,8 +24,8 @@ fn main() {
     print(classify(0))
     print(classify(7))
 
-    i = 0
-    total = 0
+    let mut i = 0
+    let mut total = 0
     while i < 5 {
         total = total + i
         i = i + 1
@@ -41,7 +41,7 @@ fn main() {
         }
         print(n)
     }
-    stepped = 0
+    let mut stepped = 0
     for n2 in range(0, 10, 3) {
         stepped = stepped + n2
     }

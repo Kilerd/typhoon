@@ -8,7 +8,7 @@ struct Point {
 }
 
 fn count<T>(xs: list<T>) -> dict<T, int> {
-    counts: dict<T, int> = {}
+    let counts: dict<T, int> = {}
     for x in xs {
         counts[x] = counts.get(x, 0) + 1
     }

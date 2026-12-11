@@ -20,6 +20,6 @@ impl<A, B> Bag<A, B> {}
 impl Bag<int> {}
 
 fn main() {
-    b: Bag<int> = Bag(items=[1])
+    let b: Bag<int> = Bag(items=[1])
     print(len(b.items))
 }

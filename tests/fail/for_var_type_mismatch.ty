@@ -1,11 +1,12 @@
-# A loop variable is an ordinary local: its type is fixed by its first
-# assignment and the elements must match it (DESIGN 3.4, 3.5).
+# A loop variable is a fresh local with the element type (RFC-0003 §4.2): it
+# cannot be stored where another type is expected.
 # milestone: M2
 # error: mismatched types: expected `int`, found `str`
 
 fn main() {
-    i = 0
-    for i in ["a", "b"] {
-        print(i)
+    let mut i = 0
+    for s in ["a", "b"] {
+        i = s
     }
+    print(i)
 }

@@ -39,14 +39,14 @@ fn h_set(log: list<str>) -> set<int> {
 }
 
 fn main() {
-    a: list<str> = []
+    let a: list<str> = []
     print(n(a, 1) in h_list(a), a)
-    b: list<str> = []
+    let b: list<str> = []
     print(word(b, "b") in h_str(b), b)
-    c: list<str> = []
+    let c: list<str> = []
     print(n(c, 3) not in h_dict(c), c)
-    d: list<str> = []
+    let d: list<str> = []
     print(n(d, 4) in h_set(d), d)
-    e: list<str> = []
+    let e: list<str> = []
     print(n(e, 0) < n(e, 5) in h_list(e), e)
 }

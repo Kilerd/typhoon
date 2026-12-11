@@ -7,11 +7,11 @@
 #
 # expect: 9256937139
 
-N: int = 60000
-M: int = 60000
+const N: int = 60000
+const M: int = 60000
 
 fn main() {
-    acc = 0
+    let mut acc = 0
     for i in range(N) {
         for j in range(M) {
             acc = acc + (i * j) % 7

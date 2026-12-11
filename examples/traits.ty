@@ -51,7 +51,7 @@ impl Shape for Square {
 
 # Checked once, here: `x.area()` is what `Shape` provides.
 fn total_area<T: Shape>(xs: list<T>) -> float {
-    s = 0.0
+    let mut s = 0.0
     for x in xs {
         s = s + x.area()
     }
@@ -85,11 +85,11 @@ fn main() {
     print(total_area([Circle(r=1.0), Circle(r=2.0)]))
     print(Circle(r=1.0).describe())
     print(Square(side=2.0).describe())
-    p = Point(x=1, y=2)
+    let p = Point(x=1, y=2)
     print(p)
     print(p == Point(x=1, y=2), p < Point(x=0, y=9), hash(p) == hash(Point(x=1, y=2)))
     print([Point(x=3, y=0), p])
     print(max(p, Point(x=3, y=0)))
-    v = Vec(x=2.0, y=3.0)
+    let v = Vec(x=2.0, y=3.0)
     print(v * 2.0, v)
 }

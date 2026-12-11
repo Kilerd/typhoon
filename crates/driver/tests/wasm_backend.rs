@@ -47,7 +47,7 @@ fn fib(n: int) -> int {
 }
 
 fn main() {
-    total = 0
+    let mut total = 0
     for i in range(10) {
         total = total + fib(i)
     }
@@ -70,12 +70,12 @@ fn strings_lists_and_tuples() {
     }
     let source = "\
 fn main() {
-    xs = [1, 2, 3]
+    let xs = [1, 2, 3]
     xs.append(4)
     print(xs, len(xs), xs[-1])
-    words = \"a,b,c\".split(\",\")
+    let words = \"a,b,c\".split(\",\")
     print(words, \",\".join(words))
-    pair = (1, \"two\")
+    let pair = (1, \"two\")
     print(pair, pair[1])
     print(f\"{len(words)} words, pi is {3.14159:.2f}\")
 }
@@ -93,7 +93,7 @@ fn a_panic_exits_with_101_and_writes_to_stderr() {
     }
     let result = compile_and_run(
         "boom.ty",
-        "fn main() {\n    print(\"before\")\n    xs = [1]\n    print(xs[5])\n}\n",
+        "fn main() {\n    print(\"before\")\n    let xs = [1]\n    print(xs[5])\n}\n",
     )
     .expect("the program runs");
     assert_eq!(result.status, 101);
@@ -111,8 +111,11 @@ fn division_by_zero_panics() {
     if !is_available() {
         return;
     }
-    let result = compile_and_run("div.ty", "fn main() {\n    d = 0\n    print(1 // d)\n}\n")
-        .expect("the program runs");
+    let result = compile_and_run(
+        "div.ty",
+        "fn main() {\n    let d = 0\n    print(1 // d)\n}\n",
+    )
+    .expect("the program runs");
     assert_eq!(result.status, 101);
     assert!(
         result.stderr.contains("panic: integer division by zero"),
@@ -156,7 +159,7 @@ fn without_a_collector_an_allocation_loop_panics_instead_of_trapping() {
     // Typhoon panic, rather than trapping somewhere inside the allocator.
     let source = "\
 fn main() {
-    last = \"\"
+    let mut last = \"\"
     for i in range(2000000) {
         last = f\"{i}-{i}\"
     }

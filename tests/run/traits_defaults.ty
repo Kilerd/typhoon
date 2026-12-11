@@ -91,19 +91,19 @@ struct Version {
 }
 
 fn wrap<T: Repr>(x: T) -> Stack<T> {
-    s: Stack<T> = Stack(items=[])
+    let s: Stack<T> = Stack(items=[])
     s.push(x).push(x)
     return s
 }
 
 fn main() {
-    s: Stack<int> = Stack(items=[])
+    let s: Stack<int> = Stack(items=[])
     print(s.is_empty(), s.push(1).push(2).size(), s.is_empty(), s)
-    t: Stack<int> = Stack(items=[7])
+    let t: Stack<int> = Stack(items=[7])
     print(t.bigger(s), t.size(), s.bigger(t))
     print(Cat().speak())
     print(Dog().speak())
-    c = Counter(n=3)
+    let c = Counter(n=3)
     print(c.size(), c.same(Counter(n=3)))
     print(wrap(Version(major=1, minor=2)), wrap(1.5))
 }

@@ -20,9 +20,11 @@
 //!
 //! # What the checker enforces (M0/M1 subset)
 //!
-//! * every name resolves, and every local is definitely assigned on every path
-//!   that reads it (DESIGN §3.4);
-//! * a local's type is fixed by its first assignment and never changes;
+//! * every name resolves in the lexical scope of its block, every local is
+//!   declared with `let` (or is a parameter or a loop variable) and is
+//!   definitely assigned on every path that reads it (DESIGN §3.4, RFC-0003);
+//! * a local's type is fixed by its declaration and never changes; a `let`
+//!   binding is assigned at most once, only a `mut` one any number of times;
 //! * there are no implicit conversions and no truthiness (DESIGN §3.6, §4.3);
 //! * a function with a return type returns on every path;
 //! * a struct constructor is called with keyword arguments only, naming every
@@ -48,6 +50,7 @@
 #![warn(missing_docs)]
 
 mod assoc;
+mod bindings;
 mod chain;
 mod check;
 mod collections;
@@ -67,6 +70,7 @@ pub mod types;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 
+use crate::bindings::{Assigned, Binding};
 use crate::check::{Checker, ConstEntry, ConstValue, FnSig, ParamSig, StructEntry};
 use crate::structs::StructDef;
 use crate::types::{FieldInfo, StructId, Type, TypeId};
@@ -482,8 +486,9 @@ impl<'a> Checker<'a> {
     /// Second pass: check one function body.
     fn check_function(&mut self, decl: &ast::FnDecl, id: hir::FuncId) -> hir::Function {
         self.locals.clear();
+        self.bindings.clear();
         self.scope.clear();
-        self.assigned.clear();
+        self.assigned = Assigned::default();
         self.narrowed.clear();
         self.loop_depth = 0;
         self.ret_ty = self.sigs[id.index()].ret;
@@ -506,14 +511,20 @@ impl<'a> Checker<'a> {
             self.generics.env.push(("Self".to_string(), ty));
         }
 
-        let params: Vec<(String, TypeId, Span)> = self.sigs[id.index()]
+        // Parameters are assigned on entry; only a `mut` one may be assigned
+        // again (RFC-0003 §4.3 #2).
+        let params: Vec<(String, TypeId, Span, Binding)> = self.sigs[id.index()]
             .params
             .iter()
-            .map(|p| (p.name.clone(), p.ty, p.span))
+            .enumerate()
+            .map(|(index, p)| {
+                let binding = Binding::param(decl.params.get(index));
+                (p.name.clone(), p.ty, p.span, binding)
+            })
             .collect();
         let param_ids = params
             .iter()
-            .map(|(name, ty, span)| self.declare_local(name, *ty, *span, true))
+            .map(|(name, ty, span, binding)| self.declare_local(name, *ty, *span, *binding, true))
             .collect();
 
         let (body, flow) = self.check_block(&decl.body);

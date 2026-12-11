@@ -1,0 +1,49 @@
+# RFC-0003 §3.2: every block is a scope, a `let` may shadow an earlier binding
+# in the same or an enclosing block (changing its type or freezing it), and
+# its initializer reads the binding it shadows; shadowing locks a narrowed
+# `T | None` into a plain `T`.
+# milestone: M3
+# expect: 42
+# expect: outer
+# expect: 7 3 bumped=5 missing
+
+fn find_index(xs: list<int>, target: int) -> int | None {
+    for i in range(len(xs)) {
+        if xs[i] == target {
+            return i
+        }
+    }
+    return None
+}
+
+fn describe_hit(xs: list<int>, target: int) -> str {
+    let hit = find_index(xs, target)
+    if hit is None {
+        return "missing"
+    }
+    let mut hit = hit               # RHS reads narrowed `int`; new `hit` has static type `int`
+    while hit < 5 {
+        hit = hit + 1               # valid `int` update; never reverts to `int | None`
+    }
+    return f"bumped={hit}"
+}
+
+fn main() {
+    let outer = "outer"
+    if len(outer) > 0 {
+        let outer = 42              # shadows `outer` inside this block only
+        print(outer)
+    }
+    print(outer)                    # outer binding is restored
+
+    # Same-block shadowing: transform types and freeze mutability
+    let raw = "  typhoon  "
+    let raw = raw.strip()
+    let raw = len(raw)
+
+    let mut acc = 1
+    acc = acc + 2
+    let acc = acc                   # frozen via shadowing
+
+    print(raw, acc, describe_hit([10, 20, 30], 20), describe_hit([10, 20], 99))
+}

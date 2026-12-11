@@ -21,36 +21,36 @@
 
 fn main() {
     # -1 is the last element, -len(xs) the first
-    xs = [1, 2, 3, 4]
+    let xs = [1, 2, 3, 4]
     print(xs[-1], xs[-2], xs[-4], xs[-len(xs)])
 
     # the index may be computed at run time
-    k = 3
-    j = len(xs) - 2
+    let k = 3
+    let j = len(xs) - 2
     print(xs[-k], xs[-j])
 
     # a negative index also names the slot an element write targets
     xs[-1] = 40
     xs[-4] = 10
     print(xs)
-    m = 2
+    let m = 2
     xs[-m] = 30
     print(xs, xs[-1], xs[-2])
 
     # append and pop move the element -1 refers to
     xs.append(50)
     print(xs[-1], xs[-2], len(xs))
-    popped = xs.pop()
+    let popped = xs.pop()
     print(popped, xs[-1], len(xs))
 
     # on a one-element list, 0 and -1 are the same slot
-    one = [9]
+    let one = [9]
     print(one[0], one[-1], one[0] == one[-1])
     one[-1] = 99
     print(one, one[-1], one[-len(one)])
 
     # insert clamps an index that is too far left to the front
-    ys: list<int> = [1, 2, 3]
+    let ys: list<int> = [1, 2, 3]
     ys.insert(-99, 0)
     print(ys)
 
@@ -65,17 +65,17 @@ fn main() {
     print(ys)
 
     # inserting into an empty list from either end lands at position 0
-    zs: list<int> = []
+    let zs: list<int> = []
     zs.insert(-5, 2)
     zs.insert(5, 3)
     zs.insert(-1, 1)
     print(zs, len(zs), zs[-1])
 
     # negative indices work the same for the other element types
-    ss = ["a", "b", "c"]
+    let ss = ["a", "b", "c"]
     print(ss[-1], ss[-3])
     ss[-2] = "B"
     print(ss)
-    fs = [0.5, 1.5]
+    let fs = [0.5, 1.5]
     print(fs[-1], fs[-2])
 }

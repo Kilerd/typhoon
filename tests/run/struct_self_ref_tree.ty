@@ -29,12 +29,12 @@ impl Node {
     # Recursion through a method: each child is bound to a local first, so
     # that `is not None` can narrow it to `Node`.
     fn sum(self) -> int {
-        total = self.value
-        l = self.left
+        let mut total = self.value
+        let l = self.left
         if l is not None {
             total = total + l.sum()
         }
-        r = self.right
+        let r = self.right
         if r is not None {
             total = total + r.sum()
         }
@@ -43,8 +43,8 @@ impl Node {
 
     # The `if x is None: ... else: ...` shape, nested.
     fn leaves(self) -> int {
-        l = self.left
-        r = self.right
+        let l = self.left
+        let r = self.right
         if l is None {
             if r is None {
                 return 1
@@ -93,12 +93,12 @@ fn inorder(n: Node | None, out: list<int>) {
 }
 
 fn largest(n: Node) -> int {
-    best = n.value
-    l = n.left
+    let mut best = n.value
+    let l = n.left
     if l is not None {
         best = max(best, largest(l))
     }
-    r = n.right
+    let r = n.right
     if r is not None {
         best = max(best, largest(r))
     }
@@ -108,14 +108,14 @@ fn largest(n: Node) -> int {
 # Growing the tree writes an optional field with a fresh Node.
 fn insert(root: Node, value: int) {
     if value < root.value {
-        l = root.left
+        let l = root.left
         if l is None {
             root.left = Node(value=value)
         } else {
             insert(l, value)
         }
     } else {
-        r = root.right
+        let r = root.right
         if r is None {
             root.right = Node(value=value)
         } else {
@@ -131,12 +131,12 @@ fn main() {
     #     / \     \
     #    1   3     7
     # The `3` leaf spells its empty children out explicitly.
-    one = Node(value=1)
-    three = Node(value=3, left=None, right=None)
-    two = Node(value=2, left=one, right=three)
-    seven = Node(value=7)
-    six = Node(value=6, right=seven)
-    root = Node(value=4, left=two, right=six)
+    let one = Node(value=1)
+    let three = Node(value=3, left=None, right=None)
+    let two = Node(value=2, left=one, right=three)
+    let seven = Node(value=7)
+    let six = Node(value=6, right=seven)
+    let root = Node(value=4, left=two, right=six)
 
     # Sum, node count, depth, leaf count and maximum.
     print(root.sum(), count(root))
@@ -144,7 +144,7 @@ fn main() {
     print(largest(root))
 
     # An in-order walk collected into a list.
-    walk: list<int> = []
+    let walk: list<int> = []
     inorder(root, walk)
     print(walk)
     print(len(walk), walk[0], walk[-1])
@@ -152,13 +152,13 @@ fn main() {
 
     # A leaf on its own, and the two branches of a top-level `is None` test.
     print(count(three), depth(three), three.sum())
-    l = root.left
+    let l = root.left
     if l is None {
         print("no left child")
     } else {
         print("left child", l.value, l.sum())
     }
-    missing = six.left
+    let missing = six.left
     if missing is None {
         print("6 has no left child")
     } else {
@@ -175,7 +175,7 @@ fn main() {
     insert(root, 5)
     insert(root, 0)
     print(count(root), depth(root))
-    walk2: list<int> = []
+    let walk2: list<int> = []
     inorder(root, walk2)
     print(walk2)
     print(root.leaves())

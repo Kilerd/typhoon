@@ -71,7 +71,7 @@ fn note(label: str, times: int = 2) {
 
 fn countdown(n: int) {
     # early return out of a loop-carrying unit function
-    i = n
+    let mut i = n
     while True {
         if i == 0 {
             print("liftoff")
@@ -96,7 +96,7 @@ fn main() {
         tick(i)
     }
 
-    n = 0
+    let mut n = 0
     while n < 2 {
         tick(n * 10)
         n = n + 1

@@ -57,22 +57,22 @@ snapshot_wat!(
 
 snapshot_wat!(
     float_arithmetic_has_no_contraction,
-    "fn main() {\n    a = 1.5\n    b = 2.5\n    print(a * b + a)\n    print(a % b)\n    print(float(a) * b)\n}\n"
+    "fn main() {\n    let a = 1.5\n    let b = 2.5\n    print(a * b + a)\n    print(a % b)\n    print(float(a) * b)\n}\n"
 );
 
 snapshot_wat!(
     powers_use_sqrt_multiply_and_the_runtime,
-    "fn main() {\n    x = 2.0\n    n = 3\n    print(x ** 0.5)\n    print(x ** 2.0)\n    print(x ** 3.0)\n    print(n ** 2)\n    print(n ** n)\n}\n"
+    "fn main() {\n    let x = 2.0\n    let n = 3\n    print(x ** 0.5)\n    print(x ** 2.0)\n    print(x ** 3.0)\n    print(n ** 2)\n    print(n ** n)\n}\n"
 );
 
 snapshot_wat!(
     for_range_is_a_counting_loop,
-    "fn main() {\n    total = 0\n    for i in range(10) {\n        total = total + i\n    }\n    print(total)\n}\n"
+    "fn main() {\n    let mut total = 0\n    for i in range(10) {\n        total = total + i\n    }\n    print(total)\n}\n"
 );
 
 snapshot_wat!(
     while_with_break_and_continue,
-    "fn main() {\n    i = 0\n    while i < 10 {\n        i = i + 1\n        if i == 3 {\n            continue\n        }\n        if i > 5 {\n            break\n        }\n        print(i)\n    }\n}\n"
+    "fn main() {\n    let mut i = 0\n    while i < 10 {\n        i = i + 1\n        if i == 3 {\n            continue\n        }\n        if i > 5 {\n            break\n        }\n        print(i)\n    }\n}\n"
 );
 
 snapshot_wat!(
@@ -82,27 +82,27 @@ snapshot_wat!(
 
 snapshot_wat!(
     f_strings_build_a_string,
-    "fn main() {\n    n = 2\n    x = 1.5\n    print(f\"n={n} x={x:.2f}\")\n}\n"
+    "fn main() {\n    let n = 2\n    let x = 1.5\n    print(f\"n={n} x={x:.2f}\")\n}\n"
 );
 
 snapshot_wat!(
     a_list_literal_and_an_index,
-    "fn main() {\n    xs = [1, 2, 3]\n    xs.append(4)\n    print(xs[-1], len(xs))\n}\n"
+    "fn main() {\n    let xs = [1, 2, 3]\n    xs.append(4)\n    print(xs[-1], len(xs))\n}\n"
 );
 
 snapshot_wat!(
     a_class_instance_and_its_fields,
-    "struct Point {\n    x: int\n    y: int = 0\n}\n\nfn main() {\n    p = Point(x=1)\n    p.y = 2\n    print(p.x + p.y)\n}\n"
+    "struct Point {\n    x: int\n    y: int = 0\n}\n\nfn main() {\n    let p = Point(x=1)\n    p.y = 2\n    print(p.x + p.y)\n}\n"
 );
 
 snapshot_wat!(
     tuples_are_scalarised_into_locals,
-    "fn pair(n: int) -> tuple<int, bool> {\n    return (n, n > 0)\n}\n\nfn main() {\n    a, b = pair(2)\n    print(a, b)\n    print(pair(1) == pair(1))\n}\n"
+    "fn pair(n: int) -> tuple<int, bool> {\n    return (n, n > 0)\n}\n\nfn main() {\n    let (a, b) = pair(2)\n    print(a, b)\n    print(pair(1) == pair(1))\n}\n"
 );
 
 snapshot_wat!(
     builtins_without_a_wasm_instruction,
-    "fn main() {\n    n = -3\n    x = -1.5\n    print(abs(n), abs(x))\n    print(min(1, 2), max(1.0, 2.0))\n    print(float(n), int(x))\n}\n"
+    "fn main() {\n    let n = -3\n    let x = -1.5\n    print(abs(n), abs(x))\n    print(min(1, 2), max(1.0, 2.0))\n    print(float(n), int(x))\n}\n"
 );
 
 // ---------------------------------------------------------------------------

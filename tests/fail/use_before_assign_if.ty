@@ -1,12 +1,13 @@
-# Definite assignment (DESIGN 3.4): `answer` is only assigned in one arm of
-# the `if`, so reading it afterwards is rejected at compile time instead of
-# raising Python's UnboundLocalError at run time.
+# Definite assignment (DESIGN 3.4, RFC-0003 §4.4): `answer` is only assigned
+# in one arm of the `if`, so reading it afterwards is rejected at compile time
+# instead of raising Python's UnboundLocalError at run time.
 # milestone: M1
 # error: possibly-uninitialized
 # error: answer
 
 fn main() {
-    n = 3
+    let n = 3
+    let answer: int
     if n > 0 {
         answer = 1
     }

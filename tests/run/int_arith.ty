@@ -33,8 +33,8 @@
 # expect: -6
 # expect: -6 -2
 
-MAXI: int = 9223372036854775807
-MINI: int = -9223372036854775807 - 1
+const MAXI: int = 9223372036854775807
+const MINI: int = -9223372036854775807 - 1
 
 fn mul(a: int, b: int) -> int {
     return a * b
@@ -85,8 +85,8 @@ fn main() {
     print(0 / 5)
 
     # a divisor held in a variable exercises the runtime division path
-    d = 3
-    n = 17
+    let d = 3
+    let n = 17
     print(n // d, n % d, n / d)
     print(floor_div(-17, d))
     print(floor_div(n, -d), -17 % -d)

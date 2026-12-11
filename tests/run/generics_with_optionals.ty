@@ -76,40 +76,40 @@ fn present<T>(xs: list<T | None>) -> list<T> {
 }
 
 fn main() {
-    ints: list<int> = [4, 5]
-    empty: list<int> = []
+    let ints: list<int> = [4, 5]
+    let empty: list<int> = []
     print(first(ints), first(empty))
     print(first(["a", "b"]), first(["z"]))
 
-    p = first([Point(x=1, y=2)])
+    let p = first([Point(x=1, y=2)])
     if p is not None {
         print(p.x + p.y)
     }
-    no_points: list<Point> = []
+    let no_points: list<Point> = []
     if first(no_points) is None {
         print("no point")
     }
 
     print(or_else(first(ints), 0), or_else(first(empty), -1), or_else("x", "y"))
 
-    s: Stack<int | None> = Stack(items=[])
+    let s: Stack<int | None> = Stack(items=[])
     s.push(1)
     s.push(None)
     print(s.size(), s.pop(), s.pop())
-    t: Stack<int | None> = Stack(items=[1, None])
+    let t: Stack<int | None> = Stack(items=[1, None])
     print(t.items, t.items == [1, None])
 
-    b = find_box(3)
+    let b = find_box(3)
     if b is not None {
         print(b.get() + 1)
     }
     if find_box(0) is None {
         print("no box")
     }
-    nb: Box<int> | None = None
+    let nb: Box<int> | None = None
     print(nb is None, or_else(find_box(10), Box(value=0)).get() + 1)
 
-    vals: list<int | None> = [1, None, 3]
-    names: list<str | None> = ["x", None]
+    let vals: list<int | None> = [1, None, 3]
+    let names: list<str | None> = ["x", None]
     print(present(vals), present(names))
 }

@@ -14,9 +14,9 @@ fn divide(n: int, d: int) -> int {
 }
 
 fn main() {
-    step = 2
+    let step = 2
     print(divide(10, step), 10 % step)
-    zero = step - 2
+    let zero = step - 2
     print(divide(10, zero))
     print("unreachable")
 }

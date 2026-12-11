@@ -1,0 +1,14 @@
+# `mut` belongs to a body, not to a signature: a required trait method takes
+# no `mut` parameter, while an implementation may (RFC-0003 §4.3 #2).
+# milestone: M3
+# errors: 1
+# error: the parameter `k` of a required method cannot be `mut`
+# error: implementations may mark local parameters `mut` independently
+
+trait Scale {
+    fn scale(self, mut k: float) -> float
+}
+
+fn main() {
+    print(1)
+}

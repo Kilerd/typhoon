@@ -15,7 +15,7 @@ fn find(xs: list<int>, target: int) -> int | None {
 }
 
 fn find_or(xs: list<int>, target: int, fallback: int) -> int {
-    r = find(xs, target)
+    let r = find(xs, target)
     if r is None {
         return fallback
     }
@@ -23,23 +23,23 @@ fn find_or(xs: list<int>, target: int, fallback: int) -> int {
 }
 
 fn main() {
-    xs: list<int> = [10, 20, 30]
+    let xs: list<int> = [10, 20, 30]
 
-    r = find(xs, 30)
+    let r = find(xs, 30)
     if r is None {
         print("not found")
     } else {
         print(f"found at {r}")
     }
 
-    r2 = find(xs, 99)
+    let r2 = find(xs, 99)
     if r2 is None {
         print("not found")
     } else {
         print(f"found at {r2}")
     }
 
-    idx = find(xs, 20)
+    let idx = find(xs, 20)
     if idx is not None {
         print(xs[idx])
     }

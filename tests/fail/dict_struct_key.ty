@@ -20,6 +20,6 @@ impl Point {
 }
 
 fn main() {
-    d: dict<Point, int> = {}
+    let d: dict<Point, int> = {}
     print(len(d))
 }

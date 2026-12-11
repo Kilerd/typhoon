@@ -25,6 +25,6 @@ struct Pair<A, B> {
 impl<T, T> Pair<T, T> {}
 
 fn main() {
-    s: Stack<int> = Stack(items=[1])
+    let s: Stack<int> = Stack(items=[1])
     print(len(s.items))
 }

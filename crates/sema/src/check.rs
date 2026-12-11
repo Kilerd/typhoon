@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, Span};
 
+use crate::bindings::{Assigned, Binding, BindingKind, Scopes};
 use crate::hir;
 use crate::types::{StructId, Type, TypeId, TypeTable};
 
@@ -126,10 +127,13 @@ pub(crate) struct Checker<'a> {
 
     // -- state of the function being checked ------------------------------
     pub(crate) locals: Vec<hir::Local>,
-    pub(crate) scope: HashMap<String, hir::LocalId>,
-    /// Definite assignment: `assigned[i]` is true when local `i` is known to
-    /// hold a value on every path reaching the current point (DESIGN §3.4).
-    pub(crate) assigned: Vec<bool>,
+    /// How each local was bound, parallel to `locals` (RFC-0003).
+    pub(crate) bindings: Vec<Binding>,
+    /// The names in scope at the current point (RFC-0003 §4.2).
+    pub(crate) scope: Scopes,
+    /// Which locals hold a value at the current point (DESIGN §3.4,
+    /// RFC-0003 §4.4).
+    pub(crate) assigned: Assigned,
     pub(crate) ret_ty: TypeId,
     pub(crate) fn_name: String,
     pub(crate) loop_depth: u32,
@@ -163,7 +167,7 @@ pub(crate) enum Flow {
 }
 
 impl Flow {
-    fn diverges(self) -> bool {
+    pub(crate) fn diverges(self) -> bool {
         self == Flow::Diverges
     }
 }
@@ -180,8 +184,9 @@ impl<'a> Checker<'a> {
             methods: HashMap::new(),
             poisoned: HashSet::new(),
             locals: Vec::new(),
-            scope: HashMap::new(),
-            assigned: Vec::new(),
+            bindings: Vec::new(),
+            scope: Scopes::default(),
+            assigned: Assigned::default(),
             ret_ty: TypeId::UNIT,
             fn_name: String::new(),
             loop_depth: 0,
@@ -491,93 +496,6 @@ impl<'a> Checker<'a> {
         );
     }
 
-    // -- locals -----------------------------------------------------------
-
-    pub(crate) fn declare_local(
-        &mut self,
-        name: &str,
-        ty: TypeId,
-        span: Span,
-        is_param: bool,
-    ) -> hir::LocalId {
-        let id = hir::LocalId(self.locals.len() as u32);
-        self.locals.push(hir::Local {
-            name: name.to_string(),
-            ty,
-            span,
-            is_param,
-        });
-        self.assigned.push(is_param);
-        self.scope.insert(name.to_string(), id);
-        id
-    }
-
-    /// Declares a compiler-generated local that no source name can reach.
-    ///
-    /// Used by tuple unpacking to evaluate the right-hand side exactly once.
-    /// The name contains a `.`, which no identifier may, so it never collides.
-    pub(crate) fn declare_temp(&mut self, ty: TypeId, span: Span) -> hir::LocalId {
-        let id = hir::LocalId(self.locals.len() as u32);
-        self.locals.push(hir::Local {
-            name: format!("unpack.{}", id.index()),
-            ty,
-            span,
-            is_param: false,
-        });
-        self.assigned.push(true);
-        id
-    }
-
-    /// Declares a compiler-generated local named `<prefix>.<index>`, which no
-    /// source name can reach (identifiers have no `.`). It counts as assigned.
-    pub(crate) fn declare_hidden(&mut self, prefix: &str, ty: TypeId, span: Span) -> hir::LocalId {
-        let id = hir::LocalId(self.locals.len() as u32);
-        self.locals.push(hir::Local {
-            name: format!("{prefix}.{}", id.index()),
-            ty,
-            span,
-            is_param: false,
-        });
-        self.sync_assigned();
-        self.assigned[id.index()] = true;
-        id
-    }
-
-    /// Declares `name` with the error type when it is not already in scope.
-    ///
-    /// A rejected declaration must still bind its name, so that later reads of
-    /// it are silent and one mistake stays one diagnostic.
-    fn declare_poisoned_local(&mut self, name: &ast::Ident) {
-        if self.scope.contains_key(name.as_str()) {
-            return;
-        }
-        let id = self.declare_local(name.as_str(), TypeId::ERROR, name.span, false);
-        self.sync_assigned();
-        self.assigned[id.index()] = true;
-    }
-
-    /// Grows the definite-assignment vector to cover every declared local.
-    fn sync_assigned(&mut self) {
-        self.assigned.resize(self.locals.len(), false);
-    }
-
-    /// Records that `local` now holds `value`, updating both the
-    /// definite-assignment state and the `is None` narrowing.
-    fn mark_assigned(&mut self, local: hir::LocalId, value: &hir::Expr) {
-        self.sync_assigned();
-        self.assigned[local.index()] = true;
-        // Storing a `T` into a `T | None` local proves it non-null; storing
-        // anything else (including a `T | None`) forgets what we knew.
-        let declared = self.locals[local.index()].ty;
-        let proven = matches!(self.types.get(declared), Type::Optional(want)
-            if value.ty == want);
-        if proven {
-            self.narrowed.insert(local);
-        } else {
-            self.narrowed.remove(&local);
-        }
-    }
-
     /// Whether a value of type `found` may be stored where `expected` is
     /// required (DESIGN §4.3: no implicit conversions, except `C` widening to
     /// `C | None`).
@@ -593,22 +511,25 @@ impl<'a> Checker<'a> {
 
     // -- statements -------------------------------------------------------
 
+    /// Checks a block, which is a scope of its own (RFC-0003 §4.2).
     pub(crate) fn check_block(&mut self, block: &ast::Block) -> (hir::Block, Flow) {
-        let mut out = hir::Block::default();
-        let mut flow = Flow::Falls;
-        for stmt in &block.stmts {
-            let (lowered, stmt_flow) = self.check_stmt(stmt);
-            // Statements after a `return` are dead but still type-checked.
-            if let Some(lowered) = lowered
-                && flow == Flow::Falls
-            {
-                out.stmts.push(lowered);
+        self.in_scope(|checker| {
+            let mut out = hir::Block::default();
+            let mut flow = Flow::Falls;
+            for stmt in &block.stmts {
+                let (lowered, stmt_flow) = checker.check_stmt(stmt);
+                // Statements after a `return` are dead but still type-checked.
+                if let Some(lowered) = lowered
+                    && flow == Flow::Falls
+                {
+                    out.stmts.push(lowered);
+                }
+                if stmt_flow.diverges() {
+                    flow = Flow::Diverges;
+                }
             }
-            if stmt_flow.diverges() {
-                flow = Flow::Diverges;
-            }
-        }
-        (out, flow)
+            (out, flow)
+        })
     }
 
     fn check_stmt(&mut self, stmt: &ast::Stmt) -> (Option<hir::Stmt>, Flow) {
@@ -638,9 +559,10 @@ impl<'a> Checker<'a> {
             ast::StmtKind::Assign { target, value } => {
                 (self.check_assign(target, value), Flow::Falls)
             }
-            ast::StmtKind::AnnAssign { name, ty, value } => {
-                (self.check_ann_assign(name, ty, value.as_ref()), Flow::Falls)
-            }
+            ast::StmtKind::Let { pattern, ty, value } => (
+                self.check_let(pattern, ty.as_ref(), value.as_ref(), stmt.span),
+                Flow::Falls,
+            ),
             ast::StmtKind::Return(value) => {
                 (self.check_return(stmt.span, value.as_ref()), Flow::Diverges)
             }
@@ -651,7 +573,12 @@ impl<'a> Checker<'a> {
                 else_,
             } => self.check_if(cond, then, elifs, else_.as_ref()),
             ast::StmtKind::While { cond, body } => self.check_while(cond, body),
-            ast::StmtKind::For { var, iter, body } => self.check_for(var, iter, body),
+            ast::StmtKind::For {
+                var,
+                mutable,
+                iter,
+                body,
+            } => self.check_for(var, *mutable, iter, body),
             ast::StmtKind::Break => {
                 if self.loop_depth == 0 {
                     self.error(
@@ -685,79 +612,6 @@ impl<'a> Checker<'a> {
             _ => {
                 self.check_expr(value);
                 None
-            }
-        }
-    }
-
-    /// `name = value`: the first assignment declares the variable and fixes its
-    /// type, later ones must agree (DESIGN §3.4).
-    fn check_name_assign(
-        &mut self,
-        target_span: Span,
-        name: &ast::Ident,
-        value: &ast::Expr,
-    ) -> Option<hir::Stmt> {
-        if self.consts.contains_key(name.as_str()) {
-            self.error(
-                Diagnostic::error(format!("cannot assign to the constant `{}`", name.as_str()))
-                    .with_label(target_span, "constants are immutable")
-                    .with_note("top-level constants are not variables, see DESIGN.md section 3.3"),
-            );
-            self.check_expr(value);
-            return None;
-        }
-
-        let existing = self.scope.get(name.as_str()).copied();
-        let hint = existing.map(|id| self.locals[id.index()].ty);
-        let value = self.check_expr_hint(value, hint);
-        match existing {
-            Some(id) => {
-                let declared = self.locals[id.index()].ty;
-                if !self.assignable(declared, value.ty) {
-                    let span = value.span;
-                    let decl_span = self.locals[id.index()].span;
-                    let (d, v) = (self.types.name(declared), self.types.name(value.ty));
-                    self.error(
-                        Diagnostic::error(format!("mismatched types: expected `{d}`, found `{v}`"))
-                            .with_label(span, format!("expected `{d}`, found `{v}`"))
-                            .with_secondary(
-                                decl_span,
-                                format!("`{}` was declared with type `{d}` here", name.as_str()),
-                            )
-                            .with_note(
-                                "a variable's type is fixed by its first assignment, \
-                                 see DESIGN.md section 3.4",
-                            ),
-                    );
-                    return None;
-                }
-                let value = self.coerce(value, declared);
-                self.mark_assigned(id, &value);
-                Some(hir::Stmt::Assign { local: id, value })
-            }
-            None => {
-                if value.ty == TypeId::ERROR {
-                    // Declare it anyway, with the error type: reads of it are
-                    // silent, so one bad initializer stays one diagnostic.
-                    let id = self.declare_local(name.as_str(), TypeId::ERROR, name.span, false);
-                    self.sync_assigned();
-                    self.assigned[id.index()] = true;
-                    return None;
-                }
-                if value.ty == TypeId::UNIT {
-                    self.error(
-                        Diagnostic::error(format!(
-                            "cannot declare `{}` with type `None`",
-                            name.as_str()
-                        ))
-                        .with_label(value.span, "this expression produces no value")
-                        .with_help("a variable must hold a value; annotate it to store `None`"),
-                    );
-                    return None;
-                }
-                let id = self.declare_local(name.as_str(), value.ty, name.span, false);
-                self.mark_assigned(id, &value);
-                Some(hir::Stmt::Assign { local: id, value })
             }
         }
     }
@@ -835,7 +689,8 @@ impl<'a> Checker<'a> {
     }
 
     /// `a, b = t`: the right-hand side is evaluated once into a temporary and
-    /// then destructured (DESIGN §4.2).
+    /// then destructured (DESIGN §4.2). Every name must already be a local in
+    /// scope (RFC-0003 §4.2 #5).
     fn check_unpack_assign(
         &mut self,
         targets: &[ast::Expr],
@@ -843,46 +698,16 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Option<hir::Stmt> {
         let value = self.check_expr(value);
-        // Whatever goes wrong below, the targets are still declared, so that
-        // reading them afterwards adds no diagnostic of its own.
-        let bind_targets = |checker: &mut Self| {
+        let Some(members) = self.tuple_members(&value, value.ty, targets.len(), span) else {
+            // The unknown names are bound anyway, so that reading them
+            // afterwards adds no diagnostic of its own.
             for target in targets {
                 if let ast::ExprKind::Name(name) = &target.kind {
-                    checker.declare_poisoned_local(name);
+                    self.declare_poisoned_local(name);
                 }
             }
-        };
-        if value.ty == TypeId::ERROR {
-            bind_targets(self);
-            return None;
-        }
-        let Some(members) = self.types.as_tuple(value.ty).map(<[TypeId]>::to_vec) else {
-            let found = self.types.name(value.ty);
-            self.error(
-                Diagnostic::error(format!("cannot unpack {}", a_type(&found)))
-                    .with_label(value.span, format!("this is {}", a_type(&found)))
-                    .with_help("only a tuple can be unpacked"),
-            );
-            bind_targets(self);
             return None;
         };
-        if members.len() != targets.len() {
-            self.error(
-                Diagnostic::error(format!(
-                    "expected {} value{} to unpack, found {}",
-                    targets.len(),
-                    if targets.len() == 1 { "" } else { "s" },
-                    members.len()
-                ))
-                .with_label(span, format!("{} target(s) here", targets.len()))
-                .with_secondary(
-                    value.span,
-                    format!("this is `{}`", self.types.name(value.ty)),
-                ),
-            );
-            bind_targets(self);
-            return None;
-        }
 
         let temp = self.declare_temp(value.ty, span);
         let temp_ty = value.ty;
@@ -910,35 +735,7 @@ impl<'a> Checker<'a> {
     /// Stores an already-checked value into an assignment target.
     fn assign_checked(&mut self, target: &ast::Expr, value: hir::Expr) -> Option<hir::Stmt> {
         match &target.kind {
-            ast::ExprKind::Name(name) => {
-                if self.consts.contains_key(name.as_str()) {
-                    self.error(
-                        Diagnostic::error(format!(
-                            "cannot assign to the constant `{}`",
-                            name.as_str()
-                        ))
-                        .with_label(target.span, "constants are immutable"),
-                    );
-                    return None;
-                }
-                match self.scope.get(name.as_str()).copied() {
-                    Some(id) => {
-                        let declared = self.locals[id.index()].ty;
-                        if !self.assignable(declared, value.ty) {
-                            self.mismatch(value.span, declared, value.ty);
-                            return None;
-                        }
-                        let value = self.coerce(value, declared);
-                        self.mark_assigned(id, &value);
-                        Some(hir::Stmt::Assign { local: id, value })
-                    }
-                    None => {
-                        let id = self.declare_local(name.as_str(), value.ty, name.span, false);
-                        self.mark_assigned(id, &value);
-                        Some(hir::Stmt::Assign { local: id, value })
-                    }
-                }
-            }
+            ast::ExprKind::Name(name) => self.assign_checked_name(name, target.span, value),
             ast::ExprKind::Attribute { base, attr } => {
                 let obj = self.check_expr(base);
                 let (class, field) = self.resolve_field(&obj, attr)?;
@@ -973,57 +770,6 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         }
-    }
-
-    fn check_ann_assign(
-        &mut self,
-        name: &ast::Ident,
-        ty: &ast::TypeExpr,
-        value: Option<&ast::Expr>,
-    ) -> Option<hir::Stmt> {
-        let declared = self.resolve_type(ty);
-        // The parser has already reported a declaration without initializer.
-        let value = value?;
-        let value = self.check_expr_hint(value, Some(declared));
-
-        if let Some(existing) = self.scope.get(name.as_str()).copied() {
-            let decl_span = self.locals[existing.index()].span;
-            self.error(
-                Diagnostic::error(format!(
-                    "the variable `{}` is already declared in this function",
-                    name.as_str()
-                ))
-                .with_label(name.span, "declared a second time here")
-                .with_secondary(decl_span, "first declared here")
-                .with_note("typhoon has no shadowing, see DESIGN.md section 3.4"),
-            );
-            return None;
-        }
-        if declared == TypeId::UNIT {
-            self.error(
-                Diagnostic::error(format!(
-                    "cannot declare `{}` with type `None`",
-                    name.as_str()
-                ))
-                .with_label(ty.span, "`None` is not a value type"),
-            );
-            return None;
-        }
-        if !self.assignable(declared, value.ty) {
-            self.mismatch(value.span, declared, value.ty);
-            // Bind the name anyway, so that reading it later is silent.
-            let id = self.declare_local(name.as_str(), declared, name.span, false);
-            self.sync_assigned();
-            self.assigned[id.index()] = true;
-            return None;
-        }
-        let value = self.coerce(value, declared);
-        let id = self.declare_local(name.as_str(), declared, name.span, false);
-        self.mark_assigned(id, &value);
-        if value.ty == TypeId::ERROR || declared == TypeId::ERROR {
-            return None;
-        }
-        Some(hir::Stmt::Assign { local: id, value })
     }
 
     fn check_return(&mut self, span: Span, value: Option<&ast::Expr>) -> Option<hir::Stmt> {
@@ -1083,10 +829,8 @@ impl<'a> Checker<'a> {
 
         self.apply_narrowing(narrow, true);
         let (then_block, then_flow) = self.check_block(then);
-        self.sync_assigned();
-        let then_assigned = std::mem::replace(&mut self.assigned, entry.clone());
+        let then_assigned = std::mem::replace(&mut self.assigned, entry);
         let then_narrow = std::mem::replace(&mut self.narrowed, entry_narrow.clone());
-        self.sync_assigned();
         self.apply_narrowing(narrow, false);
 
         // `elif` chains lower to a nested `if` in the `else` branch.
@@ -1106,12 +850,8 @@ impl<'a> Checker<'a> {
                 None => (None, Flow::Falls),
             },
         };
-        self.sync_assigned();
-        let else_assigned = std::mem::replace(&mut self.assigned, entry);
+        self.assigned = Assigned::join(then_flow, &then_assigned, else_flow, &self.assigned);
         let else_narrow = std::mem::replace(&mut self.narrowed, entry_narrow);
-        self.sync_assigned();
-
-        self.merge_branches(then_flow, &then_assigned, else_flow, &else_assigned);
         self.narrowed = match (then_flow.diverges(), else_flow.diverges()) {
             (true, true) => HashSet::new(),
             (true, false) => else_narrow,
@@ -1163,7 +903,7 @@ impl<'a> Checker<'a> {
                 if !matches!(other, ast::ExprKind::None) {
                     return None;
                 }
-                let id = *self.scope.get(name.as_str())?;
+                let id = self.scope.get(name.as_str())?;
                 match self.types.get(self.locals[id.index()].ty) {
                     Type::Optional(_) => Some((id, non_none)),
                     _ => None,
@@ -1186,34 +926,21 @@ impl<'a> Checker<'a> {
     }
 
     /// Forgets what is known about every local the block assigns, because a
-    /// loop body runs an unknown number of times.
-    fn forget_narrowing_assigned_in(&mut self, body: &ast::Block) {
+    /// loop body runs an unknown number of times. `loop_var` is the variable
+    /// of a `for` loop whose body this is.
+    ///
+    /// The names are resolved here, at the loop header (RFC-0003 §4.5 #2): a
+    /// name the body binds itself with `let` or `for` is skipped, so a
+    /// shadowing local never costs an outer one its narrowing.
+    fn forget_narrowing_assigned_in(&mut self, body: &ast::Block, loop_var: Option<&ast::Ident>) {
+        let mut shadowed: Vec<&str> = loop_var.map(ast::Ident::as_str).into_iter().collect();
         let mut names = HashSet::new();
-        assigned_names(body, &mut names);
-        let drop: Vec<hir::LocalId> = self
-            .narrowed
-            .iter()
-            .copied()
-            .filter(|id| names.contains(&self.locals[id.index()].name))
-            .collect();
-        for id in drop {
-            self.narrowed.remove(&id);
+        assigned_names(body, &mut shadowed, &mut names);
+        for name in names {
+            if let Some(id) = self.scope.get(name) {
+                self.narrowed.remove(&id);
+            }
         }
-    }
-
-    /// Intersects the definite-assignment state of two branches, ignoring a
-    /// branch that cannot fall through.
-    fn merge_branches(&mut self, a_flow: Flow, a: &[bool], b_flow: Flow, b: &[bool]) {
-        let n = self.locals.len();
-        let get = |v: &[bool], i: usize| v.get(i).copied().unwrap_or(false);
-        self.assigned = (0..n)
-            .map(|i| match (a_flow.diverges(), b_flow.diverges()) {
-                (true, true) => false,
-                (true, false) => get(b, i),
-                (false, true) => get(a, i),
-                (false, false) => get(a, i) && get(b, i),
-            })
-            .collect();
     }
 
     fn check_while(&mut self, cond: &ast::Expr, body: &ast::Block) -> (Option<hir::Stmt>, Flow) {
@@ -1221,40 +948,42 @@ impl<'a> Checker<'a> {
         // The condition runs again after every iteration, so it sees what the
         // body left behind: like the body and the code after the loop, it
         // keeps the narrowing of a local only if the body never assigns it.
-        self.forget_narrowing_assigned_in(body);
+        self.forget_narrowing_assigned_in(body, None);
         let cond = self.check_condition(cond);
         let entry = self.assigned.clone();
         let entry_narrow = self.narrowed.clone();
         // The condition holds inside the body, but the body may reassign the
         // local, so anything it touches loses its narrowing.
         self.apply_narrowing(narrow, true);
-        self.forget_narrowing_assigned_in(body);
+        self.forget_narrowing_assigned_in(body, None);
         self.loop_depth += 1;
         let (body, _) = self.check_block(body);
         self.loop_depth -= 1;
-        // The body may run zero times, so nothing it assigns is definite.
+        // The body may run zero times, so nothing it assigns is definite; and
+        // it can assign only what it declares or what is `mut`, which is not
+        // worth remembering either.
         self.assigned = entry;
         self.narrowed = entry_narrow;
-        self.sync_assigned();
         (Some(hir::Stmt::While { cond, body }), Flow::Falls)
     }
 
+    /// `for [mut] var in iter { body }`: `iter` is checked where the loop
+    /// is, `var` is a fresh local of the loop's own scope (RFC-0003 §4.2 #3).
     fn check_for(
         &mut self,
         var: &ast::Ident,
+        mutable: bool,
         iter: &ast::Expr,
         body: &ast::Block,
     ) -> (Option<hir::Stmt>, Flow) {
+        let var = LoopVar { name: var, mutable };
         // `range(...)` is a language form, not a value: it compiles to a
         // counting loop and allocates nothing (DESIGN §3.5).
         if self.is_range_call(iter) {
             let Some((start, stop, step)) = self.check_range(iter) else {
-                return (self.check_dead_loop_body(var, body), Flow::Falls);
+                return (self.check_dead_loop_body(var.name, body), Flow::Falls);
             };
-            let Some(var_id) = self.bind_loop_var(var, TypeId::INT) else {
-                return (self.check_dead_loop_body(var, body), Flow::Falls);
-            };
-            let body = self.check_loop_body(body, var_id);
+            let (var_id, body) = self.check_loop(var, TypeId::INT, body);
             return (
                 Some(hir::Stmt::ForRange {
                     var: var_id,
@@ -1273,10 +1002,10 @@ impl<'a> Checker<'a> {
         let (over, elem) = match self.types.get(iterable.ty) {
             Type::List(elem) => (hir::IterKind::List, elem),
             Type::Str => (hir::IterKind::Str, TypeId::STR),
-            Type::Error => return (self.check_dead_loop_body(var, body), Flow::Falls),
+            Type::Error => return (self.check_dead_loop_body(var.name, body), Flow::Falls),
             Type::Optional(_) => {
                 self.require_narrowed(iterable.span, iterable.ty);
-                return (self.check_dead_loop_body(var, body), Flow::Falls);
+                return (self.check_dead_loop_body(var.name, body), Flow::Falls);
             }
             _ => {
                 let found = self.types.name(iterable.ty);
@@ -1289,13 +1018,10 @@ impl<'a> Checker<'a> {
                         )
                         .with_note("see DESIGN.md section 3.5"),
                 );
-                return (self.check_dead_loop_body(var, body), Flow::Falls);
+                return (self.check_dead_loop_body(var.name, body), Flow::Falls);
             }
         };
-        let Some(var_id) = self.bind_loop_var(var, elem) else {
-            return (self.check_dead_loop_body(var, body), Flow::Falls);
-        };
-        let body = self.check_loop_body(body, var_id);
+        let (var_id, body) = self.check_loop(var, elem, body);
         (
             Some(hir::Stmt::ForEach {
                 var: var_id,
@@ -1307,41 +1033,37 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// Declares (or re-uses) the loop variable, which is an ordinary local
-    /// (DESIGN §3.4).
-    fn bind_loop_var(&mut self, var: &ast::Ident, elem: TypeId) -> Option<hir::LocalId> {
-        match self.scope.get(var.as_str()).copied() {
-            Some(id) => {
-                let declared = self.locals[id.index()].ty;
-                if declared != elem {
-                    self.mismatch(var.span, declared, elem);
-                    return None;
-                }
-                Some(id)
-            }
-            None => Some(self.declare_local(var.as_str(), elem, var.span, false)),
-        }
-    }
-
-    /// Checks a loop body, restoring the entry state afterwards: the body may
-    /// run zero times, so nothing it assigns or narrows survives the loop.
-    fn check_loop_body(&mut self, body: &ast::Block, var: hir::LocalId) -> hir::Block {
+    /// Binds the loop variable, of type `elem`, in a scope of its own and
+    /// checks the body in it, restoring the entry state afterwards: the body
+    /// may run zero times, so nothing it assigns or narrows survives the
+    /// loop.
+    fn check_loop(
+        &mut self,
+        var: LoopVar<'_>,
+        elem: TypeId,
+        body: &ast::Block,
+    ) -> (hir::LocalId, hir::Block) {
         let entry = self.assigned.clone();
-        // The loop variable takes a new value on every iteration, and the body
-        // runs an unknown number of times: neither the body nor the code after
-        // the loop knows more about them than their types.
-        self.narrowed.remove(&var);
-        self.forget_narrowing_assigned_in(body);
+        // The body runs an unknown number of times: neither it nor the code
+        // after the loop knows more about what it assigns than their types.
+        self.forget_narrowing_assigned_in(body, Some(var.name));
         let entry_narrow = self.narrowed.clone();
-        self.sync_assigned();
-        self.assigned[var.index()] = true;
-        self.loop_depth += 1;
-        let (body, _) = self.check_block(body);
-        self.loop_depth -= 1;
+        let binding = Binding {
+            kind: BindingKind::LoopVar,
+            mutable: var.mutable,
+            loop_depth: self.loop_depth,
+        };
+        let checked = self.in_scope(|checker| {
+            let name = var.name;
+            let id = checker.declare_local(name.as_str(), elem, name.span, binding, true);
+            checker.loop_depth += 1;
+            let (body, _) = checker.check_block(body);
+            checker.loop_depth -= 1;
+            (id, body)
+        });
         self.assigned = entry;
         self.narrowed = entry_narrow;
-        self.sync_assigned();
-        body
+        checked
     }
 
     /// Checks the body of a loop whose header was rejected, so that mistakes
@@ -1350,10 +1072,12 @@ impl<'a> Checker<'a> {
     /// The loop variable is bound with the error type first, so that using it
     /// in the body does not add a second diagnostic about the same mistake.
     fn check_dead_loop_body(&mut self, var: &ast::Ident, body: &ast::Block) -> Option<hir::Stmt> {
-        self.declare_poisoned_local(var);
-        self.loop_depth += 1;
-        let _ = self.check_block(body);
-        self.loop_depth -= 1;
+        self.in_scope(|checker| {
+            checker.bind_poisoned(var);
+            checker.loop_depth += 1;
+            let _ = checker.check_block(body);
+            checker.loop_depth -= 1;
+        });
         None
     }
 
@@ -1363,7 +1087,7 @@ impl<'a> Checker<'a> {
             return false;
         };
         matches!(&callee.kind, ast::ExprKind::Name(n) if n.as_str() == "range")
-            && !self.scope.contains_key("range")
+            && !self.scope.contains("range")
     }
 
     /// Checks the `range(...)` header of a `for` loop (DESIGN §3.5).
@@ -1444,45 +1168,65 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// The variable of a `for` loop, as written.
+#[derive(Clone, Copy)]
+struct LoopVar<'a> {
+    name: &'a ast::Ident,
+    mutable: bool,
+}
+
 /// Collects every name a block assigns, at any depth, so that a loop can
 /// forget the narrowing of the locals its body may overwrite.
-fn assigned_names(block: &ast::Block, out: &mut std::collections::HashSet<String>) {
-    fn target_names(expr: &ast::Expr, out: &mut std::collections::HashSet<String>) {
+///
+/// `shadowed` holds the names bound inside the loop body at the current
+/// point (a `let` of the block, the variable of a nested `for`, ...): an
+/// assignment to one of them writes that inner local, never an outer one, so
+/// it is not collected. Every block drops what it added before returning,
+/// so an inner `let x` never hides a later assignment to an outer `x`.
+fn assigned_names<'a>(
+    block: &'a ast::Block,
+    shadowed: &mut Vec<&'a str>,
+    out: &mut HashSet<&'a str>,
+) {
+    fn target_names<'a>(expr: &'a ast::Expr, shadowed: &[&'a str], out: &mut HashSet<&'a str>) {
         match &expr.kind {
-            ast::ExprKind::Name(name) => {
-                out.insert(name.name.clone());
+            ast::ExprKind::Name(name) if !shadowed.contains(&name.as_str()) => {
+                out.insert(name.as_str());
             }
             ast::ExprKind::Tuple(items) => {
                 for item in items {
-                    target_names(item, out);
+                    target_names(item, shadowed, out);
                 }
             }
             _ => {}
         }
     }
+    let mark = shadowed.len();
     for stmt in &block.stmts {
         match &stmt.kind {
-            ast::StmtKind::Assign { target, .. } => target_names(target, out),
-            ast::StmtKind::AnnAssign { name, .. } => {
-                out.insert(name.name.clone());
+            ast::StmtKind::Assign { target, .. } => target_names(target, shadowed, out),
+            ast::StmtKind::Let { pattern, .. } => {
+                shadowed.extend(pattern.elems().iter().map(|e| e.name.as_str()));
             }
             ast::StmtKind::If {
                 then, elifs, else_, ..
             } => {
-                assigned_names(then, out);
+                assigned_names(then, shadowed, out);
                 for elif in elifs {
-                    assigned_names(&elif.body, out);
+                    assigned_names(&elif.body, shadowed, out);
                 }
                 if let Some(else_) = else_ {
-                    assigned_names(else_, out);
+                    assigned_names(else_, shadowed, out);
                 }
             }
-            ast::StmtKind::While { body, .. } => assigned_names(body, out),
+            ast::StmtKind::While { body, .. } => assigned_names(body, shadowed, out),
             ast::StmtKind::For { var, body, .. } => {
-                out.insert(var.name.clone());
-                assigned_names(body, out);
+                shadowed.push(var.as_str());
+                assigned_names(body, shadowed, out);
+                shadowed.pop();
             }
             _ => {}
         }
     }
+    shadowed.truncate(mark);
 }

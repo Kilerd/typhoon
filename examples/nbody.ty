@@ -13,17 +13,17 @@ struct Body {
 }
 
 fn energy(a: Body, b: Body) -> float {
-    dx = a.x - b.x
-    dy = a.y - b.y
-    ke = 0.5 * a.mass * (a.vx * a.vx + a.vy * a.vy) + 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy)
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    let ke = 0.5 * a.mass * (a.vx * a.vx + a.vy * a.vy) + 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy)
     return ke - a.mass * b.mass / ((dx * dx + dy * dy) ** 0.5)
 }
 
 fn advance(a: Body, b: Body, dt: float) {
-    dx = a.x - b.x
-    dy = a.y - b.y
-    d2 = dx * dx + dy * dy
-    mag = dt / (d2 * (d2 ** 0.5))
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    let d2 = dx * dx + dy * dy
+    let mag = dt / (d2 * (d2 ** 0.5))
     a.vx = a.vx - dx * b.mass * mag
     a.vy = a.vy - dy * b.mass * mag
     b.vx = b.vx + dx * a.mass * mag
@@ -35,8 +35,8 @@ fn advance(a: Body, b: Body, dt: float) {
 }
 
 fn main() {
-    sun = Body(x=0.0, y=0.0, vx=0.0, vy=0.0, mass=1.0)
-    planet = Body(x=1.0, y=0.0, vx=0.0, vy=1.0, mass=0.001)
+    let sun = Body(x=0.0, y=0.0, vx=0.0, vy=0.0, mass=1.0)
+    let planet = Body(x=1.0, y=0.0, vx=0.0, vy=1.0, mass=0.001)
     print(f"{energy(sun, planet):.6f}")
     for step in range(1000) {
         advance(sun, planet, 0.001)

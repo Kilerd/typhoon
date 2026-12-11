@@ -1,0 +1,18 @@
+# `self` is never rebound (RFC-0003 §4.3 #2); its fields can be assigned.
+# milestone: M2
+# errors: 1
+# error: cannot assign to `self`
+
+struct Counter {
+    n: int
+}
+
+impl Counter {
+    fn reset(self) {
+        self = Counter(n=0)
+    }
+}
+
+fn main() {
+    Counter(n=1).reset()
+}

@@ -24,10 +24,10 @@ impl Key {
 }
 
 fn main() {
-    text = repr(["a", "b"])
+    let text = repr(["a", "b"])
     print(text, len(text))
     print(hash("typhoon") == hash("typ" + "hoon"), hash("a") == hash("b"))
-    d: dict<Key, int> = {}
+    let d: dict<Key, int> = {}
     d[Key(n=1)] = 1
     d[Key(n=2)] = 2
     print(d[Key(n=1)], Key(n=2) in d, d.pop(Key(n=2)), len(d) - 1)

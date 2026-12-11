@@ -63,19 +63,19 @@ impl Hash for Node {
 }
 
 fn main() {
-    xs = [Leaf(n=1), Leaf(n=2)]
-    s = repr(xs)
+    let xs = [Leaf(n=1), Leaf(n=2)]
+    let s = repr(xs)
     print("repr", len(s), s)
-    t = f"<{xs}>"
+    let t = f"<{xs}>"
     print("fstr", t)
-    u = str((1, xs[0]))
+    let u = str((1, xs[0]))
     print("str", u)
     print("a", xs, "b")
-    o: list<Leaf> | None = [Leaf(n=3)]
+    let o: list<Leaf> | None = [Leaf(n=3)]
     print(o)
-    d = {Node(n=4, kids=[Leaf(n=5)]): Leaf(n=6)}
+    let d = {Node(n=4, kids=[Leaf(n=5)]): Leaf(n=6)}
     print(d)
-    w = repr([Node(n=7, kids=[Leaf(n=8), Leaf(n=9)])])
+    let w = repr([Node(n=7, kids=[Leaf(n=8), Leaf(n=9)])])
     print("nested", w)
     print(Leaf(n=10), {Leaf(n=11).n})
 }

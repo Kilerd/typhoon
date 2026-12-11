@@ -1,0 +1,10 @@
+# `const` declares a top-level constant only (RFC-0003 §4.6 #4).
+# milestone: M1
+# errors: 1
+# error: `const` declarations are only allowed at top level
+# error: use `let` for an immutable local variable
+
+fn main() {
+    const LIMIT: int = 3
+    print(1)
+}

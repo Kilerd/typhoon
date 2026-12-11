@@ -2,124 +2,122 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..831
-  FnDecl `count_words` @189..436
+Module @0..855
+  FnDecl `count_words` @189..440
     param `words` @204..220
       type Named `list` @211..220
         arg Named `str` @216..219
     ret Named `dict` @225..239
       arg Named `str` @230..233
       arg Named `int` @235..238
-    body Block @240..436
-      AnnAssign `counts` @246..273
-        type Named `dict` @254..268
-          arg Named `str` @259..262
-          arg Named `int` @264..267
-        value Dict @271..273
-      For `w` @278..416
-        iter Name `words` @287..292
-        body Block @293..416
-          If @303..410
-            cond Compare @306..317
-              left Name `w` @306..307
-              cmp `in` @308..310
-                Name `counts` @311..317
-            then Block @318..367
-              Assign @332..357
-                target Index @332..341
-                  base Name `counts` @332..338
-                  index Name `w` @339..340
-                value Binary + @344..357
-                  op Op @354..355
-                  lhs Index @344..353
-                    base Name `counts` @344..350
-                    index Name `w` @351..352
-                  rhs Int 1 @356..357
-            else Block @373..410
-              Assign @387..400
-                target Index @387..396
-                  base Name `counts` @387..393
-                  index Name `w` @394..395
-                value Int 1 @399..400
-      Return @421..434
-        Name `counts` @428..434
-  FnDecl `main` @438..830
-    body Block @448..830
-      AnnAssign `words` @454..528
-        type Named `list` @461..470
-          arg Named `str` @466..469
-        value List @473..528
-          Str "typhoon" @474..483
-          Str "is" @485..489
-          Str "fast" @491..497
-          Str "typhoon" @499..508
-          Str "fast" @510..516
-          Str "typhoon" @518..527
-      Assign @533..560
-        target Name `counts` @533..539
-        value Call @542..560
-          callee Name `count_words` @542..553
-          arg positional @554..559
-            Name `words` @554..559
-      For `key` @566..645
-        iter Call @577..598
-          callee Name `sorted` @577..583
-          arg positional @584..597
-            Call @584..597
-              callee Attribute `keys` @584..595
-                base Name `counts` @584..590
-        body Block @599..645
-          ExprStmt @609..639
-            Call @609..639
-              callee Name `print` @609..614
-              arg positional @615..638
-                FString @615..638
-                  hole Hole @617..622
-                    Name `key` @618..621
-                  literal ": " @622..624
-                  hole Hole @624..637
-                    Index @625..636
-                      base Name `counts` @625..631
-                      index Name `key` @632..635
-      ExprStmt @651..669
-        Call @651..669
-          callee Name `print` @651..656
-          arg positional @657..668
-            Call @657..668
-              callee Name `len` @657..660
-              arg positional @661..667
-                Name `counts` @661..667
-      Assign @675..684
-        target Name `total` @675..680
-        value Int 0 @683..684
-      For `key` @689..757
-        iter Call @700..713
-          callee Attribute `keys` @700..711
-            base Name `counts` @700..706
-        body Block @714..757
-          Assign @724..751
-            target Name `total` @724..729
-            value Binary + @732..751
-              op Op @738..739
-              lhs Name `total` @732..737
-              rhs Index @740..751
-                base Name `counts` @740..746
-                index Name `key` @747..750
-      ExprStmt @762..774
-        Call @762..774
-          callee Name `print` @762..767
-          arg positional @768..773
-            Name `total` @768..773
-      AnnAssign `empty` @780..806
-        type Named `dict` @787..801
-          arg Named `str` @792..795
-          arg Named `int` @797..800
-        value Dict @804..806
-      ExprStmt @811..828
-        Call @811..828
-          callee Name `print` @811..816
-          arg positional @817..827
-            Call @817..827
-              callee Name `len` @817..820
-              arg positional @821..826
-                Name `empty` @821..826
+    body Block @240..440
+      Let `counts` @246..277
+        type Named `dict` @258..272
+          arg Named `str` @263..266
+          arg Named `int` @268..271
+        value Dict @275..277
+      For `w` @282..420
+        iter Name `words` @291..296
+        body Block @297..420
+          If @307..414
+            cond Compare @310..321
+              left Name `w` @310..311
+              cmp `in` @312..314
+                Name `counts` @315..321
+            then Block @322..371
+              Assign @336..361
+                target Index @336..345
+                  base Name `counts` @336..342
+                  index Name `w` @343..344
+                value Binary + @348..361
+                  op Op @358..359
+                  lhs Index @348..357
+                    base Name `counts` @348..354
+                    index Name `w` @355..356
+                  rhs Int 1 @360..361
+            else Block @377..414
+              Assign @391..404
+                target Index @391..400
+                  base Name `counts` @391..397
+                  index Name `w` @398..399
+                value Int 1 @403..404
+      Return @425..438
+        Name `counts` @432..438
+  FnDecl `main` @442..854
+    body Block @452..854
+      Let `words` @458..536
+        type Named `list` @469..478
+          arg Named `str` @474..477
+        value List @481..536
+          Str "typhoon" @482..491
+          Str "is" @493..497
+          Str "fast" @499..505
+          Str "typhoon" @507..516
+          Str "fast" @518..524
+          Str "typhoon" @526..535
+      Let `counts` @541..572
+        value Call @554..572
+          callee Name `count_words` @554..565
+          arg positional @566..571
+            Name `words` @566..571
+      For `key` @578..657
+        iter Call @589..610
+          callee Name `sorted` @589..595
+          arg positional @596..609
+            Call @596..609
+              callee Attribute `keys` @596..607
+                base Name `counts` @596..602
+        body Block @611..657
+          ExprStmt @621..651
+            Call @621..651
+              callee Name `print` @621..626
+              arg positional @627..650
+                FString @627..650
+                  hole Hole @629..634
+                    Name `key` @630..633
+                  literal ": " @634..636
+                  hole Hole @636..649
+                    Index @637..648
+                      base Name `counts` @637..643
+                      index Name `key` @644..647
+      ExprStmt @663..681
+        Call @663..681
+          callee Name `print` @663..668
+          arg positional @669..680
+            Call @669..680
+              callee Name `len` @669..672
+              arg positional @673..679
+                Name `counts` @673..679
+      Let mut `total` @687..704
+        value Int 0 @703..704
+      For `key` @709..777
+        iter Call @720..733
+          callee Attribute `keys` @720..731
+            base Name `counts` @720..726
+        body Block @734..777
+          Assign @744..771
+            target Name `total` @744..749
+            value Binary + @752..771
+              op Op @758..759
+              lhs Name `total` @752..757
+              rhs Index @760..771
+                base Name `counts` @760..766
+                index Name `key` @767..770
+      ExprStmt @782..794
+        Call @782..794
+          callee Name `print` @782..787
+          arg positional @788..793
+            Name `total` @788..793
+      Let `empty` @800..830
+        type Named `dict` @811..825
+          arg Named `str` @816..819
+          arg Named `int` @821..824
+        value Dict @828..830
+      ExprStmt @835..852
+        Call @835..852
+          callee Name `print` @835..840
+          arg positional @841..851
+            Call @841..851
+              callee Name `len` @841..844
+              arg positional @845..850
+                Name `empty` @845..850

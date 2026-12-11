@@ -3,6 +3,6 @@
 # error: a slice step is not supported
 
 fn main() {
-    s = "typhoon"
+    let s = "typhoon"
     print(s[0:4:2])
 }

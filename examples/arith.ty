@@ -12,8 +12,8 @@
 # expect: 8.0
 
 fn main() {
-    a: int = 7
-    b: int = 2
+    let a: int = 7
+    let b: int = 2
 
     print(a + b)
     print(a - b)
@@ -24,7 +24,7 @@ fn main() {
     print(a ** b)       # int ** int is int
 
     # no implicit int -> float conversion, ask for it explicitly
-    x: float = float(a)
+    let x: float = float(a)
     print(x)
     print(f"{x / 2.0:.2f}")
     print(2.0 ** 3.0)

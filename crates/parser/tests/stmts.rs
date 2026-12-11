@@ -3,7 +3,7 @@
 mod common;
 
 use common::{expr_dump, module, sexpr, stmts, stmts_dump, wrap_in_main};
-use typhoon_ast::{Expr, ExprKind, Item, Stmt, StmtKind};
+use typhoon_ast::{Expr, ExprKind, Item, LetPattern, Stmt, StmtKind};
 
 fn only(body: &str) -> Stmt {
     let mut stmts = stmts(body);
@@ -65,12 +65,17 @@ fn assignment_targets_may_be_attributes_and_indexes() {
 }
 
 #[test]
-fn annotated_assignment() {
-    let stmt = only("x: int = 1");
+fn annotated_let() {
+    let stmt = only("let x: int = 1");
     match stmt.kind {
-        StmtKind::AnnAssign { name, ty, value } => {
-            assert_eq!(name.name, "x");
-            assert_eq!(common::stype(&ty), "int");
+        StmtKind::Let {
+            pattern: LetPattern::Single(elem),
+            ty,
+            value,
+        } => {
+            assert_eq!(elem.name.name, "x");
+            assert!(!elem.mutable);
+            assert_eq!(common::stype(&ty.expect("a type")), "int");
             assert!(matches!(value.expect("initializer").kind, ExprKind::Int(1)));
         }
         other => panic!("{other:?}"),
@@ -78,10 +83,10 @@ fn annotated_assignment() {
 }
 
 #[test]
-fn annotated_assignment_with_a_generic_type() {
-    let stmt = only("d: dict<str, list<int>> = {}");
+fn annotated_let_with_a_generic_type() {
+    let stmt = only("let d: dict<str, list<int>> = {}");
     match stmt.kind {
-        StmtKind::AnnAssign { ty, .. } => {
+        StmtKind::Let { ty: Some(ty), .. } => {
             assert_eq!(common::stype(&ty), "dict<str,list<int>>");
         }
         other => panic!("{other:?}"),
@@ -89,10 +94,10 @@ fn annotated_assignment_with_a_generic_type() {
 }
 
 #[test]
-fn annotated_assignment_with_an_optional_type() {
-    let stmt = only("r: int | None = None");
+fn annotated_let_with_an_optional_type() {
+    let stmt = only("let r: int | None = None");
     match stmt.kind {
-        StmtKind::AnnAssign { ty, .. } => assert_eq!(common::stype(&ty), "int|None"),
+        StmtKind::Let { ty: Some(ty), .. } => assert_eq!(common::stype(&ty), "int|None"),
         other => panic!("{other:?}"),
     }
 }
@@ -178,7 +183,9 @@ fn control_flow_headers_accept_set_and_dict_literals_directly() {
         other => panic!("{other:?}"),
     }
     match only("for k in {\"a\": 1, \"b\": 2} {\n    print(k)\n}").kind {
-        StmtKind::For { var, iter, body } => {
+        StmtKind::For {
+            var, iter, body, ..
+        } => {
             assert_eq!(var.name, "k");
             assert_eq!(sexpr(&iter), "(dict \"a\":1 \"b\":2)");
             assert_eq!(body.stmts.len(), 1);
@@ -231,7 +238,9 @@ fn while_loop() {
 #[test]
 fn for_loop() {
     match only("for i in range(10) {\n    print(i)\n}").kind {
-        StmtKind::For { var, iter, body } => {
+        StmtKind::For {
+            var, iter, body, ..
+        } => {
             assert_eq!(var.name, "i");
             assert!(matches!(iter.kind, ExprKind::Call { .. }));
             assert_eq!(body.stmts.len(), 1);
@@ -285,7 +294,7 @@ fn statement_spans_exclude_the_newline() {
 #[test]
 fn kitchen_sink_snapshot() {
     let body = "\
-x: int = 1
+let mut x: int = 1
 x = x + 1
 if x < 2 {
     print(\"small\")
@@ -378,8 +387,8 @@ fn a_trailing_comma_still_makes_a_tuple() {
 
 #[test]
 fn an_annotated_declaration_accepts_a_bare_tuple() {
-    let stmt = only("t: tuple<int, int> = 1, 2");
-    let StmtKind::AnnAssign { value, .. } = &stmt.kind else {
+    let stmt = only("let t: tuple<int, int> = 1, 2");
+    let StmtKind::Let { value, .. } = &stmt.kind else {
         panic!("expected a declaration, got {:?}", stmt.kind)
     };
     assert_eq!(common::sexpr(value.as_ref().unwrap()), "(tuple 1 2)");

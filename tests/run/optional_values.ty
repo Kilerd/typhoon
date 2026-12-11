@@ -79,8 +79,8 @@ fn origin(n: int) -> Point | None {
 }
 
 fn main() {
-    a = half(10)
-    b = half(3)
+    let a = half(10)
+    let b = half(3)
     print(a, b)
     print(f"half={a} half={b}")
     if a is not None {
@@ -93,7 +93,7 @@ fn main() {
     print(pair(2), pair(0))
     print(tagged(3), tagged(0))
 
-    p = origin(1)
+    let p = origin(1)
     if p is not None {
         print(p.x + p.y)
     }
@@ -102,8 +102,8 @@ fn main() {
     }
 
     # Optionals inside containers print and compare like Python's.
-    xs: list<int | None> = [1, None, 3]
-    total = 0
+    let xs: list<int | None> = [1, None, 3]
+    let mut total = 0
     for x in xs {
         if x is not None {
             total = total + x
@@ -112,18 +112,18 @@ fn main() {
     print(xs, total)
     print(xs == [1, None, 3], xs == [1, 2, 3])
 
-    s = Slot()
+    let s = Slot()
     print(s.n, s.label)
     s.n = 5
     s.label = "five"
     print(s.n, s.label)
 
     # `==` against a plain value widens it; `is None` tests for absence.
-    n: int | None = 3
+    let n: int | None = 3
     print(n == 3, n is None, n != 4)
 
     # The early-return form narrows the rest of the function.
-    word = label(7)
+    let word = label(7)
     if word is None {
         return
     }

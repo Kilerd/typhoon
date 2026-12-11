@@ -1,0 +1,21 @@
+---
+source: crates/parser/tests/bindings.rs
+expression: "common::stmts_dump(\"let a = 1\\nlet mut b: int = 2\\nlet c: str\\nlet (d, mut e) = (1, 2)\\nlet (f,) = (3,)\")"
+---
+Module @0..114
+  FnDecl `main` @0..113
+    body Block @10..113
+      Let `a` @16..25
+        value Int 1 @24..25
+      Let mut `b` @30..48
+        type Named `int` @41..44
+        value Int 2 @47..48
+      Let `c` @53..63
+        type Named `str` @60..63
+      Let (`d`, mut `e`) @68..91
+        value Tuple @85..91
+          Int 1 @86..87
+          Int 2 @89..90
+      Let (`f`,) @96..111
+        value Tuple @107..111
+          Int 3 @108..109

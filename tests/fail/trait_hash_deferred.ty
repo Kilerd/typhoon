@@ -27,7 +27,7 @@ struct Counter<T: Hash> {
 }
 
 fn count<T: Hash>(xs: list<T>) -> int {
-    s: set<T> = set()
+    let s: set<T> = set()
     for x in xs {
         s.add(x)
     }
@@ -35,8 +35,8 @@ fn count<T: Hash>(xs: list<T>) -> int {
 }
 
 fn main() {
-    c: Counter<int | None> = Counter(counts={})
+    let c: Counter<int | None> = Counter(counts={})
     print(count([(K(n=1), 2)]))
-    o: int | None = 3
+    let o: int | None = 3
     print(hash(o), hash((K(n=1), "a")))
 }

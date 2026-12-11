@@ -1,6 +1,6 @@
 # `for x in <list>` and `for c in <str>` (with `range` for contrast) crossed with
 # `break` and `continue`: the first / a middle / the last element, both jumps in
-# one body, nested loops, an empty sequence and the loop variable afterwards.
+# one body, nested loops, an empty sequence and the last value seen by the loop.
 # milestone: M2
 # expect: 10
 # expect: [10, 20]
@@ -31,7 +31,7 @@
 
 fn count_until_zero(xs: list<int>) -> int {
     # the length of the leading run of non-zero elements
-    n = 0
+    let mut n = 0
     for x in xs {
         if x == 0 {
             break
@@ -42,10 +42,10 @@ fn count_until_zero(xs: list<int>) -> int {
 }
 
 fn main() {
-    xs = [10, 20, 30, 40, 50]
+    let xs = [10, 20, 30, 40, 50]
 
     # `break` on the first element: the body runs exactly once
-    first = 0
+    let mut first = 0
     for a in xs {
         first = first + a
         break
@@ -53,7 +53,7 @@ fn main() {
     print(first)
 
     # `break` on a middle element: the statements after it never run for it
-    middle: list<int> = []
+    let middle: list<int> = []
     for b in xs {
         if b == 30 {
             break
@@ -63,7 +63,7 @@ fn main() {
     print(middle)
 
     # `break` on the last element: every element was visited
-    seen = 0
+    let mut seen = 0
     for c in xs {
         seen = seen + 1
         if c == 50 {
@@ -73,7 +73,7 @@ fn main() {
     print(seen)
 
     # `continue` skips elements without ending the loop
-    kept: list<int> = []
+    let kept: list<int> = []
     for d in xs {
         if d == 20 {
             continue
@@ -86,7 +86,7 @@ fn main() {
     print(kept, len(kept))
 
     # both jumps in one body: 20 is skipped, 50 stops the loop
-    total = 0
+    let mut total = 0
     for e in xs {
         if e == 20 {
             continue
@@ -99,7 +99,7 @@ fn main() {
     print(total)
 
     # `continue` as the last statement of a body is a no-op
-    odd = 0
+    let mut odd = 0
     for f in [1, 2, 3, 4, 5] {
         if f % 2 == 0 {
             continue
@@ -122,9 +122,9 @@ fn main() {
     }
 
     # a `break` in the inner loop leaves the outer one running
-    grid: list<list<int>> = [[1, 2, 9], [3, 9, 4], [5, 6, 7]]
+    let grid: list<list<int>> = [[1, 2, 9], [3, 9, 4], [5, 6, 7]]
     for row in grid {
-        line = 0
+        let mut line = 0
         for h in row {
             if h == 9 {
                 break
@@ -135,8 +135,8 @@ fn main() {
     }
 
     # a loop over an empty list runs zero times, break or no break
-    empty: list<int> = []
-    ran = 0
+    let empty: list<int> = []
+    let mut ran = 0
     for i2 in empty {
         ran = ran + 1
         break
@@ -144,7 +144,7 @@ fn main() {
     print(ran)
 
     # a `break` whose condition never holds traverses the whole list
-    never = 0
+    let mut never = 0
     for j in xs {
         if j > 100 {
             break
@@ -153,25 +153,31 @@ fn main() {
     }
     print(never)
 
-    # the loop variable keeps the value it had when the loop ended, and an
-    # empty sequence leaves the pre-assigned value alone
-    k = -1
-    for k in xs {
-        if k == 30 {
+    # the loop variable is scoped to the body (RFC-0003): an outer `let mut`
+    # records the value it had when the loop ended, and an empty sequence
+    # leaves it alone
+    let mut k = -1
+    for x in xs {
+        k = x
+        if x == 30 {
             break
         }
     }
     print(k)
-    m = -1
-    for m in xs {}
+    let mut m = -1
+    for x in xs {
+        m = x
+    }
     print(m)
-    n = -1
-    for n in empty {}
+    let mut n = -1
+    for x in empty {
+        n = x
+    }
     print(n)
 
     # `for` over a str: the jumps work on code points, not bytes
-    word = "typhoon"
-    prefix = ""
+    let word = "typhoon"
+    let mut prefix = ""
     for p in word {
         if p == "h" {
             break
@@ -179,7 +185,7 @@ fn main() {
         prefix = prefix + p
     }
     print(prefix)
-    without_o = ""
+    let mut without_o = ""
     for q in word {
         if q == "o" {
             continue
@@ -187,8 +193,8 @@ fn main() {
         without_o = without_o + q
     }
     print(without_o)
-    text = "a世b界c"
-    tail = ""
+    let text = "a世b界c"
+    let mut tail = ""
     for r in text {
         if r == "世" {
             continue
@@ -201,7 +207,7 @@ fn main() {
     print(tail, len(tail))
 
     # the same two jumps over a range, for contrast
-    r_total = 0
+    let mut r_total = 0
     for s in range(10) {
         if s % 3 != 0 {
             continue
@@ -215,8 +221,8 @@ fn main() {
 
     # a `while` nested inside a `for`, with its own `break`
     for t in [3, 5] {
-        steps = 0
-        v = t
+        let mut steps = 0
+        let mut v = t
         while True {
             if v == 1 {
                 break
@@ -232,8 +238,8 @@ fn main() {
     }
 
     # and the reverse nesting: a `for` with a `break` inside a `while`
-    sweep = 0
-    hits = 0
+    let mut sweep = 0
+    let mut hits = 0
     while sweep < 3 {
         for u in xs {
             if u > 20 {

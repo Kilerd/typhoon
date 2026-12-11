@@ -5,16 +5,16 @@ mod common;
 use common::{messages, module, stype};
 use typhoon_ast::{Item, StmtKind};
 
-/// The type of the single annotated declaration in `fn main()`.
+/// The type of the single annotated `let` in `fn main()`.
 fn ann_type(decl: &str) -> String {
-    let src = format!("fn main() {{\n    {decl}\n}}\n");
+    let src = format!("fn main() {{\n    let {decl}\n}}\n");
     let module = module(&src);
     let Item::Fn(decl) = &module.items[0] else {
         panic!("expected a function")
     };
     match &decl.body.stmts[0].kind {
-        StmtKind::AnnAssign { ty, .. } => stype(ty),
-        other => panic!("expected an annotated assignment, got {other:?}"),
+        StmtKind::Let { ty: Some(ty), .. } => stype(ty),
+        other => panic!("expected an annotated `let`, got {other:?}"),
     }
 }
 

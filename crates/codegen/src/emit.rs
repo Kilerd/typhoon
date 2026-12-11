@@ -5,7 +5,7 @@
 //! `mem2reg`, which turns those allocas back into SSA registers, so the emitter
 //! never has to build phi nodes itself (DESIGN §6.2).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use typhoon_sema::hir;
@@ -359,11 +359,16 @@ impl<'p> Emitter<'p> {
         self.lbl = 0;
         self.terminated = false;
         self.loops.clear();
-        self.slots = func
-            .locals
-            .iter()
-            .map(|local| format!("%{}.addr", local.name))
-            .collect();
+        // Shadowing gives several locals one source name; each still needs a
+        // slot of its own (RFC-0003 §4.5 #1).
+        let names = func.slot_names();
+        self.slots = names.iter().map(|name| format!("%{name}.addr")).collect();
+        debug_assert_eq!(
+            self.slots.iter().collect::<HashSet<_>>().len(),
+            self.slots.len(),
+            "two locals of `{}` share a stack slot",
+            func.name
+        );
 
         // Entry block: one alloca per local, then the incoming parameters.
         for (index, local) in func.locals.iter().enumerate() {
@@ -381,7 +386,7 @@ impl<'p> Emitter<'p> {
             let _ = writeln!(
                 self.allocas,
                 "  store {ty} %{}.arg, ptr {}, align {}",
-                local.name,
+                names[param.index()],
                 self.slots[param.index()],
                 self.align_of(local.ty)
             );
@@ -404,7 +409,7 @@ impl<'p> Emitter<'p> {
             .iter()
             .map(|id| {
                 let local = &func.locals[id.index()];
-                format!("{} %{}.arg", self.llvm_ty(local.ty), local.name)
+                format!("{} %{}.arg", self.llvm_ty(local.ty), names[id.index()])
             })
             .collect();
         let signature: Vec<String> = func

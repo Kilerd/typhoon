@@ -3,6 +3,6 @@
 # error: `list<None>` has no values
 
 fn main() {
-    xs: list<None> = [None]
+    let xs: list<None> = [None]
     print(len(xs))
 }

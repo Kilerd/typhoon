@@ -114,7 +114,7 @@ fn generic_declarations_keep_their_parameters_in_order() {
 fn nested_instances_close_next_to_equals() {
     // `>>=` lexes as `>>` then `=`; both `>` close a list, `=` stays.
     let module = module(
-        "fn main() {\n    s: Stack<list<int>>= Stack(items=[])\n    t: Box<Stack<list<int>>>= make()\n}\n",
+        "fn main() {\n    let s: Stack<list<int>>= Stack(items=[])\n    let t: Box<Stack<list<int>>>= make()\n}\n",
     );
     let Item::Fn(main) = &module.items[0] else {
         panic!("expected a function")
@@ -124,11 +124,15 @@ fn nested_instances_close_next_to_equals() {
         .stmts
         .iter()
         .map(|s| match &s.kind {
-            StmtKind::AnnAssign { ty, value, .. } => {
+            StmtKind::Let {
+                ty: Some(ty),
+                value,
+                ..
+            } => {
                 assert!(value.is_some(), "the initializer survives the split");
                 stype(ty)
             }
-            other => panic!("expected an annotated assignment, got {other:?}"),
+            other => panic!("expected an annotated `let`, got {other:?}"),
         })
         .collect();
     assert_eq!(types, ["Stack<list<int>>", "Box<Stack<list<int>>>"]);

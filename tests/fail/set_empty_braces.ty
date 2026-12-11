@@ -3,6 +3,6 @@
 # error: `{}` is an empty dict, not an empty set
 
 fn main() {
-    s: set<int> = {}
+    let s: set<int> = {}
     print(len(s))
 }

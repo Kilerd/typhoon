@@ -1,0 +1,13 @@
+---
+source: crates/sema/tests/check.rs
+expression: "err(\"fn f(n: int) -> int {\\n    n = n + 1\\n    return n\\n}\\n\\nfn main() {\\n    print(f(1))\\n}\\n\")"
+---
+error: cannot assign to immutable parameter `n`
+ --> main.ty:2:5
+  |
+1 | fn f(n: int) -> int {
+  |      - `n` is declared here
+2 |     n = n + 1
+  |     ^ cannot assign to immutable parameter
+  |
+  = help: consider making this parameter mutable: `mut n: int`

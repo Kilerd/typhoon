@@ -45,7 +45,7 @@ impl<T> Stack<T> {
     }
 
     fn of(item: T) -> Stack<T> {
-        s = Self.empty()
+        let s = Self.empty()
         s.push(item)
         return s
     }
@@ -69,7 +69,7 @@ impl Registry {
     }
 
     fn total(rs: list<Registry>) -> int {
-        n = 0
+        let mut n = 0
         for r in rs {
             n = n + r.count
         }
@@ -78,21 +78,21 @@ impl Registry {
 }
 
 fn main() {
-    o = Point.origin()
+    let o = Point.origin()
     print(o.x, o.y)
-    p = Point.new(3, 4)
+    let p = Point.new(3, 4)
     print(p.x, p.y)
-    d = Point.diagonal(2)
+    let d = Point.diagonal(2)
     print(d.x, d.y)
 
-    s: Stack<int> = Stack.empty()
-    t = Stack<str>.empty()
+    let s: Stack<int> = Stack.empty()
+    let t = Stack<str>.empty()
     s.push(1)
     s.push(2)
     t.push("a")
     print(t.size() - 1, s.size(), s.items[0])
     print(t.size(), t.items[0])
-    f = Stack.of(1.5)
+    let f = Stack.of(1.5)
     print(f.size(), f.items[0])
 
     Registry.reset()

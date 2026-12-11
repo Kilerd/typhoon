@@ -24,7 +24,7 @@ fn evens(n: int) -> list<int> {
 }
 
 fn main() {
-    n = 3
+    let n = 3
     print(
         [i for i in range(n)],
         [i for i in range(n, 0)],
@@ -33,24 +33,24 @@ fn main() {
         [i for i in range(0, 10, 3)],
         [i for i in range(-1, -3, -1)],
     )
-    word = "hélo"
-    chars = [c for c in word]
+    let word = "hélo"
+    let chars = [c for c in word]
     print(len(chars), chars)
 
     print([x * 2 for x in source()])
 
     # The loop re-reads the length, as a `for` statement does.
-    grow = [1, 2]
+    let grow = [1, 2]
     for v in [x for x in grow] {
         grow.append(v)
     }
     print(grow)
 
-    i = 0
+    let mut i = 0
     while len(evens(i)) < 2 {
         i = i + 1
     }
-    j = 0
+    let mut j = 0
     while len([g for g in grow if g > j]) > 0 {
         j = j + 1
     }
@@ -58,17 +58,17 @@ fn main() {
 
     print([[m for m in range(k + 1)] for k in range(3)])
     print([k % 2 == 0 for k in range(3)])
-    names = ["a", "b"]
+    let names = ["a", "b"]
     print([f"{s}={idx + 1}" for s in names for idx in range(2) if names[idx] == s])
     print(sorted_copy([3, 1, 2]))
 }
 
 fn sorted_copy(xs: list<int>) -> list<int> {
-    out = [x for x in xs]
+    let out = [x for x in xs]
     for a in range(len(out)) {
         for b in range(len(out) - 1) {
             if out[b] > out[b + 1] {
-                t = out[b]
+                let t = out[b]
                 out[b] = out[b + 1]
                 out[b + 1] = t
             }

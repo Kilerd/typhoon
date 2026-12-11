@@ -4,7 +4,7 @@
 # error: `int | None` may be `None` here
 
 fn main() {
-    n: int | None = 3
+    let n: int | None = 3
     if n is not None and n > 0 {
         print("positive")
     }

@@ -1,11 +1,11 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"class Point {\\n    x: float\\n    y: float\\n}\\n\\nfn main() {\\n    p = Point(x=1.0)\\n    print(p.x)\\n}\\n\")"
+expression: "err(\"struct Point {\\n    x: float\\n    y: float\\n}\\n\\nfn main() {\\n    let p = Point(x=1.0)\\n    print(p.x)\\n}\\n\")"
 ---
 error: missing field `y` in the constructor of `Point`
- --> main.ty:7:9
+ --> main.ty:7:13
   |
-7 |     p = Point(x=1.0)
-  |         ^^^^^^^^^^^^ every field without a default must be supplied
+7 |     let p = Point(x=1.0)
+  |             ^^^^^^^^^^^^ every field without a default must be supplied
   |
   = help: write `Point(field=value, …)`

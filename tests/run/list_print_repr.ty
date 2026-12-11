@@ -29,17 +29,17 @@
 
 fn main() {
     # list<int>: several elements, one element, negatives.
-    ints: list<int> = [1, 2, 3]
+    let ints: list<int> = [1, 2, 3]
     print(ints)
     print([42])
     print([-1, 0, 1000000])
 
     # An empty list prints as `[]`.
-    empty: list<int> = []
+    let empty: list<int> = []
     print(empty)
 
     # list<float>: every element keeps a `.` or an exponent, signed zero included.
-    floats: list<float> = [0.5, 5.0, -0.0, 1e30, -1.5e-07]
+    let floats: list<float> = [0.5, 5.0, -0.0, 1e30, -1.5e-07]
     print(floats)
     print([0.1 + 0.2])
 
@@ -55,15 +55,15 @@ fn main() {
     print(["", "台风", "tab\there"])
 
     # Nesting: an inner empty list still prints as `[]`.
-    grid: list<list<int>> = [[1], [2, 3], []]
+    let grid: list<list<int>> = [[1], [2, 3], []]
     print(grid)
-    names: list<list<str>> = [["a", "b"], []]
+    let names: list<list<str>> = [["a", "b"], []]
     print(names)
 
     # A list of tuples; a one-element tuple keeps its trailing comma.
-    pairs: list<tuple<int, str>> = [(1, "a"), (2, "b")]
+    let pairs: list<tuple<int, str>> = [(1, "a"), (2, "b")]
     print(pairs)
-    singles: list<tuple<int>> = [(1,), (2,)]
+    let singles: list<tuple<int>> = [(1,), (2,)]
     print(singles)
 
     # A list beside other arguments: exactly one space between arguments.
@@ -75,7 +75,7 @@ fn main() {
     ints.append(4)
     ints[0] = 9
     print(ints)
-    last = ints.pop()
+    let last = ints.pop()
     print(last)
     print(ints)
     ints.clear()

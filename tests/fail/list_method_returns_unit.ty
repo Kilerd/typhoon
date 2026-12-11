@@ -4,6 +4,6 @@
 # error: cannot declare `n` with type `None`
 
 fn main() {
-    xs: list<int> = [1]
-    n = xs.append(2)
+    let xs: list<int> = [1]
+    let n = xs.append(2)
 }

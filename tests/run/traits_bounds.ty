@@ -48,7 +48,7 @@ fn show<T: Repr>(x: T) -> str {
 }
 
 fn count_eq<T: Eq>(xs: list<T>, x: T) -> int {
-    n = 0
+    let mut n = 0
     for y in xs {
         if y == x {
             n = n + 1
@@ -62,7 +62,7 @@ fn has<T: Eq>(xs: list<T>, x: T) -> bool {
 }
 
 fn sum_all<T: Add>(xs: list<T>, zero: T) -> T {
-    s = zero
+    let mut s = zero
     for x in xs {
         s = s + x
     }
@@ -70,7 +70,7 @@ fn sum_all<T: Add>(xs: list<T>, zero: T) -> T {
 }
 
 fn largest<T: Ord>(xs: list<T>) -> T {
-    best = xs[0]
+    let mut best = xs[0]
     for x in xs {
         if x > best {
             best = x

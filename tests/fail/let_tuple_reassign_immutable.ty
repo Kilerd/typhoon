@@ -1,0 +1,13 @@
+# Simultaneous assignment updates existing bindings, so each of them must be
+# mutable (RFC-0003 §4.2 #5).
+# milestone: M1
+# errors: 2
+# error: cannot assign twice to immutable variable `lo`
+# error: cannot assign twice to immutable variable `hi`
+
+fn main() {
+    let lo = 10
+    let hi = 3
+    lo, hi = hi, lo
+    print(lo, hi)
+}

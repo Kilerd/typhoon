@@ -1,0 +1,13 @@
+# A bare assignment only updates a declared variable: a misspelt or missing
+# declaration is one error, and the lines after it add none (RFC-0003 §4.6 #1).
+# milestone: M1
+# errors: 1
+# error: cannot assign to undeclared variable `totla`
+# error: declare it with `let totla = ...` or `let mut totla = ...`
+
+fn main() {
+    let mut total = 0
+    totla = total + 1
+    totla = totla + 1
+    print(total, totla)
+}

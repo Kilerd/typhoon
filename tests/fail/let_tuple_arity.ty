@@ -1,0 +1,8 @@
+# A tuple pattern binds exactly as many names as the tuple has members.
+# milestone: M1
+# error: expected 2 values to unpack, found 3
+
+fn main() {
+    let (a, b) = (1, 2, 3)
+    print(a, b)
+}

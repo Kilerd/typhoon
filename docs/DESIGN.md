@@ -120,7 +120,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 ```typhoon
 # this is a comment
 fn main() {
-    total = 0
+    let mut total = 0
     for i in range(10) {
         total = total + i
     }
@@ -155,6 +155,7 @@ fn main() {
 ```
 
 - 参数类型**必须**标注（MVP 不做参数类型推断）。
+- 参数默认是**不可变**绑定；写成 `fn f(mut x: T)` 才能在函数体内给 `x` 重新赋值。`mut` 只属于函数体内的这个局部绑定，不是函数签名的一部分（不影响调用方，也不参与 `impl Trait for S` 与 trait 签名的比较），没有方法体的 trait 必需方法上不能写 `mut`。`self` 恒为不可变绑定，不能写成 `mut self`（字段经 `self.x = ...` 直接可改）。（RFC-0003 以此取代了参数可随意重新赋值的早期设计。）
 - 返回类型省略即返回 unit；unit 的值写作 `None`。
 - 默认值必须是编译期常量表达式。
 - 关键字实参在调用点按名字匹配形参，求值顺序仍是书写顺序。
@@ -162,10 +163,10 @@ fn main() {
 ### 3.3 程序结构与入口
 
 - 每个程序必须有 `fn main() {}`，它是入口；返回 unit。
-- **顶层只允许声明**：`fn`、`struct`（可带一行 `@derive(...)`）、`impl`、`trait`、`import`、常量。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用）。
+- **顶层只允许声明**：`fn`、`struct`（可带一行 `@derive(...)`）、`impl`、`trait`、`import`、`const`。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用），也不允许顶层 `let` / `let mut`：没有可变的模块级全局状态。
 
 ```typhoon
-PI: float = 3.14159
+const PI: float = 3.14159
 
 fn area(r: float) -> float {
     return PI * r * r
@@ -176,26 +177,42 @@ fn main() {
 }
 ```
 
-顶层常量必须带类型标注，且初始值为常量表达式；它们不是变量，不可赋值。常量表达式的短路与运行时一致：比较链在第一个不成立的环节停下，`and` / `or` 在左操作数已决定结果时停下；没有被求值的部分仍做类型检查，但其中的除零、负指数、负移位不算错误。
+顶层常量用 `const NAME: T = expr` 声明（RFC-0003 以此取代了不带关键字的 `NAME: T = expr`），必须带类型标注，且初始值为常量表达式；它们不是变量，不可赋值，但函数内的 `let` 可以遮蔽同名常量（见 3.4）。常量表达式的短路与运行时一致：比较链在第一个不成立的环节停下，`and` / `or` 在左操作数已决定结果时停下；没有被求值的部分仍做类型检查，但其中的除零、负指数、负移位不算错误。
 
 ### 3.4 局部变量与作用域
 
 ```typhoon
 fn main() {
-    x = 1              # first assignment declares `x` and infers `int`
-    y: float = 2.0     # explicit annotation
-    x = x + 1          # ok, still int
-    # x = "hello"      # error: cannot assign str to variable of type int
+    let x = 1              # immutable; infers `int`
+    let y: float = 2.0     # explicit annotation
+    let mut total = 0      # `let mut` may be assigned again
+    total = total + x
+    # x = 2                # error: cannot assign twice to immutable variable `x`
+    # count = 1            # error: cannot assign to undeclared variable `count`
+
+    let label: str         # deferred: assigned exactly once on every path
+    if total > 0 {
+        label = "positive"
+    } else {
+        label = "other"
+    }
+
+    let x = x + 1          # shadowing: a new `x`, initialized from the old one
+    let (q, mut r) = (7 // 2, 7 % 2)
+    r = r + q
+    print(x, y, total, label, r)
 }
 ```
 
-规则：
+规则（RFC-0003，取代了此前「首次赋值即声明、函数作用域、不允许遮蔽」三条决定）：
 
-- **首次赋值即声明**，类型由初值推断；也可以显式标注。
-- 类型在首次赋值时**固定**，后续赋值必须是同一类型。
-- **函数作用域**（Python 语义），不是块作用域：`if`/`for` 体内引入的变量在函数其余部分可见。
-- **定值分析（definite assignment）**：编译器保证变量在所有到达其读取点的路径上都已被赋值，否则报错——只在 `if` 的一个分支里赋值、随后就读取，属于编译错误（`v` may be uninitialized here）。这替代了 Python 的 `UnboundLocalError` 运行时异常。
-- **不允许遮蔽（shadowing）**：同一函数内不能重复声明同名变量，内层块也不行，避免函数级作用域下的隐蔽覆盖问题。
+- **显式声明**：局部变量用 `let`（不可变）或 `let mut`（可重新赋值）声明，类型由初值推断，也可以显式标注 `let x: T = v`。裸赋值 `x = v` 只更新已声明的变量；给没有声明过的名字赋值是编译错误（`cannot assign to undeclared variable`），拼错变量名因此不会静默声明一个新变量。函数体内的旧写法 `x: T = v` 报错并提示补上 `let`。
+- 类型在声明时**固定**，后续赋值必须是同一类型。
+- **块作用域**：函数体、`if` / `else if` / `else`、`while`、`for` 的每个 `{ ... }` 都是一个词法作用域，块内声明的变量在 `}` 之后不可见。独立的块语句 `{ ... }` 仍不支持（与字典 / 集合字面量冲突）。
+- **遮蔽（shadowing）**：`let` 可以在同一块或内层块里遮蔽已有的局部变量、参数或顶层常量，类型与可变性都可以不同；初值在遮蔽之前求值，`let x = x + 1` 读的是旧的 `x`。常见用法：`let acc = acc` 冻结一个 `let mut`、`let n = len(s)` 这类变换类型的管道、`let hit = hit` 把已经收窄的 `T | None` 锁定为 `T`。
+- **绑定级不可变**：`let` 冻结的是变量的绑定槽位及其内联内容——标量、不可变的 `str`、`tuple` 的结构与 `T | None` 槽位。对默认的 GC 堆引用（`struct`、`list`、`dict`、`set`），`let` 只保证变量始终指向同一个对象，对象内容仍可原地修改（`p.x = 1`、`xs[0] = 2`、`xs.append(3)`、`d[k] = v`、`p.translate(...)`），经 tuple 成员或字段取到的堆对象也一样。没有借用检查器的 GC 语言里，这是编译器能如实兑现的承诺；将来的内联 `@value struct` 会沿用同一条规则冻结其直接字段。
+- **延迟初始化与定值分析（definite assignment）**：带类型标注的 `let [mut] x: T` 可以省略初值。编译器保证变量在所有到达其读取点的路径上都已赋值，否则报 `use of possibly-uninitialized variable`——这替代了 Python 的 `UnboundLocalError` 运行时异常；对不可变的 `let` 还保证至多赋值一次：在某条路径可能已经赋过值之后再次赋值，或在循环里初始化循环外声明的不可变变量（循环可能执行多次），都是编译错误。分支汇合时，以 `return` / `break` / `continue` 结束的分支不参与汇合。
+- **元组解构**：声明新变量写 `let (a, mut b) = pair`——必须带括号，每个名字可以单独加 `mut`，可以整体标注 `: tuple<A, B>`，单元素写 `let (a,) = t`，可以跨行；同一模式里不能出现两次同一个名字。更新已有的 `let mut` 变量仍用同时赋值 `a, b = b, a`，它从不声明新变量。
 
 ### 3.5 控制流
 
@@ -211,7 +228,7 @@ fn classify(n: int) -> str {
 }
 
 fn main() {
-    i = 0
+    let mut i = 0
     while i < 5 {
         i = i + 1
     }
@@ -234,6 +251,8 @@ fn main() {
     }
 }
 ```
+
+`for x in it { ... }` 的循环变量是只属于循环体的新绑定：默认不可变，写成 `for mut x in it` 才能在本轮迭代里给它重新赋值，而重新赋值不影响迭代本身（下一轮照常取下一个值）；循环结束后它不再可见，外层同名变量不受影响，相邻的两个循环可以各自使用 `i`（RFC-0003 以此取代了循环变量属于函数作用域、循环结束后仍可读取的早期设计）。
 
 `range(n)` / `range(a, b)` / `range(a, b, step)` 是语言内建形式，编译为计数循环，**不分配对象**。下一个值越过 `int` 的表示范围时循环结束（与 Python 一致，不回绕成死循环）；步长为 `1` / `-1` 时循环条件已保证不会溢出，生成的代码不带检查，其余步长每轮多一次溢出判断。`for ... in` 作用于 `list`、`str`、`dict`（迭代 key）、`set` 与 `range`。对 `str` 迭代按 Unicode 码点进行（整体 O(n)，与按码点索引的 O(n)/次不同）；迭代产出的元素类型（独立的 `char` 类型还是长度为 1 的 `str`）随第 9 节第 5 条一并决定。MVP 没有 `else` 子句挂在循环上（Python 的 `for...else` 不引入）。
 
@@ -263,17 +282,17 @@ or  <  and  <  not  <  comparison/in/is  <  |  <  ^  <  &  <  << >>  <  + -  <  
 
 ```typhoon
 fn main() {
-    i = 42                      # int
-    f = 3.14                    # float
-    s = "double quoted"         # str
-    s2 = 'single quoted'        # str, same type
-    msg = f"i={i} f={f:.2f}"    # f-string with format spec
-    t = True                    # bool
-    n = None                    # unit / absence
-    xs: list<int> = [1, 2]
-    d: dict<str, int> = {"a": 1}
-    pair: tuple<int, str> = (1, "a")
-    st: set<int> = {1, 2}
+    let i = 42                      # int
+    let f = 3.14                    # float
+    let s = "double quoted"         # str
+    let s2 = 'single quoted'        # str, same type
+    let msg = f"i={i} f={f:.2f}"    # f-string with format spec
+    let t = True                    # bool
+    let n: int | None = None        # absence (`T | None`, M3)
+    let xs: list<int> = [1, 2]
+    let d: dict<str, int> = {"a": 1}
+    let pair: tuple<int, str> = (1, "a")
+    let st: set<int> = {1, 2}
 }
 ```
 
@@ -307,7 +326,7 @@ impl Point {
 }
 
 fn main() {
-    p = Point(x=3.0, y=4.0)     # generated keyword constructor
+    let p = Point(x=3.0, y=4.0)     # generated keyword constructor
     print(p.dist(), Point.origin().x)
 }
 ```
@@ -317,13 +336,13 @@ fn main() {
 - `struct` 体内只有字段：写 `fn` 报 `methods cannot be declared inside a struct body` 并提示移进 `impl Name { ... }`；`struct Name(T) { ... }` 式的括号列表报错（派生用 `@derive(...)`，实现 trait 用 `impl Trait for Name`，见 3.11）。`class` 不是关键字：`class Name` 报 `unknown keyword class` 并提示改用 `struct`，单独的 `class` 是普通名字。
 - 一个 `struct` 可以有多个 `impl` 块，与 `struct` 的先后顺序无关，检查前合并成一组成员。`impl` 只能针对本文件声明的 `struct`：`impl Shape for int` 这种给内建类型补的实现报错，`impl X for S` 里的 `X` 是 struct 时报 `inheritance is not supported`——**没有继承**（M3 起为既定决定）。
 - **`Self`**：在 `impl` 块里，`Self` 在类型位置指代目标 struct（泛型时是 `Name<T1, ...>`），在表达式位置可以构造（`Self(x=1)`）与调用关联函数（`Self.origin()`）；`impl` 与 trait 之外不能写 `Self`，trait 默认方法体里的 `Self` 不能构造（见 3.11）。
-- **调用规则**：方法只能在实例上调用，`Point.dist(p)` 报错并提示 `p.dist()`；关联函数只能在类型上调用，`p.origin()` 报错。泛型 struct 的关联函数从实参或期望类型推断类型实参（`s: Stack<int> = Stack.empty()`），推不出来时显式写 `Stack<int>.empty()`（见 3.9）。struct 名单独出现在值的位置（`x = Point`）报 `struct Point is a type, not a value`。
+- **调用规则**：方法只能在实例上调用，`Point.dist(p)` 报错并提示 `p.dist()`；关联函数只能在类型上调用，`p.origin()` 报错。泛型 struct 的关联函数从实参或期望类型推断类型实参（`let s: Stack<int> = Stack.empty()`），推不出来时显式写 `Stack<int>.empty()`（见 3.9）。struct 名单独出现在值的位置（`let x = Point`）报 `struct Point is a type, not a value`。
 - **一个成员名只有一个含义**：字段、方法、关联函数、`@derive` 生成的方法、`impl Trait for S` 里写的方法，以及没有覆盖、从 trait 带进来的默认方法，共享同一个扁平命名空间，重名即报错（规则见 3.11）。
 - 方法不能有自己的类型参数（`fn f<U>`），`self` 只能是第一个参数；运算符 dunder（`__add__` 等）必须是方法。
 - 没有 `__init__` 自定义钩子；需要校验逻辑时写关联函数 `fn new(...) -> Self { ... }`。
 - 实例是引用类型，分配在 GC 堆上；字段全是标量时用 `ty_alloc_atomic` 分配，GC 不扫描该块。
 
-**M2 提前放开的可空 struct 引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 struct 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`，且**只在 `if` 内生效**——`if x is None { ... } else { ... }` 与 `if x is None { return }` 之后的早返回形式都能收窄；`and` / `or` 内部与循环条件不收窄，循环体若给该局部重新赋值（含嵌套块，以及把它用作 `for` 的循环变量）也会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。`int | None` 等其余联合类型仍然留在 M3。
+**M2 提前放开的可空 struct 引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 struct 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`，且**只在 `if` 内生效**——`if x is None { ... } else { ... }` 与 `if x is None { return }` 之后的早返回形式都能收窄；`and` / `or` 内部与循环条件不收窄，循环体若给该局部重新赋值（含嵌套块；循环体里用 `let` 或 `for` 遮蔽的同名新变量不算，RFC-0003）也会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。`int | None` 等其余联合类型仍然留在 M3。
 
 **M2 不提供的两件事。** `print(obj)` 与 `obj == obj` 都报错：前者提示「显式格式化字段」，后者提示「用 `is` 比较身份」。两者都要等 M3 的 repr / eq 协议定下来——一旦定了，容器的 repr 与相等性也要跟着走同一套规则，现在草率给一个 `Point(x=1.0)` 式的默认实现，将来会成为兼容性包袱。`obj is obj` 一直可用。M3 用 3.11 的 `Eq` / `Repr`（及其派生）解决了这两件事：struct 有了 `__repr__` / `__eq__`（`@derive` 生成或手写）才能打印 / 比较。
 
@@ -360,9 +379,9 @@ impl<T> Stack<T> {
 fn main() {
     print(max(1, 3))            # T inferred as int
     print(max<float>(2.5, 1.5)) # explicit instantiation
-    s: Stack<int> = Stack.empty()   # T inferred from the expected type
+    let s: Stack<int> = Stack.empty()   # T inferred from the expected type
     s.push(1)
-    names = Stack<str>.empty()  # explicit type arguments on the struct
+    let names = Stack<str>.empty()  # explicit type arguments on the struct
     names.push("a")
 }
 ```
@@ -401,7 +420,7 @@ fn find(xs: list<int>, target: int) -> int | None {
 }
 
 fn main() {
-    r = find([1, 2, 3], 2)
+    let r = find([1, 2, 3], 2)
     if r is None {
         print("not found")
     } else {
@@ -414,7 +433,7 @@ fn main() {
 
 - **`T | None`**：任何 `T` 都可以写成 `T | None`（`T | None | None` 即 `T | None`），除此之外的联合类型一律报错。表示不装箱：引用类型（`str`、`list<T>`、struct）用空指针表示 `None`，与 `T` 同一布局；值类型（`int`、`float`、`bool`、tuple）是按值传递的 `{ tag: i8, T }` 对（wasm 上展开为标签加载荷的局部变量）。`T` 隐式加宽为 `T | None`，`None` 可赋给 `T | None`；收窄规则沿用 3.8 节（`if` 内与早返回形式，`and` / `or` 与循环不泄漏，重新赋值即丢弃），推导式的 `if` 子句同样收窄其后的子句与元素。未收窄就当 `T` 用是编译错误；`x == None` 报错并提示改用 `is None`；`T | None` 与 `T` 之间的 `==` 会先加宽 `T`。`print` / f-string 打印值或 `None`。
 - **比较链**：`a < b < c` 即 `a < b and b < c`，但中间操作数只求值一次（必要时存入隐藏临时变量），从左到右短路；每一环按单个比较的规则检查（`==` `!=` `<` `<=` `>` `>=` `is` `is not` `in` `not in`），整条链不收窄。与 Python 一致，`x in y` / `x not in y` 先求值 `x` 再求值 `y`（单独使用或作为链中一环都如此）。`a < b > (c)` 仍按 3.9 节第 3 条读作泛型调用。
-- **列表推导式**：`[expr for x in it if cond ...]`，`for` / `if` 子句任意多个，可迭代对象与 `for` 语句相同（`range(...)`、`list<T>`、`str`）。推导式变量的作用域限于推导式本身（Python 3 语义）：与外层变量或常量同名时只在推导式内部遮蔽它，外层绑定的值不受影响，推导式结束后名字恢复指向外层变量——这是 3.4 节「不允许遮蔽」唯一的例外，因为推导式变量不会泄漏到函数作用域。降低为普通的循环加 `append`；只有一个 `for` 子句、没有 `if`，且遍历 list、str 或步长为字面量的 `range` 时，结果按最终长度一次分配。
+- **列表推导式**：`[expr for x in it if cond ...]`，`for` / `if` 子句任意多个，可迭代对象与 `for` 语句相同（`range(...)`、`list<T>`、`str`）。推导式变量与 `for` 的循环变量一样是不可变的新绑定（不能写 `mut`），作用域限于推导式本身：与外层变量或常量同名时只在推导式内部遮蔽它，外层绑定的值不受影响，推导式结束后名字恢复指向外层变量。降低为普通的循环加 `append`；只有一个 `for` 子句、没有 `if`，且遍历 list、str 或步长为字面量的 `range` 时，结果按最终长度一次分配。
 - **`dict<K, V>` 与 `set<T>`**：key（以及 set 的元素）是 `int`、`bool`、`str`、由它们组成的扁平 tuple，或实现了 3.11 的 `Hash`（因而也实现 `Eq`）的 struct——struct 必须用 `@derive(Hash)` 或 `impl Hash for S` **实现** `Hash`，只在固有 `impl` 里写了 dunder 方法不算，泛型实例与带 `T: Hash` 约束的类型参数同样可以。`float` 不实现 `Hash`；含 struct 成员的 tuple 与 `T | None` 作 key 在 M3 报错。迭代顺序就是插入顺序（CPython 3.7+ 的紧凑 dict），两个后端逐字节一致：覆盖已有 key 保留原位置，删除后再插入排到末尾。`{}` 是空 dict、`set()` 是空 set，两者都需要期望类型（与 `[]` 相同）；`dict()` 等同 `{}`。`d[k]` 缺 key 时 panic（`key not found: <key 的 repr>`；没有 `__repr__` 的 struct key 写作 `<Point object>`），`k in d`、`len`、`d.get(k, default)`、`d.pop(k)` / `d.pop(k, default)`、`keys()` / `values()` / `items()`（返回新的 `list`）；`d.get(k)` 即 `d.get(k, None)`，默认值只能放进 `V | None` 时结果类型为 `V | None`，需要收窄。`set` 有 `add` / `remove`（缺失 panic）/ `discard`。`for k in d`、`for x in s` 与 `sorted(d)` 遍历 key 的快照，循环体内修改容器是良定义的。`print`、f-string 与 `str(x)` 输出 `{"a": 1}`、`{1, 2}`，空 set 输出 `set()`。dict / set 的 `==` 暂不支持。**与 Python 的已知差异**：`d[k] = v` 先求值 `d`、`k` 再求值 `v`（与 `xs[i] = v` 相同），Python 是先求值 `v`。
 - **dict / set 推导式**：`{k: v for x in it if cond ...}` 与 `{e for x in it ...}`，子句、作用域与遮蔽规则与列表推导式完全相同；元素 / key 必须满足上面的 key 规则，dict 推导式先求值 key 再求值 value，重复的 key 保留最后一个 value。所有推导式与 `for` 语句一样可以遍历 dict（key）与 set。
 - **`sorted(xs)`**：返回新 list，稳定排序；元素为 `int`、`float`、`bool`、`str` 或它们的扁平 tuple（按成员逐个比较，由运行时排序），或任何其他实现了 `Ord` 的类型——有 `__lt__` / `__eq__` 的 struct、含这种 struct 的 tuple（见 3.11，单态化的归并排序，只调用 `__lt__`）；也接受 set 与 dict（排序其 key）。`float` 按 `<` 排序，NaN 排在最后。
@@ -443,7 +462,7 @@ impl Shape for Circle {
 }
 
 fn total_area<T: Shape>(xs: list<T>) -> float {  # checked once, here
-    s = 0.0
+    let mut s = 0.0
     for x in xs {
         s = s + x.area()
     }
@@ -470,10 +489,10 @@ impl Vec {
 
 fn main() {
     print(total_area([Circle(r=1.0), Circle(r=2.0)]))
-    p = Point(x=1, y=2)
+    let p = Point(x=1, y=2)
     print(p, p == Point(x=1, y=2), p < Point(x=1, y=3))   # Point(x=1, y=2) True True
     print([p], Vec(x=1.0, y=2.0) * 2.0)    # [Point(x=1, y=2)] Vec(x=2.0, y=4.0)
-    seen: set<Point> = {p, Point(x=1, y=2), Point(x=0, y=5)}  # a key through Hash + Eq
+    let seen: set<Point> = {p, Point(x=1, y=2), Point(x=0, y=5)}  # a key through Hash + Eq
     print(len(seen), Point(x=0, y=5) in seen, sorted(seen))  # 2 True [Point(x=0, y=5), Point(x=1, y=2)]
     print(f"seen = {seen}")               # seen = {Point(x=1, y=2), Point(x=0, y=5)}
 }

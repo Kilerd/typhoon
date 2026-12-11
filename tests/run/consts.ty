@@ -27,25 +27,25 @@
 # expect: typhoon: 22 wide, ratio 1.50, eighth 0.125
 # expect: enabled=True wide=True span=17
 
-MAX_LEVEL: int = 5
-STEP: int = 2
-WIDTH: int = MAX_LEVEL * 4 + 2
-SPAN: int = WIDTH - MAX_LEVEL
-QUOTIENT: int = WIDTH // 3
-REMAINDER: int = WIDTH % 3
-KILO: int = 2 ** 10
-SHIFTED: int = 1 << 6
-FLAGS: int = SHIFTED | 5
-NEGATIVE: int = -WIDTH
+const MAX_LEVEL: int = 5
+const STEP: int = 2
+const WIDTH: int = MAX_LEVEL * 4 + 2
+const SPAN: int = WIDTH - MAX_LEVEL
+const QUOTIENT: int = WIDTH // 3
+const REMAINDER: int = WIDTH % 3
+const KILO: int = 2 ** 10
+const SHIFTED: int = 1 << 6
+const FLAGS: int = SHIFTED | 5
+const NEGATIVE: int = -WIDTH
 
-RATIO: float = 1.5
-DOUBLE_RATIO: float = RATIO * 2.0
-EIGHTH: float = 1.0 / 8.0
+const RATIO: float = 1.5
+const DOUBLE_RATIO: float = RATIO * 2.0
+const EIGHTH: float = 1.0 / 8.0
 
-ENABLED: bool = True
-WIDE: bool = WIDTH > MAX_LEVEL
+const ENABLED: bool = True
+const WIDE: bool = WIDTH > MAX_LEVEL
 
-NAME: str = "typhoon"
+const NAME: str = "typhoon"
 
 fn scaled(x: int, factor: int = STEP) -> int {
     return x * factor + WIDTH
@@ -70,7 +70,7 @@ fn main() {
     print(NAME)
 
     # A constant as a range bound, in all three range forms.
-    total = 0
+    let mut total = 0
     for i in range(MAX_LEVEL) {
         total = total + i
     }

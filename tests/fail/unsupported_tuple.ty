@@ -3,6 +3,6 @@
 # error: the empty tuple `()` has no type
 
 fn main() {
-    pair = ()
+    let pair = ()
     print(1)
 }

@@ -9,8 +9,8 @@ struct Point {
 }
 
 fn main() {
-    p = Point(x=1.0)
-    ps: list<Point> = [p]
+    let p = Point(x=1.0)
+    let ps: list<Point> = [p]
     if p in ps {
         print("found")
     }

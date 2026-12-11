@@ -10,6 +10,6 @@ struct Point {
 }
 
 fn main() {
-    ps = [Point(x=1)]
+    let ps = [Point(x=1)]
     print(len(sorted(ps)))
 }

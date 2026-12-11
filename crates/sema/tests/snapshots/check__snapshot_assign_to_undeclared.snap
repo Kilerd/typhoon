@@ -1,0 +1,11 @@
+---
+source: crates/sema/tests/check.rs
+expression: "err(\"fn main() {\\n    let mut total = 0\\n    totla = total + 1\\n    print(totla)\\n}\\n\")"
+---
+error: cannot assign to undeclared variable `totla`
+ --> main.ty:3:5
+  |
+3 |     totla = total + 1
+  |     ^^^^^ not declared in this scope
+  |
+  = help: declare it with `let totla = ...` or `let mut totla = ...`

@@ -206,7 +206,7 @@ fn native_binary_statically_links_libgc() {
     ensure_runtime_lib();
     // Allocate a heap object so GC_init / GC_malloc are guaranteed to be
     // referenced and linked into the resulting executable.
-    let src = "struct Boxed {\n    value: int\n}\n\nfn main() {\n    b = Boxed(value=42)\n    print(b.value)\n}\n";
+    let src = "struct Boxed {\n    value: int\n}\n\nfn main() {\n    let b = Boxed(value=42)\n    print(b.value)\n}\n";
     for opt_level in [0u8, 2u8] {
         let opts = BuildOptions {
             opt_level,

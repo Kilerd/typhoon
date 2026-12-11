@@ -1,0 +1,13 @@
+# A `for` loop variable is immutable unless the loop says `for mut`
+# (RFC-0003 §4.2 #3).
+# milestone: M2
+# errors: 1
+# error: cannot assign to immutable loop variable `v`
+# error: consider making this binding mutable: `for mut v in ...`
+
+fn main() {
+    for v in [1, 2, 3] {
+        v = v * 2
+        print(v)
+    }
+}

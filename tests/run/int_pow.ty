@@ -63,8 +63,8 @@ fn main() {
     print((-2) ** 63)
 
     # a variable exponent goes through the exponentiation-by-squaring loop
-    e = 10
-    b = 2
+    let e = 10
+    let b = 2
     print(power(b, e))
     print(power(-2, e), power(-2, e + 1))
     print(power(10, 19))
@@ -72,7 +72,7 @@ fn main() {
     print(power(b, 1))
 
     # `x ** 2` lowers to a multiply, but the answer must not change
-    x = 12345
+    let x = 12345
     print(x ** 2, (-x) ** 2)
     print(power(3037000500, 2))
     print(x ** 3)

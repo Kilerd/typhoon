@@ -5,7 +5,7 @@
 # error: bound the type parameter: `T: Hash`
 
 fn uniques<T: Repr>(xs: list<T>) -> int {
-    seen: set<T> = set()
+    let seen: set<T> = set()
     for x in xs {
         seen.add(x)
     }

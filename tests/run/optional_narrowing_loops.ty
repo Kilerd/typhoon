@@ -18,7 +18,7 @@ struct Node {
 }
 
 fn sum_present(xs: list<int | None>) -> int {
-    total = 0
+    let mut total = 0
     for x in xs {
         if x is None {
             continue
@@ -42,10 +42,10 @@ fn first_big(xs: list<int | None>, limit: int) -> int {
 
 fn main() {
     # Not assigned in the body: narrowed in the condition, body and after.
-    n: int | None = 3
-    k = 0
+    let n: int | None = 3
+    let mut k = 0
     if n is not None {
-        acc = 0
+        let mut acc = 0
         while k < n {
             acc = acc + n
             k = k + 1
@@ -59,8 +59,8 @@ fn main() {
     print(first_big([1, 4, None], 3))
 
     # Nested loops that do not touch the narrowed locals.
-    f: float | None = 2.5
-    head: Node | None = Node(value=7)
+    let f: float | None = 2.5
+    let head: Node | None = Node(value=7)
     if f is not None {
         if head is not None {
             for i in range(2) {
@@ -73,8 +73,8 @@ fn main() {
     }
 
     # Reassigned in the body, narrowed again before every use.
-    cur: Node | None = Node(value=2, next=Node(value=3, next=Node(value=4)))
-    total = 0
+    let mut cur: Node | None = Node(value=2, next=Node(value=3, next=Node(value=4)))
+    let mut total = 0
     while True {
         if cur is None {
             break
@@ -85,15 +85,15 @@ fn main() {
     print(total)
 
     # The `while` condition narrows its own body.
-    m: Node | None = Node(value=5, next=Node(value=1))
-    seen = 0
+    let m: Node | None = Node(value=5, next=Node(value=1))
+    let mut seen = 0
     while m is not None {
         seen = m.value
         break
     }
     print(seen, len([v for v in [m] if v is not None]))
-    v: int | None = None
-    count = 0
+    let mut v: int | None = None
+    let mut count = 0
     for i in range(3) {
         v = i
         if v is not None {

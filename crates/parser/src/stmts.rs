@@ -1,6 +1,6 @@
 //! Statement and block parsing (DESIGN 3.4, 3.5).
 
-use typhoon_ast::{Block, ElifBranch, Expr, ExprKind, Stmt, StmtKind};
+use typhoon_ast::{Block, ElifBranch, Expr, ExprKind, LetElem, LetPattern, Stmt, StmtKind};
 use typhoon_diag::{Diagnostic, Span};
 use typhoon_lexer::TokenKind;
 
@@ -116,6 +116,8 @@ impl Parser<'_> {
                     span,
                 })
             }
+            TokenKind::Let => self.parse_let(),
+            TokenKind::Const => self.reject_nested_const(),
             TokenKind::If => self.parse_if(),
             TokenKind::While => self.parse_while(),
             TokenKind::For => self.parse_for(),
@@ -165,6 +167,186 @@ impl Parser<'_> {
                 self.parse_stmt_after_expr(start, expr)
             }
         }
+    }
+
+    /// `let [mut] x [: T] [= value]` or `let (a, mut b) [: T] = value`
+    /// (RFC-0003 §4.1), with the migration diagnostics of §4.6 #3.
+    fn parse_let(&mut self) -> Option<Stmt> {
+        let start = self.span();
+        self.bump(); // `let`
+        let Some(pattern) = self.parse_let_pattern() else {
+            self.sync_to_newline();
+            return None;
+        };
+        let ty = if self.eat(&TokenKind::Colon) {
+            self.skip_newlines();
+            Some(self.parse_type())
+        } else {
+            None
+        };
+        let value = if self.eat(&TokenKind::Eq) {
+            self.skip_newlines();
+            Some(self.parse_expr_or_bare_tuple())
+        } else {
+            None
+        };
+        let span = self.span_from(start);
+        match (&pattern, &ty, &value) {
+            (LetPattern::Single(_), None, None) => {
+                let span = self.error_span();
+                self.report(
+                    Diagnostic::error("expected `:` or `=` in `let` declaration")
+                        .with_label(span, "expected a type or a value")
+                        .with_help(
+                            "write `let x = value`, or `let x: T` to assign it on a later line",
+                        ),
+                );
+                self.sync_to_newline();
+            }
+            (LetPattern::Tuple(_), _, None) => {
+                let span = self.error_span();
+                self.report(
+                    Diagnostic::error("a tuple destructuring `let` needs a value")
+                        .with_label(span, "expected `=` here")
+                        .with_help(
+                            "only a single name can be declared without a value: `let x: T`",
+                        ),
+                );
+                self.sync_to_newline();
+            }
+            _ => self.expect_stmt_end("a `let` declaration"),
+        }
+        Some(Stmt {
+            kind: StmtKind::Let { pattern, ty, value },
+            span,
+        })
+    }
+
+    /// The names after `let`: `[mut] x` or a parenthesized tuple pattern.
+    /// Returns `None` after reporting a pattern it cannot make sense of.
+    fn parse_let_pattern(&mut self) -> Option<LetPattern> {
+        if self.at(&TokenKind::Mut) && matches!(self.kind_at(1), TokenKind::LParen) {
+            let span = self.span();
+            self.report(
+                Diagnostic::error("`mut` applies to individual bindings inside the tuple")
+                    .with_label(span, "`mut` before a tuple pattern")
+                    .with_help("write `let (mut a, mut b) = ...`"),
+            );
+            self.bump(); // `mut`
+        }
+        if self.at(&TokenKind::LParen) {
+            return self.parse_let_tuple();
+        }
+        let first = self.parse_let_elem()?;
+        if !self.at(&TokenKind::Comma) {
+            return Some(LetPattern::Single(first));
+        }
+        // `let a, b = pair`: report once, then keep the names.
+        let span = self.span();
+        let mut elems = vec![first];
+        while self.eat(&TokenKind::Comma) {
+            if matches!(
+                self.kind(),
+                TokenKind::Eq | TokenKind::Colon | TokenKind::Newline
+            ) {
+                break;
+            }
+            elems.push(self.parse_let_elem()?);
+        }
+        let names: Vec<&str> = elems.iter().map(|e| e.name.as_str()).collect();
+        self.report(
+            Diagnostic::error("tuple destructuring requires parentheses")
+                .with_label(span, "a comma after the name")
+                .with_help(format!("write `let ({}) = ...`", names.join(", "))),
+        );
+        Some(LetPattern::Tuple(elems))
+    }
+
+    /// `[mut] x`: one name of a `let`.
+    fn parse_let_elem(&mut self) -> Option<LetElem> {
+        let mutable = self.eat(&TokenKind::Mut);
+        let name = self.expect_ident("a variable name")?;
+        Some(LetElem { name, mutable })
+    }
+
+    /// `(a, mut b)` or `(a,)`, after `let`. A lone `(a)` is reported and kept
+    /// as the single name it most likely meant.
+    fn parse_let_tuple(&mut self) -> Option<LetPattern> {
+        let open = self.span();
+        self.bump(); // `(`
+        let mut elems = Vec::new();
+        let mut commas = 0;
+        let parsed = {
+            let mut p = self.enter_expr_delim();
+            let mut parsed = true;
+            loop {
+                if matches!(
+                    p.kind(),
+                    TokenKind::RParen | TokenKind::RBrace | TokenKind::Eof
+                ) {
+                    break;
+                }
+                let Some(elem) = p.parse_let_elem() else {
+                    parsed = false;
+                    break;
+                };
+                elems.push(elem);
+                if !p.eat(&TokenKind::Comma) {
+                    break;
+                }
+                commas += 1;
+            }
+            if !parsed {
+                // Skip the rest of the pattern, however many lines it spans.
+                while !matches!(
+                    p.kind(),
+                    TokenKind::RParen | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
+                ) {
+                    p.bump();
+                }
+                p.eat(&TokenKind::RParen);
+            } else {
+                parsed = p.expect(&TokenKind::RParen, "`)` to close the tuple pattern");
+            }
+            parsed
+        };
+        if !parsed {
+            return None;
+        }
+        if elems.is_empty() {
+            self.report(
+                Diagnostic::error("expected a variable name in the tuple pattern")
+                    .with_label(open.merge(self.prev_span()), "this pattern binds nothing"),
+            );
+            return None;
+        }
+        if commas == 0 {
+            let name = elems[0].name.as_str();
+            self.report(
+                Diagnostic::error("expected `,` in tuple destructuring pattern")
+                    .with_label(open.merge(self.prev_span()), "a single name in parentheses")
+                    .with_help(format!(
+                        "write `let {name} = ...`, or `let ({name},) = ...` for a 1-tuple"
+                    )),
+            );
+            return elems.pop().map(LetPattern::Single);
+        }
+        Some(LetPattern::Tuple(elems))
+    }
+
+    /// Reports `const` inside a function body (RFC-0003 §4.6 #4) and skips
+    /// the declaration.
+    fn reject_nested_const(&mut self) -> Option<Stmt> {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("`const` declarations are only allowed at top level")
+                .with_label(span, "a `const` inside a function")
+                .with_help(
+                    "use `let` for an immutable local variable or move `const` to top level",
+                ),
+        );
+        self.sync_to_newline();
+        None
     }
 
     /// Reports `class Name` inside a function body and recovers past its
@@ -254,8 +436,8 @@ impl Parser<'_> {
         Expr::new(ExprKind::Tuple(items), start.merge(self.prev_span()))
     }
 
-    /// After an expression at statement position: assignment, annotated
-    /// declaration or a plain expression statement.
+    /// After an expression at statement position: assignment, a legacy
+    /// annotated declaration or a plain expression statement.
     fn parse_stmt_after_expr(&mut self, start: Span, expr: Expr) -> Option<Stmt> {
         match self.kind() {
             TokenKind::Colon => {
@@ -271,18 +453,30 @@ impl Parser<'_> {
                 let span = self.span_from(start);
                 self.expect_stmt_end("a variable declaration");
                 match expr.kind {
+                    // RFC-0003 §4.6 #2: `x: T = v` is the declaration form
+                    // `let` replaced. Keep it as a `let mut`, so that the
+                    // lines after it add no diagnostic of their own.
                     ExprKind::Name(name) => {
-                        if value.is_none() {
-                            self.report(
-                                Diagnostic::error(
-                                    "a local variable declaration must have an initializer",
-                                )
-                                .with_label(span, "no value is assigned here")
-                                .with_help("write `x: T = value`"),
-                            );
-                        }
+                        let text = name.as_str();
+                        let value_text = if value.is_some() { " = ..." } else { "" };
+                        self.report(
+                            Diagnostic::error(format!(
+                                "expected `let` to declare local variable `{text}`"
+                            ))
+                            .with_label(name.span, "a declaration without `let`")
+                            .with_help(format!(
+                                "write `let {text}: T{value_text}` or `let mut {text}: T{value_text}`"
+                            )),
+                        );
                         Some(Stmt {
-                            kind: StmtKind::AnnAssign { name, ty, value },
+                            kind: StmtKind::Let {
+                                pattern: LetPattern::Single(LetElem {
+                                    name,
+                                    mutable: true,
+                                }),
+                                ty: Some(ty),
+                                value,
+                            },
                             span,
                         })
                     }
@@ -467,6 +661,7 @@ impl Parser<'_> {
     fn parse_for(&mut self) -> Option<Stmt> {
         let start = self.span();
         self.bump(); // `for`
+        let mutable = self.eat(&TokenKind::Mut);
         let Some(var) = self.expect_ident("a loop variable name") else {
             self.recover_from_stray_header();
             return None;
@@ -483,7 +678,12 @@ impl Parser<'_> {
         }
         let span = start.merge(body.span);
         Some(Stmt {
-            kind: StmtKind::For { var, iter, body },
+            kind: StmtKind::For {
+                var,
+                mutable,
+                iter,
+                body,
+            },
             span,
         })
     }

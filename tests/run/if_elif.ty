@@ -74,7 +74,7 @@ fn quadrant(x: int, y: int) -> int {
 
 fn clamp(v: int, lo: int, hi: int) -> int {
     # two `if`s without `else`, mutating a local instead of returning
-    r = v
+    let mut r = v
     if v < lo {
         r = lo
     }
@@ -102,8 +102,8 @@ fn main() {
     print(clamp(5, 1, 10), clamp(-4, 1, 10), clamp(42, 1, 10))
 
     # conditions built out of and / or / not
-    a = 7
-    b = 12
+    let a = 7
+    let b = 12
     if a < b and b < 20 {
         print("a < b < 20")
     }
@@ -121,7 +121,7 @@ fn main() {
     }
 
     # an `if` without `else` only sometimes fires
-    hits = 0
+    let mut hits = 0
     for n in range(10) {
         if n % 3 == 0 {
             hits = hits + 1

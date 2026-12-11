@@ -4,6 +4,6 @@
 # error: `range` can only be used as the iterable of a `for` loop
 
 fn main() {
-    r = range(10)
+    let r = range(10)
     print(1)
 }

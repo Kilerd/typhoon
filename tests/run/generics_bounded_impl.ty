@@ -17,7 +17,7 @@ impl<T: Ord> Top<T> {
     }
 
     fn of(xs: list<T>) -> Self {
-        top = Self.start(xs[0])
+        let top = Self.start(xs[0])
         for x in xs {
             top.offer(x)
         }
@@ -33,10 +33,10 @@ impl<T: Ord> Top<T> {
 }
 
 fn main() {
-    a = Top.of([3, 9, 2])
+    let a = Top.of([3, 9, 2])
     print(a.seen, a.best)
-    b = Top<str>.of(["a", "b"])
+    let b = Top<str>.of(["a", "b"])
     print(b.best, b.seen)
-    c: Top<int> = Top.start(5)
+    let c: Top<int> = Top.start(5)
     print(c.best, c.seen)
 }

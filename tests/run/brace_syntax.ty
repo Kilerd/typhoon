@@ -26,7 +26,7 @@ fn compute(
     c: int,
 ) ->
     int {
-    total =
+    let total =
         a +
         b +
         c
@@ -43,7 +43,7 @@ fn pick(a: int, b: int) -> int {
 }
 
 fn tabbed() -> int {
-	x = 10
+	let x = 10
 	if x > 5 {
 		return x
 	}
@@ -52,10 +52,10 @@ fn tabbed() -> int {
 
 fn main() {
     noop()
-    e = Empty()
+    let e = Empty()
     if False {}
 
-    x = 2
+    let x = 2
     if x in {1, 2, 3} {
         print("hit")
     }
@@ -66,7 +66,7 @@ fn main() {
         print(k)
     }
 
-    scores: dict<str, int> = {
+    let scores: dict<str, int> = {
         "alice": compute(
             1,
             2,
@@ -74,12 +74,12 @@ fn main() {
         ),
         "bob": 10,
     }
-    doubled = {
+    let doubled = {
         v * 2
         for v in scores.values()
         if v > 5
     }
-    label = "  Typhoon  "
+    let label = "  Typhoon  "
         .strip()
         .lower()
     print(label, scores["alice"], sorted(doubled))
@@ -91,13 +91,13 @@ fn main() {
         print(clamp_zero(-5), clamp_zero(7), pick(9, 4))
     }
 
-    a = 1
-    b = 5
-    c = 3
-    cmp_res = a<b>
+    let a = 1
+    let b = 5
+    let c = 3
+    let cmp_res = a<b>
 (c)
-    call_res = (id<int>
+    let call_res = (id<int>
 (42))
-    p = Pair(a=3, b=4)
+    let p = Pair(a=3, b=4)
     print(cmp_res, call_res, p.a + p.b, tabbed())
 }

@@ -9,6 +9,6 @@ struct Tag {
 }
 
 fn main() {
-    s = {Tag(name="a")}
+    let s = {Tag(name="a")}
     print(len(s))
 }

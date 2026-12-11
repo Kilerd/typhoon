@@ -7,7 +7,7 @@ fn compute() -> int {
     return 42
 }
 
-LIMIT: int = compute()
+const LIMIT: int = compute()
 
 fn main() {
     print(LIMIT)

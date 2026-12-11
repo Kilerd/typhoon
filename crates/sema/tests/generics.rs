@@ -149,7 +149,7 @@ fn main() {
 #[test]
 fn unused_templates_and_methods_produce_nothing() {
     let dump = ok(&format!(
-        "{MAX}{STACK}fn main() {{\n    s: Stack<int> = Stack(items=[])\n    s.push(1)\n}}\n"
+        "{MAX}{STACK}fn main() {{\n    let s: Stack<int> = Stack(items=[])\n    s.push(1)\n}}\n"
     ));
     assert!(
         dump.contains("fn Stack<int>.push(self: Stack<int>, value: int)"),
@@ -175,7 +175,7 @@ fn a_generic_function_calls_a_generic_function() {
 #[test]
 fn class_instances_are_distinct_classes() {
     let dump = ok(&with_stack(
-        "a: Stack<int> = Stack(items=[])\nb: Stack<str> = Stack(items=[])\na.push(1)\nb.push(\"x\")",
+        "let a: Stack<int> = Stack(items=[])\nlet b: Stack<str> = Stack(items=[])\na.push(1)\nb.push(\"x\")",
     ));
     assert!(dump.contains("local a: Stack<int>"), "{dump}");
     assert!(dump.contains("local b: Stack<str>"), "{dump}");
@@ -185,7 +185,7 @@ fn class_instances_are_distinct_classes() {
     );
 
     rejects(
-        &with_stack("a: Stack<int> = Stack(items=[])\nb: Stack<str> = a"),
+        &with_stack("let a: Stack<int> = Stack(items=[])\nlet b: Stack<str> = a"),
         &["mismatched types: expected `Stack<str>`, found `Stack<int>`"],
     );
 }
@@ -193,7 +193,7 @@ fn class_instances_are_distinct_classes() {
 #[test]
 fn nested_type_arguments_split_the_shift_token() {
     let dump = ok(&with_stack(
-        "s: Stack<list<int>>= Stack(items=[])\ns.push([1])\nt: Stack<tuple<str, list<int>>> = Stack(items=[])",
+        "let s: Stack<list<int>>= Stack(items=[])\ns.push([1])\nlet t: Stack<tuple<str, list<int>>> = Stack(items=[])",
     ));
     assert!(dump.contains("local s: Stack<list<int>>"), "{dump}");
     assert!(
@@ -210,7 +210,7 @@ fn a_self_referential_generic_class() {
 }
 
 fn main() {
-    n = Node(value=1, next=Node(value=2))
+    let n = Node(value=1, next=Node(value=2))
     print(n.value)
 }
 ";
@@ -229,8 +229,8 @@ fn type_arguments_come_from_the_arguments() {
 }
 
 fn main() {
-    x = first((1, \"a\"))
-    y = first((\"b\", 2.5))
+    let x = first((1, \"a\"))
+    let y = first((\"b\", 2.5))
 }
 ";
     let dump = ok(src);
@@ -242,12 +242,12 @@ fn main() {
 #[test]
 fn type_arguments_come_from_the_expected_type() {
     let src = "fn empty<T>() -> list<T> {
-    xs: list<T> = []
+    let xs: list<T> = []
     return xs
 }
 
 fn main() {
-    xs: list<str> = empty()
+    let xs: list<str> = empty()
     print(xs)
 }
 ";
@@ -255,14 +255,14 @@ fn main() {
     assert!(dump.contains("fn empty<str>() -> list<str>"), "{dump}");
 
     // `[]` is checked last, once the annotation has fixed `T`.
-    let dump = ok(&with_stack("s: Stack<float> = Stack(items=[])"));
+    let dump = ok(&with_stack("let s: Stack<float> = Stack(items=[])"));
     assert!(dump.contains("local s: Stack<float>"), "{dump}");
 }
 
 #[test]
 fn constructor_type_arguments_come_from_the_fields() {
     let dump = ok(&with_stack(
-        "s = Stack(items=[1.5])\nt = Stack<str>(items=[])",
+        "let s = Stack(items=[1.5])\nlet t = Stack<str>(items=[])",
     ));
     assert!(dump.contains("local s: Stack<float>"), "{dump}");
     assert!(dump.contains("local t: Stack<str>"), "{dump}");
@@ -282,7 +282,7 @@ fn or_else<T>(x: T | None, fallback: T) -> T {
 }
 
 fn main() {
-    n: Node | None = None
+    let n: Node | None = None
     print(or_else(n, Node(v=1)).v)
 }
 ";
@@ -309,8 +309,8 @@ fn present<T>(xs: list<T | None>) -> list<T> {
 }
 
 fn main() {
-    n: int | None = None
-    fs: list<float | None> = [1.5, None]
+    let n: int | None = None
+    let fs: list<float | None> = [1.5, None]
     print(or_else(n, 1), or_else(\"s\", \"t\"), present(fs))
 }
 ";
@@ -348,7 +348,7 @@ fn main() {
 #[test]
 fn defaults_of_generic_functions_are_filled_in() {
     let src = "fn repeat<T>(value: T, times: int = 2) -> list<T> {
-    out: list<T> = []
+    let out: list<T> = []
     for i in range(times) {
         out.append(value)
     }
@@ -368,7 +368,7 @@ fn main() {
 #[test]
 fn an_uninferrable_type_argument_asks_for_an_explicit_one() {
     let src = "fn empty<T>() -> list<T> {
-    xs: list<T> = []
+    let xs: list<T> = []
     return xs
 }
 
@@ -405,7 +405,7 @@ fn a_conflicting_argument_points_at_where_the_type_was_inferred() {
 #[test]
 fn an_operator_is_checked_per_instance_with_the_instantiation_stack() {
     let src = format!(
-        "struct Point {{\n    x: float\n}}\n\n{MAX}fn main() {{\n    print(max(1, 2))\n    p = Point(x=1.0)\n    print(max(p, p).x)\n}}\n"
+        "struct Point {{\n    x: float\n}}\n\n{MAX}fn main() {{\n    print(max(1, 2))\n    let p = Point(x=1.0)\n    print(max(p, p).x)\n}}\n"
     );
     let rendered = rejects(
         &src,
@@ -483,8 +483,8 @@ fn main() {
 }
 
 fn main() {
-    b = Box(item=1)
-    c: Box<str> = Box(item=\"a\")
+    let b = Box(item=1)
+    let c: Box<str> = Box(item=\"a\")
 }
 ";
     let rendered = rejects(src, &["the field `item` is declared twice"]);
@@ -554,11 +554,11 @@ fn explicit_type_arguments_are_counted() {
         ],
     );
     rejects(
-        &with_stack("s: Stack<int, str> = Stack(items=[])"),
+        &with_stack("let s: Stack<int, str> = Stack(items=[])"),
         &["`Stack` takes 1 type argument but 2 were supplied"],
     );
     rejects(
-        &with_stack("s: Stack = Stack(items=[1])"),
+        &with_stack("let s: Stack = Stack(items=[1])"),
         &[
             "`Stack` takes 1 type argument but 0 were supplied",
             "write `Stack<T>`",
@@ -578,7 +578,7 @@ struct P {
 
 fn main() {
     print(identity<int>(1))
-    p: P<int> = P(x=1)
+    let p: P<int> = P(x=1)
     print(len<int>([1]))
 }
 ";
@@ -591,11 +591,11 @@ fn main() {
         ],
     );
     rejects(
-        "fn main() {\n    x: int<str> = 1\n}\n",
+        "fn main() {\n    let x: int<str> = 1\n}\n",
         &["`int` takes no type arguments"],
     );
     rejects(
-        &with_stack("s: Stack<int> = Stack(items=[])\ns.push<int>(1)"),
+        &with_stack("let s: Stack<int> = Stack(items=[])\ns.push<int>(1)"),
         &["the method `push` takes no type arguments"],
     );
 }
@@ -603,7 +603,7 @@ fn main() {
 #[test]
 fn none_is_not_a_type_argument() {
     rejects(
-        &with_stack("s: Stack<None> = Stack(items=[])"),
+        &with_stack("let s: Stack<None> = Stack(items=[])"),
         &["`None` cannot be a type argument, in `Stack<None>`"],
     );
     rejects(
@@ -655,7 +655,10 @@ fn generic_names_share_the_namespace() {
         "struct f<T> {\n    x: T\n}\n\nfn f(x: int) -> int {\n    return x\n}\n\nfn main() {}\n",
         &["the name `f` is defined multiple times"],
     );
-    rejects(&with_max("m = max"), &["`max` is a function, not a value"]);
+    rejects(
+        &with_max("let m = max"),
+        &["`max` is a function, not a value"],
+    );
     // A generic `max` shadows the builtin of the same name.
     let dump = ok(&with_max("print(max(\"a\", \"b\"))"));
     assert!(dump.contains("fn max<str>("), "{dump}");
@@ -664,18 +667,18 @@ fn generic_names_share_the_namespace() {
 #[test]
 fn members_of_an_instance() {
     rejects(
-        &with_stack("s: Stack<int> = Stack(items=[])\ns.nope()"),
+        &with_stack("let s: Stack<int> = Stack(items=[])\ns.nope()"),
         &["`Stack<int>` has no method `nope`"],
     );
     rejects(
-        &with_stack("s: Stack<int> = Stack(items=[])\nprint(s.size)"),
+        &with_stack("let s: Stack<int> = Stack(items=[])\nprint(s.size)"),
         &[
             "`Stack<int>` has no field `size`",
             "`size` is a method; call it",
         ],
     );
     rejects(
-        &with_stack("s: Stack<int> = Stack(items=[])\ns.push(\"a\")"),
+        &with_stack("let s: Stack<int> = Stack(items=[])\ns.push(\"a\")"),
         &["mismatched types: expected `int`, found `str`"],
     );
 }
@@ -683,19 +686,19 @@ fn members_of_an_instance() {
 #[test]
 fn constructor_mistakes() {
     rejects(
-        &with_stack("s = Stack([1])"),
+        &with_stack("let s = Stack([1])"),
         &["the constructor of `Stack` only takes keyword arguments"],
     );
     rejects(
-        &with_stack("s = Stack(items=[1], extra=2)"),
+        &with_stack("let s = Stack(items=[1], extra=2)"),
         &["`Stack` has no field `extra`"],
     );
     rejects(
-        &with_stack("s: Stack<int> = Stack()"),
+        &with_stack("let s: Stack<int> = Stack()"),
         &["missing field `items` in the constructor of `Stack<int>`"],
     );
     rejects(
-        &with_stack("s: Stack<float> = Stack(items=[1])"),
+        &with_stack("let s: Stack<float> = Stack(items=[1])"),
         &["mismatched types: expected `float`, found `int`"],
     );
 }

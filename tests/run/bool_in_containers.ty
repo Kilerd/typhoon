@@ -70,7 +70,7 @@ fn both(pair: tuple<bool, bool>) -> bool {
 
 fn main() {
     # a list<bool> literal: repr, len, positive and negative indexing
-    flags: list<bool> = [True, False, True]
+    let flags: list<bool> = [True, False, True]
     print(flags, len(flags))
     print(flags[0], flags[1], flags[-1], flags[-3])
 
@@ -87,7 +87,7 @@ fn main() {
     print(flags == [False, True, True, True], flags == [True, True, True, True])
 
     # iteration yields usable conditions, and `not` works on a reloaded element
-    trues = 0
+    let mut trues = 0
     for f in flags {
         if f {
             trues = trues + 1
@@ -97,7 +97,7 @@ fn main() {
     print(not flags[0], not flags[1])
 
     # bools computed from a comparison inside a function, then stored
-    computed: list<bool> = []
+    let computed: list<bool> = []
     for i in range(5) {
         computed.append(is_even(i))
     }
@@ -105,53 +105,53 @@ fn main() {
     print(computed[0], computed[4], len(computed))
 
     # an empty list<bool>, and bools nested one level deeper
-    none_yet: list<bool> = []
+    let none_yet: list<bool> = []
     print(none_yet, len(none_yet))
-    table: list<list<bool>> = [[True, False], [False, False, True]]
+    let table: list<list<bool>> = [[True, False], [False, False, True]]
     print(table, table[0][0], table[1][2])
-    row = table[1]
+    let row = table[1]
     print(row, len(row), not row[0])
 
     # bools in tuples: construction, indexing, unpacking, equality and repr
-    t = (True, "on", False, 7)
+    let t = (True, "on", False, 7)
     print(t, t[0], t[2], len(t))
-    a, b, c, d = t
+    let (a, b, c, d) = t
     print(a, b, c, d)
     print(t == (True, "on", False, 7), t == (False, "on", False, 7))
-    single = (True,)
+    let single = (True,)
     print(single, single[0])
     print(both((True, True)), both((True, False)))
 
     # a list of bool tuples: appended, indexed and compared
-    pairs: list<tuple<bool, bool>> = [(True, False), (True, True)]
+    let pairs: list<tuple<bool, bool>> = [(True, False), (True, True)]
     pairs.append((False, False))
     print(pairs, len(pairs))
-    chosen = pairs[1]
+    let chosen = pairs[1]
     print(chosen[0], chosen[1], both(chosen))
     print(pairs[-1] == (False, False))
 
     # bool fields on a struct: defaults, reads, a write, and one beside an int
-    first = Task(name="write", tries=2)
+    let first = Task(name="write", tries=2)
     print(first.name, first.tries, first.done, first.urgent)
     print(first.overdue())
     first.finish()
     print(first.done, first.overdue())
-    second = Task(name="ship", tries=0, done=True, urgent=False)
+    let second = Task(name="ship", tries=0, done=True, urgent=False)
     print(second.done, second.urgent, second.tries)
     print(first.done, first.urgent)
 
     # a bool field assigned from a comparison, then collected into a list
     second.urgent = second.tries < 3
     print(second.urgent, not second.urgent)
-    states: list<bool> = []
-    tasks: list<Task> = [first, second]
+    let states: list<bool> = []
+    let tasks: list<Task> = [first, second]
     for task in tasks {
         states.append(task.done)
     }
     print(states, states == [True, True])
 
     # struct fields that are themselves containers of bools
-    sheet = Sheet(title="week", marks=[True, False], flags=(False, True))
+    let sheet = Sheet(title="week", marks=[True, False], flags=(False, True))
     sheet.marks.append(True)
     print(sheet.title, sheet.marks, len(sheet.marks))
     print(sheet.flags, sheet.flags[0], sheet.flags[1])

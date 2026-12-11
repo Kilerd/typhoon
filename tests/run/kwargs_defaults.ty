@@ -47,8 +47,8 @@
 # expect: only
 # expect: 506
 
-BASE: int = 10
-UNIT: str = "kg"
+const BASE: int = 10
+const UNIT: str = "kg"
 
 fn one(a: int = 3) -> int {
     return a
@@ -121,19 +121,19 @@ fn main() {
     # Argument evaluation order is the order the arguments are written at the
     # call site, even when keywords reorder them relative to the parameters.
     print("call 1")
-    r1 = two(mark("a", 1), mark("b", 2))
+    let r1 = two(mark("a", 1), mark("b", 2))
     print(r1)
 
     print("call 2")
-    r2 = two(b=mark("b", 2), a=mark("a", 1))
+    let r2 = two(b=mark("b", 2), a=mark("a", 1))
     print(r2)
 
     print("call 3")
-    r3 = four(mark("pos-a", 1), d=mark_str("kw-d", "x"), c=0.25, b=mark("kw-b", 2))
+    let r3 = four(mark("pos-a", 1), d=mark_str("kw-d", "x"), c=0.25, b=mark("kw-b", 2))
     print(r3)
 
     print("call 4")
-    r4 = three(c=mark_bool("c-first", False), b=mark_str("b-second", "*"), a=mark("a-last", 6))
+    let r4 = three(c=mark_bool("c-first", False), b=mark_str("b-second", "*"), a=mark("a-last", 6))
     print(r4)
 
     # A default still applies when the other argument has a side effect.

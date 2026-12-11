@@ -4,6 +4,6 @@
 # error: cannot infer the element type of an empty list
 
 fn main() {
-    xs = []
+    let xs = []
     print(len(xs))
 }

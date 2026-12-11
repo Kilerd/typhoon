@@ -43,7 +43,7 @@ fn max<T>(a: T, b: T) -> T {
 }
 
 fn total<T>(xs: list<T>, zero: T) -> T {
-    s = zero
+    let mut s = zero
     for x in xs {
         s = s + x
     }
@@ -51,8 +51,8 @@ fn total<T>(xs: list<T>, zero: T) -> T {
 }
 
 fn main() {
-    p = Point(x=1, y=5)
-    q = Point(x=2, y=0)
+    let p = Point(x=1, y=5)
+    let q = Point(x=2, y=0)
     print(max<Point>(p, q), max(3, 7), max("a", "b"))
     print(min(p, q), max(p, q))
     print(min(q, p), max(q, p), min((1, "z"), (2, "a")), min(True, False))

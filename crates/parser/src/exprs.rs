@@ -651,6 +651,17 @@ impl<'a> Parser<'a> {
             match self.kind() {
                 TokenKind::For => {
                     self.bump();
+                    if self.at(&TokenKind::Mut) {
+                        // RFC-0003 §4.1: comprehension variables are always
+                        // immutable.
+                        let span = self.span();
+                        self.report(
+                            Diagnostic::error("a comprehension variable cannot be `mut`")
+                                .with_label(span, "remove this `mut`")
+                                .with_note("comprehension variables are always immutable"),
+                        );
+                        self.bump();
+                    }
                     let Some(var) = self.expect_ident("a comprehension variable name") else {
                         break;
                     };

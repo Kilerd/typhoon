@@ -15,6 +15,9 @@ fn every_keyword_is_its_own_token() {
         ("fn", K::Fn),
         ("struct", K::Struct),
         ("impl", K::Impl),
+        ("let", K::Let),
+        ("mut", K::Mut),
+        ("const", K::Const),
         ("if", K::If),
         ("elif", K::Elif),
         ("else", K::Else),
@@ -67,7 +70,8 @@ fn class_and_def_are_identifiers() {
 #[test]
 fn keywords_only_match_whole_words() {
     for text in [
-        "fnord", "iffy", "structs", "impls", "_fn", "None2", "istrue", "As",
+        "fnord", "iffy", "structs", "impls", "_fn", "None2", "istrue", "As", "letter", "mutable",
+        "constant", "Let",
     ] {
         assert_eq!(
             content_kinds(text),

@@ -1,0 +1,12 @@
+# An immutable `let` declared outside a loop cannot be initialized inside it,
+# where the assignment may run more than once (RFC-0003 §4.4 #3).
+# milestone: M1
+# error: cannot initialize outer immutable variable `x` inside a loop
+# error: declare `let mut x` before the loop or initialize `x` outside the loop
+
+fn main() {
+    let x: int
+    for i in range(3) {
+        x = i
+    }
+}

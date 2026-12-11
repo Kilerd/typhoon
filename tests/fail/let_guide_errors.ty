@@ -1,0 +1,60 @@
+# Every assignment the RFC-0003 guide (§3.1–§3.7) marks as an error, each
+# reported once.
+# milestone: M2
+# errors: 10
+# error: cannot assign twice to immutable variable `base`
+# error: cannot assign to undeclared variable `count`
+# error: cannot assign twice to immutable variable `acc`
+# error: cannot assign twice to immutable variable `origin`
+# error: cannot assign twice to immutable variable `pair`
+# error: cannot assign through an index into `tuple<int, str>`
+# error: cannot assign through an index into `str`
+# error: cannot assign twice to immutable variable `p`
+# error: cannot assign twice to immutable variable `xs`
+# error: cannot assign to immutable parameter `price`
+
+@derive(Repr)
+struct Point {
+    x: float
+    y: float
+}
+
+fn choose_origin(centered: bool) -> Point {
+    let origin: Point
+    if centered {
+        origin = Point(x=0.0, y=0.0)
+    } else {
+        origin = Point(x=1.0, y=1.0)
+    }
+    origin = Point(x=2.0, y=2.0)
+    return origin
+}
+
+fn with_tax(price: float) -> float {
+    price = 0.0
+    return price * 1.1
+}
+
+fn main() {
+    let base = 10
+    base = 20
+    count = 1
+
+    let mut acc = 1
+    acc = acc + 2
+    let acc = acc
+    acc = 4
+
+    let pair = (1, "ok")
+    let name = "typhoon"
+    pair = (2, "no")
+    pair[0] = 2
+    name[0] = "T"
+
+    let p = Point(x=1.0, y=2.0)
+    p = Point(x=0.0, y=0.0)
+    let xs = [1, 2]
+    xs = [9]
+
+    print(base, count, acc, pair, name, p, xs, choose_origin(True), with_tax(1.0))
+}

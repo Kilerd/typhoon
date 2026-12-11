@@ -13,7 +13,7 @@ use crate::hir::{
 /// ```
 /// use typhoon_diag::{Diagnostics, SourceMap};
 ///
-/// let src = "fn main() {\n    x = 1\n}\n";
+/// let src = "fn main() {\n    let x = 1\n}\n";
 /// let mut sources = SourceMap::new();
 /// let file = sources.add("main.ty", src);
 /// let mut diags = Diagnostics::new();
@@ -35,7 +35,7 @@ fn dump_function(out: &mut String, program: &Program, func: &Function) {
         .iter()
         .map(|id| {
             let local = &func.locals[id.index()];
-            format!("{}: {}", local.name, program.types.name(local.ty))
+            format!("{}: {}", func.slot_name(*id), program.types.name(local.ty))
         })
         .collect();
     let _ = writeln!(
@@ -45,13 +45,9 @@ fn dump_function(out: &mut String, program: &Program, func: &Function) {
         params.join(", "),
         program.types.name(func.ret)
     );
-    for local in func.locals.iter().filter(|l| !l.is_param) {
-        let _ = writeln!(
-            out,
-            "  local {}: {}",
-            local.name,
-            program.types.name(local.ty)
-        );
+    let names = func.slot_names();
+    for (local, name) in func.locals.iter().zip(&names).filter(|(l, _)| !l.is_param) {
+        let _ = writeln!(out, "  local {name}: {}", program.types.name(local.ty));
     }
     dump_block(out, program, func, &func.body, 1);
 }
@@ -69,7 +65,7 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             let _ = writeln!(
                 out,
                 "{pad}{} = {}",
-                func.locals[local.index()].name,
+                func.slot_name(*local),
                 dump_expr(program, func, value)
             );
         }
@@ -98,7 +94,7 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             let _ = writeln!(
                 out,
                 "{pad}for {} in range({}, {}, {}):",
-                func.locals[var.index()].name,
+                func.slot_name(*var),
                 dump_expr(program, func, start),
                 dump_expr(program, func, stop),
                 dump_expr(program, func, step)
@@ -118,7 +114,7 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             let _ = writeln!(
                 out,
                 "{pad}for {} in {what} {}:",
-                func.locals[var.index()].name,
+                func.slot_name(*var),
                 dump_expr(program, func, iter)
             );
             dump_block(out, program, func, body, depth + 1);
@@ -182,7 +178,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::Bool(v) => if *v { "True" } else { "False" }.to_string(),
         ExprKind::Str(v) => format!("{v:?}"),
         ExprKind::Unit => "None".to_string(),
-        ExprKind::Local(id) => func.locals[id.index()].name.clone(),
+        ExprKind::Local(id) => func.slot_name(*id),
         ExprKind::IntNeg(v) => format!("-{}", e(v)),
         ExprKind::IntNot(v) => format!("~{}", e(v)),
         ExprKind::FloatNeg(v) => format!("-{}", e(v)),

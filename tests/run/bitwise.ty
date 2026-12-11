@@ -29,8 +29,8 @@
 # expect: 3
 # expect: 8 6
 
-MASK: int = 255
-MINI: int = -9223372036854775807 - 1
+const MASK: int = 255
+const MINI: int = -9223372036854775807 - 1
 
 fn shl(a: int, n: int) -> int {
     return a << n
@@ -64,13 +64,13 @@ fn main() {
     print(3 << 62)
 
     # a shift amount held in a variable
-    n = 5
+    let n = 5
     print(shl(1, n), shr(-1024, n))
     print(shl(-3, n), shr(MINI, n))
 
     # Go's rule: a shift amount of 64 or more gives 0, or the sign for `>>`
-    wide = 64
-    huge = 100
+    let wide = 64
+    let huge = 100
     print(shl(1, wide), shl(1, huge))
     print(shr(1024, wide), shr(-1024, wide), shr(-1024, huge))
 

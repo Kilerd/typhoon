@@ -19,11 +19,11 @@ struct Box<T> {
 }
 
 fn main() {
-    a = Box(item=Q(x=1))
+    let a = Box(item=Q(x=1))
     print(hash(a))
     print(repr(a), str(a), f"{a}", [a])
     print(a == a, a < a, a <= a, a > a, [a] == [a])
     print(sorted([a]), min(a, a), max(a, a), a in [a])
-    s = {a}
+    let s = {a}
     print(sorted([(a, 1)]), len(s))
 }

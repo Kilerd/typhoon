@@ -33,12 +33,12 @@ fn make_box<T>() -> Box<T> {
 }
 
 fn main() {
-    a: list<int> | None = empty_list()
-    s: set<str> | None = empty_set()
-    d: dict<str, int> | None = empty_dict()
-    t: tuple<int, str> | None = pair(0, "")
+    let a: list<int> | None = empty_list()
+    let s: set<str> | None = empty_set()
+    let d: dict<str, int> | None = empty_dict()
+    let t: tuple<int, str> | None = pair(0, "")
     print(a, s, d, t)
-    b: Box<int> | None = make_box()
+    let b: Box<int> | None = make_box()
     if b is not None {
         print(len(b.items))
     }

@@ -1,0 +1,26 @@
+# RFC-0003 §3.3: an annotated `let` may omit its value and get it on every
+# path through an `if`, exactly once.
+# milestone: M2
+# expect: Point(x=0.0, y=0.0)
+# expect: Point(x=1.0, y=1.0)
+
+@derive(Repr)
+struct Point {
+    x: float
+    y: float
+}
+
+fn choose_origin(centered: bool) -> Point {
+    let origin: Point               # immutable, initialized once on every path
+    if centered {
+        origin = Point(x=0.0, y=0.0)
+    } else {
+        origin = Point(x=1.0, y=1.0)
+    }
+    return origin
+}
+
+fn main() {
+    print(choose_origin(True))
+    print(choose_origin(False))
+}

@@ -25,7 +25,7 @@
 # expect: {"k": 3, "j": 2} 2
 
 fn main() {
-    d: dict<str, int> = {"one": 1, "two": 2, "three": 3}
+    let d: dict<str, int> = {"one": 1, "two": 2, "three": 3}
     print(d)
     print(len(d), d["two"])
     print("one" in d, "zero" in d)
@@ -51,31 +51,31 @@ fn main() {
     print(d)
     print("one" not in d)
 
-    squares: dict<int, float> = {}
+    let squares: dict<int, float> = {}
     for i in range(5) {
         squares[i * i] = float(i) / 2.0
     }
     print(squares)
     print(sorted(squares))
 
-    grid: dict<tuple<int, int>, str> = {(0, 0): "origin"}
+    let grid: dict<tuple<int, int>, str> = {(0, 0): "origin"}
     grid[(1, 2)] = "a"
     grid[(2, 1)] = "b"
     print(grid[(1, 2)], grid[(2, 1)], (0, 0) in grid, (3, 3) in grid)
     print(grid)
 
-    groups: dict<bool, list<int>> = {True: [], False: []}
+    let groups: dict<bool, list<int>> = {True: [], False: []}
     for n in range(7) {
         groups[n % 2 == 0].append(n)
     }
     print(groups)
 
-    nested: dict<str, dict<str, int>> = {}
+    let nested: dict<str, dict<str, int>> = {}
     nested["a"] = {"x": 1}
     nested["a"]["y"] = 2
     print(nested)
 
     # a repeated key in a literal keeps its first position and its last value
-    dup = {"k": 1, "j": 2, "k": 3}
+    let dup = {"k": 1, "j": 2, "k": 3}
     print(dup, len(dup))
 }

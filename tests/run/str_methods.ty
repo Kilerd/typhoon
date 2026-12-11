@@ -42,7 +42,7 @@ fn shout(text: str) -> str {
 
 fn main() {
     # len counts code points, not bytes.
-    s = "Hello, 世界"
+    let s = "Hello, 世界"
     print(len(s))
 
     # upper / lower only map ASCII letters; other characters pass through.
@@ -89,7 +89,7 @@ fn main() {
     # Chaining several methods, including across a function boundary.
     print("  MiXeD-case  ".strip().lower().replace("-", " "))
     print(shout("  quiet  "))
-    dashed = "a,b,c".replace(",", "-")
-    cells: list<str> = dashed.split("-")
+    let dashed = "a,b,c".replace(",", "-")
+    let cells: list<str> = dashed.split("-")
     print(cells[1], "a,b,c".find(","))
 }

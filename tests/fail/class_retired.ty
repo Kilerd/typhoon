@@ -10,6 +10,6 @@ class Point {
 }
 
 fn main() {
-    class = 1
+    let class = 1
     print(class)
 }

@@ -44,16 +44,16 @@ fn haystack() -> list<P> {
 }
 
 fn main() {
-    a = P(v=1)
-    b = P(v=2)
-    d: dict<str, P> = {"a": a}
+    let a = P(v=1)
+    let b = P(v=2)
+    let d: dict<str, P> = {"a": a}
     print([a, b], (a, "one"), d)
-    empty: list<P> = []
-    maybes: list<P | None> = [a, None]
+    let empty: list<P> = []
+    let maybes: list<P | None> = [a, None]
     print([[a], empty], maybes)
     print(f"{a} | {b} | {str(a)} | {repr(repr(a))}")
-    n: P | None = None
-    m: P | None = b
+    let n: P | None = None
+    let m: P | None = b
     print(n, m, "|", f"m={n}", f"m={m}", "|", "str: " + str(m))
     print(m == b, n == m, n is None, m != a)
     print([a, b] == [P(v=1), P(v=2)], [a] == [b], (a, 1) == (P(v=1), 1), P(v=1) in [b])

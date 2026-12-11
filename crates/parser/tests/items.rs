@@ -227,7 +227,7 @@ fn derive_list_may_span_lines() {
 
 #[test]
 fn constant_declaration() {
-    let module = module("PI: float = 3.14159\n");
+    let module = module("const PI: float = 3.14159\n");
     assert_eq!(module.items.len(), 1);
     match &module.items[0] {
         Item::Const(decl) => {
@@ -241,7 +241,7 @@ fn constant_declaration() {
 #[test]
 fn several_items_in_one_file() {
     let module = module(
-        "PI: float = 3.0\n\nstruct Point {\n    x: float\n}\n\nimpl Point {}\n\nfn area(r: float) -> float {\n    return PI * r\n}\n\nfn main() {\n    print(area(2.0))\n}\n",
+        "const PI: float = 3.0\n\nstruct Point {\n    x: float\n}\n\nimpl Point {}\n\nfn area(r: float) -> float {\n    return PI * r\n}\n\nfn main() {\n    print(area(2.0))\n}\n",
     );
     assert_eq!(module.items.len(), 5);
     assert!(matches!(module.items[0], Item::Const(_)));
@@ -318,7 +318,7 @@ fn a_method_may_have_defaults_and_generics() {
 
 #[test]
 fn constant_of_a_generic_type() {
-    let module = module("EMPTY: list<int> = []\n");
+    let module = module("const EMPTY: list<int> = []\n");
     match &module.items[0] {
         Item::Const(decl) => assert_eq!(stype(&decl.ty), "list<int>"),
         other => panic!("{other:?}"),
@@ -334,7 +334,8 @@ fn several_functions_in_a_row_without_blank_lines() {
 #[test]
 fn class_stays_an_ordinary_name() {
     // RFC-0001 unreserves `class`: only `class Name` is a retired declaration.
-    let module = module("class: int = 1\n\nfn main() {\n    class = 2\n    print(class)\n}\n");
+    let module =
+        module("const class: int = 1\n\nfn main() {\n    let class = 2\n    print(class)\n}\n");
     assert_eq!(module.items.len(), 2);
     assert_eq!(module.items[0].name().name, "class");
 }

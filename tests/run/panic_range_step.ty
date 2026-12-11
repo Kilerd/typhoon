@@ -7,7 +7,7 @@
 # exit: 101
 # stderr: panic: range() step must not be zero
 
-LIMIT: int = 5
+const LIMIT: int = 5
 
 fn zero_step(n: int) -> int {
     # Not a constant expression, so the compiler cannot fold the step away.
@@ -16,7 +16,7 @@ fn zero_step(n: int) -> int {
 
 fn main() {
     print("scanning levels")
-    step = zero_step(3)
+    let step = zero_step(3)
     print(f"limit={LIMIT} step is computed at runtime")
     for i in range(0, LIMIT, step) {
         print(i)
