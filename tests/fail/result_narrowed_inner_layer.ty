@@ -1,0 +1,20 @@
+# Narrowing is one layer deep (RFC-0004 4.3 #3): a `None` test on a local
+# narrowed to its `Ok` payload re-tests the declared `Result`, so the inner
+# `T | None` is reached through a new local.
+# milestone: M3
+# errors: 1
+# error: `Result<int | None, str>` can never be `None`
+# error: bind it to a new local first (`let inner = r`)
+
+fn f(r: Result<int | None, str>) -> int {
+    if r is Ok {
+        if r is None {
+            return 0
+        }
+    }
+    return 1
+}
+
+fn main() {
+    print(f(Ok(None)))
+}

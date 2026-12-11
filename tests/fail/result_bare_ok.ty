@@ -1,0 +1,10 @@
+# A bare `Ok` / `Err` outside a variant test is an error (RFC-0004 4.1 #4).
+# milestone: M3
+# errors: 1
+# error: expected `(` after `Ok`
+# error: help: to test a result, write `r is Ok`
+
+fn main() {
+    let r: Result<int, str> = Ok
+    print(r)
+}

@@ -1,0 +1,61 @@
+# A `Result` holds a pointer whenever one of its payloads does, so a
+# `list<Result<int, str>>` buffer, a struct field and a dict value holding one
+# must all be scanned by the collector (RFC-0004 4.2 #6, DESIGN 5.1): the
+# strings stored in them survive the collections that the garbage allocated
+# in between triggers.
+# milestone: M3
+# expect: 100000 50000 50000
+# expect: Err("bad-99999") Ok(99998)
+# expect: True
+# expect: Ok("ok-7") Err(7)
+# expect: Holder(last=Err("bad-99999")) Err("bad-1")
+
+@derive(Repr)
+struct Holder {
+    last: Result<int, str>
+}
+
+fn classify(i: int) -> Result<int, str> {
+    if i % 2 == 1 {
+        return Err(f"bad-{i}")
+    }
+    return Ok(i)
+}
+
+fn main() {
+    let mut results: list<Result<int, str>> = []
+    let mut flipped: list<Result<str, int>> = []
+    let holder = Holder(last=Ok(0))
+    let mut by_key: dict<str, Result<int, str>> = {}
+    let mut junk = ""
+    for i in range(100000) {
+        results.append(classify(i))
+        if i < 10 {
+            let text: Result<str, int> = Ok(f"ok-{i}")
+            let code: Result<str, int> = Err(i)
+            flipped.append(text)
+            flipped.append(code)
+            by_key[f"k{i}"] = classify(i)
+        }
+        holder.last = classify(i)
+        junk = f"{i}-{i}-{i}"
+    }
+    let mut oks = 0
+    let mut errs = 0
+    let mut intact = True
+    for i in range(len(results)) {
+        let r = results[i]
+        if r is Ok {
+            oks = oks + 1
+            intact = intact and r == i
+        } else {
+            errs = errs + 1
+            intact = intact and r == f"bad-{i}"
+        }
+    }
+    print(len(results), oks, errs)
+    print(results[99999], results[99998])
+    print(intact and len(junk) > 0)
+    print(flipped[14], flipped[15])
+    print(holder, by_key["k1"])
+}

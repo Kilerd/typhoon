@@ -1,0 +1,27 @@
+# Results are first-class values (RFC-0004 3.5): they live in lists, tuples
+# and fields, compare with `==`, print as `Ok(...)` / `Err(...)` (also in an
+# f-string hole), and a `for` or comprehension variable narrows by variant.
+# milestone: M3
+# expect: [Ok(1), Err("invalid digit"), Ok(3)]
+# expect: True True False
+# expect: [1, 3] ["invalid digit"] 4 first=Ok(1)
+# expect: [("a", Ok(1)), ("b", Err("bad"))]
+
+fn main() {
+    let results = [int.parse(s) for s in ["1", "two", "3"]]
+    print(results)
+    print(results[0] == Ok(1), results[1] == Err("invalid digit"), results[2] != Ok(3))
+
+    let oks = [r for r in results if r is Ok]
+    let errs = [r for r in results if r is Err]
+    let mut total = 0
+    for r in results {
+        if r is Ok {
+            total = total + r
+        }
+    }
+    print(oks, errs, total, f"first={results[0]}")
+
+    let pairs: list<tuple<str, Result<int, str>>> = [("a", Ok(1)), ("b", Err("bad"))]
+    print(pairs)
+}

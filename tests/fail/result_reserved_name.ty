@@ -1,0 +1,22 @@
+# The name `Result` is reserved for the builtin type (RFC-0004 4.2 #1): a
+# struct, a type parameter, a parameter or a local cannot take it.
+# milestone: M3
+# errors: 4
+# error: the name `Result` is reserved for the builtin type
+
+struct Result {
+    x: int
+}
+
+fn id<Result>(x: Result) -> Result {
+    return x
+}
+
+fn f(Result: int) -> int {
+    return 1
+}
+
+fn main() {
+    let Result = 2
+    print(f(1))
+}

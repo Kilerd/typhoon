@@ -1,0 +1,45 @@
+# Discarding a `Result` in an expression statement is an error (RFC-0004
+# 4.5 #2): a call, a method call, a `?` whose payload is itself a `Result`,
+# and `xs.pop()` on a `list<Result<T, E>>`.
+# milestone: M3
+# errors: 4
+# error: unused `Result` value
+# error: this `Result<int, str>` may hold an error that would be silently dropped
+# error: this `Result<int, WithdrawError>` may hold an error that would be silently dropped
+# error: help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect("...")`, or discard it deliberately with `let _ = ...`
+
+struct WithdrawError {
+    needed: int
+}
+
+struct Account {
+    balance: int
+}
+
+impl Account {
+    fn withdraw(self, amount: int) -> Result<int, WithdrawError> {
+        if amount > self.balance {
+            return Err(WithdrawError(needed=amount))
+        }
+        self.balance = self.balance - amount
+        return Ok(self.balance)
+    }
+}
+
+fn nested() -> Result<Result<int, str>, str> {
+    return Ok(Ok(1))
+}
+
+fn run() -> Result<None, str> {
+    nested()?
+    return Ok(None)
+}
+
+fn main() {
+    let acct = Account(balance=10)
+    acct.withdraw(5)
+    int.parse("1")
+    let xs: list<Result<int, str>> = [Ok(1)]
+    xs.pop()
+    let _ = run()
+}

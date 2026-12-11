@@ -1,0 +1,11 @@
+# `r is Ok(1)` is an ordinary `is` comparison, which never compares payloads
+# (RFC-0004 4.1 #4).
+# milestone: M3
+# errors: 1
+# error: `is` cannot compare a value with `Ok(...)`
+# error: test the variant with `r is Ok`
+
+fn main() {
+    let r: Result<int, str> = Ok(1)
+    print(r is Ok(1))
+}

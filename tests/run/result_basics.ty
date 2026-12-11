@@ -1,0 +1,34 @@
+# `Result<T, E>`, `Ok`, `Err` and a domain error type (RFC-0004 3.1): a
+# fallible function returns `Ok(value)` or `Err(error)`, `int.parse` and
+# `float.parse` return `Result<int, str>` / `Result<float, str>`, and an
+# annotation supplies the other side of a bare `Err(...)`.
+# milestone: M3
+# expect: Ok(8080) Ok(-17) Ok(5)
+# expect: Err("empty string") Err("invalid digit") Err("out of range")
+# expect: Ok(2.5) Ok(1000.0) Err("invalid float literal")
+# expect: Ok(443)
+# expect: Err(ParseError(line=2, msg="port out of range"))
+# expect: Err("no value")
+
+@derive(Repr)
+struct ParseError {
+    line: int
+    msg: str
+}
+
+fn check_port(n: int, line: int) -> Result<int, ParseError> {
+    if n < 1 or n > 65535 {
+        return Err(ParseError(line=line, msg="port out of range"))
+    }
+    return Ok(n)
+}
+
+fn main() {
+    print(int.parse("8080"), int.parse("-17"), int.parse("+5"))
+    print(int.parse(""), int.parse(" 1"), int.parse("99999999999999999999"))
+    print(float.parse("2.5"), float.parse("1e3"), float.parse("abc"))
+    print(check_port(443, 1))
+    print(check_port(70000, 2))
+    let fallback: Result<int, str> = Err("no value")
+    print(fallback)
+}

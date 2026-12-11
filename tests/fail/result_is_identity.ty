@@ -1,0 +1,11 @@
+# `is` between two `Result` values is rejected: a value type has no identity
+# (RFC-0004 4.2 #5).
+# milestone: M3
+# errors: 1
+# error: `is`
+
+fn main() {
+    let a: Result<int, str> = Ok(1)
+    let b: Result<int, str> = Ok(1)
+    print(a is b)
+}

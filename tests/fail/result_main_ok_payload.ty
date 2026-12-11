@@ -1,0 +1,8 @@
+# `main` may return nothing or exactly `Result<None, E>` (RFC-0004 4.4 #6).
+# milestone: M3
+# errors: 1
+# error: `main` must return nothing or `Result<None, E>`
+
+fn main() -> Result<int, str> {
+    return Ok(0)
+}

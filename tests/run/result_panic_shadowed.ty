@@ -1,0 +1,14 @@
+# A user function named `panic` shadows the builtin (RFC-0004 4.6 #2) and is
+# then an ordinary, non-diverging function.
+# milestone: M3
+# expect: logged: disk almost full
+# expect: still running
+
+fn panic(msg: str) {
+    print("logged:", msg)
+}
+
+fn main() {
+    panic("disk almost full")
+    print("still running")
+}

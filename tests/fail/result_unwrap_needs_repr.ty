@@ -1,0 +1,22 @@
+# The panic message of `unwrap`, `expect` and `unwrap_err` shows the other
+# payload, which therefore needs `Repr` (RFC-0004 4.6 #1).
+# milestone: M3
+# errors: 3
+# error: `unwrap` needs `ConfigError` to implement `Repr`
+# error: help: add `@derive(Repr)`, or test the variant with `is Err`
+# error: `expect` needs `ConfigError` to implement `Repr`
+# error: `unwrap_err` needs `Token` to implement `Repr`
+
+struct ConfigError {
+    key: str
+}
+
+struct Token {
+    text: str
+}
+
+fn main() {
+    let r: Result<int, ConfigError> = Ok(1)
+    let t: Result<Token, int> = Err(1)
+    print(r.unwrap(), r.expect("loaded"), t.unwrap_err())
+}

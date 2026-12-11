@@ -1,0 +1,37 @@
+# `?` on `T | None` (RFC-0004 3.4): in a function returning `U | None` it
+# unwraps the value or returns `None`; a `Result` is converted explicitly.
+# milestone: M3
+# expect: 8080 None None
+# expect: 80 None
+# expect: 3 None
+# expect: True None
+
+fn port_of(aliases: dict<str, str>, ports: dict<str, int>, name: str) -> int | None {
+    let host = aliases.get(name)?
+    let port = ports.get(host)?
+    return port
+}
+
+fn parse_port(raw: str) -> int | None {
+    let r = int.parse(raw)
+    if r is Err { return None }
+    return r
+}
+
+fn first_len(words: list<str | None>) -> int | None {
+    return len(words[0]?)
+}
+
+fn flag(b: bool | None) -> bool | None {
+    let value = b?
+    return value
+}
+
+fn main() {
+    let aliases = {"web": "web-1", "db": "db-1"}
+    let ports = {"web-1": 8080}
+    print(port_of(aliases, ports, "web"), port_of(aliases, ports, "db"), port_of(aliases, ports, "cache"))
+    print(parse_port("80"), parse_port("eighty"))
+    print(first_len(["abc", None]), first_len([None, "x"]))
+    print(flag(True), flag(None))
+}

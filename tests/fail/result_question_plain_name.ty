@@ -1,0 +1,14 @@
+# `x?` on a plain name is not a call, so it cannot stand alone as a statement
+# (RFC-0004 4.5 #1).
+# milestone: M3
+# errors: 1
+# error: value is not used
+
+fn f(r: Result<int, str>) -> Result<None, str> {
+    r?
+    return Ok(None)
+}
+
+fn main() {
+    let _ = f(Ok(1))
+}

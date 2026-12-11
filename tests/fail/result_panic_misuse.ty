@@ -1,0 +1,12 @@
+# `panic(msg)` is a statement taking one `str` message (RFC-0004 4.6 #2).
+# milestone: M3
+# errors: 3
+# error: `panic(...)` can only be used as a statement
+# error: `panic` takes exactly one argument, the message
+# error: mismatched types
+
+fn main() {
+    let x = panic("no value")
+    panic()
+    panic(5)
+}

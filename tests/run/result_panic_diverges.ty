@@ -1,0 +1,27 @@
+# `panic(msg)` diverges (RFC-0004 4.6 #2): a function may end with it instead
+# of a `return`, a branch ending in it does not join, and code after it in
+# the same block never runs.
+# milestone: M3
+# expect: 3 Ok(2)
+# exit: 101
+# stderr: panic: non-positive
+
+fn pick(n: int) -> int {
+    if n > 0 {
+        return n
+    }
+    panic("non-positive")
+}
+
+fn dead(n: int) -> Result<int, str> {
+    if n == 0 {
+        panic("zero")
+        print("never")
+    }
+    return Ok(n)
+}
+
+fn main() {
+    print(pick(3), dead(2))
+    print(pick(-1))
+}

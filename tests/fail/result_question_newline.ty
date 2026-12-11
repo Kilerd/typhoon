@@ -1,0 +1,17 @@
+# `?` must follow its operand on the same line, even inside brackets where
+# newlines are otherwise skipped (RFC-0004 4.1 #4).
+# milestone: M3
+# errors: 1
+# error: a `?` must be on the same line as the expression it applies to
+
+fn f() -> Result<int, str> {
+    let xs = [
+        int.parse("1")
+        ?
+    ]
+    return Ok(xs[0])
+}
+
+fn main() {
+    print(f())
+}

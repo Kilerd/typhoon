@@ -1,0 +1,10 @@
+# `?` in a `main` that returns nothing has nowhere to go (RFC-0004 4.4 #3).
+# milestone: M3
+# errors: 1
+# error: `?` cannot be used in a `main` that returns nothing
+# error: help: declare `fn main() -> Result<None, E>`, or handle the error with `is Err`, `unwrap_or`, or `expect`
+
+fn main() {
+    let n = int.parse("1")?
+    print(n)
+}

@@ -1,0 +1,14 @@
+# In a checked generic, `==` on `Result<T, E>` needs `T: Eq` and `E: Eq`
+# (RFC-0004 4.2 #6).
+# milestone: M3
+# errors: 1
+# error: Eq
+
+fn same<T: Repr, E: Eq>(a: Result<T, E>, b: Result<T, E>) -> bool {
+    return a == b
+}
+
+fn main() {
+    let x: Result<int, str> = Ok(1)
+    print(same(x, x))
+}

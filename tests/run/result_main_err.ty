@@ -1,0 +1,15 @@
+# `main` returning `Result<None, E>` (RFC-0004 3.7): `?` reaches the top
+# level, and an `Err` prints `error: <repr(e)>` on stderr with exit code 1,
+# after everything printed so far.
+# milestone: M3
+# expect: base 8000
+# exit: 1
+# stderr: error: "invalid digit"
+
+fn main() -> Result<None, str> {
+    let base = int.parse("8000")?
+    print("base", base)
+    let offset = int.parse("80x")?
+    print("never printed", base + offset)
+    return Ok(None)
+}

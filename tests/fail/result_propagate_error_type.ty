@@ -1,0 +1,19 @@
+# `?` never converts error types (RFC-0004 4.4 #1).
+# milestone: M3
+# errors: 1
+# error: `?` cannot convert the error type `str` into `ConfigError`
+# error: help: convert explicitly: `if r is Err { return Err(ConfigError(...)) }`
+# error: the function returns `Result<int, ConfigError>`
+
+struct ConfigError {
+    msg: str
+}
+
+fn field(raw: str) -> Result<int, ConfigError> {
+    let n = int.parse(raw)?
+    return Ok(n)
+}
+
+fn main() {
+    let _ = field("1")
+}

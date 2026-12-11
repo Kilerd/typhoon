@@ -1,0 +1,22 @@
+# `r.expect(msg)` on an `Err` panics with `<msg>: <repr(e)>` (RFC-0004
+# 4.6 #1), after flushing what was printed before.
+# milestone: M3
+# expect: before
+# exit: 101
+# stderr: panic: config must load: LoadError(path="app.toml", line=3)
+
+@derive(Repr)
+struct LoadError {
+    path: str
+    line: int
+}
+
+fn load() -> Result<int, LoadError> {
+    return Err(LoadError(path="app.toml", line=3))
+}
+
+fn main() {
+    print("before")
+    let n = load().expect("config must load")
+    print("never printed", n)
+}

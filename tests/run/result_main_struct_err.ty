@@ -1,0 +1,20 @@
+# The `error:` line of a `main` returning `Err(e)` is `repr(e)`: a struct
+# error renders through its derived `Repr` (RFC-0004 4.4 #6).
+# milestone: M3
+# exit: 1
+# stderr: error: AppError(code=7, reason="disk full")
+
+@derive(Repr)
+struct AppError {
+    code: int
+    reason: str
+}
+
+fn save() -> Result<None, AppError> {
+    return Err(AppError(code=7, reason="disk full"))
+}
+
+fn main() -> Result<None, AppError> {
+    save()?
+    return Ok(None)
+}

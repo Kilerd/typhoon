@@ -1,0 +1,25 @@
+# `return r.unwrap()` in a function returning `None` evaluates its operand
+# (RFC-0004 4.2 #4), so an `Err` panics there; a unit payload in a panic
+# message renders as `None`.
+# milestone: M3
+# expect: first
+# exit: 101
+# stderr: panic: called unwrap() on an Err value: "boom"
+
+fn step(fail: bool) -> Result<None, str> {
+    if fail {
+        return Err("boom")
+    }
+    return Ok(None)
+}
+
+fn require(r: Result<None, str>) {
+    return r.unwrap()
+}
+
+fn main() {
+    require(step(False))
+    print("first")
+    require(step(True))
+    print("never printed")
+}
