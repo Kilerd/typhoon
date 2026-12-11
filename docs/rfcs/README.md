@@ -10,3 +10,4 @@ Major language changes—syntax, type system and semantics, data model, error ha
 | [0002](0002-brace-delimited-blocks.md) | Brace-Delimited Blocks | Accepted | [#54](https://github.com/Kilerd/typhoon/pull/54) |
 | [0003](0003-explicit-variable-bindings.md) | Explicit Variable Bindings (`let` and `let mut`) | Accepted | [#57](https://github.com/Kilerd/typhoon/pull/57) |
 | 0004 | Error Handling | Draft | TBD |
+| [0005](0005-modules-and-imports.md) | Modules and Imports | Draft | TBD |
