@@ -412,39 +412,8 @@ impl<'a> Checker<'a> {
         }
         self.display_from(decl.name.span);
         let key = self.decl_key(&decl.name);
-        let (qualified, symbol) = match class {
-            Some(class) => {
-                // `lower_structs` reported every repeated name already.
-                if self.methods.contains_key(&(class, decl.name.name.clone())) {
-                    let class_name = self.types.class(class).name.clone();
-                    self.error(
-                        Diagnostic::error(format!(
-                            "the method `{}` is declared twice on `{class_name}`",
-                            decl.name.as_str()
-                        ))
-                        .with_label(decl.name.span, "duplicate method"),
-                    );
-                    return false;
-                }
-                let class_name = self.types.qualified_struct_name(class);
-                let class_symbol = self.types.struct_symbol(class);
-                self.methods.insert((class, decl.name.name.clone()), id);
-                (
-                    format!("{class_name}.{}", decl.name.as_str()),
-                    symbols::symbol_safe(&method_symbol(&class_symbol, decl.name.as_str())),
-                )
-            }
-            None => {
-                if decl.is_method() {
-                    self.self_outside_impl(decl);
-                    return false;
-                }
-                if self.duplicate_name(&key, decl.name.span) {
-                    return false;
-                }
-                self.poisoned.remove(&key);
-                (key.clone(), mangle(&symbols::symbol_of_key(&key)))
-            }
+        let Some((qualified, symbol)) = self.fn_names(decl, id, class, &key) else {
+            return false;
         };
 
         // `Self` names the struct inside its `impl` blocks (DESIGN §3.11).
