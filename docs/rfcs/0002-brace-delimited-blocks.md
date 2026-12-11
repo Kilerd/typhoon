@@ -326,7 +326,7 @@ typ:42 @5.00 (len=7)
 ### 4.2 Parser delimiter state (`expr_delim_depth`), `Checkpoint`, and block grammar
 
 1. **Unified `effective_pos()` and `expr_delim_depth: u32`**:
-   - Add `expr_delim_depth: u32` to `Parser` (initialized to `0`), incremented on entering `(...)` (`parse_params`, `parse_call_args`, `parse_paren_or_tuple`, transitional `parse_trait_list`), `[...]` (`parse_list`, index/slice), and **expression `{...}`** (`parse_dict_or_set`), and saved/reset to `0` on entering any statement or declaration block `{ ... }`.
+   - Add `expr_delim_depth: u32` to `Parser` (initialized to `0`), incremented on entering every `(...)` delimiter list (`parse_params`, `parse_call_args`, `parse_paren_or_tuple`, transitional `parse_trait_list`, and `@derive(...)` once RFC-0001 lands, allowing multi-line `@derive(\n Eq,\n Repr,\n)`), `[...]` (`parse_list`, index/slice), and **expression `{...}`** (`parse_dict_or_set`), and saved/reset to `0` on entering any statement or declaration block `{ ... }`.
    - Define a single helper `effective_pos(&self) -> usize`: returns `self.pos` when `expr_delim_depth == 0`, or the index of the first non-`Newline` token at or after `self.pos` (clamping at `Eof`) when `expr_delim_depth > 0`.
    - **Every** token accessor and mutation routes through `effective_pos()`: `kind()`, `span()`, `bump()` (advances `self.pos` to `effective_pos() + 1`, never skipping trailing `Newline`s after the consumed token so a `Newline` right after `)`/`]`/`}` remains intact once `expr_delim_depth` returns to `0`), `patch()` (patches `tokens[effective_pos()]`, preventing `>>` splitting from overwriting a `Newline`), `expected()` / `error_span()` (both read `tokens[effective_pos()]` so message and label agree), `at_line_start()` (true iff `effective_pos() == 0` or the raw token immediately preceding `effective_pos()` is `Newline` or `RBrace`), and `kind_at(n)` (walks `n` non-`Newline` tokens forward from `effective_pos()` when `expr_delim_depth > 0`, or raw `pos + n` when `0`).
    - **Complete `Checkpoint` and f-string sub-parser isolation**: `Checkpoint` saves `{ pos, patches, expr_delim_depth, diag_count, silence, depth_exceeded }`. Rewinding restores all six fields and truncates `self.diags` to `diag_count`. During speculative parsing (such as §4.4 #2), `parse_fragment` for f-string holes inherits `silence` / routes diagnostics through the parent's `diags` buffer so sub-parser errors increment `self.diags.len()` during the trial parse and are cleanly truncated on rewind without leaking duplicate diagnostics.
@@ -342,6 +342,7 @@ typ:42 @5.00 (len=7)
    block         ::= '{' NEWLINE* (stmt (NEWLINE+ stmt)* NEWLINE*)? '}'
 
    class_decl    ::= 'class' IDENT generic_params? ('(' ident_list ')')? '{' class_body '}'
+   ident_list    ::= IDENT (',' IDENT)* ','?
    class_body    ::= NEWLINE* (class_elem (NEWLINE+ class_elem)* NEWLINE*)?
    class_elem    ::= field_group | fn_decl
    field_group   ::= field_decl (',' NEWLINE* field_decl)* ','?
@@ -375,7 +376,7 @@ typ:42 @5.00 (len=7)
    | Statement-start `{` | Parsed as a dict/set expression (or diagnosed as a forbidden standalone block per §4.5 #2), never a lexical block statement | Prevents `{}` / `{1, 2}` ambiguity and matches function-level scope (`docs/DESIGN.md` §3.4) |
 
 3. **Safety guard—expression statements must be calls (`crates/sema/src/check.rs`)**:
-   Removing significant indentation removes the `unexpected indentation` error that previously caught broken multi-line continuations such as `total = a\n    - b`. To prevent silent semantic misparses, `sema` enforces that any `StmtKind::Expr(expr)` whose value is discarded must be `ExprKind::Call` (covering both function calls `f(...)` and method calls `obj.m(...)`) or `ExprKind::Error`. Any other expression statement—including `-b`, `(y)`, `[0]`, `42` after `return\n42`, or a bare `{1, 2}` literal—is rejected at compile time with `"value is not used"` and help `"to continue a multi-line expression, put the operator at the end of the previous line or wrap the expression in parentheses"`.
+   Removing significant indentation removes the `unexpected indentation` error that previously caught broken multi-line continuations such as `total = a\n    - b`. To prevent silent semantic misparses, `sema` enforces that any `StmtKind::Expr(expr)` whose value is discarded must be a call expression (`ExprKind::Call`—covering both function calls `f(...)` and method calls `obj.m(...)`—plus `ExprKind::AssocCall` for explicitly instantiated associated calls such as `Registry<int>.reset()` once RFC-0001 lands) or `ExprKind::Error`. Any other expression statement—including `-b`, `(y)`, `[0]`, `42` after `return\n42`, or a bare `{1, 2}` literal—is rejected at compile time with `"value is not used"` and help `"to continue a multi-line expression, put the operator at the end of the previous line or wrap the expression in parentheses"`.
 
 ### 4.4 Control-flow headers: LL(1) disambiguation, permanent invariant, and recovery
 
@@ -389,7 +390,7 @@ typ:42 @5.00 (len=7)
 
 1. **Block-header `{` diagnostics (`expect_lbrace`)**:
    - **Colon `:` header**: Emit `expected '{' after <after>, found ':'` with help `"typhoon uses brace blocks '{ ... }', not ':' and indentation"` and consume `:`; for top-level declarations synchronize via `sync_to_item()`, while for nested control-flow headers eat the trailing `Newline` and yield an empty `Block` so enclosing braces stay balanced.
-   - **Newline before `{` (Allman style)**: If `at(Newline)` and `kind_at(1) == LBrace`, emit `"opening `{` must be on the same line as the header"` (help: `"move `{` to the end of the previous line"`), consume `Newline`, and parse `{ ... }` as the block body so subsequent code does not cascade.
+   - **Newline before `{` (Allman style)**: If `at(Newline)` and `kind_at(1) == LBrace`, emit `"opening `{` must be on the same line as the header"` (help: `"move `{` to the end of the previous line"`), consume `Newline`, and parse `{ ... }` as the block body so subsequent code does not cascade. Inside a `trait` body, `parse_trait_method` applies the same check when a method signature is followed by `Newline` and `{`, emitting the same diagnostic and recovering `{ ... }` as that method's default body rather than treating it as a required signature followed by a stray `{`.
    - **Missing `{`**: Otherwise emit `expected '{' after <after>, found <token>` and synchronize cleanly (`sync_to_item()` at top level; eat to `Newline` and return an empty `Block` when nested).
 2. **Statement-start `{` recovery (standalone block)**: When `parse_stmt` starts on `{`, it takes a `Checkpoint` and tries parsing an expression starting with `{`; if trial parsing produces diagnostics (e.g., `{ x = 1 }`), it rewinds, emits `"standalone blocks are not supported"` (help: `"remove the surrounding `{` and `}`"`), and skips the balanced `{ ... }` region via `skip_block()`. Valid non-call dict/set expressions at statement start (e.g., `{1, 2}`) parse normally and are caught by §4.3 #3 (`"value is not used"`).
 3. **Brace-depth synchronization**: `skip_block` and `sync_to_item` track `{` / `}` depth instead of `Indent` / `Dedent`. `sync_to_item` stops at depth `<= 0` and `at_line_start()` on `fn`, `class`, `struct`, `impl`, `trait`, `IDENT ':'`, and `@` *(once RFC-0001 introduces `@derive`)*.
@@ -416,7 +417,7 @@ Upon acceptance, the following documents and sections must be updated synchronou
 
 ### 4.8 Interactions with future RFCs
 
-- **RFC-0001 (`struct` / `impl` / `trait`, landing right after RFC-0002)**: Transitional `class` (§4.2) shares the same block and field-separator rules, then transitions to the exact RFC-0001 EBNF below (sharing `module`, `block`, `field_decl`, and `trait_decl` verbatim with §4.2):
+- **RFC-0001 (`struct` / `impl` / `trait`, landing right after RFC-0002)**: Transitional `class` (§4.2) shares the same block and field-separator rules, then transitions to the exact RFC-0001 EBNF below (sharing `module`, `block`, `ident_list`, `field_decl`, and `trait_decl` verbatim with §4.2):
 
   ```ebnf
   module        ::= NEWLINE* (item (NEWLINE+ item)* NEWLINE*)? EOF
