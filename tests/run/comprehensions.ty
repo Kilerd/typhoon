@@ -14,12 +14,14 @@
 # expect: 1000
 # expect: x is free again
 
-fn maybe_even(n: int) -> int | None:
-    if n % 2 == 0:
+fn maybe_even(n: int) -> int | None {
+    if n % 2 == 0 {
         return n
+    }
     return None
+}
 
-fn main():
+fn main() {
     print([x * x for x in range(5)])
 
     xs = [3, -1, 4, -1, 5]
@@ -41,3 +43,4 @@ fn main():
 
     x = "x is free again"
     print(x)
+}

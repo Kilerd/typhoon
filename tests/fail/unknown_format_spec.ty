@@ -2,6 +2,7 @@
 # milestone: M1
 # error: unsupported format spec `x`
 
-fn main():
+fn main() {
     n = 255
     print(f"{n:x}")
+}

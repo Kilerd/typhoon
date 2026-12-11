@@ -3,6 +3,7 @@
 # milestone: M2
 # error: `str.split` takes 1 argument but 0 were supplied
 
-fn main():
+fn main() {
     parts = "a b".split()
     print(len(parts))
+}

@@ -3,6 +3,7 @@
 # error: `not` cannot be applied to a value of type `int`
 # error: compare explicitly
 
-fn main():
+fn main() {
     n = 0
     print(not n)
+}

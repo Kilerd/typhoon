@@ -1,0 +1,8 @@
+# `pass` is retired in favour of empty `{}` blocks.
+# milestone: M1
+# error: unknown keyword `pass`
+# error: {}
+
+fn main() {
+    pass
+}

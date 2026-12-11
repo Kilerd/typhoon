@@ -1,27 +1,33 @@
 # Typhoon
 
-**Python's syntax, Go/Nim's semantics, a Rust toolchain, one static binary out.**
-Typhoon takes the parts of Python that make code pleasant to read — indentation
-blocks, `class`, `for x in ...`, f-strings — and puts entirely static semantics
-underneath them. Every type is fixed at compile time, function signatures are
-explicit, local variables are inferred, and there is no `Any`, no `eval`, no
-monkey-patching and no runtime type dispatch. `typhoon build main.ty` produces a
-single native executable with the runtime and garbage collector linked in: no
-interpreter, no virtual machine, no `site-packages`. The performance target is
-not "faster than Python" — it is parity with Go on single-threaded benchmarks.
-Typhoon deliberately borrows Python's *syntax only*, not its semantics and not
-its ecosystem; see [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
+**Pythonic readability with brace blocks, Go/Nim's semantics, a Rust toolchain, one static binary out.**
+Typhoon pairs uniform `{ ... }` blocks with the parts of Python that make code
+pleasant to read — semicolon-free statements, unparenthesized control-flow
+headers, `for x in ...`, comprehensions, f-strings, local type inference — and
+puts entirely static semantics underneath them. Every type is fixed at compile
+time, function signatures are explicit, local variables are inferred, and there
+is no `Any`, no `eval`, no monkey-patching and no runtime type dispatch.
+`typhoon build main.ty` produces a single native executable with the runtime
+and garbage collector linked in: no interpreter, no virtual machine, no
+`site-packages`. The performance target is not "faster than Python" — it is
+parity with Go on single-threaded benchmarks. Typhoon deliberately borrows
+Python's ergonomics without its dynamic semantics or ecosystem; see
+[`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 
-```python
-fn fib(n: int) -> int:
-    if n < 2:
+```typhoon
+fn fib(n: int) -> int {
+    if n < 2 {
         return n
+    }
     return fib(n - 1) + fib(n - 2)
+}
 
-fn main():
+fn main() {
     print(fib(30))
-    for i in range(5):
+    for i in range(5) {
         print(fib(i))
+    }
+}
 ```
 
 ## Playground
@@ -83,7 +89,7 @@ M3 adds:
 * **Generics** with `<>` type parameters on functions and classes
   (`fn max<T>`, `class Stack<T>`), monomorphised, with type arguments inferred
   from the arguments or the expected type, or written explicitly (`max<float>(…)`).
-* **Nominal traits** (`trait Shape:`, `class Circle(Shape):`) with default
+* **Nominal traits** (`trait Shape {}`, `class Circle(Shape) {}`) with default
   methods, `Self`, and bounds (`fn f<T: Eq + Hash>`); bounded generics are
   checked once at their definition. Everything is statically dispatched.
 * **Operator overloading** through dunder methods (`__add__`, `__lt__`,
@@ -194,7 +200,7 @@ cargo test -p typhoon-driver --test golden -- --ignored   # run the future cases
 | Path | Contents |
 |---|---|
 | `crates/diag` | Spans, diagnostics and the renderer |
-| `crates/lexer` | Indentation-aware lexer (`INDENT`/`DEDENT`/`NEWLINE`) |
+| `crates/lexer` | Hand-written lexer (`NEWLINE` + tokens, spans) |
 | `crates/ast` | AST data structures |
 | `crates/parser` | Hand-written recursive-descent + Pratt parser |
 | `crates/sema` | Name resolution, type inference and checking, definite assignment; produces the typed HIR |

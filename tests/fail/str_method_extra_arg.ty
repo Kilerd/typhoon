@@ -3,5 +3,6 @@
 # milestone: M2
 # error: `str.upper` takes 0 arguments but 1 was supplied
 
-fn main():
+fn main() {
     print("a".upper("b"))
+}

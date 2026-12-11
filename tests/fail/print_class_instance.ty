@@ -3,9 +3,11 @@
 # milestone: M2
 # error: cannot print a `Point`
 
-class Point:
+class Point {
     x: float
+}
 
-fn main():
+fn main() {
     p = Point(x=1.0)
     print(p)
+}

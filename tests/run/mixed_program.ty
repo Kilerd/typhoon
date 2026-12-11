@@ -14,42 +14,52 @@
 # expect: ada:A, grace:B, alan:F, edsger:A
 # expect: True 10 21
 
-class Student:
+class Student {
     name: str
     scores: list<int>
     active: bool = True
 
-    fn total(self) -> int:
+    fn total(self) -> int {
         acc = 0
-        for s in self.scores:
+        for s in self.scores {
             acc = acc + s
+        }
         return acc
+    }
 
-    fn average(self) -> float:
+    fn average(self) -> float {
         return float(self.total()) / float(len(self.scores))
+    }
 
-    fn grade(self) -> str:
+    fn grade(self) -> str {
         avg = self.average()
-        if avg >= 90.0:
+        if avg >= 90.0 {
             return "A"
-        elif avg >= 80.0:
+        } else if avg >= 80.0 {
             return "B"
+        }
         return "F"
+    }
+}
 
-fn best_of(students: list<Student>) -> tuple<str, float>:
+fn best_of(students: list<Student>) -> tuple<str, float> {
     # the highest average among the students still enrolled
     name = "nobody"
     top = 0.0
-    for s in students:
-        if not s.active:
+    for s in students {
+        if not s.active {
             continue
+        }
         avg = s.average()
-        if avg > top:
+        if avg > top {
             top = avg
             name = s.name
+        }
+    }
     return (name, top)
+}
 
-fn main():
+fn main() {
     # the roster arrives as one line of text
     roster = "ada,grace,alan,edsger"
     names: list<str> = roster.split(",")
@@ -62,21 +72,26 @@ fn main():
     students.append(Student(name=names[3], scores=[100, 99, 97]))
 
     # one report line per student; the withdrawn one gets a shorter one
-    for s in students:
-        if not s.active:
+    for s in students {
+        if not s.active {
             print(f"{s.name.upper()} withdrew")
             continue
+        }
         print(f"{s.name}: total={s.total()} avg={s.average():.1f} grade={s.grade()}")
+    }
 
     # the honour roll is in roster order and stops at the first miss
     honours: list<str> = []
-    for s in students:
-        if not s.active:
+    for s in students {
+        if not s.active {
             continue
-        if s.average() < 90.0:
+        }
+        if s.average() < 90.0 {
             print(f"honour roll stops at {s.name}")
             break
+        }
         honours.append(s.name)
+    }
     print(honours, len(honours))
 
     # a tuple returned from a helper, unpacked at the call site
@@ -90,8 +105,10 @@ fn main():
 
     # one label per student, glued back into a single line
     labels: list<str> = []
-    for s in students:
+    for s in students {
         labels.append(s.name + ":" + s.grade())
+    }
     print(", ".join(labels))
 
     print("ada" in names, roster.find("alan"), len(roster))
+}

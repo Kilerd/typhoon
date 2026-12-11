@@ -253,7 +253,7 @@ impl Checker<'_> {
             self.error(
                 Diagnostic::error("`main` cannot be generic")
                     .with_label(decl.generics[0].span, "unexpected type parameter")
-                    .with_note("the entry point is `fn main():`, see DESIGN.md section 3.3"),
+                    .with_note("the entry point is `fn main() {}`, see DESIGN.md section 3.3"),
             );
             return;
         }

@@ -7,9 +7,10 @@
 # expect: 9223372036854775807
 # expect: 1 2 3
 
-fn main():
+fn main() {
     print(42)
     print(-7)
     print(0)
     print(9223372036854775807)
     print(1, 2, 3)
+}

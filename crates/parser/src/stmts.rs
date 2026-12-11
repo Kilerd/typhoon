@@ -7,112 +7,60 @@ use typhoon_lexer::TokenKind;
 use crate::parser::Parser;
 
 impl Parser<'_> {
-    /// Parses `':' NEWLINE INDENT stmt+ DEDENT`, the body of a block header.
+    /// Parses `{ stmt* }` after a block header, returning `(block, opened)`.
     ///
-    /// A `{` where the `:` should be gets one dedicated diagnostic and the
-    /// whole braced region is skipped, so that brace-style code produces a
-    /// single error instead of a cascade.
-    pub(crate) fn parse_body(&mut self, header: &str) -> Block {
-        if self.at(&TokenKind::LBrace) {
-            let span = self.span();
-            self.report(
-                Diagnostic::error(format!("expected `:` after {header}, found `{{`"))
-                    .with_label(span, format!("expected `:` after {header}"))
-                    .with_help("typhoon uses indentation blocks, not braces"),
+    /// `opened` is `false` when the opening `{` was missing or written as `:`,
+    /// in which case [`Parser::expect_lbrace`] has already emitted a targeted
+    /// diagnostic and synchronized past the broken header so the caller should
+    /// not emit a redundant `expect_stmt_end` error.
+    pub(crate) fn parse_body_checked(&mut self, header: &str, top_level: bool) -> (Block, bool) {
+        if !self.expect_lbrace(header, top_level) {
+            return (
+                Block {
+                    stmts: Vec::new(),
+                    span: self.prev_span(),
+                },
+                false,
             );
-            return self.skip_braced_body();
         }
-        self.expect_colon(header);
-        self.parse_block(header)
+        let lbrace_span = self.prev_span();
+        (self.parse_block(lbrace_span), true)
     }
 
-    /// Consumes a balanced `{ ... }` region after a brace-style block header
-    /// and yields an empty block in its place.
-    fn skip_braced_body(&mut self) -> Block {
-        let start = self.span();
-        let mut depth = 0usize;
-        loop {
-            match self.kind() {
-                TokenKind::LBrace => {
-                    depth += 1;
-                    self.bump();
-                }
-                TokenKind::RBrace => {
-                    self.bump();
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                TokenKind::Eof => break,
-                _ => {
-                    self.bump();
-                }
-            }
-        }
-        let span = start.merge(self.prev_span());
-        self.eat(&TokenKind::Newline);
-        Block {
-            stmts: Vec::new(),
-            span,
-        }
-    }
-
-    /// Parses `NEWLINE INDENT stmt+ DEDENT` after a block header.
-    pub(crate) fn parse_block(&mut self, header: &str) -> Block {
+    /// Parses the statements inside an already-opened `{ ... }` block through
+    /// its closing `}`.
+    fn parse_block(&mut self, lbrace_span: Span) -> Block {
         if !self.enter() {
-            let span = self.span();
-            self.skip_block();
+            self.skip_remaining_braces();
             return Block {
                 stmts: Vec::new(),
-                span,
+                span: lbrace_span.merge(self.prev_span()),
             };
         }
-        let block = self.parse_block_inner(header);
+        let block = self.parse_block_inner(lbrace_span);
         self.leave();
         block
     }
 
-    fn parse_block_inner(&mut self, header: &str) -> Block {
-        if !self.eat(&TokenKind::Newline) && !self.at(&TokenKind::Indent) {
-            self.expected(&format!("end of line after {header}"));
-            self.sync_to_newline();
-        }
-        if !self.eat(&TokenKind::Indent) {
-            let span = self.span();
-            self.report(
-                Diagnostic::error(format!("expected an indented block after {header}"))
-                    .with_label(span, "expected an indented block")
-                    .with_help("indent the body of the block by 4 spaces"),
-            );
-            return Block {
-                stmts: Vec::new(),
-                span,
-            };
-        }
-        let start = self.span();
+    fn parse_block_inner(&mut self, lbrace_span: Span) -> Block {
+        let mut p = self.enter_block_delim();
         let mut stmts = Vec::new();
         loop {
-            self.skip_newlines();
-            if matches!(self.kind(), TokenKind::Dedent | TokenKind::Eof) {
+            p.skip_newlines();
+            if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
                 break;
             }
-            let before = self.pos();
-            if let Some(stmt) = self.parse_stmt() {
+            let before = p.pos();
+            if let Some(stmt) = p.parse_stmt() {
                 stmts.push(stmt);
             }
-            if self.pos() == before {
-                self.bump();
+            if p.pos() == before {
+                p.bump();
             }
         }
-        // The block ends at its last statement, not at the newline or the
-        // dedent that follows it.
-        let end = stmts.last().map(|stmt| stmt.span).unwrap_or(start);
-        self.eat(&TokenKind::Dedent);
-        Block {
-            stmts,
-            span: start.merge(end),
-        }
+        p.expect(&TokenKind::RBrace, "`}`");
+        let span = lbrace_span.merge(p.prev_span());
+        Block { stmts, span }
     }
 
     /// Parses one statement. Returns `None` when the input only produced an
@@ -121,18 +69,22 @@ impl Parser<'_> {
         let start = self.span();
         match self.kind() {
             TokenKind::Pass => {
+                self.report_retired_pass();
                 self.bump();
-                let span = self.span_from(start);
-                self.expect_newline("`pass`");
-                Some(Stmt {
-                    kind: StmtKind::Pass,
-                    span,
-                })
+                if matches!(
+                    self.kind(),
+                    TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+                ) {
+                    self.expect_stmt_end("`pass`");
+                } else {
+                    self.sync_to_newline();
+                }
+                None
             }
             TokenKind::Break => {
                 self.bump();
                 let span = self.span_from(start);
-                self.expect_newline("`break`");
+                self.expect_stmt_end("`break`");
                 Some(Stmt {
                     kind: StmtKind::Break,
                     span,
@@ -141,7 +93,7 @@ impl Parser<'_> {
             TokenKind::Continue => {
                 self.bump();
                 let span = self.span_from(start);
-                self.expect_newline("`continue`");
+                self.expect_stmt_end("`continue`");
                 Some(Stmt {
                     kind: StmtKind::Continue,
                     span,
@@ -151,14 +103,14 @@ impl Parser<'_> {
                 self.bump();
                 let value = if matches!(
                     self.kind(),
-                    TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
+                    TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
                 ) {
                     None
                 } else {
                     Some(self.parse_expr_or_bare_tuple())
                 };
                 let span = self.span_from(start);
-                self.expect_newline("`return`");
+                self.expect_stmt_end("`return`");
                 Some(Stmt {
                     kind: StmtKind::Return(value),
                     span,
@@ -168,12 +120,7 @@ impl Parser<'_> {
             TokenKind::While => self.parse_while(),
             TokenKind::For => self.parse_for(),
             TokenKind::Elif => {
-                let span = self.span();
-                self.report(
-                    Diagnostic::error("`elif` without a matching `if`")
-                        .with_label(span, "no `if` block precedes this `elif`")
-                        .with_help("an `elif` must directly follow the body of an `if`"),
-                );
+                self.report_retired_elif();
                 self.recover_from_stray_header();
                 None
             }
@@ -182,31 +129,16 @@ impl Parser<'_> {
                 self.report(
                     Diagnostic::error("`else` without a matching `if`")
                         .with_label(span, "no `if` block precedes this `else`")
-                        .with_help("an `else` must directly follow the body of an `if` or `elif`"),
+                        .with_help(
+                            "an `else` must directly follow the body of an `if` or `else if`",
+                        ),
                 );
                 self.recover_from_stray_header();
                 None
             }
-            TokenKind::Fn => {
-                let span = self.span();
-                self.report(
-                    Diagnostic::error("nested functions are not supported")
-                        .with_label(span, "a `fn` cannot be declared inside another function")
-                        .with_help("declare the function at the top level"),
-                );
-                self.recover_from_stray_header();
-                None
-            }
-            TokenKind::Class => {
-                let span = self.span();
-                self.report(
-                    Diagnostic::error("nested classes are not supported")
-                        .with_label(span, "a `class` cannot be declared inside a function")
-                        .with_help("declare the class at the top level"),
-                );
-                self.recover_from_stray_header();
-                None
-            }
+            TokenKind::Fn => self.reject_nested_decl("functions", "a `fn`", "function"),
+            TokenKind::Class => self.reject_nested_decl("classes", "a `class`", "class"),
+            TokenKind::Trait => self.reject_nested_decl("traits", "a `trait`", "trait"),
             TokenKind::Import
             | TokenKind::From
             | TokenKind::Try
@@ -218,20 +150,49 @@ impl Parser<'_> {
                 self.unsupported_keyword();
                 None
             }
-            TokenKind::Indent => {
-                let span = self.span();
-                self.report(
-                    Diagnostic::error("unexpected indentation")
-                        .with_label(span, "this line is indented deeper than the block it is in"),
-                );
-                self.skip_block();
-                None
-            }
+            TokenKind::LBrace => self.parse_lbrace_stmt(start),
             _ => {
                 let expr = self.parse_expr_or_bare_tuple();
                 self.parse_stmt_after_expr(start, expr)
             }
         }
+    }
+
+    /// Reports a disallowed nested declaration (`fn`, `class`, or `trait`)
+    /// inside a function body and recovers past its block.
+    fn reject_nested_decl(&mut self, plural: &str, subject: &str, singular: &str) -> Option<Stmt> {
+        let span = self.span();
+        self.report(
+            Diagnostic::error(format!("nested {plural} are not supported"))
+                .with_label(
+                    span,
+                    format!("{subject} cannot be declared inside a function"),
+                )
+                .with_help(format!("declare the {singular} at the top level")),
+        );
+        self.recover_from_stray_header();
+        None
+    }
+
+    /// Disambiguates a statement starting with `{`: valid dict/set expression
+    /// (e.g. `{"a": 1}.clear()` or `{1, 2}` caught by sema's unused-value check)
+    /// versus an unsupported standalone `{ ... }` block statement.
+    fn parse_lbrace_stmt(&mut self, start: Span) -> Option<Stmt> {
+        let cp = self.checkpoint();
+        let expr = self.parse_expr_or_bare_tuple();
+        if self.diag_count() > cp.diag_count() {
+            self.rewind(cp);
+            let span = self.span();
+            self.report(
+                Diagnostic::error("standalone blocks are not supported")
+                    .with_label(span, "unexpected `{` at start of statement")
+                    .with_help("remove the surrounding `{` and `}`"),
+            );
+            self.skip_block();
+            self.eat(&TokenKind::Newline);
+            return None;
+        }
+        self.parse_stmt_after_expr(start, expr)
     }
 
     /// Parses an expression, gathering a bare comma-separated list into a
@@ -250,7 +211,7 @@ impl Parser<'_> {
             // A trailing comma ends the list: `a, = t`, `x = 1,`.
             if matches!(
                 self.kind(),
-                TokenKind::Newline | TokenKind::Eof | TokenKind::Dedent | TokenKind::Eq
+                TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof | TokenKind::Eq
             ) {
                 break;
             }
@@ -269,14 +230,16 @@ impl Parser<'_> {
         match self.kind() {
             TokenKind::Colon => {
                 self.bump();
+                self.skip_newlines();
                 let ty = self.parse_type();
                 let value = if self.eat(&TokenKind::Eq) {
+                    self.skip_newlines();
                     Some(self.parse_expr_or_bare_tuple())
                 } else {
                     None
                 };
                 let span = self.span_from(start);
-                self.expect_newline("a variable declaration");
+                self.expect_stmt_end("a variable declaration");
                 match expr.kind {
                     ExprKind::Name(name) => {
                         if value.is_none() {
@@ -309,9 +272,10 @@ impl Parser<'_> {
             }
             TokenKind::Eq => {
                 self.bump();
+                self.skip_newlines();
                 let value = self.parse_expr_or_bare_tuple();
                 let span = self.span_from(start);
-                self.expect_newline("an assignment");
+                self.expect_stmt_end("an assignment");
                 if !expr.is_assign_target() {
                     self.report(
                         Diagnostic::error("invalid assignment target")
@@ -343,9 +307,10 @@ impl Parser<'_> {
                         .with_help(format!("write `{name} = {name} {plain} ...` instead")),
                 );
                 self.bump();
+                self.skip_newlines();
                 let _ = self.parse_expr();
                 let span = self.span_from(start);
-                self.expect_newline("an assignment");
+                self.expect_stmt_end("an assignment");
                 Some(Stmt {
                     kind: StmtKind::Expr(expr),
                     span,
@@ -353,7 +318,7 @@ impl Parser<'_> {
             }
             _ => {
                 let span = self.span_from(start);
-                self.expect_newline("an expression statement");
+                self.expect_stmt_end("an expression statement");
                 Some(Stmt {
                     kind: StmtKind::Expr(expr),
                     span,
@@ -362,33 +327,87 @@ impl Parser<'_> {
         }
     }
 
+    /// Parses the condition or iterable expression of a control-flow header.
+    ///
+    /// Normal headers parse in LL(1) with zero backtracking. Only when the
+    /// header starts directly with `{` does this check whether `{` opens a
+    /// leading dict/set expression (`if {"a": 1}["a"] == 1 { ... }`,
+    /// `for k in {"a": 1} { ... }`) or a missing condition/iterable
+    /// (`if { ... }`, `for x in { ... }`).
+    fn parse_header_expr(&mut self, what: &str) -> Expr {
+        if !self.at(&TokenKind::LBrace) {
+            return self.parse_expr();
+        }
+        let cp = self.checkpoint();
+        let expr = self.parse_expr();
+        let followed_by_body = matches!(self.kind(), TokenKind::LBrace | TokenKind::Colon)
+            || (self.at(&TokenKind::Newline) && matches!(self.kind_at(1), TokenKind::LBrace));
+        if self.diag_count() == cp.diag_count() && followed_by_body {
+            return expr;
+        }
+        self.rewind(cp);
+        let span = self.span();
+        self.report(
+            Diagnostic::error(format!("missing {what} before `{{`"))
+                .with_label(span, format!("expected {what} before `{{`")),
+        );
+        Expr::new(ExprKind::Error, span)
+    }
+
     fn parse_if(&mut self) -> Option<Stmt> {
         let start = self.span();
-        self.bump();
-        let cond = self.parse_expr();
-        let then = self.parse_body("the `if` condition");
+        self.bump(); // `if`
+        let cond = self.parse_header_expr("condition");
+        let (then, mut opened) = self.parse_body_checked("the `if` condition", false);
         let mut elifs = Vec::new();
+        let mut else_ = None;
         let mut end = then.span;
-        while self.at(&TokenKind::Elif) {
-            let elif_start = self.span();
-            self.bump();
-            let cond = self.parse_expr();
-            let body = self.parse_body("the `elif` condition");
-            end = body.span;
-            elifs.push(ElifBranch {
-                cond,
-                body,
-                span: elif_start.merge(end),
-            });
+        loop {
+            let cp = self.checkpoint();
+            self.eat(&TokenKind::Newline);
+            if self.at(&TokenKind::Else) {
+                let branch_start = self.span();
+                self.bump(); // `else`
+                if self.eat(&TokenKind::If) {
+                    let cond = self.parse_header_expr("condition");
+                    let (body, branch_opened) =
+                        self.parse_body_checked("the `else if` condition", false);
+                    opened = branch_opened;
+                    end = body.span;
+                    elifs.push(ElifBranch {
+                        cond,
+                        body,
+                        span: branch_start.merge(end),
+                    });
+                    continue;
+                }
+                let (body, branch_opened) = self.parse_body_checked("`else`", false);
+                opened = branch_opened;
+                end = body.span;
+                else_ = Some(body);
+                break;
+            }
+            if self.at(&TokenKind::Elif) {
+                let branch_start = self.span();
+                self.report_retired_elif();
+                self.bump(); // `elif`
+                let cond = self.parse_header_expr("condition");
+                let (body, branch_opened) = self.parse_body_checked("the `elif` condition", false);
+                opened = branch_opened;
+                end = body.span;
+                elifs.push(ElifBranch {
+                    cond,
+                    body,
+                    span: branch_start.merge(end),
+                });
+                continue;
+            }
+            self.rewind(cp);
+            break;
         }
-        let else_ = if self.at(&TokenKind::Else) {
-            self.bump();
-            let body = self.parse_body("`else`");
-            end = body.span;
-            Some(body)
-        } else {
-            None
-        };
+        if opened {
+            self.expect_stmt_end("the `if` statement");
+        }
         Some(Stmt {
             kind: StmtKind::If {
                 cond,
@@ -402,9 +421,12 @@ impl Parser<'_> {
 
     fn parse_while(&mut self) -> Option<Stmt> {
         let start = self.span();
-        self.bump();
-        let cond = self.parse_expr();
-        let body = self.parse_body("the `while` condition");
+        self.bump(); // `while`
+        let cond = self.parse_header_expr("condition");
+        let (body, opened) = self.parse_body_checked("the `while` condition", false);
+        if opened {
+            self.expect_stmt_end("the `while` statement");
+        }
         let span = start.merge(body.span);
         Some(Stmt {
             kind: StmtKind::While { cond, body },
@@ -414,20 +436,21 @@ impl Parser<'_> {
 
     fn parse_for(&mut self) -> Option<Stmt> {
         let start = self.span();
-        self.bump();
+        self.bump(); // `for`
         let Some(var) = self.expect_ident("a loop variable name") else {
             self.recover_from_stray_header();
             return None;
         };
         if !self.expect(&TokenKind::In, "`in` after the loop variable") {
-            self.sync_to_newline();
-            if self.at(&TokenKind::Indent) {
-                self.skip_block();
-            }
+            self.recover_from_stray_header();
             return None;
         }
-        let iter = self.parse_expr();
-        let body = self.parse_body("the `for` header");
+        self.skip_newlines();
+        let iter = self.parse_header_expr("iterable");
+        let (body, opened) = self.parse_body_checked("the `for` header", false);
+        if opened {
+            self.expect_stmt_end("the `for` statement");
+        }
         let span = start.merge(body.span);
         Some(Stmt {
             kind: StmtKind::For { var, iter, body },
@@ -435,12 +458,12 @@ impl Parser<'_> {
         })
     }
 
-    /// Skips a `header:` line plus the block that follows it, after the header
-    /// itself has been rejected.
+    /// Skips a rejected header line plus any `{ ... }` block that follows it.
     pub(crate) fn recover_from_stray_header(&mut self) {
         self.sync_to_newline();
-        if self.at(&TokenKind::Indent) {
+        if self.at(&TokenKind::LBrace) {
             self.skip_block();
+            self.eat(&TokenKind::Newline);
         }
     }
 

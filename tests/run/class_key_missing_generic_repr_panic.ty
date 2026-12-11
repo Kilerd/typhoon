@@ -6,13 +6,16 @@
 # exit: 101
 # stderr: key not found: Box(2)
 
-class Box<T>(Eq, Hash):
+class Box<T>(Eq, Hash) {
     item: T
 
-    fn __repr__(self) -> str:
+    fn __repr__(self) -> str {
         return f"Box({self.item})"
+    }
+}
 
-fn main():
+fn main() {
     d: dict<Box<int>, int> = {Box(item=1): 1}
     print(d[Box(item=1)])
     print(d[Box(item=2)])
+}

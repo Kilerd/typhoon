@@ -14,28 +14,34 @@
 # expect: haystack
 # expect: True
 
-class P:
+class P {
     v: int
 
-    fn __repr__(self) -> str:
+    fn __repr__(self) -> str {
         return f"P({self.v})"
+    }
 
-    fn __eq__(self, other: P) -> bool:
+    fn __eq__(self, other: P) -> bool {
         return self.v == other.v
+    }
 
-    fn __hash__(self) -> int:
+    fn __hash__(self) -> int {
         return self.v
+    }
+}
 
 # `in` over a list of classes still evaluates the needle first.
-fn needle(v: int) -> P:
+fn needle(v: int) -> P {
     print("needle", v)
     return P(v=v)
+}
 
-fn haystack() -> list<P>:
+fn haystack() -> list<P> {
     print("haystack")
     return [P(v=2), P(v=1)]
+}
 
-fn main():
+fn main() {
     a = P(v=1)
     b = P(v=2)
     d: dict<str, P> = {"a": a}
@@ -52,3 +58,4 @@ fn main():
     print(P(v=2) in [a, b], None in maybes, b in maybes)
     print(hash(a), hash(b), hash(a) == hash(P(v=1)))
     print(needle(1) in haystack())
+}

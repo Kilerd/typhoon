@@ -5,13 +5,16 @@
 # error: cannot derive `Repr` for `Entry`: the field `owner` has type `Owner`, which does not implement `Repr`
 # error: declare `Repr` on `Owner`
 
-class Owner:
+class Owner {
     name: str
+}
 
-class Entry(Eq, Hash, Repr):
+class Entry(Eq, Hash, Repr) {
     key: str
     value: float
     owner: Owner
+}
 
-fn main():
+fn main() {
     print(Entry(key="a", value=1.0, owner=Owner(name="x")).key)
+}

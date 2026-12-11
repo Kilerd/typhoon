@@ -1,0 +1,8 @@
+# A newline after `return` ends an empty return; the following literal is unused.
+# milestone: M1
+# error: value is not used
+
+fn main() {
+    return
+    42
+}

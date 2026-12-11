@@ -2,9 +2,11 @@
 # milestone: M3
 # error: `Point` cannot be a set element
 
-class Point:
+class Point {
     x: int
+}
 
-fn main():
+fn main() {
     s: set<Point> = set()
     print(len(s))
+}

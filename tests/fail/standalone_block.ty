@@ -1,0 +1,10 @@
+# Standalone `{ ... }` blocks are not supported.
+# milestone: M1
+# error: standalone blocks are not supported
+
+fn main() {
+    {
+        x = 1
+    }
+    print(2)
+}

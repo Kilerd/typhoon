@@ -2,5 +2,6 @@
 # milestone: M2
 # error: `len` is not defined for `int`
 
-fn main():
+fn main() {
     print(len(5))
+}

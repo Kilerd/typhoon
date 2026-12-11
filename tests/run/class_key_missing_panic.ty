@@ -5,11 +5,13 @@
 # exit: 101
 # stderr: key not found: Point(x=5, y=6)
 
-class Point(Eq, Hash, Repr):
+class Point(Eq, Hash, Repr) {
     x: int
     y: int
+}
 
-fn main():
+fn main() {
     d = {Point(x=1, y=2): 1}
     print(d[Point(x=1, y=2)])
     print(d[Point(x=5, y=6)])
+}

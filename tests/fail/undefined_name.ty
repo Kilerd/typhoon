@@ -4,5 +4,6 @@
 # error: cannot find
 # error: total
 
-fn main():
+fn main() {
     print(total)
+}

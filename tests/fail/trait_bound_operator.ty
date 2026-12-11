@@ -4,10 +4,13 @@
 # error: `T` values cannot be compared with `<`
 # error: add the bound `T: Ord`
 
-fn smaller<T: Eq>(a: T, b: T) -> T:
-    if a < b:
+fn smaller<T: Eq>(a: T, b: T) -> T {
+    if a < b {
         return a
+    }
     return b
+}
 
-fn main():
+fn main() {
     print(smaller(1, 2))
+}

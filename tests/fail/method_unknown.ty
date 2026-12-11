@@ -3,11 +3,14 @@
 # milestone: M2
 # error: `Point` has no method `triple`
 
-class Point:
+class Point {
     x: float
 
-    fn double(self) -> float:
+    fn double(self) -> float {
         return self.x + self.x
+    }
+}
 
-fn main():
+fn main() {
     print(Point(x=1.0).triple())
+}

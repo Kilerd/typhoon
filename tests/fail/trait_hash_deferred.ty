@@ -11,24 +11,30 @@
 # error: `tuple<K, str>` is not hashable
 # error: cannot derive `Hash` for `Link`: the field `next` has type `Link | None`
 
-class K(Eq, Hash):
+class K(Eq, Hash) {
     n: int
+}
 
-class Link(Eq, Hash):
+class Link(Eq, Hash) {
     n: int
     next: Link | None
+}
 
-class Counter<T: Hash>:
+class Counter<T: Hash> {
     counts: dict<T, int>
+}
 
-fn count<T: Hash>(xs: list<T>) -> int:
+fn count<T: Hash>(xs: list<T>) -> int {
     s: set<T> = set()
-    for x in xs:
+    for x in xs {
         s.add(x)
+    }
     return len(s)
+}
 
-fn main():
+fn main() {
     c: Counter<int | None> = Counter(counts={})
     print(count([(K(n=1), 2)]))
     o: int | None = 3
     print(hash(o), hash((K(n=1), "a")))
+}

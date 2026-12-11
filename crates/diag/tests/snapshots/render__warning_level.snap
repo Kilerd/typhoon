@@ -5,5 +5,5 @@ expression: "render(&d, &sm, false)"
 warning: unused variable `i`
  --> main.ty:3:9
   |
-3 |     for i in range(10):
+3 |     for i in range(10) {
   |         ^^^^ never read

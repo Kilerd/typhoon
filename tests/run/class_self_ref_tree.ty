@@ -19,86 +19,110 @@
 # expect: 28 7
 # expect: True False
 
-class Node:
+class Node {
     value: int
     left: Node | None = None
     right: Node | None = None
 
     # Recursion through a method: each child is bound to a local first, so
     # that `is not None` can narrow it to `Node`.
-    fn sum(self) -> int:
+    fn sum(self) -> int {
         total = self.value
         l = self.left
-        if l is not None:
+        if l is not None {
             total = total + l.sum()
+        }
         r = self.right
-        if r is not None:
+        if r is not None {
             total = total + r.sum()
+        }
         return total
+    }
 
     # The `if x is None: ... else: ...` shape, nested.
-    fn leaves(self) -> int:
+    fn leaves(self) -> int {
         l = self.left
         r = self.right
-        if l is None:
-            if r is None:
+        if l is None {
+            if r is None {
                 return 1
+            }
             return r.leaves()
-        if r is None:
+        }
+        if r is None {
             return l.leaves()
+        }
         return l.leaves() + r.leaves()
+    }
+}
 
 # Free functions taking `Node | None` narrow with the early return.
-fn count(n: Node | None) -> int:
-    if n is None:
+fn count(n: Node | None) -> int {
+    if n is None {
         return 0
+    }
     return 1 + count(n.left) + count(n.right)
+}
 
-fn depth(n: Node | None) -> int:
-    if n is None:
+fn depth(n: Node | None) -> int {
+    if n is None {
         return 0
+    }
     return 1 + max(depth(n.left), depth(n.right))
+}
 
-fn contains(n: Node | None, target: int) -> bool:
-    if n is None:
+fn contains(n: Node | None, target: int) -> bool {
+    if n is None {
         return False
-    if n.value == target:
+    }
+    if n.value == target {
         return True
+    }
     return contains(n.left, target) or contains(n.right, target)
+}
 
-fn inorder(n: Node | None, out: list<int>):
-    if n is None:
+fn inorder(n: Node | None, out: list<int>) {
+    if n is None {
         return
+    }
     inorder(n.left, out)
     out.append(n.value)
     inorder(n.right, out)
+}
 
-fn largest(n: Node) -> int:
+fn largest(n: Node) -> int {
     best = n.value
     l = n.left
-    if l is not None:
+    if l is not None {
         best = max(best, largest(l))
+    }
     r = n.right
-    if r is not None:
+    if r is not None {
         best = max(best, largest(r))
+    }
     return best
+}
 
 # Growing the tree writes an optional field with a fresh Node.
-fn insert(root: Node, value: int):
-    if value < root.value:
+fn insert(root: Node, value: int) {
+    if value < root.value {
         l = root.left
-        if l is None:
+        if l is None {
             root.left = Node(value=value)
-        else:
+        } else {
             insert(l, value)
-    else:
+        }
+    } else {
         r = root.right
-        if r is None:
+        if r is None {
             root.right = Node(value=value)
-        else:
+        } else {
             insert(r, value)
+        }
+    }
+}
 
-fn main():
+fn main() {
     #         4
     #       /   \
     #      2     6
@@ -127,15 +151,17 @@ fn main():
     # A leaf on its own, and the two branches of a top-level `is None` test.
     print(count(three), depth(three), three.sum())
     l = root.left
-    if l is None:
+    if l is None {
         print("no left child")
-    else:
+    } else {
         print("left child", l.value, l.sum())
+    }
     missing = six.left
-    if missing is None:
+    if missing is None {
         print("6 has no left child")
-    else:
+    } else {
         print("6 has a left child", missing.value)
+    }
 
     # Subtrees are shared, not copied: a write through a leaf is visible from
     # the root.
@@ -153,3 +179,4 @@ fn main():
     print(root.leaves())
     print(root.sum(), largest(root))
     print(contains(root, 0), contains(root, 9))
+}

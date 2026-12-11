@@ -2,8 +2,10 @@
 # milestone: M3
 # error: `None` cannot be a type argument, in `Box<None>`
 
-class Box<T>:
+class Box<T> {
     item: T
+}
 
-fn main():
+fn main() {
     b: Box<None> = Box(item=None)
+}

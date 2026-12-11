@@ -23,19 +23,23 @@
 # expect: [["ty", "phoon"], ["a", "b"]] phoon 2
 # expect: [["ty", "phoon"], ["a", "b"], ["c"]] 3 c
 
-fn row_sum(row: list<int>) -> int:
+fn row_sum(row: list<int>) -> int {
     s = 0
-    for v in row:
+    for v in row {
         s = s + v
+    }
     return s
+}
 
-fn grid_sum(grid: list<list<int>>) -> int:
+fn grid_sum(grid: list<list<int>>) -> int {
     s = 0
-    for row in grid:
+    for row in grid {
         s = s + row_sum(row)
+    }
     return s
+}
 
-fn main():
+fn main() {
     # a literal of rows: len(grid) counts the rows, len(grid[i]) one row
     grid: list<list<int>> = [[1, 2, 3], [4, 5], [6]]
     print(grid, len(grid), len(grid[0]), len(grid[2]))
@@ -73,17 +77,20 @@ fn main():
     print(grid[5], grid)
 
     # the grid is ragged: every row reports its own length and sum
-    for r in grid:
+    for r in grid {
         print(len(r), row_sum(r))
+    }
     print(grid_sum(grid))
 
     # rows built one at a time in a loop are independent lists
     tri: list<list<int>> = []
-    for i in range(1, 4):
+    for i in range(1, 4) {
         r2: list<int> = []
-        for j in range(i):
+        for j in range(i) {
             r2.append(j + 1)
+        }
         tri.append(r2)
+    }
     print(tri, len(tri), grid_sum(tri))
     tri[0].append(0)
     print(tri, len(tri[0]), len(tri[2]))
@@ -94,3 +101,4 @@ fn main():
     print(words, words[0][1], len(words[1]))
     words.append(["c"])
     print(words, len(words), words[-1][0])
+}

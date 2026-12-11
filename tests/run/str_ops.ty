@@ -39,22 +39,27 @@
 # expect: single quoted and double quoted
 # expect: trailing tab:	|
 
-fn greet(name: str) -> str:
+fn greet(name: str) -> str {
     return "hello, " + name
+}
 
-fn join3(a: str, b: str, c: str) -> str:
+fn join3(a: str, b: str, c: str) -> str {
     return a + b + c
+}
 
-fn repeat_dash(n: int) -> str:
+fn repeat_dash(n: int) -> str {
     out = ""
-    for i in range(n):
+    for i in range(n) {
         out = out + "-"
+    }
     return out
+}
 
-fn is_typhoon(word: str) -> bool:
+fn is_typhoon(word: str) -> bool {
     return word == "typhoon"
+}
 
-fn main():
+fn main() {
     # Concatenation, including chains and the empty string.
     a = "ty"
     b = "phoon"
@@ -68,16 +73,18 @@ fn main():
     # Building a string by repeated concatenation in a loop.
     stars = ""
     i = 0
-    while i < 5:
+    while i < 5 {
         stars = stars + "*"
         i = i + 1
+    }
     print(stars)
     print(repeat_dash(7))
     print(repeat_dash(0) + "<empty")
 
     row = ""
-    for k in range(1, 5):
+    for k in range(1, 5) {
         row = row + f"{k};"
+    }
     print(row)
 
     # Equality and inequality on literals, variables and computed strings.
@@ -118,3 +125,4 @@ fn main():
     print("it's fine")
     print('single quoted' + " and " + "double quoted")
     print("trailing tab:\t|")
+}

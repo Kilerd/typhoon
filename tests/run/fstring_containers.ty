@@ -10,16 +10,19 @@
 # expect: [1, 2] {"k": [True]} (1,) set() 11
 # expect: [1, 2]!
 
-class P(Eq, Hash):
+class P(Eq, Hash) {
     n: int
 
-    fn __repr__(self) -> str:
+    fn __repr__(self) -> str {
         return f"P({self.n})"
+    }
+}
 
-fn show<T: Repr>(x: T) -> str:
+fn show<T: Repr>(x: T) -> str {
     return f"{x}!"
+}
 
-fn main():
+fn main() {
     xs = [1, 2, 3]
     names = ["a", "b"]
     empty: list<int> = []
@@ -36,3 +39,4 @@ fn main():
     text = str([1, 2])
     print(text, str({"k": [True]}), str((1,)), str(none), len(text) + len(str((1,))) + 1)
     print(show([1, 2]))
+}

@@ -3,8 +3,10 @@
 # milestone: M2
 # error: the field `v` cannot have type `None`
 
-class Box:
+class Box {
     v: None
+}
 
-fn main():
+fn main() {
     print(1)
+}

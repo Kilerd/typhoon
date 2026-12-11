@@ -13,10 +13,11 @@
 # expect: {} 0 []
 # expect: éllo wörld w
 
-class P:
+class P {
     x: int
+}
 
-fn main():
+fn main() {
     s = "typhoon"
     print(f"{s[1:3]}|{s[-2:]}|{s[:2]}")
 
@@ -42,8 +43,9 @@ fn main():
     # class instances are fine as values (only keys need hashing)
     ps: dict<str, P> = {"p": P(x=3)}
     print(ps["p"].x, len(ps))
-    for k in ps:
+    for k in ps {
         ps[k].x = ps[k].x + 1
+    }
     print(ps["p"].x)
 
     print(sorted(m))
@@ -52,3 +54,4 @@ fn main():
 
     u = "héllo wörld"
     print(u[1:5], u[-5:], u[6:7])
+}

@@ -30,10 +30,11 @@
 # expect: -9223372036709301616
 # expect: 1881365963625
 
-fn power(base: int, exp: int) -> int:
+fn power(base: int, exp: int) -> int {
     return base ** exp
+}
 
-fn main():
+fn main() {
     # the basics
     print(2 ** 10)
     print(3 ** 5)
@@ -75,3 +76,4 @@ fn main():
     print(x ** 2, (-x) ** 2)
     print(power(3037000500, 2))
     print(x ** 3)
+}

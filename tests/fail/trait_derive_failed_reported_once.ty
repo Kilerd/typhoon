@@ -9,13 +9,15 @@
 # error: cannot derive `Ord` for `Box<Q>`
 # errors: 4
 
-class Q:
+class Q {
     x: int
+}
 
-class Box<T>(Eq, Ord, Hash, Repr):
+class Box<T>(Eq, Ord, Hash, Repr) {
     item: T
+}
 
-fn main():
+fn main() {
     a = Box(item=Q(x=1))
     print(hash(a))
     print(repr(a), str(a), f"{a}", [a])
@@ -23,3 +25,4 @@ fn main():
     print(sorted([a]), min(a, a), max(a, a), a in [a])
     s = {a}
     print(sorted([(a, 1)]), len(s))
+}

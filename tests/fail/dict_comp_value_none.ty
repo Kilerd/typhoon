@@ -2,7 +2,8 @@
 # milestone: M3
 # error: a dict value cannot have type `None`
 
-fn main():
+fn main() {
     xs = [1, 2]
     d = {x: print(x) for x in xs}
     print(len(d))
+}

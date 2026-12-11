@@ -2,11 +2,14 @@
 # milestone: M2
 # error: inheritance is not supported
 
-class Shape:
+class Shape {
     sides: int
+}
 
-class Square(Shape):
+class Square(Shape) {
     side: float
+}
 
-fn main():
+fn main() {
     print(1)
+}

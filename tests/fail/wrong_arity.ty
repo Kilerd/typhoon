@@ -2,8 +2,10 @@
 # milestone: M1
 # error: takes 2 arguments but 3 were supplied
 
-fn add(a: int, b: int) -> int:
+fn add(a: int, b: int) -> int {
     return a + b
+}
 
-fn main():
+fn main() {
     print(add(1, 2, 3))
+}

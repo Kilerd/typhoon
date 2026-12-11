@@ -36,13 +36,15 @@
 MAXI: int = 9223372036854775807
 MINI: int = -9223372036854775807 - 1
 
-fn mul(a: int, b: int) -> int:
+fn mul(a: int, b: int) -> int {
     return a * b
+}
 
-fn floor_div(a: int, b: int) -> int:
+fn floor_div(a: int, b: int) -> int {
     return a // b
+}
 
-fn main():
+fn main() {
     # `+ - *` and precedence
     print(2 + 3 * 4)
     print((2 + 3) * 4)
@@ -88,3 +90,4 @@ fn main():
     print(n // d, n % d, n / d)
     print(floor_div(-17, d))
     print(floor_div(n, -d), -17 % -d)
+}

@@ -1,0 +1,9 @@
+# Leading `[` starts a new statement and is caught by the unused-value check.
+# milestone: M1
+# error: value is not used
+
+fn main() {
+    xs = [1, 2, 3]
+    [0]
+    print(xs)
+}

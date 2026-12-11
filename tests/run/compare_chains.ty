@@ -11,21 +11,24 @@
 # expect: True True
 # expect: [0, 1, 2]
 
-fn trace(label: str, v: int) -> int:
+fn trace(label: str, v: int) -> int {
     print(f"eval {label}")
     return v
+}
 
-fn clamp_ok(x: float) -> bool:
+fn clamp_ok(x: float) -> bool {
     return 0.0 <= x <= 1.0
+}
 
-fn main():
+fn main() {
     a = 1
     b = 2
     c = 3
     print(a < b < c, a < c < b, c > b > a)
 
-    if 0 <= a < 10:
+    if 0 <= a < 10 {
         print("in range")
+    }
 
     # `trace("mid", ...)` runs once even though two links use it.
     print(1 < trace("mid", 5) <= 5)
@@ -37,7 +40,9 @@ fn main():
 
     i = 0
     seen: list<int> = []
-    while 0 <= i < 3 and clamp_ok(0.5):
+    while 0 <= i < 3 and clamp_ok(0.5) {
         seen.append(i)
         i = i + 1
+    }
     print(seen)
+}

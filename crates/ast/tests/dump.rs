@@ -154,7 +154,7 @@ fn dumps_a_full_module() {
         span: sp(0, 15),
     }));
 
-    // class Stack<T>: items: list<T> = []; fn push(self, value: T = 1): ...
+    // class Stack<T> { items: list<T> = []; fn push(self, value: T = 1) { ... } }
     let push = FnDecl {
         name: ident("push", 100),
         generics: vec![],
@@ -176,10 +176,7 @@ fn dumps_a_full_module() {
         ],
         ret: None,
         body: Block {
-            stmts: vec![Stmt {
-                kind: StmtKind::Pass,
-                span: sp(130, 134),
-            }],
+            stmts: vec![],
             span: sp(130, 134),
         },
         span: sp(97, 134),
@@ -202,7 +199,7 @@ fn dumps_a_full_module() {
         span: sp(16, 134),
     }));
 
-    // fn main(): every statement kind
+    // fn main() {}: every statement kind
     let stmts = vec![
         Stmt {
             kind: StmtKind::AnnAssign {
@@ -279,10 +276,7 @@ fn dumps_a_full_module() {
                     sp(243, 261),
                 ),
                 body: Block {
-                    stmts: vec![Stmt {
-                        kind: StmtKind::Pass,
-                        span: sp(270, 274),
-                    }],
+                    stmts: vec![],
                     span: sp(270, 274),
                 },
             },
@@ -391,10 +385,10 @@ fn dumps_a_full_module() {
 #[test]
 fn dumps_a_statement_on_its_own() {
     let stmt = Stmt {
-        kind: StmtKind::Pass,
-        span: sp(4, 8),
+        kind: StmtKind::Break,
+        span: sp(4, 9),
     };
-    assert_eq!(dump_stmt(&stmt), "Pass @4..8");
+    assert_eq!(dump_stmt(&stmt), "Break @4..9");
 }
 
 #[test]

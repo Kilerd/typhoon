@@ -1,0 +1,11 @@
+# Leading `(` starts a new statement and is caught by the unused-value check.
+# milestone: M1
+# error: value is not used
+
+fn main() {
+    x = 1
+    y = 2
+    z = x
+    (y)
+    print(z)
+}

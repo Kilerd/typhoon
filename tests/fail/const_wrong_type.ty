@@ -6,5 +6,6 @@
 
 RATIO: float = 1
 
-fn main():
+fn main() {
     print(RATIO)
+}

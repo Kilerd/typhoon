@@ -6,96 +6,96 @@ Fn @222..224
 Ident `main` @225..229
 LParen @229..230
 RParen @230..231
-Colon @231..232
-Newline @232..233
-Indent @237..237
-Ident `a` @237..238
-Colon @238..239
-Ident `int` @240..243
-Eq @244..245
-Int 7 @246..247
-Newline @247..248
-Ident `b` @252..253
-Colon @253..254
-Ident `int` @255..258
-Eq @259..260
-Int 2 @261..262
-Newline @262..263
-Ident `print` @268..273
-LParen @273..274
-Ident `a` @274..275
-Plus @276..277
-Ident `b` @278..279
-RParen @279..280
-Newline @280..281
-Ident `print` @285..290
-LParen @290..291
-Ident `a` @291..292
-Minus @293..294
-Ident `b` @295..296
-RParen @296..297
-Newline @297..298
-Ident `print` @302..307
-LParen @307..308
-Ident `a` @308..309
-Star @310..311
-Ident `b` @312..313
-RParen @313..314
-Newline @314..315
-Ident `print` @319..324
-LParen @324..325
-Ident `a` @325..326
-Slash @327..328
-Ident `b` @329..330
-RParen @330..331
-Newline @373..374
-Ident `print` @378..383
-LParen @383..384
-Ident `a` @384..385
-SlashSlash @386..388
-Ident `b` @389..390
-RParen @390..391
-Newline @424..425
-Ident `print` @429..434
-LParen @434..435
-Ident `a` @435..436
-Percent @437..438
-Ident `b` @439..440
-RParen @440..441
-Newline @441..442
-Ident `print` @446..451
-LParen @451..452
-Ident `a` @452..453
-StarStar @454..456
-Ident `b` @457..458
-RParen @458..459
-Newline @485..486
-Ident `x` @556..557
-Colon @557..558
-Ident `float` @559..564
-Eq @565..566
-Ident `float` @567..572
-LParen @572..573
-Ident `a` @573..574
-RParen @574..575
-Newline @575..576
-Ident `print` @580..585
-LParen @585..586
-Ident `x` @586..587
-RParen @587..588
-Newline @588..589
-Ident `print` @593..598
-LParen @598..599
-FString @599..615
-    Expr "x / 2.0" @602..609 spec ".2f" @610..613 full @601..614
-RParen @615..616
-Newline @616..617
-Ident `print` @621..626
-LParen @626..627
-Float 2.0 @627..630
-StarStar @631..633
-Float 3.0 @634..637
-RParen @637..638
-Newline @638..639
-Dedent @639..639
-Eof @639..639
+LBrace @232..233
+Newline @233..234
+Ident `a` @238..239
+Colon @239..240
+Ident `int` @241..244
+Eq @245..246
+Int 7 @247..248
+Newline @248..249
+Ident `b` @253..254
+Colon @254..255
+Ident `int` @256..259
+Eq @260..261
+Int 2 @262..263
+Newline @263..264
+Ident `print` @269..274
+LParen @274..275
+Ident `a` @275..276
+Plus @277..278
+Ident `b` @279..280
+RParen @280..281
+Newline @281..282
+Ident `print` @286..291
+LParen @291..292
+Ident `a` @292..293
+Minus @294..295
+Ident `b` @296..297
+RParen @297..298
+Newline @298..299
+Ident `print` @303..308
+LParen @308..309
+Ident `a` @309..310
+Star @311..312
+Ident `b` @313..314
+RParen @314..315
+Newline @315..316
+Ident `print` @320..325
+LParen @325..326
+Ident `a` @326..327
+Slash @328..329
+Ident `b` @330..331
+RParen @331..332
+Newline @374..375
+Ident `print` @379..384
+LParen @384..385
+Ident `a` @385..386
+SlashSlash @387..389
+Ident `b` @390..391
+RParen @391..392
+Newline @425..426
+Ident `print` @430..435
+LParen @435..436
+Ident `a` @436..437
+Percent @438..439
+Ident `b` @440..441
+RParen @441..442
+Newline @442..443
+Ident `print` @447..452
+LParen @452..453
+Ident `a` @453..454
+StarStar @455..457
+Ident `b` @458..459
+RParen @459..460
+Newline @486..487
+Ident `x` @557..558
+Colon @558..559
+Ident `float` @560..565
+Eq @566..567
+Ident `float` @568..573
+LParen @573..574
+Ident `a` @574..575
+RParen @575..576
+Newline @576..577
+Ident `print` @581..586
+LParen @586..587
+Ident `x` @587..588
+RParen @588..589
+Newline @589..590
+Ident `print` @594..599
+LParen @599..600
+FString @600..616
+    Expr "x / 2.0" @603..610 spec ".2f" @611..614 full @602..615
+RParen @616..617
+Newline @617..618
+Ident `print` @622..627
+LParen @627..628
+Float 2.0 @628..631
+StarStar @632..634
+Float 3.0 @635..638
+RParen @638..639
+Newline @639..640
+RBrace @640..641
+Newline @641..642
+Eof @642..642

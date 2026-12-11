@@ -27,7 +27,7 @@
 # expect: -2227059643032627.2
 # expect: 9007199254740992.0
 
-fn main():
+fn main() {
     # the classic binary-floating-point surprise
     print(0.1)
     print(0.1 + 0.2)
@@ -62,3 +62,4 @@ fn main():
     # ties are broken to even, like CPython's dtoa
     print(-2227059643032627.25)
     print(9007199254740993.0)
+}

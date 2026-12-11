@@ -8,44 +8,57 @@
 # expect: True derived-lookalike
 # expect: 7 box-lookalike
 
-class P:
+class P {
     x: int
 
-    fn m(self) -> str:
+    fn m(self) -> str {
         return "method"
+    }
+}
 
-fn P__m() -> str:
+fn P__m() -> str {
     return "function"
+}
 
-class A__b:
+class A__b {
     x: int
 
-    fn c(self) -> str:
+    fn c(self) -> str {
         return "A__b.c"
+    }
+}
 
-class A:
+class A {
     x: int
 
-    fn b__c(self) -> str:
+    fn b__c(self) -> str {
         return "A.b__c"
+    }
+}
 
-class Q(Eq):
+class Q(Eq) {
     x: int
+}
 
-fn Q____eq__() -> str:
+fn Q____eq__() -> str {
     return "derived-lookalike"
+}
 
-class Box<T>:
+class Box<T> {
     item: T
 
-    fn get(self) -> T:
+    fn get(self) -> T {
         return self.item
+    }
+}
 
-fn Box__get() -> str:
+fn Box__get() -> str {
     return "box-lookalike"
+}
 
-fn main():
+fn main() {
     print(P(x=1).m(), P__m())
     print(A__b(x=1).c(), A(x=1).b__c())
     print(Q(x=1) == Q(x=1), Q____eq__())
     print(Box(item=7).get(), Box__get())
+}

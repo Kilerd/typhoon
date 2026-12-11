@@ -23,19 +23,22 @@
 # expect: cache 11211 -1.5 False -7
 # expect: 0.0
 
-class Config:
+class Config {
     name: str = "default"
     retries: int = 3
     ratio: float = 0.25
     verbose: bool = False
 
-    fn describe(self) -> str:
+    fn describe(self) -> str {
         return f"{self.name} {self.retries} {self.ratio} {self.verbose}"
+    }
 
-    fn budget(self) -> float:
+    fn budget(self) -> float {
         return self.ratio * 4.0
+    }
+}
 
-class Job:
+class Job {
     # A required field first, then defaults, including negative literals and
     # the empty string.
     host: str
@@ -44,14 +47,17 @@ class Job:
     tls: bool = True
     note: str = ""
     limit: int = -7
+}
 
-class Counter:
+class Counter {
     n: int = 0
 
-    fn bump(self):
+    fn bump(self) {
         self.n = self.n + 1
+    }
+}
 
-fn main():
+fn main() {
     # Every field defaulted, so the constructor takes no arguments at all.
     c = Config()
     print(c.name, c.retries, c.ratio, c.verbose)
@@ -101,3 +107,4 @@ fn main():
     k = Job(tls=False, host="cache", port=11211)
     print(k.host, k.port, k.timeout, k.tls, k.limit)
     print(Job(timeout=0.0, host="edge").timeout)
+}

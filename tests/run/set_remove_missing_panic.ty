@@ -6,10 +6,11 @@
 # exit: 101
 # stderr: panic: key not found: (1, True)
 
-fn main():
+fn main() {
     s: set<tuple<int, bool>> = {(1, False)}
     print(len(s))
     s.discard((1, True))
     print(len(s))
     s.remove((1, True))
     print("unreachable")
+}

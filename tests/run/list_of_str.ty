@@ -24,20 +24,24 @@
 # expect: ["wind", "rain"] 13
 # expect: ["rain"] []
 
-fn tail(xs: list<str>) -> list<str>:
+fn tail(xs: list<str>) -> list<str> {
     # Everything but the first element, as a fresh list.
     out: list<str> = []
-    for i in range(1, len(xs)):
+    for i in range(1, len(xs)) {
         out.append(xs[i])
+    }
     return out
+}
 
-fn total_len(xs: list<str>) -> int:
+fn total_len(xs: list<str>) -> int {
     n = 0
-    for w in xs:
+    for w in xs {
         n = n + len(w)
+    }
     return n
+}
 
-fn main():
+fn main() {
     # A literal list<str>: printing, length, indexing from both ends.
     words: list<str> = ["storm", "wind", "rain"]
     print(words)
@@ -49,8 +53,9 @@ fn main():
     # An annotated empty list, then the same list grown by appending in a loop.
     built: list<str> = []
     print(built, len(built))
-    for w in words:
+    for w in words {
         built.append(w + "s")
+    }
     print(built, len(built))
 
     # `in` / `not in` compare by value, not by identity.
@@ -82,10 +87,12 @@ fn main():
 
     # Iterating a list<str> to build a single string.
     line = ""
-    for w in words:
+    for w in words {
         line = line + w + "/"
+    }
     print(line)
 
     # A list<str> as a parameter and as a return value.
     print(tail(words), total_len(words))
     print(tail(tail(words)), tail(empty))
+}

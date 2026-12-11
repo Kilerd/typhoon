@@ -9,10 +9,11 @@
 # expect: name=Typhoon year=2026
 # expect: pi=3.14
 
-fn shout(text: str) -> str:
+fn shout(text: str) -> str {
     return text.upper() + "!"
+}
 
-fn main():
+fn main() {
     name: str = "Typhoon"
     greeting = "Hello, " + name + "!"
     print(greeting)
@@ -28,3 +29,4 @@ fn main():
     year = 2026
     print(f"name={name} year={year}")
     print(f"pi={3.14159:.2f}")
+}

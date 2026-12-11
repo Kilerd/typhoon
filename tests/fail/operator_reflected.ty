@@ -3,13 +3,16 @@
 # milestone: M3
 # error: mismatched types: expected `float`, found `Vec`
 
-class Vec:
+class Vec {
     x: float
 
-    fn __mul__(self, k: float) -> Vec:
+    fn __mul__(self, k: float) -> Vec {
         return Vec(x=self.x * k)
+    }
+}
 
-fn main():
+fn main() {
     v = Vec(x=1.0)
     print((v * 2.0).x)
     print((2.0 * v).x)
+}

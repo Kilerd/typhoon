@@ -2,9 +2,11 @@
 # milestone: M2
 # error: mismatched types: expected `float`, found `int`
 
-class Point:
+class Point {
     x: float
+}
 
-fn main():
+fn main() {
     p = Point(x=1.0)
     p.x = 1
+}

@@ -3,9 +3,12 @@
 # milestone: M3
 # error: `float | None` may be `None` here
 
-fn main():
+fn main() {
     x: float | None = None
-    for i in range(3):
-        if x is None:
+    for i in range(3) {
+        if x is None {
             return
+        }
+    }
     print(x * 2.0)
+}

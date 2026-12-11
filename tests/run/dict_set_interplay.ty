@@ -26,70 +26,85 @@
 # expect: [3, 1, 2]
 # expect: {"typhoon": 7.0, "is": 2.0, "fast": 4.0}
 
-fn count<T>(xs: list<T>) -> dict<T, int>:
+fn count<T>(xs: list<T>) -> dict<T, int> {
     counts: dict<T, int> = {}
-    for x in xs:
+    for x in xs {
         counts[x] = counts.get(x, 0) + 1
+    }
     return counts
+}
 
-fn distinct<T>(xs: list<T>) -> set<T>:
+fn distinct<T>(xs: list<T>) -> set<T> {
     seen: set<T> = set()
-    for x in xs:
+    for x in xs {
         seen.add(x)
+    }
     return seen
+}
 
-fn keys_of<K, V>(d: dict<K, V>) -> list<K>:
+fn keys_of<K, V>(d: dict<K, V>) -> list<K> {
     return sorted(d.keys())
+}
 
-class Counter<T>:
+class Counter<T> {
     counts: dict<T, int>
 
-    fn add(self, x: T):
+    fn add(self, x: T) {
         self.counts[x] = self.counts.get(x, 0) + 1
+    }
 
     # The most frequent element, the first one seen on a tie.
-    fn most(self) -> T | None:
+    fn most(self) -> T | None {
         best: T | None = None
         best_n = 0
-        for k in self.counts:
-            if self.counts[k] > best_n:
+        for k in self.counts {
+            if self.counts[k] > best_n {
                 best = k
                 best_n = self.counts[k]
+            }
+        }
         return best
+    }
+}
 
-fn main():
+fn main() {
     print(count([3, 1, 3, 2, 3]))
     print(count(["b", "a", "b"]))
     print(distinct([2, 2, 1]), distinct(["x", "y", "x"]))
     print(keys_of({"z": 1, "a": 2}), keys_of({2: "b", 1: "a"}))
 
     c: Counter<str> = Counter(counts={})
-    for w in "a b a c a b".split(" "):
+    for w in "a b a c a b".split(" ") {
         c.add(w)
+    }
     m = c.most()
-    if m is not None:
+    if m is not None {
         print(m, c.counts[m])
+    }
     nums: Counter<int> = Counter(counts={})
     print(nums.most() is None)
     nums.add(7)
     nums.add(7)
     n = nums.most()
-    if n is not None:
+    if n is not None {
         print(n, nums.counts[n])
+    }
 
     # optional values, narrowed after the lookup
     ages: dict<str, int | None> = {"ann": 31, "bob": None}
     a = ages["ann"]
-    if a is not None:
+    if a is not None {
         print(a + 1)
+    }
     print(ages["bob"] is None, ages)
 
     # `get` with a `None` default (or none at all) gives an optional
     scores = {"x": 10}
     s = scores.get("x", None)
     t = scores.get("y")
-    if s is not None:
+    if s is not None {
         print(s * 2)
+    }
     print(t is None, t)
 
     # comparison chains over lookups
@@ -118,3 +133,4 @@ fn main():
     print([k for k in {3, 1, 2}])
     as_floats: dict<str, float> = {k: float(lengths[k]) for k in lengths}
     print(as_floats)
+}

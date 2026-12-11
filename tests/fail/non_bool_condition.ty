@@ -4,7 +4,9 @@
 # error: expected `bool`, found `int`
 # error: compare explicitly
 
-fn main():
+fn main() {
     n = 3
-    if n:
+    if n {
         print("non-zero")
+    }
+}

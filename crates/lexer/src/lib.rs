@@ -1,4 +1,4 @@
-//! typhoon-lexer: the hand-written, indentation-aware lexer (see DESIGN 6.1).
+//! typhoon-lexer: the hand-written lexer (see DESIGN 6.1).
 //!
 //! [`tokenize`] turns source text into a `Vec<Token>` and pushes every problem
 //! it finds into a [`Diagnostics`]; it never fails and never panics, so the
@@ -9,7 +9,7 @@
 //! use typhoon_lexer::{TokenKind, dump_tokens, tokenize};
 //!
 //! let mut diags = Diagnostics::new();
-//! let tokens = tokenize(FileId(0), "fn main():\n    pass\n", &mut diags);
+//! let tokens = tokenize(FileId(0), "fn main() {}\n", &mut diags);
 //! assert!(diags.is_empty());
 //! assert_eq!(tokens[0].kind, TokenKind::Fn);
 //! assert_eq!(
@@ -18,37 +18,32 @@
 //!      Ident `main` @3..7\n\
 //!      LParen @7..8\n\
 //!      RParen @8..9\n\
-//!      Colon @9..10\n\
-//!      Newline @10..11\n\
-//!      Indent @15..15\n\
-//!      Pass @15..19\n\
-//!      Newline @19..20\n\
-//!      Dedent @20..20\n\
-//!      Eof @20..20"
+//!      LBrace @10..11\n\
+//!      RBrace @11..12\n\
+//!      Newline @12..13\n\
+//!      Eof @13..13"
 //! );
 //! ```
 //!
 //! # Shape of the token stream
 //!
-//! The layout rules are the part a parser author has to know by heart:
+//! The layout rules are intentionally minimal:
 //!
-//! * **Newline.** Every logical line that produced at least one token is
-//!   terminated by exactly one [`TokenKind::Newline`], whose span covers the
-//!   line break (`\n` or `\r\n`). If the file does not end with a line break,
-//!   a `Newline` with an empty span at the end of the file is synthesized.
-//! * **Indent / Dedent.** [`TokenKind::Indent`] and [`TokenKind::Dedent`] have
-//!   empty spans positioned at the first token of the line they belong to.
-//!   They are emitted *before* that token, i.e. after the previous `Newline`.
-//!   `Indent` and `Dedent` are always balanced: at the end of the file one
-//!   `Dedent` is emitted for every still-open block.
+//! * **Newline.** Every physical line that produced at least one token is
+//!   terminated by at most one [`TokenKind::Newline`], whose span covers the
+//!   line break (`\n` or `\r\n`). If the file ends with tokens and no trailing
+//!   line break, a `Newline` with an empty span at end of file is synthesized.
+//!   Between any two non-layout tokens on different lines, there is at most
+//!   one `Newline` token.
 //! * **Nothing tokens.** Blank lines, comment-only lines (`# ...`) and lines
-//!   that consist only of invalid characters produce no tokens at all and do
-//!   not touch the indentation stack.
-//! * **Implicit continuation.** Inside `(`, `[` or `{` a line break produces
-//!   nothing: no `Newline`, no `Indent`, no `Dedent`.
-//! * **End of file.** The very last tokens are always, in this order: the
-//!   optional synthesized `Newline`, zero or more `Dedent`, exactly one
-//!   [`TokenKind::Eof`]. All three have an empty span at the end of the file.
+//!   that consist only of invalid characters produce no tokens at all.
+//! * **Whitespace.** Spaces, horizontal tabs (`\t`), and lone `\r` are skipped
+//!   uniformly everywhere, including at line start. Indentation is not
+//!   significant; blocks are delimited by `{` and `}`, and interior newlines
+//!   inside `()`, `[]`, and expression `{}` are handled by the parser.
+//! * **End of file.** The very last tokens are always the optional synthesized
+//!   `Newline` followed by exactly one [`TokenKind::Eof`], both with an empty
+//!   span at the end of the file.
 //!
 //! Literal tokens carry decoded values: [`TokenKind::Int`] has `_` separators
 //! and the `0x` / `0b` / `0o` prefix already resolved, [`TokenKind::Str`] has
@@ -62,9 +57,7 @@
 //! Every diagnostic is followed by a best-effort recovery so that lexing
 //! continues to the end of the file: an unterminated string ends at the line
 //! break, a bad escape keeps its character, an out-of-range integer becomes
-//! `0`, an unknown character is skipped without producing a token, and a
-//! dedent to an unknown column adjusts the indentation stack instead of
-//! desynchronizing the block structure.
+//! `0`, and an unknown character is skipped without producing a token.
 
 #![warn(missing_docs)]
 

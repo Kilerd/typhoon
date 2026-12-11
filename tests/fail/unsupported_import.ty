@@ -4,5 +4,6 @@
 
 import math
 
-fn main():
+fn main() {
     print(1)
+}

@@ -1,0 +1,7 @@
+# A bare set literal at statement position is rejected as an unused value.
+# milestone: M1
+# error: value is not used
+
+fn main() {
+    {1, 2}
+}

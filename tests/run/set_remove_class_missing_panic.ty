@@ -5,10 +5,12 @@
 # exit: 101
 # stderr: key not found: <Tag object>
 
-class Tag(Eq, Hash):
+class Tag(Eq, Hash) {
     name: str
+}
 
-fn main():
+fn main() {
     s = {Tag(name="a")}
     print(len(s))
     s.remove(Tag(name="b"))
+}

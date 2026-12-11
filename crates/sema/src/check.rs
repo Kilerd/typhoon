@@ -609,12 +609,20 @@ impl<'a> Checker<'a> {
 
     fn check_stmt(&mut self, stmt: &ast::Stmt) -> (Option<hir::Stmt>, Flow) {
         match &stmt.kind {
-            ast::StmtKind::Pass => (None, Flow::Falls),
             ast::StmtKind::Expr(expr) => {
                 if matches!(expr.kind, ast::ExprKind::Error) {
                     return (None, Flow::Falls);
                 }
                 let value = self.check_expr(expr);
+                if !matches!(expr.kind, ast::ExprKind::Call { .. }) && value.ty != TypeId::ERROR {
+                    self.error(
+                        Diagnostic::error("value is not used")
+                            .with_label(expr.span, "this expression's value is discarded")
+                            .with_help(
+                                "to continue a multi-line expression, put the operator at the end of the previous line or wrap the expression in parentheses",
+                            ),
+                    );
+                }
                 (Some(hir::Stmt::Expr(value)), Flow::Falls)
             }
             ast::StmtKind::Assign { target, value } => {

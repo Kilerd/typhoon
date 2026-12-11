@@ -4,15 +4,19 @@
 # error: `Point` cannot be a dict key
 # error: declare it on the class, e.g. `class Point(Eq, Hash):`
 
-class Point:
+class Point {
     x: int
 
-    fn __eq__(self, other: Point) -> bool:
+    fn __eq__(self, other: Point) -> bool {
         return self.x == other.x
+    }
 
-    fn __hash__(self) -> int:
+    fn __hash__(self) -> int {
         return self.x
+    }
+}
 
-fn main():
+fn main() {
     d: dict<Point, int> = {}
     print(len(d))
+}

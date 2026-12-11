@@ -9,61 +9,80 @@
 # expect: 3 True
 # expect: Stack(items=[Version(major=1, minor=2), Version(major=1, minor=2)]) Stack(items=[1.5, 1.5])
 
-trait Sized:
+trait Sized {
     fn size(self) -> int
-    fn is_empty(self) -> bool:
+    fn is_empty(self) -> bool {
         return self.size() == 0
-    fn bigger(self, other: Self) -> bool:
+    }
+    fn bigger(self, other: Self) -> bool {
         return self.size() > other.size()
+    }
+}
 
-class Stack<T>(Sized, Repr):
+class Stack<T>(Sized, Repr) {
     items: list<T>
 
-    fn size(self) -> int:
+    fn size(self) -> int {
         return len(self.items)
+    }
 
-    fn push(self, v: T) -> Self:
+    fn push(self, v: T) -> Self {
         self.items.append(v)
         return self
+    }
+}
 
-trait Speaker:
+trait Speaker {
     fn sound(self) -> str
-    fn speak(self) -> str:
+    fn speak(self) -> str {
         return shout(self.sound())
+    }
+}
 
-fn shout(s: str) -> str:
+fn shout(s: str) -> str {
     return s.upper()
+}
 
-class Cat(Speaker):
-    fn sound(self) -> str:
+class Cat(Speaker) {
+    fn sound(self) -> str {
         return "meow"
+    }
 
-    fn speak(self) -> str:
+    fn speak(self) -> str {
         return "hi, I am a cat"
+    }
+}
 
-class Dog(Speaker):
-    fn sound(self) -> str:
+class Dog(Speaker) {
+    fn sound(self) -> str {
         return "woof"
+    }
+}
 
-class Counter(Sized):
+class Counter(Sized) {
     n: int
 
-    fn size(self) -> int:
+    fn size(self) -> int {
         return self.n
+    }
 
-    fn same(self, other: Self) -> bool:
+    fn same(self, other: Self) -> bool {
         return self.n == other.n
+    }
+}
 
-class Version(Eq, Ord, Repr):
+class Version(Eq, Ord, Repr) {
     major: int
     minor: int
+}
 
-fn wrap<T: Repr>(x: T) -> Stack<T>:
+fn wrap<T: Repr>(x: T) -> Stack<T> {
     s: Stack<T> = Stack(items=[])
     s.push(x).push(x)
     return s
+}
 
-fn main():
+fn main() {
     s: Stack<int> = Stack(items=[])
     print(s.is_empty(), s.push(1).push(2).size(), s.is_empty(), s)
     t: Stack<int> = Stack(items=[7])
@@ -73,3 +92,4 @@ fn main():
     c = Counter(n=3)
     print(c.size(), c.same(Counter(n=3)))
     print(wrap(Version(major=1, minor=2)), wrap(1.5))
+}

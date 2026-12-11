@@ -4,8 +4,10 @@
 # error: the union `int | str` is not supported
 # error: only `T | None` may be written as a union
 
-fn parse(text: str) -> int | str:
+fn parse(text: str) -> int | str {
     return text
+}
 
-fn main():
+fn main() {
     print(1)
+}

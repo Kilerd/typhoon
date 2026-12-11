@@ -64,10 +64,10 @@ impl Label {
 /// ```
 /// # use typhoon_diag::{Diagnostic, FileId, Span};
 /// # let span = Span::new(FileId(0), 0, 3);
-/// let d = Diagnostic::error("expected `:`, found `{`")
+/// let d = Diagnostic::error("expected `{`, found `:`")
 ///     .with_code("E0001")
-///     .with_label(span, "expected `:` here")
-///     .with_help("typhoon uses indentation blocks, not braces");
+///     .with_label(span, "expected `{` here")
+///     .with_help("typhoon uses brace blocks `{ ... }`, not `:` and indentation");
 /// assert_eq!(d.span(), Some(span));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +194,12 @@ impl Diagnostics {
     /// Number of collected diagnostics.
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+
+    /// Truncates the collected diagnostics to `len`, discarding any newer
+    /// entries. Used by parser checkpoints when rewinding speculative parses.
+    pub fn truncate(&mut self, len: usize) {
+        self.items.truncate(len);
     }
 
     /// Returns `true` if nothing was collected.
@@ -335,6 +341,10 @@ mod tests {
             diags.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(),
             ["w", "e"]
         );
+
+        diags.truncate(1);
+        assert_eq!(diags.len(), 1);
+        assert!(!diags.has_errors());
     }
 
     #[test]

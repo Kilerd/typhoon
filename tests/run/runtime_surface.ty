@@ -20,21 +20,25 @@
 # expect: 1 b 5
 # expect: 1024 1024.0
 
-class Box:
+class Box {
     value: int
     label: str
+}
 
-class Point:
+class Point {
     x: int
     y: int
+}
 
-fn power(base: int, exp: int) -> int:
+fn power(base: int, exp: int) -> int {
     return base ** exp
+}
 
-fn fpower(base: float, exp: float) -> float:
+fn fpower(base: float, exp: float) -> float {
     return base ** exp
+}
 
-fn main():
+fn main() {
     # every scalar `print` form, with the separator and the newline
     print(1, 2.5, True, "text")
 
@@ -58,8 +62,9 @@ fn main():
 
     # str iteration hands out one code point at a time
     letters = ""
-    for ch in "a台":
+    for ch in "a台" {
         letters = letters + ch
+    }
     print(letters, len(letters))
 
     # lists: literal, growth, insert, concat, index, pop, quoted repr
@@ -79,3 +84,4 @@ fn main():
 
     # powers are runtime calls on both backends
     print(power(2, 10), fpower(2.0, 10.0))
+}

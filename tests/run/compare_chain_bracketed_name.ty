@@ -5,12 +5,14 @@
 # expect: True False
 # expect: 1
 
-fn f<T>(x: T) -> T:
+fn f<T>(x: T) -> T {
     return x
+}
 
-fn main():
+fn main() {
     a = 1
     b = 2
     c = 1
     print((a) < b > (c), (a) < b > (b))
     print(f<int>(c))
+}

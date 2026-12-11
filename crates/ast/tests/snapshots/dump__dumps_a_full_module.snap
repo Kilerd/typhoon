@@ -18,7 +18,6 @@ Module @0..374
         type Named `T` @118..119
         default Int 1 @122..123
       body Block @130..134
-        Pass @130..134
   FnDecl `main` @140..374
     ret NoneType @147..151
     body Block @150..374
@@ -49,7 +48,6 @@ Module @0..374
             op Op @252..255
             Bool False @256..261
         body Block @270..274
-          Pass @270..274
       For `i` @276..325
         iter Call @285..306
           callee Name `range` @285..290

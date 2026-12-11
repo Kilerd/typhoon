@@ -3,6 +3,7 @@
 # milestone: M1
 # error: a local variable declaration must have an initializer
 
-fn main():
+fn main() {
     x: int
     print(x)
+}

@@ -15,7 +15,7 @@
 //! instantiate itself.
 //!
 //! ```
-//! let out = typhoon_playground::compile_playground("fn main():\n    print(1)\n");
+//! let out = typhoon_playground::compile_playground("fn main() {\n    print(1)\n}\n");
 //! assert!(out.ok);
 //! assert!(out.llvm_ir.unwrap().contains("define i32 @main()"));
 //! ```
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn hello_world_compiles() {
-        let out = compile_playground("fn main():\n    print(\"Hello, Typhoon!\")\n");
+        let out = compile_playground("fn main() {\n    print(\"Hello, Typhoon!\")\n}\n");
         assert!(out.ok, "diagnostics: {}", all_diagnostics(&out));
         assert!(out.diagnostics.is_empty());
         let ir = out.llvm_ir.expect("hello world produces IR");
@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn syntax_error_still_dumps_tokens_and_ast() {
-        let out = compile_playground("def main():\n    print(1)\n");
+        let out = compile_playground("def main() {\n    print(1)\n}\n");
         assert!(!out.ok);
         assert!(
             all_diagnostics(&out).contains("`fn`"),
@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn type_error_is_reported() {
-        let out = compile_playground("fn main():\n    x: str = 1\n");
+        let out = compile_playground("fn main() {\n    x: str = 1\n}\n");
         assert!(!out.ok);
         assert!(
             all_diagnostics(&out).contains("mismatched types"),
@@ -376,15 +376,15 @@ mod tests {
             "fn",
             "fn main(",
             "fn main():",
-            "fn main():\n\tprint(1)\n", // tabs are rejected by the lexer
-            "fn main():\n    print(\"unclosed\n", // unterminated string
-            "fn main():\n    print(999999999999999999999999)\n",
-            "fn main():\n    print(0x)\n",
-            "fn main():\n        print(1)\n  print(2)\n", // inconsistent indent
-            "class C:\n    x: int\n",
-            "fn main():\n    print(f\"{1 +}\")\n",
+            "fn main() {\n    print(1)\n",            // unclosed brace
+            "fn main() {\n    print(\"unclosed\n}\n", // unterminated string
+            "fn main() {\n    print(999999999999999999999999)\n}\n",
+            "fn main() {\n    print(0x)\n}\n",
+            "fn main() {\n    }\n}\n", // stray closing brace
+            "class C {\n    x: int\n}\n",
+            "fn main() {\n    print(f\"{1 +}\")\n}\n",
             "🌀 = 1\n",
-            "fn main():\n    return\n\nfn main():\n    return\n", // duplicate name
+            "fn main() {\n    return\n}\n\nfn main() {\n    return\n}\n", // duplicate name
         ];
         for source in sources {
             let out = compile_playground(source);
@@ -409,7 +409,7 @@ mod tests {
         // arrive in, rather than a panic (README, "Status"). Skipped once the
         // feature lands, so that this test does not fight the compiler's own
         // progress.
-        let out = compile_playground("fn main():\n    xs = {1: 2}\n    print(xs)\n");
+        let out = compile_playground("fn main() {\n    xs = {1: 2}\n    print(xs)\n}\n");
         if !out.ok {
             assert!(
                 all_diagnostics(&out).contains('M'),
@@ -421,8 +421,8 @@ mod tests {
 
     #[test]
     fn output_round_trips_through_json() {
-        let out = compile_playground("fn main():\n    print(1 + 2)\n");
-        let json = compile("fn main():\n    print(1 + 2)\n");
+        let out = compile_playground("fn main() {\n    print(1 + 2)\n}\n");
+        let json = compile("fn main() {\n    print(1 + 2)\n}\n");
         let parsed: PlaygroundOutput = serde_json::from_str(&json).expect("valid JSON");
         assert_eq!(parsed.ok, out.ok);
         assert_eq!(parsed.llvm_ir, out.llvm_ir);
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn hello_world_compiles_to_a_wasm_module() {
-        let out = compile_wasm_playground("fn main():\n    print(\"Hello, Typhoon!\")\n");
+        let out = compile_wasm_playground("fn main() {\n    print(\"Hello, Typhoon!\")\n}\n");
         assert!(out.ok, "diagnostics: {}", out.diagnostics.join("\n"));
         assert!(out.diagnostics.is_empty());
         // The magic number is all this crate checks: `compile_to_wasm`
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn type_error_produces_no_wasm() {
-        let out = compile_wasm_playground("fn main():\n    x: str = 1\n");
+        let out = compile_wasm_playground("fn main() {\n    x: str = 1\n}\n");
         assert!(!out.ok);
         assert!(out.wasm.is_none());
         assert!(
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn wasm_output_round_trips_through_json() {
-        let source = "fn main():\n    print(1 + 2)\n";
+        let source = "fn main() {\n    print(1 + 2)\n}\n";
         let json = compile_wasm(source);
         let parsed: WasmOutput = serde_json::from_str(&json).expect("valid JSON");
         assert!(parsed.ok);
@@ -500,7 +500,7 @@ mod tests {
         assert!(value["compile_ms"].is_number());
         assert!(value["wasm"].is_string());
 
-        let broken = compile_wasm("fn main():\n    x: str = 1\n");
+        let broken = compile_wasm("fn main() {\n    x: str = 1\n}\n");
         let value: serde_json::Value = serde_json::from_str(&broken).expect("valid JSON");
         assert_eq!(value["ok"], serde_json::Value::Bool(false));
         assert!(value["wasm"].is_null());
@@ -520,9 +520,9 @@ mod tests {
         let sources = [
             "",
             "fn main(",
-            "fn main():\n\tprint(1)\n",
-            "fn main():\n    print(\"unclosed\n",
-            "class C:\n    x: int\n",
+            "fn main():\n    print(1)\n",
+            "fn main() {\n    print(\"unclosed\n}\n",
+            "class C {\n    x: int\n}\n",
             "🌀 = 1\n",
         ];
         for source in sources {

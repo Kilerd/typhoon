@@ -36,24 +36,29 @@
 # expect: True True True True False
 # expect: safe
 
-fn yes() -> bool:
+fn yes() -> bool {
     print("yes")
     return True
+}
 
-fn no() -> bool:
+fn no() -> bool {
     print("no")
     return False
+}
 
-fn both(p: bool, q: bool) -> bool:
+fn both(p: bool, q: bool) -> bool {
     return p and q
+}
 
-fn either(p: bool, q: bool) -> bool:
+fn either(p: bool, q: bool) -> bool {
     return p or q
+}
 
-fn in_range(v: int, lo: int, hi: int) -> bool:
+fn in_range(v: int, lo: int, hi: int) -> bool {
     return v >= lo and v <= hi
+}
 
-fn main():
+fn main() {
     # `and` stops at the first False: `yes` is never called
     print(no() and yes())
     print("--")
@@ -67,10 +72,11 @@ fn main():
     print("--")
 
     # short-circuiting inside an `if` condition, still no `yes` marker
-    if no() and yes():
+    if no() and yes() {
         print("unreachable")
-    else:
+    } else {
         print("guarded")
+    }
     print("--")
 
     # not
@@ -96,23 +102,29 @@ fn main():
     print(in_range(7, 1, 10), in_range(0, 1, 10), in_range(10, 1, 10))
 
     # boolean conditions in if / elif / else
-    if flag and c > b:
+    if flag and c > b {
         print("flag and c > b")
-    if not flag or c < b:
+    }
+    if not flag or c < b {
         print("unreachable")
-    else:
+    } else {
         print("else branch")
+    }
 
     # the full truth table of and / or / not
-    for i in range(2):
-        for j in range(2):
+    for i in range(2) {
+        for j in range(2) {
             x = i == 1
             y = j == 1
             print(x, y, x and y, x or y, not x)
+        }
+    }
 
     # short-circuiting guards a division that would panic
     d = 0
-    if d != 0 and 10 // d > 1:
+    if d != 0 and 10 // d > 1 {
         print("unreachable")
-    else:
+    } else {
         print("safe")
+    }
+}

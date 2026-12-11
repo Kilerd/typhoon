@@ -2,6 +2,7 @@
 # milestone: M2
 # error: mismatched types: expected `int`, found `str`
 
-fn main():
+fn main() {
     xs: list<int> = [1, 2]
     xs.append("three")
+}

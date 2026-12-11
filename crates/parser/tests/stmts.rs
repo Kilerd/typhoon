@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{expr_dump, module, stmts, stmts_dump, wrap_in_main};
+use common::{expr_dump, module, sexpr, stmts, stmts_dump, wrap_in_main};
 use typhoon_ast::{Expr, ExprKind, Item, Stmt, StmtKind};
 
 fn only(body: &str) -> Stmt {
@@ -110,19 +110,32 @@ fn return_with_and_without_a_value() {
 }
 
 #[test]
-fn pass_break_and_continue() {
-    assert!(matches!(only("pass").kind, StmtKind::Pass));
+fn return_followed_by_newline_always_ends_empty_return() {
+    let list = stmts("return\n42");
+    assert_eq!(list.len(), 2);
+    assert!(matches!(list[0].kind, StmtKind::Return(None)));
+    assert!(matches!(
+        list[1].kind,
+        StmtKind::Expr(Expr {
+            kind: ExprKind::Int(42),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn break_and_continue() {
     assert!(matches!(only("break").kind, StmtKind::Break));
     assert!(matches!(only("continue").kind, StmtKind::Continue));
 }
 
 #[test]
 fn if_without_else() {
-    match only("if x:\n    pass").kind {
+    match only("if x {}").kind {
         StmtKind::If {
             elifs, else_, then, ..
         } => {
-            assert_eq!(then.stmts.len(), 1);
+            assert!(then.stmts.is_empty());
             assert!(elifs.is_empty());
             assert!(else_.is_none());
         }
@@ -131,10 +144,17 @@ fn if_without_else() {
 }
 
 #[test]
-fn if_elif_else() {
-    match only("if a:\n    pass\nelif b:\n    pass\nelif c:\n    pass\nelse:\n    pass").kind {
+fn if_else_if_else_and_newline_before_else() {
+    match only("if a {}\nelse if b {}\nelse if c {}\nelse {}").kind {
         StmtKind::If { elifs, else_, .. } => {
             assert_eq!(elifs.len(), 2);
+            assert!(else_.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+    match only("if a { return 1 } else if b { return 2 } else { return 3 }").kind {
+        StmtKind::If { elifs, else_, .. } => {
+            assert_eq!(elifs.len(), 1);
             assert!(else_.is_some());
         }
         other => panic!("{other:?}"),
@@ -142,8 +162,64 @@ fn if_elif_else() {
 }
 
 #[test]
+fn control_flow_headers_accept_set_and_dict_literals_directly() {
+    match only("if x in {1, 2, 3} {\n    print(x)\n}").kind {
+        StmtKind::If { cond, then, .. } => {
+            assert_eq!(sexpr(&cond), "(cmp x in (set 1 2 3))");
+            assert_eq!(then.stmts.len(), 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    match only("if {\"a\": 1}[\"a\"] == 1 {\n    print(1)\n}").kind {
+        StmtKind::If { cond, then, .. } => {
+            assert_eq!(sexpr(&cond), "(cmp (index (dict \"a\":1) \"a\") == 1)");
+            assert_eq!(then.stmts.len(), 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    match only("for k in {\"a\": 1, \"b\": 2} {\n    print(k)\n}").kind {
+        StmtKind::For { var, iter, body } => {
+            assert_eq!(var.name, "k");
+            assert_eq!(sexpr(&iter), "(dict \"a\":1 \"b\":2)");
+            assert_eq!(body.stmts.len(), 1);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn multiline_expressions_and_continuation_boundaries() {
+    // Trailing `=` and `+`, plus multi-line dict and comprehension, plus leading `.`
+    let list = stmts(
+        "total =\n    a +\n    b\n\
+         d = {\n    \"a\": 1,\n    \"b\": 2,\n}\n\
+         s = {\n    v * 2\n    for v in xs\n    if v > 0\n}\n\
+         label = \"  hi  \"\n    .strip()\n    .lower()",
+    );
+    assert_eq!(list.len(), 4);
+
+    // Leading `(` starts a new statement rather than continuing the line above.
+    let two = stmts("x = f\n(u, v) = pair");
+    assert_eq!(two.len(), 2);
+
+    // `a<b>\n(c)` at expr_delim_depth == 0 parses as a comparison chain,
+    // while inside `(...)` (expr_delim_depth > 0) it parses as a generic call.
+    let cmp_stmt = only("r = a<b>\n(c)");
+    let StmtKind::Assign { value, .. } = cmp_stmt.kind else {
+        panic!("expected assignment");
+    };
+    assert_eq!(sexpr(&value), "(cmp a < b > c)");
+
+    let call_stmt = only("r = (a<b>\n(c))");
+    let StmtKind::Assign { value, .. } = call_stmt.kind else {
+        panic!("expected assignment");
+    };
+    assert_eq!(sexpr(&value), "(call a<b> c)");
+}
+
+#[test]
 fn while_loop() {
-    match only("while i < 5:\n    i = i + 1").kind {
+    match only("while i < 5 {\n    i = i + 1\n}").kind {
         StmtKind::While { cond, body } => {
             assert!(matches!(cond.kind, ExprKind::Compare { .. }));
             assert_eq!(body.stmts.len(), 1);
@@ -154,7 +230,7 @@ fn while_loop() {
 
 #[test]
 fn for_loop() {
-    match only("for i in range(10):\n    print(i)").kind {
+    match only("for i in range(10) {\n    print(i)\n}").kind {
         StmtKind::For { var, iter, body } => {
             assert_eq!(var.name, "i");
             assert!(matches!(iter.kind, ExprKind::Call { .. }));
@@ -166,7 +242,9 @@ fn for_loop() {
 
 #[test]
 fn nested_blocks() {
-    let stmt = only("for i in range(3):\n    if i > 1:\n        while True:\n            break");
+    let stmt = only(
+        "for i in range(3) {\n    if i > 1 {\n        while True {\n            break\n        }\n    }\n}",
+    );
     let StmtKind::For { body, .. } = stmt.kind else {
         panic!("expected a for loop")
     };
@@ -180,8 +258,8 @@ fn nested_blocks() {
 }
 
 #[test]
-fn multi_level_dedent() {
-    let stmts = stmts("if a:\n    if b:\n        pass\nx = 1");
+fn statement_after_nested_blocks() {
+    let stmts = stmts("if a {\n    if b {}\n}\nx = 1");
     assert_eq!(stmts.len(), 2);
     assert!(matches!(stmts[0].kind, StmtKind::If { .. }));
     assert!(matches!(stmts[1].kind, StmtKind::Assign { .. }));
@@ -195,7 +273,6 @@ fn blank_and_comment_lines_are_ignored() {
 
 #[test]
 fn statement_spans_exclude_the_newline() {
-    // `x = 1` starts at offset 15 in `fn main():\n    x = 1\n`.
     let src = wrap_in_main("x = 1");
     let module = module(&src);
     let Item::Fn(decl) = &module.items[0] else {
@@ -210,20 +287,25 @@ fn kitchen_sink_snapshot() {
     let body = "\
 x: int = 1
 x = x + 1
-if x < 2:
+if x < 2 {
     print(\"small\")
-elif x < 10:
+} else if x < 10 {
     print(\"medium\")
-else:
+} else {
     print(\"large\")
-while x > 0:
+}
+while x > 0 {
     x = x - 1
-    if x == 3:
+    if x == 3 {
         continue
-    if x == 1:
+    }
+    if x == 1 {
         break
-for i in range(0, 10, 2):
+    }
+}
+for i in range(0, 10, 2) {
     print(f\"i={i:.2f}\")
+}
 return None";
     insta::assert_snapshot!(stmts_dump(body));
 }
@@ -240,7 +322,6 @@ fn expression_spans_are_exact() {
 
 #[test]
 fn calls_may_span_several_lines() {
-    // Inside brackets the lexer suppresses layout tokens (DESIGN 3.1).
     let stmts = stmts("print(\n    1,\n    2,\n)");
     assert_eq!(stmts.len(), 1);
     let StmtKind::Expr(expr) = &stmts[0].kind else {
@@ -251,13 +332,19 @@ fn calls_may_span_several_lines() {
 
 #[test]
 fn a_file_without_a_trailing_newline_parses() {
-    let module = module("fn main():\n    pass");
+    let module = module("fn main() {}");
     assert_eq!(module.items.len(), 1);
 }
 
 #[test]
 fn a_comment_may_end_the_file() {
-    let module = module("fn main():\n    pass\n# done");
+    let module = module("fn main() {}\n# done");
+    assert_eq!(module.items.len(), 1);
+}
+
+#[test]
+fn tab_indentation_parses_cleanly() {
+    let module = module("fn main() {\n\tx = 1\n\tif x == 1 {\n\t\tprint(x)\n\t}\n}\n");
     assert_eq!(module.items.len(), 1);
 }
 
@@ -300,7 +387,7 @@ fn an_annotated_declaration_accepts_a_bare_tuple() {
 
 #[test]
 fn an_unpacking_target_must_be_assignable() {
-    let messages = common::messages("fn main():\n    a, f() = 1, 2\n");
+    let messages = common::messages("fn main() {\n    a, f() = 1, 2\n}\n");
     assert!(
         messages
             .iter()
@@ -311,7 +398,7 @@ fn an_unpacking_target_must_be_assignable() {
 
 #[test]
 fn boolean_conditions_keep_their_structure() {
-    let stmt = only("if a and not b or c:\n    pass");
+    let stmt = only("if a and not b or c {}");
     let StmtKind::If { cond, .. } = &stmt.kind else {
         panic!("expected an if")
     };
@@ -321,7 +408,7 @@ fn boolean_conditions_keep_their_structure() {
 #[test]
 fn deeply_nested_statements_keep_their_shape() {
     let stmts = stmts(
-        "for i in range(3):\n    for j in range(3):\n        if i == j:\n            print(i)\n        else:\n            continue\n",
+        "for i in range(3) {\n    for j in range(3) {\n        if i == j {\n            print(i)\n        } else {\n            continue\n        }\n    }\n}\n",
     );
     assert_eq!(stmts.len(), 1);
     let StmtKind::For { body, .. } = &stmts[0].kind else {

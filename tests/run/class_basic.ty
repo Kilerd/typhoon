@@ -23,30 +23,36 @@
 # expect: 3 1.5 west False
 # expect: west#3 0.0
 
-class Sensor:
+class Sensor {
     id: int
     scale: float
     name: str
     active: bool
 
     # A method with a declared return type.
-    fn label(self) -> str:
+    fn label(self) -> str {
         return f"{self.name}#{self.id}"
+    }
 
-    fn reading(self, raw: float) -> float:
+    fn reading(self, raw: float) -> float {
         return raw * self.scale
+    }
 
     # A method with no `->` returns unit; both of these write a field.
-    fn deactivate(self):
+    fn deactivate(self) {
         self.active = False
+    }
 
-    fn rename(self, name: str):
+    fn rename(self, name: str) {
         self.name = name
+    }
+}
 
-fn describe(s: Sensor) -> str:
+fn describe(s: Sensor) -> str {
     return f"{s.label()} {s.reading(0.0)}"
+}
 
-fn main():
+fn main() {
     # The constructor is keyword-only; here the arguments are in field order.
     s = Sensor(id=1, scale=0.5, name="north", active=True)
 
@@ -86,3 +92,4 @@ fn main():
     v = Sensor(id=1 + 2, scale=3.0 / 2.0, name="w" + "est", active=1 > 2)
     print(v.id, v.scale, v.name, v.active)
     print(describe(v))
+}

@@ -12,7 +12,7 @@
 //! ```
 //! let ir = typhoon_codegen::compile_to_llvm_ir(
 //!     "main.ty",
-//!     "fn main():\n    print(1 + 2)\n",
+//!     "fn main() {\n    print(1 + 2)\n}\n",
 //! )
 //! .unwrap();
 //! assert!(ir.contains("define i32 @main()"));
@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn hello_world_compiles() {
-        let ir = compile_to_llvm_ir("hello.ty", "fn main():\n    print(\"hi\")\n").unwrap();
+        let ir = compile_to_llvm_ir("hello.ty", "fn main() {\n    print(\"hi\")\n}\n").unwrap();
         assert!(ir.contains("define internal void @ty_user_main()"), "{ir}");
         assert!(ir.contains("@ty_print_str"), "{ir}");
         assert!(ir.contains("call void @ty_rt_init()"), "{ir}");
@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn a_type_error_is_rendered() {
-        let errors = compile_to_llvm_ir("bad.ty", "fn main():\n    x = 1 + 1.0\n").unwrap_err();
+        let errors = compile_to_llvm_ir("bad.ty", "fn main() {\n    x = 1 + 1.0\n}\n").unwrap_err();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("mismatched types"), "{}", errors[0]);
         assert!(errors[0].contains("bad.ty:2"), "{}", errors[0]);
@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn a_syntax_error_stops_before_sema() {
-        let errors = compile_to_llvm_ir("bad.ty", "def main():\n    pass\n").unwrap_err();
+        let errors = compile_to_llvm_ir("bad.ty", "def main() {}\n").unwrap_err();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].contains("def"), "{}", errors[0]);
     }

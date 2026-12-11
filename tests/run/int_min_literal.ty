@@ -40,13 +40,15 @@
 MIN_I64: int = -9223372036854775808
 MAX_I64: int = 9223372036854775807
 
-fn negate(n: int) -> int:
+fn negate(n: int) -> int {
     return -n
+}
 
-fn wrap_add(a: int, b: int) -> int:
+fn wrap_add(a: int, b: int) -> int {
     return a + b
+}
 
-fn main():
+fn main() {
     # the literal itself, at both ends of the range, bare and as a constant
     print(-9223372036854775808)
     print(9223372036854775807)
@@ -108,3 +110,4 @@ fn main():
 
     # widening to float keeps the sign and rounds to the nearest double
     print(float(MIN_I64))
+}

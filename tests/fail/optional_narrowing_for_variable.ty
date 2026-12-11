@@ -3,9 +3,12 @@
 # milestone: M3
 # error: `str | None` may be `None` here
 
-fn main():
+fn main() {
     words: list<str | None> = [None, "a"]
     w: str | None = "x"
-    if w is not None:
-        for w in words:
+    if w is not None {
+        for w in words {
             print(w.upper())
+        }
+    }
+}

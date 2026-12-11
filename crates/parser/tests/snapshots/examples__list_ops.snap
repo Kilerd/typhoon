@@ -2,105 +2,105 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..652
-  FnDecl `sum_all` @186..293
+Module @0..679
+  FnDecl `sum_all` @186..303
     param `xs` @197..210
       type Named `list` @201..210
         arg Named `int` @206..209
     ret Named `int` @215..218
-    body Block @224..293
-      Assign @224..233
-        target Name `total` @224..229
-        value Int 0 @232..233
-      For `x` @238..276
-        iter Name `xs` @247..249
-        body Block @259..276
-          Assign @259..276
-            target Name `total` @259..264
-            value Binary + @267..276
-              op Op @273..274
-              lhs Name `total` @267..272
-              rhs Name `x` @275..276
-      Return @281..293
-        Name `total` @288..293
-  FnDecl `main` @295..651
-    body Block @310..651
-      AnnAssign `xs` @310..334
-        type Named `list` @314..323
-          arg Named `int` @319..322
-        value List @326..334
-          Int 10 @327..329
-          Int 20 @331..333
-      ExprStmt @339..352
-        Call @339..352
-          callee Attribute `append` @339..348
-            base Name `xs` @339..341
-          arg positional @349..351
-            Int 30 @349..351
-      ExprStmt @357..371
-        Call @357..371
-          callee Name `print` @357..362
-          arg positional @363..370
-            Call @363..370
-              callee Name `len` @363..366
-              arg positional @367..369
-                Name `xs` @367..369
-      ExprStmt @376..388
-        Call @376..388
-          callee Name `print` @376..381
-          arg positional @382..387
-            Index @382..387
-              base Name `xs` @382..384
-              index Int 0 @385..386
-      ExprStmt @393..405
-        Call @393..405
-          callee Name `print` @393..398
-          arg positional @399..404
-            Index @399..404
-              base Name `xs` @399..401
-              index Int 2 @402..403
-      For `x` @411..440
-        iter Name `xs` @420..422
-        body Block @432..440
-          ExprStmt @432..440
-            Call @432..440
-              callee Name `print` @432..437
-              arg positional @438..439
-                Name `x` @438..439
-      ExprStmt @445..463
-        Call @445..463
-          callee Name `print` @445..450
-          arg positional @451..462
-            Call @451..462
-              callee Name `sum_all` @451..458
-              arg positional @459..461
-                Name `xs` @459..461
-      AnnAssign `squares` @544..567
-        type Named `list` @553..562
-          arg Named `int` @558..561
-        value List @565..567
-      For `i` @572..623
-        iter Call @581..592
-          callee Name `range` @581..586
-          arg positional @587..588
-            Int 1 @587..588
-          arg positional @590..591
-            Int 4 @590..591
-        body Block @602..623
-          ExprStmt @602..623
-            Call @602..623
-              callee Attribute `append` @602..616
-                base Name `squares` @602..609
-              arg positional @617..622
-                Binary * @617..622
-                  op Op @619..620
-                  lhs Name `i` @617..618
-                  rhs Name `i` @621..622
-      ExprStmt @628..651
-        Call @628..651
-          callee Name `print` @628..633
-          arg positional @634..650
-            Call @634..650
-              callee Name `sum_all` @634..641
-              arg positional @642..649
-                Name `squares` @642..649
+    body Block @219..303
+      Assign @225..234
+        target Name `total` @225..230
+        value Int 0 @233..234
+      For `x` @239..284
+        iter Name `xs` @248..250
+        body Block @251..284
+          Assign @261..278
+            target Name `total` @261..266
+            value Binary + @269..278
+              op Op @275..276
+              lhs Name `total` @269..274
+              rhs Name `x` @277..278
+      Return @289..301
+        Name `total` @296..301
+  FnDecl `main` @305..678
+    body Block @315..678
+      AnnAssign `xs` @321..345
+        type Named `list` @325..334
+          arg Named `int` @330..333
+        value List @337..345
+          Int 10 @338..340
+          Int 20 @342..344
+      ExprStmt @350..363
+        Call @350..363
+          callee Attribute `append` @350..359
+            base Name `xs` @350..352
+          arg positional @360..362
+            Int 30 @360..362
+      ExprStmt @368..382
+        Call @368..382
+          callee Name `print` @368..373
+          arg positional @374..381
+            Call @374..381
+              callee Name `len` @374..377
+              arg positional @378..380
+                Name `xs` @378..380
+      ExprStmt @387..399
+        Call @387..399
+          callee Name `print` @387..392
+          arg positional @393..398
+            Index @393..398
+              base Name `xs` @393..395
+              index Int 0 @396..397
+      ExprStmt @404..416
+        Call @404..416
+          callee Name `print` @404..409
+          arg positional @410..415
+            Index @410..415
+              base Name `xs` @410..412
+              index Int 2 @413..414
+      For `x` @422..458
+        iter Name `xs` @431..433
+        body Block @434..458
+          ExprStmt @444..452
+            Call @444..452
+              callee Name `print` @444..449
+              arg positional @450..451
+                Name `x` @450..451
+      ExprStmt @463..481
+        Call @463..481
+          callee Name `print` @463..468
+          arg positional @469..480
+            Call @469..480
+              callee Name `sum_all` @469..476
+              arg positional @477..479
+                Name `xs` @477..479
+      AnnAssign `squares` @562..585
+        type Named `list` @571..580
+          arg Named `int` @576..579
+        value List @583..585
+      For `i` @590..648
+        iter Call @599..610
+          callee Name `range` @599..604
+          arg positional @605..606
+            Int 1 @605..606
+          arg positional @608..609
+            Int 4 @608..609
+        body Block @611..648
+          ExprStmt @621..642
+            Call @621..642
+              callee Attribute `append` @621..635
+                base Name `squares` @621..628
+              arg positional @636..641
+                Binary * @636..641
+                  op Op @638..639
+                  lhs Name `i` @636..637
+                  rhs Name `i` @640..641
+      ExprStmt @653..676
+        Call @653..676
+          callee Name `print` @653..658
+          arg positional @659..675
+            Call @659..675
+              callee Name `sum_all` @659..666
+              arg positional @667..674
+                Name `squares` @667..674

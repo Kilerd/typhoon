@@ -6,32 +6,35 @@ Fn @19..21
 Ident `f` @22..23
 LParen @23..24
 RParen @24..25
-Colon @25..26
-Newline @26..27
-Indent @31..31
-If @31..33
-Ident `a` @34..35
-Colon @35..36
-Newline @36..37
-Indent @45..45
-Ident `x` @45..46
-Newline @46..47
-Ident `y` @86..87
-Newline @87..88
-Dedent @92..92
-Ident `z` @92..93
-Newline @93..94
-Ident `xs` @99..101
-Eq @102..103
-LBracket @104..105
-Int 1 @114..115
-Comma @115..116
-Int 2 @127..128
-Comma @128..129
-RBracket @134..135
-Newline @135..136
-Return @140..146
-Ident `xs` @147..149
-Newline @149..150
-Dedent @150..150
-Eof @150..150
+LBrace @26..27
+Newline @27..28
+If @32..34
+Ident `a` @35..36
+LBrace @37..38
+Newline @38..39
+Ident `x` @47..48
+Newline @48..49
+Ident `y` @88..89
+Newline @89..90
+RBrace @94..95
+Newline @95..96
+Ident `z` @100..101
+Newline @101..102
+Ident `xs` @107..109
+Eq @110..111
+LBracket @112..113
+Newline @113..114
+Int 1 @122..123
+Comma @123..124
+Newline @124..125
+Int 2 @135..136
+Comma @136..137
+Newline @137..138
+RBracket @142..143
+Newline @143..144
+Return @148..154
+Ident `xs` @155..157
+Newline @157..158
+RBrace @158..159
+Newline @159..160
+Eof @160..160

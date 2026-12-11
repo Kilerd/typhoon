@@ -8,7 +8,7 @@
 //! ```
 //! use typhoon_diag::{Diagnostics, SourceMap};
 //!
-//! let src = "fn main():\n    print(1 + 2)\n";
+//! let src = "fn main() {\n    print(1 + 2)\n}\n";
 //! let mut sources = SourceMap::new();
 //! let file = sources.add("main.ty", src);
 //! let mut diags = Diagnostics::new();
@@ -537,7 +537,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Checks the `fn main():` entry point (DESIGN §3.3).
+    /// Checks the `fn main() {}` entry point (DESIGN §3.3).
     fn check_entry_point(
         &mut self,
         decls: &[&ast::FnDecl],
@@ -547,7 +547,7 @@ impl<'a> Checker<'a> {
             self.error(
                 Diagnostic::error("this program has no `main` function")
                     .with_label(whole_file, "this file declares no entry point")
-                    .with_help("add `fn main():` as the entry point")
+                    .with_help("add `fn main() {}` as the entry point")
                     .with_note("every program needs an entry point, see DESIGN.md section 3.3"),
             );
             return None;

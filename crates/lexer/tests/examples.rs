@@ -56,18 +56,24 @@ fn every_example_has_a_balanced_and_terminated_stream() {
     for (stem, text) in examples() {
         let mut diags = Diagnostics::new();
         let tokens = tokenize(FileId(0), &text, &mut diags);
-        let indents = tokens
+        let lbraces = tokens
             .iter()
-            .filter(|t| t.kind == TokenKind::Indent)
+            .filter(|t| t.kind == TokenKind::LBrace)
             .count();
-        let dedents = tokens
+        let rbraces = tokens
             .iter()
-            .filter(|t| t.kind == TokenKind::Dedent)
+            .filter(|t| t.kind == TokenKind::RBrace)
             .count();
         assert_eq!(
-            indents, dedents,
-            "examples/{stem}.ty has unbalanced layout tokens"
+            lbraces, rbraces,
+            "examples/{stem}.ty has unbalanced brace tokens"
         );
+        for pair in tokens.windows(2) {
+            assert!(
+                !(pair[0].kind == TokenKind::Newline && pair[1].kind == TokenKind::Newline),
+                "examples/{stem}.ty has consecutive Newline tokens"
+            );
+        }
         assert_eq!(
             tokens.last().map(|t| t.kind.clone()),
             Some(TokenKind::Eof),
@@ -82,10 +88,7 @@ fn every_example_has_a_balanced_and_terminated_stream() {
                 token.span.end as usize <= text.len(),
                 "examples/{stem}.ty: {token:?} points past the end of the file"
             );
-            if matches!(
-                token.kind,
-                TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
-            ) {
+            if matches!(token.kind, TokenKind::Eof) {
                 assert!(
                     token.span.is_empty(),
                     "examples/{stem}.ty: {token:?} is not empty"

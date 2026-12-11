@@ -14,24 +14,26 @@
 # expect: Pair(first=1, second=2) Pair(first="a", second="b") True False
 # expect: Pair(first=Key(a=1, b="x"), second=Key(a=2, b="a")) True
 
-class Person(Eq, Repr):
+class Person(Eq, Repr) {
     name: str
     age: int
     tags: list<str>
     boss: Person | None
+}
 
-class Key(Eq, Ord, Hash, Repr):
+class Key(Eq, Ord, Hash, Repr) {
     a: int
     b: str
+}
 
-class Empty(Eq, Ord, Hash, Repr):
-    pass
+class Empty(Eq, Ord, Hash, Repr) {}
 
-class Pair<T>(Eq, Repr):
+class Pair<T>(Eq, Repr) {
     first: T
     second: T
+}
 
-fn main():
+fn main() {
     ada = Person(name="Ada", age=36, tags=["math", "code"], boss=None)
     bob = Person(name="Bob", age=40, tags=[], boss=ada)
     print(ada)
@@ -49,3 +51,4 @@ fn main():
     print(Pair(first=1, second=2), Pair(first="a", second="b"), Pair(first=1, second=2) == Pair(first=1, second=2), Pair(first=1, second=2) == Pair(first=2, second=1))
     p = Pair(first=k1, second=k3)
     print(p, p == Pair(first=Key(a=1, b="x"), second=k3))
+}

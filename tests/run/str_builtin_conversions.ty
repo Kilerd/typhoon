@@ -30,13 +30,15 @@
 # expect: 2.5 True
 # expect: quoted? quoted? True
 
-fn label(prefix: str, value: int) -> str:
+fn label(prefix: str, value: int) -> str {
     return prefix + "=" + str(value)
+}
 
-fn tenth(n: int) -> float:
+fn tenth(n: int) -> float {
     return float(n) / 10.0
+}
 
-fn main():
+fn main() {
     # str() on int: both signs, zero, and the i64 extremes.
     print(str(42), str(-42), str(0), str(-0))
     big = 9223372036854775807
@@ -91,3 +93,4 @@ fn main():
     # A bare str prints unquoted, and str() of it is the same value.
     s = "quoted?"
     print(s, str(s), s == str(s))
+}

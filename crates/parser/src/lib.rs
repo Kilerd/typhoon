@@ -11,7 +11,7 @@
 //! use typhoon_diag::{Diagnostics, SourceMap};
 //!
 //! let mut sources = SourceMap::new();
-//! let src = "fn main():\n    print(1 + 2)\n";
+//! let src = "fn main() {\n    print(1 + 2)\n}\n";
 //! let file = sources.add("main.ty", src);
 //!
 //! let mut diags = Diagnostics::new();

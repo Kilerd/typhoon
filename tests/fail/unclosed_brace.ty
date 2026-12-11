@@ -1,0 +1,6 @@
+# Unclosed brace blocks report a missing `}`.
+# milestone: M1
+# error: expected `}`
+
+fn main() {
+    print(1)

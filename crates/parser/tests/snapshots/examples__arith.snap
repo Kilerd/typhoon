@@ -2,98 +2,98 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..639
-  FnDecl `main` @222..638
-    body Block @237..638
-      AnnAssign `a` @237..247
-        type Named `int` @240..243
-        value Int 7 @246..247
-      AnnAssign `b` @252..262
-        type Named `int` @255..258
-        value Int 2 @261..262
-      ExprStmt @268..280
-        Call @268..280
-          callee Name `print` @268..273
-          arg positional @274..279
-            Binary + @274..279
-              op Op @276..277
-              lhs Name `a` @274..275
-              rhs Name `b` @278..279
-      ExprStmt @285..297
-        Call @285..297
-          callee Name `print` @285..290
-          arg positional @291..296
-            Binary - @291..296
-              op Op @293..294
-              lhs Name `a` @291..292
-              rhs Name `b` @295..296
-      ExprStmt @302..314
-        Call @302..314
-          callee Name `print` @302..307
-          arg positional @308..313
-            Binary * @308..313
-              op Op @310..311
-              lhs Name `a` @308..309
-              rhs Name `b` @312..313
-      ExprStmt @319..331
-        Call @319..331
-          callee Name `print` @319..324
-          arg positional @325..330
-            Binary / @325..330
-              op Op @327..328
-              lhs Name `a` @325..326
-              rhs Name `b` @329..330
-      ExprStmt @378..391
-        Call @378..391
-          callee Name `print` @378..383
-          arg positional @384..390
-            Binary // @384..390
-              op Op @386..388
-              lhs Name `a` @384..385
-              rhs Name `b` @389..390
-      ExprStmt @429..441
-        Call @429..441
-          callee Name `print` @429..434
-          arg positional @435..440
-            Binary % @435..440
-              op Op @437..438
-              lhs Name `a` @435..436
-              rhs Name `b` @439..440
-      ExprStmt @446..459
-        Call @446..459
-          callee Name `print` @446..451
-          arg positional @452..458
-            Binary ** @452..458
-              op Op @454..456
-              lhs Name `a` @452..453
-              rhs Name `b` @457..458
-      AnnAssign `x` @556..575
-        type Named `float` @559..564
-        value Call @567..575
-          callee Name `float` @567..572
-          arg positional @573..574
-            Name `a` @573..574
-      ExprStmt @580..588
-        Call @580..588
-          callee Name `print` @580..585
-          arg positional @586..587
-            Name `x` @586..587
-      ExprStmt @593..616
-        Call @593..616
-          callee Name `print` @593..598
-          arg positional @599..615
-            FString @599..615
-              hole Hole @601..614
-                Binary / @602..609
-                  op Op @604..605
-                  lhs Name `x` @602..603
-                  rhs Float 2.0 @606..609
-                spec ".2f" @610..613
-      ExprStmt @621..638
-        Call @621..638
-          callee Name `print` @621..626
-          arg positional @627..637
-            Binary ** @627..637
-              op Op @631..633
-              lhs Float 2.0 @627..630
-              rhs Float 3.0 @634..637
+Module @0..642
+  FnDecl `main` @222..641
+    body Block @232..641
+      AnnAssign `a` @238..248
+        type Named `int` @241..244
+        value Int 7 @247..248
+      AnnAssign `b` @253..263
+        type Named `int` @256..259
+        value Int 2 @262..263
+      ExprStmt @269..281
+        Call @269..281
+          callee Name `print` @269..274
+          arg positional @275..280
+            Binary + @275..280
+              op Op @277..278
+              lhs Name `a` @275..276
+              rhs Name `b` @279..280
+      ExprStmt @286..298
+        Call @286..298
+          callee Name `print` @286..291
+          arg positional @292..297
+            Binary - @292..297
+              op Op @294..295
+              lhs Name `a` @292..293
+              rhs Name `b` @296..297
+      ExprStmt @303..315
+        Call @303..315
+          callee Name `print` @303..308
+          arg positional @309..314
+            Binary * @309..314
+              op Op @311..312
+              lhs Name `a` @309..310
+              rhs Name `b` @313..314
+      ExprStmt @320..332
+        Call @320..332
+          callee Name `print` @320..325
+          arg positional @326..331
+            Binary / @326..331
+              op Op @328..329
+              lhs Name `a` @326..327
+              rhs Name `b` @330..331
+      ExprStmt @379..392
+        Call @379..392
+          callee Name `print` @379..384
+          arg positional @385..391
+            Binary // @385..391
+              op Op @387..389
+              lhs Name `a` @385..386
+              rhs Name `b` @390..391
+      ExprStmt @430..442
+        Call @430..442
+          callee Name `print` @430..435
+          arg positional @436..441
+            Binary % @436..441
+              op Op @438..439
+              lhs Name `a` @436..437
+              rhs Name `b` @440..441
+      ExprStmt @447..460
+        Call @447..460
+          callee Name `print` @447..452
+          arg positional @453..459
+            Binary ** @453..459
+              op Op @455..457
+              lhs Name `a` @453..454
+              rhs Name `b` @458..459
+      AnnAssign `x` @557..576
+        type Named `float` @560..565
+        value Call @568..576
+          callee Name `float` @568..573
+          arg positional @574..575
+            Name `a` @574..575
+      ExprStmt @581..589
+        Call @581..589
+          callee Name `print` @581..586
+          arg positional @587..588
+            Name `x` @587..588
+      ExprStmt @594..617
+        Call @594..617
+          callee Name `print` @594..599
+          arg positional @600..616
+            FString @600..616
+              hole Hole @602..615
+                Binary / @603..610
+                  op Op @605..606
+                  lhs Name `x` @603..604
+                  rhs Float 2.0 @607..610
+                spec ".2f" @611..614
+      ExprStmt @622..639
+        Call @622..639
+          callee Name `print` @622..627
+          arg positional @628..638
+            Binary ** @628..638
+              op Op @632..634
+              lhs Float 2.0 @628..631
+              rhs Float 3.0 @635..638

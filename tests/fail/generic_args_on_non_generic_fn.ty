@@ -3,8 +3,10 @@
 # milestone: M3
 # error: `identity` is not generic
 
-fn identity(a: int) -> int:
+fn identity(a: int) -> int {
     return a
+}
 
-fn main():
+fn main() {
     print(identity<int>(1))
+}

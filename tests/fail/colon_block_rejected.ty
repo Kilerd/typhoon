@@ -1,0 +1,7 @@
+# Old colon-and-indentation block headers are rejected with a migration hint.
+# milestone: M1
+# error: expected `{` after the function header, found `:`
+# error: brace blocks `{ ... }`
+
+fn main():
+    print(1)

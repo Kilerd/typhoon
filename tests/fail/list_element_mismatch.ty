@@ -3,9 +3,11 @@
 # milestone: M2
 # error: mismatched types: expected `list<float>`, found `list<int>`
 
-fn total(xs: list<float>) -> int:
+fn total(xs: list<float>) -> int {
     return len(xs)
+}
 
-fn main():
+fn main() {
     xs: list<int> = [1, 2]
     print(total(xs))
+}

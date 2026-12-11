@@ -36,10 +36,11 @@
 # expect: QUIET
 # expect: b 1
 
-fn shout(text: str) -> str:
+fn shout(text: str) -> str {
     return text.strip().upper()
+}
 
-fn main():
+fn main() {
     # len counts code points, not bytes.
     s = "Hello, 世界"
     print(len(s))
@@ -91,3 +92,4 @@ fn main():
     dashed = "a,b,c".replace(",", "-")
     cells: list<str> = dashed.split("-")
     print(cells[1], "a,b,c".find(","))
+}

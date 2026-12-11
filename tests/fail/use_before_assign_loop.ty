@@ -4,7 +4,9 @@
 # error: possibly-uninitialized
 # error: last
 
-fn main():
-    for i in range(3):
+fn main() {
+    for i in range(3) {
         last = i
+    }
     print(last)
+}

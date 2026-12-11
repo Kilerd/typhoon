@@ -2,12 +2,12 @@
 source: crates/parser/tests/stmts.rs
 expression: "stmts_dump(\"self.items[i] = v\")"
 ---
-Module @0..33
-  FnDecl `main` @0..32
-    body Block @15..32
-      Assign @15..32
-        target Index @15..28
-          base Attribute `items` @15..25
-            base Name `self` @15..19
-          index Name `i` @26..27
-        value Name `v` @31..32
+Module @0..36
+  FnDecl `main` @0..35
+    body Block @10..35
+      Assign @16..33
+        target Index @16..29
+          base Attribute `items` @16..26
+            base Name `self` @16..20
+          index Name `i` @27..28
+        value Name `v` @32..33

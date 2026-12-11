@@ -17,19 +17,23 @@
 # expect: ["ty", "phoon"] 2 typhoon
 # expect: [True, False, True] 3 False
 
-fn total(xs: list<int>) -> int:
+fn total(xs: list<int>) -> int {
     s = 0
-    for x in xs:
+    for x in xs {
         s = s + x
+    }
     return s
+}
 
-fn doubled(xs: list<int>) -> list<int>:
+fn doubled(xs: list<int>) -> list<int> {
     out: list<int> = []
-    for x in xs:
+    for x in xs {
         out.append(x * 2)
+    }
     return out
+}
 
-fn main():
+fn main() {
     # a literal, its length and its elements by index
     xs = [10, 20, 30]
     print(len(xs), xs[0], xs[1], xs[2])
@@ -47,13 +51,15 @@ fn main():
     print(last, xs, len(xs))
 
     # iteration visits the remaining elements in order
-    for x in xs:
+    for x in xs {
         print(x)
+    }
 
     # an empty literal needs an annotation, then a loop can fill it
     squares: list<int> = []
-    for i in range(1, 5):
+    for i in range(1, 5) {
         squares.append(i * i)
+    }
     print(squares, len(squares))
 
     # a list as a parameter and as a return value
@@ -74,3 +80,4 @@ fn main():
     bs = [True, False]
     bs.append(True)
     print(bs, len(bs), bs[1])
+}

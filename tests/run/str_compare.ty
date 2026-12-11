@@ -22,13 +22,15 @@
 # expect: apple pear
 # expect: True True
 
-fn cmp_lt(a: str, b: str) -> bool:
+fn cmp_lt(a: str, b: str) -> bool {
     return a < b
+}
 
-fn label() -> str:
+fn label() -> str {
     return "typhoon"
+}
 
-fn main():
+fn main() {
     # == and != on literals, then on a computed string.
     print("abc" == "abc", "abc" != "abc")
     x = "ab" + "c"
@@ -72,10 +74,14 @@ fn main():
     words: list<str> = ["pear", "apple", "fig"]
     smallest = words[0]
     largest = words[0]
-    for w in words:
-        if w < smallest:
+    for w in words {
+        if w < smallest {
             smallest = w
-        if w > largest:
+        }
+        if w > largest {
             largest = w
+        }
+    }
     print(smallest, largest)
     print(smallest <= largest, smallest != largest)
+}

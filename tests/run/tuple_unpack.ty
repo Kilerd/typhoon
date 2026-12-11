@@ -23,18 +23,21 @@
 # expect: 11 42
 # expect: 3 9 12
 
-fn pair(n: int) -> tuple<int, int>:
+fn pair(n: int) -> tuple<int, int> {
     return (n, n * n)
+}
 
-fn triple(n: int) -> tuple<int, str, bool>:
+fn triple(n: int) -> tuple<int, str, bool> {
     return (n, str(n), n > 0)
+}
 
-fn dot(a: tuple<int, int>, b: tuple<int, int>) -> int:
+fn dot(a: tuple<int, int>, b: tuple<int, int>) -> int {
     ax, ay = a
     bx, by = b
     return ax * bx + ay * by
+}
 
-fn main():
+fn main() {
     # a, b, c = t over a mixed tuple.
     t = (1, "two", True)
     a, b, c = t
@@ -60,13 +63,15 @@ fn main():
 
     # Unpacking a row in a loop body, out of a list<tuple<...>>.
     rows: list<tuple<int, str>> = [(1, "a"), (2, "bb"), (3, "ccc")]
-    for row in rows:
+    for row in rows {
         num, name = row
         print(num, name, len(name))
+    }
     total = 0
-    for row in rows:
+    for row in rows {
         num, name = row
         total = total + num * len(name)
+    }
     print(total)
 
     # The swap idiom, with and without explicit parentheses.
@@ -106,3 +111,4 @@ fn main():
     print(dot((1, 2), (3, 4)), dot(pair(2), pair(3)))
     d1, d2 = pair(3)
     print(d1, d2, d1 + d2)
+}

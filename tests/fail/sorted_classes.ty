@@ -4,9 +4,11 @@
 # error: `sorted` cannot order `Point` values
 # error: declare `Eq` and `Ord`
 
-class Point(Eq, Hash):
+class Point(Eq, Hash) {
     x: int
+}
 
-fn main():
+fn main() {
     ps = [Point(x=1)]
     print(len(sorted(ps)))
+}

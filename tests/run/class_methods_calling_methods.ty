@@ -24,83 +24,107 @@
 # expect: 48 48
 # expect: 72
 
-class Acc:
+class Acc {
     total: int = 0
     steps: int = 0
     name: str = "acc"
 
     # The one mutating primitive; everything else goes through it.
-    fn add(self, v: int):
+    fn add(self, v: int) {
         self.total = self.total + v
         self.steps = self.steps + 1
+    }
 
     # A method calling a mutating method on `self`, twice and in a loop.
-    fn add_twice(self, v: int):
+    fn add_twice(self, v: int) {
         self.add(v)
         self.add(v)
+    }
 
-    fn add_all(self, vs: list<int>):
-        for v in vs:
+    fn add_all(self, vs: list<int>) {
+        for v in vs {
             self.add(v)
+        }
+    }
 
     # A pure reading method, and a method that calls it.
-    fn average(self) -> float:
-        if self.steps == 0:
+    fn average(self) -> float {
+        if self.steps == 0 {
             return 0.0
+        }
         return self.total / self.steps
+    }
 
-    fn describe(self) -> str:
+    fn describe(self) -> str {
         return f"{self.name}: {self.total}/{self.steps} avg {self.average()}"
+    }
 
     # A method calling a free function, on its own and around another method.
-    fn boosted(self) -> int:
+    fn boosted(self) -> int {
         return double(self.total)
+    }
 
-    fn tagged(self) -> str:
+    fn tagged(self) -> str {
         return decorate(self.describe())
+    }
 
     # Recursion through a method, and mutual recursion between two methods.
-    fn fact(self, n: int) -> int:
-        if n <= 1:
+    fn fact(self, n: int) -> int {
+        if n <= 1 {
             return 1
+        }
         return n * self.fact(n - 1)
+    }
 
-    fn fib(self, n: int) -> int:
-        if n < 2:
+    fn fib(self, n: int) -> int {
+        if n < 2 {
             return n
+        }
         return self.fib(n - 1) + self.fib(n - 2)
+    }
 
-    fn is_even(self, n: int) -> bool:
-        if n == 0:
+    fn is_even(self, n: int) -> bool {
+        if n == 0 {
             return True
+        }
         return self.is_odd(n - 1)
+    }
 
-    fn is_odd(self, n: int) -> bool:
-        if n == 0:
+    fn is_odd(self, n: int) -> bool {
+        if n == 0 {
             return False
+        }
         return self.is_even(n - 1)
+    }
 
     # A method returning a fresh instance, so calls can be chained.
-    fn scaled(self, k: int) -> Acc:
+    fn scaled(self, k: int) -> Acc {
         return Acc(total=self.total * k, steps=self.steps, name=self.name)
+    }
+}
 
-fn double(n: int) -> int:
+fn double(n: int) -> int {
     return n * 2
+}
 
-fn decorate(s: str) -> str:
+fn decorate(s: str) -> str {
     return "[" + s + "]"
+}
 
 # Free functions calling methods.
-fn report(a: Acc) -> str:
+fn report(a: Acc) -> str {
     return a.describe().upper()
+}
 
-fn twice_average(a: Acc) -> float:
+fn twice_average(a: Acc) -> float {
     return a.average() + a.average()
+}
 
-fn sum_of(a: Acc, b: Acc) -> int:
+fn sum_of(a: Acc, b: Acc) -> int {
     return a.total + b.total
+}
 
-fn main():
+fn main() {
     # Mutating methods layered on top of each other.
     a = Acc(name="run")
     a.add(3)
@@ -140,3 +164,4 @@ fn main():
     # The same free function reached through a method and directly.
     print(a.boosted(), double(a.total))
     print(sum_of(a, b))
+}

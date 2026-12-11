@@ -12,12 +12,12 @@
 //! use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, Span, render};
 //!
 //! let mut sources = SourceMap::new();
-//! let file = sources.add("main.ty", "fn main():\n    x = 1\n");
+//! let file = sources.add("main.ty", "fn main() {\n    x = 1\n}\n");
 //!
 //! let mut diags = Diagnostics::new();
 //! diags.push(
 //!     Diagnostic::error("unknown variable `y`")
-//!         .with_label(Span::new(file, 15, 16), "not found in this scope"),
+//!         .with_label(Span::new(file, 16, 17), "not found in this scope"),
 //! );
 //!
 //! assert!(diags.has_errors());

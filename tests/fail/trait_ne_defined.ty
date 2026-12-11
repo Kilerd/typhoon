@@ -3,14 +3,18 @@
 # error: `__ne__` cannot be defined
 # error: `!=` is always `not __eq__`
 
-class Tag:
+class Tag {
     v: int
 
-    fn __eq__(self, other: Tag) -> bool:
+    fn __eq__(self, other: Tag) -> bool {
         return self.v == other.v
+    }
 
-    fn __ne__(self, other: Tag) -> bool:
+    fn __ne__(self, other: Tag) -> bool {
         return self.v != other.v
+    }
+}
 
-fn main():
+fn main() {
     print(Tag(v=1) != Tag(v=2))
+}

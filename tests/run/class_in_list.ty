@@ -25,50 +25,64 @@
 # expect: 6 (-1.0, 0.0)
 # expect: 3
 
-class Point:
+class Point {
     x: float
     y: float = 0.0
 
-    fn dist(self) -> float:
+    fn dist(self) -> float {
         return (self.x * self.x + self.y * self.y) ** 0.5
+    }
 
-    fn shift(self, dx: float, dy: float):
+    fn shift(self, dx: float, dy: float) {
         self.x = self.x + dx
         self.y = self.y + dy
+    }
 
-    fn label(self) -> str:
+    fn label(self) -> str {
         return f"({self.x}, {self.y})"
+    }
+}
 
 # Functions taking a list of instances: reading, mutating and selecting.
-fn total_x(ps: list<Point>) -> float:
+fn total_x(ps: list<Point>) -> float {
     s = 0.0
-    for p in ps:
+    for p in ps {
         s = s + p.x
+    }
     return s
+}
 
-fn shift_all(ps: list<Point>, dx: float):
-    for p in ps:
+fn shift_all(ps: list<Point>, dx: float) {
+    for p in ps {
         p.shift(dx, 0.0)
+    }
+}
 
-fn farthest(ps: list<Point>) -> Point:
+fn farthest(ps: list<Point>) -> Point {
     best = ps[0]
-    for p in ps:
-        if p.dist() > best.dist():
+    for p in ps {
+        if p.dist() > best.dist() {
             best = p
+        }
+    }
     return best
+}
 
-fn labels(ps: list<Point>) -> str:
+fn labels(ps: list<Point>) -> str {
     parts: list<str> = []
-    for p in ps:
+    for p in ps {
         parts.append(p.label())
+    }
     return ", ".join(parts)
+}
 
-fn main():
+fn main() {
     # Build the list one instance at a time; the 3-4-5 triangle keeps every
     # distance exact.
     ps: list<Point> = []
-    for i in range(4):
+    for i in range(4) {
         ps.append(Point(x=float(i) * 3.0, y=float(i) * 4.0))
+    }
     print(len(ps))
     print(labels(ps))
 
@@ -79,8 +93,9 @@ fn main():
     print(total_x(ps))
 
     # Iterating and calling a method on every element.
-    for p in ps:
+    for p in ps {
         print(p.dist())
+    }
 
     # Mutating elements: by index, through a function, and through the loop
     # variable, which is the element itself rather than a copy.
@@ -88,8 +103,9 @@ fn main():
     print(ps[0].label())
     shift_all(ps, 10.0)
     print(ps[0].label(), ps[3].label())
-    for p in ps:
+    for p in ps {
         p.y = 0.0
+    }
     print(ps[1].label(), ps[2].label())
 
     # Appending an existing local and a fresh instance.
@@ -117,7 +133,10 @@ fn main():
 
     # Counting elements by a method result.
     far = 0
-    for p in ps:
-        if p.dist() > 15.0:
+    for p in ps {
+        if p.dist() > 15.0 {
             far = far + 1
+        }
+    }
     print(far)
+}

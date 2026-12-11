@@ -28,36 +28,45 @@ MAX_DEPTH: int = 18
 # 2x (0.50 s / 1.00 s / 2.33 s here) and cannot be aimed at 1.5 s.
 SCALE: int = 3
 
-class Node:
+class Node {
     left: Node | None
     right: Node | None
+}
 
-fn bottom_up_tree(depth: int) -> Node:
-    if depth > 0:
+fn bottom_up_tree(depth: int) -> Node {
+    if depth > 0 {
         return Node(left=bottom_up_tree(depth - 1), right=bottom_up_tree(depth - 1))
+    }
     return Node(left=None, right=None)
+}
 
-fn item_check(t: Node) -> int:
+fn item_check(t: Node) -> int {
     left = t.left
-    if left is None:
+    if left is None {
         return 1
+    }
     right = t.right
-    if right is None:
+    if right is None {
         return 1
+    }
     return 1 + item_check(left) + item_check(right)
+}
 
-fn main():
+fn main() {
     stretch_depth = MAX_DEPTH + 1
     stretch = bottom_up_tree(stretch_depth)
     print(f"stretch tree of depth {stretch_depth} check: {item_check(stretch)}")
 
     long_lived_tree = bottom_up_tree(MAX_DEPTH)
 
-    for depth in range(MIN_DEPTH, MAX_DEPTH + 1, 2):
+    for depth in range(MIN_DEPTH, MAX_DEPTH + 1, 2) {
         iterations = SCALE << (MAX_DEPTH - depth + MIN_DEPTH)
         check = 0
-        for i in range(iterations):
+        for i in range(iterations) {
             check = check + item_check(bottom_up_tree(depth))
+        }
         print(f"{iterations} trees of depth {depth} check: {check}")
+    }
 
     print(f"long lived tree of depth {MAX_DEPTH} check: {item_check(long_lived_tree)}")
+}

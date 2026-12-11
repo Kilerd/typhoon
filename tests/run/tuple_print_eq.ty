@@ -31,13 +31,15 @@
 # expect: True True True
 # expect: True False True
 
-fn make(a: int, b: str) -> tuple<int, str>:
+fn make(a: int, b: str) -> tuple<int, str> {
     return (a, b)
+}
 
-fn eq(a: tuple<int, int>, b: tuple<int, int>) -> bool:
+fn eq(a: tuple<int, int>, b: tuple<int, int>) -> bool {
     return a == b
+}
 
-fn main():
+fn main() {
     # Repr form: mixed element types, all on one line.
     print((1, "a", True, 2.5))
     print((0, -1, 2))
@@ -92,3 +94,4 @@ fn main():
     # Equality across a function boundary, on both sides of the call.
     print(make(1, "a") == (1, "a"), make(1, "a") == make(1, "a"), make(1, "a") != make(2, "a"))
     print(eq((1, 2), (1, 2)), eq((1, 2), (2, 1)), eq(singles[0], (1, 2)))
+}

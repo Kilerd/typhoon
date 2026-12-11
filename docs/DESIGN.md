@@ -10,18 +10,18 @@
 
 ### 1.1 一句话定位
 
-> **Python 的语法，Go/Nim 的语义，Rust 写的工具链，输出单二进制。**
+> **大括号块 + Python 式易写表达式，Go/Nim 的静态语义，Rust 写的工具链，输出单二进制。**
 
 ### 1.2 我们要做的事
 
-- **Python 风味语法**：缩进块、`:` 引导块、`class`、`for x in ...`、推导式、f-string。写过 Python 的人应该能在十分钟内读懂 typhoon 代码。
+- **Python 式易写语法 + 统一 `{}` 大括号块**：全语言统一使用 `{ ... }` 划分块结构（无显著缩进、无块头 `:`、无分号），同时保留无括号控制流头、`for x in ...`、推导式、f-string、局部类型推断等 Python 式可读性。
 - **静态强类型**：所有类型在编译期确定。函数签名必须显式标注，函数体内的局部变量由编译器推断。没有 `Any`，没有由运行时类型驱动的动态分发。
 - **AOT 编译为原生单二进制**：`typhoon build main.ty` 产出一个静态链接（含 runtime 与 GC）的可执行文件。部署时不需要解释器、不需要虚拟机、不需要 `site-packages`。
 - **性能对标 Go**：单线程基准与 Go 打平，详见第 2 节。
 
-### 1.3 路线选择：Python 风味，而不是 Python 兼容
+### 1.3 路线选择：Python 式易写，而不是 Python 兼容
 
-这是整个项目最重要的决定，它决定了后面所有取舍。业界让 Python「变快」的项目大致分两类：一类保 Python 兼容性，一类只保语法观感。
+这是整个项目最重要的决定，它决定了后面所有取舍。业界让 Python「变快」的项目大致分两类：一类保 Python 兼容性，一类只保易写体验。
 
 | 项目 | 路线 | 代价 |
 |---|---|---|
@@ -29,9 +29,9 @@
 | Codon | 重新实现 Python 语义的静态编译器，追求源码基本兼容 | 兼容性长尾无穷无尽，语义偏差长期咬人 |
 | Mojo | Python 超集 + 系统级新语法 | 同时背负 CPython 互操作与一整套新语义两份复杂度 |
 | Nim | Python 风味缩进语法 + 完全自有的静态语义 | 与 Python 生态不互通，生态要自己长 |
-| **typhoon** | **同 Nim：Python 风味语法 + 自有静态语义** | **不兼容 Python 生态，但语义从第一天起就为性能与静态检查设计** |
+| **typhoon** | **统一 `{}` 大括号块 + Python 式无分号表达式 + 自有静态语义** | **不兼容 Python 生态，但语法与语义从第一天起就为性能、可读性与静态检查设计** |
 
-typhoon 走 Nim 那条路：**只借语法，不借语义，也不借生态。**
+typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，统一大括号块，不借动态语义，也不借生态。**
 
 好处是编译器永远不必为 `__getattr__`、`eval`、猴子补丁、元类这类动态特性留后门，对象布局、方法分发、内存表示可以完全按性能来设计；坏处是没有 pip 生态可用，标准库必须自己长出来。这个交换是有意识做出的，不再讨论。
 
@@ -110,40 +110,48 @@ typhoon 走 Nim 那条路：**只借语法，不借语义，也不借生态。**
 
 ### 3.1 词法与块结构
 
-- 缩进表示块，块头以 `:` 结尾；推荐 4 空格，**不接受 tab**（词法阶段直接报错，杜绝混用）。
+- 全语言统一使用 `{ ... }` 划分块结构（`fn`、`if` / `else if` / `else`、`while`、`for`、`trait`、`class`），开花括号 `{` 须位于块头同一逻辑行末尾；不支持独立块语句 `{ ... }`。空块直接写作 `{}`（不再有 `pass` 关键字），单语句块允许写在同一行（如 `if x < 0 { return 0 }`）。
+- 缩进无语法语义，空格与水平制表符 `\t` 均作为普通空白处理（风格约定为 4 空格）。
 - 注释用 `#`，到行尾结束。没有块注释。
-- 语句以换行结束，**不写分号**。
-- 括号 `()` `[]` `{}` 内部换行为隐式续行，不产生 NEWLINE / INDENT。
+- 语句以换行或闭合 `}` 结束，**禁止分号 `;`**。冒号 `:` 仅保留在类型标注、泛型约束、字典字面量/推导式、字符串切片与 f-string 格式说明符中。
+- 多行续行由 parser 驱动：`()`、`[]` 与表达式 `{}`（字典、集合、推导式）内部忽略换行；行尾二元/比较/逻辑运算符、`=`、`:`、`->`、`.` 及 `for x in` 后可换行续行；方法链允许行首 `.` 跨行续行（如 `s\n    .strip()`）；`return` 后紧跟换行/闭合 `}` 恒为空返回；行首 `+`/`-`/`~`/`not`/`(`/`[`/`{` 恒开启新语句。
+- 为防止错误折行（如 `total = a\n    - b`）静默丢弃计算结果，**丢弃值的表达式语句必须为调用表达式**，其他裸表达式语句在编译期报 `value is not used`。
 
-```python
+```typhoon
 # this is a comment
-fn main():
+fn main() {
     total = 0
-    for i in range(10):
+    for i in range(10) {
         total = total + i
+    }
     print(total)
+}
 ```
 
 ### 3.2 函数
 
 关键字是 `fn` 而不是 `def`。选 `fn` 的理由：`def` 在读者心里绑定了「运行时定义一个可被替换的对象」，而 typhoon 的函数是编译期符号；换个关键字提前告诉读者语义不同。
 
-```python
-fn add(a: int, b: int) -> int:
+```typhoon
+fn add(a: int, b: int) -> int {
     return a + b
+}
 
 # no `->` means the function returns unit (None)
-fn log(message: str):
+fn log(message: str) {
     print(message)
+}
 
 # default argument
-fn scale(x: float, factor: float = 1.0) -> float:
+fn scale(x: float, factor: float = 1.0) -> float {
     return x * factor
+}
 
-fn main():
+fn main() {
     print(add(1, 2))            # positional
     print(add(a=1, b=2))        # keyword arguments
     print(scale(2.0))           # uses the default
+}
 ```
 
 - 参数类型**必须**标注（MVP 不做参数类型推断）。
@@ -153,29 +161,32 @@ fn main():
 
 ### 3.3 程序结构与入口
 
-- 每个程序必须有 `fn main():`，它是入口；返回 unit。
-- **顶层只允许声明**：`fn`、`class`、`import`、常量。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用）。
+- 每个程序必须有 `fn main() {}`，它是入口；返回 unit。
+- **顶层只允许声明**：`fn`、`class`、`trait`、`import`、常量。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用）。
 
-```python
+```typhoon
 PI: float = 3.14159
 
-fn area(r: float) -> float:
+fn area(r: float) -> float {
     return PI * r * r
+}
 
-fn main():
+fn main() {
     print(area(2.0))
+}
 ```
 
 顶层常量必须带类型标注，且初始值为常量表达式；它们不是变量，不可赋值。常量表达式的短路与运行时一致：比较链在第一个不成立的环节停下，`and` / `or` 在左操作数已决定结果时停下；没有被求值的部分仍做类型检查，但其中的除零、负指数、负移位不算错误。
 
 ### 3.4 局部变量与作用域
 
-```python
-fn main():
+```typhoon
+fn main() {
     x = 1              # first assignment declares `x` and infers `int`
     y: float = 2.0     # explicit annotation
     x = x + 1          # ok, still int
     # x = "hello"      # error: cannot assign str to variable of type int
+}
 ```
 
 规则：
@@ -184,35 +195,44 @@ fn main():
 - 类型在首次赋值时**固定**，后续赋值必须是同一类型。
 - **函数作用域**（Python 语义），不是块作用域：`if`/`for` 体内引入的变量在函数其余部分可见。
 - **定值分析（definite assignment）**：编译器保证变量在所有到达其读取点的路径上都已被赋值，否则报错——只在 `if` 的一个分支里赋值、随后就读取，属于编译错误（`v` may be uninitialized here）。这替代了 Python 的 `UnboundLocalError` 运行时异常。
-- **不允许遮蔽（shadowing）**：同一函数内不能重复声明同名变量，内层块也不行。理由是缩进语法下遮蔽的可读性极差。
+- **不允许遮蔽（shadowing）**：同一函数内不能重复声明同名变量，内层块也不行，避免函数级作用域下的隐蔽覆盖问题。
 
 ### 3.5 控制流
 
-```python
-fn classify(n: int) -> str:
-    if n < 0:
+```typhoon
+fn classify(n: int) -> str {
+    if n < 0 {
         return "negative"
-    elif n == 0:
+    } else if n == 0 {
         return "zero"
-    else:
+    } else {
         return "positive"
+    }
+}
 
-fn main():
+fn main() {
     i = 0
-    while i < 5:
+    while i < 5 {
         i = i + 1
+    }
 
-    for i2 in range(10):        # 0..9
-        if i2 % 2 == 0:
+    for i2 in range(10) {       # 0..9
+        if i2 % 2 == 0 {
             continue
-        if i2 > 6:
+        }
+        if i2 > 6 {
             break
+        }
+    }
 
-    for x in range(0, 10, 2):   # start, stop, step
+    for x in range(0, 10, 2) {  # start, stop, step
         print(x)
+    }
 
-    for item in ["a", "b"]:     # iterate any iterable
+    for item in ["a", "b"] {    # iterate any iterable
         print(item)
+    }
+}
 ```
 
 `range(n)` / `range(a, b)` / `range(a, b, step)` 是语言内建形式，编译为计数循环，**不分配对象**。下一个值越过 `int` 的表示范围时循环结束（与 Python 一致，不回绕成死循环）；步长为 `1` / `-1` 时循环条件已保证不会溢出，生成的代码不带检查，其余步长每轮多一次溢出判断。`for ... in` 作用于 `list`、`str`、`dict`（迭代 key）、`set` 与 `range`。对 `str` 迭代按 Unicode 码点进行（整体 O(n)，与按码点索引的 O(n)/次不同）；迭代产出的元素类型（独立的 `char` 类型还是长度为 1 的 `str`）随第 9 节第 5 条一并决定。MVP 没有 `else` 子句挂在循环上（Python 的 `for...else` 不引入）。
@@ -236,13 +256,13 @@ or  <  and  <  not  <  comparison/in/is  <  |  <  ^  <  &  <  << >>  <  + -  <  
 
 - `**` 右结合，其余二元运算符左结合。
 - `/` 作用于两个 `int` 时结果是 `float`（Python 语义）；`//` 是整除，结果类型与操作数一致。
-- `and` / `or` 的操作数必须是 `bool`，**没有 truthiness**：`if xs:` 不合法，要写 `if len(xs) > 0:`。这是刻意的，避免为每个类型定义「真值」语义。
+- `and` / `or` 的操作数必须是 `bool`，**没有 truthiness**：`if xs {}` 不合法，要写 `if len(xs) > 0 {}`。这是刻意的，避免为每个类型定义「真值」语义。
 - 比较链 `a < b < c` 计划在 M3 支持，MVP 需要写成 `a < b and b < c`。
 
 ### 3.7 字面量
 
-```python
-fn main():
+```typhoon
+fn main() {
     i = 42                      # int
     f = 3.14                    # float
     s = "double quoted"         # str
@@ -254,6 +274,7 @@ fn main():
     d: dict<str, int> = {"a": 1}
     pair: tuple<int, str> = (1, "a")
     st: set<int> = {1, 2}
+}
 ```
 
 - 空 `{}` 是空 dict；空 set 用 `set()`。
@@ -262,32 +283,36 @@ fn main():
 
 ### 3.8 class
 
-字段用注解声明，编译器**自动生成关键字构造器**（dataclass 风格）。方法第一个参数是 `self`（不标注类型）。
+字段用注解声明（支持换行或逗号分隔，允许尾逗号），编译器**自动生成关键字构造器**（dataclass 风格）。方法第一个参数是 `self`（不标注类型）。
 
-```python
-class Point:
+```typhoon
+class Point {
     x: float
     y: float
 
-    fn dist(self) -> float:
+    fn dist(self) -> float {
         return (self.x * self.x + self.y * self.y) ** 0.5
+    }
 
-    fn translate(self, dx: float, dy: float):
+    fn translate(self, dx: float, dy: float) {
         self.x = self.x + dx
         self.y = self.y + dy
+    }
+}
 
-fn main():
+fn main() {
     p = Point(x=3.0, y=4.0)     # generated keyword constructor
     print(p.dist())
+}
 ```
 
 - 构造器**只接受关键字实参**，顺序无关，缺一不可（有默认值的字段可省略）。
 - 字段可以带默认值：`count: int = 0`。
-- **没有继承**（M3 起为既定决定）；`class C(T1, T2):` 括号里只能写 trait（见 3.11），写类名直接报错 `inheritance is not supported`。
-- 没有 `__init__` 自定义钩子（MVP）；需要校验逻辑时写工厂函数 `fn make_point(...) -> Point:`。
+- **没有继承**（M3 起为既定决定）；`class C(T1, T2) { ... }` 括号里只能写 trait（见 3.11），写类名直接报错 `inheritance is not supported`。
+- 没有 `__init__` 自定义钩子（MVP）；需要校验逻辑时写工厂函数 `fn make_point(...) -> Point { ... }`。
 - 实例是引用类型，分配在 GC 堆上；字段全是标量时用 `ty_alloc_atomic` 分配，GC 不扫描该块。
 
-**M2 提前放开的可空类引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 class 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`，且**只在 `if` 内生效**——`if x is None: ... else: ...` 与 `if x is None: return` 之后的早返回形式都能收窄；`and` / `or` 内部与循环条件不收窄，循环体若给该局部重新赋值（含嵌套块，以及把它用作 `for` 的循环变量）也会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。`int | None` 等其余联合类型仍然留在 M3。
+**M2 提前放开的可空类引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 class 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`，且**只在 `if` 内生效**——`if x is None { ... } else { ... }` 与 `if x is None { return }` 之后的早返回形式都能收窄；`and` / `or` 内部与循环条件不收窄，循环体若给该局部重新赋值（含嵌套块，以及把它用作 `for` 的循环变量）也会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。`int | None` 等其余联合类型仍然留在 M3。
 
 **M2 不提供的两件事。** `print(obj)` 与 `obj == obj` 都报错：前者提示「显式格式化字段」，后者提示「用 `is` 比较身份」。两者都要等 M3 的 repr / eq 协议定下来——一旦定了，容器的 repr 与相等性也要跟着走同一套规则，现在草率给一个 `Point(x=1.0)` 式的默认实现，将来会成为兼容性包袱。`obj is obj` 一直可用。M3 用 3.11 的 `Eq` / `Repr`（及其派生）解决了这两件事：类定义了 `__repr__` / `__eq__` 才能打印 / 比较。
 
@@ -295,26 +320,32 @@ fn main():
 
 采用尖括号形参列表（Rust / C# / TypeScript 风格），而不是 Python 的方括号写法，实现方式是**单态化**。
 
-```python
-fn max<T>(a: T, b: T) -> T:
-    if a > b:
+```typhoon
+fn max<T>(a: T, b: T) -> T {
+    if a > b {
         return a
+    }
     return b
+}
 
-class Stack<T>:
+class Stack<T> {
     items: list<T>
 
-    fn push(self, value: T):
+    fn push(self, value: T) {
         self.items.append(value)
+    }
 
-    fn pop(self) -> T:
+    fn pop(self) -> T {
         return self.items.pop()
+    }
+}
 
-fn main():
+fn main() {
     print(max(1, 3))            # T inferred as int
     print(max<float>(2.5, 1.5)) # explicit instantiation
     s: Stack<int> = Stack(items=[])
     s.push(1)
+}
 ```
 
 **为什么是尖括号，以及如何消歧**
@@ -338,20 +369,25 @@ fn main():
 | 模块 | `import foo`、`from foo import bar` | M4 |
 | 模式匹配 | `match` / `case` | 开放 |
 
-```python
+```typhoon
 # M3
-fn find(xs: list<int>, target: int) -> int | None:
-    for i in range(len(xs)):
-        if xs[i] == target:
+fn find(xs: list<int>, target: int) -> int | None {
+    for i in range(len(xs)) {
+        if xs[i] == target {
             return i
+        }
+    }
     return None
+}
 
-fn main():
+fn main() {
     r = find([1, 2, 3], 2)
-    if r is None:
+    if r is None {
         print("not found")
-    else:
+    } else {
         print(r)        # here `r` is narrowed to int
+    }
+}
 ```
 
 **M3 已落地的语义。**
@@ -368,36 +404,45 @@ fn main():
 
 类型抽象采用**名义 trait**：一个类型满足某个 trait，当且仅当它显式声明了这一点，「恰好有同名方法」不算。**不引入继承。** 运算符重载通过 dunder 方法实现，**静态分派**。语法参照 Mojo（同为 Python 风味、名义 trait 的高性能语言）。
 
-```python
-trait Shape:
+```typhoon
+trait Shape {
     fn area(self) -> float                # required: no body
-    fn describe(self) -> str:             # default implementation, may be overridden
+    fn describe(self) -> str {            # default implementation, may be overridden
         return f"area {self.area()}"
+    }
+}
 
-class Circle(Shape):                      # the parentheses list traits, never a base class
+class Circle(Shape) {                     # the parentheses list traits, never a base class
     r: float
 
-    fn area(self) -> float:
+    fn area(self) -> float {
         return 3.14159 * self.r * self.r
+    }
+}
 
-fn total_area<T: Shape>(xs: list<T>) -> float:   # checked once, here
+fn total_area<T: Shape>(xs: list<T>) -> float {  # checked once, here
     s = 0.0
-    for x in xs:
+    for x in xs {
         s = s + x.area()
+    }
     return s
+}
 
-class Point(Eq, Ord, Hash, Repr):         # declared but not defined -> derived field-wise
+class Point(Eq, Ord, Hash, Repr) {        # declared but not defined -> derived field-wise
     x: int
     y: int
+}
 
-class Vec(Repr):
+class Vec(Repr) {
     x: float
     y: float
 
-    fn __mul__(self, k: float) -> Vec:    # `v * 2.0`; the operand follows the signature
+    fn __mul__(self, k: float) -> Vec {   # `v * 2.0`; the operand follows the signature
         return Vec(x=self.x * k, y=self.y * k)
+    }
+}
 
-fn main():
+fn main() {
     print(total_area([Circle(r=1.0), Circle(r=2.0)]))
     p = Point(x=1, y=2)
     print(p, p == Point(x=1, y=2), p < Point(x=1, y=3))   # Point(x=1, y=2) True True
@@ -405,14 +450,15 @@ fn main():
     seen: set<Point> = {p, Point(x=1, y=2), Point(x=0, y=5)}  # a key through Hash + Eq
     print(len(seen), Point(x=0, y=5) in seen, sorted(seen))  # 2 True [Point(x=0, y=5), Point(x=1, y=2)]
     print(f"seen = {seen}")               # seen = {Point(x=1, y=2), Point(x=0, y=5)}
+}
 ```
 
 （这个例子原样收在 `tests/run/traits_design_example.ty`，两个后端都跑。）
 
 **trait 与实现**
 
-1. `trait Name:` 声明一组方法签名：没有方法体的是必需方法，有方法体的是默认实现（类里可以覆盖）。签名里用 `Self` 指代实现类型，如 `fn __eq__(self, other: Self) -> bool`；类自己的方法里同样可以写 `Self`。trait 方法必须以 `self` 开头，trait 没有字段、不能带类型参数。**默认方法在 trait 定义处检查一次**：`Self` 是一个只拥有该 trait 方法的不透明类型；检查通过后，它被复制进每个声明了该 trait 却没有同名方法的类。
-2. `class C(T1, T2):` 声明 `C` 实现 `T1`、`T2`；泛型类写作 `class Stack<T>(Sized):`。编译器检查每个必需方法都已定义且签名一致——把 `Self` 换成 `C` 之后，`self` 之外的参数类型逐个相同、返回类型相同（参数名与默认值不比较）；缺失或不匹配时报错并指出是哪个 trait 的哪个方法。括号里写类名报 `inheritance is not supported`，写未知名字报 `cannot find trait`。声明 `Ord` 或 `Hash` 必须同时声明 `Eq`。不加约束的泛型类在每个实例上检查一致性（模板语义，错误带实例化栈）。
+1. `trait Name { ... }` 声明一组方法签名：没有方法体的是必需方法，同行紧跟 `{ ... }` 方法体的是默认实现（类里可以覆盖）。签名里用 `Self` 指代实现类型，如 `fn __eq__(self, other: Self) -> bool`；类自己的方法里同样可以写 `Self`。trait 方法必须以 `self` 开头，trait 没有字段、不能带类型参数。**默认方法在 trait 定义处检查一次**：`Self` 是一个只拥有该 trait 方法的不透明类型；检查通过后，它被复制进每个声明了该 trait 却没有同名方法的类。
+2. `class C(T1, T2) { ... }` 声明 `C` 实现 `T1`、`T2`；泛型类写作 `class Stack<T>(Sized) { ... }`。编译器检查每个必需方法都已定义且签名一致——把 `Self` 换成 `C` 之后，`self` 之外的参数类型逐个相同、返回类型相同（参数名与默认值不比较）；缺失或不匹配时报错并指出是哪个 trait 的哪个方法。括号里写类名报 `inheritance is not supported`，写未知名字报 `cannot find trait`。声明 `Ord` 或 `Hash` 必须同时声明 `Eq`。不加约束的泛型类在每个实例上检查一致性（模板语义，错误带实例化栈）。
 3. **泛型约束与「检查型」泛型**：`fn f<T: Shape>(...)`、`class Box<T: Repr>`，多个约束写 `T: Eq + Hash`。规则按**整个条目**（一个泛型函数，或一个泛型类连同它的全部方法）划分：
    - 条目里**至少有一个类型参数带约束**，它就在**定义处检查一次**，此时**所有**类型参数都是不透明类型。带约束的 `T` 恰好支持约束提供的能力：约束 trait 的方法（方法调用语法），以及内建约束对应的运算符与内建函数（`Eq`：`==` `!=` `in`；`Ord`：`<` `<=` `>` `>=`、两参数的 `min` / `max`；`Hash`：`hash(x)`；`Repr`：`print`、f-string、`str`、`repr`；`Add` 等：对应运算符），`Ord` / `Hash` 蕴含 `Eq`。通过约束调用方法（含 trait 默认方法体里对 `self` 的调用）**只能按位置传参**：第 2 条不比较参数名，实现可以给参数起不同的名字，`int` 等内建类型的 dunder 则根本没有参数名，所以 `x.sub(a=10, b=1)` 在定义处就报错；具体类型上的调用照常使用该方法自己的参数名。同一条目里**不带约束的 `T`** 只能传参、赋值、返回、放进容器（`list<T>`、`T | None` 等）。对不透明 `T` 写 `is`、对裸 `T` 写 `is None` 都报错（`T` 可能是 `int`，没有身份）。条目内部调用的其他泛型按它们自己的约束检查（调用模板泛型时，用不透明的 `T` 检查其函数体）。这次检查产生的实例全部丢弃，不进入 codegen；条目随后照常单态化。检查出错的条目只在定义处报一次，之后对它的调用不再报错。
    - **一个约束都没有**的条目保持 3.9 的模板语义（单态化之后再检查），已有泛型代码不受影响。
@@ -439,7 +485,7 @@ fn main():
 - `is` 仍然比较身份，与 `Eq` 无关。
 - 新增内建函数 `repr(x)`（`x` 在容器里会被打印成的文本，作为 `str`）与 `hash(x)`（`int`；接受的正是能作 key 的类型，见上；`int` 的哈希是它自己，`str` 与 dict 的 key 用同一个哈希函数）。
 
-**类作为 key**（`dict` 的 key、`set` 的元素）：类必须**声明** `Hash`（于是也声明了 `Eq`），派生的与手写的都行；泛型类实例在字段满足时可以，检查型泛型里带 `T: Hash` 约束的 `T` 也可以（如 `class Counter<T: Hash>: counts: dict<T, int>`）。所有 dict / set 操作——`d[k]`、`d[k] = v`、`in`、`get`、`pop`、`add` / `remove` / `discard`、字面量与推导式——都可用，迭代、`keys()` / `values()` / `items()`、`sorted(d)` 与打印照常（打印用 key 类的 `__repr__`）。
+**类作为 key**（`dict` 的 key、`set` 的元素）：类必须**声明** `Hash`（于是也声明了 `Eq`），派生的与手写的都行；泛型类实例在字段满足时可以，检查型泛型里带 `T: Hash` 约束的 `T` 也可以（如 `class Counter<T: Hash> { counts: dict<T, int> }`）。所有 dict / set 操作——`d[k]`、`d[k] = v`、`in`、`get`、`pop`、`add` / `remove` / `discard`、字面量与推导式——都可用，迭代、`keys()` / `values()` / `items()`、`sorted(d)` 与打印照常（打印用 key 类的 `__repr__`）。
 - **不回调**：运行时从不调用用户代码（wasm 上运行时是另一个模块，没有共享函数表）。每个操作由生成代码先调用 key 的 `__hash__`，再调用 sema 为该类写的**探测函数**（HIR，对 codegen 只是普通函数）：它用 `ty_dict_probe(table, hash, after)` 逐个取出 64 位哈希相等的候选位置、用 `ty_dict_probe_key` 取出存着的 key，以 `stored is key or stored.__eq__(key)` 确认（与 CPython 一样，存着的 key 是接收者，同一个实例不调用 `__eq__` 就算命中），返回命中的位置或 -1；最后一次 `ty_dict_probe_slot` / `_insert` / `_remove` 把位置变成 value 槽位（未命中的 `d[k]` 由生成代码调用 `__repr__` 后 `ty_dict_key_missing` panic）。`__eq__` 是直接调用、可内联；探测状态在调用方的局部变量里，所以 `__eq__` 内对同一张表的查找互不干扰。`int` / `bool` / `str` / tuple key 的快速路径与生成代码完全不变。
 - **哈希的混合**：运行时把 `__hash__` 的结果像 `int` key 一样再混合一次（`hash_int`）再取槽位，所以 `return self.x` 这样的弱哈希也分布均匀，只有 64 位哈希相等的条目才会调用 `__eq__`。
 - **哈希一致性**：`a == b` 必须蕴含 `hash(a) == hash(b)`。派生的 `Hash` 与派生的 `Eq` 逐字段对应——每个字段的哈希都与该字段的 `==` 一致（`int` 是自身、`str` 按内容、类字段用它自己声明的 `Hash` / `Eq`）——所以两者都派生时自动一致；手写 `__hash__` 或 `__eq__` 时由程序员保证。违反这条规则、把 key 放进表之后修改它的字段、或在 `__eq__` 里修改正在查找的表，结果都可能找不到已有的 key 或插入重复的 key，但不会破坏内存安全：运行时在使用前重新校验生成代码交回的每个位置。
@@ -558,8 +604,8 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | crate | 职责 |
 |---|---|
 | `diag` | `Span`（file_id + 字节区间）、`Diagnostic`（message、主标签、次标签、note、help）、渲染器；lexer/parser/sema 都依赖它。渲染用 `annotate-snippets`（rust-lang 维护，cargo 已用、rustc 正在迁移）或 `ariadne` |
-| `lexer` | 手写或 logos；缩进感知，产出 INDENT/DEDENT/NEWLINE；每个 token 带 span |
-| `parser` | 手写递归下降 + Pratt 表达式解析；带错误恢复（同步到行首/DEDENT）；泛型 `<>` 的推测解析与 `>>` 拆分 |
+| `lexer` | 手写词法器；每物理行至多产出一个 `NEWLINE`，每个 token 带 span |
+| `parser` | 手写递归下降 + Pratt 表达式解析；通过 `expr_delim_depth` 区分表达式与块换行；带错误恢复（按 `{}` 深度同步到行尾/顶层项）；泛型 `<>` 的推测解析与 `>>` 拆分 |
 | `ast` | 纯数据结构，无逻辑；节点带 span |
 | `sema` | 名字解析、类型推断与检查、定值分析、单态化；类型经 interning 表示为 `TypeId` |
 | `ir` | 带类型的中间表示（CFG + 简单 SSA），后端无关；逃逸分析等优化在此层。**推迟到 M3**（排在逃逸分析之前）：M0–M2 没有独立的 IR crate，`codegen` 直接下降 `sema` 输出的 typed HIR |
@@ -568,9 +614,9 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | `runtime` | Rust `staticlib`，`extern "C"` 导出 `ty_alloc`、str/list/dict 操作、`ty_print_*`、`ty_panic` |
 | `cli` | `typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>` |
 
-**手写 lexer/parser 而不是用 parser generator**：缩进敏感语法（INDENT/DEDENT、括号内隐式续行）本来就需要有状态的手写词法器；错误恢复与优质诊断也只有手写才能控制。这也意味着放弃当前仓库里基于 nom 的解析实现。
+**手写 lexer/parser 而不是用 parser generator**：无分号换行终止、表达式 `{}` 与块 `{}` 的上下文区分、泛型 `<>` 推测与 `>>` 拆分、以及精准的错误恢复与诊断只有手写才能完全掌控。这也意味着放弃早期基于 nom 的解析实现。
 
-**为什么不用 nom 做 parser**：(a) rustc 风格的带上下文报错来自 `Span` + `Diagnostic` + 渲染器这三件套，与用什么解析技术无关——rustc、Go、Swift、Zig、ruff 的 parser 全都是手写的；(b) nom 用在 parser 层有三个硬伤：`alt` 的回溯会放大工作量（现有仓库里 `expression = alt((sum, call))` 最坏会把 `call` 解析三次）、错误信息只有字节偏移量和组合子名字（说不出「这里期待 `:`，因为第 3 行的 `if` 开了一个块」）、以及没有错误恢复，一次编译只能报一个错；(c) parser 性能根本不是编译速度的瓶颈，`clang -O2` 占绝对大头，何况在 token 流上手写递归下降通常比 nom 更快（ruff 从 lalrpop 换成手写 parser 后解析速度约翻倍）；(d) lexer 层则可以接受生成器：`logos`（DFA 生成器）或手写都行；nom 若一定要保留，只应该用于 lexer 的 token 识别，缩进栈与 INDENT/DEDENT 的合成仍然必须手写。
+**为什么不用 nom 做 parser**：(a) rustc 风格的带上下文报错来自 `Span` + `Diagnostic` + 渲染器这三件套，与用什么解析技术无关——rustc、Go、Swift、Zig、ruff 的 parser 全都是手写的；(b) nom 用在 parser 层有三个硬伤：`alt` 的回溯会放大工作量（现有仓库里 `expression = alt((sum, call))` 最坏会把 `call` 解析三次）、错误信息只有字节偏移量和组合子名字（说不出「这里期待 `{`」之类的上下文提示）、以及没有错误恢复，一次编译只能报一个错；(c) parser 性能根本不是编译速度的瓶颈，`clang -O2` 占绝对大头，何况在 token 流上手写递归下降通常比 nom 更快（ruff 从 lalrpop 换成手写 parser 后解析速度约翻倍）；(d) lexer 层手写同样极简，直接处理 f-string 插值洞与 span 映射。
 
 `sema` 输出 typed AST，`ir` 从 typed AST 下降。单态化发生在 sema 末尾（此时类型信息完整），IR 里已经没有泛型。
 
@@ -613,7 +659,7 @@ wasm 输出的性能不是 v1 的目标——第 2 节的基准比值一律只�
 
 ```
 source (.ty)
-  → lexer      (tokens + INDENT/DEDENT/NEWLINE, spans)
+  → lexer      (tokens + NEWLINE, spans)
   → parser     (AST)
   → sema       (name resolution → type inference/check → definite assignment → monomorphization ⇒ typed AST)
   → ir lowering(typed CFG / SSA, escape analysis @M5)          （M3 起）
@@ -643,12 +689,13 @@ typed AST
 - 失败用例放 `tests/fail/*.ty`，用 `# error: <substring>` 声明期望的诊断信息子串（子串匹配，避免绑定完整措辞）。
 - 测试驱动统一编译并运行每个文件，比对实际输出。`examples/` 下的示例同样带 `# expect:` 注释，纳入同一套驱动，保证文档里的例子永远是可运行且正确的。
 
-```python
+```typhoon
 # examples/hello.ty
 # expect: Hello, Typhoon!
 
-fn main():
+fn main() {
     print("Hello, Typhoon!")
+}
 ```
 
 ### 7.2 基准

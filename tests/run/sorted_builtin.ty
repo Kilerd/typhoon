@@ -11,7 +11,7 @@
 # expect: [3, 1, 2] [1, 2, 3]
 # expect: []
 
-fn main():
+fn main() {
     print(sorted([3, -1, 2, 0]))
     print(sorted([2.5, -0.5, 1.0]))
     print(sorted(["pear", "apple", "fig", "Apple"]))
@@ -26,3 +26,4 @@ fn main():
     print(xs, ys)
     empty: list<int> = []
     print(sorted(empty))
+}

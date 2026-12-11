@@ -22,67 +22,86 @@
 # expect: ["c", "b", "a"]
 # expect: 120
 
-fn max<T>(a: T, b: T) -> T:
-    if a > b:
+fn max<T>(a: T, b: T) -> T {
+    if a > b {
         return a
+    }
     return b
+}
 
 # A generic function calling a generic function: `max3<int>` instantiates
 # `max<int>`.
-fn max3<T>(a: T, b: T, c: T) -> T:
+fn max3<T>(a: T, b: T, c: T) -> T {
     return max(max(a, b), c)
+}
 
-fn first<A, B>(pair: tuple<A, B>) -> A:
+fn first<A, B>(pair: tuple<A, B>) -> A {
     return pair[0]
+}
 
-fn second<A, B>(pair: tuple<A, B>) -> B:
+fn second<A, B>(pair: tuple<A, B>) -> B {
     return pair[1]
+}
 
-fn swap<A, B>(pair: tuple<A, B>) -> tuple<B, A>:
+fn swap<A, B>(pair: tuple<A, B>) -> tuple<B, A> {
     return (pair[1], pair[0])
+}
 
 # `T` appears only in the return type: it comes from the expected type or
 # from an explicit `empty<str>()`.
-fn empty<T>() -> list<T>:
+fn empty<T>() -> list<T> {
     xs: list<T> = []
     return xs
+}
 
-fn repeat<T>(value: T, times: int = 2) -> list<T>:
+fn repeat<T>(value: T, times: int = 2) -> list<T> {
     out: list<T> = []
-    for i in range(times):
+    for i in range(times) {
         out.append(value)
+    }
     return out
+}
 
-fn total<T>(xs: list<T>, zero: T) -> T:
+fn total<T>(xs: list<T>, zero: T) -> T {
     acc = zero
-    for x in xs:
+    for x in xs {
         acc = acc + x
+    }
     return acc
+}
 
-fn last<T>(xs: list<T>) -> T:
+fn last<T>(xs: list<T>) -> T {
     return xs[-1]
+}
 
-fn contains<T>(xs: list<T>, wanted: T) -> bool:
-    for x in xs:
-        if x == wanted:
+fn contains<T>(xs: list<T>, wanted: T) -> bool {
+    for x in xs {
+        if x == wanted {
             return True
+        }
+    }
     return False
+}
 
-fn reversed<T>(xs: list<T>) -> list<T>:
+fn reversed<T>(xs: list<T>) -> list<T> {
     out: list<T> = []
     i = len(xs) - 1
-    while i >= 0:
+    while i >= 0 {
         out.append(xs[i])
         i = i - 1
+    }
     return out
+}
 
 # Recursion with the same type arguments is ordinary recursion.
-fn product<T>(xs: list<T>, i: int, one: T) -> T:
-    if i == len(xs):
+fn product<T>(xs: list<T>, i: int, one: T) -> T {
+    if i == len(xs) {
         return one
+    }
     return xs[i] * product(xs, i + 1, one)
+}
 
-fn main():
+fn main() {
     print(max3(4, 9, 2))
     print(max3("pear", "apple", "zoo"))
     print(max<float>(2.5, 1.5))
@@ -106,3 +125,4 @@ fn main():
     print(reversed([1, 2, 3]))
     print(reversed(["a", "b", "c"]))
     print(product([1, 2, 3, 4, 5], 0, 1))
+}

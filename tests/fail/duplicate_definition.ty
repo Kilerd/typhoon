@@ -2,11 +2,14 @@
 # milestone: M1
 # error: the name `value` is defined multiple times
 
-fn value() -> int:
+fn value() -> int {
     return 1
+}
 
-fn value() -> int:
+fn value() -> int {
     return 2
+}
 
-fn main():
+fn main() {
     print(value())
+}

@@ -38,10 +38,7 @@ pub fn kinds_lossy(src: &str) -> Vec<TokenKind> {
 
 /// Whether a token kind is a layout token.
 pub fn is_layout(kind: &TokenKind) -> bool {
-    matches!(
-        kind,
-        TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
-    )
+    matches!(kind, TokenKind::Newline | TokenKind::Eof)
 }
 
 /// The kinds of the non-layout tokens of a source that lexes cleanly.

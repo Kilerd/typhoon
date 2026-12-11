@@ -13,7 +13,7 @@
 # expect: True False
 # expect: 2
 
-fn main():
+fn main() {
     s = {3, 1, 2, 1}
     print(s)
     print(len(s), 2 in s, 4 in s)
@@ -30,11 +30,13 @@ fn main():
     print(empty)
 
     seen: set<str> = set()
-    for w in "typhoon is fast typhoon fast typhoon".split(" "):
+    for w in "typhoon is fast typhoon fast typhoon".split(" ") {
         seen.add(w)
+    }
     total = 0
-    for w in seen:
+    for w in seen {
         total = total + len(w)
+    }
     print(total)
     print(sorted(seen))
     print(seen)
@@ -43,3 +45,4 @@ fn main():
     print(("a", 1) in pairs, ("a", 2) in pairs)
     pairs.add(("a", 1))
     print(len(pairs))
+}

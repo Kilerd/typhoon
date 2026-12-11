@@ -2,7 +2,9 @@
 # milestone: M2
 # error: `in` on a `str` tests for a substring, found `int`
 
-fn main():
+fn main() {
     s = "typhoon"
-    if 1 in s:
+    if 1 in s {
         print("yes")
+    }
+}

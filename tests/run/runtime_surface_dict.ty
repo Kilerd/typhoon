@@ -7,7 +7,7 @@
 # expect: 1 -1 ["b"] [2] [("b", 2)]
 # expect: {(1, True)} ["bc"]
 
-fn main():
+fn main() {
     d = {"a": 1}
     d["b"] = 2
     print(d, d["b"])
@@ -16,3 +16,4 @@ fn main():
     s = {(1, True)}
     s.discard((2, False))
     print(s, sorted(["abc"[1:3]]))
+}

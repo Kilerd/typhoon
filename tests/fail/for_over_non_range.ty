@@ -2,6 +2,8 @@
 # milestone: M2
 # error: cannot iterate over an `int`
 
-fn main():
-    for c in 5:
+fn main() {
+    for c in 5 {
         print(1)
+    }
+}

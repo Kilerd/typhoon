@@ -19,7 +19,7 @@
 # expect: ["a", "B", "c"]
 # expect: 1.5 0.5
 
-fn main():
+fn main() {
     # -1 is the last element, -len(xs) the first
     xs = [1, 2, 3, 4]
     print(xs[-1], xs[-2], xs[-4], xs[-len(xs)])
@@ -78,3 +78,4 @@ fn main():
     print(ss)
     fs = [0.5, 1.5]
     print(fs[-1], fs[-2])
+}

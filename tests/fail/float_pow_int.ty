@@ -4,6 +4,7 @@
 # error: mismatched types
 # error: expected `float`, found `int`
 
-fn main():
+fn main() {
     x: float = 3.0
     print(x ** 2)
+}

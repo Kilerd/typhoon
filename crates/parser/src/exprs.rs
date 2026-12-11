@@ -14,7 +14,7 @@ use typhoon_ast::{
     Arg, BinOp, BoolOp, CmpOp, CompClause, CompareTail, Expr, ExprKind, FStringPart, Ident,
     TypeExpr, UnaryOp,
 };
-use typhoon_diag::{Diagnostic, Span};
+use typhoon_diag::{Diagnostic, Diagnostics, Span};
 use typhoon_lexer::{RawFStringPart, TokenKind};
 
 use crate::parser::Parser;
@@ -35,6 +35,7 @@ impl<'a> Parser<'a> {
         while self.at(&TokenKind::Or) {
             let op_span = self.span();
             self.bump();
+            self.skip_newlines();
             let rhs = self.parse_and();
             lhs = bool_op(BoolOp::Or, op_span, lhs, rhs);
         }
@@ -46,6 +47,7 @@ impl<'a> Parser<'a> {
         while self.at(&TokenKind::And) {
             let op_span = self.span();
             self.bump();
+            self.skip_newlines();
             let rhs = self.parse_not();
             lhs = bool_op(BoolOp::And, op_span, lhs, rhs);
         }
@@ -102,6 +104,7 @@ impl<'a> Parser<'a> {
                 }
                 op => (op, start),
             };
+            self.skip_newlines();
             let rhs = self.parse_bit_or();
             tail.push(CompareTail { op, op_span, rhs });
         }
@@ -123,6 +126,7 @@ impl<'a> Parser<'a> {
         while self.at(&TokenKind::Pipe) {
             let op_span = self.span();
             self.bump();
+            self.skip_newlines();
             let rhs = self.parse_bit_xor();
             lhs = bin_op(BinOp::BitOr, op_span, lhs, rhs);
         }
@@ -134,6 +138,7 @@ impl<'a> Parser<'a> {
         while self.at(&TokenKind::Caret) {
             let op_span = self.span();
             self.bump();
+            self.skip_newlines();
             let rhs = self.parse_bit_and();
             lhs = bin_op(BinOp::BitXor, op_span, lhs, rhs);
         }
@@ -145,6 +150,7 @@ impl<'a> Parser<'a> {
         while self.at(&TokenKind::Amp) {
             let op_span = self.span();
             self.bump();
+            self.skip_newlines();
             let rhs = self.parse_shift();
             lhs = bin_op(BinOp::BitAnd, op_span, lhs, rhs);
         }
@@ -161,6 +167,7 @@ impl<'a> Parser<'a> {
             };
             let op_span = self.span();
             self.bump();
+            self.skip_newlines();
             let rhs = self.parse_additive();
             lhs = bin_op(op, op_span, lhs, rhs);
         }
@@ -177,6 +184,7 @@ impl<'a> Parser<'a> {
             };
             let op_span = self.span();
             self.bump();
+            self.skip_newlines();
             let rhs = self.parse_multiplicative();
             lhs = bin_op(op, op_span, lhs, rhs);
         }
@@ -195,6 +203,7 @@ impl<'a> Parser<'a> {
             };
             let op_span = self.span();
             self.bump();
+            self.skip_newlines();
             let rhs = self.parse_unary();
             lhs = bin_op(op, op_span, lhs, rhs);
         }
@@ -232,6 +241,7 @@ impl<'a> Parser<'a> {
         }
         let op_span = self.span();
         self.bump();
+        self.skip_newlines();
         let rhs = self.parse_unary();
         bin_op(BinOp::Pow, op_span, base, rhs)
     }
@@ -245,8 +255,12 @@ impl<'a> Parser<'a> {
         loop {
             let was_bracketed = std::mem::replace(&mut bracketed, false);
             match self.kind() {
+                TokenKind::Newline if matches!(self.kind_at(1), TokenKind::Dot) => {
+                    self.bump();
+                }
                 TokenKind::Dot => {
                     self.bump();
+                    self.skip_newlines();
                     let Some(attr) = self.expect_ident("an attribute name") else {
                         break;
                     };
@@ -261,19 +275,20 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::LBracket => {
                     self.bump();
+                    let mut p = self.enter_expr_delim();
                     // `s[a:b]`, `s[:b]`, `s[a:]` and `s[:]` are slices.
-                    let start = if self.at(&TokenKind::Colon) {
+                    let start = if p.at(&TokenKind::Colon) {
                         None
                     } else {
-                        Some(self.parse_expr())
+                        Some(p.parse_expr())
                     };
-                    if self.at(&TokenKind::Colon) {
-                        expr = self.parse_slice_rest(expr, start);
+                    if p.at(&TokenKind::Colon) {
+                        expr = p.parse_slice_rest(expr, start);
                         continue;
                     }
                     let index = start.expect("parsed above when there is no `:`");
-                    self.expect(&TokenKind::RBracket, "`]`");
-                    let span = self.span_from(expr.span);
+                    p.expect(&TokenKind::RBracket, "`]`");
+                    let span = p.span_from(expr.span);
                     expr = Expr::new(
                         ExprKind::Index {
                             base: Box::new(expr),
@@ -363,35 +378,34 @@ impl<'a> Parser<'a> {
         if !self.eat(&TokenKind::LParen) {
             return args;
         }
+        let mut p = self.enter_expr_delim();
         let mut keyword_span: Option<Span> = None;
         loop {
             if matches!(
-                self.kind(),
-                TokenKind::RParen | TokenKind::Eof | TokenKind::Newline
+                p.kind(),
+                TokenKind::RParen | TokenKind::RBrace | TokenKind::Eof
             ) {
                 break;
             }
-            let before = self.pos();
-            let start = self.span();
-            let is_keyword = matches!(self.kind(), TokenKind::Ident(_))
-                && matches!(self.kind_at(1), TokenKind::Eq);
+            let before = p.pos();
+            let start = p.span();
+            let is_keyword =
+                matches!(p.kind(), TokenKind::Ident(_)) && matches!(p.kind_at(1), TokenKind::Eq);
             let arg = if is_keyword {
-                let name = self
-                    .expect_ident("an argument name")
-                    .expect("checked above");
-                self.bump(); // `=`
-                let value = self.parse_expr();
+                let name = p.expect_ident("an argument name").expect("checked above");
+                p.bump(); // `=`
+                let value = p.parse_expr();
                 keyword_span = Some(name.span);
                 Arg {
                     name: Some(name),
                     value,
-                    span: self.span_from(start),
+                    span: p.span_from(start),
                 }
             } else {
-                let value = self.parse_expr();
-                let span = self.span_from(start);
+                let value = p.parse_expr();
+                let span = p.span_from(start);
                 if let Some(keyword_span) = keyword_span {
-                    self.report(
+                    p.report(
                         Diagnostic::error("positional argument follows keyword argument")
                             .with_label(span, "positional argument")
                             .with_secondary(keyword_span, "keyword argument used here")
@@ -405,14 +419,14 @@ impl<'a> Parser<'a> {
                 }
             };
             args.push(arg);
-            if !self.eat(&TokenKind::Comma) {
+            if !p.eat(&TokenKind::Comma) {
                 break;
             }
-            if self.pos() == before {
-                self.bump();
+            if p.pos() == before {
+                p.bump();
             }
         }
-        self.expect(&TokenKind::RParen, "`)`");
+        p.expect(&TokenKind::RParen, "`)`");
         args
     }
 
@@ -420,7 +434,10 @@ impl<'a> Parser<'a> {
     /// component (`s[a:b:c]`) is reported, then skipped.
     fn parse_slice_rest(&mut self, base: Expr, start: Option<Expr>) -> Expr {
         self.bump(); // `:`
-        let stop = if self.at(&TokenKind::RBracket) || self.at(&TokenKind::Colon) {
+        let stop = if matches!(
+            self.kind(),
+            TokenKind::RBracket | TokenKind::Colon | TokenKind::RBrace | TokenKind::Eof
+        ) {
             None
         } else {
             Some(self.parse_expr())
@@ -428,7 +445,10 @@ impl<'a> Parser<'a> {
         if self.at(&TokenKind::Colon) {
             let step_span = self.span();
             self.bump();
-            if !self.at(&TokenKind::RBracket) {
+            if !matches!(
+                self.kind(),
+                TokenKind::RBracket | TokenKind::RBrace | TokenKind::Eof
+            ) {
                 let _ = self.parse_expr();
             }
             self.report(
@@ -488,6 +508,16 @@ impl<'a> Parser<'a> {
             TokenKind::LParen => self.parse_paren_or_tuple(),
             TokenKind::LBracket => self.parse_list(),
             TokenKind::LBrace => self.parse_dict_or_set(),
+            TokenKind::Elif => {
+                self.report_retired_elif();
+                self.bump();
+                Expr::new(ExprKind::Error, span)
+            }
+            TokenKind::Pass => {
+                self.report_retired_pass();
+                self.bump();
+                Expr::new(ExprKind::Error, span)
+            }
             _ => {
                 self.expected("an expression");
                 Expr::new(ExprKind::Error, span)
@@ -499,50 +529,56 @@ impl<'a> Parser<'a> {
     fn parse_paren_or_tuple(&mut self) -> Expr {
         let start = self.span();
         self.bump();
-        if self.at(&TokenKind::RParen) {
-            self.bump();
-            return Expr::new(ExprKind::Tuple(Vec::new()), self.span_from(start));
+        let mut p = self.enter_expr_delim();
+        if p.at(&TokenKind::RParen) {
+            p.bump();
+            return Expr::new(ExprKind::Tuple(Vec::new()), p.span_from(start));
         }
-        let first = self.parse_expr();
-        if !self.at(&TokenKind::Comma) {
-            self.expect(&TokenKind::RParen, "`)`");
+        let first = p.parse_expr();
+        if !p.at(&TokenKind::Comma) {
+            p.expect(&TokenKind::RParen, "`)`");
             return first;
         }
         let mut items = vec![first];
-        while self.eat(&TokenKind::Comma) {
-            if self.at(&TokenKind::RParen) {
+        while p.eat(&TokenKind::Comma) {
+            if matches!(
+                p.kind(),
+                TokenKind::RParen | TokenKind::RBrace | TokenKind::Eof
+            ) {
                 break;
             }
-            let before = self.pos();
-            items.push(self.parse_expr());
-            if self.pos() == before {
-                self.bump();
+            let before = p.pos();
+            items.push(p.parse_expr());
+            if p.pos() == before {
+                p.bump();
             }
         }
-        self.expect(&TokenKind::RParen, "`)`");
-        Expr::new(ExprKind::Tuple(items), self.span_from(start))
+        p.expect(&TokenKind::RParen, "`)`");
+        Expr::new(ExprKind::Tuple(items), p.span_from(start))
     }
 
     fn parse_list(&mut self) -> Expr {
         let start = self.span();
         self.bump();
+        let mut p = self.enter_expr_delim();
         // `[elem for x in xs if cond]` (DESIGN 3.10) is told apart from a
         // literal by the `for` right after its first element.
         let mut items = Vec::new();
-        if !self.at(&TokenKind::RBracket)
-            && !matches!(self.kind(), TokenKind::Eof | TokenKind::Newline)
-        {
-            let first = self.parse_expr();
-            if self.at(&TokenKind::For) {
-                return self.parse_list_comp(start, first);
+        if !matches!(
+            p.kind(),
+            TokenKind::RBracket | TokenKind::RBrace | TokenKind::Eof
+        ) {
+            let first = p.parse_expr();
+            if p.at(&TokenKind::For) {
+                return p.parse_list_comp(start, first);
             }
             items.push(first);
-            if self.eat(&TokenKind::Comma) {
-                items.extend(self.parse_comma_list(&TokenKind::RBracket));
+            if p.eat(&TokenKind::Comma) {
+                items.extend(p.parse_comma_list(&TokenKind::RBracket));
             }
         }
-        self.expect(&TokenKind::RBracket, "`]`");
-        Expr::new(ExprKind::List(items), self.span_from(start))
+        p.expect(&TokenKind::RBracket, "`]`");
+        Expr::new(ExprKind::List(items), p.span_from(start))
     }
 
     /// The rest of `[elem for ...]`, from the first `for` to the `]`.
@@ -594,68 +630,69 @@ impl<'a> Parser<'a> {
     fn parse_dict_or_set(&mut self) -> Expr {
         let start = self.span();
         self.bump();
+        let mut p = self.enter_expr_delim();
         // DESIGN 3.7: an empty `{}` is an empty dict; an empty set is `set()`.
-        if self.eat(&TokenKind::RBrace) {
-            return Expr::new(ExprKind::Dict(Vec::new()), self.span_from(start));
+        if p.eat(&TokenKind::RBrace) {
+            return Expr::new(ExprKind::Dict(Vec::new()), p.span_from(start));
         }
-        let first = self.parse_expr();
+        let first = p.parse_expr();
         // `{x for ...}` and `{k: v for ...}` are comprehensions (DESIGN 3.10),
         // told apart from a literal by the `for` after the first element.
-        if self.at(&TokenKind::For) {
-            let clauses = self.parse_comp_clauses();
-            self.expect(&TokenKind::RBrace, "`}`");
+        if p.at(&TokenKind::For) {
+            let clauses = p.parse_comp_clauses();
+            p.expect(&TokenKind::RBrace, "`}`");
             return Expr::new(
                 ExprKind::SetComp {
                     elem: Box::new(first),
                     clauses,
                 },
-                self.span_from(start),
+                p.span_from(start),
             );
         }
-        if self.eat(&TokenKind::Colon) {
-            let value = self.parse_expr();
-            if self.at(&TokenKind::For) {
-                let clauses = self.parse_comp_clauses();
-                self.expect(&TokenKind::RBrace, "`}`");
+        if p.eat(&TokenKind::Colon) {
+            let value = p.parse_expr();
+            if p.at(&TokenKind::For) {
+                let clauses = p.parse_comp_clauses();
+                p.expect(&TokenKind::RBrace, "`}`");
                 return Expr::new(
                     ExprKind::DictComp {
                         key: Box::new(first),
                         value: Box::new(value),
                         clauses,
                     },
-                    self.span_from(start),
+                    p.span_from(start),
                 );
             }
             let mut entries = vec![(first, value)];
-            while self.eat(&TokenKind::Comma) {
-                if self.at(&TokenKind::RBrace) || self.at_eof() {
+            while p.eat(&TokenKind::Comma) {
+                if p.at(&TokenKind::RBrace) || p.at_eof() {
                     break;
                 }
-                let before = self.pos();
-                let key = self.parse_expr();
-                self.expect(&TokenKind::Colon, "`:` after a dict key");
-                let value = self.parse_expr();
+                let before = p.pos();
+                let key = p.parse_expr();
+                p.expect(&TokenKind::Colon, "`:` after a dict key");
+                let value = p.parse_expr();
                 entries.push((key, value));
-                if self.pos() == before {
-                    self.bump();
+                if p.pos() == before {
+                    p.bump();
                 }
             }
-            self.expect(&TokenKind::RBrace, "`}`");
-            return Expr::new(ExprKind::Dict(entries), self.span_from(start));
+            p.expect(&TokenKind::RBrace, "`}`");
+            return Expr::new(ExprKind::Dict(entries), p.span_from(start));
         }
         let mut items = vec![first];
-        while self.eat(&TokenKind::Comma) {
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
+        while p.eat(&TokenKind::Comma) {
+            if p.at(&TokenKind::RBrace) || p.at_eof() {
                 break;
             }
-            let before = self.pos();
-            items.push(self.parse_expr());
-            if self.pos() == before {
-                self.bump();
+            let before = p.pos();
+            items.push(p.parse_expr());
+            if p.pos() == before {
+                p.bump();
             }
         }
-        self.expect(&TokenKind::RBrace, "`}`");
-        Expr::new(ExprKind::Set(items), self.span_from(start))
+        p.expect(&TokenKind::RBrace, "`}`");
+        Expr::new(ExprKind::Set(items), p.span_from(start))
     }
 
     /// Comma separated expressions with an optional trailing comma, stopping
@@ -663,7 +700,7 @@ impl<'a> Parser<'a> {
     fn parse_comma_list(&mut self, close: &TokenKind) -> Vec<Expr> {
         let mut items = Vec::new();
         loop {
-            if self.at(close) || matches!(self.kind(), TokenKind::Eof | TokenKind::Newline) {
+            if self.at(close) || matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
                 break;
             }
             let before = self.pos();
@@ -708,8 +745,19 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses `text` (the source slice of `span`) as a standalone expression.
+    ///
+    /// When the parent parser is silenced (`speculate`), sub-parser and
+    /// sub-lexer diagnostics are isolated in a scratch buffer. Otherwise they
+    /// flow into the parent's `Diagnostics` sink so `Checkpoint::rewind`
+    /// truncates them cleanly on trial-parse rewind.
     fn parse_fragment(&mut self, text: &str, span: Span) -> Expr {
         let file = self.file;
+        if self.is_silenced() {
+            let mut scratch = Diagnostics::new();
+            let tokens = typhoon_lexer::tokenize_fragment(file, text, span.start, &mut scratch);
+            let mut sub = Parser::new(file, tokens, &mut scratch);
+            return sub.parse_expr();
+        }
         let tokens = typhoon_lexer::tokenize_fragment(file, text, span.start, self.diags());
         let mut sub = Parser::new(file, tokens, self.diags());
         let expr = sub.parse_expr();

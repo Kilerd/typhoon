@@ -5,15 +5,19 @@
 # error: in instantiation of `max<Point>`
 # error: `max<Point>` instantiated here
 
-class Point:
+class Point {
     x: float
+}
 
-fn max<T>(a: T, b: T) -> T:
-    if a > b:
+fn max<T>(a: T, b: T) -> T {
+    if a > b {
         return a
+    }
     return b
+}
 
-fn main():
+fn main() {
     p = Point(x=1.0)
     q = Point(x=2.0)
     print(max(p, q).x)
+}

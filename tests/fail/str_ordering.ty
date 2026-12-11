@@ -3,8 +3,10 @@
 # milestone: M2
 # error: cannot be applied to `list<str>` and `list<str>`
 
-fn main():
+fn main() {
     a: list<str> = ["a"]
     b: list<str> = ["b"]
-    if a < b:
+    if a < b {
         print("ordered")
+    }
+}

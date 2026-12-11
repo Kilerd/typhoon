@@ -50,16 +50,17 @@ fn errors(rendered: &str) -> usize {
     rendered.matches("error: ").count()
 }
 
-const POINT: &str = "class Point(Eq, Ord, Hash, Repr):
+const POINT: &str = "class Point(Eq, Ord, Hash, Repr) {
     x: int
     y: int
+}
 
 ";
 
 #[test]
 fn derived_methods_are_ordinary_functions() {
     let program = ok(&format!(
-        "{POINT}fn main():\n    p = Point(x=1, y=2)\n    print(p == p, p < p, hash(p))\n"
+        "{POINT}fn main() {{\n    p = Point(x=1, y=2)\n    print(p == p, p < p, hash(p))\n}}\n"
     ));
     let names: Vec<&str> = program.functions.iter().map(|f| f.name.as_str()).collect();
     for method in ["__eq__", "__lt__", "__hash__", "__repr__"] {
@@ -73,25 +74,32 @@ fn derived_methods_are_ordinary_functions() {
 
 #[test]
 fn the_definition_check_leaves_nothing_behind() {
-    let program = ok("trait Shape:
+    let program = ok("trait Shape {
     fn area(self) -> float
-    fn twice(self) -> float:
+    fn twice(self) -> float {
         return 2.0 * self.area()
+    }
+}
 
-class Box<T: Shape>:
+class Box<T: Shape> {
     item: T
 
-    fn area(self) -> float:
+    fn area(self) -> float {
         return self.item.area()
+    }
+}
 
-fn total<T: Shape, U>(xs: list<T>, extra: U) -> float:
+fn total<T: Shape, U>(xs: list<T>, extra: U) -> float {
     s = 0.0
-    for x in xs:
+    for x in xs {
         s = s + x.twice()
+    }
     return s
+}
 
-fn main():
+fn main() {
     print(1)
+}
 ");
     // No pseudo-class for `T`, `U` or `Self`, no `Box<T>` instance and no
     // function of the check survives into the program.
@@ -109,7 +117,7 @@ fn main():
 #[test]
 fn containers_of_classes_register_their_protocols() {
     let program = ok(&format!(
-        "{POINT}fn main():\n    xs = [Point(x=1, y=2)]\n    print(xs, xs == xs, Point(x=0, y=0) in xs)\n"
+        "{POINT}fn main() {{\n    xs = [Point(x=1, y=2)]\n    print(xs, xs == xs, Point(x=0, y=0) in xs)\n}}\n"
     ));
     let point = program
         .types
@@ -131,7 +139,7 @@ fn containers_of_classes_register_their_protocols() {
 #[test]
 fn reversed_comparisons_keep_left_to_right_evaluation() {
     let program = ok(&format!(
-        "{POINT}fn main():\n    a = Point(x=1, y=2)\n    b = Point(x=2, y=0)\n    print(a > b)\n"
+        "{POINT}fn main() {{\n    a = Point(x=1, y=2)\n    b = Point(x=2, y=0)\n    print(a > b)\n}}\n"
     ));
     let main = program.function(program.main);
     let Some(Stmt::Expr(print)) = main.body.stmts.last() else {
@@ -153,24 +161,29 @@ fn reversed_comparisons_keep_left_to_right_evaluation() {
 
 #[test]
 fn bounds_hold_for_builtin_types_per_the_table() {
-    let ok_src = "fn h<T: Hash>(x: T) -> int:
+    let ok_src = "fn h<T: Hash>(x: T) -> int {
     return hash(x)
+}
 
-fn o<T: Ord>(a: T, b: T) -> bool:
+fn o<T: Ord>(a: T, b: T) -> bool {
     return a < b
+}
 
-fn r<T: Repr>(x: T) -> str:
+fn r<T: Repr>(x: T) -> str {
     return repr(x)
+}
 
-fn ad<T: Add>(a: T, b: T) -> T:
+fn ad<T: Add>(a: T, b: T) -> T {
     return a + b
+}
 
-fn main():
+fn main() {
     o_int: int | None = 1
     print(h(1), h(True), h(\"s\"), h((1, \"a\")))
     print(o(1, 2), o(1.5, 2.5), o(\"a\", \"b\"), o(False, True), o((1, 2), (1, 3)))
     print(r([1]), r((1, \"a\")), r(o_int), r({\"k\": 1}))
     print(ad(1, 2), ad(1.5, 2.5), ad(\"a\", \"b\"), ad([1], [2]))
+}
 ";
     let program = ok(ok_src);
     assert!(
@@ -200,11 +213,13 @@ fn main():
 #[test]
 fn a_bounded_template_with_an_error_reports_it_once() {
     let rendered = rejects(
-        "fn f<T: Eq>(a: T) -> T:
+        "fn f<T: Eq>(a: T) -> T {
     return a + a
+}
 
-fn main():
+fn main() {
     print(f(1), f(2), f(\"x\"))
+}
 ",
         &["`+` cannot be applied to `T`", "add the bound `T: Add`"],
     );
@@ -213,14 +228,17 @@ fn main():
 
 #[test]
 fn self_names_the_class() {
-    let program = ok("class Counter:
+    let program = ok("class Counter {
     n: int
 
-    fn same(self, other: Self) -> bool:
+    fn same(self, other: Self) -> bool {
         return self.n == other.n
+    }
+}
 
-fn main():
+fn main() {
     print(Counter(n=1).same(Counter(n=1)))
+}
 ");
     let same = program
         .functions
@@ -234,7 +252,7 @@ fn main():
 #[test]
 fn class_keys_register_their_hash_and_probe() {
     let program = ok(&format!(
-        "{POINT}fn main():\n    s = {{Point(x=1, y=2)}}\n    print(Point(x=1, y=2) in s)\n"
+        "{POINT}fn main() {{\n    s = {{Point(x=1, y=2)}}\n    print(Point(x=1, y=2) in s)\n}}\n"
     ));
     let point = program
         .types
@@ -268,7 +286,7 @@ fn class_keys_register_their_hash_and_probe() {
 #[test]
 fn sorted_over_an_ord_class_is_a_synthesized_merge_sort() {
     let program = ok(&format!(
-        "{POINT}fn main():\n    print(sorted([Point(x=2, y=0), Point(x=1, y=0)]))\n"
+        "{POINT}fn main() {{\n    print(sorted([Point(x=2, y=0), Point(x=1, y=0)]))\n}}\n"
     ));
     let sort = program
         .functions

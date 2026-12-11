@@ -4,15 +4,19 @@
 # error: `Square` does not implement the method `name` required by the trait `Shape`
 # error: add `fn name(self) -> str` to `Square`
 
-trait Shape:
+trait Shape {
     fn area(self) -> float
     fn name(self) -> str
+}
 
-class Square(Shape):
+class Square(Shape) {
     side: float
 
-    fn area(self) -> float:
+    fn area(self) -> float {
         return self.side * self.side
+    }
+}
 
-fn main():
+fn main() {
     print(Square(side=2.0).area())
+}

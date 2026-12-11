@@ -2,58 +2,58 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..322
-  FnDecl `fib` @157..245
+Module @0..342
+  FnDecl `fib` @157..255
     param `n` @164..170
       type Named `int` @167..170
     ret Named `int` @175..178
-    body Block @184..245
-      If @184..210
-        cond Compare @187..192
-          left Name `n` @187..188
-          cmp `<` @189..190
-            Int 2 @191..192
-        then Block @202..210
-          Return @202..210
-            Name `n` @209..210
-      Return @215..245
-        Binary + @222..245
-          op Op @233..234
-          lhs Call @222..232
-            callee Name `fib` @222..225
-            arg positional @226..231
-              Binary - @226..231
-                op Op @228..229
-                lhs Name `n` @226..227
-                rhs Int 1 @230..231
-          rhs Call @235..245
-            callee Name `fib` @235..238
-            arg positional @239..244
-              Binary - @239..244
-                op Op @241..242
-                lhs Name `n` @239..240
-                rhs Int 2 @243..244
-  FnDecl `main` @247..321
-    body Block @262..321
-      ExprStmt @262..276
-        Call @262..276
-          callee Name `print` @262..267
-          arg positional @268..275
-            Call @268..275
-              callee Name `fib` @268..271
-              arg positional @272..274
-                Int 30 @272..274
-      For `i` @281..321
-        iter Call @290..298
-          callee Name `range` @290..295
-          arg positional @296..297
-            Int 5 @296..297
-        body Block @308..321
-          ExprStmt @308..321
-            Call @308..321
-              callee Name `print` @308..313
-              arg positional @314..320
-                Call @314..320
-                  callee Name `fib` @314..317
-                  arg positional @318..319
-                    Name `i` @318..319
+    body Block @179..255
+      If @185..218
+        cond Compare @188..193
+          left Name `n` @188..189
+          cmp `<` @190..191
+            Int 2 @192..193
+        then Block @194..218
+          Return @204..212
+            Name `n` @211..212
+      Return @223..253
+        Binary + @230..253
+          op Op @241..242
+          lhs Call @230..240
+            callee Name `fib` @230..233
+            arg positional @234..239
+              Binary - @234..239
+                op Op @236..237
+                lhs Name `n` @234..235
+                rhs Int 1 @238..239
+          rhs Call @243..253
+            callee Name `fib` @243..246
+            arg positional @247..252
+              Binary - @247..252
+                op Op @249..250
+                lhs Name `n` @247..248
+                rhs Int 2 @251..252
+  FnDecl `main` @257..341
+    body Block @267..341
+      ExprStmt @273..287
+        Call @273..287
+          callee Name `print` @273..278
+          arg positional @279..286
+            Call @279..286
+              callee Name `fib` @279..282
+              arg positional @283..285
+                Int 30 @283..285
+      For `i` @292..339
+        iter Call @301..309
+          callee Name `range` @301..306
+          arg positional @307..308
+            Int 5 @307..308
+        body Block @310..339
+          ExprStmt @320..333
+            Call @320..333
+              callee Name `print` @320..325
+              arg positional @326..332
+                Call @326..332
+                  callee Name `fib` @326..329
+                  arg positional @330..331
+                    Name `i` @330..331

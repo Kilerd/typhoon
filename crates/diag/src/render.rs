@@ -13,13 +13,13 @@ use crate::span::FileId;
 /// The output looks like rustc's:
 ///
 /// ```text
-/// error: expected `:`, found `{`
-///  --> main.ty:1:14
+/// error: expected `{`, found `:`
+///  --> main.ty:1:10
 ///   |
-/// 1 | fn main() {
-///   |           ^ expected `:` here
+/// 1 | fn main():
+///   |          ^ expected `{` here
 ///   |
-///   = help: typhoon uses indentation blocks, not braces
+///   = help: typhoon uses brace blocks `{ ... }`, not `:` and indentation
 /// ```
 ///
 /// `color` selects between the ANSI-styled and the plain renderer. The

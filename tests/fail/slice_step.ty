@@ -2,6 +2,7 @@
 # milestone: M3
 # error: a slice step is not supported
 
-fn main():
+fn main() {
     s = "typhoon"
     print(s[0:4:2])
+}

@@ -188,7 +188,7 @@ fn compile_source_builds_and_runs_a_real_program() {
 fn compile_source_reports_frontend_diagnostics() {
     let err = compile_source(
         "bad.ty",
-        "fn main():\n    print(nope)\n",
+        "fn main() {\n    print(nope)\n}\n",
         &BuildOptions::default(),
     )
     .unwrap_err();
@@ -207,12 +207,14 @@ fn native_binary_statically_links_libgc() {
     // Allocate a heap object so GC_init / GC_malloc are guaranteed to be
     // referenced and linked into the resulting executable.
     let src = "\
-class Boxed:
+class Boxed {
     value: int
+}
 
-fn main():
+fn main() {
     b = Boxed(value=42)
     print(b.value)
+}
 ";
     for opt_level in [0u8, 2u8] {
         let opts = BuildOptions {

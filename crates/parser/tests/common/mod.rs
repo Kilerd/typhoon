@@ -226,7 +226,7 @@ pub fn stype(t: &TypeExpr) -> String {
     }
 }
 
-/// Wraps `body` in `fn main():` and returns the statements of the body.
+/// Wraps `body` in `fn main() { ... }` and returns the statements of the body.
 pub fn stmts(body: &str) -> Vec<typhoon_ast::Stmt> {
     let src = wrap_in_main(body);
     let module = module(&src);
@@ -236,9 +236,9 @@ pub fn stmts(body: &str) -> Vec<typhoon_ast::Stmt> {
     }
 }
 
-/// Wraps `body` in `fn main():`, indenting every non-empty line by 4 spaces.
+/// Wraps `body` in `fn main() { ... }`, indenting every non-empty line by 4 spaces.
 pub fn wrap_in_main(body: &str) -> String {
-    let mut src = String::from("fn main():\n");
+    let mut src = String::from("fn main() {\n");
     for line in body.lines() {
         if line.trim().is_empty() {
             src.push('\n');
@@ -248,10 +248,11 @@ pub fn wrap_in_main(body: &str) -> String {
             src.push('\n');
         }
     }
+    src.push_str("}\n");
     src
 }
 
-/// The dump of the module produced by wrapping `body` in `fn main():`.
+/// The dump of the module produced by wrapping `body` in `fn main() { ... }`.
 pub fn stmts_dump(body: &str) -> String {
     let src = wrap_in_main(body);
     typhoon_ast::dump(&module(&src))

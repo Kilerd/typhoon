@@ -45,11 +45,12 @@ fn layout_corner_cases() {
     let src = "\
 # leading comment
 
-fn f():
-    if a:
+fn f() {
+    if a {
         x
     # comment inside the block
         y
+    }
     z
 
     xs = [
@@ -57,6 +58,7 @@ fn f():
           2,
     ]
     return xs
+}
 ";
     insta::assert_snapshot!(report(src));
 }
@@ -76,7 +78,7 @@ e = f\"\"
 #[test]
 fn error_recovery() {
     let src = "\
-fn main():
+fn main() {
     a = 0x
     b = .5
     c = 1.
@@ -90,6 +92,7 @@ fn main():
     k = a ! b
 	l = 1
         m = 2
+}
 ";
     insta::assert_snapshot!(report(src));
 }

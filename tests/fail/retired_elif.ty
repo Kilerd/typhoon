@@ -1,0 +1,15 @@
+# `elif` is retired in favour of `else if`.
+# milestone: M1
+# error: unknown keyword `elif`
+# error: else if
+
+fn main() {
+    x = 1
+    if x < 0 {
+        print("neg")
+    } elif x == 0 {
+        print("zero")
+    } else {
+        print("pos")
+    }
+}
