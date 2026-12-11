@@ -1,0 +1,15 @@
+# A tuple key holding a struct instance is not supported yet; the struct itself
+# can be the key (DESIGN 3.11).
+# milestone: M3
+# error: `tuple<int, Point>` cannot be a dict key
+# error: a tuple key cannot contain a struct instance yet
+
+@derive(Eq, Hash)
+struct Point {
+    x: int
+}
+
+fn main() {
+    d = {(1, Point(x=1)): "a"}
+    print(len(d))
+}

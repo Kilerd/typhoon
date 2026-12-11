@@ -1,0 +1,19 @@
+---
+source: crates/parser/tests/errors.rs
+expression: "rendered_errors(\"class Point(Eq) {\\n    x: int\\n}\\n\\nstruct Line {\\n    fn len(self) -> int {\\n        return 0\\n    }\\n}\\n\")"
+---
+error: unknown keyword `class`
+ --> test.ty:1:1
+  |
+1 | class Point(Eq) {
+  | ^^^^^ `class` is not a typhoon keyword
+  |
+  = help: use `struct` to declare a data type; typhoon has no inheritance
+
+error: methods cannot be declared inside a `struct` body
+ --> test.ty:6:5
+  |
+6 |     fn len(self) -> int {
+  |     ^^ a `fn` inside a struct body
+  |
+  = help: move methods into an `impl Line { ... }` block

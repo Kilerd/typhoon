@@ -1,21 +1,21 @@
 //! Nominal traits and trait bounds (DESIGN §3.11).
 //!
-//! A type implements a trait only when it says so: `class C(T1, T2):` lists
-//! the traits of `C`, and the checker verifies that every required method is
-//! there with the trait's signature (`Self` standing for `C`). Default
-//! methods of user traits are copied into the class unless it overrides them
-//! ([`expand_trait_defaults`]); the builtin traits `Eq` / `Ord` / `Hash` /
-//! `Repr` are *derived* field by field when declared without the method (the
-//! bodies are synthesized HIR, see `protocols.rs`).
+//! A type implements a trait only when it says so (RFC-0001): an
+//! `impl Trait for S { ... }` block, whose methods the checker compares with
+//! the trait's signatures (`Self` standing for `S`), or `@derive(...)` for
+//! the builtin traits `Eq` / `Ord` / `Hash` / `Repr`, which are then
+//! *derived* field by field (the bodies are synthesized HIR, see
+//! `protocols.rs`). Default methods of user traits are copied into the
+//! struct unless its `impl` block overrides them (see `structs.rs`).
 //!
 //! # Checked and template generics
 //!
 //! A generic item with at least one bounded type parameter is checked **once,
 //! at its definition**, with every type parameter opaque: a parameter is a
-//! fieldless pseudo-class whose methods are exactly the methods of its bounds
+//! fieldless pseudo-struct whose methods are exactly the methods of its bounds
 //! (an unbounded parameter has none), so `x.area()` on a `T: Shape`, `a < b`
 //! on a `T: Ord` and `print(x)` on a `T: Repr` resolve exactly like the same
-//! code on a class that declares those traits, and anything else is an error
+//! code on a struct that implements those traits, and anything else is an error
 //! at the definition. Everything that check creates — the pseudo-classes,
 //! instances of other generics, signatures — is rolled back afterwards
 //! ([`Checker::check_definitions`]), so the definition check never reaches
@@ -33,7 +33,8 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::{Checker, FnSig, ParamSig};
 use crate::generics::{Frame, GenericsMark, bind};
 use crate::hir;
-use crate::types::{ClassId, Type, TypeId, TypeTable};
+use crate::structs::StructDef;
+use crate::types::{StructId, Type, TypeId, TypeTable};
 
 /// The builtin traits (DESIGN §3.11), in the order they are registered: the
 /// [`TraitId`] of a builtin is its discriminant.
@@ -151,8 +152,7 @@ impl Builtin {
         }
     }
 
-    /// Whether a class that declares the trait without the method gets a
-    /// field-wise implementation.
+    /// Whether `@derive(...)` can generate a field-wise implementation.
     pub(crate) fn derivable(self) -> bool {
         matches!(
             self,
@@ -160,13 +160,13 @@ impl Builtin {
         )
     }
 
-    /// Whether declaring the trait also requires declaring `Eq`.
+    /// Whether implementing the trait also requires implementing `Eq`.
     fn requires_eq(self) -> bool {
         matches!(self, Builtin::Ord | Builtin::Hash)
     }
 
     /// The builtin trait with id `id`, if it is one.
-    fn of_id(id: TraitId) -> Option<Builtin> {
+    pub(crate) fn of_id(id: TraitId) -> Option<Builtin> {
         Builtin::ALL.get(id.0).copied()
     }
 }
@@ -191,7 +191,7 @@ struct TraitMethodInfo {
     decl: Rc<ast::FnDecl>,
     has_body: bool,
     /// The default body failed its definition-time check, so its copies in
-    /// classes are not checked again.
+    /// structs are not checked again.
     poisoned: bool,
 }
 
@@ -233,36 +233,40 @@ pub(crate) enum SynthKind {
 pub(crate) struct Traits {
     list: Vec<TraitInfo>,
     by_name: HashMap<String, TraitId>,
-    /// The traits each non-generic class declares, with the span of the name
-    /// in its header.
-    declared: HashMap<ClassId, Vec<(TraitId, Span)>>,
-    /// The traits each generic class template declares, by template name.
+    /// The traits each non-generic struct implements, with the span its
+    /// conformance is reported at.
+    declared: HashMap<StructId, Vec<(TraitId, Span)>>,
+    /// The traits each generic struct template implements, by template name.
     template_declared: HashMap<String, Vec<(TraitId, Span)>>,
+    /// The builtin traits each non-generic struct derives (`@derive`).
+    derived: HashMap<StructId, Vec<Builtin>>,
+    /// The builtin traits each generic struct template derives.
+    template_derived: HashMap<String, Vec<Builtin>>,
     /// The pseudo-classes standing for type parameters during a
     /// definition-time check, with their bounds (closed under `Eq`).
-    opaque: HashMap<ClassId, Vec<TraitId>>,
+    opaque: HashMap<StructId, Vec<TraitId>>,
     /// The name span of every default method of a user trait, which is also
     /// the name span of its copies in classes.
     defaults_by_span: HashMap<Span, (TraitId, usize)>,
     /// The `__eq__` / `__repr__` codegen calls inside containers.
-    pub(crate) eq_fns: HashMap<ClassId, hir::FuncId>,
-    pub(crate) repr_fns: HashMap<ClassId, hir::FuncId>,
+    pub(crate) eq_fns: HashMap<StructId, hir::FuncId>,
+    pub(crate) repr_fns: HashMap<StructId, hir::FuncId>,
     /// The `__hash__` and the probe function of every class used as a key,
     /// filled in once checking is done ([`Checker::register_class_keys`]).
-    pub(crate) hash_fns: HashMap<ClassId, hir::FuncId>,
-    pub(crate) key_probes: HashMap<ClassId, hir::FuncId>,
+    pub(crate) hash_fns: HashMap<StructId, hir::FuncId>,
+    pub(crate) key_probes: HashMap<StructId, hir::FuncId>,
     /// Synthesized helpers, memoized per kind and operand type.
     pub(crate) synth: HashMap<(SynthKind, TypeId), hir::FuncId>,
     /// Synthesized functions whose bodies are still to be built.
     pub(crate) pending: VecDeque<SynthJob>,
     /// Classes a trait could not be derived for; the error was reported.
-    pub(crate) derive_failed: HashSet<(ClassId, Builtin)>,
+    pub(crate) derive_failed: HashSet<(StructId, Builtin)>,
     /// Generic class instances whose conformance is still to be checked, with
     /// the instantiation stack that created them.
-    conformance: VecDeque<(ClassId, Vec<Frame>)>,
+    conformance: VecDeque<(StructId, Vec<Frame>)>,
     /// The `(class, trait)` pairs [`Checker::satisfies`] is deciding, so that
     /// a self-referential class does not recurse forever.
-    satisfying: HashSet<(ClassId, Builtin)>,
+    satisfying: HashSet<(StructId, Builtin)>,
 }
 
 /// The state [`Checker::check_definitions`] rolls back to. The queues are
@@ -273,45 +277,7 @@ struct Mark {
     classes: usize,
     generics: GenericsMark,
     synth_pending: VecDeque<SynthJob>,
-    conformance: VecDeque<(ClassId, Vec<Frame>)>,
-}
-
-/// Copies the default methods of user traits into the classes that declare
-/// the trait and do not define a method of that name (DESIGN §3.11). Purely
-/// syntactic; returns `None` when there is nothing to copy.
-pub(crate) fn expand_trait_defaults(module: &ast::Module) -> Option<ast::Module> {
-    let mut traits: HashMap<&str, &ast::TraitDecl> = HashMap::new();
-    for item in &module.items {
-        if let ast::Item::Trait(decl) = item {
-            traits.entry(decl.name.as_str()).or_insert(decl);
-        }
-    }
-    if traits.is_empty() {
-        return None;
-    }
-    let mut expanded = module.clone();
-    let mut changed = false;
-    for item in &mut expanded.items {
-        let ast::Item::Class(class) = item else {
-            continue;
-        };
-        for name in class.traits.clone() {
-            let Some(decl) = traits.get(name.as_str()) else {
-                continue;
-            };
-            for method in decl.methods.iter().filter(|m| m.has_body) {
-                let defined = class
-                    .methods
-                    .iter()
-                    .any(|m| m.name.name == method.decl.name.name);
-                if !defined {
-                    class.methods.push(method.decl.clone());
-                    changed = true;
-                }
-            }
-        }
-    }
-    changed.then_some(expanded)
+    conformance: VecDeque<(StructId, Vec<Frame>)>,
 }
 
 /// `fn name(self, other: T) -> R`, for a diagnostic.
@@ -505,58 +471,34 @@ impl Checker<'_> {
         );
     }
 
-    /// Resolves the trait list of a class header, `class C(T1, T2):`.
-    pub(crate) fn collect_class_traits(&mut self, decl: &ast::ClassDecl) {
-        for method in &decl.methods {
-            if method.name.as_str() == "__ne__" {
-                self.reject_ne(method.name.span);
+    /// Records the traits a struct implements and derives, which
+    /// [`Checker::lower_structs`] resolved, and checks that `Ord` and `Hash`
+    /// come with `Eq` (RFC-0001 §4.5.4).
+    pub(crate) fn collect_struct_traits(&mut self, def: &StructDef) {
+        for method in &def.methods {
+            if method.decl.name.as_str() == "__ne__" {
+                self.reject_ne(method.decl.name.span);
             }
         }
-        let mut list: Vec<(TraitId, Span)> = Vec::new();
-        for name in &decl.traits {
-            let text = name.as_str();
-            if let Some(id) = self.traits.by_name.get(text).copied() {
-                if list.iter().any(|(t, _)| *t == id) {
-                    self.error(
-                        Diagnostic::error(format!("the trait `{text}` is listed twice"))
-                            .with_label(name.span, "duplicate trait"),
-                    );
-                    continue;
-                }
-                list.push((id, name.span));
-            } else if self.classes.contains_key(text) || self.generics.has_class(text) {
-                self.error(
-                    Diagnostic::error("inheritance is not supported")
-                        .with_label(name.span, format!("`{text}` is a class, not a trait"))
-                        .with_help("compose instead: give the class a field of the other type")
-                        .with_note(
-                            "the parentheses after a class name list the traits it \
-                             implements, see DESIGN.md section 3.11",
-                        ),
-                );
-            } else if !self.poisoned.contains(text) {
-                self.error(
-                    Diagnostic::error(format!("cannot find trait `{text}` in this scope"))
-                        .with_label(name.span, "not a known trait")
-                        .with_help(
-                            "the builtin traits are `Eq`, `Ord`, `Hash`, `Repr`, `Add`, `Sub`, \
-                             `Mul`, `Div`, `FloorDiv`, `Mod` and `Neg`",
-                        ),
-                );
-            }
-        }
+        let list = def.traits.clone();
         let has_eq = list.iter().any(|(t, _)| *t == Builtin::Eq.id());
+        let struct_name = def.decl.name.as_str();
         for (id, span) in &list {
             if let Some(builtin) = Builtin::of_id(*id)
                 && builtin.requires_eq()
                 && !has_eq
             {
-                let class = decl.name.as_str();
                 let name = builtin.name();
                 self.error(
                     Diagnostic::error(format!("the trait `{name}` requires `Eq`"))
-                        .with_label(*span, format!("`{class}` declares `{name}` but not `Eq`"))
-                        .with_help(format!("declare both: `class {class}(Eq, {name}):`"))
+                        .with_label(
+                            *span,
+                            format!("`{struct_name}` implements `{name}` but not `Eq`"),
+                        )
+                        .with_help(format!(
+                            "derive both, `@derive(Eq, {name})`, or add \
+                             `impl Eq for {struct_name} {{ ... }}`"
+                        ))
                         .with_note("see DESIGN.md section 3.11"),
                 );
             }
@@ -564,12 +506,16 @@ impl Checker<'_> {
         if list.is_empty() {
             return;
         }
-        if !decl.generics.is_empty() {
+        if !def.decl.generics.is_empty() {
+            let name = def.decl.name.name.clone();
             self.traits
-                .template_declared
-                .insert(decl.name.name.clone(), list);
-        } else if let Some(entry) = self.classes.get(decl.name.as_str()) {
-            self.traits.declared.insert(entry.id, list);
+                .template_derived
+                .insert(name.clone(), def.derived.clone());
+            self.traits.template_declared.insert(name, list);
+        } else if let Some(entry) = self.classes.get(struct_name) {
+            let id = entry.id;
+            self.traits.derived.insert(id, def.derived.clone());
+            self.traits.declared.insert(id, list);
         }
     }
 
@@ -578,6 +524,26 @@ impl Checker<'_> {
     pub(crate) fn trait_name_span(&self, name: &str) -> Option<Span> {
         let id = self.traits.by_name.get(name)?;
         Some(self.traits.list[id.0].span)
+    }
+
+    /// The trait called `name`, builtin or declared in this module.
+    pub(crate) fn trait_id(&self, name: &str) -> Option<TraitId> {
+        self.traits.by_name.get(name).copied()
+    }
+
+    /// The name of the trait `id`.
+    pub(crate) fn trait_name(&self, id: TraitId) -> &str {
+        &self.traits.list[id.0].name
+    }
+
+    /// The methods of the trait `id`, each with whether it has a default
+    /// body.
+    pub(crate) fn trait_methods(&self, id: TraitId) -> Vec<(Rc<ast::FnDecl>, bool)> {
+        self.traits.list[id.0]
+            .methods
+            .iter()
+            .map(|m| (Rc::clone(&m.decl), m.has_body))
+            .collect()
     }
 
     /// Reports a trait written where a type is expected, returning whether
@@ -609,8 +575,8 @@ impl Checker<'_> {
             .is_some_and(|(t, m)| self.traits.list[t.0].methods[*m].poisoned)
     }
 
-    /// The traits `class` declares: its own list, or its template's.
-    fn declared_of(&self, class: ClassId) -> Vec<(TraitId, Span)> {
+    /// The traits `class` implements: its own list, or its template's.
+    fn declared_of(&self, class: StructId) -> Vec<(TraitId, Span)> {
         if let Some(list) = self.traits.declared.get(&class) {
             return list.clone();
         }
@@ -622,8 +588,21 @@ impl Checker<'_> {
             .unwrap_or_default()
     }
 
+    /// Whether `class`, or the template it is an instance of, derives
+    /// `builtin` with `@derive(...)`.
+    fn derives(&self, class: StructId, builtin: Builtin) -> bool {
+        if let Some(list) = self.traits.derived.get(&class) {
+            return list.contains(&builtin);
+        }
+        self.generics
+            .origins
+            .get(&class)
+            .and_then(|(template, _)| self.traits.template_derived.get(template))
+            .is_some_and(|list| list.contains(&builtin))
+    }
+
     /// Whether `class` is the pseudo-class of a type parameter.
-    pub(crate) fn is_opaque(&self, class: ClassId) -> bool {
+    pub(crate) fn is_opaque(&self, class: StructId) -> bool {
         self.traits.opaque.contains_key(&class)
     }
 
@@ -639,18 +618,15 @@ impl Checker<'_> {
 
     // -- conformance ------------------------------------------------------
 
-    /// Checks the trait conformance of every non-generic class and registers
-    /// its derived methods; generic class instances are checked as they are
+    /// Checks the trait conformance of every non-generic struct and registers
+    /// its derived methods; generic struct instances are checked as they are
     /// created ([`Checker::queue_conformance`]).
-    pub(crate) fn check_conformance(&mut self, module: &ast::Module) {
-        for item in &module.items {
-            let ast::Item::Class(decl) = item else {
-                continue;
-            };
-            if !decl.generics.is_empty() {
+    pub(crate) fn check_conformance(&mut self, structs: &[StructDef]) {
+        for def in structs {
+            if !def.decl.generics.is_empty() {
                 continue;
             }
-            let Some(class) = self.classes.get(decl.name.as_str()).map(|c| c.id) else {
+            let Some(class) = self.classes.get(def.decl.name.as_str()).map(|c| c.id) else {
                 continue;
             };
             let list = self.declared_of(class);
@@ -659,7 +635,7 @@ impl Checker<'_> {
     }
 
     /// Queues the conformance check of a new instance of `template`.
-    pub(crate) fn queue_conformance(&mut self, class: ClassId, template: &str) {
+    pub(crate) fn queue_conformance(&mut self, class: StructId, template: &str) {
         if self.traits.template_declared.contains_key(template) {
             let stack = self.generics.stack.clone();
             self.traits.conformance.push_back((class, stack));
@@ -682,20 +658,13 @@ impl Checker<'_> {
     }
 
     /// Checks that `class` has every method of every trait in `list`,
-    /// deriving the builtin ones it leaves out.
-    fn check_class_conformance(&mut self, class: ClassId, list: &[(TraitId, Span)]) {
+    /// deriving the methods of the builtin traits it derives.
+    fn check_class_conformance(&mut self, class: StructId, list: &[(TraitId, Span)]) {
         let generic = self.generics.origins.contains_key(&class);
-        // The derivable builtin traits go first, so that a user trait
-        // requiring the same dunder finds the derived method whatever the
-        // order of the header: `class C(MyEq, Eq)` is `class C(Eq, MyEq)`.
-        let derives = |id: &TraitId| Builtin::of_id(*id).is_some_and(Builtin::derivable);
-        let ordered: Vec<(TraitId, Span)> = list
-            .iter()
-            .filter(|(id, _)| derives(id))
-            .chain(list.iter().filter(|(id, _)| !derives(id)))
-            .copied()
-            .collect();
-        for (id, span) in ordered {
+        // A method name belongs to one trait only (RFC-0001 §4.5.3), so no
+        // trait finds its methods through another and the order of `list`
+        // (the `@derive` line, then the `impl` blocks) does not matter.
+        for &(id, span) in list {
             if self.traits.list[id.0].poisoned {
                 continue;
             }
@@ -707,7 +676,7 @@ impl Checker<'_> {
                 .collect();
             for decl in decls {
                 let name = decl.name.name.clone();
-                // A generic class derives per instance and only when the
+                // A generic struct derives per instance and only when the
                 // method is used, so `Pair<Inner>` is fine until it is
                 // printed (DESIGN §3.11: template semantics).
                 if generic && builtin.is_some_and(|b| self.derived_lazily(class, b)) {
@@ -723,7 +692,7 @@ impl Checker<'_> {
                 };
                 match (found, builtin) {
                     (Some(func), _) => self.compare_with_trait(class, id, &decl, func),
-                    (None, Some(b)) if b.derivable() => {
+                    (None, Some(b)) if b.derivable() && self.derives(class, b) => {
                         if generic || self.traits.derive_failed.contains(&(class, b)) {
                             // Reported by the instance's derivation already.
                             continue;
@@ -768,7 +737,7 @@ impl Checker<'_> {
     /// Compares the signature of a class's method with the trait's.
     fn compare_with_trait(
         &mut self,
-        class: ClassId,
+        class: StructId,
         id: TraitId,
         decl: &ast::FnDecl,
         func: hir::FuncId,
@@ -815,11 +784,11 @@ impl Checker<'_> {
         if !decl.name.span.is_dummy() {
             diag = diag.with_secondary(decl.name.span, format!("`{trait_name}` declares it here"));
         }
-        self.error(diag.with_note("`Self` in a trait stands for the implementing class"));
+        self.error(diag.with_note("`Self` in a trait stands for the implementing struct"));
     }
 
     /// Reports a required method a class does not define.
-    fn missing_method(&mut self, class: ClassId, id: TraitId, decl: &ast::FnDecl, span: Span) {
+    fn missing_method(&mut self, class: StructId, id: TraitId, decl: &ast::FnDecl, span: Span) {
         let class_ty = self.types.class_ty(class);
         let (want, want_ret) = self.trait_method_sig(decl, class_ty);
         let name = decl.name.as_str();
@@ -838,7 +807,9 @@ impl Checker<'_> {
              `{trait_name}`"
         ))
         .with_label(span, format!("`{name}` is missing"))
-        .with_help(format!("add `{expected}` to `{class_name}`"));
+        .with_help(format!(
+            "add `{expected}` to `impl {trait_name} for {class_name} {{ ... }}`"
+        ));
         if !decl.name.span.is_dummy() {
             diag = diag.with_secondary(decl.name.span, "required by this declaration");
         }
@@ -847,7 +818,7 @@ impl Checker<'_> {
 
     /// Checks that every field of `class` implements `builtin`, which a
     /// field-wise derivation needs.
-    fn derive_fields_ok(&mut self, class: ClassId, builtin: Builtin, span: Span) -> bool {
+    fn derive_fields_ok(&mut self, class: StructId, builtin: Builtin, span: Span) -> bool {
         let fields = self.types.class(class).fields.clone();
         let class_name = self.types.class(class).name.clone();
         let trait_name = builtin.name();
@@ -858,11 +829,15 @@ impl Checker<'_> {
             }
             let ty = self.types.name(field.ty);
             let help = match self.types.get(field.ty) {
-                Type::Class(_) => format!(
-                    "declare `{trait_name}` on `{ty}`, or write `{}` for `{class_name}` by hand",
+                Type::Struct(_) => format!(
+                    "derive or implement `{trait_name}` for `{ty}`, or write `{}` in \
+                     `impl {trait_name} for {class_name} {{ ... }}`",
                     builtin.method()
                 ),
-                _ => format!("write `{}` for `{class_name}` by hand", builtin.method()),
+                _ => format!(
+                    "write `{}` in `impl {trait_name} for {class_name} {{ ... }}`",
+                    builtin.method()
+                ),
             };
             self.error(
                 Diagnostic::error(format!(
@@ -879,15 +854,18 @@ impl Checker<'_> {
         ok
     }
 
-    /// The derived method `name` of an instance of the generic class
-    /// `template`, when the template declares the trait without defining it.
+    /// The derived method `name` of an instance of the generic struct
+    /// `template`, when the template derives the trait.
     pub(crate) fn derive_for_instance(
         &mut self,
-        class: ClassId,
+        class: StructId,
         template: &str,
         name: &ast::Ident,
     ) -> Option<hir::FuncId> {
         let builtin = Builtin::from_method(name.as_str()).filter(|b| b.derivable())?;
+        if !self.template_derives(template, name.as_str()) {
+            return None;
+        }
         let (_, span) = self
             .traits
             .template_declared
@@ -905,23 +883,23 @@ impl Checker<'_> {
         Some(self.register_derived(class, builtin, span))
     }
 
-    /// Whether the generic class `template` derives the method `name`.
+    /// Whether the generic struct `template` derives the method `name`.
     pub(crate) fn template_derives(&self, template: &str, name: &str) -> bool {
         let Some(builtin) = Builtin::from_method(name).filter(|b| b.derivable()) else {
             return false;
         };
         self.traits
-            .template_declared
+            .template_derived
             .get(template)
-            .is_some_and(|list| list.iter().any(|(t, _)| *t == builtin.id()))
+            .is_some_and(|list| list.contains(&builtin))
     }
 
-    /// Whether `ty` holds a class whose derivation of one of `builtins` failed:
+    /// Whether `ty` holds a struct whose derivation of one of `builtins` failed:
     /// that was reported, so an operation needing the missing method adds no
     /// second error (DESIGN §3.11).
     pub(crate) fn derive_failed_in(&self, ty: TypeId, builtins: &[Builtin]) -> bool {
         match self.types.get(ty) {
-            Type::Class(class) => builtins
+            Type::Struct(class) => builtins
                 .iter()
                 .any(|b| self.traits.derive_failed.contains(&(class, *b))),
             Type::List(elem) | Type::Set(elem) | Type::Optional(elem) => {
@@ -954,7 +932,7 @@ impl Checker<'_> {
                 continue;
             }
             let diag = if self.classes.contains_key(text) || self.generics.has_class(text) {
-                Diagnostic::error(format!("`{text}` is a class, not a trait"))
+                Diagnostic::error(format!("`{text}` is a struct, not a trait"))
                     .with_label(bound.span, "a bound must be a trait")
                     .with_help(format!(
                         "declare a trait for what `{}` needs, and implement it on `{text}`",
@@ -1015,22 +993,27 @@ impl Checker<'_> {
                 .with_secondary(bound.span, "bound declared here");
                 let hash = id == Builtin::Hash.id();
                 diag = match self.types.get(arg) {
-                    Type::Class(class) if self.is_opaque(class) => {
+                    Type::Struct(class) if self.is_opaque(class) => {
                         diag.with_help(format!("add the bound: `{ty}: {trait_name}`"))
                     }
                     Type::Optional(_) | Type::Tuple(_) if hash => diag.with_help(
                         "`Hash` is what a dict key needs, and a `T | None` or a tuple holding \
-                         a class cannot be a key yet",
+                         a struct cannot be a key yet",
                     ),
-                    Type::Class(_) => {
+                    Type::Struct(_) => {
+                        let derivable = Builtin::of_id(id).is_some_and(Builtin::derivable);
                         let list = if Builtin::of_id(id).is_some_and(Builtin::requires_eq) {
                             format!("Eq, {trait_name}")
                         } else {
                             trait_name.to_string()
                         };
+                        let how = if derivable {
+                            format!("`@derive({list})` or `impl {trait_name} for {ty} {{ ... }}`")
+                        } else {
+                            format!("`impl {trait_name} for {ty} {{ ... }}`")
+                        };
                         diag.with_help(format!(
-                            "a class implements a trait only when it declares it: \
-                             `class {ty}({list}):`"
+                            "a struct implements a trait only when it says so: {how}"
                         ))
                     }
                     _ => diag,
@@ -1055,20 +1038,20 @@ impl Checker<'_> {
         true
     }
 
-    /// Whether `ty` implements the trait `id` (DESIGN §3.11): a class when it
-    /// declares it, a type parameter when it is bounded by it, and the builtin
-    /// types per the table of §3.11.
+    /// Whether `ty` implements the trait `id` (DESIGN §3.11): a struct when it
+    /// derives or implements it, a type parameter when it is bounded by it,
+    /// and the builtin types per the table of §3.11.
     pub(crate) fn satisfies(&mut self, ty: TypeId, id: TraitId) -> bool {
         match self.types.get(ty) {
             Type::Error => true,
-            Type::Class(class) => {
+            Type::Struct(class) => {
                 if let Some(bounds) = self.traits.opaque.get(&class) {
                     return bounds.contains(&id);
                 }
                 if !self.declared_of(class).iter().any(|(t, _)| *t == id) {
                     return false;
                 }
-                // An instance of a generic class that derives the trait
+                // An instance of a generic struct that derives the trait
                 // implements it when its fields do.
                 match Builtin::of_id(id) {
                     Some(b) if self.derived_lazily(class, b) => self.fields_satisfy(class, b),
@@ -1082,10 +1065,9 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether `class` is an instance of a generic class that declares the
-    /// derivable `builtin` without defining its method, so that the method is
-    /// derived on first use.
-    fn derived_lazily(&self, class: ClassId, builtin: Builtin) -> bool {
+    /// Whether `class` is an instance of a generic struct that derives
+    /// `builtin`, so that the method is derived on first use.
+    fn derived_lazily(&self, class: StructId, builtin: Builtin) -> bool {
         let Some((template, _)) = self.generics.origins.get(&class) else {
             return false;
         };
@@ -1094,13 +1076,13 @@ impl Checker<'_> {
             && !self.generics.classes.get(template).is_some_and(|t| {
                 t.methods
                     .iter()
-                    .any(|m| m.name.as_str() == builtin.method())
+                    .any(|m| m.decl.name.as_str() == builtin.method())
             })
     }
 
     /// Whether every field of `class` implements `builtin`, silently. A cycle
     /// through the class itself (`next: Node<T> | None`) counts as implemented.
-    fn fields_satisfy(&mut self, class: ClassId, builtin: Builtin) -> bool {
+    fn fields_satisfy(&mut self, class: StructId, builtin: Builtin) -> bool {
         if self.traits.derive_failed.contains(&(class, builtin)) {
             return false;
         }
@@ -1162,7 +1144,7 @@ impl Checker<'_> {
                     && self.satisfies(value, builtin.id())
             }
             Type::Error => true,
-            Type::Unit | Type::Class(_) => false,
+            Type::Unit | Type::Struct(_) => false,
         }
     }
 
@@ -1229,7 +1211,7 @@ impl Checker<'_> {
             }
         }
 
-        // Generic classes with at least one bound: an opaque instance, its
+        // Generic structs with at least one bound: an opaque instance, its
         // conformance and every method.
         for name in self.generics.class_order.clone() {
             let Some(template) = self.generics.classes.get(&name) else {
@@ -1239,14 +1221,17 @@ impl Checker<'_> {
                 continue;
             }
             let decl = Rc::clone(&template.decl);
-            let methods: Vec<ast::Ident> =
-                template.methods.iter().map(|m| m.name.clone()).collect();
+            let methods: Vec<ast::Ident> = template
+                .methods
+                .iter()
+                .map(|m| m.decl.name.clone())
+                .collect();
             let mark = self.mark();
             let before = self.generics.errors;
             let saved_flag = std::mem::replace(&mut self.generics.validating, true);
             let args = self.opaque_params(&decl.generics);
             let ty = self.instantiate_class(&name, args, decl.name.span);
-            if let Type::Class(class) = self.types.get(ty) {
+            if let Type::Struct(class) = self.types.get(ty) {
                 for method in &methods {
                     self.instantiate_method(class, method);
                 }
@@ -1266,7 +1251,7 @@ impl Checker<'_> {
     fn check_at_definition(
         &mut self,
         decl: &ast::FnDecl,
-        class: Option<ClassId>,
+        class: Option<StructId>,
         env: Vec<(String, TypeId)>,
         name: String,
     ) {
@@ -1346,6 +1331,7 @@ impl Checker<'_> {
                     ret,
                     name_span: decl.name.span,
                     self_ty: Some(ty),
+                    has_receiver: true,
                 });
                 self.methods.insert((class, method), id);
             }

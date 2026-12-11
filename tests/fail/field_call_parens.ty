@@ -3,7 +3,7 @@
 # milestone: M2
 # error: `x` is a field; drop the `()`
 
-class Point {
+struct Point {
     x: float
 }
 

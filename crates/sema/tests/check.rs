@@ -672,7 +672,7 @@ fn later_milestones_are_named_in_the_diagnostic() {
     );
     rejects(
         "fn f(self) -> int {\n    return 1\n}\n\nfn main() {}\n",
-        ["`self` is only allowed on a method of a class"].as_slice(),
+        ["`self` is only allowed on a method of a struct"].as_slice(),
     );
 }
 
@@ -1057,10 +1057,12 @@ fn a_str_cannot_be_indexed_by_position() {
 // ---------------------------------------------------------------------------
 
 /// A class with a default, a method that calls another one, and a mutator.
-const POINT: &str = "class Point {
+const POINT: &str = "struct Point {
     x: float
     y: float = 0.0
+}
 
+impl Point {
     fn len2(self) -> float {
         return self.x * self.x + self.y * self.y
     }
@@ -1077,10 +1079,12 @@ const POINT: &str = "class Point {
 ";
 
 /// A self-referential class, for the `C | None` tests.
-const NODE: &str = "class Node {
+const NODE: &str = "struct Node {
     value: int
     next: Node | None = None
+}
 
+impl Node {
     fn get(self) -> int {
         return self.value
     }
@@ -1141,7 +1145,7 @@ fn fields_are_read_and_written() {
 #[test]
 fn a_class_field_may_have_any_m2_type() {
     let dump = ok(
-        "class Bag {\n    tag: str\n    counts: list<int>\n    pair: tuple<int, bool>\n    flag: bool = False\n}\n\nfn main() {\n    b = Bag(tag=\"a\", counts=[1], pair=(1, True))\n    print(b.tag, b.counts, b.pair, b.flag)\n    b.flag = True\n    b.counts.append(2)\n}\n",
+        "struct Bag {\n    tag: str\n    counts: list<int>\n    pair: tuple<int, bool>\n    flag: bool = False\n}\n\nfn main() {\n    b = Bag(tag=\"a\", counts=[1], pair=(1, True))\n    print(b.tag, b.counts, b.pair, b.flag)\n    b.flag = True\n    b.counts.append(2)\n}\n",
     );
     assert!(dump.contains("local b: Bag"), "{dump}");
     assert!(dump.contains("b:Bag.counts:list<int>"), "{dump}");
@@ -1231,23 +1235,23 @@ fn unknown_fields_and_methods_are_rejected() {
 #[test]
 fn a_class_declaration_is_checked() {
     rejects(
-        "class Bad {\n    x: None\n}\n\nfn main() {}\n",
+        "struct Bad {\n    x: None\n}\n\nfn main() {}\n",
         ["the field `x` cannot have type `None`"].as_slice(),
     );
     rejects(
-        "class Bad {\n    x: int\n    x: int\n}\n\nfn main() {}\n",
+        "struct Bad {\n    x: int\n    x: int\n}\n\nfn main() {}\n",
         ["the field `x` is declared twice"].as_slice(),
     );
     rejects(
-        "class Bad {\n    x: int = 1.5\n}\n\nfn main() {}\n",
+        "struct Bad {\n    x: int = 1.5\n}\n\nfn main() {}\n",
         ["expected `int`, found `float`"].as_slice(),
     );
     rejects(
-        "class Bad {\n    x: int\n\n    fn f() -> int {\n        return 1\n    }\n}\n\nfn main() {}\n",
-        ["the method `f` must take `self` as its first parameter"].as_slice(),
+        "struct Bad {\n    x: int\n}\n\nimpl Bad {\n    fn __neg__() -> Bad {\n        return Bad(x=0)\n    }\n}\n\nfn main() {}\n",
+        ["the method `__neg__` must take `self` as its first parameter"].as_slice(),
     );
     rejects(
-        "class Bad {\n    x: int\n\n    fn f(self) -> int {\n        return 1\n    }\n\n    fn f(self) -> int {\n        return 2\n    }\n}\n\nfn main() {}\n",
+        "struct Bad {\n    x: int\n}\n\nimpl Bad {\n    fn f(self) -> int {\n        return 1\n    }\n\n    fn f(self) -> int {\n        return 2\n    }\n}\n\nfn main() {}\n",
         ["the method `f` is declared twice on `Bad`"].as_slice(),
     );
 }
@@ -1807,7 +1811,7 @@ fn unpacking_lowers_to_a_temporary_and_member_reads() {
 #[test]
 fn a_class_lowers_to_a_constructor_call_and_plain_functions() {
     let dump = ok(
-        "class Counter {\n    n: int = 0\n\n    fn bump(self, by: int) {\n        self.n = self.n + by\n    }\n\n    fn value(self) -> int {\n        return self.n\n    }\n}\n\nfn main() {\n    c = Counter()\n    c.bump(2)\n    print(c.value())\n}\n",
+        "struct Counter {\n    n: int = 0\n}\n\nimpl Counter {\n    fn bump(self, by: int) {\n        self.n = self.n + by\n    }\n\n    fn value(self) -> int {\n        return self.n\n    }\n}\n\nfn main() {\n    c = Counter()\n    c.bump(2)\n    print(c.value())\n}\n",
     );
     insta::assert_snapshot!(dump);
 }
@@ -1815,7 +1819,7 @@ fn a_class_lowers_to_a_constructor_call_and_plain_functions() {
 #[test]
 fn narrowing_lowers_to_a_null_test() {
     let dump = ok(
-        "class Node {\n    value: int\n}\n\nfn head(n: Node | None) -> int {\n    if n is None {\n        return 0\n    }\n    return n.value\n}\n\nfn main() {\n    print(head(None))\n}\n",
+        "struct Node {\n    value: int\n}\n\nfn head(n: Node | None) -> int {\n    if n is None {\n        return 0\n    }\n    return n.value\n}\n\nfn main() {\n    print(head(None))\n}\n",
     );
     insta::assert_snapshot!(dump);
 }
@@ -1884,15 +1888,15 @@ snapshot_error!(
 );
 snapshot_error!(
     snapshot_unknown_field,
-    "class Point {\n    x: float\n}\n\nfn main() {\n    p = Point(x=1.0)\n    print(p.z)\n}\n"
+    "struct Point {\n    x: float\n}\n\nfn main() {\n    p = Point(x=1.0)\n    print(p.z)\n}\n"
 );
 snapshot_error!(
     snapshot_missing_constructor_field,
-    "class Point {\n    x: float\n    y: float\n}\n\nfn main() {\n    p = Point(x=1.0)\n    print(p.x)\n}\n"
+    "struct Point {\n    x: float\n    y: float\n}\n\nfn main() {\n    p = Point(x=1.0)\n    print(p.x)\n}\n"
 );
 snapshot_error!(
     snapshot_optional_needs_narrowing,
-    "class Node {\n    next: Node | None\n}\n\nfn main() {\n    n = Node(next=None)\n    print(n.next.next)\n}\n"
+    "struct Node {\n    next: Node | None\n}\n\nfn main() {\n    n = Node(next=None)\n    print(n.next.next)\n}\n"
 );
 snapshot_error!(
     snapshot_empty_list_without_annotation,
@@ -1900,7 +1904,7 @@ snapshot_error!(
 );
 snapshot_error!(
     snapshot_printing_a_class_instance,
-    "class Point {\n    x: float\n}\n\nfn main() {\n    print(Point(x=1.0))\n}\n"
+    "struct Point {\n    x: float\n}\n\nfn main() {\n    print(Point(x=1.0))\n}\n"
 );
 snapshot_error!(
     snapshot_comparison_with_none,
@@ -1928,11 +1932,11 @@ snapshot_error!(
 );
 snapshot_error!(
     snapshot_constructor_takes_keywords_only,
-    "class Point {\n    x: float\n    y: float\n}\n\nfn main() {\n    p = Point(1.0, y=2.0)\n    print(p.x)\n}\n"
+    "struct Point {\n    x: float\n    y: float\n}\n\nfn main() {\n    p = Point(1.0, y=2.0)\n    print(p.x)\n}\n"
 );
 snapshot_error!(
     snapshot_unknown_method,
-    "class Point {\n    x: float\n\n    fn norm(self) -> float {\n        return self.x\n    }\n}\n\nfn main() {\n    p = Point(x=1.0)\n    print(p.dist())\n}\n"
+    "struct Point {\n    x: float\n}\n\nimpl Point {\n    fn norm(self) -> float {\n        return self.x\n    }\n}\n\nfn main() {\n    p = Point(x=1.0)\n    print(p.dist())\n}\n"
 );
 snapshot_error!(
     snapshot_list_element_mismatch,
@@ -1952,7 +1956,7 @@ snapshot_error!(
 );
 snapshot_error!(
     snapshot_narrowing_lost_in_a_loop,
-    "class Node {\n    value: int\n    next: Node | None = None\n}\n\nfn main() {\n    cur: Node | None = Node(value=1)\n    while cur is not None {\n        cur = cur.next\n    }\n}\n"
+    "struct Node {\n    value: int\n    next: Node | None = None\n}\n\nfn main() {\n    cur: Node | None = Node(value=1)\n    while cur is not None {\n        cur = cur.next\n    }\n}\n"
 );
 snapshot_error!(
     snapshot_union_other_than_none,
@@ -1969,6 +1973,12 @@ snapshot_error!(
 snapshot_error!(
     snapshot_iterating_an_int,
     "fn main() {\n    for x in 5 {}\n}\n"
+);
+// RFC-0001 §4.5.2: the primary label is on the `impl` header, the secondary
+// one on the `struct` header.
+snapshot_error!(
+    snapshot_impl_missing_bound,
+    "struct Bag<T: Hash> {\n    items: list<T>\n}\n\nimpl<T> Bag<T> {\n    fn size(self) -> int {\n        return len(self.items)\n    }\n}\n\nfn main() {}\n"
 );
 
 #[test]

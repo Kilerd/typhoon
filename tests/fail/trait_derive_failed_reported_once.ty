@@ -1,7 +1,7 @@
 # A derivation that fails for a generic instance is reported once per trait
 # (DESIGN 3.11); the operations that needed the missing method — `hash`,
 # `repr`, `str`, f-strings, `print`, `==`, `<`, `in`, `sorted`, `min`, `max`
-# and using the class as a key — add no error of their own.
+# and using the struct as a key — add no error of their own.
 # milestone: M3
 # error: cannot derive `Hash` for `Box<Q>`
 # error: cannot derive `Repr` for `Box<Q>`
@@ -9,11 +9,12 @@
 # error: cannot derive `Ord` for `Box<Q>`
 # errors: 4
 
-class Q {
+struct Q {
     x: int
 }
 
-class Box<T>(Eq, Ord, Hash, Repr) {
+@derive(Eq, Ord, Hash, Repr)
+struct Box<T> {
     item: T
 }
 

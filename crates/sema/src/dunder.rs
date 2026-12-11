@@ -17,7 +17,7 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::{Checker, a_type};
 use crate::hir;
 use crate::traits::{Builtin, SynthKind};
-use crate::types::{ClassId, Type, TypeId};
+use crate::types::{StructId, Type, TypeId};
 
 impl Checker<'_> {
     /// The parameter type of a dunder used as a binary operator, which must
@@ -74,7 +74,7 @@ impl Checker<'_> {
     }
 
     /// Reports an operator a class has no dunder for.
-    fn no_dunder(&mut self, class: ClassId, op: &str, builtin: Option<Builtin>, op_span: Span) {
+    fn no_dunder(&mut self, class: StructId, op: &str, builtin: Option<Builtin>, op_span: Span) {
         if let Some(b) = builtin
             && self.traits.derive_failed.contains(&(class, b))
         {
@@ -102,7 +102,7 @@ impl Checker<'_> {
         rhs: &ast::Expr,
         span: Span,
     ) -> hir::Expr {
-        let Type::Class(class) = self.types.get(lhs.ty) else {
+        let Type::Struct(class) = self.types.get(lhs.ty) else {
             return self.error_expr(span);
         };
         let builtin = Builtin::of_binop(op);
@@ -126,7 +126,7 @@ impl Checker<'_> {
         value: hir::Expr,
         span: Span,
     ) -> hir::Expr {
-        let Type::Class(class) = self.types.get(value.ty) else {
+        let Type::Struct(class) = self.types.get(value.ty) else {
             return self.error_expr(span);
         };
         let builtin = (op == ast::UnaryOp::Neg).then_some(Builtin::Neg);
@@ -166,17 +166,17 @@ impl Checker<'_> {
             op.as_str()
         ));
         diag = match self.types.get(ty) {
-            Type::Class(class) if self.is_opaque(class) => {
+            Type::Struct(class) if self.is_opaque(class) => {
                 let bound = if equality { "Eq" } else { "Ord" };
                 diag.with_label(op_span, format!("`{name}` is a type parameter"))
                     .with_help(format!("add the bound `{name}: {bound}`"))
             }
             _ if equality => diag
-                .with_label(op_span, "no equality for class instances")
-                .with_help("use `is` to compare identity, or define `__eq__` (or declare `Eq`)"),
+                .with_label(op_span, "no equality for struct instances")
+                .with_help("use `is` to compare identity, or derive or implement `Eq`"),
             _ => diag
-                .with_label(op_span, "no ordering for class instances")
-                .with_help("define `__lt__` (or declare `Ord`)"),
+                .with_label(op_span, "no ordering for struct instances")
+                .with_help("derive or implement `Ord`"),
         };
         self.error(diag.with_note("see DESIGN.md section 3.11"));
     }
@@ -191,7 +191,7 @@ impl Checker<'_> {
         rhs: &ast::Expr,
         span: Span,
     ) -> hir::Expr {
-        let Type::Class(class) = self.types.get(lhs.ty) else {
+        let Type::Struct(class) = self.types.get(lhs.ty) else {
             return self.error_expr(span);
         };
         let text = ast_op.as_str();
@@ -245,11 +245,11 @@ impl Checker<'_> {
         span: Span,
     ) -> hir::Expr {
         let func = match self.types.get(rhs.ty) {
-            Type::Class(class) => self.class_method(class, "__lt__", op_span),
+            Type::Struct(class) => self.class_method(class, "__lt__", op_span),
             _ => None,
         };
         let Some(func) = func else {
-            let blamed = if matches!(self.types.get(lhs.ty), Type::Class(_)) {
+            let blamed = if matches!(self.types.get(lhs.ty), Type::Struct(_)) {
                 lhs.ty
             } else {
                 rhs.ty
@@ -393,7 +393,7 @@ impl Checker<'_> {
     /// name its parameters differently from the trait (DESIGN §3.11).
     pub(crate) fn keyword_through_bound(
         &mut self,
-        class: ClassId,
+        class: StructId,
         name: &ast::Ident,
         args: &[ast::Arg],
     ) {
@@ -434,7 +434,7 @@ impl Checker<'_> {
             self.error(
                 Diagnostic::error(format!("`repr` is not defined for `{found}`"))
                     .with_label(value.span, format!("this is {}", a_type(&found)))
-                    .with_help("a class needs `__repr__` (or to declare `Repr`)")
+                    .with_help("a struct needs `__repr__` (derive or implement `Repr`)")
                     .with_note("see DESIGN.md section 3.11"),
             );
             return self.error_expr(span);
@@ -463,7 +463,7 @@ impl Checker<'_> {
                     "only a tuple of `int`, `bool` and `str` has a hash yet, \
                      like a tuple dict key"
                 }
-                _ => "a class needs `__hash__` (or to declare `Eq` and `Hash`)",
+                _ => "a struct needs `__hash__` (derive or implement `Eq` and `Hash`)",
             };
             self.error(
                 Diagnostic::error(format!("`{found}` is not hashable"))

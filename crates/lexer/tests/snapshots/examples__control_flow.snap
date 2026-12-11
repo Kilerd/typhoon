@@ -2,180 +2,180 @@
 source: crates/lexer/tests/examples.rs
 expression: dump_tokens(&tokens)
 ---
-Fn @205..207
-Ident `classify` @208..216
-LParen @216..217
-Ident `n` @217..218
-Colon @218..219
-Ident `int` @220..223
-RParen @223..224
-Arrow @225..227
-Ident `str` @228..231
-LBrace @232..233
-Newline @233..234
-If @238..240
-Ident `n` @241..242
-Lt @243..244
-Int 0 @245..246
-LBrace @247..248
-Newline @248..249
-Return @257..263
-Str "negative" @264..274
-Newline @274..275
-RBrace @279..280
-Else @281..285
-If @286..288
-Ident `n` @289..290
-EqEq @291..293
-Int 0 @294..295
-LBrace @296..297
-Newline @297..298
-Return @306..312
-Str "zero" @313..319
-Newline @319..320
-RBrace @324..325
-Else @326..330
-LBrace @331..332
-Newline @332..333
-Return @341..347
-Str "positive" @348..358
-Newline @358..359
-RBrace @363..364
-Newline @364..365
-RBrace @365..366
-Newline @366..367
-Fn @368..370
-Ident `main` @371..375
-LParen @375..376
-RParen @376..377
-LBrace @378..379
-Newline @379..380
-Ident `print` @384..389
-LParen @389..390
-Ident `classify` @390..398
-LParen @398..399
-Minus @399..400
-Int 3 @400..401
-RParen @401..402
-RParen @402..403
-Newline @403..404
-Ident `print` @408..413
-LParen @413..414
-Ident `classify` @414..422
-LParen @422..423
-Int 0 @423..424
-RParen @424..425
-RParen @425..426
-Newline @426..427
-Ident `print` @431..436
-LParen @436..437
-Ident `classify` @437..445
-LParen @445..446
-Int 7 @446..447
-RParen @447..448
-RParen @448..449
-Newline @449..450
-Ident `i` @455..456
-Eq @457..458
-Int 0 @459..460
-Newline @460..461
-Ident `total` @465..470
-Eq @471..472
-Int 0 @473..474
-Newline @474..475
-While @479..484
-Ident `i` @485..486
-Lt @487..488
-Int 5 @489..490
-LBrace @491..492
-Newline @492..493
-Ident `total` @501..506
-Eq @507..508
-Ident `total` @509..514
-Plus @515..516
-Ident `i` @517..518
-Newline @518..519
-Ident `i` @527..528
-Eq @529..530
-Ident `i` @531..532
-Plus @533..534
-Int 1 @535..536
-Newline @536..537
-RBrace @541..542
-Newline @542..543
-Ident `print` @547..552
-LParen @552..553
-Ident `total` @553..558
-RParen @558..559
-Newline @559..560
-For @565..568
-Ident `n` @569..570
-In @571..573
-Ident `range` @574..579
-LParen @579..580
-Int 10 @580..582
-RParen @582..583
-LBrace @584..585
-Newline @585..586
-If @594..596
-Ident `n` @597..598
-Percent @599..600
-Int 2 @601..602
-EqEq @603..605
-Int 0 @606..607
-LBrace @608..609
-Newline @609..610
-Continue @622..630
-Newline @630..631
-RBrace @639..640
-Newline @640..641
-If @649..651
-Ident `n` @652..653
-Gt @654..655
-Int 6 @656..657
-LBrace @658..659
-Newline @659..660
-Break @672..677
-Newline @677..678
-RBrace @686..687
-Newline @687..688
-Ident `print` @696..701
-LParen @701..702
-Ident `n` @702..703
-RParen @703..704
-Newline @704..705
-RBrace @709..710
-Newline @710..711
-Ident `stepped` @715..722
-Eq @723..724
-Int 0 @725..726
-Newline @726..727
-For @731..734
-Ident `n2` @735..737
-In @738..740
-Ident `range` @741..746
-LParen @746..747
-Int 0 @747..748
-Comma @748..749
-Int 10 @750..752
-Comma @752..753
-Int 3 @754..755
-RParen @755..756
-LBrace @757..758
-Newline @758..759
-Ident `stepped` @767..774
-Eq @775..776
-Ident `stepped` @777..784
-Plus @785..786
-Ident `n2` @787..789
-Newline @789..790
-RBrace @794..795
-Newline @795..796
-Ident `print` @800..805
-LParen @805..806
-Ident `stepped` @806..813
-RParen @813..814
-Newline @814..815
-RBrace @815..816
-Newline @816..817
-Eof @817..817
+Fn @208..210
+Ident `classify` @211..219
+LParen @219..220
+Ident `n` @220..221
+Colon @221..222
+Ident `int` @223..226
+RParen @226..227
+Arrow @228..230
+Ident `str` @231..234
+LBrace @235..236
+Newline @236..237
+If @241..243
+Ident `n` @244..245
+Lt @246..247
+Int 0 @248..249
+LBrace @250..251
+Newline @251..252
+Return @260..266
+Str "negative" @267..277
+Newline @277..278
+RBrace @282..283
+Else @284..288
+If @289..291
+Ident `n` @292..293
+EqEq @294..296
+Int 0 @297..298
+LBrace @299..300
+Newline @300..301
+Return @309..315
+Str "zero" @316..322
+Newline @322..323
+RBrace @327..328
+Else @329..333
+LBrace @334..335
+Newline @335..336
+Return @344..350
+Str "positive" @351..361
+Newline @361..362
+RBrace @366..367
+Newline @367..368
+RBrace @368..369
+Newline @369..370
+Fn @371..373
+Ident `main` @374..378
+LParen @378..379
+RParen @379..380
+LBrace @381..382
+Newline @382..383
+Ident `print` @387..392
+LParen @392..393
+Ident `classify` @393..401
+LParen @401..402
+Minus @402..403
+Int 3 @403..404
+RParen @404..405
+RParen @405..406
+Newline @406..407
+Ident `print` @411..416
+LParen @416..417
+Ident `classify` @417..425
+LParen @425..426
+Int 0 @426..427
+RParen @427..428
+RParen @428..429
+Newline @429..430
+Ident `print` @434..439
+LParen @439..440
+Ident `classify` @440..448
+LParen @448..449
+Int 7 @449..450
+RParen @450..451
+RParen @451..452
+Newline @452..453
+Ident `i` @458..459
+Eq @460..461
+Int 0 @462..463
+Newline @463..464
+Ident `total` @468..473
+Eq @474..475
+Int 0 @476..477
+Newline @477..478
+While @482..487
+Ident `i` @488..489
+Lt @490..491
+Int 5 @492..493
+LBrace @494..495
+Newline @495..496
+Ident `total` @504..509
+Eq @510..511
+Ident `total` @512..517
+Plus @518..519
+Ident `i` @520..521
+Newline @521..522
+Ident `i` @530..531
+Eq @532..533
+Ident `i` @534..535
+Plus @536..537
+Int 1 @538..539
+Newline @539..540
+RBrace @544..545
+Newline @545..546
+Ident `print` @550..555
+LParen @555..556
+Ident `total` @556..561
+RParen @561..562
+Newline @562..563
+For @568..571
+Ident `n` @572..573
+In @574..576
+Ident `range` @577..582
+LParen @582..583
+Int 10 @583..585
+RParen @585..586
+LBrace @587..588
+Newline @588..589
+If @597..599
+Ident `n` @600..601
+Percent @602..603
+Int 2 @604..605
+EqEq @606..608
+Int 0 @609..610
+LBrace @611..612
+Newline @612..613
+Continue @625..633
+Newline @633..634
+RBrace @642..643
+Newline @643..644
+If @652..654
+Ident `n` @655..656
+Gt @657..658
+Int 6 @659..660
+LBrace @661..662
+Newline @662..663
+Break @675..680
+Newline @680..681
+RBrace @689..690
+Newline @690..691
+Ident `print` @699..704
+LParen @704..705
+Ident `n` @705..706
+RParen @706..707
+Newline @707..708
+RBrace @712..713
+Newline @713..714
+Ident `stepped` @718..725
+Eq @726..727
+Int 0 @728..729
+Newline @729..730
+For @734..737
+Ident `n2` @738..740
+In @741..743
+Ident `range` @744..749
+LParen @749..750
+Int 0 @750..751
+Comma @751..752
+Int 10 @753..755
+Comma @755..756
+Int 3 @757..758
+RParen @758..759
+LBrace @760..761
+Newline @761..762
+Ident `stepped` @770..777
+Eq @778..779
+Ident `stepped` @780..787
+Plus @788..789
+Ident `n2` @790..792
+Newline @792..793
+RBrace @797..798
+Newline @798..799
+Ident `print` @803..808
+LParen @808..809
+Ident `stepped` @809..816
+RParen @816..817
+Newline @817..818
+RBrace @818..819
+Newline @819..820
+Eof @820..820

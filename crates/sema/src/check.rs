@@ -12,7 +12,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, Span};
 
 use crate::hir;
-use crate::types::{ClassId, Type, TypeId, TypeTable};
+use crate::types::{StructId, Type, TypeId, TypeTable};
 
 /// A compile-time constant value: what a top-level constant or a default
 /// parameter evaluates to (DESIGN §3.2, §3.3).
@@ -74,9 +74,12 @@ pub(crate) struct FnSig {
     pub(crate) params: Vec<ParamSig>,
     pub(crate) ret: TypeId,
     pub(crate) name_span: Span,
-    /// The class a method belongs to, which `Self` names inside it
-    /// (DESIGN §3.11); `None` for a free function.
+    /// The struct a method or associated function belongs to, which `Self`
+    /// names inside it (DESIGN §3.11); `None` for a free function.
     pub(crate) self_ty: Option<TypeId>,
+    /// Whether the first parameter is the `self` receiver: `false` for a
+    /// free function and for an associated function (RFC-0001).
+    pub(crate) has_receiver: bool,
 }
 
 /// One parameter of a [`FnSig`].
@@ -93,10 +96,10 @@ pub(crate) struct ConstEntry {
     pub(crate) span: Span,
 }
 
-/// A declared class: its id, the type of its instances, and the constant
+/// A declared struct: its id, the type of its instances, and the constant
 /// defaults of its fields (one slot per field, in declaration order).
-pub(crate) struct ClassEntry {
-    pub(crate) id: ClassId,
+pub(crate) struct StructEntry {
+    pub(crate) id: StructId,
     pub(crate) ty: TypeId,
     pub(crate) name_span: Span,
     pub(crate) defaults: Vec<Option<ConstValue>>,
@@ -111,11 +114,12 @@ pub(crate) struct Checker<'a> {
     pub(crate) sigs: Vec<FnSig>,
     pub(crate) fn_index: HashMap<String, hir::FuncId>,
     pub(crate) consts: HashMap<String, ConstEntry>,
-    /// Every class by name (DESIGN §3.8).
-    pub(crate) classes: HashMap<String, ClassEntry>,
-    /// `(class, method name)` to the function the method was lowered into;
-    /// a method is an ordinary function whose first parameter is `self`.
-    pub(crate) methods: HashMap<(ClassId, String), hir::FuncId>,
+    /// Every struct by name (DESIGN §3.8).
+    pub(crate) classes: HashMap<String, StructEntry>,
+    /// `(struct, name)` to the function a method or associated function was
+    /// lowered into; a method is an ordinary function whose first parameter
+    /// is `self`.
+    pub(crate) methods: HashMap<(StructId, String), hir::FuncId>,
     /// Names whose declaration was rejected. Reading one is silent: the
     /// diagnostic that killed the declaration is the only one worth having.
     pub(crate) poisoned: std::collections::HashSet<String>,
@@ -305,7 +309,7 @@ impl<'a> Checker<'a> {
                 .with_label(span, label)
                 .with_help(
                     "use `T | None` for a value that may be absent, \
-                     or a class to hold the alternatives",
+                     or a struct to hold the alternatives",
                 )
                 .with_note("typhoon's only union is `T | None`, see DESIGN.md section 3.10"),
         );
@@ -400,7 +404,7 @@ impl<'a> Checker<'a> {
                             .with_label(span, "not a known type")
                             .with_help(
                                 "M2 has `int`, `float`, `bool`, `str`, `list<T>`, \
-                                 `tuple<A, B>` and the classes declared in this file",
+                                 `tuple<A, B>` and the structs declared in this file",
                             ),
                     );
                     TypeId::ERROR
@@ -614,7 +618,13 @@ impl<'a> Checker<'a> {
                     return (None, Flow::Falls);
                 }
                 let value = self.check_expr(expr);
-                if !matches!(expr.kind, ast::ExprKind::Call { .. }) && value.ty != TypeId::ERROR {
+                // RFC-0002: only a call may discard its value (RFC-0001 adds
+                // `Name<T>.f()`).
+                let is_call = matches!(
+                    expr.kind,
+                    ast::ExprKind::Call { .. } | ast::ExprKind::AssocCall(_)
+                );
+                if !is_call && value.ty != TypeId::ERROR {
                     self.error(
                         Diagnostic::error("value is not used")
                             .with_label(expr.span, "this expression's value is discarded")

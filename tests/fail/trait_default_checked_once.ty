@@ -1,5 +1,5 @@
 # A trait's default method is checked once, against what the trait itself
-# declares; a mistake there is reported once, not once per class
+# declares; a mistake there is reported once, not once per struct
 # (DESIGN 3.11).
 # milestone: M3
 # error: `Self` has no method `nme`
@@ -11,13 +11,17 @@ trait Greeter {
     }
 }
 
-class A(Greeter) {
+struct A {}
+
+impl Greeter for A {
     fn name(self) -> str {
         return "a"
     }
 }
 
-class B(Greeter) {
+struct B {}
+
+impl Greeter for B {
     fn name(self) -> str {
         return "b"
     }

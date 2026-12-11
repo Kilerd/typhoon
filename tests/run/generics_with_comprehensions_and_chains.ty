@@ -30,10 +30,12 @@ fn inside<T>(xs: list<T>, lo: T, hi: T) -> list<T> {
     return [x for x in xs if lo < x <= hi]
 }
 
-class Range<T> {
+struct Range<T> {
     lo: T
     hi: T
+}
 
+impl<T> Range<T> {
     fn count(self, xs: list<T>) -> int {
         return len([x for x in xs if self.lo <= x < self.hi])
     }

@@ -22,7 +22,7 @@
 //! so element and field access widen on the way in and narrow on the way out.
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{ClassId, Type, TypeId};
+use typhoon_sema::types::{StructId, Type, TypeId};
 use wasm_encoder::{BlockType, Instruction, MemArg, ValType};
 
 use super::{Emitter, USER_CALL_BASE};
@@ -69,7 +69,7 @@ impl<'p> Emitter<'p> {
             }
             Type::Str
             | Type::List(_)
-            | Type::Class(_)
+            | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_) => {
@@ -114,7 +114,7 @@ impl<'p> Emitter<'p> {
             }
             Type::Str
             | Type::List(_)
-            | Type::Class(_)
+            | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_) => {
@@ -477,7 +477,7 @@ impl<'p> Emitter<'p> {
     pub(crate) fn class_new(
         &mut self,
         func: &'p hir::Function,
-        class: ClassId,
+        class: StructId,
         fields: &[hir::Expr],
         eval_order: &[u32],
     ) {
@@ -516,7 +516,7 @@ impl<'p> Emitter<'p> {
         &mut self,
         func: &'p hir::Function,
         obj: &hir::Expr,
-        class: ClassId,
+        class: StructId,
         field: u32,
         value: &hir::Expr,
     ) {
@@ -679,7 +679,7 @@ impl<'p> Emitter<'p> {
             }
             // A class instance inside a container: the same instance, or its
             // `__eq__` says so — CPython's identity shortcut (DESIGN §3.11).
-            Type::Class(class) => match self.program.protocols.eq.get(&class) {
+            Type::Struct(class) => match self.program.protocols.eq.get(&class) {
                 Some(func) => {
                     let func = *func;
                     self.ins(Instruction::LocalGet(lhs[0]));
@@ -707,7 +707,7 @@ impl<'p> Emitter<'p> {
 
     /// Replaces the class instance on top of the stack with the `str` its
     /// `__repr__` returns (DESIGN §3.11).
-    pub(crate) fn class_repr(&mut self, class: ClassId) {
+    pub(crate) fn class_repr(&mut self, class: StructId) {
         match self.program.protocols.repr.get(&class) {
             Some(func) => {
                 let func = *func;
@@ -933,7 +933,7 @@ impl<'p> Emitter<'p> {
             // Whatever its `__repr__` returns, verbatim (DESIGN §3.11). Inside
             // a container a capture may be open: the method's own `print`s go
             // to stdout, not into the container's text.
-            Type::Class(class) => {
+            Type::Struct(class) => {
                 let user = quoted && self.program.protocols.repr.contains_key(&class);
                 if user {
                     self.call_rt(Rt::ReprSuspend);

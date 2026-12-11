@@ -45,7 +45,9 @@ fn colon_block_headers_are_rejected_with_migration_help() {
         "fn main() {\n    if x:\n        print(1)\n}\n",
         "fn main() {\n    while x:\n        print(1)\n}\n",
         "fn main() {\n    for i in xs:\n        print(i)\n}\n",
-        "class C:\n    x: int\n",
+        "struct C:\n    x: int\n",
+        "impl C:\n    fn f(self) {}\n",
+        "impl T for C:\n    fn f(self) {}\n",
         "trait T:\n    fn f(self)\n",
     ] {
         let (_, diags) = module_with_diags(src);
@@ -145,8 +147,12 @@ fn missing_lbrace_after_a_header() {
         "expected `{` after the `for` header",
     );
     has_error(
-        "class C\n    x: int\n",
-        "expected `{` after the class header",
+        "struct C\n    x: int\n",
+        "expected `{` after the struct header",
+    );
+    has_error(
+        "impl C\n    fn f(self) {}\n",
+        "expected `{` after the `impl` header",
     );
 }
 
@@ -244,8 +250,8 @@ fn unclosed_paren_inside_function_is_bounded_by_closing_brace() {
 }
 
 #[test]
-fn an_error_in_a_class_body_does_not_swallow_the_next_item() {
-    let src = "class C {\n    1 + 1\n}\n\nfn main() {}\n";
+fn an_error_in_a_struct_body_does_not_swallow_the_next_item() {
+    let src = "struct C {\n    1 + 1\n}\n\nfn main() {}\n";
     let (module, diags) = module_with_diags(src);
     assert!(!diags.is_empty());
     assert_eq!(module.items.len(), 2);
@@ -274,9 +280,128 @@ fn local_declaration_without_an_initializer() {
 }
 
 #[test]
-fn class_fields_may_omit_the_initializer() {
-    let (_, diags) = module_with_diags("class C {\n    x: int\n}\n");
+fn struct_fields_may_omit_the_initializer() {
+    let (_, diags) = module_with_diags("struct C {\n    x: int\n}\n");
     assert!(diags.is_empty(), "{diags:?}");
+}
+
+// ------------------------------------------------------- RFC-0001 migration
+
+#[test]
+fn class_is_retired_with_a_migration_hint() {
+    let src = "class Point(Eq) {\n    x: int\n}\n";
+    one_error(src, "unknown keyword `class`");
+    let (_, diags) = module_with_diags(src);
+    let help = &diags.iter().next().expect("a diagnostic").help;
+    assert_eq!(
+        help,
+        &vec!["use `struct` to declare a data type; typhoon has no inheritance".to_string()]
+    );
+    // Inside a function too.
+    has_error(
+        "fn main() {\n    class P {}\n}\n",
+        "unknown keyword `class`",
+    );
+}
+
+#[test]
+fn every_legacy_declaration_gets_its_own_diagnostic() {
+    let src = "class A {\n    fn f(self) {}\n}\n\nclass B {}\n\ndef g() {}\n\nfn main() {}\n";
+    let (module, diags) = module_with_diags(src);
+    let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "unknown keyword `class`",
+            "unknown keyword `class`",
+            "unknown keyword `def`"
+        ]
+    );
+    assert_eq!(module.items.len(), 1, "`main` survives");
+}
+
+#[test]
+fn methods_inside_a_struct_body_are_rejected() {
+    let src =
+        "struct P {\n    x: int\n\n    fn get(self) -> int {\n        return self.x\n    }\n}\n";
+    one_error(src, "methods cannot be declared inside a `struct` body");
+    let (module, diags) = module_with_diags(src);
+    let help = &diags.iter().next().expect("a diagnostic").help;
+    assert_eq!(
+        help,
+        &vec!["move methods into an `impl P { ... }` block".to_string()]
+    );
+    let Item::Struct(decl) = &module.items[0] else {
+        panic!("expected a struct")
+    };
+    assert_eq!(decl.fields.len(), 1);
+}
+
+#[test]
+fn a_struct_header_takes_no_trait_list() {
+    one_error(
+        "struct Point(Eq, Shape) {\n    x: int\n}\n",
+        "a `struct` header does not take a trait or base-class list",
+    );
+}
+
+#[test]
+fn derive_attribute_errors() {
+    one_error("@inline\nstruct P {}\n", "unknown attribute `@inline`");
+    one_error("@derive()\nstruct P {}\n", "`@derive()` lists no traits");
+    one_error(
+        "@derive(Eq)\n@derive(Repr)\nstruct P {}\n",
+        "only one `@derive(...)` may precede a struct",
+    );
+    one_error(
+        "@derive(Eq)\nfn main() {}\n",
+        "`@derive(...)` can only be applied to a `struct`",
+    );
+    one_error(
+        "@derive(Eq) struct P {}\n",
+        "`@derive(...)` must be on a line of its own",
+    );
+    has_error("@derive(Eq)\n", "can only be applied to a `struct`");
+    has_error(
+        "fn main() {\n    @derive(Eq)\n}\n",
+        "attributes are only allowed on top-level structs",
+    );
+}
+
+#[test]
+fn stacked_derives_are_merged_after_the_error() {
+    let (module, _) = module_with_diags("@derive(Eq)\n@derive(Repr)\nstruct P {}\n");
+    let Item::Struct(decl) = &module.items[0] else {
+        panic!("expected a struct")
+    };
+    let derives: Vec<&str> = decl.derives.iter().map(|d| d.as_str()).collect();
+    assert_eq!(derives, ["Eq", "Repr"]);
+}
+
+#[test]
+fn impl_block_errors() {
+    one_error(
+        "impl P {\n    x: int\n}\n",
+        "fields cannot be declared in an `impl` block",
+    );
+    one_error(
+        "impl<T> Into<T> for P {}\n",
+        "generic traits are not supported",
+    );
+    has_error("impl P {\n    1 + 1\n}\n", "expected a method declaration");
+    has_error("impl int | None {}\n", "expected a struct name");
+}
+
+#[test]
+fn nested_structs_and_impls_are_rejected() {
+    has_error(
+        "fn main() {\n    struct P {}\n}\n",
+        "nested structs are not supported",
+    );
+    has_error(
+        "fn main() {\n    impl P {}\n}\n",
+        "nested impl blocks are not supported",
+    );
 }
 
 #[test]
@@ -331,6 +456,11 @@ fn garbage_input_terminates_and_reports() {
         ":::",
         "fn main(:\n",
         "class:\n",
+        "struct:\n",
+        "impl\n",
+        "impl<T> for {}\n",
+        "@\n",
+        "@derive(\n",
         "fn main() {\n",
         "]]]]",
         "= = =",
@@ -349,6 +479,10 @@ fn random_token_soup_always_terminates() {
     let pieces = [
         "fn",
         "class",
+        "struct",
+        "impl",
+        "@",
+        "derive",
         "if",
         "elif",
         "else",
@@ -478,20 +612,30 @@ fn empty_file_is_an_empty_module() {
 }
 
 #[test]
-fn recovery_keeps_the_good_parts_of_a_class() {
-    let src = "class C {\n    x: int\n    1 + 1\n    fn m(self) {}\n}\n";
+fn recovery_keeps_the_good_parts_of_a_struct_and_an_impl() {
+    let src = "struct C {\n    x: int\n    1 + 1\n    y: int\n}\n\nimpl C {\n    1 + 1\n    fn m(self) {}\n}\n";
     let (module, diags) = module_with_diags(src);
     assert!(!diags.is_empty());
-    let Item::Class(decl) = &module.items[0] else {
-        panic!("expected a class")
+    let Item::Struct(decl) = &module.items[0] else {
+        panic!("expected a struct")
     };
-    assert_eq!(decl.fields.len(), 1);
-    assert_eq!(decl.methods.len(), 1);
+    assert_eq!(decl.fields.len(), 2);
+    let Item::Impl(block) = &module.items[1] else {
+        panic!("expected an impl block")
+    };
+    assert_eq!(block.methods.len(), 1);
 }
 
 #[test]
 fn rendered_diagnostics_snapshot() {
     insta::assert_snapshot!(rendered_errors("def main() {}\n"));
+}
+
+#[test]
+fn rendered_class_diagnostic_snapshot() {
+    insta::assert_snapshot!(rendered_errors(
+        "class Point(Eq) {\n    x: int\n}\n\nstruct Line {\n    fn len(self) -> int {\n        return 0\n    }\n}\n"
+    ));
 }
 
 #[test]
@@ -539,7 +683,7 @@ fn parsing_continues_after_a_lexer_error() {
 
 #[test]
 fn an_unknown_character_does_not_derail_the_parse() {
-    let (module, diags) = module_with_diags("fn main() {\n    x = 1 @ 2\n    y = 2\n}\n");
+    let (module, diags) = module_with_diags("fn main() {\n    x = 1 $ 2\n    y = 2\n}\n");
     assert!(!diags.is_empty());
     let Item::Fn(decl) = &module.items[0] else {
         panic!("expected a function")

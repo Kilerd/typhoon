@@ -1,6 +1,6 @@
-# Default methods are copied into a class unless it overrides them; `Self` in
-# a trait (and in a class) names the implementing class; a generic class
-# declares traits for every instance (DESIGN 3.11).
+# Default methods are copied into a struct unless its `impl Trait for S`
+# overrides them; `Self` in a trait (and in an `impl`) names the implementing
+# struct; a generic struct implements traits for every instance (DESIGN 3.11).
 # milestone: M3
 # expect: True 2 False Stack(items=[1, 2])
 # expect: False 1 True
@@ -19,16 +19,21 @@ trait Sized {
     }
 }
 
-class Stack<T>(Sized, Repr) {
+@derive(Repr)
+struct Stack<T> {
     items: list<T>
+}
 
-    fn size(self) -> int {
-        return len(self.items)
-    }
-
+impl<T> Stack<T> {
     fn push(self, v: T) -> Self {
         self.items.append(v)
         return self
+    }
+}
+
+impl<T> Sized for Stack<T> {
+    fn size(self) -> int {
+        return len(self.items)
     }
 }
 
@@ -43,7 +48,9 @@ fn shout(s: str) -> str {
     return s.upper()
 }
 
-class Cat(Speaker) {
+struct Cat {}
+
+impl Speaker for Cat {
     fn sound(self) -> str {
         return "meow"
     }
@@ -53,25 +60,32 @@ class Cat(Speaker) {
     }
 }
 
-class Dog(Speaker) {
+struct Dog {}
+
+impl Speaker for Dog {
     fn sound(self) -> str {
         return "woof"
     }
 }
 
-class Counter(Sized) {
+struct Counter {
     n: int
+}
 
-    fn size(self) -> int {
-        return self.n
-    }
-
+impl Counter {
     fn same(self, other: Self) -> bool {
         return self.n == other.n
     }
 }
 
-class Version(Eq, Ord, Repr) {
+impl Sized for Counter {
+    fn size(self) -> int {
+        return self.n
+    }
+}
+
+@derive(Eq, Ord, Repr)
+struct Version {
     major: int
     minor: int
 }

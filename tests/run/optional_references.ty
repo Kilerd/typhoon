@@ -1,4 +1,4 @@
-# Optionals of references (`str`, `list<T>`, a class) are a possibly-null
+# Optionals of references (`str`, `list<T>`, a struct) are a possibly-null
 # pointer: no tag, no box. Narrowing, mutation through a narrowed list,
 # equality, printing inside containers, and a unit call widened to `None`.
 # milestone: M3
@@ -11,7 +11,7 @@
 # expect: None
 # expect: True False
 
-class Node {
+struct Node {
     value: int
     next: Node | None = None
 }

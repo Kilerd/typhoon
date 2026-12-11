@@ -3,9 +3,11 @@
 # error: `__ne__` cannot be defined
 # error: `!=` is always `not __eq__`
 
-class Tag {
+struct Tag {
     v: int
+}
 
+impl Tag {
     fn __eq__(self, other: Tag) -> bool {
         return self.v == other.v
     }

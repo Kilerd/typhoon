@@ -14,7 +14,7 @@
 # expect: 2
 # expect: [0, 1, 2]
 
-class Node {
+struct Node {
     value: int
 }
 

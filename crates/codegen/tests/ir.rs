@@ -319,10 +319,12 @@ fn nothing_is_declared_that_is_not_needed() {
 const M2_PROGRAMS: &[(&str, &str)] = &[
     (
         "class with methods",
-        r#"class Point {
+        r#"struct Point {
     x: float
     y: float = 0.0
+}
 
+impl Point {
     fn len2(self) -> float {
         return self.x * self.x + self.y * self.y
     }
@@ -348,10 +350,12 @@ fn main() {
     ),
     (
         "class with a pointer field",
-        r#"class Row {
+        r#"struct Row {
     name: str
     counts: list<int>
+}
 
+impl Row {
     fn total(self) -> int {
         sum = 0
         for n in self.counts {
@@ -370,7 +374,7 @@ fn main() {
     ),
     (
         "optional narrowed in an if",
-        r#"class Node {
+        r#"struct Node {
     value: int
 }
 
@@ -391,7 +395,7 @@ fn main() {
     ),
     (
         "optional narrowed by an early return",
-        r#"class Node {
+        r#"struct Node {
     value: int
     next: Node | None = None
 }
@@ -414,7 +418,7 @@ fn main() {
     ),
     (
         "optional field walked with a local",
-        r#"class Node {
+        r#"struct Node {
     value: int
     next: Node | None = None
 }
@@ -557,7 +561,7 @@ fn main() {
     ),
     (
         "class field bool and tuple",
-        r#"class Cell {
+        r#"struct Cell {
     at: tuple<int, int>
     alive: bool = False
 }
@@ -671,11 +675,13 @@ fn main() {
     ),
     (
         "class list and tuple together",
-        r#"class Board {
+        r#"struct Board {
     cells: list<int>
     size: tuple<int, int>
     label: str = "board"
+}
 
+impl Board {
     fn at(self, i: int) -> int {
         return self.cells[i]
     }
@@ -835,7 +841,7 @@ fn len_is_a_load_and_never_a_call() {
 #[test]
 fn a_field_access_is_a_getelementptr_on_the_class_type() {
     let text = ir(
-        "class Point {\n    x: float\n    y: float\n}\n\nfn main() {\n    p = Point(x=1.0, y=2.0)\n    p.y = p.x\n    print(p.y)\n}\n",
+        "struct Point {\n    x: float\n    y: float\n}\n\nfn main() {\n    p = Point(x=1.0, y=2.0)\n    p.y = p.x\n    print(p.y)\n}\n",
     );
     // One named struct type per class, and every access is a `getelementptr`
     // into it — no accessor call.
@@ -850,7 +856,7 @@ fn a_field_access_is_a_getelementptr_on_the_class_type() {
 #[test]
 fn a_bool_is_an_i1_in_a_register_and_an_i8_in_a_container() {
     let text = ir(
-        "class Flag {\n    on: bool\n}\n\nfn main() {\n    f = Flag(on=True)\n    b = f.on\n    flags = [b, False]\n    print(b, f.on, flags[0])\n}\n",
+        "struct Flag {\n    on: bool\n}\n\nfn main() {\n    f = Flag(on=True)\n    b = f.on\n    flags = [b, False]\n    print(b, f.on, flags[0])\n}\n",
     );
     // DESIGN 4.1/4.2: `bool` is `i1` in registers, `i8` in memory.
     assert!(text.contains("%C.0 = type { i8 }"), "{text}");
@@ -866,7 +872,7 @@ fn a_bool_is_an_i1_in_a_register_and_an_i8_in_a_container() {
 fn a_pointer_free_class_is_allocated_atomically() {
     // DESIGN 5.1: a block with no pointers in it is never scanned.
     let scalars = ir(
-        "class Point {\n    x: float\n    n: int\n    on: bool\n}\n\nfn main() {\n    p = Point(x=1.0, n=1, on=True)\n    print(p.n)\n}\n",
+        "struct Point {\n    x: float\n    n: int\n    on: bool\n}\n\nfn main() {\n    p = Point(x=1.0, n=1, on=True)\n    print(p.n)\n}\n",
     );
     assert!(
         scalars.contains("call ptr @ty_alloc_atomic(i64 "),
@@ -875,7 +881,7 @@ fn a_pointer_free_class_is_allocated_atomically() {
     assert!(!scalars.contains("@ty_alloc(i64 "), "{scalars}");
 
     let pointers = ir(
-        "class Row {\n    name: str\n    n: int\n}\n\nfn main() {\n    r = Row(name=\"a\", n=1)\n    print(r.n)\n}\n",
+        "struct Row {\n    name: str\n    n: int\n}\n\nfn main() {\n    r = Row(name=\"a\", n=1)\n    print(r.n)\n}\n",
     );
     assert!(pointers.contains("call ptr @ty_alloc(i64 "), "{pointers}");
     assert!(!pointers.contains("@ty_alloc_atomic("), "{pointers}");

@@ -3,9 +3,11 @@
 # milestone: M2
 # error: `get` is a method; call it
 
-class Point {
+struct Point {
     x: float
+}
 
+impl Point {
     fn get(self) -> float {
         return self.x
     }

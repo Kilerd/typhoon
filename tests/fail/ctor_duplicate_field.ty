@@ -3,7 +3,7 @@
 # milestone: M2
 # error: field `x` specified twice
 
-class Point {
+struct Point {
     x: float
     y: float
 }

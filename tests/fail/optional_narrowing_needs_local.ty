@@ -3,7 +3,7 @@
 # milestone: M2
 # error: narrow it first: assign it to a local
 
-class Point {
+struct Point {
     x: float
 }
 

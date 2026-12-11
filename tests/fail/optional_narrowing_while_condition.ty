@@ -3,7 +3,7 @@
 # milestone: M3
 # error: `Point | None` may be `None` here
 
-class Point {
+struct Point {
     x: int
 }
 

@@ -1,0 +1,25 @@
+# A struct is a dict key only when it implements `Hash` (and with it `Eq`)
+# through `@derive` or `impl`: having the dunder methods in an inherent `impl`
+# is not enough (DESIGN 3.11).
+# milestone: M3
+# error: `Point` cannot be a dict key
+# error: derive it on the struct, e.g. `@derive(Eq, Hash)` above `struct Point`
+
+struct Point {
+    x: int
+}
+
+impl Point {
+    fn __eq__(self, other: Point) -> bool {
+        return self.x == other.x
+    }
+
+    fn __hash__(self) -> int {
+        return self.x
+    }
+}
+
+fn main() {
+    d: dict<Point, int> = {}
+    print(len(d))
+}

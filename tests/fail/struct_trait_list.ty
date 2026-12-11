@@ -1,0 +1,12 @@
+# A struct header takes no parenthesized trait list: derive with `@derive`
+# or implement with `impl Trait for S` (DESIGN 3.8, 3.11).
+# milestone: M2
+# error: a `struct` header does not take a trait or base-class list
+
+struct Point(Eq) {
+    x: int
+}
+
+fn main() {
+    print(Point(x=1).x)
+}

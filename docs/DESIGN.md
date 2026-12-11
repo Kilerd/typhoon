@@ -41,7 +41,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 
 - **不追求 CPython 兼容**：typhoon 不承诺任何 `.py` 文件可以原样编译通过。
 - **不支持 `eval` / `exec` / 运行时代码生成。**
-- **不支持猴子补丁**：类、方法、函数在编译期定型，运行时不可替换。
+- **不支持猴子补丁**：struct、方法、函数在编译期定型，运行时不可替换。
 - **不支持元类（metaclass）与 `__getattr__` / `__setattr__` 拦截。**
 - **不支持运行时给对象增删属性**：对象布局编译期固定，字段访问编译为常量偏移。
 - **不做 CPython C 扩展（CPython ABI）互操作**：numpy / pandas 不能直接用。普通 C FFI 是另一回事，M4 提供。
@@ -110,7 +110,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 
 ### 3.1 词法与块结构
 
-- 全语言统一使用 `{ ... }` 划分块结构（`fn`、`if` / `else if` / `else`、`while`、`for`、`trait`、`class`），开花括号 `{` 须位于块头同一逻辑行末尾；不支持独立块语句 `{ ... }`。空块直接写作 `{}`（不再有 `pass` 关键字），单语句块允许写在同一行（如 `if x < 0 { return 0 }`）。
+- 全语言统一使用 `{ ... }` 划分块结构（`fn`、`if` / `else if` / `else`、`while`、`for`、`struct`、`impl`、`trait`），开花括号 `{` 须位于块头同一逻辑行末尾；不支持独立块语句 `{ ... }`。空块直接写作 `{}`（不再有 `pass` 关键字），单语句块允许写在同一行（如 `if x < 0 { return 0 }`）。
 - 缩进无语法语义，空格与水平制表符 `\t` 均作为普通空白处理（风格约定为 4 空格）。
 - 注释用 `#`，到行尾结束。没有块注释。
 - 语句以换行或闭合 `}` 结束，**禁止分号 `;`**。冒号 `:` 仅保留在类型标注、泛型约束、字典字面量/推导式、字符串切片与 f-string 格式说明符中。
@@ -162,7 +162,7 @@ fn main() {
 ### 3.3 程序结构与入口
 
 - 每个程序必须有 `fn main() {}`，它是入口；返回 unit。
-- **顶层只允许声明**：`fn`、`class`、`trait`、`import`、常量。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用）。
+- **顶层只允许声明**：`fn`、`struct`（可带一行 `@derive(...)`）、`impl`、`trait`、`import`、常量。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用）。
 
 ```typhoon
 PI: float = 3.14159
@@ -278,17 +278,23 @@ fn main() {
 ```
 
 - 空 `{}` 是空 dict；空 set 用 `set()`。
-- f-string 支持 `{expr}` 与 `{expr:spec}`，`spec` 采用 Python 格式迷你语言的子集（MVP：`.Nf`、`d`、`s`）。f-string 在编译期展开为拼接/格式化调用，不做运行时解析。`{expr}` 接受 `print` 能打印的任何值（M3 起包括容器，文本与 `print` 写出的完全一致，即 `repr(x)`；容器里的类要有 `__repr__`），`spec` 只用于标量。
+- f-string 支持 `{expr}` 与 `{expr:spec}`，`spec` 采用 Python 格式迷你语言的子集（MVP：`.Nf`、`d`、`s`）。f-string 在编译期展开为拼接/格式化调用，不做运行时解析。`{expr}` 接受 `print` 能打印的任何值（M3 起包括容器，文本与 `print` 写出的完全一致，即 `repr(x)`；容器里的 struct 要有 `__repr__`），`spec` 只用于标量。
 - 数字字面量支持 `_` 分隔符（`1_000_000`）与 `0x` / `0b` / `0o` 前缀。
 
-### 3.8 class
+### 3.8 struct 与 impl
 
-字段用注解声明（支持换行或逗号分隔，允许尾逗号），编译器**自动生成关键字构造器**（dataclass 风格）。方法第一个参数是 `self`（不标注类型）。
+`struct` 只声明数据：字段用注解声明（支持换行或逗号分隔，允许尾逗号），编译器**自动生成关键字构造器**（dataclass 风格）。行为写在独立的 `impl` 块里：第一个参数是 `self`（不标注类型）的是**方法**，在实例上调用（`p.dist()`）；没有 `self`、参数全部标注类型的是**关联函数**，在类型上调用（`Point.origin()`）。（RFC-0001 以此取代了把方法写在 `class` 体内的早期设计。）
 
 ```typhoon
-class Point {
+struct Point {
     x: float
     y: float
+}
+
+impl Point {
+    fn origin() -> Self {               # associated function: no `self`
+        return Self(x=0.0, y=0.0)
+    }
 
     fn dist(self) -> float {
         return (self.x * self.x + self.y * self.y) ** 0.5
@@ -302,19 +308,24 @@ class Point {
 
 fn main() {
     p = Point(x=3.0, y=4.0)     # generated keyword constructor
-    print(p.dist())
+    print(p.dist(), Point.origin().x)
 }
 ```
 
 - 构造器**只接受关键字实参**，顺序无关，缺一不可（有默认值的字段可省略）。
 - 字段可以带默认值：`count: int = 0`。
-- **没有继承**（M3 起为既定决定）；`class C(T1, T2) { ... }` 括号里只能写 trait（见 3.11），写类名直接报错 `inheritance is not supported`。
-- 没有 `__init__` 自定义钩子（MVP）；需要校验逻辑时写工厂函数 `fn make_point(...) -> Point { ... }`。
+- `struct` 体内只有字段：写 `fn` 报 `methods cannot be declared inside a struct body` 并提示移进 `impl Name { ... }`；`struct Name(T) { ... }` 式的括号列表报错（派生用 `@derive(...)`，实现 trait 用 `impl Trait for Name`，见 3.11）。`class` 不是关键字：`class Name` 报 `unknown keyword class` 并提示改用 `struct`，单独的 `class` 是普通名字。
+- 一个 `struct` 可以有多个 `impl` 块，与 `struct` 的先后顺序无关，检查前合并成一组成员。`impl` 只能针对本文件声明的 `struct`：`impl Shape for int` 这种给内建类型补的实现报错，`impl X for S` 里的 `X` 是 struct 时报 `inheritance is not supported`——**没有继承**（M3 起为既定决定）。
+- **`Self`**：在 `impl` 块里，`Self` 在类型位置指代目标 struct（泛型时是 `Name<T1, ...>`），在表达式位置可以构造（`Self(x=1)`）与调用关联函数（`Self.origin()`）；`impl` 与 trait 之外不能写 `Self`，trait 默认方法体里的 `Self` 不能构造（见 3.11）。
+- **调用规则**：方法只能在实例上调用，`Point.dist(p)` 报错并提示 `p.dist()`；关联函数只能在类型上调用，`p.origin()` 报错。泛型 struct 的关联函数从实参或期望类型推断类型实参（`s: Stack<int> = Stack.empty()`），推不出来时显式写 `Stack<int>.empty()`（见 3.9）。struct 名单独出现在值的位置（`x = Point`）报 `struct Point is a type, not a value`。
+- **一个成员名只有一个含义**：字段、方法、关联函数、`@derive` 生成的方法、`impl Trait for S` 里写的方法，以及没有覆盖、从 trait 带进来的默认方法，共享同一个扁平命名空间，重名即报错（规则见 3.11）。
+- 方法不能有自己的类型参数（`fn f<U>`），`self` 只能是第一个参数；运算符 dunder（`__add__` 等）必须是方法。
+- 没有 `__init__` 自定义钩子；需要校验逻辑时写关联函数 `fn new(...) -> Self { ... }`。
 - 实例是引用类型，分配在 GC 堆上；字段全是标量时用 `ty_alloc_atomic` 分配，GC 不扫描该块。
 
-**M2 提前放开的可空类引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 class 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`，且**只在 `if` 内生效**——`if x is None { ... } else { ... }` 与 `if x is None { return }` 之后的早返回形式都能收窄；`and` / `or` 内部与循环条件不收窄，循环体若给该局部重新赋值（含嵌套块，以及把它用作 `for` 的循环变量）也会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。`int | None` 等其余联合类型仍然留在 M3。
+**M2 提前放开的可空 struct 引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 struct 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`，且**只在 `if` 内生效**——`if x is None { ... } else { ... }` 与 `if x is None { return }` 之后的早返回形式都能收窄；`and` / `or` 内部与循环条件不收窄，循环体若给该局部重新赋值（含嵌套块，以及把它用作 `for` 的循环变量）也会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。`int | None` 等其余联合类型仍然留在 M3。
 
-**M2 不提供的两件事。** `print(obj)` 与 `obj == obj` 都报错：前者提示「显式格式化字段」，后者提示「用 `is` 比较身份」。两者都要等 M3 的 repr / eq 协议定下来——一旦定了，容器的 repr 与相等性也要跟着走同一套规则，现在草率给一个 `Point(x=1.0)` 式的默认实现，将来会成为兼容性包袱。`obj is obj` 一直可用。M3 用 3.11 的 `Eq` / `Repr`（及其派生）解决了这两件事：类定义了 `__repr__` / `__eq__` 才能打印 / 比较。
+**M2 不提供的两件事。** `print(obj)` 与 `obj == obj` 都报错：前者提示「显式格式化字段」，后者提示「用 `is` 比较身份」。两者都要等 M3 的 repr / eq 协议定下来——一旦定了，容器的 repr 与相等性也要跟着走同一套规则，现在草率给一个 `Point(x=1.0)` 式的默认实现，将来会成为兼容性包袱。`obj is obj` 一直可用。M3 用 3.11 的 `Eq` / `Repr`（及其派生）解决了这两件事：struct 有了 `__repr__` / `__eq__`（`@derive` 生成或手写）才能打印 / 比较。
 
 ### 3.9 泛型
 
@@ -328,8 +339,14 @@ fn max<T>(a: T, b: T) -> T {
     return b
 }
 
-class Stack<T> {
+struct Stack<T> {
     items: list<T>
+}
+
+impl<T> Stack<T> {
+    fn empty() -> Self {
+        return Self(items=[])
+    }
 
     fn push(self, value: T) {
         self.items.append(value)
@@ -343,19 +360,22 @@ class Stack<T> {
 fn main() {
     print(max(1, 3))            # T inferred as int
     print(max<float>(2.5, 1.5)) # explicit instantiation
-    s: Stack<int> = Stack(items=[])
+    s: Stack<int> = Stack.empty()   # T inferred from the expected type
     s.push(1)
+    names = Stack<str>.empty()  # explicit type arguments on the struct
+    names.push("a")
 }
 ```
 
 **为什么是尖括号，以及如何消歧**
 
 1. **理由**：在 typhoon 里 `[]` 只表示索引，类型实参与值索引在视觉上彻底分开，读代码时不必先判断方括号里装的是值还是类型。Python 用方括号是因为它的泛型本质上是运行时的 `__class_getitem__` 调用（PEP 585 / PEP 695 都建立在这个机制上），而 typhoon 的类型是编译期实体，没有理由沿用这个历史包袱。
-2. **类型上下文无歧义**：在 `:` 之后的注解、`->` 之后、`<...>` 内部、`class Name` 之后、`fn name` 之后这些位置，`<` 一律开启类型实参列表，不存在与小于号的歧义。
-3. **表达式上下文采用 C# 规则**：遇到 `标识符 <` 时先推测性地（speculatively）按类型实参列表解析，只有当列表整体能解析为类型、且配对的 `>` 后面紧跟 `(` 时，才判定为泛型调用，否则回退按比较运算解析。推论是 `a < b > (c)` 会被读成泛型调用 `a<b>(c)`；要表达比较请加括号写 `(a < b) > c`，或把左边的名字括起来写 `(a) < b > (c)`——括号括起的表达式不是标识符，即使里面只有一个名字（`obj.attr <` 以名字结尾，仍按本条处理）。MVP 不支持比较链，M3 引入比较链时沿用同一条规则。
+2. **类型上下文无歧义**：在 `:` 之后的注解、`->` 之后、`<...>` 内部、`struct Name` 之后、`impl` 之后、`fn name` 之后这些位置，`<` 一律开启类型实参列表，不存在与小于号的歧义。
+3. **表达式上下文采用 C# 规则**：遇到 `标识符 <` 时先推测性地（speculatively）按类型实参列表解析，只有当列表整体能解析为类型、且配对的 `>` 后面紧跟 `(` 时，才判定为泛型调用；`标识符` 是单独的名字、`>` 后面紧跟 `.名字(` 时，判定为关联函数调用 `Stack<int>.empty()`（`.` 不能开始 `>` 的右操作数，两种读法都不与比较冲突）；否则回退按比较运算解析。推论是 `a < b > (c)` 会被读成泛型调用 `a<b>(c)`；要表达比较请加括号写 `(a < b) > c`，或把左边的名字括起来写 `(a) < b > (c)`——括号括起的表达式不是标识符，即使里面只有一个名字（`obj.attr <` 以名字结尾，仍按本条处理）。MVP 不支持比较链，M3 引入比较链时沿用同一条规则。
 4. **词法与嵌套**：词法器照常产出 `>>`、`>=`、`>>=` 这些复合 token；parser 在关闭嵌套的类型实参列表（如 `dict<str, list<int>>`）时把 `>>` 拆成两个 `>`。这是 C++ / Java / Rust 解析器的标准做法，也是坚持手写 parser 的又一个理由。
 
-- 类型实参可由实参推断，也可显式写 `f<int>(...)`。
+- 类型实参可由实参推断，也可显式写 `f<int>(...)`；泛型 struct 的关联函数同样从实参或期望类型推断，或者显式写 `Stack<int>.empty()`。
+- 泛型 struct 的 `impl` 写作 `impl<A> Stack<A> { ... }`：按位置原样套用 struct 的全部类型参数（名字可以不同），每个参数的约束与 struct 声明的一致（缺了约束时，主标注指向 `impl` 头，次标注指向 `struct` 头）。`impl Stack<int>` 这种特化 impl 与带额外约束的条件 impl 不支持。
 - MVP **没有约束语法**（`T: Comparable`）：对 `T` 使用了某个运算符时，在单态化后检查该具体类型是否支持；错误信息里附带实例化栈。这一模板语义在 M3 引入约束语法（`fn f<T: Ord>`，见 3.11）后仍保留给未加约束的 `T`。
 
 ### 3.10 分阶段引入的语法
@@ -392,17 +412,17 @@ fn main() {
 
 **M3 已落地的语义。**
 
-- **`T | None`**：任何 `T` 都可以写成 `T | None`（`T | None | None` 即 `T | None`），除此之外的联合类型一律报错。表示不装箱：引用类型（`str`、`list<T>`、class）用空指针表示 `None`，与 `T` 同一布局；值类型（`int`、`float`、`bool`、tuple）是按值传递的 `{ tag: i8, T }` 对（wasm 上展开为标签加载荷的局部变量）。`T` 隐式加宽为 `T | None`，`None` 可赋给 `T | None`；收窄规则沿用 3.8 节（`if` 内与早返回形式，`and` / `or` 与循环不泄漏，重新赋值即丢弃），推导式的 `if` 子句同样收窄其后的子句与元素。未收窄就当 `T` 用是编译错误；`x == None` 报错并提示改用 `is None`；`T | None` 与 `T` 之间的 `==` 会先加宽 `T`。`print` / f-string 打印值或 `None`。
+- **`T | None`**：任何 `T` 都可以写成 `T | None`（`T | None | None` 即 `T | None`），除此之外的联合类型一律报错。表示不装箱：引用类型（`str`、`list<T>`、struct）用空指针表示 `None`，与 `T` 同一布局；值类型（`int`、`float`、`bool`、tuple）是按值传递的 `{ tag: i8, T }` 对（wasm 上展开为标签加载荷的局部变量）。`T` 隐式加宽为 `T | None`，`None` 可赋给 `T | None`；收窄规则沿用 3.8 节（`if` 内与早返回形式，`and` / `or` 与循环不泄漏，重新赋值即丢弃），推导式的 `if` 子句同样收窄其后的子句与元素。未收窄就当 `T` 用是编译错误；`x == None` 报错并提示改用 `is None`；`T | None` 与 `T` 之间的 `==` 会先加宽 `T`。`print` / f-string 打印值或 `None`。
 - **比较链**：`a < b < c` 即 `a < b and b < c`，但中间操作数只求值一次（必要时存入隐藏临时变量），从左到右短路；每一环按单个比较的规则检查（`==` `!=` `<` `<=` `>` `>=` `is` `is not` `in` `not in`），整条链不收窄。与 Python 一致，`x in y` / `x not in y` 先求值 `x` 再求值 `y`（单独使用或作为链中一环都如此）。`a < b > (c)` 仍按 3.9 节第 3 条读作泛型调用。
 - **列表推导式**：`[expr for x in it if cond ...]`，`for` / `if` 子句任意多个，可迭代对象与 `for` 语句相同（`range(...)`、`list<T>`、`str`）。推导式变量的作用域限于推导式本身（Python 3 语义）：与外层变量或常量同名时只在推导式内部遮蔽它，外层绑定的值不受影响，推导式结束后名字恢复指向外层变量——这是 3.4 节「不允许遮蔽」唯一的例外，因为推导式变量不会泄漏到函数作用域。降低为普通的循环加 `append`；只有一个 `for` 子句、没有 `if`，且遍历 list、str 或步长为字面量的 `range` 时，结果按最终长度一次分配。
-- **`dict<K, V>` 与 `set<T>`**：key（以及 set 的元素）是 `int`、`bool`、`str`、由它们组成的扁平 tuple，或实现了 3.11 的 `Hash`（因而也实现 `Eq`）的类——类必须**声明** `Hash`，只有 dunder 方法不算，泛型实例与带 `T: Hash` 约束的类型参数同样可以。`float` 不实现 `Hash`；含类成员的 tuple 与 `T | None` 作 key 在 M3 报错。迭代顺序就是插入顺序（CPython 3.7+ 的紧凑 dict），两个后端逐字节一致：覆盖已有 key 保留原位置，删除后再插入排到末尾。`{}` 是空 dict、`set()` 是空 set，两者都需要期望类型（与 `[]` 相同）；`dict()` 等同 `{}`。`d[k]` 缺 key 时 panic（`key not found: <key 的 repr>`；没有 `__repr__` 的类 key 写作 `<Point object>`），`k in d`、`len`、`d.get(k, default)`、`d.pop(k)` / `d.pop(k, default)`、`keys()` / `values()` / `items()`（返回新的 `list`）；`d.get(k)` 即 `d.get(k, None)`，默认值只能放进 `V | None` 时结果类型为 `V | None`，需要收窄。`set` 有 `add` / `remove`（缺失 panic）/ `discard`。`for k in d`、`for x in s` 与 `sorted(d)` 遍历 key 的快照，循环体内修改容器是良定义的。`print`、f-string 与 `str(x)` 输出 `{"a": 1}`、`{1, 2}`，空 set 输出 `set()`。dict / set 的 `==` 暂不支持。**与 Python 的已知差异**：`d[k] = v` 先求值 `d`、`k` 再求值 `v`（与 `xs[i] = v` 相同），Python 是先求值 `v`。
+- **`dict<K, V>` 与 `set<T>`**：key（以及 set 的元素）是 `int`、`bool`、`str`、由它们组成的扁平 tuple，或实现了 3.11 的 `Hash`（因而也实现 `Eq`）的 struct——struct 必须用 `@derive(Hash)` 或 `impl Hash for S` **实现** `Hash`，只在固有 `impl` 里写了 dunder 方法不算，泛型实例与带 `T: Hash` 约束的类型参数同样可以。`float` 不实现 `Hash`；含 struct 成员的 tuple 与 `T | None` 作 key 在 M3 报错。迭代顺序就是插入顺序（CPython 3.7+ 的紧凑 dict），两个后端逐字节一致：覆盖已有 key 保留原位置，删除后再插入排到末尾。`{}` 是空 dict、`set()` 是空 set，两者都需要期望类型（与 `[]` 相同）；`dict()` 等同 `{}`。`d[k]` 缺 key 时 panic（`key not found: <key 的 repr>`；没有 `__repr__` 的 struct key 写作 `<Point object>`），`k in d`、`len`、`d.get(k, default)`、`d.pop(k)` / `d.pop(k, default)`、`keys()` / `values()` / `items()`（返回新的 `list`）；`d.get(k)` 即 `d.get(k, None)`，默认值只能放进 `V | None` 时结果类型为 `V | None`，需要收窄。`set` 有 `add` / `remove`（缺失 panic）/ `discard`。`for k in d`、`for x in s` 与 `sorted(d)` 遍历 key 的快照，循环体内修改容器是良定义的。`print`、f-string 与 `str(x)` 输出 `{"a": 1}`、`{1, 2}`，空 set 输出 `set()`。dict / set 的 `==` 暂不支持。**与 Python 的已知差异**：`d[k] = v` 先求值 `d`、`k` 再求值 `v`（与 `xs[i] = v` 相同），Python 是先求值 `v`。
 - **dict / set 推导式**：`{k: v for x in it if cond ...}` 与 `{e for x in it ...}`，子句、作用域与遮蔽规则与列表推导式完全相同；元素 / key 必须满足上面的 key 规则，dict 推导式先求值 key 再求值 value，重复的 key 保留最后一个 value。所有推导式与 `for` 语句一样可以遍历 dict（key）与 set。
-- **`sorted(xs)`**：返回新 list，稳定排序；元素为 `int`、`float`、`bool`、`str` 或它们的扁平 tuple（按成员逐个比较，由运行时排序），或任何其他实现了 `Ord` 的类型——有 `__lt__` / `__eq__` 的类、含这种类的 tuple（见 3.11，单态化的归并排序，只调用 `__lt__`）；也接受 set 与 dict（排序其 key）。`float` 按 `<` 排序，NaN 排在最后。
+- **`sorted(xs)`**：返回新 list，稳定排序；元素为 `int`、`float`、`bool`、`str` 或它们的扁平 tuple（按成员逐个比较，由运行时排序），或任何其他实现了 `Ord` 的类型——有 `__lt__` / `__eq__` 的 struct、含这种 struct 的 tuple（见 3.11，单态化的归并排序，只调用 `__lt__`）；也接受 set 与 dict（排序其 key）。`float` 按 `<` 排序，NaN 排在最后。
 - **`str` 切片 `s[a:b]`**：见第 9 节第 5 条。
 
 ### 3.11 trait 与运算符重载（M3，2026-10-12 决定，同日实现）
 
-类型抽象采用**名义 trait**：一个类型满足某个 trait，当且仅当它显式声明了这一点，「恰好有同名方法」不算。**不引入继承。** 运算符重载通过 dunder 方法实现，**静态分派**。语法参照 Mojo（同为 Python 风味、名义 trait 的高性能语言）。
+类型抽象采用**名义 trait**：一个类型满足某个 trait，当且仅当它显式实现了这一点，「恰好有同名方法」不算。**不引入继承。** 运算符重载通过 dunder 方法实现，**静态分派**。struct 用 `@derive(...)` 让编译器派生内建 trait，用 `impl Trait for S { ... }` 手写实现（RFC-0001）。这取代了 2026-10-12 参照 Mojo 定下的括号 trait 列表 `class C(T1, T2)`：括号读起来像 Python 的继承；派生与手写实现混在一起，把 `__eq__` 拼错会静默退回派生的实现；独立的 `impl` 块也给关联函数与将来的条件实现留出了位置。
 
 ```typhoon
 trait Shape {
@@ -412,9 +432,11 @@ trait Shape {
     }
 }
 
-class Circle(Shape) {                     # the parentheses list traits, never a base class
+struct Circle {                           # pure data: behavior lives in `impl` blocks
     r: float
+}
 
+impl Shape for Circle {
     fn area(self) -> float {
         return 3.14159 * self.r * self.r
     }
@@ -428,16 +450,20 @@ fn total_area<T: Shape>(xs: list<T>) -> float {  # checked once, here
     return s
 }
 
-class Point(Eq, Ord, Hash, Repr) {        # declared but not defined -> derived field-wise
+@derive(Eq, Ord, Hash, Repr)               # no method written -> derived field-wise
+struct Point {
     x: int
     y: int
 }
 
-class Vec(Repr) {
+@derive(Repr)
+struct Vec {
     x: float
     y: float
+}
 
-    fn __mul__(self, k: float) -> Vec {   # `v * 2.0`; the operand follows the signature
+impl Vec {
+    fn __mul__(self, k: float) -> Vec {    # `v * 2.0`; the operand follows the signature
         return Vec(x=self.x * k, y=self.y * k)
     }
 }
@@ -457,44 +483,45 @@ fn main() {
 
 **trait 与实现**
 
-1. `trait Name { ... }` 声明一组方法签名：没有方法体的是必需方法，同行紧跟 `{ ... }` 方法体的是默认实现（类里可以覆盖）。签名里用 `Self` 指代实现类型，如 `fn __eq__(self, other: Self) -> bool`；类自己的方法里同样可以写 `Self`。trait 方法必须以 `self` 开头，trait 没有字段、不能带类型参数。**默认方法在 trait 定义处检查一次**：`Self` 是一个只拥有该 trait 方法的不透明类型；检查通过后，它被复制进每个声明了该 trait 却没有同名方法的类。
-2. `class C(T1, T2) { ... }` 声明 `C` 实现 `T1`、`T2`；泛型类写作 `class Stack<T>(Sized) { ... }`。编译器检查每个必需方法都已定义且签名一致——把 `Self` 换成 `C` 之后，`self` 之外的参数类型逐个相同、返回类型相同（参数名与默认值不比较）；缺失或不匹配时报错并指出是哪个 trait 的哪个方法。括号里写类名报 `inheritance is not supported`，写未知名字报 `cannot find trait`。声明 `Ord` 或 `Hash` 必须同时声明 `Eq`。不加约束的泛型类在每个实例上检查一致性（模板语义，错误带实例化栈）。
-3. **泛型约束与「检查型」泛型**：`fn f<T: Shape>(...)`、`class Box<T: Repr>`，多个约束写 `T: Eq + Hash`。规则按**整个条目**（一个泛型函数，或一个泛型类连同它的全部方法）划分：
+1. `trait Name { ... }` 声明一组方法签名：没有方法体的是必需方法，同行紧跟 `{ ... }` 方法体的是默认实现（`impl Trait for S` 里可以覆盖）。签名里用 `Self` 指代实现类型，如 `fn __eq__(self, other: Self) -> bool`；`impl` 块里同样可以写 `Self`。trait 方法必须以 `self` 开头，trait 没有字段、不能带类型参数。**默认方法在 trait 定义处检查一次**：`Self` 是一个只拥有该 trait 方法的不透明类型（不能构造，`Self(...)` 报错）；检查通过后，它被复制进每个实现了该 trait 却没有覆盖它的 struct。
+2. `impl T1 for C { ... }` 声明 `C` 实现 `T1`；泛型 struct 写作 `impl<T> Sized for Stack<T> { ... }`（类型参数规则同 3.9）。块里只能写 `T1` 声明过的方法，每个都以 `self` 开头——拼错或多写的名字立即报错（`__qe__ is not a method of the trait Eq`），不会变成普通方法；必需方法必须写在这个块里，没有覆盖的默认方法被带进 `C`，空块 `impl T1 for C {}` 即全部采用默认实现。编译器检查签名一致——把 `Self` 换成 `C` 之后，`self` 之外的参数类型逐个相同、返回类型相同（参数名与默认值不比较）；缺失或不匹配时报错并指出是哪个 trait 的哪个方法。`T1` 是 struct 时报 `inheritance is not supported`，是未知名字时报 `cannot find trait`；同一个 trait 对同一个 struct 只能实现一次。实现 `Ord` 或 `Hash`（派生或手写）必须同时实现 `Eq`。不加约束的泛型 struct 在每个实例上检查一致性（模板语义，错误带实例化栈）。
+   **成员命名空间**：字段、方法、关联函数、派生方法、trait 方法与带进来的默认方法共享一个扁平命名空间（3.8）。固有 `impl` 里的 `describe` 与 `impl Shape for S {}` 带进来的默认 `describe` 冲突，提示把它移进 `impl Shape for S { ... }` 去覆盖；两个 trait 声明了同名方法（必需或默认）时，同一个 struct 不能同时实现它们——用户 trait 要求 `__eq__`、struct 又实现了 `Eq` 也是这种情形。这取代了早先「已有同名方法就静默跳过默认方法」的规则。
+3. **泛型约束与「检查型」泛型**：`fn f<T: Shape>(...)`、`struct Box<T: Repr>`，多个约束写 `T: Eq + Hash`。规则按**整个条目**（一个泛型函数，或一个泛型 struct 连同它全部 `impl` 块里的方法与关联函数）划分：
    - 条目里**至少有一个类型参数带约束**，它就在**定义处检查一次**，此时**所有**类型参数都是不透明类型。带约束的 `T` 恰好支持约束提供的能力：约束 trait 的方法（方法调用语法），以及内建约束对应的运算符与内建函数（`Eq`：`==` `!=` `in`；`Ord`：`<` `<=` `>` `>=`、两参数的 `min` / `max`；`Hash`：`hash(x)`；`Repr`：`print`、f-string、`str`、`repr`；`Add` 等：对应运算符），`Ord` / `Hash` 蕴含 `Eq`。通过约束调用方法（含 trait 默认方法体里对 `self` 的调用）**只能按位置传参**：第 2 条不比较参数名，实现可以给参数起不同的名字，`int` 等内建类型的 dunder 则根本没有参数名，所以 `x.sub(a=10, b=1)` 在定义处就报错；具体类型上的调用照常使用该方法自己的参数名。同一条目里**不带约束的 `T`** 只能传参、赋值、返回、放进容器（`list<T>`、`T | None` 等）。对不透明 `T` 写 `is`、对裸 `T` 写 `is None` 都报错（`T` 可能是 `int`，没有身份）。条目内部调用的其他泛型按它们自己的约束检查（调用模板泛型时，用不透明的 `T` 检查其函数体）。这次检查产生的实例全部丢弃，不进入 codegen；条目随后照常单态化。检查出错的条目只在定义处报一次，之后对它的调用不再报错。
    - **一个约束都没有**的条目保持 3.9 的模板语义（单态化之后再检查），已有泛型代码不受影响。
-   - 调用处与实例化处检查每个类型实参是否实现了对应约束：类必须**声明**了该 trait（只有 dunder 方法不算）；内建类型按下文的表格。两种写法都单态化，零运行时开销。
+   - 调用处与实例化处检查每个类型实参是否实现了对应约束：struct 必须用 `@derive` 或 `impl Trait for S` **实现**了该 trait（只在固有 `impl` 里写了 dunder 方法不算）；内建类型按下文的表格。两种写法都单态化，零运行时开销。
 4. **只有静态分派**：trait 只能用作泛型约束，不能作为值的类型（`list<Shape>` 报 `the trait Shape cannot be used as a type`）。带虚表的 trait 对象等出现真实需求时再设计。
-5. **M3 不做**：给已有类型补实现（`impl Shape for int` 式的 retroactive impl）、用户 trait 之间的继承（supertrait）、关联类型、泛型 trait（`trait Into<T>`）、泛型方法、反射运算符。
+5. **M3 不做**：给已有类型补实现（`impl Shape for int` 式的 retroactive impl）、特化 impl（`impl Stack<int>`）与条件 impl（`impl<T: Eq> Eq for Box<T>`）、用户 trait 之间的继承（supertrait）、关联类型、泛型 trait（`trait Into<T>`）、泛型方法、反射运算符。
 
 **运算符与内建 trait**
 
 | 内建 trait | 方法 | 启用的语法与能力 |
 |---|---|---|
 | `Eq` | `__eq__(self, other: Self) -> bool` | `==`、`!=`（恒为 `not __eq__`；定义 `__ne__` 是错误）、`list` 的 `in`、容器的 `==` |
-| `Ord` | `__lt__(self, other: Self) -> bool`，要求同时声明 `Eq` | `<`；`a > b` 即 `b < a`，`a <= b` 即 `not (b < a)`，`a >= b` 即 `not (a < b)`；两参数的 `min` / `max`；`sorted` |
-| `Hash` | `__hash__(self) -> int`，要求同时声明 `Eq` | `hash(x)`；作为 `dict` 的 key、`set` 的元素（须声明，见下方「类作为 key」） |
+| `Ord` | `__lt__(self, other: Self) -> bool`，要求同时实现 `Eq` | `<`；`a > b` 即 `b < a`，`a <= b` 即 `not (b < a)`，`a >= b` 即 `not (a < b)`；两参数的 `min` / `max`；`sorted` |
+| `Hash` | `__hash__(self) -> int`，要求同时实现 `Eq` | `hash(x)`；作为 `dict` 的 key、`set` 的元素（须实现，见下方「struct 作为 key」） |
 | `Repr` | `__repr__(self) -> str` | `print(obj)`、f-string `{obj}`、`str(obj)`、`repr(obj)`、在容器里显示 |
 | `Add` / `Sub` / `Mul` | `__add__` / `__sub__` / `__mul__(self, other: Self) -> Self` | `+` / `-` / `*` |
 | `Div` / `FloorDiv` / `Mod` | `__truediv__` / `__floordiv__` / `__mod__(self, other: Self) -> Self` | `/` / `//` / `%` |
 | `Neg` | `__neg__(self) -> Self` | 一元 `-x` |
 
-- **在具体类型上，运算符只看 dunder 方法是否存在**（声明 trait 与否都行）：`a + b`（`a` 是用户类）直接编译成对 `a.__add__(b)` 的调用，`b` 按方法的参数类型检查，所以 `fn __mul__(self, k: float) -> Vec` 可以支持 `v * 2.0`、`fn __eq__(self, other: float) -> bool` 可以支持 `c == 40.0`。比较的改写保持操作数从左到右求值，而且只用于类：内建类型上的 `<=` / `>=` 直接比较，tuple 像 Python 一样由第一对不相等的成员决定（全部相等时 `<=` / `>=` 成立），所以成员里有 NaN 时也不会把 `a <= b` 算成 `not (b < a)`；比较链 `a < b < c` 照常只求值中间操作数一次。没有反射运算符：`2.0 * v` 是类型错误（不会去找 `__rmul__`）。在内建类型上以方法调用语法写 dunder，`(3).__lt__(4)`、`"a".__hash__()`，等同于对应的运算符 / 内建函数，这样带约束的泛型里 `x.__hash__()` 对每个满足约束的类型都成立。
-- **容器里的类**：`print` / `==` / `in` 穿过 `list`、tuple、`dict` 的值与 `T | None` 到达元素时，使用元素类的 `__repr__` / `__eq__`，比较元素时与 CPython 一样先看是不是同一个实例（`x is y` 成立就不调用 `__eq__`；单独写的 `a == b` 仍然直接调用 `__eq__`）；这要求方法是标准签名（`__eq__(self, other: C) -> bool`、`__repr__(self) -> str`），声明 trait 与否都行。没有 `__repr__` 的类 `print` 仍报 `cannot print`，没有 `__eq__` 的类写 `==` 仍报错并提示用 `is`。
-- **派生**：类在括号里声明了 `Eq` / `Ord` / `Hash` / `Repr` 却没写对应方法时，编译器按字段逐个生成实现，要求每个字段的类型都**实现**该 trait（类字段须声明它），否则逐个字段报错：`Eq` 逐字段 `==`（没有字段时为 `True`）；`Ord` 与 tuple 相同的字典序，按字段声明顺序取第一个不相等的字段比 `<`；`Hash` 用 FNV 式的乘法混合组合各字段哈希（确定性，但不承诺跨版本稳定）；`Repr` 输出 dataclass 风格的 `Point(x=1, y=2)`，`str` 字段像在容器里一样带引号，泛型类实例用模板名（`Box(item=1)`）；派生的 `Repr` 不检测循环，经由字段指回自身的对象（`a.next = a`）打印时会一直递归到栈溢出，不像 Python 的 dataclass 那样输出 `...`。派生出的方法是普通方法，也可以直接调用（`p.__eq__(q)`）。不声明就没有默认实现——这正是 M2 拒绝给 `print(obj)` / `obj == obj` 一个隐式默认值的原因，现在改为显式选择加入。
-- **内建类型的实现**（约束检查用）：`int` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`、`Sub`、`Mul`、`FloorDiv`、`Mod`、`Neg`（不实现 `Div`：`int / int` 是 `float`，不是 `Self`）；`float` 实现 `Eq`、`Ord`、`Repr` 与全部六个算术 trait，不实现 `Hash`（NaN 无法满足哈希一致性）；`bool` 实现 `Eq`、`Ord`（`False < True`）、`Hash`、`Repr`；`str` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`；`tuple` 在所有元素都满足时实现 `Eq`、`Ord`（字典序）、`Repr`，只有由 `int`、`bool`、`str` 组成的扁平 tuple 实现 `Hash`；`list` 在元素满足时实现 `Eq`、`Repr`（可变，不实现 `Hash`），并实现 `Add`（拼接）；`dict` / `set` 在元素满足时实现 `Repr`（它们还没有 `==`，见 3.10）；`T | None` 在 `T` 满足时实现 `Eq`、`Repr`。`Hash` 恰好是 dict 的 key 与 set 的元素所需要的，所以它跟着 3.10 的 key 规则走：`T | None` 与含类成员的 tuple 暂不实现 `Hash`（`hash(x)`、`T: Hash` 约束与派生的 `Hash` 都拒绝它们），等它们能作 key 时再一起放开。用户 trait 只能由声明它的类实现。
+- **在具体类型上，运算符只看 dunder 方法是否存在**（写在固有 `impl` 还是 `impl Add for S` 里都行）：`a + b`（`a` 是 struct）直接编译成对 `a.__add__(b)` 的调用，`b` 按方法的参数类型检查，所以 `fn __mul__(self, k: float) -> Vec` 可以支持 `v * 2.0`、`fn __eq__(self, other: float) -> bool` 可以支持 `c == 40.0`。比较的改写保持操作数从左到右求值，而且只用于 struct：内建类型上的 `<=` / `>=` 直接比较，tuple 像 Python 一样由第一对不相等的成员决定（全部相等时 `<=` / `>=` 成立），所以成员里有 NaN 时也不会把 `a <= b` 算成 `not (b < a)`；比较链 `a < b < c` 照常只求值中间操作数一次。没有反射运算符：`2.0 * v` 是类型错误（不会去找 `__rmul__`）。在内建类型上以方法调用语法写 dunder，`(3).__lt__(4)`、`"a".__hash__()`，等同于对应的运算符 / 内建函数，这样带约束的泛型里 `x.__hash__()` 对每个满足约束的类型都成立。
+- **容器里的 struct**：`print` / `==` / `in` 穿过 `list`、tuple、`dict` 的值与 `T | None` 到达元素时，使用元素 struct 的 `__repr__` / `__eq__`，比较元素时与 CPython 一样先看是不是同一个实例（`x is y` 成立就不调用 `__eq__`；单独写的 `a == b` 仍然直接调用 `__eq__`）；这要求方法是标准签名（`__eq__(self, other: C) -> bool`、`__repr__(self) -> str`），写在哪个 `impl` 里都行。没有 `__repr__` 的 struct `print` 仍报 `cannot print`，没有 `__eq__` 的 struct 写 `==` 仍报错并提示用 `is`。
+- **派生**：`struct` 上一行写 `@derive(Eq, Ord, Hash, Repr)`（任选其中几个，顺序无关），编译器按字段逐个生成对应方法，要求每个字段的类型都**实现**该 trait（struct 字段须派生或实现它），否则逐个字段报错：`Eq` 逐字段 `==`（没有字段时为 `True`）；`Ord` 与 tuple 相同的字典序，按字段声明顺序取第一个不相等的字段比 `<`；`Hash` 用 FNV 式的乘法混合组合各字段哈希（确定性，但不承诺跨版本稳定）；`Repr` 输出 dataclass 风格的 `Point(x=1, y=2)`，`str` 字段像在容器里一样带引号，泛型 struct 实例用模板名（`Box(item=1)`）；派生的 `Repr` 不检测循环，经由字段指回自身的对象（`a.next = a`）打印时会一直递归到栈溢出，不像 Python 的 dataclass 那样输出 `...`。派生出的方法是普通方法，也可以直接调用（`p.__eq__(q)`）。只有这四个 trait 可以派生（`@derive(Add)` 报错并提示写 `impl Add for S`），同一个 trait 不能写两次；派生与手写互斥：`@derive(Eq)` 与 `impl Eq for S`、或固有 `impl` 里的 `__eq__` 同时出现都报错。不派生也不实现就没有默认实现——这正是 M2 拒绝给 `print(obj)` / `obj == obj` 一个隐式默认值的原因，现在改为显式选择加入。
+- **内建类型的实现**（约束检查用）：`int` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`、`Sub`、`Mul`、`FloorDiv`、`Mod`、`Neg`（不实现 `Div`：`int / int` 是 `float`，不是 `Self`）；`float` 实现 `Eq`、`Ord`、`Repr` 与全部六个算术 trait，不实现 `Hash`（NaN 无法满足哈希一致性）；`bool` 实现 `Eq`、`Ord`（`False < True`）、`Hash`、`Repr`；`str` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`；`tuple` 在所有元素都满足时实现 `Eq`、`Ord`（字典序）、`Repr`，只有由 `int`、`bool`、`str` 组成的扁平 tuple 实现 `Hash`；`list` 在元素满足时实现 `Eq`、`Repr`（可变，不实现 `Hash`），并实现 `Add`（拼接）；`dict` / `set` 在元素满足时实现 `Repr`（它们还没有 `==`，见 3.10）；`T | None` 在 `T` 满足时实现 `Eq`、`Repr`。`Hash` 恰好是 dict 的 key 与 set 的元素所需要的，所以它跟着 3.10 的 key 规则走：`T | None` 与含 struct 成员的 tuple 暂不实现 `Hash`（`hash(x)`、`T: Hash` 约束与派生的 `Hash` 都拒绝它们），等它们能作 key 时再一起放开。用户 trait 只能由写了 `impl Trait for S` 的 struct 实现。
 - `is` 仍然比较身份，与 `Eq` 无关。
 - 新增内建函数 `repr(x)`（`x` 在容器里会被打印成的文本，作为 `str`）与 `hash(x)`（`int`；接受的正是能作 key 的类型，见上；`int` 的哈希是它自己，`str` 与 dict 的 key 用同一个哈希函数）。
 
-**类作为 key**（`dict` 的 key、`set` 的元素）：类必须**声明** `Hash`（于是也声明了 `Eq`），派生的与手写的都行；泛型类实例在字段满足时可以，检查型泛型里带 `T: Hash` 约束的 `T` 也可以（如 `class Counter<T: Hash> { counts: dict<T, int> }`）。所有 dict / set 操作——`d[k]`、`d[k] = v`、`in`、`get`、`pop`、`add` / `remove` / `discard`、字面量与推导式——都可用，迭代、`keys()` / `values()` / `items()`、`sorted(d)` 与打印照常（打印用 key 类的 `__repr__`）。
-- **不回调**：运行时从不调用用户代码（wasm 上运行时是另一个模块，没有共享函数表）。每个操作由生成代码先调用 key 的 `__hash__`，再调用 sema 为该类写的**探测函数**（HIR，对 codegen 只是普通函数）：它用 `ty_dict_probe(table, hash, after)` 逐个取出 64 位哈希相等的候选位置、用 `ty_dict_probe_key` 取出存着的 key，以 `stored is key or stored.__eq__(key)` 确认（与 CPython 一样，存着的 key 是接收者，同一个实例不调用 `__eq__` 就算命中），返回命中的位置或 -1；最后一次 `ty_dict_probe_slot` / `_insert` / `_remove` 把位置变成 value 槽位（未命中的 `d[k]` 由生成代码调用 `__repr__` 后 `ty_dict_key_missing` panic）。`__eq__` 是直接调用、可内联；探测状态在调用方的局部变量里，所以 `__eq__` 内对同一张表的查找互不干扰。`int` / `bool` / `str` / tuple key 的快速路径与生成代码完全不变。
+**struct 作为 key**（`dict` 的 key、`set` 的元素）：struct 必须**实现** `Hash`（于是也实现了 `Eq`），派生的与手写的都行；泛型 struct 实例在字段满足时可以，检查型泛型里带 `T: Hash` 约束的 `T` 也可以（如 `struct Counter<T: Hash> { counts: dict<T, int> }`）。所有 dict / set 操作——`d[k]`、`d[k] = v`、`in`、`get`、`pop`、`add` / `remove` / `discard`、字面量与推导式——都可用，迭代、`keys()` / `values()` / `items()`、`sorted(d)` 与打印照常（打印用 key struct 的 `__repr__`）。
+- **不回调**：运行时从不调用用户代码（wasm 上运行时是另一个模块，没有共享函数表）。每个操作由生成代码先调用 key 的 `__hash__`，再调用 sema 为该 struct 写的**探测函数**（HIR，对 codegen 只是普通函数）：它用 `ty_dict_probe(table, hash, after)` 逐个取出 64 位哈希相等的候选位置、用 `ty_dict_probe_key` 取出存着的 key，以 `stored is key or stored.__eq__(key)` 确认（与 CPython 一样，存着的 key 是接收者，同一个实例不调用 `__eq__` 就算命中），返回命中的位置或 -1；最后一次 `ty_dict_probe_slot` / `_insert` / `_remove` 把位置变成 value 槽位（未命中的 `d[k]` 由生成代码调用 `__repr__` 后 `ty_dict_key_missing` panic）。`__eq__` 是直接调用、可内联；探测状态在调用方的局部变量里，所以 `__eq__` 内对同一张表的查找互不干扰。`int` / `bool` / `str` / tuple key 的快速路径与生成代码完全不变。
 - **哈希的混合**：运行时把 `__hash__` 的结果像 `int` key 一样再混合一次（`hash_int`）再取槽位，所以 `return self.x` 这样的弱哈希也分布均匀，只有 64 位哈希相等的条目才会调用 `__eq__`。
-- **哈希一致性**：`a == b` 必须蕴含 `hash(a) == hash(b)`。派生的 `Hash` 与派生的 `Eq` 逐字段对应——每个字段的哈希都与该字段的 `==` 一致（`int` 是自身、`str` 按内容、类字段用它自己声明的 `Hash` / `Eq`）——所以两者都派生时自动一致；手写 `__hash__` 或 `__eq__` 时由程序员保证。违反这条规则、把 key 放进表之后修改它的字段、或在 `__eq__` 里修改正在查找的表，结果都可能找不到已有的 key 或插入重复的 key，但不会破坏内存安全：运行时在使用前重新校验生成代码交回的每个位置。
+- **哈希一致性**：`a == b` 必须蕴含 `hash(a) == hash(b)`。派生的 `Hash` 与派生的 `Eq` 逐字段对应——每个字段的哈希都与该字段的 `==` 一致（`int` 是自身、`str` 按内容、struct 字段用它自己实现的 `Hash` / `Eq`）——所以两者都派生时自动一致；手写 `__hash__` 或 `__eq__` 时由程序员保证。违反这条规则、把 key 放进表之后修改它的字段、或在 `__eq__` 里修改正在查找的表，结果都可能找不到已有的 key 或插入重复的 key，但不会破坏内存安全：运行时在使用前重新校验生成代码交回的每个位置。
 
-**`sorted` 作用于 `Ord` 类型**：运行时只排序标量及其扁平 tuple；其他实现 `Ord` 的元素类型（类、含类的 tuple、带 `T: Ord` 约束的 `T` 的实例）由 sema 按元素类型单态化出一份自底向上的归并排序（HIR，两个缓冲区交替），只调用 `__lt__`：右段元素严格小于左段元素时才先取右段，因此是稳定排序，与 Python 一样只依赖 `<`。
+**`sorted` 作用于 `Ord` 类型**：运行时只排序标量及其扁平 tuple；其他实现 `Ord` 的元素类型（struct、含 struct 的 tuple、带 `T: Ord` 约束的 `T` 的实例）由 sema 按元素类型单态化出一份自底向上的归并排序（HIR，两个缓冲区交替），只调用 `__lt__`：右段元素严格小于左段元素时才先取右段，因此是稳定排序，与 Python 一样只依赖 `<`。
 
 **容器的文本**：f-string 的 `{x}` 与 `str(x)` 接受容器（及其 `T | None`），文本就是 `repr(x)`，即 `print` 写出的内容；因此 `T: Repr` 的检查型泛型里写 `f"{x}"`，用容器类型实例化同样成立。渲染容器时调用的元素 `__repr__` 是用户代码：它自己的 `print` 照常写到标准输出，不会混进容器的文本（`repr(xs)`、f-string 与 `str(xs)` 返回的恰好是容器的文本）；`print(xs)` 先渲染出整段文本再写出，所以这些输出出现在容器之前，与 Python 一致。`__repr__` 里再对容器调用 `repr` 也照常嵌套。
 
-**实现要点**：派生方法与少量辅助函数（tuple 的 `<` 与哈希、类上的 `min` / `max`、类 key 的探测函数、`Ord` 类型的归并排序）由 sema 直接写成 HIR，对 codegen 而言只是普通函数。codegen 多认识的事：`hir::Program::protocols` 里登记的类 `__eq__` / `__repr__`（在容器元素的比较与打印循环里调用）与类 key 的 `__hash__` / 探测函数（每个表操作调用一次）、探测函数里的两个 HIR 节点 `TableProbe` / `TableKey`（各是一次运行时调用）、`repr(x)`（用运行时的输出捕获 `ty_repr_begin` / `ty_repr_end` 复用打印器；为元素调用 `__repr__` 时用 `ty_repr_suspend` / `ty_repr_resume` 暂停捕获）、`str` 与 `bool` 的哈希（`ty_str_hash`），以及 `bool` 的大小比较（无符号比较，`False < True`）。定义处检查的不透明类型参数是 sema 内部的伪类，检查结束后连同其实例整体回滚；类 key 的探测函数在所有函数体检查完之后，按类型表里出现过的 `dict<C, V>` / `set<C>` 统一登记。
+**实现要点**：派生方法与少量辅助函数（tuple 的 `<` 与哈希、struct 上的 `min` / `max`、struct key 的探测函数、`Ord` 类型的归并排序）由 sema 直接写成 HIR，对 codegen 而言只是普通函数。codegen 多认识的事：`hir::Program::protocols` 里登记的 struct `__eq__` / `__repr__`（在容器元素的比较与打印循环里调用）与 struct key 的 `__hash__` / 探测函数（每个表操作调用一次）、探测函数里的两个 HIR 节点 `TableProbe` / `TableKey`（各是一次运行时调用）、`repr(x)`（用运行时的输出捕获 `ty_repr_begin` / `ty_repr_end` 复用打印器；为元素调用 `__repr__` 时用 `ty_repr_suspend` / `ty_repr_resume` 暂停捕获）、`str` 与 `bool` 的哈希（`ty_str_hash`），以及 `bool` 的大小比较（无符号比较，`False < True`）。sema 在收集声明之前把每个 `struct` 与指向它的全部 `impl` 块合并成一条记录，此后的检查、单态化与两个后端都只看到合并后的结果；LLVM IR 的结构体类型名 `%C.<n>`、TBAA 的 `class.field` 与运行时的 `KEY_CLASS` 是内部名字，没有随之改名。定义处检查的不透明类型参数是 sema 内部的伪 struct，检查结束后连同其实例整体回滚；struct key 的探测函数在所有函数体检查完之后，按类型表里出现过的 `dict<C, V>` / `set<C>` 统一登记。
 
 ---
 
@@ -523,11 +550,11 @@ fn main() {
 |---|---|---|
 | 值 | `int` `float` `bool`、定宽数值、`tuple` | 复制 |
 | 不可变引用 | `str` | 共享指针，内容不可变，语义上等价于值 |
-| 可变引用 | `class` 实例、`list` `dict` `set` | 共享指针，一处修改处处可见 |
+| 可变引用 | `struct` 实例、`list` `dict` `set` | 共享指针，一处修改处处可见 |
 
 这条划分和 Python 直觉一致（改 list 会影响调用方，改 int 不会），但**原因不同**：Python 是「一切皆对象 + 不可变性」，typhoon 是「小的定长数据按值，堆上容器按引用」。
 
-`bool` 在寄存器与局部变量槽中是 `i1`，在 class 字段、list 元素与 tuple 成员中存储为 `i8`（存入 `zext`、取出 `trunc`）；这样容器元素有确定的字节大小，同时布尔运算仍在一位上完成。`tuple` 作为 LLVM 的一等聚合值（first-class aggregate）按值传参与返回，成员用 `insertvalue` / `extractvalue` 访问，不经过内存。
+`bool` 在寄存器与局部变量槽中是 `i1`，在 struct 字段、list 元素与 tuple 成员中存储为 `i8`（存入 `zext`、取出 `trunc`）；这样容器元素有确定的字节大小，同时布尔运算仍在一位上完成。`tuple` 作为 LLVM 的一等聚合值（first-class aggregate）按值传参与返回，成员用 `insertvalue` / `extractvalue` 访问，不经过内存。
 
 ### 4.3 数值语义
 
@@ -552,7 +579,7 @@ fn main() {
 
 ### 4.5 泛型的实现：单态化
 
-每个 `(泛型函数, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法是 `ty_method_<类名>.<方法名>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
+每个 `(泛型函数, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
 
 ### 4.6 内建函数与输出格式
 
@@ -570,6 +597,7 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | `str` | 原文，不加引号 |
 | `None` | `None` |
 | 容器 | 类 Python 的 repr：`[1, 2]`、`{"a": 1}`、`{1, 2}`（空 set 为 `set()`）、`(1, "a")`，`str` 元素带引号；dict / set 按插入顺序输出 |
+| struct 实例 | `__repr__` 的结果（`@derive(Repr)` 生成 dataclass 风格的 `Point(x=1, y=2)`，见 3.11）；没有 `__repr__` 时 `print` 报 `cannot print` |
 
 `print` 接受多个实参时以单个空格分隔，末尾换行。
 
@@ -712,7 +740,7 @@ fn main() {
 |---|---|---|
 | M0 重置 | 删除旧 crate 与注释掉的代码；新 workspace 骨架；安装工具链：`brew install llvm bdw-gc go`（Go 用于 bench 对照，当前开发机未安装 Go 与 bdw-gc）/ CI；runtime 骨架 + Boehm 链接；golden test 驱动 | `hello.ty` 编译运行通过 CI |
 | M1 数值核心 | lexer/parser、`fn`、`int`/`float`/`bool`、运算符、`if`/`while`/`for range`、递归、`print`、类型检查 | fib / nbody / mandelbrot / spectral-norm ≤ 1.0x Go |
-| M2 数据 | `class`、`str`、`list<T>`、`tuple`、`for-in`、Boehm 接入 | binary-trees ≤ 2.0x、fannkuch ≤ 1.0x |
+| M2 数据 | `struct` / `impl`（RFC-0001 前为 `class`）、`str`、`list<T>`、`tuple`、`for-in`、Boehm 接入 | binary-trees ≤ 2.0x、fannkuch ≤ 1.0x |
 | W1 wasm 后端 | HIR → wasm、共享 runtime、CLI `--target wasm`、playground 在线执行 | 全部 golden 用例在 wasmtime 下与原生输出一致 |
 | M3 泛型与推断 | 泛型单态化、`dict`/`set`、推导式、`T \| None`、比较链、名义 trait 与运算符重载 | k-nucleotide ≤ 1.5x |
 | M4 错误与模块 | `try`/`except`/`raise`、`import`、C FFI、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
@@ -727,7 +755,7 @@ fn main() {
 
 以下问题尚未决定，标注了希望决策的时点。
 
-1. ~~**继承 vs traits/protocols**~~ **已决定（2026-10-12）**：名义 trait，不做继承，只有静态分派，见 3.11。仍然开放的子问题：带虚表的 trait 对象、retroactive impl、supertrait。
+1. ~~**继承 vs traits/protocols**~~ **已决定（2026-10-12）**：名义 trait，不做继承，只有静态分派，见 3.11。仍然开放的子问题：带虚表的 trait 对象、retroactive impl、条件 impl、supertrait。
 2. **异常 vs Result**：`try/except/raise` 是 Python 观感的核心，但零成本异常实现复杂、且与「错误必须显式处理」的静态语言直觉冲突。可能的折中：底层用 `Result` + `?` 风格传播，语法层保留 `raise`/`except` 皮肤。**M4 前必须决定。**
 3. **并发模型**：goroutine + channel（需要可增长栈、调度器，与保守 GC 冲突）？async/await（需要状态机变换与运行时）？还是只提供 OS 线程 + 通道？该选择直接约束 GC 与栈设计，**必须与 M5 的 GC 决策一起做**。
 4. ~~**运算符重载**~~ **已决定（2026-10-12）**：允许，dunder 方法、静态分派，见 3.11。反射运算符（`__radd__`）尚未决定。

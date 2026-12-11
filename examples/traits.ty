@@ -17,9 +17,11 @@ trait Shape {
     }
 }
 
-class Circle(Shape) {
+struct Circle {
     r: float
+}
 
+impl Shape for Circle {
     fn area(self) -> float {
         return 3.14159 * self.r * self.r
     }
@@ -29,9 +31,11 @@ class Circle(Shape) {
     }
 }
 
-class Square(Shape) {
+struct Square {
     side: float
+}
 
+impl Shape for Square {
     fn area(self) -> float {
         return self.side * self.side
     }
@@ -54,16 +58,20 @@ fn total_area<T: Shape>(xs: list<T>) -> float {
     return s
 }
 
-# Declared but not written: derived field by field.
-class Point(Eq, Ord, Hash, Repr) {
+# `@derive` writes these methods field by field.
+@derive(Eq, Ord, Hash, Repr)
+struct Point {
     x: int
     y: int
 }
 
-class Vec(Repr) {
+@derive(Repr)
+struct Vec {
     x: float
     y: float
+}
 
+impl Vec {
     fn __add__(self, other: Vec) -> Vec {
         return Vec(x=self.x + other.x, y=self.y + other.y)
     }

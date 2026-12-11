@@ -1,0 +1,15 @@
+# `class` is retired: a data type is a `struct`, and its behavior lives in
+# `impl` blocks (DESIGN 3.8). Only `class Name` is diagnosed; `class` alone is
+# an ordinary name.
+# milestone: M2
+# error: unknown keyword `class`
+# error: use `struct` to declare a data type; typhoon has no inheritance
+
+class Point {
+    x: int
+}
+
+fn main() {
+    class = 1
+    print(class)
+}

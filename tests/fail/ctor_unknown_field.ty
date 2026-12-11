@@ -3,7 +3,7 @@
 # error: `Point` has no field `z`
 # error: `Point` constructed here
 
-class Point {
+struct Point {
     x: float
     y: float
 }

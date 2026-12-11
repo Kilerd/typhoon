@@ -1,0 +1,17 @@
+# typhoon has no inheritance; compose instead (DESIGN 3.8, 9).
+# milestone: M2
+# error: inheritance is not supported
+
+struct Shape {
+    sides: int
+}
+
+struct Square {
+    side: float
+}
+
+impl Shape for Square {}
+
+fn main() {
+    print(1)
+}

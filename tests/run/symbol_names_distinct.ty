@@ -1,6 +1,6 @@
 # Methods and free functions get distinct symbols whatever their names: a
 # method `P.m` and a function `P__m`, the methods `A__b.c` and `A.b__c`, a
-# derived `Q.__eq__` and a function `Q____eq__`, and a generic class's method
+# derived `Q.__eq__` and a function `Q____eq__`, and a generic struct's method
 # all link side by side (DESIGN 4.5).
 # milestone: M3
 # expect: method function
@@ -8,9 +8,11 @@
 # expect: True derived-lookalike
 # expect: 7 box-lookalike
 
-class P {
+struct P {
     x: int
+}
 
+impl P {
     fn m(self) -> str {
         return "method"
     }
@@ -20,23 +22,28 @@ fn P__m() -> str {
     return "function"
 }
 
-class A__b {
+struct A__b {
     x: int
+}
 
+impl A__b {
     fn c(self) -> str {
         return "A__b.c"
     }
 }
 
-class A {
+struct A {
     x: int
+}
 
+impl A {
     fn b__c(self) -> str {
         return "A.b__c"
     }
 }
 
-class Q(Eq) {
+@derive(Eq)
+struct Q {
     x: int
 }
 
@@ -44,9 +51,11 @@ fn Q____eq__() -> str {
     return "derived-lookalike"
 }
 
-class Box<T> {
+struct Box<T> {
     item: T
+}
 
+impl<T> Box<T> {
     fn get(self) -> T {
         return self.item
     }

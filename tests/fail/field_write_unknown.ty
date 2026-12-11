@@ -1,10 +1,10 @@
-# Assignment cannot invent a field either: the field set is fixed by the class
+# Assignment cannot invent a field either: the field set is fixed by the struct
 # declaration (DESIGN 3.8).
 # milestone: M2
 # error: `Point` has no field `z`
 # error: `Point` has one field, `x`
 
-class Point {
+struct Point {
     x: float
 }
 

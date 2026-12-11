@@ -1,9 +1,9 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"class Point {\\n    x: float\\n\\n    fn norm(self) -> float {\\n        return self.x\\n    }\\n}\\n\\nfn main() {\\n    p = Point(x=1.0)\\n    print(p.dist())\\n}\\n\")"
+expression: "err(\"struct Point {\\n    x: float\\n}\\n\\nimpl Point {\\n    fn norm(self) -> float {\\n        return self.x\\n    }\\n}\\n\\nfn main() {\\n    p = Point(x=1.0)\\n    print(p.dist())\\n}\\n\")"
 ---
 error: `Point` has no method `dist`
-  --> main.ty:11:13
+  --> main.ty:13:13
    |
-11 |     print(p.dist())
+13 |     print(p.dist())
    |             ^^^^ unknown method

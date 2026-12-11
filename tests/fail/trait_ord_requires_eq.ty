@@ -1,9 +1,10 @@
-# `Ord` and `Hash` require `Eq` to be declared too (DESIGN 3.11).
+# `Ord` and `Hash` require `Eq` to be implemented too (DESIGN 3.11).
 # milestone: M3
 # error: the trait `Ord` requires `Eq`
-# error: declare both: `class Rank(Eq, Ord):`
+# error: derive both, `@derive(Eq, Ord)`, or add `impl Eq for Rank { ... }`
 
-class Rank(Ord) {
+@derive(Ord)
+struct Rank {
     n: int
 }
 

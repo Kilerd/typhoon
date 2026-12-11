@@ -2,137 +2,137 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..817
-  FnDecl `classify` @205..366
-    param `n` @217..223
-      type Named `int` @220..223
-    ret Named `str` @228..231
-    body Block @232..366
-      If @238..364
-        cond Compare @241..246
-          left Name `n` @241..242
-          cmp `<` @243..244
-            Int 0 @245..246
-        then Block @247..280
-          Return @257..274
-            Str "negative" @264..274
-        elif ElifBranch @281..325
-          cond Compare @289..295
-            left Name `n` @289..290
-            cmp `==` @291..293
-              Int 0 @294..295
-          body Block @296..325
-            Return @306..319
-              Str "zero" @313..319
-        else Block @331..364
-          Return @341..358
-            Str "positive" @348..358
-  FnDecl `main` @368..816
-    body Block @378..816
-      ExprStmt @384..403
-        Call @384..403
-          callee Name `print` @384..389
-          arg positional @390..402
-            Call @390..402
-              callee Name `classify` @390..398
-              arg positional @399..401
-                Unary - @399..401
-                  op Op @399..400
-                  Int 3 @400..401
-      ExprStmt @408..426
-        Call @408..426
-          callee Name `print` @408..413
-          arg positional @414..425
-            Call @414..425
-              callee Name `classify` @414..422
-              arg positional @423..424
-                Int 0 @423..424
-      ExprStmt @431..449
-        Call @431..449
-          callee Name `print` @431..436
-          arg positional @437..448
-            Call @437..448
-              callee Name `classify` @437..445
-              arg positional @446..447
-                Int 7 @446..447
-      Assign @455..460
-        target Name `i` @455..456
-        value Int 0 @459..460
-      Assign @465..474
-        target Name `total` @465..470
-        value Int 0 @473..474
-      While @479..542
-        cond Compare @485..490
-          left Name `i` @485..486
-          cmp `<` @487..488
-            Int 5 @489..490
-        body Block @491..542
-          Assign @501..518
-            target Name `total` @501..506
-            value Binary + @509..518
-              op Op @515..516
-              lhs Name `total` @509..514
-              rhs Name `i` @517..518
-          Assign @527..536
-            target Name `i` @527..528
-            value Binary + @531..536
-              op Op @533..534
-              lhs Name `i` @531..532
-              rhs Int 1 @535..536
-      ExprStmt @547..559
-        Call @547..559
-          callee Name `print` @547..552
-          arg positional @553..558
-            Name `total` @553..558
-      For `n` @565..710
-        iter Call @574..583
-          callee Name `range` @574..579
-          arg positional @580..582
-            Int 10 @580..582
-        body Block @584..710
-          If @594..640
-            cond Compare @597..607
-              left Binary % @597..602
-                op Op @599..600
-                lhs Name `n` @597..598
-                rhs Int 2 @601..602
-              cmp `==` @603..605
-                Int 0 @606..607
-            then Block @608..640
-              Continue @622..630
-          If @649..687
-            cond Compare @652..657
-              left Name `n` @652..653
-              cmp `>` @654..655
-                Int 6 @656..657
-            then Block @658..687
-              Break @672..677
-          ExprStmt @696..704
-            Call @696..704
-              callee Name `print` @696..701
-              arg positional @702..703
-                Name `n` @702..703
-      Assign @715..726
-        target Name `stepped` @715..722
-        value Int 0 @725..726
-      For `n2` @731..795
-        iter Call @741..756
-          callee Name `range` @741..746
-          arg positional @747..748
-            Int 0 @747..748
-          arg positional @750..752
-            Int 10 @750..752
-          arg positional @754..755
-            Int 3 @754..755
-        body Block @757..795
-          Assign @767..789
-            target Name `stepped` @767..774
-            value Binary + @777..789
-              op Op @785..786
-              lhs Name `stepped` @777..784
-              rhs Name `n2` @787..789
-      ExprStmt @800..814
-        Call @800..814
-          callee Name `print` @800..805
-          arg positional @806..813
-            Name `stepped` @806..813
+Module @0..820
+  FnDecl `classify` @208..369
+    param `n` @220..226
+      type Named `int` @223..226
+    ret Named `str` @231..234
+    body Block @235..369
+      If @241..367
+        cond Compare @244..249
+          left Name `n` @244..245
+          cmp `<` @246..247
+            Int 0 @248..249
+        then Block @250..283
+          Return @260..277
+            Str "negative" @267..277
+        elif ElifBranch @284..328
+          cond Compare @292..298
+            left Name `n` @292..293
+            cmp `==` @294..296
+              Int 0 @297..298
+          body Block @299..328
+            Return @309..322
+              Str "zero" @316..322
+        else Block @334..367
+          Return @344..361
+            Str "positive" @351..361
+  FnDecl `main` @371..819
+    body Block @381..819
+      ExprStmt @387..406
+        Call @387..406
+          callee Name `print` @387..392
+          arg positional @393..405
+            Call @393..405
+              callee Name `classify` @393..401
+              arg positional @402..404
+                Unary - @402..404
+                  op Op @402..403
+                  Int 3 @403..404
+      ExprStmt @411..429
+        Call @411..429
+          callee Name `print` @411..416
+          arg positional @417..428
+            Call @417..428
+              callee Name `classify` @417..425
+              arg positional @426..427
+                Int 0 @426..427
+      ExprStmt @434..452
+        Call @434..452
+          callee Name `print` @434..439
+          arg positional @440..451
+            Call @440..451
+              callee Name `classify` @440..448
+              arg positional @449..450
+                Int 7 @449..450
+      Assign @458..463
+        target Name `i` @458..459
+        value Int 0 @462..463
+      Assign @468..477
+        target Name `total` @468..473
+        value Int 0 @476..477
+      While @482..545
+        cond Compare @488..493
+          left Name `i` @488..489
+          cmp `<` @490..491
+            Int 5 @492..493
+        body Block @494..545
+          Assign @504..521
+            target Name `total` @504..509
+            value Binary + @512..521
+              op Op @518..519
+              lhs Name `total` @512..517
+              rhs Name `i` @520..521
+          Assign @530..539
+            target Name `i` @530..531
+            value Binary + @534..539
+              op Op @536..537
+              lhs Name `i` @534..535
+              rhs Int 1 @538..539
+      ExprStmt @550..562
+        Call @550..562
+          callee Name `print` @550..555
+          arg positional @556..561
+            Name `total` @556..561
+      For `n` @568..713
+        iter Call @577..586
+          callee Name `range` @577..582
+          arg positional @583..585
+            Int 10 @583..585
+        body Block @587..713
+          If @597..643
+            cond Compare @600..610
+              left Binary % @600..605
+                op Op @602..603
+                lhs Name `n` @600..601
+                rhs Int 2 @604..605
+              cmp `==` @606..608
+                Int 0 @609..610
+            then Block @611..643
+              Continue @625..633
+          If @652..690
+            cond Compare @655..660
+              left Name `n` @655..656
+              cmp `>` @657..658
+                Int 6 @659..660
+            then Block @661..690
+              Break @675..680
+          ExprStmt @699..707
+            Call @699..707
+              callee Name `print` @699..704
+              arg positional @705..706
+                Name `n` @705..706
+      Assign @718..729
+        target Name `stepped` @718..725
+        value Int 0 @728..729
+      For `n2` @734..798
+        iter Call @744..759
+          callee Name `range` @744..749
+          arg positional @750..751
+            Int 0 @750..751
+          arg positional @753..755
+            Int 10 @753..755
+          arg positional @757..758
+            Int 3 @757..758
+        body Block @760..798
+          Assign @770..792
+            target Name `stepped` @770..777
+            value Binary + @780..792
+              op Op @788..789
+              lhs Name `stepped` @780..787
+              rhs Name `n2` @790..792
+      ExprStmt @803..817
+        Call @803..817
+          callee Name `print` @803..808
+          arg positional @809..816
+            Name `stepped` @809..816

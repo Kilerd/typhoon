@@ -1,0 +1,12 @@
+# Only a struct declared with type parameters takes type arguments (DESIGN 3.9).
+# milestone: M3
+# error: `Stack` takes no type arguments; it is not generic
+
+struct Stack {
+    n: int
+}
+
+fn main() {
+    s: Stack<int> = Stack(n=0)
+    print(s.n)
+}

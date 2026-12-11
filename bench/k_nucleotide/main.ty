@@ -48,9 +48,11 @@ IC: int = 29573
 IM_F: float = 139968.0
 
 # fasta's random number generator: `next` is `random(1.0)`.
-class Lcg {
+struct Lcg {
     last: int
+}
 
+impl Lcg {
     fn next(self) -> float {
         self.last = (self.last * IA + IC) % IM
         return float(self.last) / IM_F

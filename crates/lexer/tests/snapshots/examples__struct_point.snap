@@ -1,0 +1,190 @@
+---
+source: crates/lexer/tests/examples.rs
+expression: dump_tokens(&tokens)
+---
+Struct @193..199
+Ident `Point` @200..205
+LBrace @206..207
+Newline @207..208
+Ident `x` @212..213
+Colon @213..214
+Ident `float` @215..220
+Newline @220..221
+Ident `y` @225..226
+Colon @226..227
+Ident `float` @228..233
+Newline @233..234
+RBrace @234..235
+Newline @235..236
+Impl @237..241
+Ident `Point` @242..247
+LBrace @248..249
+Newline @249..250
+Fn @322..324
+Ident `new` @325..328
+LParen @328..329
+Ident `x` @329..330
+Colon @330..331
+Ident `float` @332..337
+Comma @337..338
+Ident `y` @339..340
+Colon @340..341
+Ident `float` @342..347
+RParen @347..348
+Arrow @349..351
+Ident `Self` @352..356
+LBrace @357..358
+Newline @358..359
+Return @367..373
+Ident `Self` @374..378
+LParen @378..379
+Ident `x` @379..380
+Eq @380..381
+Ident `x` @381..382
+Comma @382..383
+Ident `y` @384..385
+Eq @385..386
+Ident `y` @386..387
+RParen @387..388
+Newline @388..389
+RBrace @393..394
+Newline @394..395
+Fn @400..402
+Ident `dist` @403..407
+LParen @407..408
+Ident `self` @408..412
+RParen @412..413
+Arrow @414..416
+Ident `float` @417..422
+LBrace @423..424
+Newline @424..425
+Return @433..439
+LParen @440..441
+Ident `self` @441..445
+Dot @445..446
+Ident `x` @446..447
+Star @448..449
+Ident `self` @450..454
+Dot @454..455
+Ident `x` @455..456
+Plus @457..458
+Ident `self` @459..463
+Dot @463..464
+Ident `y` @464..465
+Star @466..467
+Ident `self` @468..472
+Dot @472..473
+Ident `y` @473..474
+RParen @474..475
+StarStar @476..478
+Float 0.5 @479..482
+Newline @482..483
+RBrace @487..488
+Newline @488..489
+Fn @494..496
+Ident `scale` @497..502
+LParen @502..503
+Ident `self` @503..507
+Comma @507..508
+Ident `factor` @509..515
+Colon @515..516
+Ident `float` @517..522
+RParen @522..523
+LBrace @524..525
+Newline @525..526
+Ident `self` @534..538
+Dot @538..539
+Ident `x` @539..540
+Eq @541..542
+Ident `self` @543..547
+Dot @547..548
+Ident `x` @548..549
+Star @550..551
+Ident `factor` @552..558
+Newline @558..559
+Ident `self` @567..571
+Dot @571..572
+Ident `y` @572..573
+Eq @574..575
+Ident `self` @576..580
+Dot @580..581
+Ident `y` @581..582
+Star @583..584
+Ident `factor` @585..591
+Newline @591..592
+RBrace @596..597
+Newline @597..598
+RBrace @598..599
+Newline @599..600
+Fn @601..603
+Ident `main` @604..608
+LParen @608..609
+RParen @609..610
+LBrace @611..612
+Newline @612..613
+Ident `p` @617..618
+Eq @619..620
+Ident `Point` @621..626
+Dot @626..627
+Ident `new` @627..630
+LParen @630..631
+Float 3.0 @631..634
+Comma @634..635
+Float 4.0 @636..639
+RParen @639..640
+Newline @640..641
+Ident `print` @645..650
+LParen @650..651
+FString @651..673
+    Literal "Point(" @653..659
+    Expr "p.x" @660..663 full @659..664
+    Literal ", " @664..666
+    Expr "p.y" @667..670 full @666..671
+    Literal ")" @671..672
+RParen @673..674
+Newline @674..675
+Ident `print` @679..684
+LParen @684..685
+Ident `p` @685..686
+Dot @686..687
+Ident `dist` @687..691
+LParen @691..692
+RParen @692..693
+RParen @693..694
+Newline @694..695
+Ident `print` @699..704
+LParen @704..705
+FString @705..727
+    Literal "dist=" @707..712
+    Expr "p.dist()" @713..721 spec ".3f" @722..725 full @712..726
+RParen @727..728
+Newline @728..729
+Ident `p` @800..801
+Dot @801..802
+Ident `scale` @802..807
+LParen @807..808
+Float 2.0 @808..811
+RParen @811..812
+Newline @812..813
+Ident `print` @817..822
+LParen @822..823
+FString @823..845
+    Literal "Point(" @825..831
+    Expr "p.x" @832..835 full @831..836
+    Literal ", " @836..838
+    Expr "p.y" @839..842 full @838..843
+    Literal ")" @843..844
+RParen @845..846
+Newline @846..847
+Ident `print` @851..856
+LParen @856..857
+Ident `p` @857..858
+Dot @858..859
+Ident `dist` @859..863
+LParen @863..864
+RParen @864..865
+RParen @865..866
+Newline @866..867
+RBrace @867..868
+Newline @868..869
+Eof @869..869

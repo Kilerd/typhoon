@@ -11,7 +11,7 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::{Checker, a_type};
 use crate::hir;
 use crate::traits::Builtin;
-use crate::types::{ClassId, Type, TypeId};
+use crate::types::{StructId, Type, TypeId};
 
 /// The result of matching the arguments of a call against a signature.
 struct CallArgs {
@@ -46,6 +46,9 @@ impl Checker<'_> {
         // A container literal checked against `T | None` is checked against `T`
         // and widened by the caller.
         let literal_hint = expected.map(|ty| self.types.as_optional(ty).unwrap_or(ty));
+        if let Some(call) = self.check_struct_call(expr, expected) {
+            return call;
+        }
         match &expr.kind {
             ast::ExprKind::List(items) => {
                 return self.check_list_literal(items, literal_hint, span);
@@ -128,7 +131,8 @@ impl Checker<'_> {
                 self.check_slice(base, start.as_deref(), stop.as_deref(), span)
             }
             // Handled above, with the expected type.
-            ast::ExprKind::List(_)
+            ast::ExprKind::AssocCall(_)
+            | ast::ExprKind::List(_)
             | ast::ExprKind::Tuple(_)
             | ast::ExprKind::ListComp { .. }
             | ast::ExprKind::SetComp { .. }
@@ -218,6 +222,9 @@ impl Checker<'_> {
             );
             return self.error_expr(span);
         }
+        if let Some(error) = self.type_as_value(name) {
+            return error;
+        }
         self.error(
             Diagnostic::error(format!(
                 "cannot find value `{}` in this scope",
@@ -253,7 +260,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         // DESIGN §3.11: `-x` on a class instance calls `x.__neg__()`.
-        if matches!(self.types.get(value.ty), Type::Class(_)) {
+        if matches!(self.types.get(value.ty), Type::Struct(_)) {
             return self.class_unary(op, op_span, value, span);
         }
         // `-1` is a negated literal, not a negative literal (Python has no
@@ -334,7 +341,7 @@ impl Checker<'_> {
         let lhs = self.check_expr(lhs);
         // DESIGN §3.11: on a class instance the operator is its dunder, whose
         // parameter types the right operand is checked against.
-        if matches!(self.types.get(lhs.ty), Type::Class(_)) {
+        if matches!(self.types.get(lhs.ty), Type::Struct(_)) {
             return self.class_binary(op, op_span, lhs, rhs, span);
         }
         let rhs = self.check_expr_hint(rhs, Some(lhs.ty));
@@ -611,7 +618,7 @@ impl Checker<'_> {
         let lhs = self.check_expr(left);
         // DESIGN §3.11: on a class instance a comparison calls `__eq__` or
         // `__lt__`.
-        if matches!(self.types.get(lhs.ty), Type::Class(_)) {
+        if matches!(self.types.get(lhs.ty), Type::Struct(_)) {
             return self.class_compare(entry.op, op, entry.op_span, lhs, &entry.rhs, span);
         }
         let rhs = self.check_expr_hint(&entry.rhs, Some(lhs.ty));
@@ -620,7 +627,7 @@ impl Checker<'_> {
         }
         // `3 > p` is `p < 3`.
         if matches!(op, hir::CmpOp::Gt | hir::CmpOp::Le)
-            && matches!(self.types.get(rhs.ty), Type::Class(_))
+            && matches!(self.types.get(rhs.ty), Type::Struct(_))
         {
             return self.reversed_compare(entry.op, op, entry.op_span, lhs, rhs, span);
         }
@@ -687,8 +694,8 @@ impl Checker<'_> {
                         Diagnostic::error(format!("`{name}` values cannot be compared"))
                             .with_label(entry.op_span, "no `==` for this type")
                             .with_help(
-                                "a class element needs `__eq__(self, other: C) -> bool` \
-                                 (or to declare `Eq`), see DESIGN.md section 3.11",
+                                "a struct element needs `__eq__(self, other: S) -> bool` \
+                                 (derive or implement `Eq`), see DESIGN.md section 3.11",
                             ),
                     );
                     return self.error_expr(span);
@@ -721,17 +728,17 @@ impl Checker<'_> {
                 );
                 return self.error_expr(span);
             }
-            crate::types::Type::Class(_) | crate::types::Type::Optional(_) => {
+            crate::types::Type::Struct(_) | crate::types::Type::Optional(_) => {
                 let name = self.types.name(lhs.ty);
                 self.error(
                     Diagnostic::error(format!(
                         "`{name}` values cannot be compared with `{}`",
                         entry.op.as_str()
                     ))
-                    .with_label(entry.op_span, "no equality for class instances")
+                    .with_label(entry.op_span, "no equality for struct instances")
                     .with_help(
-                        "define `__eq__` on the class (or declare `Eq`), or use `is` to \
-                         compare identity",
+                        "derive or implement `Eq` for the struct, or use `is` to compare \
+                         identity",
                     )
                     .with_note("see DESIGN.md section 3.11"),
                 );
@@ -797,7 +804,7 @@ impl Checker<'_> {
             let value = self.unnarrowed(value);
             // A type parameter may stand for `int`: only `T | None` may be
             // absent (DESIGN §3.11).
-            if let Type::Class(class) = self.types.get(value.ty)
+            if let Type::Struct(class) = self.types.get(value.ty)
                 && self.is_opaque(class)
             {
                 let found = self.types.name(value.ty);
@@ -808,7 +815,10 @@ impl Checker<'_> {
                 );
                 return self.error_expr(span);
             }
-            if !matches!(self.types.get(value.ty), Type::Optional(_) | Type::Class(_)) {
+            if !matches!(
+                self.types.get(value.ty),
+                Type::Optional(_) | Type::Struct(_)
+            ) {
                 let found = self.types.name(value.ty);
                 self.error(
                     Diagnostic::error(format!("`{found}` can never be `None`"))
@@ -841,7 +851,7 @@ impl Checker<'_> {
                     Diagnostic::error(format!(
                         "`is` cannot compare values of the type parameter `{name}`"
                     ))
-                    .with_label(op_span, "`is` compares class references")
+                    .with_label(op_span, "`is` compares struct references")
                     .with_help(format!(
                         "`{name}` may stand for a value type such as `int`; compare with `==` \
                          and the bound `{name}: Eq`"
@@ -863,7 +873,7 @@ impl Checker<'_> {
                 let (l, r) = (self.types.name(lhs.ty), self.types.name(rhs.ty));
                 self.error(
                     Diagnostic::error(format!("`is` cannot compare `{l}` and `{r}`"))
-                        .with_label(op_span, "`is` compares class references")
+                        .with_label(op_span, "`is` compares struct references")
                         .with_help("use `==` to compare values")
                         .with_note("see DESIGN.md section 3.6"),
                 );
@@ -1167,10 +1177,10 @@ impl Checker<'_> {
         &mut self,
         obj: &hir::Expr,
         name: &ast::Ident,
-    ) -> Option<(ClassId, u32)> {
+    ) -> Option<(StructId, u32)> {
         match self.types.get(obj.ty) {
             Type::Error => None,
-            Type::Class(class) => match self.types.field_index(class, name.as_str()) {
+            Type::Struct(class) => match self.types.field_index(class, name.as_str()) {
                 Some(index) => Some((class, index)),
                 None => {
                     let class_name = self.types.class(class).name.clone();
@@ -1200,7 +1210,7 @@ impl Checker<'_> {
                 self.error(
                     Diagnostic::error(format!("`{found}` has no field `{}`", name.as_str()))
                         .with_label(name.span, format!("this is {}", a_type(&found)))
-                        .with_help("only class instances have fields"),
+                        .with_help("only struct instances have fields"),
                 );
                 None
             }
@@ -1208,7 +1218,7 @@ impl Checker<'_> {
     }
 
     /// `x`, `x and y`: the fields of a class, for a diagnostic.
-    fn field_list(&self, class: ClassId) -> String {
+    pub(crate) fn field_list(&self, class: StructId) -> String {
         let names: Vec<String> = self
             .types
             .class(class)
@@ -1353,130 +1363,9 @@ impl Checker<'_> {
         }
     }
 
-    // -- constructors and methods -------------------------------------------
+    // -- methods ------------------------------------------------------------
 
-    /// `C(field=value, …)`: the generated keyword constructor (DESIGN §3.8).
-    pub(crate) fn check_construct(
-        &mut self,
-        class: ClassId,
-        callee_span: Span,
-        args: &[ast::Arg],
-        span: Span,
-    ) -> hir::Expr {
-        let class_name = self.types.class(class).name.clone();
-        let fields: Vec<(String, TypeId)> = self
-            .types
-            .class(class)
-            .fields
-            .iter()
-            .map(|f| (f.name.clone(), f.ty))
-            .collect();
-        let defaults = self
-            .classes
-            .get(&class_name)
-            .map(|c| c.defaults.clone())
-            .unwrap_or_default();
-
-        let mut slots: Vec<Option<hir::Expr>> = (0..fields.len()).map(|_| None).collect();
-        let mut eval_order: Vec<u32> = Vec::with_capacity(args.len());
-        let mut ok = true;
-        for arg in args {
-            let Some(name) = &arg.name else {
-                self.check_expr(&arg.value);
-                self.error(
-                    Diagnostic::error(format!(
-                        "the constructor of `{class_name}` only takes keyword arguments"
-                    ))
-                    .with_label(arg.span, "name the field, e.g. `x=1`")
-                    .with_note("the generated constructor is keyword-only, see DESIGN.md 3.8"),
-                );
-                ok = false;
-                continue;
-            };
-            let Some(index) = fields.iter().position(|f| f.0 == name.name) else {
-                self.check_expr(&arg.value);
-                let known = self.field_list(class);
-                let mut diag =
-                    Diagnostic::error(format!("`{class_name}` has no field `{}`", name.as_str()))
-                        .with_label(name.span, "unknown field")
-                        .with_secondary(callee_span, format!("`{class_name}` constructed here"));
-                if !known.is_empty() {
-                    diag = diag.with_help(format!("`{class_name}` has {known}"));
-                }
-                self.error(diag);
-                ok = false;
-                continue;
-            };
-            if slots[index].is_some() {
-                self.check_expr(&arg.value);
-                self.error(
-                    Diagnostic::error(format!("field `{}` specified twice", name.as_str()))
-                        .with_label(name.span, "already supplied"),
-                );
-                ok = false;
-                continue;
-            }
-            let want = fields[index].1;
-            let value = self.check_expr_hint(&arg.value, Some(want));
-            if !self.assignable(want, value.ty) {
-                self.mismatch(value.span, want, value.ty);
-                ok = false;
-                continue;
-            }
-            slots[index] = Some(self.coerce(value, want));
-            eval_order.push(index as u32);
-        }
-
-        let mut missing = Vec::new();
-        for (index, slot) in slots.iter_mut().enumerate() {
-            if slot.is_some() {
-                continue;
-            }
-            match defaults.get(index).and_then(|d| d.clone()) {
-                Some(default) => {
-                    let expr = default.to_expr(callee_span);
-                    *slot = Some(self.coerce(expr, fields[index].1));
-                }
-                None => missing.push(fields[index].0.clone()),
-            }
-        }
-        if !missing.is_empty() && ok {
-            let list = missing
-                .iter()
-                .map(|m| format!("`{m}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            self.error(
-                Diagnostic::error(format!(
-                    "missing field{} {list} in the constructor of `{class_name}`",
-                    if missing.len() == 1 { "" } else { "s" }
-                ))
-                .with_label(span, "every field without a default must be supplied")
-                .with_help(
-                    "write `{class_name}(field=value, …)`".replace("{class_name}", &class_name),
-                ),
-            );
-            ok = false;
-        }
-        if !ok {
-            return self.error_expr(span);
-        }
-        let ty = self.types.class_ty(class);
-        hir::Expr {
-            kind: hir::ExprKind::New {
-                class,
-                fields: slots
-                    .into_iter()
-                    .map(|s| s.expect("filled above"))
-                    .collect(),
-                eval_order,
-            },
-            ty,
-            span,
-        }
-    }
-
-    /// `recv.name(args)`: a class method, or one of the builtin `list` / `str`
+    /// `recv.name(args)`: a struct method, or one of the builtin `list` / `str`
     /// methods of DESIGN §4.6.
     fn check_method_call(
         &mut self,
@@ -1488,7 +1377,7 @@ impl Checker<'_> {
         let recv = self.check_expr(base);
         // `(3).__lt__(4)` is `3 < 4` (DESIGN §3.11).
         if let Some(builtin) = crate::traits::Builtin::from_method(name.as_str())
-            && !matches!(self.types.get(recv.ty), Type::Class(_) | Type::Error)
+            && !matches!(self.types.get(recv.ty), Type::Struct(_) | Type::Error)
         {
             return self.builtin_dunder_call(builtin, recv, name, args, span);
         }
@@ -1499,7 +1388,7 @@ impl Checker<'_> {
                 }
                 self.error_expr(span)
             }
-            Type::Class(class) => match self
+            Type::Struct(class) => match self
                 .methods
                 .get(&(class, name.name.clone()))
                 .copied()
@@ -1511,6 +1400,9 @@ impl Checker<'_> {
                 Some(_) if self.is_opaque(class) && args.iter().any(|a| a.name.is_some()) => {
                     self.keyword_through_bound(class, name, args);
                     self.error_expr(span)
+                }
+                Some(func) if !self.sigs[func.index()].has_receiver => {
+                    self.assoc_on_instance(class, name, args, span)
                 }
                 Some(func) => self.check_user_call(func, name.span, args, span, Some(recv)),
                 // It exists but could not be instantiated; that was reported.
@@ -1567,7 +1459,7 @@ impl Checker<'_> {
                     Diagnostic::error(format!("`{found}` has no method `{}`", name.as_str()))
                         .with_label(name.span, format!("`{found}` has no methods"))
                         .with_help(
-                            "only `list`, `str` and class instances have methods, \
+                            "only `list`, `str` and struct instances have methods, \
                              plus `dict` and `set`",
                         ),
                 );
@@ -1814,7 +1706,7 @@ impl Checker<'_> {
     /// A call to a user function, or — when `receiver` is `Some` — to a method,
     /// whose `self` parameter is filled in from the receiver and evaluated
     /// first (DESIGN §3.8).
-    fn check_user_call(
+    pub(crate) fn check_user_call(
         &mut self,
         func: hir::FuncId,
         callee_span: Span,
@@ -2125,7 +2017,7 @@ impl Checker<'_> {
                                 "`{builtin}` cannot be applied to values of type `{found}`"
                             ))
                             .with_label(span, "expected an `Ord` type such as `int` or `float`")
-                            .with_help("a class needs `__lt__` and `__eq__` (or to declare `Ord`)"),
+                            .with_help("a struct needs `__lt__` and `__eq__` (`@derive(Eq, Ord)`)"),
                         );
                         return self.error_expr(span);
                     }
@@ -2251,7 +2143,7 @@ impl Checker<'_> {
                                 .with_label(value.span, format!("this is {}", a_type(&found)))
                                 .with_help("`str` takes any value `print` can render")
                                 .with_note(
-                                    "a class needs `__repr__` (or to declare `Repr`), \
+                                    "a struct needs `__repr__` (derive or implement `Repr`), \
                                      also inside a container, see DESIGN.md section 3.11",
                                 ),
                         );
@@ -2282,7 +2174,7 @@ impl Checker<'_> {
         self.error(
             Diagnostic::error(format!("cannot print {}", a_type(&found)))
                 .with_label(value.span, format!("this is {}", a_type(&found)))
-                .with_help("define `__repr__` on the class (or declare `Repr`)")
+                .with_help("derive or implement `Repr` for the struct")
                 .with_note("see DESIGN.md section 3.8"),
         );
     }
@@ -2348,7 +2240,7 @@ impl Checker<'_> {
                                 .with_label(value.span, format!("this is {}", a_type(&found)))
                                 .with_help(
                                     "an f-string hole takes any value `print` can render; \
-                                     a class needs `__repr__` (or to declare `Repr`), \
+                                     a struct needs `__repr__` (derive or implement `Repr`), \
                                      also inside a container",
                                 )
                                 .with_note("see DESIGN.md sections 3.7 and 3.11"),

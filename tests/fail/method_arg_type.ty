@@ -3,9 +3,11 @@
 # milestone: M2
 # error: mismatched types: expected `float`, found `int`
 
-class Point {
+struct Point {
     x: float
+}
 
+impl Point {
     fn shift(self, dx: float) {
         self.x = self.x + dx
     }

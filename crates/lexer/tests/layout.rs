@@ -213,7 +213,7 @@ fn tabs_are_accepted_as_ordinary_whitespace_everywhere() {
 
 #[test]
 fn a_line_of_only_invalid_characters_emits_no_newline() {
-    let (tokens, diags) = lex("x\n@\ny\n");
+    let (tokens, diags) = lex("x\n$\ny\n");
     assert_eq!(diags.len(), 1);
     let kinds: Vec<_> = tokens.into_iter().map(|t| t.kind).collect();
     assert_eq!(

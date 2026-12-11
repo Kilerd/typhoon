@@ -38,7 +38,7 @@ the allocator and the GC: the arithmetic is one `is None` test and one add per n
   node here escapes into a tree, so Go cannot stack-allocate them either; what Go has
   and typhoon does not is a per-P bump allocator and a precise concurrent collector,
   against Boehm's general-purpose allocator and conservative stop-the-world mark-sweep.
-- `Node.left` / `Node.right` are `Node | None` — a nullable class reference narrowed by
+- `Node.left` / `Node.right` are `Node | None` — a nullable struct reference narrowed by
   `is None`, matching Go's `*Node` and `nil`. `item_check` returns early on a nil child
   instead of testing both, exactly as the Go version does, so the two do the same number
   of loads and branches per node.

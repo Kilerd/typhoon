@@ -1,9 +1,11 @@
-//! Top-level declarations: `fn`, `class`, `trait` and constants (DESIGN 3.2, 3.3, 3.8, 3.11).
+//! Top-level declarations: `fn`, `struct`, `impl`, `trait` and constants
+//! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001).
 
 use typhoon_ast::{
-    Block, ClassDecl, ConstDecl, Field, FnDecl, Ident, Item, Param, TraitDecl, TraitMethod,
+    Block, ConstDecl, Field, FnDecl, Ident, ImplDecl, Item, Param, StructDecl, TraitDecl,
+    TraitMethod, TypeExpr, TypeExprKind,
 };
-use typhoon_diag::Diagnostic;
+use typhoon_diag::{Diagnostic, Span};
 use typhoon_lexer::TokenKind;
 
 use crate::parser::Parser;
@@ -13,8 +15,10 @@ impl Parser<'_> {
     pub(crate) fn parse_item(&mut self) -> Option<Item> {
         match self.kind() {
             TokenKind::Fn => self.parse_fn_decl(true).map(Item::Fn),
-            TokenKind::Class => self.parse_class_decl().map(Item::Class),
+            TokenKind::Struct => self.parse_struct_decl(Vec::new(), None).map(Item::Struct),
+            TokenKind::Impl => self.parse_impl_decl().map(Item::Impl),
             TokenKind::Trait => self.parse_trait_decl().map(Item::Trait),
+            TokenKind::At => self.parse_attributed_item(),
             TokenKind::Ident(name) if name == "def" => {
                 let span = self.span();
                 self.report(
@@ -22,6 +26,15 @@ impl Parser<'_> {
                         .with_label(span, "`def` is not a typhoon keyword")
                         .with_help("use `fn` to declare a function"),
                 );
+                self.bump();
+                self.sync_to_item();
+                None
+            }
+            // `class Name ...`; a lone `class` stays an ordinary name.
+            TokenKind::Ident(name)
+                if name == "class" && matches!(self.kind_at(1), TokenKind::Ident(_)) =>
+            {
+                self.report_retired_class();
                 self.bump();
                 self.sync_to_item();
                 None
@@ -58,7 +71,8 @@ impl Parser<'_> {
                     Diagnostic::error("top-level statements are not allowed")
                         .with_label(
                             span,
-                            "only `fn`, `class`, `trait` and constant declarations may appear here",
+                            "only `fn`, `struct`, `impl`, `trait` and constant declarations \
+                             may appear here",
                         )
                         .with_help("put code in `fn main() {}`"),
                 );
@@ -191,87 +205,208 @@ impl Parser<'_> {
         })
     }
 
-    /// `class Name<T>(Traits) { ... }` plus its body of fields and methods.
-    pub(crate) fn parse_class_decl(&mut self) -> Option<ClassDecl> {
+    /// The `@derive(...)` line(s) above an item, then the item. Only a
+    /// `struct` takes the attribute (RFC-0001).
+    fn parse_attributed_item(&mut self) -> Option<Item> {
         let start = self.span();
-        self.bump(); // `class`
-        let Some(name) = self.expect_ident("a class name") else {
+        let mut derives: Vec<Ident> = Vec::new();
+        let mut first: Option<Span> = None;
+        while self.at(&TokenKind::At) {
+            let attr_start = self.span();
+            if let Some(list) = self.parse_derive_attr() {
+                let attr = attr_start.merge(self.prev_span());
+                match first {
+                    Some(first) => self.report(
+                        Diagnostic::error("only one `@derive(...)` may precede a struct")
+                            .with_label(attr, "second `@derive` attribute")
+                            .with_secondary(first, "first `@derive` attribute")
+                            .with_help("list every trait in a single `@derive(...)`"),
+                    ),
+                    None => first = Some(attr),
+                }
+                derives.extend(list);
+            }
+            self.skip_newlines();
+        }
+        if self.at(&TokenKind::Struct) {
+            return self
+                .parse_struct_decl(derives, Some(start))
+                .map(Item::Struct);
+        }
+        if let Some(first) = first {
+            let span = self.error_span();
+            let found = self.kind().describe();
+            self.report(
+                Diagnostic::error(format!(
+                    "`@derive(...)` can only be applied to a `struct`, found {found}"
+                ))
+                .with_label(span, "expected `struct` here")
+                .with_secondary(first, "attribute written here"),
+            );
+        }
+        if self.at_eof() {
+            return None;
+        }
+        self.parse_item()
+    }
+
+    /// `@derive(A, B)` through the end of its line. Returns the listed trait
+    /// names, or `None` once an unknown or malformed attribute was reported.
+    fn parse_derive_attr(&mut self) -> Option<Vec<Ident>> {
+        let at = self.span();
+        self.bump(); // `@`
+        let TokenKind::Ident(name) = self.kind().clone() else {
+            self.expected("an attribute name after `@`");
+            self.sync_to_newline();
+            return None;
+        };
+        let attr = at.merge(self.span());
+        if name != "derive" {
+            self.report(
+                Diagnostic::error(format!("unknown attribute `@{name}`"))
+                    .with_label(attr, "not a typhoon attribute")
+                    .with_help(
+                        "the only attribute is `@derive(...)`, on the line above a `struct`",
+                    ),
+            );
+            self.sync_to_newline();
+            return None;
+        }
+        self.bump(); // `derive`
+        if !self.at(&TokenKind::LParen) {
+            self.expected("`(` after `@derive`");
+            self.sync_to_newline();
+            return None;
+        }
+        let list = self.parse_paren_ident_list("a trait name");
+        if list.is_empty() {
+            self.report(
+                Diagnostic::error("`@derive()` lists no traits")
+                    .with_label(at.merge(self.prev_span()), "nothing to derive")
+                    .with_help("name the traits to derive, e.g. `@derive(Eq, Repr)`, or remove it"),
+            );
+        }
+        match self.kind() {
+            TokenKind::Newline => {}
+            // `@derive(Eq) struct P {}`: report, then parse the struct anyway.
+            TokenKind::Struct => {
+                let span = self.span();
+                self.report(
+                    Diagnostic::error("`@derive(...)` must be on a line of its own")
+                        .with_label(span, "start a new line before `struct`"),
+                );
+            }
+            _ => {
+                self.expected("end of line after `@derive(...)`");
+                self.sync_to_newline();
+            }
+        }
+        Some(list)
+    }
+
+    /// `struct Name<T> { fields }` (RFC-0001), with the traits of the
+    /// `@derive(...)` line above it, which starts at `attr_start`.
+    pub(crate) fn parse_struct_decl(
+        &mut self,
+        derives: Vec<Ident>,
+        attr_start: Option<Span>,
+    ) -> Option<StructDecl> {
+        let start = attr_start.unwrap_or_else(|| self.span());
+        self.bump(); // `struct`
+        let Some(name) = self.expect_ident("a struct name") else {
             self.sync_to_item();
             return None;
         };
         let generics = self.parse_generic_params();
-        // `class C(T1, T2) {` lists the traits `C` implements (DESIGN 3.11).
-        // Whether a name is a trait or a class (inheritance, which typhoon
-        // does not have) is for sema to say.
-        let traits = if self.at(&TokenKind::LParen) {
-            self.parse_trait_list()
-        } else {
-            Vec::new()
-        };
-        if !self.expect_lbrace("the class header", true) {
-            return Some(ClassDecl {
+        if self.at(&TokenKind::LParen) {
+            // The old `class C(T1, T2):` trait list.
+            let list_start = self.span();
+            self.parse_paren_ident_list("a trait name");
+            self.report(
+                Diagnostic::error("a `struct` header does not take a trait or base-class list")
+                    .with_label(list_start.merge(self.prev_span()), "remove this list")
+                    .with_help(format!(
+                        "use `@derive(...)` for derivable traits or `impl Trait for {} {{ ... }}` \
+                         for trait implementations",
+                        name.as_str()
+                    )),
+            );
+        }
+        if !self.expect_lbrace("the struct header", true) {
+            return Some(StructDecl {
+                derives,
                 name,
                 generics,
-                traits,
                 fields: Vec::new(),
-                methods: Vec::new(),
                 span: start.merge(self.prev_span()),
             });
         }
-
         let mut fields = Vec::new();
-        let mut methods = Vec::new();
-        let end = {
-            let mut p = self.enter_block_delim();
-            loop {
-                p.skip_newlines();
-                if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
-                    break;
-                }
-                let before = p.pos();
-                match p.kind() {
-                    TokenKind::Fn => {
-                        if let Some(method) = p.parse_fn_decl(false) {
-                            methods.push(method);
-                        }
-                    }
-                    TokenKind::Pass => {
-                        p.report_retired_pass();
-                        p.bump();
-                        p.expect_stmt_end("`pass`");
-                    }
-                    TokenKind::Ident(_) if matches!(p.kind_at(1), TokenKind::Colon) => {
-                        p.parse_field_group(&mut fields);
-                    }
-                    _ => {
-                        let span = p.span();
-                        p.report(
-                            Diagnostic::error("expected a field or method declaration")
-                                .with_label(span, "not a field (`name: T`) or a method (`fn ...`)")
-                                .with_help("a class body contains only fields and methods"),
-                        );
-                        p.recover_from_stray_header();
-                    }
-                }
-                if p.pos() == before {
-                    p.bump();
-                }
-            }
-            p.expect(&TokenKind::RBrace, "`}` to close the class body");
-            p.prev_span()
-        };
-        self.expect_stmt_end("the class body");
-        Some(ClassDecl {
+        let end = self.parse_struct_body(&name, &mut fields);
+        self.expect_stmt_end("the struct body");
+        Some(StructDecl {
+            derives,
             name,
             generics,
-            traits,
             fields,
-            methods,
             span: start.merge(end),
         })
     }
 
-    /// Parses one or more comma-separated field declarations inside a class
+    /// The `{ ... }` of `struct name`, after its `{`: the fields go into
+    /// `fields`. Returns the span of the closing `}`.
+    fn parse_struct_body(&mut self, name: &Ident, fields: &mut Vec<Field>) -> Span {
+        let mut p = self.enter_block_delim();
+        loop {
+            p.skip_newlines();
+            if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
+                break;
+            }
+            let before = p.pos();
+            match p.kind() {
+                TokenKind::Fn => p.reject_method_in_struct(name),
+                TokenKind::Pass => {
+                    p.report_retired_pass();
+                    p.bump();
+                    p.expect_stmt_end("`pass`");
+                }
+                TokenKind::Ident(_) if matches!(p.kind_at(1), TokenKind::Colon) => {
+                    p.parse_field_group(fields);
+                }
+                _ => {
+                    let span = p.span();
+                    p.report(
+                        Diagnostic::error("expected a field declaration")
+                            .with_label(span, "not a field (`name: T`)")
+                            .with_help("a struct body contains only fields"),
+                    );
+                    p.recover_from_stray_header();
+                }
+            }
+            if p.pos() == before {
+                p.bump();
+            }
+        }
+        p.expect(&TokenKind::RBrace, "`}` to close the struct body");
+        p.prev_span()
+    }
+
+    /// Reports a `fn` inside a struct body and skips it (RFC-0001: methods
+    /// live in `impl` blocks).
+    fn reject_method_in_struct(&mut self, name: &Ident) {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("methods cannot be declared inside a `struct` body")
+                .with_label(span, "a `fn` inside a struct body")
+                .with_help(format!(
+                    "move methods into an `impl {} {{ ... }}` block",
+                    name.as_str()
+                )),
+        );
+        self.recover_from_stray_header();
+    }
+
+    /// Parses one or more comma-separated field declarations inside a struct
     /// body: `field_decl (',' NEWLINE* field_decl)* ','?`.
     fn parse_field_group(&mut self, fields: &mut Vec<Field>) {
         loop {
@@ -289,11 +424,11 @@ impl Parser<'_> {
                     }
                     break;
                 }
-                if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
-                    break;
-                }
-                if self.at(&TokenKind::Fn) {
-                    self.expected("a field declaration or end of line after `,`");
+                // A `fn` after the comma is explained by the body loop.
+                if matches!(
+                    self.kind(),
+                    TokenKind::RBrace | TokenKind::Eof | TokenKind::Fn
+                ) {
                     break;
                 }
                 if self.pos() == before {
@@ -306,9 +441,9 @@ impl Parser<'_> {
         }
     }
 
-    /// `(T1, T2)` after a class name: the traits the class implements.
-    fn parse_trait_list(&mut self) -> Vec<Ident> {
-        let mut traits = Vec::new();
+    /// `(A, B)`: a parenthesized list of names, as in `@derive(Eq, Hash)`.
+    fn parse_paren_ident_list(&mut self, what: &str) -> Vec<Ident> {
+        let mut names = Vec::new();
         self.bump(); // `(`
         let closed = {
             let mut p = self.enter_expr_delim();
@@ -320,8 +455,8 @@ impl Parser<'_> {
                     break;
                 }
                 let before = p.pos();
-                if let Some(name) = p.expect_ident("a trait name") {
-                    traits.push(name);
+                if let Some(name) = p.expect_ident(what) {
+                    names.push(name);
                 } else if p.pos() == before {
                     p.bump();
                 }
@@ -329,10 +464,10 @@ impl Parser<'_> {
                     break;
                 }
             }
-            p.expect(&TokenKind::RParen, "`)` after the trait list")
+            p.expect(&TokenKind::RParen, "`)`")
         };
         if !closed {
-            // Skip the rest of a malformed list so the header still parses.
+            // Skip the rest of a malformed list so the line still parses.
             while !matches!(
                 self.kind(),
                 TokenKind::LBrace | TokenKind::RBrace | TokenKind::Newline | TokenKind::Eof
@@ -340,7 +475,134 @@ impl Parser<'_> {
                 self.bump();
             }
         }
-        traits
+        names
+    }
+
+    /// `impl<T> Name<T> { ... }` or `impl<T> Trait for Name<T> { ... }`
+    /// (RFC-0001). Traits take no type parameters, so a trait impl is told
+    /// apart by `Ident for` right after the generic parameters.
+    pub(crate) fn parse_impl_decl(&mut self) -> Option<ImplDecl> {
+        let start = self.span();
+        self.bump(); // `impl`
+        let generics = self.parse_generic_params();
+        let Some((trait_name, target_name, target_args)) = self.parse_impl_header() else {
+            self.sync_to_item();
+            return None;
+        };
+        let header = if trait_name.is_some() {
+            "the `impl ... for` header"
+        } else {
+            "the `impl` header"
+        };
+        let mut decl = ImplDecl {
+            generics,
+            trait_name,
+            target_name,
+            target_args,
+            methods: Vec::new(),
+            span: start,
+        };
+        if !self.expect_lbrace(header, true) {
+            decl.span = start.merge(self.prev_span());
+            return Some(decl);
+        }
+        let end = self.parse_impl_body(&mut decl);
+        self.expect_stmt_end("the impl block");
+        decl.span = start.merge(end);
+        Some(decl)
+    }
+
+    /// The rest of an `impl` header after its generic parameters,
+    /// `[Trait for] Name<args>`: the trait, the target and its arguments.
+    fn parse_impl_header(&mut self) -> Option<(Option<Ident>, Ident, Vec<TypeExpr>)> {
+        let mut trait_name = None;
+        if matches!(self.kind(), TokenKind::Ident(_)) && matches!(self.kind_at(1), TokenKind::For) {
+            trait_name = self.expect_ident("a trait name");
+            self.bump(); // `for`
+        }
+        let (name, args) = self.parse_impl_target()?;
+        if !self.at(&TokenKind::For) {
+            return Some((trait_name, name, args));
+        }
+        // `impl<T> Into<T> for Foo`: a trait with type arguments.
+        let end = args.last().map_or(name.span, |a| a.span);
+        self.report(
+            Diagnostic::error("generic traits are not supported")
+                .with_label(name.span.merge(end), "a trait takes no type parameters")
+                .with_note("see DESIGN.md section 3.11"),
+        );
+        self.bump(); // `for`
+        let (target_name, target_args) = self.parse_impl_target()?;
+        Some((Some(name), target_name, target_args))
+    }
+
+    /// The `{ ... }` of an `impl` block, after its `{`: the methods go into
+    /// `decl`. Returns the span of the closing `}`.
+    fn parse_impl_body(&mut self, decl: &mut ImplDecl) -> Span {
+        let mut p = self.enter_block_delim();
+        loop {
+            p.skip_newlines();
+            if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
+                break;
+            }
+            let before = p.pos();
+            match p.kind() {
+                TokenKind::Fn => {
+                    if let Some(method) = p.parse_fn_decl(false) {
+                        decl.methods.push(method);
+                    }
+                }
+                TokenKind::Pass => {
+                    p.report_retired_pass();
+                    p.bump();
+                    p.expect_stmt_end("`pass`");
+                }
+                TokenKind::Ident(_) if matches!(p.kind_at(1), TokenKind::Colon) => {
+                    let span = p.span();
+                    p.report(
+                        Diagnostic::error("fields cannot be declared in an `impl` block")
+                            .with_label(span, "a field declaration")
+                            .with_help(format!(
+                                "declare fields in `struct {} {{ ... }}`",
+                                decl.target_name.as_str()
+                            )),
+                    );
+                    p.recover_from_stray_header();
+                }
+                _ => {
+                    let span = p.span();
+                    p.report(
+                        Diagnostic::error("expected a method declaration")
+                            .with_label(span, "an `impl` block contains only `fn` declarations"),
+                    );
+                    p.recover_from_stray_header();
+                }
+            }
+            if p.pos() == before {
+                p.bump();
+            }
+        }
+        p.expect(&TokenKind::RBrace, "`}` to close the impl block");
+        p.prev_span()
+    }
+
+    /// `Name` or `Name<A, B>`: the target of an `impl`, or the trait of a
+    /// `impl Trait<..> for` that sema never sees.
+    fn parse_impl_target(&mut self) -> Option<(Ident, Vec<TypeExpr>)> {
+        let ty = self.parse_type();
+        match ty.kind {
+            TypeExprKind::Named { name, args } => Some((name, args)),
+            // `parse_type` already reported a missing type.
+            TypeExprKind::Error => None,
+            _ => {
+                self.report(
+                    Diagnostic::error("expected a struct name")
+                        .with_label(ty.span, "an `impl` block is for a struct")
+                        .with_help("write `impl Name { ... }` or `impl Trait for Name { ... }`"),
+                );
+                None
+            }
+        }
     }
 
     /// `trait Name { ... }` plus its body of method signatures (DESIGN 3.11).
@@ -394,7 +656,7 @@ impl Parser<'_> {
                         p.report(
                             Diagnostic::error("expected a method declaration")
                                 .with_label(span, "a trait contains only `fn` signatures")
-                                .with_help("traits have no fields; declare them on the classes"),
+                                .with_help("traits have no fields; declare them on the structs"),
                         );
                         p.recover_from_stray_header();
                     }

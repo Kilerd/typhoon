@@ -355,57 +355,13 @@ fn main() {
 
 differential!(
     tuples_as_parameters_fields_and_elements,
-    "\
-class Pair {
-    p: tuple<int, bool>
-    n: int
-}
-
-fn add(p: tuple<int, int>, q: tuple<int, int>) -> tuple<int, int> {
-    a, b = p
-    c, d = q
-    return (a + c, b + d)
-}
-
-fn label(t: tuple<tuple<int, bool>, str>) -> str {
-    inner, name = t
-    v, flag = inner
-    return f\"{name}:{v}:{flag}\"
-}
-
-fn main() {
-    print(add((1, 2), (3, 4)))
-    print(label(((7, True), \"x\")))
-    box = Pair(p=(1, False), n=9)
-    print(box.p, box.n)
-    box.p = (2, True)
-    print(box.p, box.p == (2, True))
-    grid = [(1, (2, 3)), (4, (5, 6))]
-    print(grid, grid[1], grid[0] == (1, (2, 3)))
-}
-",
+    "struct Pair {\n    p: tuple<int, bool>\n    n: int\n}\n\nfn add(p: tuple<int, int>, q: tuple<int, int>) -> tuple<int, int> {\n    a, b = p\n    c, d = q\n    return (a + c, b + d)\n}\n\nfn label(t: tuple<tuple<int, bool>, str>) -> str {\n    inner, name = t\n    v, flag = inner\n    return f\"{name}:{v}:{flag}\"\n}\n\nfn main() {\n    print(add((1, 2), (3, 4)))\n    print(label(((7, True), \"x\")))\n    box = Pair(p=(1, False), n=9)\n    print(box.p, box.n)\n    box.p = (2, True)\n    print(box.p, box.p == (2, True))\n    grid = [(1, (2, 3)), (4, (5, 6))]\n    print(grid, grid[1], grid[0] == (1, (2, 3)))\n}\n",
     "(4, 6)\nx:7:True\n(1, False) 9\n(2, True) True\n[(1, (2, 3)), (4, (5, 6))] (4, (5, 6)) True\n"
 );
 
 differential!(
     bools_are_one_byte_in_containers,
-    "\
-class Flags {
-    a: bool
-    n: int
-    b: bool
-}
-
-fn main() {
-    flags = [True, False, True]
-    print(flags, flags[0] and flags[2], flags[1] or flags[0])
-    f = Flags(a=True, n=-1, b=False)
-    print(f.a, f.n, f.b)
-    f.b = True
-    print(f.a and f.b, (True, False, True))
-    print(True in flags, False in flags)
-}
-",
+    "struct Flags {\n    a: bool\n    n: int\n    b: bool\n}\n\nfn main() {\n    flags = [True, False, True]\n    print(flags, flags[0] and flags[2], flags[1] or flags[0])\n    f = Flags(a=True, n=-1, b=False)\n    print(f.a, f.n, f.b)\n    f.b = True\n    print(f.a and f.b, (True, False, True))\n    print(True in flags, False in flags)\n}\n",
     "[True, False, True] True True\nTrue -1 False\nTrue (True, False, True)\nTrue True\n"
 );
 
@@ -431,56 +387,13 @@ fn main() {
 
 differential!(
     class_identity_and_aliasing,
-    "\
-class Node {
-    value: int
-    tag: str = \"n\"
-}
-
-fn main() {
-    a = Node(value=1)
-    b = a
-    c = Node(value=1)
-    b.value = 2
-    print(a.value, b.value, c.value)
-    print(a is b, a is not c, a is c)
-    print(a.tag, c.tag)
-}
-",
+    "struct Node {\n    value: int\n    tag: str = \"n\"\n}\n\nfn main() {\n    a = Node(value=1)\n    b = a\n    c = Node(value=1)\n    b.value = 2\n    print(a.value, b.value, c.value)\n    print(a is b, a is not c, a is c)\n    print(a.tag, c.tag)\n}\n",
     "2 2 1\nTrue True False\nn n\n"
 );
 
 differential!(
     an_optional_class_reference_is_a_null_pointer,
-    "\
-class Node {
-    value: int
-}
-
-fn pick(flag: bool) -> Node | None {
-    if flag {
-        return Node(value=7)
-    }
-    return None
-}
-
-fn describe(n: Node | None) -> str {
-    if n is None {
-        return \"none\"
-    }
-    return \"some\"
-}
-
-fn main() {
-    a = pick(True)
-    b = pick(False)
-    print(describe(a), describe(b))
-    print(a is None, b is None, a is not None)
-    if a is not None {
-        print(a.value)
-    }
-}
-",
+    "struct Node {\n    value: int\n}\n\nfn pick(flag: bool) -> Node | None {\n    if flag {\n        return Node(value=7)\n    }\n    return None\n}\n\nfn describe(n: Node | None) -> str {\n    if n is None {\n        return \"none\"\n    }\n    return \"some\"\n}\n\nfn main() {\n    a = pick(True)\n    b = pick(False)\n    print(describe(a), describe(b))\n    print(a is None, b is None, a is not None)\n    if a is not None {\n        print(a.value)\n    }\n}\n",
     "some none\nFalse True True\n7\n"
 );
 
