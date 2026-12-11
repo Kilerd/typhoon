@@ -2,7 +2,7 @@
 
 The Benchmarks Game 5-body integrator (sun + Jupiter, Saturn, Uranus, Neptune) with
 the standard constants and initial values, momentum offset first, total energy printed
-with 9 decimals before and after the integration. M1 has no lists and no classes, so
+with 9 decimals before and after the integration. M1 has no lists and no structs, so
 the system lives in 35 scalar locals and the 10 pairwise interactions are unrolled by
 hand; the Go version is written the same way so the comparison is fair.
 

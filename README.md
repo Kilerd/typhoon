@@ -57,7 +57,7 @@ tracked by milestone; each one has a measurable exit criterion
 |---|---|---|---|
 | **M0** Reset | Workspace skeleton, toolchain, runtime + Boehm GC linkage, golden test harness | `hello.ty` compiles and runs in CI | **Done** |
 | **M1** Numeric core | lexer/parser, `fn`, `int`/`float`/`bool`, operators, `if`/`while`/`for range`, recursion, `print`, type checking | fib / nbody / mandelbrot / spectral-norm ≤ 1.0x Go | **Done** — `fib` 0.82x, `nbody` 0.68x, `mandelbrot` 0.99x and `spectral-norm` 0.81x all meet the target. `loops` sits at 1.04x and is accepted as an LLVM-vs-`gc` codegen gap rather than a defect: `clang -O2` on the identical C loop is no faster than the emitted IR |
-| **M2** Data | `class`, `str`, `list<T>`, `tuple`, `for-in`, Boehm GC in anger | binary-trees ≤ 2.0x, fannkuch ≤ 1.0x | **Done** — `binary_trees` 1.06x (target ≤ 2.0x) and `fannkuch` 0.99x. Includes an early slice of M3's `T \| None`: a class reference may be written `C \| None` and is narrowed by `is None` |
+| **M2** Data | `struct` / `impl` (`class` before RFC-0001), `str`, `list<T>`, `tuple`, `for-in`, Boehm GC in anger | binary-trees ≤ 2.0x, fannkuch ≤ 1.0x | **Done** — `binary_trees` 1.06x (target ≤ 2.0x) and `fannkuch` 0.99x. Includes an early slice of M3's `T \| None`: a struct reference may be written `C \| None` and is narrowed by `is None` |
 | **M3** Generics & inference | Monomorphised generics, `dict`/`set`, comprehensions, `T \| None`, comparison chains, nominal traits and operator overloading | k-nucleotide ≤ 1.5x | **Done** — `k_nucleotide` 0.91x–1.07x across runs, with output byte-identical to Go's |
 | M4 Errors & modules | `try`/`except`/`raise`, `import`, C FFI | fasta / k-nucleotide ≤ 1.0x | Not started |
 | M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter | binary-trees ≤ 1.0x | Not started |
@@ -70,10 +70,12 @@ of M1's numeric core — `int`, `float`, `bool`, functions with default and
 keyword arguments, top-level constants, `if`/`while`/`for range`, recursion,
 f-strings — M2 adds:
 
-* **`class`** with annotated fields, constant field defaults, a generated
-  keyword-only constructor, methods taking `self`, field read and write, and
-  reference semantics (`p is q`); plus `C | None` for a nullable class
-  reference, narrowed by `is None` inside an `if`.
+* **`struct`** with annotated fields, constant field defaults, a generated
+  keyword-only constructor, field read and write, and reference semantics
+  (`p is q`); behavior lives in `impl` blocks: methods taking `self` and
+  associated functions called on the type (`Point.origin()`, `Self(...)`).
+  Plus `C | None` for a nullable struct reference, narrowed by `is None`
+  inside an `if`.
 * **`list<T>`**: literals, Python-style negative indexing with a bounds check,
   `append` / `pop` / `insert` / `clear`, `+`, `==`, `in`, `len`, `for x in xs`,
   nesting, and a Python-style repr from `print`.
@@ -86,16 +88,17 @@ f-strings — M2 adds:
 
 M3 adds:
 
-* **Generics** with `<>` type parameters on functions and classes
-  (`fn max<T>`, `class Stack<T>`), monomorphised, with type arguments inferred
-  from the arguments or the expected type, or written explicitly (`max<float>(…)`).
-* **Nominal traits** (`trait Shape {}`, `class Circle(Shape) {}`) with default
-  methods, `Self`, and bounds (`fn f<T: Eq + Hash>`); bounded generics are
-  checked once at their definition. Everything is statically dispatched.
+* **Generics** with `<>` type parameters on functions and structs
+  (`fn max<T>`, `struct Stack<T>` with `impl<T> Stack<T>`), monomorphised, with
+  type arguments inferred from the arguments or the expected type, or written
+  explicitly (`max<float>(…)`, `Stack<int>.empty()`).
+* **Nominal traits** (`trait Shape {}`, `impl Shape for Circle {}`) with
+  default methods, `Self`, and bounds (`fn f<T: Eq + Hash>`); bounded generics
+  are checked once at their definition. Everything is statically dispatched.
 * **Operator overloading** through dunder methods (`__add__`, `__lt__`,
-  `__eq__`, …), and `Eq` / `Ord` / `Hash` / `Repr` derived field by field when a
-  class declares them without writing them, which enables `print(obj)`,
-  `obj == obj`, `sorted`, and class keys in `dict` / `set`.
+  `__eq__`, …), and `@derive(Eq, Ord, Hash, Repr)` to derive those traits
+  field by field, which enables `print(obj)`, `obj == obj`, `sorted`, and
+  struct keys in `dict` / `set`.
 * **`dict<K, V>` and `set<T>`**: insertion-ordered hash tables with literals,
   indexing, `in`, `get` / `pop` / `keys` / `values` / `items`, `add` /
   `remove` / `discard`, iteration, and a Python-style repr.

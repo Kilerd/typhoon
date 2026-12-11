@@ -51,7 +51,7 @@ programs import nothing outside `fmt` and `math` (plus `sort` and `strings` in
 | `loops` | integer loop codegen, `%` by a constant, wrapping i64 accumulator | `N = M = 60000` | `9256937139` | <= 1.0x Go (M1) |
 | `mandelbrot` | scalar float loops with an early exit | `W = H = 9000`, `MAX_ITER = 50` | `21467454` | <= 1.0x Go (M1) |
 | `nbody` | float arithmetic, `** 0.5`, long straight-line loop body | `N = 50000000`, `dt = 0.01` | `-0.169075164` / `-0.169059907` | <= 1.0x Go (M1) |
-| `binary_trees` | allocator and GC: 202M two-pointer `class` nodes, nullable references | `MIN_DEPTH = 4`, `MAX_DEPTH = 18`, `SCALE = 3` | 10 lines, from `stretch tree of depth 19 check: 1048575` to `long lived tree of depth 18 check: 524287` | <= 2.0x Go (M2, Boehm phase) -> <= 1.0x (M5) |
+| `binary_trees` | allocator and GC: 202M two-pointer `struct` nodes, nullable references | `MIN_DEPTH = 4`, `MAX_DEPTH = 18`, `SCALE = 3` | 10 lines, from `stretch tree of depth 19 check: 1048575` to `long lived tree of depth 18 check: 524287` | <= 2.0x Go (M2, Boehm phase) -> <= 1.0x (M5) |
 | `fannkuch` | `list<int>` indexing and in-place swaps in tight loops | `N = 11` | `556355` / `Pfannkuchen(11) = 51` | <= 1.0x Go (M2) |
 | `spectral_norm` | `list<float>` sequential reads, float divide, multiply-add | `N = 6650`, `ITERATIONS = 10` | `1.274224153` | <= 1.0x Go (M1 target, needs M2 lists) |
 | `k_nucleotide` | `str` slicing and a `dict<str, int>`: 52.5M k-mer lookups over a generated fasta sequence | `N = 1500000` (7.5M nucleotides) | 27 lines, from `A 30.298` to `53	GGTATTTTAATTTATAGT` | <= 1.5x Go (M3) -> <= 1.0x (M4) |
@@ -63,7 +63,7 @@ a minute. See each benchmark's own `README.md` for details.
 The last three rows are the M2 benchmarks. DESIGN section 2 lists `spectral-norm` as an
 M1 float target, but it needs `list<float>` (an n-element vector multiplied by an
 implicit matrix), so it lands with M2 and keeps its `<= 1.0x` target; `nbody` and
-`mandelbrot` carried the float target until then. `binary_trees` needs `class` and
+`mandelbrot` carried the float target until then. `binary_trees` needs `struct` and
 nullable references, `fannkuch` needs `list<int>` and `tuple`.
 
 ## Go baseline
