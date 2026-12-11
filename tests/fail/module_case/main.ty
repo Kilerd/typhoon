@@ -1,11 +1,15 @@
-# Module names are compared byte for byte, on every file system
-# (RFC-0005 4.2 #3).
+# Module names are compared byte for byte, on every file system, for every
+# directory of a path as well as for the file (RFC-0005 4.2 #3).
 # milestone: M3
 # error: cannot find module `Geo`
 # error: a file named `geo.ty` exists; module names are case-sensitive
-# errors: 1
+# error: cannot find module or item `Geo.shapes`
+# error: a directory named `geo` exists; module names are case-sensitive
+# errors: 2
 
 import geo
+import geo.shapes
 import Geo
+import Geo.shapes as s
 
 fn main() {}

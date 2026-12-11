@@ -114,16 +114,29 @@ impl Loader<'_> {
         self.diags.push(diag);
     }
 
-    /// The help for a file `rel` that exists only in another case (§4.2 #3).
+    /// The help for a file `rel` whose first directory or file name that is
+    /// missing exists in another case (§4.2 #3).
     fn case_help(&mut self, rel: &str) -> Option<String> {
-        let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
-        let other = self.listing(dir)?.iter().find(|e| {
-            e.kind == EntryKind::File && e.name != name && e.name.eq_ignore_ascii_case(name)
-        })?;
-        Some(format!(
-            "a file named `{}` exists; module names are case-sensitive",
-            other.name
-        ))
+        let segments: Vec<&str> = rel.split('/').collect();
+        for (at, name) in segments.iter().enumerate() {
+            let (kind, noun) = if at + 1 == segments.len() {
+                (EntryKind::File, "file")
+            } else {
+                (EntryKind::Dir, "directory")
+            };
+            let entries = self.listing(&segments[..at].join("/"))?;
+            if entries.iter().any(|e| e.kind == kind && e.name == *name) {
+                continue;
+            }
+            let other = entries
+                .iter()
+                .find(|e| e.kind == kind && e.name.eq_ignore_ascii_case(name))?;
+            return Some(format!(
+                "a {noun} named `{}` exists; module names are case-sensitive",
+                other.name
+            ));
+        }
+        None
     }
 
     /// The help for a path that names a directory without a module file:

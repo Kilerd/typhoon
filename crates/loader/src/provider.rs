@@ -68,7 +68,8 @@ impl SourceProvider for FsProvider {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            let kind = if entry.file_type()?.is_dir() {
+            // `Path::is_dir` follows symbolic links, as reading a module does.
+            let kind = if entry.path().is_dir() {
                 EntryKind::Dir
             } else {
                 EntryKind::File

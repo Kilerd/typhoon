@@ -143,8 +143,26 @@ impl<'l> Loader<'l> {
         self.diags.push(diag);
     }
 
-    /// The listing of the directory `rel` below the root, read once.
+    /// The listing of the directory `rel` below the root, or `None` unless
+    /// every segment of `rel` names a directory byte for byte in its
+    /// parent's listing (§4.2 #3): a case-insensitive file system would
+    /// otherwise list `geo/` for `Geo/`.
     pub(crate) fn listing(&mut self, rel: &str) -> Option<&[DirEntry]> {
+        if !rel.is_empty() {
+            let (parent, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+            let exact = self
+                .listing(parent)?
+                .iter()
+                .any(|e| e.kind == EntryKind::Dir && e.name == name);
+            if !exact {
+                return None;
+            }
+        }
+        self.read_listing(rel)
+    }
+
+    /// The listing of the directory `rel` below the root, read once.
+    fn read_listing(&mut self, rel: &str) -> Option<&[DirEntry]> {
         if !self.listings.contains_key(rel) {
             let listed = self.provider.list_dir(&self.root.join(rel)).ok();
             self.listings.insert(rel.to_string(), listed);
