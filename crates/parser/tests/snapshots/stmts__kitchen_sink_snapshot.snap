@@ -2,90 +2,90 @@
 source: crates/parser/tests/stmts.rs
 expression: stmts_dump(body)
 ---
-Module @0..392
-  FnDecl `main` @0..391
-    body Block @10..391
-      AnnAssign `x` @16..26
-        type Named `int` @19..22
-        value Int 1 @25..26
-      Assign @31..40
-        target Name `x` @31..32
-        value Binary + @35..40
-          op Op @37..38
-          lhs Name `x` @35..36
-          rhs Int 1 @39..40
-      If @45..167
-        cond Compare @48..53
-          left Name `x` @48..49
-          cmp `<` @50..51
-            Int 2 @52..53
-        then Block @54..84
-          ExprStmt @64..78
-            Call @64..78
-              callee Name `print` @64..69
-              arg positional @70..77
-                Str "small" @70..77
-        elif ElifBranch @85..131
-          cond Compare @93..99
-            left Name `x` @93..94
-            cmp `<` @95..96
-              Int 10 @97..99
-          body Block @100..131
-            ExprStmt @110..125
-              Call @110..125
-                callee Name `print` @110..115
-                arg positional @116..124
-                  Str "medium" @116..124
-        else Block @137..167
-          ExprStmt @147..161
-            Call @147..161
-              callee Name `print` @147..152
-              arg positional @153..160
-                Str "large" @153..160
-      While @172..308
-        cond Compare @178..183
-          left Name `x` @178..179
-          cmp `>` @180..181
-            Int 0 @182..183
-        body Block @184..308
-          Assign @194..203
-            target Name `x` @194..195
-            value Binary - @198..203
-              op Op @200..201
-              lhs Name `x` @198..199
-              rhs Int 1 @202..203
-          If @212..254
-            cond Compare @215..221
-              left Name `x` @215..216
-              cmp `==` @217..219
-                Int 3 @220..221
-            then Block @222..254
-              Continue @236..244
-          If @263..302
-            cond Compare @266..272
-              left Name `x` @266..267
-              cmp `==` @268..270
-                Int 1 @271..272
-            then Block @273..302
-              Break @287..292
-      For `i` @313..373
-        iter Call @322..337
-          callee Name `range` @322..327
-          arg positional @328..329
-            Int 0 @328..329
-          arg positional @331..333
-            Int 10 @331..333
-          arg positional @335..336
-            Int 2 @335..336
-        body Block @338..373
-          ExprStmt @348..367
-            Call @348..367
-              callee Name `print` @348..353
-              arg positional @354..366
-                FString @354..366
-                  literal "i=" @356..358
-                  hole Hole @358..365
-                    Name `i` @359..360
-                    spec ".2f" @361..364
-      Return @378..389
-        None @385..389
+Module @0..400
+  FnDecl `main` @0..399
+    body Block @10..399
+      Let mut `x` @16..34
+        type Named `int` @27..30
+        value Int 1 @33..34
+      Assign @39..48
+        target Name `x` @39..40
+        value Binary + @43..48
+          op Op @45..46
+          lhs Name `x` @43..44
+          rhs Int 1 @47..48
+      If @53..175
+        cond Compare @56..61
+          left Name `x` @56..57
+          cmp `<` @58..59
+            Int 2 @60..61
+        then Block @62..92
+          ExprStmt @72..86
+            Call @72..86
+              callee Name `print` @72..77
+              arg positional @78..85
+                Str "small" @78..85
+        elif ElifBranch @93..139
+          cond Compare @101..107
+            left Name `x` @101..102
+            cmp `<` @103..104
+              Int 10 @105..107
+          body Block @108..139
+            ExprStmt @118..133
+              Call @118..133
+                callee Name `print` @118..123
+                arg positional @124..132
+                  Str "medium" @124..132
+        else Block @145..175
+          ExprStmt @155..169
+            Call @155..169
+              callee Name `print` @155..160
+              arg positional @161..168
+                Str "large" @161..168
+      While @180..316
+        cond Compare @186..191
+          left Name `x` @186..187
+          cmp `>` @188..189
+            Int 0 @190..191
+        body Block @192..316
+          Assign @202..211
+            target Name `x` @202..203
+            value Binary - @206..211
+              op Op @208..209
+              lhs Name `x` @206..207
+              rhs Int 1 @210..211
+          If @220..262
+            cond Compare @223..229
+              left Name `x` @223..224
+              cmp `==` @225..227
+                Int 3 @228..229
+            then Block @230..262
+              Continue @244..252
+          If @271..310
+            cond Compare @274..280
+              left Name `x` @274..275
+              cmp `==` @276..278
+                Int 1 @279..280
+            then Block @281..310
+              Break @295..300
+      For `i` @321..381
+        iter Call @330..345
+          callee Name `range` @330..335
+          arg positional @336..337
+            Int 0 @336..337
+          arg positional @339..341
+            Int 10 @339..341
+          arg positional @343..344
+            Int 2 @343..344
+        body Block @346..381
+          ExprStmt @356..375
+            Call @356..375
+              callee Name `print` @356..361
+              arg positional @362..374
+                FString @362..374
+                  literal "i=" @364..366
+                  hole Hole @366..373
+                    Name `i` @367..368
+                    spec ".2f" @369..372
+      Return @386..397
+        None @393..397

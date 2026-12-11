@@ -1,13 +1,13 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"fn main():\\n    x = 1\\n    x = 1.5\\n    print(x)\\n\")"
+expression: "err(\"fn main() {\\n    let mut x = 1\\n    x = 1.5\\n    print(x)\\n}\\n\")"
 ---
 error: mismatched types: expected `int`, found `float`
  --> main.ty:3:9
   |
-2 |     x = 1
-  |     - `x` was declared with type `int` here
+2 |     let mut x = 1
+  |             - `x` was declared with type `int` here
 3 |     x = 1.5
   |         ^^^ expected `int`, found `float`
   |
-  = note: a variable's type is fixed by its first assignment, see DESIGN.md section 3.4
+  = note: a variable's type is fixed where it is declared, see DESIGN.md section 3.4

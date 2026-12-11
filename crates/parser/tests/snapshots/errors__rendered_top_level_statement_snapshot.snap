@@ -6,6 +6,6 @@ error: top-level statements are not allowed
  --> test.ty:1:1
   |
 1 | print(1)
-  | ^^^^^ only `fn`, `struct`, `impl`, `trait` and constant declarations may appear here
+  | ^^^^^ only `fn`, `struct`, `impl`, `trait` and `const` declarations may appear here
   |
   = help: put code in `fn main() {}`

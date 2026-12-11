@@ -500,15 +500,15 @@ fn the_entry_point_is_checked() {
 #[test]
 fn int_and_float_never_mix() {
     for source in [
-        "x = 1 + 1.0",
-        "x = 1.0 - 1",
-        "x = 1 * 1.0",
-        "x = 1.0 / 1",
-        "x = 1 // 1.0",
-        "x = 1.0 % 1",
-        "x = 1.0 ** 2",
-        "x = 1 < 1.0",
-        "x = min(1, 1.0)",
+        "let x = 1 + 1.0",
+        "let x = 1.0 - 1",
+        "let x = 1 * 1.0",
+        "let x = 1.0 / 1",
+        "let x = 1 // 1.0",
+        "let x = 1.0 % 1",
+        "let x = 1.0 ** 2",
+        "let x = 1 < 1.0",
+        "let x = min(1, 1.0)",
     ] {
         rejects_main(source, ["mismatched types"].as_slice());
     }
@@ -662,15 +662,15 @@ fn constant_initializers_are_evaluated_at_compile_time() {
 #[test]
 fn later_milestones_are_named_in_the_diagnostic() {
     let cases: &[(&str, &str)] = &[
-        ("x = 1\ny = x[0]", "`int` cannot be indexed"),
-        ("x = 1\ny = x.field", "`int` has no field `field`"),
-        ("x = 1\ny = x is None", "`int` can never be `None`"),
+        ("let x = 1\nlet y = x[0]", "`int` cannot be indexed"),
+        ("let x = 1\nlet y = x.field", "`int` has no field `field`"),
+        ("let x = 1\nlet y = x is None", "`int` can never be `None`"),
         (
-            "x = 1\ny = x in \"a\"",
+            "let x = 1\nlet y = x in \"a\"",
             "`in` on a `str` tests for a substring, found `int`",
         ),
         (
-            "x: i32 = 1",
+            "let x: i32 = 1",
             "the fixed-width type `i32` is not supported yet (planned for M3)",
         ),
         (
@@ -1193,7 +1193,7 @@ fn class_instances_have_identity_but_no_equality() {
 fn the_generated_constructor_checks_its_arguments() {
     let program = format!("{POINT}fn main() {{\n");
     rejects(
-        &format!("{program}    p = Point(1.0)\n}}\n"),
+        &format!("{program}    let p = Point(1.0)\n}}\n"),
         [
             "the constructor of `Point` only takes keyword arguments",
             "name the field, e.g. `x=1`",
@@ -1201,19 +1201,19 @@ fn the_generated_constructor_checks_its_arguments() {
         .as_slice(),
     );
     rejects(
-        &format!("{program}    p = Point(x=1.0, x=2.0)\n}}\n"),
+        &format!("{program}    let p = Point(x=1.0, x=2.0)\n}}\n"),
         ["field `x` specified twice"].as_slice(),
     );
     rejects(
-        &format!("{program}    p = Point()\n}}\n"),
+        &format!("{program}    let p = Point()\n}}\n"),
         ["missing field `x` in the constructor of `Point`"].as_slice(),
     );
     rejects(
-        &format!("{program}    p = Point(x=1.0, z=1.0)\n}}\n"),
+        &format!("{program}    let p = Point(x=1.0, z=1.0)\n}}\n"),
         ["`Point` has no field `z`"].as_slice(),
     );
     rejects(
-        &format!("{program}    p = Point(x=1)\n}}\n"),
+        &format!("{program}    let p = Point(x=1)\n}}\n"),
         ["expected `float`, found `int`"].as_slice(),
     );
 }
@@ -1361,7 +1361,7 @@ fn an_optional_must_be_narrowed_before_it_is_used() {
 
 #[test]
 fn a_loop_that_reassigns_the_local_forgets_the_narrowing() {
-    let program = format!("{NODE}fn main() {{\n    let cur: Node | None = Node(value=1)\n");
+    let program = format!("{NODE}fn main() {{\n    let mut cur: Node | None = Node(value=1)\n");
     // DESIGN 3.8: the body may run again after the assignment, so what the
     // condition proved on entry no longer holds anywhere inside it.
     rejects(
@@ -1529,7 +1529,7 @@ fn the_only_union_is_t_or_none() {
 
 #[test]
 fn narrowing_stays_inside_the_if() {
-    let program = "fn find(n: int) -> int | None {\n    if n > 0 {\n        return n\n    }\n    return None\n}\n\nfn main() {\n    let n = find(1)\n";
+    let program = "fn find(n: int) -> int | None {\n    if n > 0 {\n        return n\n    }\n    return None\n}\n\nfn main() {\n    let mut n = find(1)\n";
     for body in [
         // Not across the operands of `and` / `or` (DESIGN 3.8).
         "if n is not None and n > 0 {\n        print(1)\n    }",
@@ -1729,11 +1729,11 @@ fn only_a_list_a_str_or_a_range_can_be_iterated() {
         "let t = (1, 2)\nfor x in t {\n    print(x)\n}",
         ["cannot iterate over a `tuple<int, int>`"].as_slice(),
     );
-    // The element type has to match a loop variable that already exists.
-    rejects_main(
-        "let x = 1\nfor x in [\"a\"] {\n    print(x)\n}",
-        ["mismatched types", "expected `int`, found `str`"].as_slice(),
-    );
+    // The loop variable is a fresh local (RFC-0003 §4.2 #3): an outer
+    // variable of another type is shadowed, not assigned.
+    let dump = ok_main("let x = 1\nfor x in [\"a\"] {\n    print(x)\n}\nprint(x)");
+    assert!(dump.contains("local x-1: str"), "{dump}");
+    assert!(dump.contains("print(x:int)"), "{dump}");
     // The body of a rejected loop is still checked.
     rejects_main(
         "for x in 5 {\n    print(nope)\n}",
@@ -1743,10 +1743,14 @@ fn only_a_list_a_str_or_a_range_can_be_iterated() {
 
 #[test]
 fn the_foreach_variable_is_an_ordinary_local() {
-    ok_main("let x = 0\nfor x in [1, 2] {\n    print(x)\n}\nprint(x)");
+    // RFC-0003 §4.2 #3: the loop variable belongs to the body; after the
+    // loop the name denotes the outer variable again, or nothing.
+    let dump = ok_main("let x = 0\nfor x in [1, 2] {\n    print(x)\n}\nprint(x)");
+    assert!(dump.contains("print(x:int)"), "{dump}");
+    assert!(dump.contains("print(x-1:int)"), "{dump}");
     rejects_main(
         "for x in [1, 2] {\n    print(x)\n}\nprint(x)",
-        ["use of possibly-uninitialized variable `x`"].as_slice(),
+        ["cannot find value `x` in this scope"].as_slice(),
     );
 }
 
@@ -1754,11 +1758,11 @@ fn the_foreach_variable_is_an_ordinary_local() {
 fn a_foreach_body_may_not_run() {
     // DESIGN 3.4: the M1 rule holds for the new loop form too.
     rejects_main(
-        "let xs = [1]\nfor x in xs {\n    let last = x\n}\nprint(last)",
+        "let xs = [1]\nlet mut last: int\nfor x in xs {\n    last = x\n}\nprint(last)",
         ["use of possibly-uninitialized variable `last`"].as_slice(),
     );
     rejects_main(
-        "for c in \"ab\" {\n    let seen = c\n}\nprint(seen)",
+        "let mut seen: str\nfor c in \"ab\" {\n    seen = c\n}\nprint(seen)",
         ["use of possibly-uninitialized variable `seen`"].as_slice(),
     );
     ok_main("let xs = [1]\nlet mut last = -1\nfor x in xs {\n    last = x\n}\nprint(last)");
@@ -1870,7 +1874,7 @@ snapshot_error!(
 );
 snapshot_error!(
     snapshot_possibly_uninitialized,
-    "fn main() {\n    let n = 1\n    if n > 0 {\n        let answer = 1\n    }\n    print(answer)\n}\n"
+    "fn main() {\n    let n = 1\n    let answer: int\n    if n > 0 {\n        answer = 1\n    }\n    print(answer)\n}\n"
 );
 snapshot_error!(
     snapshot_non_bool_condition,
@@ -2015,30 +2019,33 @@ snapshot_error!(
 #[test]
 fn dict_and_set_keys_must_be_hashable() {
     let cases: &[(&str, &str)] = &[
-        ("x = {1.5: 2}", "`float` cannot be a dict key"),
-        ("x = {[1]: 2}", "`list<int>` cannot be a dict key"),
+        ("let x = {1.5: 2}", "`float` cannot be a dict key"),
+        ("let x = {[1]: 2}", "`list<int>` cannot be a dict key"),
         (
-            "s: set<list<int>> = set()",
+            "let s: set<list<int>> = set()",
             "`list<int>` cannot be a set element",
         ),
         (
-            "x = {}",
+            "let x = {}",
             "cannot infer the key and value types of an empty dict",
         ),
         (
-            "s: set<int> = {}",
+            "let s: set<int> = {}",
             "`{}` is an empty dict, not an empty set",
         ),
         ("print(sorted(1))", "`sorted` is not defined for `int`"),
         (
-            "d = {\"a\": 1}\nprint(d.get(\"a\", \"zero\"))",
+            "let d = {\"a\": 1}\nprint(d.get(\"a\", \"zero\"))",
             "mismatched types: expected `int`, found `str`",
         ),
         (
-            "s = \"abc\"\nprint(s[\"a\":])",
+            "let s = \"abc\"\nprint(s[\"a\":])",
             "a slice bound must be an `int`, found `str`",
         ),
-        ("xs = [1]\nprint(xs[0:1])", "`list<int>` cannot be sliced"),
+        (
+            "let xs = [1]\nprint(xs[0:1])",
+            "`list<int>` cannot be sliced",
+        ),
     ];
     for (body, wanted) in cases {
         rejects_main(body, [*wanted].as_slice());
@@ -2048,9 +2055,9 @@ fn dict_and_set_keys_must_be_hashable() {
 #[test]
 fn non_call_expression_statements_are_rejected() {
     for body in [
-        "a = 10\nb = 3\ntotal = a\n    - b",
-        "x = 1\n(x)",
-        "xs = [1, 2]\n[0]",
+        "let a = 10\nlet b = 3\nlet total = a\n    - b",
+        "let x = 1\n(x)",
+        "let xs = [1, 2]\n[0]",
         "return\n42",
         "{1, 2}",
     ] {

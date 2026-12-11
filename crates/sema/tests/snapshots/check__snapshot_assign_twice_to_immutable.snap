@@ -1,0 +1,13 @@
+---
+source: crates/sema/tests/check.rs
+expression: "err(\"fn main() {\\n    let x: int = 1\\n    let x: float = 2.0\\n    x = 3.0\\n    print(x)\\n}\\n\")"
+---
+error: cannot assign twice to immutable variable `x`
+ --> main.ty:4:5
+  |
+3 |     let x: float = 2.0
+  |         - `x` is declared here
+4 |     x = 3.0
+  |     ^ cannot assign twice to immutable variable
+  |
+  = help: consider making this binding mutable: `let mut x`

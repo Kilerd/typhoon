@@ -388,7 +388,7 @@ fn a_tuple_pattern_unpacks_once_into_fresh_locals() {
     );
     assert!(dump.contains("local n: int"), "{dump}");
     assert!(dump.contains("local s: str"), "{dump}");
-    assert_eq!(dump.matches("pair()").count(), 1, "{dump}");
+    assert_eq!(dump.matches("= pair()").count(), 1, "{dump}");
 }
 
 #[test]

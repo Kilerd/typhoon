@@ -1,0 +1,43 @@
+---
+source: crates/parser/tests/bindings.rs
+expression: "rendered_errors(\"PI: float = 3.0\\nlet g = 1\\n\\nfn main() {\\n    x: int = 1\\n    let a, b = pair\\n    let (c) = d\\n}\\n\")"
+---
+error: expected `const` before top-level constant `PI`
+ --> test.ty:1:1
+  |
+1 | PI: float = 3.0
+  | ^^ a constant without `const`
+  |
+  = help: write `const PI: T = ...`
+
+error: top-level `let` declarations are not allowed
+ --> test.ty:2:1
+  |
+2 | let g = 1
+  | ^^^ a `let` outside of a function
+  |
+  = help: declare a compile-time constant with `const NAME: T = ...` or move `let` inside `fn main() {}`
+
+error: expected `let` to declare local variable `x`
+ --> test.ty:5:5
+  |
+5 |     x: int = 1
+  |     ^ a declaration without `let`
+  |
+  = help: write `let x: T = ...` or `let mut x: T = ...`
+
+error: tuple destructuring requires parentheses
+ --> test.ty:6:10
+  |
+6 |     let a, b = pair
+  |          ^ a comma after the name
+  |
+  = help: write `let (a, b) = ...`
+
+error: expected `,` in tuple destructuring pattern
+ --> test.ty:7:9
+  |
+7 |     let (c) = d
+  |         ^^^ a single name in parentheses
+  |
+  = help: write `let c = ...`, or `let (c,) = ...` for a 1-tuple

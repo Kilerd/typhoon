@@ -43,382 +43,391 @@ Arrow @322..324
 Ident `float` @325..330
 LBrace @331..332
 Newline @332..333
-Ident `dx` @337..339
-Eq @340..341
-Ident `a` @342..343
-Dot @343..344
-Ident `x` @344..345
-Minus @346..347
-Ident `b` @348..349
-Dot @349..350
-Ident `x` @350..351
-Newline @351..352
-Ident `dy` @356..358
-Eq @359..360
-Ident `a` @361..362
-Dot @362..363
-Ident `y` @363..364
-Minus @365..366
-Ident `b` @367..368
-Dot @368..369
-Ident `y` @369..370
-Newline @370..371
-Ident `ke` @375..377
-Eq @378..379
-Float 0.5 @380..383
-Star @384..385
-Ident `a` @386..387
-Dot @387..388
-Ident `mass` @388..392
-Star @393..394
-LParen @395..396
-Ident `a` @396..397
-Dot @397..398
-Ident `vx` @398..400
-Star @401..402
-Ident `a` @403..404
-Dot @404..405
-Ident `vx` @405..407
-Plus @408..409
-Ident `a` @410..411
-Dot @411..412
-Ident `vy` @412..414
-Star @415..416
-Ident `a` @417..418
-Dot @418..419
-Ident `vy` @419..421
-RParen @421..422
-Plus @423..424
-Float 0.5 @425..428
-Star @429..430
-Ident `b` @431..432
-Dot @432..433
-Ident `mass` @433..437
-Star @438..439
-LParen @440..441
-Ident `b` @441..442
-Dot @442..443
-Ident `vx` @443..445
-Star @446..447
-Ident `b` @448..449
-Dot @449..450
-Ident `vx` @450..452
-Plus @453..454
-Ident `b` @455..456
-Dot @456..457
-Ident `vy` @457..459
-Star @460..461
-Ident `b` @462..463
-Dot @463..464
-Ident `vy` @464..466
-RParen @466..467
-Newline @467..468
-Return @472..478
-Ident `ke` @479..481
-Minus @482..483
-Ident `a` @484..485
-Dot @485..486
-Ident `mass` @486..490
-Star @491..492
-Ident `b` @493..494
-Dot @494..495
-Ident `mass` @495..499
-Slash @500..501
-LParen @502..503
-LParen @503..504
-Ident `dx` @504..506
-Star @507..508
-Ident `dx` @509..511
-Plus @512..513
-Ident `dy` @514..516
-Star @517..518
-Ident `dy` @519..521
-RParen @521..522
-StarStar @523..525
-Float 0.5 @526..529
-RParen @529..530
-Newline @530..531
-RBrace @531..532
-Newline @532..533
-Fn @534..536
-Ident `advance` @537..544
-LParen @544..545
-Ident `a` @545..546
-Colon @546..547
-Ident `Body` @548..552
-Comma @552..553
-Ident `b` @554..555
-Colon @555..556
-Ident `Body` @557..561
-Comma @561..562
-Ident `dt` @563..565
-Colon @565..566
-Ident `float` @567..572
-RParen @572..573
-LBrace @574..575
-Newline @575..576
-Ident `dx` @580..582
-Eq @583..584
-Ident `a` @585..586
-Dot @586..587
-Ident `x` @587..588
-Minus @589..590
-Ident `b` @591..592
-Dot @592..593
-Ident `x` @593..594
-Newline @594..595
-Ident `dy` @599..601
-Eq @602..603
-Ident `a` @604..605
-Dot @605..606
-Ident `y` @606..607
-Minus @608..609
-Ident `b` @610..611
-Dot @611..612
-Ident `y` @612..613
-Newline @613..614
-Ident `d2` @618..620
-Eq @621..622
-Ident `dx` @623..625
-Star @626..627
-Ident `dx` @628..630
-Plus @631..632
-Ident `dy` @633..635
-Star @636..637
-Ident `dy` @638..640
-Newline @640..641
-Ident `mag` @645..648
-Eq @649..650
-Ident `dt` @651..653
-Slash @654..655
-LParen @656..657
-Ident `d2` @657..659
+Let @337..340
+Ident `dx` @341..343
+Eq @344..345
+Ident `a` @346..347
+Dot @347..348
+Ident `x` @348..349
+Minus @350..351
+Ident `b` @352..353
+Dot @353..354
+Ident `x` @354..355
+Newline @355..356
+Let @360..363
+Ident `dy` @364..366
+Eq @367..368
+Ident `a` @369..370
+Dot @370..371
+Ident `y` @371..372
+Minus @373..374
+Ident `b` @375..376
+Dot @376..377
+Ident `y` @377..378
+Newline @378..379
+Let @383..386
+Ident `ke` @387..389
+Eq @390..391
+Float 0.5 @392..395
+Star @396..397
+Ident `a` @398..399
+Dot @399..400
+Ident `mass` @400..404
+Star @405..406
+LParen @407..408
+Ident `a` @408..409
+Dot @409..410
+Ident `vx` @410..412
+Star @413..414
+Ident `a` @415..416
+Dot @416..417
+Ident `vx` @417..419
+Plus @420..421
+Ident `a` @422..423
+Dot @423..424
+Ident `vy` @424..426
+Star @427..428
+Ident `a` @429..430
+Dot @430..431
+Ident `vy` @431..433
+RParen @433..434
+Plus @435..436
+Float 0.5 @437..440
+Star @441..442
+Ident `b` @443..444
+Dot @444..445
+Ident `mass` @445..449
+Star @450..451
+LParen @452..453
+Ident `b` @453..454
+Dot @454..455
+Ident `vx` @455..457
+Star @458..459
+Ident `b` @460..461
+Dot @461..462
+Ident `vx` @462..464
+Plus @465..466
+Ident `b` @467..468
+Dot @468..469
+Ident `vy` @469..471
+Star @472..473
+Ident `b` @474..475
+Dot @475..476
+Ident `vy` @476..478
+RParen @478..479
+Newline @479..480
+Return @484..490
+Ident `ke` @491..493
+Minus @494..495
+Ident `a` @496..497
+Dot @497..498
+Ident `mass` @498..502
+Star @503..504
+Ident `b` @505..506
+Dot @506..507
+Ident `mass` @507..511
+Slash @512..513
+LParen @514..515
+LParen @515..516
+Ident `dx` @516..518
+Star @519..520
+Ident `dx` @521..523
+Plus @524..525
+Ident `dy` @526..528
+Star @529..530
+Ident `dy` @531..533
+RParen @533..534
+StarStar @535..537
+Float 0.5 @538..541
+RParen @541..542
+Newline @542..543
+RBrace @543..544
+Newline @544..545
+Fn @546..548
+Ident `advance` @549..556
+LParen @556..557
+Ident `a` @557..558
+Colon @558..559
+Ident `Body` @560..564
+Comma @564..565
+Ident `b` @566..567
+Colon @567..568
+Ident `Body` @569..573
+Comma @573..574
+Ident `dt` @575..577
+Colon @577..578
+Ident `float` @579..584
+RParen @584..585
+LBrace @586..587
+Newline @587..588
+Let @592..595
+Ident `dx` @596..598
+Eq @599..600
+Ident `a` @601..602
+Dot @602..603
+Ident `x` @603..604
+Minus @605..606
+Ident `b` @607..608
+Dot @608..609
+Ident `x` @609..610
+Newline @610..611
+Let @615..618
+Ident `dy` @619..621
+Eq @622..623
+Ident `a` @624..625
+Dot @625..626
+Ident `y` @626..627
+Minus @628..629
+Ident `b` @630..631
+Dot @631..632
+Ident `y` @632..633
+Newline @633..634
+Let @638..641
+Ident `d2` @642..644
+Eq @645..646
+Ident `dx` @647..649
+Star @650..651
+Ident `dx` @652..654
+Plus @655..656
+Ident `dy` @657..659
 Star @660..661
-LParen @662..663
-Ident `d2` @663..665
-StarStar @666..668
-Float 0.5 @669..672
-RParen @672..673
-RParen @673..674
-Newline @674..675
-Ident `a` @679..680
-Dot @680..681
-Ident `vx` @681..683
-Eq @684..685
-Ident `a` @686..687
-Dot @687..688
-Ident `vx` @688..690
-Minus @691..692
-Ident `dx` @693..695
-Star @696..697
-Ident `b` @698..699
-Dot @699..700
-Ident `mass` @700..704
-Star @705..706
-Ident `mag` @707..710
-Newline @710..711
-Ident `a` @715..716
-Dot @716..717
-Ident `vy` @717..719
-Eq @720..721
-Ident `a` @722..723
-Dot @723..724
-Ident `vy` @724..726
-Minus @727..728
-Ident `dy` @729..731
-Star @732..733
-Ident `b` @734..735
-Dot @735..736
-Ident `mass` @736..740
-Star @741..742
-Ident `mag` @743..746
-Newline @746..747
-Ident `b` @751..752
-Dot @752..753
-Ident `vx` @753..755
-Eq @756..757
-Ident `b` @758..759
-Dot @759..760
-Ident `vx` @760..762
-Plus @763..764
-Ident `dx` @765..767
-Star @768..769
-Ident `a` @770..771
-Dot @771..772
-Ident `mass` @772..776
-Star @777..778
-Ident `mag` @779..782
-Newline @782..783
-Ident `b` @787..788
-Dot @788..789
-Ident `vy` @789..791
-Eq @792..793
-Ident `b` @794..795
-Dot @795..796
-Ident `vy` @796..798
-Plus @799..800
-Ident `dy` @801..803
-Star @804..805
-Ident `a` @806..807
-Dot @807..808
-Ident `mass` @808..812
-Star @813..814
-Ident `mag` @815..818
-Newline @818..819
-Ident `a` @823..824
-Dot @824..825
-Ident `x` @825..826
-Eq @827..828
-Ident `a` @829..830
-Dot @830..831
-Ident `x` @831..832
-Plus @833..834
-Ident `dt` @835..837
-Star @838..839
-Ident `a` @840..841
-Dot @841..842
-Ident `vx` @842..844
-Newline @844..845
-Ident `a` @849..850
-Dot @850..851
-Ident `y` @851..852
-Eq @853..854
-Ident `a` @855..856
-Dot @856..857
-Ident `y` @857..858
-Plus @859..860
-Ident `dt` @861..863
-Star @864..865
-Ident `a` @866..867
-Dot @867..868
-Ident `vy` @868..870
-Newline @870..871
-Ident `b` @875..876
-Dot @876..877
-Ident `x` @877..878
-Eq @879..880
-Ident `b` @881..882
-Dot @882..883
-Ident `x` @883..884
-Plus @885..886
-Ident `dt` @887..889
-Star @890..891
-Ident `b` @892..893
-Dot @893..894
-Ident `vx` @894..896
-Newline @896..897
-Ident `b` @901..902
-Dot @902..903
-Ident `y` @903..904
-Eq @905..906
-Ident `b` @907..908
-Dot @908..909
-Ident `y` @909..910
-Plus @911..912
-Ident `dt` @913..915
-Star @916..917
-Ident `b` @918..919
-Dot @919..920
-Ident `vy` @920..922
-Newline @922..923
-RBrace @923..924
+Ident `dy` @662..664
+Newline @664..665
+Let @669..672
+Ident `mag` @673..676
+Eq @677..678
+Ident `dt` @679..681
+Slash @682..683
+LParen @684..685
+Ident `d2` @685..687
+Star @688..689
+LParen @690..691
+Ident `d2` @691..693
+StarStar @694..696
+Float 0.5 @697..700
+RParen @700..701
+RParen @701..702
+Newline @702..703
+Ident `a` @707..708
+Dot @708..709
+Ident `vx` @709..711
+Eq @712..713
+Ident `a` @714..715
+Dot @715..716
+Ident `vx` @716..718
+Minus @719..720
+Ident `dx` @721..723
+Star @724..725
+Ident `b` @726..727
+Dot @727..728
+Ident `mass` @728..732
+Star @733..734
+Ident `mag` @735..738
+Newline @738..739
+Ident `a` @743..744
+Dot @744..745
+Ident `vy` @745..747
+Eq @748..749
+Ident `a` @750..751
+Dot @751..752
+Ident `vy` @752..754
+Minus @755..756
+Ident `dy` @757..759
+Star @760..761
+Ident `b` @762..763
+Dot @763..764
+Ident `mass` @764..768
+Star @769..770
+Ident `mag` @771..774
+Newline @774..775
+Ident `b` @779..780
+Dot @780..781
+Ident `vx` @781..783
+Eq @784..785
+Ident `b` @786..787
+Dot @787..788
+Ident `vx` @788..790
+Plus @791..792
+Ident `dx` @793..795
+Star @796..797
+Ident `a` @798..799
+Dot @799..800
+Ident `mass` @800..804
+Star @805..806
+Ident `mag` @807..810
+Newline @810..811
+Ident `b` @815..816
+Dot @816..817
+Ident `vy` @817..819
+Eq @820..821
+Ident `b` @822..823
+Dot @823..824
+Ident `vy` @824..826
+Plus @827..828
+Ident `dy` @829..831
+Star @832..833
+Ident `a` @834..835
+Dot @835..836
+Ident `mass` @836..840
+Star @841..842
+Ident `mag` @843..846
+Newline @846..847
+Ident `a` @851..852
+Dot @852..853
+Ident `x` @853..854
+Eq @855..856
+Ident `a` @857..858
+Dot @858..859
+Ident `x` @859..860
+Plus @861..862
+Ident `dt` @863..865
+Star @866..867
+Ident `a` @868..869
+Dot @869..870
+Ident `vx` @870..872
+Newline @872..873
+Ident `a` @877..878
+Dot @878..879
+Ident `y` @879..880
+Eq @881..882
+Ident `a` @883..884
+Dot @884..885
+Ident `y` @885..886
+Plus @887..888
+Ident `dt` @889..891
+Star @892..893
+Ident `a` @894..895
+Dot @895..896
+Ident `vy` @896..898
+Newline @898..899
+Ident `b` @903..904
+Dot @904..905
+Ident `x` @905..906
+Eq @907..908
+Ident `b` @909..910
+Dot @910..911
+Ident `x` @911..912
+Plus @913..914
+Ident `dt` @915..917
+Star @918..919
+Ident `b` @920..921
+Dot @921..922
+Ident `vx` @922..924
 Newline @924..925
-Fn @926..928
-Ident `main` @929..933
-LParen @933..934
-RParen @934..935
-LBrace @936..937
-Newline @937..938
-Ident `sun` @942..945
-Eq @946..947
-Ident `Body` @948..952
-LParen @952..953
-Ident `x` @953..954
-Eq @954..955
-Float 0.0 @955..958
-Comma @958..959
-Ident `y` @960..961
-Eq @961..962
-Float 0.0 @962..965
-Comma @965..966
-Ident `vx` @967..969
-Eq @969..970
-Float 0.0 @970..973
-Comma @973..974
-Ident `vy` @975..977
-Eq @977..978
-Float 0.0 @978..981
-Comma @981..982
-Ident `mass` @983..987
-Eq @987..988
-Float 1.0 @988..991
-RParen @991..992
-Newline @992..993
-Ident `planet` @997..1003
-Eq @1004..1005
-Ident `Body` @1006..1010
-LParen @1010..1011
-Ident `x` @1011..1012
-Eq @1012..1013
-Float 1.0 @1013..1016
-Comma @1016..1017
-Ident `y` @1018..1019
+Ident `b` @929..930
+Dot @930..931
+Ident `y` @931..932
+Eq @933..934
+Ident `b` @935..936
+Dot @936..937
+Ident `y` @937..938
+Plus @939..940
+Ident `dt` @941..943
+Star @944..945
+Ident `b` @946..947
+Dot @947..948
+Ident `vy` @948..950
+Newline @950..951
+RBrace @951..952
+Newline @952..953
+Fn @954..956
+Ident `main` @957..961
+LParen @961..962
+RParen @962..963
+LBrace @964..965
+Newline @965..966
+Let @970..973
+Ident `sun` @974..977
+Eq @978..979
+Ident `Body` @980..984
+LParen @984..985
+Ident `x` @985..986
+Eq @986..987
+Float 0.0 @987..990
+Comma @990..991
+Ident `y` @992..993
+Eq @993..994
+Float 0.0 @994..997
+Comma @997..998
+Ident `vx` @999..1001
+Eq @1001..1002
+Float 0.0 @1002..1005
+Comma @1005..1006
+Ident `vy` @1007..1009
+Eq @1009..1010
+Float 0.0 @1010..1013
+Comma @1013..1014
+Ident `mass` @1015..1019
 Eq @1019..1020
-Float 0.0 @1020..1023
-Comma @1023..1024
-Ident `vx` @1025..1027
-Eq @1027..1028
-Float 0.0 @1028..1031
-Comma @1031..1032
-Ident `vy` @1033..1035
-Eq @1035..1036
-Float 1.0 @1036..1039
-Comma @1039..1040
-Ident `mass` @1041..1045
-Eq @1045..1046
-Float 0.001 @1046..1051
-RParen @1051..1052
-Newline @1052..1053
-Ident `print` @1057..1062
-LParen @1062..1063
-FString @1063..1091
-    Expr "energy(sun, planet)" @1066..1085 spec ".6f" @1086..1089 full @1065..1090
-RParen @1091..1092
-Newline @1092..1093
-For @1097..1100
-Ident `step` @1101..1105
-In @1106..1108
-Ident `range` @1109..1114
-LParen @1114..1115
-Int 1000 @1115..1119
-RParen @1119..1120
-LBrace @1121..1122
-Newline @1122..1123
-Ident `advance` @1131..1138
-LParen @1138..1139
-Ident `sun` @1139..1142
-Comma @1142..1143
-Ident `planet` @1144..1150
-Comma @1150..1151
-Float 0.001 @1152..1157
-RParen @1157..1158
+Float 1.0 @1020..1023
+RParen @1023..1024
+Newline @1024..1025
+Let @1029..1032
+Ident `planet` @1033..1039
+Eq @1040..1041
+Ident `Body` @1042..1046
+LParen @1046..1047
+Ident `x` @1047..1048
+Eq @1048..1049
+Float 1.0 @1049..1052
+Comma @1052..1053
+Ident `y` @1054..1055
+Eq @1055..1056
+Float 0.0 @1056..1059
+Comma @1059..1060
+Ident `vx` @1061..1063
+Eq @1063..1064
+Float 0.0 @1064..1067
+Comma @1067..1068
+Ident `vy` @1069..1071
+Eq @1071..1072
+Float 1.0 @1072..1075
+Comma @1075..1076
+Ident `mass` @1077..1081
+Eq @1081..1082
+Float 0.001 @1082..1087
+RParen @1087..1088
+Newline @1088..1089
+Ident `print` @1093..1098
+LParen @1098..1099
+FString @1099..1127
+    Expr "energy(sun, planet)" @1102..1121 spec ".6f" @1122..1125 full @1101..1126
+RParen @1127..1128
+Newline @1128..1129
+For @1133..1136
+Ident `step` @1137..1141
+In @1142..1144
+Ident `range` @1145..1150
+LParen @1150..1151
+Int 1000 @1151..1155
+RParen @1155..1156
+LBrace @1157..1158
 Newline @1158..1159
-RBrace @1163..1164
-Newline @1164..1165
-Ident `print` @1169..1174
+Ident `advance` @1167..1174
 LParen @1174..1175
-FString @1175..1203
-    Expr "energy(sun, planet)" @1178..1197 spec ".6f" @1198..1201 full @1177..1202
-RParen @1203..1204
-Newline @1204..1205
-Ident `print` @1209..1214
-LParen @1214..1215
-FString @1215..1247
-    Expr "planet.x" @1218..1226 spec ".6f" @1227..1230 full @1217..1231
-    Literal " " @1231..1232
-    Expr "planet.y" @1233..1241 spec ".6f" @1242..1245 full @1232..1246
-RParen @1247..1248
-Newline @1248..1249
-RBrace @1249..1250
-Newline @1250..1251
-Eof @1251..1251
+Ident `sun` @1175..1178
+Comma @1178..1179
+Ident `planet` @1180..1186
+Comma @1186..1187
+Float 0.001 @1188..1193
+RParen @1193..1194
+Newline @1194..1195
+RBrace @1199..1200
+Newline @1200..1201
+Ident `print` @1205..1210
+LParen @1210..1211
+FString @1211..1239
+    Expr "energy(sun, planet)" @1214..1233 spec ".6f" @1234..1237 full @1213..1238
+RParen @1239..1240
+Newline @1240..1241
+Ident `print` @1245..1250
+LParen @1250..1251
+FString @1251..1283
+    Expr "planet.x" @1254..1262 spec ".6f" @1263..1266 full @1253..1267
+    Literal " " @1267..1268
+    Expr "planet.y" @1269..1277 spec ".6f" @1278..1281 full @1268..1282
+RParen @1283..1284
+Newline @1284..1285
+RBrace @1285..1286
+Newline @1286..1287
+Eof @1287..1287

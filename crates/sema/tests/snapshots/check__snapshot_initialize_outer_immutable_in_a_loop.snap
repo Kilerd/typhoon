@@ -1,0 +1,14 @@
+---
+source: crates/sema/tests/check.rs
+expression: "err(\"fn main() {\\n    let last: int\\n    for i in range(3) {\\n        last = i\\n    }\\n}\\n\")"
+---
+error: cannot initialize outer immutable variable `last` inside a loop
+ --> main.ty:4:9
+  |
+2 |     let last: int
+  |         ---- `last` is declared outside the loop
+3 |     for i in range(3) {
+4 |         last = i
+  |         ^^^^ this loop may assign it more than once
+  |
+  = help: declare `let mut last` before the loop or initialize `last` outside the loop

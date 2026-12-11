@@ -1,14 +1,14 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"fn main() {\\n    n = 1\\n    if n > 0 {\\n        answer = 1\\n    }\\n    print(answer)\\n}\\n\")"
+expression: "err(\"fn main() {\\n    let n = 1\\n    let answer: int\\n    if n > 0 {\\n        answer = 1\\n    }\\n    print(answer)\\n}\\n\")"
 ---
 error: use of possibly-uninitialized variable `answer`
- --> main.ty:6:11
+ --> main.ty:7:11
   |
-4 |         answer = 1
+3 |     let answer: int
   |         ------ it is only assigned on some paths
-5 |     }
-6 |     print(answer)
+...
+7 |     print(answer)
   |           ^^^^^^ `answer` may be uninitialized here
   |
   = note: every path reaching a read must assign the variable, see DESIGN.md section 3.4

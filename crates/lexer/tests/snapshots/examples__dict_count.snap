@@ -21,177 +21,183 @@ Ident `int` @235..238
 Gt @238..239
 LBrace @240..241
 Newline @241..242
-Ident `counts` @246..252
-Colon @252..253
-Ident `dict` @254..258
-Lt @258..259
-Ident `str` @259..262
-Comma @262..263
-Ident `int` @264..267
-Gt @267..268
-Eq @269..270
-LBrace @271..272
-RBrace @272..273
-Newline @273..274
-For @278..281
-Ident `w` @282..283
-In @284..286
-Ident `words` @287..292
-LBrace @293..294
-Newline @294..295
-If @303..305
-Ident `w` @306..307
-In @308..310
-Ident `counts` @311..317
-LBrace @318..319
-Newline @319..320
-Ident `counts` @332..338
-LBracket @338..339
-Ident `w` @339..340
-RBracket @340..341
-Eq @342..343
-Ident `counts` @344..350
-LBracket @350..351
-Ident `w` @351..352
-RBracket @352..353
-Plus @354..355
-Int 1 @356..357
-Newline @357..358
-RBrace @366..367
-Else @368..372
-LBrace @373..374
-Newline @374..375
-Ident `counts` @387..393
-LBracket @393..394
-Ident `w` @394..395
-RBracket @395..396
-Eq @397..398
-Int 1 @399..400
-Newline @400..401
-RBrace @409..410
-Newline @410..411
-RBrace @415..416
-Newline @416..417
-Return @421..427
-Ident `counts` @428..434
-Newline @434..435
-RBrace @435..436
-Newline @436..437
-Fn @438..440
-Ident `main` @441..445
-LParen @445..446
-RParen @446..447
-LBrace @448..449
-Newline @449..450
-Ident `words` @454..459
-Colon @459..460
-Ident `list` @461..465
-Lt @465..466
-Ident `str` @466..469
-Gt @469..470
-Eq @471..472
-LBracket @473..474
-Str "typhoon" @474..483
-Comma @483..484
-Str "is" @485..489
-Comma @489..490
-Str "fast" @491..497
+Let @246..249
+Ident `counts` @250..256
+Colon @256..257
+Ident `dict` @258..262
+Lt @262..263
+Ident `str` @263..266
+Comma @266..267
+Ident `int` @268..271
+Gt @271..272
+Eq @273..274
+LBrace @275..276
+RBrace @276..277
+Newline @277..278
+For @282..285
+Ident `w` @286..287
+In @288..290
+Ident `words` @291..296
+LBrace @297..298
+Newline @298..299
+If @307..309
+Ident `w` @310..311
+In @312..314
+Ident `counts` @315..321
+LBrace @322..323
+Newline @323..324
+Ident `counts` @336..342
+LBracket @342..343
+Ident `w` @343..344
+RBracket @344..345
+Eq @346..347
+Ident `counts` @348..354
+LBracket @354..355
+Ident `w` @355..356
+RBracket @356..357
+Plus @358..359
+Int 1 @360..361
+Newline @361..362
+RBrace @370..371
+Else @372..376
+LBrace @377..378
+Newline @378..379
+Ident `counts` @391..397
+LBracket @397..398
+Ident `w` @398..399
+RBracket @399..400
+Eq @401..402
+Int 1 @403..404
+Newline @404..405
+RBrace @413..414
+Newline @414..415
+RBrace @419..420
+Newline @420..421
+Return @425..431
+Ident `counts` @432..438
+Newline @438..439
+RBrace @439..440
+Newline @440..441
+Fn @442..444
+Ident `main` @445..449
+LParen @449..450
+RParen @450..451
+LBrace @452..453
+Newline @453..454
+Let @458..461
+Ident `words` @462..467
+Colon @467..468
+Ident `list` @469..473
+Lt @473..474
+Ident `str` @474..477
+Gt @477..478
+Eq @479..480
+LBracket @481..482
+Str "typhoon" @482..491
+Comma @491..492
+Str "is" @493..497
 Comma @497..498
-Str "typhoon" @499..508
-Comma @508..509
-Str "fast" @510..516
+Str "fast" @499..505
+Comma @505..506
+Str "typhoon" @507..516
 Comma @516..517
-Str "typhoon" @518..527
-RBracket @527..528
-Newline @528..529
-Ident `counts` @533..539
-Eq @540..541
-Ident `count_words` @542..553
-LParen @553..554
-Ident `words` @554..559
-RParen @559..560
-Newline @560..561
-For @566..569
-Ident `key` @570..573
-In @574..576
-Ident `sorted` @577..583
-LParen @583..584
-Ident `counts` @584..590
-Dot @590..591
-Ident `keys` @591..595
+Str "fast" @518..524
+Comma @524..525
+Str "typhoon" @526..535
+RBracket @535..536
+Newline @536..537
+Let @541..544
+Ident `counts` @545..551
+Eq @552..553
+Ident `count_words` @554..565
+LParen @565..566
+Ident `words` @566..571
+RParen @571..572
+Newline @572..573
+For @578..581
+Ident `key` @582..585
+In @586..588
+Ident `sorted` @589..595
 LParen @595..596
-RParen @596..597
-RParen @597..598
-LBrace @599..600
-Newline @600..601
-Ident `print` @609..614
-LParen @614..615
-FString @615..638
-    Expr "key" @618..621 full @617..622
-    Literal ": " @622..624
-    Expr "counts[key]" @625..636 full @624..637
-RParen @638..639
-Newline @639..640
-RBrace @644..645
-Newline @645..646
-Ident `print` @651..656
-LParen @656..657
-Ident `len` @657..660
-LParen @660..661
-Ident `counts` @661..667
-RParen @667..668
-RParen @668..669
-Newline @669..670
-Ident `total` @675..680
-Eq @681..682
-Int 0 @683..684
-Newline @684..685
-For @689..692
-Ident `key` @693..696
-In @697..699
-Ident `counts` @700..706
-Dot @706..707
-Ident `keys` @707..711
-LParen @711..712
-RParen @712..713
-LBrace @714..715
-Newline @715..716
-Ident `total` @724..729
-Eq @730..731
-Ident `total` @732..737
-Plus @738..739
-Ident `counts` @740..746
-LBracket @746..747
-Ident `key` @747..750
-RBracket @750..751
-Newline @751..752
-RBrace @756..757
-Newline @757..758
-Ident `print` @762..767
-LParen @767..768
-Ident `total` @768..773
-RParen @773..774
-Newline @774..775
-Ident `empty` @780..785
-Colon @785..786
-Ident `dict` @787..791
-Lt @791..792
-Ident `str` @792..795
-Comma @795..796
-Ident `int` @797..800
-Gt @800..801
-Eq @802..803
-LBrace @804..805
-RBrace @805..806
-Newline @806..807
-Ident `print` @811..816
-LParen @816..817
-Ident `len` @817..820
-LParen @820..821
-Ident `empty` @821..826
-RParen @826..827
-RParen @827..828
-Newline @828..829
+Ident `counts` @596..602
+Dot @602..603
+Ident `keys` @603..607
+LParen @607..608
+RParen @608..609
+RParen @609..610
+LBrace @611..612
+Newline @612..613
+Ident `print` @621..626
+LParen @626..627
+FString @627..650
+    Expr "key" @630..633 full @629..634
+    Literal ": " @634..636
+    Expr "counts[key]" @637..648 full @636..649
+RParen @650..651
+Newline @651..652
+RBrace @656..657
+Newline @657..658
+Ident `print` @663..668
+LParen @668..669
+Ident `len` @669..672
+LParen @672..673
+Ident `counts` @673..679
+RParen @679..680
+RParen @680..681
+Newline @681..682
+Let @687..690
+Mut @691..694
+Ident `total` @695..700
+Eq @701..702
+Int 0 @703..704
+Newline @704..705
+For @709..712
+Ident `key` @713..716
+In @717..719
+Ident `counts` @720..726
+Dot @726..727
+Ident `keys` @727..731
+LParen @731..732
+RParen @732..733
+LBrace @734..735
+Newline @735..736
+Ident `total` @744..749
+Eq @750..751
+Ident `total` @752..757
+Plus @758..759
+Ident `counts` @760..766
+LBracket @766..767
+Ident `key` @767..770
+RBracket @770..771
+Newline @771..772
+RBrace @776..777
+Newline @777..778
+Ident `print` @782..787
+LParen @787..788
+Ident `total` @788..793
+RParen @793..794
+Newline @794..795
+Let @800..803
+Ident `empty` @804..809
+Colon @809..810
+Ident `dict` @811..815
+Lt @815..816
+Ident `str` @816..819
+Comma @819..820
+Ident `int` @821..824
+Gt @824..825
+Eq @826..827
+LBrace @828..829
 RBrace @829..830
 Newline @830..831
-Eof @831..831
+Ident `print` @835..840
+LParen @840..841
+Ident `len` @841..844
+LParen @844..845
+Ident `empty` @845..850
+RParen @850..851
+RParen @851..852
+Newline @852..853
+RBrace @853..854
+Newline @854..855
+Eof @855..855

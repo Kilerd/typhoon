@@ -419,7 +419,12 @@ impl Checker<'_> {
             }
             None => value.ty,
         };
-        let Some(members) = self.tuple_members(&value, tuple_ty, elems.len(), span) else {
+        // A count mismatch points at the names, not the whole statement.
+        let targets = match (elems.first(), elems.last()) {
+            (Some(first), Some(last)) => first.name.span.merge(last.name.span),
+            _ => span,
+        };
+        let Some(members) = self.tuple_members(&value, tuple_ty, elems.len(), targets) else {
             poison(self);
             return None;
         };

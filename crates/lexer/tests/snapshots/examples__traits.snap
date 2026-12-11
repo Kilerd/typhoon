@@ -182,340 +182,344 @@ Arrow @1058..1060
 Ident `float` @1061..1066
 LBrace @1067..1068
 Newline @1068..1069
-Ident `s` @1073..1074
-Eq @1075..1076
-Float 0.0 @1077..1080
-Newline @1080..1081
-For @1085..1088
-Ident `x` @1089..1090
-In @1091..1093
-Ident `xs` @1094..1096
-LBrace @1097..1098
-Newline @1098..1099
-Ident `s` @1107..1108
-Eq @1109..1110
-Ident `s` @1111..1112
-Plus @1113..1114
-Ident `x` @1115..1116
-Dot @1116..1117
-Ident `area` @1117..1121
-LParen @1121..1122
-RParen @1122..1123
-Newline @1123..1124
-RBrace @1128..1129
-Newline @1129..1130
-Return @1134..1140
-Ident `s` @1141..1142
-Newline @1142..1143
-RBrace @1143..1144
-Newline @1144..1145
-At @1195..1196
-Ident `derive` @1196..1202
-LParen @1202..1203
-Ident `Eq` @1203..1205
-Comma @1205..1206
-Ident `Ord` @1207..1210
-Comma @1210..1211
-Ident `Hash` @1212..1216
-Comma @1216..1217
-Ident `Repr` @1218..1222
-RParen @1222..1223
-Newline @1223..1224
-Struct @1224..1230
-Ident `Point` @1231..1236
-LBrace @1237..1238
-Newline @1238..1239
-Ident `x` @1243..1244
-Colon @1244..1245
-Ident `int` @1246..1249
-Newline @1249..1250
-Ident `y` @1254..1255
-Colon @1255..1256
-Ident `int` @1257..1260
-Newline @1260..1261
-RBrace @1261..1262
-Newline @1262..1263
-At @1264..1265
-Ident `derive` @1265..1271
-LParen @1271..1272
-Ident `Repr` @1272..1276
-RParen @1276..1277
-Newline @1277..1278
-Struct @1278..1284
-Ident `Vec` @1285..1288
-LBrace @1289..1290
-Newline @1290..1291
-Ident `x` @1295..1296
-Colon @1296..1297
-Ident `float` @1298..1303
-Newline @1303..1304
-Ident `y` @1308..1309
-Colon @1309..1310
-Ident `float` @1311..1316
-Newline @1316..1317
-RBrace @1317..1318
-Newline @1318..1319
-Impl @1320..1324
-Ident `Vec` @1325..1328
-LBrace @1329..1330
-Newline @1330..1331
-Fn @1335..1337
-Ident `__add__` @1338..1345
-LParen @1345..1346
-Ident `self` @1346..1350
-Comma @1350..1351
-Ident `other` @1352..1357
-Colon @1357..1358
-Ident `Vec` @1359..1362
-RParen @1362..1363
-Arrow @1364..1366
+Let @1073..1076
+Mut @1077..1080
+Ident `s` @1081..1082
+Eq @1083..1084
+Float 0.0 @1085..1088
+Newline @1088..1089
+For @1093..1096
+Ident `x` @1097..1098
+In @1099..1101
+Ident `xs` @1102..1104
+LBrace @1105..1106
+Newline @1106..1107
+Ident `s` @1115..1116
+Eq @1117..1118
+Ident `s` @1119..1120
+Plus @1121..1122
+Ident `x` @1123..1124
+Dot @1124..1125
+Ident `area` @1125..1129
+LParen @1129..1130
+RParen @1130..1131
+Newline @1131..1132
+RBrace @1136..1137
+Newline @1137..1138
+Return @1142..1148
+Ident `s` @1149..1150
+Newline @1150..1151
+RBrace @1151..1152
+Newline @1152..1153
+At @1203..1204
+Ident `derive` @1204..1210
+LParen @1210..1211
+Ident `Eq` @1211..1213
+Comma @1213..1214
+Ident `Ord` @1215..1218
+Comma @1218..1219
+Ident `Hash` @1220..1224
+Comma @1224..1225
+Ident `Repr` @1226..1230
+RParen @1230..1231
+Newline @1231..1232
+Struct @1232..1238
+Ident `Point` @1239..1244
+LBrace @1245..1246
+Newline @1246..1247
+Ident `x` @1251..1252
+Colon @1252..1253
+Ident `int` @1254..1257
+Newline @1257..1258
+Ident `y` @1262..1263
+Colon @1263..1264
+Ident `int` @1265..1268
+Newline @1268..1269
+RBrace @1269..1270
+Newline @1270..1271
+At @1272..1273
+Ident `derive` @1273..1279
+LParen @1279..1280
+Ident `Repr` @1280..1284
+RParen @1284..1285
+Newline @1285..1286
+Struct @1286..1292
+Ident `Vec` @1293..1296
+LBrace @1297..1298
+Newline @1298..1299
+Ident `x` @1303..1304
+Colon @1304..1305
+Ident `float` @1306..1311
+Newline @1311..1312
+Ident `y` @1316..1317
+Colon @1317..1318
+Ident `float` @1319..1324
+Newline @1324..1325
+RBrace @1325..1326
+Newline @1326..1327
+Impl @1328..1332
+Ident `Vec` @1333..1336
+LBrace @1337..1338
+Newline @1338..1339
+Fn @1343..1345
+Ident `__add__` @1346..1353
+LParen @1353..1354
+Ident `self` @1354..1358
+Comma @1358..1359
+Ident `other` @1360..1365
+Colon @1365..1366
 Ident `Vec` @1367..1370
-LBrace @1371..1372
-Newline @1372..1373
-Return @1381..1387
-Ident `Vec` @1388..1391
-LParen @1391..1392
-Ident `x` @1392..1393
-Eq @1393..1394
-Ident `self` @1394..1398
-Dot @1398..1399
-Ident `x` @1399..1400
-Plus @1401..1402
-Ident `other` @1403..1408
-Dot @1408..1409
-Ident `x` @1409..1410
-Comma @1410..1411
-Ident `y` @1412..1413
-Eq @1413..1414
-Ident `self` @1414..1418
-Dot @1418..1419
-Ident `y` @1419..1420
-Plus @1421..1422
-Ident `other` @1423..1428
-Dot @1428..1429
-Ident `y` @1429..1430
-RParen @1430..1431
-Newline @1431..1432
-RBrace @1436..1437
-Newline @1437..1438
-Fn @1443..1445
-Ident `__mul__` @1446..1453
-LParen @1453..1454
-Ident `self` @1454..1458
-Comma @1458..1459
-Ident `k` @1460..1461
-Colon @1461..1462
-Ident `float` @1463..1468
-RParen @1468..1469
-Arrow @1470..1472
-Ident `Vec` @1473..1476
-LBrace @1477..1478
-Newline @1478..1479
-Return @1487..1493
-Ident `Vec` @1494..1497
-LParen @1497..1498
-Ident `x` @1498..1499
-Eq @1499..1500
-Ident `self` @1500..1504
-Dot @1504..1505
-Ident `x` @1505..1506
-Star @1507..1508
-Ident `k` @1509..1510
-Comma @1510..1511
-Ident `y` @1512..1513
-Eq @1513..1514
-Ident `self` @1514..1518
-Dot @1518..1519
-Ident `y` @1519..1520
-Star @1521..1522
-Ident `k` @1523..1524
-RParen @1524..1525
-Newline @1525..1526
-RBrace @1530..1531
-Newline @1531..1532
-RBrace @1532..1533
+RParen @1370..1371
+Arrow @1372..1374
+Ident `Vec` @1375..1378
+LBrace @1379..1380
+Newline @1380..1381
+Return @1389..1395
+Ident `Vec` @1396..1399
+LParen @1399..1400
+Ident `x` @1400..1401
+Eq @1401..1402
+Ident `self` @1402..1406
+Dot @1406..1407
+Ident `x` @1407..1408
+Plus @1409..1410
+Ident `other` @1411..1416
+Dot @1416..1417
+Ident `x` @1417..1418
+Comma @1418..1419
+Ident `y` @1420..1421
+Eq @1421..1422
+Ident `self` @1422..1426
+Dot @1426..1427
+Ident `y` @1427..1428
+Plus @1429..1430
+Ident `other` @1431..1436
+Dot @1436..1437
+Ident `y` @1437..1438
+RParen @1438..1439
+Newline @1439..1440
+RBrace @1444..1445
+Newline @1445..1446
+Fn @1451..1453
+Ident `__mul__` @1454..1461
+LParen @1461..1462
+Ident `self` @1462..1466
+Comma @1466..1467
+Ident `k` @1468..1469
+Colon @1469..1470
+Ident `float` @1471..1476
+RParen @1476..1477
+Arrow @1478..1480
+Ident `Vec` @1481..1484
+LBrace @1485..1486
+Newline @1486..1487
+Return @1495..1501
+Ident `Vec` @1502..1505
+LParen @1505..1506
+Ident `x` @1506..1507
+Eq @1507..1508
+Ident `self` @1508..1512
+Dot @1512..1513
+Ident `x` @1513..1514
+Star @1515..1516
+Ident `k` @1517..1518
+Comma @1518..1519
+Ident `y` @1520..1521
+Eq @1521..1522
+Ident `self` @1522..1526
+Dot @1526..1527
+Ident `y` @1527..1528
+Star @1529..1530
+Ident `k` @1531..1532
+RParen @1532..1533
 Newline @1533..1534
-Fn @1535..1537
-Ident `main` @1538..1542
-LParen @1542..1543
-RParen @1543..1544
-LBrace @1545..1546
-Newline @1546..1547
-Ident `print` @1551..1556
-LParen @1556..1557
-Ident `total_area` @1557..1567
-LParen @1567..1568
-LBracket @1568..1569
-Ident `Circle` @1569..1575
+RBrace @1538..1539
+Newline @1539..1540
+RBrace @1540..1541
+Newline @1541..1542
+Fn @1543..1545
+Ident `main` @1546..1550
+LParen @1550..1551
+RParen @1551..1552
+LBrace @1553..1554
+Newline @1554..1555
+Ident `print` @1559..1564
+LParen @1564..1565
+Ident `total_area` @1565..1575
 LParen @1575..1576
-Ident `r` @1576..1577
-Eq @1577..1578
-Float 1.0 @1578..1581
-RParen @1581..1582
-Comma @1582..1583
-Ident `Circle` @1584..1590
-LParen @1590..1591
-Ident `r` @1591..1592
-Eq @1592..1593
-Float 2.0 @1593..1596
-RParen @1596..1597
-RBracket @1597..1598
-RParen @1598..1599
-RParen @1599..1600
-Newline @1600..1601
-Ident `print` @1605..1610
-LParen @1610..1611
-Ident `Circle` @1611..1617
-LParen @1617..1618
-Ident `r` @1618..1619
-Eq @1619..1620
-Float 1.0 @1620..1623
-RParen @1623..1624
-Dot @1624..1625
-Ident `describe` @1625..1633
-LParen @1633..1634
-RParen @1634..1635
-RParen @1635..1636
-Newline @1636..1637
-Ident `print` @1641..1646
-LParen @1646..1647
-Ident `Square` @1647..1653
-LParen @1653..1654
-Ident `side` @1654..1658
-Eq @1658..1659
-Float 2.0 @1659..1662
-RParen @1662..1663
-Dot @1663..1664
-Ident `describe` @1664..1672
-LParen @1672..1673
-RParen @1673..1674
-RParen @1674..1675
-Newline @1675..1676
-Ident `p` @1680..1681
-Eq @1682..1683
-Ident `Point` @1684..1689
-LParen @1689..1690
-Ident `x` @1690..1691
-Eq @1691..1692
-Int 1 @1692..1693
-Comma @1693..1694
-Ident `y` @1695..1696
-Eq @1696..1697
-Int 2 @1697..1698
-RParen @1698..1699
-Newline @1699..1700
-Ident `print` @1704..1709
-LParen @1709..1710
-Ident `p` @1710..1711
-RParen @1711..1712
-Newline @1712..1713
-Ident `print` @1717..1722
-LParen @1722..1723
-Ident `p` @1723..1724
-EqEq @1725..1727
-Ident `Point` @1728..1733
-LParen @1733..1734
-Ident `x` @1734..1735
-Eq @1735..1736
-Int 1 @1736..1737
-Comma @1737..1738
-Ident `y` @1739..1740
-Eq @1740..1741
-Int 2 @1741..1742
-RParen @1742..1743
-Comma @1743..1744
-Ident `p` @1745..1746
-Lt @1747..1748
-Ident `Point` @1749..1754
-LParen @1754..1755
-Ident `x` @1755..1756
-Eq @1756..1757
-Int 0 @1757..1758
-Comma @1758..1759
-Ident `y` @1760..1761
-Eq @1761..1762
-Int 9 @1762..1763
-RParen @1763..1764
-Comma @1764..1765
-Ident `hash` @1766..1770
-LParen @1770..1771
-Ident `p` @1771..1772
-RParen @1772..1773
-EqEq @1774..1776
-Ident `hash` @1777..1781
-LParen @1781..1782
-Ident `Point` @1782..1787
-LParen @1787..1788
-Ident `x` @1788..1789
-Eq @1789..1790
-Int 1 @1790..1791
-Comma @1791..1792
-Ident `y` @1793..1794
-Eq @1794..1795
-Int 2 @1795..1796
-RParen @1796..1797
-RParen @1797..1798
-RParen @1798..1799
-Newline @1799..1800
-Ident `print` @1804..1809
-LParen @1809..1810
-LBracket @1810..1811
-Ident `Point` @1811..1816
-LParen @1816..1817
-Ident `x` @1817..1818
-Eq @1818..1819
-Int 3 @1819..1820
-Comma @1820..1821
-Ident `y` @1822..1823
-Eq @1823..1824
-Int 0 @1824..1825
-RParen @1825..1826
-Comma @1826..1827
-Ident `p` @1828..1829
-RBracket @1829..1830
-RParen @1830..1831
-Newline @1831..1832
-Ident `print` @1836..1841
-LParen @1841..1842
-Ident `max` @1842..1845
-LParen @1845..1846
-Ident `p` @1846..1847
-Comma @1847..1848
-Ident `Point` @1849..1854
-LParen @1854..1855
-Ident `x` @1855..1856
-Eq @1856..1857
-Int 3 @1857..1858
-Comma @1858..1859
-Ident `y` @1860..1861
-Eq @1861..1862
-Int 0 @1862..1863
-RParen @1863..1864
-RParen @1864..1865
-RParen @1865..1866
-Newline @1866..1867
-Ident `v` @1871..1872
+LBracket @1576..1577
+Ident `Circle` @1577..1583
+LParen @1583..1584
+Ident `r` @1584..1585
+Eq @1585..1586
+Float 1.0 @1586..1589
+RParen @1589..1590
+Comma @1590..1591
+Ident `Circle` @1592..1598
+LParen @1598..1599
+Ident `r` @1599..1600
+Eq @1600..1601
+Float 2.0 @1601..1604
+RParen @1604..1605
+RBracket @1605..1606
+RParen @1606..1607
+RParen @1607..1608
+Newline @1608..1609
+Ident `print` @1613..1618
+LParen @1618..1619
+Ident `Circle` @1619..1625
+LParen @1625..1626
+Ident `r` @1626..1627
+Eq @1627..1628
+Float 1.0 @1628..1631
+RParen @1631..1632
+Dot @1632..1633
+Ident `describe` @1633..1641
+LParen @1641..1642
+RParen @1642..1643
+RParen @1643..1644
+Newline @1644..1645
+Ident `print` @1649..1654
+LParen @1654..1655
+Ident `Square` @1655..1661
+LParen @1661..1662
+Ident `side` @1662..1666
+Eq @1666..1667
+Float 2.0 @1667..1670
+RParen @1670..1671
+Dot @1671..1672
+Ident `describe` @1672..1680
+LParen @1680..1681
+RParen @1681..1682
+RParen @1682..1683
+Newline @1683..1684
+Let @1688..1691
+Ident `p` @1692..1693
+Eq @1694..1695
+Ident `Point` @1696..1701
+LParen @1701..1702
+Ident `x` @1702..1703
+Eq @1703..1704
+Int 1 @1704..1705
+Comma @1705..1706
+Ident `y` @1707..1708
+Eq @1708..1709
+Int 2 @1709..1710
+RParen @1710..1711
+Newline @1711..1712
+Ident `print` @1716..1721
+LParen @1721..1722
+Ident `p` @1722..1723
+RParen @1723..1724
+Newline @1724..1725
+Ident `print` @1729..1734
+LParen @1734..1735
+Ident `p` @1735..1736
+EqEq @1737..1739
+Ident `Point` @1740..1745
+LParen @1745..1746
+Ident `x` @1746..1747
+Eq @1747..1748
+Int 1 @1748..1749
+Comma @1749..1750
+Ident `y` @1751..1752
+Eq @1752..1753
+Int 2 @1753..1754
+RParen @1754..1755
+Comma @1755..1756
+Ident `p` @1757..1758
+Lt @1759..1760
+Ident `Point` @1761..1766
+LParen @1766..1767
+Ident `x` @1767..1768
+Eq @1768..1769
+Int 0 @1769..1770
+Comma @1770..1771
+Ident `y` @1772..1773
+Eq @1773..1774
+Int 9 @1774..1775
+RParen @1775..1776
+Comma @1776..1777
+Ident `hash` @1778..1782
+LParen @1782..1783
+Ident `p` @1783..1784
+RParen @1784..1785
+EqEq @1786..1788
+Ident `hash` @1789..1793
+LParen @1793..1794
+Ident `Point` @1794..1799
+LParen @1799..1800
+Ident `x` @1800..1801
+Eq @1801..1802
+Int 1 @1802..1803
+Comma @1803..1804
+Ident `y` @1805..1806
+Eq @1806..1807
+Int 2 @1807..1808
+RParen @1808..1809
+RParen @1809..1810
+RParen @1810..1811
+Newline @1811..1812
+Ident `print` @1816..1821
+LParen @1821..1822
+LBracket @1822..1823
+Ident `Point` @1823..1828
+LParen @1828..1829
+Ident `x` @1829..1830
+Eq @1830..1831
+Int 3 @1831..1832
+Comma @1832..1833
+Ident `y` @1834..1835
+Eq @1835..1836
+Int 0 @1836..1837
+RParen @1837..1838
+Comma @1838..1839
+Ident `p` @1840..1841
+RBracket @1841..1842
+RParen @1842..1843
+Newline @1843..1844
+Ident `print` @1848..1853
+LParen @1853..1854
+Ident `max` @1854..1857
+LParen @1857..1858
+Ident `p` @1858..1859
+Comma @1859..1860
+Ident `Point` @1861..1866
+LParen @1866..1867
+Ident `x` @1867..1868
+Eq @1868..1869
+Int 3 @1869..1870
+Comma @1870..1871
+Ident `y` @1872..1873
 Eq @1873..1874
-Ident `Vec` @1875..1878
-LParen @1878..1879
-Ident `x` @1879..1880
-Eq @1880..1881
-Float 2.0 @1881..1884
-Comma @1884..1885
-Ident `y` @1886..1887
-Eq @1887..1888
-Float 3.0 @1888..1891
-RParen @1891..1892
-Newline @1892..1893
-Ident `print` @1897..1902
-LParen @1902..1903
-Ident `v` @1903..1904
-Star @1905..1906
-Float 2.0 @1907..1910
-Comma @1910..1911
-Ident `v` @1912..1913
-RParen @1913..1914
-Newline @1914..1915
-RBrace @1915..1916
-Newline @1916..1917
-Eof @1917..1917
+Int 0 @1874..1875
+RParen @1875..1876
+RParen @1876..1877
+RParen @1877..1878
+Newline @1878..1879
+Let @1883..1886
+Ident `v` @1887..1888
+Eq @1889..1890
+Ident `Vec` @1891..1894
+LParen @1894..1895
+Ident `x` @1895..1896
+Eq @1896..1897
+Float 2.0 @1897..1900
+Comma @1900..1901
+Ident `y` @1902..1903
+Eq @1903..1904
+Float 3.0 @1904..1907
+RParen @1907..1908
+Newline @1908..1909
+Ident `print` @1913..1918
+LParen @1918..1919
+Ident `v` @1919..1920
+Star @1921..1922
+Float 2.0 @1923..1926
+Comma @1926..1927
+Ident `v` @1928..1929
+RParen @1929..1930
+Newline @1930..1931
+RBrace @1931..1932
+Newline @1932..1933
+Eof @1933..1933

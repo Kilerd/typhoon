@@ -16,140 +16,144 @@ Arrow @212..214
 Ident `int` @215..218
 LBrace @219..220
 Newline @220..221
-Ident `total` @225..230
-Eq @231..232
-Int 0 @233..234
-Newline @234..235
-For @239..242
-Ident `x` @243..244
-In @245..247
-Ident `xs` @248..250
-LBrace @251..252
-Newline @252..253
-Ident `total` @261..266
-Eq @267..268
+Let @225..228
+Mut @229..232
+Ident `total` @233..238
+Eq @239..240
+Int 0 @241..242
+Newline @242..243
+For @247..250
+Ident `x` @251..252
+In @253..255
+Ident `xs` @256..258
+LBrace @259..260
+Newline @260..261
 Ident `total` @269..274
-Plus @275..276
-Ident `x` @277..278
-Newline @278..279
-RBrace @283..284
-Newline @284..285
-Return @289..295
-Ident `total` @296..301
-Newline @301..302
-RBrace @302..303
-Newline @303..304
-Fn @305..307
-Ident `main` @308..312
-LParen @312..313
-RParen @313..314
-LBrace @315..316
-Newline @316..317
-Ident `xs` @321..323
-Colon @323..324
-Ident `list` @325..329
-Lt @329..330
-Ident `int` @330..333
-Gt @333..334
-Eq @335..336
-LBracket @337..338
-Int 10 @338..340
-Comma @340..341
-Int 20 @342..344
-RBracket @344..345
-Newline @345..346
-Ident `xs` @350..352
-Dot @352..353
-Ident `append` @353..359
-LParen @359..360
-Int 30 @360..362
-RParen @362..363
-Newline @363..364
-Ident `print` @368..373
-LParen @373..374
-Ident `len` @374..377
-LParen @377..378
-Ident `xs` @378..380
-RParen @380..381
-RParen @381..382
-Newline @382..383
-Ident `print` @387..392
-LParen @392..393
-Ident `xs` @393..395
-LBracket @395..396
-Int 0 @396..397
-RBracket @397..398
-RParen @398..399
-Newline @399..400
-Ident `print` @404..409
-LParen @409..410
-Ident `xs` @410..412
-LBracket @412..413
-Int 2 @413..414
-RBracket @414..415
-RParen @415..416
-Newline @416..417
-For @422..425
-Ident `x` @426..427
-In @428..430
-Ident `xs` @431..433
-LBrace @434..435
-Newline @435..436
-Ident `print` @444..449
-LParen @449..450
-Ident `x` @450..451
-RParen @451..452
-Newline @452..453
-RBrace @457..458
-Newline @458..459
-Ident `print` @463..468
-LParen @468..469
-Ident `sum_all` @469..476
-LParen @476..477
-Ident `xs` @477..479
-RParen @479..480
-RParen @480..481
-Newline @481..482
-Ident `squares` @562..569
-Colon @569..570
-Ident `list` @571..575
-Lt @575..576
-Ident `int` @576..579
-Gt @579..580
-Eq @581..582
-LBracket @583..584
-RBracket @584..585
-Newline @585..586
-For @590..593
-Ident `i` @594..595
-In @596..598
-Ident `range` @599..604
-LParen @604..605
-Int 1 @605..606
-Comma @606..607
-Int 4 @608..609
-RParen @609..610
-LBrace @611..612
-Newline @612..613
-Ident `squares` @621..628
-Dot @628..629
-Ident `append` @629..635
-LParen @635..636
-Ident `i` @636..637
-Star @638..639
-Ident `i` @640..641
-RParen @641..642
-Newline @642..643
-RBrace @647..648
-Newline @648..649
-Ident `print` @653..658
-LParen @658..659
-Ident `sum_all` @659..666
-LParen @666..667
-Ident `squares` @667..674
-RParen @674..675
-RParen @675..676
-Newline @676..677
-RBrace @677..678
-Newline @678..679
-Eof @679..679
+Eq @275..276
+Ident `total` @277..282
+Plus @283..284
+Ident `x` @285..286
+Newline @286..287
+RBrace @291..292
+Newline @292..293
+Return @297..303
+Ident `total` @304..309
+Newline @309..310
+RBrace @310..311
+Newline @311..312
+Fn @313..315
+Ident `main` @316..320
+LParen @320..321
+RParen @321..322
+LBrace @323..324
+Newline @324..325
+Let @329..332
+Ident `xs` @333..335
+Colon @335..336
+Ident `list` @337..341
+Lt @341..342
+Ident `int` @342..345
+Gt @345..346
+Eq @347..348
+LBracket @349..350
+Int 10 @350..352
+Comma @352..353
+Int 20 @354..356
+RBracket @356..357
+Newline @357..358
+Ident `xs` @362..364
+Dot @364..365
+Ident `append` @365..371
+LParen @371..372
+Int 30 @372..374
+RParen @374..375
+Newline @375..376
+Ident `print` @380..385
+LParen @385..386
+Ident `len` @386..389
+LParen @389..390
+Ident `xs` @390..392
+RParen @392..393
+RParen @393..394
+Newline @394..395
+Ident `print` @399..404
+LParen @404..405
+Ident `xs` @405..407
+LBracket @407..408
+Int 0 @408..409
+RBracket @409..410
+RParen @410..411
+Newline @411..412
+Ident `print` @416..421
+LParen @421..422
+Ident `xs` @422..424
+LBracket @424..425
+Int 2 @425..426
+RBracket @426..427
+RParen @427..428
+Newline @428..429
+For @434..437
+Ident `x` @438..439
+In @440..442
+Ident `xs` @443..445
+LBrace @446..447
+Newline @447..448
+Ident `print` @456..461
+LParen @461..462
+Ident `x` @462..463
+RParen @463..464
+Newline @464..465
+RBrace @469..470
+Newline @470..471
+Ident `print` @475..480
+LParen @480..481
+Ident `sum_all` @481..488
+LParen @488..489
+Ident `xs` @489..491
+RParen @491..492
+RParen @492..493
+Newline @493..494
+Let @574..577
+Ident `squares` @578..585
+Colon @585..586
+Ident `list` @587..591
+Lt @591..592
+Ident `int` @592..595
+Gt @595..596
+Eq @597..598
+LBracket @599..600
+RBracket @600..601
+Newline @601..602
+For @606..609
+Ident `i` @610..611
+In @612..614
+Ident `range` @615..620
+LParen @620..621
+Int 1 @621..622
+Comma @622..623
+Int 4 @624..625
+RParen @625..626
+LBrace @627..628
+Newline @628..629
+Ident `squares` @637..644
+Dot @644..645
+Ident `append` @645..651
+LParen @651..652
+Ident `i` @652..653
+Star @654..655
+Ident `i` @656..657
+RParen @657..658
+Newline @658..659
+RBrace @663..664
+Newline @664..665
+Ident `print` @669..674
+LParen @674..675
+Ident `sum_all` @675..682
+LParen @682..683
+Ident `squares` @683..690
+RParen @690..691
+RParen @691..692
+Newline @692..693
+RBrace @693..694
+Newline @694..695
+Eof @695..695

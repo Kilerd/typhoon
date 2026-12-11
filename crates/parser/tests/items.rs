@@ -318,7 +318,7 @@ fn a_method_may_have_defaults_and_generics() {
 
 #[test]
 fn constant_of_a_generic_type() {
-    let module = module("EMPTY: list<int> = []\n");
+    let module = module("const EMPTY: list<int> = []\n");
     match &module.items[0] {
         Item::Const(decl) => assert_eq!(stype(&decl.ty), "list<int>"),
         other => panic!("{other:?}"),
