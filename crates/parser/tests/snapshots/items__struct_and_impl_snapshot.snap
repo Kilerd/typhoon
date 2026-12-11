@@ -1,0 +1,50 @@
+---
+source: crates/parser/tests/items.rs
+expression: "typhoon_ast::dump(&module(\"@derive(Repr)\\nstruct Stack<T> {\\n    items: list<T>\\n    count: int = 0\\n}\\n\\nimpl<T> Stack<T> {\\n    fn empty() -> Self {\\n        return Self(items=[])\\n    }\\n\\n    fn push(self, value: T) {\\n        self.items.append(value)\\n    }\\n}\\n\\nimpl<T> Sized for Stack<T> {\\n    fn size(self) -> int {\\n        return len(self.items)\\n    }\\n}\\n\"))"
+---
+Module @0..321
+  StructDecl `Stack` @0..71
+    derive `Repr` @8..12
+    generic `T` @27..28
+    field `items` @36..50
+      type Named `list` @43..50
+        arg Named `T` @48..49
+    field `count` @55..69
+      type Named `int` @62..65
+      default Int 0 @68..69
+  ImplDecl `Stack` @73..224
+    generic `T` @78..79
+    targetarg Named `T` @87..88
+    fn FnDecl `empty` @96..152
+      ret Named `Self` @110..114
+      body Block @115..152
+        Return @125..146
+          Call @132..146
+            callee Name `Self` @132..136
+            arg `items`= @137..145
+              List @143..145
+    fn FnDecl `push` @158..222
+      param `self` (self) @166..170
+      param `value` @172..180
+        type Named `T` @179..180
+      body Block @182..222
+        ExprStmt @192..216
+          Call @192..216
+            callee Attribute `append` @192..209
+              base Attribute `items` @192..202
+                base Name `self` @192..196
+            arg positional @210..215
+              Name `value` @210..215
+  ImplDecl `Sized` for `Stack` @226..320
+    generic `T` @231..232
+    targetarg Named `T` @250..251
+    fn FnDecl `size` @259..318
+      param `self` (self) @267..271
+      ret Named `int` @276..279
+      body Block @280..318
+        Return @290..312
+          Call @297..312
+            callee Name `len` @297..300
+            arg positional @301..311
+              Attribute `items` @301..311
+                base Name `self` @301..305

@@ -355,6 +355,17 @@ impl<'a> Parser<'a> {
         );
     }
 
+    /// Reports `class` opening a declaration: RFC-0001 replaced it with
+    /// `struct`, and it is no keyword any more.
+    pub(crate) fn report_retired_class(&mut self) {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("unknown keyword `class`")
+                .with_label(span, "`class` is not a typhoon keyword")
+                .with_help("use `struct` to declare a data type; typhoon has no inheritance"),
+        );
+    }
+
     /// Reports the retired `pass` keyword diagnostic.
     pub(crate) fn report_retired_pass(&mut self) {
         let span = self.span();
@@ -522,8 +533,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Skips forward to the next plausible top-level item: a `fn` / `class` /
-    /// `trait` / `NAME :` at the start of a line and at brace depth `<= 0`.
+    /// Skips forward to the next plausible top-level item at the start of a
+    /// line and at brace depth `<= 0`: `fn`, `struct`, `impl`, `trait`, an
+    /// `@` attribute, `NAME :`, or a legacy `def` / `class Name` declaration
+    /// (so that a file full of them gets one diagnostic each).
     pub(crate) fn sync_to_item(&mut self) {
         let mut depth = 0i32;
         loop {
@@ -537,15 +550,17 @@ impl<'a> Parser<'a> {
                     depth -= 1;
                     self.bump();
                 }
-                TokenKind::Fn | TokenKind::Class | TokenKind::Trait
+                TokenKind::Fn
+                | TokenKind::Struct
+                | TokenKind::Impl
+                | TokenKind::Trait
+                | TokenKind::At
                     if depth <= 0 && self.at_line_start() =>
                 {
                     return;
                 }
-                TokenKind::Ident(_)
-                    if depth <= 0
-                        && self.at_line_start()
-                        && matches!(self.kind_at(1), TokenKind::Colon) =>
+                TokenKind::Ident(name)
+                    if depth <= 0 && self.at_line_start() && self.starts_item(name) =>
                 {
                     return;
                 }
@@ -553,6 +568,17 @@ impl<'a> Parser<'a> {
                     self.bump();
                 }
             }
+        }
+    }
+
+    /// Whether the identifier `name` at the current position starts an item
+    /// [`Parser::sync_to_item`] stops at: a constant `NAME :`, or a legacy
+    /// `def` / `class Name` declaration that gets its own diagnostic.
+    fn starts_item(&self, name: &str) -> bool {
+        match self.kind_at(1) {
+            TokenKind::Colon => true,
+            TokenKind::Ident(_) if name == "class" => true,
+            _ => name == "def",
         }
     }
 

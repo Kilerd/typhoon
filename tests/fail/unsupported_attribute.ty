@@ -1,4 +1,4 @@
-# Only class instances have fields (DESIGN 3.8).
+# Only struct instances have fields (DESIGN 3.8).
 # milestone: M2
 # error: `float` has no field `imag`
 

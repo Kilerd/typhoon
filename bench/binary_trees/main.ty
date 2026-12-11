@@ -28,7 +28,7 @@ MAX_DEPTH: int = 18
 # 2x (0.50 s / 1.00 s / 2.33 s here) and cannot be aimed at 1.5 s.
 SCALE: int = 3
 
-class Node {
+struct Node {
     left: Node | None
     right: Node | None
 }

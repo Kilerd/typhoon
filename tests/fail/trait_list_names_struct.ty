@@ -1,0 +1,20 @@
+# `impl X for S` implements a trait; a struct in the place of `X` would be a
+# base type, and typhoon has no inheritance (DESIGN 3.8, 3.11).
+# milestone: M3
+# error: inheritance is not supported
+# error: `Animal` is a struct, not a trait
+
+struct Animal {
+    legs: int
+}
+
+@derive(Eq)
+struct Dog {
+    name: str
+}
+
+impl Animal for Dog {}
+
+fn main() {
+    print(Dog(name="rex").name)
+}

@@ -107,7 +107,8 @@ impl Dumper {
     fn item(&mut self, item: &Item) {
         match item {
             Item::Fn(decl) => self.fn_decl("", decl),
-            Item::Class(decl) => self.class_decl(decl),
+            Item::Struct(decl) => self.struct_decl(decl),
+            Item::Impl(decl) => self.impl_decl(decl),
             Item::Const(decl) => self.const_decl(decl),
             Item::Trait(decl) => self.trait_decl(decl),
         }
@@ -157,13 +158,13 @@ impl Dumper {
         });
     }
 
-    fn class_decl(&mut self, decl: &ClassDecl) {
-        self.line("", &format!("ClassDecl `{}`", decl.name.name), decl.span);
+    fn struct_decl(&mut self, decl: &StructDecl) {
+        self.line("", &format!("StructDecl `{}`", decl.name.name), decl.span);
         self.nested(|d| {
-            d.generic_params(&decl.generics);
-            for t in &decl.traits {
-                d.line("trait", &format!("`{}`", t.name), t.span);
+            for t in &decl.derives {
+                d.line("derive", &format!("`{}`", t.name), t.span);
             }
+            d.generic_params(&decl.generics);
             for f in &decl.fields {
                 d.line("field", &format!("`{}`", f.name.name), f.span);
                 d.nested(|d| {
@@ -173,8 +174,22 @@ impl Dumper {
                     }
                 });
             }
+        });
+    }
+
+    fn impl_decl(&mut self, decl: &ImplDecl) {
+        let header = match &decl.trait_name {
+            Some(t) => format!("ImplDecl `{}` for `{}`", t.name, decl.target_name.name),
+            None => format!("ImplDecl `{}`", decl.target_name.name),
+        };
+        self.line("", &header, decl.span);
+        self.nested(|d| {
+            d.generic_params(&decl.generics);
+            for arg in &decl.target_args {
+                d.ty("targetarg", arg);
+            }
             for m in &decl.methods {
-                d.fn_decl("method", m);
+                d.fn_decl("fn", m);
             }
         });
     }
@@ -323,15 +338,10 @@ impl Dumper {
                             d.ty("typearg", ty);
                         }
                     }
-                    for arg in args {
-                        match &arg.name {
-                            Some(name) => d.line("arg", &format!("`{}`=", name.name), arg.span),
-                            None => d.line("arg", "positional", arg.span),
-                        }
-                        d.nested(|d| d.expr("", &arg.value));
-                    }
+                    d.args(args);
                 });
             }
+            ExprKind::AssocCall(call) => self.assoc_call(label, call, expr.span),
             ExprKind::Index { base, index } => {
                 self.line(label, "Index", expr.span);
                 self.nested(|d| {
@@ -469,6 +479,29 @@ impl Dumper {
                 });
             }
             ExprKind::Error => self.line(label, "Error", expr.span),
+        }
+    }
+
+    /// `Name<T, ...>.f(args)`.
+    fn assoc_call(&mut self, label: &str, call: &AssocCall, span: Span) {
+        let header = format!("AssocCall `{}`.`{}`", call.target.name, call.method.name);
+        self.line(label, &header, span);
+        self.nested(|d| {
+            for ty in &call.type_args {
+                d.ty("typearg", ty);
+            }
+            d.args(&call.args);
+        });
+    }
+
+    /// The arguments of a call, positional or keyword.
+    fn args(&mut self, args: &[Arg]) {
+        for arg in args {
+            match &arg.name {
+                Some(name) => self.line("arg", &format!("`{}`=", name.name), arg.span),
+                None => self.line("arg", "positional", arg.span),
+            }
+            self.nested(|d| d.expr("", &arg.value));
         }
     }
 

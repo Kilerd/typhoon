@@ -1,5 +1,5 @@
-//! Top-level declarations: functions, classes, traits and constants
-//! (DESIGN 3.2, 3.3, 3.8, 3.9, 3.11).
+//! Top-level declarations: functions, structs, `impl` blocks, traits and
+//! constants (DESIGN 3.2, 3.3, 3.8, 3.9, 3.11; RFC-0001).
 
 mod common;
 
@@ -15,12 +15,21 @@ fn only_fn(src: &str) -> typhoon_ast::FnDecl {
     }
 }
 
-fn only_class(src: &str) -> typhoon_ast::ClassDecl {
+fn only_struct(src: &str) -> typhoon_ast::StructDecl {
     let module = module(src);
     assert_eq!(module.items.len(), 1);
     match module.items.into_iter().next().expect("one item") {
-        Item::Class(decl) => decl,
-        other => panic!("expected a class, got {other:?}"),
+        Item::Struct(decl) => decl,
+        other => panic!("expected a struct, got {other:?}"),
+    }
+}
+
+fn only_impl(src: &str) -> typhoon_ast::ImplDecl {
+    let module = module(src);
+    assert_eq!(module.items.len(), 1);
+    match module.items.into_iter().next().expect("one item") {
+        Item::Impl(decl) => decl,
+        other => panic!("expected an impl block, got {other:?}"),
     }
 }
 
@@ -99,55 +108,121 @@ fn function_with_two_generic_parameters() {
 }
 
 #[test]
-fn class_with_fields_and_methods() {
-    let decl = only_class(
-        "class Point {\n    x: float\n    y: float = 0.0\n\n    fn dist(self) -> float {\n        return self.x\n    }\n\n    fn scale(self, factor: float) {\n        self.x = self.x * factor\n    }\n}\n",
-    );
+fn struct_with_fields() {
+    let decl = only_struct("struct Point {\n    x: float\n    y: float = 0.0\n}\n");
     assert_eq!(decl.name.name, "Point");
+    assert!(decl.derives.is_empty());
     assert_eq!(decl.fields.len(), 2);
     assert_eq!(decl.fields[0].name.name, "x");
     assert_eq!(stype(&decl.fields[0].ty), "float");
     assert!(decl.fields[0].default.is_none());
     assert!(decl.fields[1].default.is_some());
+}
+
+#[test]
+fn impl_with_methods_and_associated_functions() {
+    let decl = only_impl(
+        "impl Point {\n    fn origin() -> Self {\n        return Self(x=0.0, y=0.0)\n    }\n\n    fn scale(self, factor: float) {\n        self.x = self.x * factor\n    }\n}\n",
+    );
+    assert_eq!(decl.target_name.name, "Point");
+    assert!(decl.trait_name.is_none());
+    assert!(decl.generics.is_empty() && decl.target_args.is_empty());
     assert_eq!(decl.methods.len(), 2);
-    assert!(decl.methods[0].is_method());
-    assert!(decl.methods[0].params[0].is_self);
-    assert!(decl.methods[0].params[0].ty.is_none());
-    assert_eq!(decl.methods[1].params.len(), 2);
+    assert!(
+        !decl.methods[0].is_method(),
+        "`origin` is an associated function"
+    );
+    assert_eq!(
+        stype(decl.methods[0].ret.as_ref().expect("return type")),
+        "Self"
+    );
+    assert!(decl.methods[1].is_method());
+    assert!(decl.methods[1].params[0].is_self);
+    assert!(decl.methods[1].params[0].ty.is_none());
     assert!(!decl.methods[1].params[1].is_self);
 }
 
 #[test]
-fn class_fields_separated_by_commas_or_newlines() {
-    let compact = only_class("class Point { x: float, y: float }\n");
+fn struct_fields_separated_by_commas_or_newlines() {
+    let compact = only_struct("struct Point { x: float, y: float }\n");
     assert_eq!(compact.fields.len(), 2);
 
-    let trailing = only_class("class Point { x: float, y: float, }\n");
+    let trailing = only_struct("struct Point { x: float, y: float, }\n");
     assert_eq!(trailing.fields.len(), 2);
 
-    let multiline = only_class("class Point {\n    x: float,\n    y: float,\n}\n");
+    let multiline = only_struct("struct Point {\n    x: float,\n    y: float,\n}\n");
     assert_eq!(multiline.fields.len(), 2);
 
-    // Comma directly before a method on the same line is forbidden.
-    let errs = messages("class P { x: int, fn f(self) {} }\n");
-    assert!(!errs.is_empty(), "expected an error for `, fn`");
+    // A method after a comma is a method inside a struct body.
+    let errs = messages("struct P { x: int, fn f(self) {} }\n");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("methods cannot be declared inside a `struct` body")),
+        "{errs:?}"
+    );
 }
 
 #[test]
-fn generic_class() {
-    let decl = only_class(
-        "class Stack<T> {\n    items: list<T>\n\n    fn push(self, value: T) {\n        self.items.append(value)\n    }\n}\n",
+fn generic_struct_and_impl() {
+    let module = module(
+        "struct Stack<T> {\n    items: list<T>\n}\n\nimpl<T> Stack<T> {\n    fn push(self, value: T) {\n        self.items.append(value)\n    }\n}\n",
     );
+    assert_eq!(module.items.len(), 2);
+    let Item::Struct(decl) = &module.items[0] else {
+        panic!("expected a struct")
+    };
     assert_eq!(decl.generics.len(), 1);
     assert_eq!(stype(&decl.fields[0].ty), "list<T>");
+    let Item::Impl(block) = &module.items[1] else {
+        panic!("expected an impl block")
+    };
+    assert_eq!(block.generics[0].name.name, "T");
+    let args: Vec<String> = block.target_args.iter().map(stype).collect();
+    assert_eq!(args, ["T"]);
+    assert_eq!(block.methods.len(), 1);
+}
+
+#[test]
+fn trait_impl_for_a_generic_target() {
+    let decl = only_impl(
+        "impl<T: Shape> Describe for Box<T> {\n    fn describe(self) -> str {\n        return \"box\"\n    }\n}\n",
+    );
+    assert_eq!(
+        decl.trait_name.as_ref().map(|t| t.as_str()),
+        Some("Describe")
+    );
+    assert_eq!(decl.target_name.name, "Box");
+    let bounds: Vec<&str> = decl.generics[0].bounds.iter().map(|b| b.as_str()).collect();
+    assert_eq!(bounds, ["Shape"]);
     assert_eq!(decl.methods.len(), 1);
 }
 
 #[test]
-fn empty_class_body() {
-    let decl = only_class("class Empty {}\n");
+fn empty_struct_and_impl_bodies() {
+    let decl = only_struct("struct Marker {}\n");
     assert!(decl.fields.is_empty());
+    let decl = only_impl("impl Printable for Label {}\n");
+    assert_eq!(
+        decl.trait_name.as_ref().map(|t| t.as_str()),
+        Some("Printable")
+    );
     assert!(decl.methods.is_empty());
+}
+
+#[test]
+fn derive_attribute_lists_traits() {
+    let src = "@derive(Eq, Hash, Repr,)\nstruct Coord {\n    x: int\n}\n";
+    let decl = only_struct(src);
+    let derives: Vec<&str> = decl.derives.iter().map(|t| t.as_str()).collect();
+    assert_eq!(derives, ["Eq", "Hash", "Repr"]);
+    // The struct's span starts at the attribute.
+    assert_eq!(decl.span.start, 0);
+}
+
+#[test]
+fn derive_list_may_span_lines() {
+    let decl = only_struct("@derive(\n    Eq,\n    Ord,\n)\nstruct Rank {\n    n: int\n}\n");
+    assert_eq!(decl.derives.len(), 2);
 }
 
 #[test]
@@ -166,13 +241,15 @@ fn constant_declaration() {
 #[test]
 fn several_items_in_one_file() {
     let module = module(
-        "PI: float = 3.0\n\nclass Point {\n    x: float\n}\n\nfn area(r: float) -> float {\n    return PI * r\n}\n\nfn main() {\n    print(area(2.0))\n}\n",
+        "PI: float = 3.0\n\nstruct Point {\n    x: float\n}\n\nimpl Point {}\n\nfn area(r: float) -> float {\n    return PI * r\n}\n\nfn main() {\n    print(area(2.0))\n}\n",
     );
-    assert_eq!(module.items.len(), 4);
+    assert_eq!(module.items.len(), 5);
     assert!(matches!(module.items[0], Item::Const(_)));
-    assert!(matches!(module.items[1], Item::Class(_)));
-    assert!(matches!(module.items[2], Item::Fn(_)));
-    assert_eq!(module.items[3].name().name, "main");
+    assert!(matches!(module.items[1], Item::Struct(_)));
+    assert!(matches!(module.items[2], Item::Impl(_)));
+    assert_eq!(module.items[2].name().name, "Point");
+    assert!(matches!(module.items[3], Item::Fn(_)));
+    assert_eq!(module.items[4].name().name, "main");
 }
 
 #[test]
@@ -192,8 +269,7 @@ fn module_span_covers_the_file() {
 
 #[test]
 fn a_method_body_sees_self() {
-    let decl =
-        only_class("class C {\n    fn get(self) -> int {\n        return self.x\n    }\n}\n");
+    let decl = only_impl("impl C {\n    fn get(self) -> int {\n        return self.x\n    }\n}\n");
     let StmtKind::Return(Some(expr)) = &decl.methods[0].body.stmts[0].kind else {
         panic!("expected a return");
     };
@@ -201,9 +277,9 @@ fn a_method_body_sees_self() {
 }
 
 #[test]
-fn class_snapshot() {
+fn struct_and_impl_snapshot() {
     insta::assert_snapshot!(typhoon_ast::dump(&module(
-        "class Stack<T> {\n    items: list<T>\n    count: int = 0\n\n    fn push(self, value: T) {\n        self.items.append(value)\n    }\n\n    fn pop(self) -> T {\n        return self.items.pop()\n    }\n}\n"
+        "@derive(Repr)\nstruct Stack<T> {\n    items: list<T>\n    count: int = 0\n}\n\nimpl<T> Stack<T> {\n    fn empty() -> Self {\n        return Self(items=[])\n    }\n\n    fn push(self, value: T) {\n        self.items.append(value)\n    }\n}\n\nimpl<T> Sized for Stack<T> {\n    fn size(self) -> int {\n        return len(self.items)\n    }\n}\n"
     )));
 }
 
@@ -215,10 +291,10 @@ fn function_snapshot() {
 }
 
 #[test]
-fn methods_may_precede_fields() {
-    let decl = only_class("class C {\n    fn m(self) {}\n\n    x: int\n}\n");
-    assert_eq!(decl.fields.len(), 1);
-    assert_eq!(decl.methods.len(), 1);
+fn an_impl_block_may_precede_its_struct() {
+    let module = module("impl C {\n    fn m(self) {}\n}\n\nstruct C {\n    x: int\n}\n");
+    assert!(matches!(module.items[0], Item::Impl(_)));
+    assert!(matches!(module.items[1], Item::Struct(_)));
 }
 
 #[test]
@@ -230,8 +306,8 @@ fn self_is_only_special_as_the_first_parameter_of_a_method() {
 
 #[test]
 fn a_method_may_have_defaults_and_generics() {
-    let decl = only_class(
-        "class Box<T> {\n    fn put<U>(self, value: U, times: int = 1) -> T {\n        return value\n    }\n}\n",
+    let decl = only_impl(
+        "impl<T> Box<T> {\n    fn put<U>(self, value: U, times: int = 1) -> T {\n        return value\n    }\n}\n",
     );
     let method = &decl.methods[0];
     assert_eq!(method.generics.len(), 1);
@@ -256,17 +332,11 @@ fn several_functions_in_a_row_without_blank_lines() {
 }
 
 #[test]
-fn a_class_header_lists_traits() {
-    let module = module("class B(A, Eq) {\n    x: int\n}\n");
-    match &module.items[0] {
-        Item::Class(decl) => {
-            assert_eq!(decl.name.as_str(), "B");
-            let traits: Vec<&str> = decl.traits.iter().map(|t| t.as_str()).collect();
-            assert_eq!(traits, ["A", "Eq"]);
-            assert_eq!(decl.fields.len(), 1);
-        }
-        other => panic!("{other:?}"),
-    }
+fn class_stays_an_ordinary_name() {
+    // RFC-0001 unreserves `class`: only `class Name` is a retired declaration.
+    let module = module("class: int = 1\n\nfn main() {\n    class = 2\n    print(class)\n}\n");
+    assert_eq!(module.items.len(), 2);
+    assert_eq!(module.items[0].name().name, "class");
 }
 
 #[test]

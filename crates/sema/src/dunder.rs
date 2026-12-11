@@ -172,11 +172,11 @@ impl Checker<'_> {
                     .with_help(format!("add the bound `{name}: {bound}`"))
             }
             _ if equality => diag
-                .with_label(op_span, "no equality for class instances")
-                .with_help("use `is` to compare identity, or define `__eq__` (or declare `Eq`)"),
+                .with_label(op_span, "no equality for struct instances")
+                .with_help("use `is` to compare identity, or derive or implement `Eq`"),
             _ => diag
-                .with_label(op_span, "no ordering for class instances")
-                .with_help("define `__lt__` (or declare `Ord`)"),
+                .with_label(op_span, "no ordering for struct instances")
+                .with_help("derive or implement `Ord`"),
         };
         self.error(diag.with_note("see DESIGN.md section 3.11"));
     }
@@ -434,7 +434,7 @@ impl Checker<'_> {
             self.error(
                 Diagnostic::error(format!("`repr` is not defined for `{found}`"))
                     .with_label(value.span, format!("this is {}", a_type(&found)))
-                    .with_help("a class needs `__repr__` (or to declare `Repr`)")
+                    .with_help("a struct needs `__repr__` (derive or implement `Repr`)")
                     .with_note("see DESIGN.md section 3.11"),
             );
             return self.error_expr(span);
@@ -463,7 +463,7 @@ impl Checker<'_> {
                     "only a tuple of `int`, `bool` and `str` has a hash yet, \
                      like a tuple dict key"
                 }
-                _ => "a class needs `__hash__` (or to declare `Eq` and `Hash`)",
+                _ => "a struct needs `__hash__` (derive or implement `Eq` and `Hash`)",
             };
             self.error(
                 Diagnostic::error(format!("`{found}` is not hashable"))

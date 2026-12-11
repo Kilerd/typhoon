@@ -2,7 +2,7 @@
 # milestone: M2
 # error: `Point | None` may be `None` here
 
-class Point {
+struct Point {
     x: float
 }
 

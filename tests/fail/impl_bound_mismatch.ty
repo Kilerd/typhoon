@@ -1,0 +1,25 @@
+# An `impl` of a generic struct applies exactly the struct's type parameters
+# with exactly its bounds (DESIGN 3.9, 3.11).
+# milestone: M3
+# error: the `impl` is missing the bound `T: Hash` that `Bag` declares
+# error: the `impl` must apply its type parameters to `Bag` in order
+# error: specialized impls are not supported
+
+struct Bag<T: Hash> {
+    items: list<T>
+}
+
+impl<T> Bag<T> {
+    fn size(self) -> int {
+        return len(self.items)
+    }
+}
+
+impl<A, B> Bag<A, B> {}
+
+impl Bag<int> {}
+
+fn main() {
+    b: Bag<int> = Bag(items=[1])
+    print(len(b.items))
+}

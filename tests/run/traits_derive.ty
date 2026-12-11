@@ -1,5 +1,5 @@
-# A class that declares `Eq` / `Ord` / `Hash` / `Repr` without writing the
-# method gets a field-wise one (DESIGN 3.11): `Eq` compares every field,
+# A struct that derives `Eq` / `Ord` / `Hash` / `Repr` with `@derive(...)`
+# gets a field-wise method (DESIGN 3.11): `Eq` compares every field,
 # `Ord` is lexicographic in declaration order, `Hash` combines the field
 # hashes, `Repr` is dataclass-style with `str` fields quoted.
 # milestone: M3
@@ -14,21 +14,25 @@
 # expect: Pair(first=1, second=2) Pair(first="a", second="b") True False
 # expect: Pair(first=Key(a=1, b="x"), second=Key(a=2, b="a")) True
 
-class Person(Eq, Repr) {
+@derive(Eq, Repr)
+struct Person {
     name: str
     age: int
     tags: list<str>
     boss: Person | None
 }
 
-class Key(Eq, Ord, Hash, Repr) {
+@derive(Eq, Ord, Hash, Repr)
+struct Key {
     a: int
     b: str
 }
 
-class Empty(Eq, Ord, Hash, Repr) {}
+@derive(Eq, Ord, Hash, Repr)
+struct Empty {}
 
-class Pair<T>(Eq, Repr) {
+@derive(Eq, Repr)
+struct Pair<T> {
     first: T
     second: T
 }

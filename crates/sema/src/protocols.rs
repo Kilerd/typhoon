@@ -451,6 +451,7 @@ impl Checker<'_> {
             ret,
             name_span: span,
             self_ty: Some(class_ty),
+            has_receiver: true,
         });
         self.methods.insert((class, method.to_string()), id);
         self.traits.pending.push_back(SynthJob {
@@ -513,6 +514,7 @@ impl Checker<'_> {
             ret,
             name_span: span,
             self_ty: None,
+            has_receiver: false,
         });
         self.traits.synth.insert((kind, ty), id);
         self.traits
@@ -890,7 +892,7 @@ impl Checker<'_> {
                     .origins
                     .get(&class)
                     .and_then(|(template, _)| self.generics.classes.get(template))
-                    .is_some_and(|t| t.methods.iter().any(|m| m.name.as_str() == repr));
+                    .is_some_and(|t| t.methods.iter().any(|m| m.decl.name.as_str() == repr));
             if (written || self.satisfies(class_ty, Builtin::Repr.id()))
                 && self.class_method(class, repr, span).is_some()
             {

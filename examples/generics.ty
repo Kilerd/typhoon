@@ -15,9 +15,11 @@ fn max<T>(a: T, b: T) -> T {
     return b
 }
 
-class Stack<T> {
+struct Stack<T> {
     items: list<T>
+}
 
+impl<T> Stack<T> {
     fn push(self, value: T) {
         self.items.append(value)
     }

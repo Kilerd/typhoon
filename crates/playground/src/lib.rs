@@ -381,7 +381,7 @@ mod tests {
             "fn main() {\n    print(999999999999999999999999)\n}\n",
             "fn main() {\n    print(0x)\n}\n",
             "fn main() {\n    }\n}\n", // stray closing brace
-            "class C {\n    x: int\n}\n",
+            "struct C {\n    x: int\n}\n",
             "fn main() {\n    print(f\"{1 +}\")\n}\n",
             "🌀 = 1\n",
             "fn main() {\n    return\n}\n\nfn main() {\n    return\n}\n", // duplicate name
@@ -522,7 +522,7 @@ mod tests {
             "fn main(",
             "fn main():\n    print(1)\n",
             "fn main() {\n    print(\"unclosed\n}\n",
-            "class C {\n    x: int\n}\n",
+            "struct C {\n    x: int\n}\n",
             "🌀 = 1\n",
         ];
         for source in sources {

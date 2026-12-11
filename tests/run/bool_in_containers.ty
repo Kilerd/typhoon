@@ -1,6 +1,6 @@
 # `bool` round-trips through every aggregate: it lives in an i1 register but an
 # i8 slot in memory, so this pins that storing into and reloading out of lists,
-# tuples and class fields never corrupts it, in either direction.
+# tuples and struct fields never corrupts it, in either direction.
 # milestone: M2
 # expect: [True, False, True] 3
 # expect: True False True True
@@ -37,12 +37,14 @@
 # expect: False True
 # expect: first=False last=True
 
-class Task {
+struct Task {
     name: str
     tries: int
     done: bool = False
     urgent: bool = True
+}
 
+impl Task {
     fn finish(self) {
         self.done = True
     }
@@ -52,7 +54,7 @@ class Task {
     }
 }
 
-class Sheet {
+struct Sheet {
     title: str
     marks: list<bool>
     flags: tuple<bool, bool>
@@ -128,7 +130,7 @@ fn main() {
     print(chosen[0], chosen[1], both(chosen))
     print(pairs[-1] == (False, False))
 
-    # bool fields on a class: defaults, reads, a write, and one beside an int
+    # bool fields on a struct: defaults, reads, a write, and one beside an int
     first = Task(name="write", tries=2)
     print(first.name, first.tries, first.done, first.urgent)
     print(first.overdue())
@@ -148,7 +150,7 @@ fn main() {
     }
     print(states, states == [True, True])
 
-    # class fields that are themselves containers of bools
+    # struct fields that are themselves containers of bools
     sheet = Sheet(title="week", marks=[True, False], flags=(False, True))
     sheet.marks.append(True)
     print(sheet.title, sheet.marks, len(sheet.marks))

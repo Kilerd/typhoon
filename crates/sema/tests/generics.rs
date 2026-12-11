@@ -54,9 +54,11 @@ fn errors(rendered: &str) -> usize {
 const MAX: &str =
     "fn max<T>(a: T, b: T) -> T {\n    if a > b {\n        return a\n    }\n    return b\n}\n\n";
 
-const STACK: &str = "class Stack<T> {
+const STACK: &str = "struct Stack<T> {
     items: list<T>
+}
 
+impl<T> Stack<T> {
     fn push(self, value: T) {
         self.items.append(value)
     }
@@ -202,7 +204,7 @@ fn nested_type_arguments_split_the_shift_token() {
 
 #[test]
 fn a_self_referential_generic_class() {
-    let src = "class Node<T> {
+    let src = "struct Node<T> {
     value: T
     next: Node<T> | None = None
 }
@@ -268,7 +270,7 @@ fn constructor_type_arguments_come_from_the_fields() {
 
 #[test]
 fn an_optional_parameter_binds_the_class() {
-    let src = "class Node {
+    let src = "struct Node {
     v: int
 }
 
@@ -403,7 +405,7 @@ fn a_conflicting_argument_points_at_where_the_type_was_inferred() {
 #[test]
 fn an_operator_is_checked_per_instance_with_the_instantiation_stack() {
     let src = format!(
-        "class Point {{\n    x: float\n}}\n\n{MAX}fn main() {{\n    print(max(1, 2))\n    p = Point(x=1.0)\n    print(max(p, p).x)\n}}\n"
+        "struct Point {{\n    x: float\n}}\n\n{MAX}fn main() {{\n    print(max(1, 2))\n    p = Point(x=1.0)\n    print(max(p, p).x)\n}}\n"
     );
     let rendered = rejects(
         &src,
@@ -475,7 +477,7 @@ fn main() {
     let rendered = rejects(src, &["cannot find type `Nope` in this scope"]);
     assert_eq!(errors(&rendered), 1, "{rendered}");
 
-    let src = "class Box<T> {
+    let src = "struct Box<T> {
     item: T
     item: int
 }
@@ -570,7 +572,7 @@ fn type_arguments_on_something_that_is_not_generic() {
     return a
 }
 
-class P {
+struct P {
     x: int
 }
 
@@ -630,16 +632,16 @@ fn type_parameters_are_checked_at_the_declaration() {
 #[test]
 fn methods_take_the_type_parameters_of_their_class() {
     rejects(
-        "class Box<T> {\n    item: T\n\n    fn map<U>(self, u: U) -> U {\n        return u\n    }\n}\n\nfn main() {}\n",
+        "struct Box<T> {\n    item: T\n}\n\nimpl<T> Box<T> {\n    fn map<U>(self, u: U) -> U {\n        return u\n    }\n}\n\nfn main() {}\n",
         &["the method `map` cannot have type parameters of its own"],
     );
     rejects(
-        "class Box {\n    item: int\n\n    fn map<U>(self, u: U) -> U {\n        return u\n    }\n}\n\nfn main() {}\n",
+        "struct Box {\n    item: int\n}\n\nimpl Box {\n    fn map<U>(self, u: U) -> U {\n        return u\n    }\n}\n\nfn main() {}\n",
         &["the method `map` cannot have type parameters of its own"],
     );
     rejects(
-        "class Box<T> {\n    item: T\n\n    fn get() -> int {\n        return 1\n    }\n}\n\nfn main() {}\n",
-        &["the method `get` must take `self` as its first parameter"],
+        "struct Box<T> {\n    item: T\n}\n\nimpl<T> Box<T> {\n    fn get(x: int, self) -> int {\n        return x\n    }\n}\n\nfn main() {}\n",
+        &["`self` must be the first parameter of `get`"],
     );
 }
 
@@ -650,7 +652,7 @@ fn generic_names_share_the_namespace() {
         &["the name `f` is defined multiple times"],
     );
     rejects(
-        "class f<T> {\n    x: T\n}\n\nfn f(x: int) -> int {\n    return x\n}\n\nfn main() {}\n",
+        "struct f<T> {\n    x: T\n}\n\nfn f(x: int) -> int {\n    return x\n}\n\nfn main() {}\n",
         &["the name `f` is defined multiple times"],
     );
     rejects(&with_max("m = max"), &["`max` is a function, not a value"]);

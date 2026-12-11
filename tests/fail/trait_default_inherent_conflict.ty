@@ -1,0 +1,33 @@
+# A struct has one member per name (DESIGN 3.11): an inherent method cannot
+# share its name with a default the struct adopts from a trait; overriding the
+# default is done inside `impl Trait for S`.
+# milestone: M3
+# error: `Square` has two members named `describe`
+# error: move `describe` into `impl Shape for Square { ... }` to override the default
+
+trait Shape {
+    fn area(self) -> float
+    fn describe(self) -> str {
+        return "a shape"
+    }
+}
+
+struct Square {
+    side: float
+}
+
+impl Square {
+    fn describe(self) -> str {
+        return "a square"
+    }
+}
+
+impl Shape for Square {
+    fn area(self) -> float {
+        return self.side * self.side
+    }
+}
+
+fn main() {
+    print(Square(side=1.0).area())
+}

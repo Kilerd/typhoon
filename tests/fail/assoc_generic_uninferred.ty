@@ -1,0 +1,22 @@
+# The type arguments of a generic struct's associated function come from the
+# arguments or the expected type; with neither, they must be written
+# (DESIGN 3.9).
+# milestone: M3
+# error: cannot infer the type argument `T` of `Stack.empty`
+# error: write the type arguments explicitly, e.g. `Stack<int>.empty(...)`
+# error: `Self` is only available inside an `impl` block
+
+struct Stack<T> {
+    items: list<T>
+}
+
+impl<T> Stack<T> {
+    fn empty() -> Self {
+        return Self(items=[])
+    }
+}
+
+fn main() {
+    s = Stack.empty()
+    t = Self.empty()
+}

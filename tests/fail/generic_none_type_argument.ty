@@ -2,7 +2,7 @@
 # milestone: M3
 # error: `None` cannot be a type argument, in `Box<None>`
 
-class Box<T> {
+struct Box<T> {
     item: T
 }
 

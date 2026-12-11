@@ -2,7 +2,7 @@
 # milestone: M2
 # error: the constructor of `Point` only takes keyword arguments
 
-class Point {
+struct Point {
     x: float
     y: float
 }

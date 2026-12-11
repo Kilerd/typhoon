@@ -1,5 +1,5 @@
-# `print`, f-strings, `str` and `repr` render a class through `__repr__`, also
-# inside lists, tuples, dicts and `T | None`; `==` and `in` reach a class's
+# `print`, f-strings, `str` and `repr` render a struct through `__repr__`, also
+# inside lists, tuples, dicts and `T | None`; `==` and `in` reach a struct's
 # `__eq__` through containers and optionals (DESIGN 3.11).
 # milestone: M3
 # expect: [P(1), P(2)] (P(1), "one") {"a": P(1)}
@@ -14,9 +14,11 @@
 # expect: haystack
 # expect: True
 
-class P {
+struct P {
     v: int
+}
 
+impl P {
     fn __repr__(self) -> str {
         return f"P({self.v})"
     }
@@ -30,7 +32,7 @@ class P {
     }
 }
 
-# `in` over a list of classes still evaluates the needle first.
+# `in` over a list of structs still evaluates the needle first.
 fn needle(v: int) -> P {
     print("needle", v)
     return P(v=v)

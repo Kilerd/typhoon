@@ -1,6 +1,6 @@
 # Tuple construction and element access: mixed element types, every literal
 # index forwards and backwards, len(), the single-element `(x,)`, nesting,
-# tuples in lists and class fields, and copy-by-VALUE on assignment.
+# tuples in lists and struct fields, and copy-by-VALUE on assignment.
 # milestone: M2
 # expect: (1, "two", 3.0, True, "5")
 # expect: 1 two 3.0 True 5
@@ -21,10 +21,12 @@
 # expect: (42, "ab", True, 3.0) 42 3.0 4
 # expect: (7, "seven") 7 seven 2
 
-class Rect {
+struct Rect {
     size: tuple<int, int>
     name: str
+}
 
+impl Rect {
     fn area(self) -> int {
         return self.size[0] * self.size[1]
     }
@@ -66,7 +68,7 @@ fn main() {
     rows.append((3, "c"))
     print(rows, len(rows), rows[0], rows[-1], rows[1][1])
 
-    # A tuple as a class field, read through a method and reassigned.
+    # A tuple as a struct field, read through a method and reassigned.
     r = Rect(size=(3, 4), name="r")
     print(r.size, r.size[0], r.size[-1], r.area(), r.name)
     r.size = (5, 6)

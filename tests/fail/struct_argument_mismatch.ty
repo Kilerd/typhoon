@@ -1,0 +1,20 @@
+# Structs are nominal: two structs with the same fields are still different
+# types (DESIGN 3.8, 4.4).
+# milestone: M2
+# error: mismatched types: expected `Vec`, found `Point`
+
+struct Point {
+    x: float
+}
+
+struct Vec {
+    x: float
+}
+
+fn norm(v: Vec) -> float {
+    return v.x
+}
+
+fn main() {
+    print(norm(Point(x=1.0)))
+}

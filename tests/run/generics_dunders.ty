@@ -1,4 +1,4 @@
-# In an unbounded (template) generic, an operator on a class type argument
+# In an unbounded (template) generic, an operator on a struct type argument
 # resolves to its dunder once the instance is checked: `max<Point>` uses
 # `__lt__` (DESIGN 3.9, 3.11). The builtins `min` / `max` take any `Ord` type.
 # milestone: M3
@@ -7,14 +7,17 @@
 # expect: Point(x=1, y=5) Point(x=2, y=0) (1, "z") False
 # expect: Money(9) Money(2)
 
-class Point(Eq, Ord, Repr) {
+@derive(Eq, Ord, Repr)
+struct Point {
     x: int
     y: int
 }
 
-class Money {
+struct Money {
     cents: int
+}
 
+impl Money {
     fn __lt__(self, other: Money) -> bool {
         return self.cents < other.cents
     }

@@ -41,13 +41,15 @@ pub struct Module {
 /// top level, never statements.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    /// `fn name(...) -> T:`
+    /// `fn name(...) -> T { ... }`
     Fn(FnDecl),
-    /// `class Name:`
-    Class(ClassDecl),
+    /// `@derive(...) struct Name { ... }` (RFC-0001)
+    Struct(StructDecl),
+    /// `impl Name { ... }` or `impl Trait for Name { ... }` (RFC-0001)
+    Impl(ImplDecl),
     /// `NAME: T = value`
     Const(ConstDecl),
-    /// `trait Name:` (DESIGN 3.11)
+    /// `trait Name { ... }` (DESIGN 3.11)
     Trait(TraitDecl),
 }
 
@@ -56,17 +58,20 @@ impl Item {
     pub fn span(&self) -> Span {
         match self {
             Item::Fn(d) => d.span,
-            Item::Class(d) => d.span,
+            Item::Struct(d) => d.span,
+            Item::Impl(d) => d.span,
             Item::Const(d) => d.span,
             Item::Trait(d) => d.span,
         }
     }
 
-    /// The declared name.
+    /// The declared name. An `impl` block declares no name of its own; for
+    /// it this is the name of the struct it targets.
     pub fn name(&self) -> &Ident {
         match self {
             Item::Fn(d) => &d.name,
-            Item::Class(d) => &d.name,
+            Item::Struct(d) => &d.name,
+            Item::Impl(d) => &d.target_name,
             Item::Const(d) => &d.name,
             Item::Trait(d) => &d.name,
         }
@@ -129,7 +134,7 @@ impl FnDecl {
     }
 }
 
-/// A class field declaration, e.g. `x: float` or `count: int = 0`.
+/// A struct field declaration, e.g. `x: float` or `count: int = 0`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
     /// The field name.
@@ -142,22 +147,60 @@ pub struct Field {
     pub span: Span,
 }
 
-/// A `class` declaration (DESIGN 3.8).
+/// A `struct` declaration (RFC-0001, DESIGN 3.8): a named record of typed
+/// fields. Its behavior lives in separate [`ImplDecl`] blocks.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ClassDecl {
-    /// The class name.
+pub struct StructDecl {
+    /// The traits of the `@derive(...)` line above the struct, in source
+    /// order; empty when there is none. Whether each one is derivable is for
+    /// sema to say.
+    pub derives: Vec<Ident>,
+    /// The struct name.
     pub name: Ident,
-    /// Generic parameters, empty for a non-generic class.
+    /// Generic parameters, empty for a non-generic struct.
     pub generics: Vec<GenericParam>,
-    /// The traits listed in parentheses after the name, `class C(T1, T2):`
-    /// (DESIGN 3.11). Empty when there are none.
-    pub traits: Vec<Ident>,
     /// Fields, in declaration order.
     pub fields: Vec<Field>,
-    /// Methods, in declaration order.
-    pub methods: Vec<FnDecl>,
-    /// Span from the `class` keyword to the end of the body.
+    /// Span from the `@derive` attribute (or the `struct` keyword when there
+    /// is none) to the closing `}`.
     pub span: Span,
+}
+
+/// An `impl` block (RFC-0001): `impl<T> Name<T> { ... }` adds methods and
+/// associated functions to a struct, `impl<T> Trait for Name<T> { ... }`
+/// implements a trait for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplDecl {
+    /// The `impl<...>` type parameters, empty when there are none.
+    pub generics: Vec<GenericParam>,
+    /// The trait after `impl` in `impl Trait for Name`; `None` for an
+    /// inherent `impl Name`.
+    pub trait_name: Option<Ident>,
+    /// The struct the block is for.
+    pub target_name: Ident,
+    /// The type arguments written on the target, `[T]` in `impl<T> Stack<T>`.
+    pub target_args: Vec<TypeExpr>,
+    /// The functions of the block, in source order. One whose first parameter
+    /// is `self` is a method, any other one an associated function.
+    pub methods: Vec<FnDecl>,
+    /// Span from the `impl` keyword to the closing `}`.
+    pub span: Span,
+}
+
+impl ImplDecl {
+    /// The span of the header, from `impl` to the end of the target, e.g.
+    /// `impl<T> Shape for Box<T>`.
+    pub fn header_span(&self) -> Span {
+        let end = self
+            .target_args
+            .last()
+            .map_or(self.target_name.span, |arg| arg.span);
+        Span::new(
+            self.span.file,
+            self.span.start,
+            end.end.max(self.span.start),
+        )
+    }
 }
 
 /// One method of a trait: a signature, plus a default body when one was
@@ -307,6 +350,19 @@ pub enum FStringPart {
     },
 }
 
+/// The parts of an [`ExprKind::AssocCall`], `Stack<int>.empty()`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssocCall {
+    /// The struct the function belongs to.
+    pub target: Ident,
+    /// The type arguments written on `target`; never empty.
+    pub type_args: Vec<TypeExpr>,
+    /// The associated function.
+    pub method: Ident,
+    /// The arguments, in source order.
+    pub args: Vec<Arg>,
+}
+
 /// One argument at a call site.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arg {
@@ -415,6 +471,12 @@ pub enum ExprKind {
         /// The arguments, in source order.
         args: Vec<Arg>,
     },
+    /// `Name<T, ...>.method(args)`: an associated function called on an
+    /// explicitly instantiated generic struct, e.g. `Stack<int>.empty()`
+    /// (RFC-0001). `Point.origin()` and `Stack.empty()`, without type
+    /// arguments, stay a [`ExprKind::Call`] of an [`ExprKind::Attribute`].
+    /// Boxed so that the rare call does not widen every expression node.
+    AssocCall(Box<AssocCall>),
     /// `base[index]`.
     Index {
         /// The indexed expression.
@@ -615,16 +677,26 @@ mod tests {
         assert_eq!(f.name().as_str(), "main");
         assert_eq!(f.span(), sp(0, 10));
 
-        let c = Item::Class(ClassDecl {
+        let c = Item::Struct(StructDecl {
+            derives: vec![],
             name: ident("Point"),
             generics: vec![],
-            traits: vec![],
             fields: vec![],
-            methods: vec![],
             span: sp(3, 20),
         });
         assert_eq!(c.name().as_str(), "Point");
         assert_eq!(c.span(), sp(3, 20));
+
+        let i = Item::Impl(ImplDecl {
+            generics: vec![],
+            trait_name: None,
+            target_name: Ident::new("Point", sp(26, 31)),
+            target_args: vec![],
+            methods: vec![],
+            span: sp(21, 34),
+        });
+        assert_eq!(i.name().as_str(), "Point");
+        assert_eq!(i.span(), sp(21, 34));
 
         let k = Item::Const(ConstDecl {
             name: ident("PI"),
@@ -634,6 +706,27 @@ mod tests {
         });
         assert_eq!(k.name().as_str(), "PI");
         assert_eq!(k.span(), sp(1, 9));
+    }
+
+    #[test]
+    fn impl_header_span_reaches_the_target() {
+        let mut decl = ImplDecl {
+            generics: vec![],
+            trait_name: None,
+            target_name: Ident::new("Stack", sp(8, 13)),
+            target_args: vec![],
+            methods: vec![],
+            span: sp(0, 30),
+        };
+        assert_eq!(decl.header_span(), sp(0, 13));
+        decl.target_args.push(TypeExpr::new(
+            TypeExprKind::Named {
+                name: Ident::new("T", sp(14, 15)),
+                args: vec![],
+            },
+            sp(14, 15),
+        ));
+        assert_eq!(decl.header_span(), sp(0, 15));
     }
 
     #[test]

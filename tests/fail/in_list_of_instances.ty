@@ -1,10 +1,10 @@
-# A membership test needs an element type that can be compared, which class
+# A membership test needs an element type that can be compared, which struct
 # instances cannot be in M2 (DESIGN 3.6, 3.8).
 # milestone: M2
 # error: `in` is not defined for `list<Point>`
 # error: `in` over a list needs `int`, `float`, `bool` or `str` elements
 
-class Point {
+struct Point {
     x: float
 }
 

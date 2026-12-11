@@ -12,9 +12,9 @@
 
 trait Marker {}
 
-class Empty {}
+struct Empty {}
 
-class Pair { a: int, b: int }
+struct Pair { a: int, b: int }
 
 fn noop() {}
 

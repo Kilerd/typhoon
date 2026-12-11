@@ -8,15 +8,19 @@ trait Shape {
     fn area(self) -> float
 }
 
-class Square(Shape) {
+struct Square {
     side: float
+}
 
-    fn area(self) -> float {
-        return self.side * self.side
-    }
-
+impl Square {
     fn perimeter(self) -> float {
         return 4.0 * self.side
+    }
+}
+
+impl Shape for Square {
+    fn area(self) -> float {
+        return self.side * self.side
     }
 }
 

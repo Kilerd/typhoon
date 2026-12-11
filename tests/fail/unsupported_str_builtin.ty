@@ -1,9 +1,9 @@
 # `str(x)` renders a container the way `print` does (M3), which needs a
-# `__repr__` on every class inside it (DESIGN 3.11, 4.6).
+# `__repr__` on every struct inside it (DESIGN 3.11, 4.6).
 # milestone: M2
 # error: `str` is not defined for `list<Point>`
 
-class Point {
+struct Point {
     x: int
 }
 

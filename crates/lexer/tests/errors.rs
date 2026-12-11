@@ -47,10 +47,10 @@ fn assert_recovers(head: &str, needle: &str) {
 
 #[test]
 fn unknown_character() {
-    assert_recovers("x = @", "unknown character `@`");
+    assert_recovers("x = $", "unknown character `$`");
     // The invalid character produces no token at all.
     assert_eq!(
-        content_kinds_lossy("x = @ 1"),
+        content_kinds_lossy("x = $ 1"),
         vec![K::Ident("x".into()), K::Eq, K::Int(1)]
     );
 }

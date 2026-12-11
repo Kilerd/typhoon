@@ -1,33 +1,59 @@
-# The order of the traits in a class header does not matter (DESIGN 3.11):
-# a user trait that requires a dunder is satisfied by the method a builtin
-# trait derives, whether the builtin trait is listed before or after it.
+# Order does not matter (DESIGN 3.11): the traits in `@derive(...)` may come
+# in any order, and an `impl` block may come before or after the struct it
+# targets; a user trait's method may use what the struct derives.
 # milestone: M3
 # expect: True False C(x=1)
 # expect: True False Box(item="a")
 # expect: True True
 
 trait MyEq {
-    fn __eq__(self, other: Self) -> bool
+    fn same_as(self, other: Self) -> bool
 }
 
 trait Shown {
-    fn __repr__(self) -> str
+    fn shown(self) -> str
 }
 
-class C(MyEq, Shown, Repr, Eq) {
+impl MyEq for C {
+    fn same_as(self, other: C) -> bool {
+        return self == other
+    }
+}
+
+impl Shown for C {
+    fn shown(self) -> str {
+        return repr(self)
+    }
+}
+
+@derive(Repr, Eq)
+struct C {
     x: int
 }
 
-class Box<T>(Shown, MyEq, Eq, Repr) {
+@derive(Eq, Repr)
+struct Box<T> {
     item: T
 }
 
+impl<T> Shown for Box<T> {
+    fn shown(self) -> str {
+        return repr(self)
+    }
+}
+
+impl<T> MyEq for Box<T> {
+    fn same_as(self, other: Self) -> bool {
+        return self == other
+    }
+}
+
 fn same<T: MyEq>(a: T, b: T) -> bool {
-    return a.__eq__(b)
+    return a.same_as(b)
 }
 
 fn show<T: Shown>(x: T) -> str {
-    return x.__repr__()
+    return x.shown()
 }
 
 fn main() {

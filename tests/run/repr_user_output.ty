@@ -27,30 +27,38 @@
 # expect: leaf 10
 # expect: L10 {11}
 
-class Leaf {
+struct Leaf {
     n: int
+}
 
+impl Leaf {
     fn __repr__(self) -> str {
         print("leaf", self.n)
         return f"L{self.n}"
     }
 }
 
-class Node(Eq, Hash) {
+struct Node {
     n: int
     kids: list<Leaf>
+}
 
-    fn __eq__(self, other: Node) -> bool {
-        return self.n == other.n
-    }
-
-    fn __hash__(self) -> int {
-        return self.n
-    }
-
+impl Node {
     fn __repr__(self) -> str {
         print("node", self.n)
         return f"N{self.n}{repr(self.kids)}"
+    }
+}
+
+impl Eq for Node {
+    fn __eq__(self, other: Node) -> bool {
+        return self.n == other.n
+    }
+}
+
+impl Hash for Node {
+    fn __hash__(self) -> int {
+        return self.n
     }
 }
 

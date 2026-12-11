@@ -20,12 +20,12 @@
 # expect: 1 b 5
 # expect: 1024 1024.0
 
-class Box {
+struct Box {
     value: int
     label: str
 }
 
-class Point {
+struct Point {
     x: int
     y: int
 }
@@ -77,7 +77,7 @@ fn main() {
     names = ["a", "b"]
     print(names, names == ["a", "b"], "a" in names)
 
-    # a class with a pointer field is traced, one without is not
+    # a struct with a pointer field is traced, one without is not
     b = Box(value=1, label="b")
     p = Point(x=2, y=3)
     print(b.value, b.label, p.x + p.y)

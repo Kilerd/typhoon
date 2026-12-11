@@ -50,7 +50,8 @@ fn errors(rendered: &str) -> usize {
     rendered.matches("error: ").count()
 }
 
-const POINT: &str = "class Point(Eq, Ord, Hash, Repr) {
+const POINT: &str = "@derive(Eq, Ord, Hash, Repr)
+struct Point {
     x: int
     y: int
 }
@@ -81,9 +82,11 @@ fn the_definition_check_leaves_nothing_behind() {
     }
 }
 
-class Box<T: Shape> {
+struct Box<T: Shape> {
     item: T
+}
 
+impl<T: Shape> Box<T> {
     fn area(self) -> float {
         return self.item.area()
     }
@@ -228,9 +231,11 @@ fn main() {
 
 #[test]
 fn self_names_the_class() {
-    let program = ok("class Counter {
+    let program = ok("struct Counter {
     n: int
+}
 
+impl Counter {
     fn same(self, other: Self) -> bool {
         return self.n == other.n
     }

@@ -1,4 +1,4 @@
-# A small gradebook that leans on everything M2 adds at once: a class with
+# A small gradebook that leans on everything M2 adds at once: a struct with
 # methods, a list<Student> built and iterated, str splitting / joining /
 # formatting, a tuple returned from a helper, and loops that continue and break.
 # milestone: M2
@@ -14,11 +14,13 @@
 # expect: ada:A, grace:B, alan:F, edsger:A
 # expect: True 10 21
 
-class Student {
+struct Student {
     name: str
     scores: list<int>
     active: bool = True
+}
 
+impl Student {
     fn total(self) -> int {
         acc = 0
         for s in self.scores {

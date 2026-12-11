@@ -154,7 +154,8 @@ fn dumps_a_full_module() {
         span: sp(0, 15),
     }));
 
-    // class Stack<T> { items: list<T> = []; fn push(self, value: T = 1) { ... } }
+    // @derive(Repr) struct Stack<T> { items: list<T> = [] }
+    // impl<T> Stack<T> { fn push(self, value: T = 1) { ... } }
     let push = FnDecl {
         name: ident("push", 100),
         generics: vec![],
@@ -181,22 +182,33 @@ fn dumps_a_full_module() {
         },
         span: sp(97, 134),
     };
-    items.push(Item::Class(ClassDecl {
+    items.push(Item::Struct(StructDecl {
+        derives: vec![ident("Repr", 17)],
         name: ident("Stack", 22),
         generics: vec![GenericParam {
             name: ident("T", 28),
             bounds: vec![],
             span: sp(28, 29),
         }],
-        traits: vec![],
         fields: vec![Field {
             name: ident("items", 36),
             ty: named_ty("list", 43, vec![named_ty("T", 48, vec![])]),
             default: Some(Expr::new(ExprKind::List(vec![]), sp(53, 55))),
             span: sp(36, 55),
         }],
+        span: sp(16, 57),
+    }));
+    items.push(Item::Impl(ImplDecl {
+        generics: vec![GenericParam {
+            name: ident("T", 63),
+            bounds: vec![ident("Eq", 66)],
+            span: sp(63, 68),
+        }],
+        trait_name: Some(ident("Pushable", 70)),
+        target_name: ident("Stack", 83),
+        target_args: vec![named_ty("T", 89, vec![])],
         methods: vec![push],
-        span: sp(16, 134),
+        span: sp(58, 134),
     }));
 
     // fn main() {}: every statement kind
@@ -360,6 +372,23 @@ fn dumps_a_full_module() {
             )),
             span: sp(364, 374),
         },
+        // Stack<int>.empty(1)
+        Stmt {
+            kind: StmtKind::Expr(Expr::new(
+                ExprKind::AssocCall(Box::new(AssocCall {
+                    target: ident("Stack", 375),
+                    type_args: vec![named_ty("int", 381, vec![])],
+                    method: ident("empty", 386),
+                    args: vec![Arg {
+                        name: None,
+                        value: int(1, 392),
+                        span: sp(392, 393),
+                    }],
+                })),
+                sp(375, 394),
+            )),
+            span: sp(375, 394),
+        },
     ];
     items.push(Item::Fn(FnDecl {
         name: ident("main", 143),
@@ -368,14 +397,14 @@ fn dumps_a_full_module() {
         ret: Some(TypeExpr::new(TypeExprKind::None, sp(147, 151))),
         body: Block {
             stmts,
-            span: sp(150, 374),
+            span: sp(150, 394),
         },
-        span: sp(140, 374),
+        span: sp(140, 394),
     }));
 
     let module = Module {
         items,
-        span: sp(0, 374),
+        span: sp(0, 394),
     };
     insta::assert_snapshot!(dump(&module));
     // `Display` is the same as `dump`.

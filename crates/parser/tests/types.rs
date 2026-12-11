@@ -94,12 +94,12 @@ fn a_generic_annotation_directly_followed_by_equals() {
 }
 
 #[test]
-fn class_fields_and_parameters_use_the_same_type_grammar() {
+fn struct_fields_and_parameters_use_the_same_type_grammar() {
     let module = module(
-        "class Registry<K, V> {\n    entries: dict<K, list<V>>\n    fallback: V | None = None\n}\n",
+        "struct Registry<K, V> {\n    entries: dict<K, list<V>>\n    fallback: V | None = None\n}\n",
     );
-    let Item::Class(decl) = &module.items[0] else {
-        panic!("expected a class")
+    let Item::Struct(decl) = &module.items[0] else {
+        panic!("expected a struct")
     };
     assert_eq!(stype(&decl.fields[0].ty), "dict<K,list<V>>");
     assert_eq!(stype(&decl.fields[1].ty), "V|None");

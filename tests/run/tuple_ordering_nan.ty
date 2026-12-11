@@ -1,7 +1,7 @@
 # `<=` / `>=` on tuples compare directly, the way Python does: the first
 # members that differ decide, and equal tuples satisfy `<=` and `>=`. They
 # are not `not (b < a)`, which a NaN member gets wrong; that rewrite is only
-# how a class with just `__lt__` answers `<=` (DESIGN 3.11).
+# how a struct with just `__lt__` answers `<=` (DESIGN 3.11).
 # milestone: M3
 # expect: False False False False False True
 # expect: False False False True
@@ -10,7 +10,8 @@
 # expect: True True
 # expect: True False False True
 
-class M(Eq, Ord) {
+@derive(Eq, Ord)
+struct M {
     v: int
 }
 

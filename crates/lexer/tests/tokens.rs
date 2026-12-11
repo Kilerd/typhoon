@@ -13,7 +13,8 @@ use typhoon_lexer::TokenKind as K;
 fn every_keyword_is_its_own_token() {
     let keywords = [
         ("fn", K::Fn),
-        ("class", K::Class),
+        ("struct", K::Struct),
+        ("impl", K::Impl),
         ("if", K::If),
         ("elif", K::Elif),
         ("else", K::Else),
@@ -53,9 +54,21 @@ fn every_keyword_is_its_own_token() {
     }
 }
 
+/// RFC-0001 retires `class` like `def`: it is an ordinary identifier, so it
+/// can name a variable, and the parser explains it when it opens a
+/// declaration.
+#[test]
+fn class_and_def_are_identifiers() {
+    for text in ["class", "def"] {
+        assert_eq!(content_kinds(text), vec![K::Ident(text.to_string())]);
+    }
+}
+
 #[test]
 fn keywords_only_match_whole_words() {
-    for text in ["fnord", "iffy", "classy", "_fn", "None2", "istrue", "As"] {
+    for text in [
+        "fnord", "iffy", "structs", "impls", "_fn", "None2", "istrue", "As",
+    ] {
         assert_eq!(
             content_kinds(text),
             vec![K::Ident(text.to_string())],
@@ -136,6 +149,7 @@ fn every_operator_and_punctuation() {
         ("*=", K::StarEq),
         ("/=", K::SlashEq),
         (";", K::Semi),
+        ("@", K::At),
     ];
     for (text, kind) in ops {
         assert_eq!(

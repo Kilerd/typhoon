@@ -1,6 +1,6 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"class Point {\\n    x: float\\n}\\n\\nfn main() {\\n    print(Point(x=1.0))\\n}\\n\")"
+expression: "err(\"struct Point {\\n    x: float\\n}\\n\\nfn main() {\\n    print(Point(x=1.0))\\n}\\n\")"
 ---
 error: cannot print a `Point`
  --> main.ty:6:11
@@ -9,4 +9,4 @@ error: cannot print a `Point`
   |           ^^^^^^^^^^^^ this is a `Point`
   |
   = note: see DESIGN.md section 3.8
-  = help: define `__repr__` on the class (or declare `Repr`)
+  = help: derive or implement `Repr` for the struct

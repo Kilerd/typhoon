@@ -1,7 +1,7 @@
 # What loops keep of `is None` narrowing (DESIGN 3.8): a local the body never
 # assigns stays narrowed in the condition, the body and after the loop; the
 # early-return form (`continue` / `break` / `return`) narrows inside a body;
-# a body that reassigns a local can narrow it again before using it. Class
+# a body that reassigns a local can narrow it again before using it. Struct
 # references and tagged values (`int`, `float`) behave the same.
 # milestone: M3
 # expect: 12 3
@@ -12,7 +12,7 @@
 # expect: 5 1
 # expect: 3
 
-class Node {
+struct Node {
     value: int
     next: Node | None = None
 }

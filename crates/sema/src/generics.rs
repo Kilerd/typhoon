@@ -1,9 +1,9 @@
-//! User-defined generics: generic functions and generic classes, implemented
+//! User-defined generics: generic functions and generic structs, implemented
 //! by monomorphization (DESIGN §3.9, §4.4, §4.5).
 //!
 //! A generic declaration is kept as AST — a *template*. Every distinct tuple
 //! of type arguments it is used with produces one *instance*: an ordinary
-//! class in the [`TypeTable`](crate::types::TypeTable), or an ordinary
+//! struct in the [`TypeTable`](crate::types::TypeTable), or an ordinary
 //! [`FnSig`] plus a queued body. The body is checked like any other function,
 //! with the type parameters bound to the concrete type arguments, so the HIR
 //! both backends consume is entirely monomorphic: neither codegen knows that
@@ -37,6 +37,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::{Checker, ConstValue, FnSig, ParamSig, StructEntry};
 use crate::hir;
+use crate::structs::{Method, StructDef};
 use crate::types::{FieldInfo, StructId, Type, TypeId};
 
 /// How deep a chain of instantiations may get before it is treated as
@@ -69,10 +70,11 @@ pub(crate) struct FnTemplate {
     instances: HashMap<Vec<TypeId>, hir::FuncId>,
 }
 
-/// A generic class.
+/// A generic struct.
 pub(crate) struct StructTemplate {
-    pub(crate) decl: Rc<ast::ClassDecl>,
-    pub(crate) methods: Vec<Rc<ast::FnDecl>>,
+    pub(crate) decl: Rc<ast::StructDecl>,
+    /// Its methods and associated functions, from every `impl` block.
+    pub(crate) methods: Vec<Method>,
     /// The declaration was rejected; every use is silently an error.
     pub(crate) poisoned: bool,
     instances: HashMap<Vec<TypeId>, StructId>,
@@ -185,23 +187,44 @@ impl Generics {
 }
 
 /// One parameter (or constructor field) a call's arguments are matched to.
-struct Slot<'d> {
-    name: &'d str,
-    ty: Option<&'d ast::TypeExpr>,
+pub(crate) struct Slot<'d> {
+    pub(crate) name: &'d str,
+    pub(crate) ty: Option<&'d ast::TypeExpr>,
 }
 
 /// A call site, for diagnostics.
-struct Site<'s> {
+pub(crate) struct Site<'s> {
     /// How the callee is named in diagnostics.
-    display: &'s str,
-    callee_span: Span,
-    span: Span,
+    pub(crate) display: &'s str,
+    pub(crate) callee_span: Span,
+    pub(crate) span: Span,
     /// A generated constructor, which is keyword-only.
-    ctor: bool,
+    pub(crate) ctor: bool,
+    /// For an associated function of a generic struct, the struct and the
+    /// function: explicit type arguments go on the struct, `Name<T>.f(...)`.
+    pub(crate) assoc: Option<(&'s str, &'s str)>,
+}
+
+impl Site<'_> {
+    /// How to write the type arguments of this call explicitly, for a
+    /// call whose `count` type arguments could not be inferred.
+    fn explicit_args_help(&self, count: usize) -> String {
+        let example = vec!["int"; count].join(", ");
+        match self.assoc {
+            Some((name, f)) => format!(
+                "write the type arguments explicitly, e.g. `{name}<{example}>.{f}(...)`, \
+                 or annotate the variable the result is stored in"
+            ),
+            None => format!(
+                "write the type arguments explicitly, e.g. `{}<{example}>(...)`",
+                self.display
+            ),
+        }
+    }
 }
 
 /// One argument of a generic call, checked during inference.
-struct CheckedArg {
+pub(crate) struct CheckedArg {
     /// The slot it fills.
     slot: usize,
     value: hir::Expr,
@@ -212,14 +235,15 @@ struct CheckedArg {
 
 /// The arguments of a call after inference: the type arguments, and every
 /// checked argument, in source order.
-type Inferred = (Vec<TypeId>, Vec<CheckedArg>);
+pub(crate) type Inferred = (Vec<TypeId>, Vec<CheckedArg>);
 
 impl Checker<'_> {
     // -- declarations -------------------------------------------------------
 
-    /// Registers a generic class (DESIGN §3.9); called with the other class
+    /// Registers a generic struct (DESIGN §3.9); called with the other struct
     /// names, before any type is resolved.
-    pub(crate) fn collect_generic_class(&mut self, decl: &ast::ClassDecl) {
+    pub(crate) fn collect_generic_class(&mut self, def: &StructDef) {
+        let decl = &def.decl;
         let name = decl.name.as_str();
         if self.duplicate_name(name, decl.name.span) {
             self.poisoned.insert(name.to_string());
@@ -230,8 +254,8 @@ impl Checker<'_> {
         self.generics.classes.insert(
             name.to_string(),
             StructTemplate {
-                decl: Rc::new(decl.clone()),
-                methods: decl.methods.iter().map(|m| Rc::new(m.clone())).collect(),
+                decl: Rc::clone(decl),
+                methods: def.methods.clone(),
                 poisoned: !ok,
                 instances: HashMap::new(),
             },
@@ -242,11 +266,7 @@ impl Checker<'_> {
     pub(crate) fn collect_generic_fn(&mut self, decl: &ast::FnDecl) {
         let name = decl.name.as_str();
         if decl.is_method() {
-            self.error(
-                Diagnostic::error("`self` is only allowed on a method of a class")
-                    .with_label(decl.params[0].span, "not inside a class")
-                    .with_help("declare this function inside a `class`"),
-            );
+            self.self_outside_impl(decl);
             return;
         }
         if name == "main" {
@@ -265,7 +285,7 @@ impl Checker<'_> {
         let decl = Rc::new(decl.clone());
         if ok {
             let env = unknown_env(&decl.generics);
-            self.with_validation(env, |checker| checker.validate_signature(&decl, false));
+            self.with_validation(env, |checker| checker.validate_signature(&decl));
         }
         let index = self.generics.templates.len();
         self.generics.templates.push(FnTemplate {
@@ -280,9 +300,11 @@ impl Checker<'_> {
         self.generics.fns.insert(name.to_string(), index);
     }
 
-    /// Validates the fields and method signatures of every generic class, with
-    /// the type parameters standing for "unknown": whatever does not depend on
-    /// them is reported once here instead of once per instance.
+    /// Validates the fields and the signatures of the methods and associated
+    /// functions of every generic struct, with the type parameters standing
+    /// for "unknown": whatever does not depend on them is reported once here
+    /// instead of once per instance. Repeated names were reported by
+    /// `lower_structs`.
     pub(crate) fn validate_generic_classes(&mut self) {
         for name in self.generics.class_order.clone() {
             let template = &self.generics.classes[&name];
@@ -292,31 +314,21 @@ impl Checker<'_> {
             let decl = Rc::clone(&template.decl);
             let methods = template.methods.clone();
             let before = self.generics.errors;
-            let mut env = unknown_env(&decl.generics);
-            // `Self` is the instance, unknown until there is one.
-            env.push(("Self".to_string(), TypeId::ERROR));
+            let env = unknown_env(&decl.generics);
             self.with_validation(env, |checker| {
                 checker.resolve_fields(&decl);
-                let mut seen: Vec<&str> = Vec::new();
-                for method in &methods {
-                    if !method.generics.is_empty() {
-                        checker.reject_generic_method(method);
-                        continue;
-                    }
-                    if seen.contains(&method.name.as_str()) {
-                        checker.error(
-                            Diagnostic::error(format!(
-                                "the method `{}` is declared twice on `{name}`",
-                                method.name.as_str()
-                            ))
-                            .with_label(method.name.span, "duplicate method"),
-                        );
-                        continue;
-                    }
-                    seen.push(method.name.as_str());
-                    checker.validate_signature(method, true);
-                }
             });
+            for method in &methods {
+                if !method.decl.generics.is_empty() {
+                    self.reject_generic_method(&method.decl);
+                    continue;
+                }
+                // Each `impl` block names the type parameters its own way;
+                // `Self` is the instance, unknown until there is one.
+                let mut env = unknown_env(&method.params);
+                env.push(("Self".to_string(), TypeId::ERROR));
+                self.with_validation(env, |checker| checker.validate_signature(&method.decl));
+            }
             if self.generics.errors != before
                 && let Some(template) = self.generics.classes.get_mut(&name)
             {
@@ -326,7 +338,7 @@ impl Checker<'_> {
     }
 
     /// Reports a method with type parameters of its own, which M3 does not
-    /// have: a method takes the type parameters of its class.
+    /// have: a method takes the type parameters of its struct.
     pub(crate) fn reject_generic_method(&mut self, decl: &ast::FnDecl) {
         self.error(
             Diagnostic::error(format!(
@@ -335,7 +347,7 @@ impl Checker<'_> {
             ))
             .with_label(decl.generics[0].span, "type parameter on a method")
             .with_help(
-                "make the class generic instead, or write a generic free function \
+                "make the struct generic instead, or write a generic free function \
                  that takes the instance as a parameter",
             )
             .with_note("see DESIGN.md section 3.9"),
@@ -382,19 +394,7 @@ impl Checker<'_> {
 
     /// The declaration-time checks of a signature that do not depend on the
     /// type arguments (the counterpart of `collect_fn`).
-    fn validate_signature(&mut self, decl: &ast::FnDecl, in_class: bool) {
-        if in_class && !decl.is_method() {
-            let span = decl.params.first().map_or(decl.name.span, |p| p.span);
-            self.error(
-                Diagnostic::error(format!(
-                    "the method `{}` must take `self` as its first parameter",
-                    decl.name.as_str()
-                ))
-                .with_label(span, "expected `self` here")
-                .with_note("see DESIGN.md section 3.8"),
-            );
-            return;
-        }
+    fn validate_signature(&mut self, decl: &ast::FnDecl) {
         let mut seen: Vec<&str> = Vec::new();
         let mut first_default: Option<usize> = None;
         for (index, param) in decl.params.iter().enumerate() {
@@ -442,12 +442,12 @@ impl Checker<'_> {
         }
     }
 
-    /// Resolves the fields of a class declaration and their constant defaults
+    /// Resolves the fields of a struct declaration and their constant defaults
     /// under the current type-parameter bindings (the counterpart of
-    /// `collect_class_fields`).
+    /// `collect_struct_fields`).
     fn resolve_fields(
         &mut self,
-        decl: &ast::ClassDecl,
+        decl: &ast::StructDecl,
     ) -> (Vec<FieldInfo>, Vec<Option<ConstValue>>) {
         let mut fields: Vec<FieldInfo> = Vec::with_capacity(decl.fields.len());
         let mut defaults: Vec<Option<ConstValue>> = Vec::with_capacity(decl.fields.len());
@@ -751,6 +751,7 @@ impl Checker<'_> {
             ret,
             name_span: decl.name.span,
             self_ty: class.map(|class| self.types.class_ty(class)),
+            has_receiver: decl.is_method(),
         }
     }
 
@@ -920,7 +921,9 @@ impl Checker<'_> {
                         attr.as_str()
                     ))
                     .with_label(callee.span, "unexpected type arguments")
-                    .with_help("a method uses the type parameters of its class; remove the `<...>`")
+                    .with_help(
+                        "a method uses the type parameters of its struct; remove the `<...>`",
+                    )
                     .with_note("see DESIGN.md section 3.9"),
                 );
                 return self.error_expr(span);
@@ -984,6 +987,7 @@ impl Checker<'_> {
             callee_span: name.span,
             span,
             ctor: false,
+            assoc: None,
         };
         let explicit = match type_args {
             Some(written) => match self.explicit_type_args(&site, &decl.generics, written) {
@@ -1058,6 +1062,7 @@ impl Checker<'_> {
             callee_span: name.span,
             span,
             ctor: true,
+            assoc: None,
         };
         // Explicit type arguments, or an expected type that is an instance of
         // this class, pick the instance up front; the generated constructor
@@ -1158,14 +1163,15 @@ impl Checker<'_> {
                 let Some(method) = entry
                     .methods
                     .iter()
-                    .find(|m| m.name.name == name.name && m.generics.is_empty())
+                    .find(|m| m.decl.name.name == name.name && m.decl.generics.is_empty())
                 else {
-                    // `class Box<T>(Eq)` without an `__eq__` derives one per
+                    // `@derive(Eq) struct Box<T>` derives `__eq__` per
                     // instance (DESIGN §3.11).
                     return self.derive_for_instance(class, &template, name);
                 };
-                let method = Rc::clone(method);
-                let outer = bind(&entry.decl.generics, &args);
+                // The type parameters as the method's `impl` block names them.
+                let outer = bind(&method.params, &args);
+                let method = Rc::clone(&method.decl);
                 let class_name = self.types.class(class).name.clone();
                 let index = self.generics.templates.len();
                 self.generics.templates.push(FnTemplate {
@@ -1195,7 +1201,7 @@ impl Checker<'_> {
         self.generics
             .classes
             .get(template)
-            .is_some_and(|t| t.methods.iter().any(|m| m.name.name == name))
+            .is_some_and(|t| t.methods.iter().any(|m| m.decl.name.name == name))
             || self.template_derives(template, name)
     }
 
@@ -1252,7 +1258,7 @@ impl Checker<'_> {
     /// with whatever has been inferred by then. Every argument is checked
     /// exactly once.
     #[allow(clippy::too_many_arguments)]
-    fn infer_call(
+    pub(crate) fn infer_call(
         &mut self,
         site: &Site<'_>,
         params: &[ast::GenericParam],
@@ -1321,18 +1327,13 @@ impl Checker<'_> {
         if let Some(missing) = bindings.iter().position(Option::is_none) {
             if !had_error {
                 let param = generics[missing];
-                let example: Vec<&str> = generics.iter().map(|_| "int").collect();
                 self.error(
                     Diagnostic::error(format!(
                         "cannot infer the type argument `{param}` of `{}`",
                         site.display
                     ))
                     .with_label(site.span, format!("cannot infer `{param}` for this call"))
-                    .with_help(format!(
-                        "write the type arguments explicitly, e.g. `{}<{}>(...)`",
-                        site.display,
-                        example.join(", ")
-                    ))
+                    .with_help(site.explicit_args_help(generics.len()))
                     .with_note(
                         "type arguments are inferred from the arguments and from the \
                          expected type, see DESIGN.md section 4.4",
@@ -1473,7 +1474,7 @@ impl Checker<'_> {
     /// Checks already-checked arguments against the parameter types of the
     /// chosen instance, fills in defaults and reports missing arguments.
     /// Returns the arguments in parameter order and their evaluation order.
-    fn finish_args(
+    pub(crate) fn finish_args(
         &mut self,
         site: &Site<'_>,
         params: &[(String, TypeId, Span, Option<ConstValue>)],
@@ -1798,7 +1799,7 @@ fn count(n: usize, what: &str) -> String {
 }
 
 /// Whether `name` is a builtin type a type parameter must not hide.
-fn is_builtin_type(name: &str) -> bool {
+pub(crate) fn is_builtin_type(name: &str) -> bool {
     matches!(
         name,
         "int"

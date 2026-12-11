@@ -1,5 +1,5 @@
 # Tagged optionals (`int`, `float`, `bool`, tuples) in every place a value
-# can live: locals, parameters with defaults, returns, class fields, list
+# can live: locals, parameters with defaults, returns, struct fields, list
 # elements and tuple members; plus their printing, f-strings and equality.
 # milestone: M3
 # expect: None 7
@@ -14,7 +14,7 @@
 # expect: None|0
 # expect: 12
 
-class Cell {
+struct Cell {
     v: int | None = None
     on: bool | None = None
     pair: tuple<int, bool> | None = None

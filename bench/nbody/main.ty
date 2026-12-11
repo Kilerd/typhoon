@@ -1,6 +1,6 @@
 # nbody: the Benchmarks Game 5-body integrator (sun + 4 gas giants).
 #
-# M1 has no lists and no classes, so the whole system lives in 35 scalar
+# M1 has no lists and no structs, so the whole system lives in 35 scalar
 # locals (5 bodies x x/y/z/vx/vy/vz/mass) and the 10 pairwise interactions
 # are written out by hand. Measures float64 arithmetic, `** 0.5` (sqrt) and
 # a long straight-line loop body. Must stay structurally identical to

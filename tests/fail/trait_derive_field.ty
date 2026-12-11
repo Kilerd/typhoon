@@ -1,15 +1,17 @@
 # A derived `Eq` / `Ord` / `Hash` / `Repr` needs every field to implement the
-# trait (DESIGN 3.11); a class field implements it only when it declares it.
+# trait (DESIGN 3.11); a struct field implements it only through `@derive` or
+# `impl`.
 # milestone: M3
 # error: cannot derive `Hash` for `Entry`: the field `value` has type `float`, which does not implement `Hash`
 # error: cannot derive `Repr` for `Entry`: the field `owner` has type `Owner`, which does not implement `Repr`
-# error: declare `Repr` on `Owner`
+# error: derive or implement `Repr` for `Owner`
 
-class Owner {
+struct Owner {
     name: str
 }
 
-class Entry(Eq, Hash, Repr) {
+@derive(Eq, Hash, Repr)
+struct Entry {
     key: str
     value: float
     owner: Owner

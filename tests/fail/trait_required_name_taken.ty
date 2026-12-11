@@ -1,0 +1,41 @@
+# A struct has one member per name (DESIGN 3.11): a user trait that requires
+# `__eq__` cannot stand beside a derived `Eq`, which defines `__eq__` too, and
+# a required method is written in its own `impl Trait for S`, never borrowed
+# from an inherent `impl`.
+# milestone: M3
+# error: `C` has two members named `__eq__`
+# error: `impl MyEq for C` requires `__eq__`
+# error: a struct cannot implement two traits that declare a method of the same name
+# error: `D` has two members named `area`
+# error: move `area` into `impl Shape for D { ... }`
+
+trait MyEq {
+    fn __eq__(self, other: Self) -> bool
+}
+
+trait Shape {
+    fn area(self) -> float
+}
+
+@derive(Eq)
+struct C {
+    x: int
+}
+
+impl MyEq for C {}
+
+struct D {
+    side: float
+}
+
+impl D {
+    fn area(self) -> float {
+        return self.side * self.side
+    }
+}
+
+impl Shape for D {}
+
+fn main() {
+    print(C(x=1).x, D(side=1.0).side)
+}

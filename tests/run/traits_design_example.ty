@@ -1,6 +1,6 @@
 # The example of DESIGN 3.11, verbatim: nominal traits, a checked generic,
 # derived Eq / Ord / Hash / Repr, operator overloading, and a derived-Hash
-# class as a set element, sorted through its Ord and printed in an f-string.
+# struct as a set element, sorted through its Ord and printed in an f-string.
 # milestone: M3
 # expect: 15.70795
 # expect: Point(x=1, y=2) True True
@@ -15,9 +15,11 @@ trait Shape {
     }
 }
 
-class Circle(Shape) {                      # the parentheses list traits, never a base class
+struct Circle {                           # pure data: behavior lives in `impl` blocks
     r: float
+}
 
+impl Shape for Circle {
     fn area(self) -> float {
         return 3.14159 * self.r * self.r
     }
@@ -31,15 +33,19 @@ fn total_area<T: Shape>(xs: list<T>) -> float {   # checked once, here
     return s
 }
 
-class Point(Eq, Ord, Hash, Repr) {         # declared but not defined -> derived field-wise
+@derive(Eq, Ord, Hash, Repr)               # no method written -> derived field-wise
+struct Point {
     x: int
     y: int
 }
 
-class Vec(Repr) {
+@derive(Repr)
+struct Vec {
     x: float
     y: float
+}
 
+impl Vec {
     fn __mul__(self, k: float) -> Vec {    # `v * 2.0`; the operand follows the signature
         return Vec(x=self.x * k, y=self.y * k)
     }

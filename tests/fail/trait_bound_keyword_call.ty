@@ -12,9 +12,11 @@ trait Sub2 {
     fn sub(self, a: int, b: int) -> int
 }
 
-class C(Sub2) {
+struct C {
     k: int
+}
 
+impl Sub2 for C {
     fn sub(self, b: int, a: int) -> int {
         return a - b
     }

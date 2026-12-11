@@ -92,7 +92,7 @@ snapshot_wat!(
 
 snapshot_wat!(
     a_class_instance_and_its_fields,
-    "class Point {\n    x: int\n    y: int = 0\n}\n\nfn main() {\n    p = Point(x=1)\n    p.y = 2\n    print(p.x + p.y)\n}\n"
+    "struct Point {\n    x: int\n    y: int = 0\n}\n\nfn main() {\n    p = Point(x=1)\n    p.y = 2\n    print(p.x + p.y)\n}\n"
 );
 
 snapshot_wat!(
