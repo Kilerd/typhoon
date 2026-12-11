@@ -1974,6 +1974,12 @@ snapshot_error!(
     snapshot_iterating_an_int,
     "fn main() {\n    for x in 5 {}\n}\n"
 );
+// RFC-0001 §4.5.2: the primary label is on the `impl` header, the secondary
+// one on the `struct` header.
+snapshot_error!(
+    snapshot_impl_missing_bound,
+    "struct Bag<T: Hash> {\n    items: list<T>\n}\n\nimpl<T> Bag<T> {\n    fn size(self) -> int {\n        return len(self.items)\n    }\n}\n\nfn main() {}\n"
+);
 
 #[test]
 fn dict_and_set_keys_must_be_hashable() {

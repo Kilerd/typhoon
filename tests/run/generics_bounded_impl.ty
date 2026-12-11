@@ -1,0 +1,42 @@
+# A bounded generic struct is checked once at its definition (DESIGN 3.9,
+# 3.11), `impl` blocks included: `Self(...)` and associated functions are
+# checked on the opaque instance there and run on every real instance.
+# milestone: M3
+# expect: 4 9
+# expect: b 3
+# expect: 5 1
+
+struct Top<T: Ord> {
+    best: T
+    seen: int
+}
+
+impl<T: Ord> Top<T> {
+    fn start(first: T) -> Self {
+        return Self(best=first, seen=1)
+    }
+
+    fn of(xs: list<T>) -> Self {
+        top = Self.start(xs[0])
+        for x in xs {
+            top.offer(x)
+        }
+        return top
+    }
+
+    fn offer(self, x: T) {
+        self.seen = self.seen + 1
+        if self.best < x {
+            self.best = x
+        }
+    }
+}
+
+fn main() {
+    a = Top.of([3, 9, 2])
+    print(a.seen, a.best)
+    b = Top<str>.of(["a", "b"])
+    print(b.best, b.seen)
+    c: Top<int> = Top.start(5)
+    print(c.best, c.seen)
+}

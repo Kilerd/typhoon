@@ -356,7 +356,7 @@ impl Checker<'_> {
 
     /// Checks a list of type parameters: no duplicates, and no name that would
     /// hide a builtin type.
-    fn check_generic_params(&mut self, params: &[ast::GenericParam]) -> bool {
+    pub(crate) fn check_generic_params(&mut self, params: &[ast::GenericParam]) -> bool {
         let mut ok = true;
         for (index, param) in params.iter().enumerate() {
             let name = param.name.as_str();

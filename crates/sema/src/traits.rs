@@ -661,17 +661,10 @@ impl Checker<'_> {
     /// deriving the methods of the builtin traits it derives.
     fn check_class_conformance(&mut self, class: StructId, list: &[(TraitId, Span)]) {
         let generic = self.generics.origins.contains_key(&class);
-        // The derivable builtin traits go first, so that a user trait
-        // requiring the same dunder finds the derived method whatever the
-        // order of the `impl` blocks.
-        let derives = |id: &TraitId| Builtin::of_id(*id).is_some_and(Builtin::derivable);
-        let ordered: Vec<(TraitId, Span)> = list
-            .iter()
-            .filter(|(id, _)| derives(id))
-            .chain(list.iter().filter(|(id, _)| !derives(id)))
-            .copied()
-            .collect();
-        for (id, span) in ordered {
+        // A method name belongs to one trait only (RFC-0001 §4.5.3), so no
+        // trait finds its methods through another and the order of `list`
+        // (the `@derive` line, then the `impl` blocks) does not matter.
+        for &(id, span) in list {
             if self.traits.list[id.0].poisoned {
                 continue;
             }

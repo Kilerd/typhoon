@@ -27,6 +27,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::Checker;
+use crate::generics::is_builtin_type;
 use crate::traits::{Builtin, TraitId};
 
 /// A struct together with everything its `impl` blocks add to it.
@@ -39,8 +40,9 @@ pub(crate) struct StructDef {
     pub(crate) traits: Vec<(TraitId, Span)>,
     /// The builtin traits among [`StructDef::traits`] the compiler derives.
     pub(crate) derived: Vec<Builtin>,
-    /// Every method and associated function, in source order, followed by
-    /// the copies of the trait defaults the struct adopts.
+    /// Every method and associated function, `impl` block by `impl` block
+    /// in source order: an `impl Trait for S` adds the methods written in it,
+    /// then the copies of the trait defaults it adopts.
     pub(crate) methods: Vec<Method>,
 }
 
@@ -291,6 +293,9 @@ impl Checker<'_> {
             }
             return Some(Rc::from(Vec::new()));
         }
+        if !self.impl_generics_ok(decl, name, &wanted) {
+            return None;
+        }
         let applied = decl.target_args.len() == def.generics.len()
             && decl.generics.len() == def.generics.len()
             && decl
@@ -330,6 +335,34 @@ impl Checker<'_> {
             self.check_impl_bounds(param, declared, name);
         }
         Some(Rc::from(decl.generics.clone()))
+    }
+
+    /// Checks the type parameters an `impl` of the generic struct `name`
+    /// declares as those of a struct or a function are checked: no builtin
+    /// type name, which would make `impl<int> Stack<int>` a specialization in
+    /// disguise, and no name twice. `wanted` spells the struct's own
+    /// parameters, `T, U`.
+    fn impl_generics_ok(&mut self, decl: &ast::ImplDecl, name: &str, wanted: &str) -> bool {
+        let Some(param) = decl
+            .generics
+            .iter()
+            .find(|g| is_builtin_type(g.name.as_str()))
+        else {
+            return self.check_generic_params(&decl.generics);
+        };
+        self.error(
+            Diagnostic::error("specialized impls are not supported")
+                .with_label(
+                    param.name.span,
+                    format!(
+                        "`{}` is a builtin type, not a type parameter",
+                        param.name.as_str()
+                    ),
+                )
+                .with_help(format!("write `impl<{wanted}> {name}<{wanted}> {{ ... }}`"))
+                .with_note("an `impl` block applies to every instance of its struct"),
+        );
+        false
     }
 
     /// Reports an `impl` type parameter whose bounds differ from those of

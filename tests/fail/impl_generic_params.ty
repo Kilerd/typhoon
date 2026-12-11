@@ -1,0 +1,30 @@
+# The type parameters of an `impl` follow the rules of every type parameter
+# list (DESIGN 3.9): a builtin type there would turn the block into a
+# specialization, and a name may appear only once.
+# milestone: M3
+# error: specialized impls are not supported
+# error: `int` is a builtin type, not a type parameter
+# error: write `impl<T> Stack<T> { ... }`
+# error: the type parameter `T` is declared twice
+
+struct Stack<T> {
+    items: list<T>
+}
+
+impl<int> Stack<int> {
+    fn total(self) -> int {
+        return 0
+    }
+}
+
+struct Pair<A, B> {
+    first: A
+    second: B
+}
+
+impl<T, T> Pair<T, T> {}
+
+fn main() {
+    s: Stack<int> = Stack(items=[1])
+    print(len(s.items))
+}

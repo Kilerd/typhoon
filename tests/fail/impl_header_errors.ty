@@ -1,0 +1,36 @@
+# An `impl` header applies exactly the struct's type parameters and bounds to
+# a struct of this file (DESIGN 3.9, 3.11), and `Self` never takes type
+# arguments.
+# milestone: M3
+# error: conditional impls are not supported
+# error: missing type arguments for `Box`
+# error: `Shape` is a trait, not a struct
+# error: `Self` takes no type arguments
+
+trait Shape {
+    fn area(self) -> float
+}
+
+struct Box<T> {
+    item: T
+}
+
+impl<T: Eq> Box<T> {}
+
+impl<T> Box {}
+
+impl Shape {}
+
+struct P {
+    x: int
+}
+
+impl P {
+    fn make() -> Self {
+        return Self<int>.make()
+    }
+}
+
+fn main() {
+    print(P(x=1).x)
+}
