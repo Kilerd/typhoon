@@ -60,9 +60,24 @@ static EMPTY_STR: [i64; 2] = [0, 0];
 ///
 /// # Safety
 ///
-/// `s` must point at a well-formed string header.
+/// `s` must point at a well-formed string header: its `byte_len` payload
+/// bytes follow it, initialised. For the result to be well-formed too, the
+/// payload must be UTF-8 and `char_len` its true code point count, as every
+/// string the runtime builds guarantees.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_slice(s: *const u8, start: i64, stop: i64) -> *const u8 {
+    // SAFETY: `s` is a well-formed string (caller), so `str_char_len` and
+    // `str_bytes` read its header and its `byte_len` payload bytes. Every
+    // range below is bounds-checked slicing of that payload. The result is
+    // `s` itself, the static `EMPTY_STR` (a zero-length header, never
+    // written since `str` is immutable), a static one-byte ASCII string, or
+    // a fresh copy, so nothing returned borrows `bytes`. `bytes` borrows `s`
+    // with an unbounded lifetime: `s` is either a static string (a literal
+    // or one of the runtime's own), valid for the whole program, or a GC
+    // block, which the collector never moves and does not reclaim during the
+    // allocation in `str_new_with_char_len`, because the stack and registers
+    // still point into it (`bytes` is an interior pointer, which Boehm
+    // recognises in its default `ALL_INTERIOR_POINTERS` configuration).
     unsafe {
         let n = str_char_len(s);
         let a = clamp_bound(start, n);
@@ -88,45 +103,5 @@ pub unsafe extern "C" fn ty_str_slice(s: *const u8, start: i64, stop: i64) -> *c
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::str_new;
-
-    fn slice(text: &str, a: i64, b: i64) -> String {
-        unsafe {
-            let s = str_new(text.as_bytes());
-            let out = ty_str_slice(s, a, b);
-            let bytes = str_bytes(out);
-            assert_eq!(
-                str_char_len(out),
-                crate::char_count(bytes),
-                "char_len of {text:?}[{a}:{b}]"
-            );
-            String::from_utf8(bytes.to_vec()).unwrap()
-        }
-    }
-
-    #[test]
-    fn ascii_slices_follow_python() {
-        assert_eq!(slice("typhoon", 1, 4), "yph");
-        assert_eq!(slice("typhoon", 0, i64::MAX), "typhoon");
-        assert_eq!(slice("typhoon", -4, i64::MAX), "hoon");
-        assert_eq!(slice("typhoon", 0, -1), "typhoo");
-        assert_eq!(slice("typhoon", 5, 2), "");
-        assert_eq!(slice("typhoon", 100, 200), "");
-        assert_eq!(slice("typhoon", -100, 2), "ty");
-        assert_eq!(slice("typhoon", 3, 4), "h");
-        assert_eq!(slice("", 0, i64::MAX), "");
-        assert_eq!(slice("x", i64::MIN, i64::MAX), "x");
-    }
-
-    #[test]
-    fn non_ascii_slices_count_code_points() {
-        assert_eq!(slice("台风typhoon", 0, 2), "台风");
-        assert_eq!(slice("台风typhoon", 1, 3), "风t");
-        assert_eq!(slice("héllo", -3, i64::MAX), "llo");
-        assert_eq!(slice("héllo", 1, 2), "é");
-        assert_eq!(slice("a😀b", 1, 2), "😀");
-        assert_eq!(slice("a😀b", 2, 3), "b");
-    }
-}
+#[path = "slice_tests.rs"]
+mod tests;

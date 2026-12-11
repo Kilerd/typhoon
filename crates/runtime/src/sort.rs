@@ -28,11 +28,20 @@ pub fn float_order(a: f64, b: f64) -> Ordering {
 ///
 /// # Safety
 ///
-/// Both pointers must point at such values, with well-formed `str` members.
+/// Both pointers must be valid for reading the `shape.size` bytes of such a
+/// value, with every member initialised and every `str` member pointing at a
+/// well-formed string. `shape` must come from a descriptor of `KEY_INT`,
+/// `KEY_FLOAT`, `KEY_BOOL` and `KEY_STR` members only: any other kind is laid
+/// out as a pointer but read as 8 bytes, past the member on a 32-bit target.
 unsafe fn compare(shape: &KeyShape, a: *const u8, b: *const u8) -> Ordering {
     for (i, offset) in shape.offsets().iter().enumerate() {
         let offset = usize::from(*offset);
         let kind = shape.kind(i);
+        // SAFETY: `offset` is member `i`'s offset, below `shape.size`, so `x`
+        // and `y` address that member inside both values (caller). Each arm
+        // reads it at its own width without alignment requirements (a `bool`
+        // as a `u8`, so any byte is valid), and `str` members are well-formed
+        // strings.
         let order = unsafe {
             let (x, y) = (a.add(offset), b.add(offset));
             match kind {
@@ -67,11 +76,24 @@ unsafe fn compare(shape: &KeyShape, a: *const u8, b: *const u8) -> Ordering {
 /// # Safety
 ///
 /// `list` must point at a well-formed [`TyList`] whose elements are laid out
-/// as `desc` describes.
+/// as `desc` describes: `len <= cap`, and `data` holds `len` initialised
+/// elements of `KeyShape::of(desc).size` bytes whose `str` members point at
+/// well-formed strings. `desc` must describe a scalar or a flat tuple of
+/// `int`, `float`, `bool` and `str`, the kinds `compare` reads.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_list_sorted(list: *const TyList, desc: i64) -> *mut TyList {
     let shape = KeyShape::of(desc as u64);
     let size = shape.size;
+    // SAFETY: `list` is well-formed (caller), so with `n > 0` `src` holds `n`
+    // initialised elements of `size` bytes. `out` is a fresh list with room
+    // for `n` elements of the same size, a different block from `src`, so
+    // every `i * size` offset below `n * size` is in bounds on both sides
+    // and no copy overlaps. A `KEY_INT` element is 8 bytes and a `KEY_STR`
+    // element one pointer (`size`), read and written unaligned. The `str`
+    // pointers in the `Vec` sit in Rust's heap, which the collector does not
+    // scan, but each one is still held by `list`'s buffer, which the caller
+    // keeps alive, and nothing allocates from the collector while the `Vec`
+    // lives.
     unsafe {
         let n = (*list).len.max(0) as usize;
         let out = ty_list_new(size as i64, u8::from(!shape.has_pointers), n as i64);
@@ -114,84 +136,5 @@ pub unsafe extern "C" fn ty_list_sorted(list: *const TyList, desc: i64) -> *mut 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::str_new;
-
-    unsafe fn list_of_i64(values: &[i64]) -> *mut TyList {
-        let list = ty_list_new(8, 1, values.len() as i64);
-        unsafe {
-            for (i, v) in values.iter().enumerate() {
-                std::ptr::write_unaligned((*list).data.add(i * 8) as *mut i64, *v);
-            }
-            (*list).len = values.len() as i64;
-        }
-        list
-    }
-
-    unsafe fn read_i64s(list: *const TyList) -> Vec<i64> {
-        unsafe {
-            (0..(*list).len as usize)
-                .map(|i| std::ptr::read_unaligned((*list).data.add(i * 8) as *const i64))
-                .collect()
-        }
-    }
-
-    #[test]
-    fn ints_sort_ascending_into_a_copy() {
-        unsafe {
-            let list = list_of_i64(&[3, -1, 2, 2, 0]);
-            let sorted = ty_list_sorted(list, KEY_INT as i64);
-            assert_eq!(read_i64s(sorted), [-1, 0, 2, 2, 3]);
-            assert_eq!(read_i64s(list), [3, -1, 2, 2, 0]);
-            let empty = ty_list_sorted(list_of_i64(&[]), KEY_INT as i64);
-            assert_eq!((*empty).len, 0);
-        }
-    }
-
-    #[test]
-    fn floats_put_nan_last_and_keep_equal_zeros_stable() {
-        let mut values = [f64::NAN, 1.0, -0.0, 0.0, -2.5];
-        values.sort_by(|a, b| float_order(*a, *b));
-        assert_eq!(values[0], -2.5);
-        assert!(values[1].is_sign_negative() && values[1] == 0.0);
-        assert!(values[2].is_sign_positive() && values[2] == 0.0);
-        assert!(values[4].is_nan());
-    }
-
-    #[test]
-    fn tuples_compare_member_by_member() {
-        unsafe {
-            // tuple<int, str>: 16 bytes on a 64-bit target.
-            let desc = (KEY_INT | KEY_STR << 4) as i64;
-            let size = KeyShape::of(desc as u64).size;
-            let rows: [(i64, &str); 4] = [(-2, "b"), (-3, "z"), (-2, "a"), (0, "")];
-            let list = ty_list_new(size as i64, 0, 4);
-            for (i, (n, s)) in rows.iter().enumerate() {
-                let at = (*list).data.add(i * size);
-                std::ptr::write_unaligned(at as *mut i64, *n);
-                std::ptr::write_unaligned(at.add(8) as *mut *const u8, str_new(s.as_bytes()));
-            }
-            (*list).len = 4;
-            let sorted = ty_list_sorted(list, desc);
-            let got: Vec<(i64, Vec<u8>)> = (0..4)
-                .map(|i| {
-                    let at = (*sorted).data.add(i * size);
-                    (
-                        std::ptr::read_unaligned(at as *const i64),
-                        str_bytes(std::ptr::read_unaligned(at.add(8) as *const *const u8)).to_vec(),
-                    )
-                })
-                .collect();
-            assert_eq!(
-                got,
-                [
-                    (-3, b"z".to_vec()),
-                    (-2, b"a".to_vec()),
-                    (-2, b"b".to_vec()),
-                    (0, b"".to_vec())
-                ]
-            );
-        }
-    }
-}
+#[path = "sort_tests.rs"]
+mod tests;
