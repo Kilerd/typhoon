@@ -1,0 +1,31 @@
+# `pub` only where it means something (RFC-0005 4.1 #3): not on an `impl`,
+# a field, a trait method, before an attribute or inside a body.
+# milestone: M3
+# error: an `impl` block has no visibility
+# error: fields take the visibility of their struct
+# error: remove `pub`; every field of a `pub struct` is public
+# error: trait methods take the visibility of their trait
+# error: attributes come before `pub`
+# error: `pub` cannot be used inside a function body
+# errors: 5
+
+pub struct P {
+    pub x: float
+}
+
+pub impl P {
+    fn get(self) -> float {
+        return self.x
+    }
+}
+
+pub trait T {
+    pub fn m(self)
+}
+
+pub @derive(Repr)
+struct Q {}
+
+fn main() {
+    pub let x = 1
+}

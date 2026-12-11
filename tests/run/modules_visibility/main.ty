@@ -1,0 +1,16 @@
+# `pub` and private items (RFC-0005 3.2): a `pub struct` exposes its
+# constructor and every field, inherent methods are `pub` one by one, and a
+# trait method needs no import of its trait.
+# milestone: M3
+# expect: Account(owner="ada", balance=58) bob:501 10
+
+import bank
+import bank.Account
+
+fn main() {
+    let a = Account.open("ada")
+    a.deposit(50)
+    let b = Account(owner="bob", balance=500)
+    b.balance = b.balance + 1
+    print(a, b.label(), bank.MIN_BALANCE)
+}

@@ -1,0 +1,14 @@
+# One path per import, no re-exports, and imports first (RFC-0005 4.1 #3).
+# milestone: M3
+# error: an `import` declaration takes one path
+# error: write one `import` per line
+# error: re-exports are not supported
+# error: imports must come before other declarations
+# errors: 3
+
+import geo, util
+pub import geo
+
+fn main() {}
+
+import geo

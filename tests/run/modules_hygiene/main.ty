@@ -1,0 +1,42 @@
+# Bodies resolve names where they are declared (RFC-0005 4.3 #6): a trait
+# default copied into a struct of this module, an unbounded template
+# instantiated from here, and field and parameter defaults all keep using
+# their own module's items, even where this module has items of the same
+# name.
+# milestone: M3
+# expect: hello from geo, ada
+# expect: util: user ada
+# expect: 3 3
+# expect: main's prefix main 99
+
+import geo
+import geo.Greeter
+import util
+
+const LIMIT: int = 99
+
+fn prefix() -> str { return "main's prefix" }
+
+fn tag() -> str { return "main" }
+
+struct User { n: str }
+
+impl Greeter for User {
+    fn name(self) -> str {
+        return self.n
+    }
+}
+
+impl User {
+    pub fn label(self) -> str {
+        return f"user {self.n}"
+    }
+}
+
+fn main() {
+    let u = User(n="ada")
+    print(u.greet())
+    print(util.describe(u))
+    print(geo.limit(), geo.Box().n)
+    print(prefix(), tag(), LIMIT)
+}

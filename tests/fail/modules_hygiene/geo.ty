@@ -1,0 +1,5 @@
+pub trait Named {
+    fn name(self) -> str {
+        return only_in_main()
+    }
+}

@@ -1,0 +1,11 @@
+# `std` is reserved, and no path segment may be a builtin trait name
+# (RFC-0005 4.2 #2).
+# milestone: M3
+# error: the `std` module namespace is reserved
+# error: `Eq` cannot appear in an import path
+# errors: 2
+
+import std.io
+import util.Eq
+
+fn main() {}

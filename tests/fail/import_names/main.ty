@@ -1,0 +1,20 @@
+# What an import may bind (RFC-0005 4.3 #1, #2, 4.4 #1, #5): one meaning
+# per name, no builtin trait names, no re-exports, and only `pub` items.
+# milestone: M3
+# error: the name `scale` is defined multiple times
+# error: rename one with `as`
+# error: `Eq` is the name of a builtin trait
+# error: module `util` has no item `scale`
+# error: `scale` is imported into `util`; write `import geo.scale`
+# error: constant `FEE` is private to module `geo`
+# error: mark it `pub`
+# errors: 4
+
+import geo.scale
+import geo.Circle as Eq
+import util.scale as s2
+import geo.FEE
+
+fn scale() {}
+
+fn main() {}

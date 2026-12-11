@@ -1,0 +1,13 @@
+# An operator is accepted only where the dunder method it calls is visible
+# (RFC-0005 4.4 #2).
+# milestone: M3
+# error: method `__mul__` of `vec.Vec2` is private
+# errors: 1
+
+import vec.Vec2
+
+fn main() {
+    let v = Vec2(x=1.0, y=2.0)
+    let w = v * 2.0
+    print(w.x)
+}

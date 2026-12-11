@@ -1,0 +1,7 @@
+pub struct Point {}
+
+impl Point {
+    pub fn origin() -> Self {
+        return Self()
+    }
+}

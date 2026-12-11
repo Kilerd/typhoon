@@ -1,0 +1,11 @@
+@derive(Repr)
+pub struct Point {
+    x: float
+    y: float
+}
+
+impl Point {
+    pub fn origin() -> Self {
+        return Self(x=0.0, y=0.0)
+    }
+}

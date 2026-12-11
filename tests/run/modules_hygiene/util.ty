@@ -1,0 +1,5 @@
+pub fn describe<T>(x: T) -> str {
+    return f"{tag()}: {x.label()}"
+}
+
+fn tag() -> str { return "util" }

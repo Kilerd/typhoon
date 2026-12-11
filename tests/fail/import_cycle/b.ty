@@ -1,0 +1,3 @@
+import a
+
+pub fn pong() -> int { return 1 }

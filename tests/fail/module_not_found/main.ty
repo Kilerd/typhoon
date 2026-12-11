@@ -1,0 +1,17 @@
+# Paths that name nothing (RFC-0005 4.2 #4): a missing module, a missing
+# module or item, and a method, which cannot be imported.
+# milestone: M3
+# error: cannot find module `nope`
+# error: no file `nope.ty` exists
+# error: cannot find module or item `geo.shapes.Circle`
+# error: neither the module file `geo/shapes/Circle.ty` nor the parent module file `geo/shapes.ty` exists
+# error: cannot find module or item `geo.Point.origin`
+# error: methods and associated functions cannot be imported; write `import geo.Point` and call `Point.origin(...)`
+# errors: 3
+
+import geo
+import nope
+import geo.shapes.Circle
+import geo.Point.origin
+
+fn main() {}

@@ -1,0 +1,29 @@
+# Bodies resolve names where they are declared (RFC-0005 4.3 #6), so a
+# template or a trait default cannot reach this module's private items, nor
+# capture its names.
+# milestone: M3
+# errors: 3
+# error: method `secret` of `S` is private
+# error: cannot find function `only_in_main`
+# error: cannot find function `helper`
+
+import util
+import geo.Named
+
+fn only_in_main() -> str { return "x" }
+
+fn helper() -> int { return 1 }
+
+struct S {}
+
+impl S {
+    fn secret(self) -> str {
+        return "s"
+    }
+}
+
+impl Named for S {}
+
+fn main() {
+    print(util.show(S()), util.count(S()), S().name())
+}

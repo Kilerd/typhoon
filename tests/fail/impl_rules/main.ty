@@ -1,0 +1,21 @@
+# `impl` blocks across modules (RFC-0005 4.5 #1, #2): inherent methods live
+# with the struct, and a trait impl with the trait or the struct.
+# milestone: M3
+# error: neither `Eq` nor `geo.Circle` is defined in this module
+# error: implement it in module `geo`, or wrap the struct in a local struct
+# error: inherent `impl` for `geo.Circle` must be in module `geo`
+# errors: 2
+
+import geo.Circle
+
+impl Eq for Circle {
+    fn __eq__(self, other: Circle) -> bool {
+        return True
+    }
+}
+
+impl Circle {
+    fn grow(self) {}
+}
+
+fn main() {}

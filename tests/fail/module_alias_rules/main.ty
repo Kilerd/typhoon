@@ -1,0 +1,21 @@
+# Module aliases are not values and cannot be shadowed, and a qualified name
+# is exactly `alias.Item` (RFC-0005 4.3 #4, #5).
+# milestone: M3
+# error: module `geo` is not a value
+# error: access an item with `geo.name`
+# error: the name `shapes` already refers to the module `geo.shapes`
+# error: rename the variable, or import the module under another name with `as`
+# error: module `geo` has no item `shapes`
+# error: import it with `import geo.shapes`
+# error: module `geo` has no item `area`
+# errors: 4
+
+import geo
+import geo.shapes
+
+fn main() {
+    let g = geo
+    let shapes = 1
+    print(geo.shapes.Circle(r=1.0))
+    print(geo.area(1.0))
+}

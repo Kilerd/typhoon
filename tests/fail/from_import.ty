@@ -1,0 +1,10 @@
+# `from ... import` is not supported: typhoon has one import form
+# (RFC-0005 4.1 #3), and the help is built from what was written.
+# milestone: M3
+# error: `from ... import` is not supported
+# error: write `import geo.shapes.Circle`, or `import geo.shapes` and use `shapes.Circle`
+# errors: 1
+
+from geo.shapes import Circle
+
+fn main() {}

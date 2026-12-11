@@ -1,0 +1,3 @@
+import geo.scale
+
+pub fn twice(x: float) -> float { return scale(x) * 2.0 }

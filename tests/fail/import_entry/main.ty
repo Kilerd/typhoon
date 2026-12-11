@@ -1,0 +1,12 @@
+# Every module is reachable from the entry module, so importing it always
+# closes a cycle (RFC-0005 4.2 #6).
+# milestone: M3
+# error: import cycle: main -> geo -> main
+# error: the entry module cannot be imported
+# errors: 1
+
+import geo
+
+pub fn helper() {}
+
+fn main() {}

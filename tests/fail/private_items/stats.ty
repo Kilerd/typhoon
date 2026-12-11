@@ -1,0 +1,3 @@
+pub fn average(a: float, b: float) -> float { return (a + b) / 2.0 }
+
+fn main() { print(average(1.0, 2.0)) }

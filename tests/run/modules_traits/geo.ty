@@ -1,0 +1,19 @@
+pub trait Shape {
+    fn area(self) -> float
+    fn describe(self) -> str {
+        return f"{size_word(self.area())} shape of area {self.area():.2f}"
+    }
+}
+
+fn size_word(area: float) -> str {
+    if area > 10.0 { return "large" }
+    return "small"
+}
+
+pub struct Circle { r: float }
+
+impl Shape for Circle {
+    fn area(self) -> float {
+        return 3.14159 * self.r * self.r
+    }
+}
