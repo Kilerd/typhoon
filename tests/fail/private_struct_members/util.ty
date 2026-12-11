@@ -1,0 +1,19 @@
+pub trait Named {
+    fn name(self) -> str
+}
+
+pub fn read<T>(x: T) -> int {
+    return x.n
+}
+
+pub fn write<T>(x: T) {
+    x.m = 2
+}
+
+pub fn call<T>(x: T) -> int {
+    return x.peek()
+}
+
+pub fn named<T: Named>(x: T) -> str {
+    return x.name()
+}

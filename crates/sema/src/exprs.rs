@@ -1203,7 +1203,7 @@ impl Checker<'_> {
     ) -> Option<(StructId, u32)> {
         match self.types.get(obj.ty) {
             Type::Error => None,
-            Type::Struct(class) => match self.types.field_index(class, name.as_str()) {
+            Type::Struct(class) => match self.visible_field(class, name) {
                 Some(index) => Some((class, index)),
                 None => {
                     let class_name = self.types.class(class).name.clone();
