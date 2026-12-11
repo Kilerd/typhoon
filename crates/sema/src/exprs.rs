@@ -11,7 +11,7 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::{Checker, a_type};
 use crate::hir;
 use crate::traits::Builtin;
-use crate::types::{ClassId, Type, TypeId};
+use crate::types::{StructId, Type, TypeId};
 
 /// The result of matching the arguments of a call against a signature.
 struct CallArgs {
@@ -253,7 +253,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         // DESIGN §3.11: `-x` on a class instance calls `x.__neg__()`.
-        if matches!(self.types.get(value.ty), Type::Class(_)) {
+        if matches!(self.types.get(value.ty), Type::Struct(_)) {
             return self.class_unary(op, op_span, value, span);
         }
         // `-1` is a negated literal, not a negative literal (Python has no
@@ -334,7 +334,7 @@ impl Checker<'_> {
         let lhs = self.check_expr(lhs);
         // DESIGN §3.11: on a class instance the operator is its dunder, whose
         // parameter types the right operand is checked against.
-        if matches!(self.types.get(lhs.ty), Type::Class(_)) {
+        if matches!(self.types.get(lhs.ty), Type::Struct(_)) {
             return self.class_binary(op, op_span, lhs, rhs, span);
         }
         let rhs = self.check_expr_hint(rhs, Some(lhs.ty));
@@ -611,7 +611,7 @@ impl Checker<'_> {
         let lhs = self.check_expr(left);
         // DESIGN §3.11: on a class instance a comparison calls `__eq__` or
         // `__lt__`.
-        if matches!(self.types.get(lhs.ty), Type::Class(_)) {
+        if matches!(self.types.get(lhs.ty), Type::Struct(_)) {
             return self.class_compare(entry.op, op, entry.op_span, lhs, &entry.rhs, span);
         }
         let rhs = self.check_expr_hint(&entry.rhs, Some(lhs.ty));
@@ -620,7 +620,7 @@ impl Checker<'_> {
         }
         // `3 > p` is `p < 3`.
         if matches!(op, hir::CmpOp::Gt | hir::CmpOp::Le)
-            && matches!(self.types.get(rhs.ty), Type::Class(_))
+            && matches!(self.types.get(rhs.ty), Type::Struct(_))
         {
             return self.reversed_compare(entry.op, op, entry.op_span, lhs, rhs, span);
         }
@@ -721,7 +721,7 @@ impl Checker<'_> {
                 );
                 return self.error_expr(span);
             }
-            crate::types::Type::Class(_) | crate::types::Type::Optional(_) => {
+            crate::types::Type::Struct(_) | crate::types::Type::Optional(_) => {
                 let name = self.types.name(lhs.ty);
                 self.error(
                     Diagnostic::error(format!(
@@ -797,7 +797,7 @@ impl Checker<'_> {
             let value = self.unnarrowed(value);
             // A type parameter may stand for `int`: only `T | None` may be
             // absent (DESIGN §3.11).
-            if let Type::Class(class) = self.types.get(value.ty)
+            if let Type::Struct(class) = self.types.get(value.ty)
                 && self.is_opaque(class)
             {
                 let found = self.types.name(value.ty);
@@ -808,7 +808,10 @@ impl Checker<'_> {
                 );
                 return self.error_expr(span);
             }
-            if !matches!(self.types.get(value.ty), Type::Optional(_) | Type::Class(_)) {
+            if !matches!(
+                self.types.get(value.ty),
+                Type::Optional(_) | Type::Struct(_)
+            ) {
                 let found = self.types.name(value.ty);
                 self.error(
                     Diagnostic::error(format!("`{found}` can never be `None`"))
@@ -1167,10 +1170,10 @@ impl Checker<'_> {
         &mut self,
         obj: &hir::Expr,
         name: &ast::Ident,
-    ) -> Option<(ClassId, u32)> {
+    ) -> Option<(StructId, u32)> {
         match self.types.get(obj.ty) {
             Type::Error => None,
-            Type::Class(class) => match self.types.field_index(class, name.as_str()) {
+            Type::Struct(class) => match self.types.field_index(class, name.as_str()) {
                 Some(index) => Some((class, index)),
                 None => {
                     let class_name = self.types.class(class).name.clone();
@@ -1208,7 +1211,7 @@ impl Checker<'_> {
     }
 
     /// `x`, `x and y`: the fields of a class, for a diagnostic.
-    fn field_list(&self, class: ClassId) -> String {
+    fn field_list(&self, class: StructId) -> String {
         let names: Vec<String> = self
             .types
             .class(class)
@@ -1358,7 +1361,7 @@ impl Checker<'_> {
     /// `C(field=value, …)`: the generated keyword constructor (DESIGN §3.8).
     pub(crate) fn check_construct(
         &mut self,
-        class: ClassId,
+        class: StructId,
         callee_span: Span,
         args: &[ast::Arg],
         span: Span,
@@ -1488,7 +1491,7 @@ impl Checker<'_> {
         let recv = self.check_expr(base);
         // `(3).__lt__(4)` is `3 < 4` (DESIGN §3.11).
         if let Some(builtin) = crate::traits::Builtin::from_method(name.as_str())
-            && !matches!(self.types.get(recv.ty), Type::Class(_) | Type::Error)
+            && !matches!(self.types.get(recv.ty), Type::Struct(_) | Type::Error)
         {
             return self.builtin_dunder_call(builtin, recv, name, args, span);
         }
@@ -1499,7 +1502,7 @@ impl Checker<'_> {
                 }
                 self.error_expr(span)
             }
-            Type::Class(class) => match self
+            Type::Struct(class) => match self
                 .methods
                 .get(&(class, name.name.clone()))
                 .copied()

@@ -12,7 +12,7 @@
 //! keeps the pointer that follows at offset 16 on both targets (the runtime
 //! pins this with a compile-time assertion next to `TyList`).
 
-use typhoon_sema::types::{ClassId, Type, TypeId, TypeTable};
+use typhoon_sema::types::{StructId, Type, TypeId, TypeTable};
 
 /// Size in bytes of a pointer into wasm linear memory.
 pub const PTR_SIZE: u32 = 4;
@@ -55,7 +55,7 @@ impl<'t> Layout<'t> {
             Type::Int | Type::Float => 8,
             Type::Str
             | Type::List(_)
-            | Type::Class(_)
+            | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_) => PTR_SIZE,
@@ -75,7 +75,7 @@ impl<'t> Layout<'t> {
             Type::Int | Type::Float => 8,
             Type::Str
             | Type::List(_)
-            | Type::Class(_)
+            | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_) => PTR_SIZE,
@@ -131,7 +131,7 @@ impl<'t> Layout<'t> {
     }
 
     /// The field types of a class, in declaration order.
-    pub fn class_fields(&self, class: ClassId) -> Vec<TypeId> {
+    pub fn class_fields(&self, class: StructId) -> Vec<TypeId> {
         self.types
             .class(class)
             .fields
@@ -141,7 +141,7 @@ impl<'t> Layout<'t> {
     }
 
     /// The byte offset of every field of a class instance.
-    pub fn class_offsets(&self, class: ClassId) -> Vec<u32> {
+    pub fn class_offsets(&self, class: StructId) -> Vec<u32> {
         let fields = self.class_fields(class);
         self.field_offsets(&fields)
     }
@@ -149,7 +149,7 @@ impl<'t> Layout<'t> {
     /// The size of a class instance, never zero: `ty_alloc(0)` would hand two
     /// distinct objects the same address, and `a is b` must stay false for
     /// two separately constructed instances.
-    pub fn class_size(&self, class: ClassId) -> u32 {
+    pub fn class_size(&self, class: StructId) -> u32 {
         let fields = self.class_fields(class);
         self.struct_size(&fields).max(1)
     }

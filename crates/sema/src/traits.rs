@@ -33,7 +33,7 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::{Checker, FnSig, ParamSig};
 use crate::generics::{Frame, GenericsMark, bind};
 use crate::hir;
-use crate::types::{ClassId, Type, TypeId, TypeTable};
+use crate::types::{StructId, Type, TypeId, TypeTable};
 
 /// The builtin traits (DESIGN §3.11), in the order they are registered: the
 /// [`TraitId`] of a builtin is its discriminant.
@@ -235,34 +235,34 @@ pub(crate) struct Traits {
     by_name: HashMap<String, TraitId>,
     /// The traits each non-generic class declares, with the span of the name
     /// in its header.
-    declared: HashMap<ClassId, Vec<(TraitId, Span)>>,
+    declared: HashMap<StructId, Vec<(TraitId, Span)>>,
     /// The traits each generic class template declares, by template name.
     template_declared: HashMap<String, Vec<(TraitId, Span)>>,
     /// The pseudo-classes standing for type parameters during a
     /// definition-time check, with their bounds (closed under `Eq`).
-    opaque: HashMap<ClassId, Vec<TraitId>>,
+    opaque: HashMap<StructId, Vec<TraitId>>,
     /// The name span of every default method of a user trait, which is also
     /// the name span of its copies in classes.
     defaults_by_span: HashMap<Span, (TraitId, usize)>,
     /// The `__eq__` / `__repr__` codegen calls inside containers.
-    pub(crate) eq_fns: HashMap<ClassId, hir::FuncId>,
-    pub(crate) repr_fns: HashMap<ClassId, hir::FuncId>,
+    pub(crate) eq_fns: HashMap<StructId, hir::FuncId>,
+    pub(crate) repr_fns: HashMap<StructId, hir::FuncId>,
     /// The `__hash__` and the probe function of every class used as a key,
     /// filled in once checking is done ([`Checker::register_class_keys`]).
-    pub(crate) hash_fns: HashMap<ClassId, hir::FuncId>,
-    pub(crate) key_probes: HashMap<ClassId, hir::FuncId>,
+    pub(crate) hash_fns: HashMap<StructId, hir::FuncId>,
+    pub(crate) key_probes: HashMap<StructId, hir::FuncId>,
     /// Synthesized helpers, memoized per kind and operand type.
     pub(crate) synth: HashMap<(SynthKind, TypeId), hir::FuncId>,
     /// Synthesized functions whose bodies are still to be built.
     pub(crate) pending: VecDeque<SynthJob>,
     /// Classes a trait could not be derived for; the error was reported.
-    pub(crate) derive_failed: HashSet<(ClassId, Builtin)>,
+    pub(crate) derive_failed: HashSet<(StructId, Builtin)>,
     /// Generic class instances whose conformance is still to be checked, with
     /// the instantiation stack that created them.
-    conformance: VecDeque<(ClassId, Vec<Frame>)>,
+    conformance: VecDeque<(StructId, Vec<Frame>)>,
     /// The `(class, trait)` pairs [`Checker::satisfies`] is deciding, so that
     /// a self-referential class does not recurse forever.
-    satisfying: HashSet<(ClassId, Builtin)>,
+    satisfying: HashSet<(StructId, Builtin)>,
 }
 
 /// The state [`Checker::check_definitions`] rolls back to. The queues are
@@ -273,7 +273,7 @@ struct Mark {
     classes: usize,
     generics: GenericsMark,
     synth_pending: VecDeque<SynthJob>,
-    conformance: VecDeque<(ClassId, Vec<Frame>)>,
+    conformance: VecDeque<(StructId, Vec<Frame>)>,
 }
 
 /// Copies the default methods of user traits into the classes that declare
@@ -610,7 +610,7 @@ impl Checker<'_> {
     }
 
     /// The traits `class` declares: its own list, or its template's.
-    fn declared_of(&self, class: ClassId) -> Vec<(TraitId, Span)> {
+    fn declared_of(&self, class: StructId) -> Vec<(TraitId, Span)> {
         if let Some(list) = self.traits.declared.get(&class) {
             return list.clone();
         }
@@ -623,7 +623,7 @@ impl Checker<'_> {
     }
 
     /// Whether `class` is the pseudo-class of a type parameter.
-    pub(crate) fn is_opaque(&self, class: ClassId) -> bool {
+    pub(crate) fn is_opaque(&self, class: StructId) -> bool {
         self.traits.opaque.contains_key(&class)
     }
 
@@ -659,7 +659,7 @@ impl Checker<'_> {
     }
 
     /// Queues the conformance check of a new instance of `template`.
-    pub(crate) fn queue_conformance(&mut self, class: ClassId, template: &str) {
+    pub(crate) fn queue_conformance(&mut self, class: StructId, template: &str) {
         if self.traits.template_declared.contains_key(template) {
             let stack = self.generics.stack.clone();
             self.traits.conformance.push_back((class, stack));
@@ -683,7 +683,7 @@ impl Checker<'_> {
 
     /// Checks that `class` has every method of every trait in `list`,
     /// deriving the builtin ones it leaves out.
-    fn check_class_conformance(&mut self, class: ClassId, list: &[(TraitId, Span)]) {
+    fn check_class_conformance(&mut self, class: StructId, list: &[(TraitId, Span)]) {
         let generic = self.generics.origins.contains_key(&class);
         // The derivable builtin traits go first, so that a user trait
         // requiring the same dunder finds the derived method whatever the
@@ -768,7 +768,7 @@ impl Checker<'_> {
     /// Compares the signature of a class's method with the trait's.
     fn compare_with_trait(
         &mut self,
-        class: ClassId,
+        class: StructId,
         id: TraitId,
         decl: &ast::FnDecl,
         func: hir::FuncId,
@@ -819,7 +819,7 @@ impl Checker<'_> {
     }
 
     /// Reports a required method a class does not define.
-    fn missing_method(&mut self, class: ClassId, id: TraitId, decl: &ast::FnDecl, span: Span) {
+    fn missing_method(&mut self, class: StructId, id: TraitId, decl: &ast::FnDecl, span: Span) {
         let class_ty = self.types.class_ty(class);
         let (want, want_ret) = self.trait_method_sig(decl, class_ty);
         let name = decl.name.as_str();
@@ -847,7 +847,7 @@ impl Checker<'_> {
 
     /// Checks that every field of `class` implements `builtin`, which a
     /// field-wise derivation needs.
-    fn derive_fields_ok(&mut self, class: ClassId, builtin: Builtin, span: Span) -> bool {
+    fn derive_fields_ok(&mut self, class: StructId, builtin: Builtin, span: Span) -> bool {
         let fields = self.types.class(class).fields.clone();
         let class_name = self.types.class(class).name.clone();
         let trait_name = builtin.name();
@@ -858,7 +858,7 @@ impl Checker<'_> {
             }
             let ty = self.types.name(field.ty);
             let help = match self.types.get(field.ty) {
-                Type::Class(_) => format!(
+                Type::Struct(_) => format!(
                     "declare `{trait_name}` on `{ty}`, or write `{}` for `{class_name}` by hand",
                     builtin.method()
                 ),
@@ -883,7 +883,7 @@ impl Checker<'_> {
     /// `template`, when the template declares the trait without defining it.
     pub(crate) fn derive_for_instance(
         &mut self,
-        class: ClassId,
+        class: StructId,
         template: &str,
         name: &ast::Ident,
     ) -> Option<hir::FuncId> {
@@ -921,7 +921,7 @@ impl Checker<'_> {
     /// second error (DESIGN §3.11).
     pub(crate) fn derive_failed_in(&self, ty: TypeId, builtins: &[Builtin]) -> bool {
         match self.types.get(ty) {
-            Type::Class(class) => builtins
+            Type::Struct(class) => builtins
                 .iter()
                 .any(|b| self.traits.derive_failed.contains(&(class, *b))),
             Type::List(elem) | Type::Set(elem) | Type::Optional(elem) => {
@@ -1015,14 +1015,14 @@ impl Checker<'_> {
                 .with_secondary(bound.span, "bound declared here");
                 let hash = id == Builtin::Hash.id();
                 diag = match self.types.get(arg) {
-                    Type::Class(class) if self.is_opaque(class) => {
+                    Type::Struct(class) if self.is_opaque(class) => {
                         diag.with_help(format!("add the bound: `{ty}: {trait_name}`"))
                     }
                     Type::Optional(_) | Type::Tuple(_) if hash => diag.with_help(
                         "`Hash` is what a dict key needs, and a `T | None` or a tuple holding \
                          a class cannot be a key yet",
                     ),
-                    Type::Class(_) => {
+                    Type::Struct(_) => {
                         let list = if Builtin::of_id(id).is_some_and(Builtin::requires_eq) {
                             format!("Eq, {trait_name}")
                         } else {
@@ -1061,7 +1061,7 @@ impl Checker<'_> {
     pub(crate) fn satisfies(&mut self, ty: TypeId, id: TraitId) -> bool {
         match self.types.get(ty) {
             Type::Error => true,
-            Type::Class(class) => {
+            Type::Struct(class) => {
                 if let Some(bounds) = self.traits.opaque.get(&class) {
                     return bounds.contains(&id);
                 }
@@ -1085,7 +1085,7 @@ impl Checker<'_> {
     /// Whether `class` is an instance of a generic class that declares the
     /// derivable `builtin` without defining its method, so that the method is
     /// derived on first use.
-    fn derived_lazily(&self, class: ClassId, builtin: Builtin) -> bool {
+    fn derived_lazily(&self, class: StructId, builtin: Builtin) -> bool {
         let Some((template, _)) = self.generics.origins.get(&class) else {
             return false;
         };
@@ -1100,7 +1100,7 @@ impl Checker<'_> {
 
     /// Whether every field of `class` implements `builtin`, silently. A cycle
     /// through the class itself (`next: Node<T> | None`) counts as implemented.
-    fn fields_satisfy(&mut self, class: ClassId, builtin: Builtin) -> bool {
+    fn fields_satisfy(&mut self, class: StructId, builtin: Builtin) -> bool {
         if self.traits.derive_failed.contains(&(class, builtin)) {
             return false;
         }
@@ -1162,7 +1162,7 @@ impl Checker<'_> {
                     && self.satisfies(value, builtin.id())
             }
             Type::Error => true,
-            Type::Unit | Type::Class(_) => false,
+            Type::Unit | Type::Struct(_) => false,
         }
     }
 
@@ -1246,7 +1246,7 @@ impl Checker<'_> {
             let saved_flag = std::mem::replace(&mut self.generics.validating, true);
             let args = self.opaque_params(&decl.generics);
             let ty = self.instantiate_class(&name, args, decl.name.span);
-            if let Type::Class(class) = self.types.get(ty) {
+            if let Type::Struct(class) = self.types.get(ty) {
                 for method in &methods {
                     self.instantiate_method(class, method);
                 }
@@ -1266,7 +1266,7 @@ impl Checker<'_> {
     fn check_at_definition(
         &mut self,
         decl: &ast::FnDecl,
-        class: Option<ClassId>,
+        class: Option<StructId>,
         env: Vec<(String, TypeId)>,
         name: String,
     ) {

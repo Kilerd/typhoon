@@ -62,8 +62,8 @@ pub mod types;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 
-use crate::check::{Checker, ClassEntry, ConstEntry, ConstValue, FnSig, ParamSig};
-use crate::types::{ClassId, FieldInfo, Type, TypeId};
+use crate::check::{Checker, ConstEntry, ConstValue, FnSig, ParamSig, StructEntry};
+use crate::types::{FieldInfo, StructId, Type, TypeId};
 
 pub use dump::dump_program;
 
@@ -199,7 +199,7 @@ impl<'a> Checker<'a> {
         let (id, ty) = self.types.declare_class(decl.name.as_str());
         self.classes.insert(
             decl.name.name.clone(),
-            ClassEntry {
+            StructEntry {
                 id,
                 ty,
                 name_span: decl.name.span,
@@ -296,7 +296,7 @@ impl<'a> Checker<'a> {
     /// Records the signature of `decl`, returning whether its body should be
     /// checked. `class` is `Some` for a method, whose first parameter is the
     /// untyped `self` receiver (DESIGN §3.8).
-    fn collect_fn(&mut self, decl: &ast::FnDecl, id: hir::FuncId, class: Option<ClassId>) -> bool {
+    fn collect_fn(&mut self, decl: &ast::FnDecl, id: hir::FuncId, class: Option<StructId>) -> bool {
         // Generic free functions never get here; a method takes the type
         // parameters of its class, never its own (DESIGN §3.9).
         if !decl.generics.is_empty() {

@@ -35,9 +35,9 @@ use std::rc::Rc;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use crate::check::{Checker, ClassEntry, ConstValue, FnSig, ParamSig};
+use crate::check::{Checker, ConstValue, FnSig, ParamSig, StructEntry};
 use crate::hir;
-use crate::types::{ClassId, FieldInfo, Type, TypeId};
+use crate::types::{FieldInfo, StructId, Type, TypeId};
 
 /// How deep a chain of instantiations may get before it is treated as
 /// polymorphic recursion.
@@ -57,7 +57,7 @@ const MAX_LABELS: usize = 3;
 pub(crate) struct FnTemplate {
     pub(crate) decl: Rc<ast::FnDecl>,
     /// The class instance a method belongs to; `None` for a free function.
-    pub(crate) class: Option<ClassId>,
+    pub(crate) class: Option<StructId>,
     /// The bindings of the enclosing class's type parameters.
     outer: Vec<(String, TypeId)>,
     /// The display name before type arguments: `max`, `Stack<int>.push`.
@@ -70,12 +70,12 @@ pub(crate) struct FnTemplate {
 }
 
 /// A generic class.
-pub(crate) struct ClassTemplate {
+pub(crate) struct StructTemplate {
     pub(crate) decl: Rc<ast::ClassDecl>,
     pub(crate) methods: Vec<Rc<ast::FnDecl>>,
     /// The declaration was rejected; every use is silently an error.
     pub(crate) poisoned: bool,
-    instances: HashMap<Vec<TypeId>, ClassId>,
+    instances: HashMap<Vec<TypeId>, StructId>,
 }
 
 /// One frame of the instantiation stack.
@@ -102,12 +102,12 @@ pub(crate) struct Generics {
     fns: HashMap<String, usize>,
     pub(crate) templates: Vec<FnTemplate>,
     /// Method templates of generic class instances, created on first call.
-    methods: HashMap<(ClassId, String), usize>,
-    pub(crate) classes: HashMap<String, ClassTemplate>,
+    methods: HashMap<(StructId, String), usize>,
+    pub(crate) classes: HashMap<String, StructTemplate>,
     /// Generic classes in declaration order, so diagnostics are stable.
     pub(crate) class_order: Vec<String>,
     /// The template and type arguments every class instance came from.
-    pub(crate) origins: HashMap<ClassId, (String, Vec<TypeId>)>,
+    pub(crate) origins: HashMap<StructId, (String, Vec<TypeId>)>,
     /// The type parameters in scope and what they stand for.
     pub(crate) env: Vec<(String, TypeId)>,
     /// The instantiation stack of the code being checked.
@@ -229,7 +229,7 @@ impl Checker<'_> {
         self.generics.class_order.push(name.to_string());
         self.generics.classes.insert(
             name.to_string(),
-            ClassTemplate {
+            StructTemplate {
                 decl: Rc::new(decl.clone()),
                 methods: decl.methods.iter().map(|m| Rc::new(m.clone())).collect(),
                 poisoned: !ok,
@@ -635,7 +635,7 @@ impl Checker<'_> {
         // defaults here.
         self.classes.insert(
             what,
-            ClassEntry {
+            StructEntry {
                 id,
                 ty,
                 name_span: decl.name.span,
@@ -712,7 +712,7 @@ impl Checker<'_> {
     pub(crate) fn instance_sig(
         &mut self,
         decl: &ast::FnDecl,
-        class: Option<ClassId>,
+        class: Option<StructId>,
         name: String,
         symbol: String,
     ) -> FnSig {
@@ -1075,7 +1075,7 @@ impl Checker<'_> {
         if let Some(targs) = direct {
             let ty = self.instantiate_class(name.as_str(), targs, span);
             return match self.types.get(ty) {
-                Type::Class(class) => self.check_construct(class, name.span, args, span),
+                Type::Struct(class) => self.check_construct(class, name.span, args, span),
                 _ => {
                     self.check_args_plain(args);
                     self.error_expr(span)
@@ -1104,7 +1104,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         };
         let ty = self.instantiate_class(name.as_str(), bindings, span);
-        let Type::Class(class) = self.types.get(ty) else {
+        let Type::Struct(class) = self.types.get(ty) else {
             return self.error_expr(span);
         };
         let info = self.types.class(class);
@@ -1146,7 +1146,7 @@ impl Checker<'_> {
     /// its first call. `None` when the class has no such method.
     pub(crate) fn instantiate_method(
         &mut self,
-        class: ClassId,
+        class: StructId,
         name: &ast::Ident,
     ) -> Option<hir::FuncId> {
         let key = (class, name.name.clone());
@@ -1188,7 +1188,7 @@ impl Checker<'_> {
 
     /// Whether `name` is a method of the generic class `class` is an instance
     /// of, whether or not it has been instantiated yet.
-    pub(crate) fn is_generic_method(&self, class: ClassId, name: &str) -> bool {
+    pub(crate) fn is_generic_method(&self, class: StructId, name: &str) -> bool {
         let Some((template, _)) = self.generics.origins.get(&class) else {
             return false;
         };

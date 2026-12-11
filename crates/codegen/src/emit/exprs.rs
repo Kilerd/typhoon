@@ -899,7 +899,7 @@ impl<'p> Emitter<'p> {
                 out
             }
             // `str(obj)` and `{obj}`: its `__repr__` (DESIGN §3.11).
-            Type::Class(class) => self.class_repr(ty, class, value),
+            Type::Struct(class) => self.class_repr(ty, class, value),
             _ => self.string_literal(""),
         }
     }

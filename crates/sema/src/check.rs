@@ -12,7 +12,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, Span};
 
 use crate::hir;
-use crate::types::{ClassId, Type, TypeId, TypeTable};
+use crate::types::{StructId, Type, TypeId, TypeTable};
 
 /// A compile-time constant value: what a top-level constant or a default
 /// parameter evaluates to (DESIGN §3.2, §3.3).
@@ -95,8 +95,8 @@ pub(crate) struct ConstEntry {
 
 /// A declared class: its id, the type of its instances, and the constant
 /// defaults of its fields (one slot per field, in declaration order).
-pub(crate) struct ClassEntry {
-    pub(crate) id: ClassId,
+pub(crate) struct StructEntry {
+    pub(crate) id: StructId,
     pub(crate) ty: TypeId,
     pub(crate) name_span: Span,
     pub(crate) defaults: Vec<Option<ConstValue>>,
@@ -112,10 +112,10 @@ pub(crate) struct Checker<'a> {
     pub(crate) fn_index: HashMap<String, hir::FuncId>,
     pub(crate) consts: HashMap<String, ConstEntry>,
     /// Every class by name (DESIGN §3.8).
-    pub(crate) classes: HashMap<String, ClassEntry>,
+    pub(crate) classes: HashMap<String, StructEntry>,
     /// `(class, method name)` to the function the method was lowered into;
     /// a method is an ordinary function whose first parameter is `self`.
-    pub(crate) methods: HashMap<(ClassId, String), hir::FuncId>,
+    pub(crate) methods: HashMap<(StructId, String), hir::FuncId>,
     /// Names whose declaration was rejected. Reading one is silent: the
     /// diagnostic that killed the declaration is the only one worth having.
     pub(crate) poisoned: std::collections::HashSet<String>,

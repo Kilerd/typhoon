@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{ClassId, Type, TypeId, TypeTable};
+use typhoon_sema::types::{StructId, Type, TypeId, TypeTable};
 
 /// The smallest `int`, whose negation and division by `-1` both wrap.
 const I64_MIN: &str = "-9223372036854775808";
@@ -194,7 +194,7 @@ impl<'p> Emitter<'p> {
             let _ = writeln!(
                 self.type_defs,
                 "{} = type {{ {} }}",
-                class_type_name(ClassId(index as u32)),
+                class_type_name(StructId(index as u32)),
                 fields.join(", ")
             );
         }
@@ -225,7 +225,7 @@ impl<'p> Emitter<'p> {
             Type::Bool => "i1".to_string(),
             Type::Str
             | Type::List(_)
-            | Type::Class(_)
+            | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_) => "ptr".to_string(),
@@ -809,7 +809,7 @@ impl<'p> Emitter<'p> {
 }
 
 /// The name of the LLVM struct type holding instances of a class.
-pub(crate) fn class_type_name(class: ClassId) -> String {
+pub(crate) fn class_type_name(class: StructId) -> String {
     format!("%C.{}", class.index())
 }
 

@@ -72,7 +72,7 @@ impl Checker<'_> {
         if self.types.is_hashable(ty) {
             return true;
         }
-        matches!(self.types.get(ty), Type::Class(_))
+        matches!(self.types.get(ty), Type::Struct(_))
             && self.satisfies(ty, Builtin::Hash.id())
             && self.satisfies(ty, Builtin::Eq.id())
     }
@@ -98,10 +98,10 @@ impl Checker<'_> {
                  or a class that declares `Eq` and `Hash`",
             );
         diag = match self.types.get(ty) {
-            Type::Class(class) if self.is_opaque(class) => diag.with_note(format!(
+            Type::Struct(class) if self.is_opaque(class) => diag.with_note(format!(
                 "bound the type parameter: `{name}: Hash`, see DESIGN.md section 3.11"
             )),
-            Type::Class(_) => diag.with_note(format!(
+            Type::Struct(_) => diag.with_note(format!(
                 "`{name}` does not implement `Hash`; declare it on the class, \
                  e.g. `class {name}(Eq, Hash):`, see DESIGN.md section 3.11"
             )),
