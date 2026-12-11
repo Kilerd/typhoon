@@ -328,15 +328,7 @@ impl<'p> Emitter<'p> {
                 self.load_value(address, expr.ty, offset);
             }
             // A clear tag and a zeroed payload, or the null pointer.
-            hir::ExprKind::NoneRef => {
-                for vt in self.flat(expr.ty) {
-                    self.ins(match vt {
-                        ValType::I64 => Instruction::I64Const(0),
-                        ValType::F64 => Instruction::F64Const(0.0.into()),
-                        _ => Instruction::I32Const(0),
-                    });
-                }
-            }
+            hir::ExprKind::NoneRef => self.push_zero(expr.ty),
             hir::ExprKind::IsNone { value, negated } => {
                 let ty = value.ty;
                 self.expr(func, value);
@@ -452,6 +444,15 @@ impl<'p> Emitter<'p> {
                 start,
                 stop,
             } => self.str_slice(func, string, start, stop),
+
+            // -- Result (RFC-0004) ---------------------------------------------
+            hir::ExprKind::ResultCtor { .. }
+            | hir::ExprKind::IsVariant { .. }
+            | hir::ExprKind::ResultPayload { .. }
+            | hir::ExprKind::Propagate { .. }
+            | hir::ExprKind::ResultUnwrap { .. }
+            | hir::ExprKind::ResultUnwrapOr { .. }
+            | hir::ExprKind::ParseNumber { .. } => self.result_expr(func, expr),
         }
     }
 

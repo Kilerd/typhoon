@@ -5,7 +5,8 @@ fn keywords_round_trip() {
     for text in [
         "fn", "struct", "impl", "trait", "let", "mut", "const", "if", "elif", "else", "while",
         "for", "in", "not", "and", "or", "return", "break", "continue", "pass", "True", "False",
-        "None", "is", "import", "from", "try", "except", "finally", "raise", "match", "case", "as",
+        "None", "Ok", "Err", "is", "import", "from", "try", "except", "finally", "raise", "match",
+        "case", "as",
     ] {
         let kind = TokenKind::keyword(text).unwrap_or_else(|| panic!("`{text}` is not a keyword"));
         assert!(kind.is_keyword(), "`{text}` should be a keyword");
@@ -18,7 +19,8 @@ fn non_keywords() {
     // `class` and `def` are not keywords: the parser explains them when
     // they start a declaration, and they stay usable as plain names.
     for text in [
-        "def", "class", "self", "print", "iff", "Fn", "lambda", "int", "list",
+        "def", "class", "self", "print", "iff", "Fn", "lambda", "int", "list", "Result", "ok",
+        "err", "panic",
     ] {
         assert_eq!(
             TokenKind::keyword(text),

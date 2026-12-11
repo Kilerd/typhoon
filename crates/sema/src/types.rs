@@ -3,8 +3,8 @@
 //!
 //! M2 adds the data types of DESIGN §4.1 to M1's scalars: `list<T>`,
 //! `tuple<A, B, …>` and user classes; M3 adds `T | None` for every `T`
-//! (DESIGN §3.8, §3.10). Composite types stay [`Copy`] by referring to side
-//! tables:
+//! (DESIGN §3.8, §3.10) and `Result<T, E>` (RFC-0004). Composite types stay
+//! [`Copy`] by referring to side tables:
 //!
 //! * a `tuple` holds a [`TupleId`] into [`TypeTable::tuple_members`];
 //! * a class holds a [`StructId`] into [`TypeTable::class`].
@@ -50,6 +50,11 @@ pub enum Type {
     Dict(TypeId, TypeId),
     /// `set<T>`, the same table without values. `T` is a valid key type.
     Set(TypeId),
+    /// `Result<T, E>`: an `Ok` holding a `T` or an `Err` holding an `E`
+    /// (RFC-0004). Either payload may be `None` (unit). A value aggregate of
+    /// a tag and both payloads, the inactive one zero-filled; parallel to,
+    /// not built on, [`Type::Optional`].
+    Result(TypeId, TypeId),
 }
 
 /// A handle into a [`TypeTable`].
@@ -430,6 +435,19 @@ impl TypeTable {
         self.intern(Type::Optional(inner))
     }
 
+    /// Interns `Result<ok, err>` (RFC-0004).
+    pub fn result_of(&mut self, ok: TypeId, err: TypeId) -> TypeId {
+        self.intern(Type::Result(ok, err))
+    }
+
+    /// The payload types `(T, E)` of `ty` when it is a `Result<T, E>`.
+    pub fn as_result(&self, ty: TypeId) -> Option<(TypeId, TypeId)> {
+        match self.get(ty) {
+            Type::Result(ok, err) => Some((ok, err)),
+            _ => None,
+        }
+    }
+
     /// The payload type `T` of `ty` when it is a `T | None`.
     pub fn as_optional(&self, ty: TypeId) -> Option<TypeId> {
         match self.get(ty) {
@@ -467,6 +485,8 @@ impl TypeTable {
                 .tuple_members(id)
                 .iter()
                 .all(|m| self.is_pointer_free(*m)),
+            // Both payloads are stored side by side (RFC-0004 §4.7).
+            Type::Result(ok, err) => self.is_pointer_free(ok) && self.is_pointer_free(err),
         }
     }
 
@@ -486,6 +506,10 @@ impl TypeTable {
             Type::List(elem) | Type::Set(elem) => self.is_printable(elem),
             Type::Dict(key, value) => self.is_printable(key) && self.is_printable(value),
             Type::Tuple(id) => self.tuple_members(id).iter().all(|m| self.is_printable(*m)),
+            // A unit payload prints as `None`: `Ok(None)`.
+            Type::Result(ok, err) => [ok, err]
+                .into_iter()
+                .all(|p| p == TypeId::UNIT || self.is_printable(p)),
             Type::Error | Type::Unit | Type::Struct(_) | Type::Optional(_) => false,
         }
     }
@@ -508,7 +532,9 @@ impl TypeTable {
         match self.get(ty) {
             Type::Struct(_) => true,
             Type::List(elem) | Type::Set(elem) | Type::Optional(elem) => self.contains_class(elem),
-            Type::Dict(key, value) => self.contains_class(key) || self.contains_class(value),
+            Type::Dict(key, value) | Type::Result(key, value) => {
+                self.contains_class(key) || self.contains_class(value)
+            }
             Type::Tuple(id) => self
                 .tuple_members(id)
                 .iter()
@@ -571,6 +597,7 @@ impl TypeTable {
                 format!("dict<{}, {}>", self.name(key), self.name(value))
             }
             Type::Set(elem) => format!("set<{}>", self.name(elem)),
+            Type::Result(ok, err) => format!("Result<{}, {}>", self.name(ok), self.name(err)),
         }
     }
 }
@@ -590,6 +617,7 @@ pub fn type_name(ty: Type) -> &'static str {
         Type::Optional(_) => "optional",
         Type::Dict(..) => "dict",
         Type::Set(_) => "set",
+        Type::Result(..) => "Result",
     }
 }
 

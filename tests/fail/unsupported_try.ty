@@ -1,6 +1,7 @@
-# Exceptions are M4 (DESIGN 3.10).
+# `try` / `except` stay reserved: recoverable errors use `Result` (RFC-0004).
 # milestone: M1
 # error: `try` is not supported yet
+# error: typhoon handles recoverable errors with `Result<T, E>` and `?`, see RFC-0004
 
 fn main() {
     try {

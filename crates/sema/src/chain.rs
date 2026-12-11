@@ -94,7 +94,10 @@ impl Checker<'_> {
         // local itself, and keeping the read lets a later `is None` link see
         // the local behind it, as it does outside a chain.
         let pure = match &value.kind {
-            hir::ExprKind::OptionalValue(inner) => matches!(inner.kind, hir::ExprKind::Local(_)),
+            hir::ExprKind::OptionalValue(inner)
+            | hir::ExprKind::ResultPayload { value: inner, .. } => {
+                matches!(inner.kind, hir::ExprKind::Local(_))
+            }
             kind => matches!(
                 kind,
                 hir::ExprKind::Local(_)

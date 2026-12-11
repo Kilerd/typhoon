@@ -69,3 +69,32 @@ fn an_empty_class_still_occupies_a_byte() {
     assert_eq!(layout.class_size(class), 1);
     assert!(layout.class_offsets(class).is_empty());
 }
+
+#[test]
+fn a_result_is_its_tag_then_each_non_unit_payload() {
+    let mut types = table();
+    // { tag, int, str } => tag at 0, int at 8, pointer at 16, size 24.
+    let full = types.result_of(TypeId::INT, TypeId::STR);
+    // { tag, str }: a unit success payload takes no room.
+    let unit_ok = types.result_of(TypeId::UNIT, TypeId::STR);
+    // { tag }: both payloads unit.
+    let bare = types.result_of(TypeId::UNIT, TypeId::UNIT);
+    let layout = Layout::new(&types);
+    assert_eq!(
+        layout.aggregate_members(full),
+        [TypeId::BOOL, TypeId::INT, TypeId::STR]
+    );
+    assert_eq!(
+        layout.field_offsets(&layout.aggregate_members(full)),
+        [0, 8, 16]
+    );
+    assert_eq!(layout.size_of(full), 24);
+    assert_eq!(layout.align_of(full), 8);
+    assert_eq!(
+        layout.field_offsets(&layout.aggregate_members(unit_ok)),
+        [0, 4]
+    );
+    assert_eq!(layout.size_of(unit_ok), 8);
+    assert_eq!(layout.size_of(bare), 1);
+    assert_eq!(layout.align_of(bare), 1);
+}

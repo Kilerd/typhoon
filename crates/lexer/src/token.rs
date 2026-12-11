@@ -114,6 +114,10 @@ pub enum TokenKind {
     False,
     /// `None`
     None,
+    /// `Ok`, the success constructor and variant of `Result` (RFC-0004)
+    Ok,
+    /// `Err`, the failure constructor and variant of `Result` (RFC-0004)
+    Err,
     /// `is`
     Is,
     /// `import` (reserved, M4)
@@ -218,6 +222,8 @@ pub enum TokenKind {
     Semi,
     /// `@`, which introduces an attribute such as `@derive(Eq)` (RFC-0001)
     At,
+    /// `?`, the postfix propagation operator (RFC-0004)
+    Question,
 
     // ---- layout ----
     /// End of a logical line.
@@ -253,6 +259,8 @@ impl TokenKind {
             "True" => TokenKind::True,
             "False" => TokenKind::False,
             "None" => TokenKind::None,
+            "Ok" => TokenKind::Ok,
+            "Err" => TokenKind::Err,
             "is" => TokenKind::Is,
             "import" => TokenKind::Import,
             "from" => TokenKind::From,
@@ -296,6 +304,8 @@ impl TokenKind {
             TokenKind::True => "True",
             TokenKind::False => "False",
             TokenKind::None => "None",
+            TokenKind::Ok => "Ok",
+            TokenKind::Err => "Err",
             TokenKind::Is => "is",
             TokenKind::Import => "import",
             TokenKind::From => "from",
@@ -342,6 +352,7 @@ impl TokenKind {
             TokenKind::SlashEq => "/=",
             TokenKind::Semi => ";",
             TokenKind::At => "@",
+            TokenKind::Question => "?",
             _ => return Option::None,
         };
         Some(text)
@@ -374,6 +385,8 @@ impl TokenKind {
                 | TokenKind::True
                 | TokenKind::False
                 | TokenKind::None
+                | TokenKind::Ok
+                | TokenKind::Err
                 | TokenKind::Is
                 | TokenKind::Import
                 | TokenKind::From

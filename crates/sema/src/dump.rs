@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use crate::hir::{
     Block, Expr, ExprKind, FStringPart, FloatOp, FormatSpec, Function, IntOp, IterKind, MinMax,
-    Program, Stmt,
+    NumberKind, Program, Stmt, Variant,
 };
 
 /// Renders a whole program as indented text.
@@ -159,6 +159,9 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
         }
         Stmt::Return(Some(value)) => {
             let _ = writeln!(out, "{pad}return {}", dump_expr(program, func, value));
+        }
+        Stmt::Panic(message) => {
+            let _ = writeln!(out, "{pad}panic({})", dump_expr(program, func, message));
         }
         Stmt::Break => {
             let _ = writeln!(out, "{pad}break");
@@ -350,6 +353,33 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             start,
             stop,
         } => format!("{}[{}:{}]", e(string), e(start), e(stop)),
+        ExprKind::ResultCtor { variant, value } => format!("{variant}({})", e(value)),
+        ExprKind::IsVariant {
+            value,
+            variant,
+            negated,
+        } => {
+            let op = if *negated { "is not" } else { "is" };
+            format!("({} {op} {variant})", e(value))
+        }
+        ExprKind::ResultPayload { value, variant } => format!("{variant}.payload({})", e(value)),
+        ExprKind::Propagate { value, .. } => format!("{}?", e(value)),
+        ExprKind::ResultUnwrap {
+            value,
+            expected,
+            message,
+        } => match (expected, message) {
+            (_, Some(message)) => format!("{}.expect({})", e(value), e(message)),
+            (Variant::Ok, None) => format!("{}.unwrap()", e(value)),
+            (Variant::Err, None) => format!("{}.unwrap_err()", e(value)),
+        },
+        ExprKind::ResultUnwrapOr { value, default } => {
+            format!("{}.unwrap_or({})", e(value), e(default))
+        }
+        ExprKind::ParseNumber { kind, text } => match kind {
+            NumberKind::Int => format!("int.parse({})", e(text)),
+            NumberKind::Float => format!("float.parse({})", e(text)),
+        },
     };
     format!("{body}:{}", program.types.name(expr.ty))
 }

@@ -207,6 +207,10 @@ impl Checker<'_> {
                 let members = self.types.tuple_members(id).to_vec();
                 members.into_iter().all(|m| self.ensure_eq(m, at))
             }
+            // RFC-0004 §4.2 #5: when both payloads are `Eq`; unit counts.
+            Type::Result(ok, err) => [ok, err]
+                .into_iter()
+                .all(|p| p == TypeId::UNIT || self.ensure_eq(p, at)),
             Type::Struct(class) => match self.proto_method(class, Builtin::Eq, at) {
                 Some(func) => {
                     self.traits.eq_fns.insert(class, func);
@@ -229,6 +233,9 @@ impl Checker<'_> {
                 let members = self.types.tuple_members(id).to_vec();
                 members.into_iter().all(|m| self.ensure_repr(m, at))
             }
+            Type::Result(ok, err) => [ok, err]
+                .into_iter()
+                .all(|p| p == TypeId::UNIT || self.ensure_repr(p, at)),
             Type::Struct(class) => match self.proto_method(class, Builtin::Repr, at) {
                 Some(func) => {
                     self.traits.repr_fns.insert(class, func);
@@ -253,7 +260,12 @@ impl Checker<'_> {
             Type::Struct(class) => {
                 self.proto_method(class, Builtin::Ord, at).is_some() && self.ensure_eq(ty, at)
             }
-            Type::Unit | Type::List(_) | Type::Optional(_) | Type::Dict(..) | Type::Set(_) => false,
+            Type::Unit
+            | Type::List(_)
+            | Type::Optional(_)
+            | Type::Dict(..)
+            | Type::Set(_)
+            | Type::Result(..) => false,
         }
     }
 
@@ -271,7 +283,8 @@ impl Checker<'_> {
             | Type::Optional(_)
             | Type::List(_)
             | Type::Dict(..)
-            | Type::Set(_) => false,
+            | Type::Set(_)
+            | Type::Result(..) => false,
         }
     }
 

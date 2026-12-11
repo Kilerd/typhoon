@@ -692,6 +692,7 @@ impl<'p> Emitter<'p> {
             }
             Type::List(elem) => self.lists_equal(elem, lhs, rhs),
             Type::Optional(inner) => self.optionals_equal(ty, inner, lhs, rhs),
+            Type::Result(..) => self.results_equal(ty, lhs, rhs),
             // A class instance inside a container: the same instance, or its
             // `__eq__` says so — CPython's identity shortcut (DESIGN §3.11).
             Type::Struct(class) => match self.program.protocols.eq.get(&class).copied() {
@@ -938,6 +939,7 @@ impl<'p> Emitter<'p> {
                 self.emit(&format!("call void @ty_print_str(ptr {bytes}, i64 {len})"));
             }
             Type::List(elem) => self.print_list(elem, value),
+            Type::Result(..) => self.print_result(ty, value),
             Type::Dict(key, value_ty) => self.print_dict(key, value_ty, value),
             Type::Set(elem) => self.print_set(elem, value),
             Type::Tuple(id) => {

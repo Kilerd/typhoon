@@ -708,13 +708,15 @@ impl Parser<'_> {
             TokenKind::Import | TokenKind::From => {
                 "modules are planned for milestone M4, see DESIGN.md section 3.10"
             }
-            _ => "exceptions are planned for milestone M4, see DESIGN.md section 3.10",
+            _ => "typhoon handles recoverable errors with `Result<T, E>` and `?`, see RFC-0004",
         };
-        self.report(
-            Diagnostic::error(format!("`{text}` is not supported yet"))
-                .with_label(span, format!("`{text}` is reserved but has no meaning yet"))
-                .with_note(note),
-        );
+        let mut diag = Diagnostic::error(format!("`{text}` is not supported yet"))
+            .with_label(span, format!("`{text}` is reserved but has no meaning yet"))
+            .with_note(note);
+        if matches!(self.kind(), TokenKind::Raise) {
+            diag = diag.with_help("return `Err(error)` instead");
+        }
+        self.report(diag);
         self.recover_from_stray_header();
     }
 }

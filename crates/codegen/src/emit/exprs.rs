@@ -457,6 +457,13 @@ impl<'p> Emitter<'p> {
                 start,
                 stop,
             } => self.str_slice(func, string, start, stop),
+            hir::ExprKind::ResultCtor { .. }
+            | hir::ExprKind::IsVariant { .. }
+            | hir::ExprKind::ResultPayload { .. }
+            | hir::ExprKind::Propagate { .. }
+            | hir::ExprKind::ResultUnwrap { .. }
+            | hir::ExprKind::ResultUnwrapOr { .. }
+            | hir::ExprKind::ParseNumber { .. } => self.result_expr(func, expr),
         }
     }
 
@@ -796,11 +803,22 @@ impl<'p> Emitter<'p> {
     /// What `print` writes for `value` inside a container, captured into a
     /// fresh `str`: `repr(x)` (DESIGN §3.11).
     fn capture_repr(&mut self, ty: TypeId, value: &str) -> String {
+        self.capture_begin();
+        self.print_value(ty, value, true);
+        self.capture_end()
+    }
+
+    /// Starts redirecting what `print` writes into a capture buffer.
+    pub(super) fn capture_begin(&mut self) {
         self.decls.insert("declare void @ty_repr_begin() nounwind");
         self.decls
             .insert("declare noalias ptr @ty_repr_end() nounwind");
         self.emit("call void @ty_repr_begin()");
-        self.print_value(ty, value, true);
+    }
+
+    /// Ends the capture [`Emitter::capture_begin`] started, returning its text
+    /// as a fresh `str`.
+    pub(super) fn capture_end(&mut self) -> String {
         let out = self.fresh();
         self.emit(&format!("{out} = call ptr @ty_repr_end()"));
         out

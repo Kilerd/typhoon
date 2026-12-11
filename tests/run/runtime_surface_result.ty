@@ -1,0 +1,16 @@
+# The runtime entry points behind `Result` (RFC-0004): `int.parse` is
+# `ty_int_parse`, `float.parse` is `ty_float_parse`, and a `main` returning
+# `Err(e)` exits through `ty_main_error` with `error: <repr(e)>` on stderr and
+# exit code 1. The companion of runtime_surface.ty, whose wasm unit test
+# checks that every runtime import is called by one of them.
+# milestone: M3
+# expect: Ok(42) Err("invalid digit")
+# expect: Ok(2.5) Err("invalid float literal")
+# exit: 1
+# stderr: error: "no more input"
+
+fn main() -> Result<None, str> {
+    print(int.parse("42"), int.parse("4x2"))
+    print(float.parse("2.5"), float.parse("2,5"))
+    return Err("no more input")
+}

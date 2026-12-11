@@ -30,3 +30,12 @@ fn pointer_arguments_are_i32() {
     // `ty_str_char_at(str, byte_offset: i64) -> str`.
     assert_eq!(Rt::StrCharAt.signature(), (&[I, L][..], &[I][..]));
 }
+
+#[test]
+fn the_parse_entry_points_take_a_string_and_an_out_cell() {
+    // `ty_int_parse(s, out) -> error`: two pointers in, a pointer out.
+    assert_eq!(Rt::IntParse.signature(), (&[I, I][..], &[I][..]));
+    assert_eq!(Rt::FloatParse.signature(), (&[I, I][..], &[I][..]));
+    // `ty_main_error(msg, len)` mirrors `ty_panic`.
+    assert_eq!(Rt::MainError.signature(), Rt::Panic.signature());
+}

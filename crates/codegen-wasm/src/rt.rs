@@ -145,11 +145,19 @@ pub enum Rt {
     ReprSuspend,
     /// `ty_repr_resume()`: back to the open capture.
     ReprResume,
+    /// `ty_int_parse(s, out) -> error`: `int.parse(s)`, writing the number
+    /// to `out` and returning 0, or returning a static error `str`.
+    IntParse,
+    /// `ty_float_parse(s, out) -> error`: `float.parse(s)`, likewise.
+    FloatParse,
+    /// `ty_main_error(msg, len)`: the `error: <msg>` exit, code 1, of a
+    /// `main` that returned an `Err`.
+    MainError,
 }
 
 impl Rt {
     /// Every runtime function, in import order.
-    pub const ALL: [Rt; 59] = [
+    pub const ALL: [Rt; 62] = [
         Rt::Init,
         Rt::Exit,
         Rt::Panic,
@@ -209,6 +217,9 @@ impl Rt {
         Rt::DictKeyMissing,
         Rt::ReprSuspend,
         Rt::ReprResume,
+        Rt::IntParse,
+        Rt::FloatParse,
+        Rt::MainError,
     ];
 
     /// The exported symbol name.
@@ -273,6 +284,9 @@ impl Rt {
             Rt::DictKeyMissing => "ty_dict_key_missing",
             Rt::ReprSuspend => "ty_repr_suspend",
             Rt::ReprResume => "ty_repr_resume",
+            Rt::IntParse => "ty_int_parse",
+            Rt::FloatParse => "ty_float_parse",
+            Rt::MainError => "ty_main_error",
         }
     }
 
@@ -289,13 +303,15 @@ impl Rt {
             Rt::StrHash => (&[I], &[L]),
 
             Rt::Exit | Rt::PrintBool | Rt::PrintStrRepr => (&[I], &[]),
-            Rt::Panic | Rt::PrintStr => (&[I, I], &[]),
+            Rt::Panic | Rt::PrintStr | Rt::MainError => (&[I, I], &[]),
             Rt::Alloc | Rt::AllocAtomic => (&[I], &[I]),
             Rt::PrintInt => (&[L], &[]),
             Rt::PrintFloat => (&[F], &[]),
             Rt::IntPow => (&[L, L], &[L]),
             Rt::FloatPow => (&[F, F], &[F]),
             Rt::StrConcat
+            | Rt::IntParse
+            | Rt::FloatParse
             | Rt::StrSplit
             | Rt::StrJoin
             | Rt::StrEq

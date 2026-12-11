@@ -30,9 +30,11 @@ fn the_entry_point_is_exported() {
 /// `tests/run/runtime_surface.ty` exists to call every runtime entry point
 /// exactly once — together with its M3 companions
 /// `tests/run/runtime_surface_dict.ty` for the dict / set / sorted /
-/// slicing calls and `tests/run/runtime_surface_traits.ty` for `repr` and
-/// `hash` (DESIGN §3.11); if they stop doing so, part of the C ABI is no
-/// longer covered by the golden suite on either backend.
+/// slicing calls, `tests/run/runtime_surface_traits.ty` for `repr` and
+/// `hash` (DESIGN §3.11) and `tests/run/runtime_surface_result.ty` for
+/// `int.parse`, `float.parse` and a `main` returning `Err` (RFC-0004); if
+/// they stop doing so, part of the C ABI is no longer covered by the golden
+/// suite on either backend.
 #[test]
 fn the_runtime_surface_program_imports_every_runtime_function() {
     let mut imported = Vec::new();
@@ -40,6 +42,7 @@ fn the_runtime_surface_program_imports_every_runtime_function() {
         "runtime_surface.ty",
         "runtime_surface_dict.ty",
         "runtime_surface_traits.ty",
+        "runtime_surface_result.ty",
     ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()

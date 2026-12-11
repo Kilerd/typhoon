@@ -162,5 +162,30 @@ impl fmt::Display for CmpOp {
     }
 }
 
+/// The two variants of a `Result` (RFC-0004): `Ok(...)` and `Err(...)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Variant {
+    /// `Ok`
+    Ok,
+    /// `Err`
+    Err,
+}
+
+impl Variant {
+    /// The variant as it is written in source.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Variant::Ok => "Ok",
+            Variant::Err => "Err",
+        }
+    }
+}
+
+impl fmt::Display for Variant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests;

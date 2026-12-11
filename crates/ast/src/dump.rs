@@ -491,6 +491,23 @@ impl Dumper {
                     }
                 });
             }
+            ExprKind::ResultCtor { variant, value } => {
+                self.line(label, &format!("ResultCtor {variant}"), expr.span);
+                self.nested(|d| d.expr("", value));
+            }
+            ExprKind::Propagate(value) => {
+                self.line(label, "Propagate", expr.span);
+                self.nested(|d| d.expr("", value));
+            }
+            ExprKind::IsVariant {
+                value,
+                variant,
+                negated,
+            } => {
+                let op = if *negated { "is not" } else { "is" };
+                self.line(label, &format!("IsVariant `{op}` {variant}"), expr.span);
+                self.nested(|d| d.expr("", value));
+            }
             ExprKind::Error => self.line(label, "Error", expr.span),
         }
     }

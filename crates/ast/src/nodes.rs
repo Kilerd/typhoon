@@ -2,7 +2,7 @@
 
 use typhoon_diag::Span;
 
-use crate::ops::{BinOp, BoolOp, CmpOp, UnaryOp};
+use crate::ops::{BinOp, BoolOp, CmpOp, UnaryOp, Variant};
 
 /// An identifier together with the span it was written at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -603,6 +603,25 @@ pub enum ExprKind {
     },
     /// `(a, b)`.
     Tuple(Vec<Expr>),
+    /// `Ok(value)` / `Err(value)`: a `Result` constructor (RFC-0004).
+    ResultCtor {
+        /// Which variant is built.
+        variant: Variant,
+        /// The payload.
+        value: Box<Expr>,
+    },
+    /// `value?`: unwraps an `Ok` / non-`None` payload or returns the error
+    /// or `None` from the enclosing function (RFC-0004).
+    Propagate(Box<Expr>),
+    /// `value is Ok`, `value is not Err`: a variant test (RFC-0004).
+    IsVariant {
+        /// The tested expression.
+        value: Box<Expr>,
+        /// The variant tested for.
+        variant: Variant,
+        /// `true` for `is not`.
+        negated: bool,
+    },
     /// A placeholder produced by parser error recovery. A diagnostic has
     /// already been reported; later phases should ignore these nodes.
     Error,

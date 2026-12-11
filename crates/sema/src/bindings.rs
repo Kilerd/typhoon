@@ -20,6 +20,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::{Checker, Flow, a_type};
 use crate::hir;
+use crate::narrow::NarrowState;
 use crate::types::{Type, TypeId};
 
 /// How a local was bound, which names it in the diagnostic of a forbidden
@@ -219,6 +220,10 @@ impl Checker<'_> {
         assigned: bool,
     ) -> hir::LocalId {
         let is_param = matches!(binding.kind, BindingKind::Param | BindingKind::SelfParam);
+        // A parameter named `Result` is reported with its signature.
+        if !is_param {
+            self.reserved_name(name, span);
+        }
         let local = hir::Local {
             name: name.to_string(),
             ty,
@@ -282,7 +287,7 @@ impl Checker<'_> {
         let proven = matches!(self.types.get(declared), Type::Optional(want)
             if value.ty == want);
         if proven {
-            self.fn_state.narrowed.insert(local);
+            self.fn_state.narrowed.insert(local, NarrowState::NotNone);
         } else {
             self.fn_state.narrowed.remove(&local);
         }

@@ -1,0 +1,432 @@
+//! `Result<T, E>` (RFC-0004 §4.7): a first-class aggregate
+//! `{ i8 tag, S(T), S(E) }` with the unit payloads omitted, tag `0` for `Ok`
+//! and `1` for `Err`, the inactive payload zero-filled; `?`, the methods,
+//! `int.parse` / `float.parse`, `panic(msg)` and the entry glue of a `main`
+//! returning `Result<None, E>`.
+
+use std::fmt::Write;
+
+use typhoon_sema::hir::{self, Variant};
+use typhoon_sema::types::{Type, TypeId};
+
+use super::Emitter;
+
+impl<'p> Emitter<'p> {
+    // -- layout -------------------------------------------------------------
+
+    /// The aggregate index of the `variant` payload of the `Result` type
+    /// `ty`, or `None` when that payload is unit and has no field.
+    fn result_field(&self, ty: TypeId, variant: Variant) -> Option<u32> {
+        let (ok, err) = self.types.as_result(ty)?;
+        match variant {
+            Variant::Ok => (ok != TypeId::UNIT).then_some(1),
+            Variant::Err => (err != TypeId::UNIT).then_some(if ok == TypeId::UNIT { 1 } else { 2 }),
+        }
+    }
+
+    /// The type of the `variant` payload of the `Result` type `ty`.
+    fn result_payload_ty(&self, ty: TypeId, variant: Variant) -> TypeId {
+        match (self.types.as_result(ty), variant) {
+            (Some((ok, _)), Variant::Ok) => ok,
+            (Some((_, err)), Variant::Err) => err,
+            (None, _) => TypeId::UNIT,
+        }
+    }
+
+    /// The LLVM struct of `Result<ok, err>`.
+    pub(super) fn result_llvm_ty(&self, ok: TypeId, err: TypeId) -> String {
+        let mut members = vec!["i8".to_string()];
+        members.extend(
+            [ok, err]
+                .into_iter()
+                .filter(|p| *p != TypeId::UNIT)
+                .map(|p| self.store_ty(p)),
+        );
+        format!("{{ {} }}", members.join(", "))
+    }
+
+    /// The members of the struct of `Result<ok, err>`, for its size; the
+    /// `i8` tag is laid out like a `bool`.
+    pub(super) fn result_members(ok: TypeId, err: TypeId) -> Vec<TypeId> {
+        let mut members = vec![TypeId::BOOL];
+        members.extend([ok, err].into_iter().filter(|p| *p != TypeId::UNIT));
+        members
+    }
+
+    // -- values -------------------------------------------------------------
+
+    /// `Ok(payload)` / `Err(payload)` of the `Result` type `ty`, the other
+    /// payload zero-filled.
+    fn result_new(&mut self, ty: TypeId, variant: Variant, payload: &str) -> String {
+        let llvm = self.llvm_ty(ty);
+        let mut acc = "zeroinitializer".to_string();
+        if variant == Variant::Err {
+            let tagged = self.fresh();
+            self.emit(&format!("{tagged} = insertvalue {llvm} {acc}, i8 1, 0"));
+            acc = tagged;
+        }
+        if let Some(index) = self.result_field(ty, variant) {
+            let payload_ty = self.result_payload_ty(ty, variant);
+            let value = self.widen(payload_ty, payload);
+            let out = self.fresh();
+            self.emit(&format!(
+                "{out} = insertvalue {llvm} {acc}, {} {value}, {index}",
+                self.store_ty(payload_ty)
+            ));
+            acc = out;
+        }
+        acc
+    }
+
+    /// Whether the `Result` `value` of type `ty` holds `variant`, as an `i1`.
+    fn result_is(&mut self, ty: TypeId, value: &str, variant: Variant) -> String {
+        let llvm = self.llvm_ty(ty);
+        let tag = self.fresh();
+        self.emit(&format!("{tag} = extractvalue {llvm} {value}, 0"));
+        let want = if variant == Variant::Ok { "0" } else { "1" };
+        self.binop("icmp eq", "i8", &tag, want)
+    }
+
+    /// The `variant` payload of the `Result` `value`; empty for a unit one.
+    fn result_payload(&mut self, ty: TypeId, value: &str, variant: Variant) -> String {
+        let Some(index) = self.result_field(ty, variant) else {
+            return String::new();
+        };
+        let llvm = self.llvm_ty(ty);
+        let raw = self.fresh();
+        self.emit(&format!("{raw} = extractvalue {llvm} {value}, {index}"));
+        if self.types.get(self.result_payload_ty(ty, variant)) == Type::Bool {
+            let out = self.fresh();
+            self.emit(&format!("{out} = trunc i8 {raw} to i1"));
+            return out;
+        }
+        raw
+    }
+
+    /// Lowers the `Result` expressions of [`hir::ExprKind`].
+    pub(super) fn result_expr(&mut self, func: &'p hir::Function, expr: &hir::Expr) -> String {
+        match &expr.kind {
+            hir::ExprKind::ResultCtor { variant, value } => {
+                let payload = self.expr(func, value);
+                self.result_new(expr.ty, *variant, &payload)
+            }
+            hir::ExprKind::IsVariant {
+                value,
+                variant,
+                negated,
+            } => {
+                let ty = value.ty;
+                let value = self.expr(func, value);
+                let holds = self.result_is(ty, &value, *variant);
+                if *negated {
+                    return self.binop("xor", "i1", &holds, "true");
+                }
+                holds
+            }
+            hir::ExprKind::ResultPayload { value, variant } => {
+                let ty = value.ty;
+                let value = self.expr(func, value);
+                self.result_payload(ty, &value, *variant)
+            }
+            hir::ExprKind::Propagate { value, kind } => self.propagate(func, value, *kind),
+            hir::ExprKind::ResultUnwrap {
+                value,
+                expected,
+                message,
+            } => self.result_unwrap(func, value, *expected, message.as_deref()),
+            hir::ExprKind::ResultUnwrapOr { value, default } => {
+                let ty = value.ty;
+                let value = self.expr(func, value);
+                let default = self.expr(func, default);
+                if expr.ty == TypeId::UNIT {
+                    return String::new();
+                }
+                let is_ok = self.result_is(ty, &value, Variant::Ok);
+                let payload = self.result_payload(ty, &value, Variant::Ok);
+                let out = self.fresh();
+                self.emit(&format!(
+                    "{out} = select i1 {is_ok}, {llvm} {payload}, {llvm} {default}",
+                    llvm = self.llvm_ty(expr.ty)
+                ));
+                out
+            }
+            hir::ExprKind::ParseNumber { kind, text } => {
+                self.parse_number(func, *kind, text, expr.ty)
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// `value?`: the payload, or a return of the `Err` (re-tagged as the
+    /// function's own `Result`) or of `None`, through the function's one
+    /// return path.
+    fn propagate(
+        &mut self,
+        func: &'p hir::Function,
+        value: &hir::Expr,
+        kind: hir::PropagateKind,
+    ) -> String {
+        let ty = value.ty;
+        let operand = self.expr(func, value);
+        let fail = self.fresh_label("prop.err");
+        let pass = self.fresh_label("prop.ok");
+        match kind {
+            hir::PropagateKind::Result => {
+                let failed = self.result_is(ty, &operand, Variant::Err);
+                self.cond_br(&failed, &fail, &pass);
+                self.start_block(&fail);
+                let error = self.result_payload(ty, &operand, Variant::Err);
+                let returned = self.result_new(func.ret, Variant::Err, &error);
+                self.emit_return(func.ret, Some(&returned));
+                self.start_block(&pass);
+                self.result_payload(ty, &operand, Variant::Ok)
+            }
+            hir::PropagateKind::Optional => {
+                let present = self.optional_present(ty, &operand);
+                self.cond_br(&present, &pass, &fail);
+                self.start_block(&fail);
+                let none = if self.types.is_tagged_optional(func.ret) {
+                    "zeroinitializer"
+                } else {
+                    "null"
+                };
+                self.emit_return(func.ret, Some(none));
+                self.start_block(&pass);
+                self.optional_payload(ty, &operand)
+            }
+        }
+    }
+
+    /// `ret` of the current function; every `return` and every `?` exits
+    /// through here.
+    pub(super) fn emit_return(&mut self, ret: TypeId, value: Option<&str>) {
+        match value {
+            Some(value) => {
+                let ty = self.llvm_ty(ret);
+                self.emit(&format!("ret {ty} {value}"));
+            }
+            None => self.emit("ret void"),
+        }
+        self.terminated = true;
+    }
+
+    /// `r.unwrap()`, `r.expect(msg)`, `r.unwrap_err()`: the `expected`
+    /// payload, or a panic naming the other one.
+    fn result_unwrap(
+        &mut self,
+        func: &'p hir::Function,
+        value: &hir::Expr,
+        expected: Variant,
+        message: Option<&hir::Expr>,
+    ) -> String {
+        let ty = value.ty;
+        let operand = self.expr(func, value);
+        let message = message.map(|m| self.expr(func, m));
+        let holds = self.result_is(ty, &operand, expected);
+        let fail = self.fresh_label("unwrap.fail");
+        let pass = self.fresh_label("unwrap.ok");
+        self.cond_br(&holds, &pass, &fail);
+        self.start_block(&fail);
+        self.capture_begin();
+        match &message {
+            Some(message) => {
+                self.print_value(TypeId::STR, message, false);
+                self.print_raw(": ");
+            }
+            None if expected == Variant::Ok => self.print_raw("called unwrap() on an Err value: "),
+            None => self.print_raw("called unwrap_err() on an Ok value: "),
+        }
+        let other = other_variant(expected);
+        self.print_payload(ty, &operand, other);
+        let text = self.capture_end();
+        self.panic_with(&text);
+        self.start_block(&pass);
+        self.result_payload(ty, &operand, expected)
+    }
+
+    /// Writes the `variant` payload of a `Result` as it appears inside a
+    /// container: a unit payload is `None`.
+    fn print_payload(&mut self, ty: TypeId, value: &str, variant: Variant) {
+        let payload_ty = self.result_payload_ty(ty, variant);
+        if payload_ty == TypeId::UNIT {
+            self.print_raw("None");
+            return;
+        }
+        let payload = self.result_payload(ty, value, variant);
+        self.print_value(payload_ty, &payload, true);
+    }
+
+    /// `Ok(<payload>)` / `Err(<payload>)`, the payload in container form.
+    pub(super) fn print_result(&mut self, ty: TypeId, value: &str) {
+        let is_ok = self.result_is(ty, value, Variant::Ok);
+        let ok = self.fresh_label("print.ok");
+        let err = self.fresh_label("print.err");
+        let end = self.fresh_label("print.end");
+        self.cond_br(&is_ok, &ok, &err);
+        for (label, variant) in [(ok, Variant::Ok), (err, Variant::Err)] {
+            self.start_block(&label);
+            self.print_raw(if variant == Variant::Ok {
+                "Ok("
+            } else {
+                "Err("
+            });
+            self.print_payload(ty, value, variant);
+            self.print_raw(")");
+            self.br(&end);
+        }
+        self.start_block(&end);
+    }
+
+    /// `a == b` on two `Result`s: the same tag, then equal active payloads.
+    /// The inactive payloads are never compared: they are zero-filled.
+    pub(super) fn results_equal(&mut self, ty: TypeId, lhs: &str, rhs: &str) -> String {
+        let result = self.scratch("i1", 1);
+        self.emit(&format!("store i1 false, ptr {result}, align 1"));
+        let llvm = self.llvm_ty(ty);
+        let a = self.fresh();
+        let b = self.fresh();
+        self.emit(&format!("{a} = extractvalue {llvm} {lhs}, 0"));
+        self.emit(&format!("{b} = extractvalue {llvm} {rhs}, 0"));
+        let same = self.binop("icmp eq", "i8", &a, &b);
+        let compare = self.fresh_label("res.eq");
+        let end = self.fresh_label("res.end");
+        self.cond_br(&same, &compare, &end);
+        self.start_block(&compare);
+        let is_ok = self.binop("icmp eq", "i8", &a, "0");
+        let ok = self.fresh_label("res.ok");
+        let err = self.fresh_label("res.err");
+        self.cond_br(&is_ok, &ok, &err);
+        for (label, variant) in [(ok, Variant::Ok), (err, Variant::Err)] {
+            self.start_block(&label);
+            let payload_ty = self.result_payload_ty(ty, variant);
+            let eq = if payload_ty == TypeId::UNIT {
+                "true".to_string()
+            } else {
+                let x = self.result_payload(ty, lhs, variant);
+                let y = self.result_payload(ty, rhs, variant);
+                self.values_equal(payload_ty, &x, &y)
+            };
+            self.emit(&format!("store i1 {eq}, ptr {result}, align 1"));
+            self.br(&end);
+        }
+        self.start_block(&end);
+        let out = self.fresh();
+        self.emit(&format!("{out} = load i1, ptr {result}, align 1"));
+        out
+    }
+
+    /// `int.parse(s)` / `float.parse(s)`: the runtime writes the number
+    /// into an entry-block slot and returns null, or returns a static error
+    /// `str` and leaves the slot at its zero (RFC-0004 §4.6 #3).
+    fn parse_number(
+        &mut self,
+        func: &'p hir::Function,
+        kind: hir::NumberKind,
+        text: &hir::Expr,
+        ty: TypeId,
+    ) -> String {
+        let text = self.expr(func, text);
+        let (number, zero, entry) = match kind {
+            hir::NumberKind::Int => ("i64", "0", "ty_int_parse"),
+            hir::NumberKind::Float => ("double", "0.0", "ty_float_parse"),
+        };
+        self.decls.insert(match kind {
+            hir::NumberKind::Int => "declare ptr @ty_int_parse(ptr, ptr) nounwind",
+            hir::NumberKind::Float => "declare ptr @ty_float_parse(ptr, ptr) nounwind",
+        });
+        let slot = self.scratch(number, 8);
+        self.emit(&format!("store {number} {zero}, ptr {slot}, align 8"));
+        let error = self.fresh();
+        self.emit(&format!(
+            "{error} = call ptr @{entry}(ptr {text}, ptr {slot})"
+        ));
+        let failed = self.binop("icmp ne", "ptr", &error, "null");
+        let value = self.fresh();
+        self.emit(&format!("{value} = load {number}, ptr {slot}, align 8"));
+        let llvm = self.llvm_ty(ty);
+        let tag = self.fresh();
+        self.emit(&format!("{tag} = zext i1 {failed} to i8"));
+        let mut acc = "poison".to_string();
+        for (index, (ty, operand)) in [("i8", tag), (number, value), ("ptr", error)]
+            .into_iter()
+            .enumerate()
+        {
+            let out = self.fresh();
+            self.emit(&format!(
+                "{out} = insertvalue {llvm} {acc}, {ty} {operand}, {index}"
+            ));
+            acc = out;
+        }
+        acc
+    }
+
+    /// `panic(msg)`: the runtime flushes stdout, writes `panic: <msg>` and
+    /// exits with code 101.
+    pub(super) fn emit_panic_stmt(&mut self, func: &'p hir::Function, message: &hir::Expr) {
+        let text = self.expr(func, message);
+        self.panic_with(&text);
+    }
+
+    /// Calls `ty_panic` with the bytes of the `str` `text`; the block ends.
+    fn panic_with(&mut self, text: &str) {
+        let (bytes, len) = self.str_parts(text);
+        self.decls
+            .insert("declare void @ty_panic(ptr, i64) noreturn nounwind");
+        self.emit(&format!("call void @ty_panic(ptr {bytes}, i64 {len})"));
+        self.emit("unreachable");
+        self.terminated = true;
+    }
+
+    /// The C `main` of a program whose `main` returns `Result<None, E>`: an
+    /// `Ok` exits with code 0, an `Err` hands `repr(e)` to `ty_main_error`,
+    /// which writes `error: <repr>` to stderr and exits with code 1.
+    pub(super) fn emit_result_entry_point(&mut self, ret: TypeId) {
+        let user_main = self.program.function(self.program.main).symbol.clone();
+        self.allocas.clear();
+        self.body.clear();
+        self.tmp = 0;
+        self.lbl = 0;
+        self.terminated = false;
+        self.decls.insert("declare void @ty_rt_init()");
+        self.decls
+            .insert("declare void @ty_rt_exit(i32) noreturn nounwind");
+        self.decls
+            .insert("declare void @ty_main_error(ptr, i64) noreturn nounwind");
+        self.emit("call void @ty_rt_init()");
+        let value = self.fresh();
+        self.emit(&format!(
+            "{value} = call {} @{user_main}()",
+            self.llvm_ty(ret)
+        ));
+        let failed = self.result_is(ret, &value, Variant::Err);
+        let fail = self.fresh_label("main.err");
+        let pass = self.fresh_label("main.ok");
+        self.cond_br(&failed, &fail, &pass);
+        self.start_block(&pass);
+        self.emit("call void @ty_rt_exit(i32 0)");
+        self.emit("unreachable");
+        self.terminated = true;
+        self.start_block(&fail);
+        self.capture_begin();
+        self.print_payload(ret, &value, Variant::Err);
+        let text = self.capture_end();
+        let (bytes, len) = self.str_parts(&text);
+        self.emit(&format!("call void @ty_main_error(ptr {bytes}, i64 {len})"));
+        self.emit("unreachable");
+        let _ = write!(
+            self.functions,
+            "\n; the process entry point\n\
+             define i32 @main() nounwind {{\n\
+             entry:\n{}{}}}\n",
+            self.allocas, self.body
+        );
+    }
+}
+
+/// The variant that is not `variant`.
+fn other_variant(variant: Variant) -> Variant {
+    match variant {
+        Variant::Ok => Variant::Err,
+        Variant::Err => Variant::Ok,
+    }
+}

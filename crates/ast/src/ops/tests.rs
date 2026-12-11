@@ -55,3 +55,9 @@ fn cmp_op_strings() {
         assert_eq!(op.to_string(), s);
     }
 }
+
+#[test]
+fn variant_strings() {
+    assert_eq!(Variant::Ok.as_str(), "Ok");
+    assert_eq!(Variant::Err.to_string(), "Err");
+}

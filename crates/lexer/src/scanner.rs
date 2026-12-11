@@ -340,6 +340,7 @@ impl<'a> Scanner<'a> {
             '.' => TokenKind::Dot,
             ';' => TokenKind::Semi,
             '@' => TokenKind::At,
+            '?' => TokenKind::Question,
             '|' => TokenKind::Pipe,
             '&' => TokenKind::Amp,
             '^' => TokenKind::Caret,

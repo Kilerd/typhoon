@@ -489,7 +489,11 @@ fn the_entry_point_is_checked() {
     );
     rejects(
         "fn main() -> int {\n    return 0\n}\n",
-        ["`main` must not have a return type"].as_slice(),
+        ["`main` must return nothing or `Result<None, E>`"].as_slice(),
+    );
+    rejects(
+        "fn main() -> Result<int, str> {\n    return Ok(0)\n}\n",
+        ["`main` must return nothing or `Result<None, E>`"].as_slice(),
     );
 }
 

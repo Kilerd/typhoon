@@ -63,6 +63,7 @@ impl<'t> Layout<'t> {
                 let members = self.types.tuple_members(id).to_vec();
                 self.struct_size(&members)
             }
+            Type::Result(ok, err) => self.struct_size(&result_members(ok, err)),
             Type::Unit | Type::Error => 0,
         }
     }
@@ -82,6 +83,11 @@ impl<'t> Layout<'t> {
             Type::Tuple(id) => self
                 .types
                 .tuple_members(id)
+                .iter()
+                .map(|m| self.align_of(*m))
+                .max()
+                .unwrap_or(1),
+            Type::Result(ok, err) => result_members(ok, err)
                 .iter()
                 .map(|m| self.align_of(*m))
                 .max()
@@ -130,6 +136,14 @@ impl<'t> Layout<'t> {
         }
     }
 
+    /// The members a tuple or a `Result` is stored as, in memory order.
+    pub fn aggregate_members(&self, ty: TypeId) -> Vec<TypeId> {
+        match self.types.get(ty) {
+            Type::Result(ok, err) => result_members(ok, err),
+            _ => self.tuple_members(ty),
+        }
+    }
+
     /// The field types of a class, in declaration order.
     pub fn class_fields(&self, class: StructId) -> Vec<TypeId> {
         self.types
@@ -153,6 +167,14 @@ impl<'t> Layout<'t> {
         let fields = self.class_fields(class);
         self.struct_size(&fields).max(1)
     }
+}
+
+/// The members of a `Result<ok, err>` in memory: the tag, laid out like a
+/// `bool`, then each payload that is not unit (RFC-0004 §4.7 #1).
+pub fn result_members(ok: TypeId, err: TypeId) -> Vec<TypeId> {
+    let mut members = vec![TypeId::BOOL];
+    members.extend([ok, err].into_iter().filter(|p| *p != TypeId::UNIT));
+    members
 }
 
 #[cfg(test)]

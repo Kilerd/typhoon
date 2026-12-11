@@ -79,6 +79,14 @@ impl Checker<'_> {
                 return self.check_dict_literal(entries, literal_hint, span);
             }
             ast::ExprKind::Set(items) => return self.check_set_literal(items, literal_hint, span),
+            // RFC-0004: a constructor is checked against the expected
+            // `Result`, and `?` passes the expected payload type on.
+            ast::ExprKind::ResultCtor { variant, value } => {
+                return self.check_result_ctor(*variant, value, expected, span);
+            }
+            ast::ExprKind::Propagate(operand) => {
+                return self.check_propagate(operand, expected, span);
+            }
             ast::ExprKind::Call { args, .. } if self.empty_ctor_name(expr).is_some() => {
                 let name = self.empty_ctor_name(expr).unwrap_or("set").to_string();
                 return self.check_empty_ctor(&name, args, literal_hint, span);
@@ -117,6 +125,11 @@ impl Checker<'_> {
             } => self.check_binary(*op, *op_span, lhs, rhs, span),
             ast::ExprKind::BoolOp { op, lhs, rhs, .. } => self.check_bool_op(*op, lhs, rhs, span),
             ast::ExprKind::Compare { left, tail } => self.check_compare(left, tail, span),
+            ast::ExprKind::IsVariant {
+                value,
+                variant,
+                negated,
+            } => self.check_is_variant(value, *variant, *negated, span),
             ast::ExprKind::Call {
                 callee,
                 type_args,
@@ -138,7 +151,9 @@ impl Checker<'_> {
             | ast::ExprKind::SetComp { .. }
             | ast::ExprKind::DictComp { .. }
             | ast::ExprKind::Dict(_)
-            | ast::ExprKind::Set(_) => self.error_expr(span),
+            | ast::ExprKind::Set(_)
+            | ast::ExprKind::ResultCtor { .. }
+            | ast::ExprKind::Propagate(_) => self.error_expr(span),
         }
     }
 
@@ -180,23 +195,9 @@ impl Checker<'_> {
                 ty,
                 span,
             };
-            // A `T | None` the control flow has proved non-`None` reads as a
-            // plain `T` (DESIGN §3.8): the same pointer for a reference, the
-            // payload of the pair otherwise.
-            return match self.types.get(ty) {
-                crate::types::Type::Optional(inner) if self.fn_state.narrowed.contains(&id) => {
-                    if self.types.is_tagged_optional(ty) {
-                        hir::Expr {
-                            kind: hir::ExprKind::OptionalValue(Box::new(read)),
-                            ty: inner,
-                            span,
-                        }
-                    } else {
-                        hir::Expr { ty: inner, ..read }
-                    }
-                }
-                _ => read,
-            };
+            // A narrowed local reads as its payload (DESIGN §3.8, RFC-0004
+            // §4.3 #5).
+            return self.narrowed_read(id, read);
         }
         if let Some(entry) = self.consts.get(name.as_str()) {
             return entry.value.to_expr(span);
@@ -224,6 +225,9 @@ impl Checker<'_> {
         }
         if let Some(error) = self.type_as_value(name) {
             return error;
+        }
+        if name.as_str() == "Result" {
+            return self.result_as_value(span);
         }
         self.error(
             Diagnostic::error(format!(
@@ -615,13 +619,20 @@ impl Checker<'_> {
             ast::CmpOp::NotIn => return self.check_in(left, &entry.rhs, true, entry.op_span, span),
         };
 
-        let lhs = self.check_expr(left);
+        // `Ok(1) == r` checks `r` first (RFC-0004 §4.2 #2).
+        let (lhs, rhs) = match self.ctor_first_operands(left, &entry.rhs) {
+            Some((lhs, rhs)) => (lhs, Some(rhs)),
+            None => (self.check_expr(left), None),
+        };
         // DESIGN §3.11: on a class instance a comparison calls `__eq__` or
         // `__lt__`.
-        if matches!(self.types.get(lhs.ty), Type::Struct(_)) {
+        if matches!(self.types.get(lhs.ty), Type::Struct(_)) && rhs.is_none() {
             return self.class_compare(entry.op, op, entry.op_span, lhs, &entry.rhs, span);
         }
-        let rhs = self.check_expr_hint(&entry.rhs, Some(lhs.ty));
+        let rhs = match rhs {
+            Some(rhs) => rhs,
+            None => self.check_expr_hint(&entry.rhs, Some(lhs.ty)),
+        };
         if lhs.ty == TypeId::ERROR || rhs.ty == TypeId::ERROR {
             return self.error_expr(span);
         }
@@ -684,7 +695,11 @@ impl Checker<'_> {
             crate::types::Type::Tuple(_) if ordered && self.ensure_ord(lhs.ty, entry.op_span) => {
                 return self.tuple_ordering(op, lhs, rhs, span);
             }
-            crate::types::Type::List(_) | crate::types::Type::Tuple(_) if !ordered => {
+            crate::types::Type::List(_)
+            | crate::types::Type::Tuple(_)
+            | crate::types::Type::Result(..)
+                if !ordered =>
+            {
                 if !self.ensure_eq(lhs.ty, entry.op_span) {
                     if self.derive_failed_in(lhs.ty, &[Builtin::Eq]) {
                         return self.error_expr(span);
@@ -779,6 +794,9 @@ impl Checker<'_> {
         op_span: Span,
         span: Span,
     ) -> hir::Expr {
+        if let Some(rejected) = self.reject_is_ctor(left, right, op_span, span) {
+            return rejected;
+        }
         let left_is_none = matches!(left.kind, ast::ExprKind::None);
         let right_is_none = matches!(right.kind, ast::ExprKind::None);
         if left_is_none && right_is_none {
@@ -801,6 +819,7 @@ impl Checker<'_> {
             }
             // Testing a local the flow has already narrowed tests the local
             // itself, not its narrowed reading.
+            let narrowed = self.narrowed_local(&value);
             let value = self.unnarrowed(value);
             // A type parameter may stand for `int`: only `T | None` may be
             // absent (DESIGN §3.11).
@@ -820,10 +839,14 @@ impl Checker<'_> {
                 Type::Optional(_) | Type::Struct(_)
             ) {
                 let found = self.types.name(value.ty);
+                let help = match narrowed {
+                    Some(id) => self.inner_layer_help(id),
+                    None => "only a value whose type is written `T | None` may be absent".into(),
+                };
                 self.error(
                     Diagnostic::error(format!("`{found}` can never be `None`"))
                         .with_label(value.span, format!("this is {}", a_type(&found)))
-                        .with_help("only a value whose type is written `T | None` may be absent"),
+                        .with_help(help),
                 );
                 return self.error_expr(span);
             }
@@ -1443,6 +1466,7 @@ impl Checker<'_> {
             Type::Str => self.check_str_method(recv, name, args, span),
             Type::Dict(..) => self.check_dict_method(recv, name, args, span),
             Type::Set(_) => self.check_set_method(recv, name, args, span),
+            Type::Result(..) => self.check_result_method(recv, name, args, span),
             Type::Optional(_) => {
                 for arg in args {
                     self.check_expr(&arg.value);
@@ -1655,6 +1679,9 @@ impl Checker<'_> {
         let name = match &callee.kind {
             ast::ExprKind::Name(name) => name,
             ast::ExprKind::Attribute { base, attr } => {
+                if let Some(kind) = self.parse_target(base, attr) {
+                    return self.check_parse(kind, args, span);
+                }
                 return self.check_method_call(base, attr, args, span);
             }
             ast::ExprKind::Error => return self.error_expr(span),
@@ -1695,6 +1722,9 @@ impl Checker<'_> {
         }
         for arg in args {
             self.check_expr(&arg.value);
+        }
+        if name.as_str() == "Result" {
+            return self.result_as_value(callee.span);
         }
         self.error(
             Diagnostic::error(format!(
@@ -2155,6 +2185,7 @@ impl Checker<'_> {
                 }
             }
             "sorted" => self.check_sorted(args, span),
+            "panic" => self.panic_as_value(args, span),
             "set" | "dict" => self.check_empty_ctor(builtin, args, None, span),
             other => {
                 for arg in args {
@@ -2348,7 +2379,9 @@ impl Checker<'_> {
 /// relative to its neighbours does not matter.
 fn is_effect_free(expr: &hir::Expr) -> bool {
     match &expr.kind {
-        hir::ExprKind::OptionalValue(inner) => matches!(inner.kind, hir::ExprKind::Local(_)),
+        hir::ExprKind::OptionalValue(inner) | hir::ExprKind::ResultPayload { value: inner, .. } => {
+            matches!(inner.kind, hir::ExprKind::Local(_))
+        }
         kind => matches!(
             kind,
             hir::ExprKind::Local(_)
@@ -2387,6 +2420,7 @@ pub(crate) fn is_builtin(name: &str) -> bool {
             | "max"
             | "repr"
             | "hash"
+            | "panic"
             | "set"
             | "list"
             | "dict"
