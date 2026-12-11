@@ -72,7 +72,7 @@ impl Checker<'_> {
         if self.types.is_hashable(ty) {
             return true;
         }
-        matches!(self.types.get(ty), Type::Class(_))
+        matches!(self.types.get(ty), Type::Struct(_))
             && self.satisfies(ty, Builtin::Hash.id())
             && self.satisfies(ty, Builtin::Eq.id())
     }
@@ -95,15 +95,15 @@ impl Checker<'_> {
             .with_label(span, format!("`{name}` is not hashable"))
             .with_help(
                 "keys must be `int`, `bool`, `str`, a tuple of those, \
-                 or a class that declares `Eq` and `Hash`",
+                 or a struct that implements `Eq` and `Hash`",
             );
         diag = match self.types.get(ty) {
-            Type::Class(class) if self.is_opaque(class) => diag.with_note(format!(
+            Type::Struct(class) if self.is_opaque(class) => diag.with_note(format!(
                 "bound the type parameter: `{name}: Hash`, see DESIGN.md section 3.11"
             )),
-            Type::Class(_) => diag.with_note(format!(
-                "`{name}` does not implement `Hash`; declare it on the class, \
-                 e.g. `class {name}(Eq, Hash):`, see DESIGN.md section 3.11"
+            Type::Struct(_) => diag.with_note(format!(
+                "`{name}` does not implement `Hash`; derive it on the struct, \
+                 e.g. `@derive(Eq, Hash)` above `struct {name}`, see DESIGN.md section 3.11"
             )),
             Type::Tuple(id)
                 if self
@@ -112,7 +112,7 @@ impl Checker<'_> {
                     .iter()
                     .any(|m| self.types.class_of(*m).is_some()) =>
             {
-                diag.with_note("a tuple key cannot contain a class instance yet")
+                diag.with_note("a tuple key cannot contain a struct instance yet")
             }
             Type::Optional(_) => diag.with_note("a `T | None` key is not supported"),
             Type::Float => diag.with_note("`float` keys are not supported; use an `int` key"),
@@ -802,7 +802,7 @@ impl Checker<'_> {
                     .with_label(value.span, format!("the elements are `{name}`"))
                     .with_help(
                         "`sorted` orders `int`, `float`, `bool`, `str`, tuples, \
-                         and classes with `__lt__` and `__eq__` (declare `Eq` and `Ord`)",
+                         and structs with `__lt__` and `__eq__` (derive `Eq` and `Ord`)",
                     )
                     .with_note("see DESIGN.md section 3.11"),
             );

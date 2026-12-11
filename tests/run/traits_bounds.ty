@@ -1,5 +1,5 @@
 # Bounded generics are checked once at their definition and accept every type
-# that implements the bounds: user classes that declare the trait, and the
+# that implements the bounds: user structs that implement the trait, and the
 # builtin types per the table of DESIGN 3.11.
 # milestone: M3
 # expect: <1> <"x"> <Dog(n="d")> <[1, 2]>
@@ -21,17 +21,23 @@ trait Named {
     }
 }
 
-class Dog(Named, Eq, Repr) {
+@derive(Eq, Repr)
+struct Dog {
     n: str
+}
 
+impl Named for Dog {
     fn name(self) -> str {
         return self.n
     }
 }
 
-class Money(Add, Eq, Ord, Hash, Repr) {
+@derive(Eq, Ord, Hash, Repr)
+struct Money {
     cents: int
+}
 
+impl Add for Money {
     fn __add__(self, other: Money) -> Money {
         return Money(cents=self.cents + other.cents)
     }

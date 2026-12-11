@@ -1,4 +1,4 @@
-# Operators on class instances call their dunder methods, statically
+# Operators on struct instances call their dunder methods, statically
 # (DESIGN 3.11): the operand types follow the method's signature, `!=` is
 # `not __eq__`, `a > b` is `b < a`, and comparison chains evaluate a middle
 # operand once.
@@ -18,10 +18,12 @@
 # expect: False
 # expect: Celsius(-3.5) Celsius(40.0)
 
-class Vec {
+struct Vec {
     x: float
     y: float
+}
 
+impl Vec {
     fn __add__(self, other: Vec) -> Vec {
         return Vec(x=self.x + other.x, y=self.y + other.y)
     }
@@ -64,9 +66,11 @@ class Vec {
     }
 }
 
-class Celsius {
+struct Celsius {
     deg: float
+}
 
+impl Celsius {
     fn __lt__(self, other: Celsius) -> bool {
         return self.deg < other.deg
     }

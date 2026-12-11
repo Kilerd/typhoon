@@ -101,7 +101,8 @@ function setPanel(name, text, placeholder) {
 // `@codemirror/language`'s `StreamLanguage`.
 const TYPHOON_KEYWORDS = new Set([
   "fn",
-  "class",
+  "struct",
+  "impl",
   "trait",
   "if",
   "else",
@@ -124,7 +125,7 @@ const TYPHOON_KEYWORDS = new Set([
   "match",
   "case",
   "as",
-  // Extension slot for upcoming keywords (e.g. struct, impl, let, mut).
+  // Extension slot for upcoming keywords (e.g. let, mut).
 ]);
 
 const TYPHOON_ATOMS = new Set(["True", "False", "None", "self", "Self"]);

@@ -1,0 +1,24 @@
+# `@derive` lists only `Eq`, `Ord`, `Hash` and `Repr`, each once (DESIGN 3.11).
+# milestone: M3
+# error: the trait `Add` cannot be derived
+# error: `Eq` is derived twice
+# error: cannot find trait `Equal` in this scope
+
+@derive(Eq, Add)
+struct A {
+    x: int
+}
+
+@derive(Eq, Eq)
+struct B {
+    x: int
+}
+
+@derive(Equal)
+struct C {
+    x: int
+}
+
+fn main() {
+    print(A(x=1).x, B(x=1).x, C(x=1).x)
+}

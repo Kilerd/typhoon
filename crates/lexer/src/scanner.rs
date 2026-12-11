@@ -339,6 +339,7 @@ impl<'a> Scanner<'a> {
             ',' => TokenKind::Comma,
             '.' => TokenKind::Dot,
             ';' => TokenKind::Semi,
+            '@' => TokenKind::At,
             '|' => TokenKind::Pipe,
             '&' => TokenKind::Amp,
             '^' => TokenKind::Caret,
@@ -1025,7 +1026,7 @@ mod tests {
 
     #[test]
     fn quoted_escapes_control_characters() {
-        assert_eq!(quoted('@'), "`@`");
+        assert_eq!(quoted('$'), "`$`");
         assert_eq!(quoted('é'), "`é`");
         assert_eq!(quoted('\u{7}'), "`\\u{7}`");
     }

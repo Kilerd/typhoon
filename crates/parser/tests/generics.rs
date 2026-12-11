@@ -43,21 +43,63 @@ fn the_csharp_rule_inside_an_argument_list() {
 }
 
 #[test]
+fn associated_call_on_an_explicit_instance() {
+    // RFC-0001 §4.2: `Name<T>.f(...)` is a primary.
+    assert_eq!(expr("Stack<int>.empty()"), "(assoc Stack<int>.empty)");
+    assert_eq!(
+        expr("Map<str, list<int>>.with(1, cap=4)"),
+        "(assoc Map<str,list<int>>.with 1 cap=4)"
+    );
+    // Postfix operations chain after it.
+    assert_eq!(
+        expr("Stack<int>.empty().size()"),
+        "(call (. (assoc Stack<int>.empty) size))"
+    );
+    // `>>` closing nested arguments is split as usual.
+    assert_eq!(
+        expr("Box<list<int>>.empty()"),
+        "(assoc Box<list<int>>.empty)"
+    );
+}
+
+#[test]
+fn associated_calls_without_type_arguments_stay_method_calls() {
+    assert_eq!(expr("Point.origin()"), "(call (. Point origin))");
+    assert_eq!(expr("Self.origin()"), "(call (. Self origin))");
+    assert_eq!(expr("Self(x=1)"), "(call Self x=1)");
+}
+
+#[test]
+fn comparisons_are_not_mistaken_for_associated_calls() {
+    // Not followed by `.name(`: a comparison chain.
+    assert_eq!(expr("a < b > c.d"), "(cmp a < b > (. c d))");
+    assert_eq!(expr("a < b > c.d()"), "(cmp a < b > (call (. c d)))");
+    // Only a bare name takes `<...>.f()`.
+    assert_eq!(expr("(a) < b > (c)"), "(cmp a < b > c)");
+}
+
+#[test]
 fn generic_declarations_keep_their_parameters_in_order() {
     let module = module(
-        "class Pair<K, V> {\n    key: K\n    value: V\n\n    fn flip(self) -> Pair<V, K> {\n        return Pair(key=self.value, value=self.key)\n    }\n}\n\n\
+        "struct Pair<K, V> {\n    key: K\n    value: V\n}\n\n\
+         impl<K, V> Pair<K, V> {\n    fn flip(self) -> Pair<V, K> {\n        return Pair(key=self.value, value=self.key)\n    }\n}\n\n\
          fn zip<A, B>(xs: list<A>, ys: list<B>) -> list<tuple<A, B>> {\n    return []\n}\n",
     );
-    let Item::Class(class) = &module.items[0] else {
-        panic!("expected a class")
+    let Item::Struct(decl) = &module.items[0] else {
+        panic!("expected a struct")
     };
-    let names: Vec<&str> = class.generics.iter().map(|g| g.name.as_str()).collect();
+    let names: Vec<&str> = decl.generics.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["K", "V"]);
+    let Item::Impl(block) = &module.items[1] else {
+        panic!("expected an impl block")
+    };
+    let names: Vec<&str> = block.generics.iter().map(|g| g.name.as_str()).collect();
     assert_eq!(names, ["K", "V"]);
     assert_eq!(
-        stype(class.methods[0].ret.as_ref().expect("a return type")),
+        stype(block.methods[0].ret.as_ref().expect("a return type")),
         "Pair<V,K>"
     );
-    let Item::Fn(func) = &module.items[1] else {
+    let Item::Fn(func) = &module.items[2] else {
         panic!("expected a function")
     };
     let names: Vec<&str> = func.generics.iter().map(|g| g.name.as_str()).collect();

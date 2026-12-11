@@ -4,7 +4,7 @@
 # expect: -0.000500
 # expect: 0.539632 0.841308
 
-class Body {
+struct Body {
     x: float
     y: float
     vx: float

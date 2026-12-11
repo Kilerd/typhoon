@@ -1,5 +1,5 @@
 # Narrowing flows into an `if` body, not across the operands of `and`, for a
-# tagged optional just as for a class reference (DESIGN 3.8).
+# tagged optional just as for a struct reference (DESIGN 3.8).
 # milestone: M3
 # error: `int | None` may be `None` here
 

@@ -3,7 +3,7 @@
 # milestone: M2
 # error: mismatched types: expected `Point`, found `Point | None`
 
-class Point {
+struct Point {
     x: float
 }
 

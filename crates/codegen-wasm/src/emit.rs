@@ -379,7 +379,7 @@ impl<'p> Emitter<'p> {
             Type::Bool => out.push(ValType::I32),
             Type::Str
             | Type::List(_)
-            | Type::Class(_)
+            | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_) => out.push(ValType::I32),

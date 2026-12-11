@@ -1,5 +1,5 @@
 # dict and set together with the other M3 features: generic functions and a
-# generic class over dict<K, V> / set<T> (instantiated at int and str),
+# generic struct over dict<K, V> / set<T> (instantiated at int and str),
 # optional values and `get` defaults that are then narrowed, comparison
 # chains over lookups, and dict / set comprehensions with filters, nested
 # `for` clauses and shadowing.
@@ -46,9 +46,11 @@ fn keys_of<K, V>(d: dict<K, V>) -> list<K> {
     return sorted(d.keys())
 }
 
-class Counter<T> {
+struct Counter<T> {
     counts: dict<T, int>
+}
 
+impl<T> Counter<T> {
     fn add(self, x: T) {
         self.counts[x] = self.counts.get(x, 0) + 1
     }

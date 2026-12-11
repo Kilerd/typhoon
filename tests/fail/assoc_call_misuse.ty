@@ -1,0 +1,31 @@
+# A method is called on an instance and an associated function on the type
+# (DESIGN 3.8); a struct name alone is a type, not a value.
+# milestone: M3
+# error: `dist` is a method of `Point`, not an associated function
+# error: call `p.dist()` on an instance
+# error: `origin` is an associated function of `Point`, not a method
+# error: call it on the type: `Point.origin(...)`
+# error: struct `Point` is a type, not a value
+# error: `Point` has no associated function `scale`
+
+struct Point {
+    x: int
+}
+
+impl Point {
+    fn origin() -> Point {
+        return Point(x=0)
+    }
+
+    fn dist(self) -> int {
+        return self.x
+    }
+}
+
+fn main() {
+    p = Point(x=1)
+    print(Point.dist(p))
+    print(p.origin().x)
+    q = Point
+    print(Point.scale())
+}

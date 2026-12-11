@@ -23,7 +23,7 @@
 use std::fmt::Write;
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{ClassId, Type, TypeId};
+use typhoon_sema::types::{StructId, Type, TypeId};
 
 use super::{Emitter, Tbaa};
 
@@ -39,9 +39,9 @@ impl<'p> Emitter<'p> {
 
     /// The class of a class key, whose operations go through its `__hash__`
     /// and probe function.
-    fn class_key(&self, ty: TypeId) -> Option<ClassId> {
+    fn class_key(&self, ty: TypeId) -> Option<StructId> {
         match self.types.get(ty) {
-            Type::Class(class) => Some(class),
+            Type::Struct(class) => Some(class),
             _ => None,
         }
     }
@@ -55,7 +55,7 @@ impl<'p> Emitter<'p> {
                 self.emit(&format!("{out} = zext i1 {value} to i64"));
                 out
             }
-            Type::Str | Type::Class(_) => {
+            Type::Str | Type::Struct(_) => {
                 let out = self.fresh();
                 self.emit(&format!("{out} = ptrtoint ptr {value} to i64"));
                 out
@@ -152,7 +152,7 @@ impl<'p> Emitter<'p> {
     /// function, whose position is -1 when the key is absent.
     fn class_probe(
         &mut self,
-        class: ClassId,
+        class: StructId,
         table: &str,
         key_ty: TypeId,
         key: &str,
@@ -176,7 +176,7 @@ impl<'p> Emitter<'p> {
 
     /// Panics with `key not found: <repr>` when `slot` is null: the key's
     /// `__repr__`, or `<Name object>` for a class without one.
-    fn missing_class_key(&mut self, slot: &str, class: ClassId, key_ty: TypeId, key: &str) {
+    fn missing_class_key(&mut self, slot: &str, class: StructId, key_ty: TypeId, key: &str) {
         let missing = self.binop("icmp eq", "ptr", slot, "null");
         let fail = self.fresh_label("key.missing");
         let found = self.fresh_label("key.found");

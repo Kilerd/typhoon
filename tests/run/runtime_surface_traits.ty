@@ -1,7 +1,7 @@
 # The runtime entry points behind traits (DESIGN 3.11): `repr(x)` captures
 # what the printer writes (`ty_repr_begin` / `ty_repr_end`), a `__repr__` run
 # for an element prints past the capture (`ty_repr_suspend` /
-# `ty_repr_resume`), and `hash(s)` of a `str` is `ty_str_hash`; a class key
+# `ty_repr_resume`), and `hash(s)` of a `str` is `ty_str_hash`; a struct key
 # goes through `ty_dict_probe`, `ty_dict_probe_key` and `ty_dict_probe_slot` /
 # `_insert` / `_remove`, with `ty_dict_key_missing` on the panic path of
 # `d[k]`. The companion of runtime_surface.ty, whose wasm unit test checks that
@@ -12,9 +12,12 @@
 # expect: 1 True 2 0
 # expect: [Key(1)]
 
-class Key(Eq, Hash) {
+@derive(Eq, Hash)
+struct Key {
     n: int
+}
 
+impl Key {
     fn __repr__(self) -> str {
         return f"Key({self.n})"
     }

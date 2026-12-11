@@ -1,0 +1,20 @@
+# Every method of an `impl Trait for S` must be declared by the trait, so a
+# misspelled name is an error instead of a silent extra method (DESIGN 3.11).
+# milestone: M3
+# error: `__qe__` is not a method of the trait `Eq`
+# error: `Eq` declares `__eq__`
+# error: `P` does not implement the method `__eq__` required by the trait `Eq`
+
+struct P {
+    x: int
+}
+
+impl Eq for P {
+    fn __qe__(self, other: P) -> bool {
+        return self.x == other.x
+    }
+}
+
+fn main() {
+    print(P(x=1).x)
+}

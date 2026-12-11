@@ -5,7 +5,7 @@
 # error: in instantiation of `max<Point>`
 # error: `max<Point>` instantiated here
 
-class Point {
+struct Point {
     x: float
 }
 

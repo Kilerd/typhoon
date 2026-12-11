@@ -22,10 +22,10 @@ fn report(src: &str) -> String {
 #[test]
 fn every_keyword_and_operator() {
     let src = "\
-fn class if elif else while for in not and or return break continue pass
+fn struct impl if elif else while for in not and or return break continue pass
 True False None is import from try except finally raise match case as
 + - * / // % ** == != < <= > >= = : , . ( ) [ ] { } -> | & ^ ~ << >>
-+= -= *= /= ;
++= -= *= /= ; @
 ";
     insta::assert_snapshot!(report(src));
 }

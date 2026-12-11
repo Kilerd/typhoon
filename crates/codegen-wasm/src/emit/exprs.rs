@@ -870,7 +870,7 @@ impl<'p> Emitter<'p> {
             Type::Float => self.call_rt(Rt::StrFromFloat),
             Type::Bool => self.call_rt(Rt::StrFromBool),
             // `str(obj)` and `{obj}`: its `__repr__` (DESIGN §3.11).
-            Type::Class(class) => self.class_repr(class),
+            Type::Struct(class) => self.class_repr(class),
             // Not reachable: sema only lets a `str`, `int`, `float` or `bool`
 
             // into a hole. Mirror the native backend, which renders anything

@@ -1,7 +1,7 @@
 # Generics together with `T | None` (DESIGN 3.9, 3.10): a generic function
-# returning `T | None` for int, str and class elements, `T` inferred through a
+# returning `T | None` for int, str and struct elements, `T` inferred through a
 # `T | None` parameter, an optional type argument (`Stack<int | None>`), and
-# an instance of a generic class that may be absent (`Box<int> | None`).
+# an instance of a generic struct that may be absent (`Box<int> | None`).
 # milestone: M3
 # expect: 4 None
 # expect: a z
@@ -15,14 +15,16 @@
 # expect: True 11
 # expect: [1, 3] ["x"]
 
-class Point {
+struct Point {
     x: int
     y: int
 }
 
-class Stack<T> {
+struct Stack<T> {
     items: list<T>
+}
 
+impl<T> Stack<T> {
     fn push(self, value: T) {
         self.items.append(value)
     }
@@ -36,9 +38,11 @@ class Stack<T> {
     }
 }
 
-class Box<T> {
+struct Box<T> {
     value: T
+}
 
+impl<T> Box<T> {
     fn get(self) -> T {
         return self.value
     }

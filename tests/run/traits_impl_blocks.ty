@@ -1,0 +1,72 @@
+# `impl Trait for S` (DESIGN 3.11): an empty block adopts every default of the
+# trait, a block may override some defaults, builtin operator traits are
+# implemented by writing their dunder in the block, and inherent and trait
+# methods of one struct call each other.
+# milestone: M3
+# expect: I am a thing
+# expect: I am Rex, woof
+# expect: Rex
+# expect: V(4, 6) V(-1, -2)
+# expect: True False
+
+trait Describe {
+    fn name(self) -> str {
+        return "a thing"
+    }
+    fn describe(self) -> str {
+        return f"I am {self.name()}"
+    }
+}
+
+struct Thing {}
+
+impl Describe for Thing {}
+
+struct Dog {
+    called: str
+}
+
+impl Dog {
+    fn shout(self) -> str {
+        return self.describe() + ", woof"
+    }
+}
+
+impl Describe for Dog {
+    fn name(self) -> str {
+        return self.called
+    }
+}
+
+@derive(Eq)
+struct V {
+    x: int
+    y: int
+}
+
+impl Add for V {
+    fn __add__(self, other: V) -> V {
+        return V(x=self.x + other.x, y=self.y + other.y)
+    }
+}
+
+impl Neg for V {
+    fn __neg__(self) -> V {
+        return V(x=0 - self.x, y=0 - self.y)
+    }
+}
+
+impl Repr for V {
+    fn __repr__(self) -> str {
+        return f"V({self.x}, {self.y})"
+    }
+}
+
+fn main() {
+    print(Thing().describe())
+    rex = Dog(called="Rex")
+    print(rex.shout())
+    print(rex.name())
+    print(V(x=1, y=2) + V(x=3, y=4), -V(x=1, y=2))
+    print(V(x=1, y=1) == V(x=1, y=1), V(x=1, y=1) == V(x=1, y=2))
+}

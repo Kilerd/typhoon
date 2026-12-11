@@ -1,5 +1,5 @@
 # dict and set over every key shape (int, bool, str, tuples with bool and str
-# members) and value shape (lists, tuples, class instances), plus slices
+# members) and value shape (lists, tuples, struct instances), plus slices
 # inside f-string holes. Both backends must agree byte for byte.
 # milestone: M3
 # expect: yp|on|ty
@@ -13,7 +13,7 @@
 # expect: {} 0 []
 # expect: éllo wörld w
 
-class P {
+struct P {
     x: int
 }
 
@@ -40,7 +40,7 @@ fn main() {
     m[("a", True)] = m[("a", True)] + 10
     print(m, m.items())
 
-    # class instances are fine as values (only keys need hashing)
+    # struct instances are fine as values (only keys need hashing)
     ps: dict<str, P> = {"p": P(x=3)}
     print(ps["p"].x, len(ps))
     for k in ps {

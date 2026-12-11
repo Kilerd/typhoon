@@ -1,0 +1,20 @@
+# In a trait's default method `Self` stands for whatever type implements the
+# trait: it names types, but it cannot be constructed, and no associated
+# function can be called on it (DESIGN 3.8, 3.11).
+# milestone: M3
+# error: `Self` cannot be constructed or called in a trait
+# error: call a method of the trait on `self` instead
+
+trait Shape {
+    fn area(self) -> float
+    fn unit(self) -> Self {
+        return Self()
+    }
+    fn twin(self) -> Self {
+        return Self.unit()
+    }
+}
+
+fn main() {
+    print(1)
+}

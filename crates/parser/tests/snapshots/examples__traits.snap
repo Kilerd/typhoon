@@ -2,7 +2,7 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..1849
+Module @0..1917
   TraitDecl `Shape` @332..490
     required FnDecl `area` @350..372
       param `self` (self) @358..362
@@ -27,277 +27,278 @@ Module @0..1849
               Call @469..480
                 callee Attribute `area` @469..478
                   base Name `self` @469..473
-  ClassDecl `Circle` @492..663
-    trait `Shape` @505..510
-    field `r` @518..526
-      type Named `float` @521..526
-    method FnDecl `area` @532..603
-      param `self` (self) @540..544
-      ret Named `float` @549..554
-      body Block @555..603
-        Return @565..597
-          Binary * @572..597
-            op Op @589..590
-            lhs Binary * @572..588
-              op Op @580..581
-              lhs Float 3.14159 @572..579
-              rhs Attribute `r` @582..588
-                base Name `self` @582..586
-            rhs Attribute `r` @591..597
-              base Name `self` @591..595
-    method FnDecl `name` @609..661
-      param `self` (self) @617..621
-      ret Named `str` @626..629
-      body Block @630..661
-        Return @640..655
-          Str "circle" @647..655
-  ClassDecl `Square` @665..920
-    trait `Shape` @678..683
-    field `side` @691..702
-      type Named `float` @697..702
-    method FnDecl `area` @708..775
-      param `self` (self) @716..720
-      ret Named `float` @725..730
-      body Block @731..775
-        Return @741..769
-          Binary * @748..769
-            op Op @758..759
-            lhs Attribute `side` @748..757
-              base Name `self` @748..752
-            rhs Attribute `side` @760..769
-              base Name `self` @760..764
-    method FnDecl `name` @781..833
-      param `self` (self) @789..793
-      ret Named `str` @798..801
-      body Block @802..833
-        Return @812..827
-          Str "square" @819..827
-    method FnDecl `describe` @839..918
-      param `self` (self) @851..855
-      ret Named `str` @860..863
-      body Block @864..918
-        Return @874..912
-          FString @881..912
-            literal "square of area " @883..898
-            hole Hole @898..911
-              Call @899..910
-                callee Attribute `area` @899..908
-                  base Name `self` @899..903
-  FnDecl `total_area` @981..1104
-    generic `T` @995..1003
-      bound `Shape` @998..1003
-    param `xs` @1005..1016
-      type Named `list` @1009..1016
-        arg Named `T` @1014..1015
-    ret Named `float` @1021..1026
-    body Block @1027..1104
-      Assign @1033..1040
-        target Name `s` @1033..1034
-        value Float 0.0 @1037..1040
-      For `x` @1045..1089
-        iter Name `xs` @1054..1056
-        body Block @1057..1089
-          Assign @1067..1083
-            target Name `s` @1067..1068
-            value Binary + @1071..1083
-              op Op @1073..1074
-              lhs Name `s` @1071..1072
-              rhs Call @1075..1083
-                callee Attribute `area` @1075..1081
-                  base Name `x` @1075..1076
-      Return @1094..1102
-        Name `s` @1101..1102
-  ClassDecl `Point` @1158..1216
-    trait `Eq` @1170..1172
-    trait `Ord` @1174..1177
-    trait `Hash` @1179..1183
-    trait `Repr` @1185..1189
-    field `x` @1197..1203
-      type Named `int` @1200..1203
-    field `y` @1208..1214
-      type Named `int` @1211..1214
-  ClassDecl `Vec` @1218..1465
-    trait `Repr` @1228..1232
-    field `x` @1240..1248
-      type Named `float` @1243..1248
-    field `y` @1253..1261
-      type Named `float` @1256..1261
-    method FnDecl `__add__` @1267..1369
-      param `self` (self) @1278..1282
-      param `other` @1284..1294
-        type Named `Vec` @1291..1294
-      ret Named `Vec` @1299..1302
-      body Block @1303..1369
-        Return @1313..1363
-          Call @1320..1363
-            callee Name `Vec` @1320..1323
-            arg `x`= @1324..1342
-              Binary + @1326..1342
-                op Op @1333..1334
-                lhs Attribute `x` @1326..1332
-                  base Name `self` @1326..1330
-                rhs Attribute `x` @1335..1342
-                  base Name `other` @1335..1340
-            arg `y`= @1344..1362
-              Binary + @1346..1362
-                op Op @1353..1354
-                lhs Attribute `y` @1346..1352
-                  base Name `self` @1346..1350
-                rhs Attribute `y` @1355..1362
-                  base Name `other` @1355..1360
-    method FnDecl `__mul__` @1375..1463
-      param `self` (self) @1386..1390
-      param `k` @1392..1400
-        type Named `float` @1395..1400
-      ret Named `Vec` @1405..1408
-      body Block @1409..1463
-        Return @1419..1457
-          Call @1426..1457
-            callee Name `Vec` @1426..1429
-            arg `x`= @1430..1442
-              Binary * @1432..1442
-                op Op @1439..1440
-                lhs Attribute `x` @1432..1438
-                  base Name `self` @1432..1436
-                rhs Name `k` @1441..1442
-            arg `y`= @1444..1456
-              Binary * @1446..1456
-                op Op @1453..1454
-                lhs Attribute `y` @1446..1452
-                  base Name `self` @1446..1450
-                rhs Name `k` @1455..1456
-  FnDecl `main` @1467..1848
-    body Block @1477..1848
-      ExprStmt @1483..1532
-        Call @1483..1532
-          callee Name `print` @1483..1488
-          arg positional @1489..1531
-            Call @1489..1531
-              callee Name `total_area` @1489..1499
-              arg positional @1500..1530
-                List @1500..1530
-                  Call @1501..1514
-                    callee Name `Circle` @1501..1507
-                    arg `r`= @1508..1513
-                      Float 1.0 @1510..1513
-                  Call @1516..1529
-                    callee Name `Circle` @1516..1522
-                    arg `r`= @1523..1528
-                      Float 2.0 @1525..1528
-      ExprStmt @1537..1568
-        Call @1537..1568
-          callee Name `print` @1537..1542
-          arg positional @1543..1567
-            Call @1543..1567
-              callee Attribute `describe` @1543..1565
-                base Call @1543..1556
-                  callee Name `Circle` @1543..1549
-                  arg `r`= @1550..1555
-                    Float 1.0 @1552..1555
-      ExprStmt @1573..1607
-        Call @1573..1607
-          callee Name `print` @1573..1578
-          arg positional @1579..1606
-            Call @1579..1606
-              callee Attribute `describe` @1579..1604
-                base Call @1579..1595
-                  callee Name `Square` @1579..1585
-                  arg `side`= @1586..1594
-                    Float 2.0 @1591..1594
-      Assign @1612..1631
-        target Name `p` @1612..1613
-        value Call @1616..1631
-          callee Name `Point` @1616..1621
-          arg `x`= @1622..1625
-            Int 1 @1624..1625
-          arg `y`= @1627..1630
-            Int 2 @1629..1630
-      ExprStmt @1636..1644
-        Call @1636..1644
-          callee Name `print` @1636..1641
-          arg positional @1642..1643
-            Name `p` @1642..1643
-      ExprStmt @1649..1731
-        Call @1649..1731
-          callee Name `print` @1649..1654
-          arg positional @1655..1675
-            Compare @1655..1675
-              left Name `p` @1655..1656
-              cmp `==` @1657..1659
-                Call @1660..1675
-                  callee Name `Point` @1660..1665
-                  arg `x`= @1666..1669
-                    Int 1 @1668..1669
-                  arg `y`= @1671..1674
-                    Int 2 @1673..1674
-          arg positional @1677..1696
-            Compare @1677..1696
-              left Name `p` @1677..1678
-              cmp `<` @1679..1680
-                Call @1681..1696
-                  callee Name `Point` @1681..1686
-                  arg `x`= @1687..1690
-                    Int 0 @1689..1690
-                  arg `y`= @1692..1695
-                    Int 9 @1694..1695
-          arg positional @1698..1730
-            Compare @1698..1730
-              left Call @1698..1705
-                callee Name `hash` @1698..1702
-                arg positional @1703..1704
-                  Name `p` @1703..1704
-              cmp `==` @1706..1708
-                Call @1709..1730
-                  callee Name `hash` @1709..1713
-                  arg positional @1714..1729
-                    Call @1714..1729
-                      callee Name `Point` @1714..1719
-                      arg `x`= @1720..1723
-                        Int 1 @1722..1723
-                      arg `y`= @1725..1728
-                        Int 2 @1727..1728
-      ExprStmt @1736..1763
-        Call @1736..1763
-          callee Name `print` @1736..1741
-          arg positional @1742..1762
-            List @1742..1762
-              Call @1743..1758
-                callee Name `Point` @1743..1748
-                arg `x`= @1749..1752
-                  Int 3 @1751..1752
-                arg `y`= @1754..1757
-                  Int 0 @1756..1757
-              Name `p` @1760..1761
-      ExprStmt @1768..1798
-        Call @1768..1798
-          callee Name `print` @1768..1773
-          arg positional @1774..1797
-            Call @1774..1797
-              callee Name `max` @1774..1777
-              arg positional @1778..1779
-                Name `p` @1778..1779
-              arg positional @1781..1796
-                Call @1781..1796
-                  callee Name `Point` @1781..1786
-                  arg `x`= @1787..1790
-                    Int 3 @1789..1790
-                  arg `y`= @1792..1795
-                    Int 0 @1794..1795
-      Assign @1803..1824
-        target Name `v` @1803..1804
-        value Call @1807..1824
-          callee Name `Vec` @1807..1810
-          arg `x`= @1811..1816
-            Float 2.0 @1813..1816
-          arg `y`= @1818..1823
-            Float 3.0 @1820..1823
-      ExprStmt @1829..1846
-        Call @1829..1846
-          callee Name `print` @1829..1834
-          arg positional @1835..1842
-            Binary * @1835..1842
-              op Op @1837..1838
-              lhs Name `v` @1835..1836
-              rhs Float 2.0 @1839..1842
-          arg positional @1844..1845
-            Name `v` @1844..1845
+  StructDecl `Circle` @492..522
+    field `r` @512..520
+      type Named `float` @515..520
+  ImplDecl `Shape` for `Circle` @524..683
+    fn FnDecl `area` @552..623
+      param `self` (self) @560..564
+      ret Named `float` @569..574
+      body Block @575..623
+        Return @585..617
+          Binary * @592..617
+            op Op @609..610
+            lhs Binary * @592..608
+              op Op @600..601
+              lhs Float 3.14159 @592..599
+              rhs Attribute `r` @602..608
+                base Name `self` @602..606
+            rhs Attribute `r` @611..617
+              base Name `self` @611..615
+    fn FnDecl `name` @629..681
+      param `self` (self) @637..641
+      ret Named `str` @646..649
+      body Block @650..681
+        Return @660..675
+          Str "circle" @667..675
+  StructDecl `Square` @685..718
+    field `side` @705..716
+      type Named `float` @711..716
+  ImplDecl `Shape` for `Square` @720..960
+    fn FnDecl `area` @748..815
+      param `self` (self) @756..760
+      ret Named `float` @765..770
+      body Block @771..815
+        Return @781..809
+          Binary * @788..809
+            op Op @798..799
+            lhs Attribute `side` @788..797
+              base Name `self` @788..792
+            rhs Attribute `side` @800..809
+              base Name `self` @800..804
+    fn FnDecl `name` @821..873
+      param `self` (self) @829..833
+      ret Named `str` @838..841
+      body Block @842..873
+        Return @852..867
+          Str "square" @859..867
+    fn FnDecl `describe` @879..958
+      param `self` (self) @891..895
+      ret Named `str` @900..903
+      body Block @904..958
+        Return @914..952
+          FString @921..952
+            literal "square of area " @923..938
+            hole Hole @938..951
+              Call @939..950
+                callee Attribute `area` @939..948
+                  base Name `self` @939..943
+  FnDecl `total_area` @1021..1144
+    generic `T` @1035..1043
+      bound `Shape` @1038..1043
+    param `xs` @1045..1056
+      type Named `list` @1049..1056
+        arg Named `T` @1054..1055
+    ret Named `float` @1061..1066
+    body Block @1067..1144
+      Assign @1073..1080
+        target Name `s` @1073..1074
+        value Float 0.0 @1077..1080
+      For `x` @1085..1129
+        iter Name `xs` @1094..1096
+        body Block @1097..1129
+          Assign @1107..1123
+            target Name `s` @1107..1108
+            value Binary + @1111..1123
+              op Op @1113..1114
+              lhs Name `s` @1111..1112
+              rhs Call @1115..1123
+                callee Attribute `area` @1115..1121
+                  base Name `x` @1115..1116
+      Return @1134..1142
+        Name `s` @1141..1142
+  StructDecl `Point` @1195..1262
+    derive `Eq` @1203..1205
+    derive `Ord` @1207..1210
+    derive `Hash` @1212..1216
+    derive `Repr` @1218..1222
+    field `x` @1243..1249
+      type Named `int` @1246..1249
+    field `y` @1254..1260
+      type Named `int` @1257..1260
+  StructDecl `Vec` @1264..1318
+    derive `Repr` @1272..1276
+    field `x` @1295..1303
+      type Named `float` @1298..1303
+    field `y` @1308..1316
+      type Named `float` @1311..1316
+  ImplDecl `Vec` @1320..1533
+    fn FnDecl `__add__` @1335..1437
+      param `self` (self) @1346..1350
+      param `other` @1352..1362
+        type Named `Vec` @1359..1362
+      ret Named `Vec` @1367..1370
+      body Block @1371..1437
+        Return @1381..1431
+          Call @1388..1431
+            callee Name `Vec` @1388..1391
+            arg `x`= @1392..1410
+              Binary + @1394..1410
+                op Op @1401..1402
+                lhs Attribute `x` @1394..1400
+                  base Name `self` @1394..1398
+                rhs Attribute `x` @1403..1410
+                  base Name `other` @1403..1408
+            arg `y`= @1412..1430
+              Binary + @1414..1430
+                op Op @1421..1422
+                lhs Attribute `y` @1414..1420
+                  base Name `self` @1414..1418
+                rhs Attribute `y` @1423..1430
+                  base Name `other` @1423..1428
+    fn FnDecl `__mul__` @1443..1531
+      param `self` (self) @1454..1458
+      param `k` @1460..1468
+        type Named `float` @1463..1468
+      ret Named `Vec` @1473..1476
+      body Block @1477..1531
+        Return @1487..1525
+          Call @1494..1525
+            callee Name `Vec` @1494..1497
+            arg `x`= @1498..1510
+              Binary * @1500..1510
+                op Op @1507..1508
+                lhs Attribute `x` @1500..1506
+                  base Name `self` @1500..1504
+                rhs Name `k` @1509..1510
+            arg `y`= @1512..1524
+              Binary * @1514..1524
+                op Op @1521..1522
+                lhs Attribute `y` @1514..1520
+                  base Name `self` @1514..1518
+                rhs Name `k` @1523..1524
+  FnDecl `main` @1535..1916
+    body Block @1545..1916
+      ExprStmt @1551..1600
+        Call @1551..1600
+          callee Name `print` @1551..1556
+          arg positional @1557..1599
+            Call @1557..1599
+              callee Name `total_area` @1557..1567
+              arg positional @1568..1598
+                List @1568..1598
+                  Call @1569..1582
+                    callee Name `Circle` @1569..1575
+                    arg `r`= @1576..1581
+                      Float 1.0 @1578..1581
+                  Call @1584..1597
+                    callee Name `Circle` @1584..1590
+                    arg `r`= @1591..1596
+                      Float 2.0 @1593..1596
+      ExprStmt @1605..1636
+        Call @1605..1636
+          callee Name `print` @1605..1610
+          arg positional @1611..1635
+            Call @1611..1635
+              callee Attribute `describe` @1611..1633
+                base Call @1611..1624
+                  callee Name `Circle` @1611..1617
+                  arg `r`= @1618..1623
+                    Float 1.0 @1620..1623
+      ExprStmt @1641..1675
+        Call @1641..1675
+          callee Name `print` @1641..1646
+          arg positional @1647..1674
+            Call @1647..1674
+              callee Attribute `describe` @1647..1672
+                base Call @1647..1663
+                  callee Name `Square` @1647..1653
+                  arg `side`= @1654..1662
+                    Float 2.0 @1659..1662
+      Assign @1680..1699
+        target Name `p` @1680..1681
+        value Call @1684..1699
+          callee Name `Point` @1684..1689
+          arg `x`= @1690..1693
+            Int 1 @1692..1693
+          arg `y`= @1695..1698
+            Int 2 @1697..1698
+      ExprStmt @1704..1712
+        Call @1704..1712
+          callee Name `print` @1704..1709
+          arg positional @1710..1711
+            Name `p` @1710..1711
+      ExprStmt @1717..1799
+        Call @1717..1799
+          callee Name `print` @1717..1722
+          arg positional @1723..1743
+            Compare @1723..1743
+              left Name `p` @1723..1724
+              cmp `==` @1725..1727
+                Call @1728..1743
+                  callee Name `Point` @1728..1733
+                  arg `x`= @1734..1737
+                    Int 1 @1736..1737
+                  arg `y`= @1739..1742
+                    Int 2 @1741..1742
+          arg positional @1745..1764
+            Compare @1745..1764
+              left Name `p` @1745..1746
+              cmp `<` @1747..1748
+                Call @1749..1764
+                  callee Name `Point` @1749..1754
+                  arg `x`= @1755..1758
+                    Int 0 @1757..1758
+                  arg `y`= @1760..1763
+                    Int 9 @1762..1763
+          arg positional @1766..1798
+            Compare @1766..1798
+              left Call @1766..1773
+                callee Name `hash` @1766..1770
+                arg positional @1771..1772
+                  Name `p` @1771..1772
+              cmp `==` @1774..1776
+                Call @1777..1798
+                  callee Name `hash` @1777..1781
+                  arg positional @1782..1797
+                    Call @1782..1797
+                      callee Name `Point` @1782..1787
+                      arg `x`= @1788..1791
+                        Int 1 @1790..1791
+                      arg `y`= @1793..1796
+                        Int 2 @1795..1796
+      ExprStmt @1804..1831
+        Call @1804..1831
+          callee Name `print` @1804..1809
+          arg positional @1810..1830
+            List @1810..1830
+              Call @1811..1826
+                callee Name `Point` @1811..1816
+                arg `x`= @1817..1820
+                  Int 3 @1819..1820
+                arg `y`= @1822..1825
+                  Int 0 @1824..1825
+              Name `p` @1828..1829
+      ExprStmt @1836..1866
+        Call @1836..1866
+          callee Name `print` @1836..1841
+          arg positional @1842..1865
+            Call @1842..1865
+              callee Name `max` @1842..1845
+              arg positional @1846..1847
+                Name `p` @1846..1847
+              arg positional @1849..1864
+                Call @1849..1864
+                  callee Name `Point` @1849..1854
+                  arg `x`= @1855..1858
+                    Int 3 @1857..1858
+                  arg `y`= @1860..1863
+                    Int 0 @1862..1863
+      Assign @1871..1892
+        target Name `v` @1871..1872
+        value Call @1875..1892
+          callee Name `Vec` @1875..1878
+          arg `x`= @1879..1884
+            Float 2.0 @1881..1884
+          arg `y`= @1886..1891
+            Float 3.0 @1888..1891
+      ExprStmt @1897..1914
+        Call @1897..1914
+          callee Name `print` @1897..1902
+          arg positional @1903..1910
+            Binary * @1903..1910
+              op Op @1905..1906
+              lhs Name `v` @1903..1904
+              rhs Float 2.0 @1907..1910
+          arg positional @1912..1913
+            Name `v` @1912..1913

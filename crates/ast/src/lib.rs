@@ -25,8 +25,8 @@ mod ops;
 
 pub use dump::{dump, dump_expr, dump_stmt, dump_type};
 pub use nodes::{
-    Arg, Block, ClassDecl, CompClause, CompareTail, ConstDecl, ElifBranch, Expr, ExprKind,
-    FStringPart, Field, FnDecl, GenericParam, Ident, Item, Module, Param, Stmt, StmtKind,
-    TraitDecl, TraitMethod, TypeExpr, TypeExprKind,
+    Arg, AssocCall, Block, CompClause, CompareTail, ConstDecl, ElifBranch, Expr, ExprKind,
+    FStringPart, Field, FnDecl, GenericParam, Ident, ImplDecl, Item, Module, Param, Stmt, StmtKind,
+    StructDecl, TraitDecl, TraitMethod, TypeExpr, TypeExprKind,
 };
 pub use ops::{BinOp, BoolOp, CmpOp, UnaryOp};

@@ -18,7 +18,7 @@ use typhoon_diag::Span;
 
 use std::collections::HashMap;
 
-use crate::types::{ClassId, TypeId};
+use crate::types::{StructId, TypeId};
 
 /// Index of a function in [`Program::functions`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -80,17 +80,17 @@ impl Program {
 #[derive(Debug, Clone, Default)]
 pub struct Protocols {
     /// `__eq__` per class.
-    pub eq: HashMap<ClassId, FuncId>,
+    pub eq: HashMap<StructId, FuncId>,
     /// `__repr__` per class.
-    pub repr: HashMap<ClassId, FuncId>,
+    pub repr: HashMap<StructId, FuncId>,
     /// `__hash__` per class used as a dict key or a set element.
-    pub hash: HashMap<ClassId, FuncId>,
+    pub hash: HashMap<StructId, FuncId>,
     /// The probe function per key class, a synthesized
     /// `(table: set<C>, key: C, hash: int) -> int` that walks the candidates
     /// of [`ExprKind::TableProbe`] and confirms them with `__eq__`. It returns
     /// the index position of the entry holding a key equal to `key`, or -1.
     /// `table` may be any `dict<C, V>` as well: both are the same table.
-    pub key_probe: HashMap<ClassId, FuncId>,
+    pub key_probe: HashMap<StructId, FuncId>,
 }
 
 /// One user function.
@@ -213,7 +213,7 @@ pub enum Stmt {
         /// The receiver.
         obj: Expr,
         /// Its class.
-        class: ClassId,
+        class: StructId,
         /// Index of the field in the class's declaration order.
         field: u32,
         /// The stored value.
@@ -619,7 +619,7 @@ pub enum ExprKind {
     /// `C(field=…)`: the generated keyword constructor (DESIGN §3.8).
     New {
         /// The class.
-        class: ClassId,
+        class: StructId,
         /// One initializer per field, in declaration order, defaults filled in.
         fields: Vec<Expr>,
         /// Indices into `fields` in source evaluation order: the constructor
@@ -632,7 +632,7 @@ pub enum ExprKind {
         /// The receiver.
         obj: Box<Expr>,
         /// Its class.
-        class: ClassId,
+        class: StructId,
         /// Index of the field in the class's declaration order.
         field: u32,
     },

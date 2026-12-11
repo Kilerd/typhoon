@@ -1,9 +1,9 @@
-# A `while` body that assigns a narrowed class reference may have stored
+# A `while` body that assigns a narrowed struct reference may have stored
 # `None` in it, so the narrowing is gone after the loop (DESIGN 3.8).
 # milestone: M3
 # error: `Point | None` may be `None` here
 
-class Point {
+struct Point {
     x: int
 }
 

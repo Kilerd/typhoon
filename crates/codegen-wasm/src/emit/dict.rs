@@ -17,7 +17,7 @@
 //! native backend.
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{ClassId, Type, TypeId};
+use typhoon_sema::types::{StructId, Type, TypeId};
 use wasm_encoder::{BlockType, Instruction, MemArg, ValType};
 
 use super::Emitter;
@@ -35,9 +35,9 @@ impl<'p> Emitter<'p> {
 
     /// The class of a class key, whose operations go through its `__hash__`
     /// and probe function.
-    fn class_key(&self, ty: TypeId) -> Option<ClassId> {
+    fn class_key(&self, ty: TypeId) -> Option<StructId> {
         match self.types.get(ty) {
-            Type::Class(class) => Some(class),
+            Type::Struct(class) => Some(class),
             _ => None,
         }
     }
@@ -46,7 +46,7 @@ impl<'p> Emitter<'p> {
     fn push_key_word(&mut self, ty: TypeId, value: &[u32]) {
         match self.types.get(ty) {
             Type::Int => self.ins(Instruction::LocalGet(value[0])),
-            Type::Bool | Type::Str | Type::Class(_) => {
+            Type::Bool | Type::Str | Type::Struct(_) => {
                 self.ins(Instruction::LocalGet(value[0]));
                 self.ins(Instruction::I64ExtendI32U);
             }
@@ -87,7 +87,7 @@ impl<'p> Emitter<'p> {
     fn class_table_call(
         &mut self,
         rt: Rt,
-        class: ClassId,
+        class: StructId,
         table: u32,
         key_ty: TypeId,
         key: &[u32],
@@ -115,7 +115,7 @@ impl<'p> Emitter<'p> {
 
     /// `(hash, position)` locals of a class key: its `__hash__`, then the
     /// probe function, whose position is -1 when the key is absent.
-    fn class_probe(&mut self, class: ClassId, table: u32, key: &[u32]) -> (u32, u32) {
+    fn class_probe(&mut self, class: StructId, table: u32, key: &[u32]) -> (u32, u32) {
         let protocols = &self.program.protocols;
         let (Some(hash_fn), Some(probe_fn)) = (
             protocols.hash.get(&class).copied(),
@@ -138,7 +138,7 @@ impl<'p> Emitter<'p> {
 
     /// Panics with `key not found: <repr>` when `slot` is 0: the key's
     /// `__repr__`, or `<Name object>` for a class without one.
-    fn missing_class_key(&mut self, slot: u32, class: ClassId, key: &[u32]) {
+    fn missing_class_key(&mut self, slot: u32, class: StructId, key: &[u32]) {
         self.ins(Instruction::LocalGet(slot));
         self.ins(Instruction::I32Eqz);
         self.open_if(BlockType::Empty);

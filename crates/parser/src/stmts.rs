@@ -137,8 +137,17 @@ impl Parser<'_> {
                 None
             }
             TokenKind::Fn => self.reject_nested_decl("functions", "a `fn`", "function"),
-            TokenKind::Class => self.reject_nested_decl("classes", "a `class`", "class"),
+            TokenKind::Struct => self.reject_nested_decl("structs", "a `struct`", "struct"),
+            TokenKind::Impl => {
+                self.reject_nested_decl("impl blocks", "an `impl` block", "`impl` block")
+            }
             TokenKind::Trait => self.reject_nested_decl("traits", "a `trait`", "trait"),
+            TokenKind::At => self.reject_nested_attribute(),
+            TokenKind::Ident(name)
+                if name == "class" && matches!(self.kind_at(1), TokenKind::Ident(_)) =>
+            {
+                self.reject_retired_class()
+            }
             TokenKind::Import
             | TokenKind::From
             | TokenKind::Try
@@ -158,8 +167,29 @@ impl Parser<'_> {
         }
     }
 
-    /// Reports a disallowed nested declaration (`fn`, `class`, or `trait`)
-    /// inside a function body and recovers past its block.
+    /// Reports `class Name` inside a function body and recovers past its
+    /// block.
+    fn reject_retired_class(&mut self) -> Option<Stmt> {
+        self.report_retired_class();
+        self.recover_from_stray_header();
+        None
+    }
+
+    /// Reports an `@derive(...)` line inside a function body and recovers
+    /// past the struct it would apply to.
+    fn reject_nested_attribute(&mut self) -> Option<Stmt> {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("attributes are only allowed on top-level structs")
+                .with_label(span, "an attribute inside a function")
+                .with_help("write `@derive(...)` on the line above a top-level `struct`"),
+        );
+        self.recover_from_stray_header();
+        None
+    }
+
+    /// Reports a disallowed nested declaration (`fn`, `struct`, `impl` or
+    /// `trait`) inside a function body and recovers past its block.
     fn reject_nested_decl(&mut self, plural: &str, subject: &str, singular: &str) -> Option<Stmt> {
         let span = self.span();
         self.report(

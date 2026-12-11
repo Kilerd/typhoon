@@ -3,7 +3,7 @@
 # milestone: M2
 # error: mismatched types: expected `float`, found `int`
 
-class Point {
+struct Point {
     x: float
     y: float
 }

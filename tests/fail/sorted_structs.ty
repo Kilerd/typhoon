@@ -1,0 +1,15 @@
+# `sorted` orders a struct only through `__lt__` and `__eq__` (derive or
+# implement `Eq` and `Ord`, DESIGN 3.11); a struct without them has no order.
+# milestone: M3
+# error: `sorted` cannot order `Point` values
+# error: derive `Eq` and `Ord`
+
+@derive(Eq, Hash)
+struct Point {
+    x: int
+}
+
+fn main() {
+    ps = [Point(x=1)]
+    print(len(sorted(ps)))
+}

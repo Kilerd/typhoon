@@ -1,4 +1,4 @@
-# Control flow: if/elif/else, while, for over range, break and continue.
+# Control flow: if/else if/else, while, for over range, break and continue.
 # milestone: M1
 # expect: negative
 # expect: zero

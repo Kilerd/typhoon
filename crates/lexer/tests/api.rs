@@ -23,7 +23,7 @@ fn tokenize_is_tokenize_fragment_with_a_zero_offset() {
 
 #[test]
 fn every_stream_ends_with_exactly_one_eof() {
-    for src in ["", "\n", "x", SAMPLE, "if a {\n    b\n}", "@", "\"oops"] {
+    for src in ["", "\n", "x", SAMPLE, "if a {\n    b\n}", "$", "\"oops"] {
         let (tokens, _) = lex(src);
         assert_eq!(
             tokens.last().map(|t| t.kind.clone()),
@@ -88,7 +88,7 @@ fn fragment_shifts_token_spans() {
 
 #[test]
 fn fragment_shifts_diagnostic_spans() {
-    let src = "a @ 1";
+    let src = "a $ 1";
     let base = 40;
     let mut plain = Diagnostics::new();
     let mut shifted = Diagnostics::new();

@@ -1,7 +1,9 @@
 //! Shared helpers for the parser tests.
 #![allow(dead_code)]
 
-use typhoon_ast::{CompClause, Expr, ExprKind, FStringPart, Module, TypeExpr, TypeExprKind};
+use typhoon_ast::{
+    AssocCall, CompClause, Expr, ExprKind, FStringPart, Module, TypeExpr, TypeExprKind,
+};
 use typhoon_diag::{Diagnostics, FileId, SourceMap, render_all};
 
 pub const FILE: FileId = FileId(0);
@@ -136,6 +138,24 @@ pub fn sexpr(e: &Expr) -> String {
                 let list: Vec<String> = type_args.iter().map(stype).collect();
                 out.push_str(&format!("<{}>", list.join(",")));
             }
+            for arg in args {
+                match &arg.name {
+                    Some(name) => out.push_str(&format!(" {}={}", name.name, sexpr(&arg.value))),
+                    None => out.push_str(&format!(" {}", sexpr(&arg.value))),
+                }
+            }
+            out.push(')');
+            out
+        }
+        ExprKind::AssocCall(call) => {
+            let AssocCall {
+                target,
+                type_args,
+                method,
+                args,
+            } = &**call;
+            let list: Vec<String> = type_args.iter().map(stype).collect();
+            let mut out = format!("(assoc {}<{}>.{}", target.name, list.join(","), method.name);
             for arg in args {
                 match &arg.name {
                     Some(name) => out.push_str(&format!(" {}={}", name.name, sexpr(&arg.value))),

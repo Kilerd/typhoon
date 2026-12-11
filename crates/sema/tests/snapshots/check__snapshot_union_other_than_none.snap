@@ -1,6 +1,6 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"fn main():\\n    n: int | str = 1\\n    print(n)\\n\")"
+expression: "err(\"fn main() {\\n    n: int | str = 1\\n    print(n)\\n}\\n\")"
 ---
 error: the union `int | str` is not supported
  --> main.ty:2:8
@@ -9,4 +9,4 @@ error: the union `int | str` is not supported
   |        ^^^^^^^^^ only `T | None` may be written as a union
   |
   = note: typhoon's only union is `T | None`, see DESIGN.md section 3.10
-  = help: use `T | None` for a value that may be absent, or a class to hold the alternatives
+  = help: use `T | None` for a value that may be absent, or a struct to hold the alternatives

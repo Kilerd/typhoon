@@ -1,5 +1,5 @@
 # An f-string hole and `str(x)` accept containers (DESIGN 3.7, 3.11): the
-# text is exactly what `print` writes, `str` elements quoted, classes through
+# text is exactly what `print` writes, `str` elements quoted, structs through
 # their `__repr__`, an empty set as `set()`.
 # milestone: M3
 # expect: xs=[1, 2, 3] names=["a", "b"] empty=[]
@@ -10,9 +10,12 @@
 # expect: [1, 2] {"k": [True]} (1,) set() 11
 # expect: [1, 2]!
 
-class P(Eq, Hash) {
+@derive(Eq, Hash)
+struct P {
     n: int
+}
 
+impl P {
     fn __repr__(self) -> str {
         return f"P({self.n})"
     }

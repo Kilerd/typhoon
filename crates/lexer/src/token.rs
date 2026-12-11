@@ -70,8 +70,10 @@ pub enum TokenKind {
     // ---- keywords ----
     /// `fn`
     Fn,
-    /// `class`
-    Class,
+    /// `struct` (RFC-0001)
+    Struct,
+    /// `impl` (RFC-0001)
+    Impl,
     /// `trait` (M3, DESIGN 3.11)
     Trait,
     /// `if`
@@ -208,6 +210,8 @@ pub enum TokenKind {
     SlashEq,
     /// `;` (only lexed so the parser can explain that it is not used)
     Semi,
+    /// `@`, which introduces an attribute such as `@derive(Eq)` (RFC-0001)
+    At,
 
     // ---- layout ----
     /// End of a logical line.
@@ -221,7 +225,8 @@ impl TokenKind {
     pub fn keyword(text: &str) -> Option<TokenKind> {
         let kind = match text {
             "fn" => TokenKind::Fn,
-            "class" => TokenKind::Class,
+            "struct" => TokenKind::Struct,
+            "impl" => TokenKind::Impl,
             "trait" => TokenKind::Trait,
             "if" => TokenKind::If,
             "elif" => TokenKind::Elif,
@@ -260,7 +265,8 @@ impl TokenKind {
     pub fn fixed_text(&self) -> Option<&'static str> {
         let text = match self {
             TokenKind::Fn => "fn",
-            TokenKind::Class => "class",
+            TokenKind::Struct => "struct",
+            TokenKind::Impl => "impl",
             TokenKind::Trait => "trait",
             TokenKind::If => "if",
             TokenKind::Elif => "elif",
@@ -323,6 +329,7 @@ impl TokenKind {
             TokenKind::StarEq => "*=",
             TokenKind::SlashEq => "/=",
             TokenKind::Semi => ";",
+            TokenKind::At => "@",
             _ => return Option::None,
         };
         Some(text)
@@ -333,7 +340,8 @@ impl TokenKind {
         matches!(
             self,
             TokenKind::Fn
-                | TokenKind::Class
+                | TokenKind::Struct
+                | TokenKind::Impl
                 | TokenKind::Trait
                 | TokenKind::If
                 | TokenKind::Elif
@@ -404,9 +412,9 @@ mod tests {
     #[test]
     fn keywords_round_trip() {
         for text in [
-            "fn", "class", "trait", "if", "elif", "else", "while", "for", "in", "not", "and", "or",
-            "return", "break", "continue", "pass", "True", "False", "None", "is", "import", "from",
-            "try", "except", "finally", "raise", "match", "case", "as",
+            "fn", "struct", "impl", "trait", "if", "elif", "else", "while", "for", "in", "not",
+            "and", "or", "return", "break", "continue", "pass", "True", "False", "None", "is",
+            "import", "from", "try", "except", "finally", "raise", "match", "case", "as",
         ] {
             let kind =
                 TokenKind::keyword(text).unwrap_or_else(|| panic!("`{text}` is not a keyword"));
@@ -417,7 +425,11 @@ mod tests {
 
     #[test]
     fn non_keywords() {
-        for text in ["def", "self", "print", "iff", "Fn", "lambda", "int", "list"] {
+        // `class` and `def` are not keywords: the parser explains them when
+        // they start a declaration, and they stay usable as plain names.
+        for text in [
+            "def", "class", "self", "print", "iff", "Fn", "lambda", "int", "list",
+        ] {
             assert_eq!(
                 TokenKind::keyword(text),
                 None,

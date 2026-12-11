@@ -1,7 +1,7 @@
 // Runs one compiled Typhoon program, off the main thread.
 //
 // A Typhoon program is an ordinary wasm module with an ordinary `loop` in it:
-// `while True: pass` would freeze the tab if it ran on the UI thread, and no
+// `while True {}` would freeze the tab if it ran on the UI thread, and no
 // amount of care on our side can interrupt it. So every run happens here, in a
 // worker the page can `terminate()` — that is the only reliable way to stop
 // running wasm.

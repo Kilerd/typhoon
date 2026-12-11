@@ -1,0 +1,31 @@
+# A trait is either derived or implemented by hand, never both: `@derive(Eq)`
+# conflicts with `impl Eq for S` and with an inherent `__eq__` (DESIGN 3.11).
+# milestone: M3
+# error: `Eq` is both derived and implemented for `A`
+# error: `__eq__` conflicts with `@derive(Eq)` on `B`
+
+@derive(Eq)
+struct A {
+    x: int
+}
+
+impl Eq for A {
+    fn __eq__(self, other: A) -> bool {
+        return True
+    }
+}
+
+@derive(Eq)
+struct B {
+    x: int
+}
+
+impl B {
+    fn __eq__(self, other: B) -> bool {
+        return True
+    }
+}
+
+fn main() {
+    print(A(x=1).x, B(x=1).x)
+}

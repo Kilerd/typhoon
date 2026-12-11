@@ -1,0 +1,38 @@
+# An `impl` targets a struct of this module, and a struct implements a trait
+# at most once (DESIGN 3.11).
+# milestone: M3
+# error: cannot find struct `Missing` in this scope
+# error: cannot implement anything for the builtin type `int`
+# error: `Eq` is implemented twice for `P`
+
+trait Shape {
+    fn area(self) -> float
+}
+
+struct P {
+    x: int
+}
+
+impl Missing {}
+
+impl Shape for int {
+    fn area(self) -> float {
+        return 1.0
+    }
+}
+
+impl Eq for P {
+    fn __eq__(self, other: P) -> bool {
+        return self.x == other.x
+    }
+}
+
+impl Eq for P {
+    fn __eq__(self, other: P) -> bool {
+        return True
+    }
+}
+
+fn main() {
+    print(P(x=1).x)
+}

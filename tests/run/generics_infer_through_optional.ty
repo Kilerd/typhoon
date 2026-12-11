@@ -8,7 +8,7 @@
 # expect: 0
 # expect: [1] 1
 
-class Box<T> {
+struct Box<T> {
     items: list<T>
 }
 

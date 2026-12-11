@@ -1,13 +1,15 @@
-# A call site must pass type arguments that declare the bounds; having a
-# `__lt__` is not enough, traits are nominal (DESIGN 3.11).
+# A call site must pass type arguments that implement the bounds; a `__lt__`
+# in an inherent `impl` is not enough, traits are nominal (DESIGN 3.11).
 # milestone: M3
 # error: the type `Point` does not implement the trait `Ord`
 # error: required by the bound `T: Ord` of `largest`
-# error: `class Point(Eq, Ord):`
+# error: `@derive(Eq, Ord)` or `impl Ord for Point { ... }`
 
-class Point {
+struct Point {
     x: int
+}
 
+impl Point {
     fn __lt__(self, other: Point) -> bool {
         return self.x < other.x
     }

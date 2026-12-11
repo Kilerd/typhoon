@@ -1,13 +1,16 @@
-# The first parameter of a method is the unannotated receiver `self`
-# (DESIGN 3.8).
-# milestone: M2
-# error: the method `bump` must take `self` as its first parameter
+# An operator method is called on an instance, so its first parameter is the
+# unannotated receiver `self`; without it, it would be an associated function
+# (DESIGN 3.8, 3.11).
+# milestone: M3
+# error: the method `__neg__` must take `self` as its first parameter
 
-class Counter {
+struct Counter {
     n: int
+}
 
-    fn bump(this: int) -> int {
-        return this
+impl Counter {
+    fn __neg__(c: Counter) -> Counter {
+        return Counter(n=0 - c.n)
     }
 }
 

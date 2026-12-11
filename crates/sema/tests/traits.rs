@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use typhoon_diag::{Diagnostics, SourceMap, render_all};
 use typhoon_sema::hir::{ExprKind, FuncId, Program, Stmt};
-use typhoon_sema::types::{ClassId, Type};
+use typhoon_sema::types::{StructId, Type};
 use typhoon_sema::{check_module, dump_program};
 
 /// Type-checks `src`, returning the program or the rendered diagnostics.
@@ -50,7 +50,8 @@ fn errors(rendered: &str) -> usize {
     rendered.matches("error: ").count()
 }
 
-const POINT: &str = "class Point(Eq, Ord, Hash, Repr) {
+const POINT: &str = "@derive(Eq, Ord, Hash, Repr)
+struct Point {
     x: int
     y: int
 }
@@ -81,9 +82,11 @@ fn the_definition_check_leaves_nothing_behind() {
     }
 }
 
-class Box<T: Shape> {
+struct Box<T: Shape> {
     item: T
+}
 
+impl<T: Shape> Box<T> {
     fn area(self) -> float {
         return self.item.area()
     }
@@ -228,9 +231,11 @@ fn main() {
 
 #[test]
 fn self_names_the_class() {
-    let program = ok("class Counter {
+    let program = ok("struct Counter {
     n: int
+}
 
+impl Counter {
     fn same(self, other: Self) -> bool {
         return self.n == other.n
     }
@@ -246,7 +251,7 @@ fn main() {
         .find(|f| f.name == "Counter.same")
         .expect("the method");
     let other = same.locals[same.params[1].index()].ty;
-    assert!(matches!(program.types.get(other), Type::Class(_)));
+    assert!(matches!(program.types.get(other), Type::Struct(_)));
 }
 
 #[test]
@@ -260,7 +265,7 @@ fn class_keys_register_their_hash_and_probe() {
         .iter()
         .position(|c| c.name == "Point")
         .expect("Point is declared");
-    let of_point = |table: &HashMap<ClassId, FuncId>| {
+    let of_point = |table: &HashMap<StructId, FuncId>| {
         table
             .iter()
             .find(|(class, _)| class.index() == point)

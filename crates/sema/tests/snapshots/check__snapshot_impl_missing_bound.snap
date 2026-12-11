@@ -1,0 +1,14 @@
+---
+source: crates/sema/tests/check.rs
+expression: "err(\"struct Bag<T: Hash> {\\n    items: list<T>\\n}\\n\\nimpl<T> Bag<T> {\\n    fn size(self) -> int {\\n        return len(self.items)\\n    }\\n}\\n\\nfn main() {}\\n\")"
+---
+error: the `impl` is missing the bound `T: Hash` that `Bag` declares
+ --> main.ty:5:6
+  |
+1 | struct Bag<T: Hash> {
+  |            ------- `Bag` declares `T: Hash` here
+...
+5 | impl<T> Bag<T> {
+  |      ^ add `Hash` to the bounds of `T`
+  |
+  = note: an `impl` repeats the bounds of its struct's type parameters

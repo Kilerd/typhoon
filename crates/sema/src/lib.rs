@@ -25,25 +25,29 @@
 //! * a local's type is fixed by its first assignment and never changes;
 //! * there are no implicit conversions and no truthiness (DESIGN §3.6, §4.3);
 //! * a function with a return type returns on every path;
-//! * a class constructor is called with keyword arguments only, naming every
+//! * a struct constructor is called with keyword arguments only, naming every
 //!   field that has no default exactly once (DESIGN §3.8);
 //! * a `T | None` is narrowed by `is None` before it is used as a `T`, and
 //!   `T | None` is the only union;
-//! * generic functions and classes are monomorphized: every instance is
+//! * a struct's `impl` blocks give it methods and associated functions, and
+//!   every member of a struct has its own name (RFC-0001);
+//! * generic functions and structs are monomorphized: every instance is
 //!   checked with its type arguments substituted, and lowered to ordinary
-//!   functions and classes (DESIGN §3.9, §4.5);
-//! * a class implements every trait it declares, with the trait's signatures;
-//!   a generic item with a trait bound is checked once at its definition, and
-//!   its type arguments implement the bounds; an operator on a class instance
-//!   calls its dunder method (DESIGN §3.11);
+//!   functions and structs (DESIGN §3.9, §4.5);
+//! * a struct implements every trait it derives or has an `impl` block for,
+//!   with the trait's signatures; a generic item with a trait bound is
+//!   checked once at its definition, and its type arguments implement the
+//!   bounds; an operator on a struct instance calls its dunder method
+//!   (DESIGN §3.11);
 //! * a dict key or a set element is hashable (`int`, `bool`, `str`, a flat
-//!   tuple of those, or a class implementing `Hash`), and `{}` / `set()` get
+//!   tuple of those, or a struct implementing `Hash`), and `{}` / `set()` get
 //!   their types from the context, like `[]` (DESIGN §3.10, §3.11, §4.1);
 //! * features that parse but belong to a later milestone are rejected with
 //!   one diagnostic each.
 
 #![warn(missing_docs)]
 
+mod assoc;
 mod chain;
 mod check;
 mod collections;
@@ -56,14 +60,16 @@ mod generics;
 pub mod hir;
 mod optional;
 mod protocols;
+mod structs;
 mod traits;
 pub mod types;
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 
-use crate::check::{Checker, ClassEntry, ConstEntry, ConstValue, FnSig, ParamSig};
-use crate::types::{ClassId, FieldInfo, Type, TypeId};
+use crate::check::{Checker, ConstEntry, ConstValue, FnSig, ParamSig, StructEntry};
+use crate::structs::StructDef;
+use crate::types::{FieldInfo, StructId, Type, TypeId};
 
 pub use dump::dump_program;
 
@@ -83,16 +89,16 @@ pub fn check_module(
     // Diagnostics about the module as a whole point at the start of the file.
     let whole_file = Span::new(file, 0, 0);
 
-    // Default methods of user traits become methods of the classes that
-    // declare the trait without overriding them (DESIGN §3.11).
-    let expanded = traits::expand_trait_defaults(module);
-    let module = expanded.as_ref().unwrap_or(module);
+    // Trait names first, so that `impl Trait for S` and `@derive(...)`
+    // resolve; then every struct gathers its `impl` blocks (RFC-0001).
+    checker.register_traits(module);
+    let structs = checker.lower_structs(module);
 
-    let fn_decls = checker.collect_items(module);
-    // Trait conformance of every class, and the derived `Eq` / `Ord` /
+    let fn_decls = checker.collect_items(module, &structs);
+    // Trait conformance of every struct, and the derived `Eq` / `Ord` /
     // `Hash` / `Repr` methods; then the definition-time check of every trait
     // default and every generic item with a bound (DESIGN §3.11).
-    checker.check_conformance(module);
+    checker.check_conformance(&structs);
     checker.check_definitions();
     let mut functions = Vec::with_capacity(fn_decls.len());
     for (id, decl) in fn_decls.iter().enumerate() {
@@ -101,7 +107,7 @@ pub fn check_module(
     // The instances of generic functions and methods requested so far, and
     // the ones those request in turn (DESIGN §4.5).
     checker.check_instances(&mut functions);
-    // Every class used as a dict key or a set element gets the probe
+    // Every struct used as a dict key or a set element gets the probe
     // function codegen calls (DESIGN §3.11); building it may instantiate a
     // derived `__hash__` / `__eq__` / `__repr__` in turn.
     checker.register_class_keys(whole_file);
@@ -123,23 +129,22 @@ pub fn check_module(
 }
 
 impl<'a> Checker<'a> {
-    /// First pass: collect classes, constants and function signatures, so that
-    /// every declaration may refer to every other one in any order.
+    /// First pass: collect structs, constants and function signatures, so
+    /// that every declaration may refer to every other one in any order.
     ///
-    /// The order matters: class *names* come first so that fields and
-    /// signatures may mention classes declared later (and the class itself,
+    /// The order matters: struct *names* come first so that fields and
+    /// signatures may mention structs declared later (and the struct itself,
     /// which is what makes `Node | None` trees possible); constants next,
     /// because a field default may use one; then field types; then the
-    /// signatures of free functions and methods, in the order their bodies are
-    /// checked.
-    fn collect_items<'m>(&mut self, module: &'m ast::Module) -> Vec<&'m ast::FnDecl> {
-        // Trait names come first, because the bounds of a generic class are
-        // validated when its name is registered.
-        self.register_traits(module);
-        for item in &module.items {
-            if let ast::Item::Class(decl) = item {
-                self.collect_class_name(decl);
-            }
+    /// signatures of free functions, then of the methods and associated
+    /// functions of every struct, in the order their bodies are checked.
+    fn collect_items<'m>(
+        &mut self,
+        module: &'m ast::Module,
+        structs: &'m [StructDef],
+    ) -> Vec<&'m ast::FnDecl> {
+        for def in structs {
+            self.collect_struct_name(def);
         }
         for item in &module.items {
             if let ast::Item::Const(decl) = item {
@@ -147,19 +152,18 @@ impl<'a> Checker<'a> {
             }
         }
         self.validate_traits();
-        for item in &module.items {
-            if let ast::Item::Class(decl) = item {
-                self.collect_class_traits(decl);
-            }
+        for def in structs {
+            self.collect_struct_traits(def);
         }
         self.validate_generic_classes();
-        for item in &module.items {
-            if let ast::Item::Class(decl) = item {
-                self.collect_class_fields(decl);
-            }
+        for def in structs {
+            self.collect_struct_fields(&def.decl);
         }
 
+        // `structs` holds the struct items in module order, so the functions
+        // of each struct are numbered where the struct is declared.
         let mut decls: Vec<&'m ast::FnDecl> = Vec::new();
+        let mut defs = structs.iter();
         for item in &module.items {
             match item {
                 ast::Item::Fn(decl) if !decl.generics.is_empty() => self.collect_generic_fn(decl),
@@ -168,38 +172,50 @@ impl<'a> Checker<'a> {
                         decls.push(decl);
                     }
                 }
-                ast::Item::Class(decl) => {
-                    let Some(class) = self.classes.get(decl.name.as_str()).map(|c| c.id) else {
-                        continue;
-                    };
-                    for method in &decl.methods {
-                        if self.collect_fn(method, hir::FuncId(decls.len() as u32), Some(class)) {
-                            decls.push(method);
-                        }
+                ast::Item::Struct(_) => {
+                    if let Some(def) = defs.next() {
+                        self.collect_methods(def, &mut decls);
                     }
                 }
-                ast::Item::Const(_) | ast::Item::Trait(_) => {}
+                ast::Item::Impl(_) | ast::Item::Const(_) | ast::Item::Trait(_) => {}
             }
         }
         decls
     }
 
-    /// Registers a class name, before any field type is resolved.
-    fn collect_class_name(&mut self, decl: &ast::ClassDecl) {
-        if !decl.generics.is_empty() {
-            self.collect_generic_class(decl);
+    /// Records the signatures of the methods and associated functions of a
+    /// non-generic struct; a generic one's are instantiated on first use.
+    fn collect_methods<'m>(&mut self, def: &'m StructDef, decls: &mut Vec<&'m ast::FnDecl>) {
+        if !def.decl.generics.is_empty() {
             return;
         }
-        if self.classes.contains_key(decl.name.as_str())
-            || self.duplicate_name(decl.name.as_str(), decl.name.span)
-        {
+        let Some(class) = self.classes.get(def.decl.name.as_str()).map(|c| c.id) else {
+            return;
+        };
+        for method in &def.methods {
+            if self.collect_fn(&method.decl, hir::FuncId(decls.len() as u32), Some(class)) {
+                decls.push(&method.decl);
+            }
+        }
+    }
+
+    /// Registers a struct name, before any field type is resolved.
+    fn collect_struct_name(&mut self, def: &StructDef) {
+        let decl = &def.decl;
+        if !decl.generics.is_empty() {
+            self.collect_generic_class(def);
+            return;
+        }
+        // A repeated struct name is reported too: `duplicate_name` knows the
+        // structs registered so far.
+        if self.duplicate_name(decl.name.as_str(), decl.name.span) {
             self.poisoned.insert(decl.name.name.clone());
             return;
         }
         let (id, ty) = self.types.declare_class(decl.name.as_str());
         self.classes.insert(
             decl.name.name.clone(),
-            ClassEntry {
+            StructEntry {
                 id,
                 ty,
                 name_span: decl.name.span,
@@ -208,8 +224,8 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Resolves the field types and constant defaults of a class (DESIGN §3.8).
-    fn collect_class_fields(&mut self, decl: &ast::ClassDecl) {
+    /// Resolves the field types and constant defaults of a struct (DESIGN §3.8).
+    fn collect_struct_fields(&mut self, decl: &ast::StructDecl) {
         let Some(id) = self.classes.get(decl.name.as_str()).map(|c| c.id) else {
             return;
         };
@@ -294,29 +310,19 @@ impl<'a> Checker<'a> {
     }
 
     /// Records the signature of `decl`, returning whether its body should be
-    /// checked. `class` is `Some` for a method, whose first parameter is the
-    /// untyped `self` receiver (DESIGN §3.8).
-    fn collect_fn(&mut self, decl: &ast::FnDecl, id: hir::FuncId, class: Option<ClassId>) -> bool {
+    /// checked. `class` is `Some` for a function of an `impl` block: a method
+    /// when its first parameter is the untyped `self` receiver (DESIGN §3.8),
+    /// an associated function otherwise (RFC-0001).
+    fn collect_fn(&mut self, decl: &ast::FnDecl, id: hir::FuncId, class: Option<StructId>) -> bool {
         // Generic free functions never get here; a method takes the type
-        // parameters of its class, never its own (DESIGN §3.9).
+        // parameters of its struct, never its own (DESIGN §3.9).
         if !decl.generics.is_empty() {
             self.reject_generic_method(decl);
             return false;
         }
         let (qualified, symbol) = match class {
             Some(class) => {
-                if !decl.is_method() {
-                    let span = decl.params.first().map_or(decl.name.span, |p| p.span);
-                    self.error(
-                        Diagnostic::error(format!(
-                            "the method `{}` must take `self` as its first parameter",
-                            decl.name.as_str()
-                        ))
-                        .with_label(span, "expected `self` here")
-                        .with_note("see DESIGN.md section 3.8"),
-                    );
-                    return false;
-                }
+                // `lower_structs` reported every repeated name already.
                 if self.methods.contains_key(&(class, decl.name.name.clone())) {
                     let class_name = self.types.class(class).name.clone();
                     self.error(
@@ -337,11 +343,7 @@ impl<'a> Checker<'a> {
             }
             None => {
                 if decl.is_method() {
-                    self.error(
-                        Diagnostic::error("`self` is only allowed on a method of a class")
-                            .with_label(decl.params[0].span, "not inside a class")
-                            .with_help("declare this function inside a `class`"),
-                    );
+                    self.self_outside_impl(decl);
                     return false;
                 }
                 if self.duplicate_name(decl.name.as_str(), decl.name.span) {
@@ -352,7 +354,7 @@ impl<'a> Checker<'a> {
             }
         };
 
-        // `Self` names the class inside its methods (DESIGN §3.11).
+        // `Self` names the struct inside its `impl` blocks (DESIGN §3.11).
         let self_ty = class.map(|class| self.types.class_ty(class));
         if let Some(ty) = self_ty {
             self.generics.env.push(("Self".to_string(), ty));
@@ -361,7 +363,7 @@ impl<'a> Checker<'a> {
         let mut seen: Vec<&str> = Vec::new();
         for param in &decl.params {
             let ty = match (&param.ty, param.is_self, class) {
-                // `self` is never annotated; its type is the enclosing class.
+                // `self` is never annotated; its type is the enclosing struct.
                 (None, true, Some(class)) => self.types.class_ty(class),
                 (Some(ty), _, _) => self.resolve_type(ty),
                 // The parser already reported the missing annotation.
@@ -428,11 +430,21 @@ impl<'a> Checker<'a> {
             ret,
             name_span: decl.name.span,
             self_ty,
+            has_receiver: decl.is_method(),
         });
         if class.is_none() {
             self.fn_index.insert(decl.name.name.clone(), id);
         }
         true
+    }
+
+    /// Reports `self` on a function outside an `impl` block.
+    pub(crate) fn self_outside_impl(&mut self, decl: &ast::FnDecl) {
+        self.error(
+            Diagnostic::error("`self` is only allowed on a method of a struct")
+                .with_label(decl.params[0].span, "not inside an `impl` block")
+                .with_help("declare this function in an `impl Name { ... }` block"),
+        );
     }
 
     /// Reports a name that is already taken by a function or a constant.
@@ -572,12 +584,13 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The symbol of the method `method` of the class `class` before escaping:
-/// `ty_method_<class>.<method>`. Its own prefix keeps it apart from every free
-/// function (`ty_user_<name>`), and a `.` — which no identifier contains —
-/// separates the class from the method, so that `A.b__c` and `A__b.c` stay
-/// distinct; [`generics::symbol_safe`] escapes the punctuation of a generic
-/// class instance's name (`Stack<int>`).
+/// The symbol of the method or associated function `method` of the struct
+/// `class` before escaping: `ty_method_<struct>.<method>`. Its own prefix
+/// keeps it apart from every free function (`ty_user_<name>`), and a `.` —
+/// which no identifier contains — separates the struct from the method, so
+/// that `A.b__c` and `A__b.c` stay distinct; [`generics::symbol_safe`]
+/// escapes the punctuation of a generic struct instance's name
+/// (`Stack<int>`).
 pub(crate) fn method_symbol(class: &str, method: &str) -> String {
     format!("ty_method_{class}.{method}")
 }

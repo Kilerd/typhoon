@@ -1,5 +1,5 @@
 # `T | None` for every `T`, narrowed by `is None` / `is not None`.
-# A reference (`str`, `list`, a class) uses the null pointer for `None`;
+# A reference (`str`, `list`, a struct) uses the null pointer for `None`;
 # `int`, `float`, `bool` and tuples carry a tag instead. Neither is boxed.
 # milestone: M3
 # expect: 5 None
@@ -19,12 +19,12 @@
 # expect: True False True
 # expect: POS
 
-class Point {
+struct Point {
     x: float
     y: float
 }
 
-class Slot {
+struct Slot {
     n: int | None = None
     label: str | None = None
 }

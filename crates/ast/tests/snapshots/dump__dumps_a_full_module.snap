@@ -2,25 +2,30 @@
 source: crates/ast/tests/dump.rs
 expression: dump(&module)
 ---
-Module @0..374
+Module @0..394
   ConstDecl `PI` @0..15
     type Named `float` @4..9
     value Float 3.5 @12..15
-  ClassDecl `Stack` @16..134
+  StructDecl `Stack` @16..57
+    derive `Repr` @17..21
     generic `T` @28..29
     field `items` @36..55
       type Named `list` @43..50
         arg Named `T` @48..49
       default List @53..55
-    method FnDecl `push` @97..134
+  ImplDecl `Pushable` for `Stack` @58..134
+    generic `T` @63..68
+      bound `Eq` @66..68
+    targetarg Named `T` @89..90
+    fn FnDecl `push` @97..134
       param `self` (self) @105..109
       param `value` @111..123
         type Named `T` @118..119
         default Int 1 @122..123
       body Block @130..134
-  FnDecl `main` @140..374
+  FnDecl `main` @140..394
     ret NoneType @147..151
-    body Block @150..374
+    body Block @150..394
       AnnAssign `x` @150..160
         type Named `int` @153..156
         value Int 1 @159..160
@@ -76,3 +81,8 @@ Module @0..374
             Int 1 @366..367
           Set @370..373
             Int 2 @371..372
+      ExprStmt @375..394
+        AssocCall `Stack`.`empty` @375..394
+          typearg Named `int` @381..384
+          arg positional @392..393
+            Int 1 @392..393

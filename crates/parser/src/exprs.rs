@@ -11,8 +11,8 @@
 //! of their own: `(a + b)` is just the `a + b` node.
 
 use typhoon_ast::{
-    Arg, BinOp, BoolOp, CmpOp, CompClause, CompareTail, Expr, ExprKind, FStringPart, Ident,
-    TypeExpr, UnaryOp,
+    Arg, AssocCall, BinOp, BoolOp, CmpOp, CompClause, CompareTail, Expr, ExprKind, FStringPart,
+    Ident, TypeExpr, UnaryOp,
 };
 use typhoon_diag::{Diagnostic, Diagnostics, Span};
 use typhoon_lexer::{RawFStringPart, TokenKind};
@@ -314,19 +314,10 @@ impl<'a> Parser<'a> {
                     if !was_bracketed
                         && matches!(expr.kind, ExprKind::Name(_) | ExprKind::Attribute { .. }) =>
                 {
-                    let Some(type_args) = self.try_type_args() else {
-                        break;
-                    };
-                    let args = self.parse_call_args();
-                    let span = self.span_from(expr.span);
-                    expr = Expr::new(
-                        ExprKind::Call {
-                            callee: Box::new(expr),
-                            type_args: Some(type_args),
-                            args,
-                        },
-                        span,
-                    );
+                    match self.parse_type_arg_call(expr) {
+                        Ok(call) => expr = call,
+                        Err(callee) => return callee,
+                    }
                 }
                 _ => break,
             }
@@ -334,11 +325,59 @@ impl<'a> Parser<'a> {
         expr
     }
 
+    /// `callee<T, ...>(args)`, or `Name<T, ...>.f(args)` (RFC-0001), after
+    /// `callee`; `Err` gives `callee` back when the `<` is a comparison.
+    fn parse_type_arg_call(&mut self, callee: Expr) -> Result<Expr, Expr> {
+        // RFC-0001: only a bare name takes `<...>.f(...)`.
+        let target = match &callee.kind {
+            ExprKind::Name(name) => Some(name.clone()),
+            _ => None,
+        };
+        let Some((type_args, after)) = self.try_type_args(target.is_some()) else {
+            return Err(callee);
+        };
+        if let (TypeArgsEnd::AssocCall, Some(target)) = (after, target) {
+            return Ok(self.parse_assoc_call(target, type_args, callee.span));
+        }
+        let args = self.parse_call_args();
+        let span = self.span_from(callee.span);
+        Ok(Expr::new(
+            ExprKind::Call {
+                callee: Box::new(callee),
+                type_args: Some(type_args),
+                args,
+            },
+            span,
+        ))
+    }
+
+    /// `.method(args)` after `Name<T, ...>`: an associated function called on
+    /// an explicitly instantiated struct (RFC-0001), e.g. `Stack<int>.empty()`.
+    fn parse_assoc_call(&mut self, target: Ident, type_args: Vec<TypeExpr>, start: Span) -> Expr {
+        self.bump(); // `.`
+        let Some(method) = self.expect_ident("an associated function name") else {
+            return Expr::new(ExprKind::Error, self.span_from(start));
+        };
+        let args = self.parse_call_args();
+        Expr::new(
+            ExprKind::AssocCall(Box::new(AssocCall {
+                target,
+                type_args,
+                method,
+                args,
+            })),
+            self.span_from(start),
+        )
+    }
+
     /// Speculatively parses `<T, U>` in expression context (DESIGN 3.9 point 3,
     /// the C# rule): it is a type-argument list only if the whole list parses as
-    /// types and the matching `>` is immediately followed by `(`. Otherwise the
-    /// parser rewinds and `<` stays a comparison operator.
-    fn try_type_args(&mut self) -> Option<Vec<TypeExpr>> {
+    /// types and the matching `>` is immediately followed by `(`, or — when
+    /// `assoc` says the base is a bare name — by `.name(` (RFC-0001). `.` cannot
+    /// start the right operand of `>`, so neither reading clashes with a
+    /// comparison chain. Otherwise the parser rewinds and `<` stays a
+    /// comparison operator.
+    fn try_type_args(&mut self, assoc: bool) -> Option<(Vec<TypeExpr>, TypeArgsEnd)> {
         let cp = self.checkpoint();
         let args = self.speculate(|p| {
             if !p.eat(&TokenKind::Lt) {
@@ -361,10 +400,17 @@ impl<'a> Parser<'a> {
                 }
                 return None;
             }
-            if args.is_empty() || !p.at(&TokenKind::LParen) {
+            if args.is_empty() {
                 return None;
             }
-            Some(args)
+            if p.at(&TokenKind::LParen) {
+                return Some((args, TypeArgsEnd::Call));
+            }
+            let assoc_call = assoc
+                && p.at(&TokenKind::Dot)
+                && matches!(p.kind_at(1), TokenKind::Ident(_))
+                && matches!(p.kind_at(2), TokenKind::LParen);
+            assoc_call.then_some((args, TypeArgsEnd::AssocCall))
         });
         if args.is_none() {
             self.rewind(cp);
@@ -766,6 +812,15 @@ impl<'a> Parser<'a> {
         }
         expr
     }
+}
+
+/// What follows the `>` of a type-argument list in an expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeArgsEnd {
+    /// `(`: a generic call or constructor, `max<int>(a, b)`.
+    Call,
+    /// `.name(`: an associated function call, `Stack<int>.empty()`.
+    AssocCall,
 }
 
 fn bin_op(op: BinOp, op_span: Span, lhs: Expr, rhs: Expr) -> Expr {

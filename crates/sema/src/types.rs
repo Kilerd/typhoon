@@ -7,7 +7,7 @@
 //! tables:
 //!
 //! * a `tuple` holds a [`TupleId`] into [`TypeTable::tuple_members`];
-//! * a class holds a [`ClassId`] into [`TypeTable::class`].
+//! * a class holds a [`StructId`] into [`TypeTable::class`].
 
 use std::collections::HashMap;
 
@@ -34,7 +34,7 @@ pub enum Type {
     /// `tuple<A, B, …>`, a fixed-length value aggregate.
     Tuple(TupleId),
     /// An instance of a user class, a GC reference (DESIGN §3.8).
-    Class(ClassId),
+    Struct(StructId),
     /// `T | None`: a `T` that may be absent, narrowed by `is None`
     /// (DESIGN §3.8, §3.10). The payload is never `None` itself nor another
     /// optional.
@@ -69,9 +69,9 @@ impl TupleId {
 
 /// A handle to one user class inside a [`TypeTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ClassId(pub u32);
+pub struct StructId(pub u32);
 
-impl ClassId {
+impl StructId {
     /// The raw index.
     pub fn index(self) -> usize {
         self.0 as usize
@@ -109,7 +109,7 @@ pub struct FieldInfo {
 
 /// The layout and members of one user class (DESIGN §3.8).
 #[derive(Debug, Clone)]
-pub struct ClassInfo {
+pub struct StructInfo {
     /// The class name as written.
     pub name: String,
     /// The fields, in declaration order; the generated keyword constructor
@@ -145,7 +145,7 @@ pub struct TypeTable {
     index: HashMap<Type, TypeId>,
     tuples: Vec<Vec<TypeId>>,
     tuple_index: HashMap<Vec<TypeId>, TupleId>,
-    classes: Vec<ClassInfo>,
+    classes: Vec<StructInfo>,
 }
 
 impl Default for TypeTable {
@@ -348,7 +348,7 @@ impl TypeTable {
     /// the generated code hashes and compares (DESIGN §3.11).
     pub fn table_key_desc(&self, ty: TypeId) -> Option<u64> {
         match self.get(ty) {
-            Type::Class(_) => Some(5),
+            Type::Struct(_) => Some(5),
             _ => self.key_desc(ty),
         }
     }
@@ -367,19 +367,19 @@ impl TypeTable {
     ///
     /// Field types are filled in afterwards with [`TypeTable::set_fields`], so
     /// that classes may refer to each other and to themselves.
-    pub fn declare_class(&mut self, name: &str) -> (ClassId, TypeId) {
-        let id = ClassId(self.classes.len() as u32);
-        self.classes.push(ClassInfo {
+    pub fn declare_class(&mut self, name: &str) -> (StructId, TypeId) {
+        let id = StructId(self.classes.len() as u32);
+        self.classes.push(StructInfo {
             name: name.to_string(),
             fields: Vec::new(),
             has_pointers: false,
         });
-        let ty = self.intern(Type::Class(id));
+        let ty = self.intern(Type::Struct(id));
         (id, ty)
     }
 
     /// Fills in the fields of a class declared by [`TypeTable::declare_class`].
-    pub fn set_fields(&mut self, id: ClassId, fields: Vec<FieldInfo>) {
+    pub fn set_fields(&mut self, id: StructId, fields: Vec<FieldInfo>) {
         let has_pointers = fields.iter().any(|f| !self.is_pointer_free(f.ty));
         let info = &mut self.classes[id.index()];
         info.fields = fields;
@@ -387,17 +387,17 @@ impl TypeTable {
     }
 
     /// The class behind `id`.
-    pub fn class(&self, id: ClassId) -> &ClassInfo {
+    pub fn class(&self, id: StructId) -> &StructInfo {
         &self.classes[id.index()]
     }
 
     /// Every declared class, in declaration order.
-    pub fn classes(&self) -> &[ClassInfo] {
+    pub fn classes(&self) -> &[StructInfo] {
         &self.classes
     }
 
     /// The id of the field named `name`, when the class has one.
-    pub fn field_index(&self, id: ClassId, name: &str) -> Option<u32> {
+    pub fn field_index(&self, id: StructId, name: &str) -> Option<u32> {
         self.class(id)
             .fields
             .iter()
@@ -406,12 +406,12 @@ impl TypeTable {
     }
 
     /// The type instances of `id` have.
-    pub fn class_ty(&mut self, id: ClassId) -> TypeId {
-        self.intern(Type::Class(id))
+    pub fn class_ty(&mut self, id: StructId) -> TypeId {
+        self.intern(Type::Struct(id))
     }
 
     /// The type of `C | None` for the class `id`.
-    pub fn optional_ty(&mut self, id: ClassId) -> TypeId {
+    pub fn optional_ty(&mut self, id: StructId) -> TypeId {
         let class = self.class_ty(id);
         self.optional_of(class)
     }
@@ -459,7 +459,7 @@ impl TypeTable {
             Type::Error | Type::Unit | Type::Int | Type::Float | Type::Bool => true,
             Type::Str
             | Type::List(_)
-            | Type::Class(_)
+            | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_) => false,
@@ -486,7 +486,7 @@ impl TypeTable {
             Type::List(elem) | Type::Set(elem) => self.is_printable(elem),
             Type::Dict(key, value) => self.is_printable(key) && self.is_printable(value),
             Type::Tuple(id) => self.tuple_members(id).iter().all(|m| self.is_printable(*m)),
-            Type::Error | Type::Unit | Type::Class(_) | Type::Optional(_) => false,
+            Type::Error | Type::Unit | Type::Struct(_) | Type::Optional(_) => false,
         }
     }
 
@@ -498,7 +498,7 @@ impl TypeTable {
     pub fn prints_with_user_code(&self, ty: TypeId) -> bool {
         match self.get(ty) {
             Type::Optional(inner) => self.prints_with_user_code(inner),
-            Type::Class(_) => false,
+            Type::Struct(_) => false,
             _ => self.contains_class(ty),
         }
     }
@@ -506,7 +506,7 @@ impl TypeTable {
     /// Whether a value of `ty` may hold a class instance.
     fn contains_class(&self, ty: TypeId) -> bool {
         match self.get(ty) {
-            Type::Class(_) => true,
+            Type::Struct(_) => true,
             Type::List(elem) | Type::Set(elem) | Type::Optional(elem) => self.contains_class(elem),
             Type::Dict(key, value) => self.contains_class(key) || self.contains_class(value),
             Type::Tuple(id) => self
@@ -528,7 +528,7 @@ impl TypeTable {
             self.get(ty),
             Type::Str
                 | Type::List(_)
-                | Type::Class(_)
+                | Type::Struct(_)
                 | Type::Optional(_)
                 | Type::Dict(..)
                 | Type::Set(_)
@@ -536,11 +536,11 @@ impl TypeTable {
     }
 
     /// The class a value of `ty` refers to, whether or not it may be `None`.
-    pub fn class_of(&self, ty: TypeId) -> Option<ClassId> {
+    pub fn class_of(&self, ty: TypeId) -> Option<StructId> {
         match self.get(ty) {
-            Type::Class(id) => Some(id),
+            Type::Struct(id) => Some(id),
             Type::Optional(inner) => match self.get(inner) {
-                Type::Class(id) => Some(id),
+                Type::Struct(id) => Some(id),
                 _ => None,
             },
             _ => None,
@@ -565,7 +565,7 @@ impl TypeTable {
                     .collect();
                 format!("tuple<{}>", inner.join(", "))
             }
-            Type::Class(c) => self.class(c).name.clone(),
+            Type::Struct(c) => self.class(c).name.clone(),
             Type::Optional(inner) => format!("{} | None", self.name(inner)),
             Type::Dict(key, value) => {
                 format!("dict<{}, {}>", self.name(key), self.name(value))
@@ -586,7 +586,7 @@ pub fn type_name(ty: Type) -> &'static str {
         Type::Str => "str",
         Type::List(_) => "list",
         Type::Tuple(_) => "tuple",
-        Type::Class(_) => "class",
+        Type::Struct(_) => "struct",
         Type::Optional(_) => "optional",
         Type::Dict(..) => "dict",
         Type::Set(_) => "set",
@@ -807,10 +807,10 @@ mod tests {
     fn scalar_names_are_available_without_a_table() {
         assert_eq!(type_name(Type::Int), "int");
         assert_eq!(type_name(Type::List(TypeId::INT)), "list");
-        assert_eq!(type_name(Type::Class(ClassId(0))), "class");
+        assert_eq!(type_name(Type::Struct(StructId(0))), "struct");
         assert_eq!(type_name(Type::Optional(TypeId::INT)), "optional");
         assert_eq!(type_name(Type::Tuple(TupleId(0))), "tuple");
         assert_eq!(TupleId(3).index(), 3);
-        assert_eq!(ClassId(2).index(), 2);
+        assert_eq!(StructId(2).index(), 2);
     }
 }

@@ -1,0 +1,103 @@
+# Associated functions (DESIGN 3.8): an `impl` function without `self` is
+# called on the type, `Point.origin()`; `Self(...)` constructs and
+# `Self.f()` calls another associated function inside the `impl`; a generic
+# struct's associated function takes its type arguments from the expected
+# type, `s: Stack<int> = Stack.empty()`, from its arguments,
+# `Stack.of(1.5)`, or explicitly, `Stack<str>.empty()`; an associated
+# function may stand alone as a statement.
+# milestone: M3
+# expect: 0 0
+# expect: 3 4
+# expect: 2 2
+# expect: 0 2 1
+# expect: 1 a
+# expect: 1 1.5
+# expect: 0
+# expect: 3
+# expect: 0
+
+struct Point {
+    x: int
+    y: int
+}
+
+impl Point {
+    fn origin() -> Point {
+        return Self(x=0, y=0)
+    }
+
+    fn new(x: int, y: int) -> Self {
+        return Self(x=x, y=y)
+    }
+
+    fn diagonal(n: int) -> Point {
+        return Self.new(n, n)
+    }
+}
+
+struct Stack<T> {
+    items: list<T>
+}
+
+impl<T> Stack<T> {
+    fn empty() -> Self {
+        return Self(items=[])
+    }
+
+    fn of(item: T) -> Stack<T> {
+        s = Self.empty()
+        s.push(item)
+        return s
+    }
+
+    fn push(self, item: T) {
+        self.items.append(item)
+    }
+
+    fn size(self) -> int {
+        return len(self.items)
+    }
+}
+
+struct Registry {
+    count: int
+}
+
+impl Registry {
+    fn reset() {
+        print(0)
+    }
+
+    fn total(rs: list<Registry>) -> int {
+        n = 0
+        for r in rs {
+            n = n + r.count
+        }
+        return n
+    }
+}
+
+fn main() {
+    o = Point.origin()
+    print(o.x, o.y)
+    p = Point.new(3, 4)
+    print(p.x, p.y)
+    d = Point.diagonal(2)
+    print(d.x, d.y)
+
+    s: Stack<int> = Stack.empty()
+    t = Stack<str>.empty()
+    s.push(1)
+    s.push(2)
+    t.push("a")
+    print(t.size() - 1, s.size(), s.items[0])
+    print(t.size(), t.items[0])
+    f = Stack.of(1.5)
+    print(f.size(), f.items[0])
+
+    Registry.reset()
+    print(Registry.total([Registry(count=1), Registry(count=2)]))
+    Stack<int>.empty().push(9)
+    Stack<int>.empty()
+    print(Stack<int>.empty().size())
+}
