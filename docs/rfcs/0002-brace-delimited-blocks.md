@@ -13,8 +13,8 @@ This RFC replaces Typhoon's colon-and-indentation block syntax with uniform brac
 
 1. **Uniform `{ ... }` blocks**: Every block-bearing construct—`fn`, `if` / `else if` / `else`, `while`, `for`, `trait`, transitional `class`, and future `struct` / `impl`—opens with `{` and closes with `}`, removing block-header `:` and significant indentation (`INDENT`/`DEDENT`).
 2. **Preserve Pythonic ergonomics**: Statements remain newline-terminated with **no semicolons**; `if` / `while` / `for` headers require no outer parentheses; colons stay wherever they carry non-block meaning (type annotations `x: float`, generic bounds `T: Shape`, dict literals/comprehensions `{"a": 1}`, string slices `s[a:b]`, and f-string format specs `f"{x:.2f}"`); f-strings, comprehensions, local type inference, and `#` line comments remain unchanged.
-3. **Clean parser-driven newline handling**: The lexer drops its indentation stack and bracket counter, emitting at most one `Newline` per non-blank physical line; the parser ignores newlines inside `()`, `[]`, and expression `{}` via a delimiter depth counter (`expr_delim_depth`), continues expressions across trailing infix/`=`/`->`/`.` tokens and leading `.` method chains, and parses control-flow headers containing `{}` set/dict literals in `LL(1)` without extra parentheses.
-4. **Companion syntax cleanups (recommended, see §6–§7)**: Replace `elif` with `else if`, replace `pass` with empty `{}` blocks, allow single-statement single-line blocks and newline-or-`,` field separators while keeping `;` forbidden, forbid standalone `{ ... }` block statements, and accept `\t` as ordinary whitespace.
+3. **Safe parser-driven newline handling**: The lexer drops its indentation stack and bracket counter, emitting at most one `Newline` per non-blank physical line; the parser skips newlines inside `()`, `[]`, and expression `{}` via `expr_delim_depth`, parses control-flow headers containing `{}` set/dict literals in `LL(1)` without extra parentheses, and rejects non-call expression statements so broken multi-line expressions never silently discard values.
+4. **Companion syntax decisions**: Companion rules—brace placement, `elif`/`pass` retirement, single-line blocks, field separators, `;`, standalone `{ ... }`, and `\t` whitespace—are evaluated in §6 and listed as orthogonal review items in §7.
 
 ## 2. Motivation
 
@@ -122,7 +122,7 @@ two positives
 
 ### 3.3 Multi-line expressions and line-break boundaries
 
-Newlines are ignored anywhere inside `(...)`, `[...]`, and expression `{...}` (including multi-line comprehensions), after trailing binary/comparison/boolean operators, `=`, `->`, or `.`, and before a leading `.` method call. Newlines **do** terminate statements after `return` and before leading `(`, `[`, `+`, `-`, `~`, or `not`:
+Newlines are ignored anywhere inside `(...)`, `[...]`, and expression `{...}` (including multi-line comprehensions), after trailing binary/comparison/boolean operators, `=`, `:`, `->`, `.`, or `for ... in`, and before a leading `.` method call. Newlines **do** terminate statements after `return` and before leading `(`, `[`, `{`, `+`, `-`, `~`, or `not`:
 
 ```typhoon
 fn compute(
@@ -183,7 +183,7 @@ Expected output:
 typhoon 6 30 [12, 20]
 ```
 
-In a non-unit function (`-> int`), writing `return` followed by a newline and an expression on the next line parses `return` as an empty return (`None`), producing a type error rather than silently returning the next line.
+Because non-call expression statements are compile errors (§4.3), accidentally breaking before a binary operator (`total = a\n    - b`), before a call/index (`x = f\n(y)`), or after `return` (`return\n42`) is caught at compile time instead of silently discarding a value.
 
 ### 3.4 Empty blocks and single-line blocks
 
@@ -246,7 +246,7 @@ Expected output:
 area=12.57
 ```
 
-Once RFC-0001 lands, `class` is replaced by `struct` + `impl` + `@derive(...)` using the exact same brace rules—supporting empty marker types (`{}`), compact single-line comma-separated fields, and multi-line newline-separated fields with no commas required:
+Once RFC-0001 lands, `class` is replaced by `struct` + `impl` + `@derive(...)` using the same brace rules—supporting empty marker types (`{}`), compact single-line comma-separated fields, and multi-line newline-separated fields with no commas required:
 
 ```typhoon
 trait Shape {
@@ -310,165 +310,196 @@ typ:42 @5.00 (len=7)
 
 ## 4. Reference-level design
 
-> This section specifies the **recommended** option for each design choice in §6: parser-driven `expr_delim_depth`, natural `LL(1)` control-flow headers, `else if` replacing `elif`, `{}` replacing `pass`, single-statement single-line blocks with newline-or-`,` field separators and no `;`, no standalone `{ ... }` block statements, and `\t` accepted as ordinary whitespace.
+> This section specifies the **recommended** option for each design axis in §6–§7.
 
 ### 4.1 Lexical changes (`crates/lexer`)
 
-1. **Removed tokens**: Delete `TokenKind::Indent` and `TokenKind::Dedent`. Under recommended §6.3–§6.4, also remove `TokenKind::Elif` and `TokenKind::Pass` from `TokenKind::keyword` (so `elif` and `pass` lex as `Ident` and are diagnosed contextually by the parser when misused, freeing `pass` as an ordinary identifier).
+1. **Removed layout tokens and retired keywords**: Delete `TokenKind::Indent` and `TokenKind::Dedent`. Under recommended §6.4–§6.5, `TokenKind::Elif` and `TokenKind::Pass` remain lexed as rejected reserved tokens (mirroring `TokenKind::Semi` and reserved M4 keywords) so the parser unconditionally emits targeted migration diagnostics with zero false positives. *(If §7 elects to free `elif`/`pass` as identifiers instead, they are removed from `TokenKind::keyword` and handled contextually per §4.5 #4.)*
 2. **Simplified `Scanner` state**: Delete `indents`, `pending_indent`, `flush_indent`, `scan_indentation`, and `brackets`. Retain only cursor `pos` and `line_has_tokens: bool`.
 3. **`Newline` emission invariant**:
    - Blank lines (whitespace only) and comment-only lines (`# ...`) emit **zero** tokens.
-   - Any physical line that emits at least one non-layout token emits **at most one** `TokenKind::Newline` at `\n` or `\r\n` (and one final `Newline` before `Eof` if `line_has_tokens` is true, or `Eof` directly—either satisfies `expect_stmt_end`).
+   - Any physical line that emits at least one non-layout token emits **at most one** `TokenKind::Newline` at `\n` or `\r\n` (and `Eof` ends the stream; a final `Newline` before `Eof` is optional since `expect_stmt_end` accepts both).
    - Consequence: between any two non-layout tokens on different lines—regardless of intervening blank lines or `#` comments—there is **at most one** `TokenKind::Newline` token in the stream.
-4. **Whitespace**: Spaces (`' '`), horizontal tabs (`'\t'`), and lone carriage returns (`'\r'` not followed by `'\n'`) are skipped uniformly as inline whitespace everywhere, including at the start of a line. Remove the `"tabs are not allowed in indentation"` diagnostic.
-5. **Retained lexical behavior**: `TokenKind::Semi` continues to be lexed so the parser emits a targeted diagnostic. F-string lexing (`RawFStringPart`) is unchanged; expression holes `{expr}` / `{expr:spec}` are sub-lexed and sub-parsed as expressions.
+4. **Whitespace**: Spaces (`' '`), horizontal tabs (`'\t'`), and lone carriage returns (`'\r'` not followed by `'\n'`) are skipped uniformly as inline whitespace everywhere, including at line start. Remove the `"tabs are not allowed in indentation"` diagnostic.
+5. **Retained lexical behavior**: `TokenKind::Semi` and compound assignment tokens (`+=`, `-=`, `*=`, `/=`) continue to be lexed for parser diagnostics. F-string lexing (`RawFStringPart`) is unchanged; expression holes `{expr}` / `{expr:spec}` are sub-lexed and sub-parsed as expressions.
 
-### 4.2 Parser delimiter state (`expr_delim_depth`) and block grammar
+### 4.2 Parser delimiter state (`expr_delim_depth`), `Checkpoint`, and block grammar
 
-1. **`expr_delim_depth: u32` in `Parser` and `Checkpoint`**:
-   - Add `expr_delim_depth: u32` to `Parser` (initialized to `0`) and save/restore it inside `Checkpoint` so speculative generic-argument parsing (`<...>`) and `else` lookahead rewind cleanly.
-   - Increment `expr_delim_depth` upon entering expression-level delimiters: `(...)` (`parse_params`, `parse_call_args`, `parse_paren_or_tuple`, transitional `parse_trait_list`), `[...]` (`parse_list`, index/slice), and **expression `{...}`** (`parse_dict_or_set`). Restore on exit.
-   - Save and reset `expr_delim_depth = 0` upon entering any statement/declaration block `{ ... }` (`parse_block`, type/trait/impl bodies), restoring on exit.
-   - While `expr_delim_depth > 0`, token accessors (`kind`, `kind_at`, `span`, `bump`) skip leading `TokenKind::Newline` tokens before inspecting or consuming the target token, and `bump` never skips trailing `Newline`s after it—so once a closing `)`, `]`, or `}` decrements `expr_delim_depth` back to `0`, the immediately following `Newline` remains intact to terminate the enclosing statement. Multi-line calls, lists, tuples, dicts, sets, and multi-line comprehensions (`{\n elem\n for x in xs\n if cond\n}`) therefore require no per-site newline-skipping code.
-   - **Unclosed delimiter recovery**: Loops inside `(...)` and `[...]` treat an unexpected `TokenKind::RBrace` as a stop token (emitting `expected ')'` / `expected ']'` without consuming `}`, then exiting the delimiter and decrementing `expr_delim_depth`). An unclosed `f(1\n}` thus terminates at `}` instead of swallowing newlines across subsequent functions.
+1. **Unified `effective_pos()` and `expr_delim_depth: u32`**:
+   - Add `expr_delim_depth: u32` to `Parser` (initialized to `0`), incremented on entering `(...)` (`parse_params`, `parse_call_args`, `parse_paren_or_tuple`, transitional `parse_trait_list`), `[...]` (`parse_list`, index/slice), and **expression `{...}`** (`parse_dict_or_set`), and saved/reset to `0` on entering any statement or declaration block `{ ... }`.
+   - Define a single helper `effective_pos(&self) -> usize`: returns `self.pos` when `expr_delim_depth == 0`, or the index of the first non-`Newline` token at or after `self.pos` (clamping at `Eof`) when `expr_delim_depth > 0`.
+   - **Every** token accessor and mutation routes through `effective_pos()`: `kind()`, `span()`, `bump()` (advances `self.pos` to `effective_pos() + 1`, never skipping trailing `Newline`s after the consumed token so a `Newline` right after `)`/`]`/`}` remains intact once `expr_delim_depth` returns to `0`), `patch()` (patches `tokens[effective_pos()]`, preventing `>>` splitting from overwriting a `Newline`), `expected()` / `error_span()` (both read `tokens[effective_pos()]` so message and label agree), `at_line_start()` (true iff `effective_pos() == 0` or the raw token immediately preceding `effective_pos()` is `Newline` or `RBrace`), and `kind_at(n)` (walks `n` non-`Newline` tokens forward from `effective_pos()` when `expr_delim_depth > 0`, or raw `pos + n` when `0`).
+   - **Complete `Checkpoint` and f-string sub-parser isolation**: `Checkpoint` saves `{ pos, patches, expr_delim_depth, diag_count, silence, depth_exceeded }`. Rewinding restores all six fields and truncates `self.diags` to `diag_count`. During speculative parsing (such as §4.4 #2), `parse_fragment` for f-string holes inherits `silence` / routes diagnostics through the parent's `diags` buffer so sub-parser errors increment `self.diags.len()` during the trial parse and are cleanly truncated on rewind without leaking duplicate diagnostics.
+   - **Unclosed delimiter recovery**: Loops inside `(...)` and `[...]` treat an unexpected `TokenKind::RBrace` as a stop token (reporting `expected ')'`/`']', found '}'` without consuming `}`, then exiting and decrementing `expr_delim_depth`), bounding recovery to the enclosing block.
 2. **Block header placement and `Block.span`**:
-   - Every block header (`fn`, `if`, `else if`, `else`, `while`, `for`, `trait`, transitional `class`, and future `struct` / `impl`) requires its opening `{` on the **same logical line** as the end of the header (`expect_lbrace` does not skip `Newline` before `{`). Multi-line headers such as `fn f(\n a: int,\n) -> int {` or `if a and\n b {` are valid because `{` immediately follows the final token of the header.
-   - `Block.span` spans from `{` through `}` inclusive (`sema` and both codegen backends do not depend on the internal span boundaries of `Block`).
-3. **Block and top-level structure**:
-   - A block body accepts zero or more statements: `block ::= '{' NEWLINE* (stmt (NEWLINE+ stmt)* NEWLINE*)? '}'`, where every statement (both simple and compound `if`/`while`/`for`) ends via `expect_stmt_end`. This permits empty `{}` and single-statement single-line blocks (`if x < 0 { return 0 }`) while rejecting two statements on the same line (`if a { x = 1 } y = 2` or `if a { x = 1; y = 2 }`).
-   - Top-level declarations (`fn`, `trait`, transitional `class`, `struct`, `impl`, constants) likewise end at `Newline` or `Eof`, rejecting multiple top-level items jammed onto one line (`fn a() {} fn b() {}`).
+   - Every block header (`fn`, `if`, `else if`, `else`, `while`, `for`, `trait`, transitional `class`, and future `struct` / `impl`) requires its opening `{` on the **same logical line** as the end of the header (`expect_lbrace` does not silently skip `Newline` before `{`). Multi-line headers (`fn f(\n a: int,\n) -> int {`, `if a and\n b {`) work because `{` follows the header's final token.
+   - `Block.span` spans from `{` through `}` inclusive (`sema` and both codegen backends do not inspect internal `Block.span` boundaries).
+3. **Top-level, block, and transitional type/trait EBNF**:
+   In the grammar below, `stmt` denotes a statement body excluding its terminating line break; in the implementation, `expect_stmt_end` (§4.3) consumes the separating `Newline` (or stops non-destructively at `}`/`Eof`), so each line break is consumed once.
 
-### 4.3 Semicolon-free statement termination and multi-line continuation
+   ```ebnf
+   module        ::= NEWLINE* (item (NEWLINE+ item)* NEWLINE*)? EOF
+   block         ::= '{' NEWLINE* (stmt (NEWLINE+ stmt)* NEWLINE*)? '}'
 
-`expect_stmt_end(after)` (replacing `expect_newline` in `crates/parser/src/parser.rs`):
+   class_decl    ::= 'class' IDENT generic_params? ('(' ident_list ')')? '{' class_body '}'
+   class_body    ::= NEWLINE* (class_elem (NEWLINE+ class_elem)* NEWLINE*)?
+   class_elem    ::= field_group | fn_decl
+   field_group   ::= field_decl (',' NEWLINE* field_decl)* ','?
+   field_decl    ::= IDENT ':' type_expr ('=' expr)?
 
-- If current token is `Newline`: consume it and return.
-- If current token is `RBrace` or `Eof`: succeed **without consuming** (leaving `}` to the enclosing block).
-- If current token is `Semi`: report `"semicolons are not used in typhoon"` (help: `"write each statement on its own line"`), consume `;`, consume an optional `Newline`, and return.
-- Otherwise: report `expected end of line after <after>, found <token>` and synchronize to the end of the statement (`Newline`, stopping before `RBrace`/`Eof`, skipping any balanced `{ ... }`).
+   trait_decl    ::= 'trait' IDENT '{' trait_body '}'
+   trait_body    ::= NEWLINE* (trait_method (NEWLINE+ trait_method)* NEWLINE*)?
+   trait_method  ::= 'fn' IDENT generic_params? '(' param_list? ')' ('->' type_expr)? block?
+   ```
 
-The complete newline-continuation rule set is:
+   - `module` and `block` reject multiple declarations or statements on one line (`fn a() {} fn b() {}`, `if a { x = 1 } y = 2`, `if a { x = 1; y = 2 }`), while allowing empty `{}` and single-statement single-line blocks (`if x < 0 { return 0 }`).
+   - Inside transitional `class_body`, `,` separates consecutive `field_decl`s (with optional trailing `,`), and is forbidden before or after `fn_decl` (`class P { x: int, fn f(self) {} }` is a syntax error; methods must start on a new line).
 
-| Context | Rule | Example / Effect |
-|---|---|---|
-| Inside `()`, `[]`, expr `{}` | All interior `Newline` skipped (`expr_delim_depth > 0`) | Multi-line calls, dicts, sets, comprehensions |
-| Trailing infix operator | After consuming `+` `-` `*` `/` `//` `%` `**` `\|` `^` `&` `<<` `>>` `==` `!=` `<` `<=` `>` `>=` `in` `not in` `is` `is not` `and` `or`, call `skip_newlines()` (`is not` / `not in` keep both keywords on one line) | `total = a +\n    b` continues |
-| Trailing `=`, `->`, `.` | After consuming `=`, `->`, or `.`, call `skip_newlines()` | `x =\n    1`, `fn f() ->\n    int {`, `s.\n    strip()` continue |
-| Leading `.` method chain | In `parse_postfix`, if `at(Newline)` and `kind_at(1) == Dot`, consume `Newline` and parse `.attr` (safe because `.5` lexes as error `Float`, never `Dot`, so `.` never starts a valid statement) | `s\n    .strip()\n    .lower()` continues (including across comment/blank lines) |
-| Leading `+`, `-`, `~`, `not`, `(`, `[`, `{` | Never cross `Newline`; always begin a new statement | `x = a\n-b` and `x = f\n(u, v) = pair` are two statements |
-| `return` and bare tuples | `return` followed by `Newline`, `RBrace`, or `Eof` always parses as `Return(None)`; `parse_expr_or_bare_tuple` stops before `Newline`, `RBrace`, `Eof`, or `Eq` | `return\n42` is empty return + statement `42`; `if c { return a, b }` works |
-| `}` followed by `else` | In `parse_if`, after closing `}`, save `Checkpoint`, skip optional `Newline`, and check `Else`; if present, consume `Else` (and if immediately followed on the same line by `If`, parse an `ElifBranch`; else parse the `else` body); otherwise rewind to preserve `Newline` for `expect_stmt_end` | Both `} else {` and `}\nelse {` (and `else if`) work |
-| Statement-start `{` | Parsed as a dict/set expression, never a standalone block statement | Prevents `{}` / `{1, 2}` ambiguity and avoids implying nonexistent block scope (`docs/DESIGN.md` §3.4) |
+### 4.3 Semicolon-free statement termination, continuation, and unused-value guard
 
-### 4.4 Control-flow headers: LL(1) disambiguation of `{}` and error recovery
+1. **`expect_stmt_end(after)`** (replacing `expect_newline` in `crates/parser/src/parser.rs`, called by every simple and compound statement and top-level item):
+   - `Newline`: consume and return.
+   - `RBrace` or `Eof`: succeed **without consuming** (leaving `}` to the enclosing block).
+   - `Semi`: report `"semicolons are not used in typhoon"` (help: `"write each statement on its own line"`), consume `;`, eat optional `Newline`, and return.
+   - Otherwise: report `expected end of line after <after>, found <token>` and synchronize to `Newline` (stopping before `RBrace`/`Eof` and skipping balanced `{ ... }`).
+2. **Multi-line continuation rules** (**precedence**: trailing-token continuation rules take precedence over leading-token break rules, so `x =\n    -1` continues across the newline even though `-` starts the next line):
 
-1. **LL(1) proof for valid code**:
-   Typhoon constructs user types exclusively via keyword-argument calls (`Point(x=1.0, y=2.0)`), never struct-brace literals (`Point { x: 1.0 }`). In expression parsing (`crates/parser/src/exprs.rs`), `TokenKind::LBrace` is accepted **only** in prefix primary position (`parse_primary` → `parse_dict_or_set`) and never in `parse_postfix` or any infix loop. Consequently, once an expression finishes (including a set/dict literal or comprehension whose matching `}` has been consumed), an immediately following `{` cannot continue any expression production; `parse_expr()` returns cleanly with zero backtracking, and `parse_body()` consumes `{ ... }`. This handles `if x in {1, 2} { ... }`, `if k in {"a": 1} { ... }`, `for k in {"a": 1} { ... }`, and `if len({v for v in xs}) > 0 { ... }` directly.
+   | Context | Rule | Example / Effect |
+   |---|---|---|
+   | Inside `()`, `[]`, expr `{}` | Interior `Newline` skipped via `effective_pos()` (`expr_delim_depth > 0`) | Multi-line calls, dicts, sets, comprehensions |
+   | Trailing infix / assign / header token | After consuming `+` `-` `*` `/` `//` `%` `**` `\|` `^` `&` `<<` `>>` `==` `!=` `<` `<=` `>` `>=` `in` `not in` `is` `is not` `and` `or`, `=`, `+=`/`-=`/`*=`/`/=`, `:`, `->`, `.`, or `in` in `for x in`, call `skip_newlines()` (`is not` and `not in` keep both keywords on one line) | `total = a +\n b`, `x =\n -1`, `x:\n int = 1`, `for x in\n xs {`, `fn f() ->\n int {`, `s.\n strip()` continue |
+   | Leading `.` method chain | In `parse_postfix`, if `at(Newline)` and `kind_at(1) == Dot`, consume `Newline` and parse `.attr` (`.5` lexes as error `Float`, never `Dot`, so `.` never starts a valid statement) | `s\n .strip()\n .lower()` continues (including across blank/comment lines) |
+   | Leading `+`, `-`, `~`, `not`, `(`, `[`, `{` | Never cross `Newline` unless preceded by a trailing continuation token; always start a new statement. Likewise `a<b>\n(c)` does not cross `Newline` for generic call speculation (`docs/DESIGN.md` §3.9) and parses via trailing `>` as comparison chain `a < b > (c)` | `x = f\n(u, v) = pair` parses as two statements |
+   | `return` and bare tuples | `return` followed by `Newline`, `RBrace`, or `Eof` always parses as `Return(None)`; `parse_expr_or_bare_tuple` stops before `Newline`, `RBrace`, `Eof`, or `Eq` (so a trailing `,` in `x = 1,\n` ends a 1-tuple rather than continuing) | `return\n42` is empty return + statement `42`; `if c { return a, b }` works |
+   | `}` followed by `else` | In `parse_if`, after closing `}`, save `Checkpoint`, skip optional `Newline`, and check `Else`; if present, consume `Else` (and if immediately followed on the same line by `If`, parse an `ElifBranch`; else parse the `else` body); otherwise rewind to preserve `Newline` for `expect_stmt_end` | Both `} else {` and `}\nelse {` (and `else if`) work |
+   | Statement-start `{` | Parsed as a dict/set expression (or diagnosed as a forbidden standalone block per §4.5 #2), never a lexical block statement | Prevents `{}` / `{1, 2}` ambiguity and matches function-level scope (`docs/DESIGN.md` §3.4) |
+
+3. **Safety guard—expression statements must be calls (`crates/sema/src/check.rs`)**:
+   Removing significant indentation removes the `unexpected indentation` error that previously caught broken multi-line continuations such as `total = a\n    - b`. To prevent silent semantic misparses, `sema` enforces that any `StmtKind::Expr(expr)` whose value is discarded must be `ExprKind::Call` (covering both function calls `f(...)` and method calls `obj.m(...)`) or `ExprKind::Error`. Any other expression statement—including `-b`, `(y)`, `[0]`, `42` after `return\n42`, or a bare `{1, 2}` literal—is rejected at compile time with `"value is not used"` and help `"to continue a multi-line expression, put the operator at the end of the previous line or wrap the expression in parentheses"`.
+
+### 4.4 Control-flow headers: LL(1) disambiguation, permanent invariant, and recovery
+
+1. **LL(1) proof and permanent grammar invariant**:
+   Typhoon constructs user types via parenthesized keyword calls (`Point(x=1.0, y=2.0)`), never struct-brace literals. In `crates/parser/src/exprs.rs`, `TokenKind::LBrace` appears **only** in prefix primary position (`parse_primary` → `parse_dict_or_set`) and never in `parse_postfix` or any infix loop. Once an expression finishes (including a dict/set literal or comprehension whose closing `}` was consumed), an immediately following `{` cannot continue any expression production; `parse_expr()` returns with zero backtracking and `parse_body()` consumes `{ ... }`.
+   - **Permanent invariant**: Unparenthesized control-flow headers remain `LL(1)` for as long as (a) `{` never appears in expression postfix/infix position (no `Type { field: val }` struct literals and no trailing-lambda `f(x) { ... }` calls), and (b) no brace-bodied expression construct (block expressions, `match` expressions, brace-bodied closures) is permitted unparenthesized in a control-flow header. Future RFCs that introduce any such construct must either preserve this invariant or require parentheses in header position (§4.8, §5).
 2. **Targeted recovery when a header starts directly with `{`**:
-   If the first token after `if`, `while`, `else if`, or `for <ident> in` is `{`, it may be either a valid leading dict/set expression (`if {"a": 1}["a"] == 1 { ... }`, `for k in {"a": 1} { ... }`) or a forgotten condition/iterable (`if { x = 1 }`, `for x in { print(x) }`). Only in this narrow case, the parser takes a `Checkpoint`, speculatively runs `parse_expr()` while tracking whether any diagnostic was emitted, and commits if zero diagnostics occurred **and** the next token is `{` (or `:`, so the colon-migration hint still triggers). Otherwise it rewinds, reports `missing condition before '{'` (or `missing iterable before '{'`), synthesizes `ExprKind::Error`, and lets `parse_body()` parse `{ ... }` as the block body without cascading errors.
+   If the first token after `if`, `while`, `else if`, or `for <ident> in` is `{`, it may be either a valid leading dict/set expression (`if {"a": 1}["a"] == 1 { ... }`, `for k in {"a": 1} { ... }`) or a forgotten condition/iterable (`if { x = 1 }`, `for x in { print(x) }`). Only in this narrow case, the parser takes a `Checkpoint` (§4.2 #1), runs `parse_expr()` (with `silence == 0` so both parser and f-string sub-parser diagnostics increment `self.diags.len()`), and commits if `self.diags.len() == cp.diag_count` **and** the next token is `{` (or `:`, preserving the colon-migration diagnostic). Otherwise it rewinds `cp` (truncating trial diagnostics), emits `missing condition before '{'` (or `missing iterable before '{'`), synthesizes `ExprKind::Error`, and lets `parse_body()` parse `{ ... }` as the block body.
 
 ### 4.5 Error recovery and migration diagnostics
 
-1. **Colon block headers**: `expect_lbrace(after)` consumes `{`. If `:` is found instead, it emits `expected '{' after <after>, found ':'` with help `"typhoon uses brace blocks '{ ... }', not ':' and indentation"` and consumes `:`; for top-level declarations it synchronizes via `sync_to_item()`, while for nested control-flow headers it consumes the trailing `Newline` and yields an empty `Block` so the enclosing `{ ... }` remains balanced.
-2. **Brace-depth synchronization**: `skip_block` and `sync_to_item` track `{` / `}` nesting depth instead of `Indent` / `Dedent`. `at_line_start()` checks `pos == 0` or previous token in `{Newline, RBrace}`. `sync_to_item` stops at depth `<= 0` and line start on `fn`, `class`, `struct`, `impl`, `trait`, `@`, or `IDENT ':'`.
-3. **Removed-keyword migration hints**:
-   - `Ident("elif")` immediately following an `if` closing `}` on the same line, or at statement start when not followed by `=` / `:` (keeping `elif` usable as an identifier if assigned or annotated), emits `unknown keyword 'elif'` with help `"use 'else if' instead"`.
-   - `Ident("pass")` standing alone as a statement (followed immediately by `Newline`, `RBrace`, or `Eof`) or standing alone inside a `class`/`struct`/`trait` body (not followed by `:`) emits `unknown keyword 'pass'` with help `"use an empty block '{}' instead"`, while `pass = 1`, `pass: int`, and `print(pass)` remain valid identifier uses.
-4. **Generic parameter recovery**: In `crates/parser/src/types.rs`, replace `TokenKind::Colon` with `TokenKind::LBrace` as a header recovery stop token inside `<...>`.
+1. **Block-header `{` diagnostics (`expect_lbrace`)**:
+   - **Colon `:` header**: Emit `expected '{' after <after>, found ':'` with help `"typhoon uses brace blocks '{ ... }', not ':' and indentation"` and consume `:`; for top-level declarations synchronize via `sync_to_item()`, while for nested control-flow headers eat the trailing `Newline` and yield an empty `Block` so enclosing braces stay balanced.
+   - **Newline before `{` (Allman style)**: If `at(Newline)` and `kind_at(1) == LBrace`, emit `"opening `{` must be on the same line as the header"` (help: `"move `{` to the end of the previous line"`), consume `Newline`, and parse `{ ... }` as the block body so subsequent code does not cascade.
+   - **Missing `{`**: Otherwise emit `expected '{' after <after>, found <token>` and synchronize cleanly (`sync_to_item()` at top level; eat to `Newline` and return an empty `Block` when nested).
+2. **Statement-start `{` recovery (standalone block)**: When `parse_stmt` starts on `{`, it takes a `Checkpoint` and tries parsing an expression starting with `{`; if trial parsing produces diagnostics (e.g., `{ x = 1 }`), it rewinds, emits `"standalone blocks are not supported"` (help: `"remove the surrounding `{` and `}`"`), and skips the balanced `{ ... }` region via `skip_block()`. Valid non-call dict/set expressions at statement start (e.g., `{1, 2}`) parse normally and are caught by §4.3 #3 (`"value is not used"`).
+3. **Brace-depth synchronization**: `skip_block` and `sync_to_item` track `{` / `}` depth instead of `Indent` / `Dedent`. `sync_to_item` stops at depth `<= 0` and `at_line_start()` on `fn`, `class`, `struct`, `impl`, `trait`, `IDENT ':'`, and `@` *(once RFC-0001 introduces `@derive`)*.
+4. **Retired-keyword diagnostics**: Under recommended §6.4–§6.5, `TokenKind::Elif` emits `unknown keyword 'elif'` (help: `"use 'else if' instead"`) and `TokenKind::Pass` emits `unknown keyword 'pass'` (help: `"use an empty block '{}' instead"`) wherever they appear, with zero false positives. *(If §7 selects freeing them as identifiers instead, `Ident("elif")` triggers only immediately after an `if` closing `}` on the same or next line when followed by a condition expression + `{`/`:`—never on `elif(x)`, `elif.x`, `elif[0]`, or `elif = 1`—and `Ident("pass")` triggers only when standing alone followed by `Newline`/`RBrace`/`Eof` or alone inside a type/trait body.)*
+5. **Generic parameter recovery**: In `crates/parser/src/types.rs`, replace `TokenKind::Colon` with `TokenKind::LBrace` as a header recovery stop token inside `<...>`.
 
 ### 4.6 Toolchain, Playground, and corpus migration impact
 
-- **Compiler crates**: Downstream `ast` (removing `StmtKind::Pass` under B1), `sema` (two diagnostic text updates mentioning `fn main() {}`), `codegen`, `codegen-wasm`, `driver`, `runtime`, and `cli` have zero algorithmic dependency on indentation tokens.
+- **Compiler crates**: Under B1a/B1b, remove `StmtKind::Pass` from `crates/ast/src/nodes.rs`, `crates/ast/src/dump.rs:265`, and `crates/sema/src/check.rs:612`. Add the §4.3 #3 non-call expression-statement check in `crates/sema/src/check.rs` and update the two `sema` diagnostic strings mentioning `fn main() {}`. `codegen`, `codegen-wasm`, `driver`, `runtime`, and `cli` production logic have zero dependency on indentation tokens.
 - **Playground (`web/main.js`)**: Remove `CDN.python` (`mkPython` indents on trailing `:`, aligns `{}` as dict literals, and auto-dedents after `return`/`break`/`continue`; `clike` misparses `#` comments as preprocessor directives and expects `;`). Replace it with an inline ~65-line `language.StreamLanguage.define(...)` mode using the existing `@codemirror/language` import, supporting `#` line comments, `f"..."` strings, `@derive` attributes, keywords/builtins, 4-space brace indentation, `commentTokens: { line: "#" }`, and `indentOnInput: /^\s*[})\]]$/`. Verify with `web/build.sh`.
-- **Corpus and snapshot migration**: Convert all existing `.ty` fixtures, examples, and benchmarks with a deterministic state-machine script tracking string/comment spans, delimiter depth, and indentation stack (rewriting header `:` to ` {` while keeping trailing `#` comments, emitting `}` on dedent, folding `elif`/`else` into `} else if ... {` / `} else {`, and removing placeholder `pass` lines). Refresh lexer/parser/sema/codegen snapshots, convert `tests/fail/unsupported_try.ty` to brace form, add negative tests for rejected `:` headers and unclosed `{`, and validate via the native + wasmtime golden suite and Go benchmark suite.
+- **Corpus, inline tests, and snapshots**: Convert all `.ty` fixtures, examples, and benchmarks with a deterministic state-machine script tracking string/comment spans, delimiter depth, and indentation stack (rewriting header `:` to ` {` while preserving trailing `#` comments, emitting `}` on dedent, folding `elif`/`else` into `} else if ... {` / `} else {`, and removing placeholder `pass` lines). Migrate inline Typhoon snippets and doc-tests across workspace crates (~98 Rust source/test files), rewrite `crates/lexer/tests/layout.rs`, refresh snapshots, update `tests/fail/unsupported_try.ty`, and add `tests/fail` tests for rejected `:` headers, unclosed `{`, Allman newline `{`, standalone `{ ... }`, and unused non-call expression statements (`a\n- b`, `f\n(y)`, `return\n42`, `{1, 2}`). Validate via the native + wasmtime golden suite and Go benchmark suite.
 
 ### 4.7 Superseded decisions in `docs/DESIGN.md` and `README.md`
 
+This RFC supersedes three prior decisions in `docs/DESIGN.md`: (1) §1.1/§1.3's positioning of Typhoon as using pure Python indentation syntax, (2) §3.1's choice of colon-and-indentation blocks, lexer-level tab rejection, and lexer-level bracket newline suppression, and (3) §3.4's rationale attributing the no-shadowing rule to indentation readability (the no-shadowing rule itself remains unchanged under function-level scoping).
+
 Upon acceptance, the following documents and sections must be updated synchronously:
 
-- **`docs/DESIGN.md` §1.2**: Replace indentation/`:` block syntax in the language overview with uniform `{}` blocks while highlighting retained Python-style semicolon-free expressions.
-- **`docs/DESIGN.md` §3.1**: Replace significant indentation, `:` headers, and tab rejection with `{}` block rules, semicolon-free statement termination, multi-line continuation (§4.3), and `\t` whitespace.
-- **`docs/DESIGN.md` §3.2–§3.11**: Update all code snippets and syntax prose across functions (§3.2), `fn main() {}` entry (§3.3), local scope/no-shadowing rationale without citing indentation (§3.4), control flow `if`/`else if`/`else`/`while`/`for` (§3.5), `if xs {}` truthiness example (§3.6), literals (§3.7), transitional `class` braces (§3.8), generics (§3.9), M3 examples and planned syntax (§3.10), and traits/`traits_design_example.ty` (§3.11).
-- **`docs/DESIGN.md` §6.1 & §6.3**: Remove `INDENT`/`DEDENT` from the crate table, hand-written parser rationale (updating recovery from `DEDENT` to `{}` depth), and pipeline diagram (`tokens + NEWLINE, spans`).
-- **`docs/DESIGN.md` §7.1**: Update the golden test example (`examples/hello.ty`) to brace syntax.
+- **`docs/DESIGN.md` §1.1, §1.2, §1.3**: Update the one-sentence positioning, feature summary, and comparison table from Python indentation blocks to uniform `{}` brace blocks with Python-style semicolon-free expressions.
+- **`docs/DESIGN.md` §3.1**: Replace significant indentation, `:` headers, lexer tab rejection, and lexical bracket continuation with `{}` blocks, semicolon-free termination, §4.3 continuation + unused-value rules, and `\t` whitespace.
+- **`docs/DESIGN.md` §3.2–§3.11**: Update all code snippets and prose across functions (§3.2), `fn main() {}` entry (§3.3), local no-shadowing rationale (§3.4), control flow (§3.5), `if xs {}` example (§3.6), literals (§3.7), transitional `class` braces (§3.8), generics (§3.9), M3 examples/planned syntax (§3.10), and traits/`traits_design_example.ty` (§3.11).
+- **`docs/DESIGN.md` §6.1, §6.3, §7.1**: Remove `INDENT`/`DEDENT` from the crate table, parser rationale (updating recovery from `DEDENT` to `{}` depth), pipeline diagram (`tokens + NEWLINE, spans`), and golden test example.
 - **`README.md` & `web/`**: Update the tagline, opening `fib` snippet, repository layout description for `crates/lexer`, `web/index.html`, and `web/main.js` fallback source.
 
 ### 4.8 Interactions with future RFCs
 
-- **RFC-0001 (`struct` / `impl` / `trait`, landing right after RFC-0002)**: Transitional `class Name<T>(Traits) { ... }` in RFC-0002 shares the same block and field-separator rules, then transitions cleanly to the exact RFC-0001 EBNF below:
+- **RFC-0001 (`struct` / `impl` / `trait`, landing right after RFC-0002)**: Transitional `class` (§4.2) shares the same block and field-separator rules, then transitions to the exact RFC-0001 EBNF below (sharing `module`, `block`, `field_decl`, and `trait_decl` verbatim with §4.2):
 
   ```ebnf
+  module        ::= NEWLINE* (item (NEWLINE+ item)* NEWLINE*)? EOF
   derive_attr   ::= '@' 'derive' '(' ident_list ')' NEWLINE
   struct_decl   ::= derive_attr? 'struct' IDENT generic_params? '{' struct_body '}'
   struct_body   ::= NEWLINE* (field_decl (field_sep field_decl)* ','? NEWLINE*)?
-  field_decl    ::= IDENT ':' type_expr ('=' expr)?
   field_sep     ::= ',' NEWLINE* | NEWLINE+
 
   impl_decl     ::= 'impl' generic_params? (IDENT 'for')? impl_target '{' impl_body '}'
   impl_target   ::= IDENT ('<' type_arg_list '>')?
   impl_body     ::= NEWLINE* (fn_decl (NEWLINE+ fn_decl)* NEWLINE*)?
-
-  trait_decl    ::= 'trait' IDENT '{' trait_body '}'
-  trait_body    ::= NEWLINE* (trait_method (NEWLINE+ trait_method)* NEWLINE*)?
-  trait_method  ::= 'fn' IDENT generic_params? '(' param_list? ')' ('->' type_expr)? block?
   ```
 
-  Empty marker declarations (`struct Label {}`, `impl Printable for Label {}`, `trait Marker {}`) require no `pass`. Inside `trait`, a `trait_method` followed on the same line by `{` is a default implementation (`has_body = true`); followed by `Newline` or `}` it is a required signature (`has_body = false`). `struct Name:` and `impl Name:` reuse RFC-0002's `expect_lbrace` colon diagnostic directly.
-- **RFC-0003 (Error handling)**: Whether Typhoon chooses `try { ... } except E as e { ... } finally { ... }` or `Result<T, E>` + `?`, brace blocks support multi-clause chaining (`} except ... {`, `} finally {`) using the same optional-newline lookahead after `}` as `else`.
-- **RFC-0004 (Modules & `import`) and future `match` / block expressions**: `import` / `from ... import ...` remain newline-terminated top-level statements; future `match` constructs (`match x { ... }`) fit `{}` blocks without indentation sensitivity; forbidding standalone `{ ... }` block statements today keeps expression `{}` unambiguous and leaves design space open if block expressions are ever evaluated in a future RFC.
+  Empty marker declarations (`struct Label {}`, `impl Printable for Label {}`, `trait Marker {}`) require no `pass`. Inside `trait`, a `trait_method` followed on the same line by `{` is a default implementation (`has_body = true`); followed by `Newline` or `}` it is a required signature (`has_body = false`). `struct Name:` and `impl Name:` reuse RFC-0002's `expect_lbrace` diagnostic. *(If §7 Q2 or Q3 retains `elif` or `pass`, RFC-0001's empty-body prose and grammar will be updated synchronously.)*
+- **RFC-0003 (Error handling)**: Whether Typhoon chooses `try { ... } except E as e { ... } finally { ... }` or `Result<T, E>` + `?`, brace blocks support multi-clause chaining (`} except ... {`, `} finally {`) via the same optional-newline lookahead after `}` as `else`.
+- **RFC-0004 (Modules & `import`) and future `match` / closures / block expressions**: `import` / `from ... import ...` remain newline-terminated top-level statements. Any future RFC adding `match`, closures, struct literals, or block expressions must respect the §4.4 #1 permanent `LL(1)` invariant—either disallowing `{` in expression postfix/infix position and brace-bodied expressions in headers, or explicitly requiring parentheses around them in control-flow headers.
 
 ## 5. Drawbacks
 
-1. **Less immediately Python-looking at first glance**: Readers expecting Python's exact visual silhouette encounter `{}` blocks immediately, shifting Typhoon's visual feel closer to Swift/Kotlin/Go with Python expressions.
-2. **Added visual punctuation on deeply nested blocks**: Closing `}` lines increase vertical length and brace noise compared to indentation-only blocks.
-3. **Asymmetry between leading `.` and leading `+` / `-` / `(` / `[`**: Method chains may place `.` at the start of the continuation line (`s\n.strip()`), whereas binary operators must stay at the end of the previous line (`a +\nb`), which is a rule users must internalize.
-4. **No standalone `{ ... }` blocks and unchanged function scoping**: Developers arriving from Rust, Go, or C may expect `{ ... }` to introduce a lexical block scope; under `docs/DESIGN.md` §3.4 (unchanged by this RFC), local variables remain function-scoped without shadowing and bare `{ ... }` statements are disallowed.
-5. **One-time migration and editor-mode cost**: Migrating the entire `.ty` corpus, refreshing snapshots across frontend/backend crates, updating documentation, and replacing CodeMirror's stock Python mode with a custom `StreamLanguage` highlighter/indenter is non-trivial upfront churn.
+1. **Less immediately Python-looking at first glance**: Readers expecting Python's visual silhouette encounter `{}` blocks immediately, shifting Typhoon's feel closer to Swift/Kotlin/Go with Python expressions.
+2. **Added visual punctuation on nested blocks**: Closing `}` lines increase vertical length and brace noise compared to indentation-only blocks.
+3. **Continuation asymmetry and restricted expression statements**: Method chains allow leading `.` (`s\n.strip()`), whereas binary operators must sit at line end (`a +\nb`). Preventing silent misparses (`total = a\n    - b`, `x = f\n(y)`) requires forbidding non-call expression statements (§4.3 #3), so bare string literals cannot serve as docstrings and standalone side-effect-free expressions are compile errors.
+4. **Permanent grammar constraint on future syntax**: Keeping unparenthesized control-flow headers `LL(1)` (§4.4 #1) precludes unparenthesized Rust-style struct literals (`Point { x: 1.0 }`), Kotlin-style trailing lambdas (`f(x) { ... }`), or bare block expressions inside `if`/`while`/`for` headers unless parentheses are required there.
+5. **No standalone `{ ... }` blocks and unchanged function scoping**: Developers arriving from Rust, Go, or C may expect `{ ... }` to create a lexical block scope; under `docs/DESIGN.md` §3.4 (unchanged here), locals remain function-scoped without shadowing and bare `{ ... }` statements are disallowed.
+6. **One-time migration and editor-mode cost**: Migrating the `.ty` corpus, ~98 Rust files with inline fixtures, snapshots, documentation, and replacing CodeMirror's Python mode with a custom `StreamLanguage` mode is substantial upfront churn.
 
 ## 6. Alternatives
 
 ### 6.1 Line breaks and expression `{}` handling
 
-- **Option A (Recommended): Parser-driven `expr_delim_depth` with single `Newline` tokens (§4.2–§4.3)**. *Strengths*: Cleanly separates expression `{}` from block `{}` using grammar context, handles multi-line comprehensions uniformly, supports both `s\n.strip()` and `}\nelse {`, and bounds unclosed `(`/`[` recovery at `}`. *Trade-offs*: Parser token accessors carry one integer counter (`expr_delim_depth`) that must be saved in `Checkpoint` and reset on entering blocks.
-- **Option B: Lexer-level automatic semicolon insertion (Go style)**. Emit synthetic `;` at line endings after statement-ending tokens (`Ident`, literals, `)`, `]`, `}`, `return`, `break`, `continue`). *Strengths*: Keeps the parser completely newline-agnostic once tokens are lexed and follows a well-known, compact rule table. *Trade-offs*: Rejects `}\nelse {` (because `}` inserts `;`), rejects leading-`.` method chains `s\n.strip()`, and still cannot distinguish multi-line dict `{}` from block `{}` inside a context-free lexer.
-- **Option C: Mandatory semicolons `;` (C/Rust/Java style)**. *Strengths*: Makes newlines purely whitespace everywhere, eliminates every line-continuation edge case, and simplifies parsing and error recovery. *Trade-offs*: Directly gives up Typhoon's semicolon-free Python-like readability.
+- **Option A (Recommended): Parser-driven `expr_delim_depth` with single `Newline` tokens (§4.2–§4.3)**. *Strengths*: Cleanly separates expression `{}` from block `{}` via grammar context, handles multi-line comprehensions uniformly, supports `s\n.strip()` and `}\nelse {`, and bounds unclosed `(`/`[` recovery at `}`. *Trade-offs*: Parser token accessors route through `effective_pos()` and `Checkpoint` tracks `expr_delim_depth`.
+- **Option B: Lexer-level automatic semicolon insertion (Go style)**. Insert synthetic `;` at line endings after statement-ending tokens (`Ident`, literals, `)`, `]`, `}`, `return`, `break`, `continue`). *Strengths*: Keeps the parser newline-agnostic once lexed and follows a compact, proven rule table. *Trade-offs*: Rejects `}\nelse {` (`}` inserts `;`), rejects leading-`.` chains (`s\n.strip()`), forces trailing commas on multi-line dict/set/list/argument literals, and makes multi-line comprehensions awkward because the element expression before `for` triggers semicolon insertion.
+- **Option C (Hybrid): Lexer retains `()`/`[]` bracket counting; parser handles expression `{}` only**. *Strengths*: Minimal change to existing `()`/`[]` lexing while still using grammar context for `{}`. *Trade-offs*: Retains the §2 #3 coupled-recovery bug (an unclosed `(` still swallows newlines across subsequent functions before the parser sees `}`) and splits delimiter state across lexer and parser.
+- **Option D: Mandatory semicolons `;` (C/Rust/Java style)**. *Strengths*: Makes newlines pure whitespace everywhere, eliminating every continuation corner case. *Trade-offs*: Directly gives up Typhoon's semicolon-free Python-like readability.
 
 ### 6.2 Control-flow header `{}` disambiguation
 
-- **Option A (Recommended): Natural `LL(1)` unparenthesized headers + leading-`{` error recovery (§4.4)**. *Strengths*: Allows idiomatic `if x in {1, 2} { ... }` and `for k in {"a": 1} { ... }` with zero ceremony and zero backtracking on normal headers. *Trade-offs*: Requires a small speculative check when a header begins directly with `{` to separate `if {"a": 1}["a"] == 1 { ... }` from a missing condition `if { x = 1 }`.
-- **Option B: Forbid bare `{}` literals in control-flow headers (requiring parentheses `if x in ({1, 2}) {`, analogous to Rust's struct-literal restriction)**. *Strengths*: Eliminates the leading-`{` recovery edge case altogether by making `{` always open the block body at top level of a header. *Trade-offs*: Rust needs that restriction because of `Type { field: val }` literals, which Typhoon does not have; porting it to Typhoon adds parenthetical noise to high-frequency membership tests and dict iterations (`if x in {1, 2} {`).
+- **Option A (Recommended): Natural `LL(1)` unparenthesized headers + leading-`{` error recovery (§4.4)**. *Strengths*: Allows idiomatic `if x in {1, 2} { ... }` and `for k in {"a": 1} { ... }` with zero parentheses and zero backtracking on normal headers. *Trade-offs*: Requires a small speculative check when a header begins directly with `{` and commits Typhoon to the §4.4 #1 permanent grammar invariant.
+- **Option B: Forbid bare `{}` literals in control-flow headers (requiring `if x in ({1, 2}) {`)**. *Strengths*: Eliminates the leading-`{` recovery edge case and avoids coupling future expression syntax to control-flow headers. *Trade-offs*: Penalizes high-frequency membership tests and dict iterations (`if x in {1, 2} {`) to guard against struct-brace literals that Typhoon does not have.
 
-### 6.3 `elif` vs. `else if`
+### 6.3 Opening brace placement
 
-- **Option A1 (Recommended): Replace `elif` with `else if` (with a migration diagnostic on `elif`)**. *Strengths*: Matches brace-language muscle memory (Rust, Go, Swift, Kotlin), removes one reserved keyword, and leaves `sema` unchanged (`ElifBranch` AST node stays intact). *Trade-offs*: Differs from Python's `elif` keyword.
-- **Option A2: Retain `elif` (`} elif cond {`)**. *Strengths*: Familiar to Python developers and slightly shorter (one token instead of two). *Trade-offs*: Frequently clashes with brace-block editing habits where users instinctively type `} else if`.
-- **Option A3: Accept both `elif` and `else if`**. *Strengths*: Zero friction for either camp during transition. *Trade-offs*: Introduces two spellings for the exact same construct, fragmenting style across codebases, docs, and future formatters.
+- **Option A (Recommended): Opening `{` must appear on the same logical line as the end of the header (Go style)**. *Strengths*: Unambiguously distinguishes required vs. default methods inside `trait` (`fn area(self) -> float\n` vs. `fn describe(self) -> str {`), pins missing-`{` errors to the end of the header line, and enforces one consistent brace layout (with a dedicated Allman recovery diagnostic in §4.5 #1). *Trade-offs*: Disallows Allman-style formatting (`if cond\n{ ... }`), unlike Rust, C#, Swift, and Kotlin.
+- **Option B: Allow an optional `Newline` before `{` on block headers (Allman style)**. *Strengths*: Accommodates developers who prefer opening braces on a new line. *Trade-offs*: Requires peeking past `Newline` inside `trait` bodies to distinguish required signatures from default methods and pushes missing-`{` diagnostics onto the first token of the following statement.
 
-### 6.4 Empty blocks `{}` vs. `pass`
+### 6.4 `elif` vs. `else if`
 
-- **Option B1 (Recommended): Empty `{}` replaces and removes `pass` (with a migration diagnostic, freeing `pass` as an identifier)**. *Strengths*: `pass` only existed because indentation blocks cannot be syntactically empty; `{}` is shorter, universal across functions/control flow/types/traits, and avoids dual spellings. *Trade-offs*: Python users accustomed to writing `pass` hit a one-time migration diagnostic.
-- **Option B2: Allow `{}` while keeping `pass` as a no-op statement**. *Strengths*: Lets Python users keep writing `pass` inside empty bodies as an explicit "intentionally empty" marker. *Trade-offs*: Retains a redundant keyword and AST statement variant (`StmtKind::Pass`) for an operation `{}` already expresses directly.
+- **Option A1a (Recommended): Replace `elif` with `else if`, keeping `elif` as a rejected reserved keyword**. *Strengths*: Matches brace-language muscle memory (Rust, Go, Swift, Kotlin), leaves `sema` unchanged (`ElifBranch` stays intact), and gives zero false positives with trivial parser logic. *Trade-offs*: Differs from Python's `elif` and reserves `elif` from identifier use.
+- **Option A1b: Replace `elif` with `else if` and free `elif` as an identifier** (contextual diagnostic only after an `if` closing `}` followed by a condition expression + `{`/`:`). *Strengths*: Frees `elif` as a variable/field name. *Trade-offs*: Adds contextual lookahead heuristics for an identifier name rarely used in practice.
+- **Option A2: Retain `elif` (`} elif cond {`)**. *Strengths*: Familiar to Python developers and slightly shorter. *Trade-offs*: Clashes with brace-block muscle memory where authors instinctively type `} else if`.
+- **Option A3: Accept both `elif` and `else if`**. *Strengths*: Zero transition friction. *Trade-offs*: Splits style across codebases, docs, and future formatters with two spellings for one construct.
 
-### 6.5 Single-line blocks, field separators, and semicolons
+### 6.5 Empty blocks `{}` vs. `pass`
 
-- **Option C1 (Recommended): Allow single-statement single-line blocks (`if x < 0 { return 0 }`), allow newline or `,` (with optional trailing comma) between type fields, and continue forbidding `;`**. *Strengths*: Preserves semicolon-free readability, keeps vertical field lists comma-free like Python while enabling compact single-line declarations (`struct Point { x: float, y: float }`), and makes short guard clauses concise. *Trade-offs*: Supports two field separators (newline and `,`), so a future formatter should canonicalize multi-line field lists.
-- **Option C2: Allow `;` to separate multiple statements on one line (e.g., `if c { a = 1; b = 2 }`)**. *Strengths*: Convenient for compact one-liners and quick scripts. *Trade-offs*: Reopens semicolon style debates (`foo();` vs. `foo()`) and weakens Typhoon's explicit no-semicolon convention.
-- **Option C3: Require multi-line blocks and mandatory commas between fields**. *Strengths*: Single uniform separator for fields (like Rust) and strictly vertical control-flow formatting. *Trade-offs*: Disallows concise one-line guards (`if n < 2 { return n }`) and forces trailing-comma punctuation onto every vertical field declaration.
+- **Option B1a (Recommended): Empty `{}` replaces `pass`, keeping `pass` as a rejected reserved keyword**. *Strengths*: `pass` only existed because indentation blocks cannot be empty; `{}` is shorter and universal, and keeping `pass` rejected gives zero false positives with minimal parser complexity. *Trade-offs*: Prevents using `pass` as an ordinary variable or field name (`pass = True`).
+- **Option B1b: Empty `{}` replaces `pass` and frees `pass` as an identifier** (diagnosing only standalone `pass` statements/body items). *Strengths*: Allows `pass` as a variable or field name (`pass = 1`, `pass: str`) while still catching Python-style placeholder `pass`. *Trade-offs*: Slightly more parser special-casing and asymmetric with `elif` unless A1b is also chosen.
+- **Option B2: Allow `{}` while retaining `pass` as a no-op statement**. *Strengths*: Lets Python users keep writing `pass` as an explicit "intentionally empty" marker. *Trade-offs*: Retains a redundant keyword and `StmtKind::Pass` AST variant for something `{}` already expresses.
 
-### 6.6 Standalone block statements `{ ... }` and `\t` whitespace
+### 6.6 Single-line blocks, field separators, and semicolons (orthogonal)
 
-- **Option D1 (Recommended): Forbid standalone block statements `{ ... }` and accept `\t` as ordinary whitespace**. *Strengths*: Completely avoids statement-start ambiguity with `{}` / `{1, 2}` dict/set literals, accurately reflects Typhoon's function-scoped locals (`docs/DESIGN.md` §3.4), simplifies the lexer, and eliminates tab-paste compile failures. *Trade-offs*: Users cannot group statements visually with bare `{ ... }`, and tab-vs-space consistency is deferred to editor config and a future formatter rather than enforced at lex time.
-- **Option D2: Allow standalone block statements `{ ... }`**. *Strengths*: Familiar to C/Rust/Go programmers for grouping code or scoping temporary values. *Trade-offs*: Collides directly with dict/set expressions at statement start (`{1, 2}` vs. block) and is actively misleading unless Typhoon simultaneously replaces function-level non-shadowing scope (§3.4) with lexical block scope—a semantic change outside this RFC's scope.
-- **Option D3: Continue rejecting `\t` in the lexer**. *Strengths*: Enforces 4-space indentation consistency even before a formatter exists. *Trade-offs*: Keeps a whitespace-policing rule in the lexer after indentation ceases to have syntactic meaning, causing avoidable friction when pasting code.
+- **6.6a Single-line blocks**: *Recommended*: Allow single-statement single-line blocks (`if x < 0 { return 0 }`) while keeping multi-statement lines forbidden. *Alternative*: Require multi-line blocks for every construct (uniform vertical layout, at the cost of verbose one-line guards).
+- **6.6b Type field separators**: *Recommended*: Allow either newline or `,` (with optional trailing comma), enabling both comma-free multi-line field lists and compact single-line `struct Point { x: float, y: float }`. *Alternative*: Require `,` between fields like Rust (one uniform separator, at the cost of comma noise on vertical field declarations).
+- **6.6c Semicolons `;`**: *Recommended*: Keep `;` forbidden everywhere (preserves Typhoon's semicolon-free style). *Alternative*: Allow `;` to separate multiple statements on one line (convenient for compact one-liners, at the cost of reintroducing semicolon style debates).
+
+### 6.7 Standalone block statements and `\t` whitespace (orthogonal)
+
+- **6.7a Standalone `{ ... }` block statements**: *Recommended*: Forbid standalone `{ ... }` block statements (eliminates statement-start ambiguity with `{}` / `{1, 2}` literals and accurately reflects function-level scoping in `docs/DESIGN.md` §3.4). *Alternative*: Allow standalone `{ ... }` blocks (familiar to C/Rust/Go users, but collides with dict/set expressions at statement start and is misleading unless a separate RFC changes Typhoon to lexical block scoping).
+- **6.7b Horizontal tab `\t` whitespace**: *Recommended*: Accept `\t` as ordinary whitespace everywhere (simplifies the lexer and avoids paste failures once indentation is non-semantic; style belongs in a formatter). *Alternative*: Keep rejecting `\t` in the lexer (enforces 4-space consistency before a formatter exists, at the cost of lex-time friction on pasted code).
 
 ## 7. Unresolved questions
 
-The overarching decision to adopt uniform `{}` brace blocks across the language is already confirmed. Four companion syntax details remain to be finalized during RFC review:
+The overarching decision to adopt uniform `{}` brace blocks across the language is already confirmed. The following orthogonal details remain to be finalized during RFC review:
 
-1. **`elif` vs. `else if` (§6.3)**: Option A1 (`else if` replacing `elif`, Recommended) vs. Option A2 (retain `elif`) vs. Option A3 (accept both)?
-2. **Empty `{}` vs. `pass` (§6.4)**: Option B1 (`{}` replaces and removes `pass`, Recommended) vs. Option B2 (keep `pass` alongside `{}`)?
-3. **Single-line blocks, field separators, and semicolons (§6.5)**: Option C1 (single-statement single-line blocks + newline-or-`,` field separators + forbid `;`, Recommended) vs. Option C2 (allow `;` between statements) vs. Option C3 (multi-line blocks and mandatory `,` between fields)?
-4. **Standalone block statements and `\t` whitespace (§6.6)**: Option D1 (forbid standalone `{ ... }` + accept `\t` as whitespace, Recommended) vs. Option D2 (allow standalone `{ ... }`) vs. Option D3 (keep rejecting `\t` in the lexer)?
+1. **Opening brace placement (§6.3)**: Option A (same line as header end, Recommended) vs. Option B (allow Allman newline before `{`)?
+2. **`elif` vs. `else if` (§6.4)**: Option A1a (`else if`, keep `elif` rejected, Recommended) vs. Option A1b (`else if`, free `elif` as identifier) vs. Option A2 (retain `elif`) vs. Option A3 (accept both)?
+3. **Empty `{}` vs. `pass` (§6.5)**: Option B1a (`{}` replaces `pass`, keep `pass` rejected, Recommended) vs. Option B1b (`{}` replaces `pass`, free `pass` as identifier) vs. Option B2 (keep `pass` alongside `{}`)?
+4. **Block formatting, field separators, and semicolons (§6.6)**:
+   - **4a. Single-line blocks**: allow single-statement single-line blocks (Recommended) vs. require multi-line blocks?
+   - **4b. Type field separators**: allow newline or `,` with optional trailing comma (Recommended) vs. require `,` between fields?
+   - **4c. Semicolons `;`**: keep `;` forbidden (Recommended) vs. allow `;` between statements on one line?
+5. **Standalone blocks and `\t` whitespace (§6.7)**:
+   - **5a. Standalone `{ ... }` block statements**: forbid (Recommended) vs. allow?
+   - **5b. Horizontal tabs `\t`**: accept as ordinary whitespace (Recommended) vs. keep rejecting `\t` in the lexer?
 
 ## 8. Decision record
 
