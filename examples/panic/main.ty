@@ -1,0 +1,67 @@
+# Posting a bank export to a double-entry ledger, and the two ways it can go
+# wrong. A line that does not parse is bad input: it comes back as an `Err`,
+# is reported and skipped, and the run goes on. A transaction that parses
+# but does not balance breaks the ledger's invariant, so `Ledger.post` calls
+# `panic(msg)`: stdout is flushed, `panic: <msg>` goes to stderr, and the
+# program exits with code 101 before the closing balances are printed.
+#
+# `expect(msg)` and `unwrap()` are the same stop for a `Result` the program
+# knows is `Ok`: on an `Err` they panic with the message and the error's
+# `repr`. `unwrap_or(default)` is the recoverable counterpart.
+# milestone: M3
+# expect: opened: cash 2500, savings 0
+# expect: line 1: posted `rent`, cash 1300
+# expect: line 2: skipped, amount `-12O`: invalid digit
+# expect: line 3: posted `groceries`, cash 1214
+# expect: line 4: skipped, a transaction needs two or more postings, found 1
+# expect: line 5: posted `salary`, cash 4314
+# exit: 101
+# stderr: panic: line 6 does not balance: `transfer to savings` sums to 10, not 0
+
+import ledger.Ledger
+import ledger.Transaction
+
+# The opening entry is part of the program, not of the export.
+const OPENING: str = "opening balance | cash 2500 | equity -2500"
+
+# The bank export, one transaction per line.
+fn export() -> list<str> {
+    return [
+        "rent | cash -1200 | rent 1200",
+        "coffee | cash -12O | food 12O",
+        "groceries | cash -86 | food 70 | household 16",
+        "refund | cash 25",
+        "salary | income -3100 | cash 3100",
+        "transfer to savings | cash -500 | savings 510",
+        "dinner | cash -40 | food 40",
+    ]
+}
+
+fn main() {
+    let books = Ledger.new()
+    # If the opening entry did not parse, that would be a bug in this file
+    # rather than bad input, so `expect` panics instead of handling it.
+    books.post(Transaction.parse(0, OPENING).expect("the opening entry must parse"))
+    # `cash` was opened just above, so it is there; `savings` is not yet.
+    let cash = books.balance("cash").unwrap()
+    let savings = books.balance("savings").unwrap_or(0)
+    print(f"opened: cash {cash}, savings {savings}")
+
+    let lines = export()
+    for i in range(len(lines)) {
+        let n = i + 1
+        let txn = Transaction.parse(n, lines[i])
+        if txn is Err {
+            print(f"line {n}: skipped, {txn}")
+            continue
+        }
+        books.post(txn)
+        let cash = books.balance("cash").unwrap()
+        print(f"line {n}: posted `{txn.memo}`, cash {cash}")
+    }
+
+    print("closing balances:")
+    for account in sorted(books.balances) {
+        print(f"  {account} {books.balances[account]}")
+    }
+}

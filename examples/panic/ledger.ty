@@ -1,0 +1,87 @@
+# A double-entry ledger. A transaction moves money between accounts without
+# creating or destroying any, so its postings always sum to zero; the ledger
+# holds on to that invariant rather than post a transaction that breaks it.
+
+# One leg of a transaction: `amount` is added to `account`, so a negative
+# amount takes money out of it.
+pub struct Posting {
+    account: str
+    amount: int
+}
+
+pub struct Transaction {
+    line: int
+    memo: str
+    postings: list<Posting>
+}
+
+impl Transaction {
+    # Parses `<memo> | <account> <amount> | <account> <amount> ...`. A line
+    # that does not fit is bad input, so it is an `Err` saying what is wrong.
+    pub fn parse(line: int, text: str) -> Result<Self, str> {
+        let fields = [field.strip() for field in text.split("|")]
+        if len(fields) < 3 {
+            return Err(f"a transaction needs two or more postings, found {len(fields) - 1}")
+        }
+        let postings: list<Posting> = []
+        for i in range(1, len(fields)) {
+            postings.append(posting(fields[i])?)
+        }
+        return Ok(Self(line=line, memo=fields[0], postings=postings))
+    }
+
+    # What the postings add up to: 0 for a transaction that balances.
+    pub fn total(self) -> int {
+        let mut sum = 0
+        for p in self.postings {
+            sum = sum + p.amount
+        }
+        return sum
+    }
+}
+
+fn posting(field: str) -> Result<Posting, str> {
+    let parts = field.split(" ")
+    if len(parts) != 2 {
+        return Err(f"posting `{field}` is not `<account> <amount>`")
+    }
+    let amount = int.parse(parts[1])
+    if amount is Err {
+        return Err(f"amount `{parts[1]}`: {amount}")
+    }
+    return Ok(Posting(account=parts[0], amount=amount))
+}
+
+pub struct Ledger {
+    balances: dict<str, int>
+}
+
+impl Ledger {
+    pub fn new() -> Self {
+        let balances: dict<str, int> = {}
+        return Self(balances=balances)
+    }
+
+    # Applies every posting of `txn`. An unbalanced transaction is not bad
+    # input to report and skip: the bank promises balanced entries, so one
+    # that breaks the promise means its exporter is broken, and no balance
+    # computed after it could be trusted. `panic` stops the program here.
+    pub fn post(self, txn: Transaction) {
+        let total = txn.total()
+        if total != 0 {
+            panic(f"line {txn.line} does not balance: `{txn.memo}` sums to {total}, not 0")
+        }
+        for p in txn.postings {
+            self.balances[p.account] = self.balances.get(p.account, 0) + p.amount
+        }
+    }
+
+    # The balance of an account the ledger has seen, or an `Err` for one it
+    # has not.
+    pub fn balance(self, account: str) -> Result<int, str> {
+        if account not in self.balances {
+            return Err(f"no account `{account}`")
+        }
+        return Ok(self.balances[account])
+    }
+}
