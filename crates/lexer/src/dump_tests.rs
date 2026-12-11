@@ -74,9 +74,9 @@ fn f_string_parts_are_indented_continuation_lines() {
     assert_eq!(
         dump_tokens(&tokens),
         "FString @0..15\n    \
-         Literal \"i=\" @2..4\n    \
-         Expr \"i\" @5..6 full @4..7\n    \
-         Expr \"x\" @8..9 spec \".2f\" @10..13 full @7..14"
+             Literal \"i=\" @2..4\n    \
+             Expr \"i\" @5..6 full @4..7\n    \
+             Expr \"x\" @8..9 spec \".2f\" @10..13 full @7..14"
     );
 }
 
