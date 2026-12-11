@@ -2,8 +2,9 @@
 
 - **RFC Number**: 0004
 - **Title**: Error Handling
-- **Status**: Draft
+- **Status**: Accepted
 - **Start Date**: 2026-12-11
+- **Decision Date**: 2026-12-11
 - **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0002 (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57))
 - **Implementation Order**: After RFC-0001 and RFC-0003 land
 
@@ -14,10 +15,10 @@ This RFC gives Typhoon recoverable error handling built from ordinary typed valu
 1. **`Result<T, E>` as a built-in value type**: A function that can fail returns `Result<T, E>`, built with the `Ok(value)` and `Err(error)` constructors. Errors are plain values of any type—typically one `@derive(Repr) struct` per domain—so they can be stored, compared, and printed like any other value.
 2. **Postfix `?` propagation**: `expr?` yields the success payload or returns the failure from the enclosing function. It applies to `Result<T, E>` (with an identical `E`) and to `T | None` (propagating `None`), never mixing the two.
 3. **Flow-sensitive consumption**: `if r is Ok` / `if r is Err` narrow a local to its payload type by extending `T | None` narrowing; six built-in methods (`is_ok`, `is_err`, `unwrap`, `expect`, `unwrap_or`, `unwrap_err`) cover common cases without closures.
-4. **Explicit boundaries**: Discarding a `Result` in an expression statement is a compile error; `panic(msg)` exposes the existing uncatchable panic; `int.parse` and `float.parse` are the first standard APIs that return a `Result`.
+4. **Explicit boundaries**: Discarding a `Result` in an expression statement is a compile error; `panic(msg)` exposes the existing uncatchable panic; `fn main()` may return `Result<None, E>`, turning an `Err` into `error: ...` on stderr and exit code 1; `int.parse` and `float.parse` are the first standard APIs that return a `Result`.
 5. **No unwinding**: Both backends lower `Result` to a tagged aggregate and `?` to a branch plus a return. Every function stays `nounwind`, and programs that use none of these features compile to byte-identical code.
 
-Design options are compared in §6 and listed as review questions in §7.
+Design options are compared in §6; the accepted choices are recorded in §8.
 
 ## 2. Motivation
 
@@ -38,7 +39,7 @@ Recoverable errors must also stay distinct from `panic`. A panic reports a bug�
 
 ## 3. Guide-level explanation
 
-All examples use `RFC-0002` brace-delimited blocks, `RFC-0001` `struct`/`impl`/`@derive`, and `RFC-0003` `let`/`let mut` bindings, following the recommended options specified in §4.
+All examples use `RFC-0002` brace-delimited blocks, `RFC-0001` `struct`/`impl`/`@derive`, and `RFC-0003` `let`/`let mut` bindings, following the accepted design specified in §4.
 
 ### 3.1 `Result<T, E>`, `Ok`, `Err`, and domain error types
 
@@ -316,9 +317,33 @@ Err(WithdrawError(needed=500, available=70))
 panic: withdraw amount must be positive
 ```
 
+### 3.7 Returning errors from `main`
+
+`fn main()` may also return `Result<None, E>`, which lets `?` reach the top level. Returning `Ok(None)` exits with code 0; returning `Err(e)` prints `error: <repr(e)>` to stderr and exits with code 1, distinct from a panic's `panic: <msg>` and code 101:
+
+```typhoon
+fn main() -> Result<None, str> {
+    let base = int.parse("8000")?
+    print("base", base)
+    let offset = int.parse("80x")?     # `Err("invalid digit")`: `main` returns it
+    print("never printed", base + offset)
+    return Ok(None)
+}
+```
+
+Expected output (stdout), followed by the error on stderr and exit code 1:
+
+```text
+base 8000
+```
+
+```text
+error: "invalid digit"
+```
+
 ## 4. Reference-level design
 
-> This section specifies the **recommended** option for each design axis in §6–§7. Each rule is stated once.
+> This section specifies the **accepted** option for each design axis in §6–§7 (recorded in §8). Each rule is stated once.
 
 ### 4.1 Lexical changes and exact EBNF
 
@@ -348,7 +373,7 @@ variant_test  ::= 'is' 'not'? ('Ok' | 'Err')
 1. **`Type::Result(ok, err)`**: A new interned type, parallel to—not built on—`Type::Optional`, which stays untouched (so `S | None` keeps its null-pointer niche). `Result` takes exactly two type arguments; either may be `None` (unit). The name is reserved: declaring a `struct`, `trait`, type parameter, function, constant, parameter, or local named `Result` reports ``the name `Result` is reserved for the builtin type``, and using `Result` as a value reports `` `Result` is a type, not a value `` (help: ``construct one with `Ok(...)` or `Err(...)` ``).
 2. **Construction is checked against an expected type**: `Ok(e)` checks `e` against `T`, and `Err(e)` checks `e` against `E`, of an expected `Result<T, E>` from any checking context: an annotation; an assignment to an existing local, field, `xs[i]`, or `d[k]`; a parameter or method argument; a `return`; a container element; the other operand of `==` / `!=`; the left operand of `in` / `not in`, checked against the container's element type (`Ok(1) in results`); and the operand of `?`, whose expected type is `Result<T, F>` with `T` the type expected of the `?` expression and `F` the enclosing function's error type. An expected `Result<T, E> | None` targets the inner `Result` and then widens. For a generic parameter `Result<T, E>` whose type parameters are not yet inferred, the payload infers its own side; the other side must come from another argument or explicit type arguments. With no expected `Result` type (`let r = Ok(1)`), the error is ``cannot infer the error type of `Ok(...)` `` (help: ``annotate it, e.g. `let r: Result<int, str> = Ok(1)` ``)—the same rule as `[]`, `{}`, and `set()`. `Ok` / `Err` are not constant expressions, so `const` initializers and parameter or field defaults cannot be `Result` values.
 3. **No implicit wrapping or conversion**: A `T` never widens to `Result<T, E>` (unlike `T` to `T | None`); `return 5` in a function returning `Result<int, E>` reports a type mismatch with help ``wrap it: `return Ok(5)` ``. Two `Result` types are equal only when both arguments are equal.
-4. **Unit payloads**: `None` is not a value type (`docs/DESIGN.md` §4.1), so a `None` payload cannot be bound: `let x = validate(p)?`, `let v = r.unwrap()`, and binding a narrowed `Result<None, E>` local all report the existing ``cannot declare `x` with type `None` ``. `Ok(None)` is the only `Ok` value of `Result<None, E>`. Otherwise a unit payload follows the existing rules for `None`-typed expressions: it may stand as an expression statement (`validate(p)?`, `r.unwrap()`) or as the operand of `return` in a function returning `None`, which must evaluate that operand (today's unit `return` path type-checks its operand and then drops it; this RFC makes it emit the operand first).
+4. **Unit payloads**: `None` is not a value type (`docs/DESIGN.md` §4.1), so a `None` payload cannot be bound: `let x = validate(p)?`, `let v = r.unwrap()`, and binding a narrowed `Result<None, E>` local all report the existing ``cannot declare `x` with type `None` ``. `Ok(None)` is the only `Ok` value of `Result<None, E>`. Otherwise a unit payload follows the existing rules for `None`-typed expressions: it may stand as an expression statement (`validate(p)?`, `r.unwrap()`) or as the operand of `return` in a function returning `None` (`return r.unwrap()`), which must evaluate that operand (today's unit `return` path type-checks its operand and then drops it; this RFC makes it emit the operand first).
 5. **Trait implementations**: `Result<T, E>` implements `Eq` when `T` and `E` do, and `Repr` when `T` and `E` do (unit counts as implementing both). `==` compares tags first and then the active payload. `Repr` renders `Ok(<payload>)` / `Err(<payload>)` with the payload in container form (`str` quoted), and `print`, f-string holes, `str(x)`, and `repr(x)` all produce that text. `Result` does not implement `Hash` or `Ord` (like `T | None`), so it cannot be a `dict` key or `set` element, and `sorted` rejects it. `is` / `is not` between two `Result` values is rejected (a value type has no identity).
 6. **Generics and layout properties**: Substitution, first-order inference, and the checked-generic rules (`docs/DESIGN.md` §3.11) treat `Type::Result` structurally like `Type::Optional`, including in `generics.rs` substitution. In a checked generic item, `==` on `Result<T, E>` requires `T: Eq` and `E: Eq`. A `Result` is pointer-free exactly when both payloads are, which keeps `list<Result<int, int>>` on the `ty_alloc_atomic` path.
 
@@ -366,15 +391,16 @@ variant_test  ::= 'is' 'not'? ('Ok' | 'Err')
 
 1. **On `Result<T, E>`**: The enclosing function's declared return type must be `Result<U, E2>` for some `U`, with `E2` identical to `E`; the expression has type `T`. If the operand is `Err(e)`, the function returns `Err(e)` re-tagged as `Result<U, E>`. Diagnostics: `` `?` cannot convert the error type `str` into `ConfigError` `` (help: ``convert explicitly: `if r is Err { return Err(ConfigError(...)) }` ``), and `` `?` on a `Result` requires a function returning `Result` `` with a secondary label on the declared return type.
 2. **On `T | None`**: The enclosing function must return `U | None` for some `U`; the expression has type `T`, and a `None` operand returns `None`. A `T | None` operand in a function returning `Result` (or the reverse) is an error, with help showing the explicit `if x is None { return Err(...) }` or `if r is Err { return None }` conversion.
-3. **Other operands and `main`**: Any other operand type reports `` `?` applies to `Result<T, E>` or `T | None`, found `int` ``. `?` inside `fn main()`, which keeps returning unit (§6.9), reports `` `?` cannot be used in `main` `` (help: ``handle the error with `is Err`, `unwrap_or`, or `expect` ``).
+3. **Other operands**: Any other operand type reports `` `?` applies to `Result<T, E>` or `T | None`, found `int` ``. In a `fn main()` that returns nothing, `?` reports `` `?` cannot be used in a `main` that returns nothing `` (help: ``declare `fn main() -> Result<None, E>`, or handle the error with `is Err`, `unwrap_or`, or `expect` ``).
 4. **Evaluation order**: Operands are evaluated left to right as usual; when `?` exits, operands of the enclosing expression that were already evaluated are discarded. Typhoon has no destructors or `finally`, so nothing else runs.
 5. **HIR additions (`crates/sema/src/hir.rs`)**: The type `Type::Result(ok, err)`; the expressions `ResultCtor { variant, value }`, `IsVariant { value, variant, negated }` (also the lowering of `is_ok()` / `is_err()`), `ResultPayload { value, variant }` (a narrowed read), `Propagate { value, kind: PropagateKind::{Result, Optional} }`, `ResultUnwrap { value, expected: Variant, message: Option<Box<Expr>> }` (`unwrap`, `expect`, `unwrap_err`), `ResultUnwrapOr { value, default }`, and `ParseNumber { kind: Int | Float, text }`; and the statement `Stmt::Panic(Expr)`. `Propagate` is an *expression* whose fall-through result is the payload. It is never a `Stmt::Return`, so the invariant that `ExprKind::Seq` statements contain no `return`, `break`, or `continue` still holds verbatim, and `?` is permitted inside comparison chains and comprehensions. A statement containing `?` keeps `Flow::Falls`; definite-assignment analysis is unaffected because the exit leaves the function.
+6. **`main` returning `Result`**: `fn main()` may declare no return type, as today, or exactly `-> Result<None, E>`; any other return type reports `` `main` must return nothing or `Result<None, E>` ``, replacing today's `` `main` must not have a return type ``. `E` must implement `Repr` (`` `main` returning `Result<None, E>` needs `E` to implement `Repr` ``). In such a `main`, `?` follows #1. When `main` returns `Ok(None)`, the process exits with code 0 exactly as today; when it returns `Err(e)`, the process flushes stdout, writes `error: <repr(e)>` and a newline to stderr, and exits with code 1, identically on both backends (lowering in §4.7 #6).
 
 ### 4.5 Expression statements and must-use
 
 1. **Whitelist extension**: `RFC-0002` §4.3 #3 accepts `ExprKind::Call` and `ExprKind::AssocCall` as expression statements. This RFC also accepts `ExprKind::Propagate(inner)` when `inner` is itself accepted, so `f()?`, `obj.m()?`, and `Registry<int>.reset()?` are valid statements, while `x?` on a plain name still reports `value is not used`.
 2. **Must-use rule**: An accepted expression statement whose top-level type is a `Result<T, E>` is an error: ``unused `Result` value`` (label, for example: ``this `Result<int, WithdrawError>` may hold an error that would be silently dropped``; help: ``propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect("...")`, or discard it deliberately with `let _ = ...` ``). The check is type-based (it also covers `xs.pop()` on a `list<Result<T, E>>`) and looks only at the top level: a `Result<T, E> | None` (such as `d.get(k)` on a `dict<str, Result<int, str>>`) or a tuple containing a `Result` is not flagged.
-3. **Generics**: Must-use is judged on the statement's type *before* substitution, so a type parameter never triggers it, even when instantiated with a `Result`. A checked generic item applies the rule once, at its definition check, where type parameters are opaque. A template generic item gets the same definition-time judgement from a must-use-only pass over its body with opaque type parameters, whose other diagnostics are discarded. Instances of either kind skip the check. Thus `fn drop_last<T>(xs: list<T>) { xs.pop() }` is accepted for `T = Result<int, str>`, while a generic body containing the statement `int.parse(s)` is rejected once, at its definition.
+3. **Generics**: Must-use is judged on the statement's type *before* substitution, so a type parameter never triggers it, even when instantiated with a `Result`. A checked generic item applies the rule once, at its definition check, where type parameters are opaque. A template generic item gets the same definition-time judgement from a must-use-only pass over its body with opaque type parameters, whose other diagnostics are discarded. Instances skip the check, with one exception for templates: a statement whose type that pass cannot determine (it becomes the error type, as `g(x + 1)` does when `+` is not defined on an opaque `T`) is judged again in each instance with its concrete type and reported at the instantiation site, as template errors normally are (`docs/DESIGN.md` §3.9). Thus `fn drop_last<T>(xs: list<T>) { xs.pop() }` is accepted for `T = Result<int, str>`, while a generic body containing the statement `int.parse(s)` is rejected once, at its definition.
 4. **Deliberate discards**: This RFC adds no discard syntax. `_` is already an ordinary identifier, so `let _ = f()` binds a local named `_`. It can be repeated because `RFC-0003` allows same-block shadowing, and it stays valid if a future pattern-matching RFC makes `_` a wildcard. A future unused-variable lint (`RFC-0003` §5 #3) must exempt `_`.
 
 ### 4.6 Built-in methods and the minimal standard API
@@ -412,19 +438,21 @@ variant_test  ::= 'is' 'not'? ('Ok' | 'Err')
 2. **Operations**: `ResultCtor` lowers to `insertvalue` into a zero-filled aggregate (wasm: push the tag, the payload, and zeros for the inactive side). `IsVariant` extracts the tag and compares it with `0` (wasm: `i32.eqz` on the tag local). `ResultPayload` lowers to `extractvalue` (wasm: `local.get` of the payload locals). `ResultUnwrap` and `ResultUnwrapOr` test the tag and branch; the failing side of `ResultUnwrap` builds its message as in #4. `Stmt::Panic` passes the string's bytes to `ty_panic`, and `ParseNumber` calls the entry points of §4.6 #3.
 3. **`Propagate`**: On LLVM, extract the tag, `br i1` to `prop.err.N` or `prop.ok.N`; `prop.err.N` builds the function's return aggregate (`Err` re-tagged for a `Result`, `None` for an optional) and `ret`s it, and emission continues in `prop.ok.N` with the extracted payload. On wasm, the tag test feeds `br_if` past a `return` sequence that pushes the function's flattened return values; `return` is stack-polymorphic, so partially evaluated operands on the operand stack are discarded. A `T | None` operand tests its null pointer or tag exactly as `IsNone` does.
 4. **`Eq`, `Repr`, and panic messages**: `Eq` and `Repr` for `Result` sit beside the tuple and optional helpers in `codegen/src/emit/data.rs` and `codegen-wasm/src/emit/data.rs`, and must stay byte-for-byte identical across backends. `unwrap`, `expect`, and `unwrap_err` build their messages with the existing repr capture (`ty_repr_begin` / `ty_repr_end`) and call `ty_panic`.
-5. **Invariants**: Every user function remains `define internal ... nounwind`. No `invoke`, `landingpad`, or personality routine is emitted, and the wasm backend emits no exception-handling instructions. The only new runtime symbols are the two parse entry points, with no new external dependencies. Programs that use none of `Result`, `Ok`, `Err`, `?`, `panic`, or `.parse` produce byte-identical LLVM IR and user wasm modules; the shared runtime gains only the two parse entry points.
+5. **Invariants**: Every user function remains `define internal ... nounwind`. No `invoke`, `landingpad`, or personality routine is emitted, and the wasm backend emits no exception-handling instructions. The only new runtime symbols are `ty_int_parse`, `ty_float_parse`, and `ty_main_error` (#6), with no new external dependencies. Programs that use none of `Result`, `Ok`, `Err`, `?`, `panic`, or `.parse` produce byte-identical LLVM IR and user wasm modules, with one deliberate exception: in a function returning `None`, a `return` whose unit-typed operand has side effects now emits that operand (§4.2 #4), so a previously dropped call runs. The wasm `.parse` scratch cell (§4.6 #3) is allocated in `_start` only when the program uses `.parse`.
+6. **Entry point**: For `fn main() -> Result<None, E>`, the native `@main` and the wasm `_start` call the user's `main`, test the tag, and exit through `ty_rt_exit(0)` on `Ok`. On `Err`, they render `repr(e)` with the repr capture of #4 and call the new runtime entry point `ty_main_error(msg_ptr, msg_len)`, which flushes stdout, writes `error: <msg>\n` to stderr (through `host_write(2, ...)` on wasm), and exits through `ty_rt_exit(1)`, which reports `host_exit(1)` on wasm. A `main` that returns nothing keeps today's entry glue unchanged.
 
 ### 4.8 Migration and verification
 
 - **Corpus**: No existing program changes meaning. `tests/fail/unsupported_try.ty` is updated for the new note (§4.1 #5).
 - **New `tests/run` cases** (native and wasmtime):
-  - `?` chains, `Result<None, E>`, and `return validate()?` evaluating its operand;
+  - `?` chains, `Result<None, E>`, and `return r.unwrap()` (with `r: Result<None, E>`) in a function returning `None` evaluating its operand;
+  - `fn main() -> Result<None, E>` returning `Ok(None)` (exit code 0) and returning `Err(e)` (`# exit: 1`, `# stderr: error: <repr(e)>`);
   - `is Ok` / `is Err` narrowing through early return, loops, and comprehensions, plus nested `Result<T, E> | None` and `Result<Result<T, E>, E>` values narrowed through `let inner = x`;
   - `list<Result<T, E>>`, `Ok(1) in results`, and `Eq` / `Repr` text;
   - `int.parse("-9223372036854775808")` giving `Ok(-9223372036854775808)`, `int.parse("99999999999999999999x")` giving `Err("invalid digit")`, and the other §4.6 #3 edge cases;
   - each panic message, checked with `# exit: 101` / `# stderr:`;
   - `xs.pop()` as a statement in both a checked and a template generic instantiated with `T = Result<int, str>`.
-- **New `tests/fail` cases**: Every diagnostic in §4.1–§4.6, including a variant test on a `Result<T, E> | None`, a `None` test on a narrowed `Result<T | None, E>` local, binding a unit payload (`let x = validate()?`, `let v = r.unwrap()`), `Ok(0)` as a `const` initializer, and must-use in a checked and a template generic body.
+- **New `tests/fail` cases**: Every diagnostic in §4.1–§4.6, including a variant test on a `Result<T, E> | None`, a `None` test on a narrowed `Result<T | None, E>` local, binding a unit payload (`let x = validate()?`, `let v = r.unwrap()`), `Ok(0)` as a `const` initializer, must-use in a checked and a template generic body, `?` in a `main` that returns nothing, `fn main() -> int`, and `fn main() -> Result<None, E>` whose `E` lacks `Repr`.
 - **Playground**: In `web/main.js`, add `Ok` and `Err` to `TYPHOON_ATOMS` (beside `None`), `Result` to `TYPHOON_TYPES`, `panic` to `TYPHOON_BUILTINS`, and `?` to the tokenizer's operator character set; verify `web/build.sh`.
 - **Gate**: Full CI (`fmt`, `clippy`, native + wasmtime golden tests), an IR snapshot comparison showing zero diff for the existing corpus, and the Go-comparison benchmarks (`bench/run.sh`) with no regression.
 
@@ -433,6 +461,7 @@ variant_test  ::= 'is' 'not'? ('Ok' | 'Err')
 This RFC resolves `docs/DESIGN.md` §9 #2 (exceptions vs. `Result`) in favor of `Result<T, E>` + `?`, and supersedes:
 
 - **§3.10**: The staged-syntax row for exceptions (`try` / `except E as e` / `finally` / `raise`, M4) becomes `Result<T, E>`, `Ok` / `Err`, postfix `?`, and `is Ok` / `is Err`; `try`, `except`, `finally`, and `raise` remain reserved.
+- **§3.3**: `main` returning only unit becomes `main` returning nothing or `Result<None, E>` (§4.4 #6).
 - **§4.3**: Two statements change. First, the note that panics are uncatchable only in the MVP, to be revisited with the M4 exception system, becomes a permanent rule: panics stay uncatchable, and recoverable errors use `Result`. Second, its statement that a panic prints the message and the location becomes the runtime's actual format: `panic: <msg>`, with no location.
 - **§8 (M4)**: The roadmap item "`try` / `except` / `raise`" becomes "`Result<T, E>` + `?` (RFC-0004)".
 - **§9 #2**: Marked decided, referencing this RFC.
@@ -440,6 +469,7 @@ This RFC resolves `docs/DESIGN.md` §9 #2 (exceptions vs. `Result`) in favor of 
 Upon acceptance, these `docs/DESIGN.md` sections are updated synchronously, together with `README.md`:
 
 - §3.1 (`call?` expression statements and must-use);
+- §3.3 (`fn main() -> Result<None, E>`, `?` in `main`, and exit code 1);
 - §3.6 (postfix `?` beside call/index/attribute, and `is Ok` / `is Err` in the `is` row);
 - §3.8 (`is Ok` / `is Err` narrowing, with `panic` as a diverging branch);
 - §3.10 and §3.11 (built-in trait implementations);
@@ -515,12 +545,12 @@ Upon acceptance, these `docs/DESIGN.md` sections are updated synchronously, toge
 
 ### 6.9 `?` in `main`
 
-- **Option E1 (Recommended): Reject `?` in `main`**, which keeps returning unit (`docs/DESIGN.md` §3.3). *Strengths*: No change to the entry-point contract or exit codes; top-level handling stays explicit (`expect`, `is Err`). *Trade-offs*: Script-style programs that would simply stop on an error write `.expect("...")` or an `if r is Err { ... }` block in `main`.
-- **Option E2: Allow `fn main() -> Result<None, E>` with `E: Repr`**. Returning `Err(e)` flushes stdout, prints `error: <repr(e)>` to stderr, and exits with code 1. *Strengths*: Script-style programs propagate to the top with `?`, as in Rust. *Trade-offs*: Adds a second `main` signature and a second exit path to both backends' entry glue. It can still be added later without breaking E1 programs.
+- **Option E1 (Recommended in the draft): Reject `?` in `main`**, which keeps returning unit (`docs/DESIGN.md` §3.3). *Strengths*: No change to the entry-point contract or exit codes; top-level handling stays explicit (`expect`, `is Err`). *Trade-offs*: Script-style programs that would simply stop on an error write `.expect("...")` or an `if r is Err { ... }` block in `main`.
+- **Option E2 (Selected): Allow `fn main() -> Result<None, E>` with `E: Repr`** (§4.4 #6). Returning `Err(e)` flushes stdout, prints `error: <repr(e)>` to stderr, and exits with code 1. *Strengths*: Script-style programs propagate to the top with `?`, as in Rust, and expected failures exit with a code distinct from a panic's 101. *Trade-offs*: Adds a second `main` signature, a second exit path in both backends' entry glue, and one runtime entry point (`ty_main_error`).
 
 ## 7. Unresolved questions
 
-Each question has a recommended answer; trade-offs are in the referenced subsection.
+All questions below were resolved on 2026-12-11 (see §8; trade-offs in §6):
 
 1. **Overall direction (§6.1)**: Option A `Result<T, E>` + `?` (Recommended) vs. G Go-style `(T, error)` tuples vs. C1 Zig-style `T ! E` + `try` / `catch` vs. C2 Swift-style `raises` effect vs. B Python-style unchecked exceptions?
 2. **Consumption syntax (§6.2)**: (a) In this RFC, N `is Ok` / `is Err` narrowing (Recommended) vs. P `if let`? (b) Restricted `match` (M): defer to the `enum` + `match` RFC (Recommended) vs. include now?
@@ -530,13 +560,13 @@ Each question has a recommended answer; trade-offs are in the referenced subsect
 6. **`raise e` sugar (§6.6)**: S1 none, keeping `try` / `except` / `finally` / `raise` reserved (Recommended) vs. S2 `raise e` as `return Err(e)`?
 7. **Memory layout (§6.7)**: L1 non-overlapping `{ i8, T, E }` (Recommended) vs. L2 overlapping union?
 8. **Spelling of `Ok` / `Err` (§6.8)**: K1 reserved keywords (Recommended) vs. K2 shadowable prelude names?
-9. **`?` in `main` (§6.9)**: E1 reject (Recommended) vs. E2 `fn main() -> Result<None, E>` exiting with code 1 on `Err`?
+9. **`?` in `main` (§6.9)**: E1 reject (recommended in the draft) vs. E2 `fn main() -> Result<None, E>` exiting with code 1 on `Err` (Selected)?
 
 ## 8. Decision record
 
 | Field | Value |
 |---|---|
-| **Date** | TBD |
-| **Status** | Draft |
-| **Outcome** | Pending review of §7 questions 1–9. |
-| **Decision rationale** | Pending. |
+| **Date** | 2026-12-11 |
+| **Status** | Accepted |
+| **Outcome** | Accepted with direction A and nine choices: (1) `Result<T, E>` + postfix `?` (§6.1 Option A); (2) `is Ok` / `is Err` narrowing now, with restricted `match` deferred to the `enum` + `match` RFC (§6.2 Option N, Option M deferred); (3) `?` on `T | None` in functions returning `U | None`, never mixed with `Result` (§6.3 Option Q1); (4) the type name `Result<T, E>` (§6.4 Option R1); (5) discarding a `Result` is a compile error (§6.5 Option U1); (6) no `raise e` sugar, with `try` / `except` / `finally` / `raise` kept reserved (§6.6 Option S1); (7) the non-overlapping `{ i8, T, E }` layout (§6.7 Option L1); (8) `Ok` / `Err` as reserved keywords (§6.8 Option K1); (9) `fn main() -> Result<None, E>`, with `?` allowed in `main` and an `Err` printed as `error: <repr(e)>` on stderr with exit code 1 (§6.9 Option E2, chosen over the draft's recommended E1). |
+| **Decision rationale** | The project maintainer approved direction A and the recommended options for questions 1–8, keeping recoverable errors as ordinary typed values with no unwinding on either backend, and panics uncatchable. For question 9, the maintainer chose Option E2 so that script-style programs can propagate errors to the top level with `?`, while an `Err` from `main` stays distinguishable from a panic by its `error:` prefix and exit code 1. |
