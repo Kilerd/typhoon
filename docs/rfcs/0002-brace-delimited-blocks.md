@@ -2,8 +2,9 @@
 
 - **RFC Number**: 0002
 - **Title**: Brace-Delimited Blocks
-- **Status**: Draft
+- **Status**: Accepted
 - **Start Date**: 2026-12-11
+- **Decision Date**: 2026-12-11
 - **Implementation Order**: Lands before RFC-0001 (`struct` replaces `class`)
 - **Tracking**: TBD
 
@@ -461,7 +462,7 @@ Upon acceptance, the following documents and sections must be updated synchronou
 ### 6.3 Opening brace placement
 
 - **Option A (Recommended): Opening `{` must appear on the same logical line as the end of the header (Go style)**. *Strengths*: Unambiguously distinguishes required vs. default methods inside `trait` (`fn area(self) -> float\n` vs. `fn describe(self) -> str {`), pins missing-`{` errors to the end of the header line, and enforces one consistent brace layout (with a dedicated Allman recovery diagnostic in §4.5 #1). *Trade-offs*: Disallows Allman-style formatting (`if cond\n{ ... }`), unlike Rust, C#, Swift, and Kotlin.
-- **Option B: Allow an optional `Newline` before `{` on block headers (Allman style)**. *Strengths*: Accommodates developers who prefer opening braces on a new line. *Trade-offs*: Requires peeking past `Newline` inside `trait` bodies to distinguish required signatures from default methods and pushes missing-`{` diagnostics onto the first token of the following statement.
+- **Option B: Allow an optional `Newline` before `{` on block headers (Allman style)**. *Strengths*: Accommodates developers who prefer opening braces on a new line. *Trade-offs*: Relaxes `trait` default-method bodies to start on a subsequent line (weakening the same-line visual convention) and pushes missing-`{` diagnostics onto the first token of the following statement.
 
 ### 6.4 `elif` vs. `else if`
 
@@ -489,7 +490,7 @@ Upon acceptance, the following documents and sections must be updated synchronou
 
 ## 7. Unresolved questions
 
-The overarching decision to adopt uniform `{}` brace blocks across the language is already confirmed. The following orthogonal details remain to be finalized during RFC review:
+All companion syntax questions below were resolved on 2026-12-11 (see §8):
 
 1. **Opening brace placement (§6.3)**: Option A (same line as header end, Recommended) vs. Option B (allow Allman newline before `{`)?
 2. **`elif` vs. `else if` (§6.4)**: Option A1a (`else if`, keep `elif` rejected, Recommended) vs. Option A1b (`else if`, free `elif` as identifier) vs. Option A2 (retain `elif`) vs. Option A3 (accept both)?
@@ -506,7 +507,7 @@ The overarching decision to adopt uniform `{}` brace blocks across the language 
 
 | Field | Value |
 |---|---|
-| **Date** | TBD |
-| **Status** | Draft |
-| **Outcome** | Pending review *(Direction confirmed 2026-12-11: uniform `{}` brace blocks across `struct`, `impl`, `trait`, `fn`, `if`, `for`, and `while`, retaining colons for type annotations, dicts, slices, and f-string specs and preserving semicolon-free Python-style expressions; §7 details awaiting final sign-off.)* |
-| **Decision rationale** | *(To be completed once review concludes.)* |
+| **Date** | 2026-12-11 |
+| **Status** | Accepted |
+| **Outcome** | Accepted with all five recommended options: (1) opening `{` on the same logical line as the header end (§6.3 Option A); (2) `else if` replacing `elif`, with `elif` kept as a rejected reserved keyword (§6.4 Option A1a); (3) empty `{}` replacing `pass`, with `pass` kept as a rejected reserved keyword (§6.5 Option B1a); (4) single-statement single-line blocks allowed, type fields separated by newline or `,` with optional trailing comma, and `;` forbidden (§6.6a–c); (5) standalone `{ ... }` block statements forbidden and `\t` accepted as ordinary whitespace (§6.7a–b). |
+| **Decision rationale** | The project maintainer confirmed uniform brace-delimited blocks across `struct`, `impl`, `trait`, `fn`, `if`, `for`, and `while`—dropping block-header colons and significant indentation while keeping colons for type annotations, dicts, slices, and f-string format specs and retaining semicolon-free Python-style expressions—and approved all five recommended companion syntax choices specified in §4 and §6. |
