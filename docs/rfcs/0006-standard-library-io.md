@@ -6,6 +6,7 @@
 - **Start Date**: 2026-12-13
 - **Depends on**: RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60))
 - **Implementation Order**: After RFC-0004 and RFC-0005, both already implemented; independent of RFC-0007 (C FFI), with which it shares only the native entry point and the golden harness (§4.14)
+- **Tracking**: [#69](https://github.com/Kilerd/typhoon/pull/69)
 
 ## 1. Summary
 
