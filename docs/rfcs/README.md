@@ -11,3 +11,4 @@ Major language changes—syntax, type system and semantics, data model, error ha
 | [0003](0003-explicit-variable-bindings.md) | Explicit Variable Bindings (`let` and `let mut`) | Accepted | [#57](https://github.com/Kilerd/typhoon/pull/57) |
 | [0004](0004-error-handling.md) | Error Handling | Accepted | [#59](https://github.com/Kilerd/typhoon/pull/59) |
 | [0005](0005-modules-and-imports.md) | Modules and Imports | Accepted | [#60](https://github.com/Kilerd/typhoon/pull/60) |
+| [0007](0007-c-ffi.md) | C Foreign Function Interface | Draft | TBD |
