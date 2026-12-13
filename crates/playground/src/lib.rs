@@ -8,8 +8,10 @@
 //! LLVM IR and per-phase timings — into one [`PlaygroundOutput`].
 //!
 //! Nothing here shells out or touches the filesystem, so the whole thing runs
-//! inside a browser tab. That also makes the playground single-file: a
-//! program with an `import` is reported rather than checked, since its
+//! inside a browser tab. That also makes the playground single-file: the
+//! standard library imports `std.env`, `std.io` and `std.fs` work, since
+//! their modules are built into the compiler (RFC-0006 §4.10), but a program
+//! that imports anything else is reported rather than checked, since its
 //! modules live in files only the command-line compiler can read
 //! (RFC-0005 §4.7 #4). Turning the LLVM IR into a binary still needs the
 //! native driver (`typhoon run file.ty`), but the page does not have to wait
