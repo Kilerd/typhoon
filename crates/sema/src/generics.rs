@@ -926,6 +926,11 @@ impl Checker<'_> {
         expected: Option<TypeId>,
         span: Span,
     ) -> hir::Expr {
+        if let Some(ta) = type_args
+            && let Some(err) = self.try_reject_extern_type_args(callee, ta, args, span)
+        {
+            return err;
+        }
         let name = match &callee.kind {
             ast::ExprKind::Name(name) => name,
             ast::ExprKind::Attribute { base, attr } => {
@@ -1851,30 +1856,7 @@ fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-/// Whether `name` is a builtin type a type parameter must not hide.
-pub(crate) fn is_builtin_type(name: &str) -> bool {
-    matches!(
-        name,
-        "int"
-            | "float"
-            | "bool"
-            | "str"
-            | "list"
-            | "tuple"
-            | "dict"
-            | "set"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "f32"
-            | "f64"
-    )
-}
+pub(crate) use crate::types::is_builtin_type;
 
 /// Shortens an instance name for a diagnostic, since the names polymorphic
 /// recursion produces grow without bound: `f<list<list<…>>>`, with the

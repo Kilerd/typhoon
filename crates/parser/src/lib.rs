@@ -24,6 +24,7 @@
 #![warn(missing_docs)]
 
 mod exprs;
+mod extern_block;
 mod imports;
 mod items;
 mod parser;

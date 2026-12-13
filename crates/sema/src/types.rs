@@ -88,6 +88,10 @@ pub enum Type {
     /// An opaque runtime-owned reference type, such as `std.io.IoError`
     /// (RFC-0006 §4.5 #1). Uses the null-pointer niche in `T | None`.
     Opaque(OpaqueKind),
+    /// `c_ptr`: an opaque pointer-sized C pointer (RFC-0007 §4.3 #3).
+    /// Uses the null-pointer niche in `c_ptr | None`, is pointer-free for the
+    /// garbage collector, and has no operators or built-in traits.
+    CPtr,
 }
 
 /// A handle into a [`TypeTable`].
@@ -526,6 +530,11 @@ impl TypeTable {
         self.intern(Type::Opaque(kind))
     }
 
+    /// Interns `c_ptr` (RFC-0007 §4.3 #3).
+    pub fn c_ptr(&mut self) -> TypeId {
+        self.intern(Type::CPtr)
+    }
+
     /// The payload types `(T, E)` of `ty` when it is a `Result<T, E>`.
     pub fn as_result(&self, ty: TypeId) -> Option<(TypeId, TypeId)> {
         match self.get(ty) {
@@ -560,7 +569,7 @@ impl TypeTable {
             return self.is_pointer_free(inner);
         }
         match self.get(ty) {
-            Type::Error | Type::Unit | Type::Int | Type::Float | Type::Bool => true,
+            Type::Error | Type::Unit | Type::Int | Type::Float | Type::Bool | Type::CPtr => true,
             Type::Str
             | Type::List(_)
             | Type::Struct(_)
@@ -601,7 +610,7 @@ impl TypeTable {
             Type::Result(ok, err) => [ok, err]
                 .into_iter()
                 .all(|p| p == TypeId::UNIT || self.is_printable(p)),
-            Type::Error | Type::Unit | Type::Struct(_) | Type::Optional(_) => false,
+            Type::Error | Type::Unit | Type::Struct(_) | Type::Optional(_) | Type::CPtr => false,
         }
     }
 
@@ -650,6 +659,7 @@ impl TypeTable {
                 | Type::Dict(..)
                 | Type::Set(_)
                 | Type::Opaque(_)
+                | Type::CPtr
         )
     }
 
@@ -753,6 +763,7 @@ impl TypeTable {
                 Spelling::Bare => kind.name().to_string(),
                 Spelling::Symbol => kind.symbol_name().to_string(),
             },
+            Type::CPtr => "c_ptr".to_string(),
         }
     }
 
@@ -794,7 +805,36 @@ pub fn type_name(ty: Type) -> &'static str {
         Type::Set(_) => "set",
         Type::Result(..) => "Result",
         Type::Opaque(kind) => kind.name(),
+        Type::CPtr => "c_ptr",
     }
+}
+
+/// Whether `name` is a builtin type a type parameter must not hide.
+pub(crate) fn is_builtin_type(name: &str) -> bool {
+    matches!(
+        name,
+        "int"
+            | "float"
+            | "bool"
+            | "str"
+            | "list"
+            | "tuple"
+            | "dict"
+            | "set"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "f32"
+            | "f64"
+            | "c_int"
+            | "c_str"
+            | "c_ptr"
+    )
 }
 
 #[cfg(test)]

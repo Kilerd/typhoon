@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure Typhoon compile times and verify static libgc linkage.
+"""Measure Typhoon compile times and verify binary dynamic dependencies.
 
 Compiles a fixed set of representative `.ty` programs at `-O0` and `-O2`
 (1 warm-up build plus `--runs` timed builds, reporting the median) -- small
@@ -7,8 +7,8 @@ single-file programs and the multi-module prototype under
 `examples/prototype/`, built from its entry file -- splits
 each build into frontend+IR and clang+link via `TYPHOON_TIMINGS=json`,
 optionally measures warm-cache `go build` on matching Go benchmarks, and
-verifies via `ldd` / `otool -L` that produced binaries do not dynamically
-link `libgc`.
+verifies via `readelf -d` / `ldd` / `otool -L` that produced binaries depend
+dynamically only on the allowed system libraries (RFC-0007 section 4.5 #2, #4).
 
 Standard library only, so it runs on the python3 that ships with macOS.
 """
@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import statistics
 import subprocess
@@ -144,26 +145,71 @@ def parse_timing_json(stderr_text):
     return None
 
 
-def is_libgc_dep(line):
-    """Return True if a dynamic dep line names Boehm GC (not libgcc_s)."""
-    for token in line.split():
+# Allowed dynamic dependencies per target, matching `crates/driver/src/deps.rs`
+# (RFC-0007 section 4.5 #2, #4).
+ALLOWED_DYNAMIC_DEPS = {
+    "Darwin": frozenset(["/usr/lib/libSystem.B.dylib"]),
+    "Linux": frozenset([
+        "libc.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libpthread.so.0",
+        "libdl.so.2",
+        "librt.so.1",
+        "libutil.so.1",
+        "ld-linux-x86-64.so.2",
+        "ld-linux-aarch64.so.1",
+    ]),
+}
+
+READELF_NEEDED_RE = re.compile(r"\(NEEDED\).*\[([^\]]+)\]")
+
+
+def is_libgc_dep(name):
+    """Return True if a dynamic dependency names Boehm GC (not libgcc_s)."""
+    for token in name.split():
         base = os.path.basename(token).lower()
         if base.startswith("libgc.") or base.startswith("libgc-"):
             return True
     return False
 
 
+def parse_linux_deps(tool, lines):
+    """Extract dynamic dependency names from `readelf -d` or `ldd` output."""
+    deps = []
+    if tool == "readelf":
+        for line in lines:
+            match = READELF_NEEDED_RE.search(line)
+            if match:
+                deps.append(match.group(1))
+        return deps
+
+    for line in lines:
+        if "statically linked" in line or "not a dynamic executable" in line:
+            continue
+        first = line.split()[0]
+        base = os.path.basename(first)
+        if base.startswith("linux-vdso.") or base.startswith("linux-gate."):
+            continue
+        deps.append(base)
+    return deps
+
+
 def inspect_dynamic_libs(binary):
-    """Return (tool_name, dynamic_lib_lines, libgc_lines) for a native binary."""
+    """Return (tool_name, dynamic_deps, libgc_deps, disallowed_deps) for a binary."""
     system = platform.system()
     if system == "Linux":
-        cmd = ["ldd", binary]
-        skip = 0
+        if shutil.which("readelf"):
+            cmd = ["readelf", "-d", binary]
+            skip = 0
+        else:
+            cmd = ["ldd", binary]
+            skip = 0
     elif system == "Darwin":
         cmd = ["otool", "-L", binary]
         skip = 1
     else:
-        return None, [], []
+        return None, [], [], []
 
     proc = subprocess.run(cmd, capture_output=True)
     if proc.returncode != 0:
@@ -174,8 +220,18 @@ def inspect_dynamic_libs(binary):
         for line in proc.stdout.decode("utf-8", "replace").splitlines()[skip:]
         if line.strip()
     ]
-    gc_lines = [line for line in lines if is_libgc_dep(line)]
-    return cmd[0], lines, gc_lines
+    if system == "Linux":
+        deps = parse_linux_deps(cmd[0], lines)
+    else:
+        deps = [
+            re.sub(r"\s+\(compatibility version .*$", "", line).strip()
+            for line in lines
+        ]
+
+    gc_deps = [dep for dep in deps if is_libgc_dep(dep)]
+    allowed = ALLOWED_DYNAMIC_DEPS.get(system)
+    disallowed = [dep for dep in deps if allowed is not None and dep not in allowed]
+    return cmd[0], deps, gc_deps, disallowed
 
 
 def time_typhoon_build(typhoon, source_path, opt_level, runs):
@@ -212,7 +268,7 @@ def time_typhoon_build(typhoon, source_path, opt_level, runs):
                 fe_runs.append(float(timing["frontend_ir_ms"]))
                 clang_runs.append(float(timing["clang_link_ms"]))
 
-        tool, dynamic_libs, libgc_deps = inspect_dynamic_libs(out_bin)
+        tool, dynamic_libs, libgc_deps, disallowed_deps = inspect_dynamic_libs(out_bin)
 
     return {
         "wall_ms": statistics.median(wall_runs),
@@ -224,7 +280,9 @@ def time_typhoon_build(typhoon, source_path, opt_level, runs):
         "dep_tool": tool,
         "dynamic_libs": dynamic_libs,
         "libgc_deps": libgc_deps,
+        "disallowed_deps": disallowed_deps,
         "static_libgc": len(libgc_deps) == 0,
+        "deps_ok": len(libgc_deps) == 0 and len(disallowed_deps) == 0,
     }
 
 
@@ -307,7 +365,7 @@ def main():
     parser.add_argument(
         "--check",
         action="store_true",
-        help="exit non-zero if any median compile time exceeds its budget or libgc is dynamically linked",
+        help="exit non-zero if any median compile time exceeds its budget or a disallowed dynamic dependency is linked",
     )
     parser.add_argument(
         "--json",
@@ -390,14 +448,19 @@ def main():
                 budget_ms * (1.0 + args.tolerance) if budget_ms is not None else None
             )
             within_budget = limit_ms is None or measured["wall_ms"] <= limit_ms
-            passed = within_budget and measured["static_libgc"]
+            passed = within_budget and measured["deps_ok"]
 
             if not measured["static_libgc"]:
                 failures.append(
                     "%s (-O%d): binary dynamically links libgc (%s)"
                     % (name, opt, ", ".join(measured["libgc_deps"]))
                 )
-            elif not within_budget:
+            elif measured["disallowed_deps"]:
+                failures.append(
+                    "%s (-O%d): binary depends on disallowed dynamic libraries (%s)"
+                    % (name, opt, ", ".join(measured["disallowed_deps"]))
+                )
+            if not within_budget:
                 failures.append(
                     "%s (-O%d): median %.1fms exceeds budget %.1fms"
                     % (name, opt, measured["wall_ms"], limit_ms)
@@ -414,9 +477,11 @@ def main():
                 "go_build_ms": go_result["wall_ms"] if go_result else None,
                 "budget_ms": budget_ms,
                 "static_libgc": measured["static_libgc"],
+                "deps_ok": measured["deps_ok"],
                 "dep_tool": measured["dep_tool"],
                 "dynamic_libs": measured["dynamic_libs"],
                 "libgc_deps": measured["libgc_deps"],
+                "disallowed_deps": measured["disallowed_deps"],
                 "pass": passed,
                 "runs": {
                     "wall_ms": measured["wall_runs_ms"],
@@ -429,12 +494,17 @@ def main():
 
     out.write(
         "| case | lines | opt | frontend+IR (ms) | clang+link (ms) | total (ms) "
-        "| go build (ms) | budget (ms) | libgc | result |\n"
+        "| go build (ms) | budget (ms) | deps | result |\n"
     )
     out.write("|---|---:|---|---:|---:|---:|---:|---:|---|---|\n")
     for row in results:
         budget_str = "<= %.0f" % row["budget_ms"] if row["budget_ms"] is not None else "-"
-        gc_str = "static" if row["static_libgc"] else "DYNAMIC"
+        if not row["static_libgc"]:
+            deps_str = "DYNAMIC libgc"
+        elif row["disallowed_deps"]:
+            deps_str = "EXTRA"
+        else:
+            deps_str = "ok"
         res_str = "PASS" if row["pass"] else "FAIL"
         out.write(
             "| %s | %d | -O%d | %s | %s | %s | %s | %s | %s | %s |\n"
@@ -447,7 +517,7 @@ def main():
                 fmt_ms(row["total_ms"]),
                 fmt_ms(row["go_build_ms"]),
                 budget_str,
-                gc_str,
+                deps_str,
                 res_str,
             )
         )

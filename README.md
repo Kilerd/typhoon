@@ -1,6 +1,6 @@
 # Typhoon
 
-**Pythonic readability with brace blocks, Go/Nim's semantics, a Rust toolchain, one static binary out.**
+**Pythonic readability with brace blocks, Go/Nim's semantics, a Rust toolchain, one self-contained binary out.**
 Typhoon pairs uniform `{ ... }` blocks with the parts of Python that make code
 pleasant to read — semicolon-free statements, unparenthesized control-flow
 headers, `for x in ...`, comprehensions, f-strings, local type inference — and
@@ -104,12 +104,16 @@ Besides native binaries, `typhoon build --target wasm main.ty` emits
 `main.wasm`, the runtime module `typhoon_rt.wasm` and a small ES-module
 loader `main.js` that works in Node and browsers (`node main.js arg1 arg2 < in.txt`).
 Under Node, `main.js` forwards `process.argv.slice(2)`, reads standard input
-synchronously, and reads files relative to the current working directory. The
-wasm backend shares the runtime and the type checker with the native backend,
-and every golden test also runs under wasmtime with the same inputs and is
-compared with the native output byte for byte. Requires
-`rustup target add wasm32-unknown-unknown` when building the compiler. v1 has
-no garbage collector on wasm.
+synchronously, and reads files relative to the current working directory.
+The wasm backend shares the runtime and the type checker with the native
+backend. Every golden case that both backends compile runs under wasmtime with
+the same inputs and is compared with the native output byte for byte. A
+native-only case (one that calls C through `extern`) instead asserts the wasm
+backend's compile-time diagnostic with `# wasm: error`. A case may skip the
+wasm comparison only for a resource limit, with a `# wasm: skip` reason that
+begins with `memory` or `stack` (such as the lack of a collector on wasm).
+Requires `rustup target add wasm32-unknown-unknown` when building the compiler.
+v1 has no garbage collector on wasm.
 
 ## Status
 
@@ -122,9 +126,9 @@ tracked by milestone; each one has a measurable exit criterion
 | **M0** Reset | Workspace skeleton, toolchain, runtime + Boehm GC linkage, golden test harness | `hello.ty` compiles and runs in CI | **Done** |
 | **M1** Numeric core | lexer/parser, `fn`, `int`/`float`/`bool`, operators, `if`/`while`/`for range`, recursion, `print`, type checking | fib / nbody / mandelbrot / spectral-norm ≤ 1.0x Go | **Done** — `fib` 0.82x, `nbody` 0.68x, `mandelbrot` 0.99x and `spectral-norm` 0.81x all meet the target. `loops` sits at 1.04x and is accepted as an LLVM-vs-`gc` codegen gap rather than a defect: `clang -O2` on the identical C loop is no faster than the emitted IR |
 | **M2** Data | `struct` / `impl` (`class` before RFC-0001), `str`, `list<T>`, `tuple`, `for-in`, Boehm GC in anger | binary-trees ≤ 2.0x, fannkuch ≤ 1.0x | **Done** — `binary_trees` 1.06x (target ≤ 2.0x) and `fannkuch` 0.99x. Includes an early slice of M3's `T \| None`: a struct reference may be written `C \| None` and is narrowed by `is None` |
-| **W1** WebAssembly backend | HIR → wasm (`codegen-wasm`), shared runtime, CLI `--target wasm`, browser playground | Every golden case matches native output byte for byte under `wasmtime` | **Done** |
+| **W1** WebAssembly backend | HIR → wasm (`codegen-wasm`), shared runtime, CLI `--target wasm`, browser playground | Every golden case that both backends compile matches native output byte for byte under `wasmtime`; native-only cases assert compile-time rejection via `# wasm: error` | **Done** |
 | **M3** Generics & inference | Monomorphised generics, `dict`/`set`, comprehensions, `T \| None`, comparison chains, nominal traits and operator overloading | k-nucleotide ≤ 1.5x | **Done** — `k_nucleotide` 0.91x–1.07x across runs, with output byte-identical to Go's |
-| M4 Errors & modules | `Result<T, E>` + `?` ([RFC-0004](docs/rfcs/0004-error-handling.md)), modules and `import` ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)), standard library I/O `std.env` / `std.io` / `std.fs` ([RFC-0006](docs/rfcs/0006-standard-library-io.md)), C FFI | fasta / k-nucleotide ≤ 1.0x | In progress — error handling, modules, and standard library I/O are done; C FFI is not started |
+| M4 Errors & modules | `Result<T, E>` + `?` ([RFC-0004](docs/rfcs/0004-error-handling.md)), modules and `import` ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)), standard library I/O `std.env` / `std.io` / `std.fs` ([RFC-0006](docs/rfcs/0006-standard-library-io.md)), C FFI ([RFC-0007](docs/rfcs/0007-c-ffi.md)) | fasta / k-nucleotide ≤ 1.0x | In progress — error handling, modules, standard library I/O, and C FFI are done; string runtime optimization and `fasta` remain |
 | H1 Runtime services | `bytes` and growable buffers, service stdlib (stderr/`flush`, `exit`, env, time, signals, file writes, directories), compound assignment `+=` (each via RFC) | Golden coverage for `bytes`, service stdlib, and `+=`; long-running output visible within 1 s | Not started |
 | H2 Networking & HTTP | Source-written stdlib module packaging and loading, native TCP and `poll` event loop (`std.net`), HTTP/1.1 server, static files, and JSON writer (`std.http`, `std.json`) (via RFCs) | Source stdlib modules package and load; native HTTP server passes robustness tests (400/404/405/431, path traversal, slow-client isolation, 30 s idle timeout) | Not started |
 | H3 Website launch | Website server (static playground, `/healthz`, read-only JSON APIs, access logs), distroless Docker image and CI build, load and soak tests | Distroless image ≤ 40 MB, `/healthz` 200 within 1 s, graceful stop ≤ 2 s; 1-core 50-concurrency `/healthz` ≥ 3,000 rps (p99 ≤ 20 ms) and 50 KB static ≥ 1,000 rps (p99 ≤ 50 ms) with 0 errors; 1 h soak RSS flat and ≤ 64 MB; public E2E playground check passes | Not started |
@@ -228,7 +232,10 @@ ahead of M4:
   generic templates never see the names of the module that uses them.
 * A program is still one `.ll` file and one `clang` run (or one wasm
   module); items of other modules get `$`-qualified symbols
-  (`ty_user_geo$area`), and single-file programs compile exactly as before.
+  (`ty_user_geo$area`), and single-file programs compile exactly as before. A
+  program that calls C compiles its `@link` C sources in that same run (or in
+  one extra `clang` run per `.c` file if needed), and every native build ends
+  with a dynamic-dependency check against the allowed system libraries.
 
 ```typhoon
 # geo.ty

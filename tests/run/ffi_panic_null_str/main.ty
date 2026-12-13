@@ -1,0 +1,14 @@
+# Returning NULL from a non-optional c_str function panics (RFC-0007 4.3 #7).
+# milestone: M3
+# exit: 101
+# stderr: panic: C function helper.get_null_str returned NULL
+# wasm: error only available on the native target
+
+@link("helper.c")
+extern helper {
+    fn get_null_str() -> c_str
+}
+
+fn main() {
+    print(helper.get_null_str())
+}

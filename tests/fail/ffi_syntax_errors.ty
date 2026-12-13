@@ -1,0 +1,32 @@
+# Syntax errors inside and around `extern` blocks (RFC-0007 4.1 #3).
+# milestone: M3
+# error: an `extern` block needs a name, as in `extern libc { ... }`
+# error: functions in an `extern` block take the visibility of their block
+# error: C functions cannot be generic
+# error: a C function has no `self`
+# error: C function parameters cannot have default values
+# error: a function in an `extern` block has no body
+# error: an `extern` block contains only `fn` signatures
+# error: an `extern` block must be at the top level of a module
+
+extern "C" {
+    fn f()
+}
+
+extern bad {
+    pub fn a()
+    fn b<T>(x: int)
+    fn c(self)
+    fn c2(self: int)
+    fn d(x: int = 1)
+    fn e() {
+        print(1)
+    }
+    const X: int = 1
+}
+
+fn main() {
+    extern inner {
+        fn g()
+    }
+}

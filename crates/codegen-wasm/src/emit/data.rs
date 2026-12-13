@@ -73,7 +73,8 @@ impl<'p> Emitter<'p> {
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_)
-            | Type::Opaque(_) => {
+            | Type::Opaque(_)
+            | Type::CPtr => {
                 self.ins(Instruction::LocalGet(address));
                 self.ins(Instruction::I32Load(mem(offset, 4)));
             }
@@ -120,7 +121,8 @@ impl<'p> Emitter<'p> {
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_)
-            | Type::Opaque(_) => {
+            | Type::Opaque(_)
+            | Type::CPtr => {
                 self.ins(Instruction::LocalGet(address));
                 self.ins(Instruction::LocalGet(value[0]));
                 self.ins(Instruction::I32Store(mem(offset, 4)));

@@ -447,7 +447,7 @@ assoc_call      ::= IDENT '<' type_arg_list '>' '.' IDENT '(' arg_list? ')'
 
 Grammar constraints:
 
-- At most one `@derive(...)` line may immediately precede a `struct`; stacked `@derive` lines, empty `@derive()`, unknown `@attr(...)` names, or `@derive` before any non-`struct` item produce dedicated syntax diagnostics.
+- At most one `@derive(...)` line may immediately precede a `struct`; stacked `@derive` lines, empty `@derive()`, unknown `@attr(...)` names, or `@derive` before any non-`struct` item produce dedicated syntax diagnostics. *(Update: Accepted `RFC-0007` adds `@link("...")` as a second known attribute, valid only above an `extern` block where multiple `@link` lines may stack; unknown-attribute help names both `@derive` and `@link`, and `@derive` before an `extern` block remains an error, `RFC-0007` §4.1 #3.)*
 - Empty `{}` bodies are valid for `struct` (zero-field marker struct), `impl` (adopting all trait defaults unchanged), and `trait` (marker trait); `pass` is not used.
 - **Separator design**: `impl_body` and `trait_body` hold `fn` declarations and require `NEWLINE+` between members, consistent with `module` and `RFC-0002`'s semicolon-free one-declaration-per-line rule. `struct_body` intentionally allows either commas or newlines (`field_sep`) with an optional trailing comma so compact single-line records (`struct Point { x: float, y: float }`) work alongside multi-line newline-separated fields.
 - In `trait_method`, `{` immediately following the signature parses a default method `block` (`has_body = true`); `NEWLINE` or `}` terminates a required method signature (`has_body = false`).

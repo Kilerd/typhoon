@@ -343,6 +343,22 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             start,
             stop,
         } => format!("{}[{}:{}]", e(string), e(start), e(stop)),
+        ExprKind::ResultCtor { .. }
+        | ExprKind::IsVariant { .. }
+        | ExprKind::ResultPayload { .. }
+        | ExprKind::Propagate { .. }
+        | ExprKind::ResultUnwrap { .. }
+        | ExprKind::ResultUnwrapOr { .. }
+        | ExprKind::ParseNumber { .. } => dump_result_expr(program, func, &expr.kind),
+        ExprKind::StdCall { func, args } => format!("{}({})", func.qualified_name(), list(args)),
+        ExprKind::ExternCall { display, args, .. } => format!("extern {display}({})", list(args)),
+    };
+    format!("{body}:{}", program.types.name(expr.ty))
+}
+
+fn dump_result_expr(program: &Program, func: &Function, kind: &ExprKind) -> String {
+    let e = |sub: &Expr| dump_expr(program, func, sub);
+    match kind {
         ExprKind::ResultCtor { variant, value } => format!("{variant}({})", e(value)),
         ExprKind::IsVariant {
             value,
@@ -370,9 +386,8 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             NumberKind::Int => format!("int.parse({})", e(text)),
             NumberKind::Float => format!("float.parse({})", e(text)),
         },
-        ExprKind::StdCall { func, args } => format!("{}({})", func.qualified_name(), list(args)),
-    };
-    format!("{body}:{}", program.types.name(expr.ty))
+        _ => unreachable!("non-result expression passed to dump_result_expr"),
+    }
 }
 
 fn int_op_str(op: IntOp) -> &'static str {

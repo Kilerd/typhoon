@@ -1,0 +1,16 @@
+# Inactive @link inputs are ignored on both backends; unused extern blocks and
+# c_ptr | None = None build and run identically on native and wasm (RFC-0007 4.4 #6, 4.10 #3, 4.11 #6).
+# milestone: M3
+# expect: ok True
+
+@link("ctor.c")
+@link("missing_ignored.c")
+@link("nonexistent_syslib")
+extern unused_mod {
+    fn unused_c_fn() -> c_int
+}
+
+fn main() {
+    let p: c_ptr | None = None
+    print("ok", p is None)
+}

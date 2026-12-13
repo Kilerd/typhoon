@@ -1,0 +1,17 @@
+# A C call inside an uninstantiated generic function still makes the program
+# native-only on wasm (RFC-0007 4.10 #1, 4.11 #6).
+# milestone: M3
+# wasm: error `libc.abs` is only available on the native target
+# expect: ok
+
+extern libc {
+    fn abs(n: c_int) -> c_int
+}
+
+fn never_called<T>(x: T) -> int {
+    return libc.abs(-1)
+}
+
+fn main() {
+    print("ok")
+}

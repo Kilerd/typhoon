@@ -1,0 +1,17 @@
+# Two extern blocks declaring the same C name with compatible LLVM ABI
+# emit one declaration and both work (RFC-0007 4.6 #5).
+# milestone: M3
+# wasm: error only available on the native target
+# expect: 5 5
+
+extern a {
+    fn strlen(s: c_str) -> int
+}
+
+extern b {
+    fn strlen(s: c_str | None) -> int
+}
+
+fn main() {
+    print(a.strlen("hello"), b.strlen("world"))
+}

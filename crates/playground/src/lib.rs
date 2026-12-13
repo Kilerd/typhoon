@@ -38,6 +38,11 @@ use web_time::Instant;
 /// is what the `--> here:line:col` line of every diagnostic shows.
 const FILE_NAME: &str = "playground.ty";
 
+/// The help line shown when a playground program calls a C function
+/// (RFC-0007 §4.10 #4).
+const PLAYGROUND_NATIVE_ONLY_HELP: &str =
+    "the playground runs WebAssembly; use the command-line compiler to call C functions";
+
 /// How long each phase of the pipeline took, in milliseconds.
 ///
 /// The numbers are wall-clock and measured separately per phase, so they
@@ -115,6 +120,12 @@ pub fn compile_playground(source: &str) -> PlaygroundOutput {
         let started = Instant::now();
         let program = typhoon_sema::check_module(&module, file, &mut diags);
         sema = millis(started);
+        if let Some(ref prog) = program
+            && let Some(diag) =
+                typhoon_codegen_wasm::native_only_diagnostic(prog, PLAYGROUND_NATIVE_ONLY_HELP)
+        {
+            diags.push(diag);
+        }
         program.as_ref().map(typhoon_sema::dump_program)
     };
 
@@ -257,7 +268,7 @@ pub fn compile_wasm_playground(source: &str) -> WasmOutput {
     let mut diags = Diagnostics::new();
     let module = typhoon_parser::parse_module(file, source, &mut diags);
     let rejected = reject_imports(&module, &mut diags);
-    if rejected {
+    if rejected || diags.has_errors() {
         return WasmOutput {
             ok: false,
             diagnostics: diags.iter().map(|d| render(d, &sources, false)).collect(),
@@ -265,7 +276,27 @@ pub fn compile_wasm_playground(source: &str) -> WasmOutput {
             compile_ms: millis(started),
         };
     }
-    let compiled = typhoon_codegen_wasm::compile_to_wasm(FILE_NAME, source);
+    let program = typhoon_sema::check_module(&module, file, &mut diags);
+    let Some(program) = program.filter(|_| !diags.has_errors()) else {
+        return WasmOutput {
+            ok: false,
+            diagnostics: diags.iter().map(|d| render(d, &sources, false)).collect(),
+            wasm: None,
+            compile_ms: millis(started),
+        };
+    };
+    if let Some(diag) =
+        typhoon_codegen_wasm::native_only_diagnostic(&program, PLAYGROUND_NATIVE_ONLY_HELP)
+    {
+        diags.push(diag);
+        return WasmOutput {
+            ok: false,
+            diagnostics: diags.iter().map(|d| render(d, &sources, false)).collect(),
+            wasm: None,
+            compile_ms: millis(started),
+        };
+    }
+    let compiled = typhoon_codegen_wasm::emit_program(&program).map_err(|e| vec![e]);
     let compile_ms = millis(started);
 
     match compiled {

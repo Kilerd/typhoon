@@ -52,6 +52,9 @@ impl Checker<'_> {
                 ast::Item::Const(decl) => {
                     self.reserved_name(decl.name.as_str(), decl.name.span);
                 }
+                ast::Item::Extern(decl) => {
+                    self.reserved_name(decl.name.as_str(), decl.name.span);
+                }
             }
         }
     }
