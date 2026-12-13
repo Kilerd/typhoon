@@ -95,32 +95,35 @@ pub(super) fn trials() -> Vec<Trial> {
 }
 
 /// A byte that is not UTF-8 never matches the U+FFFD a lossy decoding would
-/// turn it into, in stdout, in `# stderr-exact:` or in `# stderr:`.
+/// turn it into, in stdout, in `# stderr-exact:` or in `# stderr:`. Each of
+/// the three is checked by a case that holds only that expectation, so no
+/// other comparison can catch the stray byte in its place.
 fn raw_bytes_check() -> Result<(), Failed> {
-    let directives = parse_directives(
-        "# expect: caf\u{FFFD}\n# exit: 1\n# stderr: bad \u{FFFD}\n# stderr-exact: bad \u{FFFD}\n",
-    )?;
-    let good_out = "caf\u{FFFD}\n".as_bytes();
+    /// Output as `(stdout, stderr)`.
+    type Run<'a> = (&'a [u8], &'a [u8]);
     let good_err = "bad \u{FFFD}\n".as_bytes();
-    check_output("valid", &directives, 1, good_out, good_err)?;
-
-    let cases: [(&str, &[u8], &[u8]); 2] = [
-        ("stdout", b"caf\xe9\n", good_err),
-        ("stderr", good_out, b"bad \xff\n"),
+    let bad_err = b"bad \xff\n";
+    let cases: [(&str, Run, Run); 3] = [
+        (
+            "# expect: caf\u{FFFD}",
+            ("caf\u{FFFD}\n".as_bytes(), b""),
+            (b"caf\xe9\n", b""),
+        ),
+        (
+            "# stderr-exact: bad \u{FFFD}",
+            (b"", good_err),
+            (b"", bad_err),
+        ),
+        ("# stderr: bad \u{FFFD}", (b"", good_err), (b"", bad_err)),
     ];
-    for (label, stdout, stderr) in cases {
-        if check_output(label, &directives, 1, stdout, stderr).is_ok() {
+    for (line, (good_out, good_err), (bad_out, bad_err)) in cases {
+        let directives = parse_directives(&format!("# exit: 1\n{line}\n"))?;
+        check_output(line, &directives, 1, good_out, good_err)?;
+        if check_output(line, &directives, 1, bad_out, bad_err).is_ok() {
             return Err(Failed::from(format!(
-                "a stray byte in {label} matched the U+FFFD that a lossy decoding gives"
+                "a stray byte matched the U+FFFD of `{line}`, as a lossy decoding would"
             )));
         }
-    }
-
-    let substring_only = parse_directives("# exit: 1\n# stderr: bad \u{FFFD}\n")?;
-    if check_output("substring", &substring_only, 1, b"", b"bad \xff\n").is_ok() {
-        return Err(Failed::from(
-            "a stray byte in stderr matched the `# stderr:` substring U+FFFD",
-        ));
     }
     Ok(())
 }
