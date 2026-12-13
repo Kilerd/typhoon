@@ -8,7 +8,8 @@
 //! the golden suite and the browser would disagree too — so they are
 //! deliberately spelled the same way.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
@@ -207,45 +208,91 @@ pub fn guest_usize(value: i32) -> usize {
     value as u32 as usize
 }
 
+/// How many symbolic links one path may pass through, as on Linux.
+const MAX_LINKS: usize = 40;
+
+/// One step of a relative path: `..`, or into the entry `name`.
+enum Step {
+    Up,
+    Name(OsString),
+}
+
+/// The steps of a relative path, without its `.` components; `None` for an
+/// absolute path.
+fn steps(path: &Path) -> Option<VecDeque<Step>> {
+    path.components()
+        .filter_map(|comp| match comp {
+            Component::CurDir => None,
+            Component::ParentDir => Some(Some(Step::Up)),
+            Component::Normal(name) => Some(Some(Step::Name(name.to_os_string()))),
+            Component::RootDir | Component::Prefix(_) => Some(None),
+        })
+        .collect()
+}
+
 /// Checks that `raw`, a path a program opens, stays inside the case directory
-/// `root` (RFC-0006 §4.12 #4): lexically, so `sub/../a.txt` passes and
-/// `../a.txt` fails, and with symbolic links resolved, so a link that leads
-/// out of the directory fails too. The caller still opens `raw` as written,
-/// so the operating system reports what it would for the native binary.
+/// `root` at every step (RFC-0006 §4.12 #4).
+///
+/// The path is walked from the case directory one component at a time, and
+/// a symbolic link is replaced where it stands by its target, whether that
+/// exists or not; an absolute target must lie under the case directory. So
+/// `sub/../a.txt` passes, while `../a.txt`, a link to a file outside the
+/// directory (even one that does not exist) and a link out of the directory
+/// that a later `..` would lead back into all fail. A missing file inside the
+/// directory passes, and opening it reports `not found`. The caller opens
+/// `raw` as written, so the operating system reports what it would for the
+/// native binary.
 pub fn check_contained_path(root: &Path, raw: &str) -> Result<(), String> {
-    let path = Path::new(raw);
     let leaves = || format!("host_open rejected path `{raw}` that leaves the case directory");
-    if path.is_absolute() {
+    let Some(mut pending) = steps(Path::new(raw)) else {
         return Err(format!(
             "host_open rejected absolute path `{raw}` outside the case directory"
         ));
-    }
-    let mut depth = 0usize;
-    for comp in path.components() {
-        match comp {
-            Component::Normal(_) => depth += 1,
-            Component::CurDir => {}
-            Component::ParentDir => depth = depth.checked_sub(1).ok_or_else(leaves)?,
-            Component::RootDir | Component::Prefix(_) => return Err(leaves()),
-        }
-    }
+    };
     let real_root = root
         .canonicalize()
         .map_err(|err| format!("cannot resolve the case directory: {err}"))?;
-    // The deepest part of the path that exists decides where it really is.
-    let mut probe = root.join(path);
-    loop {
-        if let Ok(real) = probe.canonicalize() {
-            return if real.starts_with(&real_root) {
-                Ok(())
-            } else {
-                Err(leaves())
-            };
+    let mut here = real_root.clone();
+    let mut links = 0;
+    while let Some(step) = pending.pop_front() {
+        let name = match step {
+            Step::Up if here == real_root => return Err(leaves()),
+            Step::Up => {
+                here.pop();
+                continue;
+            }
+            Step::Name(name) => name,
+        };
+        let next = here.join(&name);
+        let is_link = std::fs::symlink_metadata(&next).is_ok_and(|meta| meta.is_symlink());
+        if !is_link {
+            here = next;
+            continue;
         }
-        if !probe.pop() {
-            return Ok(());
+        links += 1;
+        if links > MAX_LINKS {
+            return Err(format!(
+                "host_open rejected `{raw}`: too many symbolic links"
+            ));
         }
+        let target = std::fs::read_link(&next)
+            .map_err(|err| format!("cannot read the link {}: {err}", next.display()))?;
+        // A relative target is relative to the link's directory, `here`.
+        let target = if target.is_absolute() {
+            let inside = target
+                .strip_prefix(&real_root)
+                .or_else(|_| target.strip_prefix(root))
+                .map_err(|_| leaves())?;
+            here = real_root.clone();
+            inside.to_path_buf()
+        } else {
+            target
+        };
+        let mut resolved = steps(&target).ok_or_else(leaves)?;
+        resolved.append(&mut pending);
+        pending = resolved;
     }
+    Ok(())
 }
 
 fn export_memory(caller: &mut Caller<'_, Host>) -> Result<wasmtime::Memory, wasmtime::Error> {

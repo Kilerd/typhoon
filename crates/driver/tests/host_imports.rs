@@ -7,8 +7,8 @@
 //! * a UTF-8 character whose bytes arrive in two `host_write` calls, which
 //!   the loader's streaming decoder must put back together;
 //! * the paths the wasmtime host lets `host_open` reach: anywhere inside the
-//!   case directory, and nowhere outside it, through `..` or a link
-//!   (§4.12 #4).
+//!   case directory, and nowhere outside it, through `..` or a link, even a
+//!   link to a missing file or one that a later `..` leads back (§4.12 #4).
 
 mod common;
 
@@ -240,23 +240,77 @@ fn host_open_paths_must_stay_in_the_case_directory() {
     let root = scratch.join("case");
     std::fs::create_dir_all(root.join("sub")).expect("create the case directory");
     std::fs::write(root.join("a.txt"), "inside").expect("write a fixture");
-    for inside in ["a.txt", "sub/../a.txt", "./sub/missing.txt", "sub/.."] {
-        assert_eq!(check_contained_path(&root, inside), Ok(()), "{inside}");
+    let inside = [
+        "a.txt",
+        "sub/../a.txt",
+        "./sub/missing.txt",
+        "sub/..",
+        "missing.txt",
+    ];
+    for path in inside {
+        assert_eq!(check_contained_path(&root, path), Ok(()), "{path}");
     }
-    for outside in ["..", "../a.txt", "sub/../../a.txt", "/etc/hosts"] {
-        assert!(check_contained_path(&root, outside).is_err(), "{outside}");
+    for path in ["..", "../a.txt", "sub/../../a.txt", "/etc/hosts"] {
+        assert!(check_contained_path(&root, path).is_err(), "{path}");
     }
+}
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-        std::fs::write(scratch.join("secret.txt"), "outside").expect("write a file");
-        symlink(root.join("a.txt"), root.join("near.txt")).expect("link inside");
-        symlink(scratch.join("secret.txt"), root.join("far.txt")).expect("link out");
-        symlink(scratch.path(), root.join("up")).expect("link to the parent");
-        assert_eq!(check_contained_path(&root, "near.txt"), Ok(()));
-        for outside in ["far.txt", "up/secret.txt", "up/missing.txt"] {
-            assert!(check_contained_path(&root, outside).is_err(), "{outside}");
-        }
+/// Links are followed where they stand: a link may lead anywhere inside the
+/// case directory, but not outside it, even to a file that does not exist or
+/// on a detour that a later component leads back in.
+#[cfg(unix)]
+#[test]
+fn host_open_follows_links_one_component_at_a_time() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use common::wasm::check_contained_path;
+
+    let scratch = Scratch::new("contained-links");
+    let root = scratch.join("case");
+    std::fs::create_dir_all(root.join("sub")).expect("create the case directory");
+    std::fs::write(root.join("a.txt"), "inside").expect("write a fixture");
+    std::fs::write(scratch.join("secret.txt"), "outside").expect("write a file");
+    let (near, far, gone) = (
+        root.join("a.txt"),
+        scratch.join("secret.txt"),
+        scratch.join("missing.txt"),
+    );
+    let links: [(&Path, &str); 10] = [
+        (&near, "near.txt"),
+        (Path::new("a.txt"), "rel_near.txt"),
+        (Path::new("sub"), "subl"),
+        (Path::new("missing.txt"), "soon.txt"),
+        (&far, "far.txt"),
+        (scratch.path(), "up"),
+        (Path::new("../missing.txt"), "gone.txt"),
+        (&gone, "gone_abs.txt"),
+        (Path::new("../case"), "back"),
+        (Path::new("loop"), "loop"),
+    ];
+    for (target, name) in links {
+        symlink(target, root.join(name)).expect("create a link");
+    }
+    for path in [
+        "near.txt",
+        "rel_near.txt",
+        "subl/../a.txt",
+        "subl/x",
+        "soon.txt",
+    ] {
+        assert_eq!(check_contained_path(&root, path), Ok(()), "{path}");
+    }
+    let outside = [
+        "far.txt",
+        "up/secret.txt",
+        "up/missing.txt",
+        "up/case/a.txt",
+        "gone.txt",
+        "gone_abs.txt",
+        "back/a.txt",
+        "loop",
+    ];
+    for path in outside {
+        assert!(check_contained_path(&root, path).is_err(), "{path}");
     }
 }
