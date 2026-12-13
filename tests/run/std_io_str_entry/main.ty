@@ -1,4 +1,4 @@
-# Unified string construction entry (M5) across args, stdin, and file reads.
+# Unified string construction entry across args, stdin, and file reads.
 #
 # milestone: M4
 # arg: hello
