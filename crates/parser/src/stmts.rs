@@ -1,6 +1,6 @@
 //! Statement and block parsing (DESIGN 3.4, 3.5).
 
-use typhoon_ast::{Block, ElifBranch, Expr, ExprKind, LetElem, LetPattern, Stmt, StmtKind};
+use typhoon_ast::{BinOp, Block, ElifBranch, Expr, ExprKind, LetElem, LetPattern, Stmt, StmtKind};
 use typhoon_diag::{Diagnostic, Span};
 use typhoon_lexer::TokenKind;
 
@@ -441,7 +441,8 @@ impl Parser<'_> {
             if matches!(
                 self.kind(),
                 TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof | TokenKind::Eq
-            ) {
+            ) || aug_assign_op(self.kind()).is_some()
+            {
                 break;
             }
             let before = self.pos();
@@ -534,38 +535,57 @@ impl Parser<'_> {
                     span,
                 })
             }
-            TokenKind::PlusEq | TokenKind::MinusEq | TokenKind::StarEq | TokenKind::SlashEq => {
-                let op_span = self.span();
-                let op = self.kind().fixed_text().unwrap_or("+=");
-                let name = match &expr.kind {
-                    ExprKind::Name(name) => name.name.clone(),
-                    _ => "x".to_string(),
-                };
-                let plain = op.trim_end_matches('=');
-                self.report(
-                    Diagnostic::error("augmented assignment is not supported yet")
-                        .with_label(op_span, format!("`{op}` is not supported"))
-                        .with_help(format!("write `{name} = {name} {plain} ...` instead")),
-                );
-                self.bump();
-                self.skip_newlines();
-                let _ = self.parse_expr();
-                let span = self.span_from(start);
-                self.expect_stmt_end("an assignment");
-                Some(Stmt {
-                    kind: StmtKind::Expr(expr),
-                    span,
-                })
-            }
-            _ => {
-                let span = self.span_from(start);
-                self.expect_stmt_end("an expression statement");
-                Some(Stmt {
-                    kind: StmtKind::Expr(expr),
-                    span,
-                })
-            }
+            kind => match aug_assign_op(kind) {
+                Some(op) => self.parse_aug_assign(start, expr, op),
+                None => {
+                    let span = self.span_from(start);
+                    self.expect_stmt_end("an expression statement");
+                    Some(Stmt {
+                        kind: StmtKind::Expr(expr),
+                        span,
+                    })
+                }
+            },
         }
+    }
+
+    /// Parses a compound assignment statement `target op= value` (RFC-0011 §4.1–§4.2).
+    fn parse_aug_assign(&mut self, start: Span, target: Expr, op: BinOp) -> Option<Stmt> {
+        let op_span = self.span();
+        self.bump();
+        self.skip_newlines();
+        if matches!(target.kind, ExprKind::Tuple(_)) {
+            self.report(
+                Diagnostic::error("cannot use compound assignment with tuple unpacking")
+                    .with_label(
+                        target.span,
+                        format!("tuple unpacking is not allowed with `{op}=`"),
+                    )
+                    .with_help("update each target on its own line"),
+            );
+            let _ = self.parse_expr_or_bare_tuple();
+            self.expect_stmt_end("an assignment");
+            return None;
+        }
+        let value = self.parse_expr();
+        let span = self.span_from(start);
+        self.expect_stmt_end("an assignment");
+        if !target.is_aug_assign_target() && !matches!(target.kind, ExprKind::Error) {
+            self.report(
+                Diagnostic::error("invalid assignment target")
+                    .with_label(target.span, "cannot assign to this expression")
+                    .with_help("assign to a variable, an attribute (`p.x`) or an index (`xs[0]`)"),
+            );
+        }
+        Some(Stmt {
+            kind: StmtKind::AugAssign {
+                target,
+                op,
+                op_span,
+                value,
+            },
+            span,
+        })
     }
 
     /// Parses the condition or iterable expression of a control-flow header.
@@ -745,4 +765,24 @@ impl Parser<'_> {
         self.report(diag);
         self.recover_from_stray_header();
     }
+}
+
+/// Maps a compound assignment operator token to its underlying binary operator
+/// (RFC-0011 §4.1).
+fn aug_assign_op(kind: &TokenKind) -> Option<BinOp> {
+    Some(match kind {
+        TokenKind::PlusEq => BinOp::Add,
+        TokenKind::MinusEq => BinOp::Sub,
+        TokenKind::StarEq => BinOp::Mul,
+        TokenKind::SlashEq => BinOp::Div,
+        TokenKind::SlashSlashEq => BinOp::FloorDiv,
+        TokenKind::PercentEq => BinOp::Mod,
+        TokenKind::StarStarEq => BinOp::Pow,
+        TokenKind::AmpEq => BinOp::BitAnd,
+        TokenKind::PipeEq => BinOp::BitOr,
+        TokenKind::CaretEq => BinOp::BitXor,
+        TokenKind::LtLtEq => BinOp::Shl,
+        TokenKind::GtGtEq => BinOp::Shr,
+        _ => return None,
+    })
 }

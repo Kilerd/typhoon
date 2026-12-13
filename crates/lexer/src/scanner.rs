@@ -260,18 +260,17 @@ impl<'a> Scanner<'a> {
         self.emit(kind, start, self.pos);
     }
 
+    /// Consumes `=` if present, returning `with_eq` when matched and `plain` otherwise.
+    fn pick_eq(&mut self, with_eq: TokenKind, plain: TokenKind) -> TokenKind {
+        if self.eat('=') { with_eq } else { plain }
+    }
+
     /// Scans an operator or a punctuation token, maximal munch first.
     fn scan_operator(&mut self) {
         let start = self.pos;
         let Some(c) = self.bump() else { return };
         let kind = match c {
-            '+' => {
-                if self.eat('=') {
-                    TokenKind::PlusEq
-                } else {
-                    TokenKind::Plus
-                }
-            }
+            '+' => self.pick_eq(TokenKind::PlusEq, TokenKind::Plus),
             '-' => {
                 if self.eat('=') {
                     TokenKind::MinusEq
@@ -283,30 +282,20 @@ impl<'a> Scanner<'a> {
             }
             '*' => {
                 if self.eat('*') {
-                    TokenKind::StarStar
-                } else if self.eat('=') {
-                    TokenKind::StarEq
+                    self.pick_eq(TokenKind::StarStarEq, TokenKind::StarStar)
                 } else {
-                    TokenKind::Star
+                    self.pick_eq(TokenKind::StarEq, TokenKind::Star)
                 }
             }
             '/' => {
                 if self.eat('/') {
-                    TokenKind::SlashSlash
-                } else if self.eat('=') {
-                    TokenKind::SlashEq
+                    self.pick_eq(TokenKind::SlashSlashEq, TokenKind::SlashSlash)
                 } else {
-                    TokenKind::Slash
+                    self.pick_eq(TokenKind::SlashEq, TokenKind::Slash)
                 }
             }
-            '%' => TokenKind::Percent,
-            '=' => {
-                if self.eat('=') {
-                    TokenKind::EqEq
-                } else {
-                    TokenKind::Eq
-                }
-            }
+            '%' => self.pick_eq(TokenKind::PercentEq, TokenKind::Percent),
+            '=' => self.pick_eq(TokenKind::EqEq, TokenKind::Eq),
             '!' => {
                 if self.eat('=') {
                     TokenKind::BangEq
@@ -323,7 +312,7 @@ impl<'a> Scanner<'a> {
                 if self.eat('=') {
                     TokenKind::LtEq
                 } else if self.eat('<') {
-                    TokenKind::LtLt
+                    self.pick_eq(TokenKind::LtLtEq, TokenKind::LtLt)
                 } else {
                     TokenKind::Lt
                 }
@@ -332,7 +321,7 @@ impl<'a> Scanner<'a> {
                 if self.eat('=') {
                     TokenKind::GtEq
                 } else if self.eat('>') {
-                    TokenKind::GtGt
+                    self.pick_eq(TokenKind::GtGtEq, TokenKind::GtGt)
                 } else {
                     TokenKind::Gt
                 }
@@ -343,9 +332,9 @@ impl<'a> Scanner<'a> {
             ';' => TokenKind::Semi,
             '@' => TokenKind::At,
             '?' => TokenKind::Question,
-            '|' => TokenKind::Pipe,
-            '&' => TokenKind::Amp,
-            '^' => TokenKind::Caret,
+            '|' => self.pick_eq(TokenKind::PipeEq, TokenKind::Pipe),
+            '&' => self.pick_eq(TokenKind::AmpEq, TokenKind::Amp),
+            '^' => self.pick_eq(TokenKind::CaretEq, TokenKind::Caret),
             '~' => TokenKind::Tilde,
             '(' => TokenKind::LParen,
             '[' => TokenKind::LBracket,

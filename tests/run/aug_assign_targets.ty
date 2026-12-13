@@ -1,0 +1,143 @@
+# RFC-0011 §4.11: variable, parameter, loop-var, field, list, and dict targets;
+# single target evaluation left-to-right; chained field mutation and container
+# mutation during rhs evaluation.
+# milestone: M4
+# expect: 15 11
+# expect: Counter(hits=3, total=4.5) [10, 25, 35] {"a": 11, "b": 6}
+# expect: get_obj
+# expect: rhs_obj
+# expect: 14
+# expect: get_list
+# expect: get_idx
+# expect: rhs_list
+# expect: [100, 207, 300]
+# expect: get_dict
+# expect: get_key
+# expect: rhs_dict
+# expect: {"k": 18}
+# expect: 15 99
+# expect: [1, 2, 13]
+# expect: ["b", "a"] 11
+
+@derive(Repr)
+struct Counter {
+    hits: int
+    total: float
+}
+
+struct Boxed {
+    x: int
+}
+
+struct Holder {
+    p: Boxed
+}
+
+fn add_param(mut n: int, delta: int) -> int {
+    n += delta
+    return n
+}
+
+fn get_obj(b: Boxed) -> Boxed {
+    print("get_obj")
+    return b
+}
+
+fn rhs_obj() -> int {
+    print("rhs_obj")
+    return 4
+}
+
+fn get_list(xs: list<int>) -> list<int> {
+    print("get_list")
+    return xs
+}
+
+fn get_idx() -> int {
+    print("get_idx")
+    return 1
+}
+
+fn rhs_list() -> int {
+    print("rhs_list")
+    return 7
+}
+
+fn get_dict(d: dict<str, int>) -> dict<str, int> {
+    print("get_dict")
+    return d
+}
+
+fn get_key() -> str {
+    print("get_key")
+    return "k"
+}
+
+fn rhs_dict() -> int {
+    print("rhs_dict")
+    return 8
+}
+
+fn mutate_holder(h: Holder) -> int {
+    h.p = Boxed(x=99)
+    return 5
+}
+
+fn append_and_return(xs: list<int>) -> int {
+    xs.append(999)
+    return 10
+}
+
+fn delete_a_and_return(d: dict<str, int>) -> int {
+    let _ = d.pop("a")
+    return 10
+}
+
+fn main() {
+    let mut sum = 0
+    for mut v in [1, 2, 3] {
+        v += 1
+        sum += v
+    }
+    print(add_param(10, 5), sum + 2)
+
+    let c = Counter(hits=0, total=0.0)
+    c.hits += 3
+    c.total += 4.5
+    let xs = [10, 20, 30]
+    xs[1] += 5
+    xs[-1] += 5
+    let counts: dict<str, int> = {"a": 1, "b": 2}
+    counts["a"] += 10
+    counts["b"] *= 3
+    print(c, xs, counts)
+
+    let b = Boxed(x=10)
+    get_obj(b).x += rhs_obj()
+    print(b.x)
+
+    let nums = [100, 200, 300]
+    get_list(nums)[get_idx()] += rhs_list()
+    print(nums)
+
+    let m: dict<str, int> = {"k": 10}
+    get_dict(m)[get_key()] += rhs_dict()
+    print(m)
+
+    let orig = Boxed(x=10)
+    let h = Holder(p=orig)
+    h.p.x += mutate_holder(h)
+    print(orig.x, h.p.x)
+
+    let grow = [1, 2, 3]
+    grow[-1] += append_and_return(grow)
+    print([grow[0], grow[1], grow[3]])
+
+    let order: dict<str, int> = {"a": 1, "b": 2}
+    order["a"] += delete_a_and_return(order)
+    let mut keys: list<str> = []
+    for k in order {
+        keys.append(k)
+    }
+    print(keys, order["a"])
+}

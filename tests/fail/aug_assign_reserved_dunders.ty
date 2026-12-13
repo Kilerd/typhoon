@@ -1,0 +1,44 @@
+# RFC-0011 §4.5 #2: the 12 `__i<op>__` method names are reserved in inherent
+# `impl` blocks, `trait` declarations, and trait `impl` blocks.
+# milestone: M4
+# errors: 5
+# error: method name `__iadd__` is reserved for future in-place compound assignment
+# error: reserved dunder name
+# error: implement `__add__` instead (compound assignment dispatches to `__add__`), or pick another method name
+# error: method name `__ipow__` is reserved for future in-place compound assignment
+# error: pick another method name
+
+struct A {
+    x: int
+}
+
+impl A {
+    fn __iadd__(self, other: A) -> A {
+        return A(x=self.x + other.x)
+    }
+
+    fn __ipow__(self, n: int) -> A {
+        return self
+    }
+}
+
+trait Custom {
+    fn __iadd__(self, other: Self) -> Self
+    fn __ipow__(self, n: int) -> Self
+}
+
+struct B {
+    x: int
+}
+
+impl Add for B {
+    fn __add__(self, other: B) -> B {
+        return B(x=self.x + other.x)
+    }
+
+    fn __iadd__(self, other: B) -> B {
+        return B(x=self.x + other.x)
+    }
+}
+
+fn main() {}

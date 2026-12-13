@@ -1,0 +1,12 @@
+# RFC-0011 §4.2 #1: parenthesized tuple compound assignment is rejected.
+# milestone: M4
+# errors: 1
+# error: cannot use compound assignment with tuple unpacking
+# error: tuple unpacking is not allowed with `+=`
+# error: update each target on its own line
+
+fn main() {
+    let mut a = 1
+    let mut b = 2
+    (a, b) += (1, 2)
+}

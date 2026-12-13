@@ -91,10 +91,11 @@ impl Parser<'_> {
 
     /// Consumes the `>` that closes a type-argument list.
     ///
-    /// The lexer produces `>>` and `>=` as single tokens, so closing a nested
-    /// list such as `dict<str, list<int>>` requires splitting them
-    /// (DESIGN 3.9 point 4). The replacement is undone by
-    /// [`Parser::rewind`] if the surrounding speculative parse fails.
+    /// The lexer produces `>>`, `>=` and `>>=` as single tokens, so closing a
+    /// nested list such as `dict<str, list<int>>` or `list<list<int>>=[]`
+    /// requires splitting them (DESIGN 3.9 point 4; RFC-0011 §4.1 #2). The
+    /// replacement is undone by [`Parser::rewind`] if the surrounding
+    /// speculative parse fails.
     pub(crate) fn eat_type_args_close(&mut self) -> bool {
         match self.kind() {
             TokenKind::Gt => {
@@ -111,6 +112,12 @@ impl Parser<'_> {
                 let span = self.span();
                 let rest = Span::new(self.file, span.start + 1, span.end);
                 self.patch(TokenKind::Eq, rest);
+                true
+            }
+            TokenKind::GtGtEq => {
+                let span = self.span();
+                let rest = Span::new(self.file, span.start + 1, span.end);
+                self.patch(TokenKind::GtEq, rest);
                 true
             }
             _ => false,

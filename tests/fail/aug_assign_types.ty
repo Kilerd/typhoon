@@ -1,0 +1,34 @@
+# RFC-0011 §4.4 & §4.11: type errors in compound assignment: `int /= int`,
+# `float += 1`, `f &= 1.0`, `d1 |= d2`, `bool |= True`, and narrowed
+# `Result<int, str>` write-back.
+# milestone: M4
+# errors: 6
+# error: mismatched types: expected `int`, found `float`
+# error: `/` on `int` produces `float`; use `//=` for integer floor division or declare the target as `float`
+# error: use `float(x)` to convert an `int` to a `float`
+# error: `&` cannot be applied to `float` and `float`
+# error: bitwise operators require `int` operands
+# error: `|` cannot be applied to `dict<str, int>` and `dict<str, int>`
+# error: `|` cannot be applied to `bool` and `bool`
+# error: mismatched types: expected `Result<int, str>`, found `int`
+
+fn main() {
+    let mut k = 10
+    k /= 2
+
+    let mut f = 1.5
+    f += 1
+    f &= 1.0
+
+    let mut d1: dict<str, int> = {"a": 1}
+    let d2: dict<str, int> = {"b": 2}
+    d1 |= d2
+
+    let mut b = True
+    b |= True
+
+    let mut r: Result<int, str> = Ok(1)
+    if r is Ok {
+        r += 1
+    }
+}

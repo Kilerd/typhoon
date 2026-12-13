@@ -154,6 +154,14 @@ fn every_operator_and_punctuation() {
         ("-=", K::MinusEq),
         ("*=", K::StarEq),
         ("/=", K::SlashEq),
+        ("//=", K::SlashSlashEq),
+        ("%=", K::PercentEq),
+        ("**=", K::StarStarEq),
+        ("&=", K::AmpEq),
+        ("|=", K::PipeEq),
+        ("^=", K::CaretEq),
+        ("<<=", K::LtLtEq),
+        (">>=", K::GtGtEq),
         (";", K::Semi),
         ("@", K::At),
         ("?", K::Question),
@@ -204,8 +212,9 @@ fn question_mark_is_postfix_punctuation() {
 #[test]
 fn maximal_munch_greater_than() {
     assert_eq!(content_kinds(">> >= >"), vec![K::GtGt, K::GtEq, K::Gt]);
-    assert_eq!(content_kinds(">>="), vec![K::GtGt, K::Eq]);
+    assert_eq!(content_kinds(">>="), vec![K::GtGtEq]);
     assert_eq!(content_kinds(">>>"), vec![K::GtGt, K::Gt]);
+    assert_eq!(content_kinds(">>>="), vec![K::GtGt, K::GtEq]);
     assert_eq!(
         content_kinds("a>b"),
         vec![K::Ident("a".into()), K::Gt, K::Ident("b".into())]
@@ -215,7 +224,7 @@ fn maximal_munch_greater_than() {
 #[test]
 fn maximal_munch_less_than() {
     assert_eq!(content_kinds("<= << <"), vec![K::LtEq, K::LtLt, K::Lt]);
-    assert_eq!(content_kinds("<<="), vec![K::LtLt, K::Eq]);
+    assert_eq!(content_kinds("<<="), vec![K::LtLtEq]);
     assert_eq!(
         content_kinds("list<int>"),
         vec![
@@ -255,16 +264,47 @@ fn maximal_munch_minus() {
 #[test]
 fn maximal_munch_slash() {
     assert_eq!(
-        content_kinds("// / /= ///"),
-        vec![K::SlashSlash, K::Slash, K::SlashEq, K::SlashSlash, K::Slash]
+        content_kinds("// / /= //= ///"),
+        vec![
+            K::SlashSlash,
+            K::Slash,
+            K::SlashEq,
+            K::SlashSlashEq,
+            K::SlashSlash,
+            K::Slash,
+        ]
     );
 }
 
 #[test]
 fn maximal_munch_star() {
     assert_eq!(
-        content_kinds("** * *= ***"),
-        vec![K::StarStar, K::Star, K::StarEq, K::StarStar, K::Star]
+        content_kinds("** * *= **= ***"),
+        vec![
+            K::StarStar,
+            K::Star,
+            K::StarEq,
+            K::StarStarEq,
+            K::StarStar,
+            K::Star,
+        ]
+    );
+}
+
+#[test]
+fn maximal_munch_bitwise_and_percent_compound() {
+    assert_eq!(
+        content_kinds("% %= & &= | |= ^ ^="),
+        vec![
+            K::Percent,
+            K::PercentEq,
+            K::Amp,
+            K::AmpEq,
+            K::Pipe,
+            K::PipeEq,
+            K::Caret,
+            K::CaretEq,
+        ]
     );
 }
 

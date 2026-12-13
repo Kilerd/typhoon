@@ -1,0 +1,169 @@
+# RFC-0011 §4.11: `str +=`, narrowing retention (straight-line, `for`, `while`),
+# user structs (`impl Add` and heterogeneous `__mul__`), checked generics
+# (`<T: Add>` with `int`, `str`, `list<int>`, `Vec2`, narrowed `T | None`,
+# `fn show<T: Repr>` calling `sum_all<list<int>>`, bounded generic struct),
+# unconstrained template generics, `?` propagation in base/index/rhs, and
+# nested `>>=` generic close.
+# milestone: M4
+# expect: hello, typhoon hello
+# expect: 17 20
+# expect: Vec2(x=2.0, y=3.0)
+# expect: 10 abcd [1, 2, 3, 4] Vec2(x=1.0, y=2.0)
+# expect: [1, 2, 2]
+# expect: [1, 2, 3]
+# expect: 15 [10, 20]
+# expect: 12 4.5
+# expect: Err("bad base") Err("bad idx") Err("bad rhs") [10, 20]
+# expect: None [10, 20]
+# expect: [] {}
+
+@derive(Repr)
+struct Vec2 {
+    x: float
+    y: float
+}
+
+impl Add for Vec2 {
+    fn __add__(self, other: Vec2) -> Vec2 {
+        return Vec2(x=self.x + other.x, y=self.y + other.y)
+    }
+}
+
+impl Vec2 {
+    fn __mul__(self, k: float) -> Vec2 {
+        return Vec2(x=self.x * k, y=self.y * k)
+    }
+}
+
+fn sum_all<T: Add>(mut acc: T, xs: list<T>) -> T {
+    for x in xs {
+        acc += x
+    }
+    return acc
+}
+
+fn add_opt<T: Add>(mut acc: T | None, x: T) -> T | None {
+    if acc is not None {
+        acc += x
+        acc += x
+    }
+    return acc
+}
+
+fn show<T: Repr>(x: T) -> list<int> {
+    let _ = repr(x)
+    return sum_all([1], [[2], [3]])
+}
+
+struct Acc<T: Add> {
+    val: T
+}
+
+impl<T: Add> Acc<T> {
+    fn add(self, delta: T) {
+        self.val += delta
+    }
+}
+
+fn bump<T>(mut x: T, delta: T) -> T {
+    x += delta
+    return x
+}
+
+fn fail_base() -> Result<list<int>, str> {
+    return Err("bad base")
+}
+
+fn fail_idx() -> Result<int, str> {
+    return Err("bad idx")
+}
+
+fn fail_rhs() -> Result<int, str> {
+    return Err("bad rhs")
+}
+
+fn test_prop_base(xs: list<int>) -> Result<None, str> {
+    fail_base()?[0] += 1
+    return Ok(None)
+}
+
+fn test_prop_idx(xs: list<int>) -> Result<None, str> {
+    xs[fail_idx()?] += 1
+    return Ok(None)
+}
+
+fn test_prop_rhs(xs: list<int>) -> Result<None, str> {
+    xs[0] += fail_rhs()?
+    return Ok(None)
+}
+
+fn none_val() -> int | None {
+    return None
+}
+
+fn test_prop_opt(xs: list<int>) -> int | None {
+    xs[0] += none_val()?
+    return 1
+}
+
+fn main() {
+    let mut msg = "hello"
+    let alias = msg
+    msg += ", typhoon"
+    print(msg, alias)
+
+    let mut total: int | None = 1
+    if total is not None {
+        total += 2
+        total += 3
+        for v in [4, 5] {
+            total += v
+        }
+        let after_for = total + 2
+        let mut i = 0
+        while i < 3 {
+            total += i
+            i += 1
+        }
+        print(after_for, total + 2)
+    }
+
+    let mut v = Vec2(x=1.0, y=2.0)
+    v += Vec2(x=3.0, y=4.0)
+    v *= 0.5
+    print(v)
+
+    let s_int = sum_all(0, [1, 2, 3, 4])
+    let s_str = sum_all("a", ["b", "cd"])
+    let s_list = sum_all([1], [[2], [3, 4]])
+    let s_vec = sum_all(Vec2(x=0.0, y=0.0), [Vec2(x=1.0, y=0.0), Vec2(x=0.0, y=2.0)])
+    print(s_int, s_str, s_list, s_vec)
+
+    let opt_list = add_opt([1], [2])
+    if opt_list is not None {
+        print(opt_list)
+    }
+
+    print(show(42))
+
+    let a_int = Acc(val=10)
+    a_int.add(5)
+    let a_list = Acc(val=[10])
+    a_list.add([20])
+    print(a_int.val, a_list.val)
+
+    print(bump(10, 2), bump(1.5, 3.0))
+
+    let xs = [10, 20]
+    let r1 = test_prop_base(xs)
+    let r2 = test_prop_idx(xs)
+    let r3 = test_prop_rhs(xs)
+    print(r1, r2, r3, xs)
+
+    let o = test_prop_opt(xs)
+    print(o, xs)
+
+    let nested: list<list<int>>=[]
+    let nested_d: dict<str, list<int>>={}
+    print(nested, nested_d)
+}

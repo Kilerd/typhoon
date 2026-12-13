@@ -431,3 +431,50 @@ fn deeply_nested_statements_keep_their_shape() {
     };
     assert!(else_.is_some());
 }
+
+#[test]
+fn compound_assignment_parses_all_twelve_operators_and_targets() {
+    let cases = [
+        ("x += 1", typhoon_ast::BinOp::Add),
+        ("x -= 1", typhoon_ast::BinOp::Sub),
+        ("x *= 2", typhoon_ast::BinOp::Mul),
+        ("x /= 2.0", typhoon_ast::BinOp::Div),
+        ("x //= 2", typhoon_ast::BinOp::FloorDiv),
+        ("x %= 3", typhoon_ast::BinOp::Mod),
+        ("x **= 2", typhoon_ast::BinOp::Pow),
+        ("x &= 7", typhoon_ast::BinOp::BitAnd),
+        ("x |= 8", typhoon_ast::BinOp::BitOr),
+        ("x ^= 1", typhoon_ast::BinOp::BitXor),
+        ("x <<= 2", typhoon_ast::BinOp::Shl),
+        ("x >>= 1", typhoon_ast::BinOp::Shr),
+    ];
+    for (src, expected_op) in cases {
+        let stmt = only(src);
+        let StmtKind::AugAssign {
+            target, op, value, ..
+        } = &stmt.kind
+        else {
+            panic!("expected AugAssign for `{src}`, got {:?}", stmt.kind);
+        };
+        assert_eq!(*op, expected_op, "{src}");
+        assert_eq!(common::sexpr(target), "x");
+        assert!(!common::sexpr(value).is_empty());
+    }
+    // Field, index, and line continuation after the compound operator.
+    let field = only("p.x +=\n        1");
+    assert!(matches!(
+        field.kind,
+        StmtKind::AugAssign {
+            op: typhoon_ast::BinOp::Add,
+            ..
+        }
+    ));
+    let index = only("xs[i] *= 2");
+    assert!(matches!(
+        index.kind,
+        StmtKind::AugAssign {
+            op: typhoon_ast::BinOp::Mul,
+            ..
+        }
+    ));
+}
