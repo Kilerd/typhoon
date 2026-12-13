@@ -15,3 +15,4 @@ Major language changes—syntax, type system and semantics, data model, error ha
 | [0007](0007-c-ffi.md) | C Foreign Function Interface | Accepted | [#70](https://github.com/Kilerd/typhoon/pull/70) |
 | [0008](0008-enums-and-match.md) | Enums and Pattern Matching | Accepted | [#72](https://github.com/Kilerd/typhoon/pull/72) |
 | [0009](0009-bytes-and-buffers.md) | Bytes and Growable Buffers | Accepted | [#74](https://github.com/Kilerd/typhoon/pull/74) |
+| [0010](0010-standard-library-services.md) | Standard Library Services: Output, Exit Status, Environment, Time, Signals, and Files | Accepted | [#75](https://github.com/Kilerd/typhoon/pull/75) |
