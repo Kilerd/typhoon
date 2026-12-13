@@ -435,6 +435,7 @@ impl Checker<'_> {
     pub(crate) fn names_item(&self, key: &str) -> bool {
         self.classes.contains_key(key)
             || self.fn_index.contains_key(key)
+            || self.consts.contains_key(key)
             || self.generics.has_fn(key)
             || self.ffi.blocks.contains_key(key)
             || crate::stdlib::lookup_key(key).is_some()

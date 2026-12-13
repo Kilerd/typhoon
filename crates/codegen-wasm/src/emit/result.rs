@@ -286,6 +286,8 @@ impl<'p> Emitter<'p> {
             Rt::IoReadStdin,
             Rt::IoReadLine,
             Rt::FsReadText,
+            Rt::FsReadBytes,
+            Rt::BytesDecode,
         ]
         .iter()
         .any(|rt| self.used_rt.contains(rt))
@@ -342,6 +344,16 @@ impl<'p> Emitter<'p> {
         self.ins(Instruction::LocalGet(error));
     }
 
+    /// Calls a fallible runtime function `rt(arg, out_ptr) -> err_ptr` whose
+    /// `Ok` payload is a pointer written to `*out_ptr`.
+    pub(crate) fn fallible_ptr_call(&mut self, rt: Rt, operand: u32) {
+        self.ins(Instruction::GlobalGet(PARSE_CELL));
+        self.ins(Instruction::I32Const(0));
+        self.ins(Instruction::I32Store(CELL_PTR));
+        self.ins(Instruction::LocalGet(operand));
+        self.fallible_call(rt, Instruction::I32Load(CELL_PTR));
+    }
+
     /// A call to a standard library function (RFC-0006 §4.8): every operand
     /// and result is a pointer, and a fallible function also takes the
     /// scratch cell its payload is written to, as `int.parse` does.
@@ -356,6 +368,7 @@ impl<'p> Emitter<'p> {
             hir::StdFn::IoReadStdin => (Rt::IoReadStdin, true),
             hir::StdFn::IoReadLine => (Rt::IoReadLine, true),
             hir::StdFn::FsReadText => (Rt::FsReadText, true),
+            hir::StdFn::FsReadBytes => (Rt::FsReadBytes, true),
             hir::StdFn::IoErrorMessage => (Rt::IoErrorMessage, false),
         };
         if !fallible {

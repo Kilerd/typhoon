@@ -353,9 +353,13 @@ impl Dumper {
             ExprKind::Int(v) => self.line(label, &format!("Int {v}"), expr.span),
             ExprKind::Float(v) => self.line(label, &format!("Float {v:?}"), expr.span),
             ExprKind::Str(v) => self.line(label, &format!("Str {v:?}"), expr.span),
+            ExprKind::Bytes(v) => self.line(label, &format!("Bytes {v:?}"), expr.span),
             ExprKind::Bool(v) => {
-                let v = if *v { "True" } else { "False" };
-                self.line(label, &format!("Bool {v}"), expr.span);
+                self.line(
+                    label,
+                    if *v { "Bool True" } else { "Bool False" },
+                    expr.span,
+                );
             }
             ExprKind::None => self.line(label, "None", expr.span),
             ExprKind::Name(name) => self.line(label, &format!("Name `{}`", name.name), expr.span),
@@ -488,18 +492,7 @@ impl Dumper {
                 self.line(label, "ListComp", expr.span);
                 self.nested(|d| {
                     d.expr("elem", elem);
-                    for clause in clauses {
-                        match clause {
-                            CompClause::For { var, iter, span } => {
-                                d.line("for", &format!("`{}`", var.name), *span);
-                                d.nested(|d| d.expr("in", iter));
-                            }
-                            CompClause::If { cond, span } => {
-                                d.line("if", "If", *span);
-                                d.nested(|d| d.expr("", cond));
-                            }
-                        }
-                    }
+                    d.comp_clauses(clauses);
                 });
             }
             ExprKind::DictComp {

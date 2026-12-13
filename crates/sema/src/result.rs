@@ -35,6 +35,7 @@ impl Checker<'_> {
                 ast::Item::Fn(decl) => self.reserved_in_fn(decl),
                 ast::Item::Struct(decl) => {
                     self.reserved_name(decl.name.as_str(), decl.name.span);
+                    self.check_reserved_bytes_type(decl.name.as_str(), decl.name.span);
                     self.reserved_in_generics(&decl.generics);
                 }
                 ast::Item::Impl(decl) => {
@@ -45,6 +46,7 @@ impl Checker<'_> {
                 }
                 ast::Item::Trait(decl) => {
                     self.reserved_name(decl.name.as_str(), decl.name.span);
+                    self.check_reserved_bytes_type(decl.name.as_str(), decl.name.span);
                     for method in &decl.methods {
                         self.reserved_in_fn(&method.decl);
                     }
@@ -359,7 +361,7 @@ impl Checker<'_> {
         }
         self.error(
             Diagnostic::error(format!("`is` cannot compare a value with `{variant}(...)`"))
-                .with_label(op_span, "`is` compares struct references")
+                .with_label(op_span, "`is` compares struct and `bytes` references")
                 .with_help(format!(
                     "compare payloads with `r == {variant}(...)`, or test the variant with \
                      `r is {variant}`"

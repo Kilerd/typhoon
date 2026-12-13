@@ -116,6 +116,10 @@ impl Checker<'_> {
             }
             Type::Optional(_) => diag.with_note("a `T | None` key is not supported"),
             Type::Float => diag.with_note("`float` keys are not supported; use an `int` key"),
+            Type::Bytes => diag.with_note(
+                "`bytes` is mutable and does not implement `Hash`; use a `str` key, \
+                 such as the `Ok` value of `b.decode()`, or `repr(b)` for arbitrary binary data",
+            ),
             _ => diag,
         };
         self.error(diag);
@@ -847,23 +851,110 @@ impl Checker<'_> {
         if value.ty == TypeId::ERROR || start.ty == TypeId::ERROR || stop.ty == TypeId::ERROR {
             return self.error_expr(span);
         }
-        if value.ty != TypeId::STR {
-            let found = self.types.name(value.ty);
-            self.error(
-                Diagnostic::error(format!("`{found}` cannot be sliced"))
-                    .with_label(base.span, format!("this is {}", a_type(&found)))
-                    .with_help("only a `str` supports `[start:stop]` slicing"),
-            );
-            return self.error_expr(span);
-        }
-        hir::Expr {
-            kind: hir::ExprKind::StrSlice {
-                string: Box::new(value),
-                start: Box::new(start),
-                stop: Box::new(stop),
+        match value.ty {
+            TypeId::STR => hir::Expr {
+                kind: hir::ExprKind::StrSlice {
+                    string: Box::new(value),
+                    start: Box::new(start),
+                    stop: Box::new(stop),
+                },
+                ty: TypeId::STR,
+                span,
             },
-            ty: TypeId::STR,
-            span,
+            TypeId::BYTES => hir::Expr {
+                kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Slice {
+                    bytes: Box::new(value),
+                    start: Box::new(start),
+                    stop: Box::new(stop),
+                })),
+                ty: TypeId::BYTES,
+                span,
+            },
+            _ => {
+                let found = self.types.name(value.ty);
+                self.error(
+                    Diagnostic::error(format!("`{found}` cannot be sliced"))
+                        .with_label(base.span, format!("this is {}", a_type(&found)))
+                        .with_help("only `str` and `bytes` support `[start:stop]` slicing"),
+                );
+                self.error_expr(span)
+            }
         }
+    }
+
+    /// Built-in methods of `list<T>` (`append`, `pop`, `insert`, `clear`).
+    pub(crate) fn check_list_method(
+        &mut self,
+        recv: hir::Expr,
+        elem: TypeId,
+        name: &ast::Ident,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> hir::Expr {
+        let list_name = self.types.name(recv.ty);
+        let (kind, ty) = match name.as_str() {
+            "append" => {
+                let Some(mut checked) =
+                    self.builtin_args(&list_name, "append", args, &[elem], span)
+                else {
+                    return self.error_expr(span);
+                };
+                (
+                    hir::ExprKind::ListAppend {
+                        list: Box::new(recv),
+                        value: Box::new(checked.remove(0)),
+                    },
+                    TypeId::UNIT,
+                )
+            }
+            "pop" => {
+                if self
+                    .builtin_args(&list_name, "pop", args, &[], span)
+                    .is_none()
+                {
+                    return self.error_expr(span);
+                }
+                (hir::ExprKind::ListPop(Box::new(recv)), elem)
+            }
+            "insert" => {
+                let Some(mut checked) =
+                    self.builtin_args(&list_name, "insert", args, &[TypeId::INT, elem], span)
+                else {
+                    return self.error_expr(span);
+                };
+                let value = checked.remove(1);
+                let index = checked.remove(0);
+                (
+                    hir::ExprKind::ListInsert {
+                        list: Box::new(recv),
+                        index: Box::new(index),
+                        value: Box::new(value),
+                    },
+                    TypeId::UNIT,
+                )
+            }
+            "clear" => {
+                if self
+                    .builtin_args(&list_name, "clear", args, &[], span)
+                    .is_none()
+                {
+                    return self.error_expr(span);
+                }
+                (hir::ExprKind::ListClear(Box::new(recv)), TypeId::UNIT)
+            }
+            other => {
+                for arg in args {
+                    self.check_expr(&arg.value);
+                }
+                self.error(
+                    Diagnostic::error(format!("`{list_name}` has no method `{other}`"))
+                        .with_label(name.span, "unknown method")
+                        .with_help("`list` has `append`, `pop`, `insert` and `clear`")
+                        .with_note("see DESIGN.md section 4.6"),
+                );
+                return self.error_expr(span);
+            }
+        };
+        hir::Expr { kind, ty, span }
     }
 }

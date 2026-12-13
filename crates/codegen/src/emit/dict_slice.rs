@@ -242,6 +242,11 @@ impl Analyzer<'_> {
                 self.visit_expr(index);
                 self.visit_expr(value);
             }
+            hir::Stmt::SetByte {
+                bytes,
+                index,
+                value,
+            } => self.visit_triple(bytes, index, value),
             hir::Stmt::DictSet { dict, key, value } => {
                 self.visit_expr(dict);
                 self.visit_str_key_expr(key);
@@ -348,6 +353,7 @@ impl Analyzer<'_> {
             | K::ResultPayload { value: a, .. }
             | K::Propagate { value: a, .. }
             | K::ParseNumber { text: a, .. } => self.visit_expr(a),
+            K::Bytes(b) => self.visit_bytes_expr(b),
             K::IntBin { lhs, rhs, .. }
             | K::FloatBin { lhs, rhs, .. }
             | K::IntDiv { lhs, rhs }
@@ -410,6 +416,24 @@ impl Analyzer<'_> {
             K::ResultUnwrap { value, message, .. } => {
                 self.visit_expr(value);
                 self.visit_opt(message.as_deref());
+            }
+        }
+    }
+
+    fn visit_bytes_expr(&mut self, expr: &hir::BytesExpr) {
+        use hir::BytesExpr as B;
+        match expr {
+            B::Literal(_) => {}
+            B::Len(a) | B::Ord(a) | B::Chr(a) | B::FloatToBits(a) | B::FloatFromBits(a) => {
+                self.visit_expr(a);
+            }
+            B::Get { bytes: a, index: b }
+            | B::Concat { lhs: a, rhs: b }
+            | B::Eq { lhs: a, rhs: b, .. } => self.visit_pair(a, b),
+            B::Slice { bytes, start, stop } => self.visit_triple(bytes, start, stop),
+            B::Method { recv, args, .. } => {
+                self.visit_expr(recv);
+                self.visit_exprs(args);
             }
         }
     }

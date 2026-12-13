@@ -1,0 +1,5 @@
+# Helper module exporting a function named `ord`.
+
+pub fn ord(s: str) -> int {
+    return len(s) * 10
+}

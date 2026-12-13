@@ -220,7 +220,10 @@ impl<'a> Checker<'a> {
             (Type::Float, Type::Int) => diag.with_help("use `float(x)` to convert an `int`"),
             (Type::Int, Type::Float) => diag.with_help("use `int(x)` to convert a `float`"),
             (Type::Bool, _) => diag.with_help("compare explicitly, e.g. `x != 0`"),
-            _ => diag,
+            _ => match self.bytes_str_mismatch_help(expected, found) {
+                Some(help) => diag.with_help(help),
+                None => diag,
+            },
         };
         self.error(diag);
     }
@@ -355,7 +358,7 @@ impl<'a> Checker<'a> {
             // `Result` was already reported as reserved; its uses stay quiet.
             "Result" if self.type_param(text).is_some() => TypeId::ERROR,
             "Result" => self.resolve_result(args, span),
-            "int" | "float" | "bool" | "str" | "c_ptr" if !args.is_empty() => {
+            "int" | "float" | "bool" | "str" | "bytes" | "c_ptr" if !args.is_empty() => {
                 arity_error(self, "no type arguments");
                 TypeId::ERROR
             }
@@ -363,6 +366,7 @@ impl<'a> Checker<'a> {
             "float" => TypeId::FLOAT,
             "bool" => TypeId::BOOL,
             "str" => TypeId::STR,
+            "bytes" => TypeId::BYTES,
             "c_ptr" => self.types.c_ptr(),
             "c_int" | "c_str" => self.reject_signature_only_type(text, span),
             "dict" | "set" => self.resolve_hash_type(text, args, span),
@@ -644,6 +648,10 @@ impl<'a> Checker<'a> {
         if self.types.as_dict(list.ty).is_some() {
             return self.check_dict_assign(list, index, value);
         }
+        if list.ty == TypeId::BYTES {
+            let value = self.check_expr_hint(value, Some(TypeId::INT));
+            return self.finish_bytes_index_assign(list, index, value);
+        }
         let Some(elem) = self.types.as_list(list.ty) else {
             self.reject_non_index_assign(list.ty, base.span);
             self.check_expr(index);
@@ -730,6 +738,9 @@ impl<'a> Checker<'a> {
                 if self.types.as_dict(list.ty).is_some() {
                     let key = self.check_dict_key_of(&list, index)?;
                     return self.dict_store(list, key, value);
+                }
+                if list.ty == TypeId::BYTES {
+                    return self.finish_bytes_index_assign(list, index, value);
                 }
                 let elem = self.types.as_list(list.ty)?;
                 let index = self.check_expr(index);
@@ -924,6 +935,7 @@ impl<'a> Checker<'a> {
         let (over, elem) = match self.types.get(iterable.ty) {
             Type::List(elem) => (hir::IterKind::List, elem),
             Type::Str => (hir::IterKind::Str, TypeId::STR),
+            Type::Bytes => (hir::IterKind::Bytes, TypeId::INT),
             Type::Error => return (self.check_dead_loop_body(var.name, body), Flow::Falls),
             Type::Optional(_) => {
                 self.require_narrowed(iterable.span, iterable.ty);
@@ -935,7 +947,7 @@ impl<'a> Checker<'a> {
                     Diagnostic::error(format!("cannot iterate over {}", a_type(&found)))
                         .with_label(iter.span, format!("this is {}", a_type(&found)))
                         .with_help(
-                            "`for` walks a `range(...)`, a `list<T>` or a `str`, \
+                            "`for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, \
                              or the keys of a `dict<K, V>` or a `set<T>`",
                         )
                         .with_note("see DESIGN.md section 3.5"),

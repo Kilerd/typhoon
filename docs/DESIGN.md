@@ -214,10 +214,14 @@ fn main() {
 - 类型在声明时**固定**，后续赋值必须是同一类型。
 - **块作用域**：函数体、`if` / `else if` / `else`、`while`、`for` 的每个 `{ ... }` 都是一个词法作用域，块内声明的变量在 `}` 之后不可见。独立的块语句 `{ ... }` 仍不支持（与字典 / 集合字面量冲突）。
 - **遮蔽（shadowing）**：`let` 可以在同一块或内层块里遮蔽已有的局部变量、参数或顶层常量，类型与可变性都可以不同；初值在遮蔽之前求值，`let x = x + 1` 读的是旧的 `x`。常见用法：`let acc = acc` 冻结一个 `let mut`、`let n = len(s)` 这类变换类型的管道、`let hit = hit` 把已经收窄的 `T | None` 锁定为 `T`。
-- **绑定级不可变**：`let` 冻结的是变量的绑定槽位及其内联内容——标量、不可变的 `str`、`tuple` 的结构与 `T | None` 槽位。对默认的 GC 堆引用（`struct`、`list`、`dict`、`set`），`let` 只保证变量始终指向同一个对象，对象内容仍可原地修改（`p.x = 1`、`xs[0] = 2`、`xs.append(3)`、`d[k] = v`、`p.translate(...)`），经 tuple 成员或字段取到的堆对象也一样。没有借用检查器的 GC 语言里，这是编译器能如实兑现的承诺；将来的内联 `@value struct` 会沿用同一条规则冻结其直接字段。
+- **绑定级不可变**：`let` 冻结的是变量的绑定槽位及其内联内容——标量、不可变的 `str`、`tuple` 的结构与 `T | None` 槽位。对默认的 GC 堆引用（`struct`、`list`、`bytes`、`dict`、`set`），`let` 只保证变量始终指向同一个对象，对象内容仍可原地修改（`p.x = 1`、`xs[0] = 2`、`b[0] = 65`、`xs.append(3)`、`b.append(66)`、`d[k] = v`、`p.translate(...)`），经 tuple 成员或字段取到的堆对象也一样。没有借用检查器的 GC 语言里，这是编译器能如实兑现的承诺；将来的内联 `@value struct` 会沿用同一条规则冻结其直接字段。
 - **延迟初始化与定值分析（definite assignment）**：带类型标注的 `let [mut] x: T` 可以省略初值。编译器保证变量在所有到达其读取点的路径上都已赋值，否则报 `use of possibly-uninitialized variable`——这替代了 Python 的 `UnboundLocalError` 运行时异常；对不可变的 `let` 还保证至多赋值一次：在某条路径可能已经赋过值之后再次赋值，或在循环里初始化循环外声明的不可变变量（循环可能执行多次），都是编译错误。分支汇合时，以 `return` / `break` / `continue` 结束的分支不参与汇合。
+<<<<<<< HEAD
 - **元组解构**：声明新变量写 `let (a, mut b) = pair`——必须带括号，每个名字可以单独加 `mut`，可以整体标注 `: tuple<A, B>`，单元素写 `let (a,) = t`，可以跨行；同一模式里不能出现两次同一个名字。更新已有的 `let mut` 变量仍用同时赋值 `a, b = b, a`，它从不声明新变量。
 - **复合赋值（RFC-0011）**：支持语句级的 `+=`、`-=`、`*=`、`/=`、`//=`、`%=`、`**=`、`&=`、`|=`、`^=`、`<<=`、`>>=`（不含逻辑复合运算符，也不能作为表达式或与元组解包混用）。变量目标遵循与普通赋值相同的 `let mut` / `mut` 参数 / `for mut` 与定值初始化规则；指向堆对象的不可变 `let` 绑定允许字段与索引复合赋值（`p.x += 1`、`xs[i] += 1`、`d[k] += 1`）。目标子表达式按从左到右**精确求值一次**，再读取旧值、求值右操作数并写回。具体 `list<T>` 与 `bytes` 目标的 `+=` 在 v1 报错并提示改用 `.append` / `.extend` 或 `a = a + b`；带 trait 约束的泛型（`<T: Add>`）按分配并重新绑定语义执行。
+=======
+- **元组解构**：声明新变量写 `let (a, mut b) = pair`——必须带括号，每个名字可以单独加 `mut`，可以整体标注 `: tuple<A, B>`，单元素写 `let (a,) = t`，可以跨行；同一模式里不能出现两次同一个名字。更新已有的 `let mut` 变量（或 `list` / `bytes` / `dict` 索引、`struct` 字段目标）仍用同时赋值 `a, b = b, a`，它从不声明新变量：右值先完整求值一次并存入临时值，再从左到右逐个处理目标（RFC-0009 §4.3 #3 依赖这一顺序）。
+>>>>>>> origin/master
 
 ### 3.5 控制流
 
@@ -259,7 +263,7 @@ fn main() {
 
 `for x in it { ... }` 的循环变量是只属于循环体的新绑定：默认不可变，写成 `for mut x in it` 才能在本轮迭代里给它重新赋值，而重新赋值不影响迭代本身（下一轮照常取下一个值）；循环结束后它不再可见，外层同名变量不受影响，相邻的两个循环可以各自使用 `i`（RFC-0003 以此取代了循环变量属于函数作用域、循环结束后仍可读取的早期设计）。
 
-`range(n)` / `range(a, b)` / `range(a, b, step)` 是语言内建形式，编译为计数循环，**不分配对象**。下一个值越过 `int` 的表示范围时循环结束（与 Python 一致，不回绕成死循环）；步长为 `1` / `-1` 时循环条件已保证不会溢出，生成的代码不带检查，其余步长每轮多一次溢出判断。`for ... in` 作用于 `list`、`str`、`dict`（迭代 key）、`set` 与 `range`。对 `str` 迭代按 Unicode 码点进行（整体 O(n)，与按码点索引的 O(n)/次不同）；迭代产出的元素类型（独立的 `char` 类型还是长度为 1 的 `str`）随第 9 节第 5 条一并决定。MVP 没有 `else` 子句挂在循环上（Python 的 `for...else` 不引入）。
+`range(n)` / `range(a, b)` / `range(a, b, step)` 是语言内建形式，编译为计数循环，**不分配对象**。下一个值越过 `int` 的表示范围时循环结束（与 Python 一致，不回绕成死循环）；步长为 `1` / `-1` 时循环条件已保证不会溢出，生成的代码不带检查，其余步长每轮多一次溢出判断。`for ... in` 作用于 `list`、`str`、`bytes`、`dict`（迭代 key）、`set` 与 `range`。对 `bytes` 迭代按字节产出 `int`（0..=255），每步重读当前长度与数据指针（RFC-0009 §4.3 #5）。对 `str` 迭代按 Unicode 码点进行（整体 O(n)，与按码点索引的 O(n)/次不同），产出长度为 1 的 `str`。MVP 没有 `else` 子句挂在循环上（Python 的 `for...else` 不引入）。
 
 ### 3.6 运算符
 
@@ -267,7 +271,7 @@ fn main() {
 |---|---|
 | 算术 | `+` `-` `*` `/` `//` `%` `**` |
 | 比较 | `==` `!=` `<` `<=` `>` `>=` |
-| 身份 | `is` `is not`（用于 `None` 与引用相等）；变体测试 `r is Ok` / `r is not Err`（RFC-0004） |
+| 身份 | `is` `is not`（用于 `None`、`struct` 与 `bytes` 引用相等，RFC-0009 §4.1 #6）；变体测试 `r is Ok` / `r is not Err`（RFC-0004） |
 | 错误传播 | 后缀 `?`（RFC-0004） |
 | 逻辑 | `and` `or` `not`（短路求值，操作数必须是 `bool`） |
 | 成员 | `in` `not in`（`list` / `dict` / `set` / `str`） |
@@ -296,6 +300,7 @@ fn main() {
     let f = 3.14                    # float
     let s = "double quoted"         # str
     let s2 = 'single quoted'        # str, same type
+    let raw = b"GET /\r\n\x00\xff"  # bytes (ASCII + \xNN raw bytes, RFC-0009)
     let msg = f"i={i} f={f:.2f}"    # f-string with format spec
     let t = True                    # bool
     let n: int | None = None        # absence (`T | None`, M3)
@@ -308,6 +313,7 @@ fn main() {
 
 - 空 `{}` 是空 dict；空 set 用 `set()`。
 - f-string 支持 `{expr}` 与 `{expr:spec}`，`spec` 采用 Python 格式迷你语言的子集（MVP：`.Nf`、`d`、`s`）。f-string 在编译期展开为拼接/格式化调用，不做运行时解析。`{expr}` 接受 `print` 能打印的任何值（M3 起包括容器，文本与 `print` 写出的完全一致，即 `repr(x)`；容器里的 struct 要有 `__repr__`），`spec` 只用于标量。
+- `bytes` 字面量 `b"..."` / `b'...'` 只允许 ASCII 字符与 `\n` `\t` `\r` `\0` `\\` `\"` `\'` `\xNN`（单个原始字节），禁止非 ASCII 与 `\u{...}`；每次求值分配一个新的可变 `bytes` 对象，不是常量表达式（RFC-0009 §4.2）。
 - 数字字面量支持 `_` 分隔符（`1_000_000`）与 `0x` / `0b` / `0o` 前缀。
 
 ### 3.8 struct 与 impl
@@ -446,7 +452,7 @@ fn main() {
 
 - **`T | None`**：任何 `T` 都可以写成 `T | None`（`T | None | None` 即 `T | None`），除此之外的联合类型一律报错。表示不装箱：引用类型（`str`、`list<T>`、struct）用空指针表示 `None`，与 `T` 同一布局；值类型（`int`、`float`、`bool`、tuple）是按值传递的 `{ tag: i8, T }` 对（wasm 上展开为标签加载荷的局部变量）。`T` 隐式加宽为 `T | None`，`None` 可赋给 `T | None`；收窄规则沿用 3.8 节（`if` 内与早返回形式，`and` / `or` 与循环不泄漏，重新赋值即丢弃），推导式的 `if` 子句同样收窄其后的子句与元素。未收窄就当 `T` 用是编译错误；`x == None` 报错并提示改用 `is None`；`T | None` 与 `T` 之间的 `==` 会先加宽 `T`。`print` / f-string 打印值或 `None`。
 - **比较链**：`a < b < c` 即 `a < b and b < c`，但中间操作数只求值一次（必要时存入隐藏临时变量），从左到右短路；每一环按单个比较的规则检查（`==` `!=` `<` `<=` `>` `>=` `is` `is not` `in` `not in`），整条链不收窄。与 Python 一致，`x in y` / `x not in y` 先求值 `x` 再求值 `y`（单独使用或作为链中一环都如此）。`a < b > (c)` 仍按 3.9 节第 3 条读作泛型调用。
-- **列表推导式**：`[expr for x in it if cond ...]`，`for` / `if` 子句任意多个，可迭代对象与 `for` 语句相同（`range(...)`、`list<T>`、`str`）。推导式变量与 `for` 的循环变量一样是不可变的新绑定（不能写 `mut`），作用域限于推导式本身：与外层变量或常量同名时只在推导式内部遮蔽它，外层绑定的值不受影响，推导式结束后名字恢复指向外层变量。降低为普通的循环加 `append`；只有一个 `for` 子句、没有 `if`，且遍历 list、str 或步长为字面量的 `range` 时，结果按最终长度一次分配。
+- **列表推导式**：`[expr for x in it if cond ...]`，`for` / `if` 子句任意多个，可迭代对象与 `for` 语句相同（`range(...)`、`list<T>`、`str`、`bytes`、`dict`、`set`）。推导式变量与 `for` 的循环变量一样是不可变的新绑定（不能写 `mut`），作用域限于推导式本身：与外层变量或常量同名时只在推导式内部遮蔽它，外层绑定的值不受影响，推导式结束后名字恢复指向外层变量。降低为普通的循环加 `append`；只有一个 `for` 子句、没有 `if`，且遍历 `list`、`str`、`bytes` 或步长为字面量的 `range` 时，结果按最终长度一次分配。
 - **`dict<K, V>` 与 `set<T>`**：key（以及 set 的元素）是 `int`、`bool`、`str`、由它们组成的扁平 tuple，或实现了 3.11 的 `Hash`（因而也实现 `Eq`）的 struct——struct 必须用 `@derive(Hash)` 或 `impl Hash for S` **实现** `Hash`，只在固有 `impl` 里写了 dunder 方法不算，泛型实例与带 `T: Hash` 约束的类型参数同样可以。`float` 不实现 `Hash`；含 struct 成员的 tuple 与 `T | None` 作 key 在 M3 报错。迭代顺序就是插入顺序（CPython 3.7+ 的紧凑 dict），两个后端逐字节一致：覆盖已有 key 保留原位置，删除后再插入排到末尾。`{}` 是空 dict、`set()` 是空 set，两者都需要期望类型（与 `[]` 相同）；`dict()` 等同 `{}`。`d[k]` 缺 key 时 panic（`key not found: <key 的 repr>`；没有 `__repr__` 的 struct key 写作 `<Point object>`），`k in d`、`len`、`d.get(k, default)`、`d.pop(k)` / `d.pop(k, default)`、`keys()` / `values()` / `items()`（返回新的 `list`）；`d.get(k)` 即 `d.get(k, None)`，默认值只能放进 `V | None` 时结果类型为 `V | None`，需要收窄。`set` 有 `add` / `remove`（缺失 panic）/ `discard`。`for k in d`、`for x in s` 与 `sorted(d)` 遍历 key 的快照，循环体内修改容器是良定义的。`print`、f-string 与 `str(x)` 输出 `{"a": 1}`、`{1, 2}`，空 set 输出 `set()`。dict / set 的 `==` 暂不支持。**与 Python 的已知差异**：`d[k] = v` 先求值 `d`、`k` 再求值 `v`（与 `xs[i] = v` 相同），Python 是先求值 `v`。
 - **dict / set 推导式**：`{k: v for x in it if cond ...}` 与 `{e for x in it ...}`，子句、作用域与遮蔽规则与列表推导式完全相同；元素 / key 必须满足上面的 key 规则，dict 推导式先求值 key 再求值 value，重复的 key 保留最后一个 value。所有推导式与 `for` 语句一样可以遍历 dict（key）与 set。
 - **`sorted(xs)`**：返回新 list，稳定排序；元素为 `int`、`float`、`bool`、`str` 或它们的扁平 tuple（按成员逐个比较，由运行时排序），或任何其他实现了 `Ord` 的类型——有 `__lt__` / `__eq__` 的 struct、含这种 struct 的 tuple（见 3.11，单态化的归并排序，只调用 `__lt__`）；也接受 set 与 dict（排序其 key）。`float` 按 `<` 排序，NaN 排在最后。
@@ -479,7 +485,7 @@ fn main() {
 
 - **文件即模块**：入口文件所在的目录是根，模块 `a.b` 就是文件 `<root>/a/b.ty`，与导入它的文件在哪里无关；`a.ty` 与目录 `a/` 可以并存，没有 `__init__.ty`。`import x.y.z` 在文件 `x/y/z.ty` 存在时导入这个模块，否则在 `x/y.ty` 存在时导入它的 `pub` 条目 `z`（方法与关联函数不能导入）。一个路径只有一种含义：模块文件 `F.ty`（入口文件也一样）不能声明与文件 `F/c.ty` 同名的顶层条目 `c`。文件只经由目录列表查找、按字节比较大小写，所以在 macOS 上能编译的程序在 Linux 上也能编译；首段 `std` 是标准库（RFC-0006）：`std.m` 是标准模块，`std.m.x` 是它的条目，都不对应文件；路径段不能是关键字、`self` / `Self` 或内建 trait 名。`from ... import`、`import a, b`、通配符、相对导入与函数体里的 `import` 都各有专门的诊断。
 - **导入图**：从入口文件出发，按源码顺序深度优先、后序加载，每个模块只读一次；依赖先于使用者，入口模块最后。这个顺序决定常量求值、诊断与函数生成的顺序，输出因而确定；模块顶层只有声明，所以没有模块初始化代码。导入不能成环，环报 `import cycle: main -> a -> b -> a` 并标出其中每一个 `import`；入口模块可以从任何模块到达，所以导入它（或它的条目）总是成环，并附注 `the entry module cannot be imported`。
-- **名字**：每个模块一个命名空间，本模块的声明与导入绑定不能重名（提示用 `as` 改名）。条目导入绑定的名字与本模块声明的条目完全一样，可以被局部遮蔽；模块导入绑定的别名只能以 `alias.Item` 的形式使用，`geo` 单独作值报 ``module `geo` is not a value``，局部变量、参数、循环变量与类型参数也不能与模块别名同名，所以 `x.y` 的含义从不取决于局部变量；类型位置上内建类型名先于模块的名字，有 `import str` 时 `let s: str` 仍是内建的 `str`。`const` 的初始值可以使用导入模块的可见常量（`const TAU: float = 2.0 * geo.PI`）。
+- **名字**：每个模块一个命名空间，本模块的声明与导入绑定不能重名（提示用 `as` 改名）。条目导入绑定的名字与本模块声明的条目完全一样，可以被局部遮蔽；在值位置与调用位置按「局部 → 当前模块命名空间（函数、struct、常量、模块别名）→ 内建」解析（RFC-0005 §4.3 #3、RFC-0009 §4.6 #4、RFC-0010 §4.12 #2），因此与内建同名的常量也会遮蔽对应内建并报错（不会回退到内建）；模块导入绑定的别名只能以 `alias.Item` 的形式使用，`geo` 单独作值报 ``module `geo` is not a value``，局部变量、参数、循环变量与类型参数也不能与模块别名同名，所以 `x.y` 的含义从不取决于局部变量；类型位置上内建类型名先于模块的名字，有 `import str` 时 `let s: str` 仍是内建的 `str`。`const` 的初始值可以使用导入模块的可见常量（`const TAU: float = 2.0 * geo.PI`）。
 - **函数体在声明处解析名字**：函数与方法体、trait 默认方法（包括复制进实现者的副本）、模板泛型的每个实例、字段与参数的默认值，都在声明它们的模块里解析名字、检查可见性，与使用处或实例化处的名字无关：别的模块实现 trait 时，默认方法照样能调用 trait 所在模块的私有辅助函数，实现者模块里的同名条目也不会捕获它。
 - **可见性**：使用别的模块的私有条目报错，如 ``constant `FEE` is private to module `bank` ``，并提示 ``mark it `pub` ``。trait 方法的可见性随 trait（不需要导入 trait 就能调用它的方法，只有在约束与 `impl` 头里提到 trait 时才要写 `geo.Shape` 或导入它）；内建 trait 的方法与全部派生方法处处可见。字段的可见性就是 struct 的可见性，固有 `impl` 里的 `pub` 方法也只在能看见 struct 的模块里可用：别的模块的模板拿到一个私有 struct 时，读写它的字段、调用它的 `pub` 方法都报错（如 ``field `n` of `Secret` is private to module `main` ``），经由可见 trait 分派的方法照常可用。运算符与 `print` / `hash` / `sorted` 等内建函数调用的 dunder 方法在使用处同样必须可见：固有 `impl` 里不带 `pub` 的 `__mul__` 让 `v * 2.0` 在别的模块里报错。`pub` 条目的接口（参数与返回类型、泛型约束、`pub struct` 的字段类型、`pub trait` 的方法签名、`pub const` 的类型）不能提到私有的 struct 或 trait。没有再导出：`pub import` 报错，一个模块的导入绑定对其他模块不可见，所以每个公开条目只有一条路径。
 - **跨模块的 `impl`**：固有 `impl S` 必须写在声明 `S` 的模块里；`impl Trait for S` 遵循孤儿规则，`Trait` 与 `S` 至少有一个声明在当前模块，所以给别的模块的 struct 实现内建 trait 只能在那个模块里做。`S` 的全部 dunder 方法都必须来自 `S` 的模块（派生、固有 `impl` 或那里的 `impl Trait for S`），因此一个 struct 怎么打印、比较、哈希只由它自己的模块决定。成员命名空间（3.8）与重复实现在整个程序范围内检查。
@@ -601,6 +607,7 @@ fn main() {
 | `float` | f64 | 默认浮点类型 |
 | `bool` | i1（存储为 i8） | `True` / `False`，无 truthiness |
 | `str` | 不可变 UTF-8 引用 | 堆上不可变原子块 `{byte_len: i64, char_len: i64, bytes}`，不交由 GC 扫描 |
+| `bytes` | 可变字节缓冲引用 | 受追踪头部 `{len: i64, cap: i64, data: ptr}` 指向原子字节块（RFC-0009 §4.10）；`bytes \| None` 走空指针 niche；实现 `Eq`、`Repr`、`Add`（不实现 `Hash` / `Ord`） |
 | `i8` `i16` `i32` `i64` | 定宽有符号整数 | 显式使用，无隐式提升 |
 | `u8` `u16` `u32` `u64` | 定宽无符号整数 | 同上 |
 | `f32` `f64` | 定宽浮点 | `float` 即 `f64` 的别名 |
@@ -621,7 +628,7 @@ fn main() {
 |---|---|---|
 | 值 | `int` `float` `bool`、定宽数值、`tuple`、`Result<T, E>` | 复制 |
 | 不可变引用 | `str`、`std.io.IoError` | 共享指针，内容不可变，语义上等价于值 |
-| 可变引用 | `struct` 实例、`list` `dict` `set` | 共享指针，一处修改处处可见 |
+| 可变引用 | `struct` 实例、`list` `bytes` `dict` `set` | 共享指针，一处修改处处可见 |
 
 这条划分和 Python 直觉一致（改 list 会影响调用方，改 int 不会），但**原因不同**：Python 是「一切皆对象 + 不可变性」，typhoon 是「小的定长数据按值，堆上容器按引用」。
 
@@ -635,7 +642,7 @@ fn main() {
 - `/` 在两个整数上返回 `float`；`//` 与 `%` 采用 Python 的向下取整（floor）语义，商向负无穷取整、余数符号跟随除数。
 - **除零 panic**（整数除零、`%` 零）；浮点除零遵循 IEEE 754，得到 `inf` / `nan`，不 panic。
 - **索引越界 panic**，`dict` 取不存在的 key panic。panic 先刷新 stdout，再向 stderr 打印 `panic: <msg>`（不带位置）并以退出码 101 退出。panic **永远不可捕获**，它表示程序自身的 bug；可预期的失败用 `Result<T, E>` 表达（RFC-0004）。用户代码可以用语句 `panic(msg)` 主动 panic。
-- **list / str 的负索引采用 Python 语义**：`xs[-1]` 是最后一个元素，`xs[-len(xs)]` 是第一个；调整后仍越界则 panic（`list index out of range`）。边界检查内联为一次无符号比较（负索引同时被它挡下），负索引的 `+ len` 修正放在冷路径上，因此不使用负索引的循环不为该特性付出代价。
+- **list / bytes / str 的负索引采用 Python 语义**：`xs[-1]` 是最后一个元素，`xs[-len(xs)]` 是第一个；调整后仍越界则 panic（`list index out of range` / `bytes index out of range`）。边界检查内联为一次无符号比较（负索引同时被它挡下），负索引的 `+ len` 修正放在冷路径上，因此不使用负索引的循环不为该特性付出代价。向 `bytes` 写入字节（`b[i] = v`、`b.append(v)`）检查 `0 <= v < 256`（一次无符号比较），越界 panic（`byte must be in range(0, 256)`，RFC-0009 §4.1 #2）。
 - **`len(str)` 按 Unicode 码点计数**（Python 语义），长度缓存在字符串头部 `{byte_len, char_len}` 中，因此是 O(1)，不需要扫描 UTF-8。
 - **`len` 的实参总是恰好求值一次**：tuple 的长度是其类型的一部分，`len(t)` 在编译期折叠成常数，但实参里的函数调用、输入读取与 `?` 照常执行一次（RFC-0006 §4.13 #1 的 Update）。
 - **`for c in s` 产出长度为 1 的 `str`**（一个码点一个值）；ASCII 走运行时的 128 项静态字符串表，整个扫描不分配。
@@ -658,7 +665,7 @@ fn main() {
 
 ### 4.6 内建函数与输出格式
 
-MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换、`sorted`、`abs`、`min`、`max`、`str`；M3 加入 `repr` 与 `hash`（见 3.11）。RFC-0004 加入：
+MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换、`sorted`、`abs`、`min`、`max`、`str`；M3 加入 `repr` 与 `hash`（见 3.11）。RFC-0009 加入 `bytes()`、`ord(s: str) -> int`、`chr(n: int) -> str` 与 `float.from_bits(n: int) -> float`（及 `x.to_bits() -> int`，所有 NaN 规范化为 `0x7FF8000000000000`）。RFC-0004 加入：
 
 - `panic(msg: str)`：只能作语句，发散（之后不需要 `return`）；同名的用户函数会遮蔽它。
 - `int.parse(s) -> Result<int, str>`：严格匹配 `sign? digit+`（不去空白，不接受 `_` 与进制前缀，允许前导零），先查语法再查范围；错误为 `"empty string"`、`"invalid digit"`、`"out of range"`，解析从不回绕。
@@ -666,13 +673,13 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 
 两者由运行时的 `ty_int_parse` / `ty_float_parse` 实现，结果写进调用方提供的格子（原生是入口块的 `alloca`，wasm 是 `_start` 只在程序用到 `.parse` 时才分配的 8 字节格子），错误是运行时的静态字符串，整个过程不分配。
 
-容器方法（MVP）：`list` 有 `append` / `pop` / `insert` / `clear`；`str` 有 `upper` / `lower` / `split(sep)` / `join(parts)` / `strip`（`str` 不可变，方法一律返回新串）；`dict` 有 `keys` / `values` / `items` / `get` / `pop`；`set` 有 `add` / `remove` / `discard`。`Result<T, E>` 有 `is_ok` / `is_err` / `unwrap` / `expect(msg)` / `unwrap_or(default)` / `unwrap_err`（RFC-0004，只接受位置实参）。
+容器方法（MVP）：`list` 有 `append` / `pop` / `insert` / `clear`；`str` 有 `upper` / `lower` / `split(sep)` / `join(parts)` / `strip` / `startswith` / `endswith` / `find` / `replace` / `encode() -> bytes` / `byte_len() -> int`（`str` 不可变，返回新串或新 `bytes`）；`bytes` 有 `append(v)` / `extend(x)` / `clear()` / `find(x)` / `startswith(x)` / `endswith(x)` / `decode() -> Result<str, str>` / `decode_lossy() -> str`（其中 `extend` / `find` / `startswith` / `endswith` 接受 `bytes` 或 `str`，RFC-0009 §4.4–§4.5）；`dict` 有 `keys` / `values` / `items` / `get` / `pop`；`set` 有 `add` / `remove` / `discard`。`Result<T, E>` 有 `is_ok` / `is_err` / `unwrap` / `expect(msg)` / `unwrap_or(default)` / `unwrap_err`（RFC-0004，只接受位置实参）。
 
 第一批标准库虚拟模块（RFC-0006，调用只接受位置实参）：
 
 - `std.env`：`args() -> list<str>`（不含程序名；每次返回新列表；非法 UTF-8 字节按 U+FFFD 替换）。
 - `std.io`：`read_stdin() -> Result<str, IoError>`、`read_line() -> Result<str | None, IoError>`（共用一个 64 KiB 缓冲，每次向宿主 refill 前若 stdout 有待写内容则先刷新；`read_line` 去掉 `\n` 与其前至多一个 `\r`；非法 UTF-8 报 `Err` 并消费对应字节；读失败报 `other error` 并视为输入结束，但非阻塞模式的标准输入暂无数据（`EAGAIN`）不算失败，原生用 `poll`、Node 重试 `fs.readSync`，等到有输入）、不透明错误类型 `IoError`（`message() -> str`，固定英文原因表，实现 `Repr`，渲染为 `IoError("<message>")`）。
-- `std.fs`：`read_text(path: str) -> Result<str, IoError>`（整文件读入暂存缓冲并严格校验 UTF-8；保留换行与 BOM；含 NUL 的路径直接报 `not found`）。
+- `std.fs`：`read_text(path: str) -> Result<str, IoError>`（整文件读入暂存缓冲并严格校验 UTF-8；保留换行与 BOM；含 NUL 的路径直接报 `not found`）；`read_bytes(path: str) -> Result<bytes, IoError>`（整文件按原始字节读入，不做 UTF-8 校验，RFC-0009 §4.9）。
 
 `print` 的输出格式（golden test 依赖它，必须稳定）：
 
@@ -682,6 +689,7 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | `float` | 最短往返表示，且**始终带小数点**：`5.0`、`3.5`、`1e+30` |
 | `bool` | `True` / `False` |
 | `str` | 原文，不加引号 |
+| `bytes` | 纯可打印 ASCII 字面量 `b"..."`（`\\` `\"` `\n` `\r` `\t`，其余非 `0x20..=0x7E` 字节写作小写 `\xNN`，顶层与容器内一致，RFC-0009 §4.8 #2） |
 | `None` | `None` |
 | 容器 | 类 Python 的 repr：`[1, 2]`、`{"a": 1}`、`{1, 2}`（空 set 为 `set()`）、`(1, "a")`，`str` 元素带引号；dict / set 按插入顺序输出 |
 | `Result` | `Ok(<载荷>)` / `Err(<载荷>)`，载荷按容器内的形式输出（`str` 带引号，`None` 载荷写作 `None`） |
@@ -840,7 +848,7 @@ fn main() {
 | W1 wasm 后端 | HIR → wasm、共享 runtime、CLI `--target wasm`、playground 在线执行 | 两个后端都能编译的 golden 用例在 wasmtime 下与原生输出逐字节一致（RFC-0007 §4.10 #6）；原生专用用例按 `# wasm: error` 断言在编译期拒绝；仅资源限制允许 `# wasm: skip`（RFC-0007 §4.11 #1） |
 | M3 泛型与推断 | 泛型单态化、`dict`/`set`、推导式、`T \| None`、比较链、名义 trait 与运算符重载 | k-nucleotide ≤ 1.5x |
 | M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已实现）、模块与 `import`（RFC-0005，已实现）、第一批标准库 `std.env`/`std.io`/`std.fs`（RFC-0006，已实现）、C FFI（RFC-0007，已实现）、字符串运行时优化（已实现） | fasta / k-nucleotide ≤ 1.0x |
-| H1 运行时服务 | `bytes` 与可增长缓冲区（RFC-0009）、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件元数据，RFC-0010）、复合赋值 `+=`（[RFC-0011](rfcs/0011-compound-assignment.md)，已实现） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
+| H1 运行时服务 | `bytes` 与可增长缓冲区（RFC-0009，已实现）、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件元数据，RFC-0010）、复合赋值 `+=`（[RFC-0011](rfcs/0011-compound-assignment.md)，已实现） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
 | H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载、原生 TCP 与 `poll` 事件循环（`std.net`）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.http`、`std.json`）（需 RFC） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
 | H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志）、distroless 镜像与 CI 构建、压测与浸泡测试 | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |
 | B1 自举前置 | 带数据的 `enum` + `match`、`std.process`、编译期反射（均需 RFC）；多模块 `sema` 结构试排（排不通时另提模块组织 RFC）；实测 `clang -O2` 编译约 3 万行程序的耗时与内存 | `enum` + `match`、`std.process` 与编译期反射均有 golden 覆盖；`sema` 模块结构试排有结论；`clang -O2` 编译约 3 万行程序的耗时与内存有实测数据 |
@@ -863,7 +871,7 @@ fn main() {
 2. ~~**异常 vs Result**~~ **已决定（2026-12-11，RFC-0004）**：`Result<T, E>` + 后缀 `?`，用 `is Ok` / `is Err` 收窄，panic 保持不可捕获；两个后端都没有展开机制。不做 `raise` / `except` 语法皮肤，`try` / `except` / `finally` / `raise` 继续保留为关键字，留给将来可能的皮肤 RFC。
 3. **并发模型**：goroutine + channel（需要可增长栈、调度器，与保守 GC 冲突）？async/await（需要状态机变换与运行时）？还是只提供 OS 线程 + 通道？该选择直接约束 GC 与栈设计，**必须与 M5 的 GC 决策一起做**。在此之前，web 后端先用单线程事件循环库配合多进程扩容，语言级并发仍留待 M5/M6 决定。
 4. ~~**运算符重载**~~ **已决定（2026-10-12）**：允许，dunder 方法、静态分派，见 3.11。反射运算符（`__radd__`）尚未决定。
-5. **`str` 的索引语义**（**部分决定，M3**）：`s[i]` 是字节、码点还是字素簇？Rust 选择禁止整数索引，Go 返回字节，Python 返回码点。UTF-8 存储下按码点索引是 O(n)，与性能目标冲突。倾向禁止整数索引、只提供切片与迭代器。**已决定的部分——切片 `s[a:b]`**：偏移以**码点**为单位，与 `len(s)`、`s.find(sub)` 的单位一致（`s[s.find(x):]` 即字面意思）；沿用 Python 语义：负偏移从末尾数，越界偏移截断到 `[0, len]` 而不是报错，省略的界即开头 / 结尾，空区间得到空串；不支持步长（`s[a:b:c]` 报错），list 切片暂不支持。码点偏移天然落在 UTF-8 边界上，不会切开字符。代价：纯 ASCII 串（`byte_len == char_len`）是 O(b − a) 的拷贝，非 ASCII 串需要一次 O(n) 扫描；单个 ASCII 字符的切片取自 runtime 的静态表，整串切片返回原串，两者都不分配。**仍未决定**：`s[i]` 本身——M3 依旧报错并提示改用迭代、切片或 `find` / `split`。
+5. **`str` 的索引语义**（**部分决定，M3 + RFC-0009**）：**切片 `s[a:b]`**：偏移以**码点**为单位，与 `len(s)`、`s.find(sub)` 的单位一致（`s[s.find(x):]` 即字面意思）；沿用 Python 语义：负偏移从末尾数，越界偏移截断到 `[0, len]` 而不是报错，省略的界即开头 / 结尾，空区间得到空串；不支持步长（`s[a:b:c]` 报错）；`bytes[a:b]` 采用同样规则但按字节偏移，list 切片暂不支持。码点偏移天然落在 UTF-8 边界上，不会切开字符。代价：纯 ASCII 串（`byte_len == char_len`）是 O(b − a) 的拷贝，非 ASCII 串需要一次 O(n) 扫描；单个 ASCII 字符的切片取自 runtime 的静态表，整串切片返回原串，两者都不分配。**字节访问（RFC-0009 §4.5）**：`s.byte_len()` 返回 O(1) UTF-8 字节长度，`s.encode()` 返回拷贝的 `bytes`。**仍未决定**：`s[i]` 本身依旧报错并提示改用迭代、切片、`find` / `split` 或 `s.encode()[i]`。
 6. **debug 模式整数溢出 trap**：release 回绕已定；debug 下是否插入溢出检查并 panic（Rust 模型）？
 7. **`match` / `case`**：将随带数据的 `enum` 一并纳入，具体语法与语义（含与 `T | None` 的关系）由将来的 `enum` + `match` RFC 决定。
 8. **Python 互操作**：是否永远不做？还是将来提供一个「用 CPython 作为外部进程/嵌入解释器」的桥接层，以便复用 numpy 之类的生态？目前立场是不做，但这是最容易被市场压力推翻的一条。

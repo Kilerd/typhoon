@@ -1,0 +1,9 @@
+# Appending a negative value to `bytes` panics (RFC-0009 4.1 #2, 4.4 #1).
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: byte must be in range(0, 256)
+
+fn main() {
+    let b = bytes()
+    b.append(-1)
+}

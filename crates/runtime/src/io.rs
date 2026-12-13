@@ -431,6 +431,12 @@ impl Staging {
     pub(crate) fn to_str(&self) -> Option<*mut u8> {
         str_from_utf8_pieces(self.pieces())
     }
+
+    /// Copies the staged bytes into a fresh `bytes` object without UTF-8
+    /// validation (RFC-0009 §4.9 #4).
+    pub(crate) fn to_bytes(&self) -> *mut TyList {
+        crate::bytes::bytes_from_pieces(self.pieces(), self.len())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -757,6 +763,38 @@ pub unsafe extern "C" fn ty_fs_read_text(path: *const u8, out: *mut *mut u8) -> 
         Some(text) => unsafe { succeed(out, text) },
         None => io_error_new(IoErrKind::InvalidUtf8, path),
     }
+}
+
+/// Checks `path` for an embedded NUL byte before invoking `read_host`
+/// (RFC-0009 §4.9 #3).
+pub(crate) fn read_bytes_with_path_check(
+    path: &[u8],
+    read_host: impl FnOnce(&[u8]) -> Result<Staging, IoErrKind>,
+) -> Result<Staging, IoErrKind> {
+    if path.contains(&0) {
+        return Err(IoErrKind::NotFound);
+    }
+    read_host(path)
+}
+
+/// `std.fs.read_bytes(path)` (RFC-0009 §4.9).
+///
+/// # Safety
+///
+/// `path` must point at a well-formed string header and `out` at a writable
+/// pointer slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ty_fs_read_bytes(path: *const u8, out: *mut *mut u8) -> *mut TyIoError {
+    // SAFETY: by this function's contract `path` is a `str` value of the
+    // program, a well-formed header followed by its payload bytes.
+    let path = unsafe { str_bytes(path) };
+    let staging = match read_bytes_with_path_check(path, read_file_bytes) {
+        Ok(bytes) => bytes,
+        Err(kind) => return io_error_new(kind, path),
+    };
+    let result = staging.to_bytes();
+    // SAFETY: `out` is this function's own argument, a writable pointer slot.
+    unsafe { succeed(out, result as *mut u8) }
 }
 
 #[cfg(test)]

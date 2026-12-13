@@ -1,0 +1,9 @@
+# An imported function named `ord` shadows the builtin `ord` (RFC-0009 4.6 #4).
+# milestone: M4
+# expect: 20
+
+import helper.ord
+
+fn main() {
+    print(ord("ab"))
+}

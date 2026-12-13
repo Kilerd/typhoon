@@ -1,0 +1,10 @@
+# Aliasing an imported type as `bytes` is rejected at the import
+# (RFC-0009 4.14 #2).
+# milestone: M4
+# error: the name `bytes` is reserved for the builtin type
+# error: pick another name with `as`
+
+import geom.Point as bytes
+
+fn main() {
+}

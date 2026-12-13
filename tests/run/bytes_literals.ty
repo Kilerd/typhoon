@@ -1,0 +1,30 @@
+# Bytes literals: all escapes, \x00/\xff, single & double quotes, empty, and
+# fresh allocation per evaluation (RFC-0009 4.2).
+# milestone: M4
+# expect: 9 b"\n\t\r\x00\\\"'\x00\xff"
+# expect: 2 b"a'"
+# expect: 2 b"a\""
+# expect: 0 b""
+# expect: True True
+# expect: [65, 65, 65]
+
+fn main() {
+    let a = b"\n\t\r\0\\\"'\x00\xff"
+    print(len(a), a)
+    let sq = b'a\''
+    let dq = b'a"'
+    print(len(sq), sq)
+    print(len(dq), dq)
+    let empty = b""
+    print(len(empty), empty)
+    # "\xe9" is U+00E9 (2 UTF-8 bytes), b"\xe9" is 1 raw byte.
+    print("\xe9".encode() == b"\xc3\xa9", len(b"\xe9") == 1 and b"\xe9"[0] == 233)
+    # Mutating a literal inside a loop must not affect later iterations.
+    let mut seen: list<int> = []
+    for _ in range(3) {
+        let buf = b"A"
+        seen.append(buf[0])
+        buf[0] = 90
+    }
+    print(seen)
+}

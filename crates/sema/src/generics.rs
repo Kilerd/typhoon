@@ -1668,12 +1668,10 @@ impl Checker<'_> {
                         None
                     };
                 }
+                if let Some(id) = TypeId::builtin_named(text) {
+                    return args.is_empty().then_some(id);
+                }
                 match text {
-                    "int" | "float" | "bool" | "str" if !args.is_empty() => None,
-                    "int" => Some(TypeId::INT),
-                    "float" => Some(TypeId::FLOAT),
-                    "bool" => Some(TypeId::BOOL),
-                    "str" => Some(TypeId::STR),
                     "list" if args.len() == 1 => {
                         let elem = self.subst(&args[0], generics, bindings)?;
                         (elem != TypeId::UNIT).then(|| self.types.list_of(elem))

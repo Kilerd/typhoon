@@ -110,6 +110,7 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             let what = match over {
                 IterKind::List => "list",
                 IterKind::Str => "str",
+                IterKind::Bytes => "bytes",
             };
             let _ = writeln!(
                 out,
@@ -119,23 +120,22 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             );
             dump_block(out, program, func, body, depth + 1);
         }
-        Stmt::SetIndex { list, index, value } => {
-            let _ = writeln!(
-                out,
-                "{pad}{}[{}] = {}",
-                dump_expr(program, func, list),
-                dump_expr(program, func, index),
-                dump_expr(program, func, value)
-            );
+        Stmt::SetIndex {
+            list: t,
+            index: k,
+            value: v,
         }
-        Stmt::DictSet { dict, key, value } => {
-            let _ = writeln!(
-                out,
-                "{pad}{}[{}] = {}",
-                dump_expr(program, func, dict),
-                dump_expr(program, func, key),
-                dump_expr(program, func, value)
-            );
+        | Stmt::SetByte {
+            bytes: t,
+            index: k,
+            value: v,
+        }
+        | Stmt::DictSet {
+            dict: t,
+            key: k,
+            value: v,
+        } => {
+            dump_indexed_assign(out, program, func, &pad, t, k, v);
         }
         Stmt::SetField {
             obj,
@@ -173,6 +173,24 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
 }
 
 /// Renders one expression, annotated with its type.
+fn dump_indexed_assign(
+    out: &mut String,
+    program: &Program,
+    func: &Function,
+    pad: &str,
+    target: &Expr,
+    key: &Expr,
+    value: &Expr,
+) {
+    let _ = writeln!(
+        out,
+        "{pad}{}[{}] = {}",
+        dump_expr(program, func, target),
+        dump_expr(program, func, key),
+        dump_expr(program, func, value)
+    );
+}
+
 fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
     let e = |inner: &Expr| dump_expr(program, func, inner);
     let list = |items: &[Expr]| items.iter().map(&e).collect::<Vec<_>>().join(", ");
@@ -258,13 +276,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::OptionalSome(v) => format!("some({})", e(v)),
         ExprKind::OptionalValue(v) => format!("value({})", e(v)),
         ExprKind::ListWithCapacity { cap, .. } => format!("list(capacity={})", e(cap)),
-        ExprKind::Seq { stmts, value } => {
-            // The statements are rendered on one line, separated by `;`.
-            let mut inner = String::new();
-            dump_block(&mut inner, program, func, stmts, 0);
-            let lines: Vec<&str> = inner.lines().map(str::trim).collect();
-            format!("{{ {}; {} }}", lines.join("; "), e(value))
-        }
+        ExprKind::Seq { stmts, value } => dump_seq(program, func, stmts, value),
         ExprKind::IsNone { value, negated } => {
             let op = if *negated { "is not" } else { "is" };
             format!("({} {op} None)", e(value))
@@ -321,7 +333,9 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             string,
             start,
             stop,
-        } => format!("{}[{}:{}]", e(string), e(start), e(stop)),
+        } => {
+            format!("{}[{}:{}]", e(string), e(start), e(stop))
+        }
         ExprKind::ResultCtor { variant, value } => format!("{variant}({})", e(value)),
         ExprKind::IsVariant {
             value,
@@ -341,8 +355,43 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::ParseNumber { kind, text } => dump_parse_number(program, func, *kind, text),
         ExprKind::StdCall { func, args } => format!("{}({})", func.qualified_name(), list(args)),
         ExprKind::ExternCall(call) => format!("extern {}({})", call.display, list(&call.args)),
+        ExprKind::Bytes(b) => dump_bytes_expr(program, func, b),
     };
     format!("{body}:{}", program.types.name(expr.ty))
+}
+
+fn dump_seq(program: &Program, func: &Function, stmts: &Block, value: &Expr) -> String {
+    let mut inner = String::new();
+    dump_block(&mut inner, program, func, stmts, 0);
+    let lines: Vec<&str> = inner.lines().map(str::trim).collect();
+    format!(
+        "{{ {}; {} }}",
+        lines.join("; "),
+        dump_expr(program, func, value)
+    )
+}
+
+fn dump_bytes_expr(program: &Program, func: &Function, expr: &crate::hir::BytesExpr) -> String {
+    use crate::hir::BytesExpr;
+    let e = |x: &Expr| dump_expr(program, func, x);
+    let list = |xs: &[Expr]| xs.iter().map(e).collect::<Vec<_>>().join(", ");
+    match expr {
+        BytesExpr::Literal(v) => format!("bytes({v:?})"),
+        BytesExpr::Get { bytes, index } => format!("{}[{}]", e(bytes), e(index)),
+        BytesExpr::Len(b) => format!("len({})", e(b)),
+        BytesExpr::Slice { bytes, start, stop } => {
+            format!("{}[{}:{}]", e(bytes), e(start), e(stop))
+        }
+        BytesExpr::Concat { lhs, rhs } => format!("({} + {})", e(lhs), e(rhs)),
+        BytesExpr::Eq { op, lhs, rhs } => format!("({} {} {})", e(lhs), cmp_op_str(*op), e(rhs)),
+        BytesExpr::Method { op, recv, args } => {
+            format!("{}.{}({})", e(recv), op.as_str(), list(args))
+        }
+        BytesExpr::Ord(s) => format!("ord({})", e(s)),
+        BytesExpr::Chr(n) => format!("chr({})", e(n)),
+        BytesExpr::FloatToBits(x) => format!("{}.to_bits()", e(x)),
+        BytesExpr::FloatFromBits(n) => format!("float.from_bits({})", e(n)),
+    }
 }
 
 fn dump_fstring(program: &Program, func: &Function, parts: &[FStringPart]) -> String {

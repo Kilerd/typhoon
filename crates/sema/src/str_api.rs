@@ -32,6 +32,8 @@ impl Checker<'_> {
                 vec![TypeId::STR, TypeId::STR],
                 TypeId::STR,
             ),
+            "encode" => (hir::StrMethod::Encode, vec![], TypeId::BYTES),
+            "byte_len" => (hir::StrMethod::ByteLen, vec![], TypeId::INT),
             other => {
                 for arg in args {
                     self.check_expr(&arg.value);
@@ -41,7 +43,7 @@ impl Checker<'_> {
                         .with_label(name.span, "unknown method")
                         .with_help(
                             "`str` has `upper`, `lower`, `strip`, `split`, `join`, \
-                             `startswith`, `endswith`, `find` and `replace`",
+                             `startswith`, `endswith`, `find`, `replace`, `encode` and `byte_len`",
                         )
                         .with_note("see DESIGN.md section 4.6"),
                 );

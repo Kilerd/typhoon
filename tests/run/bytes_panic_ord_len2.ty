@@ -1,0 +1,9 @@
+# `ord` on a non-literal 2-char string panics at runtime (RFC-0009 4.6 #1).
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: ord() expected a character, but string of length 2 found
+
+fn main() {
+    let s = "ab"
+    print(ord(s))
+}

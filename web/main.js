@@ -145,6 +145,7 @@ const TYPHOON_TYPES = new Set([
   "float",
   "bool",
   "str",
+  "bytes",
   "list",
   "dict",
   "set",
@@ -162,6 +163,8 @@ const TYPHOON_BUILTINS = new Set([
   "sorted",
   "hash",
   "repr",
+  "ord",
+  "chr",
   "panic",
 ]);
 
@@ -178,7 +181,7 @@ function createTyphoonMode(language) {
       if (stream.match(/^@[A-Za-z_][A-Za-z0-9_]*/)) {
         return "meta";
       }
-      if (stream.match(/^f?(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)/)) {
+      if (stream.match(/^[fb]?(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)/)) {
         return "string";
       }
       if (

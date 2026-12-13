@@ -59,6 +59,8 @@ pub enum Type {
     Bool,
     /// `str`, an immutable UTF-8 string on the GC heap.
     Str,
+    /// `bytes`, a mutable growable sequence of bytes on the GC heap (RFC-0009).
+    Bytes,
     /// `list<T>`, a growable array of `T` on the GC heap (DESIGN §4.1).
     List(TypeId),
     /// `tuple<A, B, …>`, a fixed-length value aggregate.
@@ -133,10 +135,24 @@ impl TypeId {
     pub const BOOL: TypeId = TypeId(4);
     /// `str`.
     pub const STR: TypeId = TypeId(5);
+    /// `bytes` (RFC-0009).
+    pub const BYTES: TypeId = TypeId(6);
 
     /// The raw index of this type inside its table.
     pub fn index(self) -> usize {
         self.0 as usize
+    }
+
+    /// Built-in non-generic scalar/reference type by source name, if any.
+    pub fn builtin_named(name: &str) -> Option<TypeId> {
+        match name {
+            "int" => Some(TypeId::INT),
+            "float" => Some(TypeId::FLOAT),
+            "bool" => Some(TypeId::BOOL),
+            "str" => Some(TypeId::STR),
+            "bytes" => Some(TypeId::BYTES),
+            _ => None,
+        }
     }
 }
 
@@ -249,6 +265,7 @@ impl TypeTable {
             Type::Float,
             Type::Bool,
             Type::Str,
+            Type::Bytes,
         ] {
             table.intern(ty);
         }
@@ -571,6 +588,7 @@ impl TypeTable {
         match self.get(ty) {
             Type::Error | Type::Unit | Type::Int | Type::Float | Type::Bool | Type::CPtr => true,
             Type::Str
+            | Type::Bytes
             | Type::List(_)
             | Type::Struct(_)
             | Type::Optional(_)
@@ -602,6 +620,7 @@ impl TypeTable {
             | Type::Float
             | Type::Bool
             | Type::Str
+            | Type::Bytes
             | Type::Opaque(OpaqueKind::IoError) => true,
             Type::List(elem) | Type::Set(elem) => self.is_printable(elem),
             Type::Dict(key, value) => self.is_printable(key) && self.is_printable(value),
@@ -653,6 +672,7 @@ impl TypeTable {
         matches!(
             self.get(ty),
             Type::Str
+                | Type::Bytes
                 | Type::List(_)
                 | Type::Struct(_)
                 | Type::Optional(_)
@@ -744,6 +764,7 @@ impl TypeTable {
             Type::Float => "float".to_string(),
             Type::Bool => "bool".to_string(),
             Type::Str => "str".to_string(),
+            Type::Bytes => "bytes".to_string(),
             Type::List(elem) => format!("list<{}>", name(elem)),
             Type::Tuple(members) => {
                 let inner: Vec<String> = self
@@ -797,6 +818,7 @@ pub fn type_name(ty: Type) -> &'static str {
         Type::Float => "float",
         Type::Bool => "bool",
         Type::Str => "str",
+        Type::Bytes => "bytes",
         Type::List(_) => "list",
         Type::Tuple(_) => "tuple",
         Type::Struct(_) => "struct",
@@ -817,6 +839,7 @@ pub(crate) fn is_builtin_type(name: &str) -> bool {
             | "float"
             | "bool"
             | "str"
+            | "bytes"
             | "list"
             | "tuple"
             | "dict"

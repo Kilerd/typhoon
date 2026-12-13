@@ -1,0 +1,15 @@
+# `bytes` cannot be a dict key, set element, or inside a tuple key
+# (RFC-0009 4.8 #3).
+# milestone: M4
+# errors: 3
+# error: `bytes` cannot be a dict key
+# error: `bytes` cannot be a set element
+# error: `tuple<int, bytes>` cannot be a dict key
+# error: `bytes` is mutable and does not implement `Hash`
+
+fn f(a: dict<bytes, int>, c: set<bytes>, d: dict<tuple<int, bytes>, int>) {
+    print(len(a), len(c), len(d))
+}
+
+fn main() {
+}

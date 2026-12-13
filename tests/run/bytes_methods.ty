@@ -1,0 +1,39 @@
+# Buffer methods: append, extend, clear, find, startswith, endswith
+# (RFC-0009 4.4).
+# milestone: M4
+# expect: b"A\xc3\xa9BC"
+# expect: 12 b"ABABABABABAB"
+# expect: 0 b"Z"
+# expect: 0 3 6 -1 0
+# expect: 0 3 6 -1 0
+# expect: True True False False
+# expect: True True False False
+
+fn main() {
+    let b = bytes()
+    b.append(65)
+    b.extend("é")
+    b.extend(b"BC")
+    print(b)
+
+    # Self-extend across multiple growths.
+    let g = b"AB"
+    g.extend(g)
+    g.extend(g)
+    let h = b"ABAB"
+    g.extend(h)
+    print(len(g), g)
+
+    # Clear and reuse.
+    g.clear()
+    let after_clear = len(g)
+    g.append(90)
+    print(after_clear, g)
+
+    # find / startswith / endswith with bytes and str (empty, ASCII, non-ASCII).
+    let hay = "hi!é!end".encode()
+    print(hay.find(b"hi"), hay.find(b"\xc3\xa9"), hay.find(b"end"), hay.find(b"no"), hay.find(b""))
+    print(hay.find("hi"), hay.find("é"), hay.find("end"), hay.find("no"), hay.find(""))
+    print(hay.startswith(b"hi"), hay.startswith("hi!é"), hay.startswith(b"end"), hay.startswith("é"))
+    print(hay.endswith(b"end"), hay.endswith("é!end"), hay.endswith(b"hi"), hay.endswith("hi"))
+}

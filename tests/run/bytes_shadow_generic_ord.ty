@@ -1,0 +1,12 @@
+# A generic user function named `ord` shadows the builtin `ord`
+# (RFC-0009 4.6 #4, 4.15 #1).
+# milestone: M4
+# expect: 99 hello
+
+fn ord<T>(x: T) -> T {
+    return x
+}
+
+fn main() {
+    print(ord(99), ord("hello"))
+}

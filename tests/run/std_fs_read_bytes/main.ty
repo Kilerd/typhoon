@@ -1,0 +1,40 @@
+# `std.fs.read_bytes` over binary fixtures (0x00, 0xFF, invalid UTF-8, BOM),
+# empty file, text fixture, missing file, directory, and NUL path
+# (RFC-0009 4.9, 4.15 #1).
+# milestone: M4
+# expect: bin 9 b"\xef\xbb\xbf\x00A\xff\xe2\x82\xfe"
+# expect: empty 0 b""
+# expect: text "hello\n" 6
+# expect: missing read missing.bin: not found
+# expect: dir read .: is a directory
+# expect: nul read a\x00b: not found
+
+import std.fs
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let bin = fs.read_bytes("bin.dat")?
+    print("bin", len(bin), bin)
+
+    let empty = fs.read_bytes("empty.dat")?
+    print("empty", len(empty), empty)
+
+    let text = fs.read_text("text.txt")?
+    print("text", repr(text), len(text))
+
+    let missing = fs.read_bytes("missing.bin")
+    if missing is Err {
+        print("missing", missing.message())
+    }
+
+    let dir = fs.read_bytes(".")
+    if dir is Err {
+        print("dir", dir.message())
+    }
+
+    let nul = fs.read_bytes("a\0b")
+    if nul is Err {
+        print("nul", repr(nul.message())[1:-1])
+    }
+    return Ok(None)
+}

@@ -1,0 +1,49 @@
+# Iteration and comprehensions over `bytes` (RFC-0009 4.3 #5).
+# milestone: M4
+# expect: [65, 66, 67]
+# expect: [65]
+# expect: [66, 67] b"AB"
+# expect: [130, 132, 134]
+# expect: [65, 67]
+# expect: 2 3
+
+fn main() {
+    # Append during iteration is visited (dynamic length).
+    let b = b"AB"
+    let mut visited: list<int> = []
+    for v in b {
+        visited.append(v)
+        if v == 66 {
+            b.append(67)
+        }
+    }
+    print(visited)
+
+    # Clear during iteration stops early.
+    let c = b"ABC"
+    let mut short: list<int> = []
+    for v in c {
+        short.append(v)
+        c.clear()
+    }
+    print(short)
+
+    # `for mut v in b` reassigns `v` without changing `b`.
+    let d = b"AB"
+    let mut bumped: list<int> = []
+    for mut v in d {
+        v = v + 1
+        bumped.append(v)
+    }
+    print(bumped, d)
+
+    # List (presized & filtered), set, and dict comprehensions over `bytes`.
+    let src = b"ABC"
+    let doubled = [v * 2 for v in src]
+    let odd = [v for v in src if v % 2 == 1]
+    let uniq = {v for v in b"ABBA"}
+    let table = {v: v - 65 for v in src}
+    print(doubled)
+    print(odd)
+    print(len(uniq), len(table))
+}

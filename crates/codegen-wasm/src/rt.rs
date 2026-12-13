@@ -165,11 +165,39 @@ pub enum Rt {
     IoErrorMessage,
     /// `ty_print_io_error(e)`.
     PrintIoError,
+    /// `ty_bytes_from(src, n) -> bytes` (RFC-0009 §4.11 #2).
+    BytesFrom,
+    /// `ty_bytes_extend(b, src, n)`.
+    BytesExtend,
+    /// `ty_bytes_find(b, src, n) -> i64`.
+    BytesFind,
+    /// `ty_bytes_startswith(b, src, n) -> u8`.
+    BytesStartsWith,
+    /// `ty_bytes_endswith(b, src, n) -> u8`.
+    BytesEndsWith,
+    /// `ty_bytes_eq(a, c) -> u8`.
+    BytesEq,
+    /// `ty_bytes_concat(a, c) -> bytes`.
+    BytesConcat,
+    /// `ty_bytes_slice(b, start, stop) -> bytes`.
+    BytesSlice,
+    /// `ty_bytes_decode(b, out) -> err_ptr`.
+    BytesDecode,
+    /// `ty_bytes_decode_lossy(b) -> str`.
+    BytesDecodeLossy,
+    /// `ty_print_bytes(b)`.
+    PrintBytes,
+    /// `ty_ord(s) -> i64`.
+    Ord,
+    /// `ty_chr(n) -> str`.
+    Chr,
+    /// `ty_fs_read_bytes(path, out) -> err_ptr`.
+    FsReadBytes,
 }
 
 impl Rt {
     /// Every runtime function, in import order.
-    pub const ALL: [Rt; 68] = [
+    pub const ALL: [Rt; 82] = [
         Rt::Init,
         Rt::Exit,
         Rt::Panic,
@@ -238,6 +266,20 @@ impl Rt {
         Rt::FsReadText,
         Rt::IoErrorMessage,
         Rt::PrintIoError,
+        Rt::BytesFrom,
+        Rt::BytesExtend,
+        Rt::BytesFind,
+        Rt::BytesStartsWith,
+        Rt::BytesEndsWith,
+        Rt::BytesEq,
+        Rt::BytesConcat,
+        Rt::BytesSlice,
+        Rt::BytesDecode,
+        Rt::BytesDecodeLossy,
+        Rt::PrintBytes,
+        Rt::Ord,
+        Rt::Chr,
+        Rt::FsReadBytes,
     ];
 
     /// The exported symbol name.
@@ -311,6 +353,20 @@ impl Rt {
             Rt::FsReadText => "ty_fs_read_text",
             Rt::IoErrorMessage => "ty_io_error_message",
             Rt::PrintIoError => "ty_print_io_error",
+            Rt::BytesFrom => "ty_bytes_from",
+            Rt::BytesExtend => "ty_bytes_extend",
+            Rt::BytesFind => "ty_bytes_find",
+            Rt::BytesStartsWith => "ty_bytes_startswith",
+            Rt::BytesEndsWith => "ty_bytes_endswith",
+            Rt::BytesEq => "ty_bytes_eq",
+            Rt::BytesConcat => "ty_bytes_concat",
+            Rt::BytesSlice => "ty_bytes_slice",
+            Rt::BytesDecode => "ty_bytes_decode",
+            Rt::BytesDecodeLossy => "ty_bytes_decode_lossy",
+            Rt::PrintBytes => "ty_print_bytes",
+            Rt::Ord => "ty_ord",
+            Rt::Chr => "ty_chr",
+            Rt::FsReadBytes => "ty_fs_read_bytes",
         }
     }
 
@@ -368,7 +424,18 @@ impl Rt {
             Rt::DictKeyMissing | Rt::PrintIoError => (&[I], &[]),
             Rt::EnvArgs => (&[], &[I]),
             Rt::IoReadStdin | Rt::IoReadLine | Rt::IoErrorMessage => (&[I], &[I]),
-            Rt::FsReadText => (&[I, I], &[I]),
+            Rt::FsReadText | Rt::FsReadBytes | Rt::BytesDecode | Rt::BytesEq | Rt::BytesConcat => {
+                (&[I, I], &[I])
+            }
+            Rt::BytesFrom => (&[I, L], &[I]),
+            Rt::BytesExtend => (&[I, I, L], &[]),
+            Rt::BytesFind => (&[I, I, L], &[L]),
+            Rt::BytesStartsWith | Rt::BytesEndsWith => (&[I, I, L], &[I]),
+            Rt::BytesSlice => (&[I, L, L], &[I]),
+            Rt::BytesDecodeLossy => (&[I], &[I]),
+            Rt::PrintBytes => (&[I], &[]),
+            Rt::Ord => (&[I], &[L]),
+            Rt::Chr => (&[L], &[I]),
         }
     }
 }

@@ -1,0 +1,58 @@
+# Single-char ASCII slice keys vs heap-allocated single-char strings (both
+# directions) plus same-start cache-key isolation across different stops/bases.
+#
+# milestone: M4
+# expect: dir1:10 10 25 25 1
+# expect: dir2:30 30 45 45 1
+# expect: iso:100 200 300 400 4
+
+fn make_heap_a() -> str {
+    let parts: list<str> = ["a"]
+    return "".join(parts)
+}
+
+fn make_heap_a_concat() -> str {
+    let empty = ""
+    let ch = "a"
+    return empty + ch
+}
+
+fn main() {
+    let base = "abac"
+
+    # 1. Insert heap-allocated "a" first, then query and update via single-char ASCII slices.
+    let d1: dict<str, int> = {}
+    let heap_a1 = make_heap_a()
+    d1[heap_a1] = 10
+    let hit1 = d1.get(base[0:1], -1)
+    let hit2 = d1[base[2:3]]
+    d1[base[0:1]] = hit1 + 15
+    let after1 = d1[make_heap_a_concat()]
+    let after2 = d1.get(base[2:3], -1)
+    print(f"dir1:{hit1} {hit2} {after1} {after2} {len(d1)}")
+
+    # 2. Insert via single-char ASCII slice first, then query and update via heap-allocated "a".
+    let d2: dict<str, int> = {}
+    d2[base[0:1]] = 30
+    let rev1 = d2.get(make_heap_a(), -1)
+    let rev2 = d2[make_heap_a_concat()]
+    let heap_a2 = make_heap_a()
+    d2[heap_a2] = rev1 + 15
+    let rev_after1 = d2[base[0:1]]
+    let rev_after2 = d2.get(base[2:3], -1)
+    print(f"dir2:{rev1} {rev2} {rev_after1} {rev_after2} {len(d2)}")
+
+    # 3. Same `start` index with different `stop` or different base string must not alias cache.
+    let d3: dict<str, int> = {}
+    let s1 = "abcdef"
+    let s2 = "abXXXX"
+    d3[s1[0:2]] = 100
+    d3[s1[0:4]] = 200
+    d3[s2[0:4]] = 300
+    d3[s1[0:6]] = 400
+    let v1 = d3.get(s1[0:2], -1)
+    let v2 = d3.get(s1[0:4], -1)
+    let v3 = d3.get(s2[0:4], -1)
+    let v4 = d3.get(s1[0:6], -1)
+    print(f"iso:{v1} {v2} {v3} {v4} {len(d3)}")
+}

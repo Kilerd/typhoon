@@ -1,0 +1,18 @@
+# Constants named after any builtin shadow that builtin in call and `for`
+# positions instead of falling through (RFC-0005 4.3 #3, RFC-0009 4.6 #4,
+# RFC-0010 4.12 #2).
+# milestone: M4
+# errors: 2
+# error: cannot call a value of type `int`
+# error: `print` is a constant
+# error: `range` is a constant
+
+const print: int = 1
+const range: int = 2
+
+fn main() {
+    print(2)
+    for i in range(3) {
+        let _ = i
+    }
+}
