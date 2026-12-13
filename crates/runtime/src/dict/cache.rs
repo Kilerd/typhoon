@@ -87,7 +87,7 @@ impl LookupCache {
     }
 
     #[inline(always)]
-    pub(super) fn remember_word(&mut self, fast: u32, word: u64, h: u64, pos: usize, entry: i64) {
+    pub(super) fn record(&mut self, fast: u32, word: u64, h: u64, pos: usize, entry: i64) {
         if fast != FAST_GENERIC {
             self.kind = CACHE_WORD;
             self.word = word;

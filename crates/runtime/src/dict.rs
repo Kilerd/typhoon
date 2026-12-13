@@ -116,6 +116,8 @@ pub const KEY_CLASS: u64 = 5;
 
 /// The most members a descriptor can describe: 16 nibbles in a `u64`.
 pub const MAX_KEY_FIELDS: usize = 16;
+// `TyDict::key_size` is one byte; a key is at most 16 members of 8 bytes.
+const _: () = assert!(MAX_KEY_FIELDS * 8 <= u8::MAX as usize);
 
 /// Size of a pointer on the target the runtime is compiled for.
 const PTR_SIZE: usize = size_of::<*const u8>();
@@ -470,8 +472,6 @@ pub struct TyDict {
     desc: u64,
     /// One of the `FAST_*` key classes.
     fast: u32,
-    /// Size of a key, padded like a list element.
-    key_size: u32,
     /// Offset of the value inside an entry.
     val_off: u32,
     /// Size of a value; 0 for a set.
@@ -480,8 +480,10 @@ pub struct TyDict {
     pair_size: u32,
     /// Size of a whole entry, hash included, a multiple of 8.
     entry_size: u32,
+    /// Size of a key, padded like a list element: at most 128 bytes.
+    key_size: u8,
     /// Bit 0: the entry array holds no pointers. Bit 1: values hold none.
-    flags: u32,
+    flags: u8,
     /// Last-probe lookup cache (key word or borrowed `str` slice).
     cache: LookupCache,
 }
@@ -491,8 +493,8 @@ pub const DICT_LEN_OFFSET: usize = std::mem::offset_of!(TyDict, len);
 
 const _: () = assert!(DICT_LEN_OFFSET == 0);
 
-const FLAG_ENTRIES_ATOMIC: u32 = 1;
-const FLAG_VALUES_ATOMIC: u32 = 2;
+const FLAG_ENTRIES_ATOMIC: u8 = 1;
+const FLAG_VALUES_ATOMIC: u8 = 2;
 
 /// The outcome of one probe sequence.
 enum Probe {
@@ -670,12 +672,11 @@ impl TyDict {
         // SAFETY: `len > 0`, so the index is non-null (allocation invariant).
         match unsafe { self.probe(word, h) } {
             Probe::Hit { pos, entry } => {
-                self.cache
-                    .remember_word(self.fast, word, h, pos, entry as i64);
+                self.cache.record(self.fast, word, h, pos, entry as i64);
                 Some(entry)
             }
             Probe::Miss { pos } => {
-                self.cache.remember_word(self.fast, word, h, pos, -1);
+                self.cache.record(self.fast, word, h, pos, -1);
                 None
             }
         }
@@ -707,8 +708,7 @@ impl TyDict {
             let h = self.hash_word(word);
             match self.probe(word, h) {
                 Probe::Hit { pos, entry } => {
-                    self.cache
-                        .remember_word(self.fast, word, h, pos, entry as i64);
+                    self.cache.record(self.fast, word, h, pos, entry as i64);
                     self.value_of(entry)
                 }
                 Probe::Miss { pos } => self.insert_at(word, h, pos),
@@ -756,8 +756,7 @@ impl TyDict {
     unsafe fn insert_at(&mut self, word: u64, h: u64, pos: usize) -> *mut u8 {
         // SAFETY: caller upholds `insert_entry`'s contract.
         let (slot, final_pos, idx) = unsafe { self.insert_entry(word, h, pos) };
-        self.cache
-            .remember_word(self.fast, word, h, final_pos, idx as i64);
+        self.cache.record(self.fast, word, h, final_pos, idx as i64);
         slot
     }
 
@@ -1070,7 +1069,7 @@ pub extern "C" fn ty_dict_new(
                 desc,
                 cache: LookupCache::empty(),
                 fast,
-                key_size: shape.size as u32,
+                key_size: shape.size as u8,
                 val_off: (ENTRY_HASH + val_in_pair) as u32,
                 val_size: val_size as u32,
                 pair_size: pair_size as u32,

@@ -49,7 +49,7 @@ impl LookupCache {
     }
 
     #[inline(always)]
-    fn remember_slice(&mut self, slice: SliceCacheEntry) {
+    fn record_slice(&mut self, slice: SliceCacheEntry) {
         self.kind = CACHE_SLICE;
         self.word = slice.base_word;
         self.hash = slice.hash;
@@ -350,7 +350,7 @@ impl TyDict {
     ) -> *mut u8 {
         match probe {
             Probe::Hit { pos, entry } => {
-                self.cache.remember_slice(SliceCacheEntry {
+                self.cache.record_slice(SliceCacheEntry {
                     base_word: slice.base_word(),
                     start: slice.start,
                     stop: slice.stop,
@@ -363,7 +363,7 @@ impl TyDict {
                 unsafe { self.value_of(entry) }
             }
             Probe::Miss { pos } => {
-                self.cache.remember_slice(SliceCacheEntry {
+                self.cache.record_slice(SliceCacheEntry {
                     base_word: slice.base_word(),
                     start: slice.start,
                     stop: slice.stop,
@@ -587,7 +587,7 @@ impl TyDict {
                 str_new_with_char_len(bytes, bytes.len() as i64) as usize as u64
             };
             let (val_slot, final_pos, entry) = self.insert_entry(key_word, h, pos);
-            self.cache.remember_slice(SliceCacheEntry {
+            self.cache.record_slice(SliceCacheEntry {
                 base_word: slice.base_word(),
                 start: slice.start,
                 stop: slice.stop,
