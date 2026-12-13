@@ -8,7 +8,7 @@
 - **Depends on**: RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60)), RFC-0006 (Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69)), RFC-0007 (Accepted, [#70](https://github.com/Kilerd/typhoon/pull/70)), RFC-0009 (Accepted, [#74](https://github.com/Kilerd/typhoon/pull/74)), RFC-0010 (Accepted, [#75](https://github.com/Kilerd/typhoon/pull/75))
 - **Related**: RFC-0008 (Enums and Pattern Matching, Accepted, [#72](https://github.com/Kilerd/typhoon/pull/72)), RFC-0011 (Compound Assignment, Accepted, [#78](https://github.com/Kilerd/typhoon/pull/78))
 - **Implementation Order**: After RFC-0006, RFC-0007 (both implemented), RFC-0009, and RFC-0010 are implemented: `std.net` relies on `RFC-0009`'s `bytes` ABI and `bytes | str` parameters, and on `RFC-0010`'s ignored `SIGPIPE`, verb-based `IoError` messages, `std.signal` self-pipe, and `Targets::NativeOnly` diagnostic generalization. Independent of RFC-0008, RFC-0011, and source-level `std` modules (`std.net` lives in the compiler's virtual `std` table). Scheduled in milestone `H2` of `docs/DESIGN.md` §8.
-- **Tracking**: Pending
+- **Tracking**: [#84](https://github.com/Kilerd/typhoon/pull/84)
 
 ## 1. Summary
 
