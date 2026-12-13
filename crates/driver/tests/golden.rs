@@ -58,6 +58,8 @@ mod common;
 mod layout;
 #[path = "golden/milestone_tests.rs"]
 mod milestone_tests;
+#[path = "golden/milestones.rs"]
+mod milestones;
 
 use std::path::{Path, PathBuf};
 
@@ -74,14 +76,6 @@ use common::{Scratch, repo_root, unified_diff};
 ///
 /// Raise this as milestones land; anything above it is reported as ignored.
 const CURRENT_MILESTONE: &str = "M3";
-
-/// Ordered milestones matching `docs/DESIGN.md` section 8.
-///
-/// Each entry's index is its rank: a case whose milestone ranks above the
-/// enforced milestone is reported as ignored.
-const MILESTONES: &[&str] = &[
-    "M0", "M1", "M2", "W1", "M3", "M4", "H1", "H2", "H3", "B1", "B2", "B3", "B4", "B5", "M5", "M6",
-];
 
 /// What a `.ty` file asserts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,29 +135,12 @@ impl Directives {
     }
 }
 
-/// Returns the rank of `text` in [`MILESTONES`].
-///
-/// Unknown names return an error listing every valid milestone rather than
-/// silently falling back to M0.
-fn milestone_rank(text: &str) -> Result<usize, String> {
-    let trimmed = text.trim();
-    MILESTONES
-        .iter()
-        .position(|&name| name == trimmed)
-        .ok_or_else(|| {
-            format!(
-                "unknown milestone `{trimmed}`; valid milestones are: {}",
-                MILESTONES.join(", ")
-            )
-        })
-}
-
 /// Resolves the enforced milestone rank from an optional `TYPHOON_MILESTONE`
 /// override value, falling back to [`CURRENT_MILESTONE`] when unset or empty.
 fn resolve_milestone(override_var: Option<&str>) -> Result<usize, String> {
     match override_var.filter(|v| !v.is_empty()) {
-        Some(value) => milestone_rank(value).map_err(|err| format!("TYPHOON_MILESTONE: {err}")),
-        None => milestone_rank(CURRENT_MILESTONE),
+        Some(value) => milestones::rank(value).map_err(|err| format!("TYPHOON_MILESTONE: {err}")),
+        None => milestones::rank(CURRENT_MILESTONE),
     }
 }
 
@@ -189,7 +166,7 @@ fn parse_directives(source: &str) -> Result<Directives, String> {
     for line in source.lines() {
         if let Some(v) = directive(line, "milestone") {
             let rank =
-                milestone_rank(v).map_err(|err| format!("invalid `# milestone: {v}`: {err}"))?;
+                milestones::rank(v).map_err(|err| format!("invalid `# milestone: {v}`: {err}"))?;
             directives.milestone = Some(rank);
         } else if let Some(v) = directive(line, "expect") {
             directives.expect.push(v.to_string());
@@ -532,7 +509,7 @@ fn main() {
 }
 ";
     let parsed = parse_directives(source).map_err(Failed::from)?;
-    let m2 = milestone_rank("M2").map_err(Failed::from)?;
+    let m2 = milestones::rank("M2").map_err(Failed::from)?;
     let mut problems = Vec::new();
     if parsed.milestone != Some(m2) || parsed.milestone() != m2 {
         problems.push(format!(

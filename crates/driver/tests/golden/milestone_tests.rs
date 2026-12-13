@@ -2,7 +2,8 @@
 
 use libtest_mimic::{Failed, Trial};
 
-use super::{CURRENT_MILESTONE, MILESTONES, milestone_rank, parse_directives, resolve_milestone};
+use super::milestones::{MILESTONES, parse_source_milestone, rank as milestone_rank};
+use super::{CURRENT_MILESTONE, parse_directives, resolve_milestone};
 
 /// Registers all milestone meta-tests for the golden harness.
 pub(crate) fn trials() -> Vec<Trial> {
@@ -14,6 +15,7 @@ pub(crate) fn trials() -> Vec<Trial> {
         )
         .with_kind("golden"),
         Trial::test("harness/milestones/override", override_resolution_check).with_kind("golden"),
+        Trial::test("harness/milestones/source", source_milestone_check).with_kind("golden"),
     ]
 }
 
@@ -147,6 +149,47 @@ fn override_resolution_check() -> Result<(), Failed> {
                 return Err(Failed::from(format!(
                     "override error must mention TYPHOON_MILESTONE, M99, and valid milestones, \
                      got: {msg}"
+                )));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Shared `# milestone:` source parsing used across workspace test suites.
+fn source_milestone_check() -> Result<(), Failed> {
+    let h1 = milestone_rank("H1").map_err(Failed::from)?;
+    let b5 = milestone_rank("B5").map_err(Failed::from)?;
+    let w1 = milestone_rank("W1").map_err(Failed::from)?;
+
+    if parse_source_milestone("# milestone: H1\nfn main() {}\n").map_err(Failed::from)? != Some(h1)
+    {
+        return Err(Failed::from("expected `# milestone: H1` to parse as H1"));
+    }
+    if parse_source_milestone("#milestone:B5\nfn main() {}\n").map_err(Failed::from)? != Some(b5) {
+        return Err(Failed::from("expected `#milestone:B5` to parse as B5"));
+    }
+    if parse_source_milestone("  #  milestone:  W1  \n").map_err(Failed::from)? != Some(w1) {
+        return Err(Failed::from("expected padded W1 directive to parse as W1"));
+    }
+    if parse_source_milestone("fn main() {\n    print(1) # milestone: M1\n}\n")
+        .map_err(Failed::from)?
+        .is_some()
+    {
+        return Err(Failed::from(
+            "trailing comment must not parse as a milestone",
+        ));
+    }
+
+    let valid_list = MILESTONES.join(", ");
+    match parse_source_milestone("# milestone: W2\nfn main() {}\n") {
+        Ok(parsed) => Err(Failed::from(format!(
+            "expected unknown `# milestone: W2` to fail, got {parsed:?}"
+        ))),
+        Err(msg) => {
+            if !msg.contains("W2") || !msg.contains(&valid_list) {
+                return Err(Failed::from(format!(
+                    "source milestone error must mention W2 and valid milestones, got: {msg}"
                 )));
             }
             Ok(())
