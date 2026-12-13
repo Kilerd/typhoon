@@ -48,6 +48,51 @@ jobs:
           brew install bdw-gc llvm
           echo "TYPHOON_CLANG=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
 
+      - name: Inspect libgc.a configuration (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          LIBGC=$(find /usr/lib /lib -name libgc.a 2>/dev/null | head -n 1)
+          echo "Linux LIBGC=$LIBGC"
+          echo "=== Defined malloc/calloc/realloc/free symbols ==="
+          nm -g --defined-only "$LIBGC" 2>/dev/null | grep -E ' [TWDt] (malloc|calloc|realloc|free)$' || echo "NONE (REDIRECT_MALLOC not enabled)"
+          echo "=== GC_all_interior_pointers symbols ==="
+          nm -g --defined-only "$LIBGC" 2>/dev/null | grep 'all_interior_pointers' || true
+          cat <<'EOF' > /tmp/probe_gc.c
+          #include <gc/gc.h>
+          #include <stdio.h>
+          int main(void) {
+              printf("before_init=%d\n", GC_get_all_interior_pointers());
+              GC_INIT();
+              printf("after_init=%d\n", GC_get_all_interior_pointers());
+              return 0;
+          }
+          EOF
+          clang /tmp/probe_gc.c "$LIBGC" -lpthread -ldl -o /tmp/probe_gc
+          /tmp/probe_gc
+
+      - name: Inspect libgc.a configuration (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          PREFIX=$(brew --prefix bdw-gc)
+          LIBGC="$PREFIX/lib/libgc.a"
+          echo "macOS LIBGC=$LIBGC"
+          echo "=== Defined malloc/calloc/realloc/free symbols ==="
+          nm -gU "$LIBGC" 2>/dev/null | grep -E ' [TWDt] _?(malloc|calloc|realloc|free)$' || echo "NONE (REDIRECT_MALLOC not enabled)"
+          echo "=== GC_all_interior_pointers symbols ==="
+          nm -gU "$LIBGC" 2>/dev/null | grep 'all_interior_pointers' || true
+          cat <<'EOF' > /tmp/probe_gc.c
+          #include <gc/gc.h>
+          #include <stdio.h>
+          int main(void) {
+              printf("before_init=%d\n", GC_get_all_interior_pointers());
+              GC_INIT();
+              printf("after_init=%d\n", GC_get_all_interior_pointers());
+              return 0;
+          }
+          EOF
+          "$TYPHOON_CLANG" -I"$PREFIX/include" /tmp/probe_gc.c "$LIBGC" -o /tmp/probe_gc
+          /tmp/probe_gc
+
       - name: Format
         run: cargo fmt --all -- --check
 
