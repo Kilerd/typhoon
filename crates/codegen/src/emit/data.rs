@@ -71,6 +71,12 @@ impl<'p> Emitter<'p> {
         recv: &hir::Expr,
         args: &[hir::Expr],
     ) -> String {
+        if op == hir::StrMethod::Encode {
+            return self.str_encode(func, recv);
+        }
+        if op == hir::StrMethod::ByteLen {
+            return self.str_byte_len_method(func, recv);
+        }
         let recv = self.expr(func, recv);
         let values: Vec<String> = args.iter().map(|a| self.expr(func, a)).collect();
         let (name, decl, ret) = match op {
@@ -119,6 +125,7 @@ impl<'p> Emitter<'p> {
                 "declare noalias ptr @ty_str_replace(ptr nocapture readonly, ptr nocapture readonly, ptr nocapture readonly) nounwind",
                 "ptr",
             ),
+            hir::StrMethod::Encode | hir::StrMethod::ByteLen => unreachable!("handled above"),
         };
         self.decls.insert(decl);
         let mut operands = vec![format!("ptr {recv}")];
@@ -149,7 +156,7 @@ impl<'p> Emitter<'p> {
 
     /// Overwrites a list's length, the only header field the emitter writes
     /// itself (growth is the runtime's job).
-    fn set_list_len(&mut self, list: &str, len: &str) {
+    pub(super) fn set_list_len(&mut self, list: &str, len: &str) {
         let tbaa = self.tbaa(Tbaa::ListHeader);
         self.emit(&format!("store i64 {len}, ptr {list}, align 8{tbaa}"));
     }
@@ -176,6 +183,11 @@ impl<'p> Emitter<'p> {
     /// fix-up, in a block off the hot path, so a loop that never uses a
     /// negative index pays nothing for the feature.
     pub(super) fn checked_index(&mut self, index: &str, len: &str) -> String {
+        self.checked_index_with_msg(index, len, "list index out of range")
+    }
+
+    /// Bounds check with negative-index adjustment and custom panic message.
+    pub(super) fn checked_index_with_msg(&mut self, index: &str, len: &str, msg: &str) -> String {
         let slot = self.scratch("i64", 8);
         self.emit(&format!("store i64 {index}, ptr {slot}, align 8"));
         let in_range = self.binop("icmp ult", "i64", index, len);
@@ -191,7 +203,7 @@ impl<'p> Emitter<'p> {
         let wrapped_ok = self.binop("icmp ult", "i64", &wrapped, len);
         let valid = self.binop("and", "i1", &negative, &wrapped_ok);
         let bad = self.binop("xor", "i1", &valid, "true");
-        self.panic_if(&bad, "list index out of range");
+        self.panic_if(&bad, msg);
         self.br(&cont);
 
         self.start_block(&cont);
@@ -575,7 +587,7 @@ impl<'p> Emitter<'p> {
     ) {
         let iterable = self.expr(func, iter);
         let bound = match over {
-            hir::IterKind::List => String::new(),
+            hir::IterKind::List | hir::IterKind::Bytes => String::new(),
             // A `str` is immutable, so its byte length is loop-invariant.
             hir::IterKind::Str => self.str_byte_len(&iterable),
         };
@@ -597,7 +609,7 @@ impl<'p> Emitter<'p> {
         // A list may grow or shrink inside the body, exactly as in Python, so
         // its length is re-read every time round.
         let limit = match over {
-            hir::IterKind::List => self.list_len(&iterable),
+            hir::IterKind::List | hir::IterKind::Bytes => self.list_len(&iterable),
             hir::IterKind::Str => bound.clone(),
         };
         let more = self.binop("icmp slt", "i64", &position, &limit);
@@ -619,6 +631,7 @@ impl<'p> Emitter<'p> {
                 let step = self.binop("add", "i64", &position, "1");
                 self.emit(&format!("store i64 {step}, ptr {cursor}, align 8"));
             }
+            hir::IterKind::Bytes => self.for_each_byte_step(&iterable, &position, &slot, &cursor),
             hir::IterKind::Str => {
                 // The runtime hands back a length-1 `str`; ASCII comes from a
                 // static table, so an ASCII scan allocates nothing.
@@ -664,6 +677,7 @@ impl<'p> Emitter<'p> {
                 self.emit(&format!("{raw} = call i8 @ty_str_eq(ptr {lhs}, ptr {rhs})"));
                 self.binop("icmp ne", "i8", &raw, "0")
             }
+            Type::Bytes => self.bytes_values_equal(lhs, rhs),
             Type::Tuple(id) => {
                 let members = self.types.tuple_members(id).to_vec();
                 let llvm = self.llvm_ty(ty);
@@ -937,6 +951,11 @@ impl<'p> Emitter<'p> {
                     .insert("declare void @ty_print_str(ptr, i64) nounwind");
                 let (bytes, len) = self.str_parts(value);
                 self.emit(&format!("call void @ty_print_str(ptr {bytes}, i64 {len})"));
+            }
+            Type::Bytes => {
+                self.decls
+                    .insert("declare void @ty_print_bytes(ptr) nounwind");
+                self.emit(&format!("call void @ty_print_bytes(ptr {value})"));
             }
             Type::List(elem) => self.print_list(elem, value),
             Type::Result(..) => self.print_result(ty, value),

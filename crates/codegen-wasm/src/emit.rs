@@ -52,6 +52,7 @@ use wasm_encoder::{
 use crate::layout::{Layout, STR_CHAR_LEN_OFFSET, STR_HEADER};
 use crate::rt::Rt;
 
+mod bytes;
 mod data;
 mod dict;
 mod exprs;
@@ -139,7 +140,7 @@ pub(crate) struct Emitter<'p> {
     /// Interned string literals, by contents.
     strings: HashMap<String, usize>,
     /// Interned raw byte blobs, by contents.
-    blobs: HashMap<String, usize>,
+    blobs: HashMap<Vec<u8>, usize>,
     /// Every literal, in the order `_start` initialises them.
     literals: Vec<Literal>,
     /// One emitted body per user function, then `_start`.
@@ -399,6 +400,7 @@ impl<'p> Emitter<'p> {
             Type::Float => out.push(ValType::F64),
             Type::Bool => out.push(ValType::I32),
             Type::Str
+            | Type::Bytes
             | Type::List(_)
             | Type::Struct(_)
             | Type::Optional(_)
@@ -697,13 +699,19 @@ impl<'p> Emitter<'p> {
     /// Used for panic messages and for the punctuation `print` writes around a
     /// container.
     pub(crate) fn raw_bytes(&mut self, text: &str) -> (u32, u32) {
-        if let Some(index) = self.blobs.get(text) {
+        self.raw_bytes_slice(text.as_bytes())
+    }
+
+    /// Interns an arbitrary byte sequence into a passive data segment,
+    /// returning `(global, length)`.
+    pub(crate) fn raw_bytes_slice(&mut self, bytes: &[u8]) -> (u32, u32) {
+        if let Some(index) = self.blobs.get(bytes) {
             let literal = &self.literals[*index];
             return (literal.global, literal.bytes.len() as u32);
         }
-        let index = self.push_literal(text.as_bytes(), None);
-        self.blobs.insert(text.to_string(), index);
-        (self.literals[index].global, text.len() as u32)
+        let index = self.push_literal(bytes, None);
+        self.blobs.insert(bytes.to_vec(), index);
+        (self.literals[index].global, bytes.len() as u32)
     }
 
     fn push_literal(&mut self, bytes: &[u8], char_len: Option<i64>) -> usize {
@@ -777,6 +785,11 @@ impl<'p> Emitter<'p> {
             hir::Stmt::SetIndex { list, index, value } => {
                 self.emit_set_index(func, list, index, value)
             }
+            hir::Stmt::SetByte {
+                bytes,
+                index,
+                value,
+            } => self.emit_set_byte(func, bytes, index, value),
             hir::Stmt::SetField {
                 obj,
                 class,

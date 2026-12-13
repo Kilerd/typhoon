@@ -68,6 +68,7 @@ impl<'p> Emitter<'p> {
                 self.ins(Instruction::I32Load8U(mem(offset, 1)));
             }
             Type::Str
+            | Type::Bytes
             | Type::List(_)
             | Type::Struct(_)
             | Type::Optional(_)
@@ -116,6 +117,7 @@ impl<'p> Emitter<'p> {
                 self.ins(Instruction::I32Store8(mem(offset, 1)));
             }
             Type::Str
+            | Type::Bytes
             | Type::List(_)
             | Type::Struct(_)
             | Type::Optional(_)
@@ -175,6 +177,12 @@ impl<'p> Emitter<'p> {
         recv: &hir::Expr,
         args: &[hir::Expr],
     ) {
+        if op == hir::StrMethod::Encode {
+            return self.str_encode(func, recv);
+        }
+        if op == hir::StrMethod::ByteLen {
+            return self.str_byte_len_method(func, recv);
+        }
         self.expr(func, recv);
         for arg in args {
             self.expr(func, arg);
@@ -189,8 +197,8 @@ impl<'p> Emitter<'p> {
             hir::StrMethod::EndsWith => Rt::StrEndsWith,
             hir::StrMethod::Find => Rt::StrFind,
             hir::StrMethod::Replace => Rt::StrReplace,
+            hir::StrMethod::Encode | hir::StrMethod::ByteLen => unreachable!(),
         });
-        // The predicates already hand back 0 or 1, which is what a `bool` is.
     }
 
     // -- list --------------------------------------------------------------
@@ -208,7 +216,7 @@ impl<'p> Emitter<'p> {
 
     /// Overwrites a list's length, the only header field the emitter writes
     /// itself (growth is the runtime's job).
-    fn set_list_len(&mut self, list: u32, len: u32) {
+    pub(crate) fn set_list_len(&mut self, list: u32, len: u32) {
         self.ins(Instruction::LocalGet(list));
         self.ins(Instruction::LocalGet(len));
         self.ins(Instruction::I64Store(mem(LIST_LEN_OFFSET, 8)));
@@ -230,7 +238,7 @@ impl<'p> Emitter<'p> {
     /// The fast path is a single unsigned compare, because an unsigned `<`
     /// against the length rejects a negative index at the same time; only the
     /// rejected case runs the `+ len` fix-up.
-    fn checked_index(&mut self, index: u32, len: u32) -> u32 {
+    pub(crate) fn checked_index(&mut self, index: u32, len: u32, msg: &str) -> u32 {
         let slot = self.scratch(ValType::I64);
         self.ins(Instruction::LocalGet(index));
         self.ins(Instruction::LocalSet(slot));
@@ -253,7 +261,7 @@ impl<'p> Emitter<'p> {
         self.ins(Instruction::I64LtU);
         self.ins(Instruction::I32And);
         self.ins(Instruction::I32Eqz);
-        self.panic_if("list index out of range");
+        self.panic_if(msg);
         self.end();
 
         slot
@@ -325,7 +333,7 @@ impl<'p> Emitter<'p> {
         let len = self.scratch(ValType::I64);
         self.list_len(list);
         self.ins(Instruction::LocalSet(len));
-        let resolved = self.checked_index(index, len);
+        let resolved = self.checked_index(index, len, "list index out of range");
         let data = self.list_data(list);
         let slot = self.elem_slot(data, elem, resolved);
         self.load_value(slot, elem, 0);
@@ -465,7 +473,7 @@ impl<'p> Emitter<'p> {
         let len = self.scratch(ValType::I64);
         self.list_len(list);
         self.ins(Instruction::LocalSet(len));
-        let resolved = self.checked_index(index, len);
+        let resolved = self.checked_index(index, len, "list index out of range");
         let data = self.list_data(list);
         let slot = self.elem_slot(data, elem, resolved);
         self.store_value(slot, elem, 0, &value);
@@ -550,7 +558,7 @@ impl<'p> Emitter<'p> {
         let iterable = self.spill_expr(func, iter)[0];
         // A `str` is immutable, so its byte length is loop-invariant.
         let bound = match over {
-            hir::IterKind::List => None,
+            hir::IterKind::List | hir::IterKind::Bytes => None,
             hir::IterKind::Str => {
                 let bound = self.scratch(ValType::I64);
                 self.ins(Instruction::LocalGet(iterable));
@@ -590,6 +598,7 @@ impl<'p> Emitter<'p> {
                 self.ins(Instruction::I64Add);
                 self.ins(Instruction::LocalSet(cursor));
             }
+            hir::IterKind::Bytes => self.for_each_byte_step(iterable, var, cursor),
             hir::IterKind::Str => {
                 // The runtime hands back a length-1 `str`; ASCII comes from a
                 // static table, so an ASCII scan allocates nothing.
@@ -644,6 +653,7 @@ impl<'p> Emitter<'p> {
                 self.ins(Instruction::LocalGet(rhs[0]));
                 self.call_rt(Rt::StrEq);
             }
+            Type::Bytes => self.bytes_values_equal(lhs[0], rhs[0]),
             Type::Tuple(_) => {
                 let members = self.layout.tuple_members(ty);
                 let mut start = 0;
@@ -902,6 +912,7 @@ impl<'p> Emitter<'p> {
                 self.str_parts(value[0]);
                 self.call_rt(Rt::PrintStr);
             }
+            Type::Bytes => self.print_bytes_value(value[0]),
             Type::List(elem) => self.print_list(elem, value[0]),
             Type::Dict(key, value_ty) => self.print_dict(key, value_ty, value[0]),
             Type::Set(elem) => self.print_set(elem, value[0]),

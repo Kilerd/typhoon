@@ -451,6 +451,17 @@ impl<'p> Emitter<'p> {
             | hir::ExprKind::ParseNumber { .. } => self.result_expr(func, expr),
             hir::ExprKind::StdCall { func: f, args } => self.std_call(func, *f, args, expr.ty),
             hir::ExprKind::ExternCall(call) => self.extern_call(func, call),
+            hir::ExprKind::Bytes(_)
+            | hir::ExprKind::BytesGet { .. }
+            | hir::ExprKind::BytesLen(_)
+            | hir::ExprKind::BytesSlice { .. }
+            | hir::ExprKind::BytesConcat { .. }
+            | hir::ExprKind::BytesEq { .. }
+            | hir::ExprKind::BytesMethod { .. }
+            | hir::ExprKind::Ord(_)
+            | hir::ExprKind::Chr(_)
+            | hir::ExprKind::FloatToBits(_)
+            | hir::ExprKind::FloatFromBits(_) => self.bytes_expr(func, expr),
         }
     }
 
