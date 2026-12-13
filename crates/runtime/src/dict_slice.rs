@@ -13,21 +13,38 @@ use crate::dict::FAST_GENERIC;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::dict::{ENTRY_HASH, FAST_STR, Probe, TOMBSTONE, TyDict, hash_bytes, read_ptr, read_u64};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::slice::{materialize_str_slice, resolve_str_slice};
+use crate::slice::{
+    ResolvedSlice, materialize_str_slice, resolve_str_slice, resolve_str_slice_from,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{str_bytes, ty_panic, write_str_repr};
 
 const CACHE_NONE: u32 = 0;
 const CACHE_WORD: u32 = 1;
 #[cfg(not(target_arch = "wasm32"))]
-const CACHE_SLICE: u32 = 2;
+const CACHE_SLICE_ASCII: u32 = 2;
+#[cfg(not(target_arch = "wasm32"))]
+const CACHE_SLICE_UTF8: u32 = 3;
+
+/// A resolved `str`-slice key probe ready to be stored in [`LookupCache`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+struct SliceProbe {
+    base_word: u64,
+    start: i64,
+    stop: i64,
+    resolved: ResolvedSlice,
+}
 
 /// Last-probe cache embedded inside [`TyDict`].
 ///
 /// `word` holds either a key word (`CACHE_WORD`) or the base `str` pointer of
-/// a slice (`CACHE_SLICE`). Because [`TyDict`] is allocated with `ty_alloc`
-/// (traced), `word` keeps a cached `str` reachable so the GC cannot reuse its
-/// address while cached.
+/// a slice (`CACHE_SLICE_ASCII` / `CACHE_SLICE_UTF8`). Because [`TyDict`] is
+/// allocated with `ty_alloc` (traced), `word` keeps a cached `str` reachable
+/// so the GC cannot reuse its address while cached. Hot fields stay packed
+/// before `kind`; the four UTF-8 offset fields sit after `kind` and are only
+/// read or written for `CACHE_SLICE_UTF8` (non-ASCII base strings) so ASCII
+/// slice lookups pay zero extra stores and cache-line traffic.
 #[repr(C)]
 pub(crate) struct LookupCache {
     pub(crate) word: u64,
@@ -39,6 +56,14 @@ pub(crate) struct LookupCache {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) slice_stop: i64,
     pub(crate) kind: u32,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) slice_byte_lo: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) slice_byte_hi: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) slice_chars: i64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) slice_clamped_start: i64,
 }
 
 impl LookupCache {
@@ -53,6 +78,14 @@ impl LookupCache {
             #[cfg(not(target_arch = "wasm32"))]
             slice_stop: 0,
             kind: CACHE_NONE,
+            #[cfg(not(target_arch = "wasm32"))]
+            slice_byte_lo: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            slice_byte_hi: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            slice_chars: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            slice_clamped_start: 0,
         }
     }
 
@@ -70,10 +103,32 @@ impl LookupCache {
     #[cfg(not(target_arch = "wasm32"))]
     #[inline(always)]
     pub(crate) fn matches_slice(&self, base_word: u64, start: i64, stop: i64) -> bool {
-        self.kind == CACHE_SLICE
+        self.kind >= CACHE_SLICE_ASCII
             && self.word == base_word
             && self.slice_start == start
             && self.slice_stop == stop
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(always)]
+    fn slice_hint(&self, base_word: u64) -> Option<(i64, usize)> {
+        if self.kind == CACHE_SLICE_UTF8 && self.word == base_word {
+            Some((self.slice_clamped_start, self.slice_byte_lo))
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(always)]
+    fn resolved_utf8_slice(&self) -> Option<ResolvedSlice> {
+        (self.kind == CACHE_SLICE_UTF8).then_some(ResolvedSlice {
+            byte_lo: self.slice_byte_lo,
+            byte_hi: self.slice_byte_hi,
+            char_len: self.slice_chars,
+            clamped_start: self.slice_clamped_start,
+            utf8_scan: true,
+        })
     }
 
     #[inline(always)]
@@ -89,22 +144,22 @@ impl LookupCache {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[inline(always)]
-    pub(crate) fn remember_slice(
-        &mut self,
-        base_word: u64,
-        start: i64,
-        stop: i64,
-        h: u64,
-        pos: usize,
-        entry: i64,
-    ) {
-        self.kind = CACHE_SLICE;
-        self.word = base_word;
+    fn remember_slice(&mut self, slice: SliceProbe, h: u64, pos: usize, entry: i64) {
+        self.word = slice.base_word;
         self.hash = h;
         self.pos = pos as u64;
         self.entry = entry;
-        self.slice_start = start;
-        self.slice_stop = stop;
+        self.slice_start = slice.start;
+        self.slice_stop = slice.stop;
+        if slice.resolved.utf8_scan {
+            self.kind = CACHE_SLICE_UTF8;
+            self.slice_byte_lo = slice.resolved.byte_lo;
+            self.slice_byte_hi = slice.resolved.byte_hi;
+            self.slice_chars = slice.resolved.char_len;
+            self.slice_clamped_start = slice.resolved.clamped_start;
+        } else {
+            self.kind = CACHE_SLICE_ASCII;
+        }
     }
 }
 
@@ -151,6 +206,7 @@ impl TyDict {
     /// # Safety
     ///
     /// `self.fast` must be `FAST_STR` and `s` must be a well-formed `str`.
+    #[inline(always)]
     unsafe fn lookup_str_slice(&mut self, s: *const u8, start: i64, stop: i64) -> Option<usize> {
         let base_word = s as usize as u64;
         if self.cache.matches_slice(base_word, start, stop) {
@@ -160,21 +216,29 @@ impl TyDict {
             return None;
         }
         // SAFETY: caller guarantees `s` is a well-formed `str` and `self.fast`
-        // is `FAST_STR`; `len > 0` implies `self.index` is non-null.
-        let (h, probe) = unsafe {
-            let (bytes, _) = resolve_str_slice(s, start, stop);
+        // is `FAST_STR`; `len > 0` implies `self.index` is non-null; the lazy
+        // hint (when `Some`) came from `resolve_str_slice_from` on this exact
+        // immutable `s` (cache invariant).
+        let (resolved, h, probe) = unsafe {
+            let resolved =
+                resolve_str_slice_from(s, start, stop, || self.cache.slice_hint(base_word));
+            let bytes = &str_bytes(s)[resolved.byte_lo..resolved.byte_hi];
             let h = hash_bytes(bytes).max(1);
-            (h, self.probe_bytes(bytes, h))
+            (resolved, h, self.probe_bytes(bytes, h))
+        };
+        let slice = SliceProbe {
+            base_word,
+            start,
+            stop,
+            resolved,
         };
         match probe {
             Probe::Hit { pos, entry } => {
-                self.cache
-                    .remember_slice(base_word, start, stop, h, pos, entry as i64);
+                self.cache.remember_slice(slice, h, pos, entry as i64);
                 Some(entry)
             }
             Probe::Miss { pos } => {
-                self.cache
-                    .remember_slice(base_word, start, stop, h, pos, -1);
+                self.cache.remember_slice(slice, h, pos, -1);
                 None
             }
         }
@@ -186,6 +250,7 @@ impl TyDict {
     /// # Safety
     ///
     /// `self.fast` must be `FAST_STR` and `s` must be a well-formed `str`.
+    #[inline(always)]
     unsafe fn insert_str_slice(&mut self, s: *const u8, start: i64, stop: i64) -> *mut u8 {
         let base_word = s as usize as u64;
         if self.cache.matches_slice(base_word, start, stop) {
@@ -195,38 +260,55 @@ impl TyDict {
             }
             let h = self.cache.hash;
             let pos = self.cache.pos as usize;
-            // SAFETY: `s` is well-formed (caller); the cached miss holds `h`
-            // and the empty slot `pos` in the current index (`insert_at`
-            // handles growth if the entry array is full).
+            let cached_utf8 = self.cache.resolved_utf8_slice();
+            // SAFETY: `s` is well-formed (caller) and matches `self.cache.word`;
+            // for `CACHE_SLICE_UTF8`, `cached_utf8` holds the exact byte range
+            // and code point count without re-scanning, while `CACHE_SLICE_ASCII`
+            // resolves in O(1) without UTF-8 scanning. `h` and `pos` come from
+            // the cached miss (`insert_at` handles growth if full).
             unsafe {
-                let (bytes, char_len) = resolve_str_slice(s, start, stop);
-                let key_str = materialize_str_slice(s, bytes, char_len);
+                let resolved =
+                    cached_utf8.unwrap_or_else(|| resolve_str_slice_from(s, start, stop, || None));
+                let bytes = &str_bytes(s)[resolved.byte_lo..resolved.byte_hi];
+                let key_str = materialize_str_slice(s, bytes, resolved.char_len);
                 let (val_slot, final_pos, entry) = self.insert_at(key_str as usize as u64, h, pos);
-                self.cache
-                    .remember_slice(base_word, start, stop, h, final_pos, entry as i64);
+                let slice = SliceProbe {
+                    base_word,
+                    start,
+                    stop,
+                    resolved,
+                };
+                self.cache.remember_slice(slice, h, final_pos, entry as i64);
                 return val_slot;
             }
         }
         // SAFETY: `s` is well-formed (caller); `rebuild(8)` guarantees a
-        // non-null index before `probe_bytes` and `insert_at`.
+        // non-null index before `probe_bytes` and `insert_at`; the lazy hint
+        // (when `Some`) is a valid UTF-8 code-point boundary of `s` (cache invariant).
         unsafe {
             if self.index.is_null() {
                 self.rebuild(8);
             }
-            let (bytes, char_len) = resolve_str_slice(s, start, stop);
+            let resolved =
+                resolve_str_slice_from(s, start, stop, || self.cache.slice_hint(base_word));
+            let bytes = &str_bytes(s)[resolved.byte_lo..resolved.byte_hi];
             let h = hash_bytes(bytes).max(1);
+            let slice = SliceProbe {
+                base_word,
+                start,
+                stop,
+                resolved,
+            };
             match self.probe_bytes(bytes, h) {
                 Probe::Hit { pos, entry } => {
-                    self.cache
-                        .remember_slice(base_word, start, stop, h, pos, entry as i64);
+                    self.cache.remember_slice(slice, h, pos, entry as i64);
                     self.value_of(entry)
                 }
                 Probe::Miss { pos } => {
-                    let key_str = materialize_str_slice(s, bytes, char_len);
+                    let key_str = materialize_str_slice(s, bytes, resolved.char_len);
                     let (val_slot, final_pos, entry) =
                         self.insert_at(key_str as usize as u64, h, pos);
-                    self.cache
-                        .remember_slice(base_word, start, stop, h, final_pos, entry as i64);
+                    self.cache.remember_slice(slice, h, final_pos, entry as i64);
                     val_slot
                 }
             }
@@ -239,6 +321,7 @@ impl TyDict {
     /// # Safety
     ///
     /// `self.fast` must be `FAST_STR` and `s` must be a well-formed `str`.
+    #[inline(always)]
     unsafe fn remove_str_slice(&mut self, s: *const u8, start: i64, stop: i64) -> Option<usize> {
         if self.len == 0 {
             return None;
@@ -250,9 +333,11 @@ impl TyDict {
         } else {
             // SAFETY: caller guarantees `s` is a well-formed `str` and
             // `self.fast` is `FAST_STR`; `len > 0` implies `self.index` is
-            // non-null.
+            // non-null; the lazy hint (when `Some`) is a valid UTF-8 boundary of `s`.
             let probe = unsafe {
-                let (bytes, _) = resolve_str_slice(s, start, stop);
+                let resolved =
+                    resolve_str_slice_from(s, start, stop, || self.cache.slice_hint(base_word));
+                let bytes = &str_bytes(s)[resolved.byte_lo..resolved.byte_hi];
                 let h = hash_bytes(bytes).max(1);
                 self.probe_bytes(bytes, h)
             };

@@ -5,7 +5,7 @@
 # milestone: M4
 # expect: 42 42 99 1
 # expect: 10 20 20 2
-# expect: True False 3 4 5 5
+# expect: True False 3 4 5 False 1
 # expect: 77
 # expect: order:base,start,stop,def->9
 # expect: set:True False True False 1
@@ -49,7 +49,8 @@ fn main() {
     let popped = d3.pop(text[-2:], -1)
     let has_ef_after = text[-2:] in d3
     let popped_strict = d3.pop(text[0:1])
-    print(has_ef, has_ef_after, popped, d3[""], popped_strict, 5)
+    let has_a_after = "a" in d3
+    print(has_ef, has_ef_after, popped, d3[""], popped_strict, has_a_after, len(d3))
 
     # 4. Snapshot semantics: reassigning base `text` and bounds after `let k = ...`.
     let mut lo = 1

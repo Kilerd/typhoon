@@ -117,6 +117,54 @@ fn cached_slice_miss_invalidated_by_owned_insert_before_slice_insert() {
 }
 
 #[test]
+fn nonascii_slice_miss_insert_relookup_forward_and_backward() {
+    let d = ty_dict_new(KEY_STR as i64, 8, 8, 1);
+    let base = str_new("a台风🌀b台风🌀c".as_bytes());
+    let expected = [
+        "a台风",
+        "台风🌀",
+        "风🌀b",
+        "🌀b台",
+        "b台风",
+        "台风🌀",
+        "风🌀c",
+    ];
+
+    // SAFETY: `d` is a `str`-keyed `dict<str, int>` and all strings are valid.
+    unsafe {
+        // Forward sequential miss -> insert -> re-lookup (exercises cached byte
+        // range on miss-insert AND forward cursor continuation).
+        for (i, &want) in expected.iter().enumerate() {
+            let start = i as i64;
+            let stop = start + 3;
+            let prev = ty_dict_find_str_slice(d, base, start, stop);
+            let next_val = if prev.is_null() {
+                1
+            } else {
+                read_i64(prev) + 1
+            };
+            write_i64(ty_dict_insert_str_slice(d, base, start, stop), next_val);
+            let check = ty_dict_find(d, str_new(want.as_bytes()) as usize as i64);
+            assert!(!check.is_null(), "missing owned key {want:?}");
+            assert_eq!(read_i64(check), next_val);
+        }
+        assert_eq!((*d).len, 6);
+
+        // Empty slice resets cursor cleanly to (0, 0), then backward slices
+        // must still resolve accurately from byte 0.
+        assert!(ty_dict_find_str_slice(d, base, 5, 2).is_null());
+        for (i, &want) in expected.iter().enumerate().rev() {
+            let start = i as i64;
+            let stop = start + 3;
+            let found = ty_dict_find_str_slice(d, base, start, stop);
+            assert!(!found.is_null(), "missing slice key {want:?}");
+            let expected_count = if want == "台风🌀" { 2 } else { 1 };
+            assert_eq!(read_i64(found), expected_count);
+        }
+    }
+}
+
+#[test]
 fn slice_insert_grows_table_across_many_keys() {
     let d = ty_dict_new(KEY_STR as i64, 8, 8, 1);
     let mut seq = String::new();

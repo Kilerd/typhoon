@@ -447,13 +447,16 @@ pub(crate) const ENTRY_HASH: usize = 8;
 ///   address. The entry array is scanned whenever a key holds a pointer, so
 ///   the table keeps those objects alive.
 /// * **Cache.** `cache.kind` is `CACHE_NONE`, `CACHE_WORD` (`fast !=
-///   FAST_GENERIC`; tuple words alias a reused buffer), or `CACHE_SLICE`
-///   (`FAST_STR`, matched by base `str` pointer and raw `(start, stop)`).
-///   When non-empty, `cache.entry >= 0` is a live entry at slot `cache.pos`
-///   and `-1` marks the empty slot ending `cache.hash`'s probe. `insert_at`
-///   overwrites it; `delete_at`/`rebuild` call `cache.clear()` (zeroing
-///   `cache.word`). While live, `cache.word` sits in the traced header so GC
-///   keeps a cached key or slice base `str` reachable and un-reused.
+///   FAST_GENERIC`; tuple words alias a reused buffer), `CACHE_SLICE_ASCII`,
+///   or `CACHE_SLICE_UTF8` (`FAST_STR`, matched by base `str` pointer and raw
+///   `(start, stop)`). When non-empty, `cache.entry >= 0` is a live entry at
+///   slot `cache.pos` and `-1` marks the empty slot ending `cache.hash`'s
+///   probe; `CACHE_SLICE_UTF8` also caches `[slice_byte_lo..slice_byte_hi]`,
+///   `slice_chars`, and `slice_clamped_start` (byte offset `slice_byte_lo` in
+///   `cache.word`) so miss-to-insert never re-scans and forward slices resume
+///   from `slice_byte_lo`. `insert_at` overwrites it; `delete_at`/`rebuild`
+///   call `cache.clear()` (zeroing `cache.word`). While live, `cache.word`
+///   sits in the traced header so GC keeps a cached key or base `str` alive.
 #[repr(C)]
 pub struct TyDict {
     /// The number of live entries: `len(d)`. The compiler reads it inline.
@@ -464,10 +467,12 @@ pub struct TyDict {
     entry_cap: i64,
     /// Index slots minus one; the slot count is a power of two.
     pub(crate) mask: u64,
+    /// The entry array, null until the first insertion.
+    entries: *mut u8,
+    /// The index, null until the first insertion.
+    pub(crate) index: *mut u64,
     /// The key descriptor.
     desc: u64,
-    /// Last-probe lookup cache (key word or borrowed `str` slice).
-    pub(crate) cache: LookupCache,
     /// One of the `FAST_*` key classes.
     pub(crate) fast: u32,
     /// Size of a key, padded like a list element.
@@ -482,10 +487,8 @@ pub struct TyDict {
     entry_size: u32,
     /// Bit 0: the entry array holds no pointers. Bit 1: values hold none.
     flags: u32,
-    /// The entry array, null until the first insertion.
-    entries: *mut u8,
-    /// The index, null until the first insertion.
-    pub(crate) index: *mut u64,
+    /// Last-probe lookup cache (key word or borrowed `str` slice).
+    pub(crate) cache: LookupCache,
 }
 
 /// Byte offset of a table's `len` field, which the compiler reads inline.
