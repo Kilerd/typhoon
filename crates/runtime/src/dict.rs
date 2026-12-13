@@ -282,14 +282,14 @@ fn r4(p: &[u8], at: usize) -> u64 {
     u64::from(unsafe { std::ptr::read_unaligned(p.as_ptr().add(at) as *const u32) }.to_le())
 }
 
-/// Hashes a byte string, wyhash-style: two multiplies for anything up to 16
-/// bytes, one more per further 16 bytes.
+/// Hashes a byte string, wyhash-style (two multiplies up to 16 bytes, one per further 16).
 ///
 /// ```
 /// # use typhoon_runtime::dict::hash_bytes;
 /// assert_eq!(hash_bytes(b"GGTATT"), hash_bytes(b"GGTATT"));
 /// assert_ne!(hash_bytes(b"GGTATT"), hash_bytes(b"GGTATA"));
 /// ```
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 pub fn hash_bytes(p: &[u8]) -> u64 {
     let len = p.len();
     let mut seed = P0;
@@ -713,24 +713,23 @@ impl TyDict {
         }
     }
 
-    /// Appends a new entry for `word` without updating the cache, returning
-    /// `(value_slot, final_pos, entry_idx)`.
+    /// Appends an entry for `word` without updating `self.cache`.
     ///
     /// # Safety
     ///
-    /// `word` is a key word as for [`TyDict::store_key`], `h` its nonzero hash,
-    /// and `pos` the empty slot ending `h`'s probe (re-found on growth).
+    /// `word` matches [`TyDict::store_key`], `h` is its nonzero hash, and `pos`
+    /// is its probe's empty slot. Callers must refresh or clear `self.cache`
+    /// before any later lookup/insert so a stale miss cannot overwrite a slot.
     #[inline(always)]
     pub(crate) unsafe fn insert_entry(
         &mut self,
         word: u64,
         h: u64,
-        pos: usize,
+        mut pos: usize,
     ) -> (*mut u8, usize, usize) {
         // SAFETY: after growth `used < entry_cap` and `index` is non-null; `pos`
         // is an empty slot of the current index.
         unsafe {
-            let mut pos = pos;
             if self.used >= self.entry_cap {
                 self.grow();
                 pos = self.empty_slot(h);
