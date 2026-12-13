@@ -58,6 +58,24 @@ jobs:
         run: cargo build --workspace
 
       # Includes the golden test harness over tests/run, tests/fail and
-      # examples/ (DESIGN 7.1).
+      # examples/ (DESIGN 7.1). Also enforces RFC-0010 §4.15 #9: zero ignored
+      # golden tests.
       - name: Test
-        run: cargo test --workspace
+        shell: bash
+        run: |
+          set -o pipefail
+          log_file="$(mktemp)"
+          trap 'rm -f "$log_file"' EXIT
+          cargo test --workspace 2>&1 | tee "$log_file"
+          python3 -c '
+          import re, sys
+          raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+          clean = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+          m = re.search(r"Running tests/golden\.rs.*?\ntest result: ok\. \d+ passed; 0 failed; (\d+) ignored;", clean, re.S)
+          if not m:
+              sys.exit("golden test summary not found in cargo test output")
+          ignored = int(m.group(1))
+          if ignored != 0:
+              sys.exit(f"expected 0 ignored golden tests, found {ignored}")
+          print("Golden summary verified: 0 ignored.")
+          ' "$log_file"

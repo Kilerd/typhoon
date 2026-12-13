@@ -163,6 +163,13 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
         Stmt::Panic(message) => {
             let _ = writeln!(out, "{pad}panic({})", dump_expr(program, func, message));
         }
+        Stmt::ProcessExit(code) => {
+            let _ = writeln!(
+                out,
+                "{pad}std.process.exit({})",
+                dump_expr(program, func, code)
+            );
+        }
         Stmt::Break => {
             let _ = writeln!(out, "{pad}break");
         }
@@ -238,7 +245,10 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             };
             format!("{name}({}, {})", e(lhs), e(rhs))
         }
-        ExprKind::Print(args) => format!("print({})", list(args)),
+        ExprKind::Print { args, stderr } => {
+            let name = if *stderr { "eprint" } else { "print" };
+            format!("{name}({})", list(args))
+        }
         ExprKind::FString(parts) => dump_fstring(program, func, parts),
         ExprKind::StrLen(v) | ExprKind::ListLen(v) => format!("len({})", e(v)),
         ExprKind::StrMethod { op, recv, args } => {

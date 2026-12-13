@@ -81,7 +81,7 @@ use output::check_output;
 use libtest_mimic::{Arguments, Failed, Trial};
 use typhoon_driver::{
     BuildOptions, DriverError, check_path, compile_path, compile_path_to_ir, compile_path_to_wasm,
-    compile_source, compile_to_ir, run_binary,
+    compile_source, compile_to_ir, run_binary_with_env,
 };
 
 use common::wasm::{WasmInput, is_available as wasm_is_available, run_wasm_with_io};
@@ -115,18 +115,19 @@ struct Case {
 }
 
 impl Case {
-    /// Where the program runs (RFC-0006 §4.12 #2): a directory case in its
-    /// own directory, whose other files are its fixtures, and a single-file
-    /// case in an empty directory under `scratch`.
+    /// Where the program runs (RFC-0010 §4.15 #3): always a fresh temporary
+    /// directory under `scratch`. For a directory case, holds a copy of every
+    /// file in the case's directory (`.ty` sources included); for a single-file
+    /// case, empty. Build outputs are never placed inside it.
     fn working_dir(&self, scratch: &Scratch) -> std::io::Result<PathBuf> {
-        match self.path.parent() {
-            Some(dir) if self.dir => Ok(dir.to_path_buf()),
-            _ => {
-                let empty = scratch.join("cwd");
-                std::fs::create_dir_all(&empty)?;
-                Ok(empty)
-            }
+        let cwd = scratch.join("cwd");
+        std::fs::create_dir_all(&cwd)?;
+        if self.dir
+            && let Some(src_dir) = self.path.parent()
+        {
+            copy_dir_contents(src_dir, &cwd)?;
         }
+        Ok(cwd)
     }
 
     /// The program's standard input: the `# stdin-file:` fixture, or the
@@ -226,8 +227,10 @@ fn run_case(case: &Case) -> Result<(), Failed> {
         .into_owned();
 
     let scratch = Scratch::new("golden");
+    let bin_dir = scratch.join("bin");
+    std::fs::create_dir_all(&bin_dir)?;
     let opts = BuildOptions {
-        output: Some(scratch.join(case.path.file_stem().unwrap().to_string_lossy().as_ref())),
+        output: Some(bin_dir.join(case.path.file_stem().unwrap().to_string_lossy().as_ref())),
         ..BuildOptions::default()
     };
     let built = if case.dir {
@@ -240,7 +243,14 @@ fn run_case(case: &Case) -> Result<(), Failed> {
 
     let cwd = case.working_dir(&scratch)?;
     let stdin = case.stdin()?;
-    let output = run_binary(artifact.binary(), &case.directives.args, &stdin, Some(&cwd))?;
+    let output = run_binary_with_env(
+        artifact.binary(),
+        &case.directives.args,
+        &stdin,
+        Some(&cwd),
+        true,
+        &case.directives.env,
+    )?;
     check_output(
         &case.name,
         &case.directives,
@@ -273,6 +283,13 @@ fn run_wasm_case(case: &Case) -> Result<(), Failed> {
         stdin: case.stdin()?,
         root_dir: Some(case.working_dir(&scratch)?),
         memory_limit: None,
+        env: case
+            .directives
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
+            .collect(),
+        ..WasmInput::default()
     };
 
     let compiled = if case.dir {
@@ -491,7 +508,61 @@ fn main() {
     }
 }
 
+/// Recursively copies regular files and directories from `src` into `dst`
+/// (RFC-0010 §4.15 #3).
+fn copy_dir_contents(src: &Path, dst: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let meta = std::fs::symlink_metadata(&src_path)?;
+        if meta.is_dir() {
+            std::fs::create_dir_all(&dst_path)?;
+            copy_dir_contents(&src_path, &dst_path)?;
+        } else if meta.is_file() {
+            std::fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ensures the process's soft `RLIMIT_FSIZE` is unlimited before running any
+/// golden case (RFC-0010 §4.14 #8).
+#[cfg(unix)]
+fn ensure_unlimited_fsize() {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `lim` is a valid writable `rlimit` struct.
+    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut lim) } != 0 {
+        panic!(
+            "cannot read RLIMIT_FSIZE: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    if lim.rlim_cur != libc::RLIM_INFINITY {
+        lim.rlim_cur = lim.rlim_max;
+        // SAFETY: `lim` is an initialized `rlimit` raising soft limit to hard limit.
+        if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &lim) } != 0 {
+            panic!(
+                "cannot raise RLIMIT_FSIZE to unlimited: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        if lim.rlim_cur != libc::RLIM_INFINITY {
+            panic!(
+                "RLIMIT_FSIZE hard limit is finite ({}); golden tests require unlimited RLIMIT_FSIZE",
+                lim.rlim_cur
+            );
+        }
+    }
+}
+
 fn main() {
+    #[cfg(unix)]
+    ensure_unlimited_fsize();
+
     let args = Arguments::from_args();
     let current = current_milestone();
 

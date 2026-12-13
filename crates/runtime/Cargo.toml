@@ -9,3 +9,6 @@ crate-type = ["staticlib"]
 
 [dependencies]
 libm.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"

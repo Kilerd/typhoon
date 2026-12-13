@@ -1,0 +1,12 @@
+# An imported constant named `eprint` shadows the builtin (RFC-0010 4.12 #2,
+# 4.20 #1).
+# milestone: M4
+# error: cannot call a value of type `int`
+# error: `eprint` is a constant
+# errors: 1
+
+import defs.eprint
+
+fn main() {
+    eprint(2)
+}

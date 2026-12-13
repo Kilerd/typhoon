@@ -579,6 +579,7 @@ impl<'p> Emitter<'p> {
                 self.emit_return(ty, Some(&value));
             }
             hir::Stmt::Panic(message) => self.emit_panic_stmt(func, message),
+            hir::Stmt::ProcessExit(code) => self.emit_process_exit_stmt(func, code),
             hir::Stmt::If { cond, then, else_ } => self.emit_if(func, cond, then, else_.as_ref()),
             hir::Stmt::While { cond, body } => self.emit_while(func, cond, body),
             hir::Stmt::ForRange {

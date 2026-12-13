@@ -287,6 +287,9 @@ pub enum Stmt {
     /// `panic(msg)`: flushes stdout, writes `panic: <msg>` to stderr and
     /// exits with code 101; never falls through (RFC-0004 §4.6 #2).
     Panic(Expr),
+    /// `std.process.exit(code)`: flushes stdout and exits with `code` in
+    /// `0..=255`, panicking otherwise; never falls through (RFC-0010 §4.3).
+    ProcessExit(Expr),
     /// `break`.
     Break,
     /// `continue`.
@@ -566,8 +569,15 @@ pub enum ExprKind {
         /// Right operand.
         rhs: Box<Expr>,
     },
-    /// `print(...)`: the arguments separated by single spaces, then a newline.
-    Print(Vec<Expr>),
+    /// `print(...)` / `eprint(...)`: the arguments separated by single spaces,
+    /// then a newline, directed to stdout (`stderr == false`) or stderr
+    /// (`stderr == true`, RFC-0010 §4.2 #2).
+    Print {
+        /// The formatted arguments.
+        args: Vec<Expr>,
+        /// Whether output goes to standard error (`eprint`).
+        stderr: bool,
+    },
     /// An f-string.
     FString(Vec<FStringPart>),
 

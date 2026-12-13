@@ -799,6 +799,7 @@ impl<'p> Emitter<'p> {
             hir::Stmt::DictSet { dict, key, value } => self.emit_dict_set(func, dict, key, value),
             hir::Stmt::Group(block) => self.block(func, block),
             hir::Stmt::Panic(message) => self.emit_panic_stmt(func, message),
+            hir::Stmt::ProcessExit(code) => self.emit_process_exit_stmt(func, code),
             hir::Stmt::Break => {
                 let target = self.loops.last().expect("`break` inside a loop").0;
                 self.br(target);

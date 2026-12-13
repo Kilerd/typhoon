@@ -13,17 +13,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::io::{BufWriter, Stdout};
+use std::io::BufWriter;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::blocking::Blocking;
+use crate::blocking::{StandardFdWriter, write_standard_fd};
 
 use crate::str_new;
 
 /// The buffered sink `print` writes to: the process's stdout natively, and a
 /// buffer drained through `host_write` on wasm.
 #[cfg(not(target_arch = "wasm32"))]
-type OutSink = BufWriter<Blocking<Stdout>>;
+type OutSink = BufWriter<StandardFdWriter>;
 #[cfg(target_arch = "wasm32")]
 type OutSink = HostOut;
 
@@ -96,6 +96,15 @@ impl Output {
         let pending = &self.sink.buf;
         !pending.is_empty()
     }
+
+    /// Writes `data` directly to the stdout sink, bypassing any open capture
+    /// buffer (used by `io.write`, RFC-0010 §4.2 #3).
+    fn write_stdout_raw(&mut self, data: &[u8]) {
+        let _ = self.sink.write_all(data);
+        #[cfg(target_arch = "wasm32")]
+        let _ = self.sink.flush();
+        PENDING.store(self.has_pending(), Ordering::Relaxed);
+    }
 }
 
 impl Write for Output {
@@ -131,7 +140,7 @@ static PENDING: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_arch = "wasm32"))]
 fn new_out() -> Mutex<Output> {
     Mutex::new(Output {
-        sink: BufWriter::with_capacity(64 * 1024, Blocking::new(1, io::stdout())),
+        sink: BufWriter::with_capacity(64 * 1024, StandardFdWriter::new(1)),
         captures: Vec::new(),
     })
 }
@@ -199,9 +208,85 @@ pub extern "C" fn ty_repr_suspend() {
     out().captures.push(None);
 }
 
+/// Writes `data` unbuffered to standard error in one request under the
+/// standard-stream write policy (RFC-0010 §4.2 #1, #9).
+pub(crate) fn write_stderr_raw(data: &[u8]) {
+    if data.is_empty() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    write_standard_fd(2, data);
+    #[cfg(target_arch = "wasm32")]
+    // SAFETY: `data` points to `data.len()` readable bytes in wasm memory.
+    unsafe {
+        crate::host_write(2, data.as_ptr(), data.len());
+    }
+}
+
+/// Starts assembling an `eprint` line (RFC-0010 §4.2 #2, §4.12 #3–#4).
+#[unsafe(no_mangle)]
+pub extern "C" fn ty_eprint_begin() {
+    out().captures.push(Some(Vec::new()));
+}
+
+/// Appends the trailing newline to the `eprint` line buffer, flushes pending
+/// standard output, and writes the complete line to standard error in one
+/// request (RFC-0010 §4.2 #1–#2, #4).
+#[unsafe(no_mangle)]
+pub extern "C" fn ty_eprint_end() {
+    let mut line = out().captures.pop().flatten().unwrap_or_default();
+    line.push(b'\n');
+    ty_rt_flush_stdout();
+    write_stderr_raw(&line);
+}
+
+/// `std.io.write(data: bytes | str)`: writes `n` raw bytes to buffered
+/// standard output without a newline (RFC-0010 §4.2 #3).
+///
+/// # Safety
+///
+/// `data` must point to `n` readable bytes when `n > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ty_io_write(data: *const u8, n: i64) {
+    let Ok(len) = usize::try_from(n) else {
+        return;
+    };
+    if len == 0 {
+        return;
+    }
+    // SAFETY: Caller guarantees `data` points to `len` readable bytes.
+    let slice = unsafe { crate::bytes(data, len) };
+    out().write_stdout_raw(slice);
+}
+
+/// `std.io.write_err(data: bytes | str)`: flushes pending standard output and
+/// writes `n` raw bytes to unbuffered standard error in one request
+/// (RFC-0010 §4.2 #3–#4).
+///
+/// # Safety
+///
+/// `data` must point to `n` readable bytes when `n > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ty_io_write_err(data: *const u8, n: i64) {
+    let Ok(len) = usize::try_from(n) else {
+        return;
+    };
+    if len == 0 {
+        return;
+    }
+    // SAFETY: Caller guarantees `data` points to `len` readable bytes.
+    let slice = unsafe { crate::bytes(data, len) };
+    ty_rt_flush_stdout();
+    write_stderr_raw(slice);
+}
+
 /// Ends the innermost [`ty_repr_suspend`]: printing goes back to the capture
 /// that was open, if any.
 #[unsafe(no_mangle)]
 pub extern "C" fn ty_repr_resume() {
     out().captures.pop();
 }
+
+#[cfg(test)]
+#[path = "stdout_tests.rs"]
+mod tests;

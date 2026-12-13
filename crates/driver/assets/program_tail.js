@@ -4,7 +4,10 @@
  * @param {object} [options]
  * @param {(text: string) => void} [options.stdout]
  * @param {(text: string) => void} [options.stderr]
+ * @param {(bytes: Uint8Array) => void} [options.stdoutBytes]
+ * @param {(bytes: Uint8Array) => void} [options.stderrBytes]
  * @param {string[]} [options.args]
+ * @param {Record<string, string>} [options.env]
  * @param {Uint8Array|string|((buffer: Uint8Array) => number)} [options.stdin]
  * @param {(path: string) => Uint8Array} [options.readFile]
  */
@@ -12,9 +15,8 @@ export async function run(options = {}) {
   const isNode =
     typeof process !== "undefined" && process.versions && process.versions.node;
   const nodeFs = isNode ? await import("node:fs") : null;
-  const stdout = options.stdout ?? ((text) => writeStandard(nodeFs, 1, text));
-  const stderr = options.stderr ?? ((text) => writeStandard(nodeFs, 2, text));
   const args = options.args ?? (isNode ? process.argv.slice(2) : []);
+  const env = options.env !== undefined ? options.env : isNode ? process.env : {};
   const stdin =
     options.stdin !== undefined
       ? options.stdin
@@ -27,6 +29,31 @@ export async function run(options = {}) {
       : nodeFs
         ? (path) => nodeFs.readFileSync(path)
         : undefined;
+  const runOptions = {
+    args,
+    env,
+    stdin,
+    readFile,
+  };
+  if (options.stdoutBytes !== undefined) {
+    runOptions.stdoutBytes = options.stdoutBytes;
+  } else if (options.stdout !== undefined) {
+    runOptions.stdout = options.stdout;
+  } else if (nodeFs) {
+    runOptions.stdoutBytes = (bytes) => writeStandardBytes(nodeFs, 1, bytes);
+  } else {
+    runOptions.stdout = (text) => console.log(text.replace(/\n$/, ""));
+  }
+  if (options.stderrBytes !== undefined) {
+    runOptions.stderrBytes = options.stderrBytes;
+  } else if (options.stderr !== undefined) {
+    runOptions.stderr = options.stderr;
+  } else if (nodeFs) {
+    runOptions.stderrBytes = (bytes) => writeStandardBytes(nodeFs, 2, bytes);
+  } else {
+    runOptions.stderr = (text) => console.error(text.replace(/\n$/, ""));
+  }
+
   const [runtime, program] = await Promise.all([
     loadWasm(runtimeUrl),
     loadWasm(programUrl),
@@ -34,11 +61,7 @@ export async function run(options = {}) {
   const result = await runTyphoon({
     runtime,
     program,
-    stdout,
-    stderr,
-    args,
-    stdin,
-    readFile,
+    ...runOptions,
   });
   return result.exitCode;
 }
@@ -74,23 +97,32 @@ function readStdinSync(readSync, buf) {
   }
 }
 
-function writeStandard(nodeFs, fd, text) {
-  if (nodeFs) {
-    const bytes = Buffer.from(text, "utf8");
-    let offset = 0;
-    while (offset < bytes.length) {
-      try {
-        offset += nodeFs.writeSync(fd, bytes, offset, bytes.length - offset);
-      } catch (err) {
-        if (err && (err.code === "EAGAIN" || err.code === "EINTR")) {
-          pauseForRetry();
-          continue;
-        }
+// Writes raw bytes to descriptor 1 or 2 under the policy of RFC-0010 §4.2 #9
+// and §4.13 #6: loops on short writes, retries immediately on EINTR, waits on
+// EAGAIN with Atomics.wait, rethrows EPIPE so the loader exits with 141, and
+// discards the rest of the request on any other error or a 0-byte write.
+function writeStandardBytes(nodeFs, fd, bytes) {
+  let offset = 0;
+  while (offset < bytes.length) {
+    try {
+      const written = nodeFs.writeSync(fd, bytes, offset, bytes.length - offset);
+      if (written <= 0) {
+        return;
+      }
+      offset += written;
+    } catch (err) {
+      if (err && err.code === "EINTR") {
+        continue;
+      }
+      if (err && err.code === "EAGAIN") {
+        pauseForRetry();
+        continue;
+      }
+      if (err && err.code === "EPIPE") {
         throw err;
       }
+      return;
     }
-  } else {
-    (fd === 2 ? console.error : console.log)(text.replace(/\n$/, ""));
   }
 }
 

@@ -1,0 +1,8 @@
+# An unknown item in `std.process` is reported (RFC-0010 4.3).
+# milestone: M4
+# error: module `std.process` has no item `spawn`
+# errors: 1
+
+import std.process.spawn
+
+fn main() {}

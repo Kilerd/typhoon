@@ -1,0 +1,11 @@
+# A generic user function named `eprint` shadows the built-in (RFC-0010 4.16 #1).
+# milestone: M4
+# expect: generic: hi
+
+fn eprint<T: Repr>(x: T) {
+    print("generic:", x)
+}
+
+fn main() {
+    eprint("hi")
+}

@@ -1,0 +1,17 @@
+# io.read_stdin_bytes reads raw non-UTF-8 bytes from `# stdin-file:` without
+# UTF-8 validation (RFC-0010 4.10 #1, 4.20 #1).
+# milestone: M4
+# stdin-file: input.bin
+# expect: 8
+# expect: 0 255 254 13 10 104 105 10
+# expect: b""
+
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let data = io.read_stdin_bytes()?
+    print(len(data))
+    print(data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7])
+    print(io.read_stdin_bytes()?)
+    return Ok(None)
+}

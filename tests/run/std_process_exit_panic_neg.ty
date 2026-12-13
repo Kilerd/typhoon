@@ -1,0 +1,10 @@
+# process.exit(-1) panics with status 101 (RFC-0010 4.3 #3).
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: exit code must be in range(0, 256)
+
+import std.process
+
+fn main() {
+    process.exit(-1)
+}

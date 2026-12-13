@@ -1,0 +1,17 @@
+# io.read_stdin_bytes reads all remaining bytes and returns b"" on a second call
+# at EOF (RFC-0010 4.10).
+# milestone: M4
+# stdin: hello
+# stdin: world
+# expect: b"hello\nworld\n"
+# expect: b""
+
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let first = io.read_stdin_bytes()?
+    let second = io.read_stdin_bytes()?
+    print(first)
+    print(second)
+    return Ok(None)
+}

@@ -1,0 +1,13 @@
+# An unknown `std.*` module lists all available standard modules (RFC-0010 4.1).
+# milestone: M4
+# error: cannot find module `std.os`
+# error: std.env
+# error: std.fs
+# error: std.io
+# error: std.process
+# error: std.time
+# errors: 1
+
+import std.os
+
+fn main() {}

@@ -178,7 +178,7 @@ impl Checker<'_> {
             | BytesMethod::Find
             | BytesMethod::StartsWith
             | BytesMethod::EndsWith => {
-                let Some(arg) = self.check_bytes_or_str_arg(method, args, span) else {
+                let Some(arg) = self.check_bytes_or_str_arg("bytes", method, args, span) else {
                     return self.error_expr(span);
                 };
                 vec![arg]
@@ -209,10 +209,11 @@ impl Checker<'_> {
         }
     }
 
-    /// Checks the single `bytes | str` positional parameter of `extend`,
-    /// `find`, `startswith`, and `endswith` (RFC-0009 §4.4 #1).
-    fn check_bytes_or_str_arg(
+    /// Checks a single `bytes | str` positional parameter (RFC-0009 §4.4 #1,
+    /// RFC-0010 §4.1 #2).
+    pub(crate) fn check_bytes_or_str_arg(
         &mut self,
+        receiver: &str,
         method: &str,
         args: &[ast::Arg],
         span: Span,
@@ -222,8 +223,10 @@ impl Checker<'_> {
                 self.check_expr(&arg.value);
             }
             self.error(
-                Diagnostic::error(format!("`bytes.{method}` does not take keyword arguments"))
-                    .with_label(kw.span, "unexpected keyword argument"),
+                Diagnostic::error(format!(
+                    "`{receiver}.{method}` does not take keyword arguments"
+                ))
+                .with_label(kw.span, "unexpected keyword argument"),
             );
             return None;
         }
@@ -233,7 +236,7 @@ impl Checker<'_> {
             }
             self.error(
                 Diagnostic::error(format!(
-                    "`bytes.{method}` takes 1 argument but {} {} supplied",
+                    "`{receiver}.{method}` takes 1 argument but {} {} supplied",
                     args.len(),
                     if args.len() == 1 { "was" } else { "were" }
                 ))

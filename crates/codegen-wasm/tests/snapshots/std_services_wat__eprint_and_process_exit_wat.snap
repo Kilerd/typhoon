@@ -1,0 +1,84 @@
+---
+source: crates/codegen-wasm/tests/std_services_wat.rs
+expression: wat
+---
+(module $typhoon
+  (type (;0;) (func (param i64) (result i64)))
+  (type (;1;) (func (param i64)))
+  (type (;2;) (func))
+  (type (;3;) (func (param i32 i32)))
+  (type (;4;) (func (param i32) (result i32)))
+  (type (;5;) (func (param i32)))
+  (import "env" "memory" (memory (;0;) 0))
+  (import "env" "ty_rt_init" (func $ty_rt_init (;0;) (type 2)))
+  (import "env" "ty_rt_exit" (func $ty_rt_exit (;1;) (type 5)))
+  (import "env" "ty_alloc_atomic" (func $ty_alloc_atomic (;2;) (type 4)))
+  (import "env" "ty_print_int" (func $ty_print_int (;3;) (type 1)))
+  (import "env" "ty_print_str" (func $ty_print_str (;4;) (type 3)))
+  (import "env" "ty_print_sep" (func $ty_print_sep (;5;) (type 2)))
+  (import "env" "ty_print_end" (func $ty_print_end (;6;) (type 2)))
+  (import "env" "ty_eprint_begin" (func $ty_eprint_begin (;7;) (type 2)))
+  (import "env" "ty_eprint_end" (func $ty_eprint_end (;8;) (type 2)))
+  (import "env" "ty_process_exit" (func $ty_process_exit (;9;) (type 1)))
+  (global (;0;) (mut i32) i32.const 0)
+  (export "_start" (func $_start))
+  (func $ty_user_make (;10;) (type 0) (param i64) (result i64)
+    (local i64)
+    local.get 0
+    local.set 1
+    local.get 1
+    call $ty_print_int
+    call $ty_print_end
+    local.get 0
+    i64.const 1
+    i64.add
+    return
+    unreachable
+  )
+  (func $ty_user_main (;11;) (type 2)
+    (local i32 i64)
+    global.get 0
+    local.set 0
+    i64.const 41
+    call $ty_user_make
+    local.set 1
+    call $ty_eprint_begin
+    local.get 0
+    i32.const 16
+    i32.add
+    local.get 0
+    i64.load
+    i32.wrap_i64
+    call $ty_print_str
+    call $ty_print_sep
+    local.get 1
+    call $ty_print_int
+    call $ty_eprint_end
+    i64.const 3
+    call $ty_process_exit
+    unreachable
+  )
+  (func $_start (;12;) (type 2)
+    call $ty_rt_init
+    i32.const 20
+    call $ty_alloc_atomic
+    global.set 0
+    global.get 0
+    i64.const 4
+    i64.store
+    global.get 0
+    i64.const 4
+    i64.store offset=8
+    global.get 0
+    i32.const 16
+    i32.add
+    i32.const 0
+    i32.const 4
+    memory.init 0
+    call $ty_user_main
+    i32.const 0
+    call $ty_rt_exit
+    unreachable
+  )
+  (data (;0;) "val:")
+)

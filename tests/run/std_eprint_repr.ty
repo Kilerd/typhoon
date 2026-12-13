@@ -1,0 +1,27 @@
+# A struct's __repr__ runs with the eprint buffer suspended: print inside
+# __repr__ goes to stdout and eprint inside __repr__ writes its own line first
+# (RFC-0010 4.2 #2, 4.20 #1).
+# milestone: M4
+# expect: repr-out-1
+# expect: repr-out-2
+# stderr-exact: repr-err-1
+# stderr-exact: Tag(1)
+# stderr-exact: repr-err-2
+# stderr-exact: [Tag(2)]
+
+struct Tag {
+    n: int
+}
+
+impl Repr for Tag {
+    fn __repr__(self) -> str {
+        print(f"repr-out-{self.n}")
+        eprint(f"repr-err-{self.n}")
+        return f"Tag({self.n})"
+    }
+}
+
+fn main() {
+    eprint(Tag(n=1))
+    eprint([Tag(n=2)])
+}

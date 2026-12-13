@@ -499,3 +499,90 @@ fn main() {
 ",
     "1\nFalse\n3\nTrue\n5\n6\nFalse\n7\nFalse\n"
 );
+
+// -- standard streams and process.exit (RFC-0010 §4.20 #2) -------------------
+
+/// Runs `source` natively and returns `(status, stdout, stderr)`.
+fn run_native_raw(name: &str, source: &str) -> (i32, Vec<u8>, Vec<u8>) {
+    ensure_runtime_lib();
+    let scratch = Scratch::new("differential-raw");
+    let opts = BuildOptions {
+        output: Some(scratch.join(name)),
+        ..BuildOptions::default()
+    };
+    let artifact = compile_source(&format!("{name}.ty"), source, &opts)
+        .unwrap_or_else(|err| panic!("{name} did not compile natively:\n{err}"));
+    let output = run_binary(artifact.binary(), &[], b"", None)
+        .unwrap_or_else(|err| panic!("{name} did not run natively: {err}"));
+    (output.status, output.stdout, output.stderr)
+}
+
+/// Checks raw stdout, raw stderr, and exit status on both native and wasmtime.
+fn check_raw(
+    name: &str,
+    source: &str,
+    expect_stdout: &[u8],
+    expect_stderr: &[u8],
+    expect_exit: i32,
+) {
+    let (nat_status, nat_out, nat_err) = run_native_raw(name, source);
+    assert_eq!(nat_status, expect_exit, "{name}: native exit status");
+    assert_eq!(nat_out, expect_stdout, "{name}: native raw stdout");
+    assert_eq!(nat_err, expect_stderr, "{name}: native raw stderr");
+
+    if !is_available() {
+        return;
+    }
+    let wasm = compile_and_run(&format!("{name}.ty"), source)
+        .unwrap_or_else(|err| panic!("{name} did not run on wasm: {err}"));
+    assert_eq!(wasm.status, nat_status, "{name}: wasm exit status differs");
+    assert_eq!(wasm.stdout, nat_out, "{name}: wasm raw stdout differs");
+    assert_eq!(wasm.stderr, nat_err, "{name}: wasm raw stderr differs");
+}
+
+#[test]
+fn raw_bytes_interleaved_stdout_and_stderr_match_backends() {
+    let source = r#"
+import std.io
+
+fn main() {
+    io.write(b"\x00\xff\xfe")
+    print("after-raw")
+    io.write_err(b"\xc3\x28")
+    eprint("err-line")
+    io.write("tail-no-nl")
+    io.write_err(b"\x00\x01")
+}
+"#;
+    check_raw(
+        "raw_bytes_interleaved",
+        source,
+        b"\x00\xff\xfeafter-raw\ntail-no-nl",
+        b"\xc3(err-line\n\x00\x01",
+        0,
+    );
+}
+
+#[test]
+fn output_without_trailing_newline_flushes_on_return_and_exit() {
+    let on_return = r#"
+import std.io
+
+fn main() {
+    io.write("no-newline")
+}
+"#;
+    check_raw("no_nl_return", on_return, b"no-newline", b"", 0);
+
+    let on_exit = r#"
+import std.io
+import std.process
+
+fn main() {
+    io.write("before-exit")
+    io.write_err("err-before-exit")
+    process.exit(3)
+}
+"#;
+    check_raw("no_nl_exit", on_exit, b"before-exit", b"err-before-exit", 3);
+}

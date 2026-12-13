@@ -7,7 +7,7 @@
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use crate::check::Checker;
+use crate::check::{Checker, Flow};
 use crate::hir;
 use crate::types::{OpaqueKind, TypeId, TypeTable};
 
@@ -22,30 +22,61 @@ pub(crate) enum Targets {
     NativeOnly,
 }
 
-/// A built-in standard library function lowered via [`crate::hir::ExprKind::StdCall`].
+/// A built-in standard library function lowered via [`crate::hir::ExprKind::StdCall`]
+/// (or [`crate::hir::Stmt::ProcessExit`] for `std.process.exit`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StdFn {
     /// `std.env.args() -> list<str>`.
     EnvArgs,
+    /// `std.env.get(name: str) -> str | None` (RFC-0010 §4.6).
+    EnvGet,
     /// `std.io.read_stdin() -> Result<str, std.io.IoError>`.
     IoReadStdin,
+    /// `std.io.read_stdin_bytes() -> Result<bytes, std.io.IoError>` (RFC-0010 §4.10).
+    IoReadStdinBytes,
     /// `std.io.read_line() -> Result<str | None, std.io.IoError>`.
     IoReadLine,
+    /// `std.io.write(data: bytes | str)` (RFC-0010 §4.2 #3).
+    IoWrite,
+    /// `std.io.write_err(data: bytes | str)` (RFC-0010 §4.2 #3).
+    IoWriteErr,
+    /// `std.io.flush()` (RFC-0010 §4.2 #5).
+    IoFlush,
     /// `std.fs.read_text(path: str) -> Result<str, std.io.IoError>`.
     FsReadText,
     /// `std.fs.read_bytes(path: str) -> Result<bytes, std.io.IoError>` (RFC-0009 §4.9).
     FsReadBytes,
     /// `std.io.IoError.message(self) -> str`.
     IoErrorMessage,
+    /// `std.process.exit(code: int)` (diverging statement, RFC-0010 §4.3).
+    ProcessExit,
+    /// `std.time.time() -> float` (RFC-0010 §4.7 #2).
+    TimeTime,
+    /// `std.time.time_ns() -> int` (RFC-0010 §4.7 #1).
+    TimeTimeNs,
+    /// `std.time.monotonic() -> float` (RFC-0010 §4.7 #3).
+    TimeMonotonic,
+    /// `std.time.monotonic_ns() -> int` (RFC-0010 §4.7 #3).
+    TimeMonotonicNs,
 }
 
 impl StdFn {
     /// The module path that owns this function (or its receiver type).
     pub(crate) fn module(self) -> &'static str {
         match self {
-            StdFn::EnvArgs => "std.env",
-            StdFn::IoReadStdin | StdFn::IoReadLine | StdFn::IoErrorMessage => "std.io",
+            StdFn::EnvArgs | StdFn::EnvGet => "std.env",
+            StdFn::IoReadStdin
+            | StdFn::IoReadStdinBytes
+            | StdFn::IoReadLine
+            | StdFn::IoWrite
+            | StdFn::IoWriteErr
+            | StdFn::IoFlush
+            | StdFn::IoErrorMessage => "std.io",
             StdFn::FsReadText | StdFn::FsReadBytes => "std.fs",
+            StdFn::ProcessExit => "std.process",
+            StdFn::TimeTime | StdFn::TimeTimeNs | StdFn::TimeMonotonic | StdFn::TimeMonotonicNs => {
+                "std.time"
+            }
         }
     }
 
@@ -53,11 +84,21 @@ impl StdFn {
     pub(crate) fn name(self) -> &'static str {
         match self {
             StdFn::EnvArgs => "args",
+            StdFn::EnvGet => "get",
             StdFn::IoReadStdin => "read_stdin",
+            StdFn::IoReadStdinBytes => "read_stdin_bytes",
             StdFn::IoReadLine => "read_line",
+            StdFn::IoWrite => "write",
+            StdFn::IoWriteErr => "write_err",
+            StdFn::IoFlush => "flush",
             StdFn::FsReadText => "read_text",
             StdFn::FsReadBytes => "read_bytes",
             StdFn::IoErrorMessage => "message",
+            StdFn::ProcessExit => "exit",
+            StdFn::TimeTime => "time",
+            StdFn::TimeTimeNs => "time_ns",
+            StdFn::TimeMonotonic => "monotonic",
+            StdFn::TimeMonotonicNs => "monotonic_ns",
         }
     }
 
@@ -65,11 +106,21 @@ impl StdFn {
     pub(crate) fn qualified_name(self) -> &'static str {
         match self {
             StdFn::EnvArgs => "std.env.args",
+            StdFn::EnvGet => "std.env.get",
             StdFn::IoReadStdin => "std.io.read_stdin",
+            StdFn::IoReadStdinBytes => "std.io.read_stdin_bytes",
             StdFn::IoReadLine => "std.io.read_line",
+            StdFn::IoWrite => "std.io.write",
+            StdFn::IoWriteErr => "std.io.write_err",
+            StdFn::IoFlush => "std.io.flush",
             StdFn::FsReadText => "std.fs.read_text",
             StdFn::FsReadBytes => "std.fs.read_bytes",
             StdFn::IoErrorMessage => "std.io.IoError.message",
+            StdFn::ProcessExit => "std.process.exit",
+            StdFn::TimeTime => "std.time.time",
+            StdFn::TimeTimeNs => "std.time.time_ns",
+            StdFn::TimeMonotonic => "std.time.monotonic",
+            StdFn::TimeMonotonicNs => "std.time.monotonic_ns",
         }
     }
 
@@ -77,15 +128,22 @@ impl StdFn {
     pub(crate) fn signature(self, types: &mut TypeTable) -> (Vec<TypeId>, TypeId) {
         match self {
             StdFn::EnvArgs => (Vec::new(), types.list_of(TypeId::STR)),
+            StdFn::EnvGet => (vec![TypeId::STR], types.optional_of(TypeId::STR)),
             StdFn::IoReadStdin => {
                 let err = types.opaque_ty(OpaqueKind::IoError);
                 (Vec::new(), types.result_of(TypeId::STR, err))
+            }
+            StdFn::IoReadStdinBytes => {
+                let err = types.opaque_ty(OpaqueKind::IoError);
+                (Vec::new(), types.result_of(TypeId::BYTES, err))
             }
             StdFn::IoReadLine => {
                 let opt = types.optional_of(TypeId::STR);
                 let err = types.opaque_ty(OpaqueKind::IoError);
                 (Vec::new(), types.result_of(opt, err))
             }
+            StdFn::IoWrite | StdFn::IoWriteErr => (vec![TypeId::BYTES], TypeId::UNIT),
+            StdFn::IoFlush => (Vec::new(), TypeId::UNIT),
             StdFn::FsReadText => {
                 let err = types.opaque_ty(OpaqueKind::IoError);
                 (vec![TypeId::STR], types.result_of(TypeId::STR, err))
@@ -98,6 +156,9 @@ impl StdFn {
                 let err = types.opaque_ty(OpaqueKind::IoError);
                 (vec![err], TypeId::STR)
             }
+            StdFn::ProcessExit => (vec![TypeId::INT], TypeId::UNIT),
+            StdFn::TimeTime | StdFn::TimeMonotonic => (Vec::new(), TypeId::FLOAT),
+            StdFn::TimeTimeNs | StdFn::TimeMonotonicNs => (Vec::new(), TypeId::INT),
         }
     }
 }
@@ -125,7 +186,7 @@ pub(crate) struct StdItem {
 }
 
 /// Every built-in standard library module, in alphabetical order.
-pub(crate) const STD_MODULES: &[&str] = &["std.env", "std.fs", "std.io"];
+pub(crate) const STD_MODULES: &[&str] = &["std.env", "std.fs", "std.io", "std.process", "std.time"];
 
 /// Every item declared by the built-in standard library modules.
 pub(crate) const STD_ITEMS: &[StdItem] = &[
@@ -136,6 +197,12 @@ pub(crate) const STD_ITEMS: &[StdItem] = &[
         targets: Targets::Both,
     },
     StdItem {
+        module: "std.env",
+        name: "get",
+        kind: StdItemKind::Fn(StdFn::EnvGet),
+        targets: Targets::Both,
+    },
+    StdItem {
         module: "std.io",
         name: "read_stdin",
         kind: StdItemKind::Fn(StdFn::IoReadStdin),
@@ -143,8 +210,32 @@ pub(crate) const STD_ITEMS: &[StdItem] = &[
     },
     StdItem {
         module: "std.io",
+        name: "read_stdin_bytes",
+        kind: StdItemKind::Fn(StdFn::IoReadStdinBytes),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.io",
         name: "read_line",
         kind: StdItemKind::Fn(StdFn::IoReadLine),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.io",
+        name: "write",
+        kind: StdItemKind::Fn(StdFn::IoWrite),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.io",
+        name: "write_err",
+        kind: StdItemKind::Fn(StdFn::IoWriteErr),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.io",
+        name: "flush",
+        kind: StdItemKind::Fn(StdFn::IoFlush),
         targets: Targets::Both,
     },
     StdItem {
@@ -163,6 +254,36 @@ pub(crate) const STD_ITEMS: &[StdItem] = &[
         module: "std.fs",
         name: "read_bytes",
         kind: StdItemKind::Fn(StdFn::FsReadBytes),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.process",
+        name: "exit",
+        kind: StdItemKind::Fn(StdFn::ProcessExit),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.time",
+        name: "time",
+        kind: StdItemKind::Fn(StdFn::TimeTime),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.time",
+        name: "time_ns",
+        kind: StdItemKind::Fn(StdFn::TimeTimeNs),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.time",
+        name: "monotonic",
+        kind: StdItemKind::Fn(StdFn::TimeMonotonic),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.time",
+        name: "monotonic_ns",
+        kind: StdItemKind::Fn(StdFn::TimeMonotonicNs),
         targets: Targets::Both,
     },
 ];
@@ -230,8 +351,33 @@ impl Checker<'_> {
         }
     }
 
-    /// Checks a call to a built-in standard library function (RFC-0006 §4.7 #5–#6).
+    /// Checks a call to a built-in standard library function (RFC-0006 §4.7 #5–#6,
+    /// RFC-0010 §4.1 #2, §4.3 #1).
     fn check_std_call(&mut self, func: StdFn, args: &[ast::Arg], span: Span) -> hir::Expr {
+        if func == StdFn::ProcessExit {
+            for arg in args {
+                self.check_expr(&arg.value);
+            }
+            self.error(
+                Diagnostic::error("`process.exit(...)` can only be used as a statement")
+                    .with_label(span, "`exit` produces no value"),
+            );
+            return self.error_expr(span);
+        }
+        if matches!(func, StdFn::IoWrite | StdFn::IoWriteErr) {
+            let Some(arg) = self.check_bytes_or_str_arg(func.module(), func.name(), args, span)
+            else {
+                return self.error_expr(span);
+            };
+            return hir::Expr {
+                kind: hir::ExprKind::StdCall {
+                    func,
+                    args: vec![arg],
+                },
+                ty: TypeId::UNIT,
+                span,
+            };
+        }
         let (param_tys, ret_ty) = func.signature(&mut self.types);
         let Some(checked) = self.builtin_args(func.module(), func.name(), args, &param_tys, span)
         else {
@@ -243,6 +389,76 @@ impl Checker<'_> {
                 args: checked,
             },
             ty: ret_ty,
+            span,
+        }
+    }
+
+    /// The arguments of `expr` when it resolves to `std.process.exit` (through
+    /// a module alias or item import) and no local shadows the callee
+    /// (RFC-0010 §4.3 #1, §4.12 #2).
+    pub(crate) fn std_process_exit_args<'e>(&self, expr: &'e ast::Expr) -> Option<&'e [ast::Arg]> {
+        let ast::ExprKind::Call {
+            callee,
+            type_args: None,
+            args,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        let ast::ExprKind::Name(name) = &callee.kind else {
+            return None;
+        };
+        if self.fn_state.scope.get(name.as_str()).is_some() {
+            return None;
+        }
+        (lookup_fn(&self.key_of(name)) == Some(StdFn::ProcessExit)).then_some(args.as_slice())
+    }
+
+    /// `process.exit(code)` as a diverging statement (RFC-0010 §4.3 #1).
+    pub(crate) fn check_process_exit(
+        &mut self,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> (Option<hir::Stmt>, Flow) {
+        let Some(mut checked) =
+            self.builtin_args("std.process", "exit", args, &[TypeId::INT], span)
+        else {
+            return (None, Flow::Diverges);
+        };
+        let Some(code) = checked.pop() else {
+            return (None, Flow::Diverges);
+        };
+        (Some(hir::Stmt::ProcessExit(code)), Flow::Diverges)
+    }
+
+    /// `print(...)` and `eprint(...)` built-ins (DESIGN §4.6, RFC-0010 §4.2 #2).
+    pub(crate) fn check_print(&mut self, stderr: bool, args: &[ast::Arg], span: Span) -> hir::Expr {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            let value = self.check_expr(&arg.value);
+            if value.ty == TypeId::UNIT {
+                self.error(
+                    Diagnostic::error("cannot print a value of type `None`")
+                        .with_label(value.span, "this expression produces no value"),
+                );
+                continue;
+            }
+            if value.ty == TypeId::ERROR {
+                continue;
+            }
+            // DESIGN §3.11: a class prints through `__repr__`.
+            if !self.ensure_repr(value.ty, value.span) {
+                self.not_printable(&value);
+                continue;
+            }
+            values.push(value);
+        }
+        hir::Expr {
+            kind: hir::ExprKind::Print {
+                args: values,
+                stderr,
+            },
+            ty: TypeId::UNIT,
             span,
         }
     }

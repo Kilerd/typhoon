@@ -16,7 +16,8 @@
 // "panic" or "trap"); `error` is set instead when the program never got to
 // run at all.
 
-import { MAIN_ERROR_EXIT_CODE, PANIC_EXIT_CODE, runTyphoon } from "./pkg/loader.js";
+import { runTyphoon } from "./pkg/loader.js";
+import { createStreamDecoder, exitNote } from "./worker_stream.js";
 
 /** Flush the buffer once it holds this many characters. */
 const FLUSH_CHARS = 8192;
@@ -76,6 +77,7 @@ async function loadRuntime(url) {
 self.onmessage = async (event) => {
   const { wasm, runtimeUrl, args = [], stdin = "" } = event.data;
   const started = performance.now();
+  const decoder = createStreamDecoder(write);
 
   let result;
   try {
@@ -86,13 +88,14 @@ self.onmessage = async (event) => {
       program: wasm,
       args,
       stdin: stdinBytes,
-      stdout: (text) => write("stdout", text),
-      stderr: (text) => write("stderr", text),
+      stdoutBytes: (bytes) => decoder.write("stdout", bytes),
+      stderrBytes: (bytes) => decoder.write("stderr", bytes),
     });
   } catch (error) {
     // Instantiation failed, the runtime is missing, or the module imports
     // something this runtime does not export: none of that is the program
     // exiting, so it is reported as an error rather than as an exit code.
+    decoder.finish();
     flush();
     self.postMessage({
       type: "exit",
@@ -103,19 +106,12 @@ self.onmessage = async (event) => {
     return;
   }
 
+  decoder.finish();
   flush();
-  let note;
-  if (result.trapped) {
-    note = "trap";
-  } else if (result.exitCode === PANIC_EXIT_CODE) {
-    note = "panic";
-  } else if (result.exitCode === MAIN_ERROR_EXIT_CODE) {
-    note = "error";
-  }
   self.postMessage({
     type: "exit",
     code: result.exitCode,
     ms: performance.now() - started,
-    note,
+    note: exitNote(result),
   });
 };

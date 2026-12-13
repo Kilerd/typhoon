@@ -43,6 +43,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/loader.js");
+    println!("cargo:rerun-if-changed=assets/program_tail.js");
     println!("cargo:rerun-if-changed=../runtime/src/lib.rs");
     // The runtime is more than `lib.rs` (`dict.rs`, `sort.rs`, …).
     println!("cargo:rerun-if-changed=../runtime/src");

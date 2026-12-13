@@ -18,10 +18,12 @@
 //! Exit codes: `0` success, `1` compile or link error (diagnostics on stderr),
 //! `2` usage error (bad flags, or an input file that cannot be read).
 
+mod run;
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use typhoon_driver::{BuildOptions, DriverError, Target, compile_path, compile_path_to_ir};
@@ -214,14 +216,10 @@ fn run(cmd: Cmd) -> Result<ExitCode, Error> {
                 ..BuildOptions::default()
             };
             let artifact = compile_path(&file, &opts)?;
-            // Inherit stdio so the program streams straight to the terminal.
-            let status = Command::new(artifact.binary())
-                .args(&args)
-                .status()
-                .map_err(DriverError::Io)?;
-            // Propagate the program's own exit code; a signal death becomes 1.
-            let code = status.code().unwrap_or(i32::from(EXIT_ERROR));
-            Ok(ExitCode::from(u8::try_from(code).unwrap_or(EXIT_ERROR)))
+            // Inherit stdio, leave Ctrl-C to the program, and report signal
+            // death n as 128 + n (RFC-0010 §4.3 #5, §4.5 #8).
+            let code = run::exec_compiled(artifact.binary(), &args).map_err(DriverError::Io)?;
+            Ok(code)
         }
 
         Cmd::EmitIr { file, output } => {

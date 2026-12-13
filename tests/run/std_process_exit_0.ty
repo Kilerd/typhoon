@@ -1,0 +1,15 @@
+# process.exit(0) inside a Result-returning main flushes stdout, writes no
+# error: line, and diverges so narrowing keeps Ok (RFC-0010 4.3 #1-#2).
+# milestone: M4
+# expect: parsed 42
+
+import std.process
+
+fn main() -> Result<None, str> {
+    let r = int.parse("42")
+    if r is Err {
+        process.exit(1)
+    }
+    print("parsed", r)
+    process.exit(0)
+}

@@ -1,0 +1,16 @@
+# `import std.process.exit as quit` makes `quit(255)` the diverging exit
+# statement (RFC-0010 4.3 #1, 4.12 #2).
+# milestone: M4
+# expect: quitting
+# exit: 255
+
+import std.process.exit as quit
+
+fn leave() -> int {
+    print("quitting")
+    quit(255)
+}
+
+fn main() {
+    let _ = leave()
+}

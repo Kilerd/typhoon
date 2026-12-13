@@ -130,11 +130,14 @@ pub struct TyIoError {
     pub message: *mut u8,
 }
 
-/// Allocates a new `TyIoError` with message `read <subject>: <reason>`.
-pub(crate) fn io_error_new(kind: IoErrKind, subject: &[u8]) -> *mut TyIoError {
+/// Allocates a new `TyIoError` with message `<verb> <subject>: <reason>`
+/// (RFC-0006 §4.5 #4, RFC-0010 §4.11 #1).
+pub(crate) fn io_error_with_verb(verb: &str, kind: IoErrKind, subject: &[u8]) -> *mut TyIoError {
     let reason = kind.reason().as_bytes();
-    let mut staging = Vec::with_capacity(5 + subject.len() + 2 + reason.len());
-    staging.extend_from_slice(b"read ");
+    let verb_bytes = verb.as_bytes();
+    let mut staging = Vec::with_capacity(verb_bytes.len() + 1 + subject.len() + 2 + reason.len());
+    staging.extend_from_slice(verb_bytes);
+    staging.push(b' ');
     staging.extend_from_slice(subject);
     staging.extend_from_slice(b": ");
     staging.extend_from_slice(reason);
@@ -152,6 +155,11 @@ pub(crate) fn io_error_new(kind: IoErrKind, subject: &[u8]) -> *mut TyIoError {
         );
     }
     ptr
+}
+
+/// Allocates a new `TyIoError` with message `read <subject>: <reason>`.
+pub(crate) fn io_error_new(kind: IoErrKind, subject: &[u8]) -> *mut TyIoError {
+    io_error_with_verb("read", kind, subject)
 }
 
 /// `e.message()` on `std.io.IoError` (RFC-0006 §4.8 #1).
@@ -555,6 +563,25 @@ impl StdinReader {
         }
     }
 
+    /// Reads every remaining byte up to the end of the input into a [`Staging`]
+    /// buffer (RFC-0006 §4.3 #2, #4–#6; RFC-0010 §4.10).
+    pub(crate) fn read_all_staging_with<R, F>(
+        &mut self,
+        read_chunk: &mut R,
+        flush: &mut F,
+    ) -> Result<Staging, IoErrKind>
+    where
+        R: FnMut(&mut [u8]) -> Result<usize, IoErrKind>,
+        F: FnMut(),
+    {
+        let mut staging = Staging::new();
+        staging.extend_from_slice(&self.buf[self.pos..]);
+        self.buf.clear();
+        self.pos = 0;
+        staging.read_to_end(|dst| self.read_host(dst, read_chunk, flush))?;
+        Ok(staging)
+    }
+
     /// Reads every remaining byte up to the end of the input and validates it
     /// as UTF-8 (RFC-0006 §4.3 #2, #4–#6).
     pub(crate) fn read_all_with<R, F>(
@@ -566,12 +593,23 @@ impl StdinReader {
         R: FnMut(&mut [u8]) -> Result<usize, IoErrKind>,
         F: FnMut(),
     {
-        let mut staging = Staging::new();
-        staging.extend_from_slice(&self.buf[self.pos..]);
-        self.buf.clear();
-        self.pos = 0;
-        staging.read_to_end(|dst| self.read_host(dst, read_chunk, flush))?;
-        staging.to_str().ok_or(IoErrKind::InvalidUtf8)
+        self.read_all_staging_with(read_chunk, flush)?
+            .to_str()
+            .ok_or(IoErrKind::InvalidUtf8)
+    }
+
+    /// Reads every remaining byte up to the end of the input as raw `bytes`
+    /// without UTF-8 validation (RFC-0010 §4.10).
+    pub(crate) fn read_all_bytes_with<R, F>(
+        &mut self,
+        read_chunk: &mut R,
+        flush: &mut F,
+    ) -> Result<*mut TyList, IoErrKind>
+    where
+        R: FnMut(&mut [u8]) -> Result<usize, IoErrKind>,
+        F: FnMut(),
+    {
+        Ok(self.read_all_staging_with(read_chunk, flush)?.to_bytes())
     }
 }
 
@@ -650,6 +688,20 @@ pub unsafe extern "C" fn ty_io_read_stdin(out: *mut *mut u8) -> *mut TyIoError {
         // SAFETY: `out` is this function's own argument, the writable pointer
         // slot its contract requires, which is all `succeed` asks for.
         Ok(text) => unsafe { succeed(out, text) },
+        Err(kind) => io_error_new(kind, b"stdin"),
+    }
+}
+
+/// `std.io.read_stdin_bytes()` (RFC-0010 §4.10, §4.12 #3).
+///
+/// # Safety
+///
+/// `out` must point at a writable pointer slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ty_io_read_stdin_bytes(out: *mut *mut u8) -> *mut TyIoError {
+    match stdin_lock().read_all_bytes_with(&mut read_host_stdin, &mut || ty_rt_flush_stdout()) {
+        // SAFETY: `out` is this function's own argument, a writable pointer slot.
+        Ok(bytes) => unsafe { succeed(out, bytes as *mut u8) },
         Err(kind) => io_error_new(kind, b"stdin"),
     }
 }
@@ -745,6 +797,8 @@ fn read_file_bytes(path: &[u8]) -> Result<Staging, IoErrKind> {
 /// pointer slot.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_fs_read_text(path: *const u8, out: *mut *mut u8) -> *mut TyIoError {
+    // RFC-0010 §4.2 #8: flush pending stdout before every `std.fs` operation.
+    ty_rt_flush_stdout();
     // SAFETY: by this function's contract `path` is a `str` value of the
     // program, a well-formed header followed by its payload bytes, which the
     // calling frame keeps alive for the whole call.
@@ -785,6 +839,8 @@ pub(crate) fn read_bytes_with_path_check(
 /// pointer slot.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_fs_read_bytes(path: *const u8, out: *mut *mut u8) -> *mut TyIoError {
+    // RFC-0010 §4.2 #8: flush pending stdout before every `std.fs` operation.
+    ty_rt_flush_stdout();
     // SAFETY: by this function's contract `path` is a `str` value of the
     // program, a well-formed header followed by its payload bytes.
     let path = unsafe { str_bytes(path) };

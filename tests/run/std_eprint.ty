@@ -1,0 +1,39 @@
+# eprint formats every printable type like print to stderr, evaluates arguments
+# before opening its line buffer, and leaves no capture behind on early `?`
+# return (RFC-0010 4.2 #2, 4.20 #1).
+# milestone: M4
+# expect: arg-side-effect
+# expect: after-early-return
+# stderr-exact:
+# stderr-exact: 42
+# stderr-exact: 1 2.5 True hello b"\x00\xff" None [1, 2] (3, "a") {"k": 9} {7} Ok(5) Pair(x=1, y=2)
+# stderr-exact: value: 10
+
+@derive(Repr)
+struct Pair {
+    x: int
+    y: int
+}
+
+fn note() -> int {
+    print("arg-side-effect")
+    return 10
+}
+
+fn fail_in_arg() -> Result<None, str> {
+    let bad: Result<int, str> = Err("boom")
+    eprint("never:", bad?)
+    return Ok(None)
+}
+
+fn main() {
+    let opt: int | None = None
+    let res: Result<int, str> = Ok(5)
+    let p = Pair(x=1, y=2)
+    eprint()
+    eprint(42)
+    eprint(1, 2.5, True, "hello", b"\x00\xff", opt, [1, 2], (3, "a"), {"k": 9}, {7}, res, p)
+    eprint("value:", note())
+    let _ = fail_in_arg()
+    print("after-early-return")
+}

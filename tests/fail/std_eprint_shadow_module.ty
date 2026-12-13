@@ -1,0 +1,10 @@
+# A module alias named `eprint` shadows the builtin (RFC-0010 4.12 #2, 4.20 #1).
+# milestone: M4
+# error: module `eprint` is not a value
+# errors: 1
+
+import std.io as eprint
+
+fn main() {
+    eprint(2)
+}

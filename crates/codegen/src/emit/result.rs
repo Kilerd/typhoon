@@ -374,9 +374,7 @@ impl<'p> Emitter<'p> {
         acc
     }
 
-    /// A call to a standard library function (RFC-0006 §4.8): every operand
-    /// and result is a pointer, and a fallible function also takes the slot
-    /// its payload is written to, as `int.parse` does.
+    /// A call to a standard library function (RFC-0006 §4.8, RFC-0010 §4.12 #3).
     pub(super) fn std_call(
         &mut self,
         func: &'p hir::Function,
@@ -384,37 +382,133 @@ impl<'p> Emitter<'p> {
         args: &[hir::Expr],
         ty: TypeId,
     ) -> String {
-        let (decl, symbol, fallible) = match std_fn {
+        match std_fn {
+            hir::StdFn::IoWrite => self.std_io_write(func, &args[0], false),
+            hir::StdFn::IoWriteErr => self.std_io_write(func, &args[0], true),
+            hir::StdFn::IoFlush => {
+                self.decls
+                    .insert("declare void @ty_rt_flush_stdout() nounwind");
+                self.emit("call void @ty_rt_flush_stdout()");
+                String::new()
+            }
+            hir::StdFn::TimeTime => self.std_time_secs(0),
+            hir::StdFn::TimeMonotonic => self.std_time_secs(1),
+            hir::StdFn::TimeTimeNs => self.std_time_ns(0),
+            hir::StdFn::TimeMonotonicNs => self.std_time_ns(1),
+            hir::StdFn::ProcessExit => String::new(),
             hir::StdFn::EnvArgs => {
                 self.uses_env_args = true;
-                ("declare ptr @ty_env_args() nounwind", "ty_env_args", false)
+                self.std_ptr_call(
+                    func,
+                    args,
+                    ty,
+                    "declare ptr @ty_env_args() nounwind",
+                    "ty_env_args",
+                    false,
+                )
             }
-            hir::StdFn::IoReadStdin => (
+            hir::StdFn::EnvGet => self.std_ptr_call(
+                func,
+                args,
+                ty,
+                "declare ptr @ty_env_get(ptr nocapture readonly) nounwind",
+                "ty_env_get",
+                false,
+            ),
+            hir::StdFn::IoReadStdin => self.std_ptr_call(
+                func,
+                args,
+                ty,
                 "declare ptr @ty_io_read_stdin(ptr) nounwind",
                 "ty_io_read_stdin",
                 true,
             ),
-            hir::StdFn::IoReadLine => (
+            hir::StdFn::IoReadStdinBytes => self.std_ptr_call(
+                func,
+                args,
+                ty,
+                "declare ptr @ty_io_read_stdin_bytes(ptr) nounwind",
+                "ty_io_read_stdin_bytes",
+                true,
+            ),
+            hir::StdFn::IoReadLine => self.std_ptr_call(
+                func,
+                args,
+                ty,
                 "declare ptr @ty_io_read_line(ptr) nounwind",
                 "ty_io_read_line",
                 true,
             ),
-            hir::StdFn::FsReadText => (
+            hir::StdFn::FsReadText => self.std_ptr_call(
+                func,
+                args,
+                ty,
                 "declare ptr @ty_fs_read_text(ptr, ptr) nounwind",
                 "ty_fs_read_text",
                 true,
             ),
-            hir::StdFn::FsReadBytes => (
+            hir::StdFn::FsReadBytes => self.std_ptr_call(
+                func,
+                args,
+                ty,
                 "declare ptr @ty_fs_read_bytes(ptr, ptr) nounwind",
                 "ty_fs_read_bytes",
                 true,
             ),
-            hir::StdFn::IoErrorMessage => (
+            hir::StdFn::IoErrorMessage => self.std_ptr_call(
+                func,
+                args,
+                ty,
                 "declare ptr @ty_io_error_message(ptr) nounwind",
                 "ty_io_error_message",
                 false,
             ),
+        }
+    }
+
+    fn std_io_write(&mut self, func: &'p hir::Function, arg: &hir::Expr, stderr: bool) -> String {
+        let value = self.expr(func, arg);
+        let (data, len) = self.bytes_arg_parts(arg.ty, &value);
+        let (decl, symbol) = if stderr {
+            (
+                "declare void @ty_io_write_err(ptr nocapture readonly, i64) nounwind",
+                "ty_io_write_err",
+            )
+        } else {
+            (
+                "declare void @ty_io_write(ptr nocapture readonly, i64) nounwind",
+                "ty_io_write",
+            )
         };
+        self.decls.insert(decl);
+        self.emit(&format!("call void @{symbol}(ptr {data}, i64 {len})"));
+        String::new()
+    }
+
+    fn std_time_secs(&mut self, clock: i32) -> String {
+        self.decls
+            .insert("declare double @ty_time_secs(i32) nounwind");
+        let out = self.fresh();
+        self.emit(&format!("{out} = call double @ty_time_secs(i32 {clock})"));
+        out
+    }
+
+    fn std_time_ns(&mut self, clock: i32) -> String {
+        self.decls.insert("declare i64 @ty_time_ns(i32) nounwind");
+        let out = self.fresh();
+        self.emit(&format!("{out} = call i64 @ty_time_ns(i32 {clock})"));
+        out
+    }
+
+    fn std_ptr_call(
+        &mut self,
+        func: &'p hir::Function,
+        args: &[hir::Expr],
+        ty: TypeId,
+        decl: &'static str,
+        symbol: &str,
+        fallible: bool,
+    ) -> String {
         self.decls.insert(decl);
         let mut operands: Vec<String> = args
             .iter()
@@ -435,6 +529,17 @@ impl<'p> Emitter<'p> {
             Some(slot) => self.fallible_result(ty, "ptr", &slot, result),
             None => result,
         }
+    }
+
+    /// `std.process.exit(code)`: checks range, flushes stdout, and exits
+    /// (RFC-0010 §4.3, §4.12 #5).
+    pub(super) fn emit_process_exit_stmt(&mut self, func: &'p hir::Function, code: &hir::Expr) {
+        let value = self.expr(func, code);
+        self.decls
+            .insert("declare void @ty_process_exit(i64) noreturn nounwind");
+        self.emit(&format!("call void @ty_process_exit(i64 {value})"));
+        self.emit("unreachable");
+        self.terminated = true;
     }
 
     /// `panic(msg)`: the runtime flushes stdout, writes `panic: <msg>` and

@@ -35,6 +35,10 @@ pub(super) struct Directives {
     pub(super) stderr_exact: Vec<String>,
     /// Command-line arguments passed after the program name, in order.
     pub(super) args: Vec<String>,
+    /// Environment variables set via `# env: NAME=value`, in order (RFC-0010 §4.15 #1).
+    pub(super) env: Vec<(String, String)>,
+    /// Malformed `# env:` problems reported by the manifest layout check.
+    pub(super) bad_env: Vec<String>,
     /// Lines appended to standard input, each followed by `\n`.
     pub(super) stdin: Vec<String>,
     /// Relative fixture file paths given via `# stdin-file:` (at most one valid).
@@ -79,9 +83,11 @@ impl Directives {
         })
     }
 
-    /// Whether the case carries any of the four I/O directives forbidden in `tests/fail`.
+    /// Whether the case carries any of the I/O directives forbidden in `tests/fail`.
     pub(super) fn has_io_directives(&self) -> bool {
         !self.args.is_empty()
+            || !self.env.is_empty()
+            || !self.bad_env.is_empty()
             || !self.stdin.is_empty()
             || !self.stdin_files.is_empty()
             || !self.stderr_exact.is_empty()
@@ -138,6 +144,11 @@ pub(super) fn parse_directives(source: &str) -> Result<Directives, String> {
                 Ok(v) => directives.args.push(v.to_string()),
                 Err(bad) => directives.bad_directives.push(bad.to_string()),
             }
+        } else if let Some(res) = verbatim_directive(line, "env") {
+            match res {
+                Ok(v) => parse_env_directive(v, &mut directives),
+                Err(bad) => directives.bad_directives.push(bad.to_string()),
+            }
         } else if let Some(res) = verbatim_directive(line, "stdin-file") {
             match res {
                 Ok(v) => directives.stdin_files.push(v.to_string()),
@@ -192,6 +203,36 @@ pub(super) fn parse_directives(source: &str) -> Result<Directives, String> {
     Ok(directives)
 }
 
+/// Parses one `# env: NAME=value` payload (RFC-0010 §4.15 #1), recording any
+/// missing `=`, empty `NAME`, repeated `NAME`, or embedded NUL byte.
+fn parse_env_directive(payload: &str, directives: &mut Directives) {
+    let Some((name, value)) = payload.split_once('=') else {
+        directives
+            .bad_env
+            .push(format!("`# env: {payload}` is missing `=`"));
+        return;
+    };
+    if name.is_empty() {
+        directives
+            .bad_env
+            .push(format!("`# env: {payload}` has an empty variable name"));
+        return;
+    }
+    if name.contains('\0') || value.contains('\0') {
+        directives
+            .bad_env
+            .push(format!("`# env: {name}=...` contains a NUL byte"));
+        return;
+    }
+    if directives.env.iter().any(|(existing, _)| existing == name) {
+        directives
+            .bad_env
+            .push(format!("`# env:` sets `{name}` more than once"));
+        return;
+    }
+    directives.env.push((name.to_string(), value.to_string()));
+}
+
 /// A meta-test for the directive parser itself.
 pub(super) fn directive_parser_check() -> Result<(), Failed> {
     let source = "\
@@ -205,6 +246,8 @@ pub(super) fn directive_parser_check() -> Result<(), Failed> {
 # stderr: panic: integer division by zero
 # arg:  padded \t
 # arg:
+# env: FOO=bar=baz
+# env: EMPTY=
 # stdin:   leading and trailing  
 # stdin:
 # stdin-file: input.bin
@@ -245,6 +288,29 @@ fn main() {
     if parsed.args != [" padded \t", ""] {
         problems.push(format!("args parsed as {:?}", parsed.args));
     }
+    if parsed.env
+        != [
+            ("FOO".to_string(), "bar=baz".to_string()),
+            ("EMPTY".to_string(), String::new()),
+        ]
+    {
+        problems.push(format!("env parsed as {:?}", parsed.env));
+    }
+    if !parsed.bad_env.is_empty() {
+        problems.push(format!("unexpected bad_env: {:?}", parsed.bad_env));
+    }
+    for bad in [
+        "# env: NO_EQUALS\n",
+        "# env: =val\n",
+        "# env: A=1\n# env: A=2\n",
+        "# env: A=b\0c\n",
+        "# env: A\0B=1\n",
+    ] {
+        let p = parse_directives(bad).map_err(Failed::from)?;
+        if p.bad_env.is_empty() {
+            problems.push(format!("`{bad:?}` should be flagged in bad_env"));
+        }
+    }
     if parsed.stdin != ["  leading and trailing  ", ""] {
         problems.push(format!("stdin parsed as {:?}", parsed.stdin));
     }
@@ -263,6 +329,7 @@ fn main() {
     // Missing space after `:` must be flagged for the four verbatim directives.
     for bad in [
         "# arg:x\n",
+        "# env:A=1\n",
         "# stdin:x\n",
         "# stdin-file:x\n",
         "# stderr-exact:x\n",

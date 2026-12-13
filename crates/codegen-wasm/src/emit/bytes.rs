@@ -183,8 +183,8 @@ impl<'p> Emitter<'p> {
     }
 
     /// Pushes `(data_ptr: i32, byte_len: i64)` for a `bytes` or `str` argument
-    /// (RFC-0009 §4.4 #3, §4.10 #4).
-    fn push_bytes_arg_parts(&mut self, ty: TypeId, value: u32) {
+    /// (RFC-0009 §4.4 #3, §4.10 #4; RFC-0010 §4.12 #3).
+    pub(crate) fn push_bytes_arg_parts(&mut self, ty: TypeId, value: u32) {
         if ty == TypeId::STR {
             self.ins(Instruction::LocalGet(value));
             self.ins(Instruction::I32Const(STR_HEADER as i32));

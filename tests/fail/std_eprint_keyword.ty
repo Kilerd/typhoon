@@ -1,0 +1,8 @@
+# `eprint` rejects keyword arguments like `print` (RFC-0010 4.2 #2).
+# milestone: M4
+# error: the builtin `eprint` does not take keyword arguments
+# errors: 1
+
+fn main() {
+    eprint(x=1)
+}
