@@ -162,6 +162,33 @@ fn all_twelve_reserved_dunder_names_are_rejected_in_impl_and_trait() {
             ],
         );
     }
+
+    // Trait impls must also report the reserved-name error before trait-method matching.
+    rejects(
+        "\
+struct B {
+    x: int
+}
+
+impl Add for B {
+    fn __add__(self, o: B) -> B {
+        return B(x=self.x + o.x)
+    }
+
+    fn __iadd__(self, o: B) -> B {
+        return B(x=self.x + o.x)
+    }
+}
+
+fn main() {}
+",
+        1,
+        &[
+            "method name `__iadd__` is reserved for future in-place compound assignment",
+            "reserved dunder name",
+            "implement `__add__` instead (compound assignment dispatches to `__add__`), or pick another method name",
+        ],
+    );
 }
 
 #[test]

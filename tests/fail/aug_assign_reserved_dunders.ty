@@ -1,6 +1,7 @@
 # RFC-0011 §4.5 #2: the 12 `__i<op>__` method names are reserved in inherent
 # `impl` blocks, `trait` declarations, and trait `impl` blocks.
 # milestone: M4
+# errors: 5
 # error: method name `__iadd__` is reserved for future in-place compound assignment
 # error: reserved dunder name
 # error: implement `__add__` instead (compound assignment dispatches to `__add__`), or pick another method name

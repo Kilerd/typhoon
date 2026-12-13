@@ -4,13 +4,10 @@
 //! and exactly once before reading its old value, evaluating the right-hand
 //! side, applying the binary operator, and writing the result back.
 
-use std::rc::Rc;
-
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::{Checker, a_type};
-use crate::generics::{Frame, Generics, Pending};
 use crate::hir;
 use crate::types::{StructId, Type, TypeId};
 
@@ -23,54 +20,10 @@ pub(crate) struct AugGenerics {
     pub(crate) def_check_class: Option<StructId>,
 }
 
-/// Saved generic context restored after checking one queued instance body.
-pub(crate) struct SavedPending {
-    env: Vec<(String, TypeId)>,
-    stack: Vec<Frame>,
-    in_checked_instance: bool,
-}
-
-impl Generics {
-    /// Queues an instantiated function body along with its checked-generic flag.
-    pub(crate) fn push_pending(
-        &mut self,
-        id: hir::FuncId,
-        decl: Rc<ast::FnDecl>,
-        env: Vec<(String, TypeId)>,
-        frame: Frame,
-        checked: bool,
-    ) {
-        let mut stack = self.stack.clone();
-        stack.push(frame);
-        self.pending.push_back(Pending {
-            id,
-            decl,
-            env,
-            stack,
-            checked,
-        });
-    }
-
-    /// Switches to a queued instance's type-parameter environment, stack, and
-    /// checked-generic flag, returning the previous state for [`Self::leave_pending`].
-    pub(crate) fn enter_pending(
-        &mut self,
-        env: Vec<(String, TypeId)>,
-        stack: Vec<Frame>,
-        checked: bool,
-    ) -> SavedPending {
-        SavedPending {
-            env: std::mem::replace(&mut self.env, env),
-            stack: std::mem::replace(&mut self.stack, stack),
-            in_checked_instance: std::mem::replace(&mut self.aug.in_checked_instance, checked),
-        }
-    }
-
-    /// Restores the state saved by [`Self::enter_pending`].
-    pub(crate) fn leave_pending(&mut self, saved: SavedPending) {
-        self.aug.in_checked_instance = saved.in_checked_instance;
-        self.stack = saved.stack;
-        self.env = saved.env;
+impl AugGenerics {
+    /// Replaces `in_checked_instance` and returns its previous value.
+    pub(crate) fn swap_checked(&mut self, checked: bool) -> bool {
+        std::mem::replace(&mut self.in_checked_instance, checked)
     }
 }
 
@@ -83,18 +36,27 @@ struct AugOp<'a> {
     stmt_span: Span,
 }
 
-/// Maps the 12 reserved `__i<op>__` method names (RFC-0011 §4.5 #2) to the
-/// plain dunder they correspond to (`None` for operators that cannot be
-/// overloaded on structs).
-fn reserved_aug_dunder(name: &str) -> Option<Option<&'static str>> {
+/// Classification of the 12 reserved `__i<op>__` method names (RFC-0011 §4.5 #2).
+enum ReservedDunder {
+    /// Operator that has an overloadable binary dunder (`__add__`–`__mod__`).
+    WithPlain(&'static str),
+    /// Operator with no overloadable binary dunder (`__ipow__`, bitwise ops).
+    NoPlain,
+}
+
+/// Maps the 12 reserved `__i<op>__` method names (RFC-0011 §4.5 #2) to their
+/// diagnostic classification.
+fn reserved_aug_dunder(name: &str) -> Option<ReservedDunder> {
     Some(match name {
-        "__iadd__" => Some("__add__"),
-        "__isub__" => Some("__sub__"),
-        "__imul__" => Some("__mul__"),
-        "__itruediv__" => Some("__truediv__"),
-        "__ifloordiv__" => Some("__floordiv__"),
-        "__imod__" => Some("__mod__"),
-        "__ipow__" | "__iand__" | "__ior__" | "__ixor__" | "__ilshift__" | "__irshift__" => None,
+        "__iadd__" => ReservedDunder::WithPlain("__add__"),
+        "__isub__" => ReservedDunder::WithPlain("__sub__"),
+        "__imul__" => ReservedDunder::WithPlain("__mul__"),
+        "__itruediv__" => ReservedDunder::WithPlain("__truediv__"),
+        "__ifloordiv__" => ReservedDunder::WithPlain("__floordiv__"),
+        "__imod__" => ReservedDunder::WithPlain("__mod__"),
+        "__ipow__" | "__iand__" | "__ior__" | "__ixor__" | "__ilshift__" | "__irshift__" => {
+            ReservedDunder::NoPlain
+        }
         _ => return None,
     })
 }
@@ -104,15 +66,15 @@ impl Checker<'_> {
     /// block or `trait` declaration (RFC-0011 §4.5 #2). Returns `true` when
     /// reported.
     pub(crate) fn reject_reserved_aug_dunder(&mut self, name: &ast::Ident) -> bool {
-        let Some(plain) = reserved_aug_dunder(name.as_str()) else {
+        let Some(kind) = reserved_aug_dunder(name.as_str()) else {
             return false;
         };
-        let help = match plain {
-            Some(plain) => format!(
+        let help = match kind {
+            ReservedDunder::WithPlain(plain) => format!(
                 "implement `{plain}` instead (compound assignment dispatches to `{plain}`), or \
                  pick another method name"
             ),
-            None => "pick another method name".to_string(),
+            ReservedDunder::NoPlain => "pick another method name".to_string(),
         };
         self.error(
             Diagnostic::error(format!(
@@ -229,7 +191,7 @@ impl Checker<'_> {
                 span: new_val.span,
             };
             let widened = self.coerce(tmp_read, declared);
-            self.mark_aug_assigned(id, pre_coerce_ty);
+            self.mark_assigned_ty(id, pre_coerce_ty);
             return Some(hir::Stmt::Group(hir::Block {
                 stmts: vec![
                     hir::Stmt::Assign {
@@ -244,7 +206,7 @@ impl Checker<'_> {
             }));
         }
         let new_val = self.coerce(new_val, declared);
-        self.mark_aug_assigned(id, pre_coerce_ty);
+        self.mark_assigned_ty(id, pre_coerce_ty);
         Some(hir::Stmt::Assign {
             local: id,
             value: new_val,

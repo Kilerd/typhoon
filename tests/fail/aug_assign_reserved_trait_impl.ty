@@ -1,0 +1,24 @@
+# RFC-0011 §4.5 #2 & §4.11: declaring a reserved `__i<op>__` method inside a
+# trait `impl` block reports the reserved-name error before trait-method
+# matching (not "`__iadd__` is not a method of the trait `Add`").
+# milestone: M4
+# errors: 1
+# error: method name `__iadd__` is reserved for future in-place compound assignment
+# error: reserved dunder name
+# error: implement `__add__` instead (compound assignment dispatches to `__add__`), or pick another method name
+
+struct S {
+    x: int
+}
+
+impl Add for S {
+    fn __add__(self, other: S) -> S {
+        return S(x=self.x + other.x)
+    }
+
+    fn __iadd__(self, other: S) -> S {
+        return S(x=self.x + other.x)
+    }
+}
+
+fn main() {}

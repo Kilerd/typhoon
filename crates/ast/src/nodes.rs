@@ -664,11 +664,10 @@ impl Expr {
     /// (`Name`, `Attribute`, `Index`, or a non-empty tuple of those, which is
     /// the unpacking form `a, b = ...`).
     pub fn is_assign_target(&self) -> bool {
-        match &self.kind {
-            ExprKind::Name(_) | ExprKind::Attribute { .. } | ExprKind::Index { .. } => true,
-            ExprKind::Tuple(items) => !items.is_empty() && items.iter().all(Expr::is_assign_target),
-            _ => false,
+        if self.is_aug_assign_target() {
+            return true;
         }
+        matches!(&self.kind, ExprKind::Tuple(items) if !items.is_empty() && items.iter().all(Expr::is_assign_target))
     }
 
     /// Whether this expression is a valid compound assignment target

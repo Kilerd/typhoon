@@ -535,25 +535,23 @@ impl Parser<'_> {
                     span,
                 })
             }
-            kind if aug_assign_op(kind).is_some() => {
-                let op = aug_assign_op(kind).expect("checked above");
-                self.parse_aug_assign(start, expr, op)
-            }
-            _ => {
-                let span = self.span_from(start);
-                self.expect_stmt_end("an expression statement");
-                Some(Stmt {
-                    kind: StmtKind::Expr(expr),
-                    span,
-                })
-            }
+            kind => match aug_assign_op(kind) {
+                Some(op) => self.parse_aug_assign(start, expr, op),
+                None => {
+                    let span = self.span_from(start);
+                    self.expect_stmt_end("an expression statement");
+                    Some(Stmt {
+                        kind: StmtKind::Expr(expr),
+                        span,
+                    })
+                }
+            },
         }
     }
 
     /// Parses a compound assignment statement `target op= value` (RFC-0011 §4.1–§4.2).
     fn parse_aug_assign(&mut self, start: Span, target: Expr, op: BinOp) -> Option<Stmt> {
         let op_span = self.span();
-        let op_text = self.kind().fixed_text().unwrap_or("+=");
         self.bump();
         self.skip_newlines();
         if matches!(target.kind, ExprKind::Tuple(_)) {
@@ -561,7 +559,7 @@ impl Parser<'_> {
                 Diagnostic::error("cannot use compound assignment with tuple unpacking")
                     .with_label(
                         target.span,
-                        format!("tuple unpacking is not allowed with `{op_text}`"),
+                        format!("tuple unpacking is not allowed with `{op}=`"),
                     )
                     .with_help("update each target on its own line"),
             );

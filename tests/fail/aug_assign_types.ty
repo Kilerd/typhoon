@@ -2,10 +2,14 @@
 # `float += 1`, `f &= 1.0`, `d1 |= d2`, `bool |= True`, and narrowed
 # `Result<int, str>` write-back.
 # milestone: M4
+# errors: 6
 # error: mismatched types: expected `int`, found `float`
 # error: `/` on `int` produces `float`; use `//=` for integer floor division or declare the target as `float`
 # error: use `float(x)` to convert an `int` to a `float`
+# error: `&` cannot be applied to `float` and `float`
 # error: bitwise operators require `int` operands
+# error: `|` cannot be applied to `dict<str, int>` and `dict<str, int>`
+# error: `|` cannot be applied to `bool` and `bool`
 # error: mismatched types: expected `Result<int, str>`, found `int`
 
 fn main() {

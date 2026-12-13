@@ -280,13 +280,13 @@ impl Checker<'_> {
     /// Records that `local` now holds `value`, updating both the
     /// definite-assignment state and the `is None` narrowing.
     pub(crate) fn mark_assigned(&mut self, local: hir::LocalId, value: &hir::Expr) {
-        self.mark_aug_assigned(local, value.ty);
+        self.mark_assigned_ty(local, value.ty);
     }
 
-    /// Records that `local` now holds a value whose pre-coercion type is
-    /// `value_ty`, retaining `NotNone` when a `T` is written into a `T | None`
-    /// local (RFC-0011 §4.6 #2).
-    pub(crate) fn mark_aug_assigned(&mut self, local: hir::LocalId, value_ty: TypeId) {
+    /// Records that `local` now holds a value of type `value_ty` (before any
+    /// widening coercion), retaining `NotNone` when a `T` is written into a
+    /// `T | None` local (RFC-0011 §4.6 #2).
+    pub(crate) fn mark_assigned_ty(&mut self, local: hir::LocalId, value_ty: TypeId) {
         self.fn_state.assigned.set(local);
         // Storing a `T` into a `T | None` local proves it non-null; storing
         // anything else (including a `T | None`) forgets what we knew.
