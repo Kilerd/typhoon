@@ -3,7 +3,8 @@
 #
 # Lines may only go down: a listed file may not grow, a file that shrinks lowers
 # its line in the same PR, and a file back within the limits loses its line.
-# New lines are not accepted; split the file instead.
+# New lines are not accepted; split the file instead. Keep this file once its
+# last line is gone.
 #
 # <path> <prod_loc> <total_loc>
 crates/sema/src/exprs.rs 2365 2365
