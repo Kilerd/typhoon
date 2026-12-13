@@ -84,15 +84,7 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             let _ = writeln!(out, "{pad}while {}:", dump_expr(program, func, cond));
             dump_block(out, program, func, body, depth + 1);
         }
-        Stmt::ForRange {
-            var,
-            start,
-            stop,
-            step,
-            body,
-        } => dump_for_range(
-            out, program, func, &pad, *var, start, stop, step, body, depth,
-        ),
+        Stmt::ForRange { .. } => dump_for_range(out, program, func, stmt, depth),
         Stmt::ForEach {
             var,
             iter,
@@ -172,23 +164,28 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
 }
 
 /// Renders a `for ... in range(...)` statement.
-#[allow(clippy::too_many_arguments)]
 fn dump_for_range(
     out: &mut String,
     program: &Program,
     func: &Function,
-    pad: &str,
-    var: crate::hir::LocalId,
-    start: &Expr,
-    stop: &Expr,
-    step: &Expr,
-    body: &Block,
+    stmt: &Stmt,
     depth: usize,
 ) {
+    let Stmt::ForRange {
+        var,
+        start,
+        stop,
+        step,
+        body,
+    } = stmt
+    else {
+        return;
+    };
+    let pad = "  ".repeat(depth);
     let _ = writeln!(
         out,
         "{pad}for {} in range({}, {}, {}):",
-        func.slot_name(var),
+        func.slot_name(*var),
         dump_expr(program, func, start),
         dump_expr(program, func, stop),
         dump_expr(program, func, step)

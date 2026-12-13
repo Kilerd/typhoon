@@ -523,17 +523,18 @@ struct KillPgrpOnDrop {
 #[cfg(unix)]
 impl Drop for KillPgrpOnDrop {
     fn drop(&mut self) {
-        if self.reaped {
-            return;
-        }
         let pgid = -(self.child.id() as libc::pid_t);
-        // SAFETY: `pgid` is the negative PID of the child's own process group
-        // created via `setpgid(0, 0)` and not yet reaped.
+        // SAFETY: `pgid` is the negative PID of the process group created via
+        // `setpgid(0, 0)`. Always signal the group even if the direct child was
+        // already reaped so no surviving grandchild can linger (`ESRCH` is
+        // harmless when the group is already empty).
         unsafe {
             let _ = libc::kill(pgid, libc::SIGKILL);
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 

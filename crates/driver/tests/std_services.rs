@@ -218,27 +218,45 @@ fn closed_pipe_ends_with_sigpipe_native_and_node() {
     }
 }
 
-/// Probes how `unshare` can create a PID namespace on this host, falling back
-/// to passwordless `sudo -n unshare` where the runner forbids unprivileged
-/// user namespaces (RFC-0010 §4.20 #2).
+/// Verifies that running `prog` with `args` followed by `sh -c 'echo $$'`
+/// succeeds and prints `"1\n"`, proving the child genuinely runs as PID 1.
+#[cfg(target_os = "linux")]
+fn probe_pid_1(prog: &str, args: &[&str]) -> bool {
+    Command::new(prog)
+        .args(args)
+        .args(["sh", "-c", "echo $$"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout == b"1\n")
+}
+
+/// Probes how `unshare` can create a PID namespace on this host (with a per-run
+/// `timeout` wrapper so a broken PID 1 fallback never hangs CI), falling back
+/// to passwordless `sudo -n` where the runner forbids unprivileged user
+/// namespaces (RFC-0010 §4.20 #2).
 #[cfg(target_os = "linux")]
 fn find_pid_unshare_cmd() -> Option<(&'static str, Vec<&'static str>)> {
     let candidates: &[(&str, &[&str])] = &[
-        ("unshare", &["--pid", "--fork", "--"]),
+        ("timeout", &["-k", "2s", "15s", "unshare", "--pid", "--fork", "--"]),
         (
-            "unshare",
-            &["--user", "--map-root-user", "--pid", "--fork", "--"],
+            "timeout",
+            &[
+                "-k",
+                "2s",
+                "15s",
+                "unshare",
+                "--user",
+                "--map-root-user",
+                "--pid",
+                "--fork",
+                "--",
+            ],
         ),
     ];
     for &(prog, args) in candidates {
-        if Command::new(prog)
-            .args(args)
-            .arg("/bin/true")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-        {
+        if probe_pid_1(prog, args) {
             return Some((prog, args.to_vec()));
         }
     }
@@ -249,15 +267,10 @@ fn find_pid_unshare_cmd() -> Option<(&'static str, Vec<&'static str>)> {
         .status()
         .is_ok_and(|s| s.success())
     {
-        let sudo_args = vec!["-n", "unshare", "--pid", "--fork", "--"];
-        if Command::new("sudo")
-            .args(&sudo_args)
-            .arg("/bin/true")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-        {
+        let sudo_args = vec![
+            "-n", "timeout", "-k", "2s", "15s", "unshare", "--pid", "--fork", "--",
+        ];
+        if probe_pid_1("sudo", &sudo_args) {
             return Some(("sudo", sudo_args));
         }
     }

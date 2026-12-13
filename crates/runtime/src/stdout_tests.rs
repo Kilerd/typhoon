@@ -51,9 +51,11 @@ fn run_flush_order_child(out_path: &std::ffi::OsStr) -> ! {
     let raw_fd = file.into_raw_fd();
 
     // SAFETY: `raw_fd` is a freshly opened writable file descriptor owned by
-    // this single-threaded child process (`--test-threads=1`); redirecting fds
-    // 1 and 2 to the same open file description shares its write offset so
-    // stdout and stderr writes are captured in exact emission order.
+    // this child process; the child executes only this single `--exact` test
+    // (`--test-threads=1`), so no other code accesses fds 1, 2, or `out()`
+    // concurrently. Redirecting fds 1 and 2 to the same open file description
+    // shares its write offset so stdout and stderr writes are captured in
+    // exact emission order.
     unsafe {
         assert!(libc::dup2(raw_fd, 1) >= 0, "dup2(fd, 1) failed");
         assert!(libc::dup2(raw_fd, 2) >= 0, "dup2(fd, 2) failed");
