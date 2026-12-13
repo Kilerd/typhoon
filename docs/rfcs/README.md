@@ -17,4 +17,4 @@ Major language changes—syntax, type system and semantics, data model, error ha
 | [0009](0009-bytes-and-buffers.md) | Bytes and Growable Buffers | Accepted | [#74](https://github.com/Kilerd/typhoon/pull/74) |
 | [0010](0010-standard-library-services.md) | Standard Library Services: Output, Exit Status, Environment, Time, Signals, and Files | Accepted | [#75](https://github.com/Kilerd/typhoon/pull/75) |
 | [0011](0011-compound-assignment.md) | Compound Assignment | Accepted | [#78](https://github.com/Kilerd/typhoon/pull/78) |
-| [0014](0014-std-json-http.md) | Source-Written Standard Libraries: `std.json` and `std.http` | Draft | [#85](https://github.com/Kilerd/typhoon/pull/85) |
+| [0014](0014-std-json-http.md) | Source-Written Standard Libraries: `std.json` and `std.http` | Accepted | [#85](https://github.com/Kilerd/typhoon/pull/85) |

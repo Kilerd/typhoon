@@ -2,10 +2,10 @@
 
 - **RFC Number**: 0014
 - **Title**: Source-Written Standard Libraries: `std.json` and `std.http`
-- **Status**: Draft
+- **Status**: Accepted
 - **Start Date**: 2026-12-13
-- **Decision Date**: Pending
-- **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60)), RFC-0006 (Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69)), RFC-0009 (Accepted, [#74](https://github.com/Kilerd/typhoon/pull/74)), RFC-0010 (Accepted, [#75](https://github.com/Kilerd/typhoon/pull/75)), RFC-0011 (Accepted, [#78](https://github.com/Kilerd/typhoon/pull/78)), RFC-0012 (Draft, [#82](https://github.com/Kilerd/typhoon/pull/82)), RFC-0013 (Draft, [#84](https://github.com/Kilerd/typhoon/pull/84))
+- **Decision Date**: 2026-12-13
+- **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60)), RFC-0006 (Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69)), RFC-0009 (Accepted, [#74](https://github.com/Kilerd/typhoon/pull/74)), RFC-0010 (Accepted, [#75](https://github.com/Kilerd/typhoon/pull/75)), RFC-0011 (Accepted, [#78](https://github.com/Kilerd/typhoon/pull/78)), RFC-0012 (Accepted, [#82](https://github.com/Kilerd/typhoon/pull/82)), RFC-0013 (Accepted, [#84](https://github.com/Kilerd/typhoon/pull/84))
 - **Related**: RFC-0007 (C Foreign Function Interface, Accepted, [#70](https://github.com/Kilerd/typhoon/pull/70)), RFC-0008 (Enums and Pattern Matching, Accepted, [#72](https://github.com/Kilerd/typhoon/pull/72))
 - **Implementation Order**: After `H1` (`RFC-0009`–`0011`) and `H2` prerequisites `RFC-0012` (source `std` modules) and `RFC-0013` (`std.net`). `std.json` and `std.http.proto` depend only on `RFC-0009` and `RFC-0012`; `std.http` adds `RFC-0010`, `RFC-0011`, and `RFC-0013`. Independent of `RFC-0008` (`enum`/`match`, `B1`). Milestone `H2` (`docs/DESIGN.md` §8), feeding into `H3`.
 - **Tracking**: [#85](https://github.com/Kilerd/typhoon/pull/85)
@@ -18,7 +18,9 @@ This RFC defines Typhoon's first three source-written standard library modules (
 2. **`std.http.proto` (`Targets::Both`)**: Portable HTTP/1.1 framing, IMF-fixdate `Date` formatting, static path validation, and MIME table (§4.3).
 3. **`std.http` (`Targets::NativeOnly`)**: Single-threaded non-blocking HTTP/1.1 server built on `RFC-0013` `std.net` (`Handler` trait, monomorphized `serve*`, `ServerConfig`, `serve_static`), with request/idle timeouts, `EMFILE` backoff, reliable error/close draining, graceful `SIGTERM` shutdown, and stderr access logging (§4.4).
 4. **Zero runtime/ABI changes**: Pure Typhoon source with zero `extern` blocks, zero new runtime or `typhoon_rt.wasm` exports, and byte-identical IR/wasm for non-users (§4.6).
-5. **One open question (§7)**: `JsonWriter.float()` / `field_float()` on `NaN` and `±inf` (recommended: return `Result<None, str>`).
+5. **Error-returning non-finite floats (Option F1)**: `JsonWriter.float()` and `field_float()` return `Result<None, str>` on `NaN` and `±inf` without mutating writer state (§4.2, §6.2, §8).
+
+Design options are compared in §6; the decision record is in §8.
 
 ## 2. Motivation
 
@@ -85,7 +87,7 @@ Expected output (byte-identical on native and WebAssembly):
 True 7
 ```
 
-Control bytes (`0x00`–`0x1F`), `"`, and `\` follow RFC 8259; valid non-ASCII UTF-8 passes through unchanged; finite floats keep `print`'s shortest round-trip format; and `NaN`/`±inf` return `Err` without mutating the writer (§4.2, §7).
+Control bytes (`0x00`–`0x1F`), `"`, and `\` follow RFC 8259; valid non-ASCII UTF-8 passes through unchanged; finite floats keep `print`'s shortest round-trip format; and `NaN`/`±inf` return `Err` without mutating the writer (§4.2, §6.2).
 
 ### 3.2 Complete website backend (`std.http` + `std.json`)
 
@@ -260,7 +262,7 @@ error: `std.http` is only available on the native target
 
 ## 4. Reference-level design
 
-> Each rule is stated once. Settled choices (§6) are specified directly; §4.2 specifies recommended Option **F1** for §7 Question 1.
+> Each rule is stated once, incorporating every accepted choice in §6–§8 (including Option **F1** for `JsonWriter.float()` / `field_float()`).
 
 ### 4.1 Source layout, manifest, and `RFC-0012` constraints
 
@@ -293,7 +295,7 @@ Adherence to `RFC-0012`:
 | `JsonWriter` | `begin_array`, `end_array` | `pub fn begin_array(self)`, `pub fn end_array(self)` | Write `[` (with `,` if needed) + push array frame / write `]` + pop frame. |
 | `JsonWriter` | `key` | `pub fn key(self, name: str)` | Write `,` (if not first key), escaped `name`, and `:`; await value. |
 | `JsonWriter` | `null`, `bool`, `int`, `str` | `pub fn null(self)`, `pub fn bool(self, v: bool)`, `pub fn int(self, v: int)`, `pub fn str(self, v: str)` | Write `null`, `true`/`false`, `f"{v}"`, or RFC 8259 quoted `v`. |
-| `JsonWriter` | `float` | `pub fn float(self, v: float) -> Result<None, str>` | Checks state first (panics on misuse), then finiteness; `NaN`/`±inf` -> `Err("json: non-finite float")` with no mutation; else writes `f"{v}"` -> `Ok(None)` (§7 Q1). |
+| `JsonWriter` | `float` | `pub fn float(self, v: float) -> Result<None, str>` | Checks state first (panics on misuse), then finiteness; `NaN`/`±inf` -> `Err("json: non-finite float")` with no mutation; else writes `f"{v}"` -> `Ok(None)` (§6.2, Option F1). |
 | `JsonWriter` | `field_null`, `field_bool`, `field_int`, `field_str` | `pub fn field_null(self, k: str)`, `pub fn field_bool(self, k: str, v: bool)`, `pub fn field_int(self, k: str, v: int)`, `pub fn field_str(self, k: str, v: str)` | Equivalent to `self.key(k)` then the matching value method. |
 | `JsonWriter` | `field_float` | `pub fn field_float(self, k: str, v: float) -> Result<None, str>` | Checks object-key state first (panics on misuse), then finiteness **before** emitting `,`/key so `Err` leaves `_buf` and state untouched. |
 | `JsonWriter` | `to_bytes`, `to_str` | `pub fn to_bytes(self) -> bytes`, `pub fn to_str(self) -> str` | Panic unless root complete; `to_bytes` returns fresh copy `self._buf[:]` (no aliasing); `to_str` decodes UTF-8. |
@@ -479,13 +481,13 @@ All additive: JSON parsing & `JsonValue` (`RFC-0008`); `@derive(ToJson)` via com
 2. **Write-only JSON boilerplate**: Imperative `JsonWriter` calls until `@derive(ToJson)` lands; no JSON parser in v1.
 3. **Whole-file static reads & symlink assumption**: `serve_static` loads whole files via `fs.read_bytes` (suited to multi-MB web assets, not multi-GB downloads) and assumes no escaping symlinks under `root_dir` until `std.fs` adds `realpath`/`lstat`.
 4. **Convention-only encapsulation on `JsonWriter`**: `_`-prefixed fields are not compiler-enforced private yet (`RFC-0012` §4.4 #3).
-5. **Single-threaded process model & operational caveats**: A slow synchronous `Handler.handle` stalls other connections on that worker; a panic inside `Handler.handle` terminates the worker process with exit code 101 (`docs/DESIGN.md` §4.3); a full/stalled stderr pipe blocks `eprint` (`RFC-0010` §4.2 #9); peer-aborted writes before completion emit no access-log line; and large (`> 4 KiB`) `Response.body` buffers are borrowed read-only until written—mutating them in flight causes `std.http` to abort that connection (§4.4.2 #4). Scale via multiple processes/replicas behind a reverse proxy.
+5. **Single-threaded process model & operational caveats**: A slow synchronous `Handler.handle` stalls other connections on that worker; a panic inside `Handler.handle` terminates the worker process with exit code 101 (`docs/DESIGN.md` §4.3); a full/stalled stderr pipe blocks `eprint` (`RFC-0010` §4.2 #9); peer-aborted writes before completion emit no access-log line; and large (`> 4 KiB`) `Response.body` buffers are borrowed read-only until written—the `body_len` guard detects length changes and aborts that connection, whereas same-length in-place mutation transmits the modified bytes while preserving exact `Content-Length` framing and never panicking (§4.4.2 #4). Scale via multiple processes/replicas behind a reverse proxy.
 6. **Documented HTTP/1.1 & static path limitations (v1)**: Origin-form targets only (`absolute-form` returns `400`, deviating from RFC 9112 §3.2.2); leading empty CRLF before request line returns `400` (RFC 9112 §2.2 SHOULD ignore); `Transfer-Encoding` returns `501` unconditionally rather than distinguishing non-`chunked` final coding as `400` (RFC 9112 §6.3 #4) and chunked request bodies are unsupported (RFC 9112 §7.1); `Host` checks non-empty/single/no-CTL rather than full URI-host syntax; `HTTP/1.x` (`x >= 2`) returns `505` rather than treating as `HTTP/1.1` (RFC 9110 §2.5); TLS and HTTP/2 terminate at a reverse proxy; and `resolve_static_path`'s dot-prefix rule also rejects `/.well-known/` paths (handled at the reverse proxy or by an explicit handler route if needed).
 7. **Wasm binary size without DCE**: Importing `std.json` or `std.http.proto` emits all its non-generic functions into user `.wasm` until `codegen-wasm` adds DCE (`RFC-0012` §4.8 #4).
 
 ## 6. Alternatives
 
-Choices in §6.1 and §6.3–§6.6 are settled (*Chosen*). §6.2 is open for maintainer decision (§7 Question 1).
+All design choices in §6.1–§6.6 are accepted (*Chosen*).
 
 ### 6.1 `std.json` API shape *(Chosen)*
 
@@ -493,7 +495,7 @@ Choices in §6.1 and §6.3–§6.6 are settled (*Chosen*). §6.2 is open for mai
 - **J2: `int`-tagged `JsonValue` struct + `encode`**. Pre-`enum` makeshift that becomes breaking debt once `RFC-0008` lands and allocates trees per response.
 - **J3: Add JSON parsing now**. Outside `H2`/`H3` scope and premature before `RFC-0008` `enum` + `match`.
 
-### 6.2 `JsonWriter` behavior on `NaN` and `±inf` *(Open — Question 1, §7)*
+### 6.2 `JsonWriter` behavior on `NaN` and `±inf` *(Chosen — Question 1, §7)*
 
 RFC 8259 §6 forbids `NaN` and `Infinity` tokens. Mainstream comparisons:
 
@@ -505,7 +507,7 @@ RFC 8259 §6 forbids `NaN` and `Infinity` tokens. Mainstream comparisons:
 | **JavaScript `JSON.stringify`** | Silently emits `null` | Valid RFC 8259, but hides numeric anomalies. |
 
 Options for `JsonWriter.float()` and `field_float()`:
-- **F1 *(Recommended)*: Return `Result<None, str>` (`Err("json: non-finite float")`, no writer mutation)**. Matches Go `encoding/json` and Python `allow_nan=False`, prevents panicking a single-process server (exit 101), and aligns with fallible `ToJson`. Trade-off: `?`/handling on float writes (`int`/`str`/`bool`/`null` stay infallible), and swallowing `Err` after `w.key("k")` leaves the writer awaiting a value so a subsequent `w.end_object()` panics (use `field_float` or `?` to avoid this, §4.2.2 #3).
+- **F1 *(Chosen)*: Return `Result<None, str>` (`Err("json: non-finite float")`, no writer mutation)**. Matches Go `encoding/json` and Python `allow_nan=False`, prevents panicking a single-process server (exit 101), and aligns with fallible `ToJson`. Trade-off: `?`/handling on float writes (`int`/`str`/`bool`/`null` stay infallible), and swallowing `Err` after `w.key("k")` leaves the writer awaiting a value so a subsequent `w.end_object()` panics (use `field_float` or `?` to avoid this, §4.2.2 #3).
 - **F2: `panic` (exit 101)**. Infallible call sites, but one unchecked float crashes the server process.
 - **F3: Emit `null`**. Matches JS `JSON.stringify` / `serde_json::to_string`; never fails or panics, but silently loses numeric anomalies.
 
@@ -534,10 +536,9 @@ Options for `JsonWriter.float()` and `field_float()`:
 
 ## 7. Unresolved questions
 
-1. **`JsonWriter` behavior on `NaN` and `±inf` (§6.2)**:
-   - **Option F1 *(Recommended)***: `float()` and `field_float()` return `Result<None, str>` (`Err("json: non-finite float")`) without mutating writer state.
-   - **Option F2**: `float()` and `field_float()` panic (exit 101).
-   - **Option F3**: `float()` and `field_float()` emit `null`.
+The question below was resolved on 2026-12-13 (see §8; trade-offs in §6):
+
+1. **`JsonWriter` behavior on `NaN` and `±inf` (§6.2)**: **F1 (Recommended, accepted)** `float()` and `field_float()` return `Result<None, str>` (`Err("json: non-finite float")`) without mutating writer state vs. **F2** panic (exit 101) vs. **F3** emit `null`.
 
 **To verify during implementation.** Measure and report in the implementation PR (and `H3` benchmarks); any contradiction reopens the corresponding detail:
 1. Binary, playground (`web/build.sh`), and user `.wasm` size deltas; `bench/compile_time.py --check`; zero diff on IR/WAT snapshots and `typhoon_rt.wasm` (§4.6).
@@ -548,7 +549,7 @@ Options for `JsonWriter.float()` and `field_float()`:
 
 | Field | Value |
 |---|---|
-| **Date** | Pending |
-| **Status** | Draft |
-| **Outcome** | Pending maintainer review and decision on §7 Question 1 (recommended: **Option F1**). |
-| **Decision rationale** | Pending. |
+| **Date** | 2026-12-13 |
+| **Status** | Accepted |
+| **Outcome** | Accepted with **Option F1** for Question 1: `JsonWriter.float()` and `field_float()` return `Result<None, str>` (`Err("json: non-finite float")`) without mutating writer state (§6.2). All choices in §4 and §6 stand as written—including portable `std.http.proto` (`Targets::Both`) vs. native-only `std.http` (`Targets::NativeOnly`), full-request `request_timeout_ms = 10000` (`408` + drain), and library-formatted HTTP `Date` headers. |
+| **Decision rationale** | Approved with Option F1 for Question 1 because returning `Result<None, str>` prevents unchecked floats from panicking a single-process HTTP server, obeys strict RFC 8259 (as in Go `encoding/json` and Python `allow_nan=False`), and aligns with a future fallible `@derive(ToJson)` trait without silently turning numeric anomalies into `null`. Splitting `std.http.proto` (`Targets::Both`) enables dual-backend golden and playground coverage under `RFC-0012`; `request_timeout_ms` defends both header and body phases against slowloris; and `proto.format_http_date` with per-second caching fulfills `RFC-0010` §4.7 #7 and RFC 9110 §6.6.1. The items under *To verify during implementation* in §7 remain open for the implementation PR and `H3` benchmarks. |
