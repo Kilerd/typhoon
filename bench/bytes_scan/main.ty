@@ -1,0 +1,130 @@
+# bytes_scan: lexer-style byte scanning and buffer operations (RFC-0009 4.15, 7).
+#
+# Exercises four workloads in one deterministic program:
+# 1. Scanning by index (`for i in range(len(buf))`) classifying ASCII tokens.
+# 2. Byte-at-a-time `append` into fresh buffers (growth from capacity 0).
+# 3. `extend` with `str` arguments into a reused buffer (`clear` + `extend`).
+# 4. Repeated `find("\r\n\r\n")` on a growing framing buffer.
+#
+# Must stay structurally identical to main.go (DESIGN 7.2).
+
+const SCAN_LINES: int = 8192
+const SCAN_ROUNDS: int = 600
+const APPEND_BUFS: int = 20000
+const APPEND_LEN: int = 4096
+const EXTEND_ROUNDS: int = 10000
+const EXTEND_LINES: int = 100
+const FIND_FRAMES: int = 20000
+
+fn build_source() -> bytes {
+    let buf = bytes()
+    for i in range(SCAN_LINES) {
+        if i % 3 == 0 {
+            buf.extend("{\"id\":12345,\"name\":\"typhoon_lexer\",\"ok\":true,\"val\":9876}\r\n")
+        } else {
+            if i % 3 == 1 {
+                buf.extend("GET /api/v1/items?limit=50&offset=100 HTTP/1.1\r\nHost: local\r\n")
+            } else {
+                buf.extend("Content-Type: application/json; charset=utf-8\r\nX-Count: 42\r\n")
+            }
+        }
+    }
+    return buf
+}
+
+fn scan_tokens(buf: bytes) -> int {
+    let n = len(buf)
+    let mut tokens = 0
+    let mut checksum = 0
+    let mut in_word = False
+    for i in range(n) {
+        let c = buf[i]
+        let is_alnum = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+        if is_alnum {
+            if not in_word {
+                tokens = tokens + 1
+                in_word = True
+            }
+            checksum = checksum + c
+        } else {
+            in_word = False
+            if c == 123 or c == 125 or c == 58 or c == 44 or c == 34 {
+                tokens = tokens + 1
+            }
+        }
+    }
+    return tokens * 31 + checksum
+}
+
+fn bench_append() -> int {
+    let mut total = 0
+    for r in range(APPEND_BUFS) {
+        let b = bytes()
+        let base = r % 251
+        for i in range(APPEND_LEN) {
+            b.append((base + i) % 256)
+        }
+        total = total + b[0] + b[APPEND_LEN - 1] + len(b)
+    }
+    return total
+}
+
+fn bench_extend_str() -> int {
+    let out = bytes()
+    let mut total = 0
+    for r in range(EXTEND_ROUNDS) {
+        out.clear()
+        for i in range(EXTEND_LINES) {
+            out.extend("HTTP/1.1 200 OK\r\n")
+            out.extend("Content-Type: application/json\r\n")
+            out.extend("Connection: keep-alive\r\n")
+            if (r + i) % 2 == 0 {
+                out.extend("X-Trace: alpha-beta-gamma\r\n\r\n")
+            } else {
+                out.extend("X-Trace: delta-epsilon-zeta\r\n\r\n")
+            }
+        }
+        total = total + len(out) + out[0] + out[len(out) - 1]
+    }
+    return total
+}
+
+fn bench_find() -> int {
+    let mut total = 0
+    let mut buf = bytes()
+    for f in range(FIND_FRAMES) {
+        buf.clear()
+        let mut found = -1
+        for step in range(20) {
+            if step == 18 {
+                buf.extend("End: 1\r\n\r\nBODY_TAIL")
+            } else {
+                if (f + step) % 2 == 0 {
+                    buf.extend("X-Header-One: value-0123456789\r\n")
+                } else {
+                    buf.extend("X-Header-Two: abcdefghijklmnop\r\n")
+                }
+            }
+            let pos = buf.find("\r\n\r\n")
+            if pos >= 0 {
+                found = pos
+                buf = buf[pos + 4:]
+                break
+            }
+        }
+        total = total + found + len(buf)
+    }
+    return total
+}
+
+fn main() {
+    let src = build_source()
+    let mut scan_acc = 0
+    for _ in range(SCAN_ROUNDS) {
+        scan_acc = scan_acc + scan_tokens(src)
+    }
+    let app_acc = bench_append()
+    let ext_acc = bench_extend_str()
+    let find_acc = bench_find()
+    print(len(src), scan_acc, app_acc, ext_acc, find_acc)
+}

@@ -267,7 +267,7 @@ Natively, or under Node.js in a directory without `data.txt`, the same program p
 2. **Contents**: The whole file, validated as UTF-8 (§4.6) and returned as one `str`. Line endings are not translated, and a leading byte-order mark is kept as the character U+FEFF. Special files such as a FIFO are read until their end; reading `/dev/stdin` this way bypasses the buffer of §4.3.
 3. **Errors**: As listed in §4.5 #4. The function never retries and never returns partial contents.
 4. **Size**: Limited only by memory—natively by what the collector can allocate, and on wasm by the 4 GiB linear memory, which v1 never reclaims (§4.13 #4 gives the peak). Running out of memory ends the program as any other allocation failure does, and such a run is outside the two-backend comparison (§4.11).
-5. **The name**: `read_text` states that the file is decoded as text. Binary files will be read by a separate `read_bytes` once a byte-string type exists, and files will be written by `write_text` and `write_bytes` (§4.15 #2), so no name in this RFC has to change when those arrive.
+5. **The name**: `read_text` states that the file is decoded as text. Binary files are read by `read_bytes` (`RFC-0009` §4.9), and files will be written by `write_text` and `write_bytes` (§4.15 #2), so no name in this RFC had to change when `read_bytes` arrived.
 
 ### 4.5 `IoError` and its messages
 
@@ -291,9 +291,9 @@ Natively, or under Node.js in a directory without `data.txt`, the same program p
 
 ### 4.6 UTF-8 and the `str` invariant
 
-1. **One constructor**: A runtime `str` caches `byte_len` and `char_len` in its header. `char_count`, `len`, and slicing assume valid UTF-8, and the runtime's internal string constructor does not validate. Every byte sequence that enters a program through this library—a piece of standard input, a file, or an argument—therefore becomes a `str` through one runtime function. The bytes are first read into a staging buffer; the function validates them and counts code points in a single pass, then copies them into a new atomic (unscanned) block, and the staging buffer is released. No IO function constructs a `str` any other way, and none publishes a `str` before its bytes have been validated.
+1. **One constructor**: A runtime `str` caches `byte_len` and `char_len` in its header. `char_count`, `len`, and slicing assume valid UTF-8, and the runtime's internal string constructor does not validate. Every byte sequence that enters a program through this library—a piece of standard input, a file, or an argument—or from `bytes.decode` / `bytes.decode_lossy` (`RFC-0009` §4.5) therefore becomes a `str` through one runtime function. The bytes are first read into a staging buffer (or read directly from `bytes`); the function validates them and counts code points in a single pass, then copies them into a new atomic (unscanned) block, and any staging buffer is released. No IO or decoding function constructs a `str` any other way, and none publishes a `str` before its bytes have been validated.
 2. **Policy**: Standard input and files are validated strictly (§4.3 #5, §4.4 #2). Arguments are first decoded with replacement (§4.2 #3) and then pass through the same function.
-3. **No byte strings**: Binary data cannot be read until a byte-string type exists (§4.15 #1).
+3. **Binary data**: Binary files are read as `bytes` via `std.fs.read_bytes` (`RFC-0009` §4.9).
 
 ### 4.7 Loader and `sema`
 
@@ -407,7 +407,7 @@ Which programs a backend may reject at compile time is a separate matter. The C 
 
 ### 4.15 Self-hosting, network services, and later library work
 
-1. **Out of scope**: Writing files, environment variables, subprocesses, networking, a byte-string type, writing to standard output without a newline or to standard error, and an explicit flush are left to later RFCs. This section only checks that the design leaves room for them.
+1. **Out of scope**: Writing files, environment variables, subprocesses, networking, writing to standard output without a newline or to standard error, and an explicit flush are left to later RFCs (`bytes` and `std.fs.read_bytes` were added in `RFC-0009`). This section only checks that the design leaves room for them.
 2. **Self-hosting**: A Typhoon compiler written in Typhoon needs to take arguments (`env.args`), read its sources (`fs.read_text`), write `.ll` files (a later `fs.write_text`, the pair that `read_text` leaves room for), run `clang` and exit with a status (a later `std.process`, a module name this layout leaves free beside `std.env`, `std.io`, and `std.fs`), and report failure (`fn main() -> Result<None, E>` today). Emitting wasm itself would also need `read_bytes`, `write_bytes`, and the byte-string type.
 3. **Network services**: A web backend needs sockets, HTTP, concurrency, and probably JSON. Keeping all IO behind runtime `ty_*` functions lets a future scheduler turn blocking reads into scheduler waits, as Go's network poller does; calls into libc from user code would bypass it. `IoError` already carries a kind, so the error kinds of sockets extend §4.5 #4 without breaking programs. The rule that a missing host capability is a deterministic `Err` carries over to a future `std.net` on wasm hosts, unless that module is native-only (§4.1 #6).
 4. **Handles**: `read_line` reads only standard input. Reading lines from a socket or an open file will need a reader handle type (for example, `io.stdin().read_line()`), added beside the free functions, which remain.

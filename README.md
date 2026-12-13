@@ -129,7 +129,7 @@ tracked by milestone; each one has a measurable exit criterion
 | **W1** WebAssembly backend | HIR → wasm (`codegen-wasm`), shared runtime, CLI `--target wasm`, browser playground | Every golden case that both backends compile matches native output byte for byte under `wasmtime`; native-only cases assert compile-time rejection via `# wasm: error` | **Done** |
 | **M3** Generics & inference | Monomorphised generics, `dict`/`set`, comprehensions, `T \| None`, comparison chains, nominal traits and operator overloading | k-nucleotide ≤ 1.5x | **Done** — `k_nucleotide` 0.91x–1.07x across runs, with output byte-identical to Go's |
 | **M4** Errors & modules | `Result<T, E>` + `?` ([RFC-0004](docs/rfcs/0004-error-handling.md)), modules and `import` ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)), standard library I/O `std.env` / `std.io` / `std.fs` ([RFC-0006](docs/rfcs/0006-standard-library-io.md)), C FFI ([RFC-0007](docs/rfcs/0007-c-ffi.md)), string runtime optimization | fasta / k-nucleotide ≤ 1.0x | **Done** — `k_nucleotide` 0.65x and `fasta` 0.88x (interleaved `--runs 9`, byte-identical output to Go) |
-| H1 Runtime services | `bytes` and growable buffers, service stdlib (stderr/`flush`, `exit`, env, time, signals, file writes, directories, file metadata), compound assignment `+=` (each via RFC) | Golden coverage for `bytes`, service stdlib, and `+=`; long-running output visible within 1 s | Not started |
+| **H1** Runtime services | `bytes` and growable buffers ([RFC-0009](docs/rfcs/0009-bytes-and-buffers.md)), service stdlib (stderr/`flush`, `exit`, env, time, signals, file writes, directories, file metadata), compound assignment `+=` (each via RFC) | Golden coverage for `bytes`, service stdlib, and `+=`; long-running output visible within 1 s | In progress |
 | H2 Networking & HTTP | Source-written stdlib module packaging and loading, native TCP and `poll` event loop (`std.net`), HTTP/1.1 server, static files, and JSON writer (`std.http`, `std.json`) (via RFCs) | Source stdlib modules package and load; native HTTP server passes robustness tests (400/404/405/431, path traversal, slow-client isolation, 30 s idle timeout) | Not started |
 | H3 Website launch | Website server (static playground, `/healthz`, read-only JSON APIs, access logs), distroless Docker image and CI build, load and soak tests | Distroless image ≤ 40 MB, `/healthz` 200 within 1 s, graceful stop ≤ 2 s; 1-core 50-concurrency `/healthz` ≥ 3,000 rps (p99 ≤ 20 ms) and 50 KB static ≥ 1,000 rps (p99 ≤ 50 ms) with 0 errors; 1 h soak RSS flat and ≤ 64 MB; public E2E playground check passes | Not started |
 | B1 Self-hosting prerequisites | Data-carrying `enum` + `match`, `std.process`, compile-time reflection (via RFCs); module-layout trial for `sema`; `clang -O2` compile-time benchmark at ~30k LOC | Golden coverage for `enum` + `match`, `std.process`, and compile-time reflection; `sema` layout decided; ~30k LOC `clang -O2` time and memory measured | Not started |
@@ -156,10 +156,11 @@ f-strings — M2 adds:
 * **`list<T>`**: literals, Python-style negative indexing with a bounds check,
   `append` / `pop` / `insert` / `clear`, `+`, `==`, `in`, `len`, `for x in xs`,
   nesting, and a Python-style repr from `print`.
-* **`str`**: `len` in code points (O(1)), ordering comparisons, `in` as a
+* **`str`**: `len` in code points (O(1)), `byte_len`, `encode`, ordering comparisons, `in` as a
   substring test, `upper` / `lower` / `strip` / `split` / `join` /
   `startswith` / `endswith` / `find` / `replace`, `for c in s` over code
   points, and `str(x)`.
+* **`bytes`** ([RFC-0009](docs/rfcs/0009-bytes-and-buffers.md)): mutable growable byte buffers with `b"..."` / `b'...'` literals, `bytes()`, indexing/slicing/iteration/comprehensions, `append` / `extend` / `clear` / `find` / `startswith` / `endswith` / `decode` / `decode_lossy`, `ord` / `chr`, `float.to_bits` / `float.from_bits`, and `std.fs.read_bytes`.
 * **`tuple<A, B, …>`** as a by-value aggregate: literals, constant indexing,
   destructuring (`let (a, b) = t`), simultaneous assignment (`a, b = b, a`),
   parameters and return values, `==` and `print`.
