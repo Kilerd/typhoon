@@ -277,7 +277,8 @@ impl Checker<'_> {
         }))
     }
 
-    /// `base[index] op= value` for `list<T>` and `dict<K, V>` (RFC-0011 §4.3 #3, §4.6 #1).
+    /// `base[index] op= value` for `list<T>`, `bytes`, and `dict<K, V>`
+    /// (RFC-0011 §4.3 #3, §4.6 #1).
     fn check_index_aug_assign(
         &mut self,
         target_span: Span,
@@ -289,6 +290,9 @@ impl Checker<'_> {
         if self.types.as_dict(container.ty).is_some() {
             return self.check_dict_aug_assign(target_span, container, index, aug);
         }
+        if container.ty == TypeId::BYTES {
+            return self.check_bytes_aug_assign(target_span, container, index, aug);
+        }
         if let Some(elem_ty) = self.types.as_list(container.ty) {
             return self.check_list_aug_assign(target_span, container, index, elem_ty, aug);
         }
@@ -296,6 +300,70 @@ impl Checker<'_> {
         self.check_expr(index);
         self.check_expr(aug.value);
         None
+    }
+
+    /// `b[i] op= value` on `bytes` (RFC-0011 §4.3 #3, §4.4, §4.7).
+    fn check_bytes_aug_assign(
+        &mut self,
+        target_span: Span,
+        container: hir::Expr,
+        index: &ast::Expr,
+        aug: AugOp<'_>,
+    ) -> Option<hir::Stmt> {
+        let idx = self.check_expr(index);
+        let idx = self.expect_ty(idx, TypeId::INT);
+        let base_local = self.declare_hidden("aug", TypeId::BYTES, container.span);
+        let idx_local = self.declare_hidden("aug", TypeId::INT, index.span);
+        let base_read = hir::Expr {
+            kind: hir::ExprKind::Local(base_local),
+            ty: TypeId::BYTES,
+            span: container.span,
+        };
+        let idx_read = hir::Expr {
+            kind: hir::ExprKind::Local(idx_local),
+            ty: TypeId::INT,
+            span: index.span,
+        };
+        let get_expr = hir::Expr {
+            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Get {
+                bytes: Box::new(base_read.clone()),
+                index: Box::new(idx_read.clone()),
+            })),
+            ty: TypeId::INT,
+            span: target_span,
+        };
+        let old_local = self.declare_hidden("aug", TypeId::INT, target_span);
+        let old_read = hir::Expr {
+            kind: hir::ExprKind::Local(old_local),
+            ty: TypeId::INT,
+            span: target_span,
+        };
+        let new_val = self.eval_aug_op(old_read, aug);
+        if !self.check_aug_result_assignable(TypeId::INT, TypeId::INT, aug, &new_val) {
+            return None;
+        }
+        let new_val = self.coerce(new_val, TypeId::INT);
+        Some(hir::Stmt::Group(hir::Block {
+            stmts: vec![
+                hir::Stmt::Assign {
+                    local: base_local,
+                    value: container,
+                },
+                hir::Stmt::Assign {
+                    local: idx_local,
+                    value: idx,
+                },
+                hir::Stmt::Assign {
+                    local: old_local,
+                    value: get_expr,
+                },
+                hir::Stmt::SetByte {
+                    bytes: base_read,
+                    index: idx_read,
+                    value: new_val,
+                },
+            ],
+        }))
     }
 
     /// `d[k] op= value`.
@@ -438,26 +506,32 @@ impl Checker<'_> {
         }))
     }
 
-    /// Whether `ty` is a concrete mutable container (`list<T>`) whose compound
-    /// assignment is deferred outside definition-checked generic instances
-    /// (RFC-0011 §4.2 #2, §4.4, §4.5 #3 Option A3).
+    /// Whether `ty` is a concrete mutable container (`list<T>` or `bytes`)
+    /// whose compound assignment is deferred outside definition-checked generic
+    /// instances (RFC-0011 §4.2 #2, §4.4, §4.5 #3 Option A3).
     fn is_deferred_container_target(&self, ty: TypeId) -> bool {
-        !self.generics.aug.in_checked_instance && self.types.as_list(ty).is_some()
+        !self.generics.aug.in_checked_instance
+            && (self.types.as_list(ty).is_some() || ty == TypeId::BYTES)
     }
 
     /// Emits Option A3's targeted diagnostic for `+=` on concrete `list<T>` or
-    /// delegates other operators to `binary_values` (RFC-0011 §4.2 #2, §4.4).
+    /// `bytes`, or delegates other operators to `binary_values` (RFC-0011
+    /// §4.2 #2, §4.4).
     fn reject_container_aug_assign(&mut self, old: hir::Expr, aug: AugOp<'_>) {
         let rhs = self.check_expr_hint(aug.value, Some(old.ty));
         if aug.op == ast::BinOp::Add {
             let found = self.types.name(old.ty);
+            let help = if old.ty == TypeId::BYTES {
+                "use `b.extend(...)` to append in place, or `b = b + c` to concatenate into a new \
+                 `bytes` value"
+            } else {
+                "use `xs.append(item)` to add one element in place, or `xs = xs + ys` to \
+                 concatenate into a new list"
+            };
             self.error(
                 Diagnostic::error(format!("`+=` is not defined for `{found}`"))
                     .with_label(aug.op_span, format!("`{found}` has no `+=` operator"))
-                    .with_help(
-                        "use `xs.append(item)` to add one element in place, or `xs = xs + ys` to \
-                         concatenate into a new list",
-                    ),
+                    .with_help(help),
             );
             return;
         }
@@ -528,7 +602,9 @@ impl Checker<'_> {
             }
             Type::Tuple(_) => diag.with_help("tuples are values and cannot be mutated"),
             Type::Set(_) => diag.with_help("use `s.add(x)` to add to a set"),
-            _ => diag.with_help("only a `list<T>` or a `dict<K, V>` supports indexed assignment"),
+            _ => diag.with_help(
+                "only a `list<T>`, `bytes`, or `dict<K, V>` supports indexed assignment",
+            ),
         };
         self.error(diag);
     }

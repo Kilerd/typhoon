@@ -1,0 +1,38 @@
+# RFC-0011 §4.2 #2, §4.4, §4.7 & §4.11 #2 (Option A3): concrete `bytes` `+=` is
+# rejected on `let mut`, immutable `let`, parameter, field, narrowed
+# `bytes | None`, and with a `str` right-hand side, without emitting a
+# misleading `mut` suggestion on immutable bindings.
+# milestone: M4
+# errors: 6
+# error: `+=` is not defined for `bytes`
+# error: `bytes` has no `+=` operator
+# error: use `b.extend(...)` to append in place, or `b = b + c` to concatenate into a new `bytes` value
+
+struct Packet {
+    buf: bytes
+}
+
+fn bad_param(b: bytes) {
+    b += b"!"
+}
+
+fn main() {
+    let mut a = b"hi"
+    a += b"!"
+
+    let b = b"hi"
+    b += b"!"
+
+    bad_param(b"hi")
+
+    let pkt = Packet(buf=b"hi")
+    pkt.buf += b"!"
+
+    let mut opt: bytes | None = b"hi"
+    if opt is not None {
+        opt += b"!"
+    }
+
+    let mut s = b"hi"
+    s += "str"
+}

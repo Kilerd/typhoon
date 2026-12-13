@@ -225,4 +225,35 @@ fn main() {}
             "`list<T>` has no `+=` operator",
         ],
     );
+
+    // Valid: checked generic instantiated with `bytes`.
+    ok("\
+fn sum_all<T: Add>(mut acc: T, xs: list<T>) -> T {
+    for x in xs {
+        acc += x
+    }
+    return acc
+}
+
+fn main() {
+    let out = sum_all(b\"a\", [b\"b\", b\"c\"])
+    print(out)
+}
+");
+
+    // Invalid: concrete `bytes` target is rejected by Option A3.
+    rejects(
+        "\
+fn main() {
+    let b = b\"a\"
+    b += b\"b\"
+}
+",
+        1,
+        &[
+            "`+=` is not defined for `bytes`",
+            "`bytes` has no `+=` operator",
+            "use `b.extend(...)` to append in place, or `b = b + c` to concatenate into a new `bytes` value",
+        ],
+    );
 }

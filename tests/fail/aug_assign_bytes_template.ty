@@ -1,0 +1,16 @@
+# RFC-0011 §4.5 #3 & §4.11 #2: unconstrained template generic instantiated with
+# `bytes` is rejected by Option A3 with the instantiation stack.
+# milestone: M4
+# errors: 1
+# error: `+=` is not defined for `bytes`
+# error: `bytes` has no `+=` operator
+# error: use `b.extend(...)` to append in place, or `b = b + c` to concatenate into a new `bytes` value
+# error: in instantiation of `add_assign<bytes>`
+
+fn add_assign<T>(mut x: T, y: T) {
+    x += y
+}
+
+fn main() {
+    add_assign(b"a", b"b")
+}

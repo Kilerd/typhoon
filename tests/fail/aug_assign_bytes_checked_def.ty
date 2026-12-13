@@ -1,0 +1,24 @@
+# RFC-0011 §4.5 #3 & §4.11 #2: concrete `bytes` targets inside checked generic
+# bodies are rejected at definition time even when never instantiated.
+# milestone: M4
+# errors: 2
+# error: `+=` is not defined for `bytes`
+# error: use `b.extend(...)` to append in place, or `b = b + c` to concatenate into a new `bytes` value
+
+fn bad_fn<T: Add>(x: T) {
+    let mut b = b"a"
+    b += b"b"
+}
+
+struct Acc<T: Add> {
+    val: T
+}
+
+impl<T: Add> Acc<T> {
+    fn bad_method(self) {
+        let mut b = b"a"
+        b += b"b"
+    }
+}
+
+fn main() {}
