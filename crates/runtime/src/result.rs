@@ -215,7 +215,7 @@ pub unsafe extern "C" fn ty_main_error(msg_ptr: *const u8, msg_len: usize) -> ! 
 
     crate::flush_out();
     let msg = unsafe { crate::bytes(msg_ptr, msg_len) };
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::blocking::Blocking::new(2, std::io::stderr().lock());
     let _ = write_main_error(&mut err, msg);
     let _ = err.flush();
     crate::ty_rt_exit(MAIN_ERROR_EXIT_CODE)

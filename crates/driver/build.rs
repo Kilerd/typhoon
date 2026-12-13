@@ -25,10 +25,13 @@
 //! |---|---|
 //! | `TYPHOON_RUNTIME_WASM` | use this `.wasm` instead of building one |
 //! | `TYPHOON_SKIP_WASM_RUNTIME` | skip the nested build entirely |
+//! | `TYPHOON_REQUIRE_WASM` | `1`: fail the build when no runtime module results |
 //!
 //! If the wasm target is not installed the build still succeeds — the compiler
 //! is perfectly usable without it — and `typhoon_driver::wasm::runtime_module`
-//! reports an actionable error at run time instead.
+//! reports an actionable error at run time instead. CI sets
+//! `TYPHOON_REQUIRE_WASM=1`, so that a broken nested build fails there rather
+//! than silently skipping every wasm test.
 //!
 //! The script also declares the rerun triggers for the environment variables
 //! `typhoon_driver::toolchain` reads, so that changing one invalidates the
@@ -47,6 +50,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../runtime/Cargo.toml");
     println!("cargo:rerun-if-env-changed=TYPHOON_RUNTIME_WASM");
     println!("cargo:rerun-if-env-changed=TYPHOON_SKIP_WASM_RUNTIME");
+    println!("cargo:rerun-if-env-changed=TYPHOON_REQUIRE_WASM");
     println!("cargo:rerun-if-env-changed=TYPHOON_CLANG");
     println!("cargo:rerun-if-env-changed=TYPHOON_RUNTIME_LIB");
     println!("cargo:rerun-if-env-changed=TYPHOON_GC_LIB_DIR");
@@ -57,7 +61,7 @@ fn main() {
     let destination = out_dir.join("typhoon_rt.wasm");
 
     if std::env::var_os("TYPHOON_SKIP_WASM_RUNTIME").is_some() {
-        println!("cargo:warning=TYPHOON_SKIP_WASM_RUNTIME is set: `--target wasm` will not work");
+        no_runtime("TYPHOON_SKIP_WASM_RUNTIME is set: `--target wasm` will not work");
         return;
     }
 
@@ -65,10 +69,10 @@ fn main() {
         let path = PathBuf::from(explicit);
         match std::fs::copy(&path, &destination) {
             Ok(_) => println!("cargo:rustc-cfg=has_wasm_runtime"),
-            Err(err) => println!(
-                "cargo:warning=TYPHOON_RUNTIME_WASM points at `{}`, which cannot be read: {err}",
+            Err(err) => no_runtime(&format!(
+                "TYPHOON_RUNTIME_WASM points at `{}`, which cannot be read: {err}",
                 path.display()
-            ),
+            )),
         }
         return;
     }
@@ -76,16 +80,24 @@ fn main() {
     match build_runtime(&out_dir) {
         Ok(built) => match std::fs::copy(&built, &destination) {
             Ok(_) => println!("cargo:rustc-cfg=has_wasm_runtime"),
-            Err(err) => println!(
-                "cargo:warning=cannot copy the wasm runtime from `{}`: {err}",
+            Err(err) => no_runtime(&format!(
+                "cannot copy the wasm runtime from `{}`: {err}",
                 built.display()
-            ),
+            )),
         },
-        Err(message) => {
-            // Not fatal: everything except `--target wasm` works without it.
-            println!("cargo:warning=the wasm runtime was not built ({message})");
-        }
+        // Not fatal: everything except `--target wasm` works without it.
+        Err(message) => no_runtime(&format!("the wasm runtime was not built ({message})")),
     }
+}
+
+/// Reports that no runtime module will be embedded: a warning, or with
+/// `TYPHOON_REQUIRE_WASM=1` a failed build.
+fn no_runtime(message: &str) {
+    if std::env::var("TYPHOON_REQUIRE_WASM").as_deref() == Ok("1") {
+        eprintln!("error: TYPHOON_REQUIRE_WASM=1 is set, but {message}");
+        std::process::exit(1);
+    }
+    println!("cargo:warning={message}");
 }
 
 /// Compiles `typhoon-runtime` to a wasm module, returning its path.

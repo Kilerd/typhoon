@@ -1,17 +1,19 @@
 //! The WebAssembly target: `typhoon build --target wasm`.
 //!
-//! See `docs/DESIGN.md` §6.2.1. A Typhoon wasm build is three files:
+//! See `docs/DESIGN.md` §6.2.1. A Typhoon wasm build is four files:
 //!
 //! ```text
 //! <name>.wasm       the program, from typhoon-codegen-wasm
 //! typhoon_rt.wasm   crates/runtime built for wasm32-unknown-unknown
 //! <name>.js         an ES module that instantiates both and runs _start
+//! README.txt        what the files are and how to run them
 //! ```
 //!
 //! The runtime module is compiled by this crate's build script and embedded
 //! here, so producing a wasm build needs nothing on the machine but the
 //! compiler itself. The loader is [`LOADER_JS`], the same file the browser
-//! playground uses, with a per-program tail appended.
+//! playground uses, followed by the program's module URLs and
+//! `assets/program_tail.js`.
 
 use std::path::{Path, PathBuf};
 
@@ -102,6 +104,11 @@ pub fn write_package(stem: &str, wasm: &[u8], dir: &Path) -> Result<WasmPackage,
     Ok(package)
 }
 
+/// The part of every `<name>.js` after its module URLs: `run()`, which reads
+/// arguments, standard input and files through Node.js when it runs there,
+/// and the entry point that runs the program when Node runs the file.
+const PROGRAM_TAIL_JS: &str = include_str!("../assets/program_tail.js");
+
 /// The `<name>.js` of a wasm build: the shared loader plus a tail that knows
 /// where this program's two modules are and what to do when Node runs the file
 /// directly.
@@ -117,44 +124,7 @@ pub fn program_loader(stem: &str) -> String {
          /** URL of the compiled program. */\n\
          export const programUrl = new URL(\"./{stem}.wasm\", import.meta.url);\n\
          \n\
-         /**\n\
-         \x20* Runs the program and resolves to its exit code.\n\
-         \x20*\n\
-         \x20* @param {{object}} [options]\n\
-         \x20* @param {{(text: string) => void}} [options.stdout]\n\
-         \x20* @param {{(text: string) => void}} [options.stderr]\n\
-         \x20*/\n\
-         export async function run(options = {{}}) {{\n\
-         \x20 const stdout = options.stdout ?? ((text) => writeStandard(1, text));\n\
-         \x20 const stderr = options.stderr ?? ((text) => writeStandard(2, text));\n\
-         \x20 const [runtime, program] = await Promise.all([\n\
-         \x20   loadWasm(runtimeUrl),\n\
-         \x20   loadWasm(programUrl),\n\
-         \x20 ]);\n\
-         \x20 const result = await runTyphoon({{ runtime, program, stdout, stderr }});\n\
-         \x20 return result.exitCode;\n\
-         }}\n\
-         \n\
-         function writeStandard(fd, text) {{\n\
-         \x20 if (typeof process !== \"undefined\" && process.stdout) {{\n\
-         \x20   (fd === 2 ? process.stderr : process.stdout).write(text);\n\
-         \x20 }} else {{\n\
-         \x20   (fd === 2 ? console.error : console.log)(text.replace(/\\n$/, \"\"));\n\
-         \x20 }}\n\
-         }}\n\
-         \n\
-         // `node {stem}.js` runs the program and exits with its status.\n\
-         if (typeof process !== \"undefined\" && process.versions && process.versions.node) {{\n\
-         \x20 const {{ fileURLToPath }} = await import(\"node:url\");\n\
-         \x20 const {{ realpathSync }} = await import(\"node:fs\");\n\
-         \x20 // Compare real paths: Node resolves `import.meta.url` through symlinks\n\
-         \x20 // (macOS `/tmp` is `/private/tmp`) while `process.argv[1]` is as typed.\n\
-         \x20 const self = realpathSync(fileURLToPath(import.meta.url));\n\
-         \x20 const entry = process.argv[1] ? realpathSync(process.argv[1]) : \"\";\n\
-         \x20 if (entry === self) {{\n\
-         \x20   process.exitCode = await run();\n\
-         \x20 }}\n\
-         }}\n"
+         {PROGRAM_TAIL_JS}"
     )
 }
 

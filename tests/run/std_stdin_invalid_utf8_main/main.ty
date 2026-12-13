@@ -1,0 +1,14 @@
+# Returning `Err` from `main` on invalid UTF-8 stdin writes exact `error:` line
+# and exits 1 (RFC-0006 3.2, 4.17).
+# milestone: M3
+# stdin-file: bad.bin
+# exit: 1
+# stderr-exact: error: IoError("read stdin: invalid UTF-8")
+
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let text = io.read_stdin()?
+    print(text)
+    return Ok(None)
+}

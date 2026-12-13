@@ -27,7 +27,7 @@ struct Case {
 }
 
 /// Runs `source` natively: compile, link, execute.
-fn run_native(name: &str, source: &str) -> (i32, String) {
+fn run_native(name: &str, source: &str) -> (i32, Vec<u8>) {
     ensure_runtime_lib();
     let scratch = Scratch::new("differential");
     let opts = BuildOptions {
@@ -36,7 +36,7 @@ fn run_native(name: &str, source: &str) -> (i32, String) {
     };
     let artifact = compile_source(&format!("{name}.ty"), source, &opts)
         .unwrap_or_else(|err| panic!("{name} did not compile natively:\n{err}"));
-    let output = run_binary(artifact.binary(), &[])
+    let output = run_binary(artifact.binary(), &[], b"", None)
         .unwrap_or_else(|err| panic!("{name} did not run natively: {err}"));
     (output.status, output.stdout)
 }
@@ -45,10 +45,10 @@ fn check(case: &Case) {
     let (native_status, native_stdout) = run_native(case.name, case.source);
     assert_eq!(
         native_stdout,
-        case.expect,
+        case.expect.as_bytes(),
         "{}: the native backend printed something unexpected\n{}",
         case.name,
-        unified_diff(case.expect, &native_stdout)
+        unified_diff(case.expect, &String::from_utf8_lossy(&native_stdout))
     );
     assert_eq!(
         native_status, case.exit,
@@ -66,12 +66,18 @@ fn check(case: &Case) {
         native_stdout,
         "{}: the two backends disagree\n{}",
         case.name,
-        unified_diff(&native_stdout, &wasm.stdout)
+        unified_diff(
+            &String::from_utf8_lossy(&native_stdout),
+            &String::from_utf8_lossy(&wasm.stdout)
+        )
     );
     assert_eq!(
-        wasm.status, native_status,
+        wasm.status,
+        native_status,
         "{}: exit status differs (native {native_status}, wasm {})\nstderr: {}",
-        case.name, wasm.status, wasm.stderr
+        case.name,
+        wasm.status,
+        String::from_utf8_lossy(&wasm.stderr)
     );
 }
 

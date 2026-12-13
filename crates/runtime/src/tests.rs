@@ -62,7 +62,7 @@ fn float_pow_matches_powf() {
     assert_eq!(ty_float_pow(0.0, 0.0), 1.0);
 }
 
-fn rendered(f: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> String {
+fn rendered(f: impl FnOnce(&mut Vec<u8>) -> std::io::Result<()>) -> String {
     let mut buf = Vec::new();
     f(&mut buf).unwrap();
     String::from_utf8(buf).unwrap()
@@ -1255,4 +1255,14 @@ fn str_repr_is_the_container_form_of_design_4_6() {
         w.write_all(b"]")
     });
     assert_eq!(s, "[\"a\", \"b\"]");
+}
+
+#[test]
+fn sizes_no_allocation_can_hold_fail_without_a_panic() {
+    // Null, which `ty_alloc` and `ty_alloc_atomic` report as `out of memory`.
+    assert!(raw_alloc(usize::MAX, true).is_null());
+    assert!(raw_alloc(isize::MAX as usize, false).is_null());
+    assert_eq!(str_size(5), Some(5 + STR_HEADER));
+    assert_eq!(str_size(usize::MAX - STR_HEADER), Some(usize::MAX));
+    assert_eq!(str_size(usize::MAX - STR_HEADER + 1), None);
 }

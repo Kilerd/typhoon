@@ -18,6 +18,8 @@ pub(crate) enum Target {
     Module(String),
     /// An item of the module at this path.
     Item(String),
+    /// A virtual standard library path (`std`, `std.io`, `std.io.IoError`, ...).
+    Std,
 }
 
 impl Loader<'_> {
@@ -26,6 +28,11 @@ impl Loader<'_> {
     pub(crate) fn resolve(&mut self, path: &Path) -> Option<Target> {
         if !self.valid_segments(path) {
             return None;
+        }
+        // RFC-0006 §4.1 #1, §4.7 #1: `std` paths are virtual and never touch
+        // the `SourceProvider`.
+        if path.first().as_str() == "std" {
+            return Some(Target::Std);
         }
         let segments: Vec<&str> = path.segments.iter().map(|s| s.as_str()).collect();
         let module_file = format!("{}.ty", segments.join("/"));
@@ -45,15 +52,6 @@ impl Loader<'_> {
     /// Whether every segment of `path` may name a module or an item,
     /// reporting the first that may not.
     fn valid_segments(&mut self, path: &Path) -> bool {
-        let first = path.first();
-        if first.as_str() == "std" {
-            self.diags.push(
-                Diagnostic::error("the `std` module namespace is reserved")
-                    .with_label(first.span, "reserved for the standard library")
-                    .with_help("rename the module"),
-            );
-            return false;
-        }
         for segment in &path.segments {
             let text = segment.as_str();
             let why = if BUILTIN_TRAITS.contains(&text) {

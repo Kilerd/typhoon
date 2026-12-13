@@ -1,0 +1,11 @@
+# Standard library functions cannot be used as values (RFC-0006 4.1 #5).
+# milestone: M3
+# error: is a function, not a value
+# errors: 1
+
+import std.io
+
+fn main() {
+    let f = io.read_line
+    print(f)
+}

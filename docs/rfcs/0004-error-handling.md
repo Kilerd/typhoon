@@ -484,7 +484,7 @@ Upon acceptance, these `docs/DESIGN.md` sections are updated synchronously, toge
 - **`RFC-0003`**: Narrowing is keyed by `LocalId` with loop-header invalidation (§4.3 #7), and `let v = r` binds a narrowed payload under a new name; no new binding form is added.
 - **Future `enum` + `match` RFC**: That RFC decides whether `Result` stays built in or becomes a library `enum`, and it chooses enum layouts on its own terms. A library `enum` would require `Ok` / `Err` to be usable as variant names under §6.8 Option K1. §4.7 binds only the built-in `Result`. `match` arms would sit beside `is Ok` / `is Err`, and a `match` in a control-flow header must be parenthesized per `RFC-0002` §4.4 #1.
 - **Future generic traits and closures**: A `From<E>` trait could let `?` convert error types; relaxing "identical `E`" is backward compatible. Closures enable `map`, `map_err`, `and_then`, and `unwrap_or_else` as additional methods.
-- **`RFC-0005` (Modules and `import`)**: The IO standard library returns `Result<T, IoError>`-style values. Error types become module-qualified with no change to this design.
+- **`RFC-0005` (Modules and `import`)**: The IO standard library returns `Result<T, IoError>`-style values. Error types become module-qualified with no change to this design. *(Update: Accepted `RFC-0006`, [#69](https://github.com/Kilerd/typhoon/pull/69), is that library: `std.env`, `std.io` and `std.fs`, whose fallible functions return `Result<T, IoError>` with the opaque built-in `std.io.IoError`.)*
 - **Future `try` skin RFC**: A Swift- or Zig-style surface (§6.1 Options C1/C2) could desugar onto `Result` and `?` without changing types, layout, or ABI.
 
 ## 5. Drawbacks

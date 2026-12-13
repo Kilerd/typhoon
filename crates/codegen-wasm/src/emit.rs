@@ -396,7 +396,8 @@ impl<'p> Emitter<'p> {
             | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
-            | Type::Set(_) => out.push(ValType::I32),
+            | Type::Set(_)
+            | Type::Opaque(_) => out.push(ValType::I32),
             Type::Tuple(id) => {
                 for member in self.types.tuple_members(id).to_vec() {
                     self.flatten_into(member, out);
@@ -675,6 +676,12 @@ impl<'p> Emitter<'p> {
         let index = self.push_literal(text.as_bytes(), Some(text.chars().count() as i64));
         self.strings.insert(text.to_string(), index);
         self.literals[index].global
+    }
+
+    /// Pushes the address of the interned string literal `text`.
+    pub(crate) fn push_string(&mut self, text: &str) {
+        let global = self.string_literal(text);
+        self.ins(Instruction::GlobalGet(global));
     }
 
     /// Interns a plain run of bytes, returning `(global, length)`.

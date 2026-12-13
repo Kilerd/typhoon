@@ -43,6 +43,7 @@ fn the_runtime_surface_program_imports_every_runtime_function() {
         "runtime_surface_dict.ty",
         "runtime_surface_traits.ty",
         "runtime_surface_result.ty",
+        "runtime_surface_std_io.ty",
     ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()

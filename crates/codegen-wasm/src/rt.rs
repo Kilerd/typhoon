@@ -153,11 +153,23 @@ pub enum Rt {
     /// `ty_main_error(msg, len)`: the `error: <msg>` exit, code 1, of a
     /// `main` that returned an `Err`.
     MainError,
+    /// `ty_env_args() -> list<str>` (RFC-0006 §4.8 #1).
+    EnvArgs,
+    /// `ty_io_read_stdin(out) -> err_ptr`.
+    IoReadStdin,
+    /// `ty_io_read_line(out) -> err_ptr`.
+    IoReadLine,
+    /// `ty_fs_read_text(path, out) -> err_ptr`.
+    FsReadText,
+    /// `ty_io_error_message(e) -> str`.
+    IoErrorMessage,
+    /// `ty_print_io_error(e)`.
+    PrintIoError,
 }
 
 impl Rt {
     /// Every runtime function, in import order.
-    pub const ALL: [Rt; 62] = [
+    pub const ALL: [Rt; 68] = [
         Rt::Init,
         Rt::Exit,
         Rt::Panic,
@@ -220,6 +232,12 @@ impl Rt {
         Rt::IntParse,
         Rt::FloatParse,
         Rt::MainError,
+        Rt::EnvArgs,
+        Rt::IoReadStdin,
+        Rt::IoReadLine,
+        Rt::FsReadText,
+        Rt::IoErrorMessage,
+        Rt::PrintIoError,
     ];
 
     /// The exported symbol name.
@@ -287,6 +305,12 @@ impl Rt {
             Rt::IntParse => "ty_int_parse",
             Rt::FloatParse => "ty_float_parse",
             Rt::MainError => "ty_main_error",
+            Rt::EnvArgs => "ty_env_args",
+            Rt::IoReadStdin => "ty_io_read_stdin",
+            Rt::IoReadLine => "ty_io_read_line",
+            Rt::FsReadText => "ty_fs_read_text",
+            Rt::IoErrorMessage => "ty_io_error_message",
+            Rt::PrintIoError => "ty_print_io_error",
         }
     }
 
@@ -341,7 +365,10 @@ impl Rt {
             Rt::DictProbeKey => (&[I, L], &[I]),
             Rt::DictProbeSlot | Rt::DictProbeRemove => (&[I, L, L], &[I]),
             Rt::DictProbeInsert => (&[I, L, L, L], &[I]),
-            Rt::DictKeyMissing => (&[I], &[]),
+            Rt::DictKeyMissing | Rt::PrintIoError => (&[I], &[]),
+            Rt::EnvArgs => (&[], &[I]),
+            Rt::IoReadStdin | Rt::IoReadLine | Rt::IoErrorMessage => (&[I], &[I]),
+            Rt::FsReadText => (&[I, I], &[I]),
         }
     }
 }

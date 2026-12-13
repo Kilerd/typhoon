@@ -105,6 +105,9 @@ struct Emitter<'p> {
     /// local — `print("a-b".split("-"))` has none — so this cannot be derived
     /// from the local types.
     uses_list_type: bool,
+    /// Whether the program calls `std.env.args`, in which case `@main` accepts
+    /// `(i32 %argc, ptr %argv)` and calls `ty_rt_set_args` (RFC-0006 §4.8 #3).
+    pub(super) uses_env_args: bool,
 
     // -- per function -----------------------------------------------------
     allocas: String,
@@ -131,6 +134,7 @@ impl<'p> Emitter<'p> {
             functions: String::new(),
             uses_tbaa: false,
             uses_list_type: false,
+            uses_env_args: false,
             allocas: String::new(),
             body: String::new(),
             tmp: 0,
@@ -228,7 +232,8 @@ impl<'p> Emitter<'p> {
             | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
-            | Type::Set(_) => "ptr".to_string(),
+            | Type::Set(_)
+            | Type::Opaque(_) => "ptr".to_string(),
             Type::Tuple(id) => {
                 let members: Vec<String> = self
                     .types
@@ -351,12 +356,23 @@ impl<'p> Emitter<'p> {
         self.decls.insert("declare void @ty_rt_init()");
         self.decls
             .insert("declare void @ty_rt_exit(i32) noreturn nounwind");
+        let (sig, set_args) = if self.uses_env_args {
+            self.decls
+                .insert("declare void @ty_rt_set_args(i32, ptr) nounwind");
+            (
+                "define i32 @main(i32 %argc, ptr %argv) nounwind",
+                "  call void @ty_rt_set_args(i32 %argc, ptr %argv)\n",
+            )
+        } else {
+            ("define i32 @main() nounwind", "")
+        };
         let _ = write!(
             self.functions,
             "\n; the process entry point\n\
-             define i32 @main() nounwind {{\n\
+             {sig} {{\n\
              entry:\n\
              \x20 call void @ty_rt_init()\n\
+             {set_args}\
              \x20 call void @{user_main}()\n\
              \x20 call void @ty_rt_exit(i32 0)\n\
              \x20 unreachable\n\

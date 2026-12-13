@@ -72,7 +72,8 @@ impl<'p> Emitter<'p> {
             | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
-            | Type::Set(_) => {
+            | Type::Set(_)
+            | Type::Opaque(_) => {
                 self.ins(Instruction::LocalGet(address));
                 self.ins(Instruction::I32Load(mem(offset, 4)));
             }
@@ -118,7 +119,8 @@ impl<'p> Emitter<'p> {
             | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
-            | Type::Set(_) => {
+            | Type::Set(_)
+            | Type::Opaque(_) => {
                 self.ins(Instruction::LocalGet(address));
                 self.ins(Instruction::LocalGet(value[0]));
                 self.ins(Instruction::I32Store(mem(offset, 4)));
@@ -717,8 +719,7 @@ impl<'p> Emitter<'p> {
             }
             None => {
                 self.ins(Instruction::Drop);
-                let empty = self.string_literal("");
-                self.ins(Instruction::GlobalGet(empty));
+                self.push_string("");
             }
         }
     }
@@ -903,6 +904,10 @@ impl<'p> Emitter<'p> {
             Type::Dict(key, value_ty) => self.print_dict(key, value_ty, value[0]),
             Type::Set(elem) => self.print_set(elem, value[0]),
             Type::Result(..) => self.print_result(ty, value),
+            Type::Opaque(typhoon_sema::types::OpaqueKind::IoError) => {
+                self.ins(Instruction::LocalGet(value[0]));
+                self.call_rt(Rt::PrintIoError);
+            }
             Type::Tuple(_) => {
                 let members = self.layout.tuple_members(ty);
                 self.print_raw("(");

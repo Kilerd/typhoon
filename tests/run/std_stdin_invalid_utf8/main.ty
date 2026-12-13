@@ -1,0 +1,20 @@
+# Invalid UTF-8 on stdin yields `read stdin: invalid UTF-8`, consumes the bad
+# line, and allows subsequent reads to succeed (RFC-0006 4.3 #5).
+# milestone: M3
+# stdin-file: bad.bin
+# expect: line1 "ok line"
+# expect: line2 Err(IoError("read stdin: invalid UTF-8"))
+# expect: line3 "after bad"
+# expect: rest Err(IoError("read stdin: invalid UTF-8"))
+# expect: eof None ""
+
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    print("line1", repr(io.read_line()?))
+    print("line2", io.read_line())
+    print("line3", repr(io.read_line()?))
+    print("rest", io.read_stdin())
+    print("eof", io.read_line()?, repr(io.read_stdin()?))
+    return Ok(None)
+}

@@ -66,6 +66,7 @@ pub(crate) enum ItemKind {
     Struct,
     Trait,
     Const,
+    Type,
 }
 
 impl ItemKind {
@@ -76,6 +77,7 @@ impl ItemKind {
             ItemKind::Struct => "struct",
             ItemKind::Trait => "trait",
             ItemKind::Const => "constant",
+            ItemKind::Type => "type",
         }
     }
 }
@@ -207,6 +209,40 @@ impl Modules {
         self.by_path.get(path).copied()
     }
 
+    /// Registers a virtual standard library module (RFC-0006 §4.7 #3), or
+    /// returns the existing [`ModuleId`] if it was already registered.
+    pub(crate) fn register_std_module(&mut self, path: &str) -> ModuleId {
+        if let Some(id) = self.by_path.get(path).copied() {
+            return id;
+        }
+        let id = ModuleId(self.list.len() as u32);
+        let mut items = HashMap::new();
+        for item in crate::stdlib::module_items(path) {
+            let kind = match item.kind {
+                crate::stdlib::StdItemKind::Fn(_) => ItemKind::Fn,
+                crate::stdlib::StdItemKind::Type(_) => ItemKind::Type,
+            };
+            items.insert(
+                item.name.to_string(),
+                ItemInfo {
+                    kind,
+                    is_pub: true,
+                    span: Span::dummy(),
+                },
+            );
+        }
+        self.list.push(ModuleInfo {
+            path: path.to_string(),
+            is_entry: false,
+            items,
+            bindings: HashMap::new(),
+            imported_from: HashMap::new(),
+            submodules: Vec::new(),
+        });
+        self.by_path.insert(path.to_string(), id);
+        id
+    }
+
     /// The module whose file `span` points into. A synthesized node, whose
     /// span points nowhere, belongs to the entry module.
     pub(crate) fn of_span(&self, span: Span) -> ModuleId {
@@ -300,6 +336,28 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether the called name `name` means the builtin function of that
+    /// name: no local shadows it, and no struct, function, template or
+    /// standard-library item that the module declares or imports under it
+    /// (§4.3 #3, RFC-0006 §4.1 #3). Every check that treats a builtin call
+    /// specially (`panic`, `range`, `set()`, `dict()`) asks this first.
+    pub(crate) fn means_builtin(&self, name: &ast::Ident) -> bool {
+        if self.fn_state.scope.contains(name.as_str()) {
+            return false;
+        }
+        let key = self.key_of(name);
+        !(key == UNRESOLVED || self.names_item(&key))
+    }
+
+    /// Whether `key` names a struct, a function, a template or a
+    /// standard-library item, which a call by that name reaches.
+    pub(crate) fn names_item(&self, key: &str) -> bool {
+        self.classes.contains_key(key)
+            || self.fn_index.contains_key(key)
+            || self.generics.has_fn(key)
+            || crate::stdlib::lookup_key(key).is_some()
+    }
+
     /// How the instance of the template `key` for `args` is filed in the
     /// type table.
     pub(crate) fn instance_path(&self, key: &str, args: &[TypeId]) -> StructPath {
@@ -321,7 +379,9 @@ impl Checker<'_> {
     /// Whether `name` names a function, generic or not.
     pub(crate) fn names_fn(&self, name: &ast::Ident) -> bool {
         let key = self.key_of(name);
-        self.fn_index.contains_key(&key) || self.generics.has_fn(&key)
+        self.fn_index.contains_key(&key)
+            || self.generics.has_fn(&key)
+            || crate::stdlib::lookup_fn(&key).is_some()
     }
 
     /// Whether `name` names a generic struct.

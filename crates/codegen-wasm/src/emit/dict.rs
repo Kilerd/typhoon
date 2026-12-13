@@ -149,8 +149,7 @@ impl<'p> Emitter<'p> {
             }
             None => {
                 let name = format!("<{} object>", self.types.class(class).name);
-                let text = self.string_literal(&name);
-                self.ins(Instruction::GlobalGet(text));
+                self.push_string(&name);
             }
         }
         self.call_rt(Rt::DictKeyMissing);

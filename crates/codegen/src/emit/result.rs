@@ -340,14 +340,22 @@ impl<'p> Emitter<'p> {
         self.emit(&format!(
             "{error} = call ptr @{entry}(ptr {text}, ptr {slot})"
         ));
+        self.fallible_result(ty, number, &slot, error)
+    }
+
+    /// The `Result` of a fallible runtime call (RFC-0004 §4.6 #3, RFC-0006
+    /// §4.8 #2): `Err` with the `error` pointer when it is not null, and
+    /// otherwise `Ok` with the `payload`-typed value the runtime wrote to
+    /// `slot`, which still holds the zero stored before the call on an `Err`.
+    fn fallible_result(&mut self, ty: TypeId, payload: &str, slot: &str, error: String) -> String {
         let failed = self.binop("icmp ne", "ptr", &error, "null");
         let value = self.fresh();
-        self.emit(&format!("{value} = load {number}, ptr {slot}, align 8"));
+        self.emit(&format!("{value} = load {payload}, ptr {slot}, align 8"));
         let llvm = self.llvm_ty(ty);
         let tag = self.fresh();
         self.emit(&format!("{tag} = zext i1 {failed} to i8"));
         let mut acc = "poison".to_string();
-        for (index, (ty, operand)) in [("i8", tag), (number, value), ("ptr", error)]
+        for (index, (ty, operand)) in [("i8", tag), (payload, value), ("ptr", error)]
             .into_iter()
             .enumerate()
         {
@@ -358,6 +366,64 @@ impl<'p> Emitter<'p> {
             acc = out;
         }
         acc
+    }
+
+    /// A call to a standard library function (RFC-0006 §4.8): every operand
+    /// and result is a pointer, and a fallible function also takes the slot
+    /// its payload is written to, as `int.parse` does.
+    pub(super) fn std_call(
+        &mut self,
+        func: &'p hir::Function,
+        std_fn: hir::StdFn,
+        args: &[hir::Expr],
+        ty: TypeId,
+    ) -> String {
+        let (decl, symbol, fallible) = match std_fn {
+            hir::StdFn::EnvArgs => {
+                self.uses_env_args = true;
+                ("declare ptr @ty_env_args() nounwind", "ty_env_args", false)
+            }
+            hir::StdFn::IoReadStdin => (
+                "declare ptr @ty_io_read_stdin(ptr) nounwind",
+                "ty_io_read_stdin",
+                true,
+            ),
+            hir::StdFn::IoReadLine => (
+                "declare ptr @ty_io_read_line(ptr) nounwind",
+                "ty_io_read_line",
+                true,
+            ),
+            hir::StdFn::FsReadText => (
+                "declare ptr @ty_fs_read_text(ptr, ptr) nounwind",
+                "ty_fs_read_text",
+                true,
+            ),
+            hir::StdFn::IoErrorMessage => (
+                "declare ptr @ty_io_error_message(ptr) nounwind",
+                "ty_io_error_message",
+                false,
+            ),
+        };
+        self.decls.insert(decl);
+        let mut operands: Vec<String> = args
+            .iter()
+            .map(|arg| format!("ptr {}", self.expr(func, arg)))
+            .collect();
+        let slot = fallible.then(|| {
+            let slot = self.scratch("ptr", 8);
+            self.emit(&format!("store ptr null, ptr {slot}, align 8"));
+            operands.push(format!("ptr {slot}"));
+            slot
+        });
+        let result = self.fresh();
+        self.emit(&format!(
+            "{result} = call ptr @{symbol}({})",
+            operands.join(", ")
+        ));
+        match slot {
+            Some(slot) => self.fallible_result(ty, "ptr", &slot, result),
+            None => result,
+        }
     }
 
     /// `panic(msg)`: the runtime flushes stdout, writes `panic: <msg>` and
@@ -393,6 +459,14 @@ impl<'p> Emitter<'p> {
         self.decls
             .insert("declare void @ty_main_error(ptr, i64) noreturn nounwind");
         self.emit("call void @ty_rt_init()");
+        let sig = if self.uses_env_args {
+            self.decls
+                .insert("declare void @ty_rt_set_args(i32, ptr) nounwind");
+            self.emit("call void @ty_rt_set_args(i32 %argc, ptr %argv)");
+            "define i32 @main(i32 %argc, ptr %argv) nounwind"
+        } else {
+            "define i32 @main() nounwind"
+        };
         let value = self.fresh();
         self.emit(&format!(
             "{value} = call {} @{user_main}()",
@@ -416,7 +490,7 @@ impl<'p> Emitter<'p> {
         let _ = write!(
             self.functions,
             "\n; the process entry point\n\
-             define i32 @main() nounwind {{\n\
+             {sig} {{\n\
              entry:\n{}{}}}\n",
             self.allocas, self.body
         );

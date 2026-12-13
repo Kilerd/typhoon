@@ -1,0 +1,22 @@
+# An `IoError` that reaches `main`, from RFC-0006 §3.4: the files named by the
+# arguments are counted until one is missing, whose error ends the program.
+# milestone: M3
+# arg: notes.txt
+# arg: todo.txt
+# arg: nope.txt
+# exit: 1
+# expect: notes.txt 3
+# expect: todo.txt 12
+# stderr-exact: error: IoError("read nope.txt: not found")
+
+import std.env
+import std.fs
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    for path in env.args() {
+        let text = fs.read_text(path)?
+        print(path, len(text.split("\n")) - 1)
+    }
+    return Ok(None)
+}

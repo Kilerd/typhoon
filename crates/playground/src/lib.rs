@@ -8,8 +8,10 @@
 //! LLVM IR and per-phase timings — into one [`PlaygroundOutput`].
 //!
 //! Nothing here shells out or touches the filesystem, so the whole thing runs
-//! inside a browser tab. That also makes the playground single-file: a
-//! program with an `import` is reported rather than checked, since its
+//! inside a browser tab. That also makes the playground single-file: the
+//! standard library imports `std.env`, `std.io` and `std.fs` work, since
+//! their modules are built into the compiler (RFC-0006 §4.10), but a program
+//! that imports anything else is reported rather than checked, since its
 //! modules live in files only the command-line compiler can read
 //! (RFC-0005 §4.7 #4). Turning the LLVM IR into a binary still needs the
 //! native driver (`typhoon run file.ty`), but the page does not have to wait
@@ -166,20 +168,26 @@ pub fn compile_playground(source: &str) -> PlaygroundOutput {
     }
 }
 
-/// Reports the imports of `module`, which the playground cannot load: it
-/// compiles the one file in the editor.
-fn reject_imports(module: &typhoon_ast::Module, diags: &mut Diagnostics) {
-    let Some(first) = module.imports.first() else {
-        return;
+/// Reports the non-`std` imports of `module`, which the playground cannot load:
+/// it compiles the one file in the editor, while virtual `std.*` modules need
+/// no files (RFC-0006 §4.10 #1).
+fn reject_imports(module: &typhoon_ast::Module, diags: &mut Diagnostics) -> bool {
+    let mut non_std = module
+        .imports
+        .iter()
+        .filter(|import| import.path.first().as_str() != "std");
+    let Some(first) = non_std.next() else {
+        return false;
     };
     let mut diag = Diagnostic::error(
         "the playground compiles a single file; `import` needs the command-line compiler",
     )
     .with_label(first.span, "this module would be read from another file");
-    for import in module.imports.iter().skip(1) {
+    for import in non_std {
         diag = diag.with_secondary(import.span, "and this one");
     }
     diags.push(diag.with_help("run `typhoon run main.ty` next to the module files"));
+    true
 }
 
 /// Milliseconds elapsed since `started`, as a float.
@@ -248,8 +256,8 @@ pub fn compile_wasm_playground(source: &str) -> WasmOutput {
     let file = sources.add(FILE_NAME, source);
     let mut diags = Diagnostics::new();
     let module = typhoon_parser::parse_module(file, source, &mut diags);
-    reject_imports(&module, &mut diags);
-    if !module.imports.is_empty() {
+    let rejected = reject_imports(&module, &mut diags);
+    if rejected {
         return WasmOutput {
             ok: false,
             diagnostics: diags.iter().map(|d| render(d, &sources, false)).collect(),

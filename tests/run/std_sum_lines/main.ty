@@ -1,0 +1,30 @@
+# The summing filter of RFC-0006 §3.2: `read_line` until `None`, a `\r\n`
+# ending, a line that does not parse, an empty line, and a last line without
+# a newline (`printf '10\n20\r\nabc\n\n12'`).
+# milestone: M3
+# stdin-file: input.bin
+# expect: skip "abc": invalid digit
+# expect: skip "": empty string
+# expect: 3 numbers, total 42
+
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let mut total = 0
+    let mut count = 0
+    while True {
+        let line = io.read_line()?           # `line: str | None`
+        if line is None {
+            break
+        }
+        let n = int.parse(line)              # `line: str` after the `break`
+        if n is Err {
+            print(f"skip {repr(line)}: {n}")
+            continue
+        }
+        total = total + n
+        count = count + 1
+    }
+    print(f"{count} numbers, total {total}")
+    return Ok(None)
+}

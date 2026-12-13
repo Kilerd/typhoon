@@ -1,0 +1,11 @@
+# `IoError` is opaque and has no constructor (RFC-0006 4.5 #2).
+# milestone: M3
+# error: the type `std.io.IoError` has no constructor
+# errors: 1
+
+import std.io
+
+fn main() {
+    let e = io.IoError(message="nope")
+    print(e)
+}

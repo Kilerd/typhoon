@@ -1,0 +1,13 @@
+# `IoError` implements neither `Eq` nor `Ord` (RFC-0006 4.5 #3).
+# milestone: M3
+# error: `std.io.IoError` values cannot be compared with `==`
+# error: compare their messages instead: `a.message() == b.message()`
+# errors: 1
+
+import std.io
+
+fn check(a: io.IoError, b: io.IoError) -> bool {
+    return a == b
+}
+
+fn main() {}

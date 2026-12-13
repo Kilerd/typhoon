@@ -23,15 +23,23 @@
 //!   [`ty_panic`] and by an `atexit` hook installed by [`ty_rt_init`], so a
 //!   plain `return 0` from `main` still produces complete output.
 
-use std::io::{self, Write};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::io::{self as stdio, Write};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::ffi::{c_int, c_void};
 #[cfg(not(target_arch = "wasm32"))]
-use std::io::{BufWriter, Stdout};
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Once;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use io::ty_rt_set_args;
+pub use io::{
+    TyIoError, ty_env_args, ty_fs_read_text, ty_io_error_message, ty_io_read_line,
+    ty_io_read_stdin, ty_print_io_error,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use stdout::flush_at_exit;
+use stdout::{flush_out, out};
+pub use stdout::{ty_repr_begin, ty_repr_end, ty_repr_resume, ty_repr_suspend, ty_rt_flush_stdout};
 
 // Boehm-Demers-Weiser GC. Declared only: the archive does not link it, the
 // final `clang` invocation does (`-lgc`). The wasm build has no GC at all
@@ -72,126 +80,6 @@ unsafe extern "C" {
 
 /// Exit code used for every runtime panic (matches Rust's own convention).
 pub const PANIC_EXIT_CODE: i32 = 101;
-
-// ---------------------------------------------------------------------------
-// Buffered stdout
-// ---------------------------------------------------------------------------
-
-/// The buffered sink `print` writes to: the process's stdout natively, and a
-/// buffer drained through [`host_write`] on wasm.
-#[cfg(not(target_arch = "wasm32"))]
-type OutSink = BufWriter<Stdout>;
-#[cfg(target_arch = "wasm32")]
-type OutSink = HostOut;
-
-/// A buffered writer over the host's `host_write` (wasm only).
-///
-/// The buffer is drained when it grows past [`HostOut::CAPACITY`], at the end
-/// of every `print` (see [`ty_print_end`]) and on exit, so a browser or a test
-/// harness sees output line by line rather than only when the program stops.
-#[cfg(target_arch = "wasm32")]
-pub struct HostOut {
-    fd: i32,
-    buf: Vec<u8>,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl HostOut {
-    /// How many bytes accumulate before the buffer is handed to the host.
-    const CAPACITY: usize = 8 * 1024;
-
-    /// A writer for file descriptor `fd` (1 = stdout, 2 = stderr).
-    const fn new(fd: i32) -> HostOut {
-        HostOut {
-            fd,
-            buf: Vec::new(),
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl Write for HostOut {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.buf.extend_from_slice(data);
-        if self.buf.len() >= HostOut::CAPACITY {
-            self.flush()?;
-        }
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        if !self.buf.is_empty() {
-            unsafe { host_write(self.fd, self.buf.as_ptr(), self.buf.len()) };
-            self.buf.clear();
-        }
-        Ok(())
-    }
-}
-
-/// Where `print` writes: the buffered stdout, or — between [`ty_repr_begin`]
-/// and [`ty_repr_end`] — the innermost capture buffer, which is how `repr(x)`
-/// reuses the printer to render any value into a `str` (DESIGN §3.11).
-///
-/// User code that runs while a capture is open — a `__repr__` called for an
-/// element — is bracketed by [`ty_repr_suspend`] / [`ty_repr_resume`], which
-/// push a `None` level: its own `print`s go to stdout, as in Python, and a
-/// `repr(x)` inside it opens a fresh capture on top.
-pub struct Output {
-    sink: OutSink,
-    captures: Vec<Option<Vec<u8>>>,
-}
-
-impl Write for Output {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        match self.captures.last_mut() {
-            Some(Some(buf)) => {
-                buf.extend_from_slice(data);
-                Ok(data.len())
-            }
-            Some(None) | None => self.sink.write(data),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.sink.flush()
-    }
-}
-
-static OUT: OnceLock<Mutex<Output>> = OnceLock::new();
-
-/// A fresh buffered stdout.
-#[cfg(not(target_arch = "wasm32"))]
-fn new_out() -> Mutex<Output> {
-    Mutex::new(Output {
-        sink: BufWriter::with_capacity(64 * 1024, io::stdout()),
-        captures: Vec::new(),
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-fn new_out() -> Mutex<Output> {
-    Mutex::new(Output {
-        sink: HostOut::new(1),
-        captures: Vec::new(),
-    })
-}
-
-/// Locks the process-global buffered stdout, recovering from poisoning.
-fn out() -> MutexGuard<'static, Output> {
-    OUT.get_or_init(new_out)
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Flushes the buffered stdout, ignoring errors (nothing sensible to do).
-fn flush_out() {
-    let _ = out().flush();
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-extern "C" fn flush_at_exit() {
-    flush_out();
-}
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -272,11 +160,17 @@ fn raw_alloc(size: usize, atomic: bool) -> *mut u8 {
 /// (DESIGN §6.2.1), so memory is allocated from Rust's global allocator and
 /// never given back. A program that allocates without bound therefore runs out
 /// of memory instead of collecting; those golden cases carry `# wasm: skip`.
+///
+/// A size no layout can describe (above `isize::MAX` once aligned) is a
+/// failed allocation: null, which [`ty_alloc`] turns into `out of memory`.
 #[cfg(any(test, target_arch = "wasm32"))]
 fn raw_alloc(size: usize, _atomic: bool) -> *mut u8 {
     // Leaked on purpose: a test process is short lived, and a Typhoon value
     // is never freed explicitly.
-    let layout = std::alloc::Layout::from_size_align(size.max(1), 8).expect("a valid layout");
+    let Ok(layout) = std::alloc::Layout::from_size_align(size.max(1), 8) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: `layout` has a non-zero size.
     unsafe { std::alloc::alloc(layout) }
 }
 
@@ -327,7 +221,7 @@ fn out_of_memory() -> ! {
 pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
     flush_out();
     let msg = unsafe { bytes(msg_ptr, msg_len) };
-    let mut err = io::stderr().lock();
+    let mut err = blocking::Blocking::new(2, stdio::stderr().lock());
     let _ = write_panic(&mut err, msg);
     let _ = err.flush();
     std::process::exit(PANIC_EXIT_CODE)
@@ -361,7 +255,7 @@ pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
 }
 
 /// Renders a panic message: `panic: <msg>\n`.
-pub fn write_panic(w: &mut impl Write, msg: &[u8]) -> io::Result<()> {
+pub fn write_panic(w: &mut impl Write, msg: &[u8]) -> stdio::Result<()> {
     w.write_all(b"panic: ")?;
     w.write_all(msg)?;
     w.write_all(b"\n")
@@ -372,18 +266,18 @@ pub fn write_panic(w: &mut impl Write, msg: &[u8]) -> io::Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Writes an `int` in decimal (DESIGN §4.6).
-pub fn write_int(w: &mut impl Write, value: i64) -> io::Result<()> {
+pub fn write_int(w: &mut impl Write, value: i64) -> stdio::Result<()> {
     let mut buf = itoa(value);
     w.write_all(buf.as_bytes_mut())
 }
 
 /// Writes a `float` using Python's `repr(float)` spelling (DESIGN §4.6).
-pub fn write_float(w: &mut impl Write, value: f64) -> io::Result<()> {
+pub fn write_float(w: &mut impl Write, value: f64) -> stdio::Result<()> {
     w.write_all(format_float(value).as_bytes())
 }
 
 /// Writes a `bool` as `True` / `False` (DESIGN §4.6).
-pub fn write_bool(w: &mut impl Write, value: u8) -> io::Result<()> {
+pub fn write_bool(w: &mut impl Write, value: u8) -> stdio::Result<()> {
     w.write_all(if value != 0 {
         b"True" as &[u8]
     } else {
@@ -392,22 +286,22 @@ pub fn write_bool(w: &mut impl Write, value: u8) -> io::Result<()> {
 }
 
 /// Writes a `str` verbatim, without quotes (DESIGN §4.6).
-pub fn write_str(w: &mut impl Write, value: &[u8]) -> io::Result<()> {
+pub fn write_str(w: &mut impl Write, value: &[u8]) -> stdio::Result<()> {
     w.write_all(value)
 }
 
 /// Writes `None` (DESIGN §4.6).
-pub fn write_none(w: &mut impl Write) -> io::Result<()> {
+pub fn write_none(w: &mut impl Write) -> stdio::Result<()> {
     w.write_all(b"None")
 }
 
 /// Writes the separator between two `print` arguments: a single space.
-pub fn write_sep(w: &mut impl Write) -> io::Result<()> {
+pub fn write_sep(w: &mut impl Write) -> stdio::Result<()> {
     w.write_all(b" ")
 }
 
 /// Writes the terminator of a `print` call: a newline.
-pub fn write_end(w: &mut impl Write) -> io::Result<()> {
+pub fn write_end(w: &mut impl Write) -> stdio::Result<()> {
     w.write_all(b"\n")
 }
 
@@ -700,13 +594,25 @@ pub fn utf8_seq_len(lead: u8) -> usize {
 /// The caller must initialise all `byte_len` payload bytes before the value is
 /// handed to any other function, and `char_len` must be the true code point
 /// count of those bytes.
+///
+/// A length whose header and payload overflow `usize` is `out of memory`,
+/// like any other allocation that cannot be satisfied.
 unsafe fn str_alloc(byte_len: usize, char_len: i64) -> *mut u8 {
-    let p = ty_alloc_atomic(STR_HEADER + byte_len);
+    let Some(size) = str_size(byte_len) else {
+        out_of_memory()
+    };
+    let p = ty_alloc_atomic(size);
     unsafe {
         std::ptr::write_unaligned(p as *mut i64, byte_len as i64);
         std::ptr::write_unaligned(p.add(STR_CHAR_LEN_OFFSET) as *mut i64, char_len);
     }
     p
+}
+
+/// The bytes a `str` with `byte_len` payload bytes takes with its header, or
+/// `None` when that overflows `usize`.
+const fn str_size(byte_len: usize) -> Option<usize> {
+    STR_HEADER.checked_add(byte_len)
 }
 
 /// Copies `bytes` into a fresh GC-allocated string, counting its code points.
@@ -1379,10 +1285,14 @@ pub unsafe extern "C" fn ty_list_concat(
 // dict / set, sorted(), str slicing, `int.parse` and `main`'s `Err` exit
 // ---------------------------------------------------------------------------
 
+#[cfg(not(target_arch = "wasm32"))]
+mod blocking;
 pub mod dict;
+mod io;
 pub mod result;
 pub mod slice;
 pub mod sort;
+mod stdout;
 
 // ---------------------------------------------------------------------------
 // Container printing
@@ -1396,7 +1306,7 @@ pub mod sort;
 /// every other byte below `0x20` plus `0x7f` becomes `\xNN` with lower-case
 /// hex, and everything else — including every byte of a multi-byte UTF-8
 /// sequence — is written verbatim.
-pub fn write_str_repr(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+pub fn write_str_repr(w: &mut impl Write, bytes: &[u8]) -> stdio::Result<()> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     w.write_all(b"\"")?;
     // Bytes that need no escape are written in runs rather than one at a time.
@@ -1422,38 +1332,6 @@ pub fn write_str_repr(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     }
     w.write_all(&bytes[verbatim..])?;
     w.write_all(b"\"")
-}
-
-/// Starts capturing `print` output for `repr(x)`: until the matching
-/// [`ty_repr_end`], everything printed goes into a fresh buffer instead of
-/// stdout. Captures nest, so a `__repr__` may itself use `repr`.
-#[unsafe(no_mangle)]
-pub extern "C" fn ty_repr_begin() {
-    out().captures.push(Some(Vec::new()));
-}
-
-/// Ends the innermost capture started by [`ty_repr_begin`] and returns what
-/// was printed into it as a fresh `str`.
-#[unsafe(no_mangle)]
-pub extern "C" fn ty_repr_end() -> *mut u8 {
-    let captured = out().captures.pop().flatten().unwrap_or_default();
-    str_new(&captured)
-}
-
-/// Lets user code write to stdout while a capture is open: the generated
-/// code calls it before a `__repr__` it runs to render an element, so that
-/// the method's own `print`s are not mistaken for the element's text
-/// (DESIGN §3.11). Paired with [`ty_repr_resume`]; nests with captures.
-#[unsafe(no_mangle)]
-pub extern "C" fn ty_repr_suspend() {
-    out().captures.push(None);
-}
-
-/// Ends the innermost [`ty_repr_suspend`]: printing goes back to the capture
-/// that was open, if any.
-#[unsafe(no_mangle)]
-pub extern "C" fn ty_repr_resume() {
-    out().captures.pop();
 }
 
 /// The hash of a `str`, `hash(s)` (DESIGN §3.11): the same function the

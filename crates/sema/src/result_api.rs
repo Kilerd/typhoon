@@ -177,8 +177,8 @@ impl Checker<'_> {
 
     // -- `panic` ----------------------------------------------------------------
 
-    /// The arguments of `expr` when it is a call of the builtin `panic`: no
-    /// local, struct or function of that name shadows it.
+    /// The arguments of `expr` when it is a call of the builtin `panic`,
+    /// which nothing in scope shadows ([`Checker::means_builtin`]).
     pub(crate) fn builtin_panic_args<'e>(&self, expr: &'e ast::Expr) -> Option<&'e [ast::Arg]> {
         let ast::ExprKind::Call {
             callee,
@@ -191,12 +191,7 @@ impl Checker<'_> {
         let ast::ExprKind::Name(name) = &callee.kind else {
             return None;
         };
-        let key = self.key_of(name);
-        let shadowed = self.fn_state.scope.get("panic").is_some()
-            || self.classes.contains_key(&key)
-            || self.fn_index.contains_key(&key)
-            || self.generics.has_fn(&key);
-        (name.as_str() == "panic" && !shadowed).then_some(args.as_slice())
+        (name.as_str() == "panic" && self.means_builtin(name)).then_some(args.as_slice())
     }
 
     /// `panic(msg)` as a statement (RFC-0004 §4.6 #2): it diverges, so no

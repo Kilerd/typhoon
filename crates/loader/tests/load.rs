@@ -172,18 +172,22 @@ fn methods_cannot_be_imported() {
 }
 
 #[test]
-fn std_is_reserved_and_builtin_traits_are_no_segments() {
-    let (_, diags, _) = load_files(&[
-        ("main.ty", "import std.io\nimport geo.Eq\n\nfn main() {}\n"),
-        ("std.ty", ""),
+fn std_paths_are_virtual_and_builtin_traits_are_no_segments() {
+    let (modules, diags, _) = load_files(&[
+        (
+            "main.ty",
+            "import std.io\nimport std.fs.read_text\nimport geo.Eq\n\nfn main() {}\n",
+        ),
+        ("std.ty", "syntax error {{{{"),
+        ("std/io.ty", "syntax error {{{{"),
         ("geo.ty", ""),
     ]);
+    assert_eq!(messages(&diags), ["`Eq` cannot appear in an import path"]);
+    assert_eq!(paths(&modules), ["main"]);
+    let kinds: Vec<ImportKind> = modules[0].module.imports.iter().map(|i| i.kind).collect();
     assert_eq!(
-        messages(&diags),
-        [
-            "the `std` module namespace is reserved",
-            "`Eq` cannot appear in an import path"
-        ]
+        kinds,
+        [ImportKind::Std, ImportKind::Std, ImportKind::Unresolved]
     );
 }
 

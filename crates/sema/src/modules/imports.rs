@@ -74,8 +74,12 @@ impl Checker<'_> {
                     }
                 }
             }
+            ast::ImportKind::Std => self.resolve_std_import(import),
             ast::ImportKind::Unresolved => {
                 if mode == ImportMode::SingleFile {
+                    if import.path.first().as_str() == "std" {
+                        return self.resolve_std_import(import);
+                    }
                     self.error(
                         Diagnostic::error(format!("cannot find module `{path}`"))
                             .with_label(import.path.span(), "no modules are loaded")
@@ -85,6 +89,102 @@ impl Checker<'_> {
                 Binding::Poisoned { span }
             }
         }
+    }
+
+    /// Resolves an import whose first segment is `std` against the built-in
+    /// standard library table (RFC-0006 §4.1 #3–#4, §4.7 #3–#4).
+    fn resolve_std_import(&mut self, import: &ast::ImportDecl) -> Binding {
+        let span = import.binding().span;
+        // Single-file mode does not run the loader, so enforce segment rules here too.
+        for segment in &import.path.segments {
+            let text = segment.as_str();
+            let why = if Builtin::ALL.iter().any(|b| b.name() == text) {
+                "the name of a builtin trait"
+            } else if text == "self" || text == "Self" {
+                "a keyword"
+            } else {
+                continue;
+            };
+            self.error(
+                Diagnostic::error(format!("`{text}` cannot appear in an import path"))
+                    .with_label(segment.span, format!("`{text}` is {why}")),
+            );
+            return Binding::Poisoned { span };
+        }
+
+        let segments: Vec<&str> = import.path.segments.iter().map(|s| s.as_str()).collect();
+        match segments.as_slice() {
+            ["std"] => {
+                self.error(
+                    Diagnostic::error("the standard library is not a module")
+                        .with_label(import.path.span(), "not a module")
+                        .with_help("import one of its modules, such as `import std.io`"),
+                );
+                Binding::Poisoned { span }
+            }
+            ["std", module_name] => {
+                let mod_path = format!("std.{module_name}");
+                if crate::stdlib::has_module(&mod_path) {
+                    let target = self.modules.register_std_module(&mod_path);
+                    Binding::Module {
+                        module: target,
+                        span,
+                    }
+                } else {
+                    self.unknown_std_module(&mod_path, import.path.span());
+                    Binding::Poisoned { span }
+                }
+            }
+            ["std", module_name, item_name] => {
+                let mod_path = format!("std.{module_name}");
+                if !crate::stdlib::has_module(&mod_path) {
+                    self.unknown_std_module(&mod_path, import.path.span());
+                    return Binding::Poisoned { span };
+                }
+                let target = self.modules.register_std_module(&mod_path);
+                if crate::stdlib::lookup_item(&mod_path, item_name).is_some() {
+                    Binding::Item {
+                        key: format!("{mod_path}.{item_name}"),
+                        span,
+                    }
+                } else {
+                    self.no_such_item(target, import.path.last(), import.path.span());
+                    Binding::Poisoned { span }
+                }
+            }
+            ["std", module_name, ty, member, ..] => {
+                let text = import.path.text();
+                let mod_path = format!("std.{module_name}");
+                let mut diag = Diagnostic::error(format!("cannot find module or item `{text}`"))
+                    .with_label(import.path.span(), "no module or item at this path");
+                let is_type = crate::stdlib::lookup_item(&mod_path, ty)
+                    .is_some_and(|item| matches!(item.kind, crate::stdlib::StdItemKind::Type(_)));
+                if segments.len() == 4 && is_type {
+                    diag = diag.with_help(format!(
+                        "methods cannot be imported; write `import {mod_path}.{ty}` and call \
+                         the method on a value: `e.{member}()`"
+                    ));
+                }
+                self.error(diag);
+                Binding::Poisoned { span }
+            }
+            _ => Binding::Poisoned { span },
+        }
+    }
+
+    /// Reports an unknown `std.<name>` module with the list of available
+    /// standard library modules (RFC-0006 §4.1 #4).
+    fn unknown_std_module(&mut self, mod_path: &str, at: Span) {
+        let available = crate::stdlib::STD_MODULES
+            .iter()
+            .map(|m| format!("`{m}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.error(
+            Diagnostic::error(format!("cannot find module `{mod_path}`"))
+                .with_label(at, "no standard library module at this path")
+                .with_note(format!("available standard library modules: {available}")),
+        );
     }
 
     /// Reports the use of `name`, a private item of `target`, from another
@@ -118,6 +218,13 @@ impl Checker<'_> {
             diag = diag.with_help(format!(
                 "`{text}` is imported into `{path}`; write `import {origin}`"
             ));
+        } else if path.starts_with("std.") {
+            if let Some(other) = crate::stdlib::find_item_elsewhere(text, &path) {
+                diag = diag.with_help(format!(
+                    "`{text}` is in `{}`; write `import {}.{text}`",
+                    other.module, other.module
+                ));
+            }
         } else if info.submodules.iter().any(|m| m == text) {
             diag = diag.with_help(format!("import it with `import {path}.{text}`"));
         } else {

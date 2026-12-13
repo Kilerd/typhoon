@@ -1,0 +1,10 @@
+# Standard-library functions are not generic (RFC-0006 4.1 #2).
+# milestone: M3
+# error: `read_text` is not generic
+# errors: 1
+
+import std.fs.read_text
+
+fn main() {
+    let _ = read_text<int>("a.txt")
+}

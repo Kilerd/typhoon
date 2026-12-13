@@ -1,0 +1,11 @@
+# The opaque `IoError` is a type, not a value (RFC-0006 4.5 #2).
+# milestone: M3
+# error: `std.io.IoError` is a type, not a value
+# errors: 1
+
+import std.io
+
+fn main() {
+    let t = io.IoError
+    print(t)
+}

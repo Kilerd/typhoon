@@ -34,9 +34,9 @@ fn runtime_archive_is_discoverable() {
 fn hello_prints_exactly_one_line() {
     let scratch = Scratch::new("hello");
     let exe = link_fixture(&scratch, "hello.ll", &BuildOptions::default());
-    let out = run_binary(&exe, &[]).unwrap();
-    assert_eq!(out.stdout, "Hello, Typhoon!\n");
-    assert_eq!(out.stderr, "");
+    let out = run_binary(&exe, &[], b"", None).unwrap();
+    assert_eq!(out.stdout, b"Hello, Typhoon!\n");
+    assert_eq!(out.stderr, b"");
     assert_eq!(out.status, 0);
 }
 
@@ -44,8 +44,8 @@ fn hello_prints_exactly_one_line() {
 fn print_builtins_match_the_design_format() {
     let scratch = Scratch::new("prints");
     let exe = link_fixture(&scratch, "prints.ll", &BuildOptions::default());
-    let out = run_binary(&exe, &[]).unwrap();
-    assert_eq!(out.stdout, "-42\n5.0\nTrue\nFalse\nNone\n7 ok\n");
+    let out = run_binary(&exe, &[], b"", None).unwrap();
+    assert_eq!(out.stdout, b"-42\n5.0\nTrue\nFalse\nNone\n7 ok\n");
     assert_eq!(out.status, 0);
 }
 
@@ -53,23 +53,28 @@ fn print_builtins_match_the_design_format() {
 fn gc_allocation_links_and_runs() {
     let scratch = Scratch::new("alloc");
     let exe = link_fixture(&scratch, "alloc.ll", &BuildOptions::default());
-    let out = run_binary(&exe, &[]).unwrap();
-    assert_eq!(out.status, 0, "stderr: {}", out.stderr);
-    assert_eq!(out.stdout, "200\n");
+    let out = run_binary(&exe, &[], b"", None).unwrap();
+    assert_eq!(
+        out.status,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"200\n");
 }
 
 #[test]
 fn panic_flushes_stdout_and_exits_101() {
     let scratch = Scratch::new("panic");
     let exe = link_fixture(&scratch, "panic.ll", &BuildOptions::default());
-    let out = run_binary(&exe, &[]).unwrap();
+    let out = run_binary(&exe, &[], b"", None).unwrap();
     assert_eq!(out.status, 101);
     // Buffered stdout written before the panic must not be lost.
-    assert_eq!(out.stdout, "before\n");
+    assert_eq!(out.stdout, b"before\n");
     assert!(
-        out.stderr.contains("panic: index out of range"),
+        String::from_utf8_lossy(&out.stderr).contains("panic: index out of range"),
         "stderr was: {:?}",
-        out.stderr
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
@@ -110,8 +115,8 @@ fn every_optimisation_level_links_and_behaves_the_same() {
         let exe = scratch.join(&format!("hello-O{level}"));
         link_ll(&fixture("hello.ll"), &exe, &opts)
             .unwrap_or_else(|err| panic!("-O{level} failed: {err}"));
-        let out = run_binary(&exe, &[]).unwrap();
-        assert_eq!(out.stdout, "Hello, Typhoon!\n", "-O{level}");
+        let out = run_binary(&exe, &[], b"", None).unwrap();
+        assert_eq!(out.stdout, b"Hello, Typhoon!\n", "-O{level}");
         assert_eq!(out.status, 0, "-O{level}");
     }
 }
@@ -157,20 +162,62 @@ fn output_directories_are_created_on_demand() {
     ensure_runtime_lib();
     let exe = scratch.join("a/b/c/hello");
     link_ll(&fixture("hello.ll"), &exe, &BuildOptions::default()).unwrap();
-    assert_eq!(run_binary(&exe, &[]).unwrap().stdout, "Hello, Typhoon!\n");
+    assert_eq!(
+        run_binary(&exe, &[], b"", None).unwrap().stdout,
+        b"Hello, Typhoon!\n"
+    );
 }
 
 #[test]
 fn run_binary_forwards_arguments() {
     // `/bin/echo` stands in for a Typhoon program until argv is wired up.
-    let out = run_binary(std::path::Path::new("/bin/echo"), &["a".into(), "b".into()]).unwrap();
-    assert_eq!(out.stdout, "a b\n");
+    let out = run_binary(
+        std::path::Path::new("/bin/echo"),
+        &["a".into(), "b".into()],
+        b"",
+        None,
+    )
+    .unwrap();
+    assert_eq!(out.stdout, b"a b\n");
+    assert_eq!(out.status, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_binary_keeps_output_bytes_that_are_not_utf8() {
+    // A lossy decoding would turn the stray byte into U+FFFD, and a test
+    // expecting U+FFFD would pass (RFC-0006 §4.12 #1).
+    let out = run_binary(std::path::Path::new("/bin/cat"), &[], b"caf\xe9\n", None).unwrap();
+    assert_eq!(out.stdout, b"caf\xe9\n");
+    assert_eq!(out.status, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_binary_tolerates_a_program_that_ignores_its_input() {
+    // `echo` exits without reading: writing the rest of a large input then
+    // fails with a broken pipe, which is not an error of the run.
+    let input = vec![b'x'; 8 << 20];
+    let out = run_binary(
+        std::path::Path::new("/bin/echo"),
+        &["done".into()],
+        &input,
+        None,
+    )
+    .unwrap();
+    assert_eq!(out.stdout, b"done\n");
     assert_eq!(out.status, 0);
 }
 
 #[test]
 fn run_binary_reports_a_missing_executable() {
-    let err = run_binary(std::path::Path::new("/definitely/not/a/binary"), &[]).unwrap_err();
+    let err = run_binary(
+        std::path::Path::new("/definitely/not/a/binary"),
+        &[],
+        b"",
+        None,
+    )
+    .unwrap_err();
     assert!(matches!(err, DriverError::Io(_)), "{err:?}");
 }
 
@@ -179,8 +226,8 @@ fn compile_source_builds_and_runs_a_real_program() {
     ensure_runtime_lib();
     let src = std::fs::read_to_string(common::repo_root().join("examples/hello.ty")).unwrap();
     let artifact = compile_source("hello.ty", &src, &BuildOptions::default()).unwrap();
-    let out = run_binary(artifact.binary(), &[]).unwrap();
-    assert_eq!(out.stdout, "Hello, Typhoon!\n");
+    let out = run_binary(artifact.binary(), &[], b"", None).unwrap();
+    assert_eq!(out.stdout, b"Hello, Typhoon!\n");
     assert_eq!(out.status, 0);
 }
 
@@ -214,9 +261,14 @@ fn native_binary_statically_links_libgc() {
         };
         let artifact = compile_source("static_gc.ty", src, &opts)
             .unwrap_or_else(|err| panic!("compile at -O{opt_level} failed: {err}"));
-        let ran = run_binary(artifact.binary(), &[]).unwrap();
-        assert_eq!(ran.status, 0, "-O{opt_level} stderr: {}", ran.stderr);
-        assert_eq!(ran.stdout, "42\n", "-O{opt_level}");
+        let ran = run_binary(artifact.binary(), &[], b"", None).unwrap();
+        assert_eq!(
+            ran.status,
+            0,
+            "-O{opt_level} stderr: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert_eq!(ran.stdout, b"42\n", "-O{opt_level}");
 
         let deps = dynamic_library_deps(artifact.binary());
         let gc_deps: Vec<&String> = deps.iter().filter(|line| is_libgc_dep(line)).collect();

@@ -940,6 +940,11 @@ impl<'p> Emitter<'p> {
             }
             Type::List(elem) => self.print_list(elem, value),
             Type::Result(..) => self.print_result(ty, value),
+            Type::Opaque(typhoon_sema::types::OpaqueKind::IoError) => {
+                self.decls
+                    .insert("declare void @ty_print_io_error(ptr) nounwind");
+                self.emit(&format!("call void @ty_print_io_error(ptr {value})"));
+            }
             Type::Dict(key, value_ty) => self.print_dict(key, value_ty, value),
             Type::Set(elem) => self.print_set(elem, value),
             Type::Tuple(id) => {

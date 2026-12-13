@@ -8,7 +8,7 @@
 //
 // The protocol is one message in, a stream of messages out:
 //
-//   in   { wasm: Uint8Array, runtimeUrl: string }
+//   in   { wasm: Uint8Array, runtimeUrl: string, args: string[], stdin: string }
 //   out  { type: "stdout" | "stderr", text: string }   zero or more, in order
 //   out  { type: "exit", code, ms, note?, error? }     exactly one, last
 //
@@ -74,15 +74,18 @@ async function loadRuntime(url) {
 }
 
 self.onmessage = async (event) => {
-  const { wasm, runtimeUrl } = event.data;
+  const { wasm, runtimeUrl, args = [], stdin = "" } = event.data;
   const started = performance.now();
 
   let result;
   try {
     const runtime = await loadRuntime(runtimeUrl);
+    const stdinBytes = new TextEncoder().encode(stdin);
     result = await runTyphoon({
       runtime,
       program: wasm,
+      args,
+      stdin: stdinBytes,
       stdout: (text) => write("stdout", text),
       stderr: (text) => write("stderr", text),
     });

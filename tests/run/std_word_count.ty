@@ -1,0 +1,21 @@
+# The word count of RFC-0006 §3.2: `read_stdin` reads the whole input at once,
+# and `len` counts code points (`printf 'hello world\nnaïve café\n'`).
+# milestone: M3
+# stdin: hello world
+# stdin: naïve café
+# expect: 2 4 23
+
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let text = io.read_stdin()?
+    let lines = text.split("\n")
+    let mut words = 0
+    for line in lines {
+        for word in line.split(" ") {
+            if word != "" { words = words + 1 }
+        }
+    }
+    print(len(lines) - 1, words, len(text))
+    return Ok(None)
+}

@@ -123,7 +123,7 @@ for source in "$root_dir/examples/"*.ty; do
   # The golden-test directives (`# expect:`, `# milestone:`, ...) mean nothing
   # in the browser and read like syntax, so the copy keeps only the prose.
   # `sed -E` for portability: BSD sed (macOS) has no \| alternation.
-  sed -E '/^# *(milestone|expect|error|exit|stderr):/d' "$source" \
+  sed -E '/^# *(milestone|expect|error|errors|exit|stderr|stderr-exact|arg|stdin|stdin-file|wasm):/d' "$source" \
     >"$web_dir/examples/$file"
 
   milestone="$(sed -n 's/^# milestone: *\([A-Za-z0-9]*\).*/\1/p' "$source" | head -n 1)"
@@ -134,7 +134,7 @@ for source in "$root_dir/examples/"*.ty; do
     awk '/^#/ {
            line = $0
            sub(/^# ?/, "", line)
-           if (line !~ /^(milestone|expect|error|exit|stderr):/ && line != "") {
+           if (line !~ /^(milestone|expect|error|errors|exit|stderr|stderr-exact|arg|stdin|stdin-file|wasm):/ && line != "") {
              print line
              exit
            }

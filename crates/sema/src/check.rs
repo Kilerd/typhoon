@@ -369,6 +369,14 @@ impl<'a> Checker<'a> {
             // DESIGN §3.9: a type parameter in scope, or a generic class.
             _ if self.type_param(text).is_some() => self.resolve_type_param(name, args, span),
             _ if self.has_template(name) => self.resolve_generic_class(name, args, span),
+            // RFC-0006 §4.5: an opaque type of the standard library.
+            _ if let Some(kind) = crate::stdlib::lookup_type(&self.key_of(name)) => {
+                if !args.is_empty() {
+                    arity_error(self, "no type arguments");
+                    return TypeId::ERROR;
+                }
+                self.types.opaque_ty(kind)
+            }
             _ if !args.is_empty() && self.classes.contains_key(&self.key_of(name)) => {
                 arity_error(self, "no type arguments; it is not generic");
                 TypeId::ERROR
@@ -1002,8 +1010,7 @@ impl<'a> Checker<'a> {
         let ast::ExprKind::Call { callee, .. } = &iter.kind else {
             return false;
         };
-        matches!(&callee.kind, ast::ExprKind::Name(n) if n.as_str() == "range")
-            && !self.fn_state.scope.contains("range")
+        matches!(&callee.kind, ast::ExprKind::Name(n) if n.as_str() == "range" && self.means_builtin(n))
     }
 
     /// Checks the `range(...)` header of a `for` loop (DESIGN §3.5).

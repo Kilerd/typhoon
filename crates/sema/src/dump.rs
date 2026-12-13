@@ -175,6 +175,7 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
 /// Renders one expression, annotated with its type.
 fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
     let e = |inner: &Expr| dump_expr(program, func, inner);
+    let list = |items: &[Expr]| items.iter().map(&e).collect::<Vec<_>>().join(", ");
     let body = match &expr.kind {
         ExprKind::Int(v) => v.to_string(),
         ExprKind::Float(v) => format!("{v:?}"),
@@ -206,8 +207,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::And { lhs, rhs } => format!("({} and {})", e(lhs), e(rhs)),
         ExprKind::Or { lhs, rhs } => format!("({} or {})", e(lhs), e(rhs)),
         ExprKind::Call { func: id, args, .. } => {
-            let args: Vec<String> = args.iter().map(&e).collect();
-            format!("{}({})", program.function(*id).name, args.join(", "))
+            format!("{}({})", program.function(*id).name, list(args))
         }
         ExprKind::IntToFloat(v) => format!("float({})", e(v)),
         ExprKind::FloatToInt(v) => format!("int({})", e(v)),
@@ -220,10 +220,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             };
             format!("{name}({}, {})", e(lhs), e(rhs))
         }
-        ExprKind::Print(args) => {
-            let args: Vec<String> = args.iter().map(&e).collect();
-            format!("print({})", args.join(", "))
-        }
+        ExprKind::Print(args) => format!("print({})", list(args)),
         ExprKind::FString(parts) => {
             let parts: Vec<String> = parts
                 .iter()
@@ -239,16 +236,12 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         }
         ExprKind::StrLen(v) | ExprKind::ListLen(v) => format!("len({})", e(v)),
         ExprKind::StrMethod { op, recv, args } => {
-            let args: Vec<String> = args.iter().map(&e).collect();
-            format!("{}.{}({})", e(recv), op.as_str(), args.join(", "))
+            format!("{}.{}({})", e(recv), op.as_str(), list(args))
         }
         ExprKind::StrFrom(v) => format!("str({})", e(v)),
         ExprKind::Repr(v) => format!("repr({})", e(v)),
         ExprKind::Hash(v) => format!("hash({})", e(v)),
-        ExprKind::ListNew { items, .. } => {
-            let items: Vec<String> = items.iter().map(&e).collect();
-            format!("[{}]", items.join(", "))
-        }
+        ExprKind::ListNew { items, .. } => format!("[{}]", list(items)),
         ExprKind::ListGet { list, index } => format!("{}[{}]", e(list), e(index)),
         ExprKind::ListAppend { list, value } => format!("{}.append({})", e(list), e(value)),
         ExprKind::ListPop(list) => format!("{}.pop()", e(list)),
@@ -265,10 +258,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             let op = if *negated { "not in" } else { "in" };
             format!("({} {op} {})", e(needle), e(haystack))
         }
-        ExprKind::TupleNew(items) => {
-            let items: Vec<String> = items.iter().map(&e).collect();
-            format!("({})", items.join(", "))
-        }
+        ExprKind::TupleNew(items) => format!("({})", list(items)),
         ExprKind::TupleGet { tuple, index } => format!("{}[{index}]", e(tuple)),
         ExprKind::New { class, fields, .. } => {
             let info = program.types.class(*class);
@@ -380,6 +370,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             NumberKind::Int => format!("int.parse({})", e(text)),
             NumberKind::Float => format!("float.parse({})", e(text)),
         },
+        ExprKind::StdCall { func, args } => format!("{}({})", func.qualified_name(), list(args)),
     };
     format!("{body}:{}", program.types.name(expr.ty))
 }

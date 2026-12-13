@@ -11,6 +11,36 @@
 
 use std::collections::HashMap;
 
+/// Built-in opaque runtime-owned types (RFC-0006 §4.5 #1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OpaqueKind {
+    /// `std.io.IoError`: an opaque I/O error holding a kind and message.
+    IoError,
+}
+
+impl OpaqueKind {
+    /// The bare type name as run-time text spells it (`IoError`).
+    pub fn name(self) -> &'static str {
+        match self {
+            OpaqueKind::IoError => "IoError",
+        }
+    }
+
+    /// The fully qualified name used in diagnostics (`std.io.IoError`).
+    pub fn qualified_name(self) -> &'static str {
+        match self {
+            OpaqueKind::IoError => "std.io.IoError",
+        }
+    }
+
+    /// The mangled symbol spelling (`std$io$IoError`).
+    pub fn symbol_name(self) -> &'static str {
+        match self {
+            OpaqueKind::IoError => "std$io$IoError",
+        }
+    }
+}
+
 /// A structural type, the key the [`TypeTable`] interns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -55,6 +85,9 @@ pub enum Type {
     /// a tag and both payloads, the inactive one zero-filled; parallel to,
     /// not built on, [`Type::Optional`].
     Result(TypeId, TypeId),
+    /// An opaque runtime-owned reference type, such as `std.io.IoError`
+    /// (RFC-0006 §4.5 #1). Uses the null-pointer niche in `T | None`.
+    Opaque(OpaqueKind),
 }
 
 /// A handle into a [`TypeTable`].
@@ -488,6 +521,11 @@ impl TypeTable {
         self.intern(Type::Result(ok, err))
     }
 
+    /// Interns an opaque built-in reference type (RFC-0006 §4.5 #1).
+    pub fn opaque_ty(&mut self, kind: OpaqueKind) -> TypeId {
+        self.intern(Type::Opaque(kind))
+    }
+
     /// The payload types `(T, E)` of `ty` when it is a `Result<T, E>`.
     pub fn as_result(&self, ty: TypeId) -> Option<(TypeId, TypeId)> {
         match self.get(ty) {
@@ -528,7 +566,8 @@ impl TypeTable {
             | Type::Struct(_)
             | Type::Optional(_)
             | Type::Dict(..)
-            | Type::Set(_) => false,
+            | Type::Set(_)
+            | Type::Opaque(_) => false,
             Type::Tuple(id) => self
                 .tuple_members(id)
                 .iter()
@@ -550,7 +589,11 @@ impl TypeTable {
             return self.is_printable(inner);
         }
         match self.get(ty) {
-            Type::Int | Type::Float | Type::Bool | Type::Str => true,
+            Type::Int
+            | Type::Float
+            | Type::Bool
+            | Type::Str
+            | Type::Opaque(OpaqueKind::IoError) => true,
             Type::List(elem) | Type::Set(elem) => self.is_printable(elem),
             Type::Dict(key, value) => self.is_printable(key) && self.is_printable(value),
             Type::Tuple(id) => self.tuple_members(id).iter().all(|m| self.is_printable(*m)),
@@ -606,6 +649,7 @@ impl TypeTable {
                 | Type::Optional(_)
                 | Type::Dict(..)
                 | Type::Set(_)
+                | Type::Opaque(_)
         )
     }
 
@@ -704,6 +748,11 @@ impl TypeTable {
             Type::Dict(key, value) => format!("dict<{}, {}>", name(key), name(value)),
             Type::Set(elem) => format!("set<{}>", name(elem)),
             Type::Result(ok, err) => format!("Result<{}, {}>", name(ok), name(err)),
+            Type::Opaque(kind) => match spelling {
+                Spelling::Display | Spelling::Qualified => kind.qualified_name().to_string(),
+                Spelling::Bare => kind.name().to_string(),
+                Spelling::Symbol => kind.symbol_name().to_string(),
+            },
         }
     }
 
@@ -744,6 +793,7 @@ pub fn type_name(ty: Type) -> &'static str {
         Type::Dict(..) => "dict",
         Type::Set(_) => "set",
         Type::Result(..) => "Result",
+        Type::Opaque(kind) => kind.name(),
     }
 }
 

@@ -143,3 +143,26 @@ fn timings_format_parsing_and_rendering() {
         r#"{"frontend_ir_ms":1.250,"clang_link_ms":42.500,"total_ms":43.750,"opt_level":2}"#
     );
 }
+
+/// A writer that fails every write with `kind`.
+struct FailingPipe(std::io::ErrorKind);
+
+impl Write for FailingPipe {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn feeding_stdin_tolerates_only_a_broken_pipe() {
+    use std::io::ErrorKind;
+
+    assert!(feed(Some(FailingPipe(ErrorKind::BrokenPipe)), b"input").is_ok());
+    assert!(feed(None::<FailingPipe>, b"input").is_ok());
+    let err = feed(Some(FailingPipe(ErrorKind::Other)), b"input").unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Other);
+}

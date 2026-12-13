@@ -1,24 +1,89 @@
 //! Running a compiled Typhoon program on the wasm backend, under `wasmtime`.
 //!
 //! This is the test-side twin of `crates/driver/assets/loader.js`: it provides
-//! the same two host imports (`host_write`, `host_exit`), instantiates the
-//! runtime module, then the program module with the runtime's exports, and
-//! calls `_start`. If the two ever disagree, the golden suite and the browser
-//! would disagree too — so they are deliberately spelled the same way.
+//! the same eight host imports (`host_write`, `host_exit`, `host_read`,
+//! `host_open`, `host_close`, `host_args_count`, `host_arg_len`,
+//! `host_arg_copy`), instantiates the runtime module, then the program module
+//! with the runtime's exports, and calls `_start`. If the two ever disagree,
+//! the golden suite and the browser would disagree too — so they are
+//! deliberately spelled the same way.
 
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use wasmtime::{Caller, Engine, Extern, Linker, Module, Store};
+
+/// Host error codes shared with `crates/runtime/src/io.rs` (RFC-0006 §4.9 #1).
+const HOST_ERR_NOT_FOUND: i32 = -1;
+const HOST_ERR_PERMISSION_DENIED: i32 = -2;
+const HOST_ERR_IS_A_DIRECTORY: i32 = -3;
+const HOST_ERR_NOT_SUPPORTED: i32 = -4;
+const HOST_ERR_OTHER: i32 = -5;
+
+/// Maps an OS error to Typhoon's fixed host error code (RFC-0006 §4.5 #4).
+fn map_io_error(err: &io::Error) -> i32 {
+    match err.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => HOST_ERR_NOT_FOUND,
+        io::ErrorKind::PermissionDenied => HOST_ERR_PERMISSION_DENIED,
+        io::ErrorKind::IsADirectory => HOST_ERR_IS_A_DIRECTORY,
+        _ => HOST_ERR_OTHER,
+    }
+}
+
+/// Inputs supplied to a wasm run (RFC-0006 §4.12 #4).
+#[derive(Debug, Default, Clone)]
+pub struct WasmInput {
+    /// Raw argument byte sequences after the program name.
+    pub args: Vec<Vec<u8>>,
+    /// Raw bytes served on standard input (`fd == 0`).
+    pub stdin: Vec<u8>,
+    /// Case directory against which relative `host_open` paths resolve.
+    /// When `None`, `host_open` returns `not supported on this host` (`-4`).
+    pub root_dir: Option<PathBuf>,
+    /// Optional cap on how large linear memory may grow.
+    pub memory_limit: Option<usize>,
+}
 
 /// What a program printed and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WasmOutput {
     /// Exit status: 0 normally, 101 for a panic, 134 for a trap.
     pub status: i32,
-    /// Captured standard output.
-    pub stdout: String,
-    /// Captured standard error.
-    pub stderr: String,
+    /// Captured standard output, byte for byte.
+    pub stdout: Vec<u8>,
+    /// Captured standard error, byte for byte.
+    pub stderr: Vec<u8>,
+}
+
+#[allow(dead_code)] // Not every integration test binary calls every helper.
+impl WasmOutput {
+    /// Standard output as text.
+    ///
+    /// # Panics
+    ///
+    /// When it is not UTF-8, showing the bytes.
+    pub fn stdout_text(&self) -> &str {
+        utf8("stdout", &self.stdout)
+    }
+
+    /// Standard error as text.
+    ///
+    /// # Panics
+    ///
+    /// When it is not UTF-8, showing the bytes.
+    pub fn stderr_text(&self) -> &str {
+        utf8("stderr", &self.stderr)
+    }
+}
+
+/// Decodes captured output strictly, so that a stray byte is never mistaken
+/// for the U+FFFD a lossy decoding would show.
+fn utf8<'a>(stream: &str, bytes: &'a [u8]) -> &'a str {
+    std::str::from_utf8(bytes)
+        .unwrap_or_else(|_| panic!("{stream} is not UTF-8: b\"{}\"", bytes.escape_ascii()))
 }
 
 /// Exit code the loader reports when the module traps instead of exiting.
@@ -31,6 +96,14 @@ struct Host {
     exit: Option<i32>,
     /// How far the linear memory may grow, when the run is budgeted.
     memory_limit: Option<usize>,
+    args: Vec<Vec<u8>>,
+    stdin: Vec<u8>,
+    stdin_pos: usize,
+    root_dir: Option<PathBuf>,
+    files: HashMap<i32, std::fs::File>,
+    next_fd: i32,
+    /// A harness violation (e.g. a golden case trying to escape its directory).
+    harness_error: Option<String>,
 }
 
 /// The memory budget of a run, so that a test can watch the wasm backend hit
@@ -82,8 +155,19 @@ fn runtime() -> &'static (Engine, Module) {
 }
 
 /// Whether this build can run wasm programs at all.
+///
+/// # Panics
+///
+/// When `TYPHOON_REQUIRE_WASM=1` is set, as CI sets it, and the build has no
+/// runtime module: the wasm half of a test must then fail, not be skipped.
 pub fn is_available() -> bool {
-    typhoon_driver::wasm::is_available()
+    let available = typhoon_driver::wasm::is_available();
+    let required = std::env::var("TYPHOON_REQUIRE_WASM").as_deref() == Ok("1");
+    assert!(
+        available || !required,
+        "TYPHOON_REQUIRE_WASM=1 is set, but this build has no wasm runtime module"
+    );
+    available
 }
 
 /// Runs a compiled Typhoon wasm module and captures its output.
@@ -92,8 +176,9 @@ pub fn is_available() -> bool {
 ///
 /// A message when the module cannot be compiled or instantiated — a mismatched
 /// import, an invalid module, an engine error.
+#[allow(dead_code)] // Not every integration test binary calls every helper.
 pub fn run_wasm(program: &[u8]) -> Result<WasmOutput, String> {
-    run_wasm_with_limit(program, None)
+    run_wasm_with_io(program, WasmInput::default())
 }
 
 /// Runs a compiled Typhoon wasm module with a cap on how large its linear
@@ -102,11 +187,348 @@ pub fn run_wasm(program: &[u8]) -> Result<WasmOutput, String> {
 /// # Errors
 ///
 /// As [`run_wasm`].
+#[allow(dead_code)] // Only memory-budget tests call this helper.
 pub fn run_wasm_with_limit(
     program: &[u8],
     memory_limit: Option<usize>,
 ) -> Result<WasmOutput, String> {
+    run_wasm_with_io(
+        program,
+        WasmInput {
+            memory_limit,
+            ..WasmInput::default()
+        },
+    )
+}
+
+/// The address or length a wasm32 `i32` argument stands for. The host
+/// receives it signed; reading it as unsigned keeps addresses at and above
+/// 2 GiB positive, as `loader.js` does with `>>> 0`.
+pub fn guest_usize(value: i32) -> usize {
+    value as u32 as usize
+}
+
+/// How many symbolic links one path may pass through, as on Linux.
+const MAX_LINKS: usize = 40;
+
+/// One step of a relative path: `..`, or into the entry `name`.
+enum Step {
+    Up,
+    Name(OsString),
+}
+
+/// The steps of a relative path, without its `.` components; `None` for an
+/// absolute path.
+fn steps(path: &Path) -> Option<VecDeque<Step>> {
+    path.components()
+        .filter_map(|comp| match comp {
+            Component::CurDir => None,
+            Component::ParentDir => Some(Some(Step::Up)),
+            Component::Normal(name) => Some(Some(Step::Name(name.to_os_string()))),
+            Component::RootDir | Component::Prefix(_) => Some(None),
+        })
+        .collect()
+}
+
+/// Why `check_contained_path` does not let a program open a path.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PathError {
+    /// A fault of the test, which fails the run: the path leaves the case
+    /// directory (RFC-0006 §4.12 #4), or the directory cannot be resolved.
+    Harness(String),
+    /// A link on the path cannot be followed: links loop, the path passes
+    /// more than `MAX_LINKS` of them, or one cannot be read. Natively the
+    /// open fails (`ELOOP`), so the program gets `other error`.
+    Unresolvable,
+}
+
+/// Checks that `raw`, a path a program opens, stays inside the case directory
+/// `root` at every step (RFC-0006 §4.12 #4).
+///
+/// The path is walked from the case directory one component at a time, and
+/// a symbolic link is replaced where it stands by its target, whether that
+/// exists or not; an absolute target must lie under the case directory. So
+/// `sub/../a.txt` passes, while `../a.txt`, a link to a file outside the
+/// directory (even one that does not exist) and a link out of the directory
+/// that a later `..` would lead back into all fail. A missing file inside the
+/// directory passes, and opening it reports `not found`. The caller opens
+/// `raw` as written, so the operating system reports what it would for the
+/// native binary. A link that cannot be followed, a loop above all, is not
+/// a fault of the test: the native binary gets an error for it too.
+pub fn check_contained_path(root: &Path, raw: &str) -> Result<(), PathError> {
+    let leaves = || {
+        PathError::Harness(format!(
+            "host_open rejected path `{raw}` that leaves the case directory"
+        ))
+    };
+    let Some(mut pending) = steps(Path::new(raw)) else {
+        return Err(PathError::Harness(format!(
+            "host_open rejected absolute path `{raw}` outside the case directory"
+        )));
+    };
+    let real_root = root
+        .canonicalize()
+        .map_err(|err| PathError::Harness(format!("cannot resolve the case directory: {err}")))?;
+    let mut here = real_root.clone();
+    let mut links = 0;
+    while let Some(step) = pending.pop_front() {
+        let name = match step {
+            Step::Up if here == real_root => return Err(leaves()),
+            Step::Up => {
+                here.pop();
+                continue;
+            }
+            Step::Name(name) => name,
+        };
+        let next = here.join(&name);
+        let is_link = std::fs::symlink_metadata(&next).is_ok_and(|meta| meta.is_symlink());
+        if !is_link {
+            here = next;
+            continue;
+        }
+        links += 1;
+        if links > MAX_LINKS {
+            return Err(PathError::Unresolvable);
+        }
+        let target = std::fs::read_link(&next).map_err(|_| PathError::Unresolvable)?;
+        // A relative target is relative to the link's directory, `here`.
+        let target = if target.is_absolute() {
+            let inside = target
+                .strip_prefix(&real_root)
+                .or_else(|_| target.strip_prefix(root))
+                .map_err(|_| leaves())?;
+            here = real_root.clone();
+            inside.to_path_buf()
+        } else {
+            target
+        };
+        let mut resolved = steps(&target).ok_or_else(leaves)?;
+        resolved.append(&mut pending);
+        pending = resolved;
+    }
+    Ok(())
+}
+
+fn export_memory(caller: &mut Caller<'_, Host>) -> Result<wasmtime::Memory, wasmtime::Error> {
+    match caller.get_export("memory") {
+        Some(Extern::Memory(memory)) => Ok(memory),
+        _ => Err(wasmtime::Error::msg("the runtime exports no memory")),
+    }
+}
+
+/// Copies `len` bytes of linear memory at the wasm32 address `ptr`.
+fn read_guest(
+    caller: &mut Caller<'_, Host>,
+    import: &str,
+    ptr: i32,
+    len: usize,
+) -> wasmtime::Result<Vec<u8>> {
+    let memory = export_memory(caller)?;
+    let mut bytes = vec![0u8; len];
+    memory
+        .read(caller, guest_usize(ptr), &mut bytes)
+        .map_err(|err| wasmtime::Error::msg(format!("bad {import}: {err}")))?;
+    Ok(bytes)
+}
+
+/// Copies `bytes` into linear memory at the wasm32 address `ptr`.
+fn write_guest(
+    caller: &mut Caller<'_, Host>,
+    import: &str,
+    ptr: i32,
+    bytes: &[u8],
+) -> wasmtime::Result<()> {
+    let memory = export_memory(caller)?;
+    memory
+        .write(caller, guest_usize(ptr), bytes)
+        .map_err(|err| wasmtime::Error::msg(format!("bad {import}: {err}")))
+}
+
+impl Host {
+    /// Up to `len` bytes of descriptor `fd`, or a host error code.
+    fn read(&mut self, fd: i32, len: usize) -> Result<Vec<u8>, i32> {
+        if fd == 0 {
+            let rest = self.stdin.get(self.stdin_pos..).unwrap_or_default();
+            let data = rest[..len.min(rest.len())].to_vec();
+            self.stdin_pos += data.len();
+            return Ok(data);
+        }
+        let file = self.files.get_mut(&fd).ok_or(HOST_ERR_OTHER)?;
+        let mut buf = vec![0u8; len];
+        loop {
+            match file.read(&mut buf) {
+                Ok(n) => {
+                    buf.truncate(n);
+                    return Ok(buf);
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(map_io_error(&err)),
+            }
+        }
+    }
+
+    /// Opens `path` below `root` for reading and returns its descriptor, or a
+    /// host error code.
+    fn open(&mut self, root: &Path, path: &str) -> i32 {
+        // An empty path names no file, as natively (`ENOENT`); joined to the
+        // root it would open the case directory instead.
+        if path.is_empty() {
+            return HOST_ERR_NOT_FOUND;
+        }
+        match std::fs::File::open(root.join(path)) {
+            Ok(file) => {
+                let fd = self.next_fd;
+                self.next_fd += 1;
+                self.files.insert(fd, file);
+                fd
+            }
+            Err(err) => map_io_error(&err),
+        }
+    }
+}
+
+/// `host_write(fd, ptr, len)`: appends to the captured stdout or stderr.
+fn host_write(mut caller: Caller<'_, Host>, fd: i32, ptr: i32, len: i32) -> wasmtime::Result<()> {
+    let len = guest_usize(len);
+    if len == 0 {
+        return Ok(());
+    }
+    let bytes = read_guest(&mut caller, "host_write", ptr, len)?;
+    let host = caller.data_mut();
+    let sink = if fd == 2 {
+        &mut host.stderr
+    } else {
+        &mut host.stdout
+    };
+    sink.extend_from_slice(&bytes);
+    Ok(())
+}
+
+/// `host_exit(code)`: unwinds out of wasm, as the JS loader throws.
+fn host_exit(mut caller: Caller<'_, Host>, code: i32) -> wasmtime::Result<()> {
+    caller.data_mut().exit = Some(code);
+    Err(wasmtime::Error::new(ExitSignal(code)))
+}
+
+/// `host_read(fd, ptr, len)`: standard input or an opened file.
+fn host_read(mut caller: Caller<'_, Host>, fd: i32, ptr: i32, len: i32) -> wasmtime::Result<i32> {
+    // The count read comes back as an `i32`, so read at most `i32::MAX`.
+    let len = guest_usize(len).min(i32::MAX as usize);
+    if len == 0 {
+        return Ok(0);
+    }
+    let data = match caller.data_mut().read(fd, len) {
+        Ok(data) => data,
+        Err(code) => return Ok(code),
+    };
+    write_guest(&mut caller, "host_read", ptr, &data)?;
+    // At most `len`, which is at most `i32::MAX`.
+    Ok(data.len() as i32)
+}
+
+/// `host_open(ptr, len)`: a file below the case directory.
+fn host_open(mut caller: Caller<'_, Host>, ptr: i32, len: i32) -> wasmtime::Result<i32> {
+    let Some(root) = caller.data().root_dir.clone() else {
+        return Ok(HOST_ERR_NOT_SUPPORTED);
+    };
+    let raw = read_guest(&mut caller, "host_open", ptr, guest_usize(len))?;
+    let Ok(path) = String::from_utf8(raw) else {
+        return Ok(HOST_ERR_NOT_FOUND);
+    };
+    match check_contained_path(&root, &path) {
+        Ok(()) => Ok(caller.data_mut().open(&root, &path)),
+        Err(PathError::Unresolvable) => Ok(HOST_ERR_OTHER),
+        Err(PathError::Harness(msg)) => {
+            caller.data_mut().harness_error = Some(msg.clone());
+            Err(wasmtime::Error::msg(msg))
+        }
+    }
+}
+
+/// `host_close(fd)`.
+fn host_close(mut caller: Caller<'_, Host>, fd: i32) {
+    caller.data_mut().files.remove(&fd);
+}
+
+/// `host_args_count()`.
+fn host_args_count(caller: Caller<'_, Host>) -> i32 {
+    caller.data().args.len() as i32
+}
+
+/// `host_arg_len(i)`: 0 for an index out of range.
+fn host_arg_len(caller: Caller<'_, Host>, index: i32) -> i32 {
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| caller.data().args.get(i))
+        .map_or(0, |a| a.len() as i32)
+}
+
+/// `host_arg_copy(i, ptr)`: nothing for an index out of range.
+fn host_arg_copy(mut caller: Caller<'_, Host>, index: i32, ptr: i32) -> wasmtime::Result<()> {
+    let bytes = usize::try_from(index)
+        .ok()
+        .and_then(|i| caller.data().args.get(i))
+        .cloned()
+        .unwrap_or_default();
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    write_guest(&mut caller, "host_arg_copy", ptr, &bytes)
+}
+
+/// Wires the eight `env.host_*` imports onto `linker` (RFC-0006 §4.9 #1).
+fn define_host_imports(linker: &mut Linker<Host>) -> Result<(), String> {
+    let wired = |result: wasmtime::Result<&mut Linker<Host>>| {
+        result.map(|_| ()).map_err(|err| err.to_string())
+    };
+    wired(linker.func_wrap("env", "host_write", host_write))?;
+    wired(linker.func_wrap("env", "host_exit", host_exit))?;
+    wired(linker.func_wrap("env", "host_read", host_read))?;
+    wired(linker.func_wrap("env", "host_open", host_open))?;
+    wired(linker.func_wrap("env", "host_close", host_close))?;
+    wired(linker.func_wrap("env", "host_args_count", host_args_count))?;
+    wired(linker.func_wrap("env", "host_arg_len", host_arg_len))?;
+    wired(linker.func_wrap("env", "host_arg_copy", host_arg_copy))
+}
+
+/// Runs a compiled Typhoon wasm module with explicit arguments, standard input,
+/// and working directory (RFC-0006 §4.12 #4).
+///
+/// # Errors
+///
+/// A message when the module cannot be compiled/instantiated, or when a golden
+/// case violates the sandboxed `host_open` path rule.
+pub fn run_wasm_with_io(program: &[u8], input: WasmInput) -> Result<WasmOutput, String> {
     let (engine, runtime_module) = runtime();
+    run_on(engine, runtime_module, program, input)
+}
+
+/// Runs `program` against `runtime`, a stand-in for the Typhoon runtime
+/// module, with the same host imports a real run gets.
+///
+/// # Errors
+///
+/// As [`run_wasm_with_io`].
+#[allow(dead_code)] // Only the host import tests call this helper.
+pub fn run_with_runtime(
+    runtime: &[u8],
+    program: &[u8],
+    input: WasmInput,
+) -> Result<WasmOutput, String> {
+    let engine = Engine::default();
+    let runtime_module =
+        Module::new(&engine, runtime).map_err(|err| format!("invalid runtime module: {err:?}"))?;
+    run_on(&engine, &runtime_module, program, input)
+}
+
+/// Instantiates `runtime_module` with the host imports, then `program` with
+/// the runtime's exports, and calls `_start`.
+fn run_on(
+    engine: &Engine,
+    runtime_module: &Module,
+    program: &[u8],
+    input: WasmInput,
+) -> Result<WasmOutput, String> {
     let program_module =
         Module::new(engine, program).map_err(|err| format!("invalid program module: {err:?}"))?;
 
@@ -116,47 +538,20 @@ pub fn run_wasm_with_limit(
             stdout: Vec::new(),
             stderr: Vec::new(),
             exit: None,
-            memory_limit,
+            memory_limit: input.memory_limit,
+            args: input.args,
+            stdin: input.stdin,
+            stdin_pos: 0,
+            root_dir: input.root_dir,
+            files: HashMap::new(),
+            next_fd: 3,
+            harness_error: None,
         },
     );
     store.limiter(|host| host);
 
     let mut linker: Linker<Host> = Linker::new(engine);
-    linker
-        .func_wrap(
-            "env",
-            "host_write",
-            |mut caller: Caller<'_, Host>, fd: i32, ptr: i32, len: i32| {
-                if len <= 0 {
-                    return Ok(());
-                }
-                let memory = match caller.get_export("memory") {
-                    Some(Extern::Memory(memory)) => memory,
-                    _ => return Err(wasmtime::Error::msg("the runtime exports no memory")),
-                };
-                let mut bytes = vec![0u8; len as usize];
-                memory
-                    .read(&mut caller, ptr as usize, &mut bytes)
-                    .map_err(|err| wasmtime::Error::msg(format!("bad host_write: {err}")))?;
-                if fd == 2 {
-                    caller.data_mut().stderr.extend_from_slice(&bytes);
-                } else {
-                    caller.data_mut().stdout.extend_from_slice(&bytes);
-                }
-                Ok(())
-            },
-        )
-        .map_err(|err| err.to_string())?;
-    linker
-        .func_wrap(
-            "env",
-            "host_exit",
-            |mut caller: Caller<'_, Host>, code: i32| -> Result<(), wasmtime::Error> {
-                caller.data_mut().exit = Some(code);
-                Err(wasmtime::Error::new(ExitSignal(code)))
-            },
-        )
-        .map_err(|err| err.to_string())?;
+    define_host_imports(&mut linker)?;
 
     let runtime_instance = linker
         .instantiate(&mut store, runtime_module)
@@ -182,6 +577,9 @@ pub fn run_wasm_with_limit(
         .map_err(|err| format!("the program exports no _start: {err}"))?;
 
     let outcome = start.call(&mut store, ());
+    if let Some(err) = store.data().harness_error.clone() {
+        return Err(err);
+    }
     let mut status = 0;
     if let Err(err) = outcome {
         match store.data().exit {
@@ -204,11 +602,11 @@ pub fn run_wasm_with_limit(
         }
     }
 
-    let host = store.data();
+    let host = store.into_data();
     Ok(WasmOutput {
         status,
-        stdout: String::from_utf8_lossy(&host.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&host.stderr).into_owned(),
+        stdout: host.stdout,
+        stderr: host.stderr,
     })
 }
 
@@ -218,6 +616,7 @@ pub fn run_wasm_with_limit(
 ///
 /// The rendered diagnostics if it does not compile, or the engine's message if
 /// it cannot run.
+#[allow(dead_code)] // Not every integration test binary calls every helper.
 pub fn compile_and_run(name: &str, source: &str) -> Result<WasmOutput, String> {
     let module = typhoon_codegen_wasm::compile_to_wasm(name, source)
         .map_err(|diagnostics| diagnostics.join("\n"))?;

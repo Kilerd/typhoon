@@ -1414,6 +1414,7 @@ dependencies = [
  "typhoon-loader",
  "typhoon-parser",
  "typhoon-sema",
+ "wasm-encoder 0.258.0",
  "wasmtime",
 ]
 

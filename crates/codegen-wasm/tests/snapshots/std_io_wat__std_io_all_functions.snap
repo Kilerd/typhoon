@@ -1,0 +1,217 @@
+---
+source: crates/codegen-wasm/tests/std_io_wat.rs
+expression: wat
+---
+(module $typhoon
+  (type (;0;) (func (result i32 i32)))
+  (type (;1;) (func (result i32)))
+  (type (;2;) (func (param i64)))
+  (type (;3;) (func))
+  (type (;4;) (func (param i32) (result i32)))
+  (type (;5;) (func (param i32 i32)))
+  (type (;6;) (func (param i32 i32) (result i32)))
+  (type (;7;) (func (param i32)))
+  (import "env" "memory" (memory (;0;) 0))
+  (import "env" "ty_rt_init" (func $ty_rt_init (;0;) (type 3)))
+  (import "env" "ty_rt_exit" (func $ty_rt_exit (;1;) (type 7)))
+  (import "env" "ty_alloc_atomic" (func $ty_alloc_atomic (;2;) (type 4)))
+  (import "env" "ty_print_int" (func $ty_print_int (;3;) (type 2)))
+  (import "env" "ty_print_str" (func $ty_print_str (;4;) (type 5)))
+  (import "env" "ty_print_sep" (func $ty_print_sep (;5;) (type 3)))
+  (import "env" "ty_print_end" (func $ty_print_end (;6;) (type 3)))
+  (import "env" "ty_repr_begin" (func $ty_repr_begin (;7;) (type 3)))
+  (import "env" "ty_repr_end" (func $ty_repr_end (;8;) (type 1)))
+  (import "env" "ty_main_error" (func $ty_main_error (;9;) (type 5)))
+  (import "env" "ty_env_args" (func $ty_env_args (;10;) (type 1)))
+  (import "env" "ty_io_read_stdin" (func $ty_io_read_stdin (;11;) (type 4)))
+  (import "env" "ty_io_read_line" (func $ty_io_read_line (;12;) (type 4)))
+  (import "env" "ty_fs_read_text" (func $ty_fs_read_text (;13;) (type 6)))
+  (import "env" "ty_io_error_message" (func $ty_io_error_message (;14;) (type 4)))
+  (import "env" "ty_print_io_error" (func $ty_print_io_error (;15;) (type 7)))
+  (global (;0;) (mut i32) i32.const 0)
+  (global (;1;) (mut i32) i32.const 0)
+  (export "_start" (func $_start))
+  (func $ty_user_main (;16;) (type 0) (result i32 i32)
+    (local i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)
+    call $ty_env_args
+    local.set 0
+    local.get 0
+    i64.load
+    local.set 6
+    local.get 6
+    call $ty_print_int
+    call $ty_print_end
+    global.get 1
+    i32.const 0
+    i32.store
+    global.get 1
+    call $ty_io_read_line
+    local.set 7
+    local.get 7
+    i32.const 0
+    i32.ne
+    global.get 1
+    i32.load
+    local.get 7
+    local.set 10
+    local.set 9
+    local.set 8
+    local.get 8
+    if ;; label = @1
+      i32.const 1
+      local.get 10
+      return
+    end
+    local.get 9
+    local.set 1
+    local.get 1
+    i32.const 0
+    i32.ne
+    if ;; label = @1
+      local.get 1
+      local.set 11
+      local.get 11
+      i32.const 16
+      i32.add
+      local.get 11
+      i64.load
+      i32.wrap_i64
+      call $ty_print_str
+      call $ty_print_end
+    end
+    global.get 1
+    i32.const 0
+    i32.store
+    global.get 1
+    call $ty_io_read_stdin
+    local.set 12
+    local.get 12
+    i32.const 0
+    i32.ne
+    global.get 1
+    i32.load
+    local.get 12
+    local.set 15
+    local.set 14
+    local.set 13
+    local.get 13
+    if ;; label = @1
+      i32.const 1
+      local.get 15
+      return
+    end
+    local.get 14
+    local.set 2
+    local.get 2
+    i64.load offset=8
+    local.set 16
+    local.get 16
+    call $ty_print_int
+    call $ty_print_end
+    global.get 0
+    local.set 17
+    global.get 1
+    i32.const 0
+    i32.store
+    local.get 17
+    global.get 1
+    call $ty_fs_read_text
+    local.set 18
+    local.get 18
+    i32.const 0
+    i32.ne
+    global.get 1
+    i32.load
+    local.get 18
+    local.set 5
+    local.set 4
+    local.set 3
+    local.get 3
+    local.get 4
+    local.get 5
+    local.set 21
+    local.set 20
+    local.set 19
+    local.get 19
+    if ;; label = @1
+      local.get 3
+      local.get 4
+      local.get 5
+      local.set 24
+      local.set 23
+      local.set 22
+      local.get 24
+      call $ty_io_error_message
+      local.set 25
+      local.get 3
+      local.get 4
+      local.get 5
+      local.set 28
+      local.set 27
+      local.set 26
+      local.get 28
+      local.set 29
+      local.get 25
+      i32.const 16
+      i32.add
+      local.get 25
+      i64.load
+      i32.wrap_i64
+      call $ty_print_str
+      call $ty_print_sep
+      local.get 29
+      call $ty_print_io_error
+      call $ty_print_end
+    end
+    i32.const 0
+    i32.const 0
+    return
+    unreachable
+  )
+  (func $_start (;17;) (type 3)
+    (local i32 i32 i32)
+    call $ty_rt_init
+    i32.const 24
+    call $ty_alloc_atomic
+    global.set 0
+    global.get 0
+    i64.const 8
+    i64.store
+    global.get 0
+    i64.const 8
+    i64.store offset=8
+    global.get 0
+    i32.const 16
+    i32.add
+    i32.const 0
+    i32.const 8
+    memory.init 0
+    i32.const 8
+    call $ty_alloc_atomic
+    global.set 1
+    call $ty_user_main
+    local.set 1
+    local.set 0
+    local.get 0
+    i32.eqz
+    if ;; label = @1
+      i32.const 0
+      call $ty_rt_exit
+      unreachable
+    end
+    call $ty_repr_begin
+    local.get 1
+    call $ty_print_io_error
+    call $ty_repr_end
+    local.set 2
+    local.get 2
+    i32.const 16
+    i32.add
+    local.get 2
+    i64.load
+    i32.wrap_i64
+    call $ty_main_error
+    unreachable
+  )
+  (data (;0;) "data.txt")
+)

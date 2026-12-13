@@ -1,0 +1,17 @@
+# `std.env.args()` with no arguments returns an empty list, and each call
+# returns a fresh list (RFC-0006 4.2 #1).
+# milestone: M3
+# expect: 0 []
+# expect: 1 ["added"]
+# expect: 0 []
+
+import std.env
+
+fn main() {
+    let a = env.args()
+    print(len(a), a)
+    a.append("added")
+    print(len(a), a)
+    let b = env.args()
+    print(len(b), b)
+}
