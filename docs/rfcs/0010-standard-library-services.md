@@ -2,11 +2,12 @@
 
 - **RFC Number**: 0010
 - **Title**: Standard Library Services: Output, Exit Status, Environment, Time, Signals, and Files
-- **Status**: Draft
+- **Status**: Accepted
 - **Start Date**: 2026-12-13
+- **Decision Date**: 2026-12-13
 - **Depends on**: RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60)), RFC-0006 (Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69)), RFC-0009 (Accepted, [#74](https://github.com/Kilerd/typhoon/pull/74))
 - **Related**: RFC-0007 (C Foreign Function Interface, Accepted, [#70](https://github.com/Kilerd/typhoon/pull/70)), whose native-only mechanism `std.signal` uses (§4.5 #6) and whose flush before C calls joins the flush points of §4.2 #6; RFC-0008 (Enums and Pattern Matching, Accepted, [#72](https://github.com/Kilerd/typhoon/pull/72)), whose plan for `IoErrorKind` this RFC leaves unchanged (§4.18 #3)
-- **Implementation Order**: After RFC-0006 and RFC-0009 are implemented, because this RFC extends RFC-0006's standard library table, standard-input buffer, error messages, host interface, and golden harness, and passes `bytes` values (§4.1 #2). Independent of RFC-0007 and RFC-0008 at the compiler level, except that `std.signal` needs RFC-0007's native-only mechanism, which whichever of the two implementations lands first adds (§4.5 #7). Scheduled in milestone `H1` of `docs/DESIGN.md` §8
+- **Implementation Order**: After RFC-0006 and RFC-0009 are implemented: this RFC extends RFC-0006's standard library table, standard-input buffer, error messages, host interface, and golden harness, which are implemented ([#73](https://github.com/Kilerd/typhoon/pull/73)), and passes `bytes` values (§4.1 #2). RFC-0007 and this RFC do not block each other: `std.signal` needs RFC-0007's native-only mechanism (§4.5 #7), and `io.flush()` lowers to its flush export (§4.12 #3); whichever of the two implementations lands first adds them. Independent of RFC-0008. Scheduled in milestone `H1` of `docs/DESIGN.md` §8
 - **Tracking**: [#75](https://github.com/Kilerd/typhoon/pull/75)
 
 ## 1. Summary
@@ -50,7 +51,7 @@ The rest of the services these programs need—sockets and an event loop, starti
 
 ## 3. Guide-level explanation
 
-All examples use the accepted syntax and library of `RFC-0001`–`RFC-0009`, of which `RFC-0006`'s standard modules and `RFC-0009`'s `bytes` are accepted but not yet implemented; only the built-in `eprint` and the standard library items of §4.1 are new. Each subsection is a separate program. Shell sessions show the command and what it prints, and say which lines go to standard error.
+All examples use the accepted syntax and library of `RFC-0001`–`RFC-0009`, of which `RFC-0009`'s `bytes` is accepted but not yet implemented; only the built-in `eprint` and the standard library items of §4.1 are new. Each subsection is a separate program. Shell sessions show the command and what it prints, and say which lines go to standard error.
 
 ### 3.1 Standard error, raw output, and flushing
 
@@ -334,7 +335,7 @@ These rules concern only the native runtime; wasm hosts have neither signals nor
    - It creates a pipe internal to the runtime, with both ends non-blocking and close-on-exec, and stores its write descriptor where the handler reads it (#4).
    - It installs one handler for both signals with `sigaction`, with `SA_RESTART` and with both signals in the handler's mask, so that neither handler can interrupt the other, and saves the previous dispositions. The handler replaces whatever disposition the process inherited, an ignored one included: a program that calls `catch_shutdown` asks for both signals.
    - It removes both signals from the thread's mask, whether or not they were blocked before the call. A parent's mask is inherited across `exec` (`signal(7)`), so without this step a program started with either signal blocked would never run its handler, and the procedure of §4.4 #7 would come too late. A signal that is pending at this point—sent during the setup, or sent while the parent's mask still blocked it, since pending signals also survive `exec`—is delivered now and counts as a first request.
-   - If any step fails—for example because the process has no free descriptor for the pipe—it restores the dispositions it changed, then the saved mask, and panics with `cannot catch shutdown signals`. It closes the pipe only if it installed no handler: once it has installed one, a handler may be running on another thread (below), which must never write to a descriptor that has been closed and perhaps reused, so the pipe stays open until the process ends, which the panic brings about at once. A signal that arrived during the setup then meets the disposition it would have met without the call. If that is the default action and the saved mask does not block the signal, the process ends by the signal as soon as the mask is restored, and the panic never appears. A program that cannot be stopped cleanly therefore fails at start-up rather than later, normally with that panic.
+   - If any step fails—for example because the process has no free descriptor for the pipe—it restores the dispositions it changed, then the saved mask, and panics with `cannot catch shutdown signals`. It closes the pipe only if it installed no handler: once it has installed one, a handler may be running on another thread (below), which must never write to a descriptor that has been closed and perhaps reused, so the pipe stays open until the process ends, which the panic brings about at once. A signal that is still pending when the setup is undone then meets the disposition it would have met without the call. If that is the default action and the saved mask does not block the signal, the process ends by the signal as soon as the mask is restored, and the panic never appears. A program that cannot be stopped cleanly therefore fails at start-up rather than later, normally with that panic.
 
    Typhoon code runs on one thread, which makes these calls, and the mask that they change is that thread's. Signals are sent to the process, so another thread—one that the collector may start, or one that C code starts through the FFI—can receive one at any point of the setup or of its undoing, if that thread's own mask allows. No thread is required to block the signals; instead, whatever thread receives one finds the disposition current at that moment, and every disposition it can find is complete: the previous one, or the handler, whose pipe and descriptor exist before the handler is installed and stay valid as long as a handler can run. A delivery on such a thread during a setup that then fails may set the flag, or end the process as a second request (#3), before the panic; either way the program ends.
 2. **`shutdown_requested() -> bool`**: Whether the flag is set. The flag is never cleared. A call is one atomic load, with no system call.
@@ -521,7 +522,7 @@ These rules concern only the native runtime; wasm hosts have neither signals nor
 3. **Runtime changes that every native program sees**: `SIGPIPE` is ignored, but a closed standard output or standard error still ends the program with status 141 (§4.4 #2), so `prog | head` behaves as before. Closed standard descriptors are reopened on `/dev/null` (§4.4 #5), so output to a closed stream is discarded as before, now without a failed system call, and the next file a program opens receives a higher descriptor number, which a listing of `/proc/self/fd` would show. Standard output is flushed before file operations (§4.2 #8), which changes only when output appears, and every write to standard output and standard error follows §4.2 #9, so a stream in non-blocking mode delays output instead of dropping it. Programs that call C see the difference of §4.4 #3, and no such program exists yet, because `RFC-0007` is not implemented. `typhoon run` reports a death by signal as 128 + n instead of 1 (§4.3 #5).
 4. **The harness**: Clearing the environment and running in a temporary copy change nothing for existing cases, which neither read the environment nor write files; fixture files are found in the copy as in the case directory.
 5. **The corpus**: No `.ty` file in the repository declares or calls `eprint` or uses any item of this RFC, so no existing case changes.
-6. **Calls that no longer reach a built-in**: The two kinds of name that §4.12 #2 adds behave differently today:
+6. **Calls that no longer reach a built-in**: The two kinds of name discussed in §4.12 #2 behave differently today:
    - **Constants** (the change): A call whose callee is a constant named after a built-in, declared or imported, falls through to the built-in today, so `const print: int = 1` followed by `print(2)` prints `2`. Under §4.12 #2 the call resolves to the constant and reports ``cannot call a value of type `int` `` labeled ``` `print` is a constant```. The fix affects only such calls, and only by turning them into errors: no call that compiled before resolves to a different item and still compiles. Such a program is migrated by renaming the constant, after which every call reaches the built-in as before. No `.ty` file in the repository contains such a call.
    - **Module aliases** (no change): A module alias named after a built-in, such as `import std.io as len` followed by `len(x)`, already reports ``module `len` is not a value``, and it keeps doing so.
 
@@ -705,10 +706,10 @@ Upon acceptance, these sections are updated:
 
 ## 7. Unresolved questions
 
-Each question below has a recommended answer; trade-offs are detailed in §6:
+All questions below were resolved on 2026-12-13 (see §8; trade-offs in §6):
 
-1. **Writing to standard error (§6.1)**: **E1 (Recommended)** a built-in `eprint(...)` formatted like `print`, with `io.write_err` for raw bytes vs. **E2** `io.eprint(...)`, which needs `import std.io` vs. **E3** `io.write_err(s)` only, with lines built by hand? If E2 or E3 is chosen, §4.2 #2, §4.12, and §4.16 #1 are revised before acceptance.
-2. **File metadata (§6.2)**: **S1 (Recommended)** `exists`, `is_file`, and `is_dir` only, with `stat` added when a use needs it vs. **S2** also `fs.stat(path)` returning an opaque `FileInfo` with `size()` and `modified_ns()` now? If S2 is chosen, §4.9, §4.12, and §4.13 gain the type, its runtime functions, and a wider `host_stat`.
+1. **Writing to standard error (§6.1)**: **E1 (Recommended)** a built-in `eprint(...)` formatted like `print`, with `io.write_err` for raw bytes vs. **E2** `io.eprint(...)`, which needs `import std.io` vs. **E3** `io.write_err(s)` only, with lines built by hand?
+2. **File metadata (§6.2)**: **S1 (Recommended)** `exists`, `is_file`, and `is_dir` only, with `stat` added when a use needs it vs. **S2** also `fs.stat(path)` returning an opaque `FileInfo` with `size()` and `modified_ns()` now?
 
 **To verify during implementation.** The following points have not been checked yet. The implementation PR reports them, and a result that contradicts this RFC reopens the corresponding detail:
 
@@ -724,7 +725,7 @@ Each question below has a recommended answer; trade-offs are detailed in §6:
 
 | Field | Value |
 |---|---|
-| **Date** | TBD |
-| **Status** | Draft |
-| **Outcome** | Pending review of §7 questions 1–2. |
-| **Decision rationale** | Pending. |
+| **Date** | 2026-12-13 |
+| **Status** | Accepted |
+| **Outcome** | Accepted with the recommended option for both questions: (1) a built-in `eprint(...)` formatted like `print`, with `io.write_err` for raw bytes (§6.1 Option E1); (2) `exists`, `is_file`, and `is_dir` only, with `stat` added when a use needs it (§6.2 Option S1). The choices recorded in §6.3–§6.13 stand as written. |
+| **Decision rationale** | The project maintainer approved the design with the recommended options for both questions. The points listed under *To verify during implementation* in §7 remain open: the implementation PR reports them, and a result that contradicts this RFC reopens the corresponding detail. |
