@@ -13,10 +13,12 @@ use crate::types::{OpaqueKind, TypeId, TypeTable};
 
 /// Which compilation targets support a standard library item (RFC-0006 §4.1 #6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Targets {
+pub(crate) enum Targets {
     /// Supported on both the native and WebAssembly backends.
     Both,
     /// Supported only on the native backend.
+    // RFC-0006 §4.1 #6 keeps the field for RFC-0007's first native-only item.
+    #[expect(dead_code, reason = "no item in RFC-0006 is native-only")]
     NativeOnly,
 }
 
@@ -37,7 +39,7 @@ pub enum StdFn {
 
 impl StdFn {
     /// The module path that owns this function (or its receiver type).
-    pub fn module(self) -> &'static str {
+    pub(crate) fn module(self) -> &'static str {
         match self {
             StdFn::EnvArgs => "std.env",
             StdFn::IoReadStdin | StdFn::IoReadLine | StdFn::IoErrorMessage => "std.io",
@@ -46,7 +48,7 @@ impl StdFn {
     }
 
     /// The bare function or method name.
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             StdFn::EnvArgs => "args",
             StdFn::IoReadStdin => "read_stdin",
@@ -57,7 +59,7 @@ impl StdFn {
     }
 
     /// The qualified display name used in HIR dumps and diagnostics.
-    pub fn qualified_name(self) -> &'static str {
+    pub(crate) fn qualified_name(self) -> &'static str {
         match self {
             StdFn::EnvArgs => "std.env.args",
             StdFn::IoReadStdin => "std.io.read_stdin",
@@ -68,7 +70,7 @@ impl StdFn {
     }
 
     /// The parameter and return types of `self` in `types`.
-    pub fn signature(self, types: &mut TypeTable) -> (Vec<TypeId>, TypeId) {
+    pub(crate) fn signature(self, types: &mut TypeTable) -> (Vec<TypeId>, TypeId) {
         match self {
             StdFn::EnvArgs => (Vec::new(), types.list_of(TypeId::STR)),
             StdFn::IoReadStdin => {
@@ -94,7 +96,7 @@ impl StdFn {
 
 /// What a standard library module item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StdItemKind {
+pub(crate) enum StdItemKind {
     /// A free function in the module.
     Fn(StdFn),
     /// A built-in opaque type declared in the module.
@@ -103,22 +105,22 @@ pub enum StdItemKind {
 
 /// One row of the built-in standard library table (RFC-0006 §4.1 #2, §4.7 #2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StdItem {
+pub(crate) struct StdItem {
     /// Dotted module path, e.g. `"std.io"`.
-    pub module: &'static str,
+    pub(crate) module: &'static str,
     /// Item name within the module, e.g. `"read_line"`.
-    pub name: &'static str,
+    pub(crate) name: &'static str,
     /// Whether this item is a function or an opaque type.
-    pub kind: StdItemKind,
+    pub(crate) kind: StdItemKind,
     /// Which compilation targets support this item.
-    pub targets: Targets,
+    pub(crate) targets: Targets,
 }
 
 /// Every built-in standard library module, in alphabetical order.
-pub const STD_MODULES: &[&str] = &["std.env", "std.fs", "std.io"];
+pub(crate) const STD_MODULES: &[&str] = &["std.env", "std.fs", "std.io"];
 
 /// Every item declared by the built-in standard library modules.
-pub const STD_ITEMS: &[StdItem] = &[
+pub(crate) const STD_ITEMS: &[StdItem] = &[
     StdItem {
         module: "std.env",
         name: "args",
@@ -152,30 +154,30 @@ pub const STD_ITEMS: &[StdItem] = &[
 ];
 
 /// Whether `path` names a built-in standard library module.
-pub fn has_module(path: &str) -> bool {
+pub(crate) fn has_module(path: &str) -> bool {
     STD_MODULES.contains(&path)
 }
 
 /// Every item declared by the standard module `module`.
-pub fn module_items(module: &str) -> impl Iterator<Item = &'static StdItem> {
+pub(crate) fn module_items(module: &str) -> impl Iterator<Item = &'static StdItem> {
     STD_ITEMS.iter().filter(move |item| item.module == module)
 }
 
 /// Looks up the item `name` in the standard module `module`.
-pub fn lookup_item(module: &str, name: &str) -> Option<&'static StdItem> {
+pub(crate) fn lookup_item(module: &str, name: &str) -> Option<&'static StdItem> {
     STD_ITEMS
         .iter()
         .find(|item| item.module == module && item.name == name)
 }
 
 /// Looks up a program-wide key such as `"std.fs.read_text"`.
-pub fn lookup_key(key: &str) -> Option<&'static StdItem> {
+pub(crate) fn lookup_key(key: &str) -> Option<&'static StdItem> {
     let (module, name) = key.rsplit_once('.')?;
     lookup_item(module, name)
 }
 
 /// Looks up a standard library function by its program-wide key.
-pub fn lookup_fn(key: &str) -> Option<StdFn> {
+pub(crate) fn lookup_fn(key: &str) -> Option<StdFn> {
     match lookup_key(key)?.kind {
         StdItemKind::Fn(func) => Some(func),
         StdItemKind::Type(_) => None,
@@ -183,7 +185,7 @@ pub fn lookup_fn(key: &str) -> Option<StdFn> {
 }
 
 /// Looks up a standard library opaque type by its program-wide key.
-pub fn lookup_type(key: &str) -> Option<OpaqueKind> {
+pub(crate) fn lookup_type(key: &str) -> Option<OpaqueKind> {
     match lookup_key(key)?.kind {
         StdItemKind::Type(kind) => Some(kind),
         StdItemKind::Fn(_) => None,
@@ -192,7 +194,7 @@ pub fn lookup_type(key: &str) -> Option<OpaqueKind> {
 
 /// Finds an item named `name` in any standard module other than `exclude_module`,
 /// for the "did you mean" help diagnostic (RFC-0006 §4.1 #4).
-pub fn find_item_elsewhere(name: &str, exclude_module: &str) -> Option<&'static StdItem> {
+pub(crate) fn find_item_elsewhere(name: &str, exclude_module: &str) -> Option<&'static StdItem> {
     STD_ITEMS
         .iter()
         .find(|item| item.name == name && item.module != exclude_module)

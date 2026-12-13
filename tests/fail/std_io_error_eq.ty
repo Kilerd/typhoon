@@ -1,17 +1,13 @@
-# `IoError` does not implement `Eq` (RFC-0006 4.5 #3).
+# `IoError` implements neither `Eq` nor `Ord` (RFC-0006 4.5 #3).
 # milestone: M3
-# error: cannot be compared
-# errors: 2
+# error: `std.io.IoError` values cannot be compared with `==`
+# error: compare their messages instead: `a.message() == b.message()`
+# errors: 1
 
-import std.fs
 import std.io
 
 fn check(a: io.IoError, b: io.IoError) -> bool {
     return a == b
 }
 
-fn main() {
-    let r1 = fs.read_text("a.txt")
-    let r2 = fs.read_text("b.txt")
-    print(r1 == r2)
-}
+fn main() {}

@@ -1,0 +1,26 @@
+# Standard-library items imported under the names of builtins replace them in
+# that module: `range`, `set` and `dict` below call the items, not the builtins
+# (RFC-0006 4.1 #3, RFC-0005 4.3 #3).
+# milestone: M3
+# arg: x
+# arg: y
+# stdin: first
+# stdin: second
+# expect: x
+# expect: y
+# expect: first
+# expect: "second\n"
+
+import std.env.args as range
+import std.io
+import std.io.read_line as set
+import std.io.read_stdin as dict
+
+fn main() -> Result<None, io.IoError> {
+    for a in range() {
+        print(a)
+    }
+    print(set()?)
+    print(repr(dict()?))
+    return Ok(None)
+}

@@ -294,8 +294,8 @@ impl Checker<'_> {
         Some(self.coerce(value, want))
     }
 
-    /// Whether `expr` is a call of the builtin `set` or `dict` (not shadowed
-    /// by a variable, a function or a class of that name).
+    /// Whether `expr` is a call of the builtin `set` or `dict`, which nothing
+    /// in scope shadows ([`Checker::means_builtin`]).
     pub(crate) fn empty_ctor_name<'e>(&self, expr: &'e ast::Expr) -> Option<&'e str> {
         let ast::ExprKind::Call {
             callee,
@@ -308,13 +308,8 @@ impl Checker<'_> {
         let ast::ExprKind::Name(name) = &callee.kind else {
             return None;
         };
-        let key = self.key_of(name);
-        let name = name.as_str();
-        let builtin = matches!(name, "set" | "dict")
-            && !self.fn_state.scope.contains(name)
-            && !self.fn_index.contains_key(&key)
-            && !self.classes.contains_key(&key);
-        builtin.then_some(name)
+        let builtin = matches!(name.as_str(), "set" | "dict") && self.means_builtin(name);
+        builtin.then_some(name.as_str())
     }
 
     /// `set()` and `dict()`: empty containers whose type comes from the

@@ -1,0 +1,28 @@
+# `len` of a tuple folds to its arity, but its argument still runs once: a
+# call, a read of standard input and a `?` inside it behave as written.
+# milestone: M3
+# stdin: A
+# stdin: B
+# exit: 1
+# expect: side
+# expect: 2
+# expect: 2
+# expect: B
+# stderr-exact: error: IoError("read missing.txt: not found")
+
+import std.fs
+import std.io
+
+fn side() -> int {
+    print("side")
+    return 1
+}
+
+fn main() -> Result<None, io.IoError> {
+    print(len((side(), 0)))
+    print(len((io.read_line()?, 0)))
+    print(io.read_line()?)
+    print(len((fs.read_text("missing.txt")?, 1)))
+    print("unreachable")
+    return Ok(None)
+}

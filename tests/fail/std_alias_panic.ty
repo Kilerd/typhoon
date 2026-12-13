@@ -1,0 +1,11 @@
+# A standard-library function imported as `panic` is that function, not the
+# builtin: discarding its `Result` is an error (RFC-0006 4.1 #3, 4.7 #6).
+# milestone: M3
+# error: unused `Result` value
+# errors: 1
+
+import std.fs.read_text as panic
+
+fn main() {
+    panic("missing.txt")
+}

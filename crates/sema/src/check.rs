@@ -1010,8 +1010,7 @@ impl<'a> Checker<'a> {
         let ast::ExprKind::Call { callee, .. } = &iter.kind else {
             return false;
         };
-        matches!(&callee.kind, ast::ExprKind::Name(n) if n.as_str() == "range")
-            && !self.fn_state.scope.contains("range")
+        matches!(&callee.kind, ast::ExprKind::Name(n) if n.as_str() == "range" && self.means_builtin(n))
     }
 
     /// Checks the `range(...)` header of a `for` loop (DESIGN §3.5).

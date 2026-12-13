@@ -759,29 +759,47 @@ impl Checker<'_> {
                 );
                 return self.error_expr(span);
             }
-            other => {
-                let name = crate::types::type_name(other).to_string();
-                let name = if name == "list" || name == "tuple" {
-                    self.types.name(lhs.ty)
-                } else {
-                    name
-                };
-                self.error(
-                    Diagnostic::error(format!(
-                        "`{}` cannot be applied to `{name}` and `{name}`",
-                        entry.op.as_str()
-                    ))
-                    .with_label(entry.op_span, format!("`{name}` values cannot be ordered"))
-                    .with_help("only `==` and `!=` are defined for this type"),
-                );
-                return self.error_expr(span);
-            }
+            other => return self.compare_unsupported(entry, lhs.ty, other, span),
         };
         hir::Expr {
             kind,
             ty: TypeId::BOOL,
             span,
         }
+    }
+
+    /// A comparison that `ty` does not support: an ordering of a type that has
+    /// only `==`, or any comparison of an opaque standard type, which has
+    /// neither `Eq` nor `Ord` (RFC-0006 §4.5 #3).
+    fn compare_unsupported(
+        &mut self,
+        entry: &ast::CompareTail,
+        ty: TypeId,
+        other: Type,
+        span: Span,
+    ) -> hir::Expr {
+        let op = entry.op.as_str();
+        let diag = if let Type::Opaque(kind) = other {
+            let name = kind.qualified_name();
+            Diagnostic::error(format!("`{name}` values cannot be compared with `{op}`"))
+                .with_label(
+                    entry.op_span,
+                    format!("`{name}` implements neither `Eq` nor `Ord`"),
+                )
+                .with_help("compare their messages instead: `a.message() == b.message()`")
+        } else {
+            let name = crate::types::type_name(other).to_string();
+            let name = if name == "list" || name == "tuple" {
+                self.types.name(ty)
+            } else {
+                name
+            };
+            Diagnostic::error(format!("`{op}` cannot be applied to `{name}` and `{name}`"))
+                .with_label(entry.op_span, format!("`{name}` values cannot be ordered"))
+                .with_help("only `==` and `!=` are defined for this type")
+        };
+        self.error(diag);
+        self.error_expr(span)
     }
 
     /// `a is b` / `a is not b`: reference identity, and the `is None` test that
@@ -2061,14 +2079,9 @@ impl Checker<'_> {
                         ty: TypeId::INT,
                         span,
                     },
-                    // A tuple's arity is part of its type, so `len(t)` folds.
                     Type::Tuple(members) => {
-                        let arity = self.types.tuple_members(members).len() as i64;
-                        hir::Expr {
-                            kind: hir::ExprKind::Int(arity),
-                            ty: TypeId::INT,
-                            span,
-                        }
+                        let arity = self.types.tuple_members(members).len();
+                        tuple_len(value, arity, span)
                     }
                     Type::Optional(_) => {
                         self.require_narrowed(value.span, value.ty);
@@ -2325,8 +2338,6 @@ impl Checker<'_> {
     }
 }
 
-/// Whether `ty` is one of the four scalars `print` and f-strings render
-/// directly.
 /// Whether evaluating `expr` can have no effect, so that when it runs
 /// relative to its neighbours does not matter.
 fn is_effect_free(expr: &hir::Expr) -> bool {
@@ -2347,6 +2358,8 @@ fn is_effect_free(expr: &hir::Expr) -> bool {
     }
 }
 
+/// Whether `ty` is one of the four scalars `print` and f-strings render
+/// directly.
 fn is_scalar(ty: TypeId) -> bool {
     matches!(ty, TypeId::INT | TypeId::FLOAT | TypeId::BOOL | TypeId::STR)
 }
@@ -2356,6 +2369,35 @@ fn lhs_ty_is_float(kind: &hir::ExprKind) -> bool {
 }
 
 /// Whether `name` is one of the builtin functions of DESIGN §4.6.
+/// `len(t)` of a tuple: its arity, which is part of its type, so the call
+/// folds to a constant. The argument still runs, once, unless it and every
+/// member of a tuple literal are effect-free, so a call or a `?` inside it
+/// behaves as written.
+fn tuple_len(value: hir::Expr, arity: usize, span: Span) -> hir::Expr {
+    let len = hir::Expr {
+        kind: hir::ExprKind::Int(arity as i64),
+        ty: TypeId::INT,
+        span,
+    };
+    let effect_free = match &value.kind {
+        hir::ExprKind::TupleNew(items) => items.iter().all(is_effect_free),
+        _ => is_effect_free(&value),
+    };
+    if effect_free {
+        return len;
+    }
+    hir::Expr {
+        kind: hir::ExprKind::Seq {
+            stmts: hir::Block {
+                stmts: vec![hir::Stmt::Expr(value)],
+            },
+            value: Box::new(len),
+        },
+        ty: TypeId::INT,
+        span,
+    }
+}
+
 pub(crate) fn is_builtin(name: &str) -> bool {
     matches!(
         name,

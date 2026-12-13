@@ -157,10 +157,12 @@ impl Checker<'_> {
                 let mod_path = format!("std.{module_name}");
                 let mut diag = Diagnostic::error(format!("cannot find module or item `{text}`"))
                     .with_label(import.path.span(), "no module or item at this path");
-                if segments.len() == 4 && crate::stdlib::lookup_item(&mod_path, ty).is_some() {
+                let is_type = crate::stdlib::lookup_item(&mod_path, ty)
+                    .is_some_and(|item| matches!(item.kind, crate::stdlib::StdItemKind::Type(_)));
+                if segments.len() == 4 && is_type {
                     diag = diag.with_help(format!(
-                        "methods and associated functions cannot be imported; write \
-                         `import {mod_path}.{ty}` and call `{ty}.{member}(...)`"
+                        "methods cannot be imported; write `import {mod_path}.{ty}` and call \
+                         the method on a value: `e.{member}()`"
                     ));
                 }
                 self.error(diag);

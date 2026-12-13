@@ -68,7 +68,7 @@ mod optional;
 mod protocols;
 mod result;
 mod result_api;
-pub mod stdlib;
+mod stdlib;
 mod str_api;
 mod structs;
 mod symbols;

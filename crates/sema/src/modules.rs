@@ -336,6 +336,23 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether the called name `name` means the builtin function of that
+    /// name: no local shadows it, and no struct, function, template or
+    /// standard-library item that the module declares or imports under it
+    /// (§4.3 #3, RFC-0006 §4.1 #3). Every check that treats a builtin call
+    /// specially (`panic`, `range`, `set()`, `dict()`) asks this first.
+    pub(crate) fn means_builtin(&self, name: &ast::Ident) -> bool {
+        if self.fn_state.scope.contains(name.as_str()) {
+            return false;
+        }
+        let key = self.key_of(name);
+        !(key == UNRESOLVED
+            || self.classes.contains_key(&key)
+            || self.fn_index.contains_key(&key)
+            || self.generics.has_fn(&key)
+            || crate::stdlib::lookup_key(&key).is_some())
+    }
+
     /// How the instance of the template `key` for `args` is filed in the
     /// type table.
     pub(crate) fn instance_path(&self, key: &str, args: &[TypeId]) -> StructPath {
