@@ -79,6 +79,27 @@ impl SliceRef {
     fn base_word(self) -> u64 {
         self.base as usize as u64
     }
+
+    /// Whether `0 <= start < stop <= n`: a non-empty slice of a base of `n`
+    /// code points that Python's clamping leaves as it is.
+    #[inline(always)]
+    fn is_plain(self, n: i64) -> bool {
+        (self.stop as u64) <= (n as u64) && (self.start as u64) < (self.stop as u64)
+    }
+
+    /// The clamped bounds `(a, b)` on a base of `n` code points; `a >= b` for
+    /// an empty slice.
+    #[inline(always)]
+    fn clamped(self, n: i64) -> (usize, usize) {
+        if self.is_plain(n) {
+            (self.start as usize, self.stop as usize)
+        } else {
+            (
+                clamp_bound(self.start, n) as usize,
+                clamp_bound(self.stop, n) as usize,
+            )
+        }
+    }
 }
 
 /// Fields written to [`LookupCache`] for one `CACHE_SLICE` record.
@@ -136,35 +157,66 @@ fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
     }
 }
 
-/// Classifies `s[start:stop]`: pure-ASCII multi-byte subslices stay borrowed,
-/// single-ASCII / empty / whole-string reuse existing pointers, and non-ASCII
-/// strings delegate to `ty_str_slice` (master's exact scan path).
+/// What the non-empty slice `base[a..b]` of a pure-ASCII base is looked up as.
+enum AsciiSlice<'a> {
+    /// One byte: the static single-character `str` of [`ascii_str_value`].
+    Single(u8),
+    /// The whole base string, which is its own key.
+    Whole,
+    /// A proper multi-byte subslice, probed by its borrowed bytes.
+    Sub(&'a [u8]),
+}
+
+/// Classifies the non-empty slice `base[a..b]` of a pure-ASCII base of `n`
+/// bytes. Every lookup and insertion classifies a slice here, in this order,
+/// so they all agree on the key a slice stands for.
+///
+/// # Safety
+///
+/// `base` must be a well-formed pure-ASCII `str` of `n` bytes, valid for
+/// `'a`, and `0 <= a < b <= n`.
+#[inline(always)]
+unsafe fn ascii_slice<'a>(base: *const u8, a: usize, b: usize, n: usize) -> AsciiSlice<'a> {
+    let len = b - a;
+    // SAFETY: `a < b <= n`, so byte `a` and the `len` bytes from it lie in
+    // the payload (caller).
+    unsafe {
+        if len == 1 {
+            AsciiSlice::Single(*base.add(STR_HEADER + a))
+        } else if len == n {
+            AsciiSlice::Whole
+        } else {
+            AsciiSlice::Sub(std::slice::from_raw_parts(base.add(STR_HEADER + a), len))
+        }
+    }
+}
+
+/// Classifies `s[start:stop]` with any bounds: pure-ASCII multi-byte
+/// subslices stay borrowed, single-ASCII / empty / whole-string reuse existing
+/// pointers, and non-ASCII strings delegate to [`ty_str_slice`].
 ///
 /// # Safety
 ///
 /// `slice.base` must point at a well-formed string header valid for `'a`.
 #[inline(always)]
 unsafe fn classify_slice<'a>(slice: SliceRef) -> SliceKey<'a> {
-    // SAFETY: caller guarantees `slice.base` is a well-formed string header valid for `'a`.
+    // SAFETY: caller guarantees `slice.base` is a well-formed string header
+    // valid for `'a`; a pure-ASCII base has `n` payload bytes and the clamped
+    // `a < b` lie within them.
     unsafe {
         let n = str_char_len(slice.base);
-        let bytes = str_bytes(slice.base);
-        if bytes.len() as i64 != n {
+        if read_u64(slice.base) as i64 != n {
             return SliceKey::Owned(ty_str_slice(slice.base, slice.start, slice.stop));
         }
-        let a = clamp_bound(slice.start, n);
-        let b = clamp_bound(slice.stop, n);
+        let (a, b) = slice.clamped(n);
         if a >= b {
             return SliceKey::Owned(EMPTY_SLICE_STR.as_ptr() as *const u8);
         }
-        if a == 0 && b == n {
-            return SliceKey::Owned(slice.base);
+        match ascii_slice(slice.base, a, b, n as usize) {
+            AsciiSlice::Single(byte) => SliceKey::Owned(ascii_str_value(byte)),
+            AsciiSlice::Whole => SliceKey::Owned(slice.base),
+            AsciiSlice::Sub(sub) => SliceKey::BorrowedAscii(sub),
         }
-        let sub = &bytes[a as usize..b as usize];
-        if sub.len() == 1 {
-            return SliceKey::Owned(ascii_str_value(sub[0]));
-        }
-        SliceKey::BorrowedAscii(sub)
     }
 }
 
@@ -247,6 +299,40 @@ impl TyDict {
         }
     }
 
+    /// The value slot of the cached entry, or null for a cached miss.
+    ///
+    /// # Safety
+    ///
+    /// `self.cache` must hold a record that matches the key being looked up,
+    /// so it describes the current table (cache invariant).
+    #[inline(always)]
+    unsafe fn cached_slot(&self) -> *mut u8 {
+        let entry = self.cache.entry;
+        if entry >= 0 {
+            // SAFETY: a valid record's non-negative entry is live (caller).
+            unsafe { self.value_of(entry as usize) }
+        } else {
+            std::ptr::null_mut()
+        }
+    }
+
+    /// When the cache holds the materialised key `key_word` (from a slice or
+    /// a plain lookup), re-labels the record as `slice` and returns its value
+    /// slot (null for a cached miss); `None` when it holds another key.
+    ///
+    /// # Safety
+    ///
+    /// `key_word` must be a well-formed `str` equal to `slice`.
+    #[inline(always)]
+    unsafe fn rebind_owned_hit(&mut self, slice: SliceRef, key_word: u64) -> Option<*mut u8> {
+        if !self.cache.matches_owned_key(key_word) {
+            return None;
+        }
+        self.cache.rebind_slice(slice, key_word);
+        // SAFETY: the record matched `key_word`, which equals `slice`.
+        Some(unsafe { self.cached_slot() })
+    }
+
     /// Records `probe` in `self.cache` and returns the entry's value slot or null.
     ///
     /// # Safety
@@ -307,15 +393,9 @@ impl TyDict {
         bytes: &[u8],
     ) -> *mut u8 {
         let key_word = key_ptr as usize as u64;
-        if self.cache.matches_owned_key(key_word) {
-            self.cache.rebind_slice(slice, key_word);
-            let entry = self.cache.entry;
-            return if entry >= 0 {
-                // SAFETY: valid owned-key cache hit names a live entry.
-                unsafe { self.value_of(entry as usize) }
-            } else {
-                std::ptr::null_mut()
-            };
+        // SAFETY: `key_ptr` is a well-formed `str` equal to `slice` (caller).
+        if let Some(slot) = unsafe { self.rebind_owned_hit(slice, key_word) } {
+            return slot;
         }
         let h = hash_bytes(bytes).max(1);
         // SAFETY: caller guarantees `FAST_STR`, non-null `index`, and valid `key_ptr`.
@@ -346,15 +426,9 @@ impl TyDict {
         let slice = SliceRef::new(s, start, stop);
         let key_ptr = ascii_str_value(byte);
         let key_word = key_ptr as usize as u64;
-        if self.cache.matches_owned_key(key_word) {
-            self.cache.rebind_slice(slice, key_word);
-            let entry = self.cache.entry;
-            return if entry >= 0 {
-                // SAFETY: valid owned-key cache hit names a live entry.
-                unsafe { self.value_of(entry as usize) }
-            } else {
-                std::ptr::null_mut()
-            };
+        // SAFETY: the static single-character `str` of `byte` equals `slice`.
+        if let Some(slot) = unsafe { self.rebind_owned_hit(slice, key_word) } {
+            return slot;
         }
         let h = hash_bytes(&[byte]).max(1);
         // SAFETY: `self.fast == FAST_STR`, `self.index` is non-null, and every
@@ -438,13 +512,8 @@ impl TyDict {
             && self.cache.kind == CACHE_SLICE
             && self.cache.word == s as usize as u64
         {
-            let entry = self.cache.entry;
-            return if entry >= 0 {
-                // SAFETY: valid slice-cache hit names a live entry.
-                unsafe { self.value_of(entry as usize) }
-            } else {
-                std::ptr::null_mut()
-            };
+            // SAFETY: the record matches `(s, start, stop)`.
+            return unsafe { self.cached_slot() };
         }
         // SAFETY: caller guarantees `FAST_STR` and well-formed `s`.
         unsafe { self.find_str_slice_uncached(s, start, stop) }
@@ -463,30 +532,24 @@ impl TyDict {
         if self.len == 0 {
             return std::ptr::null_mut();
         }
+        let slice = SliceRef::new(s, start, stop);
         // SAFETY: caller guarantees `s` is a well-formed `str` and `self.fast`
-        // is `FAST_STR`; `len > 0` implies `self.index` is non-null.
+        // is `FAST_STR`; `len > 0` implies `self.index` is non-null. Past the
+        // check, `0 <= start < stop <= byte_len == char_len`.
         unsafe {
             let byte_len = read_u64(s) as i64;
-            let char_len = str_char_len(s);
-            if byte_len != char_len
-                || (stop as u64) > (byte_len as u64)
-                || (start as u64) >= (stop as u64)
-            {
+            if byte_len != str_char_len(s) || !slice.is_plain(byte_len) {
                 return self.find_str_slice_slow(s, start, stop);
             }
-            // Guaranteed: `0 <= start < stop <= byte_len == char_len`.
-            let len = (stop - start) as usize;
-            if len == 1 {
-                let byte = *s.add(STR_HEADER + start as usize);
-                return self.find_single_ascii(s, start, stop, byte);
+            match ascii_slice(s, start as usize, stop as usize, byte_len as usize) {
+                AsciiSlice::Single(byte) => self.find_single_ascii(s, start, stop, byte),
+                AsciiSlice::Whole => self.find_whole_str(s, start, stop, byte_len as usize),
+                AsciiSlice::Sub(bytes) => {
+                    let h = hash_bytes(bytes).max(1);
+                    let probe = self.probe_bytes(bytes, h);
+                    self.finish_find_probe(slice, h, 0, probe)
+                }
             }
-            if len == byte_len as usize {
-                return self.find_whole_str(s, start, stop, byte_len as usize);
-            }
-            let bytes = std::slice::from_raw_parts(s.add(STR_HEADER + start as usize), len);
-            let h = hash_bytes(bytes).max(1);
-            let probe = self.probe_bytes(bytes, h);
-            self.finish_find_probe(SliceRef::new(s, start, stop), h, 0, probe)
         }
     }
 
@@ -511,16 +574,14 @@ impl TyDict {
                 key_word
             } else {
                 let n = str_char_len(slice.base);
-                let bytes = if (slice.stop as u64) <= (n as u64)
-                    && (slice.start as u64) < (slice.stop as u64)
-                {
+                let bytes = if slice.is_plain(n) {
+                    let start = slice.start as usize;
                     std::slice::from_raw_parts(
-                        slice.base.add(STR_HEADER + slice.start as usize),
-                        (slice.stop - slice.start) as usize,
+                        slice.base.add(STR_HEADER + start),
+                        slice.stop as usize - start,
                     )
                 } else {
-                    let a = clamp_bound(slice.start, n) as usize;
-                    let b = clamp_bound(slice.stop, n) as usize;
+                    let (a, b) = slice.clamped(n);
                     &str_bytes(slice.base)[a..b]
                 };
                 str_new_with_char_len(bytes, bytes.len() as i64) as usize as u64
@@ -587,18 +648,7 @@ impl TyDict {
             }
             let (h, key_word, probe) = self.probe_classified(classify_slice(slice));
             match probe {
-                Probe::Hit { pos, entry } => {
-                    self.cache.remember_slice(SliceCacheEntry {
-                        base_word: slice.base_word(),
-                        start: slice.start,
-                        stop: slice.stop,
-                        hash: h,
-                        pos,
-                        entry: entry as i64,
-                        key_word,
-                    });
-                    self.value_of(entry)
-                }
+                Probe::Hit { .. } => self.finish_find_probe(slice, h, key_word, probe),
                 Probe::Miss { pos } => self.finish_slice_insert(slice, h, pos, key_word),
             }
         }
@@ -716,12 +766,7 @@ pub unsafe extern "C" fn ty_dict_get_str_slice(
     unsafe {
         let d = &mut *d;
         let slot = if d.cache.matches_slice(s as usize as u64, start, stop) {
-            let entry = d.cache.entry;
-            if entry >= 0 {
-                d.value_of(entry as usize)
-            } else {
-                std::ptr::null_mut()
-            }
+            d.cached_slot()
         } else {
             d.find_str_slice_uncached(s, start, stop)
         };
