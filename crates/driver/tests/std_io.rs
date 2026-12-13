@@ -434,15 +434,36 @@ fn main() -> Result<None, io.IoError> {
     }
 }
 
-/// Runs `program` with standard output on a pipe in non-blocking mode that
-/// nobody reads for 300 ms, so the program's writes find it full (`EAGAIN`);
-/// then reads up to the prompt line, which must arrive whole before any
-/// reply, answers `yes` and reads the rest. Fails instead of hanging after
-/// 10 s.
+/// Writes filler into the pipe end `pipe`, which is in non-blocking mode,
+/// until the pipe is full, and returns how many bytes that took.
+#[cfg(unix)]
+fn fill_pipe(pipe: &mut impl Write) -> usize {
+    let mut filled = 0;
+    for chunk in [&[b'-'; 4096][..], b"-"] {
+        loop {
+            match pipe.write(chunk) {
+                Ok(n) => filled += n,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(err) => panic!("cannot fill the pipe: {err}"),
+            }
+        }
+    }
+    filled
+}
+
+/// Runs `program` with standard output on a pipe in non-blocking mode and
+/// makes its writes meet a full pipe (`EAGAIN`) without depending on how
+/// fast it starts: the program prints `ready` and waits for a line, and only
+/// then does the test fill the pipe and send the line, so the long line the
+/// program writes next finds the pipe full. The test then reads past its
+/// filler to the long line and the prompt, which must arrive whole before
+/// any reply, answers `yes` and reads the rest. Returns the output without
+/// the filler; fails instead of hanging after 10 s.
 #[cfg(unix)]
 fn prompt_on_full_nonblocking_stdout(program: &Path, args: &[&str]) -> RawRun {
     let (reader, output) = std::io::pipe().expect("pipe");
     set_nonblocking(&output);
+    let mut filler = output.try_clone().expect("a second write end");
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
@@ -452,13 +473,20 @@ fn prompt_on_full_nonblocking_stdout(program: &Path, args: &[&str]) -> RawRun {
         .unwrap_or_else(|e| panic!("spawn {}: {e}", program.display()));
     let mut input = child.stdin.take().expect("piped stdin");
     let mut stderr = child.stderr.take().expect("piped stderr");
-    std::thread::sleep(Duration::from_millis(300));
 
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (drain_tx, drain_rx) = mpsc::channel::<usize>();
     let (prompt_tx, prompt_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let mut out = Vec::new();
+        let _ = reader.read_until(b'\n', &mut out);
+        let _ = ready_tx.send(out.clone());
+        let Ok(filled) = drain_rx.recv() else {
+            return;
+        };
+        let _ = reader.read_exact(&mut vec![0; filled]);
         let _ = reader.read_until(b'\n', &mut out);
         let _ = reader.read_until(b'\n', &mut out);
         let _ = prompt_tx.send(out.ends_with(b"prompt?\n"));
@@ -472,6 +500,17 @@ fn prompt_on_full_nonblocking_stdout(program: &Path, args: &[&str]) -> RawRun {
         let _ = child.wait();
         panic!("{}: {what}", program.display());
     };
+    match ready_rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(line) if line == b"ready\n" => {}
+        Ok(line) => fail(&mut child, &format!("expected `ready`, got {line:?}")),
+        Err(_) => fail(&mut child, "timed out waiting for `ready`"),
+    }
+    // The program waits for its line: fill the pipe, then let it write.
+    let filled = fill_pipe(&mut filler);
+    drop(filler);
+    let _ = input.write_all(b"go\n");
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = drain_tx.send(filled);
     match prompt_rx.recv_timeout(Duration::from_secs(10)) {
         Ok(true) => {}
         Ok(false) => fail(&mut child, "the prompt line did not follow the long line"),
@@ -508,6 +547,10 @@ fn main() -> Result<None, io.IoError> {
     for _ in range(18) {
         line = line + line
     }
+    print(\"ready\")
+    if io.read_line()? is None {
+        return Ok(None)
+    }
     print(line)
     print(\"prompt?\")
     let answer = io.read_line()?
@@ -515,7 +558,8 @@ fn main() -> Result<None, io.IoError> {
     return Ok(None)
 }
 ";
-    let mut expected = vec![b'x'; 1 << 18];
+    let mut expected = b"ready\n".to_vec();
+    expected.extend_from_slice(&[b'x'; 1 << 18]);
     expected.extend_from_slice(b"\nprompt?\ngot: yes\n");
     let scratch = Scratch::new("nonblocking-stdout");
     let native = compile_source(
