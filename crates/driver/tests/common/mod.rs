@@ -1,6 +1,7 @@
 //! Shared helpers for the driver's integration tests and the golden harness.
 #![allow(dead_code)]
 
+pub mod proc;
 pub mod wasm;
 
 use std::path::{Path, PathBuf};

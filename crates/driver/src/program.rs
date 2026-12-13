@@ -89,8 +89,10 @@ pub fn compile_path_to_ir(entry: &Path) -> Result<String, DriverError> {
 pub fn compile_path_to_wasm(entry: &Path) -> Result<Vec<u8>, DriverError> {
     let (program, sources) = check_path_with_sources(entry)?;
     let entry_display = entry.display().to_string();
-    let help = typhoon_codegen_wasm::native_only_cli_help(&program, &entry_display);
-    if let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(&program, &help) {
+    let ctx = typhoon_codegen_wasm::NativeOnlyContext::Cli {
+        entry: &entry_display,
+    };
+    if let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(&program, ctx) {
         return Err(DriverError::Compile(vec![render(&diag, &sources, false)]));
     }
     typhoon_codegen_wasm::emit_program(&program).map_err(|err| DriverError::Compile(vec![err]))

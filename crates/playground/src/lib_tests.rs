@@ -372,6 +372,10 @@ fn main() {
         "got:\n{diags}"
     );
     assert!(
+        diags.contains("native-only standard library module"),
+        "got:\n{diags}"
+    );
+    assert!(
         diags.contains("the program uses native-only items at 2 more places"),
         "got:\n{diags}"
     );

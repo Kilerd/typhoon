@@ -16,49 +16,20 @@ mod common;
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use typhoon_driver::{BuildOptions, compile_source, wasm};
+use typhoon_driver::wasm;
 
-use common::wasm::is_available as wasm_is_available;
-use common::{Scratch, ensure_runtime_lib, repo_root, require_or_detect_node};
-
-/// Compiles `src` to a native binary inside `dir`.
-fn compile_native(name: &str, src: &str, dir: &Path) -> PathBuf {
-    ensure_runtime_lib();
-    let artifact = compile_source(
-        &format!("{name}.ty"),
-        src,
-        &BuildOptions {
-            output: Some(dir.join(name)),
-            ..BuildOptions::default()
-        },
-    )
-    .unwrap_or_else(|e| panic!("{name} failed to compile natively:\n{e}"));
-    artifact.binary().to_path_buf()
-}
-
-/// Compiles `src` to a wasm package inside `dir` and returns `<stem>.js`.
-fn compile_node_pkg(name: &str, src: &str, dir: &Path) -> PathBuf {
-    let wasm_bytes = wasm::compile_to_wasm(&format!("{name}.ty"), src)
-        .unwrap_or_else(|e| panic!("{name} failed to compile to wasm:\n{e}"));
-    wasm::write_package(name, &wasm_bytes, dir)
-        .expect("write wasm package")
-        .loader
-}
-
-/// Maps `ExitStatus` to a shell-style status (`128 + signal` on Unix signal death).
+#[cfg(target_os = "linux")]
+use common::proc::find_pid_unshare_cmd;
 #[cfg(unix)]
-fn effective_status(status: ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .or_else(|| status.signal().map(|sig| 128 + sig))
-        .unwrap_or(-1)
-}
+use common::proc::{KillOnDrop, effective_status};
+use common::proc::{compile_native, compile_node_pkg};
+use common::wasm::is_available as wasm_is_available;
+use common::{Scratch, repo_root, require_or_detect_node};
 
 #[cfg(unix)]
 fn set_nonblocking(fd: &impl std::os::fd::AsRawFd) {
@@ -90,38 +61,7 @@ fn fill_pipe(pipe: &mut impl Write) -> usize {
     filled
 }
 
-/// Kills and reaps a spawned child process on drop so any assertion failure or
-/// handshake timeout never leaves orphan processes behind (RFC-0010 §4.20 #2).
-#[cfg(unix)]
-struct KillOnDrop(std::process::Child);
-
-#[cfg(unix)]
-impl std::ops::Deref for KillOnDrop {
-    type Target = std::process::Child;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-#[cfg(unix)]
-impl std::ops::DerefMut for KillOnDrop {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-#[cfg(unix)]
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-}
-
-/// The five closed-pipe cases covered by PR A (RFC-0010 §4.20 #2).
+/// The six closed-pipe cases (RFC-0010 §4.20 #2).
 #[cfg(unix)]
 const CLOSED_PIPE_CASES: &[(&str, &str, bool)] = &[
     (
@@ -231,73 +171,11 @@ fn closed_pipe_ends_with_sigpipe_native_and_node() {
     }
 }
 
-/// Verifies that running `prog` with `args` followed by `sh -c 'echo $$'`
-/// succeeds and prints `"1\n"`, proving the child genuinely runs as PID 1.
-#[cfg(target_os = "linux")]
-fn probe_pid_1(prog: &str, args: &[&str]) -> bool {
-    Command::new(prog)
-        .args(args)
-        .args(["sh", "-c", "echo $$"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|out| out.status.success() && out.stdout == b"1\n")
-}
-
-/// Probes how `unshare` can create a PID namespace on this host (with a per-run
-/// `timeout -s KILL` wrapper so a broken PID 1 fallback cannot ignore SIGTERM
-/// and hang CI), falling back to passwordless `sudo -n` where the runner
-/// forbids unprivileged user namespaces (RFC-0010 §4.20 #2).
-#[cfg(target_os = "linux")]
-fn find_pid_unshare_cmd() -> Option<(&'static str, Vec<&'static str>)> {
-    let candidates: &[(&str, &[&str])] = &[
-        (
-            "timeout",
-            &["-s", "KILL", "15s", "unshare", "--pid", "--fork", "--"],
-        ),
-        (
-            "timeout",
-            &[
-                "-s",
-                "KILL",
-                "15s",
-                "unshare",
-                "--user",
-                "--map-root-user",
-                "--pid",
-                "--fork",
-                "--",
-            ],
-        ),
-    ];
-    for &(prog, args) in candidates {
-        if probe_pid_1(prog, args) {
-            return Some((prog, args.to_vec()));
-        }
-    }
-    if Command::new("sudo")
-        .args(["-n", "true"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-    {
-        let sudo_args = vec![
-            "-n", "timeout", "-s", "KILL", "15s", "unshare", "--pid", "--fork", "--",
-        ];
-        if probe_pid_1("sudo", &sudo_args) {
-            return Some(("sudo", sudo_args));
-        }
-    }
-    None
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn pid_1_closed_pipe_exits_141_on_linux() {
     let required = std::env::var("TYPHOON_REQUIRE_PID_NS").ok().as_deref() == Some("1");
-    let Some((unshare_prog, unshare_args)) = find_pid_unshare_cmd() else {
+    let Some(unshare) = find_pid_unshare_cmd() else {
         assert!(
             !required,
             "TYPHOON_REQUIRE_PID_NS=1 is set, but neither `unshare --pid --fork` \
@@ -310,14 +188,15 @@ fn pid_1_closed_pipe_exits_141_on_linux() {
     std::fs::write(scratch.join("f.txt"), "hello\n").expect("write fixture");
     for &(name, src, close_stderr) in CLOSED_PIPE_CASES {
         let bin = compile_native(&format!("pid1_{name}"), src, scratch.path());
-        let mut args: Vec<&OsStr> = unshare_args.iter().map(OsStr::new).collect();
+        let mut args: Vec<&OsStr> = unshare.args.iter().map(OsStr::new).collect();
         args.push(bin.as_os_str());
         let (status, out, err) =
-            run_with_closed_stream(Path::new(unshare_prog), &args, scratch.path(), close_stderr);
+            run_with_closed_stream(Path::new(unshare.prog), &args, scratch.path(), close_stderr);
         assert_eq!(
             effective_status(status),
             141,
-            "PID 1 closed pipe ({name}) via `{unshare_prog}` status={status:?}, stderr={:?}",
+            "PID 1 closed pipe ({name}) via `{}` status={status:?}, stderr={:?}",
+            unshare.prog,
             String::from_utf8_lossy(&err)
         );
         assert!(out.is_empty(), "PID 1 ({name}): stdout should be empty");
@@ -380,7 +259,7 @@ fn main() -> Result<None, io.IoError> {
             Ok(())
         });
     }
-    let mut child = KillOnDrop(cmd.spawn().expect("spawn closed_fds"));
+    let mut child = KillOnDrop::new(cmd.spawn().expect("spawn closed_fds"));
     let pid = child.id();
     let stderr = child.stderr.take().expect("piped stderr");
 
@@ -495,7 +374,7 @@ fn run_full_nonblocking_case(
     } else {
         cmd.stdout(Stdio::from(tested_w)).stderr(Stdio::piped());
     }
-    let mut child = KillOnDrop(
+    let mut child = KillOnDrop::new(
         cmd.spawn()
             .unwrap_or_else(|e| panic!("spawn {}: {e}", program.display())),
     );

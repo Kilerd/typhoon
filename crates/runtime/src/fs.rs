@@ -9,7 +9,7 @@ use crate::str_build::str_from_utf8;
 use crate::{TyList, str_bytes, ty_list_new, ty_rt_flush_stdout};
 
 #[cfg(target_arch = "wasm32")]
-use crate::env::{HOST_ERR_TOO_LONG, host_take_into};
+use crate::env::take_pending;
 
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
@@ -69,14 +69,21 @@ where
     }
 }
 
+/// Appends a terminating NUL byte to a validated path slice.
+#[cfg(unix)]
+fn to_c_path(path: &[u8]) -> Vec<u8> {
+    let mut c_path = Vec::with_capacity(path.len() + 1);
+    c_path.extend_from_slice(path);
+    c_path.push(0);
+    c_path
+}
+
 /// Writes `data` to `path` natively with `O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC`,
 /// retrying `EINTR`, continuing after partial writes, and checking `close`
 /// (RFC-0010 §4.8 #6, #8).
 #[cfg(unix)]
 fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
-    let mut c_path = Vec::with_capacity(path.len() + 1);
-    c_path.extend_from_slice(path);
-    c_path.push(0);
+    let c_path = to_c_path(path);
 
     let open = || loop {
         // SAFETY: `c_path` is a valid NUL-terminated byte string with no
@@ -206,7 +213,7 @@ pub(crate) fn build_sorted_dir_list(mut names: Vec<Vec<u8>>) -> Result<*mut TyLi
             return Err(IoErrKind::InvalidUtf8);
         }
     }
-    names.sort();
+    names.sort_unstable();
     let count = names.len() as i64;
     let list = ty_list_new(size_of::<*mut u8>() as i64, 0, count);
     if count > 0 {
@@ -227,21 +234,54 @@ pub(crate) fn build_sorted_dir_list(mut names: Vec<Vec<u8>>) -> Result<*mut TyLi
     Ok(list)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+/// Reads directory entry names directly via `opendir` / `readdir` / `closedir`
+/// so native binaries do not pull in `std::fs::read_dir` (RFC-0010 §4.9 #1, §4.17 #6).
+#[cfg(unix)]
+fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
+    let c_path = to_c_path(path);
+    // SAFETY: `c_path` is NUL-terminated with no interior NULs (`is_valid_fs_path`).
+    let dir = unsafe { libc::opendir(c_path.as_ptr().cast()) };
+    if dir.is_null() {
+        // SAFETY: `errno_ptr` returns this thread's valid `errno` slot.
+        let errno = unsafe { *crate::signal::errno_ptr() };
+        return Err(kind_from_errno(errno));
+    }
+    let mut names = Vec::new();
+    let res = loop {
+        // SAFETY: `errno_ptr` returns this thread's valid `errno` slot.
+        unsafe { *crate::signal::errno_ptr() = 0 };
+        // SAFETY: `dir` is an open `DIR*` returned by `opendir` above.
+        let entry = unsafe { libc::readdir(dir) };
+        if entry.is_null() {
+            // SAFETY: `errno_ptr` returns this thread's valid `errno` slot.
+            let errno = unsafe { *crate::signal::errno_ptr() };
+            if errno == 0 {
+                break Ok(());
+            }
+            break Err(kind_from_errno(errno));
+        }
+        // SAFETY: `entry` is non-null and `d_name` is a NUL-terminated C string
+        // valid until the next `readdir` or `closedir` call.
+        let raw = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+        if raw != b"." && raw != b".." {
+            names.push(raw.to_vec());
+        }
+    };
+    // SAFETY: `dir` was returned by `opendir` above and is closed once here.
+    unsafe { libc::closedir(dir) };
+    res?;
+    Ok(names)
+}
+
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
 fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
     let path_str = std::str::from_utf8(path).map_err(|_| IoErrKind::NotFound)?;
     let entries = std::fs::read_dir(path_str).map_err(|e| IoErrKind::from_io_error(&e))?;
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| IoErrKind::from_io_error(&e))?;
-        let file_name = entry.file_name();
-        #[cfg(unix)]
-        let raw = {
-            use std::os::unix::ffi::OsStrExt;
-            file_name.as_bytes().to_vec()
-        };
-        #[cfg(not(unix))]
-        let raw = file_name
+        let raw = entry
+            .file_name()
             .to_str()
             .ok_or(IoErrKind::InvalidUtf8)?
             .as_bytes()
@@ -254,22 +294,11 @@ fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
 #[cfg(target_arch = "wasm32")]
 fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
     let path_len = i32::try_from(path.len()).map_err(|_| IoErrKind::Other)?;
-    // SAFETY: `path` points to `path_len` readable bytes in linear memory.
-    let len = unsafe { host_list_dir(path.as_ptr(), path_len) };
-    if len == HOST_ERR_TOO_LONG {
-        crate::out_of_memory();
-    }
-    if len < 0 {
-        return Err(IoErrKind::from_host_code(len));
-    }
-    let size = len as usize;
-    let mut buf = Vec::new();
-    if buf.try_reserve_exact(size).is_err() {
-        crate::out_of_memory();
-    }
-    buf.resize(size, 0);
-    // RFC-0010 §4.13 #2: always call `host_take`, even for length 0.
-    host_take_into(&mut buf);
+    let buf = take_pending(|| {
+        // SAFETY: `path` points to `path_len` readable bytes in linear memory.
+        unsafe { host_list_dir(path.as_ptr(), path_len) }
+    })
+    .map_err(IoErrKind::from_host_code)?;
     Ok(split_nul_terminated_names(&buf))
 }
 
@@ -318,7 +347,26 @@ pub unsafe extern "C" fn ty_fs_kind(path: *const u8) -> i32 {
     fs_kind_host(path_bytes)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+/// Queries entry type via `libc::stat` (following symlinks) so native binaries
+/// do not pull in `std::fs::metadata` (RFC-0010 §4.9 #4, §4.17 #6).
+#[cfg(unix)]
+fn fs_kind_host(path: &[u8]) -> i32 {
+    let c_path = to_c_path(path);
+    // SAFETY: `libc::stat` is a POD C struct written by `libc::stat`.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is NUL-terminated with no interior NULs (`is_valid_fs_path`)
+    // and `st` is a writable `libc::stat` buffer.
+    if unsafe { libc::stat(c_path.as_ptr().cast(), &mut st) } != 0 {
+        return 0;
+    }
+    match st.st_mode & libc::S_IFMT {
+        libc::S_IFREG => 1,
+        libc::S_IFDIR => 2,
+        _ => 3,
+    }
+}
+
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
 fn fs_kind_host(path: &[u8]) -> i32 {
     let Ok(path_str) = std::str::from_utf8(path) else {
         return 0;

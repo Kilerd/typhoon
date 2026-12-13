@@ -441,11 +441,6 @@ impl Host {
     /// Opens `path` below `root` for reading and returns its descriptor, or a
     /// host error code.
     fn open(&mut self, root: &Path, path: &str) -> i32 {
-        // An empty path names no file, as natively (`ENOENT`); joined to the
-        // root it would open the case directory instead.
-        if path.is_empty() {
-            return HOST_ERR_NOT_FOUND;
-        }
         match std::fs::File::open(root.join(path)) {
             Ok(file) => {
                 let fd = self.next_fd;
@@ -506,6 +501,12 @@ fn host_open(mut caller: Caller<'_, Host>, ptr: i32, len: i32) -> wasmtime::Resu
     let Ok(path) = String::from_utf8(raw) else {
         return Ok(HOST_ERR_NOT_FOUND);
     };
+    // RFC-0010 §4.8 #4, §4.13 #8: the empty path must never reach the host.
+    if path.is_empty() {
+        let msg = "host_open: empty path must be rejected before calling the host".to_string();
+        caller.data_mut().harness_error = Some(msg.clone());
+        return Err(wasmtime::Error::msg(msg));
+    }
     match check_contained_path(&root, &path) {
         Ok(()) => Ok(caller.data_mut().open(&root, &path)),
         Err(PathError::Unresolvable) => Ok(HOST_ERR_OTHER),
@@ -599,8 +600,11 @@ fn resolve_host_fs_path(
     let Ok(path) = String::from_utf8(raw) else {
         return Ok(Err(HOST_ERR_NOT_FOUND));
     };
+    // RFC-0010 §4.8 #4, §4.13 #8: the empty path must never reach the host.
     if path.is_empty() {
-        return Ok(Err(HOST_ERR_NOT_FOUND));
+        let msg = format!("{import}: empty path must be rejected before calling the host");
+        caller.data_mut().harness_error = Some(msg.clone());
+        return Err(wasmtime::Error::msg(msg));
     }
     match check_contained_path_for(import, &root, &path) {
         Ok(()) => Ok(Ok(root.join(path))),

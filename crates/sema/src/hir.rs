@@ -22,8 +22,8 @@ use crate::types::{StructId, TypeId};
 
 pub use crate::bytes_api::BytesMethod;
 pub use crate::ffi::{
-    ExternAbi, ExternCall, ExternRet, ExternType, LinkInput, LinkKind, NativeOnlyKind,
-    NativeOnlyUse,
+    ExternAbi, ExternCall, ExternRet, ExternType, LinkInput, LinkKind, NativeOnlyForm,
+    NativeOnlyKind, NativeOnlyUse,
 };
 pub use crate::stdlib::StdFn;
 pub use typhoon_ast::Variant;

@@ -6,97 +6,20 @@ mod common;
 
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use typhoon_driver::{BuildOptions, Target, compile_path, compile_source, wasm};
+use typhoon_driver::{BuildOptions, Target, compile_path, wasm};
 
+#[cfg(unix)]
+use common::proc::{KillOnDrop, effective_status};
+use common::proc::{compile_native, compile_node_pkg};
+#[cfg(target_os = "linux")]
+use common::proc::{find_ns_pid_1_outer_pid, find_pid_unshare_cmd, send_sigterm_to_ns_pid_1};
 use common::wasm::{WasmInput, is_available as wasm_is_available, run_wasm_with_io};
-use common::{Scratch, ensure_runtime_lib, require_or_detect_node};
-
-/// Compiles `src` to a native binary inside `dir`.
-fn compile_native(name: &str, src: &str, dir: &Path) -> PathBuf {
-    ensure_runtime_lib();
-    let artifact = compile_source(
-        &format!("{name}.ty"),
-        src,
-        &BuildOptions {
-            output: Some(dir.join(name)),
-            ..BuildOptions::default()
-        },
-    )
-    .unwrap_or_else(|e| panic!("{name} failed to compile natively:\n{e}"));
-    artifact.binary().to_path_buf()
-}
-
-/// Compiles `src` to a wasm package inside `dir` and returns `<stem>.js`.
-fn compile_node_pkg(name: &str, src: &str, dir: &Path) -> PathBuf {
-    let wasm_bytes = wasm::compile_to_wasm(&format!("{name}.ty"), src)
-        .unwrap_or_else(|e| panic!("{name} failed to compile to wasm:\n{e}"));
-    wasm::write_package(name, &wasm_bytes, dir)
-        .expect("write wasm package")
-        .loader
-}
-
-#[cfg(unix)]
-fn effective_status(status: ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .or_else(|| status.signal().map(|sig| 128 + sig))
-        .unwrap_or(-1)
-}
-
-/// Kills and reaps a spawned child process on drop so any assertion failure or
-/// handshake timeout never leaves orphan processes behind (RFC-0010 §4.20 #2).
-#[cfg(unix)]
-struct KillOnDrop {
-    child: Child,
-    use_sudo_kill: bool,
-}
-
-#[cfg(unix)]
-impl KillOnDrop {
-    fn new(child: Child) -> Self {
-        Self {
-            child,
-            use_sudo_kill: false,
-        }
-    }
-
-    fn wait_within(&mut self, timeout: Duration) -> ExitStatus {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if let Some(status) = self.child.try_wait().expect("try_wait") {
-                return status;
-            }
-            if Instant::now() >= deadline {
-                panic!("timed out waiting for child {} to exit", self.child.id());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        if self.child.try_wait().ok().flatten().is_none() {
-            if self.use_sudo_kill {
-                let _ = Command::new("sudo")
-                    .args(["-n", "kill", "-KILL", &self.child.id().to_string()])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            } else {
-                let _ = self.child.kill();
-            }
-            let _ = self.child.wait();
-        }
-    }
-}
+use common::{Scratch, require_or_detect_node};
 
 /// Reads lines from `stream` on a helper thread so every handshake has a hard timeout.
 #[cfg(unix)]
@@ -286,128 +209,24 @@ fn main() -> Result<None, io.IoError> {
 // -- PID 1 shutdown on Linux (RFC-0010 §4.4 #7, §4.5 #3, §4.20 #2) ---------
 
 #[cfg(target_os = "linux")]
-fn probe_pid_1(prog: &str, args: &[&str]) -> bool {
-    Command::new(prog)
-        .args(args)
-        .args(["sh", "-c", "echo $$"])
+fn spawn_pid_1(unshare: &common::proc::PidUnshareCmd, bin: &Path) -> KillOnDrop {
+    use std::os::unix::process::CommandExt;
+
+    let mut cmd = Command::new(unshare.prog);
+    cmd.args(&unshare.args)
+        .arg(bin)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|out| out.status.success() && out.stdout == b"1\n")
-}
-
-#[cfg(target_os = "linux")]
-fn find_pid_unshare_cmd() -> Option<(&'static str, Vec<&'static str>, bool)> {
-    let candidates: &[(&str, &[&str])] = &[
-        (
-            "timeout",
-            &["-s", "KILL", "15s", "unshare", "--pid", "--fork", "--"],
-        ),
-        (
-            "timeout",
-            &[
-                "-s",
-                "KILL",
-                "15s",
-                "unshare",
-                "--user",
-                "--map-root-user",
-                "--pid",
-                "--fork",
-                "--",
-            ],
-        ),
-    ];
-    for &(prog, args) in candidates {
-        if probe_pid_1(prog, args) {
-            return Some((prog, args.to_vec(), false));
-        }
-    }
-    if Command::new("sudo")
-        .args(["-n", "true"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-    {
-        let sudo_args = vec![
-            "-n", "timeout", "-s", "KILL", "15s", "unshare", "--pid", "--fork", "--",
-        ];
-        if probe_pid_1("sudo", &sudo_args) {
-            return Some(("sudo", sudo_args, true));
-        }
-    }
-    None
-}
-
-/// Walks `/proc/<pid>/task/*/children` from `root_pid` to find the descendant
-/// whose `/proc/<child>/status` reports `NSpid: <outer>\t1` (PID 1 inside the
-/// child PID namespace).
-#[cfg(target_os = "linux")]
-fn find_ns_pid_1_outer_pid(root_pid: u32) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let mut stack = vec![root_pid];
-        while let Some(pid) = stack.pop() {
-            if is_child_ns_pid_1(pid) {
-                return pid;
-            }
-            if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
-                for task in tasks.flatten() {
-                    let children_path = task.path().join("children");
-                    if let Ok(text) = std::fs::read_to_string(children_path) {
-                        for tok in text.split_whitespace() {
-                            if let Ok(child) = tok.parse::<u32>() {
-                                stack.push(child);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        assert!(
-            Instant::now() < deadline,
-            "could not locate PID 1 descendant under {root_pid}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn is_child_ns_pid_1(pid: u32) -> bool {
-    let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
-        return false;
-    };
-    let Some(nspid) = status.lines().find_map(|l| l.strip_prefix("NSpid:")) else {
-        return false;
-    };
-    let cols: Vec<&str> = nspid.split_whitespace().collect();
-    cols.len() >= 2 && cols.last() == Some(&"1")
-}
-
-#[cfg(target_os = "linux")]
-fn send_sigterm_to_ns_pid_1(outer_pid: u32, use_sudo: bool) {
-    if use_sudo {
-        let status = Command::new("sudo")
-            .args(["-n", "kill", "-TERM", &outer_pid.to_string()])
-            .status()
-            .expect("run sudo kill");
-        assert!(status.success(), "sudo kill -TERM {outer_pid} failed");
-    } else {
-        // SAFETY: `outer_pid` is the descendant PID 1 process we located in `/proc`.
-        assert_eq!(
-            unsafe { libc::kill(outer_pid as libc::pid_t, libc::SIGTERM) },
-            0
-        );
-    }
+        .stderr(Stdio::piped())
+        .process_group(0);
+    KillOnDrop::new_pgrp(cmd.spawn().expect("spawn pid1 child"), unshare.use_sudo)
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn pid_1_shutdown_single_and_second_signal_on_linux() {
     let required = std::env::var("TYPHOON_REQUIRE_PID_NS").ok().as_deref() == Some("1");
-    let Some((prog, args, use_sudo)) = find_pid_unshare_cmd() else {
+    let Some(unshare) = find_pid_unshare_cmd() else {
         assert!(
             !required,
             "TYPHOON_REQUIRE_PID_NS=1 is set, but PID namespace creation is unavailable"
@@ -421,21 +240,12 @@ fn pid_1_shutdown_single_and_second_signal_on_linux() {
 
     // 1. Single SIGTERM to PID 1 -> graceful status 0.
     {
-        let mut child = KillOnDrop {
-            child: Command::new(prog)
-                .args(&args)
-                .arg(&once_bin)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("spawn pid1 once"),
-            use_sudo_kill: use_sudo,
-        };
+        let mut child = spawn_pid_1(&unshare, &once_bin);
         let rx = spawn_line_reader(child.child.stdout.take().expect("piped stdout"));
         assert_eq!(recv_line(&rx, "ready"), "ready\n");
-        let ns_pid = find_ns_pid_1_outer_pid(child.child.id());
-        send_sigterm_to_ns_pid_1(ns_pid, use_sudo);
+        let ns_pid = find_ns_pid_1_outer_pid(child.id());
+        child.track_extra_pid(ns_pid);
+        send_sigterm_to_ns_pid_1(ns_pid, unshare.use_sudo);
         assert_eq!(recv_line(&rx, "stopping"), "stopping\n");
         let status = child.wait_within(Duration::from_secs(10));
         assert_eq!(effective_status(status), 0);
@@ -443,23 +253,14 @@ fn pid_1_shutdown_single_and_second_signal_on_linux() {
 
     // 2. Second SIGTERM to PID 1 -> exits 143 via `_exit(128 + SIGTERM)` fallback.
     {
-        let mut child = KillOnDrop {
-            child: Command::new(prog)
-                .args(&args)
-                .arg(&twice_bin)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("spawn pid1 twice"),
-            use_sudo_kill: use_sudo,
-        };
+        let mut child = spawn_pid_1(&unshare, &twice_bin);
         let rx = spawn_line_reader(child.child.stdout.take().expect("piped stdout"));
         assert_eq!(recv_line(&rx, "ready"), "ready\n");
-        let ns_pid = find_ns_pid_1_outer_pid(child.child.id());
-        send_sigterm_to_ns_pid_1(ns_pid, use_sudo);
+        let ns_pid = find_ns_pid_1_outer_pid(child.id());
+        child.track_extra_pid(ns_pid);
+        send_sigterm_to_ns_pid_1(ns_pid, unshare.use_sudo);
         assert_eq!(recv_line(&rx, "ack"), "ack\n");
-        send_sigterm_to_ns_pid_1(ns_pid, use_sudo);
+        send_sigterm_to_ns_pid_1(ns_pid, unshare.use_sudo);
         let status = child.wait_within(Duration::from_secs(10));
         assert_eq!(effective_status(status), 128 + libc::SIGTERM);
     }
@@ -813,15 +614,7 @@ fn main() {
 
 // -- Node.js fs & loader writeFile / listDir / stat (RFC-0010 §4.20 #3) ----
 
-#[test]
-fn node_fs_write_list_stat_and_loader_options() {
-    if !wasm_is_available() || !require_or_detect_node() {
-        return;
-    }
-    let scratch = Scratch::new("node-fs-loader");
-
-    // 1. End-to-end Node.js package: write, list, stat, exit 3.
-    let e2e_src = r#"
+const NODE_FS_E2E_SRC: &str = r#"
 import std.fs
 import std.io
 import std.process
@@ -836,26 +629,8 @@ fn main() -> Result<None, io.IoError> {
     process.exit(3)
 }
 "#;
-    let work = scratch.join("e2e-work");
-    std::fs::create_dir(&work).expect("dir");
-    let loader = compile_node_pkg("fs_e2e", e2e_src, &scratch.join("pkg-e2e"));
-    let out = Command::new("node")
-        .arg(&loader)
-        .current_dir(&work)
-        .output()
-        .expect("run node e2e");
-    assert_eq!(out.status.code(), Some(3));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "[\"a.txt\", \"b.bin\"]\nTrue True False\nTrue False True\nFalse False False\n"
-    );
-    assert_eq!(
-        std::fs::read(work.join("b.bin")).expect("b.bin"),
-        b"\x00\xff"
-    );
 
-    // 2. Loader options: playground config (no fs options) and custom writeFile/listDir/stat.
-    let pg_src = r#"
+const NODE_LOADER_FS_SRC: &str = r#"
 import std.env
 import std.fs
 import std.io
@@ -877,20 +652,13 @@ fn err_unit(r: Result<None, io.IoError>) -> str {
 fn main() {
     print(env.get("HOME"))
     print(err_unit(fs.write_text("x.txt", "hi")))
+    print(err_unit(fs.write_text("", "hi")))
     print(err_msg(fs.list_dir(".")))
-    print(fs.exists("x.txt"), fs.is_file("x.txt"), fs.is_dir("x.txt"))
+    print(fs.exists("x.txt"), fs.is_file("x.txt"), fs.is_dir("x.txt"), fs.exists(""))
 }
 "#;
-    let pg_wasm = wasm::compile_to_wasm("pg_fs.ty", pg_src).expect("wasm compiles");
-    std::fs::write(scratch.join("loader.mjs"), wasm::LOADER_JS).expect("write loader");
-    std::fs::write(
-        scratch.join("runtime.wasm"),
-        wasm::runtime_module().expect("rt"),
-    )
-    .expect("write runtime");
-    std::fs::write(scratch.join("pg_fs.wasm"), &pg_wasm).expect("write pg_fs");
 
-    let driver = r#"
+const NODE_LOADER_FS_DRIVER: &str = r#"
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { runTyphoon } from "./loader.mjs";
@@ -898,7 +666,8 @@ import { runTyphoon } from "./loader.mjs";
 const runtime = readFileSync("./runtime.wasm");
 const program = readFileSync("./pg_fs.wasm");
 
-// Playground configuration: no env, no fs callbacks.
+// Playground configuration: no env, no fs callbacks. Empty path must still be
+// rejected before asking the host (`not found`, not `not supported on this host`).
 const pgOut = [];
 const pgRes = await runTyphoon({
   runtime,
@@ -908,10 +677,10 @@ const pgRes = await runTyphoon({
 assert.equal(pgRes.exitCode, 0);
 assert.equal(
   pgOut.join(""),
-  "None\nwrite x.txt: not supported on this host\nlist .: not supported on this host\nFalse False False\n",
+  "None\nwrite x.txt: not supported on this host\nwrite : not found\nlist .: not supported on this host\nFalse False False False\n",
 );
 
-// Custom writeFile / listDir / stat callbacks (including non-UTF-8 entry and error codes).
+// Custom writeFile / listDir / stat callbacks (rejecting any empty path reaching the host).
 const written = new Map();
 const customOut = [];
 const customRes = await runTyphoon({
@@ -920,19 +689,67 @@ const customRes = await runTyphoon({
   env: { HOME: "/home/u" },
   stdout: (t) => customOut.push(t),
   writeFile: (path, bytes) => {
+    assert.notEqual(path, "", "empty path must never reach host writeFile");
     written.set(path, bytes);
   },
-  listDir: () => [new Uint8Array([0x62, 0xff])],
-  stat: (path) => (path === "x.txt" ? "file" : "other"),
+  listDir: (path) => {
+    assert.notEqual(path, "", "empty path must never reach host listDir");
+    return [new Uint8Array([0x62, 0xff])];
+  },
+  stat: (path) => {
+    assert.notEqual(path, "", "empty path must never reach host stat");
+    return path === "x.txt" ? "file" : "other";
+  },
 });
 assert.equal(customRes.exitCode, 0);
 assert.deepEqual(Array.from(written.get("x.txt")), [104, 105]);
 assert.equal(
   customOut.join(""),
-  "/home/u\nok\nlist .: invalid UTF-8\nTrue True False\n",
+  "/home/u\nok\nwrite : not found\nlist .: invalid UTF-8\nTrue True False False\n",
 );
 "#;
-    std::fs::write(scratch.join("loader_test.mjs"), driver).expect("write test");
+
+#[test]
+fn node_fs_write_list_stat_end_to_end() {
+    if !wasm_is_available() || !require_or_detect_node() {
+        return;
+    }
+    let scratch = Scratch::new("node-fs-e2e");
+    let work = scratch.join("e2e-work");
+    std::fs::create_dir(&work).expect("dir");
+    let loader = compile_node_pkg("fs_e2e", NODE_FS_E2E_SRC, &scratch.join("pkg-e2e"));
+    let out = Command::new("node")
+        .arg(&loader)
+        .current_dir(&work)
+        .output()
+        .expect("run node e2e");
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "[\"a.txt\", \"b.bin\"]\nTrue True False\nTrue False True\nFalse False False\n"
+    );
+    assert_eq!(
+        std::fs::read(work.join("b.bin")).expect("b.bin"),
+        b"\x00\xff"
+    );
+}
+
+#[test]
+fn node_loader_fs_playground_and_custom_callbacks() {
+    if !wasm_is_available() || !require_or_detect_node() {
+        return;
+    }
+    let scratch = Scratch::new("node-fs-loader");
+    let pg_wasm = wasm::compile_to_wasm("pg_fs.ty", NODE_LOADER_FS_SRC).expect("wasm compiles");
+    std::fs::write(scratch.join("loader.mjs"), wasm::LOADER_JS).expect("write loader");
+    std::fs::write(
+        scratch.join("runtime.wasm"),
+        wasm::runtime_module().expect("rt"),
+    )
+    .expect("write runtime");
+    std::fs::write(scratch.join("pg_fs.wasm"), &pg_wasm).expect("write pg_fs");
+    std::fs::write(scratch.join("loader_test.mjs"), NODE_LOADER_FS_DRIVER).expect("write test");
+
     let res = Command::new("node")
         .arg("loader_test.mjs")
         .current_dir(scratch.path())
@@ -972,6 +789,10 @@ fn wasm_rejection_for_std_signal_single_and_multi_module() {
     let rendered = err.to_string();
     assert!(
         rendered.contains("`std.signal` is only available on the native target"),
+        "got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("native-only standard library module"),
         "got:\n{rendered}"
     );
     assert!(
@@ -1019,5 +840,38 @@ fn wasm_rejection_for_std_signal_single_and_multi_module() {
     assert!(
         rendered.contains("the program uses native-only items at 1 more place"),
         "got:\n{rendered}"
+    );
+}
+
+#[test]
+fn wasm_rejection_for_std_signal_item_import_and_alias() {
+    let scratch = Scratch::new("signal-wasm-item");
+    let item_ty = scratch.join("item.ty");
+    std::fs::write(
+        &item_ty,
+        "import std.signal.catch_shutdown as cs\n\nfn main() {\n    cs()\n}\n",
+    )
+    .expect("write item.ty");
+    let item_err = compile_path(
+        &item_ty,
+        &BuildOptions {
+            target: Target::Wasm,
+            ..BuildOptions::default()
+        },
+    )
+    .expect_err("std.signal item import must fail on wasm");
+    let item_rendered = item_err.to_string();
+    assert!(
+        item_rendered
+            .contains("`std.signal.catch_shutdown` is only available on the native target"),
+        "got:\n{item_rendered}"
+    );
+    assert!(
+        item_rendered.contains("native-only standard library item"),
+        "got:\n{item_rendered}"
+    );
+    assert!(
+        item_rendered.contains("signals cannot be delivered to a WebAssembly program"),
+        "got:\n{item_rendered}"
     );
 }

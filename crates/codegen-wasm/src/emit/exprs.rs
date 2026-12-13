@@ -447,10 +447,14 @@ impl<'p> Emitter<'p> {
     /// and pushes zero placeholders so emission unwinds cleanly without panicking.
     fn reject_extern_call(&mut self, call: &hir::ExternCall, ty: TypeId) {
         if self.native_only_error.is_none() {
+            let help = crate::native_only_help(
+                hir::NativeOnlyKind::ExternCall,
+                "",
+                crate::NativeOnlyContext::Cli { entry: "<file>" },
+            );
             self.native_only_error = Some(format!(
-                "error: `{}` is only available on the native target\nhelp: {}",
+                "error: `{}` is only available on the native target\nhelp: {help}",
                 call.display,
-                crate::GENERIC_NATIVE_ONLY_HELP
             ));
         }
         self.push_zero(ty);

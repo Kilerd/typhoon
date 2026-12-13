@@ -19,12 +19,12 @@ fn env_name_validation_rejects_empty_equals_and_nul() {
 
 #[test]
 fn pending_result_protocol_handles_zero_positive_missing_and_too_long() {
-    // Missing (-1) and other negative codes do not call `take` or `on_oom`.
+    // Missing (-1) and other negative codes return `Err(code)` without calling `take` or `on_oom`.
     for code in [-1, -2, -5, -99] {
         let taken = Cell::new(false);
         let oom = Cell::new(false);
         let res = take_pending_with(|| code, |_| taken.set(true), || oom.set(true));
-        assert_eq!(res, None);
+        assert_eq!(res, Err(code));
         assert!(!taken.get());
         assert!(!oom.get());
     }
@@ -33,7 +33,7 @@ fn pending_result_protocol_handles_zero_positive_missing_and_too_long() {
     let taken = Cell::new(false);
     let oom = Cell::new(false);
     let res = take_pending_with(|| HOST_ERR_TOO_LONG, |_| taken.set(true), || oom.set(true));
-    assert_eq!(res, None);
+    assert_eq!(res, Err(HOST_ERR_TOO_LONG));
     assert!(!taken.get());
     assert!(oom.get());
 
@@ -48,7 +48,7 @@ fn pending_result_protocol_handles_zero_positive_missing_and_too_long() {
         },
         || oom.set(true),
     );
-    assert_eq!(res, Some(Vec::new()));
+    assert_eq!(res, Ok(Vec::new()));
     assert!(taken.get());
     assert!(!oom.get());
 
@@ -58,5 +58,5 @@ fn pending_result_protocol_handles_zero_positive_missing_and_too_long() {
         |buf| buf.copy_from_slice(b"hello"),
         || panic!("unexpected oom"),
     );
-    assert_eq!(res, Some(b"hello".to_vec()));
+    assert_eq!(res, Ok(b"hello".to_vec()));
 }

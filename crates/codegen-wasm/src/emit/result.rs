@@ -467,9 +467,13 @@ impl<'p> Emitter<'p> {
                 .qualified_name()
                 .strip_prefix("std.")
                 .unwrap_or(std_fn.qualified_name());
+            let help = crate::native_only_help(
+                hir::NativeOnlyKind::StdVirtual,
+                std_fn.module(),
+                crate::NativeOnlyContext::Cli { entry: "<file>" },
+            );
             self.native_only_error = Some(format!(
-                "error: `{display}` is only available on the native target\nhelp: {}",
-                crate::GENERIC_SIGNAL_NATIVE_ONLY_HELP
+                "error: `{display}` is only available on the native target\nhelp: {help}",
             ));
         }
         if std_fn == hir::StdFn::SignalShutdownRequested {

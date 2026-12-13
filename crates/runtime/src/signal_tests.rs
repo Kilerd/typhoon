@@ -118,7 +118,98 @@ fn setup_unblocks_previously_blocked_shutdown_signals() {
         assert_eq!(libc::sigismember(&cur, libc::SIGTERM), 0);
         assert_eq!(libc::sigismember(&cur, libc::SIGINT), 0);
     }
+
+    // Verify internal pipe flags (`O_NONBLOCK` and `FD_CLOEXEC`) and installed
+    // `sigaction` flags (`SA_RESTART`) and `sa_mask` (both signals masked).
+    let read_fd = SHUTDOWN_PIPE_READ.load(Ordering::Acquire);
+    let write_fd = SHUTDOWN_PIPE_WRITE.load(Ordering::Acquire);
+    assert!(read_fd >= 0 && write_fd >= 0);
+    for fd in [read_fd, write_fd] {
+        // SAFETY: `fd` is an open internal pipe descriptor set by `catch_shutdown`.
+        unsafe {
+            let fd_flags = libc::fcntl(fd, libc::F_GETFD);
+            assert!(fd_flags >= 0 && (fd_flags & libc::FD_CLOEXEC) != 0);
+            let fl_flags = libc::fcntl(fd, libc::F_GETFL);
+            assert!(fl_flags >= 0 && (fl_flags & libc::O_NONBLOCK) != 0);
+        }
+    }
+    for sig in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: `cur_sa` is a stack-local `sigaction` struct queried for `sig`.
+        unsafe {
+            let mut cur_sa: libc::sigaction = std::mem::zeroed();
+            assert_eq!(libc::sigaction(sig, std::ptr::null(), &mut cur_sa), 0);
+            assert_ne!(cur_sa.sa_flags & libc::SA_RESTART, 0);
+            assert_eq!(libc::sigismember(&cur_sa.sa_mask, libc::SIGTERM), 1);
+            assert_eq!(libc::sigismember(&cur_sa.sa_mask, libc::SIGINT), 1);
+        }
+    }
     assert_eq!(super::ty_signal_shutdown_requested(), 0);
+}
+
+#[cfg(unix)]
+fn open_fds_snapshot() -> Vec<libc::c_int> {
+    (0..64)
+        .filter(|&fd| {
+            // SAFETY: `fcntl(F_GETFD)` safely queries whether `fd` is open.
+            unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_failure_on_first_sigaction_closes_pipe_and_restores_mask() {
+    const GUARD: &str = "TYPHOON_TEST_SIGNAL_FAIL_FIRST";
+    if std::env::var_os(GUARD).is_none() {
+        let out = run_in_child(
+            "signal::tests::setup_failure_on_first_sigaction_closes_pipe_and_restores_mask",
+            GUARD,
+        );
+        assert!(
+            out.status.success(),
+            "child failed: status={:?}\nstdout={}\nstderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+
+    // SAFETY: This child runs only this single `--exact` test; `set` is stack-local.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        assert_eq!(libc::sigemptyset(&mut set), 0);
+        assert_eq!(libc::sigaddset(&mut set, libc::SIGTERM), 0);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()),
+            0
+        );
+    }
+
+    let before_fds = open_fds_snapshot();
+    let hooks = SetupHooks {
+        install_term: fail_install,
+        install_int: fail_install,
+    };
+    assert_eq!(setup_shutdown_with(&hooks), Err(()));
+
+    assert_eq!(SHUTDOWN_PIPE_READ.load(Ordering::Acquire), -1);
+    assert_eq!(SHUTDOWN_PIPE_WRITE.load(Ordering::Acquire), -1);
+    assert_eq!(
+        open_fds_snapshot(),
+        before_fds,
+        "pipe fds must be closed when install_term fails"
+    );
+
+    // SAFETY: `cur_mask` is a stack-local `sigset_t` read by `pthread_sigmask`.
+    unsafe {
+        let mut cur_mask: libc::sigset_t = std::mem::zeroed();
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut cur_mask),
+            0
+        );
+        assert_eq!(libc::sigismember(&cur_mask, libc::SIGTERM), 1);
+    }
 }
 
 #[cfg(unix)]
@@ -210,6 +301,35 @@ fn setup_failure_after_first_sigaction_restores_disposition_mask_and_keeps_pipe_
     }
 }
 
+#[cfg(unix)]
+fn send_sigterm_until_poll_returns(main_tid: usize, poll_done: &AtomicBool) {
+    let pipe_read = SHUTDOWN_PIPE_READ.load(Ordering::Acquire);
+    assert!(pipe_read >= 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    loop {
+        // SAFETY: `main_tid` remains alive until the main thread joins this thread.
+        unsafe { libc::pthread_kill(main_tid as libc::pthread_t, libc::SIGTERM) };
+        let mut wake_fd = libc::pollfd {
+            fd: pipe_read,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `wake_fd` references the open internal pipe read end.
+        if unsafe { libc::poll(&mut wake_fd, 1, 200) } > 0 {
+            let mut byte = 0u8;
+            // SAFETY: `pipe_read` is open and `byte` is 1 writable byte.
+            let _ = unsafe { libc::read(pipe_read, (&raw mut byte).cast(), 1) };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        if poll_done.load(Ordering::Acquire) || std::time::Instant::now() >= deadline {
+            break;
+        }
+        // The signal arrived before `poll` entered the kernel; clear the flag
+        // before sending the next `SIGTERM` so it behaves as a first delivery.
+        super::SHUTDOWN_REQUESTED.store(false, Ordering::Release);
+    }
+}
+
 /// Verifies RFC-0010 §4.5 #5 & §7: `poll` returns `EINTR` on Linux and macOS
 /// even when the interrupting handler is installed with `SA_RESTART`.
 #[cfg(unix)]
@@ -237,14 +357,14 @@ fn poll_returns_eintr_under_sa_restart_handler() {
     // SAFETY: `fds` is a writable 2-element array for `libc::pipe`.
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
 
-    // Target this thread directly via `pthread_kill` so the signal always
-    // interrupts the thread blocked in `poll` rather than the sender thread.
+    // Loop sending `SIGTERM` to this thread until `poll` has returned so the
+    // test never flakes if the first signal lands before `poll` enters the kernel.
     // SAFETY: `pthread_self` has no preconditions and returns this thread's handle.
     let main_tid = unsafe { libc::pthread_self() } as usize;
+    let poll_done = std::sync::Arc::new(AtomicBool::new(false));
+    let done_for_sender = std::sync::Arc::clone(&poll_done);
     let sender = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        // SAFETY: `main_tid` is the live main thread blocked in `poll` below.
-        unsafe { libc::pthread_kill(main_tid as libc::pthread_t, libc::SIGTERM) };
+        send_sigterm_until_poll_returns(main_tid, &done_for_sender);
     });
 
     let mut pfd = libc::pollfd {
@@ -255,6 +375,7 @@ fn poll_returns_eintr_under_sa_restart_handler() {
     // SAFETY: `pfd` is a valid 1-element `pollfd` array with an open fd.
     let rc = unsafe { libc::poll(&mut pfd, 1, 5_000) };
     let errno = std::io::Error::last_os_error().raw_os_error();
+    poll_done.store(true, Ordering::Release);
     let _ = sender.join();
 
     // SAFETY: Pipe descriptors belong to this test.

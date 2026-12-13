@@ -49,3 +49,41 @@ fn emit_program_rejects_extern_call_node_without_panicking() {
     );
     assert!(!err.contains("main.ty"), "got:\n{err}");
 }
+
+/// `emit_program` formats `std.signal` help by canonical `source` even through
+/// an `as` alias, and rejects `StdCall` nodes directly if `native_only_uses` is
+/// empty.
+#[test]
+fn emit_program_rejects_std_signal_by_canonical_source() {
+    let src = "import std.signal as sig\n\nfn main() {\n    sig.catch_shutdown()\n}\n";
+    let mut program = check_source("app.ty", src);
+    assert!(
+        program
+            .native_only_uses
+            .iter()
+            .all(|u| u.source == "std.signal")
+    );
+
+    let err = typhoon_codegen_wasm::emit_program(&program)
+        .expect_err("std.signal must be rejected on wasm");
+    assert!(
+        err.contains("`std.signal` is only available on the native target"),
+        "got:\n{err}"
+    );
+    assert!(
+        err.contains("signals cannot be delivered to a WebAssembly program"),
+        "got:\n{err}"
+    );
+
+    program.native_only_uses.clear();
+    let fallback_err = typhoon_codegen_wasm::emit_program(&program)
+        .expect_err("StdCall node must be rejected without panicking");
+    assert!(
+        fallback_err.contains("`signal.catch_shutdown` is only available on the native target"),
+        "got:\n{fallback_err}"
+    );
+    assert!(
+        fallback_err.contains("signals cannot be delivered to a WebAssembly program"),
+        "got:\n{fallback_err}"
+    );
+}

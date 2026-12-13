@@ -380,43 +380,59 @@ impl<'q, 'a> Qualify<'q, 'a> {
     }
 
     /// Records imports of native-only standard modules or items
-    /// (RFC-0007 §4.10 #1, RFC-0010 §4.5 #6).
+    /// (RFC-0007 §4.10 #1, RFC-0010 §4.5 #6, RFC-0012 §4.6 #2, RFC-0013 §4.8 #1).
     fn record_native_only_std_imports(&mut self, imports: &[ast::ImportDecl]) {
         let entry_import = self.checker.modules.entry_import_of(self.module);
         for import in imports {
             let segments: Vec<&str> = import.path.segments.iter().map(|s| s.as_str()).collect();
-            let display = match segments.as_slice() {
+            let hit = match segments.as_slice() {
                 ["std", module_name] => {
                     let mod_path = format!("std.{module_name}");
-                    crate::stdlib::is_native_only_module(&mod_path).then_some(mod_path)
+                    crate::stdlib::is_native_only_module(&mod_path).then(|| {
+                        (
+                            mod_path.clone(),
+                            mod_path,
+                            crate::ffi::NativeOnlyForm::ModuleImport,
+                        )
+                    })
                 }
                 ["std", module_name, item_name] => {
                     let mod_path = format!("std.{module_name}");
                     crate::stdlib::lookup_item(&mod_path, item_name)
                         .filter(|item| item.targets == crate::stdlib::Targets::NativeOnly)
-                        .map(|_| format!("{mod_path}.{item_name}"))
+                        .map(|_| {
+                            (
+                                format!("{mod_path}.{item_name}"),
+                                mod_path,
+                                crate::ffi::NativeOnlyForm::ItemImport,
+                            )
+                        })
                 }
                 _ => None,
             };
-            if let Some(display) = display {
-                self.checker.ffi.record_native_only(
-                    display,
-                    import.path.span(),
-                    entry_import,
-                    crate::ffi::NativeOnlyKind::StdImport,
-                );
+            if let Some((display, source, form)) = hit {
+                self.checker
+                    .ffi
+                    .record_native_only(crate::ffi::NativeOnlyUse {
+                        display,
+                        source,
+                        span: import.path.span(),
+                        entry_import,
+                        kind: crate::ffi::NativeOnlyKind::StdVirtual,
+                        form,
+                    });
             }
         }
     }
 
     /// Records a call to a native-only standard library function before
     /// qualification rewrites `alias.item` into its program-wide key
-    /// (RFC-0010 §4.5 #6).
+    /// (RFC-0010 §4.5 #6, RFC-0013 §4.8 #1).
     fn record_native_only_std_call(&mut self, callee: &ast::Expr, span: Span) {
         if !self.in_fn_body {
             return;
         }
-        let display = match &callee.kind {
+        let hit = match &callee.kind {
             ast::ExprKind::Attribute { base, attr } => {
                 let ast::ExprKind::Name(alias) = &base.kind else {
                     return;
@@ -428,8 +444,12 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 let Some(item) = crate::stdlib::lookup_item(mod_path, attr.as_str()) else {
                     return;
                 };
-                (item.targets == crate::stdlib::Targets::NativeOnly)
-                    .then(|| format!("{}.{}", alias.as_str(), attr.as_str()))
+                (item.targets == crate::stdlib::Targets::NativeOnly).then(|| {
+                    (
+                        format!("{}.{}", alias.as_str(), attr.as_str()),
+                        mod_path.clone(),
+                    )
+                })
             }
             ast::ExprKind::Name(ident) => {
                 if self.shadowed.contains(ident.as_str()) {
@@ -447,19 +467,27 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 let Some(item) = crate::stdlib::lookup_key(key) else {
                     return;
                 };
-                (item.targets == crate::stdlib::Targets::NativeOnly)
-                    .then(|| key.strip_prefix("std.").unwrap_or(key).to_string())
+                (item.targets == crate::stdlib::Targets::NativeOnly).then(|| {
+                    (
+                        key.strip_prefix("std.").unwrap_or(key).to_string(),
+                        item.module.to_string(),
+                    )
+                })
             }
             _ => None,
         };
-        if let Some(display) = display {
+        if let Some((display, source)) = hit {
             let entry_import = self.checker.modules.entry_import_of(self.module);
-            self.checker.ffi.record_native_only(
-                display,
-                span,
-                entry_import,
-                crate::ffi::NativeOnlyKind::StdCall,
-            );
+            self.checker
+                .ffi
+                .record_native_only(crate::ffi::NativeOnlyUse {
+                    display,
+                    source,
+                    span,
+                    entry_import,
+                    kind: crate::ffi::NativeOnlyKind::StdVirtual,
+                    form: crate::ffi::NativeOnlyForm::Call,
+                });
         }
     }
 
@@ -481,12 +509,16 @@ impl<'q, 'a> Qualify<'q, 'a> {
         {
             let display = format!("{block_name}.{}", attr.as_str());
             let entry_import = self.checker.modules.entry_import_of(self.module);
-            self.checker.ffi.record_native_only(
-                display,
-                span,
-                entry_import,
-                crate::ffi::NativeOnlyKind::ExternCall,
-            );
+            self.checker
+                .ffi
+                .record_native_only(crate::ffi::NativeOnlyUse {
+                    display,
+                    source: block_name,
+                    span,
+                    entry_import,
+                    kind: crate::ffi::NativeOnlyKind::ExternCall,
+                    form: crate::ffi::NativeOnlyForm::Call,
+                });
         }
         for ty in type_args.iter_mut().flatten() {
             self.ty(ty);

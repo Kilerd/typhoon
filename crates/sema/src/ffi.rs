@@ -117,30 +117,46 @@ pub struct LinkInput {
 }
 
 /// What kind of construct a [`NativeOnlyUse`] represents
-/// (RFC-0007 §4.10 #1, RFC-0010 §4.5 #6).
+/// (RFC-0007 §4.10 #1, RFC-0010 §4.5 #6, RFC-0012 §4.6 #2, RFC-0013 §4.8 #1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeOnlyKind {
     /// A call to a C function declared in an `extern` block.
     ExternCall,
-    /// An `import` of a native-only standard module or item (e.g. `std.signal`).
-    StdImport,
-    /// A call to a native-only standard library function.
-    StdCall,
+    /// An import or call of a native-only virtual `std` module or item.
+    StdVirtual,
+}
+
+/// Syntactic form of a [`NativeOnlyUse`], selecting its primary diagnostic
+/// label (RFC-0012 §4.6 #4, RFC-0013 §4.8 #2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeOnlyForm {
+    /// A module import (`import std.<mod>`).
+    ModuleImport,
+    /// An item import (`import std.<mod>.<Item>`).
+    ItemImport,
+    /// A call expression (`extern` function or native-only `std` function).
+    Call,
 }
 
 /// One native-only use collected during name resolution (RFC-0007 §4.10 #1,
-/// RFC-0010 §4.5 #6).
+/// RFC-0010 §4.5 #6, RFC-0012 §4.6 #2, RFC-0013 §4.8 #1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeOnlyUse {
     /// Display name reported in diagnostics, e.g. `"libc.strlen"` or `"std.signal"`.
     pub display: String,
+    /// Canonical source of the use: the `extern` block name for `ExternCall`,
+    /// or the canonical standard library module path (e.g. `"std.signal"`,
+    /// unaffected by `as` aliases) for `StdVirtual`.
+    pub source: String,
     /// Source span of the import or call expression.
     pub span: Span,
     /// Span of the entry module's `import` through which the declaring module
     /// was reached, or `None` when the use is in the entry module.
     pub entry_import: Option<Span>,
-    /// Whether this use is a C FFI call, a native-only std import, or a std call.
+    /// Whether this use comes from an `extern` block or a virtual `std` module.
     pub kind: NativeOnlyKind,
+    /// Whether this use is a module import, an item import, or a call.
+    pub form: NativeOnlyForm,
 }
 
 /// Payload of [`hir::ExprKind::ExternCall`] (RFC-0007 §4.2, §4.12).
@@ -209,20 +225,9 @@ impl Ffi {
     }
 
     /// Records a native-only use once per source span (§4.10 #1).
-    pub(crate) fn record_native_only(
-        &mut self,
-        display: String,
-        span: Span,
-        entry_import: Option<Span>,
-        kind: NativeOnlyKind,
-    ) {
-        if self.seen_uses.insert(span) {
-            self.native_only_uses.push(NativeOnlyUse {
-                display,
-                span,
-                entry_import,
-                kind,
-            });
+    pub(crate) fn record_native_only(&mut self, use_info: NativeOnlyUse) {
+        if self.seen_uses.insert(use_info.span) {
+            self.native_only_uses.push(use_info);
         }
     }
 }
@@ -735,12 +740,14 @@ impl Checker<'_> {
         // construction (deduplicated by span against the Qualify pass).
         let module = self.module_of(span);
         let entry_import = self.modules.entry_import_of(module);
-        self.ffi.record_native_only(
-            sig.display.clone(),
+        self.ffi.record_native_only(NativeOnlyUse {
+            display: sig.display.clone(),
+            source: block.name.clone(),
             span,
             entry_import,
-            NativeOnlyKind::ExternCall,
-        );
+            kind: NativeOnlyKind::ExternCall,
+            form: NativeOnlyForm::Call,
+        });
 
         hir::Expr {
             kind: hir::ExprKind::ExternCall(ExternCall {

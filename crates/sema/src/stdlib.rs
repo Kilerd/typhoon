@@ -76,7 +76,7 @@ pub enum StdFn {
 
 impl StdFn {
     /// The module path that owns this function (or its receiver type).
-    pub(crate) fn module(self) -> &'static str {
+    pub fn module(self) -> &'static str {
         match self {
             StdFn::EnvArgs | StdFn::EnvGet => "std.env",
             StdFn::IoReadStdin
@@ -471,12 +471,14 @@ impl Checker<'_> {
             let entry_import = self.modules.entry_import_of(module);
             let short_mod = item.module.strip_prefix("std.").unwrap_or(item.module);
             let display = format!("{short_mod}.{}", item.name);
-            self.ffi.record_native_only(
+            self.ffi.record_native_only(crate::ffi::NativeOnlyUse {
                 display,
+                source: item.module.to_string(),
                 span,
                 entry_import,
-                crate::ffi::NativeOnlyKind::StdCall,
-            );
+                kind: crate::ffi::NativeOnlyKind::StdVirtual,
+                form: crate::ffi::NativeOnlyForm::Call,
+            });
         }
         match item.kind {
             StdItemKind::Fn(func) => self.check_std_call(func, args, span),

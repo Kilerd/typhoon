@@ -11,14 +11,6 @@ unsafe extern "C" {
     fn host_take(ptr: *mut u8);
 }
 
-/// Copies the host's pending result into `buf` (RFC-0010 §4.13 #2).
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn host_take_into(buf: &mut [u8]) {
-    // SAFETY: `buf` has `buf.len()` writable bytes matching the pending length
-    // previously returned by the host.
-    unsafe { host_take(buf.as_mut_ptr()) };
-}
-
 /// Host return code indicating that a pending result exceeded `i32::MAX` bytes
 /// (RFC-0010 §4.13 #1–#2).
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -33,12 +25,12 @@ pub(crate) fn is_valid_env_name(name: &[u8]) -> bool {
 /// Executes the wasm pending-result protocol (RFC-0010 §4.13 #2):
 ///
 /// * `len == -6` calls `on_oom` (result longer than `2^31 - 1` bytes);
-/// * any other negative `len` returns `None` without calling `take`;
+/// * any other negative `len` returns `Err(len)` without calling `take`;
 /// * `len >= 0` reserves `len` bytes (calling `on_oom` on allocation failure)
 ///   and **always** calls `take`, even for `len == 0`, so the pending result
 ///   is consumed.
 #[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn take_pending_with<G, T, O>(get_len: G, take: T, on_oom: O) -> Option<Vec<u8>>
+pub(crate) fn take_pending_with<G, T, O>(get_len: G, take: T, on_oom: O) -> Result<Vec<u8>, i32>
 where
     G: FnOnce() -> i32,
     T: FnOnce(&mut [u8]),
@@ -47,20 +39,36 @@ where
     let len = get_len();
     if len == HOST_ERR_TOO_LONG {
         on_oom();
-        return None;
+        return Err(HOST_ERR_TOO_LONG);
     }
     if len < 0 {
-        return None;
+        return Err(len);
     }
     let size = len as usize;
     let mut buf = Vec::new();
     if buf.try_reserve_exact(size).is_err() {
         on_oom();
-        return None;
+        return Err(HOST_ERR_TOO_LONG);
     }
     buf.resize(size, 0);
     take(&mut buf);
-    Some(buf)
+    Ok(buf)
+}
+
+/// Runs `get_len` (which must stage a host pending result on non-negative
+/// return) and consumes it into an exact-sized buffer via `host_take`
+/// (RFC-0010 §4.13 #2).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn take_pending<G: FnOnce() -> i32>(get_len: G) -> Result<Vec<u8>, i32> {
+    take_pending_with(
+        get_len,
+        |buf| {
+            // SAFETY: `buf` was just allocated with length equal to the
+            // non-negative pending byte length returned by `get_len`.
+            unsafe { host_take(buf.as_mut_ptr()) };
+        },
+        || crate::out_of_memory(),
+    )
 }
 
 /// Looks up `name` in the native process environment via `getenv` and decodes
@@ -100,21 +108,13 @@ fn host_env_lookup(name: &[u8]) -> *mut u8 {
     let Ok(name_len) = i32::try_from(name.len()) else {
         return std::ptr::null_mut();
     };
-    let result = take_pending_with(
-        || {
-            // SAFETY: `name` points to `name_len` readable bytes in wasm memory.
-            unsafe { host_env_get(name.as_ptr(), name_len) }
-        },
-        |buf| {
-            // SAFETY: `buf` has `buf.len()` writable bytes matching the length
-            // returned by `host_env_get`.
-            unsafe { host_take(buf.as_mut_ptr()) };
-        },
-        || crate::out_of_memory(),
-    );
+    let result = take_pending(|| {
+        // SAFETY: `name` points to `name_len` readable bytes in wasm memory.
+        unsafe { host_env_get(name.as_ptr(), name_len) }
+    });
     match result {
-        Some(bytes) => str_from_utf8_lossy(&bytes),
-        None => std::ptr::null_mut(),
+        Ok(bytes) => str_from_utf8_lossy(&bytes),
+        Err(_) => std::ptr::null_mut(),
     }
 }
 

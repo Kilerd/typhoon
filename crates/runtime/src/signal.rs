@@ -15,14 +15,14 @@ static SHUTDOWN_PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
 
 /// Returns a pointer to the current thread's `errno` (async-signal-safe).
 #[cfg(target_os = "linux")]
-unsafe fn errno_ptr() -> *mut libc::c_int {
+pub(crate) fn errno_ptr() -> *mut libc::c_int {
     // SAFETY: `__errno_location` is an async-signal-safe TLS accessor on Linux.
     unsafe { libc::__errno_location() }
 }
 
 /// Returns a pointer to the current thread's `errno` (async-signal-safe).
 #[cfg(target_os = "macos")]
-unsafe fn errno_ptr() -> *mut libc::c_int {
+pub(crate) fn errno_ptr() -> *mut libc::c_int {
     // SAFETY: `__error` is an async-signal-safe TLS accessor on macOS.
     unsafe { libc::__error() }
 }
@@ -80,8 +80,8 @@ fn create_nonblocking_cloexec_pipe() -> Result<(libc::c_int, libc::c_int), ()> {
         let set_cloexec = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
         // SAFETY: `fd` is an open pipe descriptor; `F_GETFL` takes no extra args.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        // SAFETY: `fd` is open and `flags` came from `F_GETFL`.
         let set_nonblock = if flags >= 0 {
+            // SAFETY: `fd` is an open pipe descriptor and `flags` came from `F_GETFL`.
             unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) }
         } else {
             -1
@@ -181,7 +181,7 @@ pub(crate) fn setup_shutdown_with(hooks: &SetupHooks) -> Result<(), ()> {
         return Err(());
     };
 
-    // SAFETY: `prev_term` and `prev_int` are POD `sigaction` structs.
+    // SAFETY: `prev_term` is a POD `sigaction` struct.
     let mut prev_term: libc::sigaction = unsafe { std::mem::zeroed() };
     if (hooks.install_term)(&action, &mut prev_term) != 0 {
         // No handler installed yet: safe to close the pipe (RFC-0010 §4.5 #1).
@@ -196,7 +196,9 @@ pub(crate) fn setup_shutdown_with(hooks: &SetupHooks) -> Result<(), ()> {
     if (hooks.install_int)(&action, &mut prev_int) != 0 {
         // A handler for SIGTERM was already installed, so leave the pipe open
         // until process exit (RFC-0010 §4.5 #1).
-        // SAFETY: `prev_term` was saved by `install_term` above.
+        // SAFETY: `prev_term` is a valid `sigaction` saved by `install_term`
+        // above and `saved_mask` is a valid `sigset_t` filled by
+        // `pthread_sigmask` at the start of this function.
         unsafe {
             libc::sigaction(libc::SIGTERM, &prev_term, std::ptr::null_mut());
             libc::pthread_sigmask(libc::SIG_SETMASK, &saved_mask, std::ptr::null_mut());

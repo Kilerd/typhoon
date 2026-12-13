@@ -118,7 +118,7 @@ pub fn compile_playground(source: &str) -> PlaygroundOutput {
         if let Some(ref prog) = program
             && let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(
                 prog,
-                typhoon_codegen_wasm::native_only_playground_help(prog),
+                typhoon_codegen_wasm::NativeOnlyContext::Playground,
             )
         {
             diags.push(diag);
@@ -284,7 +284,7 @@ pub fn compile_wasm_playground(source: &str) -> WasmOutput {
     };
     if let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(
         &program,
-        typhoon_codegen_wasm::native_only_playground_help(&program),
+        typhoon_codegen_wasm::NativeOnlyContext::Playground,
     ) {
         diags.push(diag);
         return WasmOutput {
