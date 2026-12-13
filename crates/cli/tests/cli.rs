@@ -372,3 +372,39 @@ fn a_missing_module_is_a_compile_error() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// -- standard library input (RFC-0006) --------------------------------------
+
+#[test]
+fn run_forwards_arguments_and_standard_input_to_the_program() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    ensure_runtime_lib();
+    let root = temp_program(
+        "std-input",
+        &[(
+            "main.ty",
+            "import std.env\nimport std.io\n\n\
+             fn main() -> Result<None, io.IoError> {\n    \
+             print(env.args())\n    print(io.read_stdin()?)\n    return Ok(None)\n}\n",
+        )],
+    );
+    let main = root.join("main.ty");
+    let main = main.to_str().expect("a UTF-8 temp path");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_typhoon"))
+        .args(["run", main, "--", "a", "b c"])
+        .current_dir(repo_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to run the typhoon binary");
+    let mut input = child.stdin.take().expect("a piped stdin");
+    input.write_all(b"piped\n").unwrap();
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "[\"a\", \"b c\"]\npiped\n\n");
+    let _ = std::fs::remove_dir_all(&root);
+}

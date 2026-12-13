@@ -123,21 +123,91 @@ pub fn program_loader(stem: &str) -> String {
          \x20* @param {{object}} [options]\n\
          \x20* @param {{(text: string) => void}} [options.stdout]\n\
          \x20* @param {{(text: string) => void}} [options.stderr]\n\
+         \x20* @param {{string[]}} [options.args]\n\
+         \x20* @param {{Uint8Array|string|((buffer: Uint8Array) => number)}} [options.stdin]\n\
+         \x20* @param {{(path: string) => Uint8Array}} [options.readFile]\n\
          \x20*/\n\
          export async function run(options = {{}}) {{\n\
-         \x20 const stdout = options.stdout ?? ((text) => writeStandard(1, text));\n\
-         \x20 const stderr = options.stderr ?? ((text) => writeStandard(2, text));\n\
+         \x20 const isNode =\n\
+         \x20   typeof process !== \"undefined\" && process.versions && process.versions.node;\n\
+         \x20 const nodeFs = isNode ? await import(\"node:fs\") : null;\n\
+         \x20 const stdout = options.stdout ?? ((text) => writeStandard(nodeFs, 1, text));\n\
+         \x20 const stderr = options.stderr ?? ((text) => writeStandard(nodeFs, 2, text));\n\
+         \x20 const args = options.args ?? (isNode ? process.argv.slice(2) : []);\n\
+         \x20 const stdin =\n\
+         \x20   options.stdin !== undefined\n\
+         \x20     ? options.stdin\n\
+         \x20     : nodeFs\n\
+         \x20       ? (buf) => readStdinSync(nodeFs.readSync, buf)\n\
+         \x20       : new Uint8Array(0);\n\
+         \x20 const readFile =\n\
+         \x20   options.readFile !== undefined\n\
+         \x20     ? options.readFile\n\
+         \x20     : nodeFs\n\
+         \x20       ? (path) => nodeFs.readFileSync(path)\n\
+         \x20       : undefined;\n\
          \x20 const [runtime, program] = await Promise.all([\n\
          \x20   loadWasm(runtimeUrl),\n\
          \x20   loadWasm(programUrl),\n\
          \x20 ]);\n\
-         \x20 const result = await runTyphoon({{ runtime, program, stdout, stderr }});\n\
+         \x20 const result = await runTyphoon({{\n\
+         \x20   runtime,\n\
+         \x20   program,\n\
+         \x20   stdout,\n\
+         \x20   stderr,\n\
+         \x20   args,\n\
+         \x20   stdin,\n\
+         \x20   readFile,\n\
+         \x20 }});\n\
          \x20 return result.exitCode;\n\
          }}\n\
          \n\
-         function writeStandard(fd, text) {{\n\
-         \x20 if (typeof process !== \"undefined\" && process.stdout) {{\n\
-         \x20   (fd === 2 ? process.stderr : process.stdout).write(text);\n\
+         // `Atomics.wait` is the one synchronous sleep available to Node.js code.\n\
+         const EAGAIN_WAIT_BUF =\n\
+         \x20 typeof SharedArrayBuffer !== \"undefined\" ? new Int32Array(new SharedArrayBuffer(4)) : null;\n\
+         \n\
+         function pauseForRetry() {{\n\
+         \x20 if (EAGAIN_WAIT_BUF !== null) {{\n\
+         \x20   Atomics.wait(EAGAIN_WAIT_BUF, 0, 0, 1);\n\
+         \x20 }}\n\
+         }}\n\
+         \n\
+         // Reads standard input synchronously. A descriptor in non-blocking mode\n\
+         // reports `EAGAIN` until data arrives, so the read is retried after a\n\
+         // short pause; a closed descriptor (`EBADF`) and Windows' `EOF` end the\n\
+         // input, as they do for the native binary.\n\
+         function readStdinSync(readSync, buf) {{\n\
+         \x20 while (true) {{\n\
+         \x20   try {{\n\
+         \x20     return readSync(0, buf, 0, buf.length, null);\n\
+         \x20   }} catch (err) {{\n\
+         \x20     if (err && (err.code === \"EAGAIN\" || err.code === \"EINTR\")) {{\n\
+         \x20       pauseForRetry();\n\
+         \x20       continue;\n\
+         \x20     }}\n\
+         \x20     if (err && (err.code === \"EOF\" || err.code === \"EBADF\")) {{\n\
+         \x20       return 0;\n\
+         \x20     }}\n\
+         \x20     throw err;\n\
+         \x20   }}\n\
+         \x20 }}\n\
+         }}\n\
+         \n\
+         function writeStandard(nodeFs, fd, text) {{\n\
+         \x20 if (nodeFs) {{\n\
+         \x20   const bytes = Buffer.from(text, \"utf8\");\n\
+         \x20   let offset = 0;\n\
+         \x20   while (offset < bytes.length) {{\n\
+         \x20     try {{\n\
+         \x20       offset += nodeFs.writeSync(fd, bytes, offset, bytes.length - offset);\n\
+         \x20     }} catch (err) {{\n\
+         \x20       if (err && (err.code === \"EAGAIN\" || err.code === \"EINTR\")) {{\n\
+         \x20         pauseForRetry();\n\
+         \x20         continue;\n\
+         \x20       }}\n\
+         \x20       throw err;\n\
+         \x20     }}\n\
+         \x20   }}\n\
          \x20 }} else {{\n\
          \x20   (fd === 2 ? console.error : console.log)(text.replace(/\\n$/, \"\"));\n\
          \x20 }}\n\

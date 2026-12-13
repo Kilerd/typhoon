@@ -1,0 +1,14 @@
+# `impl` blocks are forbidden on the built-in type `IoError` (RFC-0006 4.5 #2).
+# milestone: M3
+# error: cannot implement anything for the builtin type `std.io.IoError`
+# errors: 1
+
+import std.io
+
+impl io.IoError {
+    fn extra(self) -> int {
+        return 1
+    }
+}
+
+fn main() {}

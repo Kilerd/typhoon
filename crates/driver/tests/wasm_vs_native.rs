@@ -36,7 +36,7 @@ fn run_native(name: &str, source: &str) -> (i32, String) {
     };
     let artifact = compile_source(&format!("{name}.ty"), source, &opts)
         .unwrap_or_else(|err| panic!("{name} did not compile natively:\n{err}"));
-    let output = run_binary(artifact.binary(), &[])
+    let output = run_binary(artifact.binary(), &[], b"", None)
         .unwrap_or_else(|err| panic!("{name} did not run natively: {err}"));
     (output.status, output.stdout)
 }

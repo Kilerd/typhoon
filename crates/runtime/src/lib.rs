@@ -23,7 +23,7 @@
 //!   [`ty_panic`] and by an `atexit` hook installed by [`ty_rt_init`], so a
 //!   plain `return 0` from `main` still produces complete output.
 
-use std::io::{self, Write};
+use std::io::{self as stdio, Write};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::ffi::{c_int, c_void};
@@ -33,7 +33,7 @@ use std::sync::Once;
 #[cfg(not(target_arch = "wasm32"))]
 use stdout::flush_at_exit;
 use stdout::{flush_out, out};
-pub use stdout::{ty_repr_begin, ty_repr_end, ty_repr_resume, ty_repr_suspend};
+pub use stdout::{ty_repr_begin, ty_repr_end, ty_repr_resume, ty_repr_suspend, ty_rt_flush_stdout};
 
 // Boehm-Demers-Weiser GC. Declared only: the archive does not link it, the
 // final `clang` invocation does (`-lgc`). The wasm build has no GC at all
@@ -209,7 +209,7 @@ fn out_of_memory() -> ! {
 pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
     flush_out();
     let msg = unsafe { bytes(msg_ptr, msg_len) };
-    let mut err = io::stderr().lock();
+    let mut err = stdio::stderr().lock();
     let _ = write_panic(&mut err, msg);
     let _ = err.flush();
     std::process::exit(PANIC_EXIT_CODE)
@@ -243,7 +243,7 @@ pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
 }
 
 /// Renders a panic message: `panic: <msg>\n`.
-pub fn write_panic(w: &mut impl Write, msg: &[u8]) -> io::Result<()> {
+pub fn write_panic(w: &mut impl Write, msg: &[u8]) -> stdio::Result<()> {
     w.write_all(b"panic: ")?;
     w.write_all(msg)?;
     w.write_all(b"\n")
@@ -254,18 +254,18 @@ pub fn write_panic(w: &mut impl Write, msg: &[u8]) -> io::Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Writes an `int` in decimal (DESIGN §4.6).
-pub fn write_int(w: &mut impl Write, value: i64) -> io::Result<()> {
+pub fn write_int(w: &mut impl Write, value: i64) -> stdio::Result<()> {
     let mut buf = itoa(value);
     w.write_all(buf.as_bytes_mut())
 }
 
 /// Writes a `float` using Python's `repr(float)` spelling (DESIGN §4.6).
-pub fn write_float(w: &mut impl Write, value: f64) -> io::Result<()> {
+pub fn write_float(w: &mut impl Write, value: f64) -> stdio::Result<()> {
     w.write_all(format_float(value).as_bytes())
 }
 
 /// Writes a `bool` as `True` / `False` (DESIGN §4.6).
-pub fn write_bool(w: &mut impl Write, value: u8) -> io::Result<()> {
+pub fn write_bool(w: &mut impl Write, value: u8) -> stdio::Result<()> {
     w.write_all(if value != 0 {
         b"True" as &[u8]
     } else {
@@ -274,22 +274,22 @@ pub fn write_bool(w: &mut impl Write, value: u8) -> io::Result<()> {
 }
 
 /// Writes a `str` verbatim, without quotes (DESIGN §4.6).
-pub fn write_str(w: &mut impl Write, value: &[u8]) -> io::Result<()> {
+pub fn write_str(w: &mut impl Write, value: &[u8]) -> stdio::Result<()> {
     w.write_all(value)
 }
 
 /// Writes `None` (DESIGN §4.6).
-pub fn write_none(w: &mut impl Write) -> io::Result<()> {
+pub fn write_none(w: &mut impl Write) -> stdio::Result<()> {
     w.write_all(b"None")
 }
 
 /// Writes the separator between two `print` arguments: a single space.
-pub fn write_sep(w: &mut impl Write) -> io::Result<()> {
+pub fn write_sep(w: &mut impl Write) -> stdio::Result<()> {
     w.write_all(b" ")
 }
 
 /// Writes the terminator of a `print` call: a newline.
-pub fn write_end(w: &mut impl Write) -> io::Result<()> {
+pub fn write_end(w: &mut impl Write) -> stdio::Result<()> {
     w.write_all(b"\n")
 }
 
@@ -1262,6 +1262,7 @@ pub unsafe extern "C" fn ty_list_concat(
 // ---------------------------------------------------------------------------
 
 pub mod dict;
+pub mod io;
 pub mod result;
 pub mod slice;
 pub mod sort;
@@ -1279,7 +1280,7 @@ mod stdout;
 /// every other byte below `0x20` plus `0x7f` becomes `\xNN` with lower-case
 /// hex, and everything else — including every byte of a multi-byte UTF-8
 /// sequence — is written verbatim.
-pub fn write_str_repr(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+pub fn write_str_repr(w: &mut impl Write, bytes: &[u8]) -> stdio::Result<()> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     w.write_all(b"\"")?;
     // Bytes that need no escape are written in runs rather than one at a time.

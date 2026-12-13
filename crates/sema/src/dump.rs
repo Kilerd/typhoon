@@ -380,6 +380,10 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             NumberKind::Int => format!("int.parse({})", e(text)),
             NumberKind::Float => format!("float.parse({})", e(text)),
         },
+        ExprKind::StdCall { func, args } => {
+            let rendered: Vec<String> = args.iter().map(e).collect();
+            format!("{}({})", func.qualified_name(), rendered.join(", "))
+        }
     };
     format!("{body}:{}", program.types.name(expr.ty))
 }

@@ -1,0 +1,32 @@
+# Reading a configuration file, from RFC-0006 §3.3: a fixture, a missing file
+# and the case directory itself, converted into the program's own error type.
+# milestone: M3
+# expect: Ok(8080)
+# expect: Err(ConfigError(path="missing.txt", msg="read missing.txt: not found"))
+# expect: Err(ConfigError(path=".", msg="read .: is a directory"))
+
+import std.fs
+
+@derive(Repr)
+struct ConfigError {
+    path: str
+    msg: str
+}
+
+fn load_port(path: str) -> Result<int, ConfigError> {
+    let text = fs.read_text(path)
+    if text is Err {
+        return Err(ConfigError(path=path, msg=text.message()))   # `text: IoError` here
+    }
+    let port = int.parse(text.strip())                           # `text: str` after the early return
+    if port is Err {
+        return Err(ConfigError(path=path, msg=port))
+    }
+    return Ok(port)
+}
+
+fn main() {
+    print(load_port("port.txt"))
+    print(load_port("missing.txt"))
+    print(load_port("."))
+}

@@ -1,0 +1,27 @@
+# `read_line` and `read_stdin` share one buffer, and EOF is final (RFC-0006 4.3 #1–#4).
+# milestone: M3
+# stdin: header line
+# stdin:
+# stdin:   body 1  
+# stdin: body 2
+# expect: "header line"
+# expect: ""
+# expect: "  body 1  \nbody 2\n"
+# expect: ""
+# expect: None
+
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let h = io.read_line()?
+    print(repr(h))
+    let blank = io.read_line()?
+    print(repr(blank))
+    let rest = io.read_stdin()?
+    print(repr(rest))
+    let again = io.read_stdin()?
+    print(repr(again))
+    let end = io.read_line()?
+    print(end)
+    return Ok(None)
+}

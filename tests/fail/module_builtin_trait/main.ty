@@ -1,0 +1,8 @@
+# No path segment of an import may be a builtin trait name (RFC-0005 4.2 #2).
+# milestone: M3
+# error: `Eq` cannot appear in an import path
+# errors: 1
+
+import util.Eq
+
+fn main() {}

@@ -45,6 +45,27 @@
           <span class="hint">Ctrl/&#8984;+Enter compiles &#183; +Shift runs</span>
         </div>
         <div id="editor" class="editor"></div>
+        <div class="io-inputs">
+          <div class="io-row">
+            <label for="args-input">Args</label>
+            <input
+              id="args-input"
+              type="text"
+              placeholder="space-separated arguments for std.env.args()"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <div class="io-row io-row-stdin">
+            <label for="stdin-input">Stdin</label>
+            <textarea
+              id="stdin-input"
+              rows="3"
+              placeholder="standard input for std.io.read_line() / read_stdin()"
+              spellcheck="false"
+            ></textarea>
+          </div>
+        </div>
         <p id="example-description" class="example-description"></p>
       </section>
 

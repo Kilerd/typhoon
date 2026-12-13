@@ -66,6 +66,7 @@ pub(crate) enum ItemKind {
     Struct,
     Trait,
     Const,
+    Type,
 }
 
 impl ItemKind {
@@ -76,6 +77,7 @@ impl ItemKind {
             ItemKind::Struct => "struct",
             ItemKind::Trait => "trait",
             ItemKind::Const => "constant",
+            ItemKind::Type => "type",
         }
     }
 }
@@ -207,6 +209,40 @@ impl Modules {
         self.by_path.get(path).copied()
     }
 
+    /// Registers a virtual standard library module (RFC-0006 §4.7 #3), or
+    /// returns the existing [`ModuleId`] if it was already registered.
+    pub(crate) fn register_std_module(&mut self, path: &str) -> ModuleId {
+        if let Some(id) = self.by_path.get(path).copied() {
+            return id;
+        }
+        let id = ModuleId(self.list.len() as u32);
+        let mut items = HashMap::new();
+        for item in crate::stdlib::module_items(path) {
+            let kind = match item.kind {
+                crate::stdlib::StdItemKind::Fn(_) => ItemKind::Fn,
+                crate::stdlib::StdItemKind::Type(_) => ItemKind::Type,
+            };
+            items.insert(
+                item.name.to_string(),
+                ItemInfo {
+                    kind,
+                    is_pub: true,
+                    span: Span::dummy(),
+                },
+            );
+        }
+        self.list.push(ModuleInfo {
+            path: path.to_string(),
+            is_entry: false,
+            items,
+            bindings: HashMap::new(),
+            imported_from: HashMap::new(),
+            submodules: Vec::new(),
+        });
+        self.by_path.insert(path.to_string(), id);
+        id
+    }
+
     /// The module whose file `span` points into. A synthesized node, whose
     /// span points nowhere, belongs to the entry module.
     pub(crate) fn of_span(&self, span: Span) -> ModuleId {
@@ -321,7 +357,9 @@ impl Checker<'_> {
     /// Whether `name` names a function, generic or not.
     pub(crate) fn names_fn(&self, name: &ast::Ident) -> bool {
         let key = self.key_of(name);
-        self.fn_index.contains_key(&key) || self.generics.has_fn(&key)
+        self.fn_index.contains_key(&key)
+            || self.generics.has_fn(&key)
+            || crate::stdlib::lookup_fn(&key).is_some()
     }
 
     /// Whether `name` names a generic struct.

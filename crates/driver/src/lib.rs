@@ -35,7 +35,7 @@
 //!
 //! let opts = BuildOptions::default();
 //! let artifact = compile_source("hello.ty", "fn main() {\n    print(\"hi\")\n}\n", &opts)?;
-//! let output = run_binary(artifact.binary(), &[])?;
+//! let output = run_binary(artifact.binary(), &[], b"", None)?;
 //! assert_eq!(output.stdout, "hi\n");
 //! # Ok::<(), typhoon_driver::DriverError>(())
 //! ```
@@ -520,13 +520,42 @@ fn clang_not_found(clang: &Path) -> DriverError {
     ))
 }
 
-/// Runs a compiled program, capturing its output.
+/// Runs a compiled program with `args`, capturing its output.
+///
+/// `stdin` is piped to the program from a separate thread, so that a large
+/// input cannot deadlock against its output, and `cwd`, when given, is its
+/// working directory (RFC-0006 §4.12 #3).
 ///
 /// # Errors
 ///
-/// [`DriverError::Io`] when the process cannot be spawned.
-pub fn run_binary(path: &Path, args: &[String]) -> Result<RunOutput, DriverError> {
-    let out = Command::new(path).args(args).output()?;
+/// [`DriverError::Io`] when the process cannot be spawned or waited for.
+pub fn run_binary(
+    path: &Path,
+    args: &[String],
+    stdin: &[u8],
+    cwd: Option<&Path>,
+) -> Result<RunOutput, DriverError> {
+    let mut command = Command::new(path);
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let mut child = command.spawn()?;
+    let input = child.stdin.take();
+    let out = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if let Some(mut input) = input {
+                // A program may exit without reading all of it: a broken pipe
+                // is not an error of the run.
+                let _ = input.write_all(stdin);
+            }
+        });
+        child.wait_with_output()
+    })?;
     Ok(RunOutput {
         status: exit_status_code(&out.status),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

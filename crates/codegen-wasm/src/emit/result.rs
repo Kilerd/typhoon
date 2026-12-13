@@ -21,6 +21,13 @@ const CELL: MemArg = MemArg {
     memory_index: 0,
 };
 
+/// The 32-bit pointer access to the scratch cell (for fallible stdlib calls).
+const CELL_PTR: MemArg = MemArg {
+    offset: 0,
+    align: 2,
+    memory_index: 0,
+};
+
 impl<'p> Emitter<'p> {
     // -- values ---------------------------------------------------------------
 
@@ -269,10 +276,19 @@ impl<'p> Emitter<'p> {
 
     // -- `int.parse` / `float.parse` ------------------------------------------
 
-    /// Whether the program calls `int.parse` or `float.parse`, and so needs
-    /// the scratch cell `_start` allocates.
+    /// Whether the program calls `.parse` or any fallible standard library
+    /// function, and so needs the scratch cell `_start` allocates
+    /// (RFC-0006 §4.8 #2).
     pub(crate) fn uses_parse(&self) -> bool {
-        self.used_rt.contains(&Rt::IntParse) || self.used_rt.contains(&Rt::FloatParse)
+        [
+            Rt::IntParse,
+            Rt::FloatParse,
+            Rt::IoReadStdin,
+            Rt::IoReadLine,
+            Rt::FsReadText,
+        ]
+        .iter()
+        .any(|rt| self.used_rt.contains(rt))
     }
 
     /// Allocates the 8-byte `.parse` scratch cell into its global.
@@ -306,6 +322,14 @@ impl<'p> Emitter<'p> {
         });
         self.ins(zero);
         self.push_locals(&string);
+        self.fallible_call(rt, load);
+    }
+
+    /// Calls the fallible runtime function `rt` with the scratch cell as its
+    /// last argument, then pushes the `Result` (RFC-0004 §4.6 #3, RFC-0006
+    /// §4.8 #2): the tag, the payload read from the cell with `load`, and the
+    /// error pointer the call returned.
+    fn fallible_call(&mut self, rt: Rt, load: Instruction<'static>) {
         self.ins(Instruction::GlobalGet(PARSE_CELL));
         self.call_rt(rt);
         let error = self.scratch(ValType::I32);
@@ -316,6 +340,39 @@ impl<'p> Emitter<'p> {
         self.ins(Instruction::GlobalGet(PARSE_CELL));
         self.ins(load);
         self.ins(Instruction::LocalGet(error));
+    }
+
+    /// A call to a standard library function (RFC-0006 §4.8): every operand
+    /// and result is a pointer, and a fallible function also takes the
+    /// scratch cell its payload is written to, as `int.parse` does.
+    pub(crate) fn std_call(
+        &mut self,
+        func: &'p hir::Function,
+        std_fn: hir::StdFn,
+        args: &[hir::Expr],
+    ) {
+        let (rt, fallible) = match std_fn {
+            hir::StdFn::EnvArgs => (Rt::EnvArgs, false),
+            hir::StdFn::IoReadStdin => (Rt::IoReadStdin, true),
+            hir::StdFn::IoReadLine => (Rt::IoReadLine, true),
+            hir::StdFn::FsReadText => (Rt::FsReadText, true),
+            hir::StdFn::IoErrorMessage => (Rt::IoErrorMessage, false),
+        };
+        if !fallible {
+            for arg in args {
+                self.expr(func, arg);
+            }
+            self.call_rt(rt);
+            return;
+        }
+        let operands: Vec<Vec<u32>> = args.iter().map(|arg| self.spill_expr(func, arg)).collect();
+        self.ins(Instruction::GlobalGet(PARSE_CELL));
+        self.ins(Instruction::I32Const(0));
+        self.ins(Instruction::I32Store(CELL_PTR));
+        for operand in &operands {
+            self.push_locals(operand);
+        }
+        self.fallible_call(rt, Instruction::I32Load(CELL_PTR));
     }
 
     // -- entry point ----------------------------------------------------------

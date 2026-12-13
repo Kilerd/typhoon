@@ -88,6 +88,10 @@ impl<'l> Loader<'l> {
             let (kind, module) = match target {
                 Target::Module(module) => (ImportKind::Module, module),
                 Target::Item(module) => (ImportKind::Item, module),
+                Target::Std => {
+                    import.kind = ImportKind::Std;
+                    continue;
+                }
             };
             if let Some(at) = self.stack.iter().position(|(m, _)| *m == module) {
                 self.cycle(at, &module, import.span);

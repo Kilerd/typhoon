@@ -135,9 +135,20 @@ impl Checker<'_> {
     /// reporting it; `None` when `name` does not name a type.
     pub(crate) fn type_as_value(&mut self, name: &ast::Ident) -> Option<hir::Expr> {
         let text = name.as_str();
+        let key = self.key_of(name);
+        if let Some(kind) = crate::stdlib::lookup_type(&key) {
+            self.error(
+                Diagnostic::error(format!(
+                    "`{}` is a type, not a value",
+                    kind.qualified_name()
+                ))
+                .with_label(name.span, "a type cannot be used as a value"),
+            );
+            return Some(self.error_expr(name.span));
+        }
         let what = if text == "Self" && self.type_param("Self").is_some() {
             "`Self`".to_string()
-        } else if self.classes.contains_key(&self.key_of(name)) || self.has_template(name) {
+        } else if self.classes.contains_key(&key) || self.has_template(name) {
             format!("struct `{text}`")
         } else {
             return None;

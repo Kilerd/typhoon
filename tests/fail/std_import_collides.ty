@@ -1,0 +1,13 @@
+# An imported standard item collides with a declaration of the same name
+# (RFC-0006 4.1 #3).
+# milestone: M3
+# error: the name `read_text` is defined multiple times
+# errors: 1
+
+import std.fs.read_text
+
+fn read_text(path: str) -> str {
+    return path
+}
+
+fn main() {}

@@ -1,0 +1,10 @@
+# Discarding a fallible standard library call triggers must-use (RFC-0006 4.7 #6).
+# milestone: M3
+# error: unused `Result` value
+# errors: 1
+
+import std.io
+
+fn main() {
+    io.read_line()
+}

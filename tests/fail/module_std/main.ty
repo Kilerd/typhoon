@@ -1,11 +1,11 @@
-# `std` is reserved, and no path segment may be a builtin trait name
-# (RFC-0005 4.2 #2).
+# `std` is not a module, and unknown `std.*` modules list the available ones
+# (RFC-0006 4.1 #4, 4.17).
 # milestone: M3
-# error: the `std` module namespace is reserved
-# error: `Eq` cannot appear in an import path
+# error: the standard library is not a module
+# error: cannot find module `std.net`
 # errors: 2
 
-import std.io
-import util.Eq
+import std
+import std.net
 
 fn main() {}

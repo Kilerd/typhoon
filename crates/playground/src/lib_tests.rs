@@ -287,3 +287,26 @@ fn an_import_is_reported_instead_of_type_checking() {
     assert_eq!(run.diagnostics.len(), 1, "{:?}", run.diagnostics);
     assert!(run.diagnostics[0].contains("`import` needs the command-line compiler"));
 }
+
+#[test]
+fn std_imports_compile_in_the_playground() {
+    let source = "\
+import std.env
+import std.fs
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    print(len(env.args()))
+    let _ = io.read_line()?
+    let _ = fs.read_text(\"data.txt\")
+    return Ok(None)
+}
+";
+    let out = compile_playground(source);
+    assert!(out.ok, "diagnostics: {}", all_diagnostics(&out));
+    assert!(out.llvm_ir.as_deref().unwrap_or("").contains("ty_env_args"));
+
+    let run = compile_wasm_playground(source);
+    assert!(run.ok, "diagnostics: {:?}", run.diagnostics);
+    assert_eq!(&wasm_bytes(&run)[..4], b"\0asm");
+}

@@ -255,6 +255,13 @@ impl Checker<'_> {
                 .with_help(format!(
                     "implement the trait for a struct: `impl {text} for Name {{ ... }}`"
                 ))
+        } else if let Some(kind) = crate::stdlib::lookup_type(&key) {
+            Diagnostic::error(format!(
+                "cannot implement anything for the builtin type `{}`",
+                kind.qualified_name()
+            ))
+            .with_label(target.span, "not a struct of this file")
+            .with_note("an `impl` block is for a struct declared in the same file")
         } else if crate::generics::is_builtin_type(text) {
             Diagnostic::error(format!(
                 "cannot implement anything for the builtin type `{text}`"

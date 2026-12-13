@@ -68,6 +68,8 @@ const els = {
   editor: document.getElementById("editor"),
   examples: document.getElementById("example-select"),
   run: document.getElementById("run"),
+  args: document.getElementById("args-input"),
+  stdin: document.getElementById("stdin-input"),
   description: document.getElementById("example-description"),
   diagCount: document.getElementById("diag-count"),
   state: document.getElementById("status-state"),
@@ -588,9 +590,12 @@ function runNow() {
   };
 
   // The module is transferred rather than copied; the page has no use for it
-  // afterwards.
+  // afterwards. Arguments are split on runs of whitespace (RFC-0006 §4.10 #2).
   const program = decodeBase64(result.wasm);
-  worker.postMessage({ wasm: program, runtimeUrl: RUNTIME_URL }, [program.buffer]);
+  const rawArgs = els.args ? els.args.value.trim() : "";
+  const args = rawArgs.length > 0 ? rawArgs.split(/\s+/) : [];
+  const stdin = els.stdin ? els.stdin.value : "";
+  worker.postMessage({ wasm: program, runtimeUrl: RUNTIME_URL, args, stdin }, [program.buffer]);
 
   runTimer = setTimeout(() => {
     stopRun();

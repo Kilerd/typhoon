@@ -150,6 +150,9 @@ pub enum ImportKind {
     /// The path names an item of the module named by all but its last
     /// segment: `import geo.shapes.Circle`.
     Item,
+    /// The path begins with `std` and names a virtual standard library module
+    /// or item (RFC-0006 §4.7 #1); `sema` resolves it from the built-in table.
+    Std,
 }
 
 /// `import path [as name]` (RFC-0005 §4.1).

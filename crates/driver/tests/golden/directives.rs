@@ -1,0 +1,271 @@
+//! Directive parsing and self-tests for the Typhoon golden test harness.
+
+use libtest_mimic::Failed;
+
+use super::milestones;
+
+/// Everything a `.ty` file declares about itself.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct Directives {
+    /// The milestone rank this case starts being enforced at, `None` when the
+    /// file forgot to declare one.
+    pub(super) milestone: Option<usize>,
+    /// The expected lines of stdout, in order.
+    pub(super) expect: Vec<String>,
+    /// Substrings every rendered diagnostic set must contain.
+    pub(super) errors: Vec<String>,
+    /// How many errors the file must report, when it pins the number — so
+    /// that a cascade of follow-up errors cannot creep back in.
+    pub(super) error_count: Option<usize>,
+    /// The expected exit status; `None` means `0`.
+    pub(super) exit: Option<i32>,
+    /// Substrings the program's stderr must contain.
+    pub(super) stderr: Vec<String>,
+    /// Expected exact lines of stderr, in order, each followed by `\n`.
+    pub(super) stderr_exact: Vec<String>,
+    /// Command-line arguments passed after the program name, in order.
+    pub(super) args: Vec<String>,
+    /// Lines appended to standard input, each followed by `\n`.
+    pub(super) stdin: Vec<String>,
+    /// Relative fixture file paths given via `# stdin-file:` (at most one valid).
+    pub(super) stdin_files: Vec<String>,
+    /// Malformed verbatim directive lines (missing space after `:`).
+    pub(super) bad_directives: Vec<String>,
+    /// Why this file cannot run on the wasm backend, when it cannot.
+    pub(super) wasm_skip: Option<String>,
+    /// A malformed `# wasm:` line, reported by the manifest meta-test.
+    pub(super) wasm_bad: Option<String>,
+}
+
+impl Directives {
+    /// The milestone rank the case is enforced at; a file without the directive
+    /// is treated as M0 and flagged by the manifest meta-test.
+    pub(super) fn milestone(&self) -> usize {
+        self.milestone.unwrap_or(0)
+    }
+
+    /// The exit status the program must have.
+    pub(super) fn exit(&self) -> i32 {
+        self.exit.unwrap_or(0)
+    }
+
+    /// Whether the case carries any of the four I/O directives forbidden in `tests/fail`.
+    pub(super) fn has_io_directives(&self) -> bool {
+        !self.args.is_empty()
+            || !self.stdin.is_empty()
+            || !self.stdin_files.is_empty()
+            || !self.stderr_exact.is_empty()
+    }
+}
+
+/// Extracts the value of a whole-line `# <key>: <value>` directive (trimmed).
+fn directive<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let line = line.trim();
+    let rest = line.strip_prefix('#')?.trim_start();
+    let rest = rest.strip_prefix(key)?;
+    let rest = rest.strip_prefix(':')?;
+    // A single leading space is the separator, everything after it is payload.
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// Extracts a verbatim directive whose payload is never trimmed (RFC-0006 §4.12 #1).
+///
+/// After removing leading spaces/tabs, `#`, optional spaces, `<key>`, and `:`:
+/// * nothing after `:` is `Ok("")`;
+/// * `' '` followed by `<rest>` is `Ok(<rest>)` verbatim;
+/// * any other character directly after `:` is `Err(line)` (a layout error).
+fn verbatim_directive<'a>(line: &'a str, key: &str) -> Option<Result<&'a str, &'a str>> {
+    let stripped = line.trim_start_matches([' ', '\t']);
+    let rest = stripped.strip_prefix('#')?.trim_start_matches(' ');
+    let rest = rest.strip_prefix(key)?;
+    let rest = rest.strip_prefix(':')?;
+    if rest.is_empty() {
+        Some(Ok(""))
+    } else if let Some(payload) = rest.strip_prefix(' ') {
+        Some(Ok(payload))
+    } else {
+        Some(Err(stripped))
+    }
+}
+
+/// Whether a `# wasm: skip <reason>` reason obeys RFC-0006 §4.12 #8.
+pub(super) fn valid_wasm_skip_reason(reason: &str) -> bool {
+    reason.starts_with("memory") || reason.starts_with("stack")
+}
+
+/// Reads all directives out of a source file.
+pub(super) fn parse_directives(source: &str) -> Result<Directives, String> {
+    let mut directives = Directives::default();
+    for line in source.lines() {
+        if let Some(res) = verbatim_directive(line, "arg") {
+            match res {
+                Ok(v) => directives.args.push(v.to_string()),
+                Err(bad) => directives.bad_directives.push(bad.to_string()),
+            }
+        } else if let Some(res) = verbatim_directive(line, "stdin-file") {
+            match res {
+                Ok(v) => directives.stdin_files.push(v.to_string()),
+                Err(bad) => directives.bad_directives.push(bad.to_string()),
+            }
+        } else if let Some(res) = verbatim_directive(line, "stdin") {
+            match res {
+                Ok(v) => directives.stdin.push(v.to_string()),
+                Err(bad) => directives.bad_directives.push(bad.to_string()),
+            }
+        } else if let Some(res) = verbatim_directive(line, "stderr-exact") {
+            match res {
+                Ok(v) => directives.stderr_exact.push(v.to_string()),
+                Err(bad) => directives.bad_directives.push(bad.to_string()),
+            }
+        } else if let Some(v) = directive(line, "milestone") {
+            let rank =
+                milestones::rank(v).map_err(|err| format!("invalid `# milestone: {v}`: {err}"))?;
+            directives.milestone = Some(rank);
+        } else if let Some(v) = directive(line, "expect") {
+            directives.expect.push(v.to_string());
+        } else if let Some(v) = directive(line, "error") {
+            directives.errors.push(v.to_string());
+        } else if let Some(v) = directive(line, "errors") {
+            directives.error_count = Some(v.trim().parse().unwrap_or_else(|_| {
+                panic!("`# errors: {v}` is not a number");
+            }));
+        } else if let Some(v) = directive(line, "exit") {
+            directives.exit = Some(v.trim().parse().unwrap_or_else(|_| {
+                panic!("`# exit: {v}` is not a number");
+            }));
+        } else if let Some(v) = directive(line, "stderr") {
+            directives.stderr.push(v.to_string());
+        } else if let Some(v) = directive(line, "wasm") {
+            // The only form is `skip <reason>`; anything else is a typo that
+            // would silently stop enforcing the wasm pass.
+            match v.trim().strip_prefix("skip") {
+                Some(reason) if !reason.trim().is_empty() => {
+                    directives.wasm_skip = Some(reason.trim().to_string());
+                }
+                _ => directives.wasm_bad = Some(v.trim().to_string()),
+            }
+        }
+    }
+    Ok(directives)
+}
+
+/// A meta-test for the directive parser itself.
+pub(super) fn directive_parser_check() -> Result<(), Failed> {
+    let source = "\
+# A comment.
+# milestone: M2
+# expect: 1
+# expect:
+# error: mismatched types
+# errors: 2
+# exit: 101
+# stderr: panic: integer division by zero
+# arg:  padded \t
+# arg:
+# stdin:   leading and trailing  
+# stdin:
+# stdin-file: input.bin
+# stderr-exact: error: IoError(\"read x: not found\")
+# wasm: skip memory limit in v1 without GC
+
+fn main() {
+    print(1)        # expect: not a directive, this is a trailing comment
+}
+";
+    let parsed = parse_directives(source).map_err(Failed::from)?;
+    let m2 = milestones::rank("M2").map_err(Failed::from)?;
+    let mut problems = Vec::new();
+    if parsed.milestone != Some(m2) || parsed.milestone() != m2 {
+        problems.push(format!(
+            "milestone parsed as {:?}, want {m2}",
+            parsed.milestone
+        ));
+    }
+    if parsed.expect != ["1", ""] {
+        problems.push(format!(
+            "expect parsed as {:?}, want [\"1\", \"\"]",
+            parsed.expect
+        ));
+    }
+    if parsed.errors != ["mismatched types"] {
+        problems.push(format!("errors parsed as {:?}", parsed.errors));
+    }
+    if parsed.error_count != Some(2) {
+        problems.push(format!("errors count parsed as {:?}", parsed.error_count));
+    }
+    if parsed.exit != Some(101) || parsed.exit() != 101 {
+        problems.push(format!("exit parsed as {:?}, want 101", parsed.exit));
+    }
+    if parsed.stderr != ["panic: integer division by zero"] {
+        problems.push(format!("stderr parsed as {:?}", parsed.stderr));
+    }
+    if parsed.args != [" padded \t", ""] {
+        problems.push(format!("args parsed as {:?}", parsed.args));
+    }
+    if parsed.stdin != ["  leading and trailing  ", ""] {
+        problems.push(format!("stdin parsed as {:?}", parsed.stdin));
+    }
+    if parsed.stdin_files != ["input.bin"] {
+        problems.push(format!("stdin_files parsed as {:?}", parsed.stdin_files));
+    }
+    if parsed.stderr_exact != ["error: IoError(\"read x: not found\")"] {
+        problems.push(format!("stderr_exact parsed as {:?}", parsed.stderr_exact));
+    }
+    if !parsed.bad_directives.is_empty() {
+        problems.push(format!(
+            "unexpected bad_directives: {:?}",
+            parsed.bad_directives
+        ));
+    }
+    // Missing space after `:` must be flagged for the four verbatim directives.
+    for bad in [
+        "# arg:x\n",
+        "# stdin:x\n",
+        "# stdin-file:x\n",
+        "# stderr-exact:x\n",
+    ] {
+        let p = parse_directives(bad).map_err(Failed::from)?;
+        if p.bad_directives.len() != 1 {
+            problems.push(format!("`{}` should be flagged as malformed", bad.trim()));
+        }
+    }
+    // CRLF line endings must not leave a trailing `\r` in verbatim payloads.
+    let crlf = parse_directives("# arg: hello\r\n# stdin: line\r\n").map_err(Failed::from)?;
+    if crlf.args != ["hello"] || crlf.stdin != ["line"] {
+        problems.push(format!("CRLF left trailing CR: {:?}", crlf));
+    }
+    if Directives::default().exit() != 0 || Directives::default().milestone() != 0 {
+        problems.push("an absent `# exit:` must default to 0".into());
+    }
+    if parse_directives("fn main() {}\n").map_err(Failed::from)? != Directives::default() {
+        problems.push("a file without directives must parse as the default".into());
+    }
+    if parsed.wasm_skip.as_deref() != Some("memory limit in v1 without GC") {
+        problems.push(format!("wasm skip parsed as {:?}", parsed.wasm_skip));
+    }
+    if !valid_wasm_skip_reason("memory limit")
+        || !valid_wasm_skip_reason("stack depth")
+        || valid_wasm_skip_reason("needs a collector")
+    {
+        problems.push("valid_wasm_skip_reason rejected/accepted wrong reason".into());
+    }
+    if parsed.wasm_bad.is_some() {
+        problems.push(format!(
+            "a valid `# wasm:` line was rejected: {:?}",
+            parsed.wasm_bad
+        ));
+    }
+    // A `# wasm:` line that is not `skip <reason>` must be reported, not
+    // silently ignored: a typo would quietly stop enforcing the wasm pass.
+    for bad in ["# wasm: skip\n", "# wasm: yes\n", "# wasm:\n"] {
+        let parsed = parse_directives(bad).map_err(Failed::from)?;
+        if parsed.wasm_bad.is_none() || parsed.wasm_skip.is_some() {
+            problems.push(format!("`{}` should be reported as malformed", bad.trim()));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(Failed::from(problems.join("\n")))
+    }
+}

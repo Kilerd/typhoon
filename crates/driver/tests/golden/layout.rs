@@ -1,16 +1,19 @@
 //! The layouts in which a golden case could silently not run (RFC-0005
 //! §4.7 #2), which the manifest meta-test rejects: a subdirectory without a
 //! `main.ty`, a `foo.ty` beside a `foo/` case, a directive outside a case's
-//! `main.ty`, a module its `main.ty` never reaches, and an `import` in a
-//! single-file case, whose root would be the shared test directory.
+//! `main.ty`, a module its `main.ty` never reaches, and an `import` of
+//! anything but `std` in a single-file case, whose root would be the shared
+//! test directory. The input directives and `# wasm: skip` have their own
+//! rules (RFC-0006 §4.12 #5).
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use typhoon_diag::{Diagnostics, SourceMap};
 use typhoon_loader::FsProvider;
 
-use super::{Directives, parse_directives};
+use super::directives::valid_wasm_skip_reason;
+use super::{Case, Directives, Kind, parse_directives};
 
 /// Adds a problem for every such layout among the cases in `dir`.
 pub(crate) fn check(dir: &Path, prefix: &str, problems: &mut Vec<String>) {
@@ -77,23 +80,84 @@ fn check_case_dir(dir: &Path, case: &str, problems: &mut Vec<String>) {
     }
 }
 
-/// A single-file case may not import: its root would be the directory every
-/// other case shares.
+/// A single-file case may only import virtual `std` modules: any other import
+/// would use the shared test directory as its root (RFC-0006 §4.12 #5).
 fn check_file_case(path: &Path, prefix: &str, problems: &mut Vec<String>) {
     let source = std::fs::read_to_string(path).unwrap_or_default();
     let mut sources = SourceMap::new();
     let file = sources.add(path.to_string_lossy(), source.as_str());
     let module = typhoon_parser::parse_module(file, &source, &mut Diagnostics::new());
-    if !module.imports.is_empty() {
+    if module
+        .imports
+        .iter()
+        .any(|import| import.path.first().as_str() != "std")
+    {
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         problems.push(format!(
-            "{prefix}/{stem}: a single-file case cannot import, since its root would be the \
-             shared test directory; make it a directory case with a main.ty"
+            "{prefix}/{stem}: a single-file case cannot import non-`std` modules, since its root \
+             would be the shared test directory; make it a directory case with a main.ty"
         ));
     }
+}
+
+/// The rules of RFC-0006 §4.12 #1, #5 and #8 for the directives of `case`.
+pub(crate) fn check_directives(case: &Case, problems: &mut Vec<String>) {
+    let name = &case.name;
+    let directives = &case.directives;
+    for line in &directives.bad_directives {
+        problems.push(format!(
+            "{name}: `{line}` needs one space between the `:` and its value"
+        ));
+    }
+    if case.kind == Kind::Fail && directives.has_io_directives() {
+        problems.push(format!(
+            "{name}: `# arg:`, `# stdin:`, `# stdin-file:` and `# stderr-exact:` only apply \
+             to a running case"
+        ));
+    }
+    if !directives.stderr.is_empty() && !directives.stderr_exact.is_empty() {
+        problems.push(format!(
+            "{name}: `# stderr:` and `# stderr-exact:` cannot be combined"
+        ));
+    }
+    if let Some(reason) = &directives.wasm_skip
+        && !valid_wasm_skip_reason(reason)
+    {
+        problems.push(format!(
+            "{name}: `# wasm: skip {reason}` is reserved for resource limits; its reason must \
+             begin with `memory` or `stack`"
+        ));
+    }
+    match directives.stdin_files.as_slice() {
+        [] => {}
+        [file] => check_stdin_file(case, file, problems),
+        _ => problems.push(format!("{name}: `# stdin-file:` may appear only once")),
+    }
+}
+
+/// `# stdin-file: <file>`: only in a directory case, without `# stdin:`, and
+/// naming an existing file inside the case directory.
+fn check_stdin_file(case: &Case, file: &str, problems: &mut Vec<String>) {
+    let leaves_case = Path::new(file)
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir));
+    let problem = if !case.dir {
+        "`# stdin-file:` needs a directory case".to_string()
+    } else if !case.directives.stdin.is_empty() {
+        "`# stdin-file:` cannot be combined with `# stdin:`".to_string()
+    } else if file.is_empty() {
+        "`# stdin-file:` needs a file name".to_string()
+    } else if leaves_case {
+        format!("`# stdin-file: {file}` must name a file inside the case directory")
+    } else if !case.path.with_file_name(file).is_file() {
+        format!("`# stdin-file: {file}` names no file in the case directory")
+    } else {
+        return;
+    };
+    problems.push(format!("{}: {problem}", case.name));
 }
 
 /// Every `.ty` file below `dir`, recursively.

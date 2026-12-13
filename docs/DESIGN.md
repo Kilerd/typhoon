@@ -164,7 +164,7 @@ fn main() {
 
 ### 3.3 程序结构与入口
 
-- 每个程序必须有 `fn main()`，它是入口；不写返回类型（返回 unit），或写成 `fn main() -> Result<None, E>`（RFC-0004，`E` 须实现 `Repr`），其他返回类型报 `` `main` must return nothing or `Result<None, E>` ``。后一种写法让 `?` 一直传播到顶层：返回 `Ok(None)` 时退出码为 0，与不写返回类型时相同；返回 `Err(e)` 时先刷新 stdout，再向 stderr 写 `error: <repr(e)>` 并以退出码 1 退出，与 panic（`panic: <msg>`、退出码 101）区分开，两个后端一致。返回 unit 的 `main` 里不能用 `?`。
+- 每个程序必须有 `fn main()`，它是入口；不带参数（命令行参数经 `std.env.args()` 获取，RFC-0006）；不写返回类型（返回 unit），或写成 `fn main() -> Result<None, E>`（RFC-0004，`E` 须实现 `Repr`），其他返回类型报 `` `main` must return nothing or `Result<None, E>` ``。后一种写法让 `?` 一直传播到顶层：返回 `Ok(None)` 时退出码为 0，与不写返回类型时相同；返回 `Err(e)` 时先刷新 stdout，再向 stderr 写 `error: <repr(e)>` 并以退出码 1 退出，与 panic（`panic: <msg>`、退出码 101）区分开，两个后端一致。返回 unit 的 `main` 里不能用 `?`。
 - **顶层只允许声明**：`fn`、`struct`（可带一行 `@derive(...)`）、`impl`、`trait`、`import`、`const`。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用），也不允许顶层 `let` / `let mut`：没有可变的模块级全局状态。
 - **`import` 在最前，条目默认私有**（RFC-0005）：一个程序由入口文件与它（传递地）导入的模块组成，`import` 必须写在其他声明之前。顶层的 `fn`、`struct`、`trait`、`const` 与固有 `impl` 里的函数默认只在本模块可见，加 `pub` 才能被其他模块使用；`pub struct` 连同它的全部字段与关键字构造器一起公开，`impl` 块与 trait 方法没有自己的可见性。模块的规则见 3.10。
 - **入口是入口模块的 `main`**：只在入口文件里找 `fn main()`，缺失时的诊断指向入口文件，导入的 `main` 不算。其他模块里的 `main` 是普通函数，可见性照常，也不受上面的签名规则约束，所以任何一个模块都可以直接当作入口文件编译运行，运行的是它自己的 `main`。
@@ -605,6 +605,7 @@ fn main() {
 | `set<T>` | 哈希集合 | 引用类型，同一张表，value 为零字节 |
 | `tuple<A, B, ...>` | 定长异构元组 | **值类型**，按字段展开 |
 | `Result<T, E>` | `{ i8, T, E }` | **值类型**（RFC-0004）：标签 0 为 `Ok`、1 为 `Err`，两个载荷不重叠，`None` 载荷不占位，非活跃一侧填零；wasm 上展开为标签加两侧载荷 |
+| `std.io.IoError` | 不透明引用 | 指向运行时记录 `{ kind, message }` 的 GC 指针（RFC-0006）；无字段、无构造器、只实现 `Repr` 并提供 `message() -> str`；`IoError \| None` 走空指针 niche |
 | `None` | unit | 唯一值 `None`，零大小 |
 
 ### 4.2 值语义与引用语义
@@ -612,7 +613,7 @@ fn main() {
 | 分类 | 类型 | 赋值/传参行为 |
 |---|---|---|
 | 值 | `int` `float` `bool`、定宽数值、`tuple`、`Result<T, E>` | 复制 |
-| 不可变引用 | `str` | 共享指针，内容不可变，语义上等价于值 |
+| 不可变引用 | `str`、`std.io.IoError` | 共享指针，内容不可变，语义上等价于值 |
 | 可变引用 | `struct` 实例、`list` `dict` `set` | 共享指针，一处修改处处可见 |
 
 这条划分和 Python 直觉一致（改 list 会影响调用方，改 int 不会），但**原因不同**：Python 是「一切皆对象 + 不可变性」，typhoon 是「小的定长数据按值，堆上容器按引用」。
@@ -656,6 +657,12 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 
 容器方法（MVP）：`list` 有 `append` / `pop` / `insert` / `clear`；`str` 有 `upper` / `lower` / `split(sep)` / `join(parts)` / `strip`（`str` 不可变，方法一律返回新串）；`dict` 有 `keys` / `values` / `items` / `get` / `pop`；`set` 有 `add` / `remove` / `discard`。`Result<T, E>` 有 `is_ok` / `is_err` / `unwrap` / `expect(msg)` / `unwrap_or(default)` / `unwrap_err`（RFC-0004，只接受位置实参）。
 
+第一批标准库虚拟模块（RFC-0006，调用只接受位置实参）：
+
+- `std.env`：`args() -> list<str>`（不含程序名；每次返回新列表；非法 UTF-8 字节按 U+FFFD 替换）。
+- `std.io`：`read_stdin() -> Result<str, IoError>`、`read_line() -> Result<str | None, IoError>`（共用一个 64 KiB 缓冲，每次向宿主 refill 前若 stdout 有待写内容则先刷新；`read_line` 去掉 `\n` 与其前至多一个 `\r`；非法 UTF-8 报 `Err` 并消费对应字节；读失败报 `other error` 并视为输入结束，但非阻塞模式的标准输入暂无数据（`EAGAIN`）不算失败，原生用 `poll`、Node 重试 `fs.readSync`，等到有输入）、不透明错误类型 `IoError`（`message() -> str`，固定英文原因表，实现 `Repr`，渲染为 `IoError("<message>")`）。
+- `std.fs`：`read_text(path: str) -> Result<str, IoError>`（整文件读入暂存缓冲并严格校验 UTF-8；保留换行与 BOM；含 NUL 的路径直接报 `not found`）。
+
 `print` 的输出格式（golden test 依赖它，必须稳定）：
 
 | 类型 | 输出 |
@@ -667,6 +674,7 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | `None` | `None` |
 | 容器 | 类 Python 的 repr：`[1, 2]`、`{"a": 1}`、`{1, 2}`（空 set 为 `set()`）、`(1, "a")`，`str` 元素带引号；dict / set 按插入顺序输出 |
 | `Result` | `Ok(<载荷>)` / `Err(<载荷>)`，载荷按容器内的形式输出（`str` 带引号，`None` 载荷写作 `None`） |
+| `std.io.IoError` | `IoError("<message>")`，顶层与容器内格式一致，`<message>` 按容器内 `str` 转义 |
 | struct 实例 | `__repr__` 的结果（`@derive(Repr)` 生成 dataclass 风格的 `Point(x=1, y=2)`，见 3.11）；没有 `__repr__` 时 `print` 报 `cannot print` |
 
 `print` 接受多个实参时以单个空格分隔，末尾换行。
@@ -705,15 +713,15 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | `lexer` | 手写词法器；每物理行至多产出一个 `NEWLINE`，每个 token 带 span |
 | `parser` | 手写递归下降 + Pratt 表达式解析；通过 `expr_delim_depth` 区分表达式与块换行；带错误恢复（按 `{}` 深度同步到行尾/顶层项）；泛型 `<>` 的推测解析与 `>>` 拆分 |
 | `ast` | 纯数据结构，无逻辑；节点带 span |
-| `loader` | 模块发现（RFC-0005）：经 `SourceProvider`（读文件、列目录；driver 用文件系统，测试用内存）从入口文件解析 `import` 路径、检查导入环与路径冲突，把每个模块读一次、解析一次，按依赖顺序交给 sema |
-| `sema` | 名字解析、类型推断与检查、定值分析、单态化；类型经 interning 表示为 `TypeId`。`check_program` 把全部模块当作一个程序检查，`check_module` 检查单个文件 |
+| `loader` | 模块发现（RFC-0005）：经 `SourceProvider`（读文件、列目录；driver 用文件系统，测试用内存）从入口文件解析 `import` 路径、检查导入环与路径冲突，把每个模块读一次、解析一次，按依赖顺序交给 sema；首段为 `std` 的路径直接标为 `ImportKind::Std` 而不读文件（RFC-0006） |
+| `sema` | 名字解析、类型推断与检查、定值分析、单态化；内置虚拟标准库表（`stdlib.rs`，RFC-0006）；类型经 interning 表示为 `TypeId`。`check_program` 把全部模块当作一个程序检查，`check_module` 检查单个文件（同样解析 `std.*`） |
 | `ir` | 带类型的中间表示（CFG + 简单 SSA），后端无关；逃逸分析等优化在此层。**推迟到 M3**（排在逃逸分析之前）：M0–M2 没有独立的 IR crate，`codegen` 直接下降 `sema` 输出的 typed HIR |
 | `codegen` | IR → LLVM IR（M0–M2 是 typed HIR → LLVM IR）；`emit_program` 接受检查过的 `hir::Program`，源码入口是它的单文件包装 |
 | `codegen-wasm` | typed HIR → WebAssembly 二进制（`wasm-encoder` 直出），与 `codegen` 语义对齐；用于浏览器执行与 `typhoon build --target wasm`；同样有 HIR 入口 `emit_program` |
-| `runtime` | Rust `staticlib`，`extern "C"` 导出 `ty_alloc`、str/list/dict 操作、`ty_print_*`、`ty_panic` |
+| `runtime` | Rust `staticlib`，`extern "C"` 导出 `ty_alloc`、str/list/dict 操作、`ty_print_*`、`ty_panic` 以及标准库 I/O 入口（`io.rs`，RFC-0006） |
 | `driver` | 串起整条管线：`compile_path` 从入口文件路径经 loader 编译整个程序，`compile_source` 编译内存里的单个文件；调用 `clang` 链接或打包 wasm |
 | `cli` | `typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>`、`typhoon check <file>`，`<file>` 是入口文件 |
-| `playground` | 浏览器里的单文件编译（不用 loader），遇到 `import` 时报错并提示改用命令行编译器 |
+| `playground` | 浏览器里的单文件编译（不用 loader），放行虚拟 `std.*` 导入，遇到其他 `import` 时报错并提示改用命令行编译器（RFC-0006） |
 
 **手写 lexer/parser 而不是用 parser generator**：无分号换行终止、表达式 `{}` 与块 `{}` 的上下文区分、泛型 `<>` 推测与 `>>` 拆分、以及精准的错误恢复与诊断只有手写才能完全掌控。这也意味着放弃早期基于 nom 的解析实现。
 
@@ -748,13 +756,13 @@ clang -O2 out.ll libtyphoon_runtime.a -lgc -o out
 
 浏览器执行与 `typhoon build --target wasm` 走一条独立于 LLVM 的下降路径，由 `codegen-wasm` 承担。以下五条已定稿：
 
-1. **runtime 单一实现**：`crates/runtime` 只有一份源码，既编译为原生 `staticlib`，也用 `cargo rustc --crate-type cdylib --target wasm32-unknown-unknown` 编译成一个 wasm 模块，导出同一套 `ty_*` C ABI 与线性内存 `memory`。wasm 下只有三处不同：分配走 Rust 全局分配器且永不回收（v1 无 GC）；stdout / stderr 经宿主导入函数 `host_write(fd, ptr, len)` 输出；`ty_rt_exit` / `ty_panic` 调用宿主导入的 `host_exit(code)` 后以 `unreachable` 陷入。原生行为不变。
-2. **双模块共享内存**：用户程序是独立的第二个 wasm 模块，`import` runtime 实例的 `env.memory` 与用到的每个 `env.ty_*`。加载器先实例化 runtime（提供 `host_write` / `host_exit`），再用它的导出实例化用户模块，然后调用用户模块导出的 `_start`。加载器 JS 只有一份（`crates/driver/assets/loader.js`），CLI 内嵌它，playground 也用它。
+1. **runtime 单一实现**：`crates/runtime` 只有一份源码，既编译为原生 `staticlib`，也用 `cargo rustc --crate-type cdylib --target wasm32-unknown-unknown` 编译成一个 wasm 模块，导出同一套 `ty_*` C ABI 与线性内存 `memory`。wasm 下只有四处不同：分配走 Rust 全局分配器且永不回收（v1 无 GC）；stdout / stderr 经宿主导入函数 `host_write(fd, ptr, len)` 输出；`ty_rt_exit` / `ty_panic` 调用宿主导入的 `host_exit(code)` 后以 `unreachable` 陷入；标准库的输入（RFC-0006 §4.9）经另外 6 个宿主导入函数读取：`host_read(fd, ptr, len)`、`host_open(ptr, len)`、`host_close(fd)`、`host_args_count()`、`host_arg_len(i)`、`host_arg_copy(i, ptr)`。runtime 模块总是导入全部 8 个宿主函数，每个宿主都要提供。原生行为不变。
+2. **双模块共享内存**：用户程序是独立的第二个 wasm 模块，`import` runtime 实例的 `env.memory` 与用到的每个 `env.ty_*`。加载器先实例化 runtime（提供上述 8 个宿主函数），再用它的导出实例化用户模块，然后调用用户模块导出的 `_start`。加载器 JS 只有一份（`crates/driver/assets/loader.js`），`runTyphoon(options)` 接受 `stdout`、`stderr`、`args`、`stdin`（字节/字符串/流式读回调）和 `readFile`（缺省时 `host_open` 返回 `not supported on this host`），CLI 内嵌它（Node 下以 `fs.writeSync` / `fs.readSync(0)` / `fs.readFileSync` / `process.argv.slice(2)` 接入），playground 也用它。
 3. **`wasm-encoder` 直出**：不经过 LLVM、也不经过文本 WAT，`codegen-wasm` 把 typed HIR 直接下降成二进制模块——HIR 的结构化控制流与 wasm 的 `block` / `loop` / `if` / `br` 一一对应。指针是 i32，因此布局是 target-aware 的：指针 4 字节，`str` / `list` 的头部字段顺序与原生一致，只有指针宽度不同；`int` = i64、`float` = f64、`bool` 在局部变量里是 i32、在内存里是 i8。
 4. **字符串字面量用被动数据段**：用户字符串字面量放进 passive data segment，`_start` 里先 `ty_alloc_atomic` 分配、写入 `{byte_len, char_len}` 头部，再用 `memory.init` 拷贝字节，指针存进 wasm global。这样字面量与运行时分配共用同一个堆，不需要为静态数据预留地址空间。
-5. **差分测试**：`tests/run/*.ty` 与 `examples/*.ty` 的每个用例，以及多文件的目录用例（7.1），都在 wasmtime 下再跑一遍 wasm 后端，stdout 与 `# expect:` 逐字节比对，`# exit:` / `# stderr:` 同样生效，测试名为 `wasm/run/<name>`（目录用例是 `wasm/run/<dir>`）。需要 GC 才能跑的用例用 `# wasm: skip <reason>` 显式跳过（v1 wasm 后端不回收内存）。此外每个产出的模块都用 `wasmparser` 校验，并对约 10 个小程序做 `wasmprinter` 的 WAT 快照。
+5. **差分测试**：`tests/run/*.ty` 与 `examples/*.ty` 的每个用例，以及多文件的目录用例（7.1），都在 wasmtime 下用相同的参数、stdin 与工作目录再跑一遍 wasm 后端，stdout 与 `# expect:` 逐字节比对，`# exit:` / `# stderr:` / `# stderr-exact:` 同样生效，测试名为 `wasm/run/<name>`（目录用例是 `wasm/run/<dir>`）。`# wasm: skip <reason>` 仅保留给触及内存或栈资源边界的用例，`<reason>` 必须以 `memory` 或 `stack` 开头（RFC-0006 §4.11、§4.12 #8）。此外每个产出的模块都用 `wasmparser` 校验，并对小程序做 `wasmprinter` 的 WAT 快照。
 
-wasm 输出的性能不是 v1 的目标——第 2 节的基准比值一律只针对原生后端——正确性对齐才是：同一个程序在 wasmtime 与原生下必须给出逐字节相同的输出。
+wasm 输出的性能不是 v1 的目标——第 2 节的基准比值一律只针对原生后端——正确性对齐才是：两个后端都能编译的程序，在相同输入且未触及内存/栈资源限制时，stdout、stderr 与退出码必须逐字节一致（允许的差异仅有宿主缺少能力时返回的确定性 `Err` 与 flush 时机，RFC-0006 §4.11）。
 
 ### 6.3 编译管线
 
@@ -787,9 +795,9 @@ typed AST
 
 ### 7.1 Golden tests
 
-- 成功用例放 `tests/run/*.ty`，在文件内用 `# expect: <line>` 注释声明期望的 stdout，**逐行比对**（顺序、数量都要一致）。
+- 成功用例放 `tests/run/*.ty`，在文件内用 `# expect: <line>` 注释声明期望的 stdout，**逐行比对**（顺序、数量都要一致）。还支持 `# arg: <value>`（命令行参数）、`# stdin: <line>`（追加 `<line>\n` 到标准输入）、`# stdin-file: <name>`（仅目录用例，原样读入夹具文件字节）、`# stderr-exact: <line>`（整段 stderr 逐字节比对，与 `# stderr:` 互斥）；这四条指令的载荷保留原始空白不做 trim（RFC-0006 §4.12）。目录用例以自身目录为工作目录，单文件用例以全新空目录为工作目录。
 - 失败用例放 `tests/fail/*.ty`，用 `# error: <substring>` 声明期望的诊断信息子串（子串匹配，避免绑定完整措辞）。
-- 多文件用例是 `tests/run`、`tests/fail` 或 `examples` 下含 `main.ty` 的子目录，用例名取子目录名（`run/<dir>`、`wasm/run/<dir>`）；目录里的其他 `.ty` 文件是它的模块，指令只能写在 `main.ty` 里，`# error:` 匹配任何一个模块的诊断。测试驱动的清单检查拒绝一切会让用例静默不跑的布局：没有 `main.ty` 的子目录、与 `foo/` 用例并存的 `foo.ty`、写在 `main.ty` 之外的指令、`main.ty` 导入不到的 `.ty` 文件，以及顶层单文件用例里的 `import`（它的根会是所有用例共用的目录）。
+- 多文件用例是 `tests/run`、`tests/fail` 或 `examples` 下含 `main.ty` 的子目录，用例名取子目录名（`run/<dir>`、`wasm/run/<dir>`）；目录里的其他 `.ty` 文件是它的模块，非 `.ty` 文件可作夹具，指令只能写在 `main.ty` 里，`# error:` 匹配任何一个模块的诊断。测试驱动的清单检查拒绝一切会让用例静默不跑的布局：没有 `main.ty` 的子目录、与 `foo/` 用例并存的 `foo.ty`、写在 `main.ty` 之外的指令、`main.ty` 导入不到的 `.ty` 文件、单文件用例里对非 `std` 模块的 `import`，以及不合规的指令写法（如 `# wasm: skip` 原因不以 `memory`/`stack` 开头）。
 - 测试驱动统一编译并运行每个文件，比对实际输出。`examples/` 下的示例同样带 `# expect:` 注释，纳入同一套驱动，保证文档里的例子永远是可运行且正确的。
 
 ```typhoon
@@ -818,7 +826,7 @@ fn main() {
 | M2 数据 | `struct` / `impl`（RFC-0001 前为 `class`）、`str`、`list<T>`、`tuple`、`for-in`、Boehm 接入 | binary-trees ≤ 2.0x、fannkuch ≤ 1.0x |
 | W1 wasm 后端 | HIR → wasm、共享 runtime、CLI `--target wasm`、playground 在线执行 | 全部 golden 用例在 wasmtime 下与原生输出一致 |
 | M3 泛型与推断 | 泛型单态化、`dict`/`set`、推导式、`T \| None`、比较链、名义 trait 与运算符重载 | k-nucleotide ≤ 1.5x |
-| M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已提前实现）、模块与 `import`（RFC-0005，已提前实现）、C FFI、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
+| M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已实现）、模块与 `import`（RFC-0005，已实现）、第一批标准库 `std.env`/`std.io`/`std.fs`（RFC-0006，已实现）、C FFI、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
 | H1 运行时服务 | `bytes` 与可增长缓冲区、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件元数据）、复合赋值 `+=`（均需 RFC） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
 | H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载、原生 TCP 与 `poll` 事件循环（`std.net`）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.http`、`std.json`）（需 RFC） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
 | H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志）、distroless 镜像与 CI 构建、压测与浸泡测试 | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |

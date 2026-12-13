@@ -1,0 +1,17 @@
+# `IoError` does not implement `Eq` (RFC-0006 4.5 #3).
+# milestone: M3
+# error: cannot be compared
+# errors: 2
+
+import std.fs
+import std.io
+
+fn check(a: io.IoError, b: io.IoError) -> bool {
+    return a == b
+}
+
+fn main() {
+    let r1 = fs.read_text("a.txt")
+    let r2 = fs.read_text("b.txt")
+    print(r1 == r2)
+}

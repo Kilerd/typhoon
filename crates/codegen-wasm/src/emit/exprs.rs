@@ -453,6 +453,7 @@ impl<'p> Emitter<'p> {
             | hir::ExprKind::ResultUnwrap { .. }
             | hir::ExprKind::ResultUnwrapOr { .. }
             | hir::ExprKind::ParseNumber { .. } => self.result_expr(func, expr),
+            hir::ExprKind::StdCall { func: std_fn, args } => self.std_call(func, *std_fn, args),
         }
     }
 

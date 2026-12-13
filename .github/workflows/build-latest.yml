@@ -7,6 +7,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # The Node.js smoke test (RFC-0006 §4.12 #6) fails instead of skipping when
+  # `node` is missing; both runner images ship Node.js.
+  TYPHOON_REQUIRE_NODE: "1"
 
 jobs:
   check:

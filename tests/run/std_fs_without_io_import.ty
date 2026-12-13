@@ -1,0 +1,12 @@
+# `std.fs.read_text` works without importing `std.io` (RFC-0006 3.3, 4.7 #3).
+# milestone: M3
+# expect: read absent.txt: not found
+
+import std.fs
+
+fn main() {
+    let r = fs.read_text("absent.txt")
+    if r is Err {
+        print(r.message())
+    }
+}

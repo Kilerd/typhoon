@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::types::{StructId, TypeId};
 
+pub use crate::stdlib::StdFn;
 pub use typhoon_ast::Variant;
 
 /// Index of a function in [`Program::functions`].
@@ -902,6 +903,14 @@ pub enum ExprKind {
         kind: NumberKind,
         /// The text, a `str`.
         text: Box<Expr>,
+    },
+    /// A call to a built-in standard library function or opaque-type method
+    /// (RFC-0006 §4.7 #5).
+    StdCall {
+        /// Which standard function is called.
+        func: StdFn,
+        /// Positional arguments, in signature order (receiver first for a method).
+        args: Vec<Expr>,
     },
 }
 

@@ -1467,6 +1467,7 @@ impl Checker<'_> {
             Type::Dict(..) => self.check_dict_method(recv, name, args, span),
             Type::Set(_) => self.check_set_method(recv, name, args, span),
             Type::Result(..) => self.check_result_method(recv, name, args, span),
+            Type::Opaque(kind) => self.check_opaque_method(recv, kind, name, args, span),
             Type::Optional(_) => {
                 for arg in args {
                     self.check_expr(&arg.value);
@@ -1664,6 +1665,9 @@ impl Checker<'_> {
         }
         if let Some(func) = self.fn_index.get(&self.key_of(name)).copied() {
             return self.check_user_call(func, callee.span, args, span, None);
+        }
+        if let Some(item) = crate::stdlib::lookup_key(&self.key_of(name)) {
+            return self.check_std_item_call(item, callee.span, args, span);
         }
         if is_builtin(name.as_str()) {
             return self.check_builtin_call(name, args, span);

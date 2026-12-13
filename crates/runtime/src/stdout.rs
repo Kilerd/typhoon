@@ -3,9 +3,11 @@
 //!
 //! Natively the sink is a 64 KiB [`BufWriter`] over the process's stdout; on
 //! wasm it is [`HostOut`], drained through the host's `host_write`. It is
-//! flushed when it fills, at exit, and before a `panic:` or `error:` message.
+//! flushed when it fills, at exit, before a `panic:` or `error:` message, and
+//! before every refill of standard input (RFC-0006 §4.3 #7).
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -80,6 +82,17 @@ pub struct Output {
     captures: Vec<Option<Vec<u8>>>,
 }
 
+impl Output {
+    /// Whether the sink holds bytes that have not reached the host yet.
+    fn has_pending(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let pending = self.sink.buffer();
+        #[cfg(target_arch = "wasm32")]
+        let pending = &self.sink.buf;
+        !pending.is_empty()
+    }
+}
+
 impl Write for Output {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         match self.captures.last_mut() {
@@ -87,16 +100,27 @@ impl Write for Output {
                 buf.extend_from_slice(data);
                 Ok(data.len())
             }
-            Some(None) | None => self.sink.write(data),
+            Some(None) | None => {
+                let written = self.sink.write(data);
+                PENDING.store(self.has_pending(), Ordering::Relaxed);
+                written
+            }
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.sink.flush()
+        let flushed = self.sink.flush();
+        PENDING.store(self.has_pending(), Ordering::Relaxed);
+        flushed
     }
 }
 
 static OUT: OnceLock<Mutex<Output>> = OnceLock::new();
+
+/// Whether the sink of [`OUT`] holds unflushed bytes, so that
+/// [`ty_rt_flush_stdout`] can return without taking the lock when it does
+/// not. Only written while the lock is held.
+static PENDING: AtomicBool = AtomicBool::new(false);
 
 /// A fresh buffered stdout.
 #[cfg(not(target_arch = "wasm32"))]
@@ -125,6 +149,19 @@ pub(crate) fn out() -> MutexGuard<'static, Output> {
 /// Flushes the buffered stdout, ignoring errors (nothing sensible to do).
 pub(crate) fn flush_out() {
     let _ = out().flush();
+}
+
+/// Flushes the buffered stdout if it holds any bytes: one load and a branch
+/// when it does not, and no lock or system call (RFC-0006 §4.3 #7).
+///
+/// The standard library calls it before every refill of standard input; it is
+/// exported so that generated code can flush at other points too (`RFC-0007`
+/// §4.8 #3, before each C call).
+#[unsafe(no_mangle)]
+pub extern "C" fn ty_rt_flush_stdout() {
+    if PENDING.load(Ordering::Relaxed) {
+        flush_out();
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

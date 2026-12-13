@@ -220,6 +220,51 @@ select {
   outline: none !important;
 }
 
+.io-inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-raised);
+}
+
+.io-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.io-row-stdin {
+  align-items: flex-start;
+}
+
+.io-row label {
+  flex: 0 0 42px;
+  color: var(--fg-dim);
+  font-size: 12px;
+  padding-top: 2px;
+}
+
+.io-row input,
+.io-row textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--bg-input);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.io-row textarea {
+  resize: vertical;
+  min-height: 54px;
+}
+
 .example-description {
   margin: 0;
   padding: 5px 10px;

@@ -1,0 +1,24 @@
+# `std.env.args()` preserves spaces, empty arguments, leading/trailing spaces,
+# and non-ASCII UTF-8 text (RFC-0006 4.2, 4.12 #1).
+# milestone: M3
+# arg: alice
+# arg: bob smith
+# arg:
+# arg:  padded 
+# arg: 台风 café
+# expect: 5 ["alice", "bob smith", "", " padded ", "台风 café"]
+# expect: 0: alice (5)
+# expect: 1: bob smith (9)
+# expect: 2:  (0)
+# expect: 3:  padded  (8)
+# expect: 4: 台风 café (7)
+
+import std.env
+
+fn main() {
+    let args = env.args()
+    print(len(args), args)
+    for i in range(len(args)) {
+        print(f"{i}: {args[i]} ({len(args[i])})")
+    }
+}

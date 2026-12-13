@@ -1,0 +1,37 @@
+# Item imports, module aliases, local shadowing of imported std items, and using
+# `IoError` values without importing `std.io` (RFC-0006 4.1 #3, 3.3).
+# milestone: M3
+# arg: one
+# stdin: hello
+# expect: ["one"]
+# expect: 42
+# expect: hello
+# expect: read nope.txt: not found
+
+import std.env.args
+import std.fs.read_text as read
+import std.io as sio
+import std.io.IoError
+
+fn shadow_test() -> int {
+    let args = 42
+    return args
+}
+
+fn check_missing() -> Result<str, IoError> {
+    return read("nope.txt")
+}
+
+fn main() -> Result<None, IoError> {
+    print(args())
+    print(shadow_test())
+    let line = sio.read_line()?
+    if line is not None {
+        print(line)
+    }
+    let r = check_missing()
+    if r is Err {
+        print(r.message())
+    }
+    return Ok(None)
+}

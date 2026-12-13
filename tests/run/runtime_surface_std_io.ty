@@ -1,0 +1,29 @@
+# Companion to `runtime_surface.ty`: calls every RFC-0006 standard library
+# runtime entry point (`ty_env_args`, `ty_io_read_line`, `ty_io_read_stdin`,
+# `ty_fs_read_text`, `ty_io_error_message`, `ty_print_io_error`).
+# milestone: M3
+# arg: hi
+# stdin: one
+# stdin: two
+# expect: ["hi"]
+# expect: one
+# expect: "two\n"
+# expect: read absent.txt: not found IoError("read absent.txt: not found")
+
+import std.env
+import std.fs
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    print(env.args())
+    let line = io.read_line()?
+    if line is not None {
+        print(line)
+    }
+    print(repr(io.read_stdin()?))
+    let r = fs.read_text("absent.txt")
+    if r is Err {
+        print(r.message(), r)
+    }
+    return Ok(None)
+}

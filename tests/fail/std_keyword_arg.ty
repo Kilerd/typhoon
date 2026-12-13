@@ -1,0 +1,10 @@
+# Standard library functions take positional arguments only (RFC-0006 4.1 #2, 4.7 #6).
+# milestone: M3
+# error: does not take keyword arguments
+# errors: 1
+
+import std.fs
+
+fn main() {
+    let _ = fs.read_text(path="a.txt")
+}

@@ -1,0 +1,9 @@
+# Importing an item from the wrong standard module suggests the right module (RFC-0006 4.1 #4).
+# milestone: M3
+# error: module `std.io` has no item `read_text`
+# error: std.fs.read_text
+# errors: 1
+
+import std.io.read_text
+
+fn main() {}

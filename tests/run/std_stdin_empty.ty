@@ -1,0 +1,17 @@
+# Standard input with no directives reads as empty on both `read_line` and
+# `read_stdin` (RFC-0006 4.3 #4).
+# milestone: M3
+# expect: None
+# expect: None
+# expect: ""
+# expect: ""
+
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    print(io.read_line()?)
+    print(io.read_line()?)
+    print(repr(io.read_stdin()?))
+    print(repr(io.read_stdin()?))
+    return Ok(None)
+}

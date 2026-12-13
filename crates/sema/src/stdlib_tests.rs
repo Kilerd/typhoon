@@ -1,0 +1,74 @@
+//! Invariant tests for the built-in virtual standard library table.
+
+use std::collections::HashSet;
+
+use super::{
+    STD_ITEMS, STD_MODULES, StdFn, StdItemKind, Targets, find_item_elsewhere, has_module,
+    lookup_fn, lookup_item, lookup_key, lookup_type,
+};
+use crate::types::OpaqueKind;
+
+#[test]
+fn std_modules_are_sorted_and_unique() {
+    let mut sorted = STD_MODULES.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(STD_MODULES, sorted.as_slice());
+}
+
+#[test]
+fn std_items_belong_to_known_modules_without_duplicates() {
+    let mut seen = HashSet::new();
+    for item in STD_ITEMS {
+        assert!(
+            has_module(item.module),
+            "item `{}.{}` refers to unknown module `{}`",
+            item.module,
+            item.name,
+            item.module
+        );
+        assert!(
+            seen.insert((item.module, item.name)),
+            "duplicate std item `{}.{}`",
+            item.module,
+            item.name
+        );
+        assert_eq!(item.targets, Targets::Both);
+    }
+}
+
+/// RFC-0006 §4.1 #3 / RFC-0005 §4.2 #5: no standard module may declare an item
+/// with the same name as one of its submodules, so module-first resolution
+/// always gives every `std` path a single meaning.
+#[test]
+fn no_std_item_collides_with_a_submodule() {
+    let modules: HashSet<&str> = STD_MODULES.iter().copied().collect();
+    for item in STD_ITEMS {
+        let full = format!("{}.{}", item.module, item.name);
+        assert!(
+            !modules.contains(full.as_str()),
+            "std item `{full}` collides with a standard module of the same path"
+        );
+    }
+}
+
+#[test]
+fn lookups_and_suggestions_match_table() {
+    assert_eq!(lookup_fn("std.env.args"), Some(StdFn::EnvArgs));
+    assert_eq!(lookup_fn("std.io.read_stdin"), Some(StdFn::IoReadStdin));
+    assert_eq!(lookup_fn("std.io.read_line"), Some(StdFn::IoReadLine));
+    assert_eq!(lookup_fn("std.fs.read_text"), Some(StdFn::FsReadText));
+    assert_eq!(lookup_fn("std.io.IoError"), None);
+
+    assert_eq!(lookup_type("std.io.IoError"), Some(OpaqueKind::IoError));
+    assert_eq!(lookup_type("std.io.read_line"), None);
+
+    assert_eq!(
+        lookup_item("std.io", "IoError").map(|i| i.kind),
+        Some(StdItemKind::Type(OpaqueKind::IoError))
+    );
+    assert!(lookup_key("std.io.read_text").is_none());
+    let suggestion = find_item_elsewhere("read_text", "std.io").expect("suggestion");
+    assert_eq!(suggestion.module, "std.fs");
+    assert_eq!(suggestion.name, "read_text");
+}

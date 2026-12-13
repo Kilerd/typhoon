@@ -22,29 +22,29 @@
 //! | `# milestone: M0` | the milestone this file starts being enforced at |
 //! | `# exit: <code>` | the expected exit status, `0` when absent |
 //! | `# stderr: <substring>` | a substring the program's stderr must contain |
-//! | `# wasm: skip <reason>` | do not run this file on the wasm backend |
+//! | `# stderr-exact: <line>` | one expected line of stderr, byte for byte, in order |
+//! | `# arg: <value>` | one command-line argument, payload kept verbatim |
+//! | `# stdin: <line>` | appends `<line>\n` to standard input, payload kept verbatim |
+//! | `# stdin-file: <name>` | raw bytes of `<name>` in a directory case as standard input |
+//! | `# wasm: skip <reason>` | exempt a resource-limit case (`memory...` or `stack...`) |
 //!
 //! `tests/run/` and `examples/` files must compile, run with the expected exit
 //! code (`0` unless `# exit:` says otherwise) and produce exactly the
-//! `# expect:` lines. `# exit:` and `# stderr:` are what makes a runtime panic
-//! testable: a panicking program exits 101 and prints `panic: ...` on stderr.
-//! `tests/fail/` files must fail to compile with diagnostics containing every
-//! `# error:` substring.
+//! `# expect:` lines. `# exit:`, `# stderr:` and `# stderr-exact:` test runtime
+//! panics and `Err` returns from `main`. `tests/fail/` files must fail to
+//! compile with diagnostics containing every `# error:` substring.
 //!
 //! # Two backends
 //!
 //! Every `tests/run/` and `examples/` case runs **twice**: once as a native
 //! binary (`run/<name>`) and once as a wasm module under `wasmtime`
-//! (`wasm/run/<name>`), against the same `# expect:` lines, the same `# exit:`
-//! and the same `# stderr:` substrings. That is the point of having a second
-//! backend in the same repository: any place where the two disagree is a bug in
-//! one of them, and the suite says which file it is (DESIGN §6.2.1).
+//! (`wasm/run/<name>`), with the same arguments, standard input, and working
+//! directory, against the same expectations (RFC-0006 §4.11–§4.12).
 //!
-//! `# wasm: skip <reason>` opts a file out of the wasm pass. The only honest
-//! reason today is that v1 of the wasm backend has no collector, so a program
-//! written to stress the GC runs out of memory instead. `tests/fail/` needs no
-//! wasm pass at all: both backends share the whole frontend, so a program that
-//! fails to compile fails identically.
+//! `# wasm: skip <reason>` opts a case out of the wasm pass strictly for the
+//! resource boundary of RFC-0006 §4.11: `<reason>` must begin with `memory` or
+//! `stack`. `tests/fail/` needs no wasm pass at all: both backends share the
+//! whole frontend.
 //!
 //! # Milestones
 //!
@@ -54,6 +54,8 @@
 //! file.
 
 mod common;
+#[path = "golden/directives.rs"]
+mod directives;
 #[path = "golden/layout.rs"]
 mod layout;
 #[path = "golden/milestone_tests.rs"]
@@ -63,13 +65,15 @@ mod milestones;
 
 use std::path::{Path, PathBuf};
 
+use directives::{Directives, directive_parser_check, parse_directives};
+
 use libtest_mimic::{Arguments, Failed, Trial};
 use typhoon_driver::{
     BuildOptions, DriverError, compile_path, compile_path_to_ir, compile_path_to_wasm,
     compile_source, compile_to_ir, run_binary,
 };
 
-use common::wasm::{compile_and_run, is_available as wasm_is_available, run_wasm};
+use common::wasm::{WasmInput, is_available as wasm_is_available, run_wasm_with_io};
 use common::{Scratch, repo_root, unified_diff};
 
 /// The milestone whose test cases are currently enforced (DESIGN section 8).
@@ -99,39 +103,34 @@ struct Case {
     dir: bool,
 }
 
-/// Everything a `.ty` file declares about itself.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct Directives {
-    /// The milestone rank this case starts being enforced at, `None` when the
-    /// file forgot to declare one.
-    milestone: Option<usize>,
-    /// The expected lines of stdout, in order.
-    expect: Vec<String>,
-    /// Substrings every rendered diagnostic set must contain.
-    errors: Vec<String>,
-    /// How many errors the file must report, when it pins the number — so
-    /// that a cascade of follow-up errors cannot creep back in.
-    error_count: Option<usize>,
-    /// The expected exit status; `None` means `0`.
-    exit: Option<i32>,
-    /// Substrings the program's stderr must contain.
-    stderr: Vec<String>,
-    /// Why this file cannot run on the wasm backend, when it cannot.
-    wasm_skip: Option<String>,
-    /// A malformed `# wasm:` line, reported by the manifest meta-test.
-    wasm_bad: Option<String>,
-}
-
-impl Directives {
-    /// The milestone rank the case is enforced at; a file without the directive
-    /// is treated as M0 and flagged by the manifest meta-test.
-    fn milestone(&self) -> usize {
-        self.milestone.unwrap_or(0)
+impl Case {
+    /// Where the program runs (RFC-0006 §4.12 #2): a directory case in its
+    /// own directory, whose other files are its fixtures, and a single-file
+    /// case in an empty directory under `scratch`.
+    fn working_dir(&self, scratch: &Scratch) -> std::io::Result<PathBuf> {
+        match self.path.parent() {
+            Some(dir) if self.dir => Ok(dir.to_path_buf()),
+            _ => {
+                let empty = scratch.join("cwd");
+                std::fs::create_dir_all(&empty)?;
+                Ok(empty)
+            }
+        }
     }
 
-    /// The exit status the program must have.
-    fn exit(&self) -> i32 {
-        self.exit.unwrap_or(0)
+    /// The program's standard input: the `# stdin-file:` fixture, or the
+    /// `# stdin:` lines, each followed by `\n`.
+    fn stdin(&self) -> Result<Vec<u8>, Failed> {
+        if let Some(file) = self.directives.stdin_files.first() {
+            return std::fs::read(self.path.with_file_name(file)).map_err(|err| {
+                Failed::from(format!(
+                    "{}: cannot read `# stdin-file: {file}`: {err}",
+                    self.name
+                ))
+            });
+        }
+        let lines = self.directives.stdin.iter();
+        Ok(lines.flat_map(|line| line.bytes().chain(*b"\n")).collect())
     }
 }
 
@@ -148,52 +147,6 @@ fn resolve_milestone(override_var: Option<&str>) -> Result<usize, String> {
 fn current_milestone() -> usize {
     let env_val = std::env::var("TYPHOON_MILESTONE").ok();
     resolve_milestone(env_val.as_deref()).unwrap_or_else(|err| panic!("{err}"))
-}
-
-/// Extracts the value of a whole-line `# <key>: <value>` directive.
-fn directive<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let line = line.trim();
-    let rest = line.strip_prefix('#')?.trim_start();
-    let rest = rest.strip_prefix(key)?;
-    let rest = rest.strip_prefix(':')?;
-    // A single leading space is the separator, everything after it is payload.
-    Some(rest.strip_prefix(' ').unwrap_or(rest))
-}
-
-/// Reads all directives out of a source file.
-fn parse_directives(source: &str) -> Result<Directives, String> {
-    let mut directives = Directives::default();
-    for line in source.lines() {
-        if let Some(v) = directive(line, "milestone") {
-            let rank =
-                milestones::rank(v).map_err(|err| format!("invalid `# milestone: {v}`: {err}"))?;
-            directives.milestone = Some(rank);
-        } else if let Some(v) = directive(line, "expect") {
-            directives.expect.push(v.to_string());
-        } else if let Some(v) = directive(line, "error") {
-            directives.errors.push(v.to_string());
-        } else if let Some(v) = directive(line, "errors") {
-            directives.error_count = Some(v.trim().parse().unwrap_or_else(|_| {
-                panic!("`# errors: {v}` is not a number");
-            }));
-        } else if let Some(v) = directive(line, "exit") {
-            directives.exit = Some(v.trim().parse().unwrap_or_else(|_| {
-                panic!("`# exit: {v}` is not a number");
-            }));
-        } else if let Some(v) = directive(line, "stderr") {
-            directives.stderr.push(v.to_string());
-        } else if let Some(v) = directive(line, "wasm") {
-            // The only form is `skip <reason>`; anything else is a typo that
-            // would silently stop enforcing the wasm pass.
-            match v.trim().strip_prefix("skip") {
-                Some(reason) if !reason.trim().is_empty() => {
-                    directives.wasm_skip = Some(reason.trim().to_string());
-                }
-                _ => directives.wasm_bad = Some(v.trim().to_string()),
-            }
-        }
-    }
-    Ok(directives)
 }
 
 /// Collects every `.ty` file in `dir`, naming the cases `<prefix>/<stem>`,
@@ -248,7 +201,61 @@ fn collect_cases() -> Vec<Case> {
     cases
 }
 
-/// Runs one success case: compile, execute, compare stdout byte for byte.
+/// Checks exit code, stdout, and stderr (both `# stderr:` and `# stderr-exact:`).
+fn check_output(
+    label: &str,
+    directives: &Directives,
+    status: i32,
+    stdout: &str,
+    stderr: &str,
+) -> Result<(), Failed> {
+    let expected_exit = directives.exit();
+    if status != expected_exit {
+        return Err(Failed::from(format!(
+            "{label} exited with {status} (expected {expected_exit})\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        )));
+    }
+
+    let expected: String = directives
+        .expect
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
+    if stdout != expected {
+        return Err(Failed::from(format!(
+            "{label}: stdout does not match the `# expect:` lines\n{}",
+            unified_diff(&expected, stdout)
+        )));
+    }
+
+    if !directives.stderr_exact.is_empty() {
+        let expected_stderr: String = directives
+            .stderr_exact
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect();
+        if stderr != expected_stderr {
+            return Err(Failed::from(format!(
+                "{label}: stderr does not match the `# stderr-exact:` lines\n{}",
+                unified_diff(&expected_stderr, stderr)
+            )));
+        }
+    }
+
+    let missing: Vec<&String> = directives
+        .stderr
+        .iter()
+        .filter(|want| !stderr.contains(want.as_str()))
+        .collect();
+    if !missing.is_empty() {
+        return Err(Failed::from(format!(
+            "{label}: stderr is missing {missing:?}\nstderr:\n{stderr}"
+        )));
+    }
+    Ok(())
+}
+
+/// Runs one success case: compile, execute, compare stdout/stderr byte for byte.
 fn run_case(case: &Case) -> Result<(), Failed> {
     let source = std::fs::read_to_string(&case.path)?;
     let file_name = case
@@ -271,43 +278,16 @@ fn run_case(case: &Case) -> Result<(), Failed> {
     let artifact =
         built.map_err(|err| Failed::from(format!("{} did not compile:\n{err}", case.name)))?;
 
-    let output = run_binary(artifact.binary(), &[])?;
-
-    let expected_exit = case.directives.exit();
-    if output.status != expected_exit {
-        return Err(Failed::from(format!(
-            "{} exited with {} (expected {expected_exit})\nstdout:\n{}\nstderr:\n{}",
-            case.name, output.status, output.stdout, output.stderr
-        )));
-    }
-
-    let expected: String = case
-        .directives
-        .expect
-        .iter()
-        .map(|line| format!("{line}\n"))
-        .collect();
-    if output.stdout != expected {
-        return Err(Failed::from(format!(
-            "{}: stdout does not match the `# expect:` lines\n{}",
-            case.name,
-            unified_diff(&expected, &output.stdout)
-        )));
-    }
-
-    let missing: Vec<&String> = case
-        .directives
-        .stderr
-        .iter()
-        .filter(|want| !output.stderr.contains(want.as_str()))
-        .collect();
-    if !missing.is_empty() {
-        return Err(Failed::from(format!(
-            "{}: stderr is missing {missing:?}\nstderr:\n{}",
-            case.name, output.stderr
-        )));
-    }
-    Ok(())
+    let cwd = case.working_dir(&scratch)?;
+    let stdin = case.stdin()?;
+    let output = run_binary(artifact.binary(), &case.directives.args, &stdin, Some(&cwd))?;
+    check_output(
+        &case.name,
+        &case.directives,
+        output.status,
+        &output.stdout,
+        &output.stderr,
+    )
 }
 
 /// Runs one success case on the wasm backend: compile to a module, run it
@@ -322,50 +302,37 @@ fn run_wasm_case(case: &Case) -> Result<(), Failed> {
         .to_string_lossy()
         .into_owned();
 
-    let output = if case.dir {
-        compile_path_to_wasm(&case.path)
-            .map_err(|err| err.to_string())
-            .and_then(|wasm| run_wasm(&wasm))
+    let scratch = Scratch::new("golden-wasm");
+    let input = WasmInput {
+        args: case
+            .directives
+            .args
+            .iter()
+            .map(|a| a.clone().into_bytes())
+            .collect(),
+        stdin: case.stdin()?,
+        root_dir: Some(case.working_dir(&scratch)?),
+        memory_limit: None,
+    };
+
+    let wasm = if case.dir {
+        compile_path_to_wasm(&case.path).map_err(|err| err.to_string())
     } else {
-        compile_and_run(&file_name, &source)
+        typhoon_codegen_wasm::compile_to_wasm(&file_name, &source)
+            .map_err(|diagnostics| diagnostics.join("\n"))
     }
     .map_err(|err| Failed::from(format!("wasm/{}: {err}", case.name)))?;
 
-    let expected_exit = case.directives.exit();
-    if output.status != expected_exit {
-        return Err(Failed::from(format!(
-            "wasm/{} exited with {} (expected {expected_exit})\nstdout:\n{}\nstderr:\n{}",
-            case.name, output.status, output.stdout, output.stderr
-        )));
-    }
+    let output = run_wasm_with_io(&wasm, input)
+        .map_err(|err| Failed::from(format!("wasm/{}: {err}", case.name)))?;
 
-    let expected: String = case
-        .directives
-        .expect
-        .iter()
-        .map(|line| format!("{line}\n"))
-        .collect();
-    if output.stdout != expected {
-        return Err(Failed::from(format!(
-            "wasm/{}: stdout does not match the `# expect:` lines\n{}",
-            case.name,
-            unified_diff(&expected, &output.stdout)
-        )));
-    }
-
-    let missing: Vec<&String> = case
-        .directives
-        .stderr
-        .iter()
-        .filter(|want| !output.stderr.contains(want.as_str()))
-        .collect();
-    if !missing.is_empty() {
-        return Err(Failed::from(format!(
-            "wasm/{}: stderr is missing {missing:?}\nstderr:\n{}",
-            case.name, output.stderr
-        )));
-    }
-    Ok(())
+    check_output(
+        &format!("wasm/{}", case.name),
+        &case.directives,
+        output.status,
+        &output.stdout,
+        &output.stderr,
+    )
 }
 
 /// Runs one failure case: compilation must fail with matching diagnostics.
@@ -448,12 +415,13 @@ fn manifest_check() -> Result<(), Failed> {
                 problems.push(format!("{} has no `# milestone:` line", case.name));
             }
             match case.kind {
-                // A case that only asserts a panic needs no stdout, but it
-                // must then say what it expects instead.
+                // A case that only asserts a panic or error needs no stdout,
+                // but it must then say what it expects instead.
                 Kind::Run
                     if case.directives.expect.is_empty()
                         && case.directives.exit() == 0
-                        && case.directives.stderr.is_empty() =>
+                        && case.directives.stderr.is_empty()
+                        && case.directives.stderr_exact.is_empty() =>
                 {
                     problems.push(format!("{} has no `# expect:` lines", case.name));
                 }
@@ -481,83 +449,10 @@ fn manifest_check() -> Result<(), Failed> {
                     case.name
                 ));
             }
+            layout::check_directives(&case, &mut problems);
         }
     }
 
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(Failed::from(problems.join("\n")))
-    }
-}
-
-/// A meta-test for the directive parser itself.
-fn directive_parser_check() -> Result<(), Failed> {
-    let source = "\
-# A comment.
-# milestone: M2
-# expect: 1
-# expect:
-# error: mismatched types
-# errors: 2
-# exit: 101
-# stderr: panic: integer division by zero
-# wasm: skip needs a collector
-
-fn main() {
-    print(1)        # expect: not a directive, this is a trailing comment
-}
-";
-    let parsed = parse_directives(source).map_err(Failed::from)?;
-    let m2 = milestones::rank("M2").map_err(Failed::from)?;
-    let mut problems = Vec::new();
-    if parsed.milestone != Some(m2) || parsed.milestone() != m2 {
-        problems.push(format!(
-            "milestone parsed as {:?}, want {m2}",
-            parsed.milestone
-        ));
-    }
-    if parsed.expect != ["1", ""] {
-        problems.push(format!(
-            "expect parsed as {:?}, want [\"1\", \"\"]",
-            parsed.expect
-        ));
-    }
-    if parsed.errors != ["mismatched types"] {
-        problems.push(format!("errors parsed as {:?}", parsed.errors));
-    }
-    if parsed.error_count != Some(2) {
-        problems.push(format!("errors count parsed as {:?}", parsed.error_count));
-    }
-    if parsed.exit != Some(101) || parsed.exit() != 101 {
-        problems.push(format!("exit parsed as {:?}, want 101", parsed.exit));
-    }
-    if parsed.stderr != ["panic: integer division by zero"] {
-        problems.push(format!("stderr parsed as {:?}", parsed.stderr));
-    }
-    if Directives::default().exit() != 0 || Directives::default().milestone() != 0 {
-        problems.push("an absent `# exit:` must default to 0".into());
-    }
-    if parse_directives("fn main() {}\n").map_err(Failed::from)? != Directives::default() {
-        problems.push("a file without directives must parse as the default".into());
-    }
-    if parsed.wasm_skip.as_deref() != Some("needs a collector") {
-        problems.push(format!("wasm skip parsed as {:?}", parsed.wasm_skip));
-    }
-    if parsed.wasm_bad.is_some() {
-        problems.push(format!(
-            "a valid `# wasm:` line was rejected: {:?}",
-            parsed.wasm_bad
-        ));
-    }
-    // A `# wasm:` line that is not `skip <reason>` must be reported, not
-    // silently ignored: a typo would quietly stop enforcing the wasm pass.
-    for bad in ["# wasm: skip\n", "# wasm: yes\n", "# wasm:\n"] {
-        let parsed = parse_directives(bad).map_err(Failed::from)?;
-        if parsed.wasm_bad.is_none() || parsed.wasm_skip.is_some() {
-            problems.push(format!("`{}` should be reported as malformed", bad.trim()));
-        }
-    }
     if problems.is_empty() {
         Ok(())
     } else {

@@ -5,8 +5,19 @@ use super::*;
 #[test]
 fn the_loader_is_embedded() {
     assert!(LOADER_JS.contains("export async function runTyphoon"));
-    assert!(LOADER_JS.contains("host_write"));
-    assert!(LOADER_JS.contains("host_exit"));
+    for import in [
+        "host_write",
+        "host_exit",
+        "host_read",
+        "host_open",
+        "host_close",
+        "host_args_count",
+        "host_arg_len",
+        "host_arg_copy",
+    ] {
+        assert!(LOADER_JS.contains(import), "missing {import}");
+    }
+    assert!(LOADER_JS.contains("ignoreBOM: true"));
 }
 
 #[test]
@@ -19,6 +30,16 @@ fn the_program_loader_names_both_modules() {
         js.contains("export async function run(options = {})"),
         "{js}"
     );
+    // Under Node.js the program gets the process's arguments, standard
+    // input and files, and writes synchronously (RFC-0006 §4.9 #3).
+    for wiring in [
+        "process.argv.slice(2)",
+        "readSync(0, buf",
+        "readFileSync(path)",
+        "writeSync(fd, bytes",
+    ] {
+        assert!(js.contains(wiring), "missing {wiring}: {js}");
+    }
     // No stray `{{` from the format string.
     assert!(!js.contains("{{"), "{js}");
     assert!(!js.contains("}}"), "{js}");

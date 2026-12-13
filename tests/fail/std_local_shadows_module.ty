@@ -1,0 +1,11 @@
+# A local may not share its name with an imported standard module alias (RFC-0006 4.1 #3).
+# milestone: M3
+# error: the name `io` already refers to the module `std.io`
+# errors: 1
+
+import std.io
+
+fn main() {
+    let io = 1
+    print(io)
+}

@@ -1,0 +1,9 @@
+# Methods of standard types cannot be imported (RFC-0006 4.1 #3).
+# milestone: M3
+# error: cannot find module or item `std.io.IoError.message`
+# error: methods and associated functions cannot be imported
+# errors: 1
+
+import std.io.IoError.message
+
+fn main() {}

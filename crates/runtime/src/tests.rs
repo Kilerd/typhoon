@@ -62,7 +62,7 @@ fn float_pow_matches_powf() {
     assert_eq!(ty_float_pow(0.0, 0.0), 1.0);
 }
 
-fn rendered(f: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> String {
+fn rendered(f: impl FnOnce(&mut Vec<u8>) -> std::io::Result<()>) -> String {
     let mut buf = Vec::new();
     f(&mut buf).unwrap();
     String::from_utf8(buf).unwrap()

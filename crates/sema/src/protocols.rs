@@ -93,8 +93,8 @@ impl Checker<'_> {
     pub(crate) fn ensure_eq(&mut self, ty: TypeId, at: Span) -> bool {
         match self.types.get(ty) {
             Type::Error | Type::Int | Type::Float | Type::Bool | Type::Str => true,
-            // Dicts and sets have no `==` yet (DESIGN §4.6).
-            Type::Unit | Type::Dict(..) | Type::Set(_) => false,
+            // Dicts, sets and opaque built-in types have no `==`.
+            Type::Unit | Type::Dict(..) | Type::Set(_) | Type::Opaque(_) => false,
             Type::List(elem) | Type::Optional(elem) => self.ensure_eq(elem, at),
             Type::Tuple(id) => {
                 let members = self.types.tuple_members(id).to_vec();
@@ -118,7 +118,12 @@ impl Checker<'_> {
     /// codegen needs inside containers.
     pub(crate) fn ensure_repr(&mut self, ty: TypeId, at: Span) -> bool {
         match self.types.get(ty) {
-            Type::Error | Type::Int | Type::Float | Type::Bool | Type::Str => true,
+            Type::Error
+            | Type::Int
+            | Type::Float
+            | Type::Bool
+            | Type::Str
+            | Type::Opaque(crate::types::OpaqueKind::IoError) => true,
             Type::Unit => false,
             Type::List(elem) | Type::Optional(elem) | Type::Set(elem) => self.ensure_repr(elem, at),
             Type::Dict(key, value) => self.ensure_repr(key, at) && self.ensure_repr(value, at),
@@ -158,7 +163,8 @@ impl Checker<'_> {
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_)
-            | Type::Result(..) => false,
+            | Type::Result(..)
+            | Type::Opaque(_) => false,
         }
     }
 
@@ -177,7 +183,8 @@ impl Checker<'_> {
             | Type::List(_)
             | Type::Dict(..)
             | Type::Set(_)
-            | Type::Result(..) => false,
+            | Type::Result(..)
+            | Type::Opaque(_) => false,
         }
     }
 

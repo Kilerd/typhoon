@@ -1,0 +1,12 @@
+# `IoError` does not implement `Hash` (RFC-0006 4.5 #3).
+# milestone: M3
+# error: std.io.IoError
+# errors: 2
+
+import std.io
+
+fn main() {
+    let d: dict<io.IoError, int> = {}
+    let s: set<io.IoError> = set()
+    print(len(d), len(s))
+}
