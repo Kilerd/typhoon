@@ -4,6 +4,7 @@
 use typhoon_sema::hir;
 use typhoon_sema::types::{Type, TypeId};
 
+use super::dict_slice::TableOp;
 use super::{Emitter, I64_MIN, Tbaa, float_literal};
 
 impl<'p> Emitter<'p> {
@@ -425,7 +426,7 @@ impl<'p> Emitter<'p> {
                 self.table_list(&table, "ty_dict_items")
             }
             hir::ExprKind::SetAdd { set, value } => {
-                self.set_update(func, set, value, "ty_dict_insert");
+                self.set_update(func, set, value, TableOp::Insert);
                 String::new()
             }
             hir::ExprKind::SetRemove { set, value, strict } => {
@@ -461,12 +462,12 @@ impl<'p> Emitter<'p> {
         value: &hir::Expr,
         strict: bool,
     ) -> String {
-        let call = if strict {
-            "ty_dict_pop"
+        let op = if strict {
+            TableOp::Pop
         } else {
-            "ty_dict_remove"
+            TableOp::Remove
         };
-        self.set_update(func, set, value, call);
+        self.set_update(func, set, value, op);
         String::new()
     }
 

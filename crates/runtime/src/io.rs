@@ -30,7 +30,8 @@ use std::io::{self, Read};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicI32;
 
-use crate::{TyList, str_bytes, str_new_with_char_len, ty_alloc, ty_list_new, ty_rt_flush_stdout};
+use crate::str_build::{str_from_utf8, str_from_utf8_lossy, str_from_utf8_pieces};
+use crate::{TyList, str_bytes, ty_alloc, ty_list_new, ty_rt_flush_stdout};
 
 /// Size of the stdin buffer and of each [`Staging`] chunk, and so the most
 /// that one host read asks for (RFC-0006 §4.3 #1, §4.13 #4).
@@ -49,191 +50,7 @@ unsafe extern "C" {
     fn host_arg_copy(i: i32, ptr: *mut u8);
 }
 
-// ---------------------------------------------------------------------------
-// Validating string construction (RFC-0006 §4.6)
-// ---------------------------------------------------------------------------
-
-/// Validates `bytes` as UTF-8 and counts its Unicode scalar values in a single
-/// pass, returning `None` if any byte sequence is malformed (RFC 3629).
-pub(crate) fn validate_utf8_and_count(bytes: &[u8]) -> Option<i64> {
-    let mut i = 0usize;
-    let mut chars = 0i64;
-    let len = bytes.len();
-
-    while i < len {
-        // Fast path: 8 ASCII bytes at a time.
-        if i + 8 <= len {
-            let chunk: [u8; 8] = [
-                bytes[i],
-                bytes[i + 1],
-                bytes[i + 2],
-                bytes[i + 3],
-                bytes[i + 4],
-                bytes[i + 5],
-                bytes[i + 6],
-                bytes[i + 7],
-            ];
-            if (u64::from_ne_bytes(chunk) & 0x8080_8080_8080_8080) == 0 {
-                i += 8;
-                chars += 8;
-                continue;
-            }
-        }
-
-        let b0 = bytes[i];
-        if b0 < 0x80 {
-            i += 1;
-            chars += 1;
-            continue;
-        }
-        match b0 {
-            0xC2..=0xDF => {
-                if i + 1 >= len || !is_cont(bytes[i + 1]) {
-                    return None;
-                }
-                i += 2;
-            }
-            0xE0 => {
-                if i + 2 >= len || !(0xA0..=0xBF).contains(&bytes[i + 1]) || !is_cont(bytes[i + 2])
-                {
-                    return None;
-                }
-                i += 3;
-            }
-            0xE1..=0xEC | 0xEE..=0xEF => {
-                if i + 2 >= len || !is_cont(bytes[i + 1]) || !is_cont(bytes[i + 2]) {
-                    return None;
-                }
-                i += 3;
-            }
-            0xED => {
-                // Rejects UTF-16 surrogates U+D800..=U+DFFF.
-                if i + 2 >= len || !(0x80..=0x9F).contains(&bytes[i + 1]) || !is_cont(bytes[i + 2])
-                {
-                    return None;
-                }
-                i += 3;
-            }
-            0xF0 => {
-                if i + 3 >= len
-                    || !(0x90..=0xBF).contains(&bytes[i + 1])
-                    || !is_cont(bytes[i + 2])
-                    || !is_cont(bytes[i + 3])
-                {
-                    return None;
-                }
-                i += 4;
-            }
-            0xF1..=0xF3 => {
-                if i + 3 >= len
-                    || !is_cont(bytes[i + 1])
-                    || !is_cont(bytes[i + 2])
-                    || !is_cont(bytes[i + 3])
-                {
-                    return None;
-                }
-                i += 4;
-            }
-            0xF4 => {
-                // Rejects code points above U+10FFFF.
-                if i + 3 >= len
-                    || !(0x80..=0x8F).contains(&bytes[i + 1])
-                    || !is_cont(bytes[i + 2])
-                    || !is_cont(bytes[i + 3])
-                {
-                    return None;
-                }
-                i += 4;
-            }
-            _ => return None,
-        }
-        chars += 1;
-    }
-
-    Some(chars)
-}
-
-#[inline]
-fn is_cont(b: u8) -> bool {
-    (b & 0xC0) == 0x80
-}
-
-/// The length of the character that `b` starts, or 0 when no character starts
-/// with `b`.
-fn utf8_width(b: u8) -> usize {
-    match b {
-        0x00..=0x7F => 1,
-        0xC2..=0xDF => 2,
-        0xE0..=0xEF => 3,
-        0xF0..=0xF4 => 4,
-        _ => 0,
-    }
-}
-
-/// How many bytes at the end of `bytes` start a character that `bytes` cuts
-/// off: a lead byte followed by fewer continuation bytes than it needs (1 to
-/// 3), or 0. Malformed endings count as 0 and are left to the validator.
-fn incomplete_tail(bytes: &[u8]) -> usize {
-    for back in 1..=bytes.len().min(3) {
-        let b = bytes[bytes.len() - back];
-        if !is_cont(b) {
-            return if utf8_width(b) > back { back } else { 0 };
-        }
-    }
-    0
-}
-
-/// [`validate_utf8_and_count`] over the concatenation of `pieces`, without
-/// joining them: a character cut off at the end of one piece is carried over
-/// and completed with the start of the next (RFC-0006 §4.6 #1).
-pub(crate) fn validate_pieces<'a>(pieces: impl IntoIterator<Item = &'a [u8]>) -> Option<i64> {
-    let mut chars = 0i64;
-    // The start of a character that the previous pieces cut off; `width` is
-    // its full length once `carried > 0`.
-    let mut carry = [0u8; 4];
-    let mut carried = 0usize;
-    for piece in pieces {
-        let mut rest = piece;
-        if carried > 0 {
-            let width = utf8_width(carry[0]);
-            let take = (width - carried).min(rest.len());
-            carry[carried..carried + take].copy_from_slice(&rest[..take]);
-            carried += take;
-            rest = &rest[take..];
-            if carried < width {
-                continue;
-            }
-            chars += validate_utf8_and_count(&carry[..width])?;
-        }
-        let cut = incomplete_tail(rest);
-        let (whole, tail) = rest.split_at(rest.len() - cut);
-        chars += validate_utf8_and_count(whole)?;
-        carry[..cut].copy_from_slice(tail);
-        carried = cut;
-    }
-    // Input that ends inside a character is malformed.
-    (carried == 0).then_some(chars)
-}
-
-/// The single validating string constructor (RFC-0006 §4.6 #1): validates
-/// `bytes` and counts code points in one pass, then copies into a fresh
-/// `ty_alloc_atomic` string block. Returns `None` if `bytes` is not valid UTF-8.
-pub(crate) fn str_from_utf8(bytes: &[u8]) -> Option<*mut u8> {
-    let char_len = validate_utf8_and_count(bytes)?;
-    Some(str_new_with_char_len(bytes, char_len))
-}
-
-/// Decodes `bytes` into a valid Typhoon `str`, replacing each maximal invalid
-/// UTF-8 subsequence with U+FFFD (RFC-0006 §4.2 #3, §4.6 #2).
-pub(crate) fn str_from_utf8_lossy(bytes: &[u8]) -> *mut u8 {
-    if let Some(s) = str_from_utf8(bytes) {
-        return s;
-    }
-    // A `String` is valid UTF-8 by construction, so only its code points
-    // remain to be counted.
-    let decoded = String::from_utf8_lossy(bytes);
-    str_new_with_char_len(decoded.as_bytes(), decoded.chars().count() as i64)
-}
+// Validating string construction lives in `crate::str_build` (RFC-0006 §4.6).
 
 // ---------------------------------------------------------------------------
 // IoError (RFC-0006 §4.5)
@@ -548,7 +365,7 @@ impl Staging {
     }
 
     /// The staged bytes, in order.
-    pub(crate) fn pieces(&self) -> impl Iterator<Item = &[u8]> {
+    pub(crate) fn pieces(&self) -> impl Iterator<Item = &[u8]> + Clone {
         self.full
             .iter()
             .map(Vec::as_slice)
@@ -612,19 +429,7 @@ impl Staging {
     /// Validates the staged bytes and copies them into a fresh `str`, or
     /// returns `None` if they are not valid UTF-8 (RFC-0006 §4.6 #1).
     pub(crate) fn to_str(&self) -> Option<*mut u8> {
-        let char_len = validate_pieces(self.pieces())?;
-        // SAFETY: `str_alloc` returns a block with room for `len()` payload
-        // bytes after the header; the pieces hold exactly `len()` bytes, which
-        // are copied in order, and `char_len` is their code point count.
-        unsafe {
-            let s = crate::str_alloc(self.len(), char_len);
-            let mut dst = s.add(crate::STR_HEADER);
-            for piece in self.pieces() {
-                std::ptr::copy_nonoverlapping(piece.as_ptr(), dst, piece.len());
-                dst = dst.add(piece.len());
-            }
-            Some(s)
-        }
+        str_from_utf8_pieces(self.pieces())
     }
 }
 

@@ -25,6 +25,7 @@ use std::fmt::Write;
 use typhoon_sema::hir;
 use typhoon_sema::types::{StructId, Type, TypeId};
 
+use super::dict_slice::TableOp;
 use super::{Emitter, Tbaa};
 
 impl<'p> Emitter<'p> {
@@ -91,35 +92,34 @@ impl<'p> Emitter<'p> {
         }
     }
 
-    /// `call ptr @<name>(ptr table, i64 word)`, declaring it.
-    fn table_call(&mut self, name: &'static str, table: &str, word: &str) -> String {
-        self.decls.insert(match name {
-            "ty_dict_find" => "declare ptr @ty_dict_find(ptr, i64) nounwind",
-            "ty_dict_get" => "declare ptr @ty_dict_get(ptr, i64) nounwind",
-            "ty_dict_insert" => "declare ptr @ty_dict_insert(ptr, i64) nounwind",
-            "ty_dict_remove" => "declare ptr @ty_dict_remove(ptr, i64) nounwind",
-            _ => "declare ptr @ty_dict_pop(ptr, i64) nounwind",
-        });
+    /// `call ptr @<op>(ptr table, i64 word)`, declaring it.
+    fn table_call(&mut self, op: TableOp, table: &str, word: &str) -> String {
+        self.decls.insert(op.decl());
+        let sym = op.symbol();
         let out = self.fresh();
-        self.emit(&format!(
-            "{out} = call ptr @{name}(ptr {table}, i64 {word})"
-        ));
+        self.emit(&format!("{out} = call ptr @{sym}(ptr {table}, i64 {word})"));
         out
     }
 
-    /// The value slot of `key` for the table operation `name` (one of the
+    /// The value slot of `key` for the table operation `op` (one of the
     /// `ty_dict_*` lookups of [`Emitter::table_call`]): a plain runtime call
     /// on the key word, or for a class key the `__hash__` / probe / slot
     /// sequence, with the `key not found` panic emitted inline.
-    fn key_slot(&mut self, name: &'static str, table: &str, key_ty: TypeId, key: &str) -> String {
+    pub(super) fn key_slot(
+        &mut self,
+        op: TableOp,
+        table: &str,
+        key_ty: TypeId,
+        key: &str,
+    ) -> String {
         let Some(class) = self.class_key(key_ty) else {
             let word = self.key_word(key_ty, key);
-            return self.table_call(name, table, &word);
+            return self.table_call(op, table, &word);
         };
         let (h, pos) = self.class_probe(class, table, key_ty, key);
         let slot = self.fresh();
-        match name {
-            "ty_dict_insert" => {
+        match op {
+            TableOp::Insert => {
                 let word = self.key_word(key_ty, key);
                 self.decls
                     .insert("declare ptr @ty_dict_probe_insert(ptr, i64, i64, i64) nounwind");
@@ -127,14 +127,14 @@ impl<'p> Emitter<'p> {
                     "{slot} = call ptr @ty_dict_probe_insert(ptr {table}, i64 {word}, i64 {h}, i64 {pos})"
                 ));
             }
-            "ty_dict_remove" | "ty_dict_pop" => {
+            TableOp::Remove | TableOp::Pop => {
                 self.decls
                     .insert("declare ptr @ty_dict_probe_remove(ptr, i64, i64) nounwind");
                 self.emit(&format!(
                     "{slot} = call ptr @ty_dict_probe_remove(ptr {table}, i64 {h}, i64 {pos})"
                 ));
             }
-            _ => {
+            TableOp::Find | TableOp::Get => {
                 self.decls
                     .insert("declare ptr @ty_dict_probe_slot(ptr, i64, i64) nounwind");
                 self.emit(&format!(
@@ -142,7 +142,7 @@ impl<'p> Emitter<'p> {
                 ));
             }
         }
-        if matches!(name, "ty_dict_get" | "ty_dict_pop") {
+        if matches!(op, TableOp::Get | TableOp::Pop) {
             self.missing_class_key(&slot, class, key_ty, key);
         }
         slot
@@ -298,7 +298,7 @@ impl<'p> Emitter<'p> {
         for (k, v) in entries {
             let k_value = self.expr(func, k);
             let v_value = self.expr(func, v);
-            let slot = self.key_slot("ty_dict_insert", &table, key, &k_value);
+            let slot = self.key_slot(TableOp::Insert, &table, key, &k_value);
             self.store_value_slot(&slot, value, &v_value);
         }
         table
@@ -314,7 +314,7 @@ impl<'p> Emitter<'p> {
         let table = self.table_alloc(elem, None);
         for item in items {
             let value = self.expr(func, item);
-            self.key_slot("ty_dict_insert", &table, elem, &value);
+            self.key_slot(TableOp::Insert, &table, elem, &value);
         }
         table
     }
@@ -330,8 +330,8 @@ impl<'p> Emitter<'p> {
         value_ty: TypeId,
     ) -> String {
         let table = self.expr(func, dict);
-        let k = self.expr(func, key);
-        let slot = self.key_slot("ty_dict_get", &table, key.ty, &k);
+        let k = self.eval_dict_key(func, key);
+        let slot = self.emit_key_slot(TableOp::Get, &table, key.ty, &k);
         self.load_value_slot(&slot, value_ty)
     }
 
@@ -376,9 +376,9 @@ impl<'p> Emitter<'p> {
         value_ty: TypeId,
     ) -> String {
         let table = self.expr(func, dict);
-        let k = self.expr(func, key);
+        let k = self.eval_dict_key(func, key);
         let fallback = self.expr(func, default);
-        let slot = self.key_slot("ty_dict_find", &table, key.ty, &k);
+        let slot = self.emit_key_slot(TableOp::Find, &table, key.ty, &k);
         self.slot_or_default(&slot, value_ty, &fallback)
     }
 
@@ -393,15 +393,15 @@ impl<'p> Emitter<'p> {
         value_ty: TypeId,
     ) -> String {
         let table = self.expr(func, dict);
-        let k = self.expr(func, key);
+        let k = self.eval_dict_key(func, key);
         let fallback = default.map(|d| self.expr(func, d));
         match fallback {
             Some(fallback) => {
-                let slot = self.key_slot("ty_dict_remove", &table, key.ty, &k);
+                let slot = self.emit_key_slot(TableOp::Remove, &table, key.ty, &k);
                 self.slot_or_default(&slot, value_ty, &fallback)
             }
             None => {
-                let slot = self.key_slot("ty_dict_pop", &table, key.ty, &k);
+                let slot = self.emit_key_slot(TableOp::Pop, &table, key.ty, &k);
                 self.load_value_slot(&slot, value_ty)
             }
         }
@@ -417,9 +417,9 @@ impl<'p> Emitter<'p> {
         value: &hir::Expr,
     ) {
         let table = self.expr(func, dict);
-        let k = self.expr(func, key);
+        let k = self.eval_dict_key(func, key);
         let v = self.expr(func, value);
-        let slot = self.key_slot("ty_dict_insert", &table, key.ty, &k);
+        let slot = self.emit_key_slot(TableOp::Insert, &table, key.ty, &k);
         self.store_value_slot(&slot, value.ty, &v);
     }
 
@@ -432,6 +432,11 @@ impl<'p> Emitter<'p> {
         negated: bool,
     ) -> String {
         let t = self.expr(func, table);
+        if let Some(slice) = self.eval_str_slice_key(func, key) {
+            let slot = self.str_slice_slot(TableOp::Find, &t, &slice);
+            let pred = if negated { "icmp eq" } else { "icmp ne" };
+            return self.binop(pred, "ptr", &slot, "null");
+        }
         let k = self.expr(func, key);
         if let Some(class) = self.class_key(key.ty) {
             let (_, pos) = self.class_probe(class, &t, key.ty, &k);
@@ -439,7 +444,7 @@ impl<'p> Emitter<'p> {
             return self.binop(pred, "i64", &pos, "0");
         }
         let word = self.key_word(key.ty, &k);
-        let slot = self.table_call("ty_dict_find", &t, &word);
+        let slot = self.table_call(TableOp::Find, &t, &word);
         let pred = if negated { "icmp eq" } else { "icmp ne" };
         self.binop(pred, "ptr", &slot, "null")
     }
@@ -450,11 +455,11 @@ impl<'p> Emitter<'p> {
         func: &'p hir::Function,
         set: &hir::Expr,
         value: &hir::Expr,
-        call: &'static str,
+        op: TableOp,
     ) {
         let t = self.expr(func, set);
-        let v = self.expr(func, value);
-        self.key_slot(call, &t, value.ty, &v);
+        let v = self.eval_dict_key(func, value);
+        self.emit_key_slot(op, &t, value.ty, &v);
     }
 
     /// `len(d)`, read from the header like a list's length.

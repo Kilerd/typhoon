@@ -1,0 +1,106 @@
+# Slice keys vs owned str keys in dict<str, V> and set<str>: hash/equality
+# agreement, cache isolation, snapshotting on reassignment, side-effect order,
+# non-ASCII / negative / empty bounds, and table growth.
+#
+# milestone: M4
+# expect: 42 42 99 1
+# expect: 10 20 20 2
+# expect: True False 3 4 5 False 1
+# expect: 77
+# expect: order:base,start,stop,def->9
+# expect: set:True False True False 1
+# expect: growth:200 10 209
+
+fn log_str(tag: str, val: str, log: list<str>) -> str {
+    log.append(tag)
+    return val
+}
+
+fn log_int(tag: str, val: int, log: list<str>) -> int {
+    log.append(tag)
+    return val
+}
+
+fn main() {
+    # 1. Owned key inserted, looked up and updated via direct slice & slice local.
+    let d: dict<str, int> = {}
+    let src = "xx台风yy"
+    d["台风"] = 42
+    let k_utf = src[2:4]
+    let a = d.get(k_utf, 0)
+    let b = d[src[2:4]]
+    d[k_utf] = a + 57
+    print(a, b, d["台风"], len(d))
+
+    # 2. Base string itself vs slice of base string as distinct keys + cache isolation.
+    let d2: dict<str, int> = {}
+    let mut text = "abcdef"
+    d2[text] = 10
+    let k_sub = text[1:4]
+    d2[k_sub] = d2.get(k_sub, 0) + 20
+    print(d2[text], d2[k_sub], d2["bcd"], len(d2))
+
+    # 3. Negative, clamped, empty, and single-ASCII slice keys + pop.
+    let d3: dict<str, int> = {}
+    d3[text[-2:]] = 3
+    d3[text[4:2]] = 4
+    d3[text[0:1]] = 5
+    let has_ef = "ef" in d3
+    let popped = d3.pop(text[-2:], -1)
+    let has_ef_after = text[-2:] in d3
+    let popped_strict = d3.pop(text[0:1])
+    let has_a_after = "a" in d3
+    print(has_ef, has_ef_after, popped, d3[""], popped_strict, has_a_after, len(d3))
+
+    # 4. Snapshot semantics: reassigning base `text` and bounds after `let k = ...`.
+    let mut lo = 1
+    let mut hi = 4
+    let snap = text[lo:hi]
+    text = "zzzzzz"
+    lo = 0
+    hi = 0
+    let d4: dict<str, int> = {"bcd": 77}
+    print(d4[snap])
+
+    # 5. Evaluation order in d.get(s[a:b], default).
+    let log: list<str> = []
+    let got = d4.get(
+        log_str("base", "abcdef", log)[log_int("start", 0, log):log_int("stop", 2, log)],
+        log_int("def", 9, log),
+    )
+    let sep = ","
+    let joined_log = sep.join(log)
+    print(f"order:{joined_log}->{got}")
+
+    # 6. set<str> with slice keys.
+    let s: set<str> = set()
+    let word = "hello_world"
+    let p1 = word[0:5]
+    let p2 = word[6:]
+    s.add(p1)
+    s.add(p2)
+    s.add("hello")
+    let in1 = "hello" in s
+    s.discard(p1)
+    let in2 = "hello" in s
+    s.add(word[0:2])
+    let in3 = "he" in s
+    s.remove(word[0:2])
+    let in4 = "he" in s
+    print(f"set:{in1} {in2} {in3} {in4} {len(s)}")
+
+    # 7. Table growth across 200 distinct slice keys.
+    let parts: list<str> = []
+    for i in range(200) {
+        parts.append(f"{1000 + i}")
+    }
+    let big = "".join(parts)
+    let counts: dict<str, int> = {}
+    for i in range(200) {
+        let key = big[i * 4:i * 4 + 4]
+        counts[key] = counts.get(key, 0) + 10 + i
+    }
+    let v0 = counts["1000"]
+    let v1 = counts["1199"]
+    print(f"growth:{len(counts)} {v0} {v1}")
+}

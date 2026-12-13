@@ -913,17 +913,21 @@ fn ty_str_split_builds_a_list_of_strings() {
 
 #[test]
 fn join_places_the_separator_between_parts() {
-    fn join(sep: &str, parts: &[&str]) -> String {
-        let parts: Vec<&[u8]> = parts.iter().map(|p| p.as_bytes()).collect();
-        String::from_utf8(str_join(sep.as_bytes(), &parts)).unwrap()
+    ty_rt_init();
+    fn join(sep: &str, parts: &[&str]) -> (String, i64) {
+        // SAFETY: `str_new` and `str_list` build well-formed runtime values.
+        unsafe {
+            let out = ty_str_join(str_new(sep.as_bytes()), str_list(parts));
+            (read(out), str_char_len(out))
+        }
     }
-    assert_eq!(join(", ", &["a", "b", "c"]), "a, b, c");
-    assert_eq!(join(", ", &[]), "");
-    assert_eq!(join(", ", &["only"]), "only");
-    assert_eq!(join("", &["a", "b"]), "ab");
-    assert_eq!(join(",", &["", ""]), ",");
-    assert_eq!(join("台", &["a", "b"]), "a台b");
-    assert_eq!(join(", ", &["台风", "🌀"]), "台风, 🌀");
+    assert_eq!(join(", ", &["a", "b", "c"]), ("a, b, c".into(), 7));
+    assert_eq!(join(", ", &[]), ("".into(), 0));
+    assert_eq!(join(", ", &["only"]), ("only".into(), 4));
+    assert_eq!(join("", &["a", "b"]), ("ab".into(), 2));
+    assert_eq!(join(",", &["", ""]), (",".into(), 1));
+    assert_eq!(join("台", &["a", "b"]), ("a台b".into(), 3));
+    assert_eq!(join(", ", &["台风", "🌀"]), ("台风, 🌀".into(), 5));
 }
 
 #[test]

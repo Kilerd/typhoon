@@ -31,6 +31,11 @@ use std::ffi::{c_int, c_void};
 use std::sync::Once;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use dict_slice::{
+    ty_dict_find_str_slice, ty_dict_get_str_slice, ty_dict_insert_str_slice, ty_dict_pop_str_slice,
+    ty_dict_remove_str_slice,
+};
+#[cfg(not(target_arch = "wasm32"))]
 pub use ffi::{
     ty_ffi_c_to_str, ty_ffi_c_to_str_opt, ty_ffi_keep_alive, ty_ffi_str_opt_to_c, ty_ffi_str_to_c,
 };
@@ -590,34 +595,9 @@ pub fn utf8_seq_len(lead: u8) -> usize {
     }
 }
 
-/// Allocates an uninitialised string of `byte_len` bytes whose header already
-/// records `char_len` code points, and returns the header.
-///
-/// # Safety
-///
-/// The caller must initialise all `byte_len` payload bytes before the value is
-/// handed to any other function, and `char_len` must be the true code point
-/// count of those bytes.
-///
-/// A length whose header and payload overflow `usize` is `out of memory`,
-/// like any other allocation that cannot be satisfied.
-unsafe fn str_alloc(byte_len: usize, char_len: i64) -> *mut u8 {
-    let Some(size) = str_size(byte_len) else {
-        out_of_memory()
-    };
-    let p = ty_alloc_atomic(size);
-    unsafe {
-        std::ptr::write_unaligned(p as *mut i64, byte_len as i64);
-        std::ptr::write_unaligned(p.add(STR_CHAR_LEN_OFFSET) as *mut i64, char_len);
-    }
-    p
-}
-
-/// The bytes a `str` with `byte_len` payload bytes takes with its header, or
-/// `None` when that overflows `usize`.
-const fn str_size(byte_len: usize) -> Option<usize> {
-    STR_HEADER.checked_add(byte_len)
-}
+#[cfg(test)]
+use str_build::str_size;
+use str_build::{str_alloc_mapped, str_concat_direct, str_from_valid_pieces, str_join_direct};
 
 /// Copies `bytes` into a fresh GC-allocated string, counting its code points.
 pub fn str_new(bytes: &[u8]) -> *mut u8 {
@@ -630,11 +610,10 @@ pub fn str_new(bytes: &[u8]) -> *mut u8 {
 /// `char_len` must be the true code point count of `bytes`; anything else
 /// makes `len(s)` lie.
 pub fn str_new_with_char_len(bytes: &[u8], char_len: i64) -> *mut u8 {
-    unsafe {
-        let p = str_alloc(bytes.len(), char_len);
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.add(STR_HEADER), bytes.len());
-        p
-    }
+    // SAFETY: the single-piece view `[bytes]` has exact total length
+    // `bytes.len()`, and the caller supplies valid UTF-8 with `char_len` code
+    // points.
+    unsafe { str_from_valid_pieces([bytes], bytes.len(), char_len) }
 }
 
 /// Copies pure-ASCII `bytes` — the rendering of an `int`, a `float` or a
@@ -722,14 +701,8 @@ fn ascii_str_value(byte: u8) -> *const u8 {
 /// Both arguments must point at well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_concat(a: *const u8, b: *const u8) -> *mut u8 {
-    unsafe {
-        let char_len = str_char_len(a) + str_char_len(b);
-        let (a, b) = (str_bytes(a), str_bytes(b));
-        let out = str_alloc(a.len() + b.len(), char_len);
-        std::ptr::copy_nonoverlapping(a.as_ptr(), out.add(STR_HEADER), a.len());
-        std::ptr::copy_nonoverlapping(b.as_ptr(), out.add(STR_HEADER + a.len()), b.len());
-        out
-    }
+    // SAFETY: caller guarantees `a` and `b` point at well-formed string headers.
+    unsafe { str_concat_direct(a, b) }
 }
 
 /// Byte-wise string equality, `1` for equal.
@@ -900,15 +873,9 @@ pub unsafe extern "C" fn ty_str_find(s: *const u8, needle: *const u8) -> i64 {
 /// byte to one that keeps the payload's UTF-8 structure intact — which, for
 /// the ASCII case mappings, means leaving every byte >= 0x80 alone.
 unsafe fn str_map(s: *const u8, map: fn(&u8) -> u8) -> *mut u8 {
-    unsafe {
-        let src = str_bytes(s);
-        let out = str_alloc(src.len(), str_char_len(s));
-        let dst = std::slice::from_raw_parts_mut(out.add(STR_HEADER), src.len());
-        for (d, b) in dst.iter_mut().zip(src) {
-            *d = map(b);
-        }
-        out
-    }
+    // SAFETY: caller guarantees `s` is a well-formed string header and `map`
+    // preserves UTF-8 validity and code point count.
+    unsafe { str_alloc_mapped(str_bytes(s), str_char_len(s), map) }
 }
 
 /// `s.upper()`, ASCII-only: `a`..`z` are upper-cased, every other byte —
@@ -1007,20 +974,6 @@ pub fn str_split_checked<'a>(s: &'a [u8], sep: &[u8]) -> Option<Vec<&'a [u8]>> {
     Some(parts)
 }
 
-/// `sep.join(parts)`: the parts in order, with `sep` between neighbours.
-pub fn str_join(sep: &[u8], parts: &[&[u8]]) -> Vec<u8> {
-    let total: usize =
-        parts.iter().map(|p| p.len()).sum::<usize>() + sep.len() * parts.len().saturating_sub(1);
-    let mut out = Vec::with_capacity(total);
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            out.extend_from_slice(sep);
-        }
-        out.extend_from_slice(part);
-    }
-    out
-}
-
 /// `s.split(sep)` as a `list<str>` (DESIGN §4.6).
 ///
 /// Panics with `empty separator` when `sep` is empty.
@@ -1054,19 +1007,9 @@ pub unsafe extern "C" fn ty_str_split(s: *const u8, sep: *const u8) -> *mut TyLi
 /// [`TyList`] whose elements are pointers to well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_join(sep: *const u8, parts: *const TyList) -> *mut u8 {
-    unsafe {
-        let count = (*parts).len.max(0) as usize;
-        let data = (*parts).data as *const *const u8;
-        let mut slices: Vec<&[u8]> = Vec::with_capacity(count);
-        let mut char_len = 0i64;
-        for i in 0..count {
-            let part = *data.add(i);
-            slices.push(str_bytes(part));
-            char_len += str_char_len(part);
-        }
-        char_len += str_char_len(sep) * (count as i64 - 1).max(0);
-        str_new_with_char_len(&str_join(str_bytes(sep), &slices), char_len)
-    }
+    // SAFETY: caller guarantees `sep` is a well-formed string header and
+    // `parts` is a well-formed `TyList` of string pointers.
+    unsafe { str_join_direct(sep, parts) }
 }
 
 /// The one-code-point `str` starting at byte offset `byte_off` of `s`.
@@ -1292,6 +1235,7 @@ pub unsafe extern "C" fn ty_list_concat(
 #[cfg(not(target_arch = "wasm32"))]
 mod blocking;
 pub mod dict;
+mod dict_slice;
 #[cfg(not(target_arch = "wasm32"))]
 mod ffi;
 mod io;
@@ -1299,6 +1243,7 @@ pub mod result;
 pub mod slice;
 pub mod sort;
 mod stdout;
+mod str_build;
 
 // ---------------------------------------------------------------------------
 // Container printing
