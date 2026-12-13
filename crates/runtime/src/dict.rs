@@ -533,18 +533,6 @@ impl TyDict {
         unsafe { self.entry(idx).add(self.val_off as usize) }
     }
 
-    /// Whether the lookup cache answers for `word`.
-    #[inline(always)]
-    fn cached(&self, word: u64) -> bool {
-        self.cache.matches_word(word)
-    }
-
-    /// Records the outcome of a probe for `word`.
-    #[inline(always)]
-    fn remember(&mut self, word: u64, h: u64, pos: usize, entry: i64) {
-        self.cache.remember_word(self.fast, word, h, pos, entry);
-    }
-
     /// The hash of the key `word` stands for; never 0, which marks a deleted
     /// entry.
     ///
@@ -612,14 +600,14 @@ impl TyDict {
         }
     }
 
-    /// Walks the probe sequence of `h`. The index must exist.
+    /// Walks the probe sequence of `h`, asking `matches` about the key (by
+    /// address) of every live entry whose full hash is `h`.
     ///
     /// # Safety
     ///
-    /// The index must be non-null, and `word` a key word as for
-    /// [`TyDict::hash_word`].
+    /// The index must be non-null.
     #[inline(always)]
-    unsafe fn probe(&self, word: u64, h: u64) -> Probe {
+    unsafe fn probe_with(&self, h: u64, mut matches: impl FnMut(*const u8) -> bool) -> Probe {
         let mask = self.mask as usize;
         let tag = (h >> 32) as u32;
         let mut pos = h as usize & mask;
@@ -635,15 +623,33 @@ impl TyDict {
             if (slot >> 32) as u32 == tag && idx != TOMBSTONE {
                 let entry = idx as usize - 1;
                 // SAFETY: this slot names a live entry `entry < used` (index
-                // invariant), whose hash and key `key_matches` may read.
+                // invariant), whose hash and key `matches` may read.
                 unsafe {
                     let e = self.entry(entry);
-                    if read_u64(e) == h && self.key_matches(e.add(ENTRY_HASH), word) {
+                    if read_u64(e) == h && matches(e.add(ENTRY_HASH)) {
                         return Probe::Hit { pos, entry };
                     }
                 }
             }
             pos = (pos + 1) & mask;
+        }
+    }
+
+    /// Walks the probe sequence of `h` for the key `word` stands for.
+    ///
+    /// # Safety
+    ///
+    /// The index must be non-null, and `word` a key word as for
+    /// [`TyDict::hash_word`].
+    #[inline(always)]
+    unsafe fn probe(&self, word: u64, h: u64) -> Probe {
+        // SAFETY: as for this function; `key_matches` gets a live entry's key.
+        unsafe {
+            self.probe_with(
+                h,
+                #[inline(always)]
+                |key| self.key_matches(key, word),
+            )
         }
     }
 
@@ -653,7 +659,7 @@ impl TyDict {
     ///
     /// `word` must be a key word as for [`TyDict::hash_word`].
     unsafe fn lookup(&mut self, word: u64) -> Option<usize> {
-        if self.cached(word) {
+        if self.cache.matches_word(word) {
             return usize::try_from(self.cache.entry).ok();
         }
         if self.len == 0 {
@@ -664,11 +670,12 @@ impl TyDict {
         // SAFETY: `len > 0`, so the index is non-null (allocation invariant).
         match unsafe { self.probe(word, h) } {
             Probe::Hit { pos, entry } => {
-                self.remember(word, h, pos, entry as i64);
+                self.cache
+                    .remember_word(self.fast, word, h, pos, entry as i64);
                 Some(entry)
             }
             Probe::Miss { pos } => {
-                self.remember(word, h, pos, -1);
+                self.cache.remember_word(self.fast, word, h, pos, -1);
                 None
             }
         }
@@ -688,7 +695,7 @@ impl TyDict {
         // index exists before `probe` walks it, and a miss hands `insert_at`
         // the empty slot the probe ended at.
         unsafe {
-            if self.cached(word) {
+            if self.cache.matches_word(word) {
                 if self.cache.entry >= 0 {
                     return self.value_of(self.cache.entry as usize);
                 }
@@ -700,7 +707,8 @@ impl TyDict {
             let h = self.hash_word(word);
             match self.probe(word, h) {
                 Probe::Hit { pos, entry } => {
-                    self.remember(word, h, pos, entry as i64);
+                    self.cache
+                        .remember_word(self.fast, word, h, pos, entry as i64);
                     self.value_of(entry)
                 }
                 Probe::Miss { pos } => self.insert_at(word, h, pos),
@@ -748,7 +756,8 @@ impl TyDict {
     unsafe fn insert_at(&mut self, word: u64, h: u64, pos: usize) -> *mut u8 {
         // SAFETY: caller upholds `insert_entry`'s contract.
         let (slot, final_pos, idx) = unsafe { self.insert_entry(word, h, pos) };
-        self.remember(word, h, final_pos, idx as i64);
+        self.cache
+            .remember_word(self.fast, word, h, final_pos, idx as i64);
         slot
     }
 
@@ -758,14 +767,10 @@ impl TyDict {
     ///
     /// The index must be non-null.
     unsafe fn empty_slot(&self, h: u64) -> usize {
-        let mask = self.mask as usize;
-        let mut pos = h as usize & mask;
-        // SAFETY: as in `probe`: a non-null index, a masked `pos`, and an
-        // empty slot that ends the loop.
-        while unsafe { *self.index.add(pos) } != 0 {
-            pos = (pos + 1) & mask;
+        // SAFETY: the index is non-null (caller), and no key is examined.
+        match unsafe { self.probe_with(h, |_| false) } {
+            Probe::Hit { pos, .. } | Probe::Miss { pos } => pos,
         }
-        pos
     }
 
     /// Makes room for one more entry: doubles the index, or — when at least
@@ -874,7 +879,7 @@ impl TyDict {
         if self.len == 0 {
             return None;
         }
-        let (pos, entry) = if self.cached(word) {
+        let (pos, entry) = if self.cache.matches_word(word) {
             let entry = usize::try_from(self.cache.entry).ok()?;
             (self.cache.pos as usize, entry)
         } else {

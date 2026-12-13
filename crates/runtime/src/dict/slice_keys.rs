@@ -13,7 +13,7 @@
 //! module is compiled for native targets only.
 
 use super::cache::{CACHE_SLICE, CACHE_WORD, LookupCache};
-use super::{ENTRY_HASH, FAST_STR, Probe, TOMBSTONE, TyDict, hash_bytes, read_ptr, read_u64};
+use super::{FAST_STR, Probe, TyDict, hash_bytes, read_ptr, read_u64};
 use crate::slice::{clamp_bound, ty_str_slice};
 use crate::{
     STR_HEADER, ascii_str_value, str_bytes, str_char_len, str_new_with_char_len, ty_panic,
@@ -176,36 +176,16 @@ impl TyDict {
     ///
     /// `self.fast` must be `FAST_STR` and `self.index` must be non-null.
     #[inline(always)]
-    unsafe fn probe_str_with<F>(&self, h: u64, mut matches: F) -> Probe
-    where
-        F: FnMut(*const u8) -> bool,
-    {
+    unsafe fn probe_str_with(&self, h: u64, mut matches: impl FnMut(*const u8) -> bool) -> Probe {
         debug_assert_eq!(self.fast, FAST_STR);
-        let mask = self.mask as usize;
-        let tag = (h >> 32) as u32;
-        let mut pos = h as usize & mask;
-        loop {
-            // SAFETY: `self.index` is non-null with `mask + 1` aligned `u64`
-            // slots, `pos` is masked, and an empty slot terminates the loop.
-            let slot = unsafe { *self.index.add(pos) };
-            if slot == 0 {
-                return Probe::Miss { pos };
-            }
-            if (slot >> 32) as u32 == tag {
-                let idx = slot as u32;
-                if idx != TOMBSTONE {
-                    let entry = idx as usize - 1;
-                    // SAFETY: `idx` names a live entry `entry < used` whose key
-                    // is a well-formed `str` pointer (`FAST_STR` table invariant).
-                    unsafe {
-                        let e = self.entry(entry);
-                        if read_u64(e) == h && matches(read_ptr(e.add(ENTRY_HASH))) {
-                            return Probe::Hit { pos, entry };
-                        }
-                    }
-                }
-            }
-            pos = (pos + 1) & mask;
+        // SAFETY: `self.index` is non-null (caller), and the key of a live
+        // entry in a `FAST_STR` table is one pointer to a well-formed `str`.
+        unsafe {
+            self.probe_with(
+                h,
+                #[inline(always)]
+                |key| matches(read_ptr(key)),
+            )
         }
     }
 
