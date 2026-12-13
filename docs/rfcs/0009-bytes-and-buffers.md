@@ -573,7 +573,7 @@ Upon acceptance, these sections are updated:
 6. **NaN payloads**: `to_bits` cannot distinguish NaNs, so a NaN payload cannot round-trip through `from_bits` and `to_bits`.
 7. **Escaped output only**: `print` always shows a literal; writing raw bytes to standard output waits for the next standard library RFC.
 8. **Two allocations**: Every non-empty `bytes` value is a header plus a data block, which costs more than one allocation for many small values.
-9. **Floating-point arithmetic is not made identical**: `to_bits` promises the same bits for the same value, but the two backends do not always compute the same value: the native backend may fuse a multiplication and an addition (`docs/DESIGN.md` §4.3) where WebAssembly rounds twice, and other operations, such as floating-point powers, run through different code (§4.7 #5). Such differences exist without this RFC and `print` already shows them; `to_bits` shows them as well. How fused multiply-add relates to `RFC-0006` §4.11's two-backend rule is left to a separate decision, and this RFC does not change it.
+9. **Floating-point arithmetic is not made identical**: `to_bits` promises the same bits for the same value, but the two backends do not always compute the same value: the native backend may fuse a multiplication and an addition (`docs/DESIGN.md` §4.3) where WebAssembly rounds twice, and other operations, such as floating-point powers, run through different code (§4.7 #5). Such differences exist without this RFC and `print` already shows them; `to_bits` shows them as well. How fused multiply-add relates to `RFC-0006` §4.11's two-backend rule is left to a separate decision, and this RFC does not change it. *(Update: Resolved; see §4.7 #5.)*
 
 ## 6. Alternatives
 

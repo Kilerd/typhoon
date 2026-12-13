@@ -171,8 +171,8 @@ impl<'p> Emitter<'p> {
                 ));
                 out
             }
-            // An explicit `float(x)` on a `float` is a contraction barrier
-            // (DESIGN section 4.3), mirroring Go's rule for conversions.
+            // `float(x)` on a `float` emits an arithmetic fence (a no-op now
+            // that native float ops do not carry `contract`, DESIGN §4.3).
             hir::ExprKind::FloatFence(value) => {
                 let value = self.expr(func, value);
                 self.decls
@@ -671,8 +671,9 @@ impl<'p> Emitter<'p> {
                 out
             }
             hir::FloatOp::Pow => {
-                self.decls
-                    .insert("declare double @ty_float_pow(double, double) nounwind willreturn");
+                self.decls.insert(
+                    "declare double @ty_float_pow(double, double) nounwind willreturn memory(none)",
+                );
                 let out = self.fresh();
                 self.emit(&format!(
                     "{out} = call double @ty_float_pow(double {lhs}, double {rhs})"

@@ -48,7 +48,7 @@ entry:
 
 ; -- runtime and intrinsics ---------------------------------------
 declare double @llvm.sqrt.f64(double)
-declare double @ty_float_pow(double, double) nounwind willreturn
+declare double @ty_float_pow(double, double) nounwind willreturn memory(none)
 declare i64 @ty_int_pow(i64, i64) nounwind
 declare void @ty_print_end() nounwind
 declare void @ty_print_float(double) nounwind

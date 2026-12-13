@@ -167,6 +167,11 @@ block so the fast path is the single unsigned compare Go also emits.
   in their canonical form: their printed 9 decimals already match byte for byte on arm64
   even while Go contracts FMA there (though Go still performs fewer instructions on
   `nbody` on arm64).
+- Binary size of unified `float ** float`: linking pure-Rust `libm::pow` into
+  `typhoon-runtime` adds `+772 B` (+0.62%) to `typhoon_rt.wasm` (`124,428 B` ->
+  `125,200 B`), while native linking (currently without `--gc-sections` / `-dead_strip`)
+  adds `+94,224 B` (+7.5%) to stripped `examples/hello.ty` on x86-64 (`+279 KB`
+  unstripped) and `+103,360 B` (+8.4%) on arm64 (`+131 KB` unstripped).
 - `nbody` needs `d2 ** 0.5` to become a hardware `fsqrt`, not a libm `pow` call.
 - `loops` relies on `% 7` being strength-reduced to a multiply/shift; if the ratio is
   ~10x, look at the division lowering first.

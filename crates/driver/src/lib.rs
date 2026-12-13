@@ -364,10 +364,7 @@ pub fn link_ll(ll_text: &str, output: &Path, opts: &BuildOptions) -> Result<(), 
     }
 
     let mut cmd = Command::new(&clang);
-    cmd.arg(format!("-O{}", opts.opt_level))
-        // The generated module carries no target triple, so clang supplies the
-        // host's; that is intended and must not warn.
-        .arg("-Wno-override-module");
+    cmd.args(clang_compile_flags(opts.opt_level));
 
     if opts.keep_temps {
         let ll_path = output.with_extension("ll");
@@ -410,6 +407,19 @@ pub fn link_ll(ll_text: &str, output: &Path, opts: &BuildOptions) -> Result<(), 
     }
 
     Ok(())
+}
+
+/// Base `clang` compilation flags for textual LLVM IR.
+///
+/// Includes `-Wno-override-module` (the generated module carries no target
+/// triple so `clang` supplies the host's) and `-ffp-contract=off` (hardening
+/// against host configs/wrappers injecting `-ffp-contract=fast`, DESIGN §4.3).
+pub(crate) fn clang_compile_flags(opt_level: u8) -> [String; 3] {
+    [
+        format!("-O{opt_level}"),
+        "-Wno-override-module".to_string(),
+        "-ffp-contract=off".to_string(),
+    ]
 }
 
 fn run_clang_command(cmd: &mut Command, clang: &Path) -> Result<Output, DriverError> {

@@ -1939,8 +1939,8 @@ impl Checker<'_> {
                     ("float", TypeId::INT) => {
                         (hir::ExprKind::IntToFloat(Box::new(value)), TypeId::FLOAT)
                     }
-                    // An explicit conversion of a `float` is a contraction
-                    // barrier (DESIGN §4.3), not a no-op.
+                    // Explicit `float(x)` on a `float` lowers to `FloatFence`
+                    // (a no-op barrier now that contraction is off, DESIGN §4.3).
                     ("float", TypeId::FLOAT) => {
                         (hir::ExprKind::FloatFence(Box::new(value)), TypeId::FLOAT)
                     }

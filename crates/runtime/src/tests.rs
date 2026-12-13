@@ -51,7 +51,8 @@ fn abi_layouts_are_pinned() {
 }
 
 /// General `**` on floats goes through `ty_float_pow` (`libm::pow`) on both
-/// backends and in compile-time constant folding.
+/// backends and in compile-time constant folding. Pin exact bits so a `libm`
+/// change cannot silently drift results.
 #[test]
 fn float_pow_matches_libm() {
     assert_eq!(ty_float_pow(2.0, 10.0), 1024.0);
@@ -60,18 +61,30 @@ fn float_pow_matches_libm() {
     assert_eq!(ty_float_pow(1.0, f64::NAN), 1.0);
     assert!(ty_float_pow(f64::NAN, 2.0).is_nan());
     assert_eq!(ty_float_pow(0.0, 0.0), 1.0);
+    // Pairs where host libm (glibc / macOS) and `libm::pow` differ by 1 ULP.
     assert_eq!(
         ty_float_pow(2.1, 1.3).to_bits(),
-        libm::pow(2.1, 1.3).to_bits()
+        2.623524251755434_f64.to_bits()
     );
     assert_eq!(
         ty_float_pow(2.1, 2.3).to_bits(),
-        libm::pow(2.1, 2.3).to_bits()
+        5.509400928686411_f64.to_bits()
     );
     assert_eq!(
         ty_float_pow(1.001604938257, 1482.69).to_bits(),
-        libm::pow(1.001604938257, 1482.69).to_bits()
+        10.78027816183485_f64.to_bits()
     );
+    // Special IEEE 754 / C99 pow values.
+    assert_eq!(ty_float_pow(-0.0, 0.5).to_bits(), 0.0_f64.to_bits());
+    assert_eq!(ty_float_pow(f64::NEG_INFINITY, 0.5), f64::INFINITY);
+    assert_eq!(ty_float_pow(-0.0, -1.0), f64::NEG_INFINITY);
+    assert_eq!(ty_float_pow(-0.0, -2.0), f64::INFINITY);
+    assert_eq!(
+        ty_float_pow(f64::INFINITY, -1.0).to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert!(ty_float_pow(-2.0, 0.5).is_nan());
+    assert!(ty_float_pow(-2.5, 1.3).is_nan());
 }
 
 fn rendered(f: impl FnOnce(&mut Vec<u8>) -> std::io::Result<()>) -> String {

@@ -166,3 +166,14 @@ fn feeding_stdin_tolerates_only_a_broken_pipe() {
     let err = feed(Some(FailingPipe(ErrorKind::Other)), b"input").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Other);
 }
+
+#[test]
+fn clang_flags_disable_fp_contraction() {
+    let flags = clang_compile_flags(2);
+    assert_eq!(flags[0], "-O2");
+    assert!(
+        flags.iter().any(|f| f == "-Wno-override-module"),
+        "{flags:?}"
+    );
+    assert!(flags.iter().any(|f| f == "-ffp-contract=off"), "{flags:?}");
+}
