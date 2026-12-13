@@ -1669,11 +1669,12 @@ impl Checker<'_> {
                     };
                 }
                 match text {
-                    "int" | "float" | "bool" | "str" if !args.is_empty() => None,
+                    "int" | "float" | "bool" | "str" | "bytes" if !args.is_empty() => None,
                     "int" => Some(TypeId::INT),
                     "float" => Some(TypeId::FLOAT),
                     "bool" => Some(TypeId::BOOL),
                     "str" => Some(TypeId::STR),
+                    "bytes" => Some(TypeId::BYTES),
                     "list" if args.len() == 1 => {
                         let elem = self.subst(&args[0], generics, bindings)?;
                         (elem != TypeId::UNIT).then(|| self.types.list_of(elem))

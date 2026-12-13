@@ -150,6 +150,8 @@ pub enum TokenKind {
     Float(f64),
     /// A string literal with escapes decoded.
     Str(String),
+    /// A bytes literal (`b"..."` / `b'...'`) with escapes decoded (RFC-0009 §4.2).
+    Bytes(Vec<u8>),
     /// An f-string literal, split into literal and expression parts.
     FString(Vec<RawFStringPart>),
 
@@ -426,6 +428,7 @@ impl TokenKind {
             TokenKind::Int(v) => format!("`{v}`"),
             TokenKind::Float(v) => format!("`{v:?}`"),
             TokenKind::Str(_) => "string literal".to_string(),
+            TokenKind::Bytes(_) => "bytes literal".to_string(),
             TokenKind::FString(_) => "f-string".to_string(),
             TokenKind::Newline => "end of line".to_string(),
             TokenKind::Eof => "end of file".to_string(),

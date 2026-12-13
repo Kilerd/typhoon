@@ -262,6 +262,7 @@ impl Checker<'_> {
                 let walk = match self.types.get(iterable.ty) {
                     Type::List(elem) => Some((hir::IterKind::List, elem)),
                     Type::Str => Some((hir::IterKind::Str, TypeId::STR)),
+                    Type::Bytes => Some((hir::IterKind::Bytes, TypeId::INT)),
                     Type::Error => None,
                     Type::Optional(_) => {
                         self.require_narrowed(iterable.span, iterable.ty);
@@ -273,8 +274,8 @@ impl Checker<'_> {
                             Diagnostic::error(format!("cannot iterate over {}", a_type(&found)))
                                 .with_label(iter.span, format!("this is {}", a_type(&found)))
                                 .with_help(
-                                    "a comprehension walks a `range(...)`, a `list<T>` or a `str`, \
-                                     or the keys of a `dict<K, V>` or a `set<T>`",
+                                    "a comprehension walks a `range(...)`, a `list<T>`, a `str`, \
+                                     `bytes`, or the keys of a `dict<K, V>` or a `set<T>`",
                                 )
                                 .with_note("see DESIGN.md section 3.10"),
                         );
@@ -457,6 +458,7 @@ impl Checker<'_> {
         let len = match over {
             hir::IterKind::List => hir::ExprKind::ListLen(Box::new(iterable.clone())),
             hir::IterKind::Str => hir::ExprKind::StrLen(Box::new(iterable.clone())),
+            hir::IterKind::Bytes => hir::ExprKind::BytesLen(Box::new(iterable.clone())),
         };
         comp.capacity = Some(hir::Expr {
             kind: len,

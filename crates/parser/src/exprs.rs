@@ -553,6 +553,10 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Expr::new(ExprKind::Str(value), span)
             }
+            TokenKind::Bytes(value) => {
+                self.bump();
+                Expr::new(ExprKind::Bytes(value), span)
+            }
             TokenKind::FString(parts) => {
                 self.bump();
                 let parts = self.parse_fstring_parts(parts);

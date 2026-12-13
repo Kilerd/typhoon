@@ -327,6 +327,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
             ast::ExprKind::Int(_)
             | ast::ExprKind::Float(_)
             | ast::ExprKind::Str(_)
+            | ast::ExprKind::Bytes(_)
             | ast::ExprKind::Bool(_)
             | ast::ExprKind::None
             | ast::ExprKind::Error => {}

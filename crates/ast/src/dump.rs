@@ -340,6 +340,7 @@ impl Dumper {
             ExprKind::Int(v) => self.line(label, &format!("Int {v}"), expr.span),
             ExprKind::Float(v) => self.line(label, &format!("Float {v:?}"), expr.span),
             ExprKind::Str(v) => self.line(label, &format!("Str {v:?}"), expr.span),
+            ExprKind::Bytes(v) => self.line(label, &format!("Bytes {v:?}"), expr.span),
             ExprKind::Bool(v) => {
                 let v = if *v { "True" } else { "False" };
                 self.line(label, &format!("Bool {v}"), expr.span);

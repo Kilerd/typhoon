@@ -111,6 +111,9 @@ impl Checker<'_> {
             ast::ExprKind::Float(v) => self.lit(hir::ExprKind::Float(*v), TypeId::FLOAT, span),
             ast::ExprKind::Bool(v) => self.lit(hir::ExprKind::Bool(*v), TypeId::BOOL, span),
             ast::ExprKind::Str(v) => self.lit(hir::ExprKind::Str(v.clone()), TypeId::STR, span),
+            ast::ExprKind::Bytes(v) => {
+                self.lit(hir::ExprKind::Bytes(v.clone()), TypeId::BYTES, span)
+            }
             ast::ExprKind::None => self.lit(hir::ExprKind::Unit, TypeId::UNIT, span),
             ast::ExprKind::Name(name) => self.check_name(name),
             ast::ExprKind::FString(parts) => self.check_fstring(parts, span),
@@ -384,6 +387,8 @@ impl Checker<'_> {
                     .with_note(
                         "there are no implicit numeric conversions, see DESIGN.md section 4.3",
                     );
+            } else if let Some(help) = self.bytes_str_mismatch_help(lhs.ty, rhs.ty) {
+                diag = diag.with_help(help);
             }
             self.error(diag);
             return self.error_expr(span);
@@ -494,6 +499,14 @@ impl Checker<'_> {
                     rhs: Box::new(rhs),
                 },
                 ty: TypeId::STR,
+                span,
+            },
+            TypeId::BYTES if op == ast::BinOp::Add => hir::Expr {
+                kind: hir::ExprKind::BytesConcat {
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                ty: TypeId::BYTES,
                 span,
             },
             _ if op == ast::BinOp::Add && self.types.as_list(ty).is_some() => hir::Expr {
@@ -666,6 +679,8 @@ impl Checker<'_> {
                 || (lhs.ty == TypeId::INT && rhs.ty == TypeId::FLOAT)
             {
                 diag = diag.with_help("use `float(x)` to convert an `int` to a `float`");
+            } else if let Some(help) = self.bytes_str_mismatch_help(lhs.ty, rhs.ty) {
+                diag = diag.with_help(help);
             }
             self.error(diag);
             return self.error_expr(span);
@@ -690,6 +705,11 @@ impl Checker<'_> {
             },
             // `str` compares byte-wise, which for UTF-8 is code point order.
             crate::types::Type::Str => hir::ExprKind::StrCmp {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            crate::types::Type::Bytes if !ordered => hir::ExprKind::BytesEq {
                 op,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
@@ -889,6 +909,17 @@ impl Checker<'_> {
         if lhs.ty == TypeId::ERROR || rhs.ty == TypeId::ERROR {
             return self.error_expr(span);
         }
+        if self.is_bytes_or_opt(lhs.ty) && self.is_bytes_or_opt(rhs.ty) {
+            return hir::Expr {
+                kind: hir::ExprKind::RefEq {
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                    negated,
+                },
+                ty: TypeId::BOOL,
+                span,
+            };
+        }
         match (self.types.class_of(lhs.ty), self.types.class_of(rhs.ty)) {
             // A type parameter may stand for a value type, which has no
             // identity (DESIGN §3.11).
@@ -898,7 +929,7 @@ impl Checker<'_> {
                     Diagnostic::error(format!(
                         "`is` cannot compare values of the type parameter `{name}`"
                     ))
-                    .with_label(op_span, "`is` compares struct references")
+                    .with_label(op_span, "`is` compares struct and `bytes` references")
                     .with_help(format!(
                         "`{name}` may stand for a value type such as `int`; compare with `==` \
                          and the bound `{name}: Eq`"
@@ -920,7 +951,7 @@ impl Checker<'_> {
                 let (l, r) = (self.types.name(lhs.ty), self.types.name(rhs.ty));
                 self.error(
                     Diagnostic::error(format!("`is` cannot compare `{l}` and `{r}`"))
-                        .with_label(op_span, "`is` compares struct references")
+                        .with_label(op_span, "`is` compares struct and `bytes` references")
                         .with_help("use `==` to compare values")
                         .with_note("see DESIGN.md section 3.6"),
                 );
@@ -1380,6 +1411,7 @@ impl Checker<'_> {
                 );
                 self.error_expr(span)
             }
+            Type::Bytes => self.check_bytes_index(value, index, span),
             Type::Str => {
                 self.check_expr(index);
                 self.error(
@@ -1388,6 +1420,7 @@ impl Checker<'_> {
                          iterate over it or use find/split",
                     )
                     .with_label(span, "`str` has no positional indexing")
+                    .with_help("to read bytes, use `s.encode()[i]`")
                     .with_note(
                         "indexing UTF-8 by code point is O(n), so the semantics are \
                          still open, see DESIGN.md section 9 item 5",
@@ -1491,6 +1524,8 @@ impl Checker<'_> {
             },
             Type::List(elem) => self.check_list_method(recv, elem, name, args, span),
             Type::Str => self.check_str_method(recv, name, args, span),
+            Type::Bytes => self.check_bytes_method(recv, name, args, span),
+            Type::Float => self.check_float_method(recv, name, args, span),
             Type::Dict(..) => self.check_dict_method(recv, name, args, span),
             Type::Set(_) => self.check_set_method(recv, name, args, span),
             Type::Result(..) => self.check_result_method(recv, name, args, span),
@@ -1572,81 +1607,6 @@ impl Checker<'_> {
         ok.then_some(checked)
     }
 
-    fn check_list_method(
-        &mut self,
-        recv: hir::Expr,
-        elem: TypeId,
-        name: &ast::Ident,
-        args: &[ast::Arg],
-        span: Span,
-    ) -> hir::Expr {
-        let list_name = self.types.name(recv.ty);
-        let (kind, ty) = match name.as_str() {
-            "append" => {
-                let Some(mut checked) =
-                    self.builtin_args(&list_name, "append", args, &[elem], span)
-                else {
-                    return self.error_expr(span);
-                };
-                (
-                    hir::ExprKind::ListAppend {
-                        list: Box::new(recv),
-                        value: Box::new(checked.remove(0)),
-                    },
-                    TypeId::UNIT,
-                )
-            }
-            "pop" => {
-                if self
-                    .builtin_args(&list_name, "pop", args, &[], span)
-                    .is_none()
-                {
-                    return self.error_expr(span);
-                }
-                (hir::ExprKind::ListPop(Box::new(recv)), elem)
-            }
-            "insert" => {
-                let Some(mut checked) =
-                    self.builtin_args(&list_name, "insert", args, &[TypeId::INT, elem], span)
-                else {
-                    return self.error_expr(span);
-                };
-                let value = checked.remove(1);
-                let index = checked.remove(0);
-                (
-                    hir::ExprKind::ListInsert {
-                        list: Box::new(recv),
-                        index: Box::new(index),
-                        value: Box::new(value),
-                    },
-                    TypeId::UNIT,
-                )
-            }
-            "clear" => {
-                if self
-                    .builtin_args(&list_name, "clear", args, &[], span)
-                    .is_none()
-                {
-                    return self.error_expr(span);
-                }
-                (hir::ExprKind::ListClear(Box::new(recv)), TypeId::UNIT)
-            }
-            other => {
-                for arg in args {
-                    self.check_expr(&arg.value);
-                }
-                self.error(
-                    Diagnostic::error(format!("`{list_name}` has no method `{other}`"))
-                        .with_label(name.span, "unknown method")
-                        .with_help("`list` has `append`, `pop`, `insert` and `clear`")
-                        .with_note("see DESIGN.md section 4.6"),
-                );
-                return self.error_expr(span);
-            }
-        };
-        hir::Expr { kind, ty, span }
-    }
-
     // -- calls ------------------------------------------------------------
 
     /// A call without type arguments of something that is not generic; every
@@ -1660,6 +1620,9 @@ impl Checker<'_> {
                 }
                 if let Some(kind) = self.parse_target(base, attr) {
                     return self.check_parse(kind, args, span);
+                }
+                if self.is_float_from_bits(base, attr) {
+                    return self.check_float_from_bits(args, span);
                 }
                 return self.check_method_call(base, attr, args, span);
             }
@@ -1695,6 +1658,15 @@ impl Checker<'_> {
         }
         if let Some(func) = self.fn_index.get(&self.key_of(name)).copied() {
             return self.check_user_call(func, callee.span, args, span, None);
+        }
+        if let Some(err) = self.check_const_call(name, callee.span, args, span) {
+            return err;
+        }
+        if self.poisoned.contains(&self.key_of(name)) {
+            for arg in args {
+                self.check_expr(&arg.value);
+            }
+            return self.error_expr(span);
         }
         if let Some(item) = crate::stdlib::lookup_key(&self.key_of(name)) {
             return self.check_std_item_call(item, callee.span, args, span);
@@ -2084,6 +2056,11 @@ impl Checker<'_> {
                         ty: TypeId::INT,
                         span,
                     },
+                    Type::Bytes => hir::Expr {
+                        kind: hir::ExprKind::BytesLen(Box::new(value)),
+                        ty: TypeId::INT,
+                        span,
+                    },
                     Type::List(_) => hir::Expr {
                         kind: hir::ExprKind::ListLen(Box::new(value)),
                         ty: TypeId::INT,
@@ -2108,7 +2085,7 @@ impl Checker<'_> {
                             Diagnostic::error(format!("`len` is not defined for `{found}`"))
                                 .with_label(value.span, format!("this is {}", a_type(&found)))
                                 .with_help(
-                                    "`len` takes a `str`, a `list<T>`, a `tuple<...>`, \
+                                    "`len` takes a `str`, `bytes`, a `list<T>`, a `tuple<...>`, \
                                      a `dict<K, V>` or a `set<T>`",
                                 ),
                         );
@@ -2166,6 +2143,9 @@ impl Checker<'_> {
             }
             "sorted" => self.check_sorted(args, span),
             "panic" => self.panic_as_value(args, span),
+            "bytes" => self.check_bytes_ctor(args, span),
+            "ord" => self.check_ord(args, span),
+            "chr" => self.check_chr(args, span),
             "set" | "dict" => self.check_empty_ctor(builtin, args, None, span),
             other => {
                 for arg in args {
@@ -2408,6 +2388,9 @@ pub(crate) fn is_builtin(name: &str) -> bool {
             | "int"
             | "bool"
             | "str"
+            | "bytes"
+            | "ord"
+            | "chr"
             | "sorted"
             | "abs"
             | "min"

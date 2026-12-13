@@ -110,6 +110,7 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             let what = match over {
                 IterKind::List => "list",
                 IterKind::Str => "str",
+                IterKind::Bytes => "bytes",
             };
             let _ = writeln!(
                 out,
@@ -124,6 +125,19 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
                 out,
                 "{pad}{}[{}] = {}",
                 dump_expr(program, func, list),
+                dump_expr(program, func, index),
+                dump_expr(program, func, value)
+            );
+        }
+        Stmt::SetByte {
+            bytes,
+            index,
+            value,
+        } => {
+            let _ = writeln!(
+                out,
+                "{pad}{}[{}] = {}",
+                dump_expr(program, func, bytes),
                 dump_expr(program, func, index),
                 dump_expr(program, func, value)
             );
@@ -341,6 +355,23 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::ParseNumber { kind, text } => dump_parse_number(program, func, *kind, text),
         ExprKind::StdCall { func, args } => format!("{}({})", func.qualified_name(), list(args)),
         ExprKind::ExternCall(call) => format!("extern {}({})", call.display, list(&call.args)),
+        ExprKind::Bytes(v) => format!("bytes({v:?})"),
+        ExprKind::BytesGet { bytes, index } => format!("{}[{}]", e(bytes), e(index)),
+        ExprKind::BytesLen(b) => format!("len({})", e(b)),
+        ExprKind::BytesSlice { bytes, start, stop } => {
+            format!("{}[{}:{}]", e(bytes), e(start), e(stop))
+        }
+        ExprKind::BytesConcat { lhs, rhs } => format!("({} + {})", e(lhs), e(rhs)),
+        ExprKind::BytesEq { op, lhs, rhs } => {
+            format!("({} {} {})", e(lhs), cmp_op_str(*op), e(rhs))
+        }
+        ExprKind::BytesMethod { op, recv, args } => {
+            format!("{}.{}({})", e(recv), op.as_str(), list(args))
+        }
+        ExprKind::Ord(s) => format!("ord({})", e(s)),
+        ExprKind::Chr(n) => format!("chr({})", e(n)),
+        ExprKind::FloatToBits(x) => format!("{}.to_bits()", e(x)),
+        ExprKind::FloatFromBits(n) => format!("float.from_bits({})", e(n)),
     };
     format!("{body}:{}", program.types.name(expr.ty))
 }

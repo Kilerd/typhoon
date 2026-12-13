@@ -3,7 +3,7 @@
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use super::{Binding, ItemInfo, ModuleId};
+use super::{Binding, ItemInfo, ItemKind, ModuleId};
 use crate::check::Checker;
 use crate::traits::Builtin;
 
@@ -255,6 +255,16 @@ impl Checker<'_> {
             );
             return;
         }
+        if text == "bytes"
+            && let Binding::Item { ref key, .. } = binding
+            && self.is_type_item_key(key)
+        {
+            self.error(
+                Diagnostic::error("the name `bytes` is reserved for the builtin type")
+                    .with_label(name.span, "pick another name with `as`"),
+            );
+            return;
+        }
         let info = self.modules.get(module);
         let previous = info
             .items
@@ -278,5 +288,19 @@ impl Checker<'_> {
         info.imported_from
             .insert(text.to_string(), import.path.text());
         info.bindings.insert(text.to_string(), binding);
+    }
+
+    /// Whether `key` names a type item (struct, trait, or opaque stdlib type),
+    /// which cannot be bound to a reserved built-in type name (RFC-0009 §4.14 #2).
+    fn is_type_item_key(&self, key: &str) -> bool {
+        let (target, bare) = self.modules.split_key(key);
+        matches!(
+            self.modules
+                .get(target)
+                .items
+                .get(bare)
+                .map(|item| item.kind),
+            Some(ItemKind::Struct | ItemKind::Trait | ItemKind::Type)
+        )
     }
 }

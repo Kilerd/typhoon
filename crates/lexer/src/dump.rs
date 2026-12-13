@@ -23,6 +23,7 @@ fn head(kind: &TokenKind) -> String {
         TokenKind::Int(value) => format!("{name} {value}"),
         TokenKind::Float(value) => format!("{name} {value:?}"),
         TokenKind::Str(value) => format!("{name} {value:?}"),
+        TokenKind::Bytes(value) => format!("{name} {value:?}"),
         _ => name,
     }
 }
