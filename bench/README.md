@@ -49,7 +49,7 @@ programs import nothing outside `fmt` and `math` (plus `sort` and `strings` in
 |---|---|---|---|---|
 | `fib` | recursion / call overhead | `N = 44` | `701408733` | <= 1.0x Go (M1) |
 | `loops` | integer loop codegen, `%` by a constant, wrapping i64 accumulator | `N = M = 60000` | `9256937139` | <= 1.0x Go (M1) |
-| `mandelbrot` | scalar float loops with an early exit | `W = H = 9000`, `MAX_ITER = 50` | `21467454` | <= 1.0x Go (M1) |
+| `mandelbrot` | scalar float loops with an early exit | `W = H = 9000`, `MAX_ITER = 50` | `21467455` | <= 1.0x Go (M1) |
 | `nbody` | float arithmetic, `** 0.5`, long straight-line loop body | `N = 50000000`, `dt = 0.01` | `-0.169075164` / `-0.169059907` | <= 1.0x Go (M1) |
 | `binary_trees` | allocator and GC: 202M two-pointer `struct` nodes, nullable references | `MIN_DEPTH = 4`, `MAX_DEPTH = 18`, `SCALE = 3` | 10 lines, from `stretch tree of depth 19 check: 1048575` to `long lived tree of depth 18 check: 524287` | <= 2.0x Go (M2, Boehm phase) -> <= 1.0x (M5) |
 | `fannkuch` | `list<int>` indexing and in-place swaps in tight loops | `N = 11` | `556355` / `Pfannkuchen(11) = 51` | <= 1.0x Go (M2) |
@@ -153,12 +153,20 @@ block so the fast path is the single unsigned compare Go also emits.
   that count is a pure power of two and `MAX_DEPTH` alone jumps from 1.00 s to 2.33 s
   on this machine; see `binary_trees/README.md` for how to get back to the canonical
   parameters.
-- Both float benchmarks are sensitive to fused multiply-add. Go fuses `a*b + c` into
-  one instruction on arm64; clang/LLVM only does with `-ffp-contract`. `mandelbrot` is
-  written so neither can fuse (the count would differ). `nbody` is left in its
-  canonical form: its printed 9 decimals are far coarser than the rounding difference,
-  but the flop count is not, so if typhoon does not contract it will do strictly more
-  work than Go here.
+- Floating-point FMA contraction: Typhoon emits plain IEEE-754 operations without FMA
+  contraction on all targets so native and WebAssembly backends produce byte-identical
+  results (DESIGN section 4.3). On arm64, Go fuses `a*b + c` by default, so the Go
+  `mandelbrot` baseline wraps multiplies feeding add/subtract in explicit `float64(...)`
+  conversions (per the Go spec) so the Go comparison program does not rely on FMA
+  contraction and computes the exact same unfused arithmetic (`21467455`) as Typhoon.
+  Interleaved arm64 measurements (`macos-latest`, Apple M1 Virtual, `go1.27.1`,
+  `--runs 9` x2) show Typhoon `mandelbrot` at **1.08x / 1.04x** against the original
+  FMA-fused Go program (`21467454`) and **1.00x / 1.04x** against the unfused Go
+  baseline (`21467455`). On x86-64, Go does not fuse multiply-add by default, so x86-64
+  output (`21467455`) and timings are unaffected. `nbody` and `spectral_norm` are left
+  in their canonical form: their printed 9 decimals already match byte for byte on arm64
+  even while Go contracts FMA there (though Go still performs fewer instructions on
+  `nbody` on arm64).
 - `nbody` needs `d2 ** 0.5` to become a hardware `fsqrt`, not a libm `pow` call.
 - `loops` relies on `% 7` being strength-reduced to a multiply/shift; if the ratio is
   ~10x, look at the division lowering first.
