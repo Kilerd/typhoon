@@ -84,7 +84,7 @@ jobs:
           tar -C /tmp/go-pinned -xzf /tmp/go.tgz
           echo "/tmp/go-pinned/go/bin" >> "$GITHUB_PATH"
 
-      - name: Measure arm64 parity and benchmarks (master vs branch)
+      - name: Measure arm64 mandelbrot (Go FMA vs Go non-FMA vs branch Typhoon) and output parity
         run: |
           set -euo pipefail
           echo "=== Machine & Toolchain ==="
@@ -93,109 +93,124 @@ jobs:
           rustc --version
           "$TYPHOON_CLANG" --version | head -n 1
           go version
-          node --version
 
-          git fetch origin master
-          rm -rf /tmp/bench-master /tmp/bench-branch
-          mkdir -p /tmp/bench-master /tmp/bench-branch
-          git archive origin/master | tar -x -C /tmp/bench-master
-          git archive HEAD | tar -x -C /tmp/bench-branch
-
-          echo "=== Clean release builds ==="
-          (cd /tmp/bench-master && CARGO_TARGET_DIR=/tmp/bench-master/target cargo build --release -p typhoon -p typhoon-runtime)
-          (cd /tmp/bench-branch && CARGO_TARGET_DIR=/tmp/bench-branch/target cargo build --release -p typhoon -p typhoon-runtime)
-
-          MASTER_TY=/tmp/bench-master/target/release/typhoon
-          BRANCH_TY=/tmp/bench-branch/target/release/typhoon
-          MASTER_RT=/tmp/bench-master/target/release/libtyphoon_runtime.a
-          BRANCH_RT=/tmp/bench-branch/target/release/libtyphoon_runtime.a
+          echo "=== Clean release build (branch) ==="
+          CARGO_TARGET_DIR=/tmp/bench-branch-target cargo build --release -p typhoon -p typhoon-runtime
+          BRANCH_TY=/tmp/bench-branch-target/release/typhoon
+          BRANCH_RT=/tmp/bench-branch-target/release/libtyphoon_runtime.a
           GO_BIN="$(which go)"
 
-          echo "=== arm64 FMA & pow counterexample (master native vs branch native & wasm) ==="
-          TYPHOON_RUNTIME_LIB="$MASTER_RT" "$MASTER_TY" build -O2 /tmp/bench-branch/tests/run/float_parity.ty -o /tmp/parity_master
-          TYPHOON_RUNTIME_LIB="$BRANCH_RT" "$BRANCH_TY" build -O2 /tmp/bench-branch/tests/run/float_parity.ty -o /tmp/parity_branch
-          echo "--- master native on arm64 ---"
-          /tmp/parity_master
-          echo "--- branch native on arm64 ---"
-          /tmp/parity_branch
-          echo "--- branch golden float tests + wasm_vs_native on arm64 ---"
-          (cd /tmp/bench-branch && CARGO_TARGET_DIR=/tmp/bench-branch/target cargo test -p typhoon-driver --test golden -- float_parity)
-          (cd /tmp/bench-branch && CARGO_TARGET_DIR=/tmp/bench-branch/target cargo test -p typhoon-driver --test wasm_vs_native)
+          echo "=== Build mandelbrot binaries (Go orig, Go non-FMA, branch Typhoon) ==="
+          (cd bench/mandelbrot && "$GO_BIN" build -o /tmp/go_orig_mandelbrot ./main.go)
+          cat <<'EOF' > /tmp/mandelbrot_nofma.go
+          package main
 
-          echo "=== Full 8 Go benchmarks (default --runs 5) ==="
-          echo "--- MASTER (8 benchmarks) ---"
-          (cd /tmp/bench-master && TYPHOON_RUNTIME_LIB="$MASTER_RT" ./bench/run.sh --go "$GO_BIN" --typhoon "$MASTER_TY" --tolerance 1.0) || true
-          echo "--- BRANCH (8 benchmarks) ---"
-          (cd /tmp/bench-branch && TYPHOON_RUNTIME_LIB="$BRANCH_RT" ./bench/run.sh --go "$GO_BIN" --typhoon "$BRANCH_TY" --tolerance 1.0) || true
+          import "fmt"
 
-          echo "=== Focused 3 benchmarks (mandelbrot, nbody, spectral_norm) --runs 9 x2 ==="
-          for pass in 1 2; do
-            echo "--- MASTER focus pass ${pass} (--runs 9) ---"
-            (cd /tmp/bench-master && TYPHOON_RUNTIME_LIB="$MASTER_RT" ./bench/run.sh --go "$GO_BIN" --typhoon "$MASTER_TY" --only mandelbrot --only nbody --only spectral_norm --runs 9 --tolerance 1.0) || true
-            echo "--- BRANCH focus pass ${pass} (--runs 9) ---"
-            (cd /tmp/bench-branch && TYPHOON_RUNTIME_LIB="$BRANCH_RT" ./bench/run.sh --go "$GO_BIN" --typhoon "$BRANCH_TY" --only mandelbrot --only nbody --only spectral_norm --runs 9 --tolerance 1.0) || true
-          done
+          const (
+          	W       int = 9000
+          	H       int = 9000
+          	MaxIter int = 50
+          )
 
-          echo "=== Pure float ** float microbenchmark (10M iterations, --runs 9 x2) ==="
-          cat <<'EOF' > /tmp/pow_micro.ty
-          import std.env
-
-          fn run_pow(n: int, zero: float) -> float {
-              let mut acc = 0.0
-              let mut i = 0
-              while i < n {
-                  let base = 1.000001 + zero + float(i & 1023) * 0.001
-                  let exp = 1.3 + zero + float(i & 7) * 0.1
-                  acc = acc + (base ** exp)
-                  i = i + 1
-              }
-              return acc
-          }
-
-          fn main() {
-              let zero = float(len(env.args()))
-              print(run_pow(10000000, zero))
+          func main() {
+          	count := 0
+          	for py := 0; py < H; py++ {
+          		v := float64(float64(py) / float64(H) * 2.0)
+          		cy := v - 1.0
+          		for px := 0; px < W; px++ {
+          			u := float64(float64(px) / float64(W) * 3.0)
+          			cx := u - 2.0
+          			x := 0.0
+          			y := 0.0
+          			escaped := false
+          			for k := 0; k < MaxIter; k++ {
+          				x2 := float64(x * x)
+          				y2 := float64(y * y)
+          				if x2+y2 > 4.0 {
+          					escaped = true
+          					break
+          				}
+          				t := float64(2.0 * x * y)
+          				y = t + cy
+          				x = x2 - y2 + cx
+          			}
+          			if !escaped {
+          				count = count + 1
+          			}
+          		}
+          	}
+          	fmt.Printf("%d\n", count)
           }
           EOF
-          TYPHOON_RUNTIME_LIB="$MASTER_RT" "$MASTER_TY" build -O2 /tmp/pow_micro.ty -o /tmp/pow_micro_master
-          TYPHOON_RUNTIME_LIB="$BRANCH_RT" "$BRANCH_TY" build -O2 /tmp/pow_micro.ty -o /tmp/pow_micro_branch
+          "$GO_BIN" build -o /tmp/go_nofma_mandelbrot /tmp/mandelbrot_nofma.go
+          (cd bench/mandelbrot && TYPHOON_RUNTIME_LIB="$BRANCH_RT" "$BRANCH_TY" build -O2 main.ty -o /tmp/ty_mandelbrot)
+
+          echo "=== Disassembly FMA instruction count (mandelbrot main) ==="
+          echo -n "go_orig FMA insns : "
+          "$GO_BIN" tool objdump -s 'main\.main' /tmp/go_orig_mandelbrot | grep -iEc 'FMADD|FMSUB|FNMADD|FNMSUB' || true
+          echo -n "go_nofma FMA insns: "
+          "$GO_BIN" tool objdump -s 'main\.main' /tmp/go_nofma_mandelbrot | grep -iEc 'FMADD|FMSUB|FNMADD|FNMSUB' || true
+          echo -n "typhoon FMA insns : "
+          otool -tV /tmp/ty_mandelbrot | grep -iEc '\bf(n)?m(add|sub)\b' || true
+
+          echo "=== Build nbody & spectral_norm for arm64 byte-parity check ==="
+          (cd bench/nbody && "$GO_BIN" build -o /tmp/go_orig_nbody ./main.go)
+          (cd bench/nbody && TYPHOON_RUNTIME_LIB="$BRANCH_RT" "$BRANCH_TY" build -O2 main.ty -o /tmp/ty_nbody)
+          (cd bench/spectral_norm && "$GO_BIN" build -o /tmp/go_orig_spectral ./main.go)
+          (cd bench/spectral_norm && TYPHOON_RUNTIME_LIB="$BRANCH_RT" "$BRANCH_TY" build -O2 main.ty -o /tmp/ty_spectral)
+
+          echo "=== Output byte-for-byte parity checks (arm64) ==="
+          python3 - <<'PY'
+          import subprocess
+          def run_bytes(path):
+              p = subprocess.run([path], capture_output=True, check=True)
+              return p.stdout
+
+          m_go_orig = run_bytes("/tmp/go_orig_mandelbrot")
+          m_go_nofma = run_bytes("/tmp/go_nofma_mandelbrot")
+          m_ty = run_bytes("/tmp/ty_mandelbrot")
+          print(f"mandelbrot go_orig  : {m_go_orig!r}")
+          print(f"mandelbrot go_nofma : {m_go_nofma!r}")
+          print(f"mandelbrot typhoon  : {m_ty!r}")
+          print(f"mandelbrot go_nofma == typhoon: {m_go_nofma == m_ty}")
+          assert m_go_nofma == m_ty, "non-FMA Go mandelbrot did not match branch Typhoon!"
+
+          for name, gbin, tbin in [
+              ("nbody", "/tmp/go_orig_nbody", "/tmp/ty_nbody"),
+              ("spectral_norm", "/tmp/go_orig_spectral", "/tmp/ty_spectral"),
+          ]:
+              gout = run_bytes(gbin)
+              tout = run_bytes(tbin)
+              print(f"{name} go_orig == typhoon: {gout == tout}")
+              print(f"  go_orig : {gout!r}")
+              print(f"  typhoon : {tout!r}")
+          PY
+
+          echo "=== Timing mandelbrot (--runs 9, two consecutive passes) ==="
           python3 - <<'PY'
           import statistics, subprocess, time
-          def bench(bin_path, runs=9):
-              warm = subprocess.run([bin_path], capture_output=True, check=True)
-              out = warm.stdout.decode().strip()
+
+          def measure(path, runs=9):
+              warm = subprocess.run([path], capture_output=True, check=True)
+              out = warm.stdout
               times = []
               for _ in range(runs):
                   t0 = time.perf_counter()
-                  p = subprocess.run([bin_path], capture_output=True, check=True)
+                  p = subprocess.run([path], capture_output=True, check=True)
                   times.append(time.perf_counter() - t0)
-                  assert p.stdout.decode().strip() == out
-              return statistics.median(times), out
-          for p in (1, 2):
-              m_med, m_out = bench("/tmp/pow_micro_master", 9)
-              b_med, b_out = bench("/tmp/pow_micro_branch", 9)
-              print(f"arm64 pow_micro pass {p}: master={m_med:.4f}s (out={m_out}) | branch={b_med:.4f}s (out={b_out}) | ratio={b_med/m_med:.2f}x")
-          PY
+                  assert p.stdout == out
+              return statistics.median(times), times, out.decode().strip()
 
-          echo "=== Binary sizes on arm64 ==="
-          TYPHOON_RUNTIME_LIB="$MASTER_RT" "$MASTER_TY" build -O2 /tmp/bench-master/examples/hello.ty -o /tmp/hello_master
-          TYPHOON_RUNTIME_LIB="$BRANCH_RT" "$BRANCH_TY" build -O2 /tmp/bench-branch/examples/hello.ty -o /tmp/hello_branch
-          cp /tmp/hello_master /tmp/hello_master_stripped && strip /tmp/hello_master_stripped
-          cp /tmp/hello_branch /tmp/hello_branch_stripped && strip /tmp/hello_branch_stripped
-          MASTER_WASM=$(find /tmp/bench-master/target/release/build -name typhoon_rt.wasm | head -n 1)
-          BRANCH_WASM=$(find /tmp/bench-branch/target/release/build -name typhoon_rt.wasm | head -n 1)
-          python3 - "$MASTER_WASM" "$BRANCH_WASM" <<'PY'
-          import os, sys
-          mw, bw = sys.argv[1], sys.argv[2]
-          items = [
-              ("hello (unstripped)", "/tmp/hello_master", "/tmp/hello_branch"),
-              ("hello (stripped)", "/tmp/hello_master_stripped", "/tmp/hello_branch_stripped"),
-              ("typhoon_rt.wasm", mw, bw),
-              ("libtyphoon_runtime.a", "/tmp/bench-master/target/release/libtyphoon_runtime.a", "/tmp/bench-branch/target/release/libtyphoon_runtime.a"),
-          ]
-          for label, a, b in items:
-              sa, sb = os.path.getsize(a), os.path.getsize(b)
-              diff = sb - sa
-              pct = (diff / sa * 100.0) if sa else 0.0
-              print(f"{label:24s}: master={sa:10d} B | branch={sb:10d} B | delta={diff:+10d} B ({pct:+.2f}%)")
+          for p in (1, 2):
+              go_orig_med, go_orig_all, go_orig_out = measure("/tmp/go_orig_mandelbrot", 9)
+              go_nofma_med, go_nofma_all, go_nofma_out = measure("/tmp/go_nofma_mandelbrot", 9)
+              ty_med, ty_all, ty_out = measure("/tmp/ty_mandelbrot", 9)
+              print(f"--- Pass {p} (--runs 9, median) ---")
+              print(f"  go_orig  : {go_orig_med:.4f}s (out={go_orig_out})")
+              print(f"  go_nofma : {go_nofma_med:.4f}s (out={go_nofma_out})")
+              print(f"  typhoon  : {ty_med:.4f}s (out={ty_out})")
+              print(f"  ratio typhoon / go_nofma : {ty_med / go_nofma_med:.3f}x ({ty_med / go_nofma_med:.2f}x)")
+              print(f"  ratio go_orig / go_nofma : {go_orig_med / go_nofma_med:.3f}x (go_nofma / go_orig = {go_nofma_med / go_orig_med:.3f}x)")
+              print(f"  ratio typhoon / go_orig  : {ty_med / go_orig_med:.3f}x ({ty_med / go_orig_med:.2f}x)")
           PY
