@@ -221,19 +221,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             format!("{name}({}, {})", e(lhs), e(rhs))
         }
         ExprKind::Print(args) => format!("print({})", list(args)),
-        ExprKind::FString(parts) => {
-            let parts: Vec<String> = parts
-                .iter()
-                .map(|part| match part {
-                    FStringPart::Literal(text) => format!("{text:?}"),
-                    FStringPart::Value { expr, spec } => match spec {
-                        FormatSpec::Display => format!("{{{}}}", e(expr)),
-                        FormatSpec::Fixed(n) => format!("{{{}:.{n}f}}", e(expr)),
-                    },
-                })
-                .collect();
-            format!("f({})", parts.join(", "))
-        }
+        ExprKind::FString(parts) => dump_fstring(program, func, parts),
         ExprKind::StrLen(v) | ExprKind::ListLen(v) => format!("len({})", e(v)),
         ExprKind::StrMethod { op, recv, args } => {
             format!("{}.{}({})", e(recv), op.as_str(), list(args))
@@ -260,16 +248,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         }
         ExprKind::TupleNew(items) => format!("({})", list(items)),
         ExprKind::TupleGet { tuple, index } => format!("{}[{index}]", e(tuple)),
-        ExprKind::New { class, fields, .. } => {
-            let info = program.types.class(*class);
-            let args: Vec<String> = info
-                .fields
-                .iter()
-                .zip(fields)
-                .map(|(f, value)| format!("{}={}", f.name, e(value)))
-                .collect();
-            format!("{}({})", info.name, args.join(", "))
-        }
+        ExprKind::New { class, fields, .. } => dump_new(program, func, *class, fields),
         ExprKind::GetField { obj, class, field } => format!(
             "{}.{}",
             e(obj),
@@ -348,10 +327,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             value,
             variant,
             negated,
-        } => {
-            let op = if *negated { "is not" } else { "is" };
-            format!("({} {op} {variant})", e(value))
-        }
+        } => dump_is_variant(program, func, value, *variant, *negated),
         ExprKind::ResultPayload { value, variant } => format!("{variant}.payload({})", e(value)),
         ExprKind::Propagate { value, .. } => format!("{}?", e(value)),
         ExprKind::ResultUnwrap {
@@ -367,6 +343,47 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::ExternCall(call) => format!("extern {}({})", call.display, list(&call.args)),
     };
     format!("{body}:{}", program.types.name(expr.ty))
+}
+
+fn dump_fstring(program: &Program, func: &Function, parts: &[FStringPart]) -> String {
+    let items: Vec<String> = parts
+        .iter()
+        .map(|part| match part {
+            FStringPart::Literal(text) => format!("{text:?}"),
+            FStringPart::Value { expr, spec } => match spec {
+                FormatSpec::Display => format!("{{{}}}", dump_expr(program, func, expr)),
+                FormatSpec::Fixed(n) => format!("{{{}:.{n}f}}", dump_expr(program, func, expr)),
+            },
+        })
+        .collect();
+    format!("f({})", items.join(", "))
+}
+
+fn dump_new(
+    program: &Program,
+    func: &Function,
+    class: crate::types::StructId,
+    fields: &[Expr],
+) -> String {
+    let info = program.types.class(class);
+    let args: Vec<String> = info
+        .fields
+        .iter()
+        .zip(fields)
+        .map(|(f, value)| format!("{}={}", f.name, dump_expr(program, func, value)))
+        .collect();
+    format!("{}({})", info.name, args.join(", "))
+}
+
+fn dump_is_variant(
+    program: &Program,
+    func: &Function,
+    value: &Expr,
+    variant: Variant,
+    negated: bool,
+) -> String {
+    let op = if negated { "is not" } else { "is" };
+    format!("({} {op} {variant})", dump_expr(program, func, value))
 }
 
 fn dump_result_unwrap(

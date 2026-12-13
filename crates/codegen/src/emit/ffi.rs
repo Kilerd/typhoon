@@ -26,6 +26,13 @@ fn abi_ret_type(abi: ExternAbi) -> &'static str {
     }
 }
 
+/// Metadata for converting one positional argument of a C call.
+struct ExternArgSpec<'a> {
+    param_ty: ExternType,
+    pos: usize,
+    display: &'a str,
+}
+
 /// One converted C call argument and its optional GC keep-alive handle.
 struct ConvertedExternArg {
     ty: &'static str,
@@ -52,8 +59,13 @@ impl<'a> Emitter<'a> {
         // Step 2: convert arguments left to right.
         let mut call_args = Vec::with_capacity(call.params.len());
         let mut keep_alives = Vec::new();
-        for (idx, val) in evaluated.into_iter().enumerate() {
-            let converted = self.convert_extern_arg(call, idx, val);
+        for (idx, (&param_ty, val)) in call.params.iter().zip(evaluated).enumerate() {
+            let spec = ExternArgSpec {
+                param_ty,
+                pos: idx + 1,
+                display: &call.display,
+            };
+            let converted = self.convert_extern_arg(spec, val);
             call_args.push(format!("{} {}", converted.ty, converted.val));
             if let Some(copy) = converted.keep_alive {
                 keep_alives.push(copy);
@@ -115,16 +127,10 @@ impl<'a> Emitter<'a> {
     }
 
     /// Converts one evaluated argument into its C ABI representation.
-    fn convert_extern_arg(
-        &mut self,
-        call: &hir::ExternCall,
-        idx: usize,
-        val: String,
-    ) -> ConvertedExternArg {
-        let param_ty = call.params[idx];
-        let pos = idx + 1;
-        let display = &call.display;
-        match param_ty {
+    fn convert_extern_arg(&mut self, spec: ExternArgSpec<'_>, val: String) -> ConvertedExternArg {
+        let pos = spec.pos;
+        let display = spec.display;
+        match spec.param_ty {
             ExternType::Int => ConvertedExternArg {
                 ty: "i64",
                 val,

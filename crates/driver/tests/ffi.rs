@@ -121,6 +121,15 @@ fn link_time_errors_report_clear_diagnostics() {
         rendered.contains("linking `ssl` would add a dynamic dependency"),
         "got:\n{rendered}"
     );
+    let expected_note = if cfg!(target_os = "macos") {
+        "allowed system libraries on this target: `System`, `c`, `m`"
+    } else {
+        "allowed system libraries on this target: `c`, `m`, `dl`, `pthread`, `rt`, `util`, `gcc_s`"
+    };
+    assert!(
+        rendered.contains(expected_note),
+        "expected `{expected_note}` in:\n{rendered}"
+    );
 
     // 3. C compile error
     let bad_c = scratch.join("broken.c");

@@ -9,13 +9,26 @@ use typhoon_sema::hir::{LinkInput, LinkKind, Program};
 use crate::DriverError;
 use crate::deps::{is_valid_relocatable_object, is_valid_static_archive};
 
+/// Canonical display order for allowed system libraries in diagnostics
+/// (RFC-0007 §4.4 #5), decoupled from the linker flag order in
+/// [`crate::toolchain::native_static_libs`].
+const SYSTEM_LIB_DISPLAY_ORDER: &[&str] =
+    &["System", "c", "m", "dl", "pthread", "rt", "util", "gcc_s"];
+
 /// Allowed system library names per target, derived from the runtime's own
-/// [`crate::toolchain::native_static_libs`] (RFC-0007 §4.4 #5).
+/// [`crate::toolchain::native_static_libs`] and ordered per RFC-0007 §4.4 #5.
 pub(crate) fn allowed_system_libs() -> Vec<&'static str> {
-    crate::toolchain::native_static_libs()
+    let mut libs: Vec<&'static str> = crate::toolchain::native_static_libs()
         .iter()
         .filter_map(|flag| flag.strip_prefix("-l"))
-        .collect()
+        .collect();
+    libs.sort_by_key(|lib| {
+        SYSTEM_LIB_DISPLAY_ORDER
+            .iter()
+            .position(|&name| name == *lib)
+            .unwrap_or(SYSTEM_LIB_DISPLAY_ORDER.len())
+    });
+    libs
 }
 
 /// Active link inputs resolved for one native build.

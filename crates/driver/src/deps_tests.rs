@@ -328,6 +328,27 @@ fn rejects_truncated_elf_pt_load_segment() {
 }
 
 #[test]
+fn accepts_elf_bss_only_pt_load_with_zero_filesz() {
+    // A stripped ELF binary may carry a BSS-only PT_LOAD (p_filesz == 0) whose
+    // p_offset points past EOF; it has no file-backed bytes to truncate.
+    let mut buf = vec![0u8; 256];
+    buf[0..4].copy_from_slice(b"\x7fELF");
+    buf[4] = 2; // ELF64
+    buf[5] = 1; // LE
+    buf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+    buf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+    buf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+
+    // PT_LOAD: p_offset = 4096 (> file len 256), p_filesz = 0
+    buf[64..68].copy_from_slice(&1u32.to_le_bytes());
+    buf[72..80].copy_from_slice(&4096u64.to_le_bytes());
+    buf[80..88].copy_from_slice(&0x600000u64.to_le_bytes());
+    buf[96..104].copy_from_slice(&0u64.to_le_bytes());
+
+    assert_eq!(parse_elf_needed(&buf), Ok(Vec::new()));
+}
+
+#[test]
 fn rejects_truncated_macho_segments() {
     // Mach-O 64 with one LC_SEGMENT_64 whose fileoff + filesize = 256.
     let mut seg64 = vec![0u8; 72];
@@ -432,7 +453,15 @@ fn check_binary_deps_rejects_tail_truncated_native_binary_and_deletes_output() {
 
     let err = check_binary_deps(&trunc_path, &[])
         .expect_err("binary with truncated last segment must be rejected");
-    assert!(err.to_string().contains("truncated"), "got: {err}");
+    let expected = if cfg!(target_os = "macos") {
+        "truncated Mach-O segment"
+    } else {
+        "truncated ELF PT_LOAD segment"
+    };
+    assert!(
+        err.to_string().contains(expected),
+        "expected `{expected}`, got: {err}"
+    );
     assert!(
         !trunc_path.exists(),
         "truncated binary must be deleted by check_binary_deps"

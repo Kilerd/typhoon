@@ -317,12 +317,14 @@ fn parse_elf_phdrs(bytes: &[u8], le: bool) -> Result<ElfPhdrs, BinaryFormatError
                 "truncated ELF program header",
             ))?;
         if p_type == PT_LOAD {
-            p_offset
-                .checked_add(p_filesz)
-                .filter(|&end| end <= file_len)
-                .ok_or(BinaryFormatError::TruncatedElf(
-                    "truncated ELF PT_LOAD segment",
-                ))?;
+            if p_filesz > 0 {
+                p_offset
+                    .checked_add(p_filesz)
+                    .filter(|&end| end <= file_len)
+                    .ok_or(BinaryFormatError::TruncatedElf(
+                        "truncated ELF PT_LOAD segment",
+                    ))?;
+            }
             loads.push((p_vaddr, p_offset, p_filesz));
         } else if p_type == PT_DYNAMIC {
             p_offset
@@ -539,12 +541,14 @@ fn check_macho_segment_bounds(
             ))? as u64;
         (fileoff, filesize)
     };
-    fileoff
-        .checked_add(filesize)
-        .filter(|&end| end <= bytes.len() as u64)
-        .ok_or(BinaryFormatError::TruncatedMachO(
-            "truncated Mach-O segment",
-        ))?;
+    if filesize > 0 {
+        fileoff
+            .checked_add(filesize)
+            .filter(|&end| end <= bytes.len() as u64)
+            .ok_or(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O segment",
+            ))?;
+    }
     Ok(())
 }
 
