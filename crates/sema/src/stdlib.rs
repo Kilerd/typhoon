@@ -16,9 +16,7 @@ use crate::types::{OpaqueKind, TypeId, TypeTable};
 pub(crate) enum Targets {
     /// Supported on both the native and WebAssembly backends.
     Both,
-    /// Supported only on the native backend.
-    // RFC-0006 §4.1 #6 keeps the field for RFC-0007's first native-only item.
-    #[expect(dead_code, reason = "no item in RFC-0006 is native-only")]
+    /// Supported only on the native backend (RFC-0006 §4.1 #6, RFC-0010 §4.5 #6).
     NativeOnly,
 }
 
@@ -46,10 +44,26 @@ pub enum StdFn {
     FsReadText,
     /// `std.fs.read_bytes(path: str) -> Result<bytes, std.io.IoError>` (RFC-0009 §4.9).
     FsReadBytes,
+    /// `std.fs.write_text(path: str, text: str) -> Result<None, std.io.IoError>` (RFC-0010 §4.8).
+    FsWriteText,
+    /// `std.fs.write_bytes(path: str, data: bytes) -> Result<None, std.io.IoError>` (RFC-0010 §4.8).
+    FsWriteBytes,
+    /// `std.fs.list_dir(path: str) -> Result<list<str>, std.io.IoError>` (RFC-0010 §4.9).
+    FsListDir,
+    /// `std.fs.exists(path: str) -> bool` (RFC-0010 §4.9 #4).
+    FsExists,
+    /// `std.fs.is_file(path: str) -> bool` (RFC-0010 §4.9 #4).
+    FsIsFile,
+    /// `std.fs.is_dir(path: str) -> bool` (RFC-0010 §4.9 #4).
+    FsIsDir,
     /// `std.io.IoError.message(self) -> str`.
     IoErrorMessage,
     /// `std.process.exit(code: int)` (diverging statement, RFC-0010 §4.3).
     ProcessExit,
+    /// `std.signal.catch_shutdown()` (native only, RFC-0010 §4.5 #1).
+    SignalCatchShutdown,
+    /// `std.signal.shutdown_requested() -> bool` (native only, RFC-0010 §4.5 #2).
+    SignalShutdownRequested,
     /// `std.time.time() -> float` (RFC-0010 §4.7 #2).
     TimeTime,
     /// `std.time.time_ns() -> int` (RFC-0010 §4.7 #1).
@@ -72,8 +86,16 @@ impl StdFn {
             | StdFn::IoWriteErr
             | StdFn::IoFlush
             | StdFn::IoErrorMessage => "std.io",
-            StdFn::FsReadText | StdFn::FsReadBytes => "std.fs",
+            StdFn::FsReadText
+            | StdFn::FsReadBytes
+            | StdFn::FsWriteText
+            | StdFn::FsWriteBytes
+            | StdFn::FsListDir
+            | StdFn::FsExists
+            | StdFn::FsIsFile
+            | StdFn::FsIsDir => "std.fs",
             StdFn::ProcessExit => "std.process",
+            StdFn::SignalCatchShutdown | StdFn::SignalShutdownRequested => "std.signal",
             StdFn::TimeTime | StdFn::TimeTimeNs | StdFn::TimeMonotonic | StdFn::TimeMonotonicNs => {
                 "std.time"
             }
@@ -93,8 +115,16 @@ impl StdFn {
             StdFn::IoFlush => "flush",
             StdFn::FsReadText => "read_text",
             StdFn::FsReadBytes => "read_bytes",
+            StdFn::FsWriteText => "write_text",
+            StdFn::FsWriteBytes => "write_bytes",
+            StdFn::FsListDir => "list_dir",
+            StdFn::FsExists => "exists",
+            StdFn::FsIsFile => "is_file",
+            StdFn::FsIsDir => "is_dir",
             StdFn::IoErrorMessage => "message",
             StdFn::ProcessExit => "exit",
+            StdFn::SignalCatchShutdown => "catch_shutdown",
+            StdFn::SignalShutdownRequested => "shutdown_requested",
             StdFn::TimeTime => "time",
             StdFn::TimeTimeNs => "time_ns",
             StdFn::TimeMonotonic => "monotonic",
@@ -103,7 +133,7 @@ impl StdFn {
     }
 
     /// The qualified display name used in HIR dumps and diagnostics.
-    pub(crate) fn qualified_name(self) -> &'static str {
+    pub fn qualified_name(self) -> &'static str {
         match self {
             StdFn::EnvArgs => "std.env.args",
             StdFn::EnvGet => "std.env.get",
@@ -115,8 +145,16 @@ impl StdFn {
             StdFn::IoFlush => "std.io.flush",
             StdFn::FsReadText => "std.fs.read_text",
             StdFn::FsReadBytes => "std.fs.read_bytes",
+            StdFn::FsWriteText => "std.fs.write_text",
+            StdFn::FsWriteBytes => "std.fs.write_bytes",
+            StdFn::FsListDir => "std.fs.list_dir",
+            StdFn::FsExists => "std.fs.exists",
+            StdFn::FsIsFile => "std.fs.is_file",
+            StdFn::FsIsDir => "std.fs.is_dir",
             StdFn::IoErrorMessage => "std.io.IoError.message",
             StdFn::ProcessExit => "std.process.exit",
+            StdFn::SignalCatchShutdown => "std.signal.catch_shutdown",
+            StdFn::SignalShutdownRequested => "std.signal.shutdown_requested",
             StdFn::TimeTime => "std.time.time",
             StdFn::TimeTimeNs => "std.time.time_ns",
             StdFn::TimeMonotonic => "std.time.monotonic",
@@ -152,11 +190,33 @@ impl StdFn {
                 let err = types.opaque_ty(OpaqueKind::IoError);
                 (vec![TypeId::STR], types.result_of(TypeId::BYTES, err))
             }
+            StdFn::FsWriteText => {
+                let err = types.opaque_ty(OpaqueKind::IoError);
+                (
+                    vec![TypeId::STR, TypeId::STR],
+                    types.result_of(TypeId::UNIT, err),
+                )
+            }
+            StdFn::FsWriteBytes => {
+                let err = types.opaque_ty(OpaqueKind::IoError);
+                (
+                    vec![TypeId::STR, TypeId::BYTES],
+                    types.result_of(TypeId::UNIT, err),
+                )
+            }
+            StdFn::FsListDir => {
+                let names = types.list_of(TypeId::STR);
+                let err = types.opaque_ty(OpaqueKind::IoError);
+                (vec![TypeId::STR], types.result_of(names, err))
+            }
+            StdFn::FsExists | StdFn::FsIsFile | StdFn::FsIsDir => (vec![TypeId::STR], TypeId::BOOL),
             StdFn::IoErrorMessage => {
                 let err = types.opaque_ty(OpaqueKind::IoError);
                 (vec![err], TypeId::STR)
             }
             StdFn::ProcessExit => (vec![TypeId::INT], TypeId::UNIT),
+            StdFn::SignalCatchShutdown => (Vec::new(), TypeId::UNIT),
+            StdFn::SignalShutdownRequested => (Vec::new(), TypeId::BOOL),
             StdFn::TimeTime | StdFn::TimeMonotonic => (Vec::new(), TypeId::FLOAT),
             StdFn::TimeTimeNs | StdFn::TimeMonotonicNs => (Vec::new(), TypeId::INT),
         }
@@ -186,7 +246,14 @@ pub(crate) struct StdItem {
 }
 
 /// Every built-in standard library module, in alphabetical order.
-pub(crate) const STD_MODULES: &[&str] = &["std.env", "std.fs", "std.io", "std.process", "std.time"];
+pub(crate) const STD_MODULES: &[&str] = &[
+    "std.env",
+    "std.fs",
+    "std.io",
+    "std.process",
+    "std.signal",
+    "std.time",
+];
 
 /// Every item declared by the built-in standard library modules.
 pub(crate) const STD_ITEMS: &[StdItem] = &[
@@ -257,10 +324,58 @@ pub(crate) const STD_ITEMS: &[StdItem] = &[
         targets: Targets::Both,
     },
     StdItem {
+        module: "std.fs",
+        name: "write_text",
+        kind: StdItemKind::Fn(StdFn::FsWriteText),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "write_bytes",
+        kind: StdItemKind::Fn(StdFn::FsWriteBytes),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "list_dir",
+        kind: StdItemKind::Fn(StdFn::FsListDir),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "exists",
+        kind: StdItemKind::Fn(StdFn::FsExists),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "is_file",
+        kind: StdItemKind::Fn(StdFn::FsIsFile),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "is_dir",
+        kind: StdItemKind::Fn(StdFn::FsIsDir),
+        targets: Targets::Both,
+    },
+    StdItem {
         module: "std.process",
         name: "exit",
         kind: StdItemKind::Fn(StdFn::ProcessExit),
         targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.signal",
+        name: "catch_shutdown",
+        kind: StdItemKind::Fn(StdFn::SignalCatchShutdown),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.signal",
+        name: "shutdown_requested",
+        kind: StdItemKind::Fn(StdFn::SignalShutdownRequested),
+        targets: Targets::NativeOnly,
     },
     StdItem {
         module: "std.time",
@@ -291,6 +406,12 @@ pub(crate) const STD_ITEMS: &[StdItem] = &[
 /// Whether `path` names a built-in standard library module.
 pub(crate) fn has_module(path: &str) -> bool {
     STD_MODULES.contains(&path)
+}
+
+/// Whether `path` is a standard module whose items are all native-only
+/// (RFC-0006 §4.1 #6, RFC-0010 §4.5 #6).
+pub(crate) fn is_native_only_module(path: &str) -> bool {
+    has_module(path) && module_items(path).all(|item| item.targets == Targets::NativeOnly)
 }
 
 /// Every item declared by the standard module `module`.
@@ -345,6 +466,18 @@ impl Checker<'_> {
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
+        if item.targets == Targets::NativeOnly {
+            let module = self.module_of(span);
+            let entry_import = self.modules.entry_import_of(module);
+            let short_mod = item.module.strip_prefix("std.").unwrap_or(item.module);
+            let display = format!("{short_mod}.{}", item.name);
+            self.ffi.record_native_only(
+                display,
+                span,
+                entry_import,
+                crate::ffi::NativeOnlyKind::StdCall,
+            );
+        }
         match item.kind {
             StdItemKind::Fn(func) => self.check_std_call(func, args, span),
             StdItemKind::Type(kind) => self.reject_opaque_ctor(kind, callee_span, args, span),

@@ -1,11 +1,12 @@
-# Every `ty_*` runtime entry point added by RFC-0010 PR A, in one program.
+# Every `ty_*` runtime entry point added by RFC-0010, in one program.
 # milestone: M4
 # env: SURFACE_KEY=ok
 # stdin: hi
-# expect: out:ok:3:True:True
+# expect: out:ok:3:True:True:True:["s.txt"]
 # stderr-exact: err:eprint
 
 import std.env
+import std.fs
 import std.io
 import std.process
 import std.time
@@ -21,7 +22,10 @@ fn main() -> Result<None, io.IoError> {
     let wall = time.time()
     let mono_ns = time.monotonic_ns()
     let mono = time.monotonic()
-    io.write(f":{len(raw)}:{wall_ns > 0 and wall > 0.0}:{mono_ns >= 0 and mono >= 0.0}\n")
+    fs.write_text("s.txt", "x")?
+    let entries = fs.list_dir(".")?
+    let is_f = fs.is_file("s.txt")
+    io.write(f":{len(raw)}:{wall_ns > 0 and wall > 0.0}:{mono_ns >= 0 and mono >= 0.0}:{is_f}:{entries}\n")
     io.flush()
     io.write_err("err:")
     eprint("eprint")

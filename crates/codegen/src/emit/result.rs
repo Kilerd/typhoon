@@ -384,12 +384,19 @@ impl<'p> Emitter<'p> {
     ) -> String {
         match plan_std_call(std_fn) {
             StdCallPlan::IoWrite { stderr } => self.std_io_write(func, &args[0], stderr),
-            StdCallPlan::IoFlush => {
-                self.decls
-                    .insert("declare void @ty_rt_flush_stdout() nounwind");
-                self.emit("call void @ty_rt_flush_stdout()");
+            StdCallPlan::Void { decl, symbol } => {
+                self.decls.insert(decl);
+                self.emit(&format!("call void @{symbol}()"));
                 String::new()
             }
+            StdCallPlan::Bool { decl, symbol } => {
+                self.decls.insert(decl);
+                let raw = self.fresh();
+                self.emit(&format!("{raw} = call i8 @{symbol}()"));
+                self.binop("icmp ne", "i8", &raw, "0")
+            }
+            StdCallPlan::FsWrite => self.std_fs_write(func, &args[0], &args[1], ty),
+            StdCallPlan::FsKind(cmp) => self.std_fs_kind(func, &args[0], cmp),
             StdCallPlan::TimeSecs(clock) => self.std_time_secs(clock),
             StdCallPlan::TimeNs(clock) => self.std_time_ns(clock),
             StdCallPlan::NoValue => String::new(),
@@ -404,6 +411,50 @@ impl<'p> Emitter<'p> {
                 }
                 self.std_ptr_call(func, args, ty, decl, symbol, fallible)
             }
+        }
+    }
+
+    fn std_fs_write(
+        &mut self,
+        func: &'p hir::Function,
+        path_arg: &hir::Expr,
+        data_arg: &hir::Expr,
+        ty: TypeId,
+    ) -> String {
+        let path = self.expr(func, path_arg);
+        let data = self.expr(func, data_arg);
+        let (ptr, len) = self.bytes_arg_parts(data_arg.ty, &data);
+        self.decls
+            .insert("declare ptr @ty_fs_write(ptr, ptr nocapture readonly, i64) nounwind");
+        let error = self.fresh();
+        self.emit(&format!(
+            "{error} = call ptr @ty_fs_write(ptr {path}, ptr {ptr}, i64 {len})"
+        ));
+        let failed = self.binop("icmp ne", "ptr", &error, "null");
+        let tag = self.fresh();
+        self.emit(&format!("{tag} = zext i1 {failed} to i8"));
+        let llvm = self.llvm_ty(ty);
+        let r0 = self.fresh();
+        self.emit(&format!("{r0} = insertvalue {llvm} poison, i8 {tag}, 0"));
+        let r1 = self.fresh();
+        self.emit(&format!("{r1} = insertvalue {llvm} {r0}, ptr {error}, 1"));
+        r1
+    }
+
+    fn std_fs_kind(
+        &mut self,
+        func: &'p hir::Function,
+        path_arg: &hir::Expr,
+        cmp: FsKindCmp,
+    ) -> String {
+        let path = self.expr(func, path_arg);
+        self.decls.insert("declare i32 @ty_fs_kind(ptr) nounwind");
+        let kind = self.fresh();
+        self.emit(&format!("{kind} = call i32 @ty_fs_kind(ptr {path})"));
+        match cmp {
+            FsKindCmp::Exists => self.binop("icmp ne", "i32", &kind, "0"),
+            FsKindCmp::IsFile => self.binop("icmp eq", "i32", &kind, "1"),
+            FsKindCmp::IsDir => self.binop("icmp eq", "i32", &kind, "2"),
         }
     }
 
@@ -554,12 +605,28 @@ impl<'p> Emitter<'p> {
     }
 }
 
+/// Inline comparison applied to `ty_fs_kind`'s return code (RFC-0010 §4.12 #3).
+enum FsKindCmp {
+    Exists,
+    IsFile,
+    IsDir,
+}
+
 /// Lowering plan for a standard library function call (RFC-0006 §4.8, RFC-0010 §4.12 #3).
 enum StdCallPlan {
     IoWrite {
         stderr: bool,
     },
-    IoFlush,
+    Void {
+        decl: &'static str,
+        symbol: &'static str,
+    },
+    Bool {
+        decl: &'static str,
+        symbol: &'static str,
+    },
+    FsWrite,
+    FsKind(FsKindCmp),
     TimeSecs(i32),
     TimeNs(i32),
     NoValue,
@@ -582,7 +649,22 @@ fn plan_std_call(std_fn: hir::StdFn) -> StdCallPlan {
     match std_fn {
         hir::StdFn::IoWrite => StdCallPlan::IoWrite { stderr: false },
         hir::StdFn::IoWriteErr => StdCallPlan::IoWrite { stderr: true },
-        hir::StdFn::IoFlush => StdCallPlan::IoFlush,
+        hir::StdFn::IoFlush => StdCallPlan::Void {
+            decl: "declare void @ty_rt_flush_stdout() nounwind",
+            symbol: "ty_rt_flush_stdout",
+        },
+        hir::StdFn::SignalCatchShutdown => StdCallPlan::Void {
+            decl: "declare void @ty_signal_catch_shutdown() nounwind",
+            symbol: "ty_signal_catch_shutdown",
+        },
+        hir::StdFn::SignalShutdownRequested => StdCallPlan::Bool {
+            decl: "declare i8 @ty_signal_shutdown_requested() nounwind",
+            symbol: "ty_signal_shutdown_requested",
+        },
+        hir::StdFn::FsWriteText | hir::StdFn::FsWriteBytes => StdCallPlan::FsWrite,
+        hir::StdFn::FsExists => StdCallPlan::FsKind(FsKindCmp::Exists),
+        hir::StdFn::FsIsFile => StdCallPlan::FsKind(FsKindCmp::IsFile),
+        hir::StdFn::FsIsDir => StdCallPlan::FsKind(FsKindCmp::IsDir),
         hir::StdFn::TimeTime => StdCallPlan::TimeSecs(0),
         hir::StdFn::TimeMonotonic => StdCallPlan::TimeSecs(1),
         hir::StdFn::TimeTimeNs => StdCallPlan::TimeNs(0),
@@ -622,6 +704,11 @@ fn plan_std_call(std_fn: hir::StdFn) -> StdCallPlan {
         hir::StdFn::FsReadBytes => ptr(
             "declare ptr @ty_fs_read_bytes(ptr, ptr) nounwind",
             "ty_fs_read_bytes",
+            true,
+        ),
+        hir::StdFn::FsListDir => ptr(
+            "declare ptr @ty_fs_list_dir(ptr, ptr) nounwind",
+            "ty_fs_list_dir",
             true,
         ),
         hir::StdFn::IoErrorMessage => ptr(

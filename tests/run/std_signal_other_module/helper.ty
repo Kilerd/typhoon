@@ -1,0 +1,5 @@
+import std.signal
+
+pub fn unused() {
+    signal.catch_shutdown()
+}

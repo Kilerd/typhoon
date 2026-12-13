@@ -11,6 +11,14 @@ unsafe extern "C" {
     fn host_take(ptr: *mut u8);
 }
 
+/// Copies the host's pending result into `buf` (RFC-0010 §4.13 #2).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn host_take_into(buf: &mut [u8]) {
+    // SAFETY: `buf` has `buf.len()` writable bytes matching the pending length
+    // previously returned by the host.
+    unsafe { host_take(buf.as_mut_ptr()) };
+}
+
 /// Host return code indicating that a pending result exceeded `i32::MAX` bytes
 /// (RFC-0010 §4.13 #1–#2).
 #[cfg(any(test, target_arch = "wasm32"))]

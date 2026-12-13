@@ -45,6 +45,7 @@ pub use env::ty_env_get;
 pub use ffi::{
     ty_ffi_c_to_str, ty_ffi_c_to_str_opt, ty_ffi_keep_alive, ty_ffi_str_opt_to_c, ty_ffi_str_to_c,
 };
+pub use fs::{ty_fs_kind, ty_fs_list_dir, ty_fs_write};
 #[cfg(not(target_arch = "wasm32"))]
 pub use io::ty_rt_set_args;
 pub use io::{
@@ -54,6 +55,8 @@ pub use io::{
 pub use process::ty_process_exit;
 #[cfg(target_arch = "wasm32")]
 pub use process::ty_rt_exit_reason;
+#[cfg(not(target_arch = "wasm32"))]
+pub use signal::{ty_signal_catch_shutdown, ty_signal_shutdown_requested};
 #[cfg(not(target_arch = "wasm32"))]
 use stdout::flush_at_exit;
 use stdout::{flush_out, out};
@@ -1271,9 +1274,12 @@ pub mod dict;
 mod env;
 #[cfg(not(target_arch = "wasm32"))]
 mod ffi;
+mod fs;
 mod io;
 mod process;
 pub mod result;
+#[cfg(not(target_arch = "wasm32"))]
+mod signal;
 pub mod slice;
 pub mod sort;
 mod stdout;

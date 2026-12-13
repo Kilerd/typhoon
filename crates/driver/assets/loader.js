@@ -6,10 +6,11 @@
 // A Typhoon wasm program is two modules (DESIGN section 6.2.1):
 //
 //   * `typhoon_rt.wasm`, the Typhoon runtime, which owns the linear memory and
-//     exports the `ty_*` C ABI. It imports host functions from `env`
+//     exports the `ty_*` C ABI. It imports 14 host functions from `env`
 //     (`host_write`, `host_exit`, `host_read`, `host_open`, `host_close`,
 //     `host_args_count`, `host_arg_len`, `host_arg_copy`, `host_env_get`,
-//     `host_clock`, `host_take`).
+//     `host_clock`, `host_write_file`, `host_list_dir`, `host_stat`,
+//     `host_take`).
 //   * the program itself, which imports the runtime's `memory` and the `ty_*`
 //     functions it calls, and exports `_start`.
 //
@@ -184,6 +185,16 @@ async function toModule(source) {
  * @param {(path: string) => Uint8Array} [options.readFile] reads a whole file
  *        by path, throwing an error with a Node.js-style `code` on failure;
  *        when absent, `host_open` returns `not supported on this host` (`-4`).
+ * @param {(path: string, bytes: Uint8Array) => void} [options.writeFile]
+ *        creates or truncates a file and writes `bytes`, throwing an error with
+ *        a Node.js-style `code` on failure; when absent, `host_write_file`
+ *        returns `-4`.
+ * @param {(path: string) => Uint8Array[]} [options.listDir] lists directory
+ *        entry names as raw `Uint8Array`s, throwing an error with a Node.js-style
+ *        `code` on failure; when absent, `host_list_dir` returns `-4`.
+ * @param {(path: string) => ("file"|"dir"|"other")} [options.stat] queries a
+ *        path's type (following symlinks), throwing an error with a Node.js-style
+ *        `code` on failure; when absent, `host_stat` returns `-4`.
  * @returns {Promise<{exitCode: number, trapped: boolean, exitReason: string}>}
  */
 export async function runTyphoon(options) {
@@ -210,6 +221,9 @@ export async function runTyphoon(options) {
   let stdinPos = 0;
 
   const readFile = typeof options.readFile === "function" ? options.readFile : null;
+  const writeFile = typeof options.writeFile === "function" ? options.writeFile : null;
+  const listDir = typeof options.listDir === "function" ? options.listDir : null;
+  const stat = typeof options.stat === "function" ? options.stat : null;
   const openFiles = new Map();
   let nextFd = 3;
   let pendingResult = null;
@@ -349,6 +363,85 @@ export async function runTyphoon(options) {
     },
     host_clock(clock) {
       return readHostClock(clock);
+    },
+    host_write_file(pathPtr, pathLen, dataPtr, dataLen) {
+      if (writeFile === null) {
+        return HOST_ERR_NOT_SUPPORTED;
+      }
+      if (memory === null) {
+        return HOST_ERR_OTHER;
+      }
+      const path = pathDecoder.decode(guestBytes(pathPtr, pathLen));
+      const data = guestBytes(dataPtr, dataLen).slice();
+      try {
+        writeFile(path, data);
+        return 0;
+      } catch (error) {
+        return mapHostError(error);
+      }
+    },
+    host_list_dir(ptr, len) {
+      if (listDir === null) {
+        return HOST_ERR_NOT_SUPPORTED;
+      }
+      if (memory === null) {
+        return HOST_ERR_OTHER;
+      }
+      const path = pathDecoder.decode(guestBytes(ptr, len));
+      try {
+        const entries = listDir(path);
+        let total = 0;
+        const normalized = [];
+        for (const entry of entries) {
+          const bytes =
+            entry instanceof Uint8Array
+              ? entry
+              : typeof entry === "string"
+                ? encoder.encode(entry)
+                : new Uint8Array(entry);
+          total += bytes.length + 1;
+          if (total > MAX_HOST_RESULT_LEN) {
+            pendingResult = null;
+            return HOST_ERR_TOO_LONG;
+          }
+          normalized.push(bytes);
+        }
+        const packed = new Uint8Array(total);
+        let offset = 0;
+        for (const bytes of normalized) {
+          packed.set(bytes, offset);
+          offset += bytes.length;
+          packed[offset++] = 0;
+        }
+        pendingResult = packed;
+        return packed.length;
+      } catch (error) {
+        return mapHostError(error);
+      }
+    },
+    host_stat(ptr, len) {
+      if (stat === null) {
+        return HOST_ERR_NOT_SUPPORTED;
+      }
+      if (memory === null) {
+        return HOST_ERR_OTHER;
+      }
+      const path = pathDecoder.decode(guestBytes(ptr, len));
+      try {
+        const kind = stat(path);
+        if (kind === "file") {
+          return 1;
+        }
+        if (kind === "dir") {
+          return 2;
+        }
+        if (kind === "other") {
+          return 3;
+        }
+        return HOST_ERR_OTHER;
+      } catch (error) {
+        return mapHostError(error);
+      }
     },
     host_take(ptr) {
       if (pendingResult === null) {

@@ -1,0 +1,13 @@
+# Propagating a write IoError out of main prints error: IoError("write ...")
+# (RFC-0010 4.11, 4.20 #1).
+# milestone: M4
+# exit: 1
+# stderr-exact: error: IoError("write no/such/dir/x.txt: not found")
+
+import std.fs
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    fs.write_text("no/such/dir/x.txt", "x")?
+    return Ok(None)
+}

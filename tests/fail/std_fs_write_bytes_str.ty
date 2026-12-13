@@ -1,0 +1,10 @@
+# fs.write_bytes accepts bytes only, not str (RFC-0010 4.1 #2, 4.20 #1).
+# milestone: M4
+# error: expected `bytes`, found `str`
+# errors: 1
+
+import std.fs
+
+fn main() {
+    let _ = fs.write_bytes("out.bin", "text")
+}

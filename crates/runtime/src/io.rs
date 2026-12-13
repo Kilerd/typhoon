@@ -666,7 +666,7 @@ fn read_host_stdin(dst: &mut [u8]) -> Result<usize, IoErrKind> {
 /// # Safety
 ///
 /// `out` must point at a writable pointer slot.
-unsafe fn succeed(out: *mut *mut u8, value: *mut u8) -> *mut TyIoError {
+pub(crate) unsafe fn succeed(out: *mut *mut u8, value: *mut u8) -> *mut TyIoError {
     // SAFETY: the caller hands on the `out` of a `ty_io_*` / `ty_fs_*` call,
     // which generated code points at a writable pointer-sized slot (RFC-0006
     // §4.8 #2): natively an 8-byte `alloca` in the calling function's frame,
@@ -803,8 +803,9 @@ pub unsafe extern "C" fn ty_fs_read_text(path: *const u8, out: *mut *mut u8) -> 
     // program, a well-formed header followed by its payload bytes, which the
     // calling frame keeps alive for the whole call.
     let path = unsafe { str_bytes(path) };
-    // A path with a NUL byte names no file; the host is not asked (§4.4 #1).
-    if path.contains(&0) {
+    // An empty path or one with a NUL byte names no file; the host is not asked
+    // (RFC-0006 §4.4 #1, RFC-0010 §4.8 #4).
+    if !crate::fs::is_valid_fs_path(path) {
         return io_error_new(IoErrKind::NotFound, path);
     }
     let staging = match read_file_bytes(path) {
@@ -819,13 +820,13 @@ pub unsafe extern "C" fn ty_fs_read_text(path: *const u8, out: *mut *mut u8) -> 
     }
 }
 
-/// Checks `path` for an embedded NUL byte before invoking `read_host`
-/// (RFC-0009 §4.9 #3).
+/// Checks `path` for emptiness or an embedded NUL byte before invoking
+/// `read_host` (RFC-0009 §4.9 #3, RFC-0010 §4.8 #4).
 pub(crate) fn read_bytes_with_path_check(
     path: &[u8],
     read_host: impl FnOnce(&[u8]) -> Result<Staging, IoErrKind>,
 ) -> Result<Staging, IoErrKind> {
-    if path.contains(&0) {
+    if !crate::fs::is_valid_fs_path(path) {
         return Err(IoErrKind::NotFound);
     }
     read_host(path)

@@ -116,16 +116,31 @@ pub struct LinkInput {
     pub span: Span,
 }
 
-/// One native-only use collected during name resolution (RFC-0007 §4.10 #1).
+/// What kind of construct a [`NativeOnlyUse`] represents
+/// (RFC-0007 §4.10 #1, RFC-0010 §4.5 #6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeOnlyKind {
+    /// A call to a C function declared in an `extern` block.
+    ExternCall,
+    /// An `import` of a native-only standard module or item (e.g. `std.signal`).
+    StdImport,
+    /// A call to a native-only standard library function.
+    StdCall,
+}
+
+/// One native-only use collected during name resolution (RFC-0007 §4.10 #1,
+/// RFC-0010 §4.5 #6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeOnlyUse {
-    /// Display name reported in diagnostics, e.g. `"libc.strlen"`.
+    /// Display name reported in diagnostics, e.g. `"libc.strlen"` or `"std.signal"`.
     pub display: String,
-    /// Source span of the call expression.
+    /// Source span of the import or call expression.
     pub span: Span,
     /// Span of the entry module's `import` through which the declaring module
     /// was reached, or `None` when the use is in the entry module.
     pub entry_import: Option<Span>,
+    /// Whether this use is a C FFI call, a native-only std import, or a std call.
+    pub kind: NativeOnlyKind,
 }
 
 /// Payload of [`hir::ExprKind::ExternCall`] (RFC-0007 §4.2, §4.12).
@@ -199,12 +214,14 @@ impl Ffi {
         display: String,
         span: Span,
         entry_import: Option<Span>,
+        kind: NativeOnlyKind,
     ) {
         if self.seen_uses.insert(span) {
             self.native_only_uses.push(NativeOnlyUse {
                 display,
                 span,
                 entry_import,
+                kind,
             });
         }
     }
@@ -718,8 +735,12 @@ impl Checker<'_> {
         // construction (deduplicated by span against the Qualify pass).
         let module = self.module_of(span);
         let entry_import = self.modules.entry_import_of(module);
-        self.ffi
-            .record_native_only(sig.display.clone(), span, entry_import);
+        self.ffi.record_native_only(
+            sig.display.clone(),
+            span,
+            entry_import,
+            NativeOnlyKind::ExternCall,
+        );
 
         hir::Expr {
             kind: hir::ExprKind::ExternCall(ExternCall {

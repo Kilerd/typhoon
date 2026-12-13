@@ -213,11 +213,17 @@ pub enum Rt {
     TimeNs,
     /// `ty_time_secs(clock) -> f64`.
     TimeSecs,
+    /// `ty_fs_write(path, data, n) -> err_ptr`.
+    FsWrite,
+    /// `ty_fs_list_dir(path, out) -> err_ptr`.
+    FsListDir,
+    /// `ty_fs_kind(path) -> i32`.
+    FsKind,
 }
 
 impl Rt {
     /// Every runtime function, in import order.
-    pub const ALL: [Rt; 92] = [
+    pub const ALL: [Rt; 95] = [
         Rt::Init,
         Rt::Exit,
         Rt::Panic,
@@ -310,6 +316,9 @@ impl Rt {
         Rt::EnvGet,
         Rt::TimeNs,
         Rt::TimeSecs,
+        Rt::FsWrite,
+        Rt::FsListDir,
+        Rt::FsKind,
     ];
 
     /// The exported symbol name.
@@ -407,6 +416,9 @@ impl Rt {
             Rt::EnvGet => "ty_env_get",
             Rt::TimeNs => "ty_time_ns",
             Rt::TimeSecs => "ty_time_secs",
+            Rt::FsWrite => "ty_fs_write",
+            Rt::FsListDir => "ty_fs_list_dir",
+            Rt::FsKind => "ty_fs_kind",
         }
     }
 
@@ -482,6 +494,9 @@ impl Rt {
             Rt::ProcessExit => (&[L], &[]),
             Rt::TimeNs => (&[I], &[L]),
             Rt::TimeSecs => (&[I], &[F]),
+            Rt::FsWrite => (&[I, I, L], &[I]),
+            Rt::FsListDir => (&[I, I], &[I]),
+            Rt::FsKind => (&[I], &[I]),
         }
     }
 }

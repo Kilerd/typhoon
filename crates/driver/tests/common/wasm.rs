@@ -1,12 +1,13 @@
 //! Running a compiled Typhoon program on the wasm backend, under `wasmtime`.
 //!
 //! This is the test-side twin of `crates/driver/assets/loader.js`: it provides
-//! the same eight host imports (`host_write`, `host_exit`, `host_read`,
+//! the same fourteen host imports (`host_write`, `host_exit`, `host_read`,
 //! `host_open`, `host_close`, `host_args_count`, `host_arg_len`,
-//! `host_arg_copy`), instantiates the runtime module, then the program module
-//! with the runtime's exports, and calls `_start`. If the two ever disagree,
-//! the golden suite and the browser would disagree too — so they are
-//! deliberately spelled the same way.
+//! `host_arg_copy`, `host_env_get`, `host_clock`, `host_write_file`,
+//! `host_list_dir`, `host_stat`, `host_take`), instantiates the runtime module,
+//! then the program module with the runtime's exports, and calls `_start`. If
+//! the two ever disagree, the golden suite and the browser would disagree too
+//! — so they are deliberately spelled the same way.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -64,6 +65,8 @@ pub struct WasmInput {
     pub fixed_clocks: Option<(i64, i64)>,
     /// Forces `host_env_get` to return `-6` (too long) to test OOM handling.
     pub force_env_too_long: bool,
+    /// Forces `host_list_dir` to return `-6` (too long) to test OOM handling.
+    pub force_list_dir_too_long: bool,
 }
 
 /// What a program printed and how it ended.
@@ -134,6 +137,8 @@ struct Host {
     fixed_clocks: Option<(i64, i64)>,
     /// When true, `host_env_get` returns `-6` without staging a pending result.
     force_env_too_long: bool,
+    /// When true, `host_list_dir` returns `-6` without staging a pending result.
+    force_list_dir_too_long: bool,
     /// A harness violation (e.g. a golden case trying to escape its directory).
     harness_error: Option<String>,
 }
@@ -288,14 +293,19 @@ pub enum PathError {
 /// native binary. A link that cannot be followed, a loop above all, is not
 /// a fault of the test: the native binary gets an error for it too.
 pub fn check_contained_path(root: &Path, raw: &str) -> Result<(), PathError> {
+    check_contained_path_for("host_open", root, raw)
+}
+
+/// Like [`check_contained_path`], tagging harness error messages with `import`.
+fn check_contained_path_for(import: &str, root: &Path, raw: &str) -> Result<(), PathError> {
     let leaves = || {
         PathError::Harness(format!(
-            "host_open rejected path `{raw}` that leaves the case directory"
+            "{import} rejected path `{raw}` that leaves the case directory"
         ))
     };
     let Some(mut pending) = steps(Path::new(raw)) else {
         return Err(PathError::Harness(format!(
-            "host_open rejected absolute path `{raw}` outside the case directory"
+            "{import} rejected absolute path `{raw}` outside the case directory"
         )));
     };
     let real_root = root
@@ -574,6 +584,191 @@ fn host_clock(caller: Caller<'_, Host>, clock: i32) -> i64 {
     }
 }
 
+/// Resolves a guest path string for a file-system host import, verifying it
+/// stays inside `root_dir` (RFC-0006 §4.12 #4, RFC-0010 §4.13 #8).
+fn resolve_host_fs_path(
+    caller: &mut Caller<'_, Host>,
+    import: &str,
+    ptr: i32,
+    len: i32,
+) -> wasmtime::Result<Result<PathBuf, i32>> {
+    let Some(root) = caller.data().root_dir.clone() else {
+        return Ok(Err(HOST_ERR_NOT_SUPPORTED));
+    };
+    let raw = read_guest(caller, import, ptr, guest_usize(len))?;
+    let Ok(path) = String::from_utf8(raw) else {
+        return Ok(Err(HOST_ERR_NOT_FOUND));
+    };
+    if path.is_empty() {
+        return Ok(Err(HOST_ERR_NOT_FOUND));
+    }
+    match check_contained_path_for(import, &root, &path) {
+        Ok(()) => Ok(Ok(root.join(path))),
+        Err(PathError::Unresolvable) => Ok(Err(HOST_ERR_OTHER)),
+        Err(PathError::Harness(msg)) => {
+            caller.data_mut().harness_error = Some(msg.clone());
+            Err(wasmtime::Error::msg(msg))
+        }
+    }
+}
+
+/// Writes `data` to `target` with explicit checked `open` / `write` / `close`
+/// per RFC-0010 §4.8 #6 and §4.13 #8.
+#[cfg(unix)]
+fn write_file_checked(target: &Path, data: &[u8]) -> i32 {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = target.as_os_str().as_bytes();
+    if raw.contains(&0) {
+        return HOST_ERR_NOT_FOUND;
+    }
+    let mut c_path = Vec::with_capacity(raw.len() + 1);
+    c_path.extend_from_slice(raw);
+    c_path.push(0);
+    let fd = loop {
+        // SAFETY: `c_path` is a valid NUL-terminated path with no interior NULs.
+        let fd = unsafe {
+            libc::open(
+                c_path.as_ptr().cast(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
+                0o666 as libc::c_uint,
+            )
+        };
+        if fd >= 0 {
+            break fd;
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return map_io_error(&err);
+    };
+
+    let mut remaining = data;
+    let mut write_err = None;
+    while !remaining.is_empty() {
+        let chunk = remaining.len().min(isize::MAX as usize);
+        // SAFETY: `fd` is open for writing and `remaining` has `chunk` bytes.
+        let n = unsafe { libc::write(fd, remaining.as_ptr().cast(), chunk) };
+        if n > 0 {
+            remaining = &remaining[n as usize..];
+            continue;
+        }
+        if n == 0 {
+            write_err = Some(HOST_ERR_OTHER);
+            break;
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        write_err = Some(map_io_error(&err));
+        break;
+    }
+
+    // SAFETY: `fd` was opened above and is closed exactly once here.
+    let close_rc = unsafe { libc::close(fd) };
+    if let Some(code) = write_err {
+        return code;
+    }
+    if close_rc != 0 {
+        return map_io_error(&io::Error::last_os_error());
+    }
+    0
+}
+
+#[cfg(not(unix))]
+fn write_file_checked(target: &Path, data: &[u8]) -> i32 {
+    use std::io::Write;
+    let mut file = match std::fs::File::create(target) {
+        Ok(f) => f,
+        Err(err) => return map_io_error(&err),
+    };
+    match file.write_all(data) {
+        Ok(()) => 0,
+        Err(err) => map_io_error(&err),
+    }
+}
+
+/// `host_write_file(path_ptr, path_len, data_ptr, data_len)` (RFC-0010 §4.13 #1, #8).
+fn host_write_file(
+    mut caller: Caller<'_, Host>,
+    path_ptr: i32,
+    path_len: i32,
+    data_ptr: i32,
+    data_len: i32,
+) -> wasmtime::Result<i32> {
+    let target = match resolve_host_fs_path(&mut caller, "host_write_file", path_ptr, path_len)? {
+        Ok(path) => path,
+        Err(code) => return Ok(code),
+    };
+    let data = read_guest(
+        &mut caller,
+        "host_write_file",
+        data_ptr,
+        guest_usize(data_len),
+    )?;
+    Ok(write_file_checked(&target, &data))
+}
+
+/// `host_list_dir(ptr, len)`: reads raw entry names separated by NUL bytes and
+/// stages them as the pending result (RFC-0010 §4.13 #1–#2, #8).
+fn host_list_dir(mut caller: Caller<'_, Host>, ptr: i32, len: i32) -> wasmtime::Result<i32> {
+    if caller.data().force_list_dir_too_long {
+        let _ = read_guest(&mut caller, "host_list_dir", ptr, guest_usize(len))?;
+        caller.data_mut().pending_result = None;
+        return Ok(HOST_ERR_TOO_LONG);
+    }
+    let target = match resolve_host_fs_path(&mut caller, "host_list_dir", ptr, len)? {
+        Ok(path) => path,
+        Err(code) => return Ok(code),
+    };
+    let entries = match std::fs::read_dir(&target) {
+        Ok(entries) => entries,
+        Err(err) => return Ok(map_io_error(&err)),
+    };
+    let mut packed = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => return Ok(map_io_error(&err)),
+        };
+        let name = entry.file_name();
+        #[cfg(unix)]
+        let raw = {
+            use std::os::unix::ffi::OsStrExt;
+            name.as_bytes()
+        };
+        #[cfg(not(unix))]
+        let raw = match name.to_str() {
+            Some(s) => s.as_bytes(),
+            None => return Ok(HOST_ERR_OTHER),
+        };
+        packed.extend_from_slice(raw);
+        packed.push(0);
+    }
+    let Ok(len_i32) = i32::try_from(packed.len()) else {
+        caller.data_mut().pending_result = None;
+        return Ok(HOST_ERR_TOO_LONG);
+    };
+    caller.data_mut().pending_result = Some(packed);
+    Ok(len_i32)
+}
+
+/// `host_stat(ptr, len)`: returns `1` for file, `2` for dir, `3` for other, or
+/// a negative host error code (RFC-0010 §4.13 #1, #8).
+fn host_stat(mut caller: Caller<'_, Host>, ptr: i32, len: i32) -> wasmtime::Result<i32> {
+    let target = match resolve_host_fs_path(&mut caller, "host_stat", ptr, len)? {
+        Ok(path) => path,
+        Err(code) => return Ok(code),
+    };
+    match std::fs::metadata(&target) {
+        Ok(meta) if meta.is_file() => Ok(1),
+        Ok(meta) if meta.is_dir() => Ok(2),
+        Ok(_) => Ok(3),
+        Err(err) => Ok(map_io_error(&err)),
+    }
+}
+
 /// `host_take(ptr)`: copies the pending result into guest memory and clears it;
 /// traps when no result is pending (RFC-0010 §4.13 #1–#2).
 fn host_take(mut caller: Caller<'_, Host>, ptr: i32) -> wasmtime::Result<()> {
@@ -600,6 +795,9 @@ fn define_host_imports(linker: &mut Linker<Host>) -> Result<(), String> {
     wired(linker.func_wrap("env", "host_arg_copy", host_arg_copy))?;
     wired(linker.func_wrap("env", "host_env_get", host_env_get))?;
     wired(linker.func_wrap("env", "host_clock", host_clock))?;
+    wired(linker.func_wrap("env", "host_write_file", host_write_file))?;
+    wired(linker.func_wrap("env", "host_list_dir", host_list_dir))?;
+    wired(linker.func_wrap("env", "host_stat", host_stat))?;
     wired(linker.func_wrap("env", "host_take", host_take))
 }
 
@@ -662,6 +860,7 @@ fn run_on(
             started_at: std::time::Instant::now(),
             fixed_clocks: input.fixed_clocks,
             force_env_too_long: input.force_env_too_long,
+            force_list_dir_too_long: input.force_list_dir_too_long,
             harness_error: None,
         },
     );

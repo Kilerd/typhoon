@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use super::{
     STD_ITEMS, STD_MODULES, StdFn, StdItemKind, Targets, find_item_elsewhere, has_module,
-    lookup_fn, lookup_item, lookup_key, lookup_type,
+    is_native_only_module, lookup_fn, lookup_item, lookup_key, lookup_type,
 };
 use crate::types::OpaqueKind;
 
@@ -33,8 +33,16 @@ fn std_items_belong_to_known_modules_without_duplicates() {
             item.module,
             item.name
         );
-        assert_eq!(item.targets, Targets::Both);
+        let expected_target = if item.module == "std.signal" {
+            Targets::NativeOnly
+        } else {
+            Targets::Both
+        };
+        assert_eq!(item.targets, expected_target);
     }
+    assert!(is_native_only_module("std.signal"));
+    assert!(!is_native_only_module("std.fs"));
+    assert!(!is_native_only_module("std.os"));
 }
 
 /// RFC-0006 §4.1 #3 / RFC-0005 §4.2 #5: no standard module may declare an item
@@ -67,7 +75,21 @@ fn lookups_and_suggestions_match_table() {
     assert_eq!(lookup_fn("std.io.flush"), Some(StdFn::IoFlush));
     assert_eq!(lookup_fn("std.fs.read_text"), Some(StdFn::FsReadText));
     assert_eq!(lookup_fn("std.fs.read_bytes"), Some(StdFn::FsReadBytes));
+    assert_eq!(lookup_fn("std.fs.write_text"), Some(StdFn::FsWriteText));
+    assert_eq!(lookup_fn("std.fs.write_bytes"), Some(StdFn::FsWriteBytes));
+    assert_eq!(lookup_fn("std.fs.list_dir"), Some(StdFn::FsListDir));
+    assert_eq!(lookup_fn("std.fs.exists"), Some(StdFn::FsExists));
+    assert_eq!(lookup_fn("std.fs.is_file"), Some(StdFn::FsIsFile));
+    assert_eq!(lookup_fn("std.fs.is_dir"), Some(StdFn::FsIsDir));
     assert_eq!(lookup_fn("std.process.exit"), Some(StdFn::ProcessExit));
+    assert_eq!(
+        lookup_fn("std.signal.catch_shutdown"),
+        Some(StdFn::SignalCatchShutdown)
+    );
+    assert_eq!(
+        lookup_fn("std.signal.shutdown_requested"),
+        Some(StdFn::SignalShutdownRequested)
+    );
     assert_eq!(lookup_fn("std.time.time"), Some(StdFn::TimeTime));
     assert_eq!(lookup_fn("std.time.time_ns"), Some(StdFn::TimeTimeNs));
     assert_eq!(lookup_fn("std.time.monotonic"), Some(StdFn::TimeMonotonic));

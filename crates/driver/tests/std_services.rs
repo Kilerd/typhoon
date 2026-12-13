@@ -149,6 +149,11 @@ const CLOSED_PIPE_CASES: &[(&str, &str, bool)] = &[
         "import std.fs\nimport std.io\nfn main() -> Result<None, io.IoError> {\n    print(\"hello\")\n    let _ = fs.read_text(\"f.txt\")?\n    return Ok(None)\n}\n",
         false,
     ),
+    (
+        "fs_write_flushes_closed_stdout",
+        "import std.fs\nimport std.io\nfn main() -> Result<None, io.IoError> {\n    print(\"hello\")\n    fs.write_text(\"must_not_exist.txt\", \"x\")?\n    return Ok(None)\n}\n",
+        false,
+    ),
 ];
 
 // -- closed pipes (RFC-0010 §4.2 #9, §4.4 #3–#7, §4.20 #2) -----------------
@@ -196,6 +201,10 @@ fn closed_pipe_ends_with_sigpipe_native_and_node() {
         assert_eq!(effective_status(status), 141, "{name}: native status");
         assert!(out.is_empty(), "{name}: native stdout should be empty");
         assert!(err.is_empty(), "{name}: native stderr should be empty");
+        assert!(
+            !scratch.join("must_not_exist.txt").exists(),
+            "{name}: native must exit before fs.write_text creates file"
+        );
 
         if check_node {
             let pkg_dir = scratch.join(&format!("pkg-{name}"));
@@ -214,6 +223,10 @@ fn closed_pipe_ends_with_sigpipe_native_and_node() {
             );
             assert!(nout.is_empty(), "{name}: node stdout should be empty");
             assert!(nerr.is_empty(), "{name}: node stderr should be empty");
+            assert!(
+                !scratch.join("must_not_exist.txt").exists(),
+                "{name}: node must exit before fs.write_text creates file"
+            );
         }
     }
 }
@@ -233,21 +246,21 @@ fn probe_pid_1(prog: &str, args: &[&str]) -> bool {
 }
 
 /// Probes how `unshare` can create a PID namespace on this host (with a per-run
-/// `timeout` wrapper so a broken PID 1 fallback never hangs CI), falling back
-/// to passwordless `sudo -n` where the runner forbids unprivileged user
-/// namespaces (RFC-0010 §4.20 #2).
+/// `timeout -s KILL` wrapper so a broken PID 1 fallback cannot ignore SIGTERM
+/// and hang CI), falling back to passwordless `sudo -n` where the runner
+/// forbids unprivileged user namespaces (RFC-0010 §4.20 #2).
 #[cfg(target_os = "linux")]
 fn find_pid_unshare_cmd() -> Option<(&'static str, Vec<&'static str>)> {
     let candidates: &[(&str, &[&str])] = &[
         (
             "timeout",
-            &["-k", "2s", "15s", "unshare", "--pid", "--fork", "--"],
+            &["-s", "KILL", "15s", "unshare", "--pid", "--fork", "--"],
         ),
         (
             "timeout",
             &[
-                "-k",
-                "2s",
+                "-s",
+                "KILL",
                 "15s",
                 "unshare",
                 "--user",
@@ -271,7 +284,7 @@ fn find_pid_unshare_cmd() -> Option<(&'static str, Vec<&'static str>)> {
         .is_ok_and(|s| s.success())
     {
         let sudo_args = vec![
-            "-n", "timeout", "-k", "2s", "15s", "unshare", "--pid", "--fork", "--",
+            "-n", "timeout", "-s", "KILL", "15s", "unshare", "--pid", "--fork", "--",
         ];
         if probe_pid_1("sudo", &sudo_args) {
             return Some(("sudo", sudo_args));
@@ -309,6 +322,10 @@ fn pid_1_closed_pipe_exits_141_on_linux() {
         );
         assert!(out.is_empty(), "PID 1 ({name}): stdout should be empty");
         assert!(err.is_empty(), "PID 1 ({name}): stderr should be empty");
+        assert!(
+            !scratch.join("must_not_exist.txt").exists(),
+            "PID 1 ({name}): must exit before fs.write_text creates file"
+        );
     }
 }
 

@@ -52,24 +52,50 @@ use typhoon_sema::hir;
 pub(crate) const GENERIC_NATIVE_ONLY_HELP: &str =
     "C functions cannot run on WebAssembly; build a native binary with `typhoon build <file>`";
 
-/// Default CLI help line for a native-only program rejected on the wasm target
-/// (RFC-0007 §4.10 #2).
-fn default_native_only_help(entry: &str) -> String {
-    format!(
-        "C functions cannot run on WebAssembly; build a native binary with `typhoon build {entry}`"
-    )
+/// Generic CLI help line for a native-only signal program when no entry file
+/// name is known.
+pub(crate) const GENERIC_SIGNAL_NATIVE_ONLY_HELP: &str = "signals cannot be delivered to a WebAssembly program; build a native binary with `typhoon build <file>`";
+
+/// CLI help line for a native-only program rejected on the wasm target
+/// (RFC-0007 §4.10 #2, RFC-0010 §4.5 #6).
+pub fn native_only_cli_help(program: &hir::Program, entry: &str) -> String {
+    match program.native_only_uses.first().map(|u| u.kind) {
+        Some(hir::NativeOnlyKind::StdImport | hir::NativeOnlyKind::StdCall) => format!(
+            "signals cannot be delivered to a WebAssembly program; build a native binary with `typhoon build {entry}`"
+        ),
+        _ => format!(
+            "C functions cannot run on WebAssembly; build a native binary with `typhoon build {entry}`"
+        ),
+    }
+}
+
+/// Playground help line for a native-only program rejected in the browser
+/// (RFC-0007 §4.10 #4, RFC-0010 §4.5 #6).
+pub fn native_only_playground_help(program: &hir::Program) -> &'static str {
+    match program.native_only_uses.first().map(|u| u.kind) {
+        Some(hir::NativeOnlyKind::StdImport | hir::NativeOnlyKind::StdCall) => {
+            "the playground runs WebAssembly; use the command-line compiler to handle signals"
+        }
+        _ => "the playground runs WebAssembly; use the command-line compiler to call C functions",
+    }
 }
 
 /// Builds the compile-time diagnostic when `program` has any native-only use
-/// (RFC-0007 §4.10 #2, #4), or `None` when the program is portable.
+/// (RFC-0007 §4.10 #2, #4; RFC-0010 §4.5 #6), or `None` when the program is
+/// portable.
 pub fn native_only_diagnostic(program: &hir::Program, help: &str) -> Option<Diagnostic> {
     let first = program.native_only_uses.first()?;
     let rest = program.native_only_uses.len() - 1;
+    let label = match first.kind {
+        hir::NativeOnlyKind::ExternCall => "calls a C function",
+        hir::NativeOnlyKind::StdImport => "imports a native-only item",
+        hir::NativeOnlyKind::StdCall => "calls a native-only function",
+    };
     let mut diag = Diagnostic::error(format!(
         "`{}` is only available on the native target",
         first.display
     ))
-    .with_label(first.span, "calls a C function");
+    .with_label(first.span, label);
     if let Some(import_span) = first.entry_import {
         diag = diag.with_secondary(import_span, "reached through this import");
     }
@@ -79,7 +105,16 @@ pub fn native_only_diagnostic(program: &hir::Program, help: &str) -> Option<Diag
         } else {
             format!("{rest} more places")
         };
-        diag = diag.with_note(format!("the program calls C functions at {places}"));
+        let all_extern = program
+            .native_only_uses
+            .iter()
+            .all(|u| u.kind == hir::NativeOnlyKind::ExternCall);
+        let subject = if all_extern {
+            "calls C functions"
+        } else {
+            "uses native-only items"
+        };
+        diag = diag.with_note(format!("the program {subject} at {places}"));
     }
     Some(diag.with_help(help))
 }
@@ -94,8 +129,14 @@ pub fn native_only_diagnostic(program: &hir::Program, help: &str) -> Option<Diag
 /// or if the emitted module fails validation.
 pub fn emit_program(program: &hir::Program) -> Result<Vec<u8>, String> {
     if let Some(first) = program.native_only_uses.first() {
+        let help = match first.kind {
+            hir::NativeOnlyKind::ExternCall => GENERIC_NATIVE_ONLY_HELP,
+            hir::NativeOnlyKind::StdImport | hir::NativeOnlyKind::StdCall => {
+                GENERIC_SIGNAL_NATIVE_ONLY_HELP
+            }
+        };
         return Err(format!(
-            "error: `{}` is only available on the native target\nhelp: {GENERIC_NATIVE_ONLY_HELP}",
+            "error: `{}` is only available on the native target\nhelp: {help}",
             first.display,
         ));
     }
@@ -134,7 +175,7 @@ pub fn compile_to_wasm(file_name: &str, source: &str) -> Result<Vec<u8>, Vec<Str
 
     match program {
         Some(program) if !diags.has_errors() => {
-            let help = default_native_only_help(file_name);
+            let help = native_only_cli_help(&program, file_name);
             if let Some(diag) = native_only_diagnostic(&program, &help) {
                 diags.push(diag);
                 return Err(render_all(&diags, &sources));

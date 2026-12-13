@@ -1,0 +1,91 @@
+# File writing, directory listing, file-type queries, and empty/NUL path checks
+# (RFC-0010 4.8, 4.9, 4.11, 4.20 #1).
+# milestone: M4
+# expect: "first\nsecond\n"
+# expect: b"\x00\xffPNG\n"
+# expect: short
+# expect: write no/such/dir/x.txt: not found
+# expect: write sub: is a directory
+# expect: read : not found
+# expect: read : not found
+# expect: write : not found
+# expect: write : not found
+# expect: list : not found
+# expect: False False False
+# expect: "read a\x00b: not found"
+# expect: "read a\x00b: not found"
+# expect: "write a\x00b: not found"
+# expect: "write a\x00b: not found"
+# expect: "list a\x00b: not found"
+# expect: False False False
+# expect: [".hidden", "logo.bin", "main.ty", "notes.txt", "sub"]
+# expect: list notes.txt: not found
+# expect: list missing: not found
+# expect: True True False
+# expect: True False True
+# expect: False False False
+# expect: True False True
+
+import std.fs
+import std.io
+
+fn err_msg<T>(r: Result<T, io.IoError>) -> str {
+    if r is Err {
+        return r.message()
+    }
+    return "unexpected ok"
+}
+
+fn err_unit(r: Result<None, io.IoError>) -> str {
+    if r is Err {
+        return r.message()
+    }
+    return "unexpected ok"
+}
+
+fn main() -> Result<None, io.IoError> {
+    fs.write_text("notes.txt", "first\nsecond\n")?
+    fs.write_bytes("logo.bin", b"\x00\xffPNG\n")?
+    print(repr(fs.read_text("notes.txt")?))
+    print(fs.read_bytes("logo.bin")?)
+
+    # Long write followed by a shorter write truncates the file.
+    fs.write_text("notes.txt", "0123456789abcdef")?
+    fs.write_text("notes.txt", "short")?
+    print(fs.read_text("notes.txt")?)
+
+    # Missing parent directory and directory target.
+    print(err_unit(fs.write_text("no/such/dir/x.txt", "x")))
+    print(err_unit(fs.write_text("sub", "x")))
+
+    # Empty path rejected by every std.fs function without asking the host.
+    print(err_msg(fs.read_text("")))
+    print(err_msg(fs.read_bytes("")))
+    print(err_unit(fs.write_text("", "x")))
+    print(err_unit(fs.write_bytes("", b"x")))
+    print(err_msg(fs.list_dir("")))
+    print(fs.exists(""), fs.is_file(""), fs.is_dir(""))
+
+    # Embedded NUL byte rejected by every std.fs function without asking the host.
+    let nul = "a\x00b"
+    print(repr(err_msg(fs.read_text(nul))))
+    print(repr(err_msg(fs.read_bytes(nul))))
+    print(repr(err_unit(fs.write_text(nul, "x"))))
+    print(repr(err_unit(fs.write_bytes(nul, b"x"))))
+    print(repr(err_msg(fs.list_dir(nul))))
+    print(fs.exists(nul), fs.is_file(nul), fs.is_dir(nul))
+
+    # list_dir(".") returns sorted names including dotfiles, sources, subdirs, and written files.
+    print(fs.list_dir(".")?)
+
+    # list_dir on a file and on a missing path.
+    print(err_msg(fs.list_dir("notes.txt")))
+    print(err_msg(fs.list_dir("missing")))
+
+    # exists, is_file, is_dir on file, dir, missing, and ".".
+    print(fs.exists("notes.txt"), fs.is_file("notes.txt"), fs.is_dir("notes.txt"))
+    print(fs.exists("sub"), fs.is_file("sub"), fs.is_dir("sub"))
+    print(fs.exists("missing"), fs.is_file("missing"), fs.is_dir("missing"))
+    print(fs.exists("."), fs.is_file("."), fs.is_dir("."))
+    return Ok(None)
+}
