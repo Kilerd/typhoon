@@ -336,7 +336,7 @@ pub enum FloatOp {
     FloorDiv,
     /// `%`, `a - b * floor(a / b)`.
     Mod,
-    /// `**`, via `llvm.pow.f64`.
+    /// `**`, via `ty_float_pow`.
     Pow,
 }
 

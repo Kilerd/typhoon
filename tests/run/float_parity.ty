@@ -1,0 +1,59 @@
+# Floating-point backend parity: no FMA contraction, unified `libm::pow` for
+# general `float ** float`, and compile-time constant folding matching runtime.
+# milestone: M3
+# expect: 0.0
+# expect: 0.0
+# expect: 2.623524251755434
+# expect: 5.509400928686411
+# expect: 10.78027816183485
+# expect: True True True
+# expect: 1.4142135623730951 3.0
+
+import std.env
+
+const POW_A: float = 2.1 ** 1.3
+const POW_B: float = 2.1 ** 2.3
+const POW_C: float = 1.001604938257 ** 1482.69
+
+fn fma_probe(a: float, b: float) -> float {
+    return a * b - 1.0
+}
+
+fn fma_square_probe(a: float, c: float) -> float {
+    return a ** 2.0 - c
+}
+
+fn runtime_pow(base: float, exp: float) -> float {
+    return base ** exp
+}
+
+fn main() {
+    # Derive 0.0 from runtime argv length so neither sema nor LLVM -O2 can
+    # constant-fold the operands.
+    let zero = float(len(env.args()))
+
+    # 1. FMA contraction counterexamples (a = 1 + 2^-27, b = 1 - 2^-27):
+    #    exact a * b = 1 - 2^-54 rounds to 1.0 in IEEE 754 binary64, so unfused
+    #    a * b - 1.0 is 0.0, whereas a fused multiply-add yields -2^-54.
+    let eps = (1.0 + zero) / float(1 << 27)
+    let a = 1.0 + eps
+    let b = 1.0 - eps
+    print(fma_probe(a, b))
+    # Also check `x ** 2.0` (`FloatSquare`): (1 + 2^-27)^2 = 1 + 2^-26 + 2^-54
+    # rounds to 1 + 2^-26, so unfused subtraction gives 0.0 instead of +2^-54.
+    print(fma_square_probe(a, 1.0 + 2.0 * eps))
+
+    # 2. General `float ** float` values where host libm and `libm::pow` differ.
+    let r1 = runtime_pow(2.1 + zero, 1.3 + zero)
+    let r2 = runtime_pow(2.1 + zero, 2.3 + zero)
+    let r3 = runtime_pow(1.001604938257 + zero, 1482.69 + zero)
+    print(r1)
+    print(r2)
+    print(r3)
+
+    # 3. Compile-time constant folding must match runtime `ty_float_pow`.
+    print(POW_A == r1, POW_B == r2, POW_C == r3)
+
+    # 4. `** 0.5` keeps IEEE 754 correctly rounded `sqrt` on both backends.
+    print((2.0 + zero) ** 0.5, (9.0 + zero) ** 0.5)
+}

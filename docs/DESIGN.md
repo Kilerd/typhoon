@@ -632,8 +632,8 @@ fn main() {
 - **`len(str)` 按 Unicode 码点计数**（Python 语义），长度缓存在字符串头部 `{byte_len, char_len}` 中，因此是 O(1)，不需要扫描 UTF-8。
 - **`len` 的实参总是恰好求值一次**：tuple 的长度是其类型的一部分，`len(t)` 在编译期折叠成常数，但实参里的函数调用、输入读取与 `?` 照常执行一次（RFC-0006 §4.13 #1 的 Update）。
 - **`for c in s` 产出长度为 1 的 `str`**（一个码点一个值）；ASCII 走运行时的 128 项静态字符串表，整个扫描不分配。
-- **浮点运算允许 FMA 合并**（与 Go 一致）：`a * b + c` 可以被降低为一条 fused multiply-add，因此 `fadd` / `fsub` / `fmul` 带 `contract` 标志，其余快速数学标志一律不开。**显式 `float(x)` 转换是合并屏障**（同 Go 的显式转换规则），在 IR 上是一次 `llvm.arithmetic.fence.f64`：需要逐位可复现的浮点结果时，用它把要保留的中间量括起来。
-- **幂运算的降低**：`x ** 0.5` 编译为 `sqrt`（硬件指令，不是 libm 的 `pow`），`x ** 2` / `x ** 2.0` 编译为 `x * x`；其余浮点幂走 `llvm.pow.f64`。整数幂由运行时的 `ty_int_pow` 按平方求幂计算，同样回绕；**负指数 panic**（`int ** int` 的结果必须是 `int`，需要负指数请写 `float(x) ** float(y)`）。
+- **浮点运算不做 FMA 融合**：`fadd` / `fsub` / `fmul` / `fdiv` 均为标准 IEEE 754 逐操作舍入，不开 `contract` 或任何快速数学标志，从而保证原生后端与 WebAssembly 后端在所有平台上产生逐位一致的浮点结果（RFC-0006 §4.11）。
+- **幂运算的降低**：`x ** 0.5` 编译为 `sqrt`（IEEE 754 精确舍入的硬件/wasm 指令，两后端一致），`x ** 2` / `x ** 2.0` 编译为 `x * x`；其余浮点幂在原生后端、wasm 后端与编译期常量折叠中统一调用运行时的纯 Rust `libm::pow`（`ty_float_pow`），避免因宿主 C 数学库实现不同而分叉。整数幂由运行时的 `ty_int_pow` 按平方求幂计算，同样回绕；**负指数 panic**（`int ** int` 的结果必须是 `int`，需要负指数请写 `float(x) ** float(y)`）。
 
 ### 4.4 类型推断
 

@@ -8,3 +8,4 @@ name = "typhoon_runtime"
 crate-type = ["staticlib"]
 
 [dependencies]
+libm.workspace = true

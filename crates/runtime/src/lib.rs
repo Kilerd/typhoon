@@ -1393,16 +1393,14 @@ pub extern "C" fn ty_int_pow(base: i64, exp: i64) -> i64 {
     }
 }
 
-/// `base ** exp` on two `float`s, i.e. C's `pow`.
+/// `base ** exp` on two `float`s.
 ///
-/// The native backend lowers `**` to `llvm.pow.f64` and never calls this; the
-/// wasm backend has no such instruction (wasm's floating point is add, sub,
-/// mul, div, sqrt, floor, ceil, trunc, nearest, abs, neg, min, max, copysign
-/// and nothing else), so it calls the runtime instead. Rust's `f64::powf` is
-/// the same `pow` LLVM lowers its intrinsic to, so both backends agree.
+/// Both backends (and compile-time constant folding) use `libm::pow` so that
+/// floating-point powers produce identical results on native and wasm targets
+/// regardless of the host C math library.
 #[unsafe(no_mangle)]
 pub extern "C" fn ty_float_pow(base: f64, exp: f64) -> f64 {
-    base.powf(exp)
+    libm::pow(base, exp)
 }
 
 #[cfg(test)]

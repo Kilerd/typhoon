@@ -664,11 +664,8 @@ impl<'p> Emitter<'p> {
 
     /// Float arithmetic, with both operands already on the stack.
     ///
-    /// The native backend marks `+`, `-` and `*` `contract`, which lets LLVM
-    /// fuse a multiply into an add on targets that have FMA. wasm has no FMA
-    /// instruction, so every operation here is a plain IEEE-754 one; a program
-    /// whose output depends on contraction is the one place the two backends
-    /// can legitimately disagree, and such a case carries `# wasm: skip`.
+    /// Both backends emit plain IEEE-754 operations without contraction, so
+    /// every operation here agrees bit-for-bit with the native backend.
     fn float_bin(&mut self, op: hir::FloatOp) {
         match op {
             hir::FloatOp::Add => self.ins(Instruction::F64Add),

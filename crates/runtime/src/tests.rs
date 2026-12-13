@@ -50,16 +50,28 @@ fn abi_layouts_are_pinned() {
     }
 }
 
-/// `**` on floats goes through the runtime on wasm; it must agree with what
-/// `llvm.pow.f64` computes for the native backend.
+/// General `**` on floats goes through `ty_float_pow` (`libm::pow`) on both
+/// backends and in compile-time constant folding.
 #[test]
-fn float_pow_matches_powf() {
+fn float_pow_matches_libm() {
     assert_eq!(ty_float_pow(2.0, 10.0), 1024.0);
     assert_eq!(ty_float_pow(9.0, 0.5), 3.0);
     assert_eq!(ty_float_pow(2.0, -1.0), 0.5);
     assert_eq!(ty_float_pow(1.0, f64::NAN), 1.0);
     assert!(ty_float_pow(f64::NAN, 2.0).is_nan());
     assert_eq!(ty_float_pow(0.0, 0.0), 1.0);
+    assert_eq!(
+        ty_float_pow(2.1, 1.3).to_bits(),
+        libm::pow(2.1, 1.3).to_bits()
+    );
+    assert_eq!(
+        ty_float_pow(2.1, 2.3).to_bits(),
+        libm::pow(2.1, 2.3).to_bits()
+    );
+    assert_eq!(
+        ty_float_pow(1.001604938257, 1482.69).to_bits(),
+        libm::pow(1.001604938257, 1482.69).to_bits()
+    );
 }
 
 fn rendered(f: impl FnOnce(&mut Vec<u8>) -> std::io::Result<()>) -> String {

@@ -257,7 +257,7 @@ impl Checker<'_> {
                     ast::BinOp::Div => x / y,
                     ast::BinOp::FloorDiv => (x / y).floor(),
                     ast::BinOp::Mod => x - y * (x / y).floor(),
-                    ast::BinOp::Pow => x.powf(y),
+                    ast::BinOp::Pow => libm::pow(x, y),
                     _ => {
                         self.const_type_error(span, op.as_str(), a, b);
                         return None;
