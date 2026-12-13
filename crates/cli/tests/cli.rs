@@ -180,7 +180,7 @@ fn a_runtime_panic_propagates_its_exit_code() {
 
 /// The milestone the compiler implements; raise it together with
 /// `CURRENT_MILESTONE` in `crates/driver/tests/golden.rs`.
-const CURRENT_MILESTONE: &str = "M2";
+const CURRENT_MILESTONE: &str = "M4";
 
 #[test]
 fn every_example_is_accepted_or_names_its_milestone() {

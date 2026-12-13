@@ -111,7 +111,13 @@ impl<'p> Emitter<'p> {
     /// `ty_dict_*` lookups of [`Emitter::table_call`]): a plain runtime call
     /// on the key word, or for a class key the `__hash__` / probe / slot
     /// sequence, with the `key not found` panic emitted inline.
-    fn key_slot(&mut self, name: &'static str, table: &str, key_ty: TypeId, key: &str) -> String {
+    pub(super) fn key_slot(
+        &mut self,
+        name: &'static str,
+        table: &str,
+        key_ty: TypeId,
+        key: &str,
+    ) -> String {
         let Some(class) = self.class_key(key_ty) else {
             let word = self.key_word(key_ty, key);
             return self.table_call(name, table, &word);
@@ -330,8 +336,8 @@ impl<'p> Emitter<'p> {
         value_ty: TypeId,
     ) -> String {
         let table = self.expr(func, dict);
-        let k = self.expr(func, key);
-        let slot = self.key_slot("ty_dict_get", &table, key.ty, &k);
+        let k = self.eval_dict_key(func, key);
+        let slot = self.emit_key_slot("ty_dict_get", &table, key.ty, &k);
         self.load_value_slot(&slot, value_ty)
     }
 
@@ -376,9 +382,9 @@ impl<'p> Emitter<'p> {
         value_ty: TypeId,
     ) -> String {
         let table = self.expr(func, dict);
-        let k = self.expr(func, key);
+        let k = self.eval_dict_key(func, key);
         let fallback = self.expr(func, default);
-        let slot = self.key_slot("ty_dict_find", &table, key.ty, &k);
+        let slot = self.emit_key_slot("ty_dict_find", &table, key.ty, &k);
         self.slot_or_default(&slot, value_ty, &fallback)
     }
 
@@ -393,15 +399,15 @@ impl<'p> Emitter<'p> {
         value_ty: TypeId,
     ) -> String {
         let table = self.expr(func, dict);
-        let k = self.expr(func, key);
+        let k = self.eval_dict_key(func, key);
         let fallback = default.map(|d| self.expr(func, d));
         match fallback {
             Some(fallback) => {
-                let slot = self.key_slot("ty_dict_remove", &table, key.ty, &k);
+                let slot = self.emit_key_slot("ty_dict_remove", &table, key.ty, &k);
                 self.slot_or_default(&slot, value_ty, &fallback)
             }
             None => {
-                let slot = self.key_slot("ty_dict_pop", &table, key.ty, &k);
+                let slot = self.emit_key_slot("ty_dict_pop", &table, key.ty, &k);
                 self.load_value_slot(&slot, value_ty)
             }
         }
@@ -417,9 +423,9 @@ impl<'p> Emitter<'p> {
         value: &hir::Expr,
     ) {
         let table = self.expr(func, dict);
-        let k = self.expr(func, key);
+        let k = self.eval_dict_key(func, key);
         let v = self.expr(func, value);
-        let slot = self.key_slot("ty_dict_insert", &table, key.ty, &k);
+        let slot = self.emit_key_slot("ty_dict_insert", &table, key.ty, &k);
         self.store_value_slot(&slot, value.ty, &v);
     }
 
@@ -432,6 +438,11 @@ impl<'p> Emitter<'p> {
         negated: bool,
     ) -> String {
         let t = self.expr(func, table);
+        if let Some(slice) = self.eval_str_slice_key(func, key) {
+            let slot = self.str_slice_slot("ty_dict_find", &t, &slice);
+            let pred = if negated { "icmp eq" } else { "icmp ne" };
+            return self.binop(pred, "ptr", &slot, "null");
+        }
         let k = self.expr(func, key);
         if let Some(class) = self.class_key(key.ty) {
             let (_, pos) = self.class_probe(class, &t, key.ty, &k);
@@ -453,8 +464,8 @@ impl<'p> Emitter<'p> {
         call: &'static str,
     ) {
         let t = self.expr(func, set);
-        let v = self.expr(func, value);
-        self.key_slot(call, &t, value.ty, &v);
+        let v = self.eval_dict_key(func, value);
+        self.emit_key_slot(call, &t, value.ty, &v);
     }
 
     /// `len(d)`, read from the header like a list's length.

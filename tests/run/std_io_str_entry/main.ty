@@ -1,0 +1,45 @@
+# Unified string construction entry (M5) across args, stdin, and file reads.
+#
+# milestone: M4
+# arg: hello
+# arg: 台风🌀
+# stdin: line1 台
+# stdin: rest 🌀
+# expect: args:2:hello:5:台风🌀:3
+# expect: line:line1 台:7:True
+# expect: rest:rest 🌀\n:7:True
+# expect: file:file 台风🌀\n:9:True
+# expect: dict:3
+
+import std.env
+import std.fs
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let args = env.args()
+    print(f"args:{len(args)}:{args[0]}:{len(args[0])}:{args[1]}:{len(args[1])}")
+
+    let line = io.read_line()?
+    let mut line_str = ""
+    if line is not None {
+        line_str = line
+    }
+    let line_eq = line_str == "line1 台"
+    print(f"line:{line_str}:{len(line_str)}:{line_eq}")
+
+    let rest = io.read_stdin()?
+    let rest_eq = rest == "rest 🌀\n"
+    print(f"rest:{rest.strip()}\\n:{len(rest)}:{rest_eq}")
+
+    let file = fs.read_text("sample.txt")?
+    let file_eq = file == "file 台风🌀\n"
+    print(f"file:{file.strip()}\\n:{len(file)}:{file_eq}")
+
+    let counts: dict<str, int> = {}
+    counts[args[1]] = 1
+    counts[line_str[6:7]] = 2
+    counts[file[5:8]] = counts.get(file[5:8], 0) + 2
+    let total = counts["台风🌀"]
+    print(f"dict:{total}")
+    return Ok(None)
+}

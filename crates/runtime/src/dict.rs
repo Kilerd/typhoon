@@ -90,6 +90,7 @@
 
 use std::io::Write;
 
+use crate::dict_slice::LookupCache;
 use crate::{TyList, str_bytes, ty_alloc, ty_alloc_atomic, ty_list_new, ty_panic};
 
 // ---------------------------------------------------------------------------
@@ -215,7 +216,7 @@ impl KeyShape {
 /// # Safety
 ///
 /// `p` must be valid for reading 8 initialised bytes, at any alignment.
-unsafe fn read_u64(p: *const u8) -> u64 {
+pub(crate) unsafe fn read_u64(p: *const u8) -> u64 {
     // SAFETY: guaranteed by the caller; `read_unaligned` needs no alignment.
     unsafe { std::ptr::read_unaligned(p as *const u64) }
 }
@@ -232,7 +233,7 @@ unsafe fn write_u64(p: *mut u8, value: u64) {
 ///
 /// `p` must be valid for reading [`PTR_SIZE`] initialised bytes, at any
 /// alignment. The pointer read is returned, not followed.
-unsafe fn read_ptr(p: *const u8) -> *const u8 {
+pub(crate) unsafe fn read_ptr(p: *const u8) -> *const u8 {
     // SAFETY: guaranteed by the caller; `read_unaligned` needs no alignment.
     unsafe { std::ptr::read_unaligned(p as *const *const u8) }
 }
@@ -403,19 +404,19 @@ unsafe fn write_field(w: &mut Vec<u8>, kind: u64, p: *const u8) {
 // ---------------------------------------------------------------------------
 
 /// How a table compares and hashes its keys.
-const FAST_GENERIC: u32 = 0;
+pub(crate) const FAST_GENERIC: u32 = 0;
 const FAST_INT: u32 = 1;
 const FAST_BOOL: u32 = 2;
-const FAST_STR: u32 = 3;
+pub(crate) const FAST_STR: u32 = 3;
 /// A class key, hashed and compared by the generated code through the
 /// `ty_dict_probe*` entry points (see [class keys](self#class-keys)).
 const FAST_EXTERN: u32 = 4;
 
 /// The low half of a deleted index slot.
-const TOMBSTONE: u32 = u32::MAX;
+pub(crate) const TOMBSTONE: u32 = u32::MAX;
 
 /// Size of the hash at the start of every entry.
-const ENTRY_HASH: usize = 8;
+pub(crate) const ENTRY_HASH: usize = 8;
 
 /// The header of a `dict<K, V>` or `set<T>` value; see the module docs.
 ///
@@ -463,22 +464,13 @@ pub struct TyDict {
     /// How many entries `entries` has room for.
     entry_cap: i64,
     /// Index slots minus one; the slot count is a power of two.
-    mask: u64,
+    pub(crate) mask: u64,
     /// The key descriptor.
     desc: u64,
-    /// The key word of the last lookup.
-    cache_word: u64,
-    /// Its hash.
-    cache_hash: u64,
-    /// The index slot it ended at: its slot on a hit, the first empty slot
-    /// of its probe sequence on a miss.
-    cache_pos: u64,
-    /// Its entry, or -1 for a miss.
-    cache_entry: i64,
+    /// Last-probe lookup cache (key word or borrowed `str` slice).
+    pub(crate) cache: LookupCache,
     /// One of the `FAST_*` key classes.
-    fast: u32,
-    /// Whether the `cache_*` fields describe the current table.
-    cache_valid: u32,
+    pub(crate) fast: u32,
     /// Size of a key, padded like a list element.
     key_size: u32,
     /// Offset of the value inside an entry.
@@ -494,7 +486,7 @@ pub struct TyDict {
     /// The entry array, null until the first insertion.
     entries: *mut u8,
     /// The index, null until the first insertion.
-    index: *mut u64,
+    pub(crate) index: *mut u64,
 }
 
 /// Byte offset of a table's `len` field, which the compiler reads inline.
@@ -506,7 +498,7 @@ const FLAG_ENTRIES_ATOMIC: u32 = 1;
 const FLAG_VALUES_ATOMIC: u32 = 2;
 
 /// The outcome of one probe sequence.
-enum Probe {
+pub(crate) enum Probe {
     /// The key is in entry `entry`, referenced from index slot `pos`.
     Hit { pos: usize, entry: usize },
     /// The key is absent; `pos` is the empty slot that ended the search.
@@ -526,7 +518,7 @@ impl TyDict {
     ///
     /// `entries` must be non-null and `idx <= entry_cap`.
     #[inline(always)]
-    unsafe fn entry(&self, idx: usize) -> *mut u8 {
+    pub(crate) unsafe fn entry(&self, idx: usize) -> *mut u8 {
         // SAFETY: `entries` holds `entry_cap * entry_size` bytes (allocation
         // invariant), so the offset stays within it or one past its end.
         unsafe { self.entries.add(idx * self.entry_size as usize) }
@@ -538,7 +530,7 @@ impl TyDict {
     ///
     /// `entries` must be non-null and `idx < entry_cap`.
     #[inline(always)]
-    unsafe fn value_of(&self, idx: usize) -> *mut u8 {
+    pub(crate) unsafe fn value_of(&self, idx: usize) -> *mut u8 {
         // SAFETY: entry `idx` is in the array, and `ty_dict_new` makes
         // `val_off + val_size <= entry_size`, so the slot is inside it.
         unsafe { self.entry(idx).add(self.val_off as usize) }
@@ -547,19 +539,13 @@ impl TyDict {
     /// Whether the lookup cache answers for `word`.
     #[inline(always)]
     fn cached(&self, word: u64) -> bool {
-        self.cache_valid != 0 && self.cache_word == word
+        self.cache.matches_word(word)
     }
 
     /// Records the outcome of a probe for `word`.
     #[inline(always)]
     fn remember(&mut self, word: u64, h: u64, pos: usize, entry: i64) {
-        if self.fast != FAST_GENERIC {
-            self.cache_valid = 1;
-            self.cache_word = word;
-            self.cache_hash = h;
-            self.cache_pos = pos as u64;
-            self.cache_entry = entry;
-        }
+        self.cache.remember_word(self.fast, word, h, pos, entry);
     }
 
     /// The hash of the key `word` stands for; never 0, which marks a deleted
@@ -671,7 +657,7 @@ impl TyDict {
     /// `word` must be a key word as for [`TyDict::hash_word`].
     unsafe fn lookup(&mut self, word: u64) -> Option<usize> {
         if self.cached(word) {
-            return usize::try_from(self.cache_entry).ok();
+            return usize::try_from(self.cache.entry).ok();
         }
         if self.len == 0 {
             return None;
@@ -706,10 +692,10 @@ impl TyDict {
         // the empty slot the probe ended at.
         unsafe {
             if self.cached(word) {
-                if self.cache_entry >= 0 {
-                    return self.value_of(self.cache_entry as usize);
+                if self.cache.entry >= 0 {
+                    return self.value_of(self.cache.entry as usize);
                 }
-                return self.insert_at(word, self.cache_hash, self.cache_pos as usize);
+                return self.insert_at(word, self.cache.hash, self.cache.pos as usize);
             }
             if self.index.is_null() {
                 self.rebuild(8);
@@ -734,7 +720,7 @@ impl TyDict {
     /// table hash, and `pos` the empty slot ending `h`'s probe sequence in the
     /// current index (ignored when the array is full, as growing re-finds it).
     /// The returned slot is uninitialised, as for [`TyDict::insert`].
-    unsafe fn insert_at(&mut self, word: u64, h: u64, pos: usize) -> *mut u8 {
+    pub(crate) unsafe fn insert_at(&mut self, word: u64, h: u64, pos: usize) -> *mut u8 {
         // SAFETY: after the capacity check `used < entry_cap` and the index is
         // non-null (a null one has `entry_cap == 0`, which forces `grow`), so
         // entry `idx` and its `key_size` key slot are in the array. `pos` is
@@ -809,7 +795,7 @@ impl TyDict {
     /// `slots` must be a power of two, at least 8, with
     /// `capacity_for(slots) > len`. Value slots handed out before stay in the
     /// old array, no longer the table's.
-    unsafe fn rebuild(&mut self, slots: usize) {
+    pub(crate) unsafe fn rebuild(&mut self, slots: usize) {
         let cap = capacity_for(slots);
         let entry_size = self.entry_size as usize;
         let bytes = cap * entry_size;
@@ -867,7 +853,7 @@ impl TyDict {
         self.mask = (slots - 1) as u64;
         self.entry_cap = cap as i64;
         self.used = live as i64;
-        self.cache_valid = 0;
+        self.cache.clear();
     }
 
     /// Deletes `word`'s key, returning the entry it occupied. The entry's value
@@ -881,8 +867,8 @@ impl TyDict {
             return None;
         }
         let (pos, entry) = if self.cached(word) {
-            let entry = usize::try_from(self.cache_entry).ok()?;
-            (self.cache_pos as usize, entry)
+            let entry = usize::try_from(self.cache.entry).ok()?;
+            (self.cache.pos as usize, entry)
         } else {
             // SAFETY: `word` is a key word of this table's type (caller).
             let h = unsafe { self.hash_word(word) };
@@ -904,7 +890,7 @@ impl TyDict {
     ///
     /// `entry` must be a live entry and `pos` the index slot referencing it.
     #[inline(always)]
-    unsafe fn delete_at(&mut self, pos: usize, entry: usize) {
+    pub(crate) unsafe fn delete_at(&mut self, pos: usize, entry: usize) {
         // SAFETY: slot `pos` and entry `entry < used`, with its `key_size`
         // key after the hash, are in bounds (caller). The tombstone keeps
         // probes walking past the slot; the zero hash marks the entry deleted
@@ -918,7 +904,7 @@ impl TyDict {
             std::ptr::write_bytes(e.add(ENTRY_HASH), 0, self.key_size as usize);
         }
         self.len -= 1;
-        self.cache_valid = 0;
+        self.cache.clear();
     }
 
     /// The live entry index slot `pos` references, when it has the (mixed)
@@ -1069,12 +1055,8 @@ pub extern "C" fn ty_dict_new(
                 entry_cap: 0,
                 mask: 0,
                 desc,
-                cache_word: 0,
-                cache_hash: 0,
-                cache_pos: 0,
-                cache_entry: -1,
+                cache: LookupCache::empty(),
                 fast,
-                cache_valid: 0,
                 key_size: shape.size as u32,
                 val_off: (ENTRY_HASH + val_in_pair) as u32,
                 val_size: val_size as u32,

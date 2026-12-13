@@ -14,7 +14,7 @@ use std::ffi::{CStr, c_char};
 use std::ptr;
 use std::slice;
 
-use crate::io::str_from_utf8_lossy;
+use crate::str_build::str_from_utf8_lossy;
 use crate::{str_bytes, ty_alloc_atomic, ty_panic};
 
 /// Copies `bytes` into a fresh NUL-terminated pointer-free block, returning

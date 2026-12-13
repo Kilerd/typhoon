@@ -8,6 +8,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
+use dict_slice::LocalSlots;
 use typhoon_sema::hir;
 use typhoon_sema::types::{StructId, Type, TypeId, TypeTable};
 
@@ -122,7 +123,7 @@ struct Emitter<'p> {
     body: String,
     tmp: u32,
     lbl: u32,
-    slots: Vec<String>,
+    slots: LocalSlots,
     terminated: bool,
     /// `(break target, continue target)` for every enclosing loop.
     loops: Vec<(String, String)>,
@@ -148,7 +149,7 @@ impl<'p> Emitter<'p> {
             body: String::new(),
             tmp: 0,
             lbl: 0,
-            slots: Vec::new(),
+            slots: LocalSlots::default(),
             terminated: false,
             loops: Vec::new(),
         }
@@ -417,24 +418,20 @@ impl<'p> Emitter<'p> {
         // Shadowing gives several locals one source name; each still needs a
         // slot of its own (RFC-0003 §4.5 #1).
         let names = func.slot_names();
-        self.slots = names.iter().map(|name| format!("%{name}.addr")).collect();
         debug_assert_eq!(
-            self.slots.iter().collect::<HashSet<_>>().len(),
-            self.slots.len(),
+            names.iter().collect::<HashSet<_>>().len(),
+            names.len(),
             "two locals of `{}` share a stack slot",
             func.name
         );
 
-        // Entry block: one alloca per local, then the incoming parameters.
-        for (index, local) in func.locals.iter().enumerate() {
-            let ty = self.llvm_ty(local.ty);
-            let _ = writeln!(
-                self.allocas,
-                "  {} = alloca {ty}, align {}",
-                self.slots[index],
-                self.align_of(local.ty)
-            );
-        }
+        // Entry block: allocas for each local, then incoming parameters.
+        let layouts: Vec<(String, u32)> = func
+            .locals
+            .iter()
+            .map(|local| (self.llvm_ty(local.ty), self.align_of(local.ty)))
+            .collect();
+        self.slots.init(func, &names, &layouts, &mut self.allocas);
         for param in &func.params {
             let local = &func.locals[param.index()];
             let ty = self.llvm_ty(local.ty);
@@ -552,6 +549,16 @@ impl<'p> Emitter<'p> {
     fn stmt(&mut self, func: &'p hir::Function, stmt: &hir::Stmt) {
         match stmt {
             hir::Stmt::Assign { local, value } => {
+                if self.slots.slice(*local).is_some()
+                    && let hir::ExprKind::StrSlice {
+                        string,
+                        start,
+                        stop,
+                    } = &value.kind
+                {
+                    self.emit_slice_local_store(func, *local, string, start, stop);
+                    return;
+                }
                 let ty = func.locals[local.index()].ty;
                 let value = self.expr(func, value);
                 let slot = self.slots[local.index()].clone();
@@ -904,6 +911,7 @@ pub(crate) fn float_literal(value: f64) -> String {
 
 mod data;
 mod dict;
+mod dict_slice;
 mod exprs;
 mod ffi;
 mod result;

@@ -54,6 +54,58 @@ pub fn char_range_to_bytes(bytes: &[u8], a: i64, b: i64) -> (usize, usize) {
 /// The empty string, statically: `{ byte_len: 0, char_len: 0 }`.
 static EMPTY_STR: [i64; 2] = [0, 0];
 
+/// Resolves `s[start:stop]` into `(bytes, char_len)` borrowing `s`'s payload,
+/// with Python's negative-offset and clamping rules. Allocates nothing.
+///
+/// # Safety
+///
+/// `s` must point at a well-formed string header valid for `'a`.
+#[inline]
+pub(crate) unsafe fn resolve_str_slice<'a>(s: *const u8, start: i64, stop: i64) -> (&'a [u8], i64) {
+    // SAFETY: caller guarantees `s` is a well-formed string header valid for
+    // `'a`, so `str_char_len` and `str_bytes` read its header and payload.
+    unsafe {
+        let n = str_char_len(s);
+        let a = clamp_bound(start, n);
+        let b = clamp_bound(stop, n);
+        if a >= b {
+            return (b"", 0);
+        }
+        let bytes = str_bytes(s);
+        if bytes.len() as i64 == n {
+            let (a, b) = (a as usize, b as usize);
+            return (&bytes[a..b], (b - a) as i64);
+        }
+        let (lo, hi) = char_range_to_bytes(bytes, a, b);
+        (&bytes[lo..hi], b - a)
+    }
+}
+
+/// Turns an already-resolved slice `(bytes, char_len)` of `s` into a `str`
+/// value, reusing the static empty string, `s` itself, or a static one-byte
+/// ASCII entry before allocating a fresh GC string.
+///
+/// # Safety
+///
+/// `s` must be a well-formed string header and `(bytes, char_len)` must have
+/// been produced by [`resolve_str_slice`] on `s`.
+#[inline]
+pub(crate) unsafe fn materialize_str_slice(s: *const u8, bytes: &[u8], char_len: i64) -> *const u8 {
+    if bytes.is_empty() {
+        return EMPTY_STR.as_ptr() as *const u8;
+    }
+    // SAFETY: caller guarantees `s` is a well-formed string header; comparing
+    // byte lengths identifies a whole-string slice without scanning.
+    let full_len = unsafe { str_bytes(s).len() };
+    if bytes.len() == full_len {
+        return s;
+    }
+    if bytes.len() == 1 && bytes[0] < 0x80 {
+        return ascii_str_value(bytes[0]);
+    }
+    str_new_with_char_len(bytes, char_len)
+}
+
 /// `s[start:stop]` in code points, with Python's negative offsets and
 /// clamping. An omitted start is passed as `0` and an omitted stop as
 /// `i64::MAX`.
@@ -66,39 +118,12 @@ static EMPTY_STR: [i64; 2] = [0, 0];
 /// string the runtime builds guarantees.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_slice(s: *const u8, start: i64, stop: i64) -> *const u8 {
-    // SAFETY: `s` is a well-formed string (caller), so `str_char_len` and
-    // `str_bytes` read its header and its `byte_len` payload bytes. Every
-    // range below is bounds-checked slicing of that payload. The result is
-    // `s` itself, the static `EMPTY_STR` (a zero-length header, never
-    // written since `str` is immutable), a static one-byte ASCII string, or
-    // a fresh copy, so nothing returned borrows `bytes`. `bytes` borrows `s`
-    // with an unbounded lifetime: `s` is either a static string (a literal
-    // or one of the runtime's own), valid for the whole program, or a GC
-    // block, which the collector never moves and does not reclaim during the
-    // allocation in `str_new_with_char_len`, because the stack and registers
-    // still point into it (`bytes` is an interior pointer, which Boehm
-    // recognises in its default `ALL_INTERIOR_POINTERS` configuration).
+    // SAFETY: `s` is a well-formed string (caller). `bytes` borrows `s`
+    // while `materialize_str_slice` copies it; Boehm GC keeps `s` alive via
+    // the stack/register holding `s` and `bytes`.
     unsafe {
-        let n = str_char_len(s);
-        let a = clamp_bound(start, n);
-        let b = clamp_bound(stop, n);
-        if a >= b {
-            return EMPTY_STR.as_ptr() as *const u8;
-        }
-        if a == 0 && b == n {
-            // `str` is immutable: the whole string is the slice.
-            return s;
-        }
-        let bytes = str_bytes(s);
-        if bytes.len() as i64 == n {
-            let (a, b) = (a as usize, b as usize);
-            if b - a == 1 && bytes[a] < 0x80 {
-                return ascii_str_value(bytes[a]);
-            }
-            return str_new_with_char_len(&bytes[a..b], (b - a) as i64);
-        }
-        let (lo, hi) = char_range_to_bytes(bytes, a, b);
-        str_new_with_char_len(&bytes[lo..hi], b - a)
+        let (bytes, char_len) = resolve_str_slice(s, start, stop);
+        materialize_str_slice(s, bytes, char_len)
     }
 }
 

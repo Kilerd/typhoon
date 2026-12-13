@@ -91,7 +91,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 
 1. **在 IR 上做逃逸分析**，把不逃逸的对象改为栈分配（M5）。这是收益最大的一步——binary-trees 里绝大多数节点其实是短命的。
 2. **替换 Boehm**：评估 RC + move 语义（Nim ORC 模型，编译期插入引用计数、循环用 cycle collector 兜底）或精确分代 GC。Boehm 的保守扫描既拖慢标记，也会造成不确定的内存滞留。
-3. **调优 runtime 数据结构**：dict 用 swiss-table 布局（开放寻址 + SIMD 探测），`str` 用 Rust 风格的 `{ptr, len}` 不可变切片 + rope/builder 式拼接，避免 O(n²) 的朴素拼接。
+3. **调优 runtime 数据结构**：dict 采用插入有序的紧凑哈希表（含单槽最近探测缓存）与切片键无分配探测路径；`str` 保持不可变原子分配的 `{byte_len, char_len, bytes}` 头部布局，并将 I/O、有损解码、拼接与 `join` 收口到单趟校验、单次分配直写的统一构造入口，避免中间缓冲与多余分配。
 
 字符串与 dict 基准的目标之所以分两阶段（M2/M3 先 ≤1.5x，M4 再 ≤1.0x），正是因为第 3 步排在 M4。
 
@@ -597,7 +597,7 @@ fn main() {
 | `int` | i64 | 默认整数类型，溢出回绕 |
 | `float` | f64 | 默认浮点类型 |
 | `bool` | i1（存储为 i8） | `True` / `False`，无 truthiness |
-| `str` | 不可变 UTF-8 引用 | `{ptr, len}`，GC 堆上不可变 |
+| `str` | 不可变 UTF-8 引用 | 堆上不可变原子块 `{byte_len: i64, char_len: i64, bytes}`，不交由 GC 扫描 |
 | `i8` `i16` `i32` `i64` | 定宽有符号整数 | 显式使用，无隐式提升 |
 | `u8` `u16` `u32` `u64` | 定宽无符号整数 | 同上 |
 | `f32` `f64` | 定宽浮点 | `float` 即 `f64` 的别名 |
@@ -636,6 +636,9 @@ fn main() {
 - **`len(str)` 按 Unicode 码点计数**（Python 语义），长度缓存在字符串头部 `{byte_len, char_len}` 中，因此是 O(1)，不需要扫描 UTF-8。
 - **`len` 的实参总是恰好求值一次**：tuple 的长度是其类型的一部分，`len(t)` 在编译期折叠成常数，但实参里的函数调用、输入读取与 `?` 照常执行一次（RFC-0006 §4.13 #1 的 Update）。
 - **`for c in s` 产出长度为 1 的 `str`**（一个码点一个值）；ASCII 走运行时的 128 项静态字符串表，整个扫描不分配。
+- **字符串运行时构造与切片键快路径**（M4）：
+  - **统一构造入口（`runtime/src/str_build.rs`）**：运行时所有需要校验 UTF-8 的字符串构造（连续字节、`std.io`/`std.fs` 分块暂存、`std.env`/C FFI 有损解码）统一通过接受分块字节视图的 `str_from_utf8_pieces` 完成——一趟校验 UTF-8 并计数码点，再单次原子分配（`ty_alloc_atomic`）并直接写入字节；`+` 拼接与 `str.join` 同样在预计算字节数和码点数后直写目标块，不分配中间 `Vec` 或 `String`。
+  - **切片作为 `dict<str, V>` / `set<str>` 键的无分配快路径（`runtime/src/dict_slice.rs`、`codegen/src/emit/dict_slice.rs`）**：原生后端对直接写法（如 `d.get(s[a:b], default)`、`d[s[a:b]] = v`、`s[a:b] in d`）以及仅作 `str` 表键使用的单次赋值局部变量（`let k = s[a:b]`）跳过 `ty_str_slice` 分配，改为传递 `(base_str, start, stop)` 给 `ty_dict_*_str_slice`；运行时按借用字节直接哈希与探测，命中时不分配，仅在插入新键时才物化 `str`。`TyDict` 内嵌单槽 `LookupCache` 并以标签区分普通键与切片键（切片缓存保存基串指针于受追踪的 `TyDict` 头部以确保 GC 可达），使 `counts[k] = counts.get(k, 0) + 1` 每轮仅哈希与探测一次。wasm 后端沿用标准物化路径，两边输出逐字节一致。
 - **浮点运算允许 FMA 合并**（与 Go 一致）：`a * b + c` 可以被降低为一条 fused multiply-add，因此 `fadd` / `fsub` / `fmul` 带 `contract` 标志，其余快速数学标志一律不开。**显式 `float(x)` 转换是合并屏障**（同 Go 的显式转换规则），在 IR 上是一次 `llvm.arithmetic.fence.f64`：需要逐位可复现的浮点结果时，用它把要保留的中间量括起来。
 - **幂运算的降低**：`x ** 0.5` 编译为 `sqrt`（硬件指令，不是 libm 的 `pow`），`x ** 2` / `x ** 2.0` 编译为 `x * x`；其余浮点幂走 `llvm.pow.f64`。整数幂由运行时的 `ty_int_pow` 按平方求幂计算，同样回绕；**负指数 panic**（`int ** int` 的结果必须是 `int`，需要负指数请写 `float(x) ** float(y)`）。
 
@@ -833,7 +836,7 @@ fn main() {
 | M2 数据 | `struct` / `impl`（RFC-0001 前为 `class`）、`str`、`list<T>`、`tuple`、`for-in`、Boehm 接入 | binary-trees ≤ 2.0x、fannkuch ≤ 1.0x |
 | W1 wasm 后端 | HIR → wasm、共享 runtime、CLI `--target wasm`、playground 在线执行 | 两个后端都能编译的 golden 用例在 wasmtime 下与原生输出逐字节一致（RFC-0007 §4.10 #6）；原生专用用例按 `# wasm: error` 断言在编译期拒绝；仅资源限制允许 `# wasm: skip`（RFC-0007 §4.11 #1） |
 | M3 泛型与推断 | 泛型单态化、`dict`/`set`、推导式、`T \| None`、比较链、名义 trait 与运算符重载 | k-nucleotide ≤ 1.5x |
-| M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已实现）、模块与 `import`（RFC-0005，已实现）、第一批标准库 `std.env`/`std.io`/`std.fs`（RFC-0006，已实现）、C FFI（RFC-0007，已实现）、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
+| M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已实现）、模块与 `import`（RFC-0005，已实现）、第一批标准库 `std.env`/`std.io`/`std.fs`（RFC-0006，已实现）、C FFI（RFC-0007，已实现）、字符串运行时优化（已实现） | fasta / k-nucleotide ≤ 1.0x |
 | H1 运行时服务 | `bytes` 与可增长缓冲区、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件元数据）、复合赋值 `+=`（均需 RFC） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
 | H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载、原生 TCP 与 `poll` 事件循环（`std.net`）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.http`、`std.json`）（需 RFC） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
 | H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志）、distroless 镜像与 CI 构建、压测与浸泡测试 | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |

@@ -128,7 +128,7 @@ tracked by milestone; each one has a measurable exit criterion
 | **M2** Data | `struct` / `impl` (`class` before RFC-0001), `str`, `list<T>`, `tuple`, `for-in`, Boehm GC in anger | binary-trees ≤ 2.0x, fannkuch ≤ 1.0x | **Done** — `binary_trees` 1.06x (target ≤ 2.0x) and `fannkuch` 0.99x. Includes an early slice of M3's `T \| None`: a struct reference may be written `C \| None` and is narrowed by `is None` |
 | **W1** WebAssembly backend | HIR → wasm (`codegen-wasm`), shared runtime, CLI `--target wasm`, browser playground | Every golden case that both backends compile matches native output byte for byte under `wasmtime`; native-only cases assert compile-time rejection via `# wasm: error` | **Done** |
 | **M3** Generics & inference | Monomorphised generics, `dict`/`set`, comprehensions, `T \| None`, comparison chains, nominal traits and operator overloading | k-nucleotide ≤ 1.5x | **Done** — `k_nucleotide` 0.91x–1.07x across runs, with output byte-identical to Go's |
-| M4 Errors & modules | `Result<T, E>` + `?` ([RFC-0004](docs/rfcs/0004-error-handling.md)), modules and `import` ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)), standard library I/O `std.env` / `std.io` / `std.fs` ([RFC-0006](docs/rfcs/0006-standard-library-io.md)), C FFI ([RFC-0007](docs/rfcs/0007-c-ffi.md)) | fasta / k-nucleotide ≤ 1.0x | In progress — error handling, modules, standard library I/O, and C FFI are done; string runtime optimization and `fasta` remain |
+| **M4** Errors & modules | `Result<T, E>` + `?` ([RFC-0004](docs/rfcs/0004-error-handling.md)), modules and `import` ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)), standard library I/O `std.env` / `std.io` / `std.fs` ([RFC-0006](docs/rfcs/0006-standard-library-io.md)), C FFI ([RFC-0007](docs/rfcs/0007-c-ffi.md)), string runtime optimization | fasta / k-nucleotide ≤ 1.0x | **Done** — `k_nucleotide` 0.65x and `fasta` 0.88x (interleaved `--runs 9`, byte-identical output to Go) |
 | H1 Runtime services | `bytes` and growable buffers, service stdlib (stderr/`flush`, `exit`, env, time, signals, file writes, directories, file metadata), compound assignment `+=` (each via RFC) | Golden coverage for `bytes`, service stdlib, and `+=`; long-running output visible within 1 s | Not started |
 | H2 Networking & HTTP | Source-written stdlib module packaging and loading, native TCP and `poll` event loop (`std.net`), HTTP/1.1 server, static files, and JSON writer (`std.http`, `std.json`) (via RFCs) | Source stdlib modules package and load; native HTTP server passes robustness tests (400/404/405/431, path traversal, slow-client isolation, 30 s idle timeout) | Not started |
 | H3 Website launch | Website server (static playground, `/healthz`, read-only JSON APIs, access logs), distroless Docker image and CI build, load and soak tests | Distroless image ≤ 40 MB, `/healthz` 200 within 1 s, graceful stop ≤ 2 s; 1-core 50-concurrency `/healthz` ≥ 3,000 rps (p99 ≤ 20 ms) and 50 KB static ≥ 1,000 rps (p99 ≤ 50 ms) with 0 errors; 1 h soak RSS flat and ≤ 64 MB; public E2E playground check passes | Not started |
@@ -140,7 +140,7 @@ tracked by milestone; each one has a measurable exit criterion
 | M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter | binary-trees ≤ 1.0x | Not started |
 | M6 Concurrency | Model undecided | TBD | Not started |
 
-The whole pipeline is in place for the M3 language subset: `lexer` → `parser`
+The whole pipeline is in place for the M4 language subset: `lexer` → `parser`
 → `sema` (name resolution, type checking, definite assignment, `is None` /
 `is Ok` / `is Err` narrowing) → `codegen` (textual LLVM IR) → `clang -O2` → native binary. On top
 of M1's numeric core — `int`, `float`, `bool`, functions with default and
@@ -185,8 +185,7 @@ M3 adds:
 * **Comprehensions** for lists, dicts and sets, **comparison chains**
   (`a < b < c`), `sorted`, and **string slicing** (`s[a:b]`, by code point).
 
-Error handling ([RFC-0004](docs/rfcs/0004-error-handling.md)) is in place
-ahead of M4:
+M4 adds error handling ([RFC-0004](docs/rfcs/0004-error-handling.md)):
 
 * **`Result<T, E>`** with `Ok(x)` / `Err(e)`, postfix **`?`** to return an
   `Err` early (or a `None`, in a function returning `U | None`), and
@@ -216,8 +215,7 @@ fn main() -> Result<None, str> {
 }
 ```
 
-Modules ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)) are in place
-ahead of M4:
+M4 also adds modules ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)), standard library I/O (`std.env`, `std.io`, `std.fs` — [RFC-0006](docs/rfcs/0006-standard-library-io.md)), and C FFI ([RFC-0007](docs/rfcs/0007-c-ffi.md)):
 
 * **One file per module**, rooted at the entry file's directory: module
   `geo.shapes` is `geo/shapes.ty`. `import geo.shapes` binds `shapes` (or
