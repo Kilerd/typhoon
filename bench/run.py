@@ -2,14 +2,17 @@
 """Run the typhoon benchmark suite against the Go baselines.
 
 For every benchmark directory it builds `main.go` (always) and `main.ty`
-(only if a typhoon compiler is available), runs both binaries `--runs` times,
-takes the median wall-clock time and prints a Markdown table of the
-typhoon/Go ratio against the targets in DESIGN section 2.
+(only if a typhoon compiler is available), warms each binary up once, then
+runs `--runs` interleaved rounds (alternating which binary goes first in each
+round so transient machine load hits both equally), takes the median wall-clock
+time and prints a Markdown table of the typhoon/Go ratio against the targets
+in DESIGN section 2.
 
 Standard library only, so it runs on the python3 that ships with macOS.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -22,6 +25,10 @@ import time
 BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(BENCH_DIR)
 
+# Cap inline stdout captured into --json output so large benchmarks like fasta
+# do not bloat result files; full byte-for-byte comparison still runs in memory.
+OUTPUT_JSON_LIMIT = 4096
+
 # name, target ratio (typhoon / go), the DESIGN section 2 row it comes from.
 BENCHMARKS = [
     ("fib", 1.0, "pure CPU + recursion, M1"),
@@ -32,6 +39,7 @@ BENCHMARKS = [
     ("fannkuch", 1.0, "integer arrays, M2"),
     ("spectral_norm", 1.0, "float, M1 target, needs list<float> from M2"),
     ("k_nucleotide", 1.5, "dict heavy, M3 (M4: 1.0x)"),
+    ("fasta", 1.0, "strings and buffered output, M4"),
 ]
 
 GO_FALLBACKS = ["/opt/homebrew/opt/go/bin/go", "/usr/local/go/bin/go"]
@@ -85,31 +93,87 @@ def build(cmd, cwd, what):
     return True
 
 
-def time_binary(binary, cwd, runs):
-    """Warm up once, then time `runs` runs. Returns (times, stdout_bytes)."""
-    warm = subprocess.run([binary], cwd=cwd, capture_output=True)
-    if warm.returncode != 0:
-        sys.stderr.write("\n%s exited with %d\n" % (binary, warm.returncode))
-        sys.stderr.write(warm.stderr.decode("utf-8", "replace"))
+def run_once(binary, cwd):
+    """Run `binary` once and return (elapsed_seconds, stdout_bytes), or (None, None)."""
+    start = time.perf_counter()
+    proc = subprocess.run([binary], cwd=cwd, capture_output=True)
+    elapsed = time.perf_counter() - start
+    if proc.returncode != 0:
+        sys.stderr.write("\n%s exited with %d\n" % (binary, proc.returncode))
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
         return None, None
-    output = warm.stdout
+    return elapsed, proc.stdout
+
+
+def time_single(binary, cwd, runs):
+    """Warm up once, then time `runs` runs of a single binary. Returns (times, stdout_bytes)."""
+    _, output = run_once(binary, cwd)
+    if output is None:
+        return None, None
     times = []
     for _ in range(runs):
-        start = time.perf_counter()
-        proc = subprocess.run([binary], cwd=cwd, capture_output=True)
-        times.append(time.perf_counter() - start)
-        if proc.returncode != 0:
-            sys.stderr.write("\n%s exited with %d\n" % (binary, proc.returncode))
+        elapsed, out = run_once(binary, cwd)
+        if elapsed is None:
             return None, None
-        if proc.stdout != output:
+        if out != output:
             sys.stderr.write("\n%s is not deterministic across runs\n" % binary)
             return None, None
+        times.append(elapsed)
     return times, output
 
 
+def time_interleaved(go_bin, ty_bin, cwd, runs):
+    """Warm up both binaries once, then interleave `runs` timed rounds.
+
+    Even rounds run Go then Typhoon; odd rounds run Typhoon then Go.
+    Returns (go_times, go_out, ty_times, ty_out, failed_side).
+    """
+    _, go_out = run_once(go_bin, cwd)
+    if go_out is None:
+        return None, None, None, None, "go"
+    _, ty_out = run_once(ty_bin, cwd)
+    if ty_out is None:
+        return None, go_out, None, None, "typhoon"
+
+    go_times = []
+    ty_times = []
+    for round_idx in range(runs):
+        if round_idx % 2 == 0:
+            order = (("go", go_bin, go_out, go_times), ("typhoon", ty_bin, ty_out, ty_times))
+        else:
+            order = (("typhoon", ty_bin, ty_out, ty_times), ("go", go_bin, go_out, go_times))
+
+        for side, binary, expected, bucket in order:
+            elapsed, out = run_once(binary, cwd)
+            if elapsed is None:
+                return go_times or None, go_out, ty_times or None, ty_out, side
+            if out != expected:
+                sys.stderr.write("\n%s is not deterministic across runs\n" % binary)
+                return go_times or None, go_out, ty_times or None, ty_out, side
+            bucket.append(elapsed)
+
+    return go_times, go_out, ty_times, ty_out, None
+
+
+def fmt_spread(times):
+    return "%.3f-%.3f" % (min(times), max(times))
+
+
+def serialize_output(raw_bytes):
+    if len(raw_bytes) <= OUTPUT_JSON_LIMIT:
+        return raw_bytes.decode("utf-8", "replace")
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    return "<%d bytes, sha256=%s>" % (len(raw_bytes), digest)
+
+
 def show(label, text):
-    for line in text.decode("utf-8", "replace").splitlines() or [""]:
+    lines = text.decode("utf-8", "replace").splitlines() or [""]
+    limit = 20
+    for line in lines[:limit]:
         sys.stdout.write("      %-8s | %s\n" % (label, line))
+    if len(lines) > limit:
+        sys.stdout.write("      %-8s | ... (%d more lines, %d bytes total)\n"
+                         % (label, len(lines) - limit, len(text)))
 
 
 def main():
@@ -173,9 +237,10 @@ def main():
             print("typhoon  : NOT FOUND -- building and timing the Go baselines only.")
             print("           Build the compiler (cargo build --release) or pass --typhoon PATH")
             print("           to get the comparison table.")
+        print("runs     : %d (+1 warm-up, median reported)" % args.runs)
     else:
         print("typhoon  : %s" % typhoon)
-    print("runs     : %d (median reported)" % args.runs)
+        print("runs     : %d (+1 warm-up, interleaved, alternating order, median reported)" % args.runs)
     print("")
 
     results = []
@@ -189,29 +254,56 @@ def main():
         if not build([go, "build", "-o", "go_bin", "./main.go"], directory, "go"):
             failures.append("%s: go build failed" % name)
             continue
-        go_times, go_out = time_binary(os.path.join(directory, "go_bin"), directory, args.runs)
-        if go_times is None:
-            failures.append("%s: go binary failed" % name)
-            continue
-        row["go_median"] = statistics.median(go_times)
-        row["go_times"] = go_times
-        row["go_output"] = go_out.decode("utf-8", "replace")
-        print("   go      : %.3fs" % row["go_median"])
 
+        go_bin = os.path.join(directory, "go_bin")
+        ty_bin = None
         if typhoon is not None:
-            if not build([typhoon, "build", "-O2", "main.ty", "-o", "ty_bin"], directory, "typhoon"):
+            if build([typhoon, "build", "-O2", "main.ty", "-o", "ty_bin"], directory, "typhoon"):
+                ty_bin = os.path.join(directory, "ty_bin")
+            else:
                 failures.append("%s: typhoon build failed" % name)
-                results.append(row)
+
+        if ty_bin is not None:
+            go_times, go_out, ty_times, ty_out, failed_side = time_interleaved(
+                go_bin, ty_bin, directory, args.runs
+            )
+            if failed_side == "go":
+                failures.append("%s: go binary failed" % name)
                 continue
-            ty_times, ty_out = time_binary(os.path.join(directory, "ty_bin"), directory, args.runs)
-            if ty_times is None:
+            if failed_side == "typhoon":
                 failures.append("%s: typhoon binary failed" % name)
+                # Still record Go baseline if it was not fully timed yet.
+                if go_times is None or len(go_times) < args.runs:
+                    go_times, go_out = time_single(go_bin, directory, args.runs)
+                    if go_times is None:
+                        failures.append("%s: go binary failed" % name)
+                        continue
+                row["go_median"] = statistics.median(go_times)
+                row["go_min"] = min(go_times)
+                row["go_max"] = max(go_times)
+                row["go_times"] = go_times
+                row["go_output"] = serialize_output(go_out)
+                row["go_output_bytes"] = len(go_out)
+                print("   go      : %.3fs (%s)" % (row["go_median"], fmt_spread(go_times)))
                 results.append(row)
                 continue
+
+            row["interleaved"] = True
+            row["go_median"] = statistics.median(go_times)
+            row["go_min"] = min(go_times)
+            row["go_max"] = max(go_times)
+            row["go_times"] = go_times
+            row["go_output"] = serialize_output(go_out)
+            row["go_output_bytes"] = len(go_out)
+            print("   go      : %.3fs (%s)" % (row["go_median"], fmt_spread(go_times)))
+
             row["ty_median"] = statistics.median(ty_times)
+            row["ty_min"] = min(ty_times)
+            row["ty_max"] = max(ty_times)
             row["ty_times"] = ty_times
-            row["ty_output"] = ty_out.decode("utf-8", "replace")
-            print("   typhoon : %.3fs" % row["ty_median"])
+            row["ty_output"] = serialize_output(ty_out)
+            row["ty_output_bytes"] = len(ty_out)
+            print("   typhoon : %.3fs (%s)" % (row["ty_median"], fmt_spread(ty_times)))
 
             row["output_match"] = go_out == ty_out
             if not row["output_match"]:
@@ -231,28 +323,46 @@ def main():
             if not row["pass"] and row["output_match"]:
                 failures.append("%s: ratio %.2fx exceeds target %.1fx (limit %.2fx)"
                                 % (name, row["ratio"], target, limit))
+        else:
+            go_times, go_out = time_single(go_bin, directory, args.runs)
+            if go_times is None:
+                failures.append("%s: go binary failed" % name)
+                continue
+            row["interleaved"] = False
+            row["go_median"] = statistics.median(go_times)
+            row["go_min"] = min(go_times)
+            row["go_max"] = max(go_times)
+            row["go_times"] = go_times
+            row["go_output"] = serialize_output(go_out)
+            row["go_output_bytes"] = len(go_out)
+            print("   go      : %.3fs (%s)" % (row["go_median"], fmt_spread(go_times)))
+
         results.append(row)
 
     print("")
-    header = "| benchmark | go (s) | typhoon (s) | ratio ty/go | target | result |"
+    header = "| benchmark | go (s) | typhoon (s) | spread go / ty (s) | ratio ty/go | target | result |"
     print(header)
-    print("|---|---|---|---|---|---|")
+    print("|---|---|---|---|---|---|---|")
     for row in results:
+        go_spread = fmt_spread(row["go_times"])
         if "ty_median" in row and "ratio" in row:
-            print("| %s | %.3f | %.3f | %.2fx | <= %.1fx | %s |"
-                  % (row["name"], row["go_median"], row["ty_median"], row["ratio"],
+            ty_spread = fmt_spread(row["ty_times"])
+            print("| %s | %.3f | %.3f | %s / %s | %.2fx | <= %.1fx | %s |"
+                  % (row["name"], row["go_median"], row["ty_median"],
+                     go_spread, ty_spread, row["ratio"],
                      row["target"], "PASS" if row["pass"] else "FAIL"))
         else:
             what = "baseline only" if typhoon is None else "typhoon FAILED"
-            print("| %s | %.3f | - | - | <= %.1fx | %s |"
-                  % (row["name"], row["go_median"], row["target"], what))
+            print("| %s | %.3f | - | %s / - | - | <= %.1fx | %s |"
+                  % (row["name"], row["go_median"], go_spread, row["target"], what))
     print("")
     print("Targets are the DESIGN section 2 exit criteria for the milestone each row "
           "belongs to%s."
           % (", plus a %.0f%% tolerance" % (args.tolerance * 100) if args.tolerance else ""))
     print("M1 rows and fannkuch are <= 1.0x Go; binary_trees is <= 2.0x while the Boehm")
     print("collector is in place (M2), tightening to <= 1.0x after escape analysis (M5).")
-    print("k_nucleotide is <= 1.5x at M3, tightening to <= 1.0x with the M4 string work.")
+    print("k_nucleotide is <= 1.5x at M3, tightening to <= 1.0x with the M4 string work;")
+    print("fasta is <= 1.0x (M4).")
     if typhoon is None:
         print("typhoon was not run, so nothing here can pass or fail yet.")
 
@@ -264,6 +374,7 @@ def main():
             "go_version_pinned": pinned,
             "typhoon": typhoon,
             "runs": args.runs,
+            "interleaved": typhoon is not None,
             "tolerance": args.tolerance,
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "results": results,

@@ -1,0 +1,129 @@
+# fasta: the Benchmarks Game DNA sequence generator. Generates three FASTA
+# sections wrapped at 60 characters per line: a repeated ALU sequence
+# (2 * N nucleotides) and two random sequences (3 * N IUB ambiguity codes,
+# 5 * N Homo sapiens frequencies) driven by a linear congruential generator
+# and cumulative probability tables.
+#
+# Measures string slicing, list-of-str joining and buffered line-oriented
+# stdout output. Must stay structurally identical to main.go (DESIGN 7.2):
+# same generator, same cumulative-probability picker, same 60-char line
+# assembly and buffered line output.
+#
+# milestone: M4
+
+const N: int = 10000000
+
+const LINE_LENGTH: int = 60
+
+const IM: int = 139968
+const IA: int = 3877
+const IC: int = 29573
+const IM_F: float = 139968.0
+
+const ALU: str = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA"
+
+# fasta's linear congruential generator: `next` is `random(1.0)`.
+struct Lcg {
+    last: int
+}
+
+impl Lcg {
+    fn next(self) -> float {
+        self.last = (self.last * IA + IC) % IM
+        return float(self.last) / IM_F
+    }
+}
+
+fn make_cumulative(probabilities: list<float>) -> list<float> {
+    let cumulative: list<float> = []
+    let mut acc = 0.0
+    for p in probabilities {
+        acc = acc + p
+        cumulative.append(acc)
+    }
+    return cumulative
+}
+
+# The first symbol whose cumulative probability exceeds `r`, else the last.
+fn pick(cumulative: list<float>, r: float) -> int {
+    for i in range(len(cumulative)) {
+        if r < cumulative[i] {
+            return i
+        }
+    }
+    return len(cumulative) - 1
+}
+
+fn repeat_fasta(header: str, alu: str, n: int) {
+    print(header)
+    let m = len(alu)
+    let extended = alu + alu
+    let mut pos = 0
+    let mut remaining = n
+    while remaining > 0 {
+        let mut chunk = LINE_LENGTH
+        if remaining < chunk {
+            chunk = remaining
+        }
+        print(extended[pos:pos + chunk])
+        pos = pos + chunk
+        if pos >= m {
+            pos = pos - m
+        }
+        remaining = remaining - chunk
+    }
+}
+
+fn random_fasta(
+    header: str,
+    letters: list<str>,
+    probabilities: list<float>,
+    rng: Lcg,
+    n: int,
+) {
+    print(header)
+    let cumulative = make_cumulative(probabilities)
+    let line: list<str> = []
+    for i in range(LINE_LENGTH) {
+        line.append("")
+    }
+    let mut remaining = n
+    while remaining >= LINE_LENGTH {
+        for i in range(LINE_LENGTH) {
+            line[i] = letters[pick(cumulative, rng.next())]
+        }
+        print("".join(line))
+        remaining = remaining - LINE_LENGTH
+    }
+    if remaining > 0 {
+        let tail: list<str> = []
+        for i in range(remaining) {
+            tail.append(letters[pick(cumulative, rng.next())])
+        }
+        print("".join(tail))
+    }
+}
+
+fn main() {
+    repeat_fasta(">ONE Homo sapiens alu", ALU, 2 * N)
+
+    let rng = Lcg(last=42)
+    let iub_letters: list<str> = [
+        "a", "c", "g", "t",
+        "B", "D", "H", "K", "M", "N", "R", "S", "V", "W", "Y",
+    ]
+    let iub_probs: list<float> = [
+        0.27, 0.12, 0.12, 0.27,
+        0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02,
+    ]
+    random_fasta(">TWO IUB ambiguity codes", iub_letters, iub_probs, rng, 3 * N)
+
+    let hs_letters: list<str> = ["a", "c", "g", "t"]
+    let hs_probs: list<float> = [
+        0.3029549426680,
+        0.1979883004921,
+        0.1975473066391,
+        0.3015094502008,
+    ]
+    random_fasta(">THREE Homo sapiens frequency", hs_letters, hs_probs, rng, 5 * N)
+}
