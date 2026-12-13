@@ -1,4 +1,4 @@
-# `bytes` method argument errors and unknown method (RFC-0009 4.4 #2).
+# `bytes` method argument errors and unknown method (RFC-0009 4.4 #1).
 # milestone: M4
 # error: expected `int`, found `str`
 # error: expected `bytes` or `str`, found `int`

@@ -226,7 +226,7 @@ impl Checker<'_> {
             Type::Float => hir::ExprKind::FloatCmp { op, lhs, rhs },
             Type::Bool => hir::ExprKind::BoolCmp { op, lhs, rhs },
             Type::Str => hir::ExprKind::StrCmp { op, lhs, rhs },
-            Type::Bytes => hir::ExprKind::BytesEq { op, lhs, rhs },
+            Type::Bytes => hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Eq { op, lhs, rhs })),
             Type::Struct(class) => {
                 return match self.proto_method(class, Builtin::Eq, span) {
                     Some(func) => self.call_fn(func, vec![*lhs, *rhs], vec![0, 1], span),

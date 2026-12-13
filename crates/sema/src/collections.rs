@@ -862,11 +862,11 @@ impl Checker<'_> {
                 span,
             },
             TypeId::BYTES => hir::Expr {
-                kind: hir::ExprKind::BytesSlice {
+                kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Slice {
                     bytes: Box::new(value),
                     start: Box::new(start),
                     stop: Box::new(stop),
-                },
+                })),
                 ty: TypeId::BYTES,
                 span,
             },

@@ -22,26 +22,26 @@ fn mem(offset: u32, size: u32) -> MemArg {
 
 impl<'p> Emitter<'p> {
     /// Lowers a `bytes`, `ord`, `chr`, or `float` bit-conversion expression.
-    pub(crate) fn bytes_expr(&mut self, func: &'p hir::Function, expr: &hir::Expr) {
-        match &expr.kind {
-            hir::ExprKind::Bytes(data) => self.bytes_literal(data),
-            hir::ExprKind::BytesGet { bytes, index } => self.bytes_get(func, bytes, index),
-            hir::ExprKind::BytesLen(bytes) => {
+    pub(crate) fn bytes_expr(&mut self, func: &'p hir::Function, expr: &hir::BytesExpr) {
+        match expr {
+            hir::BytesExpr::Literal(data) => self.bytes_literal(data),
+            hir::BytesExpr::Get { bytes, index } => self.bytes_get(func, bytes, index),
+            hir::BytesExpr::Len(bytes) => {
                 self.expr(func, bytes);
                 self.list_len_on_stack();
             }
-            hir::ExprKind::BytesSlice { bytes, start, stop } => {
+            hir::BytesExpr::Slice { bytes, start, stop } => {
                 self.expr(func, bytes);
                 self.expr(func, start);
                 self.expr(func, stop);
                 self.call_rt(Rt::BytesSlice);
             }
-            hir::ExprKind::BytesConcat { lhs, rhs } => {
+            hir::BytesExpr::Concat { lhs, rhs } => {
                 self.expr(func, lhs);
                 self.expr(func, rhs);
                 self.call_rt(Rt::BytesConcat);
             }
-            hir::ExprKind::BytesEq { op, lhs, rhs } => {
+            hir::BytesExpr::Eq { op, lhs, rhs } => {
                 self.expr(func, lhs);
                 self.expr(func, rhs);
                 self.call_rt(Rt::BytesEq);
@@ -49,23 +49,22 @@ impl<'p> Emitter<'p> {
                     self.ins(Instruction::I32Eqz);
                 }
             }
-            hir::ExprKind::BytesMethod { op, recv, args } => {
+            hir::BytesExpr::Method { op, recv, args } => {
                 self.bytes_method(func, *op, recv, args);
             }
-            hir::ExprKind::Ord(s) => {
+            hir::BytesExpr::Ord(s) => {
                 self.expr(func, s);
                 self.call_rt(Rt::Ord);
             }
-            hir::ExprKind::Chr(n) => {
+            hir::BytesExpr::Chr(n) => {
                 self.expr(func, n);
                 self.call_rt(Rt::Chr);
             }
-            hir::ExprKind::FloatToBits(x) => self.float_to_bits(func, x),
-            hir::ExprKind::FloatFromBits(n) => {
+            hir::BytesExpr::FloatToBits(x) => self.float_to_bits(func, x),
+            hir::BytesExpr::FloatFromBits(n) => {
                 self.expr(func, n);
                 self.ins(Instruction::F64ReinterpretI64);
             }
-            _ => {}
         }
     }
 
@@ -200,6 +199,23 @@ impl<'p> Emitter<'p> {
         }
     }
 
+    /// Calls a `(recv, data_ptr, byte_len)` runtime helper for `extend`,
+    /// `find`, `startswith`, or `endswith`.
+    fn bytes_arg_call(
+        &mut self,
+        func: &'p hir::Function,
+        recv: &hir::Expr,
+        arg: &hir::Expr,
+        rt: Rt,
+    ) {
+        let recv = self.spill_expr(func, recv)[0];
+        let arg_ty = arg.ty;
+        let arg = self.spill_expr(func, arg)[0];
+        self.ins(Instruction::LocalGet(recv));
+        self.push_bytes_arg_parts(arg_ty, arg);
+        self.call_rt(rt);
+    }
+
     /// Lowers a `bytes` method call (RFC-0009 §4.4 #1, §4.11 #2).
     fn bytes_method(
         &mut self,
@@ -211,22 +227,13 @@ impl<'p> Emitter<'p> {
         match op {
             hir::BytesMethod::Append => self.bytes_append(func, recv, &args[0]),
             hir::BytesMethod::Clear => self.list_clear(func, recv),
-            hir::BytesMethod::Extend
-            | hir::BytesMethod::Find
-            | hir::BytesMethod::StartsWith
-            | hir::BytesMethod::EndsWith => {
-                let recv = self.spill_expr(func, recv)[0];
-                let arg_ty = args[0].ty;
-                let arg = self.spill_expr(func, &args[0])[0];
-                self.ins(Instruction::LocalGet(recv));
-                self.push_bytes_arg_parts(arg_ty, arg);
-                self.call_rt(match op {
-                    hir::BytesMethod::Extend => Rt::BytesExtend,
-                    hir::BytesMethod::Find => Rt::BytesFind,
-                    hir::BytesMethod::StartsWith => Rt::BytesStartsWith,
-                    hir::BytesMethod::EndsWith => Rt::BytesEndsWith,
-                    _ => unreachable!(),
-                });
+            hir::BytesMethod::Extend => self.bytes_arg_call(func, recv, &args[0], Rt::BytesExtend),
+            hir::BytesMethod::Find => self.bytes_arg_call(func, recv, &args[0], Rt::BytesFind),
+            hir::BytesMethod::StartsWith => {
+                self.bytes_arg_call(func, recv, &args[0], Rt::BytesStartsWith);
+            }
+            hir::BytesMethod::EndsWith => {
+                self.bytes_arg_call(func, recv, &args[0], Rt::BytesEndsWith);
             }
             hir::BytesMethod::Decode => {
                 let recv = self.spill_expr(func, recv)[0];

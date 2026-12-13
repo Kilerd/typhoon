@@ -142,6 +142,18 @@ impl TypeId {
     pub fn index(self) -> usize {
         self.0 as usize
     }
+
+    /// Built-in non-generic scalar/reference type by source name, if any.
+    pub fn builtin_named(name: &str) -> Option<TypeId> {
+        match name {
+            "int" => Some(TypeId::INT),
+            "float" => Some(TypeId::FLOAT),
+            "bool" => Some(TypeId::BOOL),
+            "str" => Some(TypeId::STR),
+            "bytes" => Some(TypeId::BYTES),
+            _ => None,
+        }
+    }
 }
 
 /// One field of a user class, in declaration order.

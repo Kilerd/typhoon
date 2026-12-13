@@ -425,10 +425,7 @@ impl<'p> Emitter<'p> {
                 let table = self.expr(func, table);
                 self.table_list(&table, "ty_dict_items")
             }
-            hir::ExprKind::SetAdd { set, value } => {
-                self.set_update(func, set, value, TableOp::Insert);
-                String::new()
-            }
+            hir::ExprKind::SetAdd { set, value } => self.set_add(func, set, value),
             hir::ExprKind::SetRemove { set, value, strict } => {
                 self.set_remove(func, set, value, *strict)
             }
@@ -451,18 +448,14 @@ impl<'p> Emitter<'p> {
             | hir::ExprKind::ParseNumber { .. } => self.result_expr(func, expr),
             hir::ExprKind::StdCall { func: f, args } => self.std_call(func, *f, args, expr.ty),
             hir::ExprKind::ExternCall(call) => self.extern_call(func, call),
-            hir::ExprKind::Bytes(_)
-            | hir::ExprKind::BytesGet { .. }
-            | hir::ExprKind::BytesLen(_)
-            | hir::ExprKind::BytesSlice { .. }
-            | hir::ExprKind::BytesConcat { .. }
-            | hir::ExprKind::BytesEq { .. }
-            | hir::ExprKind::BytesMethod { .. }
-            | hir::ExprKind::Ord(_)
-            | hir::ExprKind::Chr(_)
-            | hir::ExprKind::FloatToBits(_)
-            | hir::ExprKind::FloatFromBits(_) => self.bytes_expr(func, expr),
+            hir::ExprKind::Bytes(b) => self.bytes_expr(func, b, expr.ty),
         }
+    }
+
+    /// Emits `set.add`.
+    fn set_add(&mut self, func: &'p hir::Function, set: &hir::Expr, value: &hir::Expr) -> String {
+        self.set_update(func, set, value, TableOp::Insert);
+        String::new()
     }
 
     /// Emits `set.remove` / `set.discard`.

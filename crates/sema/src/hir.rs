@@ -423,8 +423,8 @@ pub enum ExprKind {
     Bool(bool),
     /// A `str` literal.
     Str(String),
-    /// A `bytes` literal (or `bytes()` when empty, RFC-0009 §4.2).
-    Bytes(Vec<u8>),
+    /// A `bytes`, `ord`/`chr`, or `float` bit-conversion expression (RFC-0009).
+    Bytes(Box<BytesExpr>),
     /// The unit value `None`.
     Unit,
     /// Reading a local variable.
@@ -938,19 +938,26 @@ pub enum ExprKind {
     },
     /// A call to a C function declared in an `extern` block (RFC-0007 §4.2, §4.12).
     ExternCall(ExternCall),
+}
 
-    // -- bytes, ord/chr, float bits (RFC-0009) --------------------------------
+/// Expressions introduced by RFC-0009 (`bytes`, `ord`/`chr`, and `float` bit
+/// conversion), grouped under [`ExprKind::Bytes`] so dispatchers stay flat and
+/// backends match every variant exhaustively.
+#[derive(Debug, Clone)]
+pub enum BytesExpr {
+    /// A `bytes` literal (or `bytes()` when empty, RFC-0009 §4.1–§4.2).
+    Literal(Vec<u8>),
     /// `b[i]` on `bytes`, yielding an `int` in `0..=255`.
-    BytesGet {
+    Get {
         /// The `bytes` value.
         bytes: Box<Expr>,
         /// The byte index; negative counts from the end.
         index: Box<Expr>,
     },
     /// `len(b)` on `bytes`, read from the header.
-    BytesLen(Box<Expr>),
+    Len(Box<Expr>),
     /// `b[start:stop]` on `bytes`, returning a fresh copy.
-    BytesSlice {
+    Slice {
         /// The `bytes` value.
         bytes: Box<Expr>,
         /// First byte offset.
@@ -959,14 +966,14 @@ pub enum ExprKind {
         stop: Box<Expr>,
     },
     /// `a + c` on `bytes`, returning a fresh copy.
-    BytesConcat {
+    Concat {
         /// Left operand.
         lhs: Box<Expr>,
         /// Right operand.
         rhs: Box<Expr>,
     },
     /// `==` / `!=` on `bytes`, via `ty_bytes_eq`.
-    BytesEq {
+    Eq {
         /// `Eq` or `Ne`.
         op: CmpOp,
         /// Left operand.
@@ -975,7 +982,7 @@ pub enum ExprKind {
         rhs: Box<Expr>,
     },
     /// One of the `bytes` methods of RFC-0009 §4.4 #1.
-    BytesMethod {
+    Method {
         /// Which method.
         op: BytesMethod,
         /// The `bytes` receiver.

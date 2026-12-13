@@ -1,4 +1,4 @@
-# `ord("a")` is not a constant expression (RFC-0009 4.6 #3).
+# `ord("a")` is not a constant expression (RFC-0009 4.6 #1).
 # milestone: M4
 # error: constant
 

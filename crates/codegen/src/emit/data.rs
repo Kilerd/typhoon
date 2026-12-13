@@ -71,15 +71,9 @@ impl<'p> Emitter<'p> {
         recv: &hir::Expr,
         args: &[hir::Expr],
     ) -> String {
-        if op == hir::StrMethod::Encode {
-            return self.str_encode(func, recv);
-        }
-        if op == hir::StrMethod::ByteLen {
-            return self.str_byte_len_method(func, recv);
-        }
-        let recv = self.expr(func, recv);
-        let values: Vec<String> = args.iter().map(|a| self.expr(func, a)).collect();
         let (name, decl, ret) = match op {
+            hir::StrMethod::Encode => return self.str_encode(func, recv),
+            hir::StrMethod::ByteLen => return self.str_byte_len_method(func, recv),
             hir::StrMethod::Upper => (
                 "ty_str_upper",
                 "declare noalias ptr @ty_str_upper(ptr nocapture readonly) nounwind",
@@ -125,8 +119,9 @@ impl<'p> Emitter<'p> {
                 "declare noalias ptr @ty_str_replace(ptr nocapture readonly, ptr nocapture readonly, ptr nocapture readonly) nounwind",
                 "ptr",
             ),
-            hir::StrMethod::Encode | hir::StrMethod::ByteLen => unreachable!("handled above"),
         };
+        let recv = self.expr(func, recv);
+        let values: Vec<String> = args.iter().map(|a| self.expr(func, a)).collect();
         self.decls.insert(decl);
         let mut operands = vec![format!("ptr {recv}")];
         for value in &values {

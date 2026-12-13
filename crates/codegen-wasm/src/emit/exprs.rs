@@ -404,18 +404,9 @@ impl<'p> Emitter<'p> {
                 self.expr(func, table);
                 self.hash_len_on_stack();
             }
-            hir::ExprKind::HashKeys(table) => {
-                self.expr(func, table);
-                self.call_rt(Rt::DictKeys);
-            }
-            hir::ExprKind::DictValues(table) => {
-                self.expr(func, table);
-                self.call_rt(Rt::DictValues);
-            }
-            hir::ExprKind::DictItems(table) => {
-                self.expr(func, table);
-                self.call_rt(Rt::DictItems);
-            }
+            hir::ExprKind::HashKeys(table) => self.table_list(func, table, Rt::DictKeys),
+            hir::ExprKind::DictValues(table) => self.table_list(func, table, Rt::DictValues),
+            hir::ExprKind::DictItems(table) => self.table_list(func, table, Rt::DictItems),
             hir::ExprKind::SetAdd { set, value } => {
                 self.set_update(func, set, value, Rt::DictInsert)
             }
@@ -434,7 +425,9 @@ impl<'p> Emitter<'p> {
                 string,
                 start,
                 stop,
-            } => self.str_slice(func, string, start, stop),
+            } => {
+                self.str_slice(func, string, start, stop);
+            }
 
             // -- Result (RFC-0004) ---------------------------------------------
             hir::ExprKind::ResultCtor { .. }
@@ -446,17 +439,7 @@ impl<'p> Emitter<'p> {
             | hir::ExprKind::ParseNumber { .. } => self.result_expr(func, expr),
             hir::ExprKind::StdCall { func: std_fn, args } => self.std_call(func, *std_fn, args),
             hir::ExprKind::ExternCall(call) => self.reject_extern_call(call, expr.ty),
-            hir::ExprKind::Bytes(_)
-            | hir::ExprKind::BytesGet { .. }
-            | hir::ExprKind::BytesLen(_)
-            | hir::ExprKind::BytesSlice { .. }
-            | hir::ExprKind::BytesConcat { .. }
-            | hir::ExprKind::BytesEq { .. }
-            | hir::ExprKind::BytesMethod { .. }
-            | hir::ExprKind::Ord(_)
-            | hir::ExprKind::Chr(_)
-            | hir::ExprKind::FloatToBits(_)
-            | hir::ExprKind::FloatFromBits(_) => self.bytes_expr(func, expr),
+            hir::ExprKind::Bytes(b) => self.bytes_expr(func, b),
         }
     }
 
@@ -471,6 +454,11 @@ impl<'p> Emitter<'p> {
             ));
         }
         self.push_zero(ty);
+    }
+
+    fn table_list(&mut self, func: &'p hir::Function, table: &hir::Expr, rt: Rt) {
+        self.expr(func, table);
+        self.call_rt(rt);
     }
 
     fn table_probe_expr(

@@ -458,7 +458,9 @@ impl Checker<'_> {
         let len = match over {
             hir::IterKind::List => hir::ExprKind::ListLen(Box::new(iterable.clone())),
             hir::IterKind::Str => hir::ExprKind::StrLen(Box::new(iterable.clone())),
-            hir::IterKind::Bytes => hir::ExprKind::BytesLen(Box::new(iterable.clone())),
+            hir::IterKind::Bytes => {
+                hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Len(Box::new(iterable.clone()))))
+            }
         };
         comp.capacity = Some(hir::Expr {
             kind: len,

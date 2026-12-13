@@ -60,7 +60,8 @@ so `run.sh` finds `target/release/typhoon` and `target/release/libtyphoon_runtim
 
 `bench/go.mod` exists only so `go vet ./...` works inside a benchmark directory; the Go
 programs import nothing outside the standard library (`fmt` and `math`, plus `sort` and
-`strings` in `k_nucleotide`, and `bufio`, `os` and `strings` in `fasta`).
+`strings` in `k_nucleotide`, `bufio`, `os` and `strings` in `fasta`, and `bytes` in
+`bytes_scan`).
 
 ## Benchmarks
 
@@ -75,6 +76,7 @@ programs import nothing outside the standard library (`fmt` and `math`, plus `so
 | `spectral_norm` | `list<float>` sequential reads, float divide, multiply-add | `N = 6650`, `ITERATIONS = 10` | `1.274224153` | <= 1.0x Go (M1 target, needs M2 lists) |
 | `k_nucleotide` | `str` slicing and a `dict<str, int>`: 52.5M k-mer lookups over a generated fasta sequence | `N = 1500000` (7.5M nucleotides) | 27 lines, from `A 30.298` to `53	GGTATTTTAATTTATAGT` | <= 1.5x Go (M3) -> <= 1.0x (M4) |
 | `fasta` | `str` slicing, `"".join` over 60-char lines, and 64 KiB buffered line-oriented stdout | `N = 10000000` (100M nucleotides, ~97 MiB stdout) | 1,666,671 lines (`101,666,745` bytes, SHA-256 `1c84026d...`) | <= 1.0x Go (M4) |
+| `bytes_scan` | `bytes` index scan, byte `append`, `extend(str)`, and repeated `find` | `SCAN_LINES = 8192`, `SCAN_ROUNDS = 600`, `APPEND_BUFS = 20000`, `APPEND_LEN = 4096`, `EXTEND_ROUNDS = 10000`, `FIND_FRAMES = 20000` | `488789 22622799000 86906800 103820000 11820000` | <= 1.0x Go (RFC-0009) |
 
 Sizes for the first eight rows were chosen so Go takes 1-3 s on Apple M4 (see the Go
 baseline table below); `fasta` was sized for ~1.0-1.5 s on x86-64 Linux (`go1.27.1`)
@@ -200,3 +202,27 @@ block so the fast path is the single unsigned compare Go also emits.
 - `nbody` needs `d2 ** 0.5` to become a hardware `fsqrt`, not a libm `pow` call.
 - `loops` relies on `% 7` being strength-reduced to a multiply/shift; if the ratio is
   ~10x, look at the division lowering first.
+- RFC-0009 `bytes` measurements (x86-64 Linux, `go1.27.1`, `--runs 7` interleaved median):
+  - `bytes_scan` lands at **0.84x** Go (`0.374 s` vs `0.443 s`, PASS). Per-phase breakdown:
+    index scan `273.6 ms` vs `239.5 ms` (`1.14x`), byte `append` `58.8 ms` vs `76.0 ms`
+    (`0.77x`), `extend(str)` `10.4 ms` vs `6.6 ms` (`1.59x`), repeated `find` `39.1 ms` vs
+    `37.1 ms` (`1.05x`).
+  - LLVM `-O2` bounds-check elimination: `for i in range(len(b))` eliminates all `@ty_panic`
+    bounds checks, hoists `b.data` out of the loop via TBAA (`list.header` vs `list.data`),
+    and 8x-unrolls the byte scan loop.
+  - Minimum capacity (`MIN_CAP = 4` vs `64`): byte-at-a-time `append` measures `58.6 ms` vs
+    `58.7 ms` (`1.00x`, 11 vs 7 growths, `8,188` vs `8,128` B/buf) on 20k x 4,096 B buffers
+    and `14.4 ms` vs `14.5 ms` (`1.01x`, 5 vs 1 growths, `124` vs `64` B/buf) on 200k x 48 B
+    buffers, so keeping shared `MIN_CAP = 4` avoids small-buffer waste at no speed cost.
+  - Large `std.fs.read_bytes`: reading a 64 MiB binary file natively prints
+    `67108864 0 255 66` with 0 bytes on stderr (no Boehm GC large-block warnings).
+  - NaN bit normalization: raw `0.0 / 0.0` yields `0xfff8000000000000` on x86-64 native,
+    Node.js/V8 JS, and Node.js/V8 wasm; `to_bits()` normalizes all NaNs to
+    `0x7ff8000000000000` identically across native, `wasmtime`, and Node.js/V8.
+  - Node.js binary `read_bytes`: a fixture containing `0x00`, `0xFF`, and incomplete UTF-8
+    passes unchanged from `fs.readFileSync` through `host_read`, matching native output byte
+    for byte (`crates/driver/tests/std_io.rs`).
+  - Binary size impact (`--release` / `web/build.sh` `wasm-release`): `libtyphoon_runtime.a`
+    `+96,976 B` (`+0.37%`), `typhoon_rt.wasm` `+4,776 B` (`+3.80%`), native `hello` binary
+    unchanged (`-4,592 B`), with byte-identical LLVM IR and user `.wasm` for programs that do
+    not use `bytes`.

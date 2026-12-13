@@ -316,13 +316,7 @@ impl Analyzer<'_> {
     fn visit_expr(&mut self, expr: &hir::Expr) {
         use hir::ExprKind as K;
         match &expr.kind {
-            K::Int(_)
-            | K::Float(_)
-            | K::Bool(_)
-            | K::Str(_)
-            | K::Bytes(_)
-            | K::Unit
-            | K::NoneRef => {}
+            K::Int(_) | K::Float(_) | K::Bool(_) | K::Str(_) | K::Unit | K::NoneRef => {}
             K::Local(id) => self.stats[id.index()].other_uses = true,
             K::IntNeg(a)
             | K::IntNot(a)
@@ -358,12 +352,8 @@ impl Analyzer<'_> {
             | K::IsVariant { value: a, .. }
             | K::ResultPayload { value: a, .. }
             | K::Propagate { value: a, .. }
-            | K::ParseNumber { text: a, .. }
-            | K::BytesLen(a)
-            | K::Ord(a)
-            | K::Chr(a)
-            | K::FloatToBits(a)
-            | K::FloatFromBits(a) => self.visit_expr(a),
+            | K::ParseNumber { text: a, .. } => self.visit_expr(a),
+            K::Bytes(b) => self.visit_bytes_expr(b),
             K::IntBin { lhs, rhs, .. }
             | K::FloatBin { lhs, rhs, .. }
             | K::IntDiv { lhs, rhs }
@@ -377,12 +367,9 @@ impl Analyzer<'_> {
             | K::IntMinMax { lhs, rhs, .. }
             | K::FloatMinMax { lhs, rhs, .. }
             | K::ListConcat { lhs, rhs }
-            | K::BytesConcat { lhs, rhs }
-            | K::BytesEq { lhs, rhs, .. }
             | K::RefEq { lhs, rhs, .. }
             | K::StructEq { lhs, rhs, .. } => self.visit_pair(lhs, rhs),
             K::ListGet { list, index } => self.visit_pair(list, index),
-            K::BytesGet { bytes, index } => self.visit_pair(bytes, index),
             K::ListAppend { list, value } => self.visit_pair(list, value),
             K::Contains {
                 haystack, needle, ..
@@ -398,7 +385,7 @@ impl Analyzer<'_> {
             | K::StdCall { args, .. } => self.visit_exprs(args),
             K::ExternCall(call) => self.visit_exprs(&call.args),
             K::FString(parts) => self.visit_fstring(parts),
-            K::StrMethod { recv, args, .. } | K::BytesMethod { recv, args, .. } => {
+            K::StrMethod { recv, args, .. } => {
                 self.visit_expr(recv);
                 self.visit_exprs(args);
             }
@@ -409,7 +396,6 @@ impl Analyzer<'_> {
                 start,
                 stop,
             } => self.visit_triple(string, start, stop),
-            K::BytesSlice { bytes, start, stop } => self.visit_triple(bytes, start, stop),
             K::Seq { stmts, value } => {
                 self.visit_block(stmts);
                 self.visit_expr(value);
@@ -430,6 +416,24 @@ impl Analyzer<'_> {
             K::ResultUnwrap { value, message, .. } => {
                 self.visit_expr(value);
                 self.visit_opt(message.as_deref());
+            }
+        }
+    }
+
+    fn visit_bytes_expr(&mut self, expr: &hir::BytesExpr) {
+        use hir::BytesExpr as B;
+        match expr {
+            B::Literal(_) => {}
+            B::Len(a) | B::Ord(a) | B::Chr(a) | B::FloatToBits(a) | B::FloatFromBits(a) => {
+                self.visit_expr(a);
+            }
+            B::Get { bytes: a, index: b }
+            | B::Concat { lhs: a, rhs: b }
+            | B::Eq { lhs: a, rhs: b, .. } => self.visit_pair(a, b),
+            B::Slice { bytes, start, stop } => self.visit_triple(bytes, start, stop),
+            B::Method { recv, args, .. } => {
+                self.visit_expr(recv);
+                self.visit_exprs(args);
             }
         }
     }

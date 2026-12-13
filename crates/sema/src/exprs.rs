@@ -92,14 +92,8 @@ impl Checker<'_> {
                 return self.check_empty_ctor(&name, args, literal_hint, span);
             }
             ast::ExprKind::None => {
-                if let Some(expected) = expected
-                    && matches!(self.types.get(expected), Type::Optional(_))
-                {
-                    return hir::Expr {
-                        kind: hir::ExprKind::NoneRef,
-                        ty: expected,
-                        span,
-                    };
+                if let Some(none) = self.none_optional(expected, span) {
+                    return none;
                 }
             }
             _ => {}
@@ -111,9 +105,7 @@ impl Checker<'_> {
             ast::ExprKind::Float(v) => self.lit(hir::ExprKind::Float(*v), TypeId::FLOAT, span),
             ast::ExprKind::Bool(v) => self.lit(hir::ExprKind::Bool(*v), TypeId::BOOL, span),
             ast::ExprKind::Str(v) => self.lit(hir::ExprKind::Str(v.clone()), TypeId::STR, span),
-            ast::ExprKind::Bytes(v) => {
-                self.lit(hir::ExprKind::Bytes(v.clone()), TypeId::BYTES, span)
-            }
+            ast::ExprKind::Bytes(v) => self.bytes_lit(v, span),
             ast::ExprKind::None => self.lit(hir::ExprKind::Unit, TypeId::UNIT, span),
             ast::ExprKind::Name(name) => self.check_name(name),
             ast::ExprKind::FString(parts) => self.check_fstring(parts, span),
@@ -162,6 +154,15 @@ impl Checker<'_> {
 
     fn lit(&self, kind: hir::ExprKind, ty: TypeId, span: Span) -> hir::Expr {
         hir::Expr { kind, ty, span }
+    }
+
+    fn none_optional(&self, expected: Option<TypeId>, span: Span) -> Option<hir::Expr> {
+        let ty = expected?;
+        matches!(self.types.get(ty), Type::Optional(_)).then_some(hir::Expr {
+            kind: hir::ExprKind::NoneRef,
+            ty,
+            span,
+        })
     }
 
     // -- names ------------------------------------------------------------
@@ -374,24 +375,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         if lhs.ty != rhs.ty {
-            let (l, r) = (self.types.name(lhs.ty), self.types.name(rhs.ty));
-            let mut diag =
-                Diagnostic::error(format!("mismatched types: expected `{l}`, found `{r}`"))
-                    .with_label(rhs.span, format!("expected `{l}`, found `{r}`"))
-                    .with_secondary(lhs.span, format!("this is {}", a_type(&l)));
-            if (lhs.ty == TypeId::FLOAT && rhs.ty == TypeId::INT)
-                || (lhs.ty == TypeId::INT && rhs.ty == TypeId::FLOAT)
-            {
-                diag = diag
-                    .with_help("use `float(x)` to convert an `int` to a `float`")
-                    .with_note(
-                        "there are no implicit numeric conversions, see DESIGN.md section 4.3",
-                    );
-            } else if let Some(help) = self.bytes_str_mismatch_help(lhs.ty, rhs.ty) {
-                diag = diag.with_help(help);
-            }
-            self.error(diag);
-            return self.error_expr(span);
+            return self.report_operand_mismatch(&lhs, &rhs, true, span);
         }
 
         let ty = lhs.ty;
@@ -501,14 +485,7 @@ impl Checker<'_> {
                 ty: TypeId::STR,
                 span,
             },
-            TypeId::BYTES if op == ast::BinOp::Add => hir::Expr {
-                kind: hir::ExprKind::BytesConcat {
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                },
-                ty: TypeId::BYTES,
-                span,
-            },
+            TypeId::BYTES if op == ast::BinOp::Add => self.bytes_concat_expr(lhs, rhs, span),
             _ if op == ast::BinOp::Add && self.types.as_list(ty).is_some() => hir::Expr {
                 kind: hir::ExprKind::ListConcat {
                     lhs: Box::new(lhs),
@@ -670,20 +647,7 @@ impl Checker<'_> {
             self.widen_to_optional(lhs, rhs)
         };
         if lhs.ty != rhs.ty {
-            let (l, r) = (self.types.name(lhs.ty), self.types.name(rhs.ty));
-            let mut diag =
-                Diagnostic::error(format!("mismatched types: expected `{l}`, found `{r}`"))
-                    .with_label(rhs.span, format!("expected `{l}`, found `{r}`"))
-                    .with_secondary(lhs.span, format!("this is {}", a_type(&l)));
-            if (lhs.ty == TypeId::FLOAT && rhs.ty == TypeId::INT)
-                || (lhs.ty == TypeId::INT && rhs.ty == TypeId::FLOAT)
-            {
-                diag = diag.with_help("use `float(x)` to convert an `int` to a `float`");
-            } else if let Some(help) = self.bytes_str_mismatch_help(lhs.ty, rhs.ty) {
-                diag = diag.with_help(help);
-            }
-            self.error(diag);
-            return self.error_expr(span);
+            return self.report_operand_mismatch(&lhs, &rhs, false, span);
         }
 
         let kind = match self.types.get(lhs.ty) {
@@ -709,11 +673,7 @@ impl Checker<'_> {
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             },
-            crate::types::Type::Bytes if !ordered => hir::ExprKind::BytesEq {
-                op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-            },
+            crate::types::Type::Bytes if !ordered => Self::bytes_eq_kind(op, lhs, rhs),
             // Tuples order lexicographically (DESIGN §3.11).
             crate::types::Type::Tuple(_) if ordered && self.ensure_ord(lhs.ty, entry.op_span) => {
                 return self.tuple_ordering(op, lhs, rhs, span);
@@ -910,15 +870,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         if self.is_bytes_or_opt(lhs.ty) && self.is_bytes_or_opt(rhs.ty) {
-            return hir::Expr {
-                kind: hir::ExprKind::RefEq {
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                    negated,
-                },
-                ty: TypeId::BOOL,
-                span,
-            };
+            return self.ref_eq(lhs, rhs, negated, span);
         }
         match (self.types.class_of(lhs.ty), self.types.class_of(rhs.ty)) {
             // A type parameter may stand for a value type, which has no
@@ -938,15 +890,7 @@ impl Checker<'_> {
                 );
                 self.error_expr(span)
             }
-            (Some(a), Some(b)) if a == b => hir::Expr {
-                kind: hir::ExprKind::RefEq {
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                    negated,
-                },
-                ty: TypeId::BOOL,
-                span,
-            },
+            (Some(a), Some(b)) if a == b => self.ref_eq(lhs, rhs, negated, span),
             _ => {
                 let (l, r) = (self.types.name(lhs.ty), self.types.name(rhs.ty));
                 self.error(
@@ -1546,7 +1490,7 @@ impl Checker<'_> {
                     Diagnostic::error(format!("`{found}` has no method `{}`", name.as_str()))
                         .with_label(name.span, format!("`{found}` has no methods"))
                         .with_help(
-                            "only `list`, `str` and struct instances have methods, \
+                            "only `list`, `str`, `bytes`, `float`, and struct instances have methods, \
                              plus `dict` and `set`",
                         ),
                 );
@@ -2043,56 +1987,7 @@ impl Checker<'_> {
                 );
                 self.error_expr(span)
             }
-            "len" => {
-                let Some(value) = self.one_arg(builtin, args, span) else {
-                    return self.error_expr(span);
-                };
-                if value.ty == TypeId::ERROR {
-                    return self.error_expr(span);
-                }
-                match self.types.get(value.ty) {
-                    Type::Str => hir::Expr {
-                        kind: hir::ExprKind::StrLen(Box::new(value)),
-                        ty: TypeId::INT,
-                        span,
-                    },
-                    Type::Bytes => hir::Expr {
-                        kind: hir::ExprKind::BytesLen(Box::new(value)),
-                        ty: TypeId::INT,
-                        span,
-                    },
-                    Type::List(_) => hir::Expr {
-                        kind: hir::ExprKind::ListLen(Box::new(value)),
-                        ty: TypeId::INT,
-                        span,
-                    },
-                    Type::Dict(..) | Type::Set(_) => hir::Expr {
-                        kind: hir::ExprKind::HashLen(Box::new(value)),
-                        ty: TypeId::INT,
-                        span,
-                    },
-                    Type::Tuple(members) => {
-                        let arity = self.types.tuple_members(members).len();
-                        tuple_len(value, arity, span)
-                    }
-                    Type::Optional(_) => {
-                        self.require_narrowed(value.span, value.ty);
-                        self.error_expr(span)
-                    }
-                    _ => {
-                        let found = self.types.name(value.ty);
-                        self.error(
-                            Diagnostic::error(format!("`len` is not defined for `{found}`"))
-                                .with_label(value.span, format!("this is {}", a_type(&found)))
-                                .with_help(
-                                    "`len` takes a `str`, `bytes`, a `list<T>`, a `tuple<...>`, \
-                                     a `dict<K, V>` or a `set<T>`",
-                                ),
-                        );
-                        self.error_expr(span)
-                    }
-                }
-            }
+            "len" => self.check_len_builtin(args, span),
             "str" => {
                 let Some(value) = self.one_arg(builtin, args, span) else {
                     return self.error_expr(span);
@@ -2143,9 +2038,7 @@ impl Checker<'_> {
             }
             "sorted" => self.check_sorted(args, span),
             "panic" => self.panic_as_value(args, span),
-            "bytes" => self.check_bytes_ctor(args, span),
-            "ord" => self.check_ord(args, span),
-            "chr" => self.check_chr(args, span),
+            "bytes" | "ord" | "chr" => self.check_bytes_builtin(builtin, args, span),
             "set" | "dict" => self.check_empty_ctor(builtin, args, None, span),
             other => {
                 for arg in args {
@@ -2153,6 +2046,53 @@ impl Checker<'_> {
                 }
                 let what = format!("the builtin `{other}`");
                 self.unsupported(span, &what, "M3");
+                self.error_expr(span)
+            }
+        }
+    }
+
+    fn check_len_builtin(&mut self, args: &[ast::Arg], span: Span) -> hir::Expr {
+        let Some(value) = self.one_arg("len", args, span) else {
+            return self.error_expr(span);
+        };
+        if value.ty == TypeId::ERROR {
+            return self.error_expr(span);
+        }
+        match self.types.get(value.ty) {
+            Type::Str => hir::Expr {
+                kind: hir::ExprKind::StrLen(Box::new(value)),
+                ty: TypeId::INT,
+                span,
+            },
+            Type::Bytes => self.bytes_len_expr(value, span),
+            Type::List(_) => hir::Expr {
+                kind: hir::ExprKind::ListLen(Box::new(value)),
+                ty: TypeId::INT,
+                span,
+            },
+            Type::Dict(..) | Type::Set(_) => hir::Expr {
+                kind: hir::ExprKind::HashLen(Box::new(value)),
+                ty: TypeId::INT,
+                span,
+            },
+            Type::Tuple(members) => {
+                let arity = self.types.tuple_members(members).len();
+                tuple_len(value, arity, span)
+            }
+            Type::Optional(_) => {
+                self.require_narrowed(value.span, value.ty);
+                self.error_expr(span)
+            }
+            _ => {
+                let found = self.types.name(value.ty);
+                self.error(
+                    Diagnostic::error(format!("`len` is not defined for `{found}`"))
+                        .with_label(value.span, format!("this is {}", a_type(&found)))
+                        .with_help(
+                            "`len` takes a `str`, `bytes`, a `list<T>`, a `tuple<...>`, \
+                             a `dict<K, V>` or a `set<T>`",
+                        ),
+                );
                 self.error_expr(span)
             }
         }

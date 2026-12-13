@@ -1,6 +1,7 @@
 # `bytes` and `str` never convert implicitly in `+`, `==`, or assignment
-# (RFC-0009 4.5 #4, 4.8 #1).
+# (RFC-0009 4.5 #6, 4.8 #1).
 # milestone: M4
+# errors: 3
 # error: expected `bytes`, found `str`
 # error: expected `str`, found `bytes`
 # error: convert with `s.encode()`

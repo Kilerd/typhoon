@@ -1107,7 +1107,15 @@ const _: () = {
 
 /// Allocates a `cap * elem_size` byte element buffer, scanned unless `atomic`.
 fn list_alloc_data(cap: i64, elem_size: i64, atomic: u8) -> *mut u8 {
-    let size = (cap.max(0) as usize).saturating_mul(elem_size.max(0) as usize);
+    let Ok(cap) = usize::try_from(cap.max(0)) else {
+        out_of_memory()
+    };
+    let Ok(elem_size) = usize::try_from(elem_size.max(0)) else {
+        out_of_memory()
+    };
+    let Some(size) = cap.checked_mul(elem_size) else {
+        out_of_memory()
+    };
     if atomic != 0 {
         ty_alloc_atomic(size)
     } else {

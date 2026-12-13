@@ -11,23 +11,28 @@ const CANONICAL_NAN_BITS: &str = "9221120237041090560";
 
 impl<'p> Emitter<'p> {
     /// Lowers a `bytes`, `ord`, `chr`, or `float` bit-conversion expression.
-    pub(super) fn bytes_expr(&mut self, func: &'p hir::Function, expr: &hir::Expr) -> String {
-        match &expr.kind {
-            hir::ExprKind::Bytes(data) => self.bytes_literal(data),
-            hir::ExprKind::BytesGet { bytes, index } => self.bytes_get(func, bytes, index),
-            hir::ExprKind::BytesLen(bytes) => {
+    pub(super) fn bytes_expr(
+        &mut self,
+        func: &'p hir::Function,
+        expr: &hir::BytesExpr,
+        ty: TypeId,
+    ) -> String {
+        match expr {
+            hir::BytesExpr::Literal(data) => self.bytes_literal(data),
+            hir::BytesExpr::Get { bytes, index } => self.bytes_get(func, bytes, index),
+            hir::BytesExpr::Len(bytes) => {
                 let bytes = self.expr(func, bytes);
                 self.list_len(&bytes)
             }
-            hir::ExprKind::BytesSlice { bytes, start, stop } => {
+            hir::BytesExpr::Slice { bytes, start, stop } => {
                 self.bytes_slice(func, bytes, start, stop)
             }
-            hir::ExprKind::BytesConcat { lhs, rhs } => self.bytes_concat(func, lhs, rhs),
-            hir::ExprKind::BytesEq { op, lhs, rhs } => self.bytes_eq(func, *op, lhs, rhs),
-            hir::ExprKind::BytesMethod { op, recv, args } => {
-                self.bytes_method(func, *op, recv, args, expr.ty)
+            hir::BytesExpr::Concat { lhs, rhs } => self.bytes_concat(func, lhs, rhs),
+            hir::BytesExpr::Eq { op, lhs, rhs } => self.bytes_eq(func, *op, lhs, rhs),
+            hir::BytesExpr::Method { op, recv, args } => {
+                self.bytes_method(func, *op, recv, args, ty)
             }
-            hir::ExprKind::Ord(s) => {
+            hir::BytesExpr::Ord(s) => {
                 let s = self.expr(func, s);
                 self.decls
                     .insert("declare i64 @ty_ord(ptr nocapture readonly) nounwind");
@@ -35,16 +40,15 @@ impl<'p> Emitter<'p> {
                 self.emit(&format!("{out} = call i64 @ty_ord(ptr {s})"));
                 out
             }
-            hir::ExprKind::Chr(n) => {
+            hir::BytesExpr::Chr(n) => {
                 let n = self.expr(func, n);
                 self.decls.insert("declare ptr @ty_chr(i64) nounwind");
                 let out = self.fresh();
                 self.emit(&format!("{out} = call ptr @ty_chr(i64 {n})"));
                 out
             }
-            hir::ExprKind::FloatToBits(x) => self.float_to_bits(func, x),
-            hir::ExprKind::FloatFromBits(n) => self.float_from_bits(func, n),
-            _ => String::new(),
+            hir::BytesExpr::FloatToBits(x) => self.float_to_bits(func, x),
+            hir::BytesExpr::FloatFromBits(n) => self.float_from_bits(func, n),
         }
     }
 

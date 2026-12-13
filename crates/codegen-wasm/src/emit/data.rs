@@ -177,17 +177,9 @@ impl<'p> Emitter<'p> {
         recv: &hir::Expr,
         args: &[hir::Expr],
     ) {
-        if op == hir::StrMethod::Encode {
-            return self.str_encode(func, recv);
-        }
-        if op == hir::StrMethod::ByteLen {
-            return self.str_byte_len_method(func, recv);
-        }
-        self.expr(func, recv);
-        for arg in args {
-            self.expr(func, arg);
-        }
-        self.call_rt(match op {
+        let rt = match op {
+            hir::StrMethod::Encode => return self.str_encode(func, recv),
+            hir::StrMethod::ByteLen => return self.str_byte_len_method(func, recv),
             hir::StrMethod::Upper => Rt::StrUpper,
             hir::StrMethod::Lower => Rt::StrLower,
             hir::StrMethod::Strip => Rt::StrStrip,
@@ -197,8 +189,12 @@ impl<'p> Emitter<'p> {
             hir::StrMethod::EndsWith => Rt::StrEndsWith,
             hir::StrMethod::Find => Rt::StrFind,
             hir::StrMethod::Replace => Rt::StrReplace,
-            hir::StrMethod::Encode | hir::StrMethod::ByteLen => unreachable!(),
-        });
+        };
+        self.expr(func, recv);
+        for arg in args {
+            self.expr(func, arg);
+        }
+        self.call_rt(rt);
     }
 
     // -- list --------------------------------------------------------------

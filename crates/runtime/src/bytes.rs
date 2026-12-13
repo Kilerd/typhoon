@@ -337,6 +337,9 @@ pub unsafe extern "C" fn ty_bytes_decode(b: *const TyList, out_slot: *mut *mut u
     let src = unsafe { bytes_slice(b) };
     match str_from_utf8(src) {
         Some(s) => {
+            // SAFETY: Caller guarantees `out_slot` points to a writable pointer
+            // slot (an entry-block `alloca ptr` natively, or the module's
+            // parse scratch cell on wasm).
             unsafe { out_slot.write_unaligned(s) };
             ptr::null()
         }
@@ -379,6 +382,8 @@ pub unsafe extern "C" fn ty_ord(s: *const u8) -> i64 {
     let (data, char_len) = unsafe { (str_bytes(s), str_char_len(s)) };
     match ord_checked(data, char_len) {
         Ok(code) => code,
+        // SAFETY: `msg` is a live `String` of `msg.len()` valid UTF-8 bytes
+        // for the duration of the non-returning `ty_panic` call.
         Err(msg) => unsafe { ty_panic(msg.as_ptr(), msg.len()) },
     }
 }

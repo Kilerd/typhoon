@@ -82,7 +82,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         hir::Expr {
-            kind: hir::ExprKind::Bytes(Vec::new()),
+            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Literal(Vec::new()))),
             ty: TypeId::BYTES,
             span,
         }
@@ -105,10 +105,10 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         hir::Expr {
-            kind: hir::ExprKind::BytesGet {
+            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Get {
                 bytes: Box::new(value),
                 index: Box::new(idx),
-            },
+            })),
             ty: TypeId::INT,
             span,
         }
@@ -145,18 +145,18 @@ impl Checker<'_> {
         span: Span,
     ) -> hir::Expr {
         let method = name.as_str();
-        let (op, ret, bytes_or_str) = match method {
-            "append" => (BytesMethod::Append, TypeId::UNIT, false),
-            "extend" => (BytesMethod::Extend, TypeId::UNIT, true),
-            "clear" => (BytesMethod::Clear, TypeId::UNIT, false),
-            "find" => (BytesMethod::Find, TypeId::INT, true),
-            "startswith" => (BytesMethod::StartsWith, TypeId::BOOL, true),
-            "endswith" => (BytesMethod::EndsWith, TypeId::BOOL, true),
-            "decode" => {
-                let res = self.types.result_of(TypeId::STR, TypeId::STR);
-                (BytesMethod::Decode, res, false)
-            }
-            "decode_lossy" => (BytesMethod::DecodeLossy, TypeId::STR, false),
+        let (op, ret) = match method {
+            "append" => (BytesMethod::Append, TypeId::UNIT),
+            "extend" => (BytesMethod::Extend, TypeId::UNIT),
+            "clear" => (BytesMethod::Clear, TypeId::UNIT),
+            "find" => (BytesMethod::Find, TypeId::INT),
+            "startswith" => (BytesMethod::StartsWith, TypeId::BOOL),
+            "endswith" => (BytesMethod::EndsWith, TypeId::BOOL),
+            "decode" => (
+                BytesMethod::Decode,
+                self.types.result_of(TypeId::STR, TypeId::STR),
+            ),
+            "decode_lossy" => (BytesMethod::DecodeLossy, TypeId::STR),
             other => {
                 for arg in args {
                     self.check_expr(&arg.value);
@@ -173,29 +173,37 @@ impl Checker<'_> {
             }
         };
 
-        let checked = if bytes_or_str {
-            let Some(arg) = self.check_bytes_or_str_arg(method, args, span) else {
-                return self.error_expr(span);
-            };
-            vec![arg]
-        } else {
-            let wanted: &[TypeId] = match op {
-                BytesMethod::Append => &[TypeId::INT],
-                BytesMethod::Clear | BytesMethod::Decode | BytesMethod::DecodeLossy => &[],
-                _ => unreachable!("handled above"),
-            };
-            let Some(checked) = self.builtin_args("bytes", method, args, wanted, span) else {
-                return self.error_expr(span);
-            };
-            checked
+        let checked = match op {
+            BytesMethod::Extend
+            | BytesMethod::Find
+            | BytesMethod::StartsWith
+            | BytesMethod::EndsWith => {
+                let Some(arg) = self.check_bytes_or_str_arg(method, args, span) else {
+                    return self.error_expr(span);
+                };
+                vec![arg]
+            }
+            BytesMethod::Append => {
+                let Some(checked) = self.builtin_args("bytes", method, args, &[TypeId::INT], span)
+                else {
+                    return self.error_expr(span);
+                };
+                checked
+            }
+            BytesMethod::Clear | BytesMethod::Decode | BytesMethod::DecodeLossy => {
+                let Some(checked) = self.builtin_args("bytes", method, args, &[], span) else {
+                    return self.error_expr(span);
+                };
+                checked
+            }
         };
 
         hir::Expr {
-            kind: hir::ExprKind::BytesMethod {
+            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Method {
                 op,
                 recv: Box::new(recv),
                 args: checked,
-            },
+            })),
             ty: ret,
             span,
         }
@@ -295,7 +303,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         hir::Expr {
-            kind: hir::ExprKind::Ord(Box::new(value)),
+            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Ord(Box::new(value)))),
             ty: TypeId::INT,
             span,
         }
@@ -325,7 +333,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         hir::Expr {
-            kind: hir::ExprKind::Chr(Box::new(value)),
+            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Chr(Box::new(value)))),
             ty: TypeId::STR,
             span,
         }
@@ -347,7 +355,7 @@ impl Checker<'_> {
                 return self.error_expr(span);
             }
             return hir::Expr {
-                kind: hir::ExprKind::FloatToBits(Box::new(recv)),
+                kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::FloatToBits(Box::new(recv)))),
                 ty: TypeId::INT,
                 span,
             };
@@ -384,7 +392,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         };
         hir::Expr {
-            kind: hir::ExprKind::FloatFromBits(Box::new(bits)),
+            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::FloatFromBits(Box::new(bits)))),
             ty: TypeId::FLOAT,
             span,
         }
@@ -423,5 +431,111 @@ impl Checker<'_> {
                 .with_label(span, "pick another name"),
         );
         true
+    }
+
+    /// Lowers a `bytes` literal `b"..."`.
+    pub(crate) fn bytes_lit(&self, data: &[u8], span: Span) -> hir::Expr {
+        hir::Expr {
+            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Literal(data.to_vec()))),
+            ty: TypeId::BYTES,
+            span,
+        }
+    }
+
+    /// Lowers `len(b)` on `bytes`.
+    pub(crate) fn bytes_len_expr(&self, value: hir::Expr, span: Span) -> hir::Expr {
+        hir::Expr {
+            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Len(Box::new(value)))),
+            ty: TypeId::INT,
+            span,
+        }
+    }
+
+    /// Lowers `a + c` on `bytes`.
+    pub(crate) fn bytes_concat_expr(
+        &self,
+        lhs: hir::Expr,
+        rhs: hir::Expr,
+        span: Span,
+    ) -> hir::Expr {
+        hir::Expr {
+            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Concat {
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            })),
+            ty: TypeId::BYTES,
+            span,
+        }
+    }
+
+    /// Lowers `a == c` / `a != c` on `bytes`.
+    pub(crate) fn bytes_eq_kind(op: hir::CmpOp, lhs: hir::Expr, rhs: hir::Expr) -> hir::ExprKind {
+        hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Eq {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        }))
+    }
+
+    /// Dispatches RFC-0009 builtins (`bytes`, `ord`, `chr`).
+    pub(crate) fn check_bytes_builtin(
+        &mut self,
+        builtin: &str,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> hir::Expr {
+        match builtin {
+            "bytes" => self.check_bytes_ctor(args, span),
+            "ord" => self.check_ord(args, span),
+            _ => self.check_chr(args, span),
+        }
+    }
+
+    /// Constructs a `RefEq` (`is` / `is not`) expression.
+    pub(crate) fn ref_eq(
+        &self,
+        lhs: hir::Expr,
+        rhs: hir::Expr,
+        negated: bool,
+        span: Span,
+    ) -> hir::Expr {
+        hir::Expr {
+            kind: hir::ExprKind::RefEq {
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                negated,
+            },
+            ty: TypeId::BOOL,
+            span,
+        }
+    }
+
+    /// Reports a binary or comparison operand type mismatch, attaching
+    /// `float(x)` or `encode()`/`decode()` help when applicable.
+    pub(crate) fn report_operand_mismatch(
+        &mut self,
+        lhs: &hir::Expr,
+        rhs: &hir::Expr,
+        numeric_note: bool,
+        span: Span,
+    ) -> hir::Expr {
+        let (l, r) = (self.types.name(lhs.ty), self.types.name(rhs.ty));
+        let mut diag = Diagnostic::error(format!("mismatched types: expected `{l}`, found `{r}`"))
+            .with_label(rhs.span, format!("expected `{l}`, found `{r}`"))
+            .with_secondary(lhs.span, format!("this is {}", a_type(&l)));
+        if (lhs.ty == TypeId::FLOAT && rhs.ty == TypeId::INT)
+            || (lhs.ty == TypeId::INT && rhs.ty == TypeId::FLOAT)
+        {
+            diag = diag.with_help("use `float(x)` to convert an `int` to a `float`");
+            if numeric_note {
+                diag = diag.with_note(
+                    "there are no implicit numeric conversions, see DESIGN.md section 4.3",
+                );
+            }
+        } else if let Some(help) = self.bytes_str_mismatch_help(lhs.ty, rhs.ty) {
+            diag = diag.with_help(help);
+        }
+        self.error(diag);
+        self.error_expr(span)
     }
 }
