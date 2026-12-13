@@ -58,7 +58,6 @@ use std::time::{Duration, Instant};
 
 use link::ResolvedLinks;
 use temp::TempDir;
-use typhoon_diag::{Diagnostics, SourceMap, render};
 
 /// What a build produces (DESIGN §6.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -263,23 +262,7 @@ pub fn compile_source(name: &str, src: &str, opts: &BuildOptions) -> Result<Arti
     }
 
     let frontend_start = Instant::now();
-    let mut sources = SourceMap::new();
-    let file = sources.add(name, src);
-    let mut diags = Diagnostics::new();
-    let module = typhoon_parser::parse_module(file, src, &mut diags);
-    let program = if diags.has_errors() {
-        None
-    } else {
-        typhoon_sema::check_module(&module, file, &mut diags)
-    };
-    let Some(program) = program.filter(|_| !diags.has_errors()) else {
-        let rendered: Vec<String> = diags.iter().map(|d| render(d, &sources, false)).collect();
-        return Err(DriverError::Compile(if rendered.is_empty() {
-            vec!["internal error: compilation failed without a diagnostic".to_string()]
-        } else {
-            rendered
-        }));
-    };
+    let (program, sources) = program::check_source_with_sources(name, src)?;
     let links = link::resolve_active_links(&program, &sources)?;
     let ir = typhoon_codegen::emit_program(&program);
     build_native(name, ir, &links, frontend_start.elapsed(), opts)

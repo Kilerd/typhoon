@@ -343,22 +343,6 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             start,
             stop,
         } => format!("{}[{}:{}]", e(string), e(start), e(stop)),
-        ExprKind::ResultCtor { .. }
-        | ExprKind::IsVariant { .. }
-        | ExprKind::ResultPayload { .. }
-        | ExprKind::Propagate { .. }
-        | ExprKind::ResultUnwrap { .. }
-        | ExprKind::ResultUnwrapOr { .. }
-        | ExprKind::ParseNumber { .. } => dump_result_expr(program, func, &expr.kind),
-        ExprKind::StdCall { func, args } => format!("{}({})", func.qualified_name(), list(args)),
-        ExprKind::ExternCall { display, args, .. } => format!("extern {display}({})", list(args)),
-    };
-    format!("{body}:{}", program.types.name(expr.ty))
-}
-
-fn dump_result_expr(program: &Program, func: &Function, kind: &ExprKind) -> String {
-    let e = |sub: &Expr| dump_expr(program, func, sub);
-    match kind {
         ExprKind::ResultCtor { variant, value } => format!("{variant}({})", e(value)),
         ExprKind::IsVariant {
             value,
@@ -374,19 +358,37 @@ fn dump_result_expr(program: &Program, func: &Function, kind: &ExprKind) -> Stri
             value,
             expected,
             message,
-        } => match (expected, message) {
-            (_, Some(message)) => format!("{}.expect({})", e(value), e(message)),
-            (Variant::Ok, None) => format!("{}.unwrap()", e(value)),
-            (Variant::Err, None) => format!("{}.unwrap_err()", e(value)),
-        },
+        } => dump_result_unwrap(program, func, value, *expected, message.as_deref()),
         ExprKind::ResultUnwrapOr { value, default } => {
             format!("{}.unwrap_or({})", e(value), e(default))
         }
-        ExprKind::ParseNumber { kind, text } => match kind {
-            NumberKind::Int => format!("int.parse({})", e(text)),
-            NumberKind::Float => format!("float.parse({})", e(text)),
-        },
-        _ => unreachable!("non-result expression passed to dump_result_expr"),
+        ExprKind::ParseNumber { kind, text } => dump_parse_number(program, func, *kind, text),
+        ExprKind::StdCall { func, args } => format!("{}({})", func.qualified_name(), list(args)),
+        ExprKind::ExternCall(call) => format!("extern {}({})", call.display, list(&call.args)),
+    };
+    format!("{body}:{}", program.types.name(expr.ty))
+}
+
+fn dump_result_unwrap(
+    program: &Program,
+    func: &Function,
+    value: &Expr,
+    expected: Variant,
+    message: Option<&Expr>,
+) -> String {
+    let val = dump_expr(program, func, value);
+    match (expected, message) {
+        (_, Some(msg)) => format!("{val}.expect({})", dump_expr(program, func, msg)),
+        (Variant::Ok, None) => format!("{val}.unwrap()"),
+        (Variant::Err, None) => format!("{val}.unwrap_err()"),
+    }
+}
+
+fn dump_parse_number(program: &Program, func: &Function, kind: NumberKind, text: &Expr) -> String {
+    let text = dump_expr(program, func, text);
+    match kind {
+        NumberKind::Int => format!("int.parse({text})"),
+        NumberKind::Float => format!("float.parse({text})"),
     }
 }
 

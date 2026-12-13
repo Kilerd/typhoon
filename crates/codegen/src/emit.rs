@@ -14,6 +14,12 @@ use typhoon_sema::types::{StructId, Type, TypeId, TypeTable};
 /// The smallest `int`, whose negation and division by `-1` both wrap.
 const I64_MIN: &str = "-9223372036854775808";
 
+/// Extracts the `@symbol` name from an LLVM `declare ... @symbol(...)` line.
+fn decl_symbol(decl: &str) -> Option<&str> {
+    let after_at = decl.split_once('@')?.1;
+    Some(after_at.split_once('(')?.0)
+}
+
 /// Emits the whole program as one LLVM module.
 pub fn emit_module(program: &hir::Program) -> String {
     let mut emitter = Emitter::new(program);
@@ -175,9 +181,19 @@ impl<'p> Emitter<'p> {
                 out.push('\n');
             }
         }
-        if !self.extern_decls.is_empty() {
+        let runtime_symbols: HashSet<&str> = self
+            .decls
+            .iter()
+            .filter_map(|decl| decl_symbol(decl))
+            .collect();
+        let extern_decls: Vec<&String> = self
+            .extern_decls
+            .iter()
+            .filter(|decl| !decl_symbol(decl).is_some_and(|sym| runtime_symbols.contains(sym)))
+            .collect();
+        if !extern_decls.is_empty() {
             out.push_str("\n; -- extern C declarations ----------------------------------------\n");
-            for decl in &self.extern_decls {
+            for decl in extern_decls {
                 out.push_str(decl);
                 out.push('\n');
             }

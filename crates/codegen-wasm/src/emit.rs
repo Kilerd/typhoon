@@ -70,11 +70,15 @@ const PARSE_CELL: u32 = u32::MAX;
 /// The name the entry point is exported under.
 pub const START_EXPORT: &str = "_start";
 
-/// Emits the whole program as one binary wasm module.
-pub fn emit_module(program: &hir::Program) -> Vec<u8> {
+/// Emits the whole program as one binary wasm module, returning an error if a
+/// native-only `ExternCall` node reaches wasm emission.
+pub fn emit_module(program: &hir::Program) -> Result<Vec<u8>, String> {
     let mut emitter = Emitter::new(program);
     emitter.emit_program();
-    emitter.finish()
+    if let Some(err) = emitter.native_only_error {
+        return Err(err);
+    }
+    Ok(emitter.finish())
 }
 
 /// A string literal or raw byte blob materialised by `_start`.
@@ -140,6 +144,8 @@ pub(crate) struct Emitter<'p> {
     literals: Vec<Literal>,
     /// One emitted body per user function, then `_start`.
     bodies: Vec<Body>,
+    /// First native-only `ExternCall` encountered during emission, if any.
+    pub(super) native_only_error: Option<String>,
 
     // -- per function ------------------------------------------------------
     code: Vec<Instruction<'static>>,
@@ -167,6 +173,7 @@ impl<'p> Emitter<'p> {
             blobs: HashMap::new(),
             literals: Vec::new(),
             bodies: Vec::new(),
+            native_only_error: None,
             code: Vec::new(),
             locals: Vec::new(),
             n_params: 0,

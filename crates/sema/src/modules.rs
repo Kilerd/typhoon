@@ -310,15 +310,8 @@ impl Modules {
         let mut adj: Vec<Vec<ModuleId>> = vec![Vec::new(); modules.len()];
         for (idx, parsed) in modules.iter().enumerate() {
             for import in &parsed.module.imports {
-                let target_path = match import.kind {
-                    ast::ImportKind::Module => import.path.text(),
-                    ast::ImportKind::Item => {
-                        let text = import.path.text();
-                        text.rsplit_once('.')
-                            .map_or(text.as_str(), |(parent, _)| parent)
-                            .to_string()
-                    }
-                    _ => continue,
+                let Some(target_path) = import_target_module_path(import) else {
+                    continue;
                 };
                 if let Some(target) = self.by_path(&target_path) {
                     adj[idx].push(target);
@@ -326,15 +319,8 @@ impl Modules {
             }
         }
         for import in &entry_parsed.module.imports {
-            let target_path = match import.kind {
-                ast::ImportKind::Module => import.path.text(),
-                ast::ImportKind::Item => {
-                    let text = import.path.text();
-                    text.rsplit_once('.')
-                        .map_or(text.as_str(), |(parent, _)| parent)
-                        .to_string()
-                }
-                _ => continue,
+            let Some(target_path) = import_target_module_path(import) else {
+                continue;
             };
             let Some(start) = self.by_path(&target_path) else {
                 continue;
@@ -364,6 +350,22 @@ impl Modules {
             return None;
         }
         self.entry_imports.get(&module).copied()
+    }
+}
+
+/// The module path referenced by a non-`std` module or item `import`.
+fn import_target_module_path(import: &ast::ImportDecl) -> Option<String> {
+    match import.kind {
+        ast::ImportKind::Module => Some(import.path.text()),
+        ast::ImportKind::Item => {
+            let text = import.path.text();
+            Some(
+                text.rsplit_once('.')
+                    .map_or(text.as_str(), |(parent, _)| parent)
+                    .to_string(),
+            )
+        }
+        _ => None,
     }
 }
 

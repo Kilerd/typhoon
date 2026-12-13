@@ -9,15 +9,13 @@ use typhoon_sema::hir::{LinkInput, LinkKind, Program};
 use crate::DriverError;
 use crate::deps::{is_valid_relocatable_object, is_valid_static_archive};
 
-/// Allowed system library names per target (RFC-0007 §4.4 #5).
-pub(crate) fn allowed_system_libs() -> &'static [&'static str] {
-    if cfg!(target_os = "macos") {
-        &["System", "c", "m"]
-    } else if cfg!(target_os = "linux") {
-        &["c", "m", "dl", "pthread", "rt", "util", "gcc_s"]
-    } else {
-        &[]
-    }
+/// Allowed system library names per target, derived from the runtime's own
+/// [`crate::toolchain::native_static_libs`] (RFC-0007 §4.4 #5).
+pub(crate) fn allowed_system_libs() -> Vec<&'static str> {
+    crate::toolchain::native_static_libs()
+        .iter()
+        .filter_map(|flag| flag.strip_prefix("-l"))
+        .collect()
 }
 
 /// Active link inputs resolved for one native build.
@@ -88,27 +86,29 @@ fn resolve_links(links: &[LinkInput], sources: &SourceMap) -> Result<ResolvedLin
                 }
                 let canonical =
                     std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
-                if !seen.insert(canonical.clone()) {
+                if !seen.insert(canonical) {
                     continue;
                 }
+                // Make the path absolute without dereferencing symlinks so
+                // `#include "x.h"` resolves relative to the symlink's directory
+                // and clang never interprets a relative path as a flag (RFC-0007 §4.4 #2).
+                let abs = std::path::absolute(&resolved).unwrap_or_else(|_| resolved.clone());
                 if input.kind == LinkKind::Archive
-                    && let Err(diag) = check_archive_format(&canonical, input)
+                    && let Err(diag) = check_archive_format(&abs, input)
                 {
                     diags.push(*diag);
                     continue;
                 }
                 if input.kind == LinkKind::Object
-                    && let Err(diag) = check_object_format(&canonical, input)
+                    && let Err(diag) = check_object_format(&abs, input)
                 {
                     diags.push(*diag);
                     continue;
                 }
-                // Pass the canonical absolute path to clang so a relative
-                // path can never be interpreted as a flag (RFC-0007 §4.4 #2).
-                let safe_path = if canonical.to_string_lossy().starts_with('-') {
-                    Path::new(".").join(&canonical)
+                let safe_path = if abs.to_string_lossy().starts_with('-') {
+                    Path::new(".").join(&abs)
                 } else {
-                    canonical
+                    abs
                 };
                 out.files.push(safe_path);
                 out.labels.push(input.raw.clone());

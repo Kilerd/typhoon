@@ -128,6 +128,30 @@ pub struct NativeOnlyUse {
     pub entry_import: Option<Span>,
 }
 
+/// Payload of [`hir::ExprKind::ExternCall`] (RFC-0007 §4.2, §4.12).
+#[derive(Debug, Clone)]
+pub struct ExternCall {
+    /// The C symbol name, used verbatim in LLVM IR.
+    pub symbol: String,
+    /// The display name qualified by its block (e.g. `"libc.strlen"`),
+    /// used in boundary panic messages.
+    pub display: String,
+    /// Boundary types of the parameters, parallel to `args`.
+    pub params: Vec<ExternType>,
+    /// Boundary return type.
+    pub ret: ExternRet,
+    /// Positional arguments in source order.
+    pub args: Vec<hir::Expr>,
+}
+
+/// Recorded C ABI signature for program-wide symbol consistency checks (§4.6 #5).
+#[derive(Debug, Clone)]
+struct ExternSymbolSig {
+    params: Vec<ExternAbi>,
+    ret: Option<ExternAbi>,
+    span: Span,
+}
+
 /// One checked C function signature inside an `extern` block.
 #[derive(Debug, Clone)]
 pub(crate) struct ExternFnSig {
@@ -154,7 +178,7 @@ pub(crate) struct Ffi {
     /// Extern blocks by item key (`"libc"`, `"posix.libc"`).
     pub(crate) blocks: HashMap<String, ExternBlockEntry>,
     /// Program-wide C symbols by C name, for §4.6 #5 ABI consistency checks.
-    symbols: HashMap<String, (Vec<ExternAbi>, Option<ExternAbi>, Span)>,
+    symbols: HashMap<String, ExternSymbolSig>,
     /// Validated `@link` inputs, in module order then source order.
     pub(crate) links: Vec<LinkInput>,
     /// Native-only uses collected in module order then source order.
@@ -289,11 +313,6 @@ impl Checker<'_> {
             self.poisoned.insert(key);
             return;
         }
-        // Source-written `std` modules do not exist yet, so `ty_*` is reserved
-        // everywhere (RFC-0007 §4.6 #3–#4); an entry file named `std.ty` must
-        // not bypass this restriction. Revisit when source `std` modules land.
-        let is_std_module = false;
-
         for link in &decl.links {
             match classify_link(&link.value, link.span) {
                 Ok(kind) => self.ffi.links.push(LinkInput {
@@ -312,7 +331,7 @@ impl Checker<'_> {
             if first_fn.is_none() {
                 first_fn = Some(func.name.name.clone());
             }
-            self.check_extern_fn_decl(func, &block_name, is_std_module, &mut fns);
+            self.check_extern_fn_decl(func, &block_name, &mut fns);
         }
 
         self.ffi.blocks.insert(
@@ -331,11 +350,10 @@ impl Checker<'_> {
         &mut self,
         func: &ast::ExternFn,
         block_name: &str,
-        is_std_module: bool,
         fns: &mut HashMap<String, ExternFnSig>,
     ) {
         let fn_name = func.name.as_str();
-        self.check_reserved_c_name(fn_name, func.name.span, is_std_module);
+        self.check_reserved_c_name(fn_name, func.name.span);
 
         if let Some(prev) = fns.get(fn_name) {
             let prev_span = prev.span;
@@ -349,26 +367,7 @@ impl Checker<'_> {
             return;
         }
 
-        let mut seen_params: Vec<&str> = Vec::new();
-        let mut params = Vec::with_capacity(func.params.len());
-        let mut ok = true;
-        for (pname, pty) in &func.params {
-            if seen_params.contains(&pname.as_str()) {
-                self.error(
-                    Diagnostic::error(format!(
-                        "the parameter `{}` is declared twice",
-                        pname.as_str()
-                    ))
-                    .with_label(pname.span, "duplicate parameter"),
-                );
-            }
-            seen_params.push(pname.as_str());
-            match self.resolve_extern_type(pty) {
-                Some(pair) => params.push(pair),
-                None => ok = false,
-            }
-        }
-
+        let (params, mut ok) = self.check_extern_fn_params(&func.params);
         let (ret, ret_ty) = match &func.ret {
             None => (ExternRet::Void, TypeId::UNIT),
             Some(ty) => match self.resolve_extern_type(ty) {
@@ -381,24 +380,7 @@ impl Checker<'_> {
         };
 
         if ok {
-            let abi_params: Vec<ExternAbi> = params.iter().map(|(e, _)| e.abi()).collect();
-            let abi_ret = ret.abi();
-            if let Some((prev_params, prev_ret, prev_span)) = self.ffi.symbols.get(fn_name).cloned()
-            {
-                if prev_params != abi_params || prev_ret != abi_ret {
-                    self.error(
-                        Diagnostic::error(format!(
-                            "C function `{fn_name}` is declared with two different signatures"
-                        ))
-                        .with_label(func.span, "incompatible signature here")
-                        .with_secondary(prev_span, "first declared here"),
-                    );
-                }
-            } else {
-                self.ffi
-                    .symbols
-                    .insert(fn_name.to_string(), (abi_params, abi_ret, func.span));
-            }
+            self.record_extern_symbol_abi(fn_name, &params, ret, func.span);
         }
 
         fns.insert(
@@ -414,8 +396,71 @@ impl Checker<'_> {
         );
     }
 
+    /// Validates parameter names and boundary types of one `extern` function.
+    fn check_extern_fn_params(
+        &mut self,
+        raw_params: &[(ast::Ident, ast::TypeExpr)],
+    ) -> (Vec<(ExternType, TypeId)>, bool) {
+        let mut seen_params: Vec<&str> = Vec::new();
+        let mut params = Vec::with_capacity(raw_params.len());
+        let mut ok = true;
+        for (pname, pty) in raw_params {
+            if seen_params.contains(&pname.as_str()) {
+                self.error(
+                    Diagnostic::error(format!(
+                        "the parameter `{}` is declared twice",
+                        pname.as_str()
+                    ))
+                    .with_label(pname.span, "duplicate parameter"),
+                );
+            }
+            seen_params.push(pname.as_str());
+            match self.resolve_extern_type(pty) {
+                Some(pair) => params.push(pair),
+                None => ok = false,
+            }
+        }
+        (params, ok)
+    }
+
+    /// Checks and records the program-wide C ABI signature for `fn_name` (§4.6 #5).
+    fn record_extern_symbol_abi(
+        &mut self,
+        fn_name: &str,
+        params: &[(ExternType, TypeId)],
+        ret: ExternRet,
+        span: Span,
+    ) {
+        let abi_params: Vec<ExternAbi> = params.iter().map(|(e, _)| e.abi()).collect();
+        let abi_ret = ret.abi();
+        if let Some(prev) = self.ffi.symbols.get(fn_name).cloned() {
+            if prev.params != abi_params || prev.ret != abi_ret {
+                self.error(
+                    Diagnostic::error(format!(
+                        "C function `{fn_name}` is declared with two different signatures"
+                    ))
+                    .with_label(span, "incompatible signature here")
+                    .with_secondary(prev.span, "first declared here"),
+                );
+            }
+        } else {
+            self.ffi.symbols.insert(
+                fn_name.to_string(),
+                ExternSymbolSig {
+                    params: abi_params,
+                    ret: abi_ret,
+                    span,
+                },
+            );
+        }
+    }
+
     /// Rejects reserved C symbol names (RFC-0007 §4.6 #3–#4).
-    fn check_reserved_c_name(&mut self, name: &str, span: Span, is_std_module: bool) {
+    ///
+    /// Source-written `std` modules do not exist yet, so `ty_*` is reserved
+    /// everywhere (an entry file named `std.ty` must not bypass this check).
+    /// Reintroduce an `is_std_module` exemption once source `std` modules land.
+    fn check_reserved_c_name(&mut self, name: &str, span: Span) {
         let msg = if name == "main" {
             Some(
                 concat!(
@@ -424,7 +469,7 @@ impl Checker<'_> {
                 )
                 .to_string(),
             )
-        } else if name.starts_with("ty_") && !is_std_module {
+        } else if name.starts_with("ty_") {
             Some(format!(
                 "the C name `{name}` is reserved for the Typhoon runtime"
             ))
@@ -623,10 +668,9 @@ impl Checker<'_> {
         span: Span,
     ) -> hir::Expr {
         let Some(sig) = block.fns.get(attr.as_str()).cloned() else {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
+            return self.fail_extern_call(
+                args,
+                span,
                 Diagnostic::error(format!(
                     "extern block `{}` has no function `{}`",
                     block.name,
@@ -638,25 +682,21 @@ impl Checker<'_> {
                     format!("extern block `{}` declared here", block.name),
                 ),
             );
-            return self.error_expr(span);
         };
 
         if let Some(kw) = args.iter().find(|a| a.name.is_some()) {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
+            return self.fail_extern_call(
+                args,
+                span,
                 Diagnostic::error("C functions take positional arguments only")
                     .with_label(kw.span, "keyword argument not allowed in a C call"),
             );
-            return self.error_expr(span);
         }
 
         if args.len() != sig.params.len() {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
+            return self.fail_extern_call(
+                args,
+                span,
                 Diagnostic::error(format!(
                     "`{}` takes {} argument{} but {} {} supplied",
                     sig.display,
@@ -668,12 +708,50 @@ impl Checker<'_> {
                 .with_label(span, "wrong number of arguments")
                 .with_secondary(sig.span, format!("`{}` declared here", sig.display)),
             );
-            return self.error_expr(span);
         }
 
+        let Some(checked) = self.check_extern_call_args(args, &sig.params) else {
+            return self.error_expr(span);
+        };
+
+        // Ensure every emitted `ExternCall` is recorded as native-only by
+        // construction (deduplicated by span against the Qualify pass).
+        let module = self.module_of(span);
+        let entry_import = self.modules.entry_import_of(module);
+        self.ffi
+            .record_native_only(sig.display.clone(), span, entry_import);
+
+        hir::Expr {
+            kind: hir::ExprKind::ExternCall(ExternCall {
+                symbol: sig.symbol,
+                display: sig.display,
+                params: sig.params.iter().map(|(e, _)| *e).collect(),
+                ret: sig.ret,
+                args: checked,
+            }),
+            ty: sig.ret_ty,
+            span,
+        }
+    }
+
+    /// Checks `args` for secondary diagnostics, emits `diag`, and returns an error expr.
+    fn fail_extern_call(&mut self, args: &[ast::Arg], span: Span, diag: Diagnostic) -> hir::Expr {
+        for arg in args {
+            self.check_expr(&arg.value);
+        }
+        self.error(diag);
+        self.error_expr(span)
+    }
+
+    /// Type-checks and coerces positional arguments of an `extern` call.
+    fn check_extern_call_args(
+        &mut self,
+        args: &[ast::Arg],
+        params: &[(ExternType, TypeId)],
+    ) -> Option<Vec<hir::Expr>> {
         let mut checked = Vec::with_capacity(args.len());
         let mut ok = true;
-        for (arg, &(_, want)) in args.iter().zip(&sig.params) {
+        for (arg, &(_, want)) in args.iter().zip(params) {
             let value = self.check_expr_hint(&arg.value, Some(want));
             if !self.assignable(want, value.ty) {
                 self.mismatch(value.span, want, value.ty);
@@ -682,21 +760,7 @@ impl Checker<'_> {
             }
             checked.push(self.coerce(value, want));
         }
-        if !ok {
-            return self.error_expr(span);
-        }
-
-        hir::Expr {
-            kind: hir::ExprKind::ExternCall {
-                symbol: sig.symbol,
-                display: sig.display,
-                params: sig.params.iter().map(|(e, _)| *e).collect(),
-                ret: sig.ret,
-                args: checked,
-            },
-            ty: sig.ret_ty,
-            span,
-        }
+        ok.then_some(checked)
     }
 
     /// Reports a bare `extern` block used as a value (§4.2 #4).

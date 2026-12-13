@@ -17,65 +17,7 @@ impl Parser<'_> {
             return None;
         }
         self.bump(); // `(`
-        let value = {
-            let mut p = self.enter_expr_delim();
-            let value = match p.kind().clone() {
-                TokenKind::Str(text) => {
-                    p.bump();
-                    Some(text)
-                }
-                TokenKind::FString(_) => {
-                    let span = p.span();
-                    p.report(
-                        Diagnostic::error("`@link(...)` requires a plain string literal")
-                            .with_label(span, "f-strings cannot be used in `@link`")
-                            .with_help("write a plain string literal, e.g. `@link(\"helper.c\")`"),
-                    );
-                    p.bump();
-                    None
-                }
-                TokenKind::RParen => {
-                    let span = p.error_span();
-                    p.report(
-                        Diagnostic::error("`@link(...)` requires one string argument")
-                            .with_label(span, "expected a string literal")
-                            .with_help(concat!(
-                                "name a C file, archive, object or system library, ",
-                                "e.g. `@link(\"helper.c\")`",
-                            )),
-                    );
-                    None
-                }
-                _ => {
-                    p.expected("a string literal");
-                    p.bump();
-                    None
-                }
-            };
-            if p.eat(&TokenKind::Comma) && !p.at(&TokenKind::RParen) {
-                let extra = p.span();
-                p.report(
-                    Diagnostic::error("`@link(...)` takes exactly one string literal")
-                        .with_label(extra, "unexpected second argument")
-                        .with_help("put each input on its own `@link(\"...\")` line"),
-                );
-                while !matches!(
-                    p.kind(),
-                    TokenKind::RParen | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
-                ) {
-                    p.bump();
-                }
-            }
-            if !p.expect(&TokenKind::RParen, "`)`") {
-                while !matches!(
-                    p.kind(),
-                    TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
-                ) {
-                    p.bump();
-                }
-            }
-            value
-        };
+        let value = self.parse_link_attr_arg();
         let attr_span = at.merge(self.prev_span());
         match self.kind() {
             TokenKind::Newline | TokenKind::Eof => {}
@@ -95,6 +37,68 @@ impl Parser<'_> {
             value,
             span: attr_span,
         })
+    }
+
+    /// Parses the parenthesized string literal argument of `@link("...")`,
+    /// after `(` has been consumed, through the closing `)`.
+    fn parse_link_attr_arg(&mut self) -> Option<String> {
+        let mut p = self.enter_expr_delim();
+        let value = match p.kind().clone() {
+            TokenKind::Str(text) => {
+                p.bump();
+                Some(text)
+            }
+            TokenKind::FString(_) => {
+                let span = p.span();
+                p.report(
+                    Diagnostic::error("`@link(...)` requires a plain string literal")
+                        .with_label(span, "f-strings cannot be used in `@link`")
+                        .with_help("write a plain string literal, e.g. `@link(\"helper.c\")`"),
+                );
+                p.bump();
+                None
+            }
+            TokenKind::RParen => {
+                let span = p.error_span();
+                p.report(
+                    Diagnostic::error("`@link(...)` requires one string argument")
+                        .with_label(span, "expected a string literal")
+                        .with_help(concat!(
+                            "name a C file, archive, object or system library, ",
+                            "e.g. `@link(\"helper.c\")`",
+                        )),
+                );
+                None
+            }
+            _ => {
+                p.expected("a string literal");
+                p.bump();
+                None
+            }
+        };
+        if p.eat(&TokenKind::Comma) && !p.at(&TokenKind::RParen) {
+            let extra = p.span();
+            p.report(
+                Diagnostic::error("`@link(...)` takes exactly one string literal")
+                    .with_label(extra, "unexpected second argument")
+                    .with_help("put each input on its own `@link(\"...\")` line"),
+            );
+            while !matches!(
+                p.kind(),
+                TokenKind::RParen | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
+            ) {
+                p.bump();
+            }
+        }
+        if !p.expect(&TokenKind::RParen, "`)`") {
+            while !matches!(
+                p.kind(),
+                TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
+            ) {
+                p.bump();
+            }
+        }
+        value
     }
 
     /// Parses `extern Name { fn ... }` (RFC-0007 §4.1), with any `@link(...)`

@@ -15,6 +15,24 @@ use typhoon_sema::hir;
 
 use crate::{Artifact, BuildOptions, DriverError, Target};
 
+/// Parses and type-checks one in-memory source file, keeping the [`SourceMap`]
+/// for link-time diagnostics.
+pub(crate) fn check_source_with_sources(
+    name: &str,
+    src: &str,
+) -> Result<(hir::Program, SourceMap), DriverError> {
+    let mut sources = SourceMap::new();
+    let file = sources.add(name, src);
+    let mut diags = Diagnostics::new();
+    let module = typhoon_parser::parse_module(file, src, &mut diags);
+    let program = if diags.has_errors() {
+        None
+    } else {
+        typhoon_sema::check_module(&module, file, &mut diags)
+    };
+    finish_check(program, &diags, sources)
+}
+
 /// Loads and type-checks the program whose entry file is `entry`, keeping the
 /// [`SourceMap`] so link-time and wasm-rejection diagnostics carry source labels.
 fn check_path_with_sources(entry: &Path) -> Result<(hir::Program, SourceMap), DriverError> {
@@ -26,9 +44,18 @@ fn check_path_with_sources(entry: &Path) -> Result<(hir::Program, SourceMap), Dr
     } else {
         typhoon_sema::check_program(&modules, &mut diags)
     };
+    finish_check(program, &diags, sources)
+}
+
+/// Converts the checked program or its diagnostics into a driver result.
+fn finish_check(
+    program: Option<hir::Program>,
+    diags: &Diagnostics,
+    sources: SourceMap,
+) -> Result<(hir::Program, SourceMap), DriverError> {
     match program {
         Some(program) if !diags.has_errors() => Ok((program, sources)),
-        _ => Err(DriverError::Compile(render_all(&diags, &sources))),
+        _ => Err(DriverError::Compile(render_all(diags, &sources))),
     }
 }
 
