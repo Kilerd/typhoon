@@ -424,15 +424,10 @@ impl<'p> Emitter<'p> {
                 self.set_update(func, set, value, rt);
             }
             hir::ExprKind::TableProbe { table, hash, after } => {
-                self.expr(func, table);
-                self.expr(func, hash);
-                self.expr(func, after);
-                self.call_rt(Rt::DictProbe);
+                self.table_probe_expr(func, table, hash, after);
             }
             hir::ExprKind::TableKey { table, pos } => {
-                self.expr(func, table);
-                self.expr(func, pos);
-                self.call_rt(Rt::DictProbeKey);
+                self.table_key_expr(func, table, pos);
             }
             hir::ExprKind::Sorted(list) => self.sorted(func, list),
             hir::ExprKind::StrSlice {
@@ -450,7 +445,40 @@ impl<'p> Emitter<'p> {
             | hir::ExprKind::ResultUnwrapOr { .. }
             | hir::ExprKind::ParseNumber { .. } => self.result_expr(func, expr),
             hir::ExprKind::StdCall { func: std_fn, args } => self.std_call(func, *std_fn, args),
+            hir::ExprKind::ExternCall(call) => self.reject_extern_call(call, expr.ty),
         }
+    }
+
+    /// Records a native-only error when an `ExternCall` node reaches wasm emission
+    /// and pushes zero placeholders so emission unwinds cleanly without panicking.
+    fn reject_extern_call(&mut self, call: &hir::ExternCall, ty: TypeId) {
+        if self.native_only_error.is_none() {
+            self.native_only_error = Some(format!(
+                "error: `{}` is only available on the native target\nhelp: {}",
+                call.display,
+                crate::GENERIC_NATIVE_ONLY_HELP
+            ));
+        }
+        self.push_zero(ty);
+    }
+
+    fn table_probe_expr(
+        &mut self,
+        func: &'p hir::Function,
+        table: &hir::Expr,
+        hash: &hir::Expr,
+        after: &hir::Expr,
+    ) {
+        self.expr(func, table);
+        self.expr(func, hash);
+        self.expr(func, after);
+        self.call_rt(Rt::DictProbe);
+    }
+
+    fn table_key_expr(&mut self, func: &'p hir::Function, table: &hir::Expr, pos: &hir::Expr) {
+        self.expr(func, table);
+        self.expr(func, pos);
+        self.call_rt(Rt::DictProbeKey);
     }
 
     /// Emits an expression and pops its value into fresh locals.

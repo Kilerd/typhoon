@@ -189,6 +189,8 @@ pub enum Item {
     Const(ConstDecl),
     /// `trait Name { ... }` (DESIGN 3.11)
     Trait(TraitDecl),
+    /// `@link(...) extern Name { ... }` (RFC-0007)
+    Extern(ExternDecl),
 }
 
 impl Item {
@@ -200,6 +202,7 @@ impl Item {
             Item::Impl(d) => d.span,
             Item::Const(d) => d.span,
             Item::Trait(d) => d.span,
+            Item::Extern(d) => d.span,
         }
     }
 
@@ -212,6 +215,7 @@ impl Item {
             Item::Impl(d) => d.target_name.last(),
             Item::Const(d) => &d.name,
             Item::Trait(d) => &d.name,
+            Item::Extern(d) => &d.name,
         }
     }
 }
@@ -388,6 +392,43 @@ pub struct ConstDecl {
     /// The initializer, which must be a constant expression (checked by sema).
     pub value: Expr,
     /// Span of the whole declaration.
+    pub span: Span,
+}
+
+/// One `@link("...")` attribute above an `extern` block (RFC-0007 §4.1, §4.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkAttr {
+    /// The link input string inside the quotes.
+    pub value: String,
+    /// Span of the whole `@link("...")` attribute.
+    pub span: Span,
+}
+
+/// One C function signature inside an `extern` block (RFC-0007 §4.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternFn {
+    /// The C symbol name.
+    pub name: Ident,
+    /// Positional parameters as `(name, type)` in declaration order.
+    pub params: Vec<(Ident, TypeExpr)>,
+    /// Optional return type; `None` means C `void`.
+    pub ret: Option<TypeExpr>,
+    /// Span from `fn` to the end of the signature.
+    pub span: Span,
+}
+
+/// A named `extern` block declaring C functions (RFC-0007 §4.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternDecl {
+    /// Whether the block and all of its functions are `pub`.
+    pub is_pub: bool,
+    /// The block name, used to qualify calls (`libc.strlen(s)`).
+    pub name: Ident,
+    /// `@link(...)` attributes above the block, in source order.
+    pub links: Vec<LinkAttr>,
+    /// Declared C function signatures, in source order.
+    pub fns: Vec<ExternFn>,
+    /// Span from the first `@link` (or `pub` / `extern`) to the closing `}`.
     pub span: Span,
 }
 

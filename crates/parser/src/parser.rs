@@ -563,6 +563,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::Impl
                 | TokenKind::Trait
                 | TokenKind::Const
+                | TokenKind::Extern
                 | TokenKind::Let
                 | TokenKind::At
                 | TokenKind::Pub

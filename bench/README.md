@@ -22,7 +22,7 @@ The Go toolchain used for the baseline is pinned in [`GO_VERSION`](GO_VERSION)
 
 | option | meaning |
 |---|---|
-| `--runs N` | timed runs per binary, median reported (default 5, plus one warm-up run that is not timed) |
+| `--runs N` | timed runs per binary, median reported (default 5; after one untimed warm-up per binary, each round interleaves Go and Typhoon and alternates which runs first) |
 | `--only NAME` | restrict to one benchmark, repeatable |
 | `--typhoon PATH` | compiler to use; default `target/release/typhoon`, then `target/debug/typhoon` |
 | `--no-typhoon` | skip typhoon even if a compiler is present |
@@ -30,18 +30,37 @@ The Go toolchain used for the baseline is pinned in [`GO_VERSION`](GO_VERSION)
 | `--tolerance F` | slack on every target before deciding PASS/FAIL, e.g. `0.05` for 1.05x |
 | `--json FILE` | dump machine, versions, every run and the ratios |
 
+### Measurement method
+
+For each benchmark, `run.py` builds both `go_bin` and `ty_bin` first, runs one untimed
+warm-up of each binary (Go then Typhoon, checking exit status and capturing reference
+stdout), and then runs `--runs` interleaved rounds:
+
+- Even rounds (`0, 2, 4, ...`) time Go first, then Typhoon.
+- Odd rounds (`1, 3, 5, ...`) time Typhoon first, then Go.
+
+With an odd `--runs` (such as the default 5 or 9), Go runs first in one more round than
+Typhoon. Interleaving keeps both binaries in the same time window so transient host load
+or frequency drift hits both equally; alternating the order reduces systematic ordering
+bias. Stdout is redirected to a temporary file during the timed run so Python pipe reads
+are excluded from the wall-clock time, then compared byte-for-byte after the timer stops
+(for determinism across runs and between Go and Typhoon). The summary table reports the
+median wall-clock time for each side, their min-max spread (`spread go / ty (s)`), and
+the `typhoon / go` median ratio. With `--no-typhoon`, only Go runs.
+
 Each Go program is built with `go build -o go_bin ./main.go` and each typhoon program
 with `typhoon build -O2 main.ty -o ty_bin`, from inside the benchmark directory. Both
 binaries are git-ignored. The runner exits non-zero if any ratio exceeds its target or
 if the two implementations disagree on stdout — but only when typhoon actually ran;
 with Go baselines alone there is nothing to pass or fail.
 
-Build the compiler first (`cargo build --release -p typhoon`) so `run.sh` finds
-`target/release/typhoon`; use `--no-typhoon` to just refresh the Go baselines.
+Build the compiler and runtime first (`cargo build --release -p typhoon -p typhoon-runtime`)
+so `run.sh` finds `target/release/typhoon` and `target/release/libtyphoon_runtime.a`; use
+`--no-typhoon` to just refresh the Go baselines.
 
 `bench/go.mod` exists only so `go vet ./...` works inside a benchmark directory; the Go
-programs import nothing outside `fmt` and `math` (plus `sort` and `strings` in
-`k_nucleotide`).
+programs import nothing outside the standard library (`fmt` and `math`, plus `sort` and
+`strings` in `k_nucleotide`, and `bufio`, `os` and `strings` in `fasta`).
 
 ## Benchmarks
 
@@ -55,10 +74,16 @@ programs import nothing outside `fmt` and `math` (plus `sort` and `strings` in
 | `fannkuch` | `list<int>` indexing and in-place swaps in tight loops | `N = 11` | `556355` / `Pfannkuchen(11) = 51` | <= 1.0x Go (M2) |
 | `spectral_norm` | `list<float>` sequential reads, float divide, multiply-add | `N = 6650`, `ITERATIONS = 10` | `1.274224153` | <= 1.0x Go (M1 target, needs M2 lists) |
 | `k_nucleotide` | `str` slicing and a `dict<str, int>`: 52.5M k-mer lookups over a generated fasta sequence | `N = 1500000` (7.5M nucleotides) | 27 lines, from `A 30.298` to `53	GGTATTTTAATTTATAGT` | <= 1.5x Go (M3) -> <= 1.0x (M4) |
+| `fasta` | `str` slicing, `"".join` over 60-char lines, and 64 KiB buffered line-oriented stdout | `N = 10000000` (100M nucleotides, ~97 MiB stdout) | 1,666,671 lines (`101,666,745` bytes, SHA-256 `1c84026d...`) | <= 1.0x Go (M4) |
 
-Sizes were chosen so Go takes 1-3 s on this machine: long enough that process startup
-and scheduler noise are irrelevant, short enough that a full run of the suite is under
-a minute. See each benchmark's own `README.md` for details.
+Sizes for the first eight rows were chosen so Go takes 1-3 s on Apple M4 (see the Go
+baseline table below); `fasta` was sized for ~1.0-1.5 s on x86-64 Linux (`go1.27.1`)
+while keeping stdout under 100 MiB (see `fasta/README.md`). On x86-64 Linux, `fasta`
+already lands at `0.86x-0.90x` without any string-runtime optimization: aligning Go
+from a `[]byte` buffer (`1.000-1.010 s`, ratio `1.22x-1.23x`) to the DESIGN section
+7.2-equivalent `[]string` + `strings.Join` slowed Go to `1.334-1.369 s`, while Typhoon
+moved only ~3% (`1.226-1.234 s` to `1.183-1.196 s`, likely from file vs pipe stdout).
+See each benchmark's own `README.md` for details.
 
 The last three rows are the M2 benchmarks. DESIGN section 2 lists `spectral-norm` as an
 M1 float target, but it needs `list<float>` (an n-element vector multiplied by an

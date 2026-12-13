@@ -40,6 +40,8 @@
 //! # Ok::<(), typhoon_driver::DriverError>(())
 //! ```
 
+pub(crate) mod deps;
+mod link;
 mod program;
 pub mod toolchain;
 pub mod wasm;
@@ -54,6 +56,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use link::ResolvedLinks;
 use temp::TempDir;
 
 /// What a build produces (DESIGN §6.2).
@@ -241,6 +244,12 @@ pub fn compile_to_ir(name: &str, src: &str) -> Result<String, DriverError> {
 /// With `opts.output` unset the binary is placed in a scratch directory owned
 /// by the returned [`Artifact`] and deleted when it is dropped.
 ///
+/// Relative `@link("...")` file paths are resolved against `name`'s parent
+/// directory when `name` includes one, and against the current working
+/// directory otherwise (for example when `name` is a bare file name such as
+/// `"main.ty"`). Use [`compile_path`] to compile a file on disk with relative
+/// `@link` paths resolved against that file's directory.
+///
 /// # Errors
 ///
 /// [`DriverError::Compile`] if the frontend rejects the program,
@@ -253,8 +262,10 @@ pub fn compile_source(name: &str, src: &str, opts: &BuildOptions) -> Result<Arti
     }
 
     let frontend_start = Instant::now();
-    let ir = compile_to_ir(name, src)?;
-    build_native(name, ir, frontend_start.elapsed(), opts)
+    let (program, sources) = program::check_source_with_sources(name, src)?;
+    let links = link::resolve_active_links(&program, &sources)?;
+    let ir = typhoon_codegen::emit_program(&program);
+    build_native(name, ir, &links, frontend_start.elapsed(), opts)
 }
 
 /// Links the IR of the program `name` into an executable, as
@@ -263,6 +274,7 @@ pub fn compile_source(name: &str, src: &str, opts: &BuildOptions) -> Result<Arti
 fn build_native(
     name: &str,
     ir: String,
+    links: &ResolvedLinks,
     frontend_ir: Duration,
     opts: &BuildOptions,
 ) -> Result<Artifact, DriverError> {
@@ -281,7 +293,7 @@ fn build_native(
     };
 
     let link_start = Instant::now();
-    link_ll(&ir, &binary, opts)?;
+    link_ll_with_inputs(&ir, &binary, opts, links)?;
     let clang_link = link_start.elapsed();
 
     if let Some(format) = timings_format() {
@@ -349,6 +361,15 @@ fn package_wasm(name: &str, module: &[u8], opts: &BuildOptions) -> Result<Artifa
 /// Boehm GC (`libgc.a`) cannot be found, [`DriverError::InvalidOptLevel`] for
 /// `opt_level > 3`.
 pub fn link_ll(ll_text: &str, output: &Path, opts: &BuildOptions) -> Result<(), DriverError> {
+    link_ll_with_inputs(ll_text, output, opts, &ResolvedLinks::default())
+}
+
+fn link_ll_with_inputs(
+    ll_text: &str,
+    output: &Path,
+    opts: &BuildOptions,
+    links: &ResolvedLinks,
+) -> Result<(), DriverError> {
     if opts.opt_level > 3 {
         return Err(DriverError::InvalidOptLevel(opts.opt_level));
     }
@@ -377,14 +398,15 @@ pub fn link_ll(ll_text: &str, output: &Path, opts: &BuildOptions) -> Result<(), 
         cmd.arg(&ll_path);
     } else {
         // Feed LLVM IR over stdin to avoid temporary file churn; `-x none`
-        // resets the input language so the archives that follow are linked as
-        // static libraries rather than parsed as IR.
+        // resets the input language so the C sources, objects and archives that
+        // follow are handled by their file suffix (RFC-0007 §4.4 #3).
         cmd.args(["-x", "ir", "-", "-x", "none"]);
     }
 
     // Argument order is load-bearing for single-pass linkers (GNU ld):
-    // user IR -> runtime archive (calls GC_*) -> libgc.a -> system libs.
-    cmd.arg(&runtime)
+    // user IR -> user C/archives/objects -> runtime archive -> libgc.a -> system libs.
+    cmd.args(&links.files)
+        .arg(&runtime)
         .arg(&gc_lib)
         .args(toolchain::native_static_libs())
         .arg("-o")
@@ -405,6 +427,9 @@ pub fn link_ll(ll_text: &str, output: &Path, opts: &BuildOptions) -> Result<(), 
         }
         return Err(DriverError::Link(message));
     }
+
+    // RFC-0007 §4.5 #2: enforce single-binary dynamic dependencies on every build.
+    deps::check_binary_deps(output, &links.labels)?;
 
     Ok(())
 }

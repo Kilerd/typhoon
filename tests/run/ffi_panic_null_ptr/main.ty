@@ -1,0 +1,16 @@
+# Returning NULL from a non-optional c_ptr function panics (RFC-0007 4.3 #7).
+# milestone: M3
+# exit: 101
+# stderr: panic: C function helper.get_null_ptr returned NULL
+# wasm: error only available on the native target
+
+@link("helper.c")
+extern helper {
+    fn get_null_ptr() -> c_ptr
+}
+
+fn main() {
+    let p = helper.get_null_ptr()
+    let opt: c_ptr | None = p
+    print(opt is None)
+}

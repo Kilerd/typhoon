@@ -20,9 +20,9 @@
 //!   gives every class used as a key its `__hash__` and probe function in
 //!   [`hir::Protocols`].
 
-use typhoon_diag::Span;
+use typhoon_diag::{Diagnostic, Span};
 
-use crate::check::{Checker, FnSig, ParamSig};
+use crate::check::{Checker, FnSig, ParamSig, a_type};
 use crate::hir;
 use crate::symbols::symbol_safe;
 use crate::traits::{Builtin, SynthJob, SynthKind};
@@ -93,8 +93,8 @@ impl Checker<'_> {
     pub(crate) fn ensure_eq(&mut self, ty: TypeId, at: Span) -> bool {
         match self.types.get(ty) {
             Type::Error | Type::Int | Type::Float | Type::Bool | Type::Str => true,
-            // Dicts, sets and opaque built-in types have no `==`.
-            Type::Unit | Type::Dict(..) | Type::Set(_) | Type::Opaque(_) => false,
+            // Dicts, sets, opaque built-in types and `c_ptr` have no `==`.
+            Type::Unit | Type::Dict(..) | Type::Set(_) | Type::Opaque(_) | Type::CPtr => false,
             Type::List(elem) | Type::Optional(elem) => self.ensure_eq(elem, at),
             Type::Tuple(id) => {
                 let members = self.types.tuple_members(id).to_vec();
@@ -124,7 +124,7 @@ impl Checker<'_> {
             | Type::Bool
             | Type::Str
             | Type::Opaque(crate::types::OpaqueKind::IoError) => true,
-            Type::Unit => false,
+            Type::Unit | Type::CPtr => false,
             Type::List(elem) | Type::Optional(elem) | Type::Set(elem) => self.ensure_repr(elem, at),
             Type::Dict(key, value) => self.ensure_repr(key, at) && self.ensure_repr(value, at),
             Type::Tuple(id) => {
@@ -164,7 +164,8 @@ impl Checker<'_> {
             | Type::Dict(..)
             | Type::Set(_)
             | Type::Result(..)
-            | Type::Opaque(_) => false,
+            | Type::Opaque(_)
+            | Type::CPtr => false,
         }
     }
 
@@ -184,7 +185,8 @@ impl Checker<'_> {
             | Type::Dict(..)
             | Type::Set(_)
             | Type::Result(..)
-            | Type::Opaque(_) => false,
+            | Type::Opaque(_)
+            | Type::CPtr => false,
         }
     }
 
@@ -900,5 +902,24 @@ impl Checker<'_> {
                 vec![ret(expr(hir::ExprKind::FString(parts), TypeId::STR, span))]
             }
         }
+    }
+
+    /// Reports `print(x)` where `x` is, or contains, a non-printable type.
+    pub(crate) fn not_printable(&mut self, value: &hir::Expr) {
+        // A failed derivation of `Repr` was already reported (DESIGN §3.11).
+        if self.derive_failed_in(value.ty, &[Builtin::Repr]) {
+            return;
+        }
+        let found = self.types.name(value.ty);
+        let mut diag = Diagnostic::error(format!("cannot print {}", a_type(&found)))
+            .with_label(value.span, format!("this is {}", a_type(&found)));
+        if matches!(self.types.get(value.ty), Type::CPtr) {
+            diag = diag.with_note("`c_ptr` is an opaque C pointer and cannot be printed");
+        } else {
+            diag = diag
+                .with_help("derive or implement `Repr` for the struct")
+                .with_note("see DESIGN.md section 3.8");
+        }
+        self.error(diag);
     }
 }

@@ -7,8 +7,10 @@
 //! A subdirectory holding a `main.ty` is one case too, named after the
 //! directory (`run/geometry`): a program of several modules, compiled from
 //! `main.ty` as its entry file, whose other `.ty` files are its modules
-//! (RFC-0005 §4.7 #2). Its directives live in `main.ty` alone, and its
-//! `# error:` lines match diagnostics from any of its files.
+//! (RFC-0005 §4.7 #2) and whose non-`.ty` files (including `.c` fixtures for
+//! `@link(...)`, RFC-0007 §4.11 #3) live beside them. Its directives live in
+//! `main.ty` alone, and its `# error:` lines match diagnostics from any of its
+//! files.
 //!
 //! # File directives
 //!
@@ -27,6 +29,7 @@
 //! | `# stdin: <line>` | appends `<line>\n` to standard input, payload kept verbatim |
 //! | `# stdin-file: <name>` | raw bytes of `<name>` in a directory case as standard input |
 //! | `# wasm: skip <reason>` | exempt a resource-limit case (`memory...` or `stack...`) |
+//! | `# wasm: error <substring>` | assert wasm compile-time rejection containing `<substring>` |
 //!
 //! `tests/run/` and `examples/` files must compile, run with the expected exit
 //! code (`0` unless `# exit:` says otherwise) and produce exactly the
@@ -39,12 +42,15 @@
 //! Every `tests/run/` and `examples/` case runs **twice**: once as a native
 //! binary (`run/<name>`) and once as a wasm module under `wasmtime`
 //! (`wasm/run/<name>`), with the same arguments, standard input, and working
-//! directory, against the same expectations (RFC-0006 §4.11–§4.12).
+//! directory, against the same expectations (RFC-0006 §4.11–§4.12, RFC-0007
+//! §4.10 #6, §4.11 #1).
 //!
-//! `# wasm: skip <reason>` opts a case out of the wasm pass strictly for the
-//! resource boundary of RFC-0006 §4.11: `<reason>` must begin with `memory` or
-//! `stack`. `tests/fail/` needs no wasm pass at all: both backends share the
-//! whole frontend.
+//! `# wasm: error <substring>` is for native-only cases (programs calling C):
+//! the wasm pass asserts that compilation fails with diagnostics containing
+//! `<substring>`. `# wasm: skip <reason>` opts a case out of the wasm pass
+//! strictly for the resource boundary of RFC-0006 §4.11: `<reason>` must begin
+//! with `memory` or `stack`. `tests/fail/` needs no wasm pass at all: both
+//! backends share the whole frontend.
 //!
 //! # Milestones
 //!
@@ -60,7 +66,7 @@ mod directives;
 mod layout;
 #[path = "golden/milestone_tests.rs"]
 mod milestone_tests;
-#[path = "golden/milestones.rs"]
+#[path = "../../../tests/support/milestones.rs"]
 mod milestones;
 #[path = "golden/output.rs"]
 mod output;
@@ -74,7 +80,7 @@ use output::check_output;
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use typhoon_driver::{
-    BuildOptions, DriverError, compile_path, compile_path_to_ir, compile_path_to_wasm,
+    BuildOptions, DriverError, check_path, compile_path, compile_path_to_ir, compile_path_to_wasm,
     compile_source, compile_to_ir, run_binary,
 };
 
@@ -269,13 +275,29 @@ fn run_wasm_case(case: &Case) -> Result<(), Failed> {
         memory_limit: None,
     };
 
-    let wasm = if case.dir {
+    let compiled = if case.dir {
         compile_path_to_wasm(&case.path).map_err(|err| err.to_string())
     } else {
         typhoon_codegen_wasm::compile_to_wasm(&file_name, &source)
             .map_err(|diagnostics| diagnostics.join("\n"))
+    };
+
+    if let Some(expected_err) = case.directives.wasm_error() {
+        return match compiled {
+            Ok(_) => Err(Failed::from(format!(
+                "wasm/{}: compiled successfully, but `# wasm: error {expected_err}` requires \
+                 a compile-time error",
+                case.name
+            ))),
+            Err(rendered) if rendered.contains(expected_err) => Ok(()),
+            Err(rendered) => Err(Failed::from(format!(
+                "wasm/{}: diagnostics are missing `{expected_err}`\nrendered diagnostics:\n{rendered}",
+                case.name
+            ))),
+        };
     }
-    .map_err(|err| Failed::from(format!("wasm/{}: {err}", case.name)))?;
+
+    let wasm = compiled.map_err(|err| Failed::from(format!("wasm/{}: {err}", case.name)))?;
 
     let output = run_wasm_with_io(&wasm, input)
         .map_err(|err| Failed::from(format!("wasm/{}: {err}", case.name)))?;
@@ -392,16 +414,19 @@ fn manifest_check() -> Result<(), Failed> {
             }
             if let Some(bad) = &case.directives.wasm_bad {
                 problems.push(format!(
-                    "{}: `# wasm: {bad}` is not a directive; the only form is \
-                     `# wasm: skip <reason>`",
+                    "{}: `# wasm: {bad}` is not a directive; the only forms are \
+                     `# wasm: skip <reason>` and `# wasm: error <substring>`",
                     case.name
                 ));
             }
-            if case.kind == Kind::Fail && case.directives.wasm_skipped() {
+            if case.kind == Kind::Fail && case.directives.has_wasm_directive() {
                 problems.push(format!(
-                    "{} declares `# wasm: skip`, but a failing case never reaches a backend",
+                    "{} declares `# wasm:`, which is not allowed in `tests/fail`",
                     case.name
                 ));
+            }
+            if case.kind == Kind::Run && case.directives.wasm_skipped() {
+                check_wasm_skip_not_native_only(&case, &mut problems);
             }
             layout::check_directives(&case, &mut problems);
         }
@@ -411,6 +436,58 @@ fn manifest_check() -> Result<(), Failed> {
         Ok(())
     } else {
         Err(Failed::from(problems.join("\n")))
+    }
+}
+
+/// Rejects `# wasm: skip` on a native-only case (RFC-0007 §4.11 #1): `skip`
+/// is reserved for wasm resource limits, never for programs that call C.
+fn check_wasm_skip_not_native_only(case: &Case, problems: &mut Vec<String>) {
+    if let Ok(program) = check_path(&case.path)
+        && !program.native_only_uses.is_empty()
+    {
+        problems.push(format!(
+            "{}: `# wasm: skip` never applies to a native-only case; \
+             use `# wasm: error <substring>` instead",
+            case.name
+        ));
+    }
+}
+
+/// Harness self-test: a native-only case using `# wasm: skip` is caught.
+fn wasm_skip_native_only_check() -> Result<(), Failed> {
+    let scratch = Scratch::new("golden-wasm-skip-native");
+    let path = scratch.join("bad_skip.ty");
+    let source = "\
+# milestone: M3
+# wasm: skip memory limit
+# expect: 1
+extern libc {
+    fn abs(n: c_int) -> c_int
+}
+fn main() {
+    print(libc.abs(-1))
+}
+";
+    std::fs::write(&path, source)?;
+    let directives = parse_directives(source).map_err(Failed::from)?;
+    let case = Case {
+        name: "run/bad_skip".to_string(),
+        path,
+        kind: Kind::Run,
+        directives,
+        dir: false,
+    };
+    let mut problems = Vec::new();
+    check_wasm_skip_not_native_only(&case, &mut problems);
+    if problems
+        .iter()
+        .any(|p| p.contains("never applies to a native-only case"))
+    {
+        Ok(())
+    } else {
+        Err(Failed::from(format!(
+            "expected native-only `# wasm: skip` rejection, got: {problems:?}"
+        )))
     }
 }
 
@@ -425,6 +502,11 @@ fn main() {
         Trial::test("harness/manifest", manifest_check).with_kind("golden"),
         Trial::test("harness/directives", directive_parser_check).with_kind("golden"),
         Trial::test("harness/directives/wasm_skip", wasm_skip_check).with_kind("golden"),
+        Trial::test(
+            "harness/directives/wasm_skip_native_only",
+            wasm_skip_native_only_check,
+        )
+        .with_kind("golden"),
     ];
     trials.extend(milestone_tests::trials());
     trials.extend(output::trials());

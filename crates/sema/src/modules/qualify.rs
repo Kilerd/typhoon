@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use super::{Binding, ModuleId, UNRESOLVED};
+use super::{Binding, ItemKind, ModuleId, UNRESOLVED};
 use crate::check::Checker;
 use crate::generics::is_builtin_type;
 
@@ -20,9 +20,13 @@ use crate::generics::is_builtin_type;
 pub(crate) struct Qualify<'q, 'a> {
     checker: &'q mut Checker<'a>,
     module: ModuleId,
-    /// Module aliases a local of the function being walked was declared
-    /// with; that was reported, and the name reads as the local from then on.
+    /// Module aliases or extern block names a local of the function being
+    /// walked was declared with; that was reported, and the name reads as the
+    /// local from then on.
     shadowed: HashSet<String>,
+    /// Whether the walk is currently inside a function or method body, where
+    /// C calls count as native-only uses (RFC-0007 §4.10 #1).
+    in_fn_body: bool,
 }
 
 impl<'q, 'a> Qualify<'q, 'a> {
@@ -31,11 +35,13 @@ impl<'q, 'a> Qualify<'q, 'a> {
             checker,
             module,
             shadowed: HashSet::new(),
+            in_fn_body: false,
         }
     }
 
     /// Rewrites every qualified name of `module`.
     pub(crate) fn module(&mut self, module: &mut ast::Module) {
+        let uses_start = self.checker.ffi.native_only_uses.len();
         for item in &mut module.items {
             match item {
                 ast::Item::Fn(decl) => self.function(decl),
@@ -70,8 +76,12 @@ impl<'q, 'a> Qualify<'q, 'a> {
                     self.ty(&mut decl.ty);
                     self.expr(&mut decl.value);
                 }
+                ast::Item::Extern(_) => {}
             }
         }
+        // Keep this module's native-only uses in exact source order even when
+        // a comprehension walks clauses before its element expression.
+        self.checker.ffi.native_only_uses[uses_start..].sort_by_key(|u| (u.span.start, u.span.end));
     }
 
     /// The module alias or failed import `name` stands for in this module,
@@ -106,7 +116,10 @@ impl<'q, 'a> Qualify<'q, 'a> {
         if let Some(ret) = &mut decl.ret {
             self.ty(ret);
         }
+        let saved = self.in_fn_body;
+        self.in_fn_body = true;
         self.block(&mut decl.body);
+        self.in_fn_body = saved;
         self.shadowed.clear();
     }
 
@@ -120,21 +133,73 @@ impl<'q, 'a> Qualify<'q, 'a> {
     }
 
     /// Reports a local, parameter or type parameter named like a module
-    /// alias of this module (§4.3 #4).
+    /// alias (§4.3 #4) or an extern block (RFC-0007 §4.2 #5) of this module.
     fn declare(&mut self, name: &ast::Ident) {
-        let Some(Binding::Module { module, .. }) = self.alias(name) else {
+        if let Some(Binding::Module { module, .. }) = self.alias(name) {
+            let path = self.checker.modules.get(*module).path.clone();
+            let text = name.as_str();
+            self.checker.error(
+                Diagnostic::error(format!(
+                    "the name `{text}` already refers to the module `{path}`"
+                ))
+                .with_label(name.span, format!("`{text}` is imported as a module"))
+                .with_help(
+                    "rename the variable, or import the module under another name with `as`",
+                ),
+            );
+            self.shadowed.insert(text.to_string());
             return;
-        };
-        let path = self.checker.modules.get(*module).path.clone();
+        }
+        if let Some(block_name) = self.local_extern_block(name) {
+            let text = name.as_str();
+            self.checker.error(
+                Diagnostic::error(format!(
+                    "the name `{text}` already refers to the extern block `{block_name}`"
+                ))
+                .with_label(name.span, format!("`{text}` names an extern block"))
+                .with_help("pick another name"),
+            );
+            self.shadowed.insert(text.to_string());
+        }
+    }
+
+    /// The bare name of the extern block bound to `name` in `self.module`
+    /// (declared here or imported as an item), unless shadowed in this scope.
+    fn local_extern_block(&self, name: &ast::Ident) -> Option<String> {
         let text = name.as_str();
-        self.checker.error(
-            Diagnostic::error(format!(
-                "the name `{text}` already refers to the module `{path}`"
-            ))
-            .with_label(name.span, format!("`{text}` is imported as a module"))
-            .with_help("rename the variable, or import the module under another name with `as`"),
-        );
-        self.shadowed.insert(text.to_string());
+        if self.shadowed.contains(text) {
+            return None;
+        }
+        let info = self.checker.modules.get(self.module);
+        if info
+            .items
+            .get(text)
+            .is_some_and(|item| item.kind == ItemKind::Extern)
+        {
+            return Some(text.to_string());
+        }
+        if let Some(Binding::Item { key, .. }) = info.bindings.get(text) {
+            return self
+                .checker
+                .modules
+                .extern_block_name_of_key(key)
+                .map(str::to_string);
+        }
+        None
+    }
+
+    /// The bare name of the extern block referenced by `ident` (either a local
+    /// or imported binding, or a rewritten `mod.Block` key).
+    fn extern_block_of_ident(&self, ident: &ast::Ident) -> Option<String> {
+        let text = ident.as_str();
+        if text.contains('.') {
+            return self
+                .checker
+                .modules
+                .extern_block_name_of_key(text)
+                .map(str::to_string);
+        }
+        self.local_extern_block(ident)
     }
 
     fn block(&mut self, block: &mut ast::Block) {
@@ -197,32 +262,19 @@ impl<'q, 'a> Qualify<'q, 'a> {
             expr.kind = kind;
             return;
         }
+        let span = expr.span;
         match &mut expr.kind {
-            ast::ExprKind::Name(name) => match self.alias(name) {
-                Some(Binding::Module { .. }) => {
-                    let text = name.as_str();
-                    self.checker.error(
-                        Diagnostic::error(format!("module `{text}` is not a value"))
-                            .with_label(name.span, "a module cannot be used as a value")
-                            .with_help(format!("access an item with `{text}.name`")),
-                    );
-                    expr.kind = ast::ExprKind::Error;
+            ast::ExprKind::Name(name) => {
+                if let Some(replacement) = self.qualify_name(name) {
+                    expr.kind = replacement;
                 }
-                Some(_) => expr.kind = ast::ExprKind::Error,
-                None => {}
-            },
+            }
             ast::ExprKind::Attribute { base, .. } => self.expr(base),
             ast::ExprKind::Call {
                 callee,
                 type_args,
                 args,
-            } => {
-                self.expr(callee);
-                for ty in type_args.iter_mut().flatten() {
-                    self.ty(ty);
-                }
-                self.args(args);
-            }
+            } => self.qualify_call(callee, type_args, args, span),
             ast::ExprKind::AssocCall(call) => {
                 self.path(&mut call.target);
                 for ty in &mut call.type_args {
@@ -268,6 +320,22 @@ impl<'q, 'a> Qualify<'q, 'a> {
                     self.expr(item);
                 }
             }
+            ast::ExprKind::Dict(_)
+            | ast::ExprKind::ListComp { .. }
+            | ast::ExprKind::SetComp { .. }
+            | ast::ExprKind::DictComp { .. } => self.qualify_composite(expr),
+            ast::ExprKind::Int(_)
+            | ast::ExprKind::Float(_)
+            | ast::ExprKind::Str(_)
+            | ast::ExprKind::Bool(_)
+            | ast::ExprKind::None
+            | ast::ExprKind::Error => {}
+        }
+    }
+
+    /// Qualifies dict literals and comprehension expressions.
+    fn qualify_composite(&mut self, expr: &mut ast::Expr) {
+        match &mut expr.kind {
             ast::ExprKind::Dict(pairs) => {
                 for (key, value) in pairs {
                     self.expr(key);
@@ -288,13 +356,50 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 self.expr(key);
                 self.expr(value);
             }
-            ast::ExprKind::Int(_)
-            | ast::ExprKind::Float(_)
-            | ast::ExprKind::Str(_)
-            | ast::ExprKind::Bool(_)
-            | ast::ExprKind::None
-            | ast::ExprKind::Error => {}
+            _ => {}
         }
+    }
+
+    /// Rejects bare module aliases used in value position.
+    fn qualify_name(&mut self, name: &ast::Ident) -> Option<ast::ExprKind> {
+        match self.alias(name)? {
+            Binding::Module { .. } => {
+                let text = name.as_str();
+                self.checker.error(
+                    Diagnostic::error(format!("module `{text}` is not a value"))
+                        .with_label(name.span, "a module cannot be used as a value")
+                        .with_help(format!("access an item with `{text}.name`")),
+                );
+                Some(ast::ExprKind::Error)
+            }
+            _ => Some(ast::ExprKind::Error),
+        }
+    }
+
+    /// Qualifies a call expression and records native-only `extern` calls.
+    fn qualify_call(
+        &mut self,
+        callee: &mut ast::Expr,
+        type_args: &mut Option<Vec<ast::TypeExpr>>,
+        args: &mut [ast::Arg],
+        span: Span,
+    ) {
+        self.expr(callee);
+        if self.in_fn_body
+            && let ast::ExprKind::Attribute { base, attr } = &callee.kind
+            && let ast::ExprKind::Name(block_ident) = &base.kind
+            && let Some(block_name) = self.extern_block_of_ident(block_ident)
+        {
+            let display = format!("{block_name}.{}", attr.as_str());
+            let entry_import = self.checker.modules.entry_import_of(self.module);
+            self.checker
+                .ffi
+                .record_native_only(display, span, entry_import);
+        }
+        for ty in type_args.iter_mut().flatten() {
+            self.ty(ty);
+        }
+        self.args(args);
     }
 
     fn args(&mut self, args: &mut [ast::Arg]) {

@@ -67,6 +67,7 @@ pub(crate) enum ItemKind {
     Trait,
     Const,
     Type,
+    Extern,
 }
 
 impl ItemKind {
@@ -78,6 +79,7 @@ impl ItemKind {
             ItemKind::Trait => "trait",
             ItemKind::Const => "constant",
             ItemKind::Type => "type",
+            ItemKind::Extern => "extern block",
         }
     }
 }
@@ -146,6 +148,9 @@ pub(crate) struct Modules {
     /// Set while the compiler itself calls methods, as the `key not found`
     /// message of a dict does (§4.4 #2).
     pub(crate) exempt: bool,
+    /// For each non-entry module, the span of the entry module's `import`
+    /// through which it is first reached (RFC-0007 §4.10 #2).
+    entry_imports: HashMap<ModuleId, Span>,
 }
 
 impl Modules {
@@ -162,6 +167,7 @@ impl Modules {
                     ast::Item::Struct(d) => (ItemKind::Struct, d.is_pub),
                     ast::Item::Trait(d) => (ItemKind::Trait, d.is_pub),
                     ast::Item::Const(d) => (ItemKind::Const, d.is_pub),
+                    ast::Item::Extern(d) => (ItemKind::Extern, d.is_pub),
                     ast::Item::Impl(_) => continue,
                 };
                 let name = item.name();
@@ -286,6 +292,81 @@ impl Modules {
     pub(crate) fn path_of_key<'k>(&self, key: &'k str) -> &'k str {
         key.rsplit_once('.').map_or("", |(path, _)| path)
     }
+
+    /// Whether `key` names an `extern` block item in its declaring module.
+    pub(crate) fn extern_block_name_of_key<'k>(&self, key: &'k str) -> Option<&'k str> {
+        let (home, bare) = self.split_key(key);
+        let item = self.get(home).items.get(bare)?;
+        (item.kind == ItemKind::Extern).then_some(bare)
+    }
+
+    /// Computes, for every non-entry module, the entry module's `import` span
+    /// through which that module is first reached (RFC-0007 §4.10 #2).
+    pub(crate) fn compute_entry_imports(&mut self, modules: &[ast::ParsedModule]) {
+        let entry = self.entry();
+        let Some(entry_parsed) = modules.get(entry.index()) else {
+            return;
+        };
+        let mut adj: Vec<Vec<ModuleId>> = vec![Vec::new(); modules.len()];
+        for (idx, parsed) in modules.iter().enumerate() {
+            for import in &parsed.module.imports {
+                let Some(target_path) = import_target_module_path(import) else {
+                    continue;
+                };
+                if let Some(target) = self.by_path(&target_path) {
+                    adj[idx].push(target);
+                }
+            }
+        }
+        for import in &entry_parsed.module.imports {
+            let Some(target_path) = import_target_module_path(import) else {
+                continue;
+            };
+            let Some(start) = self.by_path(&target_path) else {
+                continue;
+            };
+            let mut stack = vec![start];
+            let mut visited = HashSet::new();
+            while let Some(m) = stack.pop() {
+                if !visited.insert(m) {
+                    continue;
+                }
+                self.entry_imports.entry(m).or_insert(import.span);
+                if let Some(nexts) = adj.get(m.index()) {
+                    for &next in nexts {
+                        if !visited.contains(&next) {
+                            stack.push(next);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The entry module's `import` span through which `module` was reached,
+    /// or `None` for the entry module itself.
+    pub(crate) fn entry_import_of(&self, module: ModuleId) -> Option<Span> {
+        if module == self.entry() {
+            return None;
+        }
+        self.entry_imports.get(&module).copied()
+    }
+}
+
+/// The module path referenced by a non-`std` module or item `import`.
+fn import_target_module_path(import: &ast::ImportDecl) -> Option<String> {
+    match import.kind {
+        ast::ImportKind::Module => Some(import.path.text()),
+        ast::ImportKind::Item => {
+            let text = import.path.text();
+            Some(
+                text.rsplit_once('.')
+                    .map_or(text.as_str(), |(parent, _)| parent)
+                    .to_string(),
+            )
+        }
+        _ => None,
+    }
 }
 
 /// The bare name of the item `key`, `Point` for `geo.Point`.
@@ -355,6 +436,7 @@ impl Checker<'_> {
         self.classes.contains_key(key)
             || self.fn_index.contains_key(key)
             || self.generics.has_fn(key)
+            || self.ffi.blocks.contains_key(key)
             || crate::stdlib::lookup_key(key).is_some()
     }
 

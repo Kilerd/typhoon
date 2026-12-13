@@ -216,6 +216,11 @@ impl Parser<'_> {
                 decl.is_pub = true;
                 Some(Item::Const(decl))
             }
+            TokenKind::Extern => {
+                let mut decl = self.parse_extern_decl(Vec::new(), Some(start))?;
+                decl.is_pub = true;
+                Some(Item::Extern(decl))
+            }
             TokenKind::Impl => {
                 self.report(
                     Diagnostic::error("an `impl` block has no visibility")
@@ -235,6 +240,10 @@ impl Parser<'_> {
                     Some(Item::Struct(mut decl)) => {
                         decl.is_pub = true;
                         Some(Item::Struct(decl))
+                    }
+                    Some(Item::Extern(mut decl)) => {
+                        decl.is_pub = true;
+                        Some(Item::Extern(decl))
                     }
                     other => other,
                 }

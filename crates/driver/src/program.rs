@@ -15,6 +15,50 @@ use typhoon_sema::hir;
 
 use crate::{Artifact, BuildOptions, DriverError, Target};
 
+/// Parses and type-checks one in-memory source file, keeping the [`SourceMap`]
+/// for link-time diagnostics.
+pub(crate) fn check_source_with_sources(
+    name: &str,
+    src: &str,
+) -> Result<(hir::Program, SourceMap), DriverError> {
+    let mut sources = SourceMap::new();
+    let file = sources.add(name, src);
+    let mut diags = Diagnostics::new();
+    let module = typhoon_parser::parse_module(file, src, &mut diags);
+    let program = if diags.has_errors() {
+        None
+    } else {
+        typhoon_sema::check_module(&module, file, &mut diags)
+    };
+    finish_check(program, &diags, sources)
+}
+
+/// Loads and type-checks the program whose entry file is `entry`, keeping the
+/// [`SourceMap`] so link-time and wasm-rejection diagnostics carry source labels.
+fn check_path_with_sources(entry: &Path) -> Result<(hir::Program, SourceMap), DriverError> {
+    let mut sources = SourceMap::new();
+    let mut diags = Diagnostics::new();
+    let modules = typhoon_loader::load(&FsProvider, entry, &mut sources, &mut diags)?;
+    let program = if diags.has_errors() {
+        None
+    } else {
+        typhoon_sema::check_program(&modules, &mut diags)
+    };
+    finish_check(program, &diags, sources)
+}
+
+/// Converts the checked program or its diagnostics into a driver result.
+fn finish_check(
+    program: Option<hir::Program>,
+    diags: &Diagnostics,
+    sources: SourceMap,
+) -> Result<(hir::Program, SourceMap), DriverError> {
+    match program {
+        Some(program) if !diags.has_errors() => Ok((program, sources)),
+        _ => Err(DriverError::Compile(render_all(diags, &sources))),
+    }
+}
+
 /// Loads and type-checks the program whose entry file is `entry`.
 ///
 /// # Errors
@@ -24,18 +68,7 @@ use crate::{Artifact, BuildOptions, DriverError, Target};
 /// otherwise. A syntax error or an import that names nothing is reported
 /// without type-checking, which would only add noise, as for one file.
 pub fn check_path(entry: &Path) -> Result<hir::Program, DriverError> {
-    let mut sources = SourceMap::new();
-    let mut diags = Diagnostics::new();
-    let modules = typhoon_loader::load(&FsProvider, entry, &mut sources, &mut diags)?;
-    let program = if diags.has_errors() {
-        None
-    } else {
-        typhoon_sema::check_program(&modules, &mut diags)
-    };
-    match program {
-        Some(program) if !diags.has_errors() => Ok(program),
-        _ => Err(DriverError::Compile(render_all(&diags, &sources))),
-    }
+    check_path_with_sources(entry).map(|(program, _)| program)
 }
 
 /// Compiles the program whose entry file is `entry` to LLVM IR.
@@ -47,6 +80,15 @@ pub fn compile_path_to_ir(entry: &Path) -> Result<String, DriverError> {
     Ok(typhoon_codegen::emit_program(&check_path(entry)?))
 }
 
+/// Formats the CLI help line for a native-only program rejected on wasm
+/// (RFC-0007 §4.10 #2), keeping the entry path as the user wrote it.
+fn native_only_cli_help(entry: &Path) -> String {
+    format!(
+        "C functions cannot run on WebAssembly; build a native binary with `typhoon build {}`",
+        entry.display()
+    )
+}
+
 /// Compiles the program whose entry file is `entry` to a wasm module.
 ///
 /// # Errors
@@ -54,7 +96,11 @@ pub fn compile_path_to_ir(entry: &Path) -> Result<String, DriverError> {
 /// As [`check_path`], and [`DriverError::Compile`] with an internal error
 /// when the module fails validation.
 pub fn compile_path_to_wasm(entry: &Path) -> Result<Vec<u8>, DriverError> {
-    let program = check_path(entry)?;
+    let (program, sources) = check_path_with_sources(entry)?;
+    let help = native_only_cli_help(entry);
+    if let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(&program, &help) {
+        return Err(DriverError::Compile(vec![render(&diag, &sources, false)]));
+    }
     typhoon_codegen_wasm::emit_program(&program).map_err(|err| DriverError::Compile(vec![err]))
 }
 
@@ -75,8 +121,10 @@ pub fn compile_path(entry: &Path, opts: &BuildOptions) -> Result<Artifact, Drive
         }
         Target::Native => {
             let start = Instant::now();
-            let ir = compile_path_to_ir(entry)?;
-            crate::build_native(&name, ir, start.elapsed(), opts)
+            let (program, sources) = check_path_with_sources(entry)?;
+            let links = crate::link::resolve_active_links(&program, &sources)?;
+            let ir = typhoon_codegen::emit_program(&program);
+            crate::build_native(&name, ir, &links, start.elapsed(), opts)
         }
     }
 }

@@ -1,0 +1,16 @@
+# A type parameter cannot shadow an extern block name (RFC-0007 4.2 #5).
+# milestone: M3
+# errors: 1
+# error: the name `libc` already refers to the extern block `libc`
+
+extern libc {
+    fn abs(n: c_int) -> c_int
+}
+
+fn id<libc>(x: libc) -> libc {
+    return x
+}
+
+fn main() {
+    print(id(1))
+}

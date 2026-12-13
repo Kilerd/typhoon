@@ -223,6 +223,9 @@ impl Checker<'_> {
             );
             return self.error_expr(span);
         }
+        if let Some(error) = self.extern_block_as_value(name) {
+            return error;
+        }
         if let Some(error) = self.type_as_value(name) {
             return error;
         }
@@ -787,6 +790,9 @@ impl Checker<'_> {
                     format!("`{name}` implements neither `Eq` nor `Ord`"),
                 )
                 .with_help("compare their messages instead: `a.message() == b.message()`")
+        } else if other == Type::CPtr {
+            Diagnostic::error(format!("`c_ptr` values cannot be compared with `{op}`"))
+                .with_label(entry.op_span, "`c_ptr` implements neither `Eq` nor `Ord`")
         } else {
             let name = crate::types::type_name(other).to_string();
             let name = if name == "list" || name == "tuple" {
@@ -1275,6 +1281,9 @@ impl Checker<'_> {
     }
 
     fn check_attribute(&mut self, base: &ast::Expr, attr: &ast::Ident, span: Span) -> hir::Expr {
+        if let Some(err) = self.extern_fn_as_value(base, attr, span) {
+            return err;
+        }
         let obj = self.check_expr(base);
         let Some((class, field)) = self.resolve_field(&obj, attr) else {
             return self.error_expr(span);
@@ -1646,6 +1655,9 @@ impl Checker<'_> {
         let name = match &callee.kind {
             ast::ExprKind::Name(name) => name,
             ast::ExprKind::Attribute { base, attr } => {
+                if let Some(call) = self.try_check_extern_call(base, attr, args, span) {
+                    return call;
+                }
                 if let Some(kind) = self.parse_target(base, attr) {
                     return self.check_parse(kind, args, span);
                 }
@@ -1692,6 +1704,9 @@ impl Checker<'_> {
         }
         for arg in args {
             self.check_expr(&arg.value);
+        }
+        if let Some(err) = self.extern_block_as_value(name) {
+            return err;
         }
         if name.as_str() == "Result" {
             return self.result_as_value(callee.span);
@@ -2161,21 +2176,6 @@ impl Checker<'_> {
                 self.error_expr(span)
             }
         }
-    }
-
-    /// Reports `print(x)` where `x` is, or contains, a class instance.
-    fn not_printable(&mut self, value: &hir::Expr) {
-        // A failed derivation of `Repr` was already reported (DESIGN §3.11).
-        if self.derive_failed_in(value.ty, &[Builtin::Repr]) {
-            return;
-        }
-        let found = self.types.name(value.ty);
-        self.error(
-            Diagnostic::error(format!("cannot print {}", a_type(&found)))
-                .with_label(value.span, format!("this is {}", a_type(&found)))
-                .with_help("derive or implement `Repr` for the struct")
-                .with_note("see DESIGN.md section 3.8"),
-        );
     }
 
     fn one_arg(&mut self, builtin: &str, args: &[ast::Arg], span: Span) -> Option<hir::Expr> {

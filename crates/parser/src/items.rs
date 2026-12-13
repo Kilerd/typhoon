@@ -2,8 +2,8 @@
 //! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001, RFC-0003).
 
 use typhoon_ast::{
-    Block, ConstDecl, Field, FnDecl, Ident, ImplDecl, Item, Param, Path, StructDecl, TraitDecl,
-    TraitMethod, TypeExpr, TypeExprKind,
+    Block, ConstDecl, Field, FnDecl, Ident, ImplDecl, Item, LinkAttr, Param, Path, StructDecl,
+    TraitDecl, TraitMethod, TypeExpr, TypeExprKind,
 };
 use typhoon_diag::{Diagnostic, Span};
 use typhoon_lexer::TokenKind;
@@ -23,6 +23,7 @@ impl Parser<'_> {
                 self.bump(); // `const`
                 self.parse_const_decl(start).map(Item::Const)
             }
+            TokenKind::Extern => self.parse_extern_decl(Vec::new(), None).map(Item::Extern),
             TokenKind::Let => {
                 let span = self.span();
                 self.report(
@@ -260,35 +261,26 @@ impl Parser<'_> {
         })
     }
 
-    /// The `@derive(...)` line(s) above an item, then the item. Only a
-    /// `struct` takes the attribute (RFC-0001).
+    /// The `@derive(...)` or `@link(...)` line(s) above an item, then the item.
+    /// `@derive` applies to a `struct` (RFC-0001) and `@link` applies to an
+    /// `extern` block (RFC-0007).
     fn parse_attributed_item(&mut self) -> Option<Item> {
         let start = self.span();
-        let mut derives: Vec<Ident> = Vec::new();
-        let mut first: Option<Span> = None;
-        while self.at(&TokenKind::At) {
-            let attr_start = self.span();
-            if let Some(list) = self.parse_derive_attr() {
-                let attr = attr_start.merge(self.prev_span());
-                match first {
-                    Some(first) => self.report(
-                        Diagnostic::error("only one `@derive(...)` may precede a struct")
-                            .with_label(attr, "second `@derive` attribute")
-                            .with_secondary(first, "first `@derive` attribute")
-                            .with_help("list every trait in a single `@derive(...)`"),
-                    ),
-                    None => first = Some(attr),
-                }
-                derives.extend(list);
-            }
-            self.skip_newlines();
-        }
-        // RFC-0005 §4.1: `@derive(...)` comes before `pub`.
-        let is_pub = self.at(&TokenKind::Pub) && matches!(self.kind_at(1), TokenKind::Struct);
+        let (derives, first_derive, links) = self.parse_item_attributes();
+        // RFC-0005 §4.1, RFC-0007 §4.1: attributes come before `pub`.
+        let is_pub = self.at(&TokenKind::Pub)
+            && matches!(self.kind_at(1), TokenKind::Struct | TokenKind::Extern);
         if is_pub {
             self.bump(); // `pub`
         }
         if self.at(&TokenKind::Struct) {
+            if let Some(first_link) = links.first() {
+                self.report(
+                    Diagnostic::error("`@link(...)` can only be applied to an `extern` block")
+                        .with_label(self.span(), "expected `extern` here")
+                        .with_secondary(first_link.span, "attribute written here"),
+                );
+            }
             return self
                 .parse_struct_decl(derives, Some(start))
                 .map(|mut decl| {
@@ -296,7 +288,84 @@ impl Parser<'_> {
                     Item::Struct(decl)
                 });
         }
-        if let Some(first) = first {
+        if self.at(&TokenKind::Extern) {
+            if let Some(first) = first_derive {
+                self.report(
+                    Diagnostic::error(
+                        "`@derive(...)` can only be applied to a `struct`, found `extern`",
+                    )
+                    .with_label(self.span(), "expected `struct` here")
+                    .with_secondary(first, "attribute written here"),
+                );
+            }
+            return self.parse_extern_decl(links, Some(start)).map(|mut decl| {
+                decl.is_pub = is_pub;
+                Item::Extern(decl)
+            });
+        }
+        self.report_misplaced_attrs(first_derive, &links);
+        if self.at_eof() {
+            return None;
+        }
+        self.parse_item()
+    }
+
+    /// Parses one or more leading `@...` attribute lines before a declaration.
+    fn parse_item_attributes(&mut self) -> (Vec<Ident>, Option<Span>, Vec<LinkAttr>) {
+        let mut derives: Vec<Ident> = Vec::new();
+        let mut first_derive: Option<Span> = None;
+        let mut links = Vec::new();
+        while self.at(&TokenKind::At) {
+            let attr_start = self.span();
+            self.bump(); // `@`
+            let TokenKind::Ident(name) = self.kind().clone() else {
+                self.expected("an attribute name after `@`");
+                self.sync_to_newline();
+                self.skip_newlines();
+                continue;
+            };
+            let attr = attr_start.merge(self.span());
+            match name.as_str() {
+                "derive" => {
+                    if let Some(list) = self.parse_derive_attr_body(attr_start) {
+                        let span = attr_start.merge(self.prev_span());
+                        match first_derive {
+                            Some(first) => self.report(
+                                Diagnostic::error("only one `@derive(...)` may precede a struct")
+                                    .with_label(span, "second `@derive` attribute")
+                                    .with_secondary(first, "first `@derive` attribute")
+                                    .with_help("list every trait in a single `@derive(...)`"),
+                            ),
+                            None => first_derive = Some(span),
+                        }
+                        derives.extend(list);
+                    }
+                }
+                "link" => {
+                    if let Some(link) = self.parse_link_attr(attr_start) {
+                        links.push(link);
+                    }
+                }
+                _ => {
+                    self.report(
+                        Diagnostic::error(format!("unknown attribute `@{name}`"))
+                            .with_label(attr, "not a typhoon attribute")
+                            .with_help(
+                                "attributes are `@derive(...)` above a `struct` and \
+                                 `@link(\"...\")` above an `extern` block",
+                            ),
+                    );
+                    self.sync_to_newline();
+                }
+            }
+            self.skip_newlines();
+        }
+        (derives, first_derive, links)
+    }
+
+    /// Reports `@derive` / `@link` attributes that precede neither `struct` nor `extern`.
+    fn report_misplaced_attrs(&mut self, first_derive: Option<Span>, links: &[LinkAttr]) {
+        if let Some(first) = first_derive {
             let span = self.error_span();
             let found = self.kind().describe();
             self.report(
@@ -307,34 +376,19 @@ impl Parser<'_> {
                 .with_secondary(first, "attribute written here"),
             );
         }
-        if self.at_eof() {
-            return None;
+        if let Some(first_link) = links.first() {
+            let span = self.error_span();
+            self.report(
+                Diagnostic::error("`@link(...)` can only be applied to an `extern` block")
+                    .with_label(span, "expected `extern` here")
+                    .with_secondary(first_link.span, "attribute written here"),
+            );
         }
-        self.parse_item()
     }
 
-    /// `@derive(A, B)` through the end of its line. Returns the listed trait
-    /// names, or `None` once an unknown or malformed attribute was reported.
-    fn parse_derive_attr(&mut self) -> Option<Vec<Ident>> {
-        let at = self.span();
-        self.bump(); // `@`
-        let TokenKind::Ident(name) = self.kind().clone() else {
-            self.expected("an attribute name after `@`");
-            self.sync_to_newline();
-            return None;
-        };
-        let attr = at.merge(self.span());
-        if name != "derive" {
-            self.report(
-                Diagnostic::error(format!("unknown attribute `@{name}`"))
-                    .with_label(attr, "not a typhoon attribute")
-                    .with_help(
-                        "the only attribute is `@derive(...)`, on the line above a `struct`",
-                    ),
-            );
-            self.sync_to_newline();
-            return None;
-        }
+    /// `derive(A, B)` through the end of its line, after `@` was consumed and
+    /// `derive` was recognized.
+    fn parse_derive_attr_body(&mut self, at: Span) -> Option<Vec<Ident>> {
         self.bump(); // `derive`
         if !self.at(&TokenKind::LParen) {
             self.expected("`(` after `@derive`");

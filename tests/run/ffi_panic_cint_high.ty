@@ -1,0 +1,13 @@
+# Passing 2**31 to a c_int parameter panics before C runs (RFC-0007 4.3 #5).
+# milestone: M3
+# exit: 101
+# stderr: panic: argument 1 of C function libc.abs is out of range for c_int
+# wasm: error only available on the native target
+
+extern libc {
+    fn abs(n: c_int) -> c_int
+}
+
+fn main() {
+    print(libc.abs(2 ** 31))
+}

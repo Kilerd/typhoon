@@ -138,6 +138,13 @@ impl Checker<'_> {
                 }
                 Some(ConstValue::Bool(holds))
             }
+            _ if self.is_extern_call_expr(expr) => {
+                self.error(
+                    Diagnostic::error("a C function cannot be called in a constant initializer")
+                        .with_label(expr.span, "C calls cannot run at compile time"),
+                );
+                None
+            }
             _ => {
                 self.not_constant(expr.span, "this is not a constant expression");
                 None

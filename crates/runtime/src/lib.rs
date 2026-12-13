@@ -31,6 +31,10 @@ use std::ffi::{c_int, c_void};
 use std::sync::Once;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use ffi::{
+    ty_ffi_c_to_str, ty_ffi_c_to_str_opt, ty_ffi_keep_alive, ty_ffi_str_opt_to_c, ty_ffi_str_to_c,
+};
+#[cfg(not(target_arch = "wasm32"))]
 pub use io::ty_rt_set_args;
 pub use io::{
     TyIoError, ty_env_args, ty_fs_read_text, ty_io_error_message, ty_io_read_line,
@@ -1288,6 +1292,8 @@ pub unsafe extern "C" fn ty_list_concat(
 #[cfg(not(target_arch = "wasm32"))]
 mod blocking;
 pub mod dict;
+#[cfg(not(target_arch = "wasm32"))]
+mod ffi;
 mod io;
 pub mod result;
 pub mod slice;

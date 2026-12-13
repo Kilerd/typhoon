@@ -310,3 +310,65 @@ fn main() -> Result<None, io.IoError> {
     assert!(run.ok, "diagnostics: {:?}", run.diagnostics);
     assert_eq!(&wasm_bytes(&run)[..4], b"\0asm");
 }
+
+#[test]
+fn playground_rejects_c_calls_with_playground_help() {
+    let source = "\
+extern libc {
+    fn abs(n: c_int) -> c_int
+}
+
+fn main() {
+    print(libc.abs(-7))
+}
+";
+    let out = compile_playground(source);
+    assert!(!out.ok);
+    assert!(out.llvm_ir.is_none());
+    let diags = all_diagnostics(&out);
+    assert!(
+        diags.contains("`libc.abs` is only available on the native target"),
+        "got:\n{diags}"
+    );
+    assert!(
+        diags.contains(
+            "the playground runs WebAssembly; use the command-line compiler to call C functions"
+        ),
+        "got:\n{diags}"
+    );
+
+    let run = compile_wasm_playground(source);
+    assert!(!run.ok);
+    assert!(run.wasm.is_none());
+    let run_diags = run.diagnostics.join("\n");
+    assert!(
+        run_diags.contains("`libc.abs` is only available on the native target"),
+        "got:\n{run_diags}"
+    );
+    assert!(
+        run_diags.contains(
+            "the playground runs WebAssembly; use the command-line compiler to call C functions"
+        ),
+        "got:\n{run_diags}"
+    );
+}
+
+#[test]
+fn playground_accepts_unused_extern_declarations() {
+    let source = "\
+@link(\"unused.c\")
+extern libc {
+    fn abs(n: c_int) -> c_int
+}
+
+fn main() {
+    let p: c_ptr | None = None
+    print(p is None)
+}
+";
+    let out = compile_playground(source);
+    assert!(out.ok, "diagnostics: {}", all_diagnostics(&out));
+    let run = compile_wasm_playground(source);
+    assert!(run.ok, "diagnostics: {:?}", run.diagnostics);
+    assert_eq!(&wasm_bytes(&run)[..4], b"\0asm");
+}

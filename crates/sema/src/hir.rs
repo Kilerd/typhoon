@@ -20,6 +20,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::types::{StructId, TypeId};
 
+pub use crate::ffi::{
+    ExternAbi, ExternCall, ExternRet, ExternType, LinkInput, LinkKind, NativeOnlyUse,
+};
 pub use crate::stdlib::StdFn;
 pub use typhoon_ast::Variant;
 
@@ -57,6 +60,13 @@ pub struct Program {
     /// The `__eq__` / `__repr__` of the classes whose instances are compared
     /// or printed *inside* a container, an optional or a tuple (DESIGN §3.11).
     pub protocols: Protocols,
+    /// `@link(...)` attributes collected from every `extern` block in module
+    /// order then source order (RFC-0007 §4.4 #3). Active only when
+    /// [`Program::native_only_uses`] is non-empty (§4.4 #6).
+    pub links: Vec<LinkInput>,
+    /// Native-only uses collected during name resolution, in module order then
+    /// source order (RFC-0007 §4.10 #1). Empty for portable programs.
+    pub native_only_uses: Vec<NativeOnlyUse>,
 }
 
 impl Program {
@@ -912,6 +922,8 @@ pub enum ExprKind {
         /// Positional arguments, in signature order (receiver first for a method).
         args: Vec<Expr>,
     },
+    /// A call to a C function declared in an `extern` block (RFC-0007 §4.2, §4.12).
+    ExternCall(ExternCall),
 }
 
 /// What a [`ExprKind::Propagate`] unwraps.

@@ -1,0 +1,11 @@
+# Sharing pub extern blocks between modules (RFC-0007 3.4).
+# milestone: M3
+# wasm: error only available on the native target
+# expect: 6 3 2 9
+
+import posix
+import posix.libc
+
+fn main() {
+    print(posix.byte_len("héllo"), libc.strlen("abc"), posix.libc.strlen("xy"), libc.abs(-9))
+}

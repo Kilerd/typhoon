@@ -84,6 +84,8 @@ pub enum TokenKind {
     Const,
     /// `pub` (RFC-0005)
     Pub,
+    /// `extern` (RFC-0007)
+    Extern,
     /// `if`
     If,
     /// `elif` (retired reserved keyword; rejected by the parser in favour of `else if`)
@@ -246,6 +248,7 @@ impl TokenKind {
             "mut" => TokenKind::Mut,
             "const" => TokenKind::Const,
             "pub" => TokenKind::Pub,
+            "extern" => TokenKind::Extern,
             "if" => TokenKind::If,
             "elif" => TokenKind::Elif,
             "else" => TokenKind::Else,
@@ -292,6 +295,7 @@ impl TokenKind {
             TokenKind::Mut => "mut",
             TokenKind::Const => "const",
             TokenKind::Pub => "pub",
+            TokenKind::Extern => "extern",
             TokenKind::If => "if",
             TokenKind::Elif => "elif",
             TokenKind::Else => "else",
@@ -374,6 +378,7 @@ impl TokenKind {
                 | TokenKind::Mut
                 | TokenKind::Const
                 | TokenKind::Pub
+                | TokenKind::Extern
                 | TokenKind::If
                 | TokenKind::Elif
                 | TokenKind::Else

@@ -14,6 +14,12 @@ use typhoon_sema::types::{StructId, Type, TypeId, TypeTable};
 /// The smallest `int`, whose negation and division by `-1` both wrap.
 const I64_MIN: &str = "-9223372036854775808";
 
+/// Extracts the `@symbol` name from an LLVM `declare ... @symbol(...)` line.
+fn decl_symbol(decl: &str) -> Option<&str> {
+    let after_at = decl.split_once('@')?.1;
+    Some(after_at.split_once('(')?.0)
+}
+
 /// Emits the whole program as one LLVM module.
 pub fn emit_module(program: &hir::Program) -> String {
     let mut emitter = Emitter::new(program);
@@ -90,6 +96,8 @@ struct Emitter<'p> {
     globals: String,
     /// The runtime and intrinsic declarations actually used.
     decls: BTreeSet<&'static str>,
+    /// Extern C function declarations actually called (RFC-0007 §4.6 #5, §4.12 #2).
+    extern_decls: BTreeSet<String>,
     /// String literal contents to the global holding them.
     strings: HashMap<String, String>,
     /// Panic messages to `(global, length)`.
@@ -128,6 +136,7 @@ impl<'p> Emitter<'p> {
             type_defs: String::new(),
             globals: String::new(),
             decls: BTreeSet::new(),
+            extern_decls: BTreeSet::new(),
             strings: HashMap::new(),
             panics: HashMap::new(),
             next_global: 0,
@@ -168,6 +177,23 @@ impl<'p> Emitter<'p> {
         if !self.decls.is_empty() {
             out.push_str("\n; -- runtime and intrinsics ---------------------------------------\n");
             for decl in &self.decls {
+                out.push_str(decl);
+                out.push('\n');
+            }
+        }
+        let runtime_symbols: HashSet<&str> = self
+            .decls
+            .iter()
+            .filter_map(|decl| decl_symbol(decl))
+            .collect();
+        let extern_decls: Vec<&String> = self
+            .extern_decls
+            .iter()
+            .filter(|decl| !decl_symbol(decl).is_some_and(|sym| runtime_symbols.contains(sym)))
+            .collect();
+        if !extern_decls.is_empty() {
+            out.push_str("\n; -- extern C declarations ----------------------------------------\n");
+            for decl in extern_decls {
                 out.push_str(decl);
                 out.push('\n');
             }
@@ -233,7 +259,8 @@ impl<'p> Emitter<'p> {
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_)
-            | Type::Opaque(_) => "ptr".to_string(),
+            | Type::Opaque(_)
+            | Type::CPtr => "ptr".to_string(),
             Type::Tuple(id) => {
                 let members: Vec<String> = self
                     .types
@@ -878,4 +905,5 @@ pub(crate) fn float_literal(value: f64) -> String {
 mod data;
 mod dict;
 mod exprs;
+mod ffi;
 mod result;

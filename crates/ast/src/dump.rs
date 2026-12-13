@@ -122,6 +122,7 @@ impl Dumper {
             Item::Impl(decl) => self.impl_decl(decl),
             Item::Const(decl) => self.const_decl(decl),
             Item::Trait(decl) => self.trait_decl(decl),
+            Item::Extern(decl) => self.extern_decl(decl),
         }
     }
 
@@ -219,6 +220,32 @@ impl Dumper {
         self.nested(|d| {
             d.ty("type", &decl.ty);
             d.expr("value", &decl.value);
+        });
+    }
+
+    fn extern_decl(&mut self, decl: &ExternDecl) {
+        let header = format!("{}ExternDecl `{}`", vis(decl.is_pub), decl.name.name);
+        self.line("", &header, decl.span);
+        self.nested(|d| {
+            for link in &decl.links {
+                d.line("link", &format!("{:?}", link.value), link.span);
+            }
+            for func in &decl.fns {
+                d.line("fn", &format!("`{}`", func.name.name), func.span);
+                d.nested(|d| {
+                    for (name, ty) in &func.params {
+                        d.line(
+                            "param",
+                            &format!("`{}`", name.name),
+                            name.span.merge(ty.span),
+                        );
+                        d.nested(|d| d.ty("type", ty));
+                    }
+                    if let Some(ret) = &func.ret {
+                        d.ty("ret", ret);
+                    }
+                });
+            }
         });
     }
 

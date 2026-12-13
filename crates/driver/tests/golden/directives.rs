@@ -2,7 +2,17 @@
 
 use libtest_mimic::Failed;
 
-use super::milestones;
+use super::milestones::{self, directive};
+
+/// A `# wasm:` directive line (RFC-0006 §4.12 #8, RFC-0007 §4.11 #1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum WasmDirective {
+    /// `# wasm: skip <reason>` — exempt a resource-limit case (`memory...` or `stack...`).
+    Skip(String),
+    /// `# wasm: error <substring>` — assert wasm compilation fails with a diagnostic
+    /// containing `<substring>`.
+    Error(String),
+}
 
 /// Everything a `.ty` file declares about itself.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -31,9 +41,8 @@ pub(super) struct Directives {
     pub(super) stdin_files: Vec<String>,
     /// Malformed verbatim directive lines (missing space after `:`).
     pub(super) bad_directives: Vec<String>,
-    /// Why this file cannot run on the wasm backend, one reason per
-    /// `# wasm: skip <reason>` line; more than one is a layout error.
-    pub(super) wasm_skips: Vec<String>,
+    /// Parsed `# wasm:` directives (`skip` or `error`); more than one is a layout error.
+    pub(super) wasm: Vec<WasmDirective>,
     /// A malformed `# wasm:` line, reported by the manifest meta-test.
     pub(super) wasm_bad: Option<String>,
 }
@@ -50,9 +59,24 @@ impl Directives {
         self.exit.unwrap_or(0)
     }
 
-    /// Whether the case opts out of the wasm pass.
+    /// Whether the case carries any `# wasm:` directive.
+    pub(super) fn has_wasm_directive(&self) -> bool {
+        !self.wasm.is_empty()
+    }
+
+    /// Whether the case opts out of the wasm pass via `# wasm: skip`.
     pub(super) fn wasm_skipped(&self) -> bool {
-        !self.wasm_skips.is_empty()
+        self.wasm
+            .iter()
+            .any(|d| matches!(d, WasmDirective::Skip(_)))
+    }
+
+    /// The expected wasm compile-time error substring from `# wasm: error`, if any.
+    pub(super) fn wasm_error(&self) -> Option<&str> {
+        self.wasm.iter().find_map(|d| match d {
+            WasmDirective::Error(substr) => Some(substr.as_str()),
+            WasmDirective::Skip(_) => None,
+        })
     }
 
     /// Whether the case carries any of the four I/O directives forbidden in `tests/fail`.
@@ -62,16 +86,6 @@ impl Directives {
             || !self.stdin_files.is_empty()
             || !self.stderr_exact.is_empty()
     }
-}
-
-/// Extracts the value of a whole-line `# <key>: <value>` directive (trimmed).
-fn directive<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let line = line.trim();
-    let rest = line.strip_prefix('#')?.trim_start();
-    let rest = rest.strip_prefix(key)?;
-    let rest = rest.strip_prefix(':')?;
-    // A single leading space is the separator, everything after it is payload.
-    Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
 /// Extracts a verbatim directive whose payload is never trimmed (RFC-0006 §4.12 #1).
@@ -99,18 +113,19 @@ pub(super) fn valid_wasm_skip_reason(reason: &str) -> bool {
     reason.starts_with("memory") || reason.starts_with("stack")
 }
 
-/// What is wrong with the `# wasm: skip` lines of a file, if anything: the
-/// reason must obey RFC-0006 §4.12 #8, and a file has one line at most, so a
-/// later line cannot stand in for an invalid earlier one.
-pub(super) fn wasm_skip_problem(reasons: &[String]) -> Option<String> {
-    match reasons {
+/// What is wrong with the `# wasm:` lines of a file, if anything: at most one
+/// `# wasm:` line is allowed, and `# wasm: skip <reason>` must obey
+/// RFC-0006 §4.12 #8 (RFC-0007 §4.11 #1).
+pub(super) fn wasm_directive_problem(entries: &[WasmDirective]) -> Option<String> {
+    match entries {
         [] => None,
-        [reason] if valid_wasm_skip_reason(reason) => None,
-        [reason] => Some(format!(
+        [WasmDirective::Skip(reason)] if valid_wasm_skip_reason(reason) => None,
+        [WasmDirective::Skip(reason)] => Some(format!(
             "`# wasm: skip {reason}` is reserved for resource limits; its reason must begin \
              with `memory` or `stack`"
         )),
-        _ => Some("`# wasm: skip` may appear only once".to_string()),
+        [WasmDirective::Error(_)] => None,
+        _ => Some("a case may carry at most one `# wasm:` line".to_string()),
     }
 }
 
@@ -157,12 +172,18 @@ pub(super) fn parse_directives(source: &str) -> Result<Directives, String> {
         } else if let Some(v) = directive(line, "stderr") {
             directives.stderr.push(v.to_string());
         } else if let Some(v) = directive(line, "wasm") {
-            // The only form is `skip <reason>`, with a space after `skip`;
-            // anything else is a typo that would silently stop enforcing the
-            // wasm pass.
+            // The two forms are `skip <reason>` and `error <substring>`, with
+            // whitespace after the keyword; anything else is reported as malformed.
             match v.trim().split_once(char::is_whitespace) {
                 Some(("skip", reason)) if !reason.trim().is_empty() => {
-                    directives.wasm_skips.push(reason.trim().to_string());
+                    directives
+                        .wasm
+                        .push(WasmDirective::Skip(reason.trim().to_string()));
+                }
+                Some(("error", substr)) if !substr.trim().is_empty() => {
+                    directives
+                        .wasm
+                        .push(WasmDirective::Error(substr.trim().to_string()));
                 }
                 _ => directives.wasm_bad = Some(v.trim().to_string()),
             }
@@ -262,8 +283,12 @@ fn main() {
     if parse_directives("fn main() {}\n").map_err(Failed::from)? != Directives::default() {
         problems.push("a file without directives must parse as the default".into());
     }
-    if parsed.wasm_skips != ["memory limit in v1 without GC"] {
-        problems.push(format!("wasm skip parsed as {:?}", parsed.wasm_skips));
+    if parsed.wasm
+        != [WasmDirective::Skip(
+            "memory limit in v1 without GC".to_string(),
+        )]
+    {
+        problems.push(format!("wasm directive parsed as {:?}", parsed.wasm));
     }
     if parsed.wasm_bad.is_some() {
         problems.push(format!(
@@ -278,8 +303,8 @@ fn main() {
     }
 }
 
-/// A meta-test for `# wasm: skip <reason>`: only that form, with a reason
-/// that names a resource limit, once per file (RFC-0006 §4.12 #8).
+/// A meta-test for `# wasm: skip <reason>` and `# wasm: error <substring>`:
+/// only those two forms, at most once per file (RFC-0006 §4.12 #8, RFC-0007 §4.11 #1).
 pub(super) fn wasm_skip_check() -> Result<(), Failed> {
     let mut problems = Vec::new();
     if !valid_wasm_skip_reason("memory limit")
@@ -288,30 +313,47 @@ pub(super) fn wasm_skip_check() -> Result<(), Failed> {
     {
         problems.push("valid_wasm_skip_reason rejected/accepted wrong reason".into());
     }
-    // A `# wasm:` line that is not `skip <reason>` must be reported, not
-    // silently ignored: a typo would quietly stop enforcing the wasm pass.
+    // A `# wasm:` line that is neither `skip <reason>` nor `error <substring>`
+    // must be reported, not silently ignored.
     for bad in [
         "# wasm: skip\n",
+        "# wasm: error\n",
         "# wasm: yes\n",
         "# wasm:\n",
         "# wasm: skipmemory\n",
+        "# wasm: errorfoo\n",
     ] {
         let parsed = parse_directives(bad).map_err(Failed::from)?;
-        if parsed.wasm_bad.is_none() || parsed.wasm_skipped() {
+        if parsed.wasm_bad.is_none() || parsed.has_wasm_directive() {
             problems.push(format!("`{}` should be reported as malformed", bad.trim()));
         }
     }
-    // Every reason is checked: a valid second line must not cover an invalid
-    // first one, so a second line is itself a problem.
-    let twice = "# wasm: skip needs a collector\n# wasm: skip memory limit\n";
-    let parsed = parse_directives(twice).map_err(Failed::from)?;
-    if wasm_skip_problem(&parsed.wasm_skips).is_none() {
-        problems.push("two `# wasm: skip` lines must be reported".into());
-    }
-    if wasm_skip_problem(&["needs a collector".to_string()]).is_none()
-        || wasm_skip_problem(&["stack depth".to_string()]).is_some()
+    let err_ok = parse_directives("# wasm: error only available on the native target\n")
+        .map_err(Failed::from)?;
+    if err_ok.wasm_error() != Some("only available on the native target")
+        || err_ok.wasm_skipped()
+        || err_ok.wasm_bad.is_some()
     {
-        problems.push("wasm_skip_problem judged a single reason wrongly".into());
+        problems.push(format!("`# wasm: error` parsed wrongly: {:?}", err_ok.wasm));
+    }
+    // At most one `# wasm:` line per file.
+    for twice in [
+        "# wasm: skip needs a collector\n# wasm: skip memory limit\n",
+        "# wasm: skip memory limit\n# wasm: error native target\n",
+        "# wasm: error a\n# wasm: error b\n",
+    ] {
+        let parsed = parse_directives(twice).map_err(Failed::from)?;
+        if wasm_directive_problem(&parsed.wasm).is_none() {
+            problems.push(format!(
+                "multiple `# wasm:` lines must be reported: {twice:?}"
+            ));
+        }
+    }
+    if wasm_directive_problem(&[WasmDirective::Skip("needs a collector".to_string())]).is_none()
+        || wasm_directive_problem(&[WasmDirective::Skip("stack depth".to_string())]).is_some()
+        || wasm_directive_problem(&[WasmDirective::Error("native target".to_string())]).is_some()
+    {
+        problems.push("wasm_directive_problem judged a single entry wrongly".into());
     }
     if problems.is_empty() {
         Ok(())
