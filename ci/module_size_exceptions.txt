@@ -1,0 +1,10 @@
+# Rust files over a hard module size limit, checked by
+# .github/scripts/check_module_size.py (the rules are at the top of it).
+#
+# Lines may only go down: a listed file may not grow, a file that shrinks lowers
+# its line in the same PR, and a file back within the limits loses its line.
+# New lines are not accepted; split the file instead.
+#
+# <path> <prod_loc> <total_loc>
+crates/sema/src/exprs.rs 2365 2365
+crates/sema/src/generics.rs 1882 1884

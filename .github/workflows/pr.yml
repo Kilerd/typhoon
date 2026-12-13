@@ -61,3 +61,27 @@ jobs:
       # examples/ (DESIGN 7.1).
       - name: Test
         run: cargo test --workspace
+
+  # Ratcheted size limits for every .rs file: files over a hard limit are
+  # listed in ci/module_size_exceptions.txt and may only shrink (rules in
+  # .github/scripts/check_module_size.py).
+  module-size:
+    name: module-size
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The exceptions list on the base branch is what this PR may not add to
+      # or raise.
+      - name: Fetch the base branch
+        run: git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+
+      - name: Check module sizes
+        run: >-
+          python3 .github/scripts/check_module_size.py
+          --base-ref "origin/${{ github.base_ref }}"
+          --pr "${{ github.event.pull_request.number }}"
