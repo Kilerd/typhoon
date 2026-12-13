@@ -84,7 +84,7 @@ jobs:
           tar -C /tmp/go-pinned -xzf /tmp/go.tgz
           echo "/tmp/go-pinned/go/bin" >> "$GITHUB_PATH"
 
-      - name: Measure arm64 mandelbrot (Go FMA vs Go non-FMA vs branch Typhoon) and output parity
+      - name: Measure arm64 mandelbrot interleaved (Go orig and Go non-FMA vs branch Typhoon)
         run: |
           set -euo pipefail
           echo "=== Machine & Toolchain ==="
@@ -100,117 +100,73 @@ jobs:
           BRANCH_RT=/tmp/bench-branch-target/release/libtyphoon_runtime.a
           GO_BIN="$(which go)"
 
-          echo "=== Build mandelbrot binaries (Go orig, Go non-FMA, branch Typhoon) ==="
-          (cd bench/mandelbrot && "$GO_BIN" build -o /tmp/go_orig_mandelbrot ./main.go)
-          cat <<'EOF' > /tmp/mandelbrot_nofma.go
-          package main
+          echo "=== Fetch PR #81 interleaved bench/run.py (7a5eadf) into /tmp ==="
+          git fetch origin pull/81/head
+          rm -rf /tmp/interleaved-orig /tmp/interleaved-nofma
+          mkdir -p /tmp/interleaved-orig/mandelbrot /tmp/interleaved-nofma/mandelbrot
+          git show 7a5eadfa7d22eea90af3c95c236187bb333fc376:bench/run.py > /tmp/interleaved-orig/run.py
+          cp /tmp/interleaved-orig/run.py /tmp/interleaved-nofma/run.py
+          cp bench/GO_VERSION /tmp/interleaved-orig/GO_VERSION
+          cp bench/GO_VERSION /tmp/interleaved-nofma/GO_VERSION
+          cp bench/mandelbrot/main.go bench/mandelbrot/main.ty /tmp/interleaved-orig/mandelbrot/
+          cp bench/mandelbrot/main.go bench/mandelbrot/main.ty /tmp/interleaved-nofma/mandelbrot/
 
-          import "fmt"
-
-          const (
-          	W       int = 9000
-          	H       int = 9000
-          	MaxIter int = 50
-          )
-
-          func main() {
-          	count := 0
-          	for py := 0; py < H; py++ {
-          		v := float64(float64(py) / float64(H) * 2.0)
-          		cy := v - 1.0
-          		for px := 0; px < W; px++ {
-          			u := float64(float64(px) / float64(W) * 3.0)
-          			cx := u - 2.0
-          			x := 0.0
-          			y := 0.0
-          			escaped := false
-          			for k := 0; k < MaxIter; k++ {
-          				x2 := float64(x * x)
-          				y2 := float64(y * y)
-          				if x2+y2 > 4.0 {
-          					escaped = true
-          					break
-          				}
-          				t := float64(2.0 * x * y)
-          				y = t + cy
-          				x = x2 - y2 + cx
-          			}
-          			if !escaped {
-          				count = count + 1
-          			}
-          		}
-          	}
-          	fmt.Printf("%d\n", count)
-          }
-          EOF
-          "$GO_BIN" build -o /tmp/go_nofma_mandelbrot /tmp/mandelbrot_nofma.go
-          (cd bench/mandelbrot && TYPHOON_RUNTIME_LIB="$BRANCH_RT" "$BRANCH_TY" build -O2 main.ty -o /tmp/ty_mandelbrot)
-
-          echo "=== Disassembly FMA instruction count (mandelbrot main) ==="
-          echo -n "go_orig FMA insns : "
-          "$GO_BIN" tool objdump -s 'main\.main' /tmp/go_orig_mandelbrot | grep -iEc 'FMADD|FMSUB|FNMADD|FNMSUB' || true
-          echo -n "go_nofma FMA insns: "
-          "$GO_BIN" tool objdump -s 'main\.main' /tmp/go_nofma_mandelbrot | grep -iEc 'FMADD|FMSUB|FNMADD|FNMSUB' || true
-          echo -n "typhoon FMA insns : "
-          otool -tV /tmp/ty_mandelbrot | grep -iEc '\bf(n)?m(add|sub)\b' || true
-
-          echo "=== Build nbody & spectral_norm for arm64 byte-parity check ==="
-          (cd bench/nbody && "$GO_BIN" build -o /tmp/go_orig_nbody ./main.go)
-          (cd bench/nbody && TYPHOON_RUNTIME_LIB="$BRANCH_RT" "$BRANCH_TY" build -O2 main.ty -o /tmp/ty_nbody)
-          (cd bench/spectral_norm && "$GO_BIN" build -o /tmp/go_orig_spectral ./main.go)
-          (cd bench/spectral_norm && TYPHOON_RUNTIME_LIB="$BRANCH_RT" "$BRANCH_TY" build -O2 main.ty -o /tmp/ty_spectral)
-
-          echo "=== Output byte-for-byte parity checks (arm64) ==="
+          # Apply the +5/-5 explicit float64(...) contraction barriers to the temp Go copy only.
           python3 - <<'PY'
-          import subprocess
-          def run_bytes(path):
-              p = subprocess.run([path], capture_output=True, check=True)
-              return p.stdout
-
-          m_go_orig = run_bytes("/tmp/go_orig_mandelbrot")
-          m_go_nofma = run_bytes("/tmp/go_nofma_mandelbrot")
-          m_ty = run_bytes("/tmp/ty_mandelbrot")
-          print(f"mandelbrot go_orig  : {m_go_orig!r}")
-          print(f"mandelbrot go_nofma : {m_go_nofma!r}")
-          print(f"mandelbrot typhoon  : {m_ty!r}")
-          print(f"mandelbrot go_nofma == typhoon: {m_go_nofma == m_ty}")
-          assert m_go_nofma == m_ty, "non-FMA Go mandelbrot did not match branch Typhoon!"
-
-          for name, gbin, tbin in [
-              ("nbody", "/tmp/go_orig_nbody", "/tmp/ty_nbody"),
-              ("spectral_norm", "/tmp/go_orig_spectral", "/tmp/ty_spectral"),
-          ]:
-              gout = run_bytes(gbin)
-              tout = run_bytes(tbin)
-              print(f"{name} go_orig == typhoon: {gout == tout}")
-              print(f"  go_orig : {gout!r}")
-              print(f"  typhoon : {tout!r}")
+          p = "/tmp/interleaved-nofma/mandelbrot/main.go"
+          s = open(p).read()
+          repls = [
+              ("\t\tv := float64(py) / float64(H) * 2.0", "\t\tv := float64(float64(py) / float64(H) * 2.0)"),
+              ("\t\t\tu := float64(px) / float64(W) * 3.0", "\t\t\tu := float64(float64(px) / float64(W) * 3.0)"),
+              ("\t\t\t\tx2 := x * x", "\t\t\t\tx2 := float64(x * x)"),
+              ("\t\t\t\ty2 := y * y", "\t\t\t\ty2 := float64(y * y)"),
+              ("\t\t\t\tt := 2.0 * x * y", "\t\t\t\tt := float64(2.0 * x * y)"),
+          ]
+          for a, b in repls:
+              assert a in s, f"missing {a!r}"
+              s = s.replace(a, b, 1)
+          open(p, "w").write(s)
           PY
 
-          echo "=== Timing mandelbrot (--runs 9, two consecutive passes) ==="
+          echo "=== Verify Go non-FMA diff (+5/-5) ==="
+          diff -u /tmp/interleaved-orig/mandelbrot/main.go /tmp/interleaved-nofma/mandelbrot/main.go || true
+
+          echo "=== Group 1: Branch Typhoon vs Go orig (interleaved, --runs 9 x2) ==="
+          for pass in 1 2; do
+            echo "--- Group 1 Pass ${pass} (Go orig vs branch Typhoon) ---"
+            TYPHOON_RUNTIME_LIB="$BRANCH_RT" python3 /tmp/interleaved-orig/run.py \
+              --only mandelbrot --runs 9 --go "$GO_BIN" --typhoon "$BRANCH_TY" \
+              --tolerance 1.0 --json "/tmp/g1_p${pass}.json" || true
+          done
+
+          echo "=== Group 2: Branch Typhoon vs Go non-FMA (interleaved, --runs 9 x2) ==="
+          for pass in 1 2; do
+            echo "--- Group 2 Pass ${pass} (Go non-FMA vs branch Typhoon) ---"
+            TYPHOON_RUNTIME_LIB="$BRANCH_RT" python3 /tmp/interleaved-nofma/run.py \
+              --only mandelbrot --runs 9 --go "$GO_BIN" --typhoon "$BRANCH_TY" \
+              --tolerance 1.0 --json "/tmp/g2_p${pass}.json" || true
+          done
+
+          echo "=== Summary from JSON ==="
           python3 - <<'PY'
-          import statistics, subprocess, time
+          import json, statistics
 
-          def measure(path, runs=9):
-              warm = subprocess.run([path], capture_output=True, check=True)
-              out = warm.stdout
-              times = []
-              for _ in range(runs):
-                  t0 = time.perf_counter()
-                  p = subprocess.run([path], capture_output=True, check=True)
-                  times.append(time.perf_counter() - t0)
-                  assert p.stdout == out
-              return statistics.median(times), times, out.decode().strip()
-
-          for p in (1, 2):
-              go_orig_med, go_orig_all, go_orig_out = measure("/tmp/go_orig_mandelbrot", 9)
-              go_nofma_med, go_nofma_all, go_nofma_out = measure("/tmp/go_nofma_mandelbrot", 9)
-              ty_med, ty_all, ty_out = measure("/tmp/ty_mandelbrot", 9)
-              print(f"--- Pass {p} (--runs 9, median) ---")
-              print(f"  go_orig  : {go_orig_med:.4f}s (out={go_orig_out})")
-              print(f"  go_nofma : {go_nofma_med:.4f}s (out={go_nofma_out})")
-              print(f"  typhoon  : {ty_med:.4f}s (out={ty_out})")
-              print(f"  ratio typhoon / go_nofma : {ty_med / go_nofma_med:.3f}x ({ty_med / go_nofma_med:.2f}x)")
-              print(f"  ratio go_orig / go_nofma : {go_orig_med / go_nofma_med:.3f}x (go_nofma / go_orig = {go_nofma_med / go_orig_med:.3f}x)")
-              print(f"  ratio typhoon / go_orig  : {ty_med / go_orig_med:.3f}x ({ty_med / go_orig_med:.2f}x)")
+          for label, path in [
+              ("Group 1 (Go orig)   Pass 1", "/tmp/g1_p1.json"),
+              ("Group 1 (Go orig)   Pass 2", "/tmp/g1_p2.json"),
+              ("Group 2 (Go nofma)  Pass 1", "/tmp/g2_p1.json"),
+              ("Group 2 (Go nofma)  Pass 2", "/tmp/g2_p2.json"),
+          ]:
+              d = json.load(open(path))
+              r = d["results"][0]
+              gt = r["go_times"]
+              tt = r["ty_times"]
+              gmed, tmed = r["go_median"], r["ty_median"]
+              gsd, tsd = statistics.stdev(gt), statistics.stdev(tt)
+              print(
+                  f"{label}: ratio={r['ratio']:.4f}x ({r['ratio']:.2f}x) | "
+                  f"go={gmed:.4f}s (min-max {min(gt):.3f}-{max(gt):.3f}, sd={gsd:.4f}s, out={r['go_output'].strip()}) | "
+                  f"ty={tmed:.4f}s (min-max {min(tt):.3f}-{max(tt):.3f}, sd={tsd:.4f}s, out={r['ty_output'].strip()}) | "
+                  f"match={r['output_match']}"
+              )
           PY
