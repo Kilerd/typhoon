@@ -20,7 +20,8 @@ The ratchet is strict:
      without its line being lowered to match; it fails once it is back within
      the hard limits (delete its line), and when it no longer exists.
   3. With --base-ref, the list itself fails when a line is added or raised
-     compared with the list on that ref (skipped when the ref has no list).
+     compared with the list on that ref (a ref without the list counts as an
+     empty list).
   4. A line ending in `# headroom: #<PR> [#<PR> ...]` is a one-off allowance
      for PRs that were open when the ratchet came in: the file may be below
      its line (a warning). Only the PRs it names (--pr) may grow the file up
@@ -29,10 +30,12 @@ The ratchet is strict:
      Against the base, a new headroom line or a new PR number in one fails.
   5. A path listed twice fails.
 
-A top-level `#[cfg(test)]` item runs from the attribute to its `;` or to the
-`}` that closes its body. Comments and string and char literals are skipped,
-so braces inside them do not count. `#[cfg(test)]` inside an `impl`, a
-function or a struct counts as prod.
+A top-level item under `#[cfg(test)]`, or under `#[cfg(all(...))]` with `test`
+among its arguments (`#[cfg(all(test, unix))]`), is test code: it runs from the
+attribute to its `;` or to the `}` that closes its body, and the same predicate
+in `#![cfg(...)]` makes the whole file test code. Comments and string and char
+literals are skipped, so braces inside them do not count. Such an attribute
+inside an `impl`, a function or a struct counts as prod.
 """
 
 from __future__ import annotations
@@ -61,8 +64,11 @@ BLOCK_COMMENT_RE = re.compile(r"/\*|\*/")
 STRING_TAIL_RE = re.compile(r'(?:\\.|[^"\\])*"', re.S)
 CHAR_RE = re.compile(r"'(?:[^'\\\n]|\\(?:u\{[0-9a-fA-F_]{1,6}\}|x[0-9a-fA-F]{2}|.))'")
 NOT_NEWLINE_RE = re.compile(r"[^\n]")
-# On blanked code: a bracket, or `#[cfg(test)]` / `#![cfg(test)]`.
-SCAN_RE = re.compile(r"[()\[\]{}]|#\s*(!?)\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+# On blanked code: a bracket, or the start of `#[cfg(...)]` / `#![cfg(...)]`.
+SCAN_RE = re.compile(r"[()\[\]{}]|#\s*(!?)\s*\[\s*cfg\s*\(")
+PAREN_RE = re.compile(r"[()]")
+ATTR_CLOSE_RE = re.compile(r"\s*\]")
+CFG_ALL_RE = re.compile(r"\s*all\s*\((.*)\)\s*", re.S)
 ITEM_RE = re.compile(r"[()\[\]{};]")
 TRAILING_SEMI_RE = re.compile(r"\s*;")
 # The comment of an exceptions line, after its `#`.
@@ -152,6 +158,46 @@ def item_end(code: str, pos: int) -> int:
     return len(code) - 1
 
 
+def cfg_requires_test(pred: str) -> bool:
+    """Whether the cfg predicate `pred` holds only under test: `test`, or an
+    `all(...)` with such a predicate among its arguments."""
+    if pred.strip() == "test":
+        return True
+    m = CFG_ALL_RE.fullmatch(pred)
+    if m is None:
+        return False
+    args = m.group(1)
+    depth = 0
+    start = 0
+    for i, c in enumerate(args):
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "," and depth == 0:
+            if cfg_requires_test(args[start:i]):
+                return True
+            start = i + 1
+    return cfg_requires_test(args[start:])
+
+
+def test_cfg_end(code: str, pos: int) -> int | None:
+    """For the `cfg(` that ends at `pos`, the offset right after the `]` that
+    closes its attribute when its predicate holds only under test, else None."""
+    depth = 0
+    for m in PAREN_RE.finditer(code, pos):
+        if m.group() == "(":
+            depth += 1
+        elif depth > 0:
+            depth -= 1
+        else:
+            close = ATTR_CLOSE_RE.match(code, m.end())
+            if close is None or not cfg_requires_test(code[pos : m.start()]):
+                return None
+            return close.end()
+    return None
+
+
 def is_test_file(rel: str) -> bool:
     parts = rel.split("/")
     name = parts[-1]
@@ -175,11 +221,12 @@ def count_prod_and_total_loc(src: str, rel: str) -> tuple[int, int]:
         tok = m.group()
         pos = m.end()
         if tok[0] == "#":
-            if depth > 0:
+            if depth > 0 or (attr_end := test_cfg_end(code, m.end())) is None:
+                pos = m.start() + 1  # not test code: count its brackets as usual
                 continue
-            if m.group(1):  # `#![cfg(test)]`: the whole file is test code
+            if m.group(1):  # `#![cfg(test)]` or the like: the whole file is test code
                 return 0, total
-            end = item_end(code, m.end())
+            end = item_end(code, attr_end)
             first = bisect.bisect_right(line_starts, m.start()) - 1
             last = bisect.bisect_right(line_starts, end) - 1
             test_lines.update(range(first, last + 1))
@@ -391,11 +438,10 @@ def main(argv: list[str] | None = None) -> int:
     errors += size_errors
 
     if args.base_ref:
-        base_text = git_show(root, args.base_ref, exc)
-        if base_text is None:
-            print(f"No {exc} on {args.base_ref}: the base comparison is skipped.")
-        else:
-            errors += check_against_base(entries, parse_exceptions(base_text, exc)[0], exc, args.base_ref)
+        # A ref without the list counts as an empty list, so deleting the list
+        # does not lift the ratchet.
+        base_text = git_show(root, args.base_ref, exc) or ""
+        errors += check_against_base(entries, parse_exceptions(base_text, exc)[0], exc, args.base_ref)
 
     headroom = [f"{rel} ({prs(e)})" for rel, e in sorted(entries.items()) if e.headroom]
     if headroom:

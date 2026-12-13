@@ -71,6 +71,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+    env:
+      BASE_REF: ${{ github.base_ref }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
 
     steps:
       - uses: actions/checkout@v4
@@ -78,10 +81,22 @@ jobs:
       # The exceptions list on the base branch is what this PR may not add to
       # or raise.
       - name: Fetch the base branch
-        run: git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+        run: git fetch --no-tags --depth=1 origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
 
       - name: Check module sizes
-        run: >-
-          python3 .github/scripts/check_module_size.py
-          --base-ref "origin/${{ github.base_ref }}"
-          --pr "${{ github.event.pull_request.number }}"
+        run: python3 .github/scripts/check_module_size.py --base-ref "origin/${BASE_REF}" --pr "${PR_NUMBER}"
+
+  # Merge conflict markers left in any tracked text file (rules in
+  # .github/scripts/check_conflict_markers.py).
+  conflict-markers:
+    name: conflict-markers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for conflict markers
+        run: python3 .github/scripts/check_conflict_markers.py
