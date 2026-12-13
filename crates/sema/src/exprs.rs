@@ -2368,7 +2368,6 @@ fn lhs_ty_is_float(kind: &hir::ExprKind) -> bool {
     matches!(kind, hir::ExprKind::FloatMinMax { .. })
 }
 
-/// Whether `name` is one of the builtin functions of DESIGN §4.6.
 /// `len(t)` of a tuple: its arity, which is part of its type, so the call
 /// folds to a constant. The argument still runs, once, unless it and every
 /// member of a tuple literal are effect-free, so a call or a `?` inside it
@@ -2398,6 +2397,7 @@ fn tuple_len(value: hir::Expr, arity: usize, span: Span) -> hir::Expr {
     }
 }
 
+/// Whether `name` is one of the builtin functions of DESIGN §4.6.
 pub(crate) fn is_builtin(name: &str) -> bool {
     matches!(
         name,

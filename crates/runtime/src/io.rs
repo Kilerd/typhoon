@@ -819,9 +819,11 @@ fn read_host_stdin(dst: &mut [u8]) -> Result<usize, IoErrKind> {
 /// `out` must point at a writable pointer slot.
 unsafe fn succeed(out: *mut *mut u8, value: *mut u8) -> *mut TyIoError {
     // SAFETY: the caller hands on the `out` of a `ty_io_*` / `ty_fs_*` call,
-    // which generated code points at its one pointer-sized scratch slot, an
-    // `alloca` in the calling function's frame (RFC-0006 §4.8 #2): writable,
-    // and live until that call returns. `write_unaligned` needs no alignment.
+    // which generated code points at a writable pointer-sized slot (RFC-0006
+    // §4.8 #2): natively an 8-byte `alloca` in the calling function's frame,
+    // live until that call returns; on wasm the 8-byte scratch cell `_start`
+    // allocates once, which is never freed. `write_unaligned` needs no
+    // alignment.
     unsafe { out.write_unaligned(value) };
     std::ptr::null_mut()
 }
