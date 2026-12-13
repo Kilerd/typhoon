@@ -12,26 +12,24 @@
 
 ## 1. Summary
 
-This RFC adds native-only, non-blocking TCP sockets and a level-triggered `poll(2)` event loop in virtual module `std.net`, plus `IoError.would_block()`:
+This RFC adds native-only, non-blocking TCP sockets and a `poll(2)` event loop in virtual module `std.net`, plus `IoError.would_block()`:
 
 1. **Low-level TCP & pull `Poller`**: Four opaque types (`TcpListener`, `TcpStream`, `Poller`, `PollEvent`) created via `net.listen`, `net.connect` (literal `ip:port`, no DNS), and `net.poller`. HTTP framing, `Handler`, and `serve<H>` belong to a later RFC (§6.1).
-2. **Explicit `close()` & `shutdown_write()`, no finalizers**: Non-blocking, close-on-exec sockets (§4.7); idempotent `close()` auto-detaches from every `Poller`; `shutdown_write()` sends FIN for clean error draining; no GC finalizers.
+2. **Explicit `close()` & `shutdown_write()`, no finalizers**: Non-blocking, close-on-exec sockets (§4.5 #1, §4.7); idempotent `close()` auto-detaches from every `Poller`; `shutdown_write()` sends FIN for clean peer draining (§4.4 #4, §4.10); no GC finalizers.
 3. **Zero-copy `bytes` I/O (`RFC-0009`)**: `read_into(buf, max)` fills `buf` directly (`max <= 0` panics so `Ok(0)` uniquely means EOF); `write`/`write_from(data, start)` accept `bytes | str` in place for single non-blocking writes.
-4. **Scoped errors & signal-safe polling**: `IoError` appends kinds `7..=13` for `std.net` only (`std.fs`/`std.io` unchanged) and adds inline `e.would_block() -> bool`; `e.kind()` waits for `RFC-0008` enums (§6.3). `Poller.wait` is level-triggered (`poll(2)`), folds `POLLHUP | POLLERR`, and polls/drains `RFC-0010`'s `std.signal` self-pipe.
+4. **Scoped errors & signal-safe polling**: `IoError` appends kinds `7..=13` for `std.net` only (`std.fs`/`std.io` unchanged) and adds inline `e.would_block() -> bool`; `e.kind()` waits for `RFC-0008` enums (§6.3). `Poller.wait` uses `poll(2)` (§4.6 #3), folds `POLLHUP | POLLERR`, and polls/drains `RFC-0010`'s `std.signal` self-pipe.
 5. **Native-only, zero-diff, single binary**: All `std.net` items are `Targets::NativeOnly` (compile-time error on wasm/playground). Unaffected programs emit byte-identical LLVM IR and user wasm; `typhoon_rt.wasm` adds +0 B with unchanged exports and function bodies; zero new runtime crates or dynamic libs.
 
 ## 2. Motivation
 
-`RFC-0006`, `RFC-0009`, and `RFC-0010` supply byte buffers, stderr logging, env vars, clocks, files, and shutdown signals. Milestones `H2`/`H3` (`docs/DESIGN.md` §8) still need non-blocking TCP and an event loop to serve concurrent HTTP traffic on one thread with idle timeouts, clean 400/431 delivery, and graceful `SIGTERM` exit.
-
-Language-level concurrency waits for `M6` after `M5` GC/escape analysis (`docs/DESIGN.md` §2.3, §9 #3). A library-level `poll(2)` loop serves web workloads now—scaling across cores via multiple processes on distinct ports behind a TLS-terminating reverse proxy, or multiple container replicas—without closures, trait objects, or scheduler changes.
+`RFC-0006`, `RFC-0009`, and `RFC-0010` supply byte buffers, stderr logging, env vars, clocks, files, and shutdown signals. Milestones `H2`/`H3` (`docs/DESIGN.md` §8) still need non-blocking TCP and an event loop to serve concurrent HTTP traffic on one thread with idle timeouts, clean error delivery, and graceful `SIGTERM` exit. Language-level concurrency waits for `M6` (`docs/DESIGN.md` §2.3, §9 #3); a library-level `poll(2)` loop serves web workloads now—scaling via multiple processes on distinct ports behind a TLS-terminating reverse proxy, or multiple container replicas—without closures, trait objects, or scheduler changes.
 
 | Goal | Design consequence |
 |---|---|
 | Python-like readability | Familiar names (`listen`, `accept`, `connect`, `read_into`, `write`, `shutdown_write`, `close`, `poller`, `wait`). |
-| Rust-like strong typing | Opaque handle types instead of raw `int` fds; OS errors return `Result<T, IoError>`; caller bugs panic. |
+| Rust-like strong typing | Opaque handles instead of raw `int` fds; OS errors return `Result<T, IoError>`; caller bugs panic. |
 | `struct`, not `class` | No closures/trait objects; connection state lives in `struct`s in `dict<int, Conn>`. |
-| Single binary & speed | Virtual `std` table + thin `libc` FFI; zero new crates/dynamic libs; zero-copy `bytes` I/O, inline `would_block()`, `TCP_NODELAY`. |
+| Single binary & speed | Virtual `std` + thin `libc` FFI; zero new crates/dynamic libs; zero-copy `bytes` I/O, inline `would_block()`, `TCP_NODELAY`. |
 | Native/wasm parity | `Targets::NativeOnly` compile-time error on wasm/playground; `typhoon_rt.wasm` exports/bodies unchanged. |
 
 ## 3. Guide-level explanation
@@ -154,7 +152,7 @@ eof reached: True
 
 ### 3.2 Non-blocking echo server with 30 s idle timeouts
 
-Tracks per-connection activity with `time.monotonic_ns()`. Transient peer aborts on `accept` are absorbed inside the runtime (§4.5 #3); resource-exhaustion errors (`EMFILE`) are logged and broken out of rather than exiting the server:
+Tracks per-connection activity with `time.monotonic_ns()`. Transient peer aborts on `accept` are absorbed inside the runtime (§4.5 #3); this minimal example exits on listener-level resource errors such as `EMFILE` (production servers unregister and back off instead, as §3.3 demonstrates):
 
 ```typhoon
 import std.io
@@ -191,8 +189,10 @@ fn main() -> Result<None, io.IoError> {
                 while True {
                     let s = ln.accept()
                     if s is Err {
-                        if not s.would_block() { eprint("accept error:", s.message()) }
-                        break
+                        if s.would_block() { break }
+                        # Production servers back off instead of exiting; see §3.3 and §4.5 #3.
+                        eprint("accept error:", s.message())
+                        return Err(s)
                     }
                     p.register(s, seq, True, False)?
                     conns[seq] = IdleConn(stream=s, last_ns=now)
@@ -224,11 +224,11 @@ fn main() -> Result<None, io.IoError> {
 }
 ```
 
-Silent peers never block active ones and close at 30 s. For sustained `EMFILE`, servers should `unregister(0)` and re-register after backoff (§4.5 #3); for large responses, buffer partial writes with `writable=True` (§3.3).
+Silent peers never block active ones and close at 30 s. For large responses, buffer partial writes with `writable=True` (§3.3).
 
-### 3.3 Graceful shutdown and partial-write draining
+### 3.3 Graceful shutdown, partial-write draining, and `EMFILE` backoff
 
-Pairs `std.signal` (`RFC-0010`) with `Poller` to wake `p.wait(-1)` on `SIGTERM`/`SIGINT`, close the listener and idle connections, and drain queued responses within a 1.5 s grace window:
+Pairs `std.signal` (`RFC-0010`) with `Poller` to wake `p.wait(-1)` on `SIGTERM`/`SIGINT`, drain queued responses within a 1.5 s grace window, and recover from `EMFILE` without spinning by unregistering the listener for a 100 ms backoff while active connections continue to run and free descriptors:
 
 ```typhoon
 import std.io
@@ -237,6 +237,7 @@ import std.signal
 import std.time
 
 const GRACE_NS: int = 1_500_000_000
+const ACCEPT_BACKOFF_NS: int = 100_000_000
 
 struct LiveConn {
     stream: net.TcpStream
@@ -254,11 +255,17 @@ fn main() -> Result<None, io.IoError> {
     let mut seq = 1
     let mut closing = False
     let mut deadline = 0
+    let mut accept_paused = False
+    let mut accept_resume_ns = 0
 
     while not (closing and len(conns) == 0) {
         if closing and time.monotonic_ns() >= deadline { break }
         let mut wait_ms = -1
-        if closing { wait_ms = max(0, (deadline - time.monotonic_ns() + 999_999) // 1_000_000) }
+        if closing {
+            wait_ms = max(0, (deadline - time.monotonic_ns() + 999_999) // 1_000_000)
+        } else if accept_paused {
+            wait_ms = max(0, (accept_resume_ns - time.monotonic_ns() + 999_999) // 1_000_000)
+        }
 
         for ev in p.wait(wait_ms)? {
             let t = ev.token()
@@ -266,7 +273,12 @@ fn main() -> Result<None, io.IoError> {
                 while True {
                     let s = ln.accept()
                     if s is Err {
-                        if not s.would_block() { eprint("accept error:", s.message()) }
+                        if not s.would_block() {
+                            eprint("accept paused:", s.message())
+                            p.unregister(0)
+                            accept_paused = True
+                            accept_resume_ns = time.monotonic_ns() + ACCEPT_BACKOFF_NS
+                        }
                         break
                     }
                     p.register(s, seq, True, False)?
@@ -307,6 +319,10 @@ fn main() -> Result<None, io.IoError> {
                 if len(conns[t].out) == 0 { conns.pop(t).stream.close() }
             }
         }
+        if accept_paused and not closing and time.monotonic_ns() >= accept_resume_ns {
+            p.register_listener(ln, 0)?
+            accept_paused = False
+        }
     }
     for t in conns.keys() { conns.pop(t).stream.close() }
     p.close()
@@ -314,7 +330,7 @@ fn main() -> Result<None, io.IoError> {
 }
 ```
 
-Because `p.wait` drains `std.signal`'s self-pipe on wake, subsequent `p.wait(wait_ms)` calls during the grace window sleep rather than spinning. This minimal example drains connections with an already-queued response (`len(conn.out) > 0`) and immediately closes idle or half-read connections without draining any remaining kernel accept queue before `ln.close()`; the exact HTTP definition of an in-flight request belongs to a later RFC.
+On sustained `EMFILE`, `p.unregister(0)` removes the readable listener immediately so `p.wait(wait_ms)` sleeps instead of spinning or flooding stderr, while existing connections finish and release descriptors; once `accept_resume_ns` arrives (and `not closing`), the listener is re-registered. On `SIGTERM`, `p.wait` drains `std.signal`'s self-pipe so the grace window sleeps cleanly. This template drains connections with an already-queued response (`len(conn.out) > 0`) and immediately closes idle or half-read connections without draining any unaccepted kernel queue before `ln.close()`; the exact HTTP definition of an in-flight request belongs to a later RFC.
 
 ### 3.4 WebAssembly and the playground
 
@@ -366,7 +382,7 @@ Calls take positional arguments only (`RFC-0006` §4.1 #2). Every `std.net` item
 | `std.net` | `listen` | `fn listen(addr: str) -> Result<TcpListener, IoError>` | No | `invalid address`, `address in use`, `permission denied`, `other error`. |
 | `std.net` | `connect` | `fn connect(addr: str, timeout_ms: int) -> Result<TcpStream, IoError>` | Yes | `invalid address`, `connection refused`, `timed out`, `permission denied`, `other error`. |
 | `std.net` | `poller` | `fn poller() -> Result<Poller, IoError>` | No | `other error` (for future `epoll`/`kqueue`). |
-| `TcpListener` | `accept` | `fn accept(self) -> Result<TcpStream, IoError>` | No | Absorbs transient errors (§4.5 #3); `would block`; `other error` (`EMFILE`…/closed). |
+| `TcpListener` | `accept` | `fn accept(self) -> Result<TcpStream, IoError>` | No | See §4.5 #3; `would block`; `other error` (`EMFILE`…/closed). |
 | `TcpListener` | `local_addr` | `fn local_addr(self) -> Result<str, IoError>` | No | Cached bound address; `other error` if closed. |
 | `TcpListener` | `close` | `fn close(self)` | No | Idempotent; auto-detaches from all `Poller`s. |
 | `TcpStream` | `read_into` | `fn read_into(self, buf: bytes, max: int) -> Result<int, IoError>` | No | **Panics** `max <= 0`/overflow; `Ok(0)` EOF; `would block`, `connection reset`, `other error`. |
@@ -379,7 +395,7 @@ Calls take positional arguments only (`RFC-0006` §4.1 #2). Every `std.net` item
 | `Poller` | `register` | `fn register(self, s: TcpStream, token: int, readable: bool, writable: bool) -> Result<None, IoError>` | No | Same as `register_listener`. |
 | `Poller` | `modify` | `fn modify(self, token: int, readable: bool, writable: bool) -> Result<None, IoError>` | No | `not found` if absent/closed; `other error` if poller closed or listener token. |
 | `Poller` | `unregister` | `fn unregister(self, token: int)` | No | Idempotent no-op if absent/closed. |
-| `Poller` | `wait` | `fn wait(self, timeout_ms: int) -> Result<list<PollEvent>, IoError>` | Yes | Level-triggered (§4.6 #3); `other error` if closed/non-`EINTR`; `Ok([])` on timeout/`EINTR`/signal. |
+| `Poller` | `wait` | `fn wait(self, timeout_ms: int) -> Result<list<PollEvent>, IoError>` | Yes | See §4.6 #3; `other error` if closed/non-`EINTR`; `Ok([])` on timeout/`EINTR`/signal. |
 | `Poller` | `close` | `fn close(self)` | No | Idempotent; clears registrations without closing sockets. |
 | `PollEvent` | `token`, `is_readable`, `is_writable` | `-> int`, `-> bool`, `-> bool` | No | Never fail. |
 
@@ -387,34 +403,26 @@ Calls take positional arguments only (`RFC-0006` §4.1 #2). Every `std.net` item
 
 ### 4.2 Opaque handles, resource lifetime, and `close()`
 
-1. **Representation**: `TcpListener`, `TcpStream`, `Poller`, and `PollEvent` join `OpaqueKind::IoError` in `Type::Opaque(OpaqueKind)` (`crates/sema/src/types.rs:16, 90`): reference semantics (`docs/DESIGN.md` §4.2), null-pointer niche for `T | None`, `is_pointer_free == false`, no fields/constructors/`impl`, and none of `Eq`, `Ord`, `Hash`, or `Repr` (only `is None` / `is not None` on `T | None`).
-2. **Runtime layouts** (native only):
-   - `TyTcpListener`: `{ fd: i32, local_addr: *mut u8 }` (`ty_alloc`; `fd == -1` when closed).
-   - `TyTcpStream`: `{ fd: i32, peer_addr: *mut u8 }` (`ty_alloc`; `fd == -1` when closed).
-   - `TyPoller`: `{ closed: u8, entries: *mut TyList, pollfds: *mut u8, pollfds_cap: i64 }` (`ty_alloc`), where `entries` is a GC-traced `TyList` (`atomic = 0`) of `{ token: i64, events: i16, is_listener: u8, handle: *mut u8 }` pointing to `TyTcpListener`/`TyTcpStream`, and `pollfds` is a reusable `ty_alloc_atomic` scratch array of `PollFd` slots.
-   - `TyPollEvent`: `{ token: i64, readable: u8, writable: u8 }` (`ty_alloc_atomic`).
-3. **Idempotent `close()` and auto-detachment**: `TcpListener.close()` and `TcpStream.close()` return immediately if `fd < 0`; otherwise they set `fd = -1` and call POSIX `close(fd)` once (never retrying `EINTR`). Because `TyPoller.entries` holds traced pointers to handle objects rather than raw integer fds, `handle.fd = -1` immediately invalidates every `Poller` slot pointing to it. `Poller` compacts out `fd < 0` slots before `poll(2)` in `wait()` and before lookup/duplicate checks in `register_listener`, `register`, and `modify`—preventing `POLLNVAL` spin loops and fd-reuse ABA bugs while keeping active handles GC-reachable. `Poller.close()` sets `closed = 1` and clears `entries` without closing registered sockets.
-4. **Closed handles**: Fallible methods check `fd < 0` (or `closed != 0`) before any syscall and return `Err` (`other error`, kind `6`). `close()` and `unregister()` are no-ops.
-5. **No Boehm GC finalizers**: Conservative scanning can pin dead handles via false pointers and runs on allocation pressure rather than descriptor pressure, risking `EMFILE` under low `NOFILE` limits (256 default on macOS, 1024 in containers). Callers must call `close()` explicitly (§5 #1).
+1. **Representation**: `TcpListener`, `TcpStream`, `Poller`, and `PollEvent` join `OpaqueKind::IoError` in `Type::Opaque(OpaqueKind)` (`crates/sema/src/types.rs:16, 90`): reference semantics (`docs/DESIGN.md` §4.2), null-pointer niche for `T | None`, `is_pointer_free == false`, no fields/constructors/`impl`, and none of `Eq`, `Ord`, `Hash`, or `Repr` (only `is None`/`is not None` on `T | None`).
+2. **Runtime layouts** (native only): `TyTcpListener { fd: i32, local_addr: *mut u8 }`, `TyTcpStream { fd: i32, peer_addr: *mut u8 }`, `TyPoller { closed: u8, entries: *mut TyList, pollfds: *mut u8, pollfds_cap: i64 }` (all `ty_alloc`; `entries` is a traced `TyList` (`atomic = 0`) of `{ token: i64, events: i16, is_listener: u8, handle: *mut u8 }`; `pollfds` is a reusable `ty_alloc_atomic` `PollFd` scratch array), and `TyPollEvent { token: i64, readable: u8, writable: u8 }` (`ty_alloc_atomic`). Closed listeners/streams have `fd == -1`.
+3. **Idempotent `close()` and auto-detachment**: `TcpListener.close()` and `TcpStream.close()` no-op if `fd < 0`; otherwise they set `fd = -1` and call `close(fd)` once (never retrying `EINTR`). Because `TyPoller.entries` holds traced pointers to handles rather than raw integer fds, `handle.fd = -1` immediately invalidates every matching `Poller` slot. `Poller` compacts out `fd < 0` slots before `poll(2)` in `wait()` and before lookup/duplicate checks in `register_listener`, `register`, and `modify`—preventing `POLLNVAL` spins and fd-reuse ABA bugs while keeping active handles GC-reachable. `Poller.close()` sets `closed = 1` and clears `entries` without closing registered sockets.
+4. **Closed handles**: Fallible methods check `fd < 0` / `closed != 0` before any syscall and return `Err` (`other error`, kind `6`). `close()` and `unregister()` are no-ops.
+5. **No Boehm GC finalizers**: Conservative scanning can pin dead handles via false pointers and runs on memory pressure rather than descriptor pressure, risking `EMFILE` under low `NOFILE` limits (256 macOS default, 1024 containers). Callers must call `close()` explicitly (§5 #1).
 
 ### 4.3 Virtual `std` table integration and compiler changes
 
-`std.net` lives in the compiler's virtual `std` table (`crates/sema/src/stdlib.rs`), needing no source-level `std` loader.
+`std.net` lives in the virtual `std` table (`crates/sema/src/stdlib.rs`), needing no source-level `std` loader.
 
-- **Already present**: `StdItemKind::Type(OpaqueKind)`, `reject_opaque_ctor`, `check_opaque_method` → `hir::ExprKind::StdCall`, and `StdItemKind::Fn(StdFn)`. On `origin/master`, `is_printable` (`types.rs:605`), `Repr` (`traits.rs:990`), and `protocols.rs:126` already match only `OpaqueKind::IoError`.
-- **Changes required**:
-  1. Add `TcpListener`, `TcpStream`, `Poller`, `PollEvent` to `OpaqueKind` (`types.rs:16`) and update exhaustive matches (`types.rs`, `stdlib.rs`, `codegen`, `codegen-wasm`). Restrict `compare_unsupported`'s `.message()` help (`exprs.rs:785-792`) to `OpaqueKind::IoError`.
-  2. Add `"std.net"` to `STD_MODULES`, 7 items (4 opaque types + 3 free functions) to `STD_ITEMS` (`Targets::NativeOnly`), **22** new `StdFn` variants (`IoErrorWouldBlock`, 3 free functions, and 18 `std.net` opaque methods: 3 `TcpListener` + 6 `TcpStream` + 6 `Poller` + 3 `PollEvent`), and dispatch arms in `check_opaque_method`. `NetStreamWrite` and `NetStreamWriteFrom` stay separate `StdFn` variants (preserving method names in HIR dumps) and lower to one runtime symbol (§4.9 #2).
-  3. Reuse `RFC-0009` §4.4 #1 / `RFC-0010` §4.1 #2's `bytes | str` parameter check in `check_opaque_method` for `write` and `write_from`.
-  4. Extend `codegen/src/emit/result.rs` (`std_call`) for `i64`/slot-less `Result`s and non-pointer args/returns (§4.9 #2), and update `codegen-wasm`'s `std_call` plus all native-only diagnostic sites (§4.8 #2).
-- **Why `Handler`/`serve<H>` stay out**: The virtual table cannot declare traits or generics; keeping `std.net` low-level avoids coupling to source-level `std` loading (§6.1).
+- **Already present**: `StdItemKind::Type(OpaqueKind)`, `reject_opaque_ctor`, `check_opaque_method` → `hir::ExprKind::StdCall`, `StdItemKind::Fn(StdFn)`. On `master` (`08129fd`), `is_printable` (`types.rs:605`), `Repr` (`traits.rs:990`), and `protocols.rs:126` already match only `OpaqueKind::IoError`.
+- **Changes**: (1) Add `TcpListener`, `TcpStream`, `Poller`, `PollEvent` to `OpaqueKind` (`types.rs:16`), update exhaustive matches (`types.rs`, `stdlib.rs`, `codegen`, `codegen-wasm`), and gate `compare_unsupported`'s `.message()` help (`exprs.rs:785-792`) to `OpaqueKind::IoError`. (2) Add `"std.net"` to `STD_MODULES`, 7 items (4 opaque types + 3 functions) to `STD_ITEMS` (`Targets::NativeOnly`), **22** new `StdFn` variants (`IoErrorWouldBlock`, 3 functions, 18 opaque methods: 3+6+6+3), and `check_opaque_method` arms (`NetStreamWrite` and `NetStreamWriteFrom` stay distinct `StdFn`s for HIR dumps and share one runtime symbol, §4.9 #2). (3) Reuse `RFC-0009` §4.4 #1 / `RFC-0010` §4.1 #2's `bytes | str` check for `write`/`write_from`. (4) Extend `codegen/src/emit/result.rs` (`std_call`, §4.9 #2), `codegen-wasm` `std_call`, and native-only diagnostic sites (§4.8 #2).
+- **Why `Handler`/`serve<H>` stay out**: The virtual table cannot declare traits or generics (§6.1).
 
 ### 4.4 Buffer I/O and `bytes` interop (`RFC-0009`)
 
-1. **`read_into(buf: bytes, max: int) -> Result<int, IoError>`**: Realizes `RFC-0009` §4.9 #5. Panics with `read_into max must be positive` if `max <= 0` so `Ok(0)` uniquely means EOF (§5 #2, §6.8). Checks `fd >= 0` (closed → `Err` `other error`), checks `buf.len.checked_add(max)` (overflow → `panic: out of memory`), calls `ty_list_grow(buf, 1, 1, needed)`, and performs one non-blocking `read(fd, buf.data + buf.len, max)` (retrying `EINTR`): `n > 0` advances `buf.len += n` and returns `Ok(n)`; `n == 0` returns `Ok(0)`; `n < 0` leaves `buf.len` unchanged and returns `Err(IoError)` (grown spare capacity stays unobservable). Reuse after `buf.clear()` allocates and copies nothing.
-2. **`write(data)` and `write_from(data, start)`**: Unlike `RFC-0010`'s `std.io.write` (which writes all bytes synchronously to stdout and returns `None`), `TcpStream.write` and `write_from` perform **at most one** non-blocking write and return `Result<int, IoError>` with the accepted byte count. `start` is a **byte offset** (matching `len(b)` / `s.byte_len()` / prior write counts—never a `str` code-point index); `start < 0` or `start > byte_len(data)` panics with `write_from start out of range`. Closed stream → `Err` `other error`; `start == byte_len(data)` → `Ok(0)` with no syscall; otherwise one non-blocking write (`send(..., MSG_NOSIGNAL)` on Linux, `write` on macOS, retrying `EINTR`) returning `Ok(written)` or `Err`. Callers advance `off += written` and resume on `POLLOUT` without O(n) `bytes` slice copies.
-3. **`bytes | str` parameters**: User annotations remain limited to `T | None` (`docs/DESIGN.md` §3.10). Following `RFC-0009` §4.4 #1 and `RFC-0010` §4.1 #2, `write` and `write_from` accept `bytes` (`data, len`) or `str` (`ptr + 16, byte_len` in place, zero copy) and report ``expected `bytes` or `str`, found `<T>` `` for other types.
-4. **`shutdown_write() -> Result<None, IoError>`**: Checks `fd >= 0` (closed → `Err` `other error`) and calls `shutdown(fd, SHUT_WR)` to send TCP FIN while keeping the read half open. Returns `Ok(None)` or `Err` (`shutdown <peer_addr>: <reason>`).
+1. **`read_into(buf: bytes, max: int) -> Result<int, IoError>`**: Realizes `RFC-0009` §4.9 #5. Panics `read_into max must be positive` if `max <= 0` so `Ok(0)` uniquely means EOF (§5 #2, §6.8). Checks `fd >= 0` (closed → `Err` `other error`), checks `buf.len.checked_add(max)` (overflow → `panic: out of memory`), calls `ty_list_grow(buf, 1, 1, needed)`, and issues one non-blocking `read(fd, buf.data + buf.len, max)` (retrying `EINTR`): `n > 0` raises `buf.len += n` and returns `Ok(n)`; `n == 0` returns `Ok(0)`; `n < 0` leaves `buf.len` unchanged and returns `Err` (spare capacity stays unobservable). Steady-state reuse after `buf.clear()` allocates and copies nothing.
+2. **`write(data)` & `write_from(data, start)`**: Unlike `RFC-0010` `std.io.write` (synchronous full write returning `None`), these issue **at most one** non-blocking write and return `Result<int, IoError>` with bytes accepted. `start` is a **byte offset** (`len(b)` / `s.byte_len()`, never a `str` code-point index); outside `[0, byte_len(data)]` panics `write_from start out of range`. Closed → `Err` `other error`; `start == byte_len(data)` → `Ok(0)` (no syscall); else one non-blocking write (`send(..., MSG_NOSIGNAL)` Linux, `write` macOS, retrying `EINTR`). Callers advance `off += written` and resume on `POLLOUT` without O(n) `bytes` slice copies.
+3. **`bytes | str` parameters**: User annotations stay `T | None` only (`docs/DESIGN.md` §3.10). Per `RFC-0009` §4.4 #1 / `RFC-0010` §4.1 #2, `write`/`write_from` accept `bytes` (`data, len`) or `str` (`ptr + 16, byte_len`, zero copy) and report ``expected `bytes` or `str`, found `<T>` `` otherwise.
+4. **`shutdown_write() -> Result<None, IoError>`**: Checks `fd >= 0` (closed → `Err` `other error`) and calls `shutdown(fd, SHUT_WR)` (FIN; read half stays open), returning `Ok(None)` or `Err` (`shutdown <peer_addr>: <reason>`). Because Linux `tcp_poll` continuously asserts `POLLOUT` after `SHUT_WR`, callers draining the read half afterward must call `poller.modify(token, True, False)` beforehand to avoid spinning (§4.10).
 
 ### 4.5 Non-blocking mode, `IoError`, `accept`/`EINTR`, and `SIGPIPE`
 
@@ -444,15 +452,15 @@ Calls take positional arguments only (`RFC-0006` §4.1 #2). Every `std.net` item
 
 ### 4.6 Event loop (`Poller`) and `std.signal` self-pipe
 
-1. **Multiplexer**: Uses POSIX `poll(2)`. `PollFd` and `NFds` (`c_ulong` Linux, `c_uint` macOS)—currently local to `wait_for` (`crates/runtime/src/blocking.rs:21-35`)—are hoisted to `pub(crate)` and shared with `net.rs`.
-2. **Registration**: `register_listener` watches `POLLIN`; `register` watches `(POLLIN if readable) | (POLLOUT if writable)`. After pruning `fd < 0`, duplicate active `token` or handle `fd` returns `Err` (`poll poller: other error`), matching `epoll_ctl(EPOLL_CTL_ADD)`. `modify` updates a stream's flags (`not found` if absent/closed, `other error` if poller closed or listener token). `unregister` is idempotent.
+1. **Multiplexer**: POSIX `poll(2)`. `PollFd` and `NFds` (`c_ulong` Linux, `c_uint` macOS)—currently local to `wait_for` (`blocking.rs:21-35`)—are hoisted to `pub(crate)` and shared with `net.rs`.
+2. **Registration**: `register_listener` watches `POLLIN`; `register` watches `(POLLIN if readable) | (POLLOUT if writable)`. After pruning `fd < 0`, duplicate active `token` or handle `fd` returns `Err` (`poll poller: other error`, matching `epoll_ctl(EPOLL_CTL_ADD)`). `modify` updates stream flags (`not found` if absent/closed; `other error` if closed poller or listener token). `unregister` is idempotent.
 3. **`wait(timeout_ms)` — level-triggered contract**:
-   - **Level-triggered**: Whenever a watched condition remains true (unread bytes, writable buffer, queued connection, or hangup/error), every subsequent `wait` keeps reporting it until drained/resolved or modified/unregistered/closed. Partial reads (`read_into(buf, 4096)`) and returning `Ok([])` on a signal-pipe wake depend on this contract so no ready event is lost.
-   - **Behavior**: Closed poller → `Err` (`other error`). Prunes `fd < 0`. `timeout_ms < 0` → `-1` (infinite); `0` → non-blocking; `> 0` → milliseconds (clamping per call to `i32::MAX` and looping against a monotonic deadline if larger). For `nfds == 0`, passes a valid non-null dummy pointer to `poll(dummy, 0, timeout)` to avoid null-pointer UB.
+   - **Level-triggered**: While a watched condition holds (unread bytes, writable buffer, queued peer, or hangup/error), every `wait` keeps reporting it until drained/resolved or modified/unregistered/closed. Partial reads (`read_into(buf, 4096)`) and returning `Ok([])` on signal wakes rely on this so ready events are never lost.
+   - **Behavior**: Closed poller → `Err` (`other error`). Prunes `fd < 0`. `timeout_ms < 0` → `-1` (infinite); `0` → non-blocking; `> 0` → ms (clamped per call to `i32::MAX`, looping on monotonic deadline if larger). For `nfds == 0`, passes a non-null dummy pointer to `poll(dummy, 0, timeout)`.
    - `poll == 0` → `Ok([])`; `poll < 0` with `EINTR` → drain self-pipe (#4) and return `Ok([])`; other error → `Err` (`other error`).
-   - `poll > 0`: if hidden self-pipe slot 0 has `POLLIN`, drain self-pipe (#4) and return `Ok([])`. Otherwise return `list<PollEvent>` for every user slot with `revents != 0`, setting `is_readable = (revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0` and `is_writable = (revents & (POLLOUT | POLLHUP | POLLERR | POLLNVAL)) != 0` (both may be `True`).
-   - **`(False, False)` caveat**: POSIX `poll(2)` always reports `POLLHUP`/`POLLERR` even with `events == 0`, so leaving a stream registered as `(False, False)` spins if hangup/error is ignored; call `unregister(token)` to pause a stream.
-4. **Signal self-pipe (`RFC-0010` §4.5 #4)**: `crates/runtime` exposes internal `signal_wakeup_fd() -> Option<c_int>`. When `Some(rfd)`, `Poller.wait` places `rfd` (`POLLIN`) at hidden slot 0, closing the race window between `signal.shutdown_requested()` and `poll(2)`. On wake (`POLLIN` on slot 0 or `EINTR`), `wait` drains `rfd` until `EAGAIN` before returning `Ok([])`, preventing 100% CPU spinning during the shutdown drain window (§3.3).
+   - `poll > 0`: if hidden slot 0 has `POLLIN`, drain self-pipe (#4) and return `Ok([])`. Otherwise return `list<PollEvent>` for every user slot with `revents != 0`: `is_readable = (revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0`, `is_writable = (revents & (POLLOUT | POLLHUP | POLLERR | POLLNVAL)) != 0` (both may be `True`).
+   - **`(False, False)` caveat**: `poll(2)` always reports `POLLHUP`/`POLLERR` even with `events == 0`, spinning if ignored; call `unregister(token)` to pause a stream.
+4. **Signal self-pipe (`RFC-0010` §4.5 #4)**: `crates/runtime` exposes internal `signal_wakeup_fd() -> Option<c_int>`. When `Some(rfd)`, `wait` puts `rfd` (`POLLIN`) at hidden slot 0, closing the race window before `poll(2)`. On wake (`POLLIN` on slot 0 or `EINTR`), `wait` drains `rfd` until `EAGAIN` before returning `Ok([])`, preventing 100% CPU spinning during the shutdown drain window (§3.3).
 
 ### 4.7 Addresses and socket options
 
@@ -465,15 +473,16 @@ Calls take positional arguments only (`RFC-0006` §4.1 #2). Every `std.net` item
 
 1. **Recording and source attribution (`RFC-0007` §4.10 #1, `RFC-0010` §4.5 #6)**:
    - All `std.net` items are `Targets::NativeOnly`; `IoError.would_block` is `Targets::Both`.
-   - Extend `hir::NativeOnlyUse` (`crates/sema/src/ffi.rs:121`) with `pub kind: NativeOnlyKind` (`ExternCall`, `StdVirtual`, compatible with additional future variants) and `pub source: String` (the extern block name for `ExternCall`, or the canonical std module path `"std.signal"` / `"std.net"` for `StdVirtual`, unaffected by `as` aliases).
-   - Every `import std.net`, `import std.net as ...`, `import std.net.<Item>`, and every call to a `std.net` free function across all modules and function bodies (including uninstantiated generics, trait defaults, and unreachable functions) is recorded with `kind: StdVirtual`, `source: "std.net"`, sorted by `(module_index, span.start, span.end)` and deduplicated by `span`.
+   - Extend `hir::NativeOnlyUse` (`crates/sema/src/ffi.rs:121`) with `pub kind: NativeOnlyKind` (`ExternCall`, `StdVirtual`, compatible with additional future variants such as `StdSource`) and `pub source: String` — the extern block name for `ExternCall`, or the canonical standard module path (`"std.signal"`, `"std.net"`, and `"std.<mod>"` for `StdSource`), unaffected by `as` aliases.
+   - Every `import std.net`, `import std.net as ...`, `import std.net.<Item>`, and every call to a `std.net` free function across all modules and function bodies (including uninstantiated generics, trait defaults, and unreachable functions) is recorded with `kind: StdVirtual`, `source: "std.net"`, sorted by `(module_index, span.start, span.end)` and deduplicated by `span`. (Forward note, not a dependency: when `RFC-0012` lands, its exemption suppressing internal uses inside `is_std && native_only` source `std` modules applies here unchanged.)
 2. **Diagnostic selection and all updated call sites**:
    - Replace `native_only_diagnostic`'s pre-formatted `help: &str` (`crates/codegen-wasm/src/lib.rs:65`) with `NativeOnlyContext::Cli { entry: &str } | NativeOnlyContext::Playground`.
-   - **Selection rule (including mixed programs)**: Headline, primary label, and help are always selected from `program.native_only_uses[0]` (`first.kind`, `first.source`): e.g., a program importing `std.net` before `std.signal` (§3.3) gets `std.net`'s help; importing `std.signal` first gets `std.signal`'s.
+   - **Selection rule (including mixed programs)**: Headline, primary label, and help are always chosen from `program.native_only_uses[0]` (`first.kind`, `first.source`): e.g., a program importing `std.net` before `std.signal` (§3.3) gets `std.net`'s help; importing `std.signal` first gets `std.signal`'s.
      - Headline: `` `<display>` is only available on the native target``; secondary label on `first.entry_import`: `reached through this import`.
      - `ExternCall`: label `calls a C function`; CLI help ``C functions cannot run on WebAssembly; build a native binary with `typhoon build <entry>` ``; playground `the playground runs WebAssembly; use the command-line compiler to call C functions` (`RFC-0007`).
-     - `StdVirtual`, `source == "std.signal"`: label `native-only standard library module`/`item`; CLI help ``signals cannot be delivered to a WebAssembly program; build a native binary with `typhoon build <entry>` ``; playground `the playground runs WebAssembly; use the command-line compiler to handle signals` (`RFC-0010` §4.5 #6).
-     - `StdVirtual`, `source == "std.net"`: label `native-only standard library module`/`item`; CLI help ``network sockets cannot be used in a WebAssembly program; build a native binary with `typhoon build <entry>` ``; playground `the playground runs WebAssembly; use the command-line compiler to use network sockets`.
+     - `StdVirtual` labels (aligned with `RFC-0012` §4.6 #4): `native-only standard library module` (module import), `native-only standard library item` (item import), or `calls a native-only standard library function` (call). Help by `source`:
+       - `"std.signal"`: CLI ``signals cannot be delivered to a WebAssembly program; build a native binary with `typhoon build <entry>` ``; playground `the playground runs WebAssembly; use the command-line compiler to handle signals` (`RFC-0010` §4.5 #6).
+       - `"std.net"`: CLI ``network sockets cannot be used in a WebAssembly program; build a native binary with `typhoon build <entry>` ``; playground `the playground runs WebAssembly; use the command-line compiler to use network sockets`.
      - Count note (`rest > 0`): `the program calls C functions at <rest> more place(s)` if every use is `ExternCall`; `the program uses native-only items at <rest> more place(s)` otherwise.
    - **Six hardcoded sites to update**:
      1. `crates/codegen-wasm/src/lib.rs:52, 57, 65-85`: `GENERIC_NATIVE_ONLY_HELP`, `default_native_only_help`, `native_only_diagnostic`.
@@ -482,7 +491,7 @@ Calls take positional arguments only (`RFC-0006` §4.1 #2). Every `std.net` item
      4. `crates/codegen-wasm/src/emit/result.rs:348-376`: `std_call` (`IoErrorWouldBlock` inline; all 21 `std.net` `StdFn`s → `native_only_error` + `push_zero`).
      5. `crates/driver/src/program.rs:85-103`: remove `native_only_cli_help`; pass `NativeOnlyContext::Cli`.
      6. `crates/playground/src/lib.rs:43-44, 125, 289`: remove `PLAYGROUND_NATIVE_ONLY_HELP`; pass `NativeOnlyContext::Playground`.
-   - **Division of labor with `RFC-0010` §4.5 #6–#7**: Whichever of `RFC-0010` and this RFC lands first adds `NativeOnlyKind`, `source`, `NativeOnlyContext`, and updates all six sites; the second adds only its `source` arm. Golden directive: `# wasm: error only available on the native target`.
+   - **Division of labor (`RFC-0010` §4.5 #6–#7, `RFC-0012` §4.6)**: Whichever of `RFC-0010`, `RFC-0012` (in review), and this RFC lands first adds `NativeOnlyKind`, `source`, `NativeOnlyContext`, and updates all six sites; each later one adds only its own variant or `source` arm. Golden directive: `# wasm: error only available on the native target`.
 3. **`@link` and parity**: `RFC-0007` §4.4 #6 (`crates/driver/src/link.rs:53`) is preserved unchanged (this RFC does not revise `RFC-0007`). Under `RFC-0007` §4.10 #6, `std.net` programs are rejected on wasm; all other programs keep `RFC-0006` §4.11 / `RFC-0010` §4.14 parity.
 
 ### 4.9 Runtime ABI, zero-diff invariant, and costs
@@ -494,7 +503,7 @@ Calls take positional arguments only (`RFC-0006` §4.1 #2). Every `std.net` item
 |---|---|---|
 | `ty_net_listen` | `(addr: ptr, out: ptr) -> ptr` | Bind/listen; `*out` = `TyTcpListener*`. |
 | `ty_net_connect` | `(addr: ptr, timeout_ms: i64, out: ptr) -> ptr` | Connect + timeout; `*out` = `TyTcpStream*`. |
-| `ty_net_listener_accept` | `(ln: ptr, out: ptr) -> ptr` | Accept absorbing transient errors (§4.5 #3); `*out` = `TyTcpStream*`. |
+| `ty_net_listener_accept` | `(ln: ptr, out: ptr) -> ptr` | Non-blocking accept (§4.5 #3); `*out` = `TyTcpStream*`. |
 | `ty_net_listener_local_addr` | `(ln: ptr, out: ptr) -> ptr` | Cached `str` to `*out` if open. |
 | `ty_net_listener_close` | `(ln: ptr) -> void` | Idempotent close (`fd = -1`). |
 | `ty_net_stream_read_into` | `(s: ptr, buf: ptr, max: i64, out: ptr) -> ptr` | Panic `max <= 0`; grow/read; `*out` = `i64` (`0` EOF). |
@@ -507,39 +516,39 @@ Calls take positional arguments only (`RFC-0006` §4.1 #2). Every `std.net` item
 | `ty_net_poller_register` | `(p: ptr, s: ptr, token: i64, r: i8, w: i8) -> ptr` | Register stream → `null` or `TyIoError*`. |
 | `ty_net_poller_modify` | `(p: ptr, token: i64, r: i8, w: i8) -> ptr` | Update mask → `null` or `TyIoError*`. |
 | `ty_net_poller_unregister` | `(p: ptr, token: i64) -> void` | Idempotent removal. |
-| `ty_net_poller_wait` | `(p: ptr, timeout_ms: i64, out: ptr) -> ptr` | Level-triggered `poll(2)` + signal drain; `*out` = `TyList*` of `TyPollEvent*`. |
+| `ty_net_poller_wait` | `(p: ptr, timeout_ms: i64, out: ptr) -> ptr` | `poll(2)` + signal drain (§4.6); `*out` = `TyList*` of `TyPollEvent*`. |
 | `ty_net_poller_close` | `(p: ptr) -> void` | Idempotent close; clear `entries`. |
 | `ty_net_event_{token,is_readable,is_writable}` | `(ev: ptr) -> i64` / `i8` / `i8` | Read `TyPollEvent` fields (or inline). |
 
    `codegen/src/emit/result.rs` (`std_call`) extends `fallible_result` (`result.rs:424`) from `"ptr"`-only to support `i64` `out` slots, slot-less `Result<None, IoError>`, `i64`/`i8` args, and `void`/`i64`/`i8` returns. `codegen-wasm`'s `std_call` lowers `IoErrorWouldBlock` inline and routes all 21 `std.net` `StdFn`s to the native-only rejection arm (§4.8 #2).
 3. **Zero-diff invariant**:
-   - Programs not using `std.net` or `IoError.would_block` emit **byte-identical LLVM IR** and **byte-identical user wasm** (zero diff in existing IR/WAT snapshots: lazy `declare`s, unchanged `@main`/`_start`, zero new `codegen-wasm/src/rt.rs` variants).
-   - **`typhoon_rt.wasm`**: Adds **+0 B**, with **unchanged export table and unchanged function bodies** (checked in CI, §4.11 #5). Because Rust's `std`-based `wasm32` build embeds panic `Location` line numbers, line shifts in `io.rs`/`lib.rs` can alter data-segment bytes even with zero wasm code changes; full byte-for-byte identity of `typhoon_rt.wasm` is verified during implementation (§7).
+   - Programs not using `std.net` or `would_block` emit **byte-identical LLVM IR** and **byte-identical user wasm** (zero diff in IR/WAT snapshots: lazy `declare`s, unchanged `@main`/`_start`, zero new `codegen-wasm/src/rt.rs` variants).
+   - **`typhoon_rt.wasm`**: Adds **+0 B**, with **unchanged export table and unchanged function bodies** (checked in CI, §4.11 #5). Because Rust's `std`-based `wasm32` build embeds panic `Location` line numbers, line shifts in `io.rs`/`lib.rs` can alter data-segment bytes even with zero wasm code changes; full byte-for-byte identity is verified during implementation (§7).
 4. **Single binary & expected costs** (measured at implementation, §7):
-   - **Dynamic libs**: Zero added—POSIX symbols live in `libc.so.6` / `/usr/lib/libSystem.B.dylib` (`allowed_dynamic_deps()`, `deps.rs:129`; `bench/compile_time.py`).
+   - **Dynamic libs**: Zero added—POSIX symbols live in `libc.so.6` / `/usr/lib/libSystem.B.dylib` (`deps.rs:129`; `bench/compile_time.py`).
    - **Compile time & size**: ~0 ms compile-time delta (`bench/compile_time.py --check` unchanged); estimated +10–30 KB in `libtyphoon_runtime.a` and native binaries (no unused-section stripping yet).
-   - **Runtime**: Expected ~15–35 µs CPU per `/healthz` (vs. 333 µs budget at 3,000 rps) and zero-copy 50 KB static responses in `ty_alloc_atomic`. Note that while `would_block()` itself allocates nothing, each `EAGAIN` on `accept`/`read_into`/`write_from` allocates a `TyIoError` and formatted message `str` on the hot drain path (if profiling shows GC churn, the runtime can transparently cache a pre-built `would block` `TyIoError` per handle without changing semantics).
+   - **Runtime**: Expected ~15–35 µs CPU per `/healthz` (vs. 333 µs budget at 3,000 rps) and zero-copy 50 KB static responses in `ty_alloc_atomic`. While `would_block()` itself allocates nothing, each `EAGAIN` on `accept`/`read_into`/`write_from` allocates a `TyIoError` and formatted message `str` (if profiling shows GC churn, the runtime can transparently cache a pre-built `would block` `TyIoError` per handle).
 
 ### 4.10 Alignment with `H2` / `H3` web backend requirements
 
-| `docs/DESIGN.md` §8 (`H2`/`H3`) Requirement | Supporting APIs & protocol pattern | Verification |
+| `docs/DESIGN.md` §8 (`H2`/`H3`) | Supporting APIs & pattern | Verification |
 |---|---|---|
-| Single-thread `poll` loop as library; scaling via distinct ports + reverse proxy or container replicas; TLS at reverse proxy | `listen`, `Poller`, `PollEvent`, non-blocking `TcpStream` | Library-only; no language concurrency changes. |
-| Slow-client isolation & 30 s idle timeout; reliable 400 / 431 (>8 KiB headers) delivery | `read_into` + `would_block()`, `wait(timeout_ms)` + `time.monotonic_ns()`, `shutdown_write()`, `close()`. **400/431 delivery**: closing a socket with unread request bytes in the kernel receive buffer triggers a TCP RST that can drop the response; the HTTP layer therefore writes the 400/431 response, calls `stream.shutdown_write()` (FIN), drains unread bytes via `read_into` until EOF (`Ok(0)`) or a short timeout, then calls `close()`. | `driver/tests/net.rs` + `H2` HTTP robustness suite. |
-| Single-core load (50 conc. × 30 s: `/healthz` ≥ 3,000 rps p99 ≤ 20 ms, 50 KB static ≥ 1,000 rps p99 ≤ 50 ms, 0 err) & 1 h × 50 rps soak (RSS ≤ 64 MB; 500 idle p99 recorded) | `TCP_NODELAY=1`, `backlog=128`, reusable `bytes` (`ty_alloc_atomic`), `write_from`, inline `would_block()`, 501 `pollfd`s ≈ 4 KB | Empirical measurement in `H2`/`H3` on a 1-CPU container with load generator and cgroup RSS sampling. |
-| Distroless ≤ 40 MB; ready ≤ 1 s; `docker stop` (`SIGTERM`) exits ≤ 2 s with status 0 | Single binary, `Poller.wait` + `std.signal` self-pipe wakeup & drain, `listener.close()`, `net.connect` | `driver/tests/net.rs` `SIGTERM` test + `H3` container tests. |
+| Single-thread `poll` loop as library; scaling via distinct ports + reverse proxy or container replicas; TLS at reverse proxy | `listen`, `Poller`, `PollEvent`, `TcpStream` | Library-only; no language concurrency changes. |
+| Slow-client isolation & 30 s idle timeout; reliable 400 / 431 (>8 KiB headers) | `read_into` + `would_block()`, `wait(timeout_ms)` + `monotonic_ns()`, `modify`, `shutdown_write()`, `close()`. **400/431**: closing with unread request bytes triggers TCP RST; write full response → `poller.modify(t, True, False)` (avoiding post-`SHUT_WR` `POLLOUT` spin, §4.4 #4) → `shutdown_write()` (FIN) → drain via `read_into` until `Ok(0)` or timeout → `close()`. | `driver/tests/net.rs` + `H2` HTTP tests. |
+| Single-core load (50 conc. × 30 s: `/healthz` ≥ 3,000 rps p99 ≤ 20 ms, 50 KB ≥ 1,000 rps p99 ≤ 50 ms, 0 err) & 1 h × 50 rps soak (RSS ≤ 64 MB; 500 idle p99) | `TCP_NODELAY=1`, `backlog=128`, reusable `bytes` (`ty_alloc_atomic`), `write_from`, inline `would_block()`, 501 `pollfd`s ≈ 4 KB | Empirical `H2`/`H3` 1-CPU container benchmark & cgroup RSS sampling. |
+| Distroless ≤ 40 MB; ready ≤ 1 s; `SIGTERM` exits ≤ 2 s, status 0 | Single binary, `wait` + `std.signal` self-pipe wakeup/drain, `listener.close()`, `connect` | `driver/tests/net.rs` `SIGTERM` + `H3` container tests. |
 
 ### 4.11 Testing strategy and Linux/macOS differences
 
 All tests bind `"127.0.0.1:0"` + `local_addr()` and enforce a hard ≤ 5 s timeout killing spawned children on failure.
 
-1. **Golden tests (`tests/run/`, `tests/fail/`)**: Every new case carries the milestone enforced by `CURRENT_MILESTONE` in `crates/driver/tests/golden.rs` when the PR lands (or raises `CURRENT_MILESTONE` in the same PR), and CI asserts **`0 ignored`** (`RFC-0008` §4.11, `RFC-0010` §4.15 #9).
-   - **Existing test migrations**: Migrate `tests/fail/module_std/main.ty` (lines 5, 9) and `tests/fail/std_import_unknown_module.ty` (lines 3, 9) from `import std.net` to `import std.os`, updating listed-module assertions to include `std.net`.
-   - **`tests/run/` (`# wasm: error only available on the native target`)**: §3.1 loopback round trip (`shutdown_write()` + EOF); `write_from` non-zero offsets (`bytes`/`str`, `start == byte_len`); `local_addr()`/`peer_addr()`; closed-handle errors & `modify` missing token; unreachable/uninstantiated `std.net` directory case; mixed `std.net` + `std.signal` first-use help case; panics (`# exit: 101`, `# stderr-exact:`) for `read_into(buf, 0/-1)` and `write_from(b"hi", -1/3)`.
-   - **`tests/run/` (portable)**: `IoError.would_block()` returning `False` on `fs.read_text("missing.txt")` on both native and `wasmtime`.
-   - **`tests/fail/`**: Constructing each opaque type; `TcpStream == TcpStream` (no `.message()` help); `impl net.TcpStream`; `write(1)`/`write_from(1, 0)`; unused `Result` on every fallible call (incl. `shutdown_write()`); unknown methods on each opaque type.
-2. **Driver tests (`crates/driver/tests/net.rs`)**: Slow client isolation + idle timeout; chunked partial reads & multi-MB partial writes (`would_block` + `POLLOUT` + `write_from`); `shutdown_write()` half-close with unread peer bytes (clean delivery without RST); `SO_LINGER` RST (`connection reset`/`broken pipe`, no `SIGPIPE`); `net.connect` `connection refused`, `invalid address`, `timed out`; `SIGTERM` waking blocked `poller.wait(-1)` with in-flight response draining without spinning and exiting 0 within 2 s; IPv6 `[::1]:0` loopback (when available); `check_binary_deps` on a `std.net` binary; playground `compile_playground`/`compile_wasm_playground` `std.net` help tests.
-3. **Runtime unit tests (`crates/runtime`)**: Address parsing/formatting, `net_err_kind` (`7..=13`) isolation from `from_io_error`, `TyIoError.kind` offset-0 assert, `Poller` pruning/duplicates, `accept` transient-error absorption, `EINTR` paths.
+1. **Golden tests (`tests/run/`, `tests/fail/`)**: New cases carry `CURRENT_MILESTONE` (`crates/driver/tests/golden.rs`) when the PR lands (or raise it in the same PR), and CI asserts **`0 ignored`** (`RFC-0008` §4.11, `RFC-0010` §4.15 #9).
+   - **Migrations**: Migrate `tests/fail/module_std/main.ty` (L5, L9) and `tests/fail/std_import_unknown_module.ty` (L3, L9) from `std.net` to `std.os`, updating listed-module assertions to include `std.net`.
+   - **`tests/run/` (`# wasm: error only available on the native target`)**: §3.1 loopback round trip (`shutdown_write()` + EOF); `write_from` non-zero offsets (`bytes`/`str`, `start == byte_len`); `local_addr()`/`peer_addr()`; closed-handle errors & `modify` missing token; unreachable/uninstantiated `std.net` directory case; mixed `std.net` + `std.signal` first-use help; panics (`# exit: 101`, `# stderr-exact:`) for `read_into(buf, 0/-1)` and `write_from(b"hi", -1/3)`.
+   - **`tests/run/` (portable)**: `IoError.would_block()` returning `False` on `fs.read_text("missing.txt")` on native and `wasmtime`.
+   - **`tests/fail/`**: Constructing opaque types; `TcpStream == TcpStream` (no `.message()` help); `impl net.TcpStream`; `write(1)`/`write_from(1, 0)`; unused `Result` on fallible calls (incl. `shutdown_write()`); unknown methods on each opaque type.
+2. **Driver tests (`crates/driver/tests/net.rs`)**: Slow client isolation + idle timeout; chunked partial reads & multi-MB partial writes (`would_block` + `POLLOUT` + `write_from`); `shutdown_write()` half-close with unread peer bytes (no RST); `SO_LINGER` RST (`connection reset`/`broken pipe`, no `SIGPIPE`); `connect` `connection refused`/`invalid address`/`timed out`; `SIGTERM` waking blocked `wait(-1)` with in-flight response draining without spinning and exiting 0 in ≤ 2 s; IPv6 `[::1]:0` (when available); `check_binary_deps` on a `std.net` binary; playground `std.net` help tests.
+3. **Runtime unit tests (`crates/runtime`)**: Address parsing/formatting, `net_err_kind` (`7..=13`) isolation from `from_io_error`, `TyIoError.kind` offset-0 assert, `Poller` pruning/duplicates, `accept` absorption, `EINTR` paths.
 4. **Linux vs. macOS differences** (verified on both CI OSes):
 
 | Area | Linux | macOS | Normalization |
@@ -548,7 +557,7 @@ All tests bind `"127.0.0.1:0"` + `local_addr()` and enforce a hard ≤ 5 s timeo
 | `sockaddr_in` / `in6` | `sin_family: u16` | `sin_len: u8`, `sin_family: u8` | Platform `#[cfg]` `#[repr(C)]` structs. |
 | Socket/`fcntl` constants | Linux (`SOL_SOCKET=1`, `SO_REUSEADDR=2`, `O_NONBLOCK=0x800`, …) | Darwin (`0xffff`, `4`, `4`, …) | `#[cfg(target_os)]` constants (`SOL_SOCKET`, `SO_REUSEADDR`, `SO_ERROR`, `AF_INET6`, `IPV6_V6ONLY`, `O_NONBLOCK`, `TCP_NODELAY`). |
 | Non-blocking/`CLOEXEC` & `accept` | Atomic `SOCK_NONBLOCK\|CLOEXEC`, `accept4`; `accept` drops `O_NONBLOCK` | `socket`/`accept` + `fcntl` (non-atomic `CLOEXEC` if FFI threads); `accept` inherits `O_NONBLOCK` | Helpers set both flags explicitly. |
-| `accept` errors | Pending protocol errors (`ENETDOWN`, `EPROTO`, `ENOPROTOOPT`, `EHOSTDOWN`, `ENONET`, `EHOSTUNREACH`, `EOPNOTSUPP`, `ENETUNREACH`) | Queued peer RST → `ECONNABORTED` | Runtime absorbs both & retries; only `EMFILE`/`ENFILE`/`ENOBUFS`/`ENOMEM` or closed → `Err` (§4.5 #3). |
+| `accept` errors | Pending protocol errors (`ENETDOWN`…`ENETUNREACH`, §4.5 #3) | Queued peer RST → `ECONNABORTED` | Absorbed in runtime (§4.5 #3); only `EMFILE`/`ENFILE`/`ENOBUFS`/`ENOMEM` or closed → `Err`. |
 | `SO_REUSEADDR` | Rejects specific + wildcard on same port | Allows specific + wildcard on same port | Documented; tests bind `127.0.0.1:0`. |
 | Per-socket `SIGPIPE` | `send(..., MSG_NOSIGNAL)` | `setsockopt(SO_NOSIGPIPE, 1)` | Layered over `RFC-0010` `SIG_IGN`. |
 | `errno` numbers | `EAGAIN=11`, `EINPROGRESS=115`, `ECONNREFUSED=111` | `35`, `36`, `61` | `#[cfg]` constants / `Error::kind()`. |
@@ -560,11 +569,10 @@ All tests bind `"127.0.0.1:0"` + `local_addr()` and enforce a hard ≤ 5 s timeo
 
 ### 4.12 Relationships to other RFCs and evolution
 
-- **`RFC-0006`, `RFC-0007`, `RFC-0009`, `RFC-0010`, `RFC-0011`**: Extends `RFC-0006` virtual table, `OpaqueKind`, and `IoError` (`7..=13` scoped to `std.net`); reuses `RFC-0007` native-only, `@link` (unchanged), and dependency allowlist; uses `RFC-0009` `bytes` ABI and `bytes | str`; builds on `RFC-0010` `SIGPIPE`, verbs, `std.signal` self-pipe, `monotonic_ns()`; examples use `RFC-0011` `+=`.
-- **`RFC-0008`**: Independent; `e.kind() -> IoErrorKind` is additive after `RFC-0008` + `@non_exhaustive` while preserving `message()` and `would_block()`. `PollEvent` keeps independent booleans since readable and writable can co-occur.
+- **`RFC-0006`–`0011`**: Extends `RFC-0006` virtual table, `OpaqueKind`, and `IoError` (`7..=13` for `std.net` only); reuses `RFC-0007` native-only, `@link` (unchanged), and dependency allowlist; uses `RFC-0009` `bytes` ABI and `bytes | str`; builds on `RFC-0010` `SIGPIPE`, verbs, `std.signal` self-pipe, `monotonic_ns()`; examples use `RFC-0011` `+=`. Independent of `RFC-0008` (`e.kind()` is additive after `enum` + `@non_exhaustive`, preserving `message()`/`would_block()`; `PollEvent` keeps independent booleans).
 - **`RFC-0012` (in review)**: Not a dependency (`std.net` is virtual); once `RFC-0012` lands, source `std` modules can import `std.net` directly.
-- **A later RFC (`std.http` and `std.json`)**: Builds on §4.1 (`listen`, `accept`, `local_addr`, `connect`, `read_into`, `write`, `write_from`, `shutdown_write`, `peer_addr`, `close`, `poller`, `register_listener`, `register`, `modify`, `unregister`, `wait`, `PollEvent`, `IoError.would_block`) for HTTP/1.1 framing, static files, `Handler`, and `serve<H>`.
-- **Future `epoll` / `kqueue` and `M6` concurrency**: Upgrading `Poller` to `epoll`/`kqueue` changes zero signatures **provided the backend preserves §4.6 #3's level-triggered contract** (never `EPOLLET`/`EV_CLEAR`). `Poller` has no global poller table or `last_error` (`RFC-0007` §4.9 #2), allowing per-thread `Poller`s in `M6`, with one caveat: `RFC-0010`'s `std.signal` self-pipe is process-wide, so once one `Poller` drains its wake byte, other threads' `Poller`s are not woken by that pipe (multi-threaded shutdown in `M6` will use a per-poller waker or coordinator thread).
+- **A later RFC (`std.http` / `std.json`)**: Builds on §4.1 for HTTP/1.1 framing, static files, `Handler`, and `serve<H>`.
+- **Future `epoll`/`kqueue` and `M6` concurrency**: Upgrading `Poller` to `epoll`/`kqueue` changes zero signatures **provided it preserves §4.6 #3's level-triggered contract** (never `EPOLLET`/`EV_CLEAR`). `Poller` holds no global poller table or `last_error` (`RFC-0007` §4.9 #2), allowing per-thread `Poller`s in `M6`, except that `RFC-0010`'s `std.signal` self-pipe is process-wide—once one `Poller` drains its wake byte, other threads' `Poller`s are not woken by it (multi-threaded shutdown in `M6` will use a per-poller waker or coordinator thread).
 
 ### 4.13 Documentation updates upon acceptance
 
@@ -572,17 +580,17 @@ Update `docs/DESIGN.md` §4.1 and §4.6 (`std.net` and `IoError.would_block`), �
 
 ### 4.14 Future possibilities
 
-All additive: level-triggered `epoll`/`kqueue` internals for `Poller`; `net.listen_with` (`backlog`, `SO_REUSEPORT`), `stream.set_nodelay`; `net.resolve(host)` DNS API; `UdpSocket` and Unix domain sockets; per-poller `Waker` for `M6`; `IoError.kind() -> IoErrorKind`.
+All additive: `epoll`/`kqueue` internals for `Poller` (§4.12); `net.listen_with` (`backlog`, `SO_REUSEPORT`), `stream.set_nodelay`; `net.resolve(host)` DNS API; `UdpSocket` and Unix domain sockets; per-poller `Waker` for `M6`; `IoError.kind() -> IoErrorKind`.
 
 ## 5. Drawbacks
 
-1. **Manual `close()` and descriptor leaks**: Without GC finalizers (§4.2 #5), forgetting `close()` leaks fds until process exit or `EMFILE` (256 default on macOS).
-2. **`read_into(buf, max <= 0)` panics the process**: An unguarded `read_into(buf, LIMIT - len(buf))` when `len(buf) == LIMIT` crashes the entire single-process server (§4.4 #1, §6.8).
-3. **O(n) `poll(2)` scaling**: Negligible at 50–500 connections (~4 KB), but 10,000+ idle connections will motivate `epoll`/`kqueue` (§4.14).
-4. **Low-level loop boilerplate until a later RFC adds `std.http`**: Raw TCP servers write an explicit ~40-line `Poller` loop (§3.2–§3.3).
+1. **Manual `close()` & fd leaks**: No GC finalizers (§4.2 #5); forgetting `close()` leaks fds until exit or `EMFILE` (256 macOS default).
+2. **`read_into(buf, max <= 0)` panics**: Unguarded `LIMIT - len(buf)` when full exits a single-process server (§4.4 #1, §6.8).
+3. **O(n) `poll(2)` scaling**: Negligible at 50–500 fds (~4 KB), but 10,000+ idle fds will motivate `epoll`/`kqueue` (§4.14).
+4. **Raw loop boilerplate**: Raw TCP servers write ~40 lines until a later RFC adds `std.http` (§3.2–§3.3).
 5. **No DNS, TLS, UDP, or Unix sockets in v1**: Literal `ip:port` only; TLS at reverse proxy.
-6. **Reduced differential coverage**: `std.net` golden cases execute natively and only check wasm rejection.
-7. **Binary size for all native binaries**: Links `crates/runtime/src/net.rs` (~10–30 KB estimated) until unused-section stripping is enabled.
+6. **Reduced differential coverage**: `std.net` golden cases run natively and check wasm rejection only.
+7. **Native binary size**: Links `net.rs` (~10–30 KB est.) until unused-section stripping is enabled.
 
 ## 6. Alternatives
 
@@ -608,7 +616,7 @@ All additive: level-triggered `epoll`/`kqueue` internals for `Poller`; `net.list
 - **H4: `tuple<int, bool, bool>` for `PollEvent`**. Saves one `ty_alloc_atomic` per event, but forces positional unpacking and cannot add fields compatibly.
 
 ### 6.5 Multiplexer backend *(Chosen)*
-- **P1 *(Chosen)*: Level-triggered `poll(2)` behind `Poller`** (§4.6). Portable across Linux/macOS CI (~4 KB for 501 fds); upgradable to level-triggered `epoll`/`kqueue`.
+- **P1 *(Chosen)*: POSIX `poll(2)` behind `Poller`** (§4.6). Portable across Linux/macOS CI (~4 KB for 501 fds); drop-in upgradable to `epoll`/`kqueue` (§4.12).
 - **P2: `epoll` + `kqueue` now**. Two kernel state machines, unnecessary at 50–500 connections.
 
 ### 6.6 Resource release *(Chosen)*
