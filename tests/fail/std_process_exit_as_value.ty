@@ -1,0 +1,13 @@
+# `process.exit` is a diverging statement and cannot be used as a value
+# (RFC-0010 4.3 #1, 4.16 #1, 4.20 #1).
+# milestone: M4
+# error: `process.exit(...)` can only be used as a statement
+# error: `exit` produces no value
+# errors: 1
+
+import std.process
+
+fn main() {
+    let x = process.exit(1)
+    let _ = x
+}

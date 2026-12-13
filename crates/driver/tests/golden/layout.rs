@@ -48,8 +48,9 @@ pub(crate) fn check(dir: &Path, prefix: &str, problems: &mut Vec<String>) {
     }
 }
 
-/// The directives and the reach of the modules of the directory case `dir`.
+/// The directives, symlinks, and reach of the modules of the directory case `dir`.
 fn check_case_dir(dir: &Path, case: &str, problems: &mut Vec<String>) {
+    check_no_symlinks(dir, dir, case, problems);
     let main = dir.join("main.ty");
     let mut files = Vec::new();
     walk(dir, &mut files);
@@ -112,10 +113,13 @@ pub(crate) fn check_directives(case: &Case, problems: &mut Vec<String>) {
             "{name}: `{line}` needs one space between the `:` and its value"
         ));
     }
+    for problem in &directives.bad_env {
+        problems.push(format!("{name}: {problem}"));
+    }
     if case.kind == Kind::Fail && directives.has_io_directives() {
         problems.push(format!(
-            "{name}: `# arg:`, `# stdin:`, `# stdin-file:` and `# stderr-exact:` only apply \
-             to a running case"
+            "{name}: `# arg:`, `# env:`, `# stdin:`, `# stdin-file:` and `# stderr-exact:` only \
+             apply to a running case"
         ));
     }
     if !directives.stderr.is_empty() && !directives.stderr_exact.is_empty() {
@@ -176,6 +180,28 @@ fn resolves_inside(path: &Path, case_file: &Path) -> bool {
         return true;
     };
     real.starts_with(dir)
+}
+
+/// Rejects symbolic links anywhere inside a golden case directory (RFC-0010 §4.15 #4).
+fn check_no_symlinks(root: &Path, dir: &Path, case: &str, problems: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            problems.push(format!(
+                "{case}: {} is a symbolic link, which golden case directories may not contain",
+                relative(root, &path)
+            ));
+        } else if meta.is_dir() {
+            check_no_symlinks(root, &path, case, problems);
+        }
+    }
 }
 
 /// Every `.ty` file below `dir`, recursively.

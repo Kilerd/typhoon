@@ -84,23 +84,7 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             let _ = writeln!(out, "{pad}while {}:", dump_expr(program, func, cond));
             dump_block(out, program, func, body, depth + 1);
         }
-        Stmt::ForRange {
-            var,
-            start,
-            stop,
-            step,
-            body,
-        } => {
-            let _ = writeln!(
-                out,
-                "{pad}for {} in range({}, {}, {}):",
-                func.slot_name(*var),
-                dump_expr(program, func, start),
-                dump_expr(program, func, stop),
-                dump_expr(program, func, step)
-            );
-            dump_block(out, program, func, body, depth + 1);
-        }
+        Stmt::ForRange { .. } => dump_for_range(out, program, func, stmt, depth),
         Stmt::ForEach {
             var,
             iter,
@@ -163,6 +147,13 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
         Stmt::Panic(message) => {
             let _ = writeln!(out, "{pad}panic({})", dump_expr(program, func, message));
         }
+        Stmt::ProcessExit(code) => {
+            let _ = writeln!(
+                out,
+                "{pad}std.process.exit({})",
+                dump_expr(program, func, code)
+            );
+        }
         Stmt::Break => {
             let _ = writeln!(out, "{pad}break");
         }
@@ -172,7 +163,31 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
     }
 }
 
-/// Renders one expression, annotated with its type.
+/// Renders a `for ... in range(...)` statement.
+fn dump_for_range(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, depth: usize) {
+    let Stmt::ForRange {
+        var,
+        start,
+        stop,
+        step,
+        body,
+    } = stmt
+    else {
+        return;
+    };
+    let pad = "  ".repeat(depth);
+    let _ = writeln!(
+        out,
+        "{pad}for {} in range({}, {}, {}):",
+        func.slot_name(*var),
+        dump_expr(program, func, start),
+        dump_expr(program, func, stop),
+        dump_expr(program, func, step)
+    );
+    dump_block(out, program, func, body, depth + 1);
+}
+
+/// Renders an indexed assignment statement.
 fn dump_indexed_assign(
     out: &mut String,
     program: &Program,
@@ -238,7 +253,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             };
             format!("{name}({}, {})", e(lhs), e(rhs))
         }
-        ExprKind::Print(args) => format!("print({})", list(args)),
+        ExprKind::Print { args, stderr } => dump_print(program, func, args, *stderr),
         ExprKind::FString(parts) => dump_fstring(program, func, parts),
         ExprKind::StrLen(v) | ExprKind::ListLen(v) => format!("len({})", e(v)),
         ExprKind::StrMethod { op, recv, args } => {
@@ -358,6 +373,15 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::Bytes(b) => dump_bytes_expr(program, func, b),
     };
     format!("{body}:{}", program.types.name(expr.ty))
+}
+
+fn dump_print(program: &Program, func: &Function, args: &[Expr], stderr: bool) -> String {
+    let name = if stderr { "eprint" } else { "print" };
+    let rendered: Vec<String> = args
+        .iter()
+        .map(|arg| dump_expr(program, func, arg))
+        .collect();
+    format!("{name}({})", rendered.join(", "))
 }
 
 fn dump_seq(program: &Program, func: &Function, stmts: &Block, value: &Expr) -> String {

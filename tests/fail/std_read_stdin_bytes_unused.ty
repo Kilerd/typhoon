@@ -1,0 +1,10 @@
+# Discarding the `Result` of `io.read_stdin_bytes()` is an error (RFC-0010 4.10).
+# milestone: M4
+# error: unused `Result` value
+# errors: 1
+
+import std.io
+
+fn main() {
+    io.read_stdin_bytes()
+}

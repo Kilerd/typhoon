@@ -1,0 +1,12 @@
+# `io.write` and `io.write_err` accept only `bytes` or `str` (RFC-0010 4.2 #4,
+# 4.20 #1).
+# milestone: M4
+# error: expected `bytes` or `str`, found `int`
+# errors: 2
+
+import std.io
+
+fn main() {
+    io.write(1)
+    io.write_err(1)
+}

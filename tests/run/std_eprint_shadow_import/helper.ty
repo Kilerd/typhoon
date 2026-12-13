@@ -1,0 +1,3 @@
+pub fn log_out(msg: str) {
+    print("imported:", msg)
+}

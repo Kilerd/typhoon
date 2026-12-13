@@ -222,17 +222,15 @@ pub fn write_main_error(w: &mut impl std::io::Write, msg: &[u8]) -> std::io::Res
 #[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_main_error(msg_ptr: *const u8, msg_len: usize) -> ! {
-    use std::io::Write;
-
     crate::flush_out();
     // SAFETY: `msg_ptr` points to `msg_len` readable bytes (caller): the
     // payload of the `repr(e)` string the entry point just built. Nothing below
     // allocates from the collector, so no collection can run while `msg`
     // borrows those bytes.
     let msg = unsafe { crate::bytes(msg_ptr, msg_len) };
-    let mut err = crate::blocking::Blocking::new(2, std::io::stderr().lock());
-    let _ = write_main_error(&mut err, msg);
-    let _ = err.flush();
+    crate::stdout::write_stderr_raw(b"error: ");
+    crate::stdout::write_stderr_raw(msg);
+    crate::stdout::write_stderr_raw(b"\n");
     crate::ty_rt_exit(MAIN_ERROR_EXIT_CODE)
 }
 
@@ -260,6 +258,7 @@ pub unsafe extern "C" fn ty_main_error(msg_ptr: *const u8, msg_len: usize) -> ! 
         }
         crate::host_write(2, b"\n".as_ptr(), 1);
     }
+    crate::process::set_exit_reason(crate::process::EXIT_REASON_MAIN_ERROR);
     crate::ty_rt_exit(MAIN_ERROR_EXIT_CODE)
 }
 

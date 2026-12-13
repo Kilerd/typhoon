@@ -887,6 +887,19 @@ impl<'p> Emitter<'p> {
     /// `quoted` is set inside a container, where a `str` prints as its repr —
     /// `["a", "b"]` — instead of verbatim.
     pub(crate) fn print_value(&mut self, ty: TypeId, value: &[u32], quoted: bool) {
+        self.print_value_with_capture(ty, value, quoted, quoted);
+    }
+
+    /// Writes one spilled value, suspending any open capture buffer around a
+    /// struct's `__repr__` when `in_capture` is set (`repr` or `eprint`,
+    /// RFC-0010 §4.2 #2).
+    pub(crate) fn print_value_with_capture(
+        &mut self,
+        ty: TypeId,
+        value: &[u32],
+        quoted: bool,
+        in_capture: bool,
+    ) {
         match self.types.get(ty) {
             Type::Int => {
                 self.ins(Instruction::LocalGet(value[0]));
@@ -942,16 +955,16 @@ impl<'p> Emitter<'p> {
                 let inner_value = value[payload..].to_vec();
                 self.optional_present(ty, value);
                 self.open_if(BlockType::Empty);
-                self.print_value(inner, &inner_value, quoted);
+                self.print_value_with_capture(inner, &inner_value, quoted, in_capture);
                 self.else_();
                 self.print_raw("None");
                 self.end();
             }
             // Whatever its `__repr__` returns, verbatim (DESIGN §3.11). Inside
-            // a container a capture may be open: the method's own `print`s go
-            // to stdout, not into the container's text.
+            // a container or `eprint` a capture is open: the method's own
+            // `print`s go to stdout, not into the capture buffer.
             Type::Struct(class) => {
-                let user = quoted && self.program.protocols.repr.contains_key(&class);
+                let user = in_capture && self.program.protocols.repr.contains_key(&class);
                 if user {
                     self.call_rt(Rt::ReprSuspend);
                 }

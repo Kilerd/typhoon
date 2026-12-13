@@ -1,0 +1,10 @@
+# A module alias named after an existing builtin shadows it (RFC-0010 4.12 #2).
+# milestone: M4
+# error: module `len` is not a value
+# errors: 1
+
+import std.io as len
+
+fn main() {
+    let _ = len("x")
+}

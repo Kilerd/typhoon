@@ -148,7 +148,7 @@ fn reversed_comparisons_keep_left_to_right_evaluation() {
     let Some(Stmt::Expr(print)) = main.body.stmts.last() else {
         panic!("main ends with the print");
     };
-    let ExprKind::Print(args) = &print.kind else {
+    let ExprKind::Print { args, .. } = &print.kind else {
         panic!("a print");
     };
     // `a > b` is `b.__lt__(a)`: the receiver is `b`, `a` is evaluated first.

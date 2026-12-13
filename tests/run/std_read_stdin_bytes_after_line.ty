@@ -1,0 +1,21 @@
+# io.read_stdin_bytes shares the standard-input buffer with io.read_line
+# (RFC-0010 4.10 #2).
+# milestone: M4
+# stdin: first line
+# stdin: second line
+# stdin: third
+# expect: first line
+# expect: b"second line\nthird\n"
+# expect: None
+
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let line = io.read_line()?
+    let rest = io.read_stdin_bytes()?
+    let after = io.read_line()?
+    print(line)
+    print(rest)
+    print(after)
+    return Ok(None)
+}

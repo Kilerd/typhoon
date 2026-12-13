@@ -323,3 +323,220 @@ fn host_open_follows_links_one_component_at_a_time() {
         assert_eq!(checked, Err(PathError::Unresolvable), "{path}");
     }
 }
+
+/// A stand-in runtime testing `host_env_get` and `host_take` with addresses
+/// above 2 GiB (RFC-0010 §4.13 #3, #8, §4.20 #3):
+///
+/// 1. writes `"KEY"` at `HIGH`, calls `host_env_get(HIGH, 3)` -> returns 2;
+/// 2. calls `host_take(HIGH + 16, 2)` and prints those 2 bytes to stdout;
+/// 3. writes `"EMPTY"` at `HIGH + 32`, calls `host_env_get(HIGH + 32, 5)` -> returns 0;
+/// 4. calls `host_take(HIGH + 64, 0)` (must consume the empty pending result without trapping);
+/// 5. prints `"ok\n"` from `LOW`.
+fn env_high_addr_runtime() -> Vec<u8> {
+    const WRITE: u32 = 0;
+    const ENV_GET: u32 = 1;
+    const TAKE: u32 = 2;
+
+    let mut types = TypeSection::new();
+    types.ty().function([ValType::I32; 3], []); // host_write
+    types.ty().function([ValType::I32; 2], [ValType::I32]); // host_env_get
+    types.ty().function([ValType::I32; 1], []); // host_take
+    types.ty().function([], []); // run
+
+    let mut imports = ImportSection::new();
+    imports.import("env", "host_write", EntityType::Function(0));
+    imports.import("env", "host_env_get", EntityType::Function(1));
+    imports.import("env", "host_take", EntityType::Function(2));
+
+    let mut functions = FunctionSection::new();
+    functions.function(3);
+
+    let mut memories = MemorySection::new();
+    memories.memory(MemoryType {
+        minimum: PAGES,
+        maximum: None,
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    exports.export("run", ExportKind::Func, 3);
+
+    let mut body = Function::new([(1, ValType::I32)]);
+    // Lookup "KEY" at HIGH -> len stored in local 0, then host_take(HIGH+16), host_write(1, HIGH+16, len).
+    call(&mut body, ENV_GET, &[HIGH, 3]);
+    body.instruction(&Instruction::LocalSet(0));
+    call(&mut body, TAKE, &[HIGH + 16]);
+    push(&mut body, &[1, HIGH + 16]);
+    body.instruction(&Instruction::LocalGet(0));
+    body.instruction(&Instruction::Call(WRITE));
+    // Lookup "EMPTY" at HIGH+32 -> returns 0; call host_take(HIGH+64).
+    call(&mut body, ENV_GET, &[HIGH + 32, 5]);
+    body.instruction(&Instruction::Drop);
+    call(&mut body, TAKE, &[HIGH + 64]);
+    // Write "ok\n" from LOW.
+    call(&mut body, WRITE, &[1, LOW, 3]);
+    body.instruction(&Instruction::End);
+
+    let mut code = CodeSection::new();
+    code.function(&body);
+
+    let mut data = DataSection::new();
+    data.active(0, &ConstExpr::i32_const(LOW), b"ok\n".iter().copied());
+    data.active(0, &ConstExpr::i32_const(HIGH), b"KEY".iter().copied());
+    data.active(
+        0,
+        &ConstExpr::i32_const(HIGH + 32),
+        b"EMPTY".iter().copied(),
+    );
+
+    let mut module = Module::new();
+    module
+        .section(&types)
+        .section(&imports)
+        .section(&functions)
+        .section(&memories)
+        .section(&exports)
+        .section(&code)
+        .section(&data);
+    module.finish()
+}
+
+/// Stand-in runtime that passes `ptr + len` overflowing 32-bit unsigned arithmetic
+/// (past end of linear memory) to `host_env_get`, which must trap (RFC-0010 §4.13 #8).
+fn env_oob_runtime() -> Vec<u8> {
+    let mut types = TypeSection::new();
+    types.ty().function([ValType::I32; 2], [ValType::I32]);
+    types.ty().function([], []);
+
+    let mut imports = ImportSection::new();
+    imports.import("env", "host_env_get", EntityType::Function(0));
+
+    let mut functions = FunctionSection::new();
+    functions.function(1);
+
+    let mut memories = MemorySection::new();
+    memories.memory(MemoryType {
+        minimum: 1,
+        maximum: Some(1),
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    exports.export("run", ExportKind::Func, 1);
+
+    let mut body = Function::new([]);
+    // 0xFFFF_FFF0 + 0x20 wraps to 0x10 in u32, must be rejected as out-of-bounds.
+    call(&mut body, 0, &[-16, 32]);
+    body.instruction(&Instruction::Drop);
+    body.instruction(&Instruction::End);
+
+    let mut code = CodeSection::new();
+    code.function(&body);
+
+    let mut module = Module::new();
+    module
+        .section(&types)
+        .section(&imports)
+        .section(&functions)
+        .section(&memories)
+        .section(&exports)
+        .section(&code);
+    module.finish()
+}
+
+#[test]
+fn wasmtime_host_env_get_and_take_above_2_gib_and_empty_pending() {
+    let out = run_with_runtime(
+        &env_high_addr_runtime(),
+        &program(),
+        WasmInput {
+            env: vec![
+                (b"KEY".to_vec(), b"hi".to_vec()),
+                (b"EMPTY".to_vec(), Vec::new()),
+            ],
+            ..WasmInput::default()
+        },
+    )
+    .expect("stand-in env runtime runs");
+    assert_eq!(
+        (out.status, out.stdout_text(), out.stderr_text()),
+        (0, "hiok\n", "")
+    );
+}
+
+#[test]
+fn wasmtime_host_env_get_rejects_wrapping_out_of_bounds_slice() {
+    let out = run_with_runtime(&env_oob_runtime(), &program(), WasmInput::default())
+        .expect("stand-in oob runtime runs");
+    assert_eq!(out.status, common::wasm::TRAP_EXIT_CODE);
+    assert_eq!(out.exit_reason, common::wasm::ExitReason::Trap);
+}
+
+#[test]
+fn wasmtime_env_get_too_long_panics_out_of_memory() {
+    if !common::wasm::is_available() {
+        return;
+    }
+    let src = r#"
+import std.env
+
+fn main() {
+    print(env.get("BIG"))
+}
+"#;
+    let wasm_bytes =
+        typhoon_driver::wasm::compile_to_wasm("env_oom.ty", src).expect("wasm compiles");
+    let out = common::wasm::run_wasm_with_io(
+        &wasm_bytes,
+        WasmInput {
+            force_env_too_long: true,
+            ..WasmInput::default()
+        },
+    )
+    .expect("wasmtime runs");
+    assert_eq!(out.status, 101);
+    assert_eq!(out.exit_reason, common::wasm::ExitReason::Panic);
+    assert_eq!(out.stdout, b"");
+    assert_eq!(out.stderr_text(), "panic: out of memory\n");
+}
+
+#[test]
+fn wasmtime_fixed_clocks_match_exact_time_conversions() {
+    if !common::wasm::is_available() {
+        return;
+    }
+    let src = r#"
+import std.time
+
+fn main() {
+    print(time.time_ns())
+    print(time.time())
+    print(time.monotonic_ns())
+    print(time.monotonic())
+}
+"#;
+    let wasm_bytes =
+        typhoon_driver::wasm::compile_to_wasm("fixed_clocks.ty", src).expect("wasm compiles");
+    let wall_ns: i64 = -250_000_000;
+    let mono_ns: i64 = 1_700_000_000_123_456_789;
+    let out = common::wasm::run_wasm_with_io(
+        &wasm_bytes,
+        WasmInput {
+            fixed_clocks: Some((wall_ns, mono_ns)),
+            ..WasmInput::default()
+        },
+    )
+    .expect("wasmtime runs");
+    assert_eq!(out.status, 0);
+    assert_eq!(out.stderr_text(), "");
+    assert_eq!(
+        out.stdout_text(),
+        "-250000000\n-0.25\n1700000000123456789\n1700000000.1234567\n"
+    );
+}

@@ -1,0 +1,30 @@
+# std.env.get reads `# env:` variables in a cleared environment and rejects
+# invalid names without asking the host (RFC-0010 4.6, 4.15 #1-#2).
+# milestone: M4
+# env: GREET=hello
+# env: EMPTY=
+# env: EQ=a=b=c
+# expect: hello
+# expect: None
+# expect: ""
+# expect: a=b=c
+# expect: None None None None None
+
+import std.env
+
+fn main() {
+    print(env.get("GREET"))
+    print(env.get("MISSING"))
+    let e = env.get("EMPTY")
+    if e is not None {
+        print(repr(e))
+    }
+    print(env.get("EQ"))
+    print(
+        env.get("toString"),
+        env.get(""),
+        env.get("A=B"),
+        env.get("A\x00B"),
+        env.get("PATH"),
+    )
+}

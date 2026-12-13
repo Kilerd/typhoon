@@ -547,3 +547,54 @@ fn an_enomem_from_the_os_is_other_error() {
         io::ErrorKind::OutOfMemory
     )));
 }
+
+#[test]
+fn io_error_with_verb_formats_read_write_and_list() {
+    use super::io_error_with_verb;
+
+    let r = io_error_with_verb("read", IoErrKind::NotFound, b"a.txt");
+    let w = io_error_with_verb("write", IoErrKind::PermissionDenied, b"b.txt");
+    let l = io_error_with_verb("list", IoErrKind::InvalidUtf8, b"dir");
+    assert_eq!(message(r), b"read a.txt: not found");
+    assert_eq!(message(w), b"write b.txt: permission denied");
+    assert_eq!(message(l), b"list dir: invalid UTF-8");
+}
+
+#[test]
+fn read_all_bytes_shares_buffer_with_read_line_and_keeps_invalid_utf8() {
+    let raw = b"first\r\n\x00\xff\xfehello";
+    let mut read_fn = chunked_reader(raw, 4);
+    let flushes = Cell::new(0usize);
+    let mut flush = || flushes.set(flushes.get() + 1);
+    let mut reader = StdinReader::new();
+
+    let line = reader
+        .read_line_with(&mut read_fn, &mut flush)
+        .expect("valid first line")
+        .expect("some line");
+    assert_eq!(payload(line), b"first");
+
+    let rest = reader
+        .read_all_bytes_with(&mut read_fn, &mut flush)
+        .expect("raw bytes never fail UTF-8");
+    // SAFETY: `rest` is a valid `TyList` of bytes built by `to_bytes`.
+    let got = unsafe {
+        let len = (*rest).len as usize;
+        if len == 0 {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts((*rest).data, len)
+        }
+    };
+    assert_eq!(got, b"\x00\xff\xfehello");
+    assert!(flushes.get() >= 2);
+
+    // At EOF, a second call returns empty bytes without flushing again.
+    let before = flushes.get();
+    let again = reader
+        .read_all_bytes_with(&mut read_fn, &mut flush)
+        .expect("empty at EOF");
+    // SAFETY: `again` is a valid `TyList` of bytes.
+    assert_eq!(unsafe { (*again).len }, 0);
+    assert_eq!(flushes.get(), before);
+}

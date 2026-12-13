@@ -436,3 +436,187 @@ fn run_forwards_arguments_that_are_not_utf8() {
     assert_eq!(out.stdout, "1 4 caf\u{FFFD}\n".as_bytes());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// -- process.exit and signal handling in `typhoon run` (RFC-0010 §4.3, §4.5 #8)
+
+#[test]
+fn run_propagates_process_exit_status() {
+    ensure_runtime_lib();
+    let root = temp_program(
+        "process-exit",
+        &[(
+            "main.ty",
+            "import std.process\n\nfn main() {\n    print(\"bye\")\n    process.exit(3)\n}\n",
+        )],
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_typhoon"))
+        .arg("run")
+        .arg(root.join("main.ty"))
+        .current_dir(repo_root())
+        .output()
+        .expect("failed to run the typhoon binary");
+    assert_eq!(code(&out), 3, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "bye\n");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+fn run_typhoon_in_own_pgrp(main_path: &Path, block_sigint_in_runner: bool) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_typhoon"));
+    cmd.arg("run")
+        .arg(main_path)
+        .current_dir(repo_root())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: `pre_exec` calls only async-signal-safe POSIX functions
+    // (`setpgid`, `sigemptyset`, `sigaddset`, `pthread_sigmask`).
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if block_sigint_in_runner {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGINT);
+                let rc = libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+                if rc != 0 {
+                    return Err(std::io::Error::from_raw_os_error(rc));
+                }
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn().expect("spawn typhoon run")
+}
+
+#[cfg(unix)]
+fn wait_for_ready_line(stdout: std::process::ChildStdout) {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("timed out waiting for child ready line");
+    assert_eq!(line, "ready\n");
+}
+
+/// Kills the child's entire process group and reaps the child if a test
+/// assertion or handshake timeout unwinds early (RFC-0010 §4.20 #2).
+#[cfg(unix)]
+struct KillPgrpOnDrop {
+    child: std::process::Child,
+    reaped: bool,
+}
+
+#[cfg(unix)]
+impl Drop for KillPgrpOnDrop {
+    fn drop(&mut self) {
+        let pgid = -(self.child.id() as libc::pid_t);
+        // SAFETY: `pgid` is the negative PID of the process group created via
+        // `setpgid(0, 0)`. Always signal the group even if the direct child was
+        // already reaped so no surviving grandchild can linger (`ESRCH` is
+        // harmless when the group is already empty).
+        unsafe {
+            let _ = libc::kill(pgid, libc::SIGKILL);
+        }
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn check_sigint_to_run_pgrp(block_sigint_in_runner: bool) {
+    use std::time::{Duration, Instant};
+
+    ensure_runtime_lib();
+    let label = if block_sigint_in_runner {
+        "run-sigint-blocked"
+    } else {
+        "run-sigint"
+    };
+    let root = temp_program(
+        label,
+        &[(
+            "main.ty",
+            "import std.io\nimport std.time\n\n\
+             fn main() {\n    print(\"ready\")\n    io.flush()\n    \
+             let t0 = time.monotonic_ns()\n    \
+             while time.monotonic_ns() - t0 < 15000000000 {\n        \
+             let _ = time.monotonic_ns()\n    }\n}\n",
+        )],
+    );
+    let mut guard = KillPgrpOnDrop {
+        child: run_typhoon_in_own_pgrp(&root.join("main.ty"), block_sigint_in_runner),
+        reaped: false,
+    };
+    let child_stdout = guard.child.stdout.take().expect("piped stdout");
+    wait_for_ready_line(child_stdout);
+
+    let pgid = -(guard.child.id() as libc::pid_t);
+    // SAFETY: `pgid` is the negative PID of the process group we created with `setpgid(0, 0)`.
+    let rc = unsafe { libc::kill(pgid, libc::SIGINT) };
+    assert_eq!(rc, 0, "kill(-pgid, SIGINT) failed");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = guard.child.try_wait().expect("try_wait") {
+            guard.reaped = true;
+            break status;
+        }
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for typhoon run to exit after SIGINT");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(128 + libc::SIGINT));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_sigint_to_process_group_exits_130() {
+    check_sigint_to_run_pgrp(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_sigint_with_blocked_runner_mask_still_exits_130() {
+    check_sigint_to_run_pgrp(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_maps_child_signal_death_to_128_plus_signal() {
+    ensure_runtime_lib();
+    let pipe_root = temp_program(
+        "run-sigpipe",
+        &[("main.ty", "fn main() {\n    print(\"hello\")\n}\n")],
+    );
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_typhoon"))
+        .arg("run")
+        .arg(pipe_root.join("main.ty"))
+        .current_dir(repo_root())
+        .stdout(std::process::Stdio::from(writer))
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .expect("run typhoon with closed stdout");
+    assert_eq!(out.status.code(), Some(128 + libc::SIGPIPE));
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    let _ = std::fs::remove_dir_all(&pipe_root);
+}

@@ -1,0 +1,9 @@
+# An imported function aliased as `eprint` shadows the built-in (RFC-0010 4.16 #1).
+# milestone: M4
+# expect: imported: ok
+
+import helper.log_out as eprint
+
+fn main() {
+    eprint("ok")
+}

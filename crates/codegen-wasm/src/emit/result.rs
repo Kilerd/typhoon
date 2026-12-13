@@ -215,6 +215,14 @@ impl<'p> Emitter<'p> {
         self.panic_with_str();
     }
 
+    /// `std.process.exit(code)`: checks range, flushes stdout, and exits
+    /// (RFC-0010 §4.3, §4.12 #5).
+    pub(crate) fn emit_process_exit_stmt(&mut self, func: &'p hir::Function, code: &hir::Expr) {
+        self.expr(func, code);
+        self.call_rt(Rt::ProcessExit);
+        self.ins(Instruction::Unreachable);
+    }
+
     // -- printing and equality ------------------------------------------------
 
     /// Writes the `variant` payload of a spilled `Result` as it appears
@@ -284,6 +292,7 @@ impl<'p> Emitter<'p> {
             Rt::IntParse,
             Rt::FloatParse,
             Rt::IoReadStdin,
+            Rt::IoReadStdinBytes,
             Rt::IoReadLine,
             Rt::FsReadText,
             Rt::FsReadBytes,
@@ -354,23 +363,62 @@ impl<'p> Emitter<'p> {
         self.fallible_call(rt, Instruction::I32Load(CELL_PTR));
     }
 
-    /// A call to a standard library function (RFC-0006 §4.8): every operand
-    /// and result is a pointer, and a fallible function also takes the
-    /// scratch cell its payload is written to, as `int.parse` does.
+    /// A call to a standard library function (RFC-0006 §4.8, RFC-0010 §4.12 #3).
     pub(crate) fn std_call(
         &mut self,
         func: &'p hir::Function,
         std_fn: hir::StdFn,
         args: &[hir::Expr],
     ) {
-        let (rt, fallible) = match std_fn {
-            hir::StdFn::EnvArgs => (Rt::EnvArgs, false),
-            hir::StdFn::IoReadStdin => (Rt::IoReadStdin, true),
-            hir::StdFn::IoReadLine => (Rt::IoReadLine, true),
-            hir::StdFn::FsReadText => (Rt::FsReadText, true),
-            hir::StdFn::FsReadBytes => (Rt::FsReadBytes, true),
-            hir::StdFn::IoErrorMessage => (Rt::IoErrorMessage, false),
-        };
+        match std_fn {
+            hir::StdFn::IoWrite | hir::StdFn::IoWriteErr => {
+                let arg = &args[0];
+                let slot = self.spill_expr(func, arg)[0];
+                self.push_bytes_arg_parts(arg.ty, slot);
+                self.call_rt(if std_fn == hir::StdFn::IoWrite {
+                    Rt::IoWrite
+                } else {
+                    Rt::IoWriteErr
+                });
+            }
+            hir::StdFn::IoFlush => self.call_rt(Rt::FlushStdout),
+            hir::StdFn::TimeTime => {
+                self.ins(Instruction::I32Const(0));
+                self.call_rt(Rt::TimeSecs);
+            }
+            hir::StdFn::TimeMonotonic => {
+                self.ins(Instruction::I32Const(1));
+                self.call_rt(Rt::TimeSecs);
+            }
+            hir::StdFn::TimeTimeNs => {
+                self.ins(Instruction::I32Const(0));
+                self.call_rt(Rt::TimeNs);
+            }
+            hir::StdFn::TimeMonotonicNs => {
+                self.ins(Instruction::I32Const(1));
+                self.call_rt(Rt::TimeNs);
+            }
+            hir::StdFn::ProcessExit => {}
+            hir::StdFn::EnvArgs => self.std_ptr_call(func, args, Rt::EnvArgs, false),
+            hir::StdFn::EnvGet => self.std_ptr_call(func, args, Rt::EnvGet, false),
+            hir::StdFn::IoReadStdin => self.std_ptr_call(func, args, Rt::IoReadStdin, true),
+            hir::StdFn::IoReadStdinBytes => {
+                self.std_ptr_call(func, args, Rt::IoReadStdinBytes, true);
+            }
+            hir::StdFn::IoReadLine => self.std_ptr_call(func, args, Rt::IoReadLine, true),
+            hir::StdFn::FsReadText => self.std_ptr_call(func, args, Rt::FsReadText, true),
+            hir::StdFn::FsReadBytes => self.std_ptr_call(func, args, Rt::FsReadBytes, true),
+            hir::StdFn::IoErrorMessage => self.std_ptr_call(func, args, Rt::IoErrorMessage, false),
+        }
+    }
+
+    fn std_ptr_call(
+        &mut self,
+        func: &'p hir::Function,
+        args: &[hir::Expr],
+        rt: Rt,
+        fallible: bool,
+    ) {
         if !fallible {
             for arg in args {
                 self.expr(func, arg);

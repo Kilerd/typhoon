@@ -1832,33 +1832,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         match builtin {
-            "print" => {
-                let mut values = Vec::with_capacity(args.len());
-                for arg in args {
-                    let value = self.check_expr(&arg.value);
-                    if value.ty == TypeId::UNIT {
-                        self.error(
-                            Diagnostic::error("cannot print a value of type `None`")
-                                .with_label(value.span, "this expression produces no value"),
-                        );
-                        continue;
-                    }
-                    if value.ty == TypeId::ERROR {
-                        continue;
-                    }
-                    // DESIGN §3.11: a class prints through `__repr__`.
-                    if !self.ensure_repr(value.ty, value.span) {
-                        self.not_printable(&value);
-                        continue;
-                    }
-                    values.push(value);
-                }
-                hir::Expr {
-                    kind: hir::ExprKind::Print(values),
-                    ty: TypeId::UNIT,
-                    span,
-                }
-            }
+            "print" | "eprint" => self.check_print(builtin == "eprint", args, span),
             "float" | "int" | "abs" => {
                 let Some(value) = self.one_arg(builtin, args, span) else {
                     return self.error_expr(span);
@@ -2322,6 +2296,7 @@ pub(crate) fn is_builtin(name: &str) -> bool {
     matches!(
         name,
         "print"
+            | "eprint"
             | "len"
             | "range"
             | "float"

@@ -1,0 +1,11 @@
+# A user function named `eprint` shadows the built-in (RFC-0010 4.16 #1).
+# milestone: M4
+# expect: user: 7
+
+fn eprint(x: int) {
+    print("user:", x)
+}
+
+fn main() {
+    eprint(7)
+}

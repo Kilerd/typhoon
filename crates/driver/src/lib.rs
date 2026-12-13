@@ -566,6 +566,24 @@ pub fn run_binary(
     stdin: &[u8],
     cwd: Option<&Path>,
 ) -> Result<RunOutput, DriverError> {
+    run_binary_with_env(path, args, stdin, cwd, false, &[])
+}
+
+/// Runs a compiled program with `args`, `stdin`, optional `cwd`, and optional
+/// environment control: when `clear_env` is true, the child inherits an empty
+/// environment plus `env` (RFC-0010 §4.15 #2).
+///
+/// # Errors
+///
+/// Same as [`run_binary`].
+pub fn run_binary_with_env(
+    path: &Path,
+    args: &[String],
+    stdin: &[u8],
+    cwd: Option<&Path>,
+    clear_env: bool,
+    env: &[(String, String)],
+) -> Result<RunOutput, DriverError> {
     let mut command = Command::new(path);
     command
         .args(args)
@@ -574,6 +592,12 @@ pub fn run_binary(
         .stderr(Stdio::piped());
     if let Some(dir) = cwd {
         command.current_dir(dir);
+    }
+    if clear_env {
+        command.env_clear();
+    }
+    for (key, value) in env {
+        command.env(key, value);
     }
     let mut child = command.spawn()?;
     let input = child.stdin.take();

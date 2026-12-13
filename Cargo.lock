@@ -1358,6 +1358,7 @@ name = "typhoon"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "libc",
  "typhoon-driver",
 ]
 
@@ -1407,6 +1408,7 @@ dependencies = [
 name = "typhoon-driver"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libtest-mimic",
  "typhoon-codegen",
  "typhoon-codegen-wasm",
@@ -1468,6 +1470,7 @@ dependencies = [
 name = "typhoon-runtime"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libm",
 ]
 

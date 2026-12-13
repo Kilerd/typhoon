@@ -155,6 +155,7 @@ const TYPHOON_TYPES = new Set([
 
 const TYPHOON_BUILTINS = new Set([
   "print",
+  "eprint",
   "len",
   "range",
   "abs",

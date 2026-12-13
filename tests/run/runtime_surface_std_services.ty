@@ -1,0 +1,29 @@
+# Every `ty_*` runtime entry point added by RFC-0010 PR A, in one program.
+# milestone: M4
+# env: SURFACE_KEY=ok
+# stdin: hi
+# expect: out:ok:3:True:True
+# stderr-exact: err:eprint
+
+import std.env
+import std.io
+import std.process
+import std.time
+
+fn main() -> Result<None, io.IoError> {
+    io.write("out:")
+    let v = env.get("SURFACE_KEY")
+    if v is not None {
+        io.write(v)
+    }
+    let raw = io.read_stdin_bytes()?
+    let wall_ns = time.time_ns()
+    let wall = time.time()
+    let mono_ns = time.monotonic_ns()
+    let mono = time.monotonic()
+    io.write(f":{len(raw)}:{wall_ns > 0 and wall > 0.0}:{mono_ns >= 0 and mono >= 0.0}\n")
+    io.flush()
+    io.write_err("err:")
+    eprint("eprint")
+    process.exit(0)
+}

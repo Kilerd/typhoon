@@ -193,11 +193,31 @@ pub enum Rt {
     Chr,
     /// `ty_fs_read_bytes(path, out) -> err_ptr`.
     FsReadBytes,
+    /// `ty_eprint_begin()` (RFC-0010 §4.12 #3).
+    EprintBegin,
+    /// `ty_eprint_end()`.
+    EprintEnd,
+    /// `ty_io_write(data, n)`.
+    IoWrite,
+    /// `ty_io_write_err(data, n)`.
+    IoWriteErr,
+    /// `ty_rt_flush_stdout()`.
+    FlushStdout,
+    /// `ty_io_read_stdin_bytes(out) -> err_ptr`.
+    IoReadStdinBytes,
+    /// `ty_process_exit(code)`.
+    ProcessExit,
+    /// `ty_env_get(name) -> str | null`.
+    EnvGet,
+    /// `ty_time_ns(clock) -> i64`.
+    TimeNs,
+    /// `ty_time_secs(clock) -> f64`.
+    TimeSecs,
 }
 
 impl Rt {
     /// Every runtime function, in import order.
-    pub const ALL: [Rt; 82] = [
+    pub const ALL: [Rt; 92] = [
         Rt::Init,
         Rt::Exit,
         Rt::Panic,
@@ -280,6 +300,16 @@ impl Rt {
         Rt::Ord,
         Rt::Chr,
         Rt::FsReadBytes,
+        Rt::EprintBegin,
+        Rt::EprintEnd,
+        Rt::IoWrite,
+        Rt::IoWriteErr,
+        Rt::FlushStdout,
+        Rt::IoReadStdinBytes,
+        Rt::ProcessExit,
+        Rt::EnvGet,
+        Rt::TimeNs,
+        Rt::TimeSecs,
     ];
 
     /// The exported symbol name.
@@ -367,6 +397,16 @@ impl Rt {
             Rt::Ord => "ty_ord",
             Rt::Chr => "ty_chr",
             Rt::FsReadBytes => "ty_fs_read_bytes",
+            Rt::EprintBegin => "ty_eprint_begin",
+            Rt::EprintEnd => "ty_eprint_end",
+            Rt::IoWrite => "ty_io_write",
+            Rt::IoWriteErr => "ty_io_write_err",
+            Rt::FlushStdout => "ty_rt_flush_stdout",
+            Rt::IoReadStdinBytes => "ty_io_read_stdin_bytes",
+            Rt::ProcessExit => "ty_process_exit",
+            Rt::EnvGet => "ty_env_get",
+            Rt::TimeNs => "ty_time_ns",
+            Rt::TimeSecs => "ty_time_secs",
         }
     }
 
@@ -436,6 +476,12 @@ impl Rt {
             Rt::PrintBytes => (&[I], &[]),
             Rt::Ord => (&[I], &[L]),
             Rt::Chr => (&[L], &[I]),
+            Rt::EprintBegin | Rt::EprintEnd | Rt::FlushStdout => (&[], &[]),
+            Rt::IoWrite | Rt::IoWriteErr => (&[I, L], &[]),
+            Rt::IoReadStdinBytes | Rt::EnvGet => (&[I], &[I]),
+            Rt::ProcessExit => (&[L], &[]),
+            Rt::TimeNs => (&[I], &[L]),
+            Rt::TimeSecs => (&[I], &[F]),
         }
     }
 }

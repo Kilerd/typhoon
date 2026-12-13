@@ -40,6 +40,7 @@ pub use dict::slice_keys::{
     ty_dict_find_str_slice, ty_dict_get_str_slice, ty_dict_insert_str_slice, ty_dict_pop_str_slice,
     ty_dict_remove_str_slice,
 };
+pub use env::ty_env_get;
 #[cfg(not(target_arch = "wasm32"))]
 pub use ffi::{
     ty_ffi_c_to_str, ty_ffi_c_to_str_opt, ty_ffi_keep_alive, ty_ffi_str_opt_to_c, ty_ffi_str_to_c,
@@ -48,12 +49,19 @@ pub use ffi::{
 pub use io::ty_rt_set_args;
 pub use io::{
     TyIoError, ty_env_args, ty_fs_read_bytes, ty_fs_read_text, ty_io_error_message,
-    ty_io_read_line, ty_io_read_stdin, ty_print_io_error,
+    ty_io_read_line, ty_io_read_stdin, ty_io_read_stdin_bytes, ty_print_io_error,
 };
+pub use process::ty_process_exit;
+#[cfg(target_arch = "wasm32")]
+pub use process::ty_rt_exit_reason;
 #[cfg(not(target_arch = "wasm32"))]
 use stdout::flush_at_exit;
 use stdout::{flush_out, out};
-pub use stdout::{ty_repr_begin, ty_repr_end, ty_repr_resume, ty_repr_suspend, ty_rt_flush_stdout};
+pub use stdout::{
+    ty_eprint_begin, ty_eprint_end, ty_io_write, ty_io_write_err, ty_repr_begin, ty_repr_end,
+    ty_repr_resume, ty_repr_suspend, ty_rt_flush_stdout,
+};
+pub use time::{ty_time_ns, ty_time_secs};
 
 // Boehm-Demers-Weiser GC. Declared only: the archive does not link it, the
 // final `clang` invocation does (`-lgc`). The wasm build has no GC at all
@@ -108,9 +116,14 @@ pub const PANIC_EXIT_CODE: i32 = 101;
 #[unsafe(no_mangle)]
 pub extern "C" fn ty_rt_init() {
     static INIT: Once = Once::new();
-    INIT.call_once(|| unsafe {
-        GC_init();
-        atexit(flush_at_exit);
+    INIT.call_once(|| {
+        process::init_process();
+        // SAFETY: `GC_init` runs once via `Once` before any allocation, and
+        // `flush_at_exit` is a valid `extern "C"` callback for `atexit`.
+        unsafe {
+            GC_init();
+            atexit(flush_at_exit);
+        }
     });
 }
 
@@ -119,7 +132,9 @@ pub extern "C" fn ty_rt_init() {
 /// point still calls this only to keep both backends' `_start` identical.
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
-pub extern "C" fn ty_rt_init() {}
+pub extern "C" fn ty_rt_init() {
+    process::reset_exit_reason();
+}
 
 /// Flushes stdout and terminates the process with `code`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -234,10 +249,11 @@ fn out_of_memory() -> ! {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
     flush_out();
+    // SAFETY: Caller guarantees `msg_ptr` points to `msg_len` readable bytes.
     let msg = unsafe { bytes(msg_ptr, msg_len) };
-    let mut err = blocking::Blocking::new(2, stdio::stderr().lock());
-    let _ = write_panic(&mut err, msg);
-    let _ = err.flush();
+    stdout::write_stderr_raw(b"panic: ");
+    stdout::write_stderr_raw(msg);
+    stdout::write_stderr_raw(b"\n");
     std::process::exit(PANIC_EXIT_CODE)
 }
 
@@ -251,12 +267,15 @@ pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
     flush_out();
+    process::set_exit_reason(process::EXIT_REASON_PANIC);
     // Deliberately *not* [`write_panic`]: the most likely reason a wasm program
     // panics is that it ran out of memory (v1 has no collector), and at that
     // point even the seven bytes of `panic: ` cannot be buffered — the
     // allocation would fail, Rust would call the allocation error handler, and
     // the program would abort with an opaque `unreachable` trap instead of
     // reporting the panic. Three writes straight to the host allocate nothing.
+    // SAFETY: `host_write` only reads the given bytes in wasm memory, and
+    // `host_exit` reports the panic status before trapping.
     unsafe {
         host_write(2, b"panic: ".as_ptr(), 7);
         if msg_len > 0 {
@@ -1249,14 +1268,17 @@ pub unsafe extern "C" fn ty_list_concat(
 mod blocking;
 pub mod bytes;
 pub mod dict;
+mod env;
 #[cfg(not(target_arch = "wasm32"))]
 mod ffi;
 mod io;
+mod process;
 pub mod result;
 pub mod slice;
 pub mod sort;
 mod stdout;
 mod str_build;
+mod time;
 
 // ---------------------------------------------------------------------------
 // Container printing

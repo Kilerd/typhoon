@@ -1,0 +1,26 @@
+# print, eprint, io.write, io.write_err, and io.flush with str, bytes, and
+# empty values (RFC-0010 4.2 #3-#5, 4.20 #1).
+# milestone: M4
+# expect: alpha
+# expect: beta-gamma
+# expect: delta
+# stderr-exact: err1
+# stderr-exact: err2-err3
+
+import std.io
+
+fn main() {
+    print("alpha")
+    eprint("err1")
+    io.write("")
+    io.write(b"")
+    io.write_err("")
+    io.write_err(b"")
+    io.write("beta")
+    io.flush()
+    io.write(b"-gamma\n")
+    io.write_err("err2")
+    io.write_err(b"-err3\n")
+    io.flush()
+    print("delta")
+}

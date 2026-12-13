@@ -16,12 +16,14 @@ use std::sync::OnceLock;
 
 use wasmtime::{Caller, Engine, Extern, Linker, Module, Store};
 
-/// Host error codes shared with `crates/runtime/src/io.rs` (RFC-0006 §4.9 #1).
+/// Host error codes shared with `crates/runtime/src/io.rs` (RFC-0006 §4.9 #1,
+/// RFC-0010 §4.13 #1).
 const HOST_ERR_NOT_FOUND: i32 = -1;
 const HOST_ERR_PERMISSION_DENIED: i32 = -2;
 const HOST_ERR_IS_A_DIRECTORY: i32 = -3;
 const HOST_ERR_NOT_SUPPORTED: i32 = -4;
 const HOST_ERR_OTHER: i32 = -5;
+const HOST_ERR_TOO_LONG: i32 = -6;
 
 /// Maps an OS error to Typhoon's fixed host error code (RFC-0006 §4.5 #4).
 fn map_io_error(err: &io::Error) -> i32 {
@@ -33,7 +35,18 @@ fn map_io_error(err: &io::Error) -> i32 {
     }
 }
 
-/// Inputs supplied to a wasm run (RFC-0006 §4.12 #4).
+/// Why a wasm run ended, read from `ty_rt_exit_reason` (RFC-0010 §4.12 #3, §4.13 #5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Not every integration test binary inspects `exit_reason`.
+pub enum ExitReason {
+    Return,
+    Exit,
+    Error,
+    Panic,
+    Trap,
+}
+
+/// Inputs supplied to a wasm run (RFC-0006 §4.12 #4, RFC-0010 §4.13 #8).
 #[derive(Debug, Default, Clone)]
 pub struct WasmInput {
     /// Raw argument byte sequences after the program name.
@@ -45,6 +58,12 @@ pub struct WasmInput {
     pub root_dir: Option<PathBuf>,
     /// Optional cap on how large linear memory may grow.
     pub memory_limit: Option<usize>,
+    /// Environment variables exposed through `host_env_get` (raw bytes).
+    pub env: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Fixed `(wall_ns, monotonic_ns)` clock readings for deterministic clock tests.
+    pub fixed_clocks: Option<(i64, i64)>,
+    /// Forces `host_env_get` to return `-6` (too long) to test OOM handling.
+    pub force_env_too_long: bool,
 }
 
 /// What a program printed and how it ended.
@@ -56,6 +75,9 @@ pub struct WasmOutput {
     pub stdout: Vec<u8>,
     /// Captured standard error, byte for byte.
     pub stderr: Vec<u8>,
+    /// Why the run ended, read from `ty_rt_exit_reason` (RFC-0010 §4.13 #5).
+    #[allow(dead_code)]
+    pub exit_reason: ExitReason,
 }
 
 #[allow(dead_code)] // Not every integration test binary calls every helper.
@@ -102,6 +124,16 @@ struct Host {
     root_dir: Option<PathBuf>,
     files: HashMap<i32, std::fs::File>,
     next_fd: i32,
+    /// Environment variables exposed through `host_env_get`.
+    env: HashMap<Vec<u8>, Vec<u8>>,
+    /// Pending result held between `host_env_get` and `host_take`.
+    pending_result: Option<Vec<u8>>,
+    /// Monotonic clock epoch for this run.
+    started_at: std::time::Instant,
+    /// Optional fixed `(wall_ns, monotonic_ns)` override.
+    fixed_clocks: Option<(i64, i64)>,
+    /// When true, `host_env_get` returns `-6` without staging a pending result.
+    force_env_too_long: bool,
     /// A harness violation (e.g. a golden case trying to escape its directory).
     harness_error: Option<String>,
 }
@@ -316,6 +348,28 @@ fn export_memory(caller: &mut Caller<'_, Host>) -> Result<wasmtime::Memory, wasm
     }
 }
 
+/// Checks that `ptr..ptr + len` fits inside `memory` without overflow
+/// (RFC-0010 §4.13 #1).
+fn checked_guest_start(
+    memory: &wasmtime::Memory,
+    caller: &Caller<'_, Host>,
+    import: &str,
+    ptr: i32,
+    len: usize,
+) -> wasmtime::Result<usize> {
+    let start = guest_usize(ptr);
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| wasmtime::Error::msg(format!("bad {import}: address overflow")))?;
+    let limit = memory.data_size(caller);
+    if end > limit {
+        return Err(wasmtime::Error::msg(format!(
+            "bad {import}: out of bounds ({start}..{end} > {limit})"
+        )));
+    }
+    Ok(start)
+}
+
 /// Copies `len` bytes of linear memory at the wasm32 address `ptr`.
 fn read_guest(
     caller: &mut Caller<'_, Host>,
@@ -324,10 +378,13 @@ fn read_guest(
     len: usize,
 ) -> wasmtime::Result<Vec<u8>> {
     let memory = export_memory(caller)?;
+    let start = checked_guest_start(&memory, caller, import, ptr, len)?;
     let mut bytes = vec![0u8; len];
-    memory
-        .read(caller, guest_usize(ptr), &mut bytes)
-        .map_err(|err| wasmtime::Error::msg(format!("bad {import}: {err}")))?;
+    if len > 0 {
+        memory
+            .read(caller, start, &mut bytes)
+            .map_err(|err| wasmtime::Error::msg(format!("bad {import}: {err}")))?;
+    }
     Ok(bytes)
 }
 
@@ -339,9 +396,13 @@ fn write_guest(
     bytes: &[u8],
 ) -> wasmtime::Result<()> {
     let memory = export_memory(caller)?;
-    memory
-        .write(caller, guest_usize(ptr), bytes)
-        .map_err(|err| wasmtime::Error::msg(format!("bad {import}: {err}")))
+    let start = checked_guest_start(&memory, caller, import, ptr, bytes.len())?;
+    if !bytes.is_empty() {
+        memory
+            .write(caller, start, bytes)
+            .map_err(|err| wasmtime::Error::msg(format!("bad {import}: {err}")))?;
+    }
+    Ok(())
 }
 
 impl Host {
@@ -476,7 +537,55 @@ fn host_arg_copy(mut caller: Caller<'_, Host>, index: i32, ptr: i32) -> wasmtime
     write_guest(&mut caller, "host_arg_copy", ptr, &bytes)
 }
 
-/// Wires the eight `env.host_*` imports onto `linker` (RFC-0006 §4.9 #1).
+/// `host_env_get(ptr, len)`: looks up an environment variable and holds its
+/// raw bytes as the pending result (RFC-0010 §4.13 #1–#2).
+fn host_env_get(mut caller: Caller<'_, Host>, ptr: i32, len: i32) -> wasmtime::Result<i32> {
+    let name = read_guest(&mut caller, "host_env_get", ptr, guest_usize(len))?;
+    let host = caller.data_mut();
+    if host.force_env_too_long {
+        host.pending_result = None;
+        return Ok(HOST_ERR_TOO_LONG);
+    }
+    let Some(value) = host.env.get(&name).cloned() else {
+        return Ok(HOST_ERR_NOT_FOUND);
+    };
+    let Ok(len_i32) = i32::try_from(value.len()) else {
+        host.pending_result = None;
+        return Ok(HOST_ERR_TOO_LONG);
+    };
+    host.pending_result = Some(value);
+    Ok(len_i32)
+}
+
+/// `host_clock(clock)`: reads clock 0 (wall) or 1 (monotonic) in nanoseconds
+/// (RFC-0010 §4.13 #1).
+fn host_clock(caller: Caller<'_, Host>, clock: i32) -> i64 {
+    let host = caller.data();
+    if let Some((wall, mono)) = host.fixed_clocks {
+        return if clock == 0 { wall } else { mono };
+    }
+    if clock == 0 {
+        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_nanos() as i64,
+            Err(e) => -(e.duration().as_nanos() as i64),
+        }
+    } else {
+        host.started_at.elapsed().as_nanos() as i64
+    }
+}
+
+/// `host_take(ptr)`: copies the pending result into guest memory and clears it;
+/// traps when no result is pending (RFC-0010 §4.13 #1–#2).
+fn host_take(mut caller: Caller<'_, Host>, ptr: i32) -> wasmtime::Result<()> {
+    let Some(data) = caller.data_mut().pending_result.take() else {
+        return Err(wasmtime::Error::msg(
+            "bad host_take: called with no pending result",
+        ));
+    };
+    write_guest(&mut caller, "host_take", ptr, &data)
+}
+
+/// Wires the `env.host_*` imports onto `linker` (RFC-0006 §4.9 #1, RFC-0010 §4.13 #1).
 fn define_host_imports(linker: &mut Linker<Host>) -> Result<(), String> {
     let wired = |result: wasmtime::Result<&mut Linker<Host>>| {
         result.map(|_| ()).map_err(|err| err.to_string())
@@ -488,7 +597,10 @@ fn define_host_imports(linker: &mut Linker<Host>) -> Result<(), String> {
     wired(linker.func_wrap("env", "host_close", host_close))?;
     wired(linker.func_wrap("env", "host_args_count", host_args_count))?;
     wired(linker.func_wrap("env", "host_arg_len", host_arg_len))?;
-    wired(linker.func_wrap("env", "host_arg_copy", host_arg_copy))
+    wired(linker.func_wrap("env", "host_arg_copy", host_arg_copy))?;
+    wired(linker.func_wrap("env", "host_env_get", host_env_get))?;
+    wired(linker.func_wrap("env", "host_clock", host_clock))?;
+    wired(linker.func_wrap("env", "host_take", host_take))
 }
 
 /// Runs a compiled Typhoon wasm module with explicit arguments, standard input,
@@ -545,6 +657,11 @@ fn run_on(
             root_dir: input.root_dir,
             files: HashMap::new(),
             next_fd: 3,
+            env: input.env.into_iter().collect(),
+            pending_result: None,
+            started_at: std::time::Instant::now(),
+            fixed_clocks: input.fixed_clocks,
+            force_env_too_long: input.force_env_too_long,
             harness_error: None,
         },
     );
@@ -581,15 +698,30 @@ fn run_on(
         return Err(err);
     }
     let mut status = 0;
+    let mut exit_reason = ExitReason::Return;
     if let Err(err) = outcome {
         match store.data().exit {
-            Some(code) => status = code,
+            Some(code) => {
+                status = code;
+                exit_reason = match runtime_instance
+                    .get_typed_func::<(), i32>(&mut store, "ty_rt_exit_reason")
+                    .ok()
+                    .and_then(|f| f.call(&mut store, ()).ok())
+                {
+                    Some(0) => ExitReason::Return,
+                    Some(1) => ExitReason::Exit,
+                    Some(2) => ExitReason::Error,
+                    Some(3) => ExitReason::Panic,
+                    _ => ExitReason::Exit,
+                };
+            }
             None => {
                 // A trap that is not our exit signal: report it the way the JS
                 // loader does, with the message on stderr. The trap code alone
                 // (`unreachable`, `out of bounds memory access`, …) is what a
                 // browser shows too; the wasm backtrace under it would bury it.
                 status = TRAP_EXIT_CODE;
+                exit_reason = ExitReason::Trap;
                 let message = match err.downcast_ref::<wasmtime::Trap>() {
                     Some(trap) => format!("trap: {trap}\n"),
                     None => format!("trap: {err}\n"),
@@ -607,6 +739,7 @@ fn run_on(
         status,
         stdout: host.stdout,
         stderr: host.stderr,
+        exit_reason,
     })
 }
 

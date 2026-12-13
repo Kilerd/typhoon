@@ -1,0 +1,16 @@
+# `import std.process.exit as panic` shadows the built-in `panic` and exits
+# with the chosen status rather than 101 (RFC-0010 4.12 #2).
+# milestone: M4
+# expect: exiting via alias
+# exit: 7
+
+import std.process.exit as panic
+
+fn bail() -> int {
+    print("exiting via alias")
+    panic(7)
+}
+
+fn main() {
+    let _ = bail()
+}

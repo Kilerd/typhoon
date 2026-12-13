@@ -19,6 +19,9 @@ wasmtime = "48"
 # Hand-builds the stand-in runtime module of `tests/host_imports.rs`.
 wasm-encoder = "0.258"
 
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.189"
+
 [[test]]
 name = "golden"
 path = "tests/golden.rs"

@@ -177,9 +177,9 @@ impl<'p> Emitter<'p> {
         self.set_list_len(&recv, &next);
     }
 
-    /// Extracts `(data_ptr, byte_len)` for a `bytes` or `str` method argument
-    /// (RFC-0009 §4.4 #3, §4.10 #4).
-    fn bytes_arg_parts(&mut self, ty: TypeId, value: &str) -> (String, String) {
+    /// Extracts `(data_ptr, byte_len)` for a `bytes` or `str` argument
+    /// (RFC-0009 §4.4 #3, §4.10 #4; RFC-0010 §4.12 #3).
+    pub(super) fn bytes_arg_parts(&mut self, ty: TypeId, value: &str) -> (String, String) {
         if ty == TypeId::STR {
             self.str_parts(value)
         } else {

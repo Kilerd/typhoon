@@ -232,7 +232,7 @@ impl<'p> Emitter<'p> {
             }
 
             // -- output --------------------------------------------------
-            hir::ExprKind::Print(args) => self.print(func, args),
+            hir::ExprKind::Print { args, stderr } => self.print(func, args, *stderr),
             hir::ExprKind::FString(parts) => self.fstring(func, parts),
 
             // -- str ------------------------------------------------------
@@ -803,13 +803,17 @@ impl<'p> Emitter<'p> {
 
     // -- output -----------------------------------------------------------------
 
-    /// `print(a, b)`: every argument is evaluated first, then written with a
-    /// single space between them and a newline at the end (DESIGN §4.6).
-    fn print(&mut self, func: &'p hir::Function, args: &[hir::Expr]) {
+    /// `print(a, b)` / `eprint(a, b)`: every argument is evaluated first, then
+    /// written with a single space between them and a newline at the end
+    /// (DESIGN §4.6, RFC-0010 §4.2 #2, §4.12 #4).
+    fn print(&mut self, func: &'p hir::Function, args: &[hir::Expr], stderr: bool) {
         let values: Vec<(TypeId, Vec<u32>)> = args
             .iter()
             .map(|arg| (arg.ty, self.spill_expr(func, arg)))
             .collect();
+        if stderr {
+            self.call_rt(Rt::EprintBegin);
+        }
         for (index, (ty, slots)) in values.iter().enumerate() {
             if index > 0 {
                 self.call_rt(Rt::PrintSep);
@@ -825,9 +829,9 @@ impl<'p> Emitter<'p> {
             }
             // Only a top-level `str` prints verbatim; inside a container it
             // prints as its repr (DESIGN §4.6).
-            self.print_value(*ty, slots, false);
+            self.print_value_with_capture(*ty, slots, false, stderr);
         }
-        self.call_rt(Rt::PrintEnd);
+        self.call_rt(if stderr { Rt::EprintEnd } else { Rt::PrintEnd });
     }
 
     /// Pushes what `print` writes for the spilled `value` inside a container,

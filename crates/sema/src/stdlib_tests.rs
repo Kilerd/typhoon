@@ -55,9 +55,26 @@ fn no_std_item_collides_with_a_submodule() {
 #[test]
 fn lookups_and_suggestions_match_table() {
     assert_eq!(lookup_fn("std.env.args"), Some(StdFn::EnvArgs));
+    assert_eq!(lookup_fn("std.env.get"), Some(StdFn::EnvGet));
     assert_eq!(lookup_fn("std.io.read_stdin"), Some(StdFn::IoReadStdin));
+    assert_eq!(
+        lookup_fn("std.io.read_stdin_bytes"),
+        Some(StdFn::IoReadStdinBytes)
+    );
     assert_eq!(lookup_fn("std.io.read_line"), Some(StdFn::IoReadLine));
+    assert_eq!(lookup_fn("std.io.write"), Some(StdFn::IoWrite));
+    assert_eq!(lookup_fn("std.io.write_err"), Some(StdFn::IoWriteErr));
+    assert_eq!(lookup_fn("std.io.flush"), Some(StdFn::IoFlush));
     assert_eq!(lookup_fn("std.fs.read_text"), Some(StdFn::FsReadText));
+    assert_eq!(lookup_fn("std.fs.read_bytes"), Some(StdFn::FsReadBytes));
+    assert_eq!(lookup_fn("std.process.exit"), Some(StdFn::ProcessExit));
+    assert_eq!(lookup_fn("std.time.time"), Some(StdFn::TimeTime));
+    assert_eq!(lookup_fn("std.time.time_ns"), Some(StdFn::TimeTimeNs));
+    assert_eq!(lookup_fn("std.time.monotonic"), Some(StdFn::TimeMonotonic));
+    assert_eq!(
+        lookup_fn("std.time.monotonic_ns"),
+        Some(StdFn::TimeMonotonicNs)
+    );
     assert_eq!(lookup_fn("std.io.IoError"), None);
 
     assert_eq!(lookup_type("std.io.IoError"), Some(OpaqueKind::IoError));

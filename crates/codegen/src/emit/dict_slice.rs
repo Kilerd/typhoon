@@ -214,7 +214,9 @@ impl Analyzer<'_> {
                     self.visit_expr(value);
                 }
             }
-            hir::Stmt::Expr(expr) | hir::Stmt::Panic(expr) => self.visit_expr(expr),
+            hir::Stmt::Expr(expr) | hir::Stmt::Panic(expr) | hir::Stmt::ProcessExit(expr) => {
+                self.visit_expr(expr)
+            }
             hir::Stmt::Return(Some(expr)) => self.visit_expr(expr),
             hir::Stmt::Return(None) | hir::Stmt::Break | hir::Stmt::Continue => {}
             hir::Stmt::If { cond, then, else_ } => {
@@ -360,7 +362,7 @@ impl Analyzer<'_> {
             K::TableKey { table, pos } => self.visit_pair(table, pos),
             K::ResultUnwrapOr { value, default } => self.visit_pair(value, default),
             K::Call { args, .. }
-            | K::Print(args)
+            | K::Print { args, .. }
             | K::ListNew { items: args, .. }
             | K::TupleNew(args)
             | K::New { fields: args, .. }

@@ -45,6 +45,9 @@ impl Checker<'_> {
         if let Some(args) = self.builtin_panic_args(expr) {
             return self.check_panic(args, expr.span);
         }
+        if let Some(args) = self.std_process_exit_args(expr) {
+            return self.check_process_exit(args, expr.span);
+        }
         let value = self.check_expr(expr);
         if discardable(expr) {
             self.check_must_use(&value);
