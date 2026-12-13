@@ -76,18 +76,14 @@ impl TableOp {
             Self::Find => {
                 "declare ptr @ty_dict_find_str_slice(ptr, ptr readonly, i64, i64) nounwind"
             }
-            Self::Get => {
-                "declare ptr @ty_dict_get_str_slice(ptr, ptr readonly, i64, i64) nounwind"
-            }
+            Self::Get => "declare ptr @ty_dict_get_str_slice(ptr, ptr readonly, i64, i64) nounwind",
             Self::Insert => {
                 "declare ptr @ty_dict_insert_str_slice(ptr, ptr readonly, i64, i64) nounwind"
             }
             Self::Remove => {
                 "declare ptr @ty_dict_remove_str_slice(ptr, ptr readonly, i64, i64) nounwind"
             }
-            Self::Pop => {
-                "declare ptr @ty_dict_pop_str_slice(ptr, ptr readonly, i64, i64) nounwind"
-            }
+            Self::Pop => "declare ptr @ty_dict_pop_str_slice(ptr, ptr readonly, i64, i64) nounwind",
         }
     }
 }
@@ -364,14 +360,16 @@ impl Analyzer<'_> {
             | K::Or { lhs, rhs }
             | K::IntMinMax { lhs, rhs, .. }
             | K::FloatMinMax { lhs, rhs, .. }
-            | K::ListGet { list: lhs, index: rhs }
-            | K::ListAppend { list: lhs, value: rhs }
             | K::ListConcat { lhs, rhs }
-            | K::Contains { haystack: lhs, needle: rhs, .. }
             | K::RefEq { lhs, rhs, .. }
-            | K::StructEq { lhs, rhs, .. }
-            | K::TableKey { table: lhs, pos: rhs }
-            | K::ResultUnwrapOr { value: lhs, default: rhs } => self.visit_pair(lhs, rhs),
+            | K::StructEq { lhs, rhs, .. } => self.visit_pair(lhs, rhs),
+            K::ListGet { list, index } => self.visit_pair(list, index),
+            K::ListAppend { list, value } => self.visit_pair(list, value),
+            K::Contains {
+                haystack, needle, ..
+            } => self.visit_pair(haystack, needle),
+            K::TableKey { table, pos } => self.visit_pair(table, pos),
+            K::ResultUnwrapOr { value, default } => self.visit_pair(value, default),
             K::Call { args, .. }
             | K::Print(args)
             | K::ListNew { items: args, .. }
@@ -385,18 +383,22 @@ impl Analyzer<'_> {
                 self.visit_expr(recv);
                 self.visit_exprs(args);
             }
-            K::ListInsert { list: a, index: b, value: c }
-            | K::TableProbe { table: a, hash: b, after: c }
-            | K::StrSlice { string: a, start: b, stop: c } => self.visit_triple(a, b, c),
+            K::ListInsert { list, index, value } => self.visit_triple(list, index, value),
+            K::TableProbe { table, hash, after } => self.visit_triple(table, hash, after),
+            K::StrSlice {
+                string,
+                start,
+                stop,
+            } => self.visit_triple(string, start, stop),
             K::Seq { stmts, value } => {
                 self.visit_block(stmts);
                 self.visit_expr(value);
             }
             K::DictNew { entries, .. } => self.visit_entries(entries),
-            K::DictGet { dict: t, key: k }
-            | K::HashContains { table: t, key: k, .. }
-            | K::SetAdd { set: t, value: k }
-            | K::SetRemove { set: t, value: k, .. } => self.visit_table_key(t, k),
+            K::DictGet { dict, key } => self.visit_table_key(dict, key),
+            K::HashContains { table, key, .. } => self.visit_table_key(table, key),
+            K::SetAdd { set, value } => self.visit_table_key(set, value),
+            K::SetRemove { set, value, .. } => self.visit_table_key(set, value),
             K::DictGetOr { dict, key, default } => {
                 self.visit_table_key(dict, key);
                 self.visit_expr(default);

@@ -74,7 +74,7 @@
 //! # The lookup cache
 //!
 //! `counts[k] = counts.get(k, 0) + 1` looks the same key up twice in a row.
-//! The embedded [`LookupCache`] records the last probe — `CACHE_NONE`,
+//! The embedded `LookupCache` records the last probe — `CACHE_NONE`,
 //! `CACHE_WORD` (`int`/`bool`/`str` key word), or `CACHE_SLICE` (borrowed
 //! `str` slice `(base_ptr, start, stop)` on `FAST_STR`) — plus hash, slot, and
 //! entry or `-1` (miss). Every mutation refreshes or clears it (zeroing `word`
@@ -1378,7 +1378,7 @@ pub unsafe extern "C" fn ty_dict_probe_insert(
         // Found again rather than remembered, so that an `__eq__` that
         // mutated the table cannot send the key to a stale slot.
         let empty = d.empty_slot(h);
-        d.insert_at(key as u64, h, empty)
+        d.insert_at(key as u64, h, empty).0
     }
 }
 

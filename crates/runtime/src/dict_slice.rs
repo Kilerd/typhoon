@@ -201,8 +201,7 @@ impl TyDict {
             unsafe {
                 let (bytes, char_len) = resolve_str_slice(s, start, stop);
                 let key_str = materialize_str_slice(s, bytes, char_len);
-                let (val_slot, final_pos, entry) =
-                    self.insert_at(key_str as usize as u64, h, pos);
+                let (val_slot, final_pos, entry) = self.insert_at(key_str as usize as u64, h, pos);
                 self.cache
                     .remember_slice(base_word, start, stop, h, final_pos, entry as i64);
                 return val_slot;
