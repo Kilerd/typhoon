@@ -7,7 +7,7 @@
 - **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0002 (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60))
 - **Related**: RFC-0006 (Standard Library I/O, Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69)), whose `IoError` stores an internal kind intended to expose a public enum once enums exist (§4.5 #4)
 - **Implementation Order**: After RFC-0001–RFC-0005 (all implemented); independent of RFC-0006 and RFC-0007 at the compiler level, with `IoError.kind()` (§4.5 #4) added once both RFC-0006 and this RFC are implemented
-- **Tracking**: TBD
+- **Tracking**: [#72](https://github.com/Kilerd/typhoon/pull/72)
 
 ## 1. Summary
 
