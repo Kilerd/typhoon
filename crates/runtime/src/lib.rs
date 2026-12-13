@@ -36,7 +36,7 @@ pub use bytes::{
     ty_ord, ty_print_bytes,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use dict_slice::{
+pub use dict::slice_keys::{
     ty_dict_find_str_slice, ty_dict_get_str_slice, ty_dict_insert_str_slice, ty_dict_pop_str_slice,
     ty_dict_remove_str_slice,
 };
@@ -1249,7 +1249,6 @@ pub unsafe extern "C" fn ty_list_concat(
 mod blocking;
 pub mod bytes;
 pub mod dict;
-mod dict_slice;
 #[cfg(not(target_arch = "wasm32"))]
 mod ffi;
 mod io;
