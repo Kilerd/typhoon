@@ -5,8 +5,8 @@
 - **Status**: Draft
 - **Start Date**: 2026-12-13
 - **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0002 (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60))
-- **Related**: RFC-0006 (Standard Library I/O, Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69)), whose `IoError` stores an internal kind intended to expose a public enum once enums exist (§4.5 #4)
-- **Implementation Order**: After RFC-0001–RFC-0005 (all implemented); independent of RFC-0006 and RFC-0007 at the compiler level, with `IoError.kind()` (§4.5 #4) added once both RFC-0006 and this RFC are implemented
+- **Related**: RFC-0006 (Standard Library I/O, Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69)), whose `IoError` stores an internal kind intended to expose an enum once enums exist (`RFC-0006` §4.5 #6; this RFC §4.5 #4)
+- **Implementation Order**: After RFC-0001–RFC-0005 (all implemented); independent of RFC-0006 and RFC-0007 at the compiler level (scheduled in milestone `B1` of `docs/DESIGN.md` §8; `IoError.kind()` in this RFC §4.5 #4 is a standard-library follow-up once both RFC-0006 and this RFC are implemented)
 - **Tracking**: [#72](https://github.com/Kilerd/typhoon/pull/72)
 
 ## 1. Summary
@@ -14,20 +14,20 @@
 This RFC adds algebraic data types (`enum`) and exhaustive statement-level pattern matching (`match`) to Typhoon:
 
 1. **Algebraic `enum` declarations**: `enum` becomes a reserved keyword. A single `enum` block can combine unit variants (`Red`), positional tuple variants (`Lit(int)`), and parenthesized named-field variants (`Bin(op: BinOp, lhs: Expr, rhs: Expr)`), separated by newlines or commas. Enums support generics (`enum Either<L, R>`), `impl` blocks (inherent and trait), `pub` visibility, and direct self- or mutual recursion without manual `Box<T>` wrappers.
-2. **Always-qualified variant access**: Variants are always written through their enum type (`Color.Red`, `Expr.Bin(op=..., lhs=..., rhs=...)`, `Self.Variant` inside `impl`, and `ast.BinOp.Add` across modules). Bare variant names are never imported into scope, preventing collisions between enums and ensuring a bare identifier in a pattern always means a variable binding.
-3. **Statement-level exhaustive `match`**: `match expr { Pat => { ... } }` matches enums, `T | None`, `Result<T, E>`, tuples, and `int`, `bool`, and `str` literals, supporting wildcards (`_`), block-scoped `[mut]` bindings, nested patterns, partial named-field matching (`V(a=p, ..)`), and binding-free `|` alternatives. A single Maranget usefulness matrix checks both exhaustiveness and reachability: missing cases and unreachable arms are both compile-time errors. Definite initialization joins across non-diverging arms (`RFC-0003`).
-4. **Coexistence with `T | None` and `Result<T, E>`, plus `@derive` and map keys**: Built-in `T | None` and `Result<T, E>` keep their existing representations, `?` propagation, and `is` narrowing unchanged, while `match` consumes both natively (`None` / `v` and `Ok(p)` / `Err(p)`). `@derive(Eq, Ord, Hash, Repr)` extends to `enum`, and enums implementing `Hash` and `Eq` work as `dict` keys and `set` elements.
-5. **Three-tier automatic layout with dual-backend parity**: A single target-independent rule assigns every `enum` to Tier 1 (unit-only `i32`, 0 allocations), Tier 2 (non-recursive ≤ 32 B slot-merged inline aggregate, 0 wrapper allocations, zero bit-reinterpretation), or Tier 3 (value-recursive or > 32 B heap pointer, with global zero-allocation singletons for unit variants and per-variant-sized allocations for payload variants). Native LLVM (`switch i32`) and WebAssembly (`br_table`) produce identical observable results, and programs that use neither `enum` nor `match` compile to byte-identical LLVM IR and WebAssembly.
+2. **Always-qualified variant access**: Variants are always written through their enum type (`Color.Red`, `Expr.Bin(op=..., lhs=..., rhs=...)`, `Self.Variant` inside `impl`, and `ast.BinOp.Add` across modules). Bare variant names are never imported into scope, preventing collisions between enums and ensuring bare identifiers in patterns never silently match variants; pattern bindings that would shadow a visible `const` are rejected at compile time.
+3. **Statement-level exhaustive `match`**: `match expr { Pat => { ... } }` matches enums, `T | None`, `Result<T, E>`, tuples, and `int`, `bool`, and `str` literals, supporting wildcards (`_`), block-scoped `[mut]` bindings, nested patterns, partial named-field matching (`V(a=p, ..)`), and binding-free `|` alternatives. A single Maranget usefulness matrix checks exhaustiveness, reachability, and optional-binding narrowing: missing cases and unreachable arms are both compile-time errors. Definite initialization joins across non-diverging arms (`RFC-0003`).
+4. **Coexistence with `T | None` and `Result<T, E>`, plus `@derive` and map keys**: Built-in `T | None` and `Result<T, E>` keep their existing representations, `?` propagation, and `is` narrowing unchanged, while `match` consumes both natively (`None` / `v` and `Ok(p)` / `Err(p)`). `@derive(Eq, Ord, Hash, Repr)` extends to `enum`, and enums implementing `Hash` and `Eq` work as `dict` keys and `set` elements with target-exact key slot layouts.
+5. **Three-tier automatic layout with dual-backend parity**: A single target-independent rule assigns every `enum`—once and permanently during `sema`—to Tier 1 (unit-only `i32`, 0 allocations), Tier 2 (non-recursive ≤ 32 B slot-merged inline aggregate, 0 wrapper allocations, zero bit-reinterpretation), or Tier 3 (value-recursive or > 32 B heap pointer, with startup-initialized zero-per-construction singletons for unit variants and per-variant-sized allocations for payload variants). Native LLVM (`switch`) and WebAssembly (`br_table`) produce identical observable results, and programs that use neither `enum` nor `match` compile to byte-identical LLVM IR and user WebAssembly modules.
 
 Design options are compared in §6; the questions left for review are in §7.
 
 ## 2. Motivation
 
-`docs/DESIGN.md` §9 #7 leaves `match` / `case` and sum types open. Today, `match` and `case` are reserved keywords that fail at parse time with `` `match` is not supported yet ``, while `enum` is not yet a keyword at all. Programs that need tagged alternatives—such as lexer tokens, AST and HIR nodes, interned compiler types, JSON values, protocol messages, or structured error kinds—must currently simulate them with integer tag constants and optional fields on a `struct`. That workaround wastes memory on inactive fields, loses compile-time exhaustiveness checking, invites runtime `panic`s when reading the wrong field, and turns every dispatch into a chain of `if` / `else if` checks.
+`docs/DESIGN.md` §9 #7 leaves the syntax and semantics of `enum` and `match` to this RFC. Today, `match` and `case` are reserved keywords that fail at parse time with `` `match` is not supported yet ``, while `enum` is not yet a keyword at all. Programs that need tagged alternatives—such as lexer tokens, AST and HIR nodes, interned compiler types, JSON values, protocol messages, or structured error kinds—must currently simulate them with integer tag constants and optional fields on a `struct`. That workaround wastes memory on inactive fields, loses compile-time exhaustiveness checking, invites runtime `panic`s when reading the wrong field, and turns every dispatch into a chain of `if` / `else if` checks.
 
 Two concrete goals motivate designing `enum` and `match` now:
 
-- **Self-hosting the Typhoon compiler**: A compiler written in Typhoon relies heavily on sum types—unit tags, single- and multi-field variants, deeply recursive AST/HIR trees, and interned value types stored as `dict<Type, int>` keys—dispatched across hundreds of `match` sites.
+- **Self-hosting the Typhoon compiler (`B1`–`B5`)**: A compiler written in Typhoon relies heavily on sum types—unit tags, single- and multi-field variants, deeply recursive AST/HIR trees, and interned value types stored as `dict<Type, int>` keys—dispatched across hundreds of `match` sites.
 - **Structured data and standard-library APIs**: JSON values (`Null`, `Bool(bool)`, `Num(float)`, `Str(str)`, `Arr(list<Json>)`, `Obj(dict<str, Json>)`) and structured error classification (`IoError.kind() -> IoErrorKind`, anticipated by `RFC-0006` §4.5 #6) need ergonomic, zero-boilerplate sum types and exhaustive matching.
 
 | Goal | Requirement on `enum` and `match` |
@@ -35,8 +35,8 @@ Two concrete goals motivate designing `enum` and `match` now:
 | Python-like readability | Clean, brace-delimited `enum` and `match` blocks; named payloads use `(...)` matching `struct` construction; no manual `Box<T>` for recursive trees; `match` handles `T \| None` without a synthetic `Some`. |
 | Rust-like strong typing | Exhaustiveness and unreachable arms checked statically at compile time; strong typed payloads; `@derive(Eq, Ord, Hash, Repr)` and checked generics work identically to `struct`. |
 | `struct`, not `class` | Enums are closed tagged data with separate `impl` blocks, zero inheritance, and no vtables. |
-| Compiled, single binary, fast builds | `LL(1)` grammar preserving `RFC-0002` §4.4 #1; linear-time front-end parsing; fast Maranget matrix checks; zero impact on programs that do not use `enum` or `match`. |
-| Performance close to Go | O(1) tag dispatch via `switch i32` / `br_table`; zero heap wrapper allocations for unit enums and small inline sum types (`TokenKind`, `Type`, `Json`); pointer-free variants skip GC scanning. |
+| Compiled, single binary, fast builds | Bounded-lookahead grammar preserving `RFC-0002` §4.4 #1's `LL(1)` control-flow headers; linear-time front-end parsing; fast Maranget matrix checks; zero diff on user IR and user wasm for programs that do not use `enum` or `match`. |
+| Performance close to Go | O(1) tag dispatch via `switch` / `br_table`; zero heap wrapper allocations for unit enums and small inline sum types (`TokenKind`, `Type`, `Json`); pointer-free variants skip GC scanning. |
 | Two backends, one behavior | Identical tier selection, `Repr` output, `Ord` ordering, `Hash` values, and runtime behavior on native LLVM and WebAssembly. |
 
 ## 3. Guide-level explanation
@@ -177,7 +177,7 @@ Either.Left(42) True Either.Right("ok") Either.Left(7)
 
 ### 3.3 Matching `T | None`, `Result<T, E>`, tuples, and literals
 
-`match` consumes built-in `T | None` and `Result<T, E>` directly alongside tuples and `int`, `bool`, and `str` literals. Pattern bindings are immutable by default and accept `mut` when an arm needs to update the bound local (`RFC-0003`):
+`match` consumes built-in `T | None` and `Result<T, E>` directly alongside tuples and `int`, `bool`, and `str` literals. On a `T | None` position, a variable binding is narrowed to `T` whenever earlier arms have already covered `None` (otherwise its type stays `T | None`, §4.4 #2). Pattern bindings are immutable by default and accept `mut` when an arm needs to update the bound local (`RFC-0003`):
 
 ```typhoon
 fn route(method: str, path: str) -> str {
@@ -192,7 +192,7 @@ fn route(method: str, path: str) -> str {
 fn describe_parse(raw: str | None) -> str {
     match raw {
         None => { return "missing" }
-        text => {
+        text => {                      # `None` is already covered, so `text: str`
             match int.parse(text) {
                 Ok(0) => { return "zero" }
                 Ok(mut n) => {
@@ -230,7 +230,7 @@ err=invalid digit
 
 ### 3.4 Modules, `pub`, `@derive`, and `dict` / `set` keys
 
-A `pub enum` exposes the type and every variant. Across modules, variants are accessed through the module alias (`ast.TypeKey.Int`) or after an item import (`import ast.TypeKey`). Deriving `Eq`, `Ord`, `Hash`, and `Repr` lets enums be sorted and used directly as `dict` keys and `set` elements:
+A `pub enum` exposes the type and every variant. Across modules, variants are accessed through the module alias (`types.TypeKey.Pair(1, 2)`) or after an item import (`import types.TypeKey`). Deriving `Eq`, `Ord`, `Hash`, and `Repr` lets enums be sorted and used directly as `dict` keys and `set` elements:
 
 ```typhoon
 # types.ty
@@ -278,10 +278,12 @@ Expected output:
 Every error below is caught at compile time:
 
 ```typhoon
+const LIMIT: int = 10
+
 enum Color { Red, Green, Blue }
 
-fn bad_examples(c: Color, x: float) {
-    # 1. Missing arm -> error: non-exhaustive match (missing patterns: `Color.Blue`)
+fn bad_examples(c: Color, code: int, x: float) {
+    # 1. Missing arm -> error: non-exhaustive match (missing pattern: `Color.Blue`)
     match c {
         Color.Red => { print("r") }
         Color.Green => { print("g") }
@@ -294,13 +296,16 @@ fn bad_examples(c: Color, x: float) {
         Color.Green => { print("g") }    # error: unreachable match arm
     }
 
-    # 3. `case` syntax -> error: `case` is not used in `match`
+    # 3. Bare identifier matching a visible `const` -> error: pattern binding `LIMIT` shadows constant `LIMIT`
+    # match code { LIMIT => { print("hit") } _ => {} }
+
+    # 4. `case` syntax -> error: `case` is not used in `match`
     # match c { case Color.Red { ... } }
 
-    # 4. Float literals are forbidden in patterns -> error: floating-point literals cannot be used in patterns
+    # 5. Float literals are forbidden in patterns -> error: floating-point literals cannot be used in patterns
     # match x { 0.0 => { print("zero") } _ => {} }
 
-    # 5. `match` is a statement, not an expression
+    # 6. `match` is a statement, not an expression
     # let n = match c { Color.Red => { 1 } _ => { 0 } }
 }
 ```
@@ -313,17 +318,17 @@ fn bad_examples(c: Color, x: float) {
 
 1. **Tokens (`crates/lexer`)**:
    - **New keyword `TokenKind::Enum` (`"enum"`)**: Previously `enum` was lexed as `TokenKind::Ident("enum")` (at top level it fell through to `top-level statements are not allowed`). Scanning the entire existing repository `.ty` corpus confirms zero occurrences of `enum`, `match`, or `case` as identifiers.
-     - *Impact and migration diagnostic*: Any external program that uses `enum` as a variable, parameter, field, function, struct, or module name becomes a syntax error. Whenever `TokenKind::Enum` appears where an identifier is expected (`let enum = 1`, `fn enum()`, `struct S { enum: int }`, or expression position), the parser reports ``expected <context>, found keyword `enum` `` with note `` `enum` is a reserved keyword since RFC-0008; rename the identifier ``.
+     - *Impact and migration diagnostic*: Any external program that uses `enum` as a variable, parameter, field, function, struct, or module name (`enum.ty`, `RFC-0005` §4.2 #2) becomes a syntax error. Because `TokenKind::describe()` renders keywords as `` `enum` ``, whenever `TokenKind::Enum` appears where an identifier is expected (`let enum = 1`, `fn enum()`, `struct S { enum: int }`, or expression position), the parser emits its standard ``expected <context>, found `enum` `` diagnostic with the note `` `enum` is a reserved keyword since RFC-0008; rename the identifier ``.
    - **New punctuation**:
      - `TokenKind::FatArrow` (`"=>"`), scanned in `scan_operator` under `'='` with maximal munch (`"=="` → `EqEq`, `"=>"` → `FatArrow`, `"="` → `Eq`).
      - `TokenKind::DotDot` (`".."`), scanned under `'.'` after the float-literal lookahead (`.` followed by ASCII digit remains `scan_number`), before single `TokenKind::Dot`. Outside named-variant patterns (§4.4 #2), `..` is rejected as an unexpected token, reserving it for future range patterns and slicing extensions.
-   - **Existing reserved keywords**: `TokenKind::Match` (`"match"`) leaves `unsupported_keyword` and becomes an active statement keyword. `TokenKind::Case` (`"case"`) remains reserved and gets a dedicated migration diagnostic (#3 below).
+   - **Existing reserved keywords**: `TokenKind::Match` (`"match"`) leaves `unsupported_keyword` and becomes an active statement keyword; at top level (`crates/parser/src/items.rs`), `match` falls through to `top-level statements are not allowed` like `if` or `while`, and the top-level label updates to ``only `fn`, `struct`, `enum`, `impl`, `trait` and `const` declarations may appear here`` (plus `extern` once `RFC-0007` is implemented). `TokenKind::Case` (`"case"`) remains reserved and gets a dedicated migration diagnostic (#3 below).
 
-2. **Grammar (EBNF)** (changed and added productions only; all other productions are unchanged from `RFC-0001`–`RFC-0005` and `RFC-0007`):
+2. **Grammar (EBNF)** (changed and added productions only; all other productions are unchanged from `RFC-0001`–`RFC-0005`, plus `RFC-0007` `extern_decl` once implemented):
 
 ```ebnf
 item              ::= derive_attr? 'pub'? (struct_decl | enum_decl)
-                    | link_attr* 'pub'? extern_decl
+                    | link_attr* 'pub'? extern_decl    # once RFC-0007 is implemented
                     | 'pub'? (fn_decl | trait_decl | const_decl)
                     | impl_decl
 
@@ -358,12 +363,11 @@ variant_pat_args  ::= or_pattern (',' or_pattern)* ','?
 named_pat_field   ::= IDENT '=' or_pattern
 ```
 
-   - In `variant_payload`, the parser disambiguates named vs. positional with one token of lookahead inside `(`: `IDENT ':'` selects `named_field`, otherwise `type_expr`.
-   - In `pattern`, `'Self' '.'` or `IDENT '.'` selects `variant_pat`; a lone `IDENT` not followed by `'.'` selects a variable binding (`'_'` selects the wildcard).
-   - `assoc_call` and attribute access (`RFC-0005` §4.1 #3) extend cleanly to `mod_path '<' type_arg_list '>' '.' IDENT` without trailing `(...)`, so explicit generic unit-variant construction such as `Option<int>.Empty` or `Either<int, str>.Left(1)` parses with the same `try_type_args` rule (`.` cannot start the right operand of `>`, so comparisons remain unambiguous).
+   - **Bounded lookahead (no backtracking)**: Inside `(` of `variant_payload`, 2 tokens of lookahead (`IDENT ':'`) select `named_field`, otherwise `type_expr`. Inside `(` of `variant_pat_args`, 2 tokens of lookahead (`IDENT '='`) select `named_pat_field`, `'..'` selects ignore-all, otherwise positional `or_pattern`. In `pattern`, `'Self' '.'` or `IDENT '.'` selects `variant_pat`; a lone `IDENT` not followed by `'.'` selects a variable binding (`'_'` selects the wildcard).
+   - **Explicit generic unit variants (`try_type_args`)**: In `crates/parser/src/exprs.rs`, `try_type_args` currently recognizes `TypeArgsEnd::AssocCall` only when `.IDENT` is immediately followed by `(`. Relaxing that check to accept `.IDENT` without a following `(` allows explicit generic unit-variant construction such as `Option<int>.Empty` alongside `Either<int, str>.Left(1)`. Because `.` cannot start the right operand of `>`, comparison chains (`a < b > c`) gain no ambiguity.
 
 3. **Grammar constraints, `RFC-0002` invariants, and migration diagnostics**:
-   - **Block headers and LL(1) invariant (`RFC-0002` §4.4 #1)**: `match expr { ... }` parses `expr` identically to `if expr { ... }` and `while expr { ... }`. Because named variants use `(...)` in declarations, construction, and patterns, `{` still never appears in expression postfix or infix position, so unparenthesized control-flow headers stay strictly `LL(1)`. Leading-`{` recovery (`RFC-0002` §4.4 #2) extends to `match`: `match { ... }` reports `missing match subject before '{'` and recovers cleanly.
+   - **Block headers and `LL(1)` invariant (`RFC-0002` §4.4 #1)**: `match expr { ... }` reuses `parse_header_expr` identically to `if expr { ... }` and `while expr { ... }`. Because named variants use `(...)` in declarations, construction, and patterns, `{` still never appears in expression postfix or infix position, so unparenthesized control-flow headers stay strictly `LL(1)`. Leading-`{` recovery (`RFC-0002` §4.4 #2) extends to `match`: `match { ... }` reports `missing match subject before '{'` and recovers cleanly.
    - **Line breaks (`RFC-0002` §4.2–§4.3)**:
      - Opening `{` of `enum_decl`, `match_stmt`, and each `match_arm`'s `block` must appear on the same logical line as the preceding header token (`=> { ... }`, never `=>\n{ ... }`).
      - Inside `(...)` in `variant_payload`, `variant_pat_args`, `Ok(...)` / `Err(...)`, and tuple patterns, `expr_delim_depth > 0` skips interior `NEWLINE` tokens.
@@ -379,13 +383,14 @@ named_pat_field   ::= IDENT '=' or_pattern
      - **Variant field defaults (`Bin(op: Op = Op.Add)`)**: Rejected in v1 with ``enum variant fields cannot have default values``.
      - **Misplaced `pub`**: `pub` on a variant or payload field reports ``variants take the visibility of their enum`` (help: ``remove `pub`; every variant of a `pub enum` is public``), mirroring `RFC-0005` §4.1 #3.
      - **Nested `enum`**: `enum` inside a function body reports ``nested `enum` declarations are not supported``.
-     - **Attributes**: `parse_attributed_item` dispatches attributes uniformly across `struct`, `enum`, and `extern` (§4.10 #4). `@derive` above anything other than `struct` or `enum` reports ``` `@derive(...)` can only be applied to a `struct` or `enum` ```; `pub @derive(...)` reports the existing ``attributes come before `pub` ``.
+     - **Attributes**: `parse_attributed_item` dispatches attributes uniformly across `struct`, `enum`, and (once `RFC-0007` lands) `extern` (§4.10 #4). `@derive` above anything other than `struct` or `enum` reports ``` `@derive(...)` can only be applied to a `struct` or `enum` ```; `pub @derive(...)` reports the existing ``attributes come before `pub` ``.
+     - **Invalid bindings**: `mut _` reports ``wildcard `_` cannot be marked `mut` ``; bare `Self` (not followed by `.`) in pattern position reports `` `Self` cannot be used as a pattern binding ``.
      - **Float literal pattern**: A `TokenKind::Float` (with or without leading `-`) in pattern position reports ``floating-point literals cannot be used in patterns`` (note: ``floating-point `NaN` and `-0.0` do not have structural pattern equality; use `if` comparisons instead``).
      - **F-string pattern**: An f-string in pattern position reports ``f-strings cannot be used in patterns; use a plain string literal``.
    - **Recovery**: `sync_to_item` adds `TokenKind::Enum`.
 
 4. **AST (`crates/ast`)**:
-   - `Item::Enum(EnumDecl)` with `is_pub: bool`, `derives: Vec<DeriveAttr>`, `name: Ident`, `generics: Vec<GenericParam>`, `variants: Vec<VariantDecl>`, `span: Span`.
+   - `Item::Enum(EnumDecl)` with `is_pub: bool`, `derives: Vec<Ident>` (matching `StructDecl.derives`), `name: Ident`, `generics: Vec<GenericParam>`, `variants: Vec<VariantDecl>`, `span: Span`.
    - `VariantDecl { name: Ident, payload: VariantPayload, span: Span }` with `VariantPayload::Unit | Tuple(Vec<TypeExpr>) | Named(Vec<VariantField>)` (`VariantField { name: Ident, ty: TypeExpr, span: Span }`).
    - `StmtKind::Match { subject: Expr, arms: Vec<MatchArm>, span: Span }` with `MatchArm { pattern: Pattern, body: Block, span: Span }`.
    - `Pattern` (`PatternKind` + `Span`): `Wildcard`, `Binding { name: Ident, mutable: bool }`, `Int(i64)`, `Bool(bool)`, `Str(String)`, `None`, `Result { variant: Variant, inner: Box<Pattern> }`, `Tuple(Vec<Pattern>)`, `Variant { type_path: Path, variant: Ident, args: VariantPatArgs }`, `Or(Vec<Pattern>)`, where `VariantPatArgs` is `Unit | Tuple(Vec<Pattern>) | Named { fields: Vec<(Ident, Pattern)>, rest: bool }`.
@@ -393,21 +398,31 @@ named_pat_field   ::= IDENT '=' or_pattern
 ### 4.2 Enum declarations, generics, recursion, and `impl` blocks
 
 1. **Type identity and declaration checks**:
-   - An `enum` joins its module's namespace (`RFC-0005` §4.3 #1) alongside `fn`, `struct`, `trait`, `const`, `extern`, and import bindings, obeying uniqueness, one-meaning-per-path (`RFC-0005` §4.2 #5), and built-in name restrictions.
+   - An `enum` joins its module's namespace (`RFC-0005` §4.3 #1) alongside `fn`, `struct`, `trait`, `const`, import bindings, and (once `RFC-0007` lands) `extern`, obeying uniqueness, one-meaning-per-path (`RFC-0005` §4.2 #5), and built-in name restrictions.
    - An `enum` must declare at least one variant; `enum Empty {}` reports ``an `enum` must declare at least one variant`` (relaxing empty enums once a `Never` type exists is backward compatible).
    - Variant names must be unique within an `enum`, and field names must be unique within each named variant.
-   - A payload field type cannot be `None` (unit is not a value type, `docs/DESIGN.md` §4.1; use a unit variant instead).
+   - A payload field type cannot be `None` (unit is not a value type, `docs/DESIGN.md` §4.1 and `RFC-0004` §4.2 #4; use a unit variant instead).
    - **Value semantics**: Enum payloads are immutable; replacing a value means constructing a new variant (a mutable heap object such as a `struct` or `list` inside a payload remains mutable through its reference, as with `tuple` in `RFC-0003` §4.3 #1). Because layout tiers (§4.7) are an internal optimization and never observable as identity, `is` and `is not` between two enum values are rejected: `` `is` cannot compare enum values`` (help: ``use `==` or `match` instead``). `x is None` / `x is not None` on `E | None` remains valid as for every optional type.
 
 2. **Generics (`EnumTemplate`)**:
    - `enum E<T, U: Eq>` follows the checked-vs-template generic rules of `docs/DESIGN.md` §3.11: if any type parameter on the `enum` (or an `impl` block) carries a trait bound, the `enum` and its `impl`s are checked once at definition time with opaque type parameters; otherwise template semantics apply per instantiation.
-   - `crates/sema/src/generics.rs` adds `EnumTemplate`, reusing `(TemplateId, Vec<TypeId>)` memoization, on-demand method instantiation, deterministic `FuncId`-sorted emission, and `$` / `.L`/`.G`/`.C`/`.U` symbol mangling (`RFC-0005` §4.6 #3).
+   - `crates/sema/src/generics.rs` adds `EnumTemplate`, reusing `(TemplateId, Vec<TypeId>)` memoization, `MAX_DEPTH` polymorphic-recursion protection, on-demand method instantiation, deterministic `FuncId`-sorted emission, `.L`/`.G`/`.C`/`.U` type-argument escaping (`docs/DESIGN.md` §4.5), and `$` module qualification (`RFC-0005` §4.6 #3).
    - **Bidirectional construction inference**: Constructing a generic enum variant (`Either.Left(42)`) infers type parameters present in the arguments first and resolves remaining type parameters from the expected type (annotation, return type, parameter, assignment target, container element, `==` operand, or `in` container element), reusing the checking-context propagation of `RFC-0004` §4.2 #2. Explicit type arguments (`Either<int, str>.Left(42)`, `ast.Either<int, str>.Left(42)`) override inference. Unresolvable type parameters report ``cannot infer type argument `R` for `Either.Left` `` (help: ``annotate the type or write `Either<int, R>.Left(...)` ``).
 
-3. **Direct recursion (automatic heap indirection)**:
+3. **Direct recursion and tier-finalization timing**:
    - Variants may reference the enclosing `enum` directly (`Neg(Expr)`) or mutually through other enums (`Stmt` ↔ `Expr`) without wrapper types.
-   - After resolving all concrete variant payload types, `sema` constructs the **direct value-containment graph** over concrete `enum`s: an edge `E1 -> E2` exists whenever a payload field of `E1` contains `E2` by value (directly, inside a `tuple`, inside `T | None`, or inside `Result<T, E>`). References through heap types (`list<E>`, `dict<K, E>`, `set<E>`, or any `struct` field) already cross a pointer and add **no** edge.
-   - `sema` computes strongly connected components (SCCs). Every `enum` belonging to a cyclic SCC (a self-loop or an SCC with size ≥ 2) is marked `is_recursive = true` and assigned to Tier 3 (§4.7 #4). Consequently, `enum Json` (whose recursion passes through `list<Json>` and `dict<str, Json>`) is **not** value-recursive and remains eligible for Tier 2 inline layout.
+   - **Direct value-containment graph**: An edge `E1 -> E2` exists between concrete `enum` types whenever a payload field of `E1` contains `E2` by value (directly, inside a `tuple`, inside `T | None`, or inside `Result<T, E>`). References through heap types (`list<E>`, `dict<K, E>`, `set<E>`, or any `struct` field) already cross a pointer and add **no** edge.
+   - **When tiers are finalized (immutable once set)**: Because `sema` bakes `is_reference` and `is_tagged_optional` into HIR during function-body checking (for example, choosing `OptionalSome` vs. pointer widening in `coerce`, and `OptionalValue` vs. direct read in `narrowed_read`), an enum's layout tier **must** be fixed before any body uses it and **never** changes thereafter:
+     - *Non-generic enums*: During item collection (before any function body is checked), `sema` resolves all non-generic enum variant field types, runs Tarjan's SCC algorithm on the value-containment graph, marks every enum in a cyclic SCC (self-loop or SCC size ≥ 2) `is_recursive = true`, and computes and freezes `EnumInfo::layout` (§4.7 #1) for every non-generic enum.
+     - *Generic enum instances*: When body checking triggers an on-demand instantiation of an `EnumTemplate` (`crates/sema/src/generics.rs`), instantiation registers the new `EnumId`(s), transitively resolves the variant payload types of all newly created enum instances (bounded by `MAX_DEPTH` against polymorphic recursion), and **at the end of the outermost instantiation** runs Tarjan's SCC algorithm over the batch of newly created `EnumId`s to assign and freeze `EnumInfo::layout` for every one of them—before returning the `TypeId` to the caller and before checking any expression or method body that constructs, widens, narrows, or matches that enum. Once frozen, `EnumInfo::layout` is immutable.
+   - Under these rules, `enum Json` (whose recursion passes through `list<Json>` and `dict<str, Json>`) has no value-containment cycle (`is_recursive = false`) and qualifies for Tier 2 inline layout.
+   - **`TypeTable` predicates (`crates/sema/src/types.rs`)**: All layout and capability predicates extend uniformly to `Type::Enum(id)` using the frozen `EnumInfo::layout`:
+     - `is_reference`: `true` iff `Tier 3` (`Heap`).
+     - `is_tagged_optional`: `true` for `Type::Optional(E)` iff `!is_reference(E)` (Tier 1 and Tier 2 use tagged `{ i8, E }` / `[i32, ...flat(E)]`; Tier 3 uses the null-pointer niche).
+     - `is_pointer_free`: `true` for Tier 1; `true` for Tier 2 iff the enum has zero `ptr` slots; `false` for Tier 3.
+     - `is_printable`: `true` iff the enum implements `Repr` (derived or hand-written `__repr__`).
+     - `is_hashable`: `true` iff the enum implements `Hash` (which requires `Eq`).
+     - `is_sortable`: `true` iff the enum implements `Ord` (which requires `Eq`).
 
 4. **`impl` blocks and flat member namespace**:
    - Inherent `impl E { ... }` / `impl<T> E<T> { ... }` and trait `impl Trait for E { ... }` / `impl<T> Trait for E<T> { ... }` obey all rules of `RFC-0001` §4.5 and `RFC-0005` §4.5 (multiple inherent blocks in the declaring module, orphan rule, coherence, dunder methods restricted to the declaring module).
@@ -423,36 +438,49 @@ named_pat_field   ::= IDENT '=' or_pattern
    - **Named**: `Expr.Bin(op=BinOp.Add, lhs=a, rhs=b)` (keyword arguments only, in any order, every field required; positional arguments report ``named variant `Expr.Bin` requires keyword arguments``; missing, duplicate, or unknown field names report the same diagnostics as `struct` construction).
    - **Misuses**:
      - Using an enum type as a bare value (`let x = Color`) reports ``enum `Color` is a type, not a value`` (help: ``construct a variant such as `Color.Red` ``).
-     - Accessing a variant on a value (`c.Red`) reports ``variant `Red` must be accessed on the type `Color`, not a value`` (help: ``write `Color.Red` ``).
+     - Accessing a variant on an enum value (`c.Red`) reports ``variant `Red` must be accessed on the type `Color`, not a value`` (help: ``write `Color.Red` ``).
+     - Accessing a named variant's payload field directly on an enum value (`e.op`, where `op` is a payload field rather than a method) reports ``cannot access variant field `op` directly on enum `Expr` `` (help: ``extract it with `match` ``).
      - Using a tuple or named variant without arguments (`let x = Expr.Int`) reports ``variant `Expr.Int` requires arguments`` (help: ``call it as `Expr.Int(...)` ``).
-   - **Constant expressions**: Enum constructions are not constant expressions in v1 (matching `struct` and `Result` in `RFC-0004` §4.2 #2); admitting unit variants in `const` initializers later is backward compatible.
+   - **Constant expressions**: Enum constructions are not constant expressions in v1 (matching `Result` in `RFC-0004` §4.2 #2, and `struct` values which are likewise non-constant); admitting unit variants in `const` initializers later is backward compatible.
 
 2. **Modules and `pub` (`RFC-0005`)**:
    - An `enum` is private to its module unless marked `pub enum`.
    - Across modules, `import ast` exposes `ast.BinOp.Add` and `ast.Expr.Bin(op=..., lhs=..., rhs=...)` via `RFC-0005` §4.3 #5 (`alias.Item` resolves `ast.BinOp` to the enum, and `.Add` selects its variant); `import ast.BinOp` (or `import ast.BinOp as Op`) allows `BinOp.Add` (or `Op.Add`).
    - Importing a variant directly (`import ast.BinOp.Add`) is rejected under `RFC-0005` §4.2 #4 with help ``variants cannot be imported individually; import the enum with `import ast.BinOp` and write `BinOp.Add` ``.
-   - **`pub enum` exposes all variants**: Aligning with `RFC-0005` §4.4 #2 (`pub struct` exposes all fields), a `pub enum` exposes the type, every variant for both construction and pattern matching, and every payload field. Private variants do not exist.
+   - **`pub enum` exposes all variants**: Aligning with `RFC-0005` §4.4 #2 (`pub struct` exposes all fields), a `pub enum` exposes the type, every variant for both construction and pattern matching, and every payload field. Private variants do not exist. Consequently, because `match` is exhaustive, **adding a variant to an existing `pub enum` is a source-breaking change** for callers outside its module that match it without a `_` arm (see §4.5 #4 and §4.12).
    - **No private types in public interfaces (`RFC-0005` §4.4 #4)**: Every payload field type and generic bound of a `pub enum` must be public; violations report ``private struct `Inner` in the public interface of `Outer` `` (or `private enum ...`).
    - **Display names**: Follow `RFC-0005` §4.3 #7—bare name in diagnostics within the declaring module, full module path (`ast.BinOp`) in other modules, and bare enum name in runtime `Repr`.
 
 ### 4.4 `match` statement, patterns, exhaustiveness, and control flow
 
-1. **Evaluation and scrutinee types**:
-   - `match subject { ... }` evaluates `subject` exactly once, tests arms in source order from top to bottom, executes the body of the first matching arm in a fresh lexical scope (`RFC-0003` §4.2 #1), and exits the `match` (no fallthrough).
+1. **Evaluation, subject type, and must-use**:
+   - `match subject { ... }` evaluates `subject` exactly once as an **ordinary expression**, tests arms in source order from top to bottom, executes the body of the first matching arm in a fresh lexical scope (`RFC-0003` §4.2 #1), and exits the `match` (no fallthrough).
+   - **Narrowed local as `subject`**: Because `subject` is checked as an ordinary expression (unlike `is None` / `is Ok` / `is Err`, which inspect the unnarrowed outer layer per `RFC-0004` §4.3 #3), matching a local already narrowed by an enclosing `if x is not None` or `if r is Ok` matches its **narrowed** type and value. For example, inside `if x is not None { match x { ... } }` on `x: Color | None`, `x` has type `Color`, so `match x` matches `Color` variants directly (and writing `None =>` there is a type mismatch).
+   - **Must-use interaction (`RFC-0004` §4.5 #2)**: Using a `Result<T, E>` expression as a `match` subject—including `match f() { _ => {} }`—consumes the `Result` and counts as explicit handling or discarding (just like `let _ = f()`), so it does not trigger `unused Result value`.
    - An empty `match subject {}` reports `` `match` must have at least one arm ``.
-   - Supported scrutinee types with structural matching: any `enum`, `T | None`, `Result<T, E>`, `tuple<...>`, `int`, `bool`, and `str`. Other types (such as `struct`, `float`, containers, `c_ptr`, `IoError`, or opaque type parameters) may still be matched with `_` or a variable binding; attempting a literal or variant pattern against an incompatible type reports a type mismatch.
+   - Supported scrutinee types with structural matching: any `enum`, `T | None`, `Result<T, E>`, `tuple<...>`, `int`, `bool`, and `str`. Other types (such as `struct`, `float`, containers, opaque type parameters, and—once `RFC-0006`/`RFC-0007` are implemented—`IoError` and `c_ptr`) may still be matched with `_` or a variable binding; attempting a literal or variant pattern against an incompatible type reports a type mismatch.
 
 2. **Pattern semantics**:
-   - **Wildcard `_`**: Matches any value and introduces no binding; may appear multiple times in one pattern (`(_, _)`). (`let _ = expr` from `RFC-0004` §4.5 #4 remains valid and unaffected.)
-   - **Variable binding `x` / `mut x`**: Matches any value of the position's type and binds a fresh local in the arm's lexical scope (`mutable = false` unless `mut` is present, per `RFC-0003` §4.2–§4.3). It may shadow outer locals and `const`s, and obeys `RFC-0005` §4.3 #4 / `RFC-0007` §4.2 #5 (cannot shadow a module alias or `extern` block).
+   - **Wildcard `_` and variable binding `x` / `mut x` (irrefutable wildcards)**:
+     - Both `_` and `x` / `mut x` are **always irrefutable wildcards**: they match **any** value at their position (including `None` on a `T | None` position).
+     - `_` introduces no binding and may appear multiple times in one pattern (`(_, _)`). (`let _ = expr` from `RFC-0004` §4.5 #4 remains valid and unaffected.)
+     - `x` / `mut x` binds a fresh local in the arm's lexical scope (`mutable = false` unless `mut` is present, per `RFC-0003` §4.2–§4.3). It may shadow outer locals, and obeys `RFC-0005` §4.3 #4 (cannot shadow a module alias) and—once `RFC-0007` lands—`RFC-0007` §4.2 #5 (cannot shadow an `extern` block).
+     - **No shadowing of visible constants**: If a bare binding identifier `NAME` resolves to a `const` in the current module's namespace (declared in the module or imported via `import mod.NAME`), `sema` rejects it with a compile-time error:
+       ``pattern binding `LIMIT` shadows constant `LIMIT` ``
+       (help: ``constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding``).
+       This closes the Python 3.10 pitfall where writing a constant name in the final arm silently binds a catch-all variable instead of comparing values.
      - Binding the same name twice in one pattern (`(x, x)`, `Pair(x, x)`) reports ``identifier `x` is bound more than once in the same pattern``.
      - Binding a `None`-typed payload (such as `Ok(v)` on `Result<None, E>`) reports the existing ``cannot declare `v` with type `None` `` (help: ``use `_` or `None` to ignore a unit payload``).
+   - **Optional (`T | None`) matching and binding narrowing**:
+     - `None` matches the absent state.
+     - Any non-wildcard pattern valid for `T` (a literal, `Ok`/`Err`, tuple, or enum variant pattern) matches the present state `Present(p)`.
+     - `_` and variable bindings `v` / `mut v` are irrefutable wildcards covering both `None` and `Present(_)` (so `match opt { v => { ... } }` and `match opt { _ => { ... } }` are exhaustive on their own).
+     - **Usefulness-driven binding narrowing**: For any binding `v` at a `T | None` position (whether top-level or nested, e.g., `(a, b)` after `(None, _)` on `tuple<int | None, int>`, or `Ok(v)` after `Ok(None)` on `Result<str | None, E>`), `sema` queries the same Maranget usefulness matrix (#3) to test whether placing `None` at `v`'s position (with wildcards at the arm's other binding positions) is **unreachable** given all preceding arms. If `None` is unreachable at that position, `v` is typed as **`T`** (and lowered by unwrapping the optional); otherwise `v` keeps type **`T | None`**. Thus in §3.3, `None => { ... }` covers `None`, so the following `text => { ... }` binds `text: str`, whereas in `match pair { (None, 0) => { ... } (a, b) => { ... } }`, `(None, 1)` can still reach the second arm, so `a` stays `int | None`. No `Some(...)` wrapper exists.
    - **Literals**:
      - `int` (including unary `-`, covering all of `i64` down to `-9223372036854775808`), matched by integer equality.
      - `bool` (`True`, `False`).
      - `str` (plain string literals), matched by string content equality.
      - `float` literals are rejected (§4.1 #3).
-   - **Optional (`T | None`)**: `None` matches the absent state; any pattern valid for `T` matches the present state (`v`, `_`, literal, tuple, `Ok`/`Err`, or nested enum variant). No `Some(...)` wrapper exists.
    - **`Result<T, E>`**: `Ok(p)` and `Err(p)` match the corresponding variant and recursively match `p` against `T` or `E`.
    - **Tuple**: `(p1, p2, ...)` and 1-tuple `(p1,)` match `tuple<T1, ...>` of identical arity; `(p)` is grouping.
    - **Enum variant**:
@@ -461,46 +489,59 @@ named_pat_field   ::= IDENT '=' or_pattern
      - Named: `Enum.Named(x=p1, y=p2)`, partial `Enum.Named(x=p1, ..)`, or ignore-all `Enum.Named(..)`. Fields may be listed in any order; unknown or duplicate fields are errors; omitting fields without `..` reports ``pattern for `Expr.Bin` is missing fields: `lhs`, `rhs` `` (help: ``list the remaining fields or add `, ..` to ignore them``). `..` must appear last and at most once; writing `..` on a unit or tuple variant is an error.
      - Generic type arguments are inferred from the scrutinee type, so patterns write `Either.Left(v)` without repeating `<L, R>`.
    - **Nested patterns**: Every sub-pattern position accepts any pattern recursively.
-   - **Or-patterns (`p1 | p2`)**: Supported at arm top level and inside any sub-pattern (`Token.Plus | Token.Minus`, `Ok(1 | 2)`), **without bindings** in v1. If any alternative of a `|` pattern contains a variable binding, sema reports ``bindings are not supported in `|` patterns`` (help: ``split into separate arms, or replace the binding with `_` ``).
+   - **Or-patterns (`p1 | p2`)**: Supported at arm top level and inside any sub-pattern (`Token.Plus | Token.Minus`, `Ok(1 | 2)`), **without bindings** in v1. If any alternative of a `|` pattern contains a variable binding, `sema` reports ``bindings are not supported in `|` patterns`` (help: ``split into separate arms, or replace the binding with `_` ``).
 
 3. **Exhaustiveness and reachability (Maranget usefulness matrix)**:
    `sema` checks every `match` with Maranget's pattern-matrix usefulness algorithm:
-   - **Constructor domains**: `enum` has finite constructors `0..N-1`; `bool` has `{False, True}`; `T | None` has `{None, Present(T)}`; `Result<T, E>` has `{Ok(T), Err(E)}`; `tuple<T1..Tk>` has one k-ary constructor; `int` and `str` have infinite constructor domains (requiring a wildcard or binding for exhaustiveness).
-   - **Unreachable arms (compile-time error)**: Checking arms in order `0..M-1`, `sema` tests whether each arm (and each alternative of an `|` pattern) is useful given the matrix of all preceding patterns. If not, `sema` emits a compile-time error (preserving `sema`'s zero-warning convention):
-     ```text
-     error: unreachable match arm
-       --> example.ty:14:9
-        |
-     13 |         Red => { print("r") }
-        |         --- this earlier arm already covers all values
-     14 |         Color.Green => { print("g") }
-        |         ^^^^^^^^^^^ this pattern is already covered by earlier arms
-        = help: the earlier arm binds a variable named `Red` instead of matching a variant; did you mean `Color.Red`?
-     ```
-     The specialized help fires whenever a prior covering arm is a bare variable binding whose identifier matches a variant name of the scrutinee's enum, immediately catching forgotten `Enum.` prefixes.
-   - **Non-exhaustive matches (compile-time error)**: After all arms, `sema` tests usefulness of `_` against the full matrix. If `_` is useful, it synthesizes up to three concrete missing witness patterns and reports:
-     ```text
-     error: non-exhaustive match
-       --> example.ty:6:5
-        |
-      6 |     match c {
-        |     ^^^^^ missing patterns: `Color.Blue`
-        = help: add arms for the missing cases, or add a `_ => { ... }` arm
-     ```
-     For infinite domains (`int`, `str`) without a catch-all, the witness is `_` (e.g., ``missing pattern: `_` ``).
+   - **Constructor domains**:
+     - `enum`: finite constructors `0..N-1` (each with its variant's field arity).
+     - `bool`: `{False, True}`.
+     - `None` (unit): single constructor `{None}` (so `Ok(None)` exhausts the `Ok` side of `Result<None, E>`).
+     - `T | None`: `{None, Present(T)}` (with `_` and bindings acting as wildcards covering both).
+     - `Result<T, E>`: `{Ok(T), Err(E)}`.
+     - `tuple<T1..Tk>`: single k-ary constructor.
+     - `int` and `str`: infinite constructor domains (requiring a wildcard or binding for exhaustiveness).
+   - **Unreachable arms and `|` alternatives (compile-time error)**: Checking arms in order `0..M-1` (and alternatives within each `|` left to right), `sema` tests usefulness against the matrix of all preceding patterns. Continuing `sema`'s zero-warning convention, any non-useful pattern is a compile-time error:
+     - Whole arm unreachable: error `unreachable match arm`, primary label `this pattern is already covered by earlier arms`.
+     - Alternative inside `|` unreachable: error ``unreachable pattern in `|` ``, primary label `this pattern is already covered by an earlier pattern`.
+     - When a single earlier catch-all arm (`_` or a bare binding) covers all values, attach a secondary label on that arm: `this earlier arm already covers all values`. If that catch-all is a bare variable binding whose identifier matches a variant name of the scrutinee's enum, also attach help:
+       ```text
+       error: unreachable match arm
+         --> example.ty:14:9
+          |
+       13 |         Red => { print("r") }
+          |         --- this earlier arm already covers all values
+       14 |         Color.Green => { print("g") }
+          |         ^^^^^^^^^^^ this pattern is already covered by earlier arms
+          = help: the earlier arm binds a variable named `Red` instead of matching a variant; did you mean `Color.Red`?
+       ```
+       When multiple earlier arms collectively cover the unreachable pattern, no single-arm secondary label is emitted.
+   - **Non-exhaustive matches (compile-time error)**: After all arms, `sema` tests usefulness of `_` against the full matrix. If `_` is useful, it synthesizes up to three concrete missing witness patterns and formats the label deterministically:
+     - 1 witness: ``missing pattern: `<W1>` ``
+     - 2–3 witnesses: ``missing patterns: `<W1>`, `<W2>` `` (or `<W1>`, `<W2>`, `<W3>`)
+     - > 3 witnesses: ``missing patterns: `<W1>`, `<W2>`, `<W3>`, and <N> more`` (where `<N>` is the remaining witness count, or `more` if infinite)
+     - Witness rendering uses `RFC-0005` §4.3 #7 display names (`ast.BinOp.Add` for imported enums, `Color.Blue` in the declaring module); tuple variants render unconstrained fields as `_` (`Expr.Neg(_)`); named variants render `Expr.Bin(..)` when all fields are unconstrained, or list constrained fields followed by `, ..` when specific sub-values are missing (`Expr.Bin(op=BinOp.Mul, ..)`); infinite domains render `_`:
+       ```text
+       error: non-exhaustive match
+         --> example.ty:6:5
+          |
+        6 |     match c {
+          |     ^^^^^ missing pattern: `Color.Blue`
+          = help: add arms for the missing cases, or add a `_ => { ... }` arm
+       ```
 
 4. **Control-flow joins, definite initialization, and narrowing (`RFC-0003` & `RFC-0004`)**:
    - **Divergence**: A `match` has `Flow::Diverges` iff **every** arm body has `Flow::Diverges` (`return`, `break`, `continue`, or `panic(...)`).
-   - **Definite initialization (`RFC-0003` §4.4 #4)**: Across all non-diverging arms, `assigned` is intersected (`&&`) and `may_assigned` is unioned (`||`), ignoring diverging arms. A deferred `let x: T` assigned in every non-diverging arm is definitely initialized after the `match`; assigning it twice in the same arm or reassigning an immutable outer `let` after an earlier arm initialized it reports the existing `RFC-0003` diagnostics.
+   - **Definite initialization (`RFC-0003` §4.4 #4, `crates/sema/src/bindings.rs`)**: Every arm starts from the **same** pre-`match` `Assigned { definite, maybe }` state, so each arm may independently initialize a deferred `let x: T` (as `out` in §3.1). Across all non-diverging arms, `definite` is intersected (`&&`) and `maybe` is unioned (`||`), ignoring diverging arms. Assigning `x` twice within the same arm, or assigning an immutable `let` **after** the `match` when any non-diverging arm already initialized it (`maybe == true`), reports the existing `RFC-0003` diagnostics.
    - **Outer narrowing (`RFC-0004` §4.3 #6)**: Existing `narrowed` states of outer locals are intersected across non-diverging arms. Matching a local `x` does not alter `self.narrowed` for `x` itself inside an arm; payload bindings carry the unpacked values directly.
    - **Loop invalidation (`RFC-0003` §4.5 #2)**: `assigned_names` traverses `StmtKind::Match`, visiting `subject` in the outer scope and each arm body with that arm's bound variable names added to `shadowed`, so a shadowing `mut x` pattern binding inside a loop never invalidates an outer narrowed `x`.
 
 ### 4.5 Coexistence with `T | None`, `is` narrowing, `Result<T, E>`, `?`, and `IoError`
 
-1. **`T | None` unchanged**: `Type::Optional(T)` keeps its null-pointer niche for reference types (including Tier 3 enums, §4.7 #4) and `{ i8, S(T) }` / flattened `[i32, ...flat(T)]` representation for value types (including Tier 1 and Tier 2 enums). Implicit widening `T -> T | None`, `is None` / `is not None` narrowing, and `?` on `T | None` are unchanged. `match` consumes `T | None` directly (`None =>` / `v =>`).
-2. **`Result<T, E>` and `?` unchanged**: `Type::Result(T, E)` (`RFC-0004`) keeps its built-in `{ i8, S(T), S(E) }` representation, reserved `Ok` / `Err` keywords, `?` propagation, must-use check, `fn main() -> Result<None, E>`, and `is Ok` / `is Err` single-layer narrowing. `match` consumes `Result<T, E>` with `Ok(p)` / `Err(p)` and supports arbitrary nesting (`Ok(Token.Int(n))`).
+1. **`T | None` unchanged**: `Type::Optional(T)` keeps its null-pointer niche for reference types (including Tier 3 enums, §4.7 #4) and `{ i8, S(T) }` / flattened `[i32, ...flat(T)]` representation for value types (including Tier 1 and Tier 2 enums). Implicit widening `T -> T | None`, `is None` / `is not None` narrowing, and `?` on `T | None` are unchanged. `match` consumes `T | None` directly (§4.4 #2).
+2. **`Result<T, E>` and `?` unchanged**: `Type::Result(T, E)` (`RFC-0004`) keeps its built-in `{ i8, S(T), S(E) }` representation, reserved `Ok` / `Err` keywords, `?` propagation, must-use check (with `match` counting as consuming the `Result`, §4.4 #1), `fn main() -> Result<None, E>`, and `is Ok` / `is Err` single-layer narrowing. `match` consumes `Result<T, E>` with `Ok(p)` / `Err(p)` and supports arbitrary nesting (`Ok(Token.Int(n))`).
 3. **`is` stays single-layer**: `is` narrowing is not extended to arbitrary user enums. Writing `x is Color.Red` reports `` `is` cannot test enum variants; use `match` or `==` ``. Multi-field variants have no single narrowed type for `x`, and keeping `is` limited to reference identity, `None`, `Ok`, and `Err` preserves `narrow.rs` simplicity.
-4. **Evolution of `IoError` (`RFC-0006` §4.5 #6)**: `IoError` remains an opaque built-in reference type whose `message()` and `Repr` (`IoError("...")`) stay byte-identical. Once both `RFC-0006` and this RFC are implemented, `std.io` can add a public unit enum `pub enum IoErrorKind` (starting with `NotFound`, `PermissionDenied`, `IsADirectory`, `InvalidUtf8`, `NotSupported`, `Other`, and later appending kinds such as `WouldBlock` or `ConnectionReset` when networking arrives) and a method `e.kind() -> IoErrorKind` reading the kind integer `IoError` already stores. Because `IoErrorKind` is a Tier 1 `i32` enum, `e.kind()` allocates zero bytes and matches exhaustively via `match e.kind() { ... }`. Adding `IoErrorKind` itself belongs to the standard-library follow-up rather than this RFC's compiler changes.
+4. **Evolution of `IoError` (`RFC-0006` §4.5 #6)**: Once `RFC-0006` is implemented, `IoError` remains an opaque built-in reference type whose `message()` and `Repr` (`IoError("...")`) stay byte-identical. Because adding a variant to a closed `pub enum` is a source-breaking change under exhaustive `match` (§4.3 #2), this RFC does **not** add `@non_exhaustive` in v1 (§6.7) and does **not** add `IoErrorKind` itself. When the standard library later exposes `IoError.kind() -> IoErrorKind` (for example, alongside networking errors such as `WouldBlock` and `ConnectionReset`), that standard-library work either precedes `IoErrorKind` with a small additive `@non_exhaustive` RFC (§4.12) so external `match` statements must include `_`, or chooses an extensible non-breaking API design.
 
 ### 4.6 `@derive(Eq, Ord, Hash, Repr)` and `dict` / `set` keys
 
@@ -519,16 +560,31 @@ named_pat_field   ::= IDENT '=' or_pattern
      - Named: `Expr.Bin(op=BinOp.Add, lhs=Expr.Int(1), rhs=Expr.Int(2))` (fields in declaration order, `name=repr(val)` joined by `, `)
      - Generic instances use the template base name (`Either.Left(42)`), matching `struct` (`Box(item=1)`).
      - As with `struct` (`docs/DESIGN.md` §3.11), derived `Repr` does not perform cycle detection.
+   - Printing an enum that implements neither `@derive(Repr)` nor a hand-written `__repr__` reports the existing `cannot print` diagnostic (matching `struct`, `docs/DESIGN.md` §3.11).
 3. **`dict` keys and `set` elements**:
-   Any `enum` implementing `Hash` and `Eq` (derived or hand-written)—including generic enum instances and `T: Hash` checked generics—is accepted as a `dict<E, V>` key or `set<E>` element across all table operations, comprehensions, iteration, `sorted`, and printing:
-   - **Tier 1 with derived `Eq` and `Hash`**: Fast-paths directly through `KEY_INT` (zero-extending the `i32` tag to `i64`), avoiding probe functions and keeping zero overhead.
-   - **Tier 3 (heap pointer)**: Reuses the existing `KEY_CLASS = 5` single-pointer probe-function path (`crates/sema/src/protocols.rs`, `crates/runtime/src/dict.rs`) with `stored.__eq__(key)` (no runtime-to-user callback).
-   - **Tier 2 inline value (and Tier 1 with hand-written `Eq` or `Hash`)**: Extends `crates/runtime/src/dict.rs` (~40 lines) with a fixed-size custom-value key descriptor (`key_size`, `key_align`, `is_pointer_free`) and a probe accessor `ty_dict_probe_key_ptr(d, pos) -> *const u8` that returns the address of the stored key bytes inside the entry (rather than dereferencing a single pointer as `ty_dict_probe_key` does for `KEY_CLASS`). Generated code loads the stored enum value from that address and invokes `stored.__eq__(key)` directly, preserving zero runtime-to-user callbacks on both native and wasm and keeping Boehm GC aware of whether key slots contain pointers (`is_pointer_free` selects atomic vs. scanned entry storage).
+   Any `enum` implementing `Hash` and `Eq` (derived or hand-written)—including generic enum instances and `T: Hash` checked generics—is accepted as a `dict<E, V>` key or `set<E>` element across all table operations (`d[k]`, `d[k] = v`, `in`, `get`, `pop`, `keys()`, `values()`, `items()`, `for k in d`, `sorted(d)`, `print(d)`, set operations, and comprehensions).
+   - **Key-slot layout invariant**: Every key's slot layout in `dict` and `set` equals that type's exact memory layout on the target (byte size, alignment, and pointer-presence). Thus `keys()`, `items()`, `for k in d`, `sorted(d)`, and `print(d)` read exact `list<E>` elements and `tuple<E, V>` pairs with zero stride or alignment mismatch on both backends.
+   - **Tier 1 with derived `Eq` and `Hash` (`KEY_I32 = 6`)**: Add a 4-byte descriptor kind `KEY_I32 = 6` to `KeyShape` (`crates/runtime/src/dict.rs`: 4 bytes, 4-byte aligned, `has_pointers = false`, hashed by `hash_int(val as u32 as u64)` and compared as `u32`). `key_desc` maps derived Tier 1 enums directly to `KEY_I32`, keeping fast native/runtime hashing and equality while preserving the 4-byte slot layout invariant.
+   - **Tier 3 (heap pointer, `KEY_CLASS = 5`)**: Reuses the existing single-pointer `KEY_CLASS = 5` probe-function path (`crates/sema/src/protocols.rs`, `crates/runtime/src/dict.rs`) with `stored is key or stored.__eq__(key)` (where the pointer-identity short-circuit is internal to the compiler-generated probe function for heap references, matching `struct` in `docs/DESIGN.md` §3.11, with zero runtime-to-user callbacks).
+   - **Tier 2 inline value and Tier 1 with hand-written `Eq` or `Hash` (`KEY_VALUE = 7`)**:
+     - *Descriptor encoding*: `ty_dict_new` keeps its existing `desc: u64` signature. Nibble 0 = `KEY_VALUE = 7` marks a custom fixed-size value key whose layout is packed directly into `desc`:
+       - bits `4..=11`: `size` (`u8`, exact target byte size of the enum on the current target, rounded to `align`: 4 B for custom Tier 1, ≤ 32 B for Tier 2 using target pointer width),
+       - bits `12..=15`: `align` (`u4`: `1`, `4`, or `8`),
+       - bit `16`: `has_pointers` (`0` = atomic/unscanned, `1` = scanned by Boehm).
+       `KeyShape::of(desc)` detects `(desc & 0xF) == KEY_VALUE`, populates `shape.size`, `shape.align`, and `shape.has_pointers`, and routes the table through the custom probe path. `ty_dict_keys` and `ty_dict_items` read `shape.size`, `shape.align`, and `shape.has_pointers` (combined with `val_has_ptrs` for `items()`) directly, so list allocation uses the exact element size and GC scan mode.
+     - *Probe ABI*: Add `ty_dict_probe_key_ptr(d: *const TyDict, pos: i64) -> *const u8` (~40 lines in `crates/runtime/src/dict.rs`), identical to `ty_dict_probe_key` except it returns the address of the stored key slot inside entry `pos` rather than dereferencing a pointer. Generated code loads the stored enum value from that address and invokes `stored.__eq__(key)` directly, preserving zero runtime-to-user callbacks on both targets.
+     - *WebAssembly `ty_key_buf` reentrancy rule*: On native LLVM, `ty_dict_probe_insert` receives the address of an entry-block stack `alloca`. On WebAssembly, there is no addressable stack and `ty_key_buf()` is a single static scratch buffer (`crates/runtime/src/dict.rs:1445-1463`). To prevent a user `__hash__` or `__eq__` that performs another `dict` operation from clobbering `ty_key_buf`, generated wasm code follows a strict ordering:
+       1. Evaluate the key into wasm locals;
+       2. Call `__hash__(key)` (passed by value in locals—never touching `ty_key_buf`);
+       3. Run the probe loop (`ty_dict_probe` → `ty_dict_probe_key_ptr` → load stored key into locals → `stored.__eq__(key)` passed by value in locals—never touching `ty_key_buf`);
+       4. Only on insertion (`d[k] = v` or `s.add(k)` after probe returns `-1`), after `__hash__` and all `__eq__` calls have completed, write the key locals into `ty_key_buf()` **immediately before** calling `ty_dict_probe_insert`, which copies `shape.size` bytes into the entry without calling user code. Lookups (`in`, `d[k]`, `get`, `pop`, `remove`) never touch `ty_key_buf` at all.
+   - **Missing-key panic message**: On a missing `d[k]`, if the enum implements `__repr__` (derived or hand-written), the panic prints `key not found: <repr(k)>`; otherwise it falls back to `key not found: <<EnumName> object>` using the bare enum name (matching `struct`, `docs/DESIGN.md` §3.10).
+   - **Tuples containing enums and `E | None` keys**: Following `docs/DESIGN.md` §3.11 (where only flat tuples of `int`, `bool`, and `str` implement `Hash`, and neither `T | None` nor `Result<T, E>` implements `Hash`), in v1 neither `E | None` nor tuples containing `enum` members implement `Hash` (and cannot serve as `dict` keys or `set` elements). Keeping that rule uniform avoids leaking internal layout tiers into `Hash` eligibility; extending `Hash` to tuples of hashable enums later is strictly additive.
 
 ### 4.7 Memory representation, three-tier layout, and Boehm allocation counts
 
 1. **Target-independent tier classification (`EnumLayout`)**:
-   To ensure native (64-bit) and WebAssembly (`wasm32`) always assign the exact same tier to every `enum`, `sema` computes each concrete `enum`'s layout once using canonical 64-bit primitive sizes (`ptr = 8`, `i64 = 8`, `f64 = 8`, `i32 = 4`, `i8 = 1`):
+   To ensure native (64-bit) and WebAssembly (`wasm32`) always assign the exact same tier to every `enum`, `sema` computes each concrete `enum`'s layout once (§4.2 #3) using canonical 64-bit primitive sizes (`ptr = 8`, `i64 = 8`, `f64 = 8`, `i32 = 4`, `i8 = 1`):
    - **Tier 1 (`Unit`)**: Every variant is a unit variant (zero payload fields).
    - **Tier 2 (`Inline`)**: Not value-recursive (`!is_recursive`, §4.2 #3), has at least one payload variant, and its canonical 64-bit slot-merged inline size (§4.7 #3) is **≤ 32 bytes** (including alignment padding).
    - **Tier 3 (`Heap`)**: Either value-recursive (`is_recursive`) **or** its canonical slot-merged inline size exceeds 32 bytes.
@@ -537,12 +593,12 @@ named_pat_field   ::= IDENT '=' or_pattern
 
 2. **Tier 1: Unit enum (`i32`)**:
    - Value representation: `i32` holding the 0-based declaration-order tag `0..N-1` (LLVM `i32`, wasm `i32`).
-   - Memory representation (struct fields, lists, tuples): 4 bytes, 4-byte aligned.
+   - Memory representation (struct fields, lists, tuples, `dict`/`set` keys via `KEY_I32`): 4 bytes, 4-byte aligned.
    - `is_reference = false`, `is_pointer_free = true`: `list<E>` allocates via `ty_alloc_atomic` (unscanned by Boehm); `E | None` uses `{ i8, i32 }` on LLVM and `[i32, i32]` locals on wasm.
    - **Boehm allocations**: **0** per construction or match.
 
 3. **Tier 2: Slot-merged inline aggregate (`≤ 32 B`, zero bit-reinterpretation)**:
-   - **Typed slot merging**: Each variant's payload fields are flattened into typed primitive storage slots drawn from five disjoint classes: `i8` (`bool`, `Optional` / `Result` tags), `i32` (Tier 1 enums / inner enum tags), `ptr` (all heap references: `str`, `struct`, `list`, `dict`, `set`, `IoError`, `c_ptr`, Tier 3 enums), `i64` (`int`), and `f64` (`float`). Nested value aggregates (`tuple`, `T | None`, `Result`, or a nested Tier 2 enum) contribute their flattened slots.
+   - **Typed slot merging**: Each variant's payload fields are flattened into typed primitive storage slots drawn from five disjoint classes: `i8` (`bool`, `Optional` / `Result` tags), `i32` (Tier 1 enums / inner enum tags), `ptr` (all heap references: `str`, `struct`, `list`, `dict`, `set`, Tier 3 enums, plus `IoError` and `c_ptr` once `RFC-0006`/`RFC-0007` are implemented), `i64` (`int`), and `f64` (`float`). Nested value aggregates (`tuple`, `T | None`, `Result`, or a nested Tier 2 enum) contribute their flattened slots.
    - For each slot class `c`, the enum allocates `max_{v in variants} count(v, c)` slots. The aggregate's canonical field order places the `i32` tag at index `0`, followed by `i8` slots (packing up to four `i8` slots into the alignment padding before 8-byte slots), `i32` payload slots, `ptr` slots, `i64` slots, and `f64` slots:
      - Example (`Type`-like enum with up to two `int` IDs): `{ i32, i64, i64 }` → **24 bytes**.
      - Example (`TokenKind`-like enum with variants carrying `str`, `int`, or `float`): `{ i32, ptr, i64, double }` → **32 bytes**.
@@ -556,14 +612,16 @@ named_pat_field   ::= IDENT '=' or_pattern
    - Used for value-recursive enums (e.g. `Expr`) and large non-recursive enums (> 32 B canonical Tier 2 size).
    - Value representation: single pointer (LLVM `ptr` 8 B, wasm `i32` 4 B). Because `is_reference = true`, `E | None` automatically reuses the null-pointer niche (`null` / `0` = `None`) with zero changes to `Type::Optional`.
    - **Per-variant memory layout**: Each variant `v` has its own struct layout `{ i32 tag, field_0, field_1, ... }` sized to `v`'s own fields, never padded to the largest sibling variant.
-   - **Unit variants (0 allocations)**: For each unit variant `v` of a Tier 3 enum, codegen emits one read-only global singleton `{ i32 v }` (LLVM `private unnamed_addr constant { i32 } { i32 <v> }`; wasm linear-memory singleton initialized once in `_start` or read-only data segment). Constructing a unit variant returns that singleton address with **0 Boehm allocations**.
+   - **Unit variants (0 per-construction allocations)**:
+     - On LLVM: codegen emits one read-only global constant `private unnamed_addr constant { i32 } { i32 <v> }`; constructing the variant returns its address (**0 Boehm allocations**).
+     - On WebAssembly: because the user wasm module imports `env.memory` (`crates/codegen-wasm/src/emit.rs`), each unit variant singleton follows the same startup-global mechanism as string literals—one `(global $enum.unit.<n> (mut i32) (i32.const 0))`, allocated once in `_start` via `ty_alloc_atomic(4)` and initialized with the 4-byte `i32` tag (emitted only when the program references that unit variant). Every subsequent construction executes a single `global.get` (**0 per-construction allocations**).
    - **Payload variants (1 allocation)**: Constructing a payload variant allocates `sizeof({ i32, fields_of_v... })` bytes via `ty_alloc_atomic` if variant `v` contains no pointers (so Boehm skips scanning it) or `ty_alloc` if `v` contains any pointer, writes the tag and fields, and returns the pointer: **1 Boehm allocation** per construction.
 
 | Tier | Condition (canonical 64-bit size) | Value repr (LLVM / wasm) | Unit allocs | Payload allocs | `E \| None` repr |
 |---|---|---|---|---|---|
 | Tier 1 (`Unit`) | All variants unit | `i32` / `i32` | 0 | — | `{ i8, i32 }` / `[i32, i32]` |
 | Tier 2 (`Inline`) | Non-recursive, slot-merged ≤ 32 B | `{ i32, ... }` / flat locals | 0 | 0 (wrapper) | `{ i8, T }` / `[i32, ...]` |
-| Tier 3 (`Heap`) | Value-recursive or > 32 B | `ptr` / `i32` | 0 (singleton) | 1 (per-variant; atomic if ptr-free) | Null pointer (`ptr` / `i32`) |
+| Tier 3 (`Heap`) | Value-recursive or > 32 B | `ptr` / `i32` | 0 per construction (global singleton) | 1 (per-variant; atomic if ptr-free) | Null pointer (`ptr` / `i32`) |
 
 ### 4.8 Lowering, HIR, dual-backend parity, and zero-diff invariant
 
@@ -574,20 +632,20 @@ named_pat_field   ::= IDENT '=' or_pattern
      - `ExprKind::EnumTag(Box<Expr>)` (yields `i32`: identity on Tier 1, `extractvalue 0` on Tier 2, `load i32` at offset 0 on Tier 3)
      - `ExprKind::EnumField { value: Box<Expr>, enum_id: EnumId, variant_idx: u32, field_idx: u32 }` (reads field `field_idx` of active variant `variant_idx`)
    - Statement:
-     - `Stmt::Switch { scrutinee: Expr, cases: Vec<(i32, Vec<Stmt>)>, default: Vec<Stmt> }`
+     - `Stmt::Switch { scrutinee: Expr, cases: Vec<(i64, Vec<Stmt>)>, default: Vec<Stmt> }` (accepting `i32` tags or `i64` integer scrutinees; LLVM emits `switch i32` or `switch i64` matching `scrutinee.ty`).
 
-2. **Decision-tree lowering without arm-body duplication**:
-   - `sema` lowers each `match` statement to a decision tree of `Stmt::Switch` (for enum tags, `bool`, `T | None`, `Result`, and dense `int` ranges) and `Stmt::If` chains (for `str` or sparse `int` literals), introducing hidden locals for the scrutinee and extracted fields.
-   - When multiple paths in the decision tree reach the same arm (from `|` patterns or overlapping nested patterns), `sema` avoids duplicating the arm's body—critical for structured WebAssembly control flow, which lacks arbitrary `goto`: arms with a single entry path emit inline; when any arm has multiple entry paths, the decision tree assigns an integer `arm_idx` local and a single trailing `Stmt::Switch(arm_idx)` dispatches to each arm body once.
-   - LLVM lowers `Stmt::Switch` to `switch i32` (letting LLVM select jump tables or binary search). WebAssembly lowers dense `Stmt::Switch` cases to `br_table` for O(1) dispatch (and `if`/`else` chains for sparse integer cases).
+2. **Decision-tree lowering, blowup cap, and binding hoisting**:
+   - `sema` compiles each `match` statement into a decision tree of `Stmt::Switch` (for enum tags, `bool`, `T | None`, `Result`, and `int` literals) and `Stmt::If` chains (for `str` literals), introducing hidden locals for the scrutinee and extracted fields.
+   - **Arm-body deduplication & multi-path bindings**: Arms reached by a single decision-tree path emit inline. When any arm is reached by multiple paths (from `|` patterns or overlapping nested patterns), `sema` hoists that arm's bound variables into shared hidden locals initialized by each reaching path right before setting an integer `arm_idx` local, and emits one trailing `Stmt::Switch(arm_idx)` that runs each arm body once—guaranteeing zero arm-body duplication on both LLVM and structured WebAssembly.
+   - **Decision-tree size cap**: To prevent exponential node blowup on multi-column tuple matches with interleaved wildcards, decision-tree compilation enforces a per-`match` node budget (`MAX_DECISION_NODES = 4096`). If a `match` would exceed the budget, `sema` falls back to linear arm-by-arm testing (evaluating each arm's tests in source order, bounded linearly in pattern size).
+   - **Backend `Switch` lowering**: LLVM lowers `Stmt::Switch` directly to `switch i32` or `switch i64` (letting LLVM choose jump tables or binary search). WebAssembly lowers dense `Stmt::Switch` ranges (where `max - min <= 2 * cases.len()` and `max - min <= 256`) by subtracting `min`, performing an unsigned bounds check (`< span`, truncating a shifted `i64` offset to `i32` after the bounds check), and jumping via `br_table` for O(1) dispatch; sparse integer switches lower to `if` / `else` chains.
 
 3. **Two-backend parity**:
-   - Native LLVM and WebAssembly consume the exact same HIR, `EnumLayout` tier assignments, and synthesized `@derive` functions.
-   - Printed output, `Repr` text, `Ord` ordering, `Hash` values (and therefore `dict`/`set` iteration order for identical insertion sequences), and runtime exit codes are byte-for-byte identical between native binaries and WebAssembly (`wasmtime`, Node.js, and the playground).
+   - Native LLVM and WebAssembly consume the exact same HIR, frozen `EnumLayout` tier assignments, and synthesized `@derive` functions.
+   - Printed output, `Repr` text, `Ord` ordering, `Hash` values, `dict`/`set` iteration order (insertion order, `docs/DESIGN.md` §3.10), and runtime exit codes are byte-for-byte identical between native binaries and WebAssembly (`wasmtime`, Node.js, and the playground).
 
 4. **Zero-diff invariant**:
-   - Programs that declare no `enum` and execute no `match` produce **byte-identical** LLVM IR and WebAssembly modules compared to before this RFC.
-   - `ty_dict_probe_key_ptr` is declared/imported in generated output only when a program uses a Tier 2 inline-value enum (or custom-`Hash` Tier 1 enum) as a `dict` key or `set` element.
+   - Programs that declare no `enum` and execute no `match` produce **byte-identical** LLVM IR and **byte-identical user WebAssembly modules** compared to before this RFC. (The shared runtime library `libtyphoon_runtime.a` / `typhoon_rt.wasm` gains `KEY_I32`, `KEY_VALUE`, and `ty_dict_probe_key_ptr`—about 40 lines of Rust—while `ty_dict_probe_key_ptr` is declared/imported in generated user output only when a program uses a `KEY_VALUE` enum key.)
 
 5. **Playground (`web/main.js`)**:
    - Add `"enum"` to `TYPHOON_KEYWORDS` (beside `"match"` and `"case"`, which are already present) and add `=>` and `..` to the syntax highlighter's operator tokenizer. No runtime or loader host imports change.
@@ -595,15 +653,15 @@ named_pat_field   ::= IDENT '=' or_pattern
 ### 4.9 Compile-time and run-time performance
 
 1. **Compile time**:
-   - Parsing `enum` and `match` is O(source size) and strictly `LL(1)` with no backtracking.
-   - Maranget usefulness checks run in microseconds on typical pattern matrices (1–3 columns, 2–60 arms).
+   - Parsing `enum` and `match` is O(source size) with bounded lookahead and no backtracking.
+   - Maranget usefulness checks run in microseconds on typical pattern matrices (1–3 columns, 2–60 arms), and the `MAX_DECISION_NODES` fallback (§4.8 #2) prevents exponential codegen blowup on pathological multi-column tuple matches.
    - Capping Tier 2 at 32 bytes prevents oversized SSA aggregates from inflating `clang -O2` `mem2reg` / SROA compile times or WebAssembly local frame sizes.
    - Programs without `enum` or `match` pay zero additional front-end or back-end work.
 
 2. **Run time**:
-   - `Stmt::Switch` compiles to O(1) jump tables (`switch i32` / `br_table`), replacing linear `if` / `else if` tag chains.
+   - `Stmt::Switch` compiles to O(1) jump tables (`switch` / `br_table`), replacing linear `if` / `else if` tag chains.
    - Tier 1 and Tier 2 eliminate heap wrapper allocations for high-frequency sum types (`TokenKind`, `Type`, `Json`, `IoErrorKind`), reducing Boehm GC pressure on native targets and preventing unbounded linear-memory growth on v1 WebAssembly (which has no collector).
-   - Tier 3 eliminates allocations for unit variants via global singletons, sizes payload allocations to each variant's exact fields, and places pointer-free payload variants on `ty_alloc_atomic` so Boehm does not scan them.
+   - Tier 3 eliminates per-construction allocations for unit variants via global singletons, sizes payload allocations to each variant's exact fields, and places pointer-free payload variants on `ty_alloc_atomic` so Boehm does not scan them.
 
 ### 4.10 Compatibility with future compile-time reflection
 
@@ -612,21 +670,23 @@ This RFC does not design compile-time reflection, but fixes four internal compil
 1. **Full variant metadata in `TypeTable`**: `EnumInfo` preserves every variant in exact source declaration order with its source `name`, dense `tag: u32` (`0..N-1`), and exact `VariantShape` (`Unit`, `Tuple(Vec<TypeId>)`, or `Named(Vec<FieldInfo>)` retaining every field's `name` and `TypeId`). Named variants are never erased to anonymous tuples before entering `TypeTable`.
 2. **All variants public on `pub enum`**: Because `pub enum` exposes every variant and payload field (§4.3 #2), a generic reflection function in another module (such as a future JSON encoder or decoder) can inspect and construct every variant of any public enum without visibility exceptions.
 3. **Index-addressed HIR primitives**: `EnumCtor { enum_id, variant_idx, args }`, `EnumTag`, and `EnumField { value, enum_id, variant_idx, field_idx }` (§4.8 #1) identify variants and fields by dense compile-time indices, allowing a future compile-time expansion pass to both read active fields (serialization) and construct arbitrary variants by index (deserialization) without adding backend lowering forms.
-4. **Uniform attribute parsing**: `parse_attributed_item` attaches attributes uniformly to `struct`, `enum`, and `extern` (§4.1 #3), leaving room for future reflection or serialization attributes on `enum` declarations.
+4. **Uniform attribute parsing**: `parse_attributed_item` attaches attributes uniformly to `struct`, `enum`, and (once `RFC-0007` lands) `extern` (§4.1 #3), leaving room for future reflection or serialization attributes on `enum` declarations.
 
 ### 4.11 Golden tests and verification
 
+All new golden cases carry `# milestone: B1` (matching `docs/DESIGN.md` §8 and `crates/driver/tests/golden/milestones.rs`).
+
 1. **New `tests/run` cases (native and `wasmtime`)**:
    - **Tiers & recursion**: Tier 1 unit enums; Tier 2 mixed unit/tuple/named enums and container-recursive `Json`; Tier 3 value-recursive `Expr`, mutually recursive `Stmt` ↔ `Expr`, and a > 32 B non-recursive enum; `E | None` on all three tiers.
-   - **Generics & `impl`**: Generic `Either<L, R>` with bidirectional type inference and explicit `Either<int, str>.Left(1)`; bounded generic `enum Boxed<T: Repr>`; inherent `impl` and `impl Trait for E` using `Self.Variant`.
+   - **Generics & `impl`**: Generic `Either<L, R>` with bidirectional type inference and explicit `Either<int, str>.Left(1)` and generic unit variant `Opt<int>.Empty`; bounded generic `enum Boxed<T: Repr>`; inherent `impl` and `impl Trait for E` using `Self.Variant`.
    - **Modules (`tests/run/<dir>/main.ty`)**: `pub enum` constructed and matched via module alias (`ast.BinOp.Add`) and item import (`import ast.BinOp`), plus cross-module `impl Trait for mod.Enum` obeying the orphan rule.
-   - **Patterns & control flow**: Matching enums, `T | None`, `Result<T, E>` (including `Result<None, E>` matched with `Ok(_)` and `Ok(None)`), 1-tuples and n-tuples, `int` (including negative numbers and `-9223372036854775808`), `bool`, `str`; `_` wildcards, `[mut]` bindings and shadowing; 3-level nested patterns; partial named patterns `V(a=p, ..)` and `V(..)`; top-level and nested binding-free `|` patterns (verifying arm side effects run once with no duplication); definite initialization of `let x: T` across exhaustive arms with diverging arms (`return`, `break`, `continue`, `panic`); all-diverging `match` ending a non-unit function; loop narrowing preservation with inner shadowed `match` bindings.
-   - **`@derive` & keys**: `@derive(Eq, Ord, Hash, Repr)` on Tier 1, Tier 2, and Tier 3 enums; `dict<E, V>` and `set<E>` for derived Tier 1, custom-`Hash` Tier 1, Tier 2 with and without `ptr` slots, and Tier 3; `sorted(list_of_enums)`; printing and `repr()` inside containers.
+   - **Patterns & control flow**: Matching enums, `T | None` (including both narrowed `T` bindings after `None` and un-narrowed `T | None` bindings when `None` stays reachable, at top level and nested inside `tuple`/`Result`), `Result<T, E>` (including `Result<None, E>` matched with `Ok(_)` and `Ok(None)`, and `match f() { _ => {} }` consuming a `Result`), 1-tuples and n-tuples, `int` (including negative numbers and `-9223372036854775808`), `bool`, `str`; `_` wildcards, `[mut]` bindings and shadowing; 3-level nested patterns; partial named patterns `V(a=p, ..)` and `V(..)`; top-level and nested binding-free `|` patterns (verifying arm side effects run once with no duplication); matching a local already narrowed by `if x is not None` or `if r is Ok`; definite initialization of `let x: T` across exhaustive arms with diverging arms (`return`, `break`, `continue`, `panic`); all-diverging `match` ending a non-unit function; loop narrowing preservation with inner shadowed `match` bindings.
+   - **`@derive` & keys**: `@derive(Eq, Ord, Hash, Repr)` on Tier 1, Tier 2, and Tier 3 enums; `dict<E, V>` and `set<E>`—explicitly testing `keys()`, `items()`, `print(d)`, `for k in s`, and `sorted(d)`—for derived Tier 1 (`KEY_I32`), custom-`Hash` Tier 1 (`KEY_VALUE`), Tier 2 with and without `ptr` slots (`KEY_VALUE`, including a user `__hash__`/`__eq__` that accesses another `dict` to verify wasm `ty_key_buf` reentrancy), and Tier 3 (`KEY_CLASS`); missing-key panic for enum keys both with and without `Repr`; printing and `repr()` inside containers.
    - **Large switch**: A 60+-variant enum dispatched through `match` on both backends.
 2. **New `tests/fail` cases**:
-   - Lexical & syntax diagnostics: `enum` used as an identifier (local, parameter, function, struct); `case` inside `match`; `match` in expression position; `enum Empty {}`; `match x {}`; `Variant()` unit parens; mixed positional/named fields; Rust-style `Bin { op: Op }`; variant field default; `pub` on a variant or field; nested `enum` in `fn`; `@derive` on a function or `extern`.
-   - Resolution & visibility diagnostics: bare enum as value; `val.Variant` on an instance; `Color.Red()`; positional args to named variant / keyword args to tuple variant; importing a variant (`import m.E.V`); private type in `pub enum`; method colliding with variant name; uninferable generic type argument on `Either.Left(1)`.
-   - Pattern & exhaustiveness diagnostics: `non-exhaustive match` across enum, `bool`, `T | None`, `Result`, `int`, `str`, and nested tuples/enums; `unreachable match arm` including the bare-identifier shadowing hint (`Red` → `Color.Red`); float literal pattern; f-string pattern; duplicate binding `(x, x)`; binding inside `|` pattern; missing named field without `..`; `..` on a tuple variant; `is` between enum values and `x is Color.Red`; binding a `None` payload in `Result<None, E>`.
+   - Lexical & syntax diagnostics: `enum` used as an identifier (local, parameter, function, struct, and `import enum`); `case` inside `match`; `match` at top level and in expression position; `enum Empty {}`; `match x {}`; `Variant()` unit parens; mixed positional/named fields; Rust-style `Bin { op: Op }`; variant field default; `pub` on a variant or field; nested `enum` in `fn`; `@derive` on a function; `mut _` and bare `Self` in patterns.
+   - Resolution & visibility diagnostics: bare enum as value; `val.Variant` and `val.field` on an enum instance; `Color.Red()`; positional args to named variant / keyword args to tuple variant; importing a variant (`import m.E.V`); private type in `pub enum`; method colliding with variant name; uninferable generic type argument on `Either.Left(1)`; printing an enum without `Repr`; `E | None` or `tuple<E, int>` as a `dict` key.
+   - Pattern & exhaustiveness diagnostics: `non-exhaustive match` across enum (1 witness, 2–3 witnesses, > 3 witnesses, named `..` witness, cross-module witness), `bool`, `T | None`, `Result`, `int`, `str`, and nested tuples/enums; `unreachable match arm` (including the bare-identifier shadowing hint `Red` → `Color.Red`) and ``unreachable pattern in `|` ``; pattern binding shadowing a visible `const`; float literal pattern; f-string pattern; duplicate binding `(x, x)`; binding inside `|` pattern; missing named field without `..`; `..` on a tuple variant; `is` between enum values and `x is Color.Red`; binding a `None` payload in `Result<None, E>`; `None =>` when matching a local already narrowed by `if x is not None`.
    - Update `crates/parser/tests/errors.rs` (`reserved_but_unimplemented_keywords`), where `match` was previously asserted to fail with `` `match` is not supported yet ``.
 3. **IR and WAT snapshots**:
    - Existing IR and WAT snapshots must show **zero diff** (§4.8 #4).
@@ -642,28 +702,29 @@ Each item below is strictly additive and is not blocked by this RFC:
 - **Or-patterns with bindings (`Ok(x) | Err(x)`)**: Lifting the v1 rejection of variable bindings inside `|` patterns (requiring identical binding names, types, and mutability across alternatives) only accepts programs this RFC rejects.
 - **Expression-form `match` (`let y = match x { Pat => expr }`)**: Admitting `match` in expression position—with expression arms and requiring parentheses in control-flow headers per `RFC-0002` §4.4 #1—is strictly additive because this RFC rejects `match` in expression position.
 - **Compile-time reflection**: Because `TypeTable` retains variant order, tags, and field names, `pub enum` exposes all variants, and HIR constructs and reads variants by index (§4.10), a future compile-time reflection RFC can build directly on v1 enums without syntax or ABI changes.
+- **Non-exhaustive enums (`@non_exhaustive`)**: Because attributes parse uniformly above `enum` (§4.10 #4), a future `@non_exhaustive` attribute requiring a `_` arm outside the declaring module can be added before extensible standard-library enums such as `IoErrorKind` (§4.5 #4) are published, without changing any existing `enum`.
 
 ### 4.13 Superseded decisions and documentation updates
 
 Upon acceptance, this RFC resolves `docs/DESIGN.md` §9 #7 (`match` / `case` and sum types) and updates:
 
-- **`docs/DESIGN.md`**: §3.1 (keywords: `enum` reserved, `match` active, `case` rejected with migration diagnostic), §3.6 (`is` does not apply to enum values), §3.8 (`match` control-flow joins), §3.10 (`enum` and `match`), §3.11 (`@derive` and `dict`/`set` keys on `enum`), §4.1 and §4.2 (`enum` as a value-semantic algebraic type with three-tier layout), §4.5 (enum monomorphization), §8 (roadmap), and §9 #7 (marked decided, referencing this RFC).
+- **`docs/DESIGN.md`**: §3.3 (top-level declarations: add `enum`), §3.4 (lexical block scoping and definite-assignment joins across `match` arms), §3.6 (`is` does not apply to enum values), §3.10 (keywords table—`enum` reserved, `match` active, `case` rejected—and staged syntax for `enum` and `match`), §3.11 (`@derive` and `dict`/`set` keys on `enum`), §4.1 and §4.2 (`enum` as a value-semantic algebraic type with three-tier layout), §4.5 (enum monomorphization), §4.6 (built-in printing/formatting table for `enum`), §8 (`B1` roadmap row references this RFC), and §9 #7 (marked decided, referencing this RFC).
 - **`RFC-0004` §4.10**: Notes that `Result<T, E>` remains a built-in type alongside `enum`, and is consumed natively by `match`.
 - **`RFC-0005` §4.1, §4.3, and §4.4**: `item` adds `enum_decl`, module namespaces include enums, and `pub enum` exposes all variants.
-- **`README.md`**: Lists `enum` and `match` in the language overview.
+- **`README.md`**: Lists `enum` and `match` in the language overview and links this RFC in the `B1` milestone row.
 
 ## 5. Drawbacks
 
-1. **New reserved keyword `enum`**: Any external code using `enum` as an identifier must rename it (though the existing repository corpus has zero occurrences).
+1. **New reserved keyword `enum`**: Any external code using `enum` as an identifier—or as a module filename `enum.ty` (`RFC-0005` §4.2 #2)—must rename it (though the existing repository corpus has zero occurrences).
 2. **Verbosity of qualified variants and statement-only `match`**: Writing `TokenKind.Plus` at every site and declaring `let out: T` before `match` is more verbose than Rust's `use TokenKind::*` and expression `match`.
 3. **Deferred conveniences**: Without `if let`, pattern guards, or bound `|` patterns in v1, single-variant extraction requires a two-arm `match` and guarded dispatch uses an inner `if`.
-4. **Compiler surface area**: Adding a new type family, SCC recursion detection, Maranget exhaustiveness/reachability checking, duplication-free decision-tree lowering, three-tier dual-backend codegen, and inline value keys in `runtime/src/dict.rs` is a substantial compiler change (~3.4k–4.0k lines of non-test code).
-5. **No custom discriminant integers or private variants**: Variants always take dense `0..N-1` tags (C ABI integer constants continue to use `const` + `c_int`), and a `pub enum` exposes every variant (opaque library types continue to use a `struct` wrapper or built-in opaque type).
+4. **Compiler surface area**: Adding a new type family, SCC recursion detection, Maranget exhaustiveness/reachability checking, duplication-free decision-tree lowering with blowup fallback, three-tier dual-backend codegen, and `KEY_I32`/`KEY_VALUE` in `runtime/src/dict.rs` is a substantial compiler change (~3.4k–4.0k lines of non-test code).
+5. **No custom discriminant integers, private variants, or `@non_exhaustive` in v1**: Variants always take dense `0..N-1` tags (C ABI integer constants continue to use `const` + `c_int`), `pub enum` exposes every variant (opaque library types continue to use a `struct` wrapper or built-in opaque type), and adding a variant to a `pub enum` is a source-breaking change until a future `@non_exhaustive` RFC lands (§4.5 #4, §4.12).
 6. **Layout threshold sensitivity**: Growing a Tier 2 enum from 32 bytes to 36 bytes shifts it to Tier 3 heap allocation without changing source syntax; although semantically invisible, performance-sensitive code must be aware of the 32-byte boundary.
 
 ## 6. Alternatives
 
-§6.1–§6.5 correspond to the five review questions in §7. §6.6–§6.7 record choices settled by this RFC (marked *Chosen*); they are not open questions unless reopened during review.
+§6.1–§6.5 correspond to the five review questions in §7 (with matching option codes `A1`–`E3`). §6.6–§6.7 record choices settled by this RFC (marked *Chosen*); they are not open questions unless reopened during review.
 
 ### 6.1 Variant payload shapes
 
@@ -673,7 +734,7 @@ Upon acceptance, this RFC resolves `docs/DESIGN.md` §9 #7 (`match` / `case` and
 
 ### 6.2 Variant scoping and construction
 
-- **Option B1 (Recommended): Always qualified (`Color.Red`, `ast.BinOp.Add`, `Self.Variant` inside `impl`)**, with no bare variant imports. *Strengths*: Consistent with associated functions (`Point.origin()`) and `RFC-0005` `alias.Item` paths; zero name collisions when multiple enums in one module define `Int`, `Str`, or `Error` (as compiler `TokenKind`, `ExprKind`, and `Type` do); and eliminates Python 3.10's silent-binding footgun (where bare `case RED:` silently binds a new variable `RED`). *Trade-offs*: More typing in dense `match` blocks.
+- **Option B1 (Recommended): Always qualified (`Color.Red`, `ast.BinOp.Add`, `Self.Variant` inside `impl`)**, with no bare variant imports. *Strengths*: Consistent with associated functions (`Point.origin()`) and `RFC-0005` `alias.Item` paths; zero name collisions when multiple enums in one module define `Int`, `Str`, or `Error` (as compiler `TokenKind`, `ExprKind`, and `Type` do); and, combined with rejecting pattern bindings that shadow visible `const`s (§4.4 #2), eliminates Python 3.10's silent-binding footgun. *Trade-offs*: More typing in dense `match` blocks.
 - **Option B2: B1 plus contextual `.Variant` shorthand** when an expected enum type is known (as in Swift and Zig). *Strengths*: Shorter in return statements, arguments, and `match` arms. *Trade-offs*: In expression position, a leading `.` on a new line conflicts with `RFC-0002` §4.3 #2's leading-`.` method-chain continuation rule (`s\n .strip()`). Note that choosing B1 now does not foreclose adding `.Variant` exclusively in `match` arm heads later.
 - **Option B3: Allow importing bare variant names (`import mod.Color.Red`)**, as in Rust or OCaml. *Strengths*: Short unqualified variant names. *Trade-offs*: Breaks `RFC-0005` §4.2 #4's two-level module/item path rule, reintroduces collisions across enums in the same module, and makes bare identifiers in patterns ambiguous between unit variants and variable bindings.
 
@@ -681,13 +742,13 @@ Upon acceptance, this RFC resolves `docs/DESIGN.md` §9 #7 (`match` / `case` and
 
 - **Option C1 (Recommended): Statement-level `match x { Pat => { ... } }`** (`case` kept reserved for a migration diagnostic). *Strengths*: Completely uniform with statement-only `if`, statement-only `panic`, brace-delimited blocks without tail expressions (`RFC-0002`), and deferred definite assignment (`RFC-0003`); avoids any `{}` ambiguity between an empty block and an empty `dict` literal; matches `RFC-0004` §6.2's preview of `=>`. Expression `match` remains purely additive later (§4.12). *Trade-offs*: Simple lookup tables require `return` or assigning a pre-declared `let` variable in each arm.
 - **Option C2: Support both statement and expression `match` (`let y = match x { Pat => expr }`) in v1**. *Strengths*: Shorter value-mapping tables. *Trade-offs*: Introduces two arm syntaxes (`=> { ... }` vs. `=> expr`), requires expression-level `panic` / `Never` (absent in `RFC-0004` §4.6 #2) or forbids `return`/`panic` inside expression arms, creates `{}` empty-block vs. empty-dict ambiguity, and requires parentheses in control-flow headers (`RFC-0002` §4.4 #1).
-- **Option C3: `match x { case Pat { ... } }`** (reusing `case`, no `=>`). *Strengths*: Avoids adding `=>`. *Trade-offs*: Verbose on 40+ arm compiler tables and diverges from `RFC-0004` §6.2's `=>` convention.
+- **Option C3: `match x { case Pat { ... } }`** (reusing `case`, no `=>`). *Strengths*: Avoids adding `=>`. *Trade-offs*: Verbose on 40+ arm compiler tables and diverges from `RFC-0004` §6.2's preview of `=>`.
 
 ### 6.4 Relationship to `T | None` and `Result<T, E>`
 
 - **Option D1 (Recommended): Coexist with both built-in types unchanged; `match` consumes both natively (`None`/`v` and `Ok(p)`/`Err(p)`)**. *Strengths*: Zero breakage to existing code, golden tests, IR/WAT snapshots, `T | None` implicit widening and null-pointer niche, `Result` `?` / must-use / `main`, and `RFC-0006` / `RFC-0007` signatures, while giving users one unified `match` surface for all tagged types. *Trade-offs*: Three distinct internal tagged-type representations (`Optional`, `Result`, `Enum`) remain in `sema` and backends.
 - **Option D2: Rewrite `Result<T, E>` as a standard-library `enum`**. *Strengths*: Conceptually unifies `Result` with user enums. *Trade-offs*: Bare `Ok`/`Err` keywords, `?` propagation, must-use checks, `fn main() -> Result<None, E>`, and `.unwrap()` (which needs conditional `E: Repr` bounds that Typhoon lacks) still require compiler special-casing, while rewriting breaks existing IR/WAT snapshots for negative practical gain.
-- **Option D3: Replace `T | None` with an `Option<T>` enum (or extend `is` narrowing to arbitrary enums)**. *Strengths*: One optional representation. *Trade-offs*: Replacing `T | None` breaks implicit widening and `RFC-0006`/`RFC-0007` APIs (`c_str | None`, `c_ptr | None`, `read_line() -> Result<str | None, IoError>`); extending `is` narrowing to arbitrary enums has no clean meaning for multi-field variants and blurs reference identity `is`.
+- **Option D3 *(Rejected)*: Replace `T | None` with an `Option<T>` enum (or extend `is` narrowing to arbitrary enums)**. Replacing `T | None` conflicts directly with accepted `RFC-0006` (`read_line() -> Result<str | None, IoError>`) and `RFC-0007` (`c_str | None`, `c_ptr | None`) APIs and breaks implicit widening; extending `is` narrowing to arbitrary enums has no clean meaning for multi-field variants and blurs reference identity `is`.
 
 ### 6.5 Scope of v1 patterns
 
@@ -700,12 +761,15 @@ Upon acceptance, this RFC resolves `docs/DESIGN.md` §9 #7 (`match` / `case` and
 - **Option L1 *(Chosen)*: Automatic SCC recursion detection + three-tier layout (Tier 1 `i32`, Tier 2 ≤ 32 B slot-merged inline, Tier 3 heap with global unit singletons)** (§4.2 #3, §4.7). *Strengths*: Zero manual `Box<T>` (matching GC ergonomics in `docs/DESIGN.md` §5.3 and Kotlin/OCaml); zero wrapper allocations for unit enums (`TokenTag`, `IoErrorKind`) and small sum types (`TokenKind`, `Type`, `Json`); zero bit-reinterpretation so wasm uses plain typed locals and future M5 precise GC has exact pointer maps. *Trade-offs*: Both backends implement all three tiers.
 - **Option L2: Always heap-allocate every payload enum (Tier 3 only for payloads; Tier 1 for unit enums)**, similar to OCaml and Kotlin `sealed class`. *Strengths*: ~30% less backend code and simpler `dict` keys. *Trade-offs*: Adds a Boehm heap allocation for every `TokenKind`, `Type`, and `Json` construction (and uncollected linear-memory growth on v1 wasm).
 - **Option L3: Rust-style byte-overlapping inline union** for non-recursive enums. *Strengths*: Smallest memory footprint when variants have disjoint large fields. *Trade-offs*: WebAssembly has no untyped register unions (requiring a shadow memory stack for every local enum), and overlapping `ptr` with `i64`/`f64` breaks future M5 precise GC scanning.
-- **Option R2: Reject direct value recursion and require explicit `Box<T>`** (Rust / Zig). *Strengths*: Avoids SCC analysis. *Trade-offs*: Contradicts Typhoon's GC-managed data model (`docs/DESIGN.md` §5.3), where recursive `struct Node { next: Node | None }` already works without boxing.
+- **Option L4: Reject direct value recursion and require explicit `Box<T>`** (Rust / Zig). *Strengths*: Avoids SCC analysis. *Trade-offs*: Contradicts Typhoon's GC-managed data model (`docs/DESIGN.md` §3.8, §4.2, §5.3), where recursive `struct Node { next: Node | None }` already works without boxing.
 
 ### 6.7 Smaller fixed choices (Chosen)
 
-- **Maranget usefulness matrix** (§4.4 #3): Single well-known algorithm unifying exhaustiveness, reachability, and missing-witness generation.
-- **Unreachable arms are compile-time errors** (§4.4 #3): Continues `sema`'s zero-warning policy and turns forgotten `Enum.` prefixes (binding a variable instead of matching a variant) into an immediate error with a targeted hint.
+- **Maranget usefulness matrix** (§4.4 #3): Single well-known algorithm unifying exhaustiveness, reachability, missing-witness generation, and optional-binding narrowing.
+- **Unreachable arms and `|` alternatives are compile-time errors** (§4.4 #3): Continues `sema`'s zero-warning policy and turns forgotten `Enum.` prefixes into immediate errors with targeted hints.
+- **Pattern bindings cannot shadow visible `const`s** (§4.4 #2): Rejecting `match code { LIMIT => ... }` prevents silent catch-all binding bugs (over allowing `const` shadowing as `let` does); relaxing `const` names into constant-value patterns later remains strictly additive.
+- **Irrefutable wildcards with usefulness-driven `T | None` narrowing** (§4.4 #2): Keeps `_` and variable bindings uniformly irrefutable across all positions while giving `None => ...; text => ...` the expected narrowed `text: str` type (over making bindings match only `Present`, which would break `match opt { v => ... }` exhaustiveness and diverge from `_`).
+- **No `@non_exhaustive` in v1** (§4.5 #4, §4.12): Keeps v1 attributes and exhaustiveness simple; extensible standard-library enums such as `IoErrorKind` can be preceded by a small additive `@non_exhaustive` RFC when needed.
 - **`@derive(Repr)` outputs `Enum.Variant(...)`** (§4.6 #2, over bare `Variant(...)`): Matches construction syntax verbatim and avoids ambiguous log output when two enums share variant names.
 - **`case` stays reserved with a migration diagnostic** (§4.1 #3): Prevents silent confusion for users coming from Python 3.10 `match`/`case`.
 - **`pub enum` exposes all variants and fields** (§4.3 #2): Matches `pub struct` (`RFC-0005` §4.4 #2) and keeps future compile-time reflection unblocked (§4.10 #2).
@@ -716,17 +780,17 @@ Upon acceptance, this RFC resolves `docs/DESIGN.md` §9 #7 (`match` / `case` and
 
 Each question below has a recommended answer; trade-offs are detailed in §6:
 
-1. **Variant payload shapes (§6.1)**: **A (Recommended)** support unit (`Red`), positional tuple (`Lit(int)`), and parenthesized named fields (`Bin(op: Op, lhs: Expr)`) vs. **B** unit and positional tuple only (wrap multi-field data in `struct`) vs. **C** Rust-style braces in declarations (`Bin { op: Op }`) with parentheses at construction sites?
-2. **Variant scoping (§6.2)**: **A (Recommended)** require `Enum.Variant` everywhere (`Self.Variant` inside `impl`), with no bare variant imports vs. **B** additionally allow contextual `.Variant` shorthand when an expected enum type is known vs. **C** allow importing bare variant names?
-3. **`match` form (§6.3)**: **A (Recommended)** statement-level `match x { Pat => { ... } }` first (consistent with statement-level `if` and `panic`, with expression `match` additive later) vs. **B** also support expression-form `let y = match x { Pat => expr }` in v1 vs. **C** `match x { case Pat { ... } }`?
-4. **Relationship to `T | None` and `Result<T, E>` (§6.4)**: **A (Recommended)** keep both built-in representations and `is` narrowing unchanged and consume both natively in `match` vs. **B** rewrite `Result<T, E>` as a standard-library `enum` vs. **C** also replace `T | None` with an `Option<T>` enum?
-5. **v1 pattern scope (§6.5)**: **A (Recommended)** include nested patterns and binding-free `p1 | p2`, leaving guards (`if cond`) and `if let` to follow-up RFCs vs. **B** include pattern guards `Pat if cond =>` in this RFC vs. **C** omit `|` patterns from v1?
+1. **Variant payload shapes (§6.1)**: **A1 (Recommended)** support unit (`Red`), positional tuple (`Lit(int)`), and parenthesized named fields (`Bin(op: Op, lhs: Expr)`) vs. **A2** unit and positional tuple only (wrap multi-field data in `struct`) vs. **A3** Rust-style braces in declarations (`Bin { op: Op }`) with parentheses at construction sites?
+2. **Variant scoping (§6.2)**: **B1 (Recommended)** require `Enum.Variant` everywhere (`Self.Variant` inside `impl`), with no bare variant imports vs. **B2** additionally allow contextual `.Variant` shorthand when an expected enum type is known vs. **B3** allow importing bare variant names?
+3. **`match` form (§6.3)**: **C1 (Recommended)** statement-level `match x { Pat => { ... } }` first (consistent with statement-level `if` and `panic`, with expression `match` additive later) vs. **C2** also support expression-form `let y = match x { Pat => expr }` in v1 vs. **C3** `match x { case Pat { ... } }`?
+4. **Relationship to `T | None` and `Result<T, E>` (§6.4)**: **D1 (Recommended)** keep both built-in representations and `is` narrowing unchanged and consume both natively in `match` vs. **D2** rewrite `Result<T, E>` as a standard-library `enum`?
+5. **v1 pattern scope (§6.5)**: **E1 (Recommended)** include nested patterns and binding-free `p1 | p2`, leaving guards (`if cond`) and `if let` to follow-up RFCs vs. **E2** include pattern guards `Pat if cond =>` in this RFC vs. **E3** omit `|` patterns from v1?
 
 **To verify during implementation.** The following points have not been measured yet. The implementation PR reports them, and a result that contradicts this RFC reopens the corresponding detail:
 
 - Compile time of large `Stmt::Switch` dispatches (60+ arms, such as a lexer token enum) under `clang -O2` and `wasmtime`.
 - Throughput and allocation impact of the Tier 2 inline threshold (24 B vs. 32 B vs. 48 B) on realistic token-stream and type-interning workloads.
-- Scheduling interaction with future `IoError` error classification (for example, networking errors such as `WouldBlock`): whether an earlier networking library needs a transitional method on `IoError` before this RFC lands, or whether this RFC lands first so `IoErrorKind` is used from the start.
+- Decision-tree node count and `clang -O2` compile time on multi-column (3-column) tuple `match` statements relative to the `MAX_DECISION_NODES` fallback threshold (§4.8 #2).
 
 ## 8. Decision record
 
