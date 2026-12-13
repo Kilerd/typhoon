@@ -8,7 +8,7 @@
 - **Depends on**: RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60)), RFC-0006 (Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69)), RFC-0007 (Accepted, [#70](https://github.com/Kilerd/typhoon/pull/70))
 - **Related**: RFC-0009 (Bytes and Growable Buffers, Accepted, [#74](https://github.com/Kilerd/typhoon/pull/74)), RFC-0010 (Standard Library Services, Accepted, [#75](https://github.com/Kilerd/typhoon/pull/75)), RFC-0011 (Compound Assignment, Accepted, [#78](https://github.com/Kilerd/typhoon/pull/78))
 - **Implementation Order**: After RFC-0005, RFC-0006, and RFC-0007 (all implemented); independent of RFC-0008, RFC-0009, RFC-0010, and RFC-0011. Scheduled in milestone `H2` of `docs/DESIGN.md` §8 as the foundation for later library RFCs (`std.json`, `std.http`, and reusable modules shared with the self-hosted compiler in `B2`–`B5`).
-- **Tracking**: Pending
+- **Tracking**: [#82](https://github.com/Kilerd/typhoon/pull/82)
 
 ## 1. Summary
 
