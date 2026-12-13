@@ -88,9 +88,14 @@ fn annotated_declarations() {
 
 #[test]
 fn a_generic_annotation_directly_followed_by_equals() {
-    // The lexer produces `>=` here; the parser has to split it.
+    // The lexer produces `>=` and `>>=` here; the parser has to split them.
     assert_eq!(ann_type("d: dict<str, int>= {}"), "dict<str,int>");
     assert_eq!(ann_type("xs: list<int>= []"), "list<int>");
+    assert_eq!(ann_type("xs: list<list<int>>=[]"), "list<list<int>>");
+    assert_eq!(
+        ann_type("d: dict<str, list<int>>={}"),
+        "dict<str,list<int>>"
+    );
 }
 
 #[test]

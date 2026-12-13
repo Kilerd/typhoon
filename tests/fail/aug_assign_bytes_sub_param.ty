@@ -1,0 +1,14 @@
+# RFC-0011 §4.2 #2: non-`+=` compound operator on an immutable `bytes` parameter
+# reports the unsupported operator without a misleading `mut` suggestion.
+# milestone: M4
+# errors: 1
+# error: `-` cannot be applied to `bytes` and `bytes`
+# error: no `-` operator for `bytes`
+
+fn bad_sub(b: bytes) {
+    b -= b"a"
+}
+
+fn main() {
+    bad_sub(b"a")
+}

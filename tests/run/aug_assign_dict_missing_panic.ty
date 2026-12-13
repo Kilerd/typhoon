@@ -1,0 +1,15 @@
+# RFC-0011 §4.3 & §4.11: `d["missing"] += side_effect()` panics before
+# evaluating the right-hand side.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: key not found: "missing"
+
+fn side_effect() -> int {
+    print("rhs ran")
+    return 1
+}
+
+fn main() {
+    let d: dict<str, int> = {"a": 1}
+    d["missing"] += side_effect()
+}

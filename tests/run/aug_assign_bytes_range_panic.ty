@@ -1,0 +1,10 @@
+# RFC-0011 §4.4 & §4.11 #2: `b[i] += 1` overflowing past 255 panics with
+# RFC-0009's range-checked byte store panic.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: byte must be in range(0, 256)
+
+fn main() {
+    let b = b"\xff"
+    b[0] += 1
+}

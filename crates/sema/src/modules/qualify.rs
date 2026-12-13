@@ -211,7 +211,8 @@ impl<'q, 'a> Qualify<'q, 'a> {
     fn stmt(&mut self, stmt: &mut ast::Stmt) {
         match &mut stmt.kind {
             ast::StmtKind::Expr(expr) | ast::StmtKind::Return(Some(expr)) => self.expr(expr),
-            ast::StmtKind::Assign { target, value } => {
+            ast::StmtKind::Assign { target, value }
+            | ast::StmtKind::AugAssign { target, value, .. } => {
                 self.expr(target);
                 self.expr(value);
             }

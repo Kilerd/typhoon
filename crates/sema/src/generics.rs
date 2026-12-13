@@ -96,6 +96,7 @@ struct Pending {
     decl: Rc<ast::FnDecl>,
     env: Vec<(String, TypeId)>,
     stack: Vec<Frame>,
+    checked: bool,
 }
 
 /// Everything the checker knows about generics.
@@ -128,6 +129,7 @@ pub(crate) struct Generics {
     count: usize,
     /// The must-use rule's view of generic code (RFC-0004 §4.5 #3).
     pub(crate) must_use: crate::must_use::MustUse,
+    pub(crate) aug: crate::aug_assign::AugGenerics,
 }
 
 /// What [`Generics::snapshot`] records, so that the definition-time check of
@@ -164,12 +166,9 @@ impl Generics {
             template.instances.retain(|_, id| id.index() < classes);
         }
         self.origins.retain(|class, _| class.index() < classes);
-        self.pending = mark.pending;
-        self.count = mark.count;
+        (self.pending, self.count) = (mark.pending, mark.count);
     }
-}
 
-impl Generics {
     /// The record of reported diagnostics, which a pass whose diagnostics
     /// are discarded restores afterwards.
     pub(crate) fn report_state(&self) -> (HashSet<(String, Option<Span>)>, usize) {
@@ -717,6 +716,7 @@ impl Checker<'_> {
         let mut stack = self.generics.stack.clone();
         stack.push(frame);
         self.generics.pending.push_back(Pending {
+            checked: self.is_checked_generic_instance(class, &decl),
             id,
             decl,
             env,
@@ -835,14 +835,14 @@ impl Checker<'_> {
             if let Some(pending) = self.generics.pending.pop_front() {
                 let saved_env = std::mem::replace(&mut self.generics.env, pending.env);
                 let saved_stack = std::mem::replace(&mut self.generics.stack, pending.stack);
+                let saved_checked = self.generics.aug.swap_checked(pending.checked);
                 done.push((pending.id, self.check_function(&pending.decl, pending.id)));
-                self.generics.stack = saved_stack;
-                self.generics.env = saved_env;
+                self.generics.aug.swap_checked(saved_checked);
+                (self.generics.stack, self.generics.env) = (saved_stack, saved_env);
                 continue;
             }
             if let Some(job) = self.traits.pending.pop_front() {
-                let id = job.id;
-                done.push((id, self.build_synth(job)));
+                done.push((job.id, self.build_synth(job)));
                 continue;
             }
             if !self.has_queued_conformance() {

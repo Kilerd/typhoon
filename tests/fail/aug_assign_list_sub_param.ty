@@ -1,0 +1,14 @@
+# RFC-0011 §4.2 #2: non-`+=` compound operator on an immutable `list<int>`
+# parameter reports the unsupported operator without a misleading `mut` help.
+# milestone: M4
+# errors: 1
+# error: `-` cannot be applied to `list<int>` and `list<int>`
+# error: no `-` operator for `list<int>`
+
+fn bad_sub(xs: list<int>) {
+    xs -= [1]
+}
+
+fn main() {
+    bad_sub([1])
+}

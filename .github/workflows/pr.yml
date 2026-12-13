@@ -79,3 +79,42 @@ jobs:
               sys.exit(f"expected 0 ignored golden tests, found {ignored}")
           print("Golden summary verified: 0 ignored.")
           ' "$log_file"
+
+  # Ratcheted size limits for every .rs file: files over a hard limit are
+  # listed in ci/module_size_exceptions.txt and may only shrink (rules in
+  # .github/scripts/check_module_size.py).
+  module-size:
+    name: module-size
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      BASE_REF: ${{ github.base_ref }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The exceptions list on the base branch is what this PR may not add to
+      # or raise.
+      - name: Fetch the base branch
+        run: git fetch --no-tags --depth=1 origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+
+      - name: Check module sizes
+        run: python3 .github/scripts/check_module_size.py --base-ref "origin/${BASE_REF}" --pr "${PR_NUMBER}"
+
+  # Merge conflict markers left in any tracked text file (rules in
+  # .github/scripts/check_conflict_markers.py).
+  conflict-markers:
+    name: conflict-markers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for conflict markers
+        run: python3 .github/scripts/check_conflict_markers.py

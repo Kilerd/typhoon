@@ -157,21 +157,40 @@ fn missing_lbrace_after_a_header() {
 }
 
 #[test]
-fn augmented_assignment_is_rejected_with_a_hint() {
+fn compound_assignment_rejects_tuple_unpacking_and_invalid_targets() {
     for (src, op) in [
-        ("x += 1", "+="),
-        ("x -= 1", "-="),
-        ("x *= 2", "*="),
-        ("x /= 2", "/="),
+        ("a, b += 1, 2", "+="),
+        ("(a, b) -= (1, 2)", "-="),
+        ("a, *= 2", "*="),
     ] {
         let src = format!("fn main() {{\n    {src}\n}}\n");
         let (_, diags) = module_with_diags(&src);
+        assert_eq!(diags.len(), 1, "{src}: {diags:?}");
         let diag = diags.iter().next().expect("a diagnostic");
-        assert_eq!(diag.message, "augmented assignment is not supported yet");
-        assert!(diag.labels[0].message.contains(op), "{diag:?}");
-        let plain = op.trim_end_matches('=');
-        assert!(diag.help[0].contains(&format!("x = x {plain}")), "{diag:?}");
+        assert_eq!(
+            diag.message,
+            "cannot use compound assignment with tuple unpacking"
+        );
+        assert!(
+            diag.labels[0]
+                .message
+                .contains(&format!("tuple unpacking is not allowed with `{op}`")),
+            "{diag:?}"
+        );
+        assert!(
+            diag.help[0].contains("update each target on its own line"),
+            "{diag:?}"
+        );
     }
+    for src in ["f() += 1", "(a + b) += 1", "1 += 2", "s[0:2] += \"x\""] {
+        one_error(
+            &format!("fn main() {{\n    {src}\n}}\n"),
+            "invalid assignment target",
+        );
+    }
+    has_error("fn main() {\n    x += 1, 2\n}\n", "expected end of line");
+    has_error("fn main() {\n    a += b += 1\n}\n", "expected end of line");
+    has_error("fn main() {\n    let y = (x += 1)\n}\n", "expected `)`");
 }
 
 #[test]
@@ -649,7 +668,7 @@ fn rendered_colon_diagnostic_snapshot() {
 
 #[test]
 fn rendered_augmented_assignment_snapshot() {
-    insta::assert_snapshot!(rendered_errors("fn main() {\n    total += 1\n}\n"));
+    insta::assert_snapshot!(rendered_errors("fn main() {\n    a, b += 1, 2\n}\n"));
 }
 
 #[test]

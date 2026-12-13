@@ -439,6 +439,9 @@ impl Checker<'_> {
         }
         let Some(trait_ident) = &decl.trait_name else {
             for method in &decl.methods {
+                if self.reject_reserved_aug_dunder(&method.name) {
+                    continue;
+                }
                 let has_receiver = method.is_method();
                 if !has_receiver && Builtin::from_method(method.name.as_str()).is_some() {
                     self.operator_needs_self(method);
@@ -459,6 +462,9 @@ impl Checker<'_> {
         pending.def.traits.push((id, trait_ident.span));
         let declared = self.trait_methods(id);
         for method in &decl.methods {
+            if self.reject_reserved_aug_dunder(&method.name) {
+                continue;
+            }
             if !self.in_trait(method, id, &declared, decl) {
                 continue;
             }

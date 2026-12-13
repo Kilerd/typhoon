@@ -286,6 +286,11 @@ fn assigned_names<'a>(
     for stmt in &block.stmts {
         match &stmt.kind {
             ast::StmtKind::Assign { target, .. } => target_names(target, shadowed, out),
+            // RFC-0011 §4.6 #2: a valid `x op= rhs` on a narrowed `T | None`
+            // local can only write a non-`None` `T` back (never `None`), and
+            // narrowed `Result` write-back is rejected, so loops safely retain
+            // `NotNone` across compound assignments.
+            ast::StmtKind::AugAssign { .. } => {}
             ast::StmtKind::Let { pattern, .. } => {
                 shadowed.extend(pattern.elems().iter().map(|e| e.name.as_str()));
             }

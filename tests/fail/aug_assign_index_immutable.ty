@@ -1,0 +1,15 @@
+# RFC-0011 §4.2 #1: indexed compound assignment into `str` or `tuple` reuses
+# the existing `cannot assign through an index into <T>` diagnostic.
+# milestone: M4
+# errors: 2
+# error: cannot assign through an index into `str`
+# error: `str` is immutable
+# error: cannot assign through an index into `tuple<int, int>`
+# error: tuples are values and cannot be mutated
+
+fn main() {
+    let s = "abc"
+    s[0] += "a"
+    let t = (1, 2)
+    t[0] += 1
+}

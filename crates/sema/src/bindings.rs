@@ -280,12 +280,19 @@ impl Checker<'_> {
     /// Records that `local` now holds `value`, updating both the
     /// definite-assignment state and the `is None` narrowing.
     pub(crate) fn mark_assigned(&mut self, local: hir::LocalId, value: &hir::Expr) {
+        self.mark_assigned_ty(local, value.ty);
+    }
+
+    /// Records that `local` now holds a value of type `value_ty` (before any
+    /// widening coercion), retaining `NotNone` when a `T` is written into a
+    /// `T | None` local (RFC-0011 §4.6 #2).
+    pub(crate) fn mark_assigned_ty(&mut self, local: hir::LocalId, value_ty: TypeId) {
         self.fn_state.assigned.set(local);
         // Storing a `T` into a `T | None` local proves it non-null; storing
         // anything else (including a `T | None`) forgets what we knew.
         let declared = self.fn_state.locals[local.index()].ty;
         let proven = matches!(self.types.get(declared), Type::Optional(want)
-            if value.ty == want);
+            if value_ty == want);
         if proven {
             self.fn_state.narrowed.insert(local, NarrowState::NotNone);
         } else {
@@ -604,7 +611,7 @@ impl Checker<'_> {
 
     /// Reports an assignment to a name that no local in scope has: a
     /// constant, or a variable that was never declared (RFC-0003 §4.6 #1).
-    fn reject_unbound_target(&mut self, name: &ast::Ident, span: Span) {
+    pub(crate) fn reject_unbound_target(&mut self, name: &ast::Ident, span: Span) {
         let text = name.as_str();
         if self.consts.contains_key(&self.key_of(name)) {
             self.error(
@@ -628,7 +635,7 @@ impl Checker<'_> {
     /// Reports an assignment to `id` that its binding does not allow: a
     /// second one to an immutable binding, or the initialization of an outer
     /// immutable binding inside a loop (RFC-0003 §4.4 #3).
-    fn check_rebind(&mut self, id: hir::LocalId, name: &ast::Ident) {
+    pub(crate) fn check_rebind(&mut self, id: hir::LocalId, name: &ast::Ident) {
         let binding = self.fn_state.bindings[id.index()];
         let local = &self.fn_state.locals[id.index()];
         if binding.mutable || local.ty == TypeId::ERROR {
