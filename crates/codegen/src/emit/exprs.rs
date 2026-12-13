@@ -16,17 +16,7 @@ impl<'p> Emitter<'p> {
             hir::ExprKind::Bool(v) => v.to_string(),
             hir::ExprKind::Str(v) => self.string_literal(v),
             hir::ExprKind::Unit => String::new(),
-            hir::ExprKind::Local(id) => {
-                let local = &func.locals[id.index()];
-                let out = self.fresh();
-                self.emit(&format!(
-                    "{out} = load {}, ptr {}, align {}",
-                    self.llvm_ty(local.ty),
-                    self.slots[id.index()],
-                    self.align_of(local.ty)
-                ));
-                out
-            }
+            hir::ExprKind::Local(id) => self.load_local(func, *id),
 
             // -- unary --------------------------------------------------
             hir::ExprKind::IntNeg(value) => {
@@ -464,10 +454,21 @@ impl<'p> Emitter<'p> {
             | hir::ExprKind::ResultUnwrap { .. }
             | hir::ExprKind::ResultUnwrapOr { .. }
             | hir::ExprKind::ParseNumber { .. } => self.result_expr(func, expr),
-            hir::ExprKind::StdCall { func: std_fn, args } => {
-                self.std_call(func, *std_fn, args, expr.ty)
-            }
+            hir::ExprKind::StdCall { func: f, args } => self.std_call(func, *f, args, expr.ty),
         }
+    }
+
+    /// Loads local `id` from its stack slot.
+    fn load_local(&mut self, func: &hir::Function, id: hir::LocalId) -> String {
+        let local = &func.locals[id.index()];
+        let out = self.fresh();
+        self.emit(&format!(
+            "{out} = load {}, ptr {}, align {}",
+            self.llvm_ty(local.ty),
+            self.slots[id.index()],
+            self.align_of(local.ty)
+        ));
+        out
     }
 
     /// Whether a `T | None` value (or a plain class reference) is present, as

@@ -678,6 +678,12 @@ impl<'p> Emitter<'p> {
         self.literals[index].global
     }
 
+    /// Pushes the address of the interned string literal `text`.
+    pub(crate) fn push_string(&mut self, text: &str) {
+        let global = self.string_literal(text);
+        self.ins(Instruction::GlobalGet(global));
+    }
+
     /// Interns a plain run of bytes, returning `(global, length)`.
     ///
     /// Used for panic messages and for the punctuation `print` writes around a

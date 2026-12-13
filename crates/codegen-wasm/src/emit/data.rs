@@ -719,8 +719,7 @@ impl<'p> Emitter<'p> {
             }
             None => {
                 self.ins(Instruction::Drop);
-                let empty = self.string_literal("");
-                self.ins(Instruction::GlobalGet(empty));
+                self.push_string("");
             }
         }
     }

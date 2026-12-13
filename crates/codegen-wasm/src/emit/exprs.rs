@@ -18,10 +18,7 @@ impl<'p> Emitter<'p> {
             hir::ExprKind::Int(v) => self.ins(Instruction::I64Const(*v)),
             hir::ExprKind::Float(v) => self.ins(Instruction::F64Const((*v).into())),
             hir::ExprKind::Bool(v) => self.ins(Instruction::I32Const(i32::from(*v))),
-            hir::ExprKind::Str(v) => {
-                let global = self.string_literal(v);
-                self.ins(Instruction::GlobalGet(global));
-            }
+            hir::ExprKind::Str(v) => self.push_string(v),
             hir::ExprKind::Unit => {}
             hir::ExprKind::Local(id) => self.load_local(*id),
 
@@ -824,8 +821,7 @@ impl<'p> Emitter<'p> {
         for part in parts {
             match part {
                 hir::FStringPart::Literal(text) => {
-                    let global = self.string_literal(text);
-                    self.ins(Instruction::GlobalGet(global));
+                    self.push_string(text);
                 }
                 hir::FStringPart::Value { expr, spec } => {
                     let ty = expr.ty;
@@ -839,8 +835,7 @@ impl<'p> Emitter<'p> {
             started = true;
         }
         if !started {
-            let empty = self.string_literal("");
-            self.ins(Instruction::GlobalGet(empty));
+            self.push_string("");
         }
     }
 
@@ -863,8 +858,7 @@ impl<'p> Emitter<'p> {
                 self.push_locals(&inner_value);
                 self.format_value(inner, spec);
                 self.else_();
-                let none = self.string_literal("None");
-                self.ins(Instruction::GlobalGet(none));
+                self.push_string("None");
                 self.end();
             }
             Type::Str => {}
@@ -879,8 +873,7 @@ impl<'p> Emitter<'p> {
             // else as the empty string.
             _ => {
                 self.drop_value(ty);
-                let empty = self.string_literal("");
-                self.ins(Instruction::GlobalGet(empty));
+                self.push_string("");
             }
         }
     }
