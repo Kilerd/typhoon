@@ -271,6 +271,19 @@ impl Dumper {
                     d.expr("value", value);
                 });
             }
+            StmtKind::AugAssign {
+                target,
+                op,
+                op_span,
+                value,
+            } => {
+                self.line("", &format!("AugAssign {op}="), stmt.span);
+                self.nested(|d| {
+                    d.line("op", "Op", *op_span);
+                    d.expr("target", target);
+                    d.expr("value", value);
+                });
+            }
             StmtKind::Let { pattern, ty, value } => {
                 self.line("", &format!("Let {}", let_pattern(pattern)), stmt.span);
                 self.nested(|d| {

@@ -163,7 +163,7 @@ impl Checker<'_> {
 
     // -- names ------------------------------------------------------------
 
-    fn check_name(&mut self, name: &ast::Ident) -> hir::Expr {
+    pub(crate) fn check_name(&mut self, name: &ast::Ident) -> hir::Expr {
         let span = name.span;
         if let Some(id) = self.fn_state.scope.get(name.as_str()) {
             let ty = self.fn_state.locals[id.index()].ty;

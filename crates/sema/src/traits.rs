@@ -277,6 +277,7 @@ impl Checker<'_> {
                 if name == "__ne__" {
                     self.reject_ne(decl.name.span);
                 }
+                self.reject_reserved_aug_dunder(&decl.name);
                 for param in decl.params.iter().skip(1) {
                     if let Some(ty) = &param.ty {
                         self.resolve_type(ty);
@@ -1076,12 +1077,17 @@ impl Checker<'_> {
             let saved_flag = std::mem::replace(&mut self.generics.validating, true);
             let args = self.opaque_params(&decl.generics);
             let ty = self.instantiate_class(&name, args, decl.name.span);
+            let saved_def_check = std::mem::replace(
+                &mut self.generics.aug.def_check_class,
+                self.types.class_of(ty),
+            );
             if let Type::Struct(class) = self.types.get(ty) {
                 for method in &methods {
                     self.instantiate_method(class, method);
                 }
             }
             let _ = self.drain_queues();
+            self.generics.aug.def_check_class = saved_def_check;
             self.generics.validating = saved_flag;
             self.rollback(mark);
             if self.generics.errors != before
@@ -1103,10 +1109,12 @@ impl Checker<'_> {
         let saved_env = std::mem::replace(&mut self.generics.env, env);
         let saved_stack = std::mem::take(&mut self.generics.stack);
         let saved_flag = std::mem::replace(&mut self.generics.validating, true);
+        let saved_checked = std::mem::replace(&mut self.generics.aug.in_checked_instance, false);
         let sig = self.instance_sig(decl, class, name, "ty_definition_check".to_string());
         let id = hir::FuncId(self.sigs.len() as u32);
         self.sigs.push(sig);
         let _ = self.check_function(decl, id);
+        self.generics.aug.in_checked_instance = saved_checked;
         self.generics.validating = saved_flag;
         self.generics.stack = saved_stack;
         self.generics.env = saved_env;

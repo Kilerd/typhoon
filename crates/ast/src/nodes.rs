@@ -461,10 +461,7 @@ pub struct ElifBranch {
     pub span: Span,
 }
 
-/// The kinds of statement typhoon has (DESIGN 3.4, 3.5).
-///
-/// There is deliberately no augmented assignment (`x += 1`); the parser reports
-/// a dedicated diagnostic for it.
+/// The kinds of statement typhoon has (DESIGN 3.4, 3.5; RFC-0011).
 #[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind {
     /// An expression evaluated for its effect, e.g. `print(x)`.
@@ -474,6 +471,18 @@ pub enum StmtKind {
         /// The assignment target.
         target: Expr,
         /// The assigned value.
+        value: Expr,
+    },
+    /// `target op= value` (RFC-0011). `target` is a `Name`, `Attribute`, or
+    /// `Index` (never a tuple unpacking target).
+    AugAssign {
+        /// The assignment target.
+        target: Expr,
+        /// The underlying binary operator.
+        op: BinOp,
+        /// Span of the compound operator token (`+=`, `//=`, ...).
+        op_span: Span,
+        /// The right-hand operand.
         value: Expr,
     },
     /// `let [mut] x [: T] [= value]` or `let (a, mut b) [: T] = value`
@@ -660,6 +669,15 @@ impl Expr {
             ExprKind::Tuple(items) => !items.is_empty() && items.iter().all(Expr::is_assign_target),
             _ => false,
         }
+    }
+
+    /// Whether this expression is a valid compound assignment target
+    /// (`Name`, `Attribute`, or `Index`; RFC-0011 §4.2).
+    pub fn is_aug_assign_target(&self) -> bool {
+        matches!(
+            self.kind,
+            ExprKind::Name(_) | ExprKind::Attribute { .. } | ExprKind::Index { .. }
+        )
     }
 }
 

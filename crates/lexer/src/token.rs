@@ -214,14 +214,30 @@ pub enum TokenKind {
     LtLt,
     /// `>>`
     GtGt,
-    /// `+=` (only lexed so the parser can explain that it is not supported)
+    /// `+=`
     PlusEq,
-    /// `-=` (only lexed so the parser can explain that it is not supported)
+    /// `-=`
     MinusEq,
-    /// `*=` (only lexed so the parser can explain that it is not supported)
+    /// `*=`
     StarEq,
-    /// `/=` (only lexed so the parser can explain that it is not supported)
+    /// `/=`
     SlashEq,
+    /// `//=`
+    SlashSlashEq,
+    /// `%=`
+    PercentEq,
+    /// `**=`
+    StarStarEq,
+    /// `&=`
+    AmpEq,
+    /// `|=`
+    PipeEq,
+    /// `^=`
+    CaretEq,
+    /// `<<=`
+    LtLtEq,
+    /// `>>=`
+    GtGtEq,
     /// `;` (only lexed so the parser can explain that it is not used)
     Semi,
     /// `@`, which introduces an attribute such as `@derive(Eq)` (RFC-0001)
@@ -358,6 +374,14 @@ impl TokenKind {
             TokenKind::MinusEq => "-=",
             TokenKind::StarEq => "*=",
             TokenKind::SlashEq => "/=",
+            TokenKind::SlashSlashEq => "//=",
+            TokenKind::PercentEq => "%=",
+            TokenKind::StarStarEq => "**=",
+            TokenKind::AmpEq => "&=",
+            TokenKind::PipeEq => "|=",
+            TokenKind::CaretEq => "^=",
+            TokenKind::LtLtEq => "<<=",
+            TokenKind::GtGtEq => ">>=",
             TokenKind::Semi => ";",
             TokenKind::At => "@",
             TokenKind::Question => "?",

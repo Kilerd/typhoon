@@ -1,0 +1,49 @@
+# RFC-0011 §4.2 #2: compound assignment respects RFC-0003 binding mutability,
+# constants, undeclared names, and definite initialization.
+# milestone: M4
+# error: cannot assign to immutable parameter `x`
+# error: consider making this parameter mutable: `mut x: int`
+# error: cannot assign to immutable loop variable `i`
+# error: consider making this binding mutable: `for mut i in ...`
+# error: cannot assign to `self`
+# error: cannot assign to the constant `LIMIT`
+# error: cannot assign to undeclared variable `missing`
+# error: use of possibly-uninitialized variable `u`
+# error: use of possibly-uninitialized variable `v`
+
+const LIMIT: int = 10
+
+struct S {
+    x: int
+}
+
+impl Add for S {
+    fn __add__(self, other: S) -> S {
+        return S(x=self.x + other.x)
+    }
+}
+
+impl S {
+    fn bad_self(self, other: S) {
+        self += other
+    }
+}
+
+fn bad_param(x: int) {
+    x += 1
+}
+
+fn main() {
+    bad_param(1)
+    let s = S(x=1)
+    s.bad_self(s)
+    for i in range(3) {
+        i += 1
+    }
+    LIMIT += 1
+    missing += 1
+    let mut u: int
+    u += 1
+    let v: int
+    v += 1
+}

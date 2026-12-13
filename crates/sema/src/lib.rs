@@ -50,6 +50,7 @@
 #![warn(missing_docs)]
 
 mod assoc;
+mod aug_assign;
 mod bindings;
 mod chain;
 mod check;

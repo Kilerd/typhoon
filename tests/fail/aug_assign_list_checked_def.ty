@@ -1,0 +1,25 @@
+# RFC-0011 §4.5 #3: concrete `list<...>` targets inside checked generic bodies
+# (both generic functions and methods of bounded generic structs) are rejected
+# at definition time even when never instantiated.
+# milestone: M4
+# errors: 2
+# error: `+=` is not defined for `list<T>`
+# error: `+=` is not defined for `list<int>`
+
+fn bad_fn<T: Add>(x: T) {
+    let mut xs: list<T> = [x]
+    xs += [x]
+}
+
+struct Acc<T: Add> {
+    val: T
+}
+
+impl<T: Add> Acc<T> {
+    fn bad_method(self) {
+        let mut xs: list<int> = [1]
+        xs += [2]
+    }
+}
+
+fn main() {}

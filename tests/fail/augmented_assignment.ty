@@ -1,7 +1,9 @@
-# There is no augmented assignment; the parser says what to write instead.
-# milestone: M1
-# error: augmented assignment is not supported yet
-# error: total = total +
+# RFC-0011 §4.2 #2: compound assignment on an immutable `let` binding reuses
+# RFC-0003's immutable-variable diagnostic verbatim.
+# milestone: M4
+# errors: 1
+# error: cannot assign twice to immutable variable `total`
+# error: consider making this binding mutable: `let mut total`
 
 fn main() {
     let total = 0

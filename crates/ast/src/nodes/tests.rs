@@ -171,6 +171,17 @@ fn assign_targets() {
         sp(0, 3),
     );
     assert!(!call.is_assign_target());
+
+    let tuple = Expr::new(
+        ExprKind::Tuple(vec![name_expr("a"), name_expr("b")]),
+        sp(0, 4),
+    );
+    assert!(tuple.is_assign_target());
+    assert!(!tuple.is_aug_assign_target());
+    assert!(name_expr("x").is_aug_assign_target());
+    assert!(attr.is_aug_assign_target());
+    assert!(index.is_aug_assign_target());
+    assert!(!call.is_aug_assign_target());
 }
 
 #[test]

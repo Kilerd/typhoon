@@ -1,0 +1,14 @@
+# RFC-0011 §4.4 & §4.11: `n <<= -1` panics with negative shift amount.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: negative shift amount
+
+fn neg() -> int {
+    return -1
+}
+
+fn main() {
+    let mut n = 2
+    n <<= neg()
+    print(n)
+}

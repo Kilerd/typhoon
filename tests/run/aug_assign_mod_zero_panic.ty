@@ -1,0 +1,14 @@
+# RFC-0011 §4.4 & §4.11: `n %= 0` panics with integer division by zero.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: integer division by zero
+
+fn zero() -> int {
+    return 0
+}
+
+fn main() {
+    let mut n = 10
+    n %= zero()
+    print(n)
+}

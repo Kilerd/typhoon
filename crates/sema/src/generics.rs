@@ -91,11 +91,12 @@ pub(crate) struct Frame {
 }
 
 /// An instance whose body still has to be checked.
-struct Pending {
-    id: hir::FuncId,
-    decl: Rc<ast::FnDecl>,
-    env: Vec<(String, TypeId)>,
-    stack: Vec<Frame>,
+pub(crate) struct Pending {
+    pub(crate) id: hir::FuncId,
+    pub(crate) decl: Rc<ast::FnDecl>,
+    pub(crate) env: Vec<(String, TypeId)>,
+    pub(crate) stack: Vec<Frame>,
+    pub(crate) checked: bool,
 }
 
 /// Everything the checker knows about generics.
@@ -115,7 +116,7 @@ pub(crate) struct Generics {
     pub(crate) env: Vec<(String, TypeId)>,
     /// The instantiation stack of the code being checked.
     pub(crate) stack: Vec<Frame>,
-    pending: VecDeque<Pending>,
+    pub(crate) pending: VecDeque<Pending>,
     /// Diagnostics already reported from generic code, so that a mistake in a
     /// template is reported once, not once per instance.
     seen: HashSet<(String, Option<Span>)>,
@@ -128,6 +129,8 @@ pub(crate) struct Generics {
     count: usize,
     /// The must-use rule's view of generic code (RFC-0004 §4.5 #3).
     pub(crate) must_use: crate::must_use::MustUse,
+    /// Compound assignment generic-checking state (RFC-0011 §4.5 #3).
+    pub(crate) aug: crate::aug_assign::AugGenerics,
 }
 
 /// What [`Generics::snapshot`] records, so that the definition-time check of
@@ -135,7 +138,7 @@ pub(crate) struct Generics {
 pub(crate) struct GenericsMark {
     templates: usize,
     /// The queued bodies, set aside so that the check only drains its own.
-    pending: VecDeque<Pending>,
+    pub(crate) pending: VecDeque<Pending>,
     count: usize,
 }
 
@@ -167,9 +170,7 @@ impl Generics {
         self.pending = mark.pending;
         self.count = mark.count;
     }
-}
 
-impl Generics {
     /// The record of reported diagnostics, which a pass whose diagnostics
     /// are discarded restores afterwards.
     pub(crate) fn report_state(&self) -> (HashSet<(String, Option<Span>)>, usize) {
@@ -714,14 +715,8 @@ impl Checker<'_> {
         self.sigs.push(sig);
         self.generics.count += 1;
         self.generics.templates[index].instances.insert(args, id);
-        let mut stack = self.generics.stack.clone();
-        stack.push(frame);
-        self.generics.pending.push_back(Pending {
-            id,
-            decl,
-            env,
-            stack,
-        });
+        let checked = self.is_checked_generic_instance(class, &decl);
+        self.generics.push_pending(id, decl, env, frame, checked);
         Some(id)
     }
 
@@ -833,11 +828,11 @@ impl Checker<'_> {
         loop {
             self.run_conformance_queue();
             if let Some(pending) = self.generics.pending.pop_front() {
-                let saved_env = std::mem::replace(&mut self.generics.env, pending.env);
-                let saved_stack = std::mem::replace(&mut self.generics.stack, pending.stack);
+                let saved =
+                    self.generics
+                        .enter_pending(pending.env, pending.stack, pending.checked);
                 done.push((pending.id, self.check_function(&pending.decl, pending.id)));
-                self.generics.stack = saved_stack;
-                self.generics.env = saved_env;
+                self.generics.leave_pending(saved);
                 continue;
             }
             if let Some(job) = self.traits.pending.pop_front() {

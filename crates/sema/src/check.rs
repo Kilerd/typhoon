@@ -539,6 +539,15 @@ impl<'a> Checker<'a> {
             ast::StmtKind::Assign { target, value } => {
                 (self.check_assign(target, value), Flow::Falls)
             }
+            ast::StmtKind::AugAssign {
+                target,
+                op,
+                op_span,
+                value,
+            } => (
+                self.check_aug_assign(target, *op, *op_span, value, stmt.span),
+                Flow::Falls,
+            ),
             ast::StmtKind::Let { pattern, ty, value } => (
                 self.check_let(pattern, ty.as_ref(), value.as_ref(), stmt.span),
                 Flow::Falls,
@@ -636,23 +645,7 @@ impl<'a> Checker<'a> {
             return self.check_dict_assign(list, index, value);
         }
         let Some(elem) = self.types.as_list(list.ty) else {
-            if list.ty != TypeId::ERROR {
-                let found = self.types.name(list.ty);
-                let mut diag =
-                    Diagnostic::error(format!("cannot assign through an index into `{found}`"))
-                        .with_label(base.span, format!("this is {}", a_type(&found)));
-                diag = match self.types.get(list.ty) {
-                    Type::Str => {
-                        diag.with_help("`str` is immutable; build a new one with `+` or `replace`")
-                    }
-                    Type::Tuple(_) => diag.with_help("tuples are values and cannot be mutated"),
-                    Type::Set(_) => diag.with_help("use `s.add(x)` to add to a set"),
-                    _ => diag.with_help(
-                        "only a `list<T>` or a `dict<K, V>` supports indexed assignment",
-                    ),
-                };
-                self.error(diag);
-            }
+            self.reject_non_index_assign(list.ty, base.span);
             self.check_expr(index);
             self.check_expr(value);
             return None;

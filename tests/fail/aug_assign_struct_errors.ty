@@ -1,0 +1,34 @@
+# RFC-0011 §4.3 #1, §4.5 #1 & §4.11: struct without dunder, struct with
+# non-overloadable `&=`, and inherent `fn __add__ -> Foo | None` rejected on a
+# narrowed `Foo | None` local.
+# milestone: M4
+# errors: 3
+# error: `+` cannot be applied to `Plain`
+# error: `&` cannot be applied to `Plain`
+# error: only `+ - * / // %` and unary `-` can be overloaded
+# error: mismatched types: expected `Foo`, found `Foo | None`
+
+struct Plain {
+    x: int
+}
+
+struct Foo {
+    x: int
+}
+
+impl Foo {
+    fn __add__(self, other: Foo) -> Foo | None {
+        return Foo(x=self.x + other.x)
+    }
+}
+
+fn main() {
+    let mut p = Plain(x=1)
+    p += Plain(x=2)
+    p &= Plain(x=3)
+
+    let mut f: Foo | None = Foo(x=1)
+    if f is not None {
+        f += Foo(x=2)
+    }
+}

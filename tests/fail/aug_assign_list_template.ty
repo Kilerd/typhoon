@@ -1,0 +1,14 @@
+# RFC-0011 §4.5 #3: unconstrained template generic instantiated with
+# `list<int>` is rejected by Option A3 with the instantiation stack.
+# milestone: M4
+# errors: 1
+# error: `+=` is not defined for `list<int>`
+# error: in instantiation of `add_assign<list<int>>`
+
+fn add_assign<T>(mut x: T, y: T) {
+    x += y
+}
+
+fn main() {
+    add_assign([1], [2])
+}

@@ -440,6 +440,20 @@ fn dumps_a_statement_on_its_own() {
         span: sp(4, 9),
     };
     assert_eq!(dump_stmt(&stmt), "Break @4..9");
+
+    let aug = Stmt {
+        kind: StmtKind::AugAssign {
+            target: name("x", 0),
+            op: BinOp::Add,
+            op_span: sp(2, 4),
+            value: int(1, 5),
+        },
+        span: sp(0, 6),
+    };
+    assert_eq!(
+        dump_stmt(&aug),
+        "AugAssign += @0..6\n  op Op @2..4\n  target Name `x` @0..1\n  value Int 1 @5..6"
+    );
 }
 
 #[test]

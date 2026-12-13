@@ -1,11 +1,11 @@
 ---
 source: crates/parser/tests/errors.rs
-expression: "rendered_errors(\"fn main():\\n    total += 1\\n\")"
+expression: "rendered_errors(\"fn main() {\\n    a, b += 1, 2\\n}\\n\")"
 ---
-error: augmented assignment is not supported yet
- --> test.ty:2:11
+error: cannot use compound assignment with tuple unpacking
+ --> test.ty:2:5
   |
-2 |     total += 1
-  |           ^^ `+=` is not supported
+2 |     a, b += 1, 2
+  |     ^^^^ tuple unpacking is not allowed with `+=`
   |
-  = help: write `total = total + ...` instead
+  = help: update each target on its own line
