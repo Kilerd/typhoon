@@ -62,8 +62,12 @@ goroutines, no FFI, DESIGN section 7.2):
 
 Two consecutive `./run.sh --only fasta --runs 9` runs on x86-64 Linux (`go1.27.1`) gave
 **0.90x** (`go 1.334 s`, `typhoon 1.196 s`) and **0.86x** (`go 1.369 s`, `typhoon 1.183 s`),
-with byte-for-byte identical output. Even though `fasta` already passes `<= 1.0x` under
-the equivalent `[]string` + `strings.Join` implementation, a CPU profile still puts
-~25% of Typhoon's runtime in `ty_str_join` (two temporary Rust `Vec` allocations plus a
-second copy into the GC string) and ~3% in separate `ty_print_str` / `ty_print_end`
-locks — easy S-tier string-runtime wins that further improve headroom.
+with byte-for-byte identical output. Note that `fasta` already lands at `<= 1.0x` here
+without any string-runtime optimization: switching the Go baseline from a `[]byte` line
+buffer (`1.000-1.010 s`, ratio `1.22x-1.23x`) to the DESIGN section 7.2-equivalent
+`[]string` + `strings.Join` slowed Go to `1.334-1.369 s` (+33%), while Typhoon only
+moved from `1.226-1.234 s` to `1.183-1.196 s` (-3%, likely from redirecting stdout to a
+file instead of a pipe). Even so, a CPU profile still puts ~25% of Typhoon's runtime in
+`ty_str_join` (two temporary Rust `Vec` allocations plus a second copy into the GC
+string) and ~3% in separate `ty_print_str` / `ty_print_end` locks — cheap string-runtime
+wins that further improve headroom.

@@ -78,8 +78,12 @@ programs import nothing outside the standard library (`fmt` and `math`, plus `so
 
 Sizes for the first eight rows were chosen so Go takes 1-3 s on Apple M4 (see the Go
 baseline table below); `fasta` was sized for ~1.0-1.5 s on x86-64 Linux (`go1.27.1`)
-while keeping stdout under 100 MiB (see `fasta/README.md`). See each benchmark's own
-`README.md` for details.
+while keeping stdout under 100 MiB (see `fasta/README.md`). On x86-64 Linux, `fasta`
+already lands at `0.86x-0.90x` without any string-runtime optimization: aligning Go
+from a `[]byte` buffer (`1.000-1.010 s`, ratio `1.22x-1.23x`) to the DESIGN section
+7.2-equivalent `[]string` + `strings.Join` slowed Go to `1.334-1.369 s`, while Typhoon
+moved only ~3% (`1.226-1.234 s` to `1.183-1.196 s`, likely from file vs pipe stdout).
+See each benchmark's own `README.md` for details.
 
 The last three rows are the M2 benchmarks. DESIGN section 2 lists `spectral-norm` as an
 M1 float target, but it needs `list<float>` (an n-element vector multiplied by an
