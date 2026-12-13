@@ -434,18 +434,10 @@ fn link_ll_with_inputs(
     Ok(())
 }
 
-/// Base `clang` compilation flags for textual LLVM IR.
-///
-/// Includes `-Wno-override-module` (the generated module carries no target
-/// triple so `clang` supplies the host's) and `-ffp-contract=off` (likely a
-/// no-op for `-x ir` inputs today, kept as a defensive flag alongside emitting
-/// plain uncontracted LLVM IR; DESIGN §4.3).
-pub(crate) fn clang_compile_flags(opt_level: u8) -> [String; 3] {
-    [
-        format!("-O{opt_level}"),
-        "-Wno-override-module".to_string(),
-        "-ffp-contract=off".to_string(),
-    ]
+/// Base `clang` compilation flags: `-O<n>` plus `-Wno-override-module` (the
+/// generated IR module carries no target triple so `clang` supplies the host's).
+pub(crate) fn clang_compile_flags(opt_level: u8) -> [String; 2] {
+    [format!("-O{opt_level}"), "-Wno-override-module".to_string()]
 }
 
 fn run_clang_command(cmd: &mut Command, clang: &Path) -> Result<Output, DriverError> {

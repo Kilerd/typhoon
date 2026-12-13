@@ -168,12 +168,7 @@ fn feeding_stdin_tolerates_only_a_broken_pipe() {
 }
 
 #[test]
-fn clang_flags_disable_fp_contraction() {
+fn clang_compile_flags_pass_opt_and_override_warning() {
     let flags = clang_compile_flags(2);
-    assert_eq!(flags[0], "-O2");
-    assert!(
-        flags.iter().any(|f| f == "-Wno-override-module"),
-        "{flags:?}"
-    );
-    assert!(flags.iter().any(|f| f == "-ffp-contract=off"), "{flags:?}");
+    assert_eq!(flags, ["-O2", "-Wno-override-module"]);
 }
