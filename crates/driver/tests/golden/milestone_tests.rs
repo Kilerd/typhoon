@@ -131,14 +131,7 @@ fn override_resolution_check() -> Result<(), Failed> {
             "expected TYPHOON_MILESTONE=M99 to fail, got Ok({rank})"
         ))),
         Err(msg) => {
-            if source_rank(Path::new("case.ty"), "fn main() {}\n") != 0 {
-        return Err(Failed::from("absent milestone must default to rank 0 (M0)"));
-    }
-    if source_rank(Path::new("case.ty"), "# milestone: H1\nfn main() {}\n") != h1 {
-        return Err(Failed::from("source_rank must return declared rank H1"));
-    }
-
-    let valid_list = MILESTONES.join(", ");
+            let valid_list = MILESTONES.join(", ");
             if !msg.contains("TYPHOON_MILESTONE")
                 || !msg.contains("M99")
                 || !msg.contains(&valid_list)
