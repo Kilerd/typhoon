@@ -1,0 +1,8 @@
+# `ord` of a multi-character string literal is rejected at compile time
+# (RFC-0009 4.6 #1).
+# milestone: M4
+# error: ord() expected a character, but string of length 2 found
+
+fn main() {
+    print(ord("ab"))
+}

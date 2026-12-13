@@ -459,6 +459,9 @@ impl Checker<'_> {
             let help = match self.types.get(value.ty) {
                 Type::Float => "`float` has no hash: NaN breaks hash consistency",
                 Type::List(_) => "a `list` is mutable and has no hash; use a tuple",
+                Type::Bytes => {
+                    "`bytes` is mutable and has no hash; use `repr(b)` or a decoded `str`"
+                }
                 Type::Optional(_) => {
                     "a `T | None` has no hash yet, like a `T | None` dict key; \
                      narrow it first"

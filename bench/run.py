@@ -44,6 +44,7 @@ BENCHMARKS = [
     ("spectral_norm", 1.0, "float, M1 target, needs list<float> from M2"),
     ("k_nucleotide", 1.0, "dict heavy, M3 -> M4"),
     ("fasta", 1.0, "strings and buffered output, M4"),
+    ("bytes_scan", 1.0, "bytes scanning and buffers, RFC-0009"),
 ]
 
 GO_FALLBACKS = ["/opt/homebrew/opt/go/bin/go", "/usr/local/go/bin/go"]

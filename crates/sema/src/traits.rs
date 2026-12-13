@@ -949,6 +949,7 @@ impl Checker<'_> {
             ),
             Type::Bool => matches!(builtin, Eq | Ord | Hash | Repr),
             Type::Str => matches!(builtin, Eq | Ord | Hash | Repr | Add),
+            Type::Bytes => matches!(builtin, Eq | Repr | Add),
             // No `Hash`: NaN breaks hash consistency.
             Type::Float => matches!(
                 builtin,

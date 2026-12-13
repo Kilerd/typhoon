@@ -102,6 +102,7 @@ pub fn sexpr(e: &Expr) -> String {
         ExprKind::Int(v) => v.to_string(),
         ExprKind::Float(v) => format!("{v:?}"),
         ExprKind::Str(v) => format!("{v:?}"),
+        ExprKind::Bytes(v) => format!("b{v:?}"),
         ExprKind::Bool(true) => "True".to_string(),
         ExprKind::Bool(false) => "False".to_string(),
         ExprKind::None => "None".to_string(),

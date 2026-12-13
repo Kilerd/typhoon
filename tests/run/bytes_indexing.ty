@@ -1,0 +1,34 @@
+# Indexing, indexed assignment, and unpacking assignment on `bytes`
+# (RFC-0009 4.3 #1-#3).
+# milestone: M4
+# expect: 65 66 67 67 65
+# expect: b"Abc"
+# expect: b"cbA"
+# expect: rhs 1
+# expect: rhs 2
+# expect: idx 0
+# expect: idx 2
+# expect: b"XbY"
+
+fn rhs(tag: int, val: int) -> int {
+    print("rhs", tag)
+    return val
+}
+
+fn idx(i: int) -> int {
+    print("idx", i)
+    return i
+}
+
+fn main() {
+    let b = b"ABC"
+    print(b[0], b[1], b[2], b[-1], b[-3])
+    b[1] = 98
+    b[-1] = 99
+    print(b)
+    b[0], b[-1] = b[-1], b[0]
+    print(b)
+    # RHS evaluates first (left to right), then targets left to right.
+    b[idx(0)], b[idx(2)] = rhs(1, 88), rhs(2, 89)
+    print(b)
+}

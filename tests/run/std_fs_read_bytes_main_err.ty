@@ -1,0 +1,12 @@
+# `std.fs.read_bytes` `?` propagation out of `main` (RFC-0009 4.9 #4, 4.15 #1).
+# milestone: M4
+# exit: 1
+# stderr-exact: error: IoError("read missing.bin: not found")
+
+import std.fs
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let _ = fs.read_bytes("missing.bin")?
+    return Ok(None)
+}

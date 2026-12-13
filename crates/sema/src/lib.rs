@@ -51,6 +51,7 @@
 
 mod assoc;
 mod bindings;
+mod bytes_api;
 mod chain;
 mod check;
 mod collections;

@@ -347,7 +347,13 @@ impl<'p> Emitter<'p> {
     /// §4.8 #2): `Err` with the `error` pointer when it is not null, and
     /// otherwise `Ok` with the `payload`-typed value the runtime wrote to
     /// `slot`, which still holds the zero stored before the call on an `Err`.
-    fn fallible_result(&mut self, ty: TypeId, payload: &str, slot: &str, error: String) -> String {
+    pub(super) fn fallible_result(
+        &mut self,
+        ty: TypeId,
+        payload: &str,
+        slot: &str,
+        error: String,
+    ) -> String {
         let failed = self.binop("icmp ne", "ptr", &error, "null");
         let value = self.fresh();
         self.emit(&format!("{value} = load {payload}, ptr {slot}, align 8"));
@@ -396,6 +402,11 @@ impl<'p> Emitter<'p> {
             hir::StdFn::FsReadText => (
                 "declare ptr @ty_fs_read_text(ptr, ptr) nounwind",
                 "ty_fs_read_text",
+                true,
+            ),
+            hir::StdFn::FsReadBytes => (
+                "declare ptr @ty_fs_read_bytes(ptr, ptr) nounwind",
+                "ty_fs_read_bytes",
                 true,
             ),
             hir::StdFn::IoErrorMessage => (

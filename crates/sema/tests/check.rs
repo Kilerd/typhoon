@@ -1725,7 +1725,7 @@ fn only_a_list_a_str_or_a_range_can_be_iterated() {
         "for x in 5 {\n    print(x)\n}",
         [
             "cannot iterate over an `int`",
-            "`for` walks a `range(...)`, a `list<T>` or a `str`",
+            "`for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`",
         ]
         .as_slice(),
     );

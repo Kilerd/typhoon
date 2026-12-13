@@ -33,6 +33,8 @@ pub enum StdFn {
     IoReadLine,
     /// `std.fs.read_text(path: str) -> Result<str, std.io.IoError>`.
     FsReadText,
+    /// `std.fs.read_bytes(path: str) -> Result<bytes, std.io.IoError>` (RFC-0009 §4.9).
+    FsReadBytes,
     /// `std.io.IoError.message(self) -> str`.
     IoErrorMessage,
 }
@@ -43,7 +45,7 @@ impl StdFn {
         match self {
             StdFn::EnvArgs => "std.env",
             StdFn::IoReadStdin | StdFn::IoReadLine | StdFn::IoErrorMessage => "std.io",
-            StdFn::FsReadText => "std.fs",
+            StdFn::FsReadText | StdFn::FsReadBytes => "std.fs",
         }
     }
 
@@ -54,6 +56,7 @@ impl StdFn {
             StdFn::IoReadStdin => "read_stdin",
             StdFn::IoReadLine => "read_line",
             StdFn::FsReadText => "read_text",
+            StdFn::FsReadBytes => "read_bytes",
             StdFn::IoErrorMessage => "message",
         }
     }
@@ -65,6 +68,7 @@ impl StdFn {
             StdFn::IoReadStdin => "std.io.read_stdin",
             StdFn::IoReadLine => "std.io.read_line",
             StdFn::FsReadText => "std.fs.read_text",
+            StdFn::FsReadBytes => "std.fs.read_bytes",
             StdFn::IoErrorMessage => "std.io.IoError.message",
         }
     }
@@ -85,6 +89,10 @@ impl StdFn {
             StdFn::FsReadText => {
                 let err = types.opaque_ty(OpaqueKind::IoError);
                 (vec![TypeId::STR], types.result_of(TypeId::STR, err))
+            }
+            StdFn::FsReadBytes => {
+                let err = types.opaque_ty(OpaqueKind::IoError);
+                (vec![TypeId::STR], types.result_of(TypeId::BYTES, err))
             }
             StdFn::IoErrorMessage => {
                 let err = types.opaque_ty(OpaqueKind::IoError);
@@ -149,6 +157,12 @@ pub(crate) const STD_ITEMS: &[StdItem] = &[
         module: "std.fs",
         name: "read_text",
         kind: StdItemKind::Fn(StdFn::FsReadText),
+        targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "read_bytes",
+        kind: StdItemKind::Fn(StdFn::FsReadBytes),
         targets: Targets::Both,
     },
 ];

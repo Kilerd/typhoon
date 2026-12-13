@@ -1,0 +1,10 @@
+# `ord` on a `const` 2-char string panics at runtime (not a literal, RFC-0009 4.6 #1).
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: ord() expected a character, but string of length 2 found
+
+const TWO: str = "ab"
+
+fn main() {
+    print(ord(TWO))
+}

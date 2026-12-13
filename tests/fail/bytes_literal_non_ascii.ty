@@ -1,0 +1,10 @@
+# Non-ASCII character in a bytes literal is rejected (RFC-0009 4.2 #2).
+# milestone: M4
+# error: non-ASCII character in a bytes literal
+# error: not ASCII
+# error: write its UTF-8 bytes as `\xNN` escapes, or use `"...".encode()`
+
+fn main() {
+    let b = b"café"
+    print(b)
+}

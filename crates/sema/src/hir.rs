@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::types::{StructId, TypeId};
 
+pub use crate::bytes_api::BytesMethod;
 pub use crate::ffi::{
     ExternAbi, ExternCall, ExternRet, ExternType, LinkInput, LinkKind, NativeOnlyUse,
 };
@@ -248,6 +249,15 @@ pub enum Stmt {
         /// The stored value, of the element type.
         value: Expr,
     },
+    /// `b[i] = value` on `bytes`, with bounds and `0..256` checks (RFC-0009 §4.3).
+    SetByte {
+        /// The indexed `bytes`.
+        bytes: Expr,
+        /// The index; negative counts from the end.
+        index: Expr,
+        /// The stored byte (`int`, checked to be in `0..256`).
+        value: Expr,
+    },
     /// `d[k] = value`: inserts the key when it is absent; an existing key
     /// keeps its place in the iteration order.
     DictSet {
@@ -291,6 +301,8 @@ pub enum IterKind {
     /// A `str`; the loop variable is a length-1 `str` holding one code point
     /// (DESIGN §3.5, §4.3).
     Str,
+    /// A `bytes`; the loop variable is an `int` in `0..=255` (RFC-0009 §4.3 #5).
+    Bytes,
 }
 
 /// A typed expression.
@@ -411,6 +423,8 @@ pub enum ExprKind {
     Bool(bool),
     /// A `str` literal.
     Str(String),
+    /// A `bytes`, `ord`/`chr`, or `float` bit-conversion expression (RFC-0009).
+    Bytes(Box<BytesExpr>),
     /// The unit value `None`.
     Unit,
     /// Reading a local variable.
@@ -926,6 +940,66 @@ pub enum ExprKind {
     ExternCall(ExternCall),
 }
 
+/// Expressions introduced by RFC-0009 (`bytes`, `ord`/`chr`, and `float` bit
+/// conversion), grouped under [`ExprKind::Bytes`] so dispatchers stay flat and
+/// backends match every variant exhaustively.
+#[derive(Debug, Clone)]
+pub enum BytesExpr {
+    /// A `bytes` literal (or `bytes()` when empty, RFC-0009 §4.1–§4.2).
+    Literal(Vec<u8>),
+    /// `b[i]` on `bytes`, yielding an `int` in `0..=255`.
+    Get {
+        /// The `bytes` value.
+        bytes: Box<Expr>,
+        /// The byte index; negative counts from the end.
+        index: Box<Expr>,
+    },
+    /// `len(b)` on `bytes`, read from the header.
+    Len(Box<Expr>),
+    /// `b[start:stop]` on `bytes`, returning a fresh copy.
+    Slice {
+        /// The `bytes` value.
+        bytes: Box<Expr>,
+        /// First byte offset.
+        start: Box<Expr>,
+        /// Exclusive end byte offset.
+        stop: Box<Expr>,
+    },
+    /// `a + c` on `bytes`, returning a fresh copy.
+    Concat {
+        /// Left operand.
+        lhs: Box<Expr>,
+        /// Right operand.
+        rhs: Box<Expr>,
+    },
+    /// `==` / `!=` on `bytes`, via `ty_bytes_eq`.
+    Eq {
+        /// `Eq` or `Ne`.
+        op: CmpOp,
+        /// Left operand.
+        lhs: Box<Expr>,
+        /// Right operand.
+        rhs: Box<Expr>,
+    },
+    /// One of the `bytes` methods of RFC-0009 §4.4 #1.
+    Method {
+        /// Which method.
+        op: BytesMethod,
+        /// The `bytes` receiver.
+        recv: Box<Expr>,
+        /// Checked positional arguments.
+        args: Vec<Expr>,
+    },
+    /// `ord(s)` for a non-literal `str` argument (RFC-0009 §4.6 #1).
+    Ord(Box<Expr>),
+    /// `chr(n)` (RFC-0009 §4.6 #2).
+    Chr(Box<Expr>),
+    /// `x.to_bits()` on `float`, normalizing NaN to `0x7FF8000000000000` (RFC-0009 §4.7 #1).
+    FloatToBits(Box<Expr>),
+    /// `float.from_bits(n)` (RFC-0009 §4.7 #2).
+    FloatFromBits(Box<Expr>),
+}
+
 /// What a [`ExprKind::Propagate`] unwraps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropagateKind {
@@ -966,6 +1040,10 @@ pub enum StrMethod {
     Find,
     /// `s.replace(old, new)`.
     Replace,
+    /// `s.encode() -> bytes` (RFC-0009 §4.5 #1).
+    Encode,
+    /// `s.byte_len() -> int` (RFC-0009 §4.5 #4).
+    ByteLen,
 }
 
 impl StrMethod {
@@ -981,6 +1059,8 @@ impl StrMethod {
             StrMethod::EndsWith => "endswith",
             StrMethod::Find => "find",
             StrMethod::Replace => "replace",
+            StrMethod::Encode => "encode",
+            StrMethod::ByteLen => "byte_len",
         }
     }
 }

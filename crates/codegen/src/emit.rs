@@ -101,8 +101,8 @@ struct Emitter<'p> {
     extern_decls: BTreeSet<String>,
     /// String literal contents to the global holding them.
     strings: HashMap<String, String>,
-    /// Panic messages to `(global, length)`.
-    panics: HashMap<String, (String, usize)>,
+    /// Panic messages and raw byte constants to `(global, length)`.
+    panics: HashMap<Vec<u8>, (String, usize)>,
     next_global: u32,
     /// Every emitted function.
     functions: String,
@@ -255,6 +255,7 @@ impl<'p> Emitter<'p> {
             Type::Float => "double".to_string(),
             Type::Bool => "i1".to_string(),
             Type::Str
+            | Type::Bytes
             | Type::List(_)
             | Type::Struct(_)
             | Type::Optional(_)
@@ -596,6 +597,11 @@ impl<'p> Emitter<'p> {
             hir::Stmt::SetIndex { list, index, value } => {
                 self.emit_set_index(func, list, index, value)
             }
+            hir::Stmt::SetByte {
+                bytes,
+                index,
+                value,
+            } => self.emit_set_byte(func, bytes, index, value),
             hir::Stmt::SetField {
                 obj,
                 class,
@@ -813,7 +819,7 @@ impl<'p> Emitter<'p> {
     }
 
     /// Emits `if cond: panic(message)`.
-    fn panic_if(&mut self, cond: &str, message: &str) {
+    pub(super) fn panic_if(&mut self, cond: &str, message: &str) {
         let fail = self.fresh_label("panic");
         let ok = self.fresh_label("cont");
         self.cond_br(cond, &fail, &ok);
@@ -831,12 +837,16 @@ impl<'p> Emitter<'p> {
     /// Used for panic messages and for the punctuation `print` writes around a
     /// container (`[`, `, `, `]`).
     pub(super) fn raw_bytes(&mut self, text: &str) -> (String, usize) {
-        if let Some(entry) = self.panics.get(text) {
+        self.raw_bytes_slice(text.as_bytes())
+    }
+
+    /// Interns a raw byte array, returning `(global, length)`.
+    pub(super) fn raw_bytes_slice(&mut self, bytes: &[u8]) -> (String, usize) {
+        if let Some(entry) = self.panics.get(bytes) {
             return entry.clone();
         }
         let name = format!("@bytes.{}", self.next_global);
         self.next_global += 1;
-        let bytes = text.as_bytes();
         let _ = writeln!(
             self.globals,
             "{name} = private unnamed_addr constant [{} x i8] c\"{}\", align 1",
@@ -844,7 +854,7 @@ impl<'p> Emitter<'p> {
             escape(bytes)
         );
         let entry = (name, bytes.len());
-        self.panics.insert(text.to_string(), entry.clone());
+        self.panics.insert(bytes.to_vec(), entry.clone());
         entry
     }
 
@@ -909,6 +919,7 @@ pub(crate) fn float_literal(value: f64) -> String {
     }
 }
 
+mod bytes;
 mod data;
 mod dict;
 mod dict_slice;

@@ -1,0 +1,9 @@
+# `\u{...}` escape in a bytes literal is rejected (RFC-0009 4.2 #3).
+# milestone: M4
+# error: `\u{...}` escapes are not allowed in a bytes literal
+# error: write the character's UTF-8 bytes with `\xNN`, or use `"\u{e9}".encode()`
+
+fn main() {
+    let b = b"\u{e9}"
+    print(b)
+}

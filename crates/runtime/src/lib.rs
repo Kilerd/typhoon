@@ -30,6 +30,11 @@ use std::ffi::{c_int, c_void};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Once;
 
+pub use bytes::{
+    ty_bytes_concat, ty_bytes_decode, ty_bytes_decode_lossy, ty_bytes_endswith, ty_bytes_eq,
+    ty_bytes_extend, ty_bytes_find, ty_bytes_from, ty_bytes_slice, ty_bytes_startswith, ty_chr,
+    ty_ord, ty_print_bytes,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use dict_slice::{
     ty_dict_find_str_slice, ty_dict_get_str_slice, ty_dict_insert_str_slice, ty_dict_pop_str_slice,
@@ -42,8 +47,8 @@ pub use ffi::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use io::ty_rt_set_args;
 pub use io::{
-    TyIoError, ty_env_args, ty_fs_read_text, ty_io_error_message, ty_io_read_line,
-    ty_io_read_stdin, ty_print_io_error,
+    TyIoError, ty_env_args, ty_fs_read_bytes, ty_fs_read_text, ty_io_error_message,
+    ty_io_read_line, ty_io_read_stdin, ty_print_io_error,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use stdout::flush_at_exit;
@@ -1102,7 +1107,15 @@ const _: () = {
 
 /// Allocates a `cap * elem_size` byte element buffer, scanned unless `atomic`.
 fn list_alloc_data(cap: i64, elem_size: i64, atomic: u8) -> *mut u8 {
-    let size = (cap.max(0) as usize).saturating_mul(elem_size.max(0) as usize);
+    let Ok(cap) = usize::try_from(cap.max(0)) else {
+        out_of_memory()
+    };
+    let Ok(elem_size) = usize::try_from(elem_size.max(0)) else {
+        out_of_memory()
+    };
+    let Some(size) = cap.checked_mul(elem_size) else {
+        out_of_memory()
+    };
     if atomic != 0 {
         ty_alloc_atomic(size)
     } else {
@@ -1234,6 +1247,7 @@ pub unsafe extern "C" fn ty_list_concat(
 
 #[cfg(not(target_arch = "wasm32"))]
 mod blocking;
+pub mod bytes;
 pub mod dict;
 mod dict_slice;
 #[cfg(not(target_arch = "wasm32"))]

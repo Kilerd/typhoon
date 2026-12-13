@@ -1,0 +1,13 @@
+# `is` rejects `bytes` compared with `str` or `list` (RFC-0009 4.1 #6).
+# milestone: M4
+# error: `is` cannot compare `bytes` and `str`
+# error: `is` compares struct and `bytes` references
+# error: `is` cannot compare `bytes` and `list<int>`
+
+fn main() {
+    let b = b"hi"
+    let s = "hi"
+    let xs = [1, 2]
+    print(b is s)
+    print(b is xs)
+}

@@ -92,7 +92,7 @@ impl Checker<'_> {
     /// needs inside containers.
     pub(crate) fn ensure_eq(&mut self, ty: TypeId, at: Span) -> bool {
         match self.types.get(ty) {
-            Type::Error | Type::Int | Type::Float | Type::Bool | Type::Str => true,
+            Type::Error | Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes => true,
             // Dicts, sets, opaque built-in types and `c_ptr` have no `==`.
             Type::Unit | Type::Dict(..) | Type::Set(_) | Type::Opaque(_) | Type::CPtr => false,
             Type::List(elem) | Type::Optional(elem) => self.ensure_eq(elem, at),
@@ -123,6 +123,7 @@ impl Checker<'_> {
             | Type::Float
             | Type::Bool
             | Type::Str
+            | Type::Bytes
             | Type::Opaque(crate::types::OpaqueKind::IoError) => true,
             Type::Unit | Type::CPtr => false,
             Type::List(elem) | Type::Optional(elem) | Type::Set(elem) => self.ensure_repr(elem, at),
@@ -159,6 +160,7 @@ impl Checker<'_> {
                 self.proto_method(class, Builtin::Ord, at).is_some() && self.ensure_eq(ty, at)
             }
             Type::Unit
+            | Type::Bytes
             | Type::List(_)
             | Type::Optional(_)
             | Type::Dict(..)
@@ -180,6 +182,7 @@ impl Checker<'_> {
             Type::Struct(class) => self.proto_method(class, Builtin::Hash, at).is_some(),
             Type::Unit
             | Type::Float
+            | Type::Bytes
             | Type::Optional(_)
             | Type::List(_)
             | Type::Dict(..)
@@ -223,6 +226,7 @@ impl Checker<'_> {
             Type::Float => hir::ExprKind::FloatCmp { op, lhs, rhs },
             Type::Bool => hir::ExprKind::BoolCmp { op, lhs, rhs },
             Type::Str => hir::ExprKind::StrCmp { op, lhs, rhs },
+            Type::Bytes => hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Eq { op, lhs, rhs })),
             Type::Struct(class) => {
                 return match self.proto_method(class, Builtin::Eq, span) {
                     Some(func) => self.call_fn(func, vec![*lhs, *rhs], vec![0, 1], span),

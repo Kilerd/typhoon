@@ -31,6 +31,7 @@ fn ends_an_operand(kind: &TokenKind) -> bool {
             | TokenKind::Int(_)
             | TokenKind::Float(_)
             | TokenKind::Str(_)
+            | TokenKind::Bytes(_)
             | TokenKind::FString(_)
             | TokenKind::True
             | TokenKind::False
@@ -239,6 +240,7 @@ impl<'a> Scanner<'a> {
         let Some(c) = self.peek() else { return };
         match c {
             'f' if matches!(self.peek_nth(1), Some('"' | '\'')) => self.scan_fstring(),
+            'b' if matches!(self.peek_nth(1), Some('"' | '\'')) => self.scan_bytes(),
             c if is_ident_start(c) => self.scan_ident(),
             c if c.is_ascii_digit() => self.scan_number(),
             '"' | '\'' => self.scan_string(),
@@ -998,6 +1000,8 @@ impl<'a> Scanner<'a> {
         }
     }
 }
+
+mod bytes;
 
 #[cfg(test)]
 mod tests;

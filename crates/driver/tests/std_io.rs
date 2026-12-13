@@ -810,3 +810,102 @@ fn main() {
     assert_eq!(out.status, 0);
     assert_eq!(out.stdout, b"read data.txt: not supported on this host\n");
 }
+
+#[test]
+fn node_loader_read_bytes_matches_native_raw_bytes() {
+    if !wasm_is_available() || !require_or_detect_node() {
+        return;
+    }
+    let fixtures = Scratch::new("node-bytes-fixtures");
+    // Contains 0x00, 0xFF, and an incomplete 3-byte UTF-8 sequence (\xe2\x82).
+    let raw = b"\x00AB\xff\xe2\x82\x00\xfe";
+    std::fs::write(fixtures.join("bin.dat"), raw).expect("write bin.dat");
+
+    let src = "\
+import std.fs
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let b = fs.read_bytes(\"bin.dat\")?
+    print(len(b))
+    print(b)
+    for v in b {
+        print(v)
+    }
+    return Ok(None)
+}
+";
+    let out = assert_native_matches_node("read_bytes", src, &[], b"", fixtures.path());
+    assert_eq!(out.status, 0);
+    assert!(
+        out.stdout
+            .starts_with(b"8\nb\"\\x00AB\\xff\\xe2\\x82\\x00\\xfe\"\n"),
+        "unexpected stdout: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn node_loader_without_read_file_handles_nul_and_not_supported() {
+    if !wasm_is_available() || !require_or_detect_node() {
+        return;
+    }
+    let src = "\
+import std.fs
+
+fn main() {
+    let r1 = fs.read_bytes(\"a\\0b\")
+    if r1 is Err {
+        print(r1.message())
+    }
+    let r2 = fs.read_bytes(\"data.bin\")
+    if r2 is Err {
+        print(r2.message())
+    }
+}
+";
+    let scratch = Scratch::new("node-playground-fs");
+    let wasm_bytes = wasm::compile_to_wasm("pg_fs.ty", src).expect("wasm compiles");
+    let pkg = wasm::write_package("pg_fs", &wasm_bytes, &scratch.join("pkg")).expect("package");
+
+    let driver = r#"
+import { readFileSync } from "node:fs";
+import { runTyphoon } from "./loader.mjs";
+
+const [runtime, program] = process.argv.slice(2).map((p) => readFileSync(p));
+let out = "";
+const { exitCode } = await runTyphoon({
+  runtime,
+  program,
+  stdout: (t) => { out += t; },
+  stderr: (t) => { out += "ERR:" + t; },
+});
+process.stdout.write(JSON.stringify({ exitCode, out }));
+"#;
+    std::fs::write(scratch.join("loader.mjs"), wasm::LOADER_JS).expect("write loader.mjs");
+    std::fs::write(scratch.join("driver.mjs"), driver).expect("write driver.mjs");
+
+    let out = Command::new("node")
+        .args([
+            scratch.join("driver.mjs").as_os_str(),
+            pkg.runtime.as_os_str(),
+            pkg.program.as_os_str(),
+        ])
+        .current_dir(scratch.path())
+        .output()
+        .expect("run node");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let expected = concat!(
+        r#"{"exitCode":0,"out":"read a\u0000b: not found\n"#,
+        r#"read data.bin: not supported on this host\n"}"#
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        expected,
+        "unexpected loader output"
+    );
+}

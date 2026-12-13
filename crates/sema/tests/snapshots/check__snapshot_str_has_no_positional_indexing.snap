@@ -1,6 +1,6 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"fn main():\\n    s = \\\"abc\\\"\\n    print(s[0])\\n\")"
+expression: "err(\"fn main() {\\n    let s = \\\"abc\\\"\\n    print(s[0])\\n}\\n\")"
 ---
 error: indexing a str by position is not supported yet; iterate over it or use find/split
  --> main.ty:3:11
@@ -9,3 +9,4 @@ error: indexing a str by position is not supported yet; iterate over it or use f
   |           ^^^^ `str` has no positional indexing
   |
   = note: indexing UTF-8 by code point is O(n), so the semantics are still open, see DESIGN.md section 9 item 5
+  = help: to read bytes, use `s.encode()[i]`

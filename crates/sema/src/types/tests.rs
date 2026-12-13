@@ -9,7 +9,8 @@ fn builtin_ids_are_stable() {
     assert_eq!(types.get(TypeId::FLOAT), Type::Float);
     assert_eq!(types.get(TypeId::BOOL), Type::Bool);
     assert_eq!(types.get(TypeId::STR), Type::Str);
-    assert_eq!(types.len(), 6);
+    assert_eq!(types.get(TypeId::BYTES), Type::Bytes);
+    assert_eq!(types.len(), 7);
     assert!(!types.is_empty());
 }
 
@@ -29,6 +30,7 @@ fn names_match_the_source_spelling() {
     assert_eq!(types.name(TypeId::FLOAT), "float");
     assert_eq!(types.name(TypeId::BOOL), "bool");
     assert_eq!(types.name(TypeId::STR), "str");
+    assert_eq!(types.name(TypeId::BYTES), "bytes");
     assert_eq!(types.name(TypeId::UNIT), "None");
     assert_eq!(types.name(TypeId::ERROR), "{unknown}");
 }
@@ -38,6 +40,7 @@ fn ids_index_their_table() {
     assert_eq!(TypeId::INT.index(), 2);
     let mut types = TypeTable::default();
     assert_eq!(types.intern(Type::Str).index(), 5);
+    assert_eq!(types.intern(Type::Bytes).index(), 6);
 }
 
 #[test]

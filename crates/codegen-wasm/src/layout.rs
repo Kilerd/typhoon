@@ -54,6 +54,7 @@ impl<'t> Layout<'t> {
             Type::Bool => 1,
             Type::Int | Type::Float => 8,
             Type::Str
+            | Type::Bytes
             | Type::List(_)
             | Type::Struct(_)
             | Type::Optional(_)
@@ -77,6 +78,7 @@ impl<'t> Layout<'t> {
             Type::Bool => 1,
             Type::Int | Type::Float => 8,
             Type::Str
+            | Type::Bytes
             | Type::List(_)
             | Type::Struct(_)
             | Type::Optional(_)

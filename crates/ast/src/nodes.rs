@@ -676,6 +676,8 @@ pub enum ExprKind {
     Float(f64),
     /// A string literal with escapes already decoded.
     Str(String),
+    /// A bytes literal (`b"..."` / `b'...'`, RFC-0009 §4.2).
+    Bytes(Vec<u8>),
     /// An f-string literal.
     FString(Vec<FStringPart>),
     /// `True` / `False`.
