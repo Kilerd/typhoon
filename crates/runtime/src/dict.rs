@@ -447,16 +447,16 @@ pub(crate) const ENTRY_HASH: usize = 8;
 ///   address. The entry array is scanned whenever a key holds a pointer, so
 ///   the table keeps those objects alive.
 /// * **Cache.** `cache.kind` is `CACHE_NONE`, `CACHE_WORD` (`fast !=
-///   FAST_GENERIC`; tuple words alias a reused buffer), `CACHE_SLICE_ASCII`,
-///   or `CACHE_SLICE_UTF8` (`FAST_STR`, matched by base `str` pointer and raw
-///   `(start, stop)`). When non-empty, `cache.entry >= 0` is a live entry at
-///   slot `cache.pos` and `-1` marks the empty slot ending `cache.hash`'s
-///   probe; `CACHE_SLICE_UTF8` also caches `[slice_byte_lo..slice_byte_hi]`,
-///   `slice_chars`, and `slice_clamped_start` (byte offset `slice_byte_lo` in
-///   `cache.word`) so miss-to-insert never re-scans and forward slices resume
-///   from `slice_byte_lo`. `insert_at` overwrites it; `delete_at`/`rebuild`
-///   call `cache.clear()` (zeroing `cache.word`). While live, `cache.word`
-///   sits in the traced header so GC keeps a cached key or base `str` alive.
+///   FAST_GENERIC`; tuple words alias a reused buffer), or `CACHE_SLICE`
+///   (`FAST_STR`, matched by base `str` pointer and raw `(start, stop)`).
+///   When non-empty, `cache.entry >= 0` is a live entry at slot `cache.pos`
+///   and `-1` marks the empty slot ending `cache.hash`'s probe. Under
+///   `CACHE_SLICE`, `cache.slice_key` is either a materialised `str` equal to
+///   `s[start:stop]` (non-ASCII, empty, whole-string, or single-ASCII static
+///   string) or `0` (borrowed multi-byte ASCII subslice not yet materialised).
+///   `insert_at` / `insert_str_slice` overwrite it; `delete_at`/`rebuild`
+///   call `cache.clear()` (zeroing `cache.word` and `cache.slice_key`). While
+///   live, both pointers sit in the traced header so GC keeps them alive.
 #[repr(C)]
 pub struct TyDict {
     /// The number of live entries: `len(d)`. The compiler reads it inline.
@@ -697,9 +697,7 @@ impl TyDict {
                 if self.cache.entry >= 0 {
                     return self.value_of(self.cache.entry as usize);
                 }
-                return self
-                    .insert_at(word, self.cache.hash, self.cache.pos as usize)
-                    .0;
+                return self.insert_at(word, self.cache.hash, self.cache.pos as usize);
             }
             if self.index.is_null() {
                 self.rebuild(8);
@@ -710,31 +708,27 @@ impl TyDict {
                     self.remember(word, h, pos, entry as i64);
                     self.value_of(entry)
                 }
-                Probe::Miss { pos } => self.insert_at(word, h, pos).0,
+                Probe::Miss { pos } => self.insert_at(word, h, pos),
             }
         }
     }
 
-    /// Appends a new entry for `word`'s key, whose probe ended at the empty
-    /// slot `pos`, and returns `(value_slot, final_pos, entry_idx)`.
+    /// Appends a new entry for `word` without updating the cache, returning
+    /// `(value_slot, final_pos, entry_idx)`.
     ///
     /// # Safety
     ///
-    /// `word` must be a key word as for [`TyDict::store_key`], `h` its nonzero
-    /// table hash, and `pos` the empty slot ending `h`'s probe sequence in the
-    /// current index (ignored when the array is full, as growing re-finds it).
-    /// The returned value slot is uninitialised, as for [`TyDict::insert`].
-    pub(crate) unsafe fn insert_at(
+    /// `word` is a key word as for [`TyDict::store_key`], `h` its nonzero hash,
+    /// and `pos` the empty slot ending `h`'s probe (re-found on growth).
+    #[inline(always)]
+    pub(crate) unsafe fn insert_entry(
         &mut self,
         word: u64,
         h: u64,
         pos: usize,
     ) -> (*mut u8, usize, usize) {
-        // SAFETY: after the capacity check `used < entry_cap` and the index is
-        // non-null (a null one has `entry_cap == 0`, which forces `grow`), so
-        // entry `idx` and its `key_size` key slot are in the array. `pos` is
-        // an empty slot of the current index, the caller's or re-found after
-        // `grow`; filling it gives the new live entry its one slot.
+        // SAFETY: after growth `used < entry_cap` and `index` is non-null; `pos`
+        // is an empty slot of the current index.
         unsafe {
             let mut pos = pos;
             if self.used >= self.entry_cap {
@@ -748,9 +742,20 @@ impl TyDict {
             *self.index.add(pos) = (h & 0xFFFF_FFFF_0000_0000) | (idx as u64 + 1);
             self.used += 1;
             self.len += 1;
-            self.remember(word, h, pos, idx as i64);
             (self.value_of(idx), pos, idx)
         }
+    }
+
+    /// Appends a new entry for `word` and refreshes the word cache.
+    ///
+    /// # Safety
+    ///
+    /// As for [`TyDict::insert_entry`].
+    unsafe fn insert_at(&mut self, word: u64, h: u64, pos: usize) -> *mut u8 {
+        // SAFETY: caller upholds `insert_entry`'s contract.
+        let (slot, final_pos, idx) = unsafe { self.insert_entry(word, h, pos) };
+        self.remember(word, h, final_pos, idx as i64);
+        slot
     }
 
     /// The first empty slot in the probe sequence of `h`.
@@ -1381,7 +1386,7 @@ pub unsafe extern "C" fn ty_dict_probe_insert(
         // Found again rather than remembered, so that an `__eq__` that
         // mutated the table cannot send the key to a stale slot.
         let empty = d.empty_slot(h);
-        d.insert_at(key as u64, h, empty).0
+        d.insert_at(key as u64, h, empty)
     }
 }
 

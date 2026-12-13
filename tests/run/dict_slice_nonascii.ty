@@ -52,7 +52,7 @@ fn main() {
     for v in kmers.values() {
         sum_fwd = sum_fwd + v
     }
-    # Backward traversal exercises non-monotonic cursor fallback.
+    # Backward traversal exercises non-monotonic slice lookups.
     let mut sum_bwd = 0
     for i in range(m) {
         let idx = m - 1 - i

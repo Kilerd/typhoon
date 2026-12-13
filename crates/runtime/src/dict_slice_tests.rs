@@ -72,18 +72,20 @@ fn slice_insert_then_owned_lookup_and_cache_isolation() {
         write_i64(ty_dict_insert_str_slice(d, base, 0, 1), 5);
         assert_eq!(read_i64(ty_dict_find(d, str_new(b"a") as usize as i64)), 5);
 
-        // Remove via slice clears cache (including `word`) and removes key.
+        // Remove via slice clears cache (including `word` and `slice_key`) and removes key.
         let removed = ty_dict_remove_str_slice(d, base, 1, 4);
         assert!(!removed.is_null());
         assert_eq!(read_i64(removed), 2);
         assert_eq!((*d).cache.word, 0);
+        assert_eq!((*d).cache.slice_key, 0);
         assert!(ty_dict_find_str_slice(d, base, 1, 4).is_null());
         assert!(ty_dict_find(d, bcd as usize as i64).is_null());
 
-        // Strict pop via slice returns the entry's value and clears `cache.word`.
+        // Strict pop via slice returns the entry's value and clears cache pointers.
         let popped = ty_dict_pop_str_slice(d, base, -2, i64::MAX);
         assert_eq!(read_i64(popped), 3);
         assert_eq!((*d).cache.word, 0);
+        assert_eq!((*d).cache.slice_key, 0);
         assert!(ty_dict_find_str_slice(d, base, -2, i64::MAX).is_null());
     }
 }
@@ -132,8 +134,8 @@ fn nonascii_slice_miss_insert_relookup_forward_and_backward() {
 
     // SAFETY: `d` is a `str`-keyed `dict<str, int>` and all strings are valid.
     unsafe {
-        // Forward sequential miss -> insert -> re-lookup (exercises cached byte
-        // range on miss-insert AND forward cursor continuation).
+        // Forward sequential miss -> insert -> re-lookup (exercises cached
+        // `slice_key` reuse across `find` -> `insert` without re-slicing).
         for (i, &want) in expected.iter().enumerate() {
             let start = i as i64;
             let stop = start + 3;
@@ -150,8 +152,8 @@ fn nonascii_slice_miss_insert_relookup_forward_and_backward() {
         }
         assert_eq!((*d).len, 6);
 
-        // Empty slice resets cursor cleanly to (0, 0), then backward slices
-        // must still resolve accurately from byte 0.
+        // Empty slice miss followed by backward slices must still resolve
+        // accurately.
         assert!(ty_dict_find_str_slice(d, base, 5, 2).is_null());
         for (i, &want) in expected.iter().enumerate().rev() {
             let start = i as i64;
@@ -190,5 +192,40 @@ fn slice_insert_grows_table_across_many_keys() {
             assert!(!found.is_null());
             assert_eq!(read_i64(found), i + 10);
         }
+    }
+}
+
+#[test]
+fn consecutive_single_ascii_slices_reuse_owned_key_cache() {
+    let d = ty_dict_new(KEY_STR as i64, 8, 8, 1);
+    let base = str_new(b"aab");
+    let seed = str_new(b"z");
+
+    // SAFETY: `d` is a `str`-keyed `dict<str, int>` and all strings are valid.
+    unsafe {
+        // Seed table so `index` is non-null and consecutive misses exercise rebinding.
+        write_i64(ty_dict_insert(d, seed as usize as i64), 1);
+
+        // Consecutive misses on identical single-ASCII slices ("a" at 0..1 then 1..2).
+        assert!(ty_dict_find_str_slice(d, base, 0, 1).is_null());
+        assert!(ty_dict_find_str_slice(d, base, 1, 2).is_null());
+        assert_eq!((*d).cache.slice_start, 1);
+        assert_eq!((*d).cache.slice_stop, 2);
+        write_i64(ty_dict_insert_str_slice(d, base, 1, 2), 10);
+        assert_eq!((*d).len, 2);
+
+        // Consecutive hits on identical single-ASCII slices rebind coordinates and update in place.
+        assert_eq!(read_i64(ty_dict_find_str_slice(d, base, 0, 1)), 10);
+        assert_eq!(read_i64(ty_dict_find_str_slice(d, base, 1, 2)), 10);
+        write_i64(ty_dict_insert_str_slice(d, base, 1, 2), 20);
+        assert_eq!((*d).len, 2);
+        assert_eq!(read_i64(ty_dict_find_str_slice(d, base, 0, 1)), 20);
+
+        // Owned static-ASCII lookup followed by slice lookup reuses `CACHE_WORD` entry.
+        let static_a = crate::ascii_str_value(b'a');
+        assert_eq!(read_i64(ty_dict_find(d, static_a as usize as i64)), 20);
+        assert_eq!(read_i64(ty_dict_find_str_slice(d, base, 0, 1)), 20);
+        assert_eq!((*d).cache.slice_start, 0);
+        assert_eq!((*d).cache.slice_stop, 1);
     }
 }
