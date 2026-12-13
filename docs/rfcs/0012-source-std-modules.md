@@ -14,14 +14,14 @@
 
 This RFC defines the compiler mechanism for writing standard library modules in Typhoon source code and embedding them inside the compiler binary, without adding any standard library APIs of its own:
 
-1. **Embedded source modules**: Standard library `.ty` files live inside a dedicated zero-dependency workspace crate (`crates/std-sources/std/`) and are compiled into the compiler and playground binaries with `include_str!`, preserving version lockstep, single-binary distribution, and `cargo package` compatibility (§4.1).
-2. **Exclusive `std` lookup and strict isolation**: `import std.*` resolves against the embedded source table first (module-first), then the virtual table (`RFC-0006`), never loading files from a user's `std/` directory. Each `std.*` module is purely source-written or purely virtual (never hybrid), participates in cycle detection, and cannot import non-`std` modules (§4.2).
-3. **Virtual modules as the sole runtime bridge**: Source `std` modules call runtime primitives via ordinary `import` of virtual `std` modules and cannot declare `extern` blocks in v1 (narrowing `RFC-0007` §4.6 #4). Standard `RFC-0005` visibility and coherence rules govern them, and every generic item in `std` is definition-checked (§4.3–§4.5).
-4. **Canonical diagnostics and native-only classification**: Embedded `std` sources carry `<std>/<rel>.ty` virtual paths in `SourceMap`. Native-only source `std` modules are declared `Targets::NativeOnly` in the manifest and rejected on WebAssembly and in the playground through `RFC-0007` §4.10's mechanism (§4.5–§4.6).
-5. **Unified entry points and zero diff**: All five single-file `check_module` call sites (including `compile_source`, `compile_to_llvm_ir`, `compile_to_wasm`, and `typhoon-playground`) move onto `typhoon-loader` + `MemoryProvider`, preserving existing diagnostics and keeping LLVM IR and user WebAssembly byte-identical for programs that import no source `std` module (§4.7–§4.8).
-6. **Injectable test table before the first library RFC**: The production embedded table starts empty until the first library RFC lands; an explicit `StdSources` value passed to `loader` and `sema` lets unit, driver, and playground tests verify the entire mechanism end-to-end (§4.9).
+1. **Embedded source modules**: Standard library `.ty` files live in `crates/std-sources/std/` and are embedded via `include_str!`, keeping version lockstep, single-binary distribution, and `cargo package` compatibility (§4.1).
+2. **Exclusive `std` lookup and isolation**: `import std.*` resolves against the source table (module-first) then the virtual table (`RFC-0006`), never loading user `std/` files. Modules are purely source or purely virtual, acyclic, and cannot import non-`std` modules (§4.2).
+3. **Virtual bridge, no `extern` in v1**: Source `std` modules import virtual `std` modules for runtime primitives and forbid `extern` blocks in v1 (narrowing `RFC-0007` §4.6 #4, §4.14 #3, and §4.15 #2). `RFC-0005` visibility/coherence rules apply, and every `std` generic is definition-checked (§4.3–§4.5).
+4. **Diagnostics and native-only modules**: Embedded sources use `<std>/<rel>.ty` paths in `SourceMap`; `Targets::NativeOnly` modules are rejected on wasm and in the playground via `RFC-0007` §4.10 (§4.5–§4.6).
+5. **Unified entry points and zero diff**: All five single-file `check_module` callers (including `playground`) move onto `typhoon-loader` + `MemoryProvider`, preserving existing diagnostics and keeping LLVM IR and user `.wasm` byte-identical when no source `std` module is imported (§4.7–§4.8).
+6. **Injectable test table**: Production `STD_SOURCE_MODULES` starts empty until the first library RFC lands; an explicit `StdSources` value lets tests cover the full pipeline end-to-end (§4.9).
 
-Design options are compared in §6, implementation verification items are in §7, and the decision record is in §8.
+Design options are compared in §6, settled drafting questions and implementation verification items are in §7, and the decision record is in §8.
 
 ## 2. Motivation
 
@@ -236,8 +236,17 @@ pub struct StdSourceModule {
 }
 
 /// A table of embedded source `std` modules passed to `loader` and `sema`.
-#[derive(Debug, Clone, Copy, Default)]
+/// Does not derive `Default` so production callers cannot accidentally
+/// construct an empty table; use [`StdSources::production`].
+#[derive(Debug, Clone, Copy)]
 pub struct StdSources(pub &'static [StdSourceModule]);
+
+impl StdSources {
+    /// Returns the production embedded standard library table.
+    pub const fn production() -> StdSources {
+        StdSources(STD_SOURCE_MODULES)
+    }
+}
 
 /// The production embedded standard library table (sorted by `path`, unique).
 pub const STD_SOURCE_MODULES: &[StdSourceModule] = &[];
@@ -252,16 +261,19 @@ pub const STD_SOURCE_MODULES: &[StdSourceModule] = &[];
 
 1. **`std` namespace exclusivity**: Continuing `RFC-0006` §4.1 #1, `import` paths whose first segment is `std` resolve exclusively against the compiler's built-in tables. The loader **never** calls `SourceProvider::read_file` or `SourceProvider::list_dir` to resolve any `import std.*` path; a user's `<root>/std.ty` or `<root>/std/` is never loaded by an import.
    - *Existing `RFC-0005` §4.2 #5 exception*: If a user explicitly compiles an **entry file named `std.ty`** (`typhoon run std.ty`), the loader still runs `submodules("std")` (`list_dir("<root>/std")`) for that user entry module's own one-meaning-per-path check. That entry file has `path = "std"`, `is_entry = true`, and `is_std = false`: it is an ordinary user module, cannot be imported via `import std`, and receives no `std` privileges.
-2. **Lookup order and loader vs. `sema` diagnostic ownership**: To preserve exact diagnostic wording, order, and error counts for all existing programs across both path mode and single-file mode, responsibility for `std.*` paths is split cleanly:
-   - **`loader` handles source `std` modules only**: When resolving an `import` with first segment `std`:
-     - If any segment fails `RFC-0005` §4.2 #2 (`self`, `Self`, built-in trait name), or if the path is bare `std` (`k == 1`), `loader` sets `import.kind = ImportKind::Std` and **emits no diagnostic**, leaving validation to `sema` so `loader` never prematurely aborts `sema` and segment errors are never reported twice or reordered.
+2. **Lookup order and loader vs. `sema` diagnostic ownership**: To preserve exact diagnostic wording, order, and error counts for all existing programs across both path mode and single-file mode, responsibility for `std.*` paths is split explicitly by mode:
+   - **Segment validation (`RFC-0005` §4.2 #2: `self`, `Self`, built-in trait names)**:
+     - In **path mode** (`typhoon_loader::load`), `loader` continues to run `valid_segments` first on **every** import path, including `std.*` (reporting the error and leaving `import.kind = ImportKind::Unresolved`, so `check_path_with_sources` skips `sema` when `loader` reports errors—matching today's behavior for `import std.Eq` alongside another import or type error).
+     - In **in-memory single-file mode** (`load_single_source`), `loader` skips segment validation on `std.*` paths and passes them to `sema` as `ImportKind::Std` with no diagnostic, so `sema::resolve_std_import` validates them in source order once (preserving `import std.nope` followed by `import std.Eq` without reordering or duplicating diagnostics).
+   - **Source `std` lookup in `loader` (both modes)**: For a `std.*` path that passes (or, in single-file mode, defers) segment validation:
+     - Bare `import std` (`k == 1`): `loader` sets `import.kind = ImportKind::Std` with **no diagnostic**, leaving it to `sema` (preserving `tests/fail/module_std`, `# errors: 2`).
      - Otherwise, `loader` checks the provided `StdSources` table using module-first lookup:
        1. Full path `p1...pk` is in `StdSources` -> `ImportKind::Module`; add the module to the graph and visit it if unseen.
        2. `k >= 3` and parent `p1...p(k-1)` is in `StdSources` -> `ImportKind::Item`; add the parent module to the graph (`sema` resolves item `pk` and checks `pub`).
        3. `k >= 4` and grandparent `p1...p(k-2)` is in `StdSources` -> `loader` reports ``cannot find module or item `std.a.T.m` `` with help ``methods and associated functions cannot be imported; write `import std.a.T` and call `T.m(...)` `` (matching `RFC-0005` §4.2 #4).
-       4. Otherwise -> `loader` sets `import.kind = ImportKind::Std` and **emits no diagnostic**, delegating virtual and unknown `std.*` paths to `sema`.
-   - **`sema` handles `ImportKind::Std` (`resolve_std_import`)**:
-     - Validates segments, rejects bare `import std`, resolves virtual `STD_MODULES` / `STD_ITEMS`, and reports unknown `std.*` paths.
+       4. Otherwise -> `loader` sets `import.kind = ImportKind::Std` with **no diagnostic**, delegating virtual and unknown `std.*` paths to `sema`.
+   - **Virtual and unknown `std.*` handling in `sema` (`resolve_std_import`)**:
+     - Rejects bare `import std`, validates segments (reached for single-file mode), resolves virtual `STD_MODULES` / `STD_ITEMS`, and reports unknown `std.*` paths.
      - **Unchanged diagnostics for virtual and unknown paths**: Existing `RFC-0006` §4.1 #4 diagnostics keep their exact text (for example, `import std.net.Socket` still reports ``cannot find module `std.net` ``).
      - **Additions when `StdSources` is non-empty**:
        - If an unknown `std.*` path is a prefix of one or more modules in `StdSources` (e.g., `std.textfmt` if only `std.textfmt.wrap` existed), attach help naming an available submodule: `` `std.textfmt` is a namespace containing submodules; import one, such as `import std.textfmt.wrap` ``.
@@ -294,7 +306,7 @@ error: `extern` blocks are not allowed in standard library modules
   | ^^^^^^ standard library modules call runtime primitives through virtual `std` modules
 ```
 
-   This intentionally narrows `RFC-0007` §4.6 #4 (which left open the possibility of `std` modules declaring `ty_*` externs; see §4.11 and §6.3):
+   This intentionally narrows `RFC-0007` §4.6 #4, §4.14 #3, and §4.15 #2 (which left open the possibility of `std` modules declaring `ty_*` externs; see §4.11 and §6.3):
    - Source `std` modules never declare `ty_*` C symbols and never carry `@link` attributes, so `RFC-0007` §4.4 #6 (`resolve_active_links`) and `crates/sema/src/ffi.rs`'s `ty_*` ban require no changes.
    - User entry files named `std.ty` (`is_std == false`) remain subject to all `RFC-0007` §4.6 #3 restrictions.
    - Relaxing this restriction for a future native-only `std` RFC is backward compatible.
@@ -343,12 +355,12 @@ pub enum NativeOnlyKind {
    (If `RFC-0010` lands first and introduces `NativeOnlyKind`, this RFC adds `StdSource`.)
 3. **Recording, sorting, and `Targets::Both` enforcement**:
    - **Who records**: Every module **except** modules marked `is_std && native_only` records native-only uses. Suppressing uses inside `is_std && native_only` modules prevents a `Targets::NativeOnly` source `std` module's internal imports/calls of `std.signal` or a future `std.net` from shadowing the user's own `import` boundary (since dependencies precede dependents in post-order).
-   - **What counts as a use (matching `RFC-0007` §4.10 #1 and `RFC-0010` §4.5 #6)**: For a `Targets::NativeOnly` source `std` module, `sema` records a `NativeOnlyKind::StdSource` use for:
+   - **What counts as a use (matching `RFC-0007` §4.10 #1's name-only collection)**: For a `Targets::NativeOnly` source `std` module, `sema` records a `NativeOnlyKind::StdSource` use for:
      1. each `import` of the module or of any item from it (display: `"std.<mod>"` or `"std.<mod>.<Item>"`, span: `import.path.span()`), AND
-     2. each call to a function, associated function, or method of that module across every function body (including uninstantiated generics, trait defaults, and unreachable functions, matching `RFC-0007` §4.10 #1).
+     2. each **name-resolvable call** to an item of that module across every function body (including uninstantiated generics, trait defaults, and unreachable functions, collected by names alone without receiver type inference): qualified calls `alias.f(...)`, calls to an imported item `f(...)`, and associated calls `Item.f(...)` / `alias.Item.f(...)` (with or without explicit type arguments). Value-receiver method calls (`x.m(...)`) are **not** counted, because identifying them requires receiver types and cannot be determined inside uninstantiated templates; compile-time rejection on wasm and in the playground is already guaranteed unconditionally by recording the `import` in (1).
      Each use records `entry_import: self.modules.entry_import_of(using_module)`.
    - **Deterministic ordering**: Because `import` uses are collected during `bind_imports` while body uses are collected during body checking, `sema` sorts `program.native_only_uses` by `(module_index, span.start, span.end)` (module load order per `RFC-0005` §4.2 #7, then byte offset) and deduplicates by `span` before finalizing `hir::Program`. Because imports precede items (`RFC-0005` §4.1 #3), the earliest use in a module importing a native-only source `std` module is always its `import` statement.
-   - **Compile error when `Targets::Both` depends on `Targets::NativeOnly`**: A portable source `std` module (`is_std && !native_only`) MUST NOT import any `Targets::NativeOnly` module (virtual or source) or call any native-only item. In addition to recording the native-only use, `sema` emits a compile error on that import/call (``portable standard library module `std.foo` cannot depend on native-only module `std.bar` ``), caught unconditionally by §4.9 #2's workspace test.
+   - **Compile error when `Targets::Both` depends on `Targets::NativeOnly`**: A portable source `std` module (`is_std && !native_only`) MUST NOT import any `Targets::NativeOnly` module (virtual or source) or call any native-only item. In addition to recording the native-only use, `sema` emits a compile error on that import/call (``portable standard library module `std.foo` cannot depend on native-only module or item `std.bar` ``), caught unconditionally by §4.9 #2's workspace test.
 4. **Wasm and playground diagnostics (`crates/codegen-wasm`)**:
    - Replace the pre-formatted `help: &str` parameter of `native_only_diagnostic` (`crates/codegen-wasm/src/lib.rs:65`) with a caller context enum (e.g., `NativeOnlyContext::Cli { entry: &str }` vs. `NativeOnlyContext::Playground`) so the diagnostic derives its label, count note, and help line from `(first.kind, first.display, context)`:
      - Headline (all kinds, matching `RFC-0007` §4.10 #2 and `# wasm: error only available on the native target`): `` `<display>` is only available on the native target ``.
@@ -363,7 +375,7 @@ pub enum NativeOnlyKind {
 2. **Single-source loader and `sema` entry points**:
    - Add `load_single_source(name: &str, source: &str, sources: &mut SourceMap, diags: &mut Diagnostics) -> Vec<ParsedModule>` (and `_with_std_sources`, §4.9 #1) to `typhoon-loader`:
      - Registers the entry source in `SourceMap` under `name` **verbatim** (not `root.join(file_name)`, which alters paths such as `a//b.ty`), using `MemoryProvider` with zero filesystem access.
-     - Resolves source `std` imports from `StdSources` (DFS walk, cycle check, post-order) and marks virtual/unknown `std.*` imports `ImportKind::Std` without reporting diagnostics (§4.2 #2).
+     - Resolves source `std` imports from `StdSources` (DFS walk, cycle check, post-order) and marks bare `std`, invalid-segment `std.*`, and virtual/unknown `std.*` imports `ImportKind::Std` without reporting diagnostics (§4.2 #2).
      - Leaves every non-`std` import as `ImportKind::Unresolved` **without** touching `SourceProvider` and **without** emitting a diagnostic.
    - Add `check_program_single_file(modules: &[ParsedModule], diags: &mut Diagnostics)` (and `_with_std_sources`) to `typhoon-sema`, which runs `check_modules(modules, ImportMode::SingleFile, diags)`.
    - **Exact preservation of existing single-file diagnostics**:
@@ -405,17 +417,19 @@ pub enum NativeOnlyKind {
    - Production `STD_SOURCE_MODULES` starts empty until the first library RFC lands (§6.4).
    - To let integration tests across crates exercise the full pipeline with synthetic `StdSources` tables (including error cases such as `std` cycles, reverse imports, internal errors, and `Targets::NativeOnly` rejection that shipped `std` modules can never contain):
      - `typhoon-loader` exposes `load_with_std_sources` and `load_single_source_with_std_sources`, and `typhoon-sema` exposes `check_program_with_std_sources` and `check_program_single_file_with_std_sources`, each taking `StdSources` so both crates see the identical table (including in `"available standard library modules"` notes, namespace help, and disjointness checks).
-     - Public compiler crates (`driver`, `codegen`, `codegen-wasm`, `playground`) expose `#[doc(hidden)]` `*_with_std_sources` helpers (wrapping the same internal pipeline) for integration tests in `crates/driver/tests/source_std.rs` and `crates/playground`. Production CLI and wasm-bindgen entry points always pass `StdSources(STD_SOURCE_MODULES)` with no runtime override.
+     - Public compiler crates (`driver`, `codegen`, `codegen-wasm`, `playground`) expose `#[doc(hidden)]` `*_with_std_sources` helpers (wrapping the same internal pipeline) for integration tests in `crates/driver/tests/source_std.rs` and `crates/playground`. Production CLI and wasm-bindgen entry points always pass `StdSources::production()` with no runtime override.
    - **Required integration and regression test matrix**:
      - **End-to-end portable source `std`**: a synthetic `Targets::Both` module exporting `pub const`, `pub struct`, `pub trait`, inherent `pub fn`, definition-checked generic `pub fn<T: Trait>` and unbounded `pub fn id<T>(x: T) -> T`, calling virtual `std.io`/`std.fs` and importing a source `std` submodule—compiled and run natively, under `wasmtime` (byte-identical output), through single-file `compile_source`/`compile_to_llvm_ir`/`compile_to_wasm`, and through `typhoon-playground`.
      - **Diagnostic-preservation regressions (§4.2 #2, §4.7 #2)**:
        1. Single-file `import helper` + a type error -> both diagnostics reported in source order (error count = 2).
        2. Single-file `import helper` + a syntax error -> only the syntax error reported (error count = 1).
-       3. `import std.nope` + `import std.Eq` -> exact existing order preserved, and `std.Eq` reported exactly once in single-file mode.
+       3. Single-file `import std.nope` + `import std.Eq` -> exact existing order preserved, and `std.Eq` reported exactly once.
        4. Path-mode `tests/fail/module_std` (`import std` + `import std.net`, `# errors: 2`) -> both diagnostics reported, plus `import std.net.Socket` preserving ``cannot find module `std.net` ``.
+       5. Path-mode `import std.Eq` + `import nope` -> both diagnostics reported by `loader` (error count = 2).
+       6. Path-mode `import std.Eq` + a type error -> only the `loader` segment error reported because `sema` is skipped (error count = 1).
      - **Isolation**: directory with local `std.ty` and `std/foo.ty` ignored by `import std.foo`; entry file named `std.ty` treated as a regular user module (cannot declare `ty_*` externs).
      - **Rules & error paths**: reverse import from `<std>/...` to user module; import cycle between two source `std` modules; `extern` block inside a source `std` module; `Targets::Both` source `std` importing a `Targets::NativeOnly` module (compile error); private item/method access and foreign `impl`/dunder on a `std` struct (verifying `<std>/...` secondary labels and adjusted help); unbounded generic in `std` performing an invalid operation (rejected at definition time even without instantiation); user instantiation error pointing primary label at the user call site without the compiler-bug note; deliberate type error inside `<std>/...` carrying `<std>/...` primary label, entry `import` secondary label, and the compiler-bug note.
-     - **Native-only source `std`**: direct and indirect (via a user module) imports and calls of a `Targets::NativeOnly` source `std` module compiling and running natively, and failing on `--target wasm` and in `typhoon-playground` with `` `<name>` is only available on the native target ``, exact count note (`import` + calls), entry `import` secondary label, and no `<std>/...` primary span.
+     - **Native-only source `std`**: direct and indirect (via a user module) imports and name-resolvable calls (`alias.f(...)`, imported `f(...)`, `Item.f(...)`) of a `Targets::NativeOnly` source `std` module compiling and running natively, and failing on `--target wasm` and in `typhoon-playground` with `` `<name>` is only available on the native target ``, exact count note matching `import` + name-resolvable calls (confirming value-receiver method calls `x.m(...)` are not counted while compilation is still rejected via the `import`), entry `import` secondary label, and no `<std>/...` primary span.
      - **Zero-diff test**: compiling programs without source `std` imports under empty vs. populated `StdSources` yields byte-identical LLVM IR and `.wasm`.
 2. **Permanent workspace invariant tests over production `STD_SOURCE_MODULES`**:
    - Bijection with `crates/std-sources/std/`, sorted unique paths, exact `<std>/...` display names (§4.1 #4).
@@ -434,6 +448,7 @@ pub enum NativeOnlyKind {
 2. **Design reminders for library authors**:
    - **Error types**: `std.io.IoError` is opaque with no constructor (`RFC-0006` §4.5 #2). Source `std` modules may propagate `IoError` returned by virtual `std` calls, but cannot construct `IoError` values themselves; libraries needing their own errors define a `pub struct` or use `str`.
    - **Native-only module granularity**: `Targets::NativeOnly` applies to an entire module. When a library combines portable logic (such as protocol parsing or formatting) with native-only OS I/O, split the portable part into a separate `Targets::Both` submodule so it can run on WebAssembly and be tested on both backends.
+   - **Generic structs and bounds**: Because every generic item in `std/` is definition-checked (§4.5 #3) and Typhoon has no conditional `impl` blocks (`docs/DESIGN.md` §3.11), a generic `std` struct cannot attach extra trait bounds to only a subset of its methods—either place the required bounds on the struct declaration itself or expose bounded free functions.
    - **Conventions**: Use ordinary `import std.<virtual>` for runtime primitives, `_`-prefixed fields on stateful `pub struct`s (§4.4 #3), and cohesive module boundaries for `Targets::Both` modules (§4.8 #4).
 3. **Tests**: Add golden cases (tagged at `CURRENT_MILESTONE`, `0 ignored`; using `# wasm: error only available on the native target` for `Targets::NativeOnly` modules) and any OS/network driver integration tests; §4.9 #2's invariant suite guards every new module automatically. No changes to `crates/runtime`, `codegen`, `codegen-wasm`, `loader.js`, or `web/` are needed.
 4. **Self-hosting (`B2`–`B5`)**: Reusable libraries follow the exact same process, and the future self-hosted `loader` (`B3`) reads the same `crates/std-sources/std/` tree directly.
@@ -448,7 +463,7 @@ Upon acceptance, these documents are updated:
 - **`docs/DESIGN.md` §8 (`H2`)**: Link the source-written `std` module item to this RFC.
 - **`RFC-0005` §4.2 #2 & §4.7 #4**: Note that `std` includes embedded source modules and that `playground` now uses `typhoon-loader` + `MemoryProvider` while keeping non-`std` imports rejected.
 - **`RFC-0006` §4.1 #1/#3/#4, §4.7 #4, §4.10 #1**: Note that `std` encompasses disjoint embedded source modules and virtual modules, and that single-file entry points and the playground resolve `std` through `typhoon-loader`.
-- **`RFC-0007` §4.6 #4 (modified/narrowed) & §4.10 #1/#2/#4**: Explicitly narrow `RFC-0007` §4.6 #4 in v1 by forbidding `extern` blocks in source `std` modules altogether (virtual `std` modules are the sole runtime bridge; §4.3 #2); note `NativeOnlyKind` generalization for source `std` modules in §4.10.
+- **`RFC-0007` §4.6 #4, §4.14 #3, and §4.15 #2 (narrowed) & §4.10 #1/#2/#4**: Narrow `RFC-0007` §4.6 #4, §4.14 #3, and §4.15 #2 in v1 by forbidding `extern` blocks in source `std` modules altogether (virtual `std` modules are the sole runtime bridge; §4.3 #2); note `NativeOnlyKind` generalization for source `std` modules in §4.10.
 
 ### 4.12 Future possibilities
 
@@ -474,38 +489,38 @@ All design choices in §6.1–§6.8 are settled by this RFC (*Chosen*).
 
 ### 6.1 Packaging and directory location *(Chosen)*
 
-- **Option P1 *(Chosen)*: Embed `crates/std-sources/std/*.ty` via `include_str!`** (§4.1 #1–#3). Keeps `include_str!` strictly inside the embedding crate root so `cargo package` works without out-of-tree paths, preserves single-binary distribution, version lockstep, and zero-fetch playground builds, and stays a plain directory of `.ty` files for future self-hosting.
-- **Option P1b: Place `std/` at the repository root and embed via `include_str!("../../../std/...")`**. Slightly more visible at the repo top level, but `include_str!` reaches outside the crate root and breaks `cargo package` unless worked around with symlinks or a copying `build.rs`.
-- **Option P2: Distribute a `std/` directory alongside the compiler binary**. Breaks single-binary and distroless container deployment, risks version drift, and forces the browser playground to fetch `.ty` files over HTTP.
-- **Option P3: Precompile `std` to serialized HIR or a static `.a` archive**. Requires target-specific artifacts (native vs. wasm32), cannot monomorphize generics without keeping AST/HIR templates, and breaks single-`.ll` cross-module inlining without LTO.
+- **Option P1 *(Chosen)*: Embed `crates/std-sources/std/*.ty` via `include_str!`** (§4.1). Stays inside the embedding crate root (`cargo package`-safe), preserves single-binary distribution, version lockstep, and zero-fetch playground builds.
+- **Option P1b: Repo-root `std/` with `include_str!("../../../std/...")`**. Escapes the crate root and breaks `cargo package` without symlinks or a copying `build.rs`.
+- **Option P2: Distribute a `std/` directory beside the binary**. Breaks single-binary/distroless deployment, risks version drift, and requires HTTP fetches in the playground.
+- **Option P3: Precompile `std` to serialized HIR or `.a`**. Needs target-specific artifacts, still needs AST/HIR templates for generics, and loses single-`.ll` inlining without LTO.
 
 ### 6.2 Module-level separation vs. hybrid modules *(Chosen)*
 
-- **Option M1 *(Chosen)*: Module-level separation**—each `std.*` module is purely source or purely virtual (§4.2 #3). Keeps `sema`'s `ModuleInfo` uniform and avoids merging AST items with `STD_ITEMS`. *Trade-off*: higher-level helpers for an existing virtual module live in a separate module or submodule (e.g., `std.io.buf`).
-- **Option M2: Hybrid modules** mixing virtual `STD_ITEMS` and Typhoon source items in one module. Complicates `register_std_module`, duplicate checks, visibility, and `no_such_item` across two item sources.
+- **Option M1 *(Chosen)*: Module-level separation** (§4.2 #3). Keeps `ModuleInfo` uniform; higher-level helpers for a virtual module live in a separate module/submodule (e.g., `std.io.buf`).
+- **Option M2: Hybrid modules**. Forces every `sema` phase to merge AST items and `STD_ITEMS` for one `ModuleId`.
 
-### 6.3 Runtime bridge and `extern` in source `std` *(Chosen)*
+### 6.3 Runtime bridge and `extern` in source `std` *(Chosen; Question 2, §7)*
 
-- **Option R1 *(Chosen)*: Forbid `extern` blocks in source `std` modules in v1; use virtual `std` modules exclusively** (§4.3 #2). Ensures every runtime primitive works cleanly with Typhoon types (`str`, `bytes`, `list`, `Result`, opaque handles) and dual-backend wasm host imports, eliminates any interaction between suppressed native-only `std` uses and `@link` activation, and keeps `RFC-0007` §4.4 #6 untouched. Narrowing `RFC-0007` §4.6 #4 is reversible if a future native-only `std` RFC ever needs it.
-- **Option R2: Allow `extern` blocks (and `RFC-0007` §4.6 #4's `ty_*` exemption) inside `is_std` modules now**. Creates two competing runtime bridges, restricts calls to native-only C ABI types, requires special-casing `@link` activation when `NativeOnly` `std` internals are suppressed, and has zero current consumers.
+- **Option R1 *(Chosen)*: Forbid `extern` blocks in source `std` in v1; use virtual `std` exclusively** (§4.3 #2). Preserves Typhoon types and dual-backend host imports, avoids `@link`/native-only suppression conflicts, and leaves `RFC-0007` §4.4 #6 untouched; narrowing `RFC-0007` §4.6 #4, §4.14 #3, and §4.15 #2 is reversible later.
+- **Option R2: Allow `extern` blocks (`ty_*`) in `is_std` modules now**. Splits the runtime bridge into two paths, restricts calls to native-only C ABI types, and has zero current consumers.
 
-### 6.4 Testing before the first library RFC lands *(Chosen)*
+### 6.4 Testing before the first library RFC lands *(Chosen; Question 1, §7)*
 
-- **Option T1 *(Chosen)*: Production `STD_SOURCE_MODULES` starts empty; test end-to-end via injectable `StdSources`** (§4.9 #1). Keeps this RFC strictly mechanism-only without committing a rushed public `std` API, and is required regardless to test error paths (`std` cycles, reverse imports, internal errors, `Targets::NativeOnly` rejection) that real shipped modules never contain.
-- **Option T2: Ship one minimal real source `std` module in this RFC**. Enables an immediate golden `tests/run/` case against the production table, but smuggles permanent public API design into a mechanism RFC and still requires T1's injectable table for negative/native-only tests.
-- **Option T3: Embed a hidden `std._test` module**. Either leaks an undocumented magic module into release binaries or breaks `typhoon run` on golden files if feature-gated.
+- **Option T1 *(Chosen)*: Empty production table; test via injectable `StdSources`** (§4.9 #1). Avoids rushing a permanent public `std` API and is needed regardless to test cycles, reverse imports, internal errors, and `NativeOnly` rejection.
+- **Option T2: Ship a minimal real source `std` module now**. Smuggles permanent API design into a mechanism RFC and still needs T1 for negative/native-only tests.
+- **Option T3: Hidden `std._test` module**. Either leaks into release binaries or breaks `typhoon run` on golden files if feature-gated.
 
 ### 6.5 Single-file and playground integration *(Chosen)*
 
-- **Option L1 *(Chosen)*: Move all five `check_module` callers onto `typhoon-loader` + `MemoryProvider`** (§4.7 #2–#3). One loader implementation across CLI, single-file APIs, golden tests, and playground; adds zero new third-party dependencies to `playground`; removes `compile_playground`'s duplicate parse+check.
-- **Option L2: Parse source `std` inside `sema::check_module`**. Forces `sema` to depend on `parser` and duplicates `loader`'s DFS, cycle check, and path resolution.
-- **Option L3: Keep single-file APIs and playground virtual-only**. Prevents single-file golden tests and the browser playground from using portable source `std` modules.
+- **Option L1 *(Chosen)*: Move all five `check_module` callers onto `typhoon-loader` + `MemoryProvider`** (§4.7). Unifies loading, adds no new third-party dependencies to `playground`, and removes `compile_playground`'s duplicate parse+check.
+- **Option L2: Parse source `std` in `sema::check_module`**. Forces `sema` to depend on `parser` and duplicates `loader`.
+- **Option L3: Leave single-file APIs and playground virtual-only**. Blocks single-file golden tests and playground runs for portable source `std` modules.
 
 ### 6.6 Marking native-only source `std` modules *(Chosen)*
 
-- **Option N1 *(Chosen)*: `Targets::NativeOnly` in `StdSourceModule`** (§4.6 #1). Mirrors `RFC-0006` §4.1 #6, adds no new language syntax, diagnoses cleanly at user `import` boundaries, and lets `sema` reject `Targets::Both` -> `Targets::NativeOnly` dependencies at compile time.
-- **Option N2: Source-level `@native_only` attribute**. Adds lexer/parser/AST surface and user-restriction rules for no user-facing benefit.
-- **Option N3: Purely transitive inference without a manifest flag**. Loses the compile-time guardrail catching accidental native-only imports in portable `std` modules.
+- **Option N1 *(Chosen)*: `Targets::NativeOnly` in `StdSourceModule`** (§4.6 #1). Mirrors `RFC-0006` §4.1 #6 with zero new syntax and lets `sema` reject `Targets::Both` -> `Targets::NativeOnly` dependencies at compile time.
+- **Option N2: Source-level `@native_only` attribute**. Adds parser/AST surface and user-restriction rules for no user benefit.
+- **Option N3: Purely transitive inference**. Loses the compile-time guardrail on portable `std` modules.
 
 ### 6.7 Caching compiled source `std` modules *(Chosen)*
 
@@ -520,7 +535,10 @@ All design choices in §6.1–§6.8 are settled by this RFC (*Chosen*).
 
 ## 7. Unresolved questions
 
-None. All design questions are settled in §4 and compared in §6.
+No questions remain open for review. The two design questions below were resolved on 2026-12-13 (see §8; trade-offs in §6):
+
+1. **Testing before the first library RFC lands (§6.4)**: **T1 (Resolved)** keep production `STD_SOURCE_MODULES` empty until the first library RFC lands and test end-to-end via an explicit `StdSources` table passed to `loader` and `sema` vs. **T2** ship a minimal real source `std` module in this RFC.
+2. **Runtime bridge and `extern` in source `std` modules (§6.3)**: **R1 (Resolved)** forbid `extern` blocks in source `std` modules in v1 (narrowing `RFC-0007` §4.6 #4, §4.14 #3, and §4.15 #2) so virtual `std` modules are the sole runtime bridge vs. **R2** allow `extern` blocks and `ty_*` declarations in `is_std` modules now.
 
 **To verify during implementation.** The following points have not been measured against the toolchain yet; the implementation PR reports them, and any finding that contradicts this RFC reopens the corresponding detail:
 
@@ -534,5 +552,5 @@ None. All design questions are settled in §4 and compared in §6.
 |---|---|
 | **Date** | Pending |
 | **Status** | Draft |
-| **Outcome** | Pending review |
-| **Decision rationale** | Pending maintainer approval of this draft. |
+| **Outcome** | Pending final approval (draft choices settled on **Option T1** for Question 1 and **Option R1** for Question 2). |
+| **Decision rationale** | Both drafting questions in §7 were resolved before final review: **Option T1** (§6.4) keeps this RFC strictly mechanism-only while verifying the complete pipeline through injectable `StdSources` tables, and **Option R1** (§6.3) forbids `extern` blocks in source `std` modules in v1 (narrowing `RFC-0007` §4.6 #4, §4.14 #3, and §4.15 #2) so virtual `std` modules remain the sole dual-backend runtime bridge and `RFC-0007` §4.4 #6 stays unchanged. The RFC as a whole remains `Draft` pending final maintainer approval. |
