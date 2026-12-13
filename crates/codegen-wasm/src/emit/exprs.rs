@@ -693,7 +693,7 @@ impl<'p> Emitter<'p> {
     ///
     /// Both backends emit plain IEEE-754 operations without contraction, so
     /// every finite value, infinity, and zero agrees with the native backend
-    /// (NaN sign/payload are normalized on output and `to_bits`).
+    /// (all NaNs print identically as `nan`).
     fn float_bin(&mut self, op: hir::FloatOp) {
         match op {
             hir::FloatOp::Add => self.ins(Instruction::F64Add),

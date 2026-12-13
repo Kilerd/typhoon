@@ -448,19 +448,19 @@ impl Checker<'_> {
                     ast::BinOp::Mod => hir::FloatOp::Mod,
                     ast::BinOp::Pow => {
                         // DESIGN §4.3: `x ** 0.5` is a square root and
-                        // `x ** 2.0` a multiplication.
-                        let literal = match rhs.kind {
-                            hir::ExprKind::Float(v) => Some(v),
-                            _ => None,
-                        };
-                        let kind = if literal == Some(0.5) {
-                            Some(hir::ExprKind::FloatSqrt(Box::new(lhs.clone())))
-                        } else if literal == Some(2.0) {
-                            Some(hir::ExprKind::FloatSquare(Box::new(lhs.clone())))
-                        } else {
-                            None
-                        };
-                        if let Some(kind) = kind {
+                        // `x ** 2.0` a multiplication when the exponent is a
+                        // literal or named constant (`hir::ExprKind::Float`).
+                        if let hir::ExprKind::Float(v) = rhs.kind
+                            && let Some(special) = crate::consts::special_float_pow_exp(v)
+                        {
+                            let kind = match special {
+                                crate::consts::FloatPowSpecial::Sqrt => {
+                                    hir::ExprKind::FloatSqrt(Box::new(lhs))
+                                }
+                                crate::consts::FloatPowSpecial::Square => {
+                                    hir::ExprKind::FloatSquare(Box::new(lhs))
+                                }
+                            };
                             return hir::Expr {
                                 kind,
                                 ty: TypeId::FLOAT,

@@ -10,6 +10,10 @@
 # expect: 1.4142135623730951 3.0 True
 # expect: -0.0 -0.0
 # expect: nan nan
+# expect: -0.0 -0.0
+# expect: nan nan
+# expect: 0.0 0.0
+# expect: inf inf
 # expect: 2.25 True 0.0 0.0
 
 import std.env
@@ -20,9 +24,14 @@ const POW_C: float = 1.001604938257 ** 1482.69
 
 const NEG_ZERO: float = -0.0
 const NEG_INF: float = -1.0 / 0.0
+const HALF: float = 0.5
 const SQRT_TWO: float = 2.0 ** 0.5
-const SQRT_NEG_ZERO: float = NEG_ZERO ** 0.5
-const SQRT_NEG_INF: float = NEG_INF ** 0.5
+const SQRT_NEG_ZERO_LIT: float = NEG_ZERO ** 0.5
+const SQRT_NEG_INF_LIT: float = NEG_INF ** 0.5
+const SQRT_NEG_ZERO_CONST: float = NEG_ZERO ** HALF
+const SQRT_NEG_INF_CONST: float = NEG_INF ** HALF
+const POW_NEG_ZERO_EXPR: float = NEG_ZERO ** (1.0 / 2.0)
+const POW_NEG_INF_EXPR: float = NEG_INF ** (1.0 / 2.0)
 const SQ_VAL: float = 1.5 ** 2.0
 const SQ_NEG_ZERO: float = NEG_ZERO ** 2.0
 
@@ -65,14 +74,20 @@ fn main() {
     # 3. Compile-time constant folding must match runtime `ty_float_pow`.
     print(POW_A == r1, POW_B == r2, POW_C == r3)
 
-    # 4. `** 0.5` uses IEEE 754 `sqrt` at both compile time and run time,
-    #    including `-0.0` -> `-0.0` and `-inf` -> `nan` (unlike `pow`).
+    # 4. `** 0.5` uses IEEE 754 `sqrt` at both compile time and run time only
+    #    when the exponent is a literal or named constant (`-0.0` -> `-0.0`,
+    #    `-inf` -> `nan`); compound expressions such as `(1.0 / 2.0)` use
+    #    `libm::pow` (`-0.0` -> `0.0`, `-inf` -> `inf`).
     let rt_sqrt_two = (2.0 + zero) ** 0.5
     let rt_neg_zero = -zero
     let rt_neg_inf = -1.0 / zero
     print(rt_sqrt_two, (9.0 + zero) ** 0.5, SQRT_TWO == rt_sqrt_two)
-    print(SQRT_NEG_ZERO, rt_neg_zero ** 0.5)
-    print(SQRT_NEG_INF, rt_neg_inf ** 0.5)
+    print(SQRT_NEG_ZERO_LIT, rt_neg_zero ** 0.5)
+    print(SQRT_NEG_INF_LIT, rt_neg_inf ** 0.5)
+    print(SQRT_NEG_ZERO_CONST, rt_neg_zero ** HALF)
+    print(SQRT_NEG_INF_CONST, rt_neg_inf ** HALF)
+    print(POW_NEG_ZERO_EXPR, rt_neg_zero ** (1.0 / 2.0))
+    print(POW_NEG_INF_EXPR, rt_neg_inf ** (1.0 / 2.0))
 
     # 5. `** 2.0` uses multiplication at both compile time and run time.
     let rt_sq = (1.5 + zero) ** 2.0

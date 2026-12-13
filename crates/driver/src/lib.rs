@@ -437,8 +437,9 @@ fn link_ll_with_inputs(
 /// Base `clang` compilation flags for textual LLVM IR.
 ///
 /// Includes `-Wno-override-module` (the generated module carries no target
-/// triple so `clang` supplies the host's) and `-ffp-contract=off` (hardening
-/// against host configs/wrappers injecting `-ffp-contract=fast`, DESIGN §4.3).
+/// triple so `clang` supplies the host's) and `-ffp-contract=off` (likely a
+/// no-op for `-x ir` inputs today, kept as a defensive flag alongside emitting
+/// plain uncontracted LLVM IR; DESIGN §4.3).
 pub(crate) fn clang_compile_flags(opt_level: u8) -> [String; 3] {
     [
         format!("-O{opt_level}"),
