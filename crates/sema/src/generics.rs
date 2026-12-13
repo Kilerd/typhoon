@@ -961,9 +961,7 @@ impl Checker<'_> {
         // Explicit type arguments on something that is not generic.
         self.check_args_plain(args);
         let known = self.fn_state.scope.contains(text)
-            || self.classes.contains_key(&key)
-            || self.fn_index.contains_key(&key)
-            || crate::stdlib::lookup_key(&key).is_some()
+            || self.names_item(&key)
             || crate::exprs::is_builtin(text);
         if self.poisoned.contains(&key) {
             return self.error_expr(span);
