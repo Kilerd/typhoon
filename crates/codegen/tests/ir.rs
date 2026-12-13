@@ -56,7 +56,7 @@ snapshot_ir!(
 );
 
 snapshot_ir!(
-    float_arithmetic_is_contracted,
+    float_arithmetic_has_no_contraction,
     "fn main() {\n    let a = 1.5\n    let b = 2.5\n    print(a * b + a)\n    print(a - b)\n    print(a / b)\n    print(float(a) * b + a)\n}\n"
 );
 

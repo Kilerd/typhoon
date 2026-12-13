@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+libm = "0.2.16"
 
 [profile.release]
 debug = 1

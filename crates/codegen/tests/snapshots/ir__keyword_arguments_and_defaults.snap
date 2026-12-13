@@ -15,7 +15,7 @@ entry:
   store double %factor.arg, ptr %factor.addr, align 8
   %t1 = load double, ptr %x.addr, align 8
   %t2 = load double, ptr %factor.addr, align 8
-  %t3 = fmul contract double %t1, %t2
+  %t3 = fmul double %t1, %t2
   ret double %t3
 }
 

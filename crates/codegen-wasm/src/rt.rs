@@ -50,8 +50,8 @@ pub enum Rt {
     PrintEnd,
     /// `ty_int_pow(base, exp)`.
     IntPow,
-    /// `ty_float_pow(base, exp)`: what the native backend gets from
-    /// `llvm.pow.f64`; wasm has no `pow` instruction.
+    /// `ty_float_pow(base, exp)`: shared `libm::pow` implementation used by
+    /// both backends.
     FloatPow,
     /// `ty_str_concat(a, b)`.
     StrConcat,

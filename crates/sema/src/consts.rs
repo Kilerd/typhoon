@@ -16,6 +16,41 @@ use crate::check::Checker;
 use crate::hir;
 use crate::types::TypeId;
 
+/// Special-case lowering for `x ** y` on `float`s when `y` is a float literal
+/// or named constant (DESIGN §4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FloatPowSpecial {
+    Sqrt,
+    Square,
+}
+
+/// Shared predicate used by both compile-time constant folding and runtime HIR
+/// lowering: returns the special-case form when the exponent is a float literal
+/// or named constant whose value is `0.5` or `2.0`.
+pub(crate) fn special_float_pow_exp(value: f64) -> Option<FloatPowSpecial> {
+    if value == 0.5 {
+        Some(FloatPowSpecial::Sqrt)
+    } else if value == 2.0 {
+        Some(FloatPowSpecial::Square)
+    } else {
+        None
+    }
+}
+
+/// Whether `expr` lowers directly to a `hir::ExprKind::Float` at runtime: a
+/// float literal, a named constant, or unary `+`/`-` around one.
+fn is_literal_or_const_name(expr: &ast::Expr) -> bool {
+    match &expr.kind {
+        ast::ExprKind::Float(_) | ast::ExprKind::Name(_) => true,
+        ast::ExprKind::Unary {
+            op: ast::UnaryOp::Pos | ast::UnaryOp::Neg,
+            expr: inner,
+            ..
+        } => is_literal_or_const_name(inner),
+        _ => false,
+    }
+}
+
 /// A compile-time constant value: what a top-level constant or a default
 /// parameter evaluates to (DESIGN §3.2, §3.3).
 #[derive(Debug, Clone, PartialEq)]
@@ -98,7 +133,7 @@ impl Checker<'_> {
             ast::ExprKind::Binary { op, lhs, rhs, .. } => {
                 let a = self.eval_const(lhs)?;
                 let b = self.eval_const(rhs)?;
-                self.const_binary(*op, &a, &b, expr.span)
+                self.const_binary(*op, &a, &b, is_literal_or_const_name(rhs), expr.span)
             }
             ast::ExprKind::BoolOp { op, lhs, rhs, .. } => {
                 let a = self.eval_const(lhs)?;
@@ -200,6 +235,7 @@ impl Checker<'_> {
         op: ast::BinOp,
         a: &ConstValue,
         b: &ConstValue,
+        rhs_is_literal_or_name: bool,
         span: Span,
     ) -> Option<ConstValue> {
         match (a, b) {
@@ -264,7 +300,14 @@ impl Checker<'_> {
                     ast::BinOp::Div => x / y,
                     ast::BinOp::FloorDiv => (x / y).floor(),
                     ast::BinOp::Mod => x - y * (x / y).floor(),
-                    ast::BinOp::Pow => x.powf(y),
+                    ast::BinOp::Pow => match rhs_is_literal_or_name
+                        .then(|| special_float_pow_exp(y))
+                        .flatten()
+                    {
+                        Some(FloatPowSpecial::Sqrt) => x.sqrt(),
+                        Some(FloatPowSpecial::Square) => x * x,
+                        None => libm::pow(x, y),
+                    },
                     _ => {
                         self.const_type_error(span, op.as_str(), a, b);
                         return None;
