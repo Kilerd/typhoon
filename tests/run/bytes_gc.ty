@@ -1,0 +1,42 @@
+# Collector stress: `list<bytes>` and `dict<str, bytes>` surviving repeated
+# allocations without corrupting headers or atomic data buffers
+# (RFC-0009 4.10 #1, 4.15 #1).
+# milestone: M4
+# expect: 64 64 True True
+
+fn main() {
+    let mut keep_list: list<bytes> = []
+    let mut keep_dict: dict<str, bytes> = {}
+    for i in range(64) {
+        let b = bytes()
+        for j in range(32) {
+            b.append((i + j) % 256)
+        }
+        keep_list.append(b)
+        keep_dict[f"k{i}"] = b[:]
+    }
+    # Allocate short-lived buffers to trigger native GC cycles while staying
+    # small enough for the wasm bump allocator.
+    for round in range(120) {
+        let junk = bytes()
+        junk.extend("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        junk.extend(junk)
+        junk.extend(junk)
+        let _ = junk[round % 64]
+    }
+    let mut list_ok = True
+    let mut dict_ok = True
+    for i in range(64) {
+        let a = keep_list[i]
+        let c = keep_dict[f"k{i}"]
+        if len(a) != 32 or a != c {
+            list_ok = False
+        }
+        for j in range(32) {
+            if a[j] != (i + j) % 256 {
+                dict_ok = False
+            }
+        }
+    }
+    print(len(keep_list), len(keep_dict), list_ok, dict_ok)
+}

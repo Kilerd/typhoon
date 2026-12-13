@@ -1,0 +1,9 @@
+# `ord("a")` is not a constant expression (RFC-0009 4.6 #3).
+# milestone: M4
+# error: constant
+
+const C: int = ord("a")
+
+fn main() {
+    print(C)
+}

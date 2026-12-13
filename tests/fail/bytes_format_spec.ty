@@ -1,0 +1,8 @@
+# Format specifications are rejected on `bytes` (RFC-0009 4.8 #4).
+# milestone: M4
+# error: the format spec `.2f` requires a `float`, found `bytes`
+
+fn main() {
+    let b = b"hi"
+    print(f"{b:.2f}")
+}

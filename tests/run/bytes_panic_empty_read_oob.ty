@@ -1,0 +1,9 @@
+# Reading from empty `bytes` panics (RFC-0009 4.3 #1).
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: bytes index out of range
+
+fn main() {
+    let b = bytes()
+    print(b[0])
+}

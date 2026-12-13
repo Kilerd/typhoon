@@ -1,0 +1,9 @@
+# `bytes()` takes no arguments (RFC-0009 4.1 #3).
+# milestone: M4
+# error: bytes() takes no arguments
+# error: build bytes with a `b"..."` literal, `s.encode()`, or `append` and `extend`
+
+fn main() {
+    let b = bytes(16)
+    print(b)
+}

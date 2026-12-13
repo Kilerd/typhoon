@@ -1,0 +1,11 @@
+# `import bytes` binds the module while the builtin type `bytes` still works
+# (RFC-0009 4.14 #2).
+# milestone: M4
+# expect: b"mod" 3
+
+import bytes
+
+fn main() {
+    let b: bytes = bytes.make()
+    print(b, len(b))
+}

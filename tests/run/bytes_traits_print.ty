@@ -1,0 +1,50 @@
+# Traits, printing, formatting, containers, `@derive(Eq, Repr)`, and generics
+# with `bytes` (RFC-0009 4.8).
+# milestone: M4
+# expect: b"hi\x00" b"hi\x00" b"hi\x00"
+# expect: val=b"hi\x00" opt=b"hi\x00" none=None
+# expect: [b"a", b"b"] (b"a",) {"k": b"v"} Ok(b"ok")
+# expect: True False b"hi!"
+# expect: Packet(tag=1, data=b"\x01\x02") True False
+# expect: True False b"v"
+# expect: Box(value=b"gen") b"gen"
+
+@derive(Eq, Repr)
+struct Packet {
+    tag: int
+    data: bytes
+}
+
+@derive(Repr)
+struct Box<T: Repr> {
+    value: T
+}
+
+fn id<T>(x: T) -> T {
+    return x
+}
+
+fn main() {
+    let b = b"hi\x00"
+    print(b, repr(b), str(b))
+    let opt: bytes | None = b
+    let none: bytes | None = None
+    print(f"val={b} opt={opt} none={none}")
+    let ok: Result<bytes, str> = Ok(b"ok")
+    print([b"a", b"b"], (b"a",), {"k": b"v"}, ok)
+    print(b == b"hi\x00", b != b"hi\x00", b"hi" + b"!")
+
+    let p1 = Packet(tag=1, data=b"\x01\x02")
+    let p2 = Packet(tag=1, data=b"\x01\x02")
+    let p3 = Packet(tag=1, data=b"\x01\x03")
+    print(p1, p1 == p2, p1 == p3)
+
+    let xs = [b"a", b"b"]
+    let ys = [b"a", b"b"]
+    let zs = [b"a", b"c"]
+    let d: dict<str, bytes> = {"k": b"v"}
+    print(xs == ys, xs == zs, d["k"])
+
+    let bx = Box(value=b"gen")
+    print(bx, id(b"gen"))
+}

@@ -1,0 +1,12 @@
+# `bytes` method argument errors and unknown method (RFC-0009 4.4 #2).
+# milestone: M4
+# error: expected `int`, found `str`
+# error: expected `bytes` or `str`, found `int`
+# error: `bytes` has no method `strip`
+
+fn main() {
+    let b = b"hi"
+    b.append("x")
+    print(b.find(1))
+    print(b.strip())
+}

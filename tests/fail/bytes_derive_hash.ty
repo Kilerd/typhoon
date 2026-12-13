@@ -1,0 +1,12 @@
+# `@derive(Eq, Hash)` rejects a struct with a `bytes` field (RFC-0009 4.8 #3).
+# milestone: M4
+# error: payload
+# error: Hash
+
+@derive(Eq, Hash)
+struct Frame {
+    payload: bytes
+}
+
+fn main() {
+}

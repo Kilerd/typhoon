@@ -1,0 +1,16 @@
+# `bytes` and `str` never convert implicitly in `+`, `==`, or assignment
+# (RFC-0009 4.5 #4, 4.8 #1).
+# milestone: M4
+# error: expected `bytes`, found `str`
+# error: expected `str`, found `bytes`
+# error: convert with `s.encode()`
+# error: decode it with `b.decode()`, which returns a `Result`, or with `b.decode_lossy()`
+
+fn main() {
+    let b = b"hi"
+    let s = "hi"
+    let _ = b + s
+    let _ = b == s
+    let t: str = b
+    print(t)
+}

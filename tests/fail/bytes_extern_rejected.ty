@@ -1,0 +1,11 @@
+# `bytes` is not a valid C FFI boundary type in `extern` signatures
+# (RFC-0009 4.13 #1).
+# milestone: M4
+# error: bytes
+
+extern "C" {
+    fn c_take(b: bytes) -> int
+}
+
+fn main() {
+}

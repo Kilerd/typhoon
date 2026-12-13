@@ -1,0 +1,20 @@
+# Constants and locals named `ord` shadow the builtin `ord` and cannot be
+# called (RFC-0009 4.6 #4).
+# milestone: M4
+# error: cannot call a value of type `int`
+
+const ord: int = 1
+
+fn use_const() {
+    print(ord("a"))
+}
+
+fn use_local() {
+    let ord = 2
+    print(ord("a"))
+}
+
+fn main() {
+    use_const()
+    use_local()
+}

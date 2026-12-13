@@ -1,0 +1,9 @@
+# Writing past the start of `bytes` via negative index panics (RFC-0009 4.3 #2).
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: bytes index out of range
+
+fn main() {
+    let b = b"ab"
+    b[-3] = 65
+}

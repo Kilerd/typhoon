@@ -1,0 +1,13 @@
+# `bytes` does not implement `Hash` or `Ord` (RFC-0009 4.8 #3).
+# milestone: M4
+# error: `bytes` is not hashable
+# error: `<` cannot be applied to `bytes` and `bytes`
+# error: `sorted` cannot order `bytes` values
+
+fn main() {
+    let a = b"a"
+    let c = b"b"
+    print(hash(a))
+    print(a < c)
+    print(sorted([a, c]))
+}

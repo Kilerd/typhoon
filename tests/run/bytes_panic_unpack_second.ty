@@ -1,0 +1,16 @@
+# Unpacking assignment leaves the first target's store in place when the second
+# target panics on range check (RFC-0009 4.3 #3, 4.15 #1).
+# milestone: M4
+# expect: b"A\x00"
+# exit: 101
+# stderr-exact: panic: byte must be in range(0, 256)
+
+fn peek(b: bytes) -> int {
+    print(b)
+    return 1
+}
+
+fn main() {
+    let b = b"\x00\x00"
+    b[0], b[peek(b)] = 65, 256
+}

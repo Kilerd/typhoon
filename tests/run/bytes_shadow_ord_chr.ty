@@ -1,0 +1,19 @@
+# User functions named `chr` and `bytes` shadow the builtins without losing
+# the builtin type `bytes` (RFC-0009 4.6 #4, 4.14 #2).
+# milestone: M4
+# expect: user:42
+# expect: b"hi"
+
+fn chr(x: int) -> str {
+    return f"user:{x}"
+}
+
+fn bytes(s: str) -> bytes {
+    return s.encode()
+}
+
+fn main() {
+    print(chr(42))
+    let b: bytes = bytes("hi")
+    print(b)
+}
