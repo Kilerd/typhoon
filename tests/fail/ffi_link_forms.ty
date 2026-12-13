@@ -1,0 +1,18 @@
+# @link form validation in sema (RFC-0007 4.4 #1).
+# milestone: M3
+# error: a dynamic library cannot be linked into a Typhoon binary
+# error: only C sources (`.c`) can be compiled
+# error: write the library name alone: `@link("m")`
+# error: `@link` path cannot be empty
+
+@link("libfoo.so")
+@link("libbar.dylib")
+@link("helper.cpp")
+@link("-lm")
+@link("libm")
+@link("")
+extern bad_links {
+    fn f()
+}
+
+fn main() {}

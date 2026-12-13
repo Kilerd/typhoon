@@ -1,0 +1,24 @@
+# c_ptr has no operators, printing, or built-in traits (RFC-0007 4.3 #3).
+# milestone: M3
+# error: cannot print a `c_ptr`
+# error: `c_ptr` values cannot be compared with `==`
+# error: cannot derive `Repr` for `Wrap`: the field `p` has type `c_ptr`, which does not implement `Repr`
+# error: `c_ptr` cannot be a dict key
+
+@derive(Repr)
+struct Wrap {
+    p: c_ptr
+}
+
+extern libc {
+    fn malloc(n: int) -> c_ptr
+}
+
+fn main() {
+    let p = libc.malloc(8)
+    let q = libc.malloc(8)
+    print(p)
+    print(p == q)
+    let d: dict<c_ptr, int> = {}
+    print(len(d))
+}

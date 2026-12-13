@@ -59,7 +59,8 @@ impl<'t> Layout<'t> {
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_)
-            | Type::Opaque(_) => PTR_SIZE,
+            | Type::Opaque(_)
+            | Type::CPtr => PTR_SIZE,
             Type::Tuple(id) => {
                 let members = self.types.tuple_members(id).to_vec();
                 self.struct_size(&members)
@@ -81,7 +82,8 @@ impl<'t> Layout<'t> {
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_)
-            | Type::Opaque(_) => PTR_SIZE,
+            | Type::Opaque(_)
+            | Type::CPtr => PTR_SIZE,
             Type::Tuple(id) => self
                 .types
                 .tuple_members(id)

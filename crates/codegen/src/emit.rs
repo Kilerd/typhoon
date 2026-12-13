@@ -90,6 +90,8 @@ struct Emitter<'p> {
     globals: String,
     /// The runtime and intrinsic declarations actually used.
     decls: BTreeSet<&'static str>,
+    /// Extern C function declarations actually called (RFC-0007 §4.6 #5, §4.12 #2).
+    extern_decls: BTreeSet<String>,
     /// String literal contents to the global holding them.
     strings: HashMap<String, String>,
     /// Panic messages to `(global, length)`.
@@ -128,6 +130,7 @@ impl<'p> Emitter<'p> {
             type_defs: String::new(),
             globals: String::new(),
             decls: BTreeSet::new(),
+            extern_decls: BTreeSet::new(),
             strings: HashMap::new(),
             panics: HashMap::new(),
             next_global: 0,
@@ -168,6 +171,13 @@ impl<'p> Emitter<'p> {
         if !self.decls.is_empty() {
             out.push_str("\n; -- runtime and intrinsics ---------------------------------------\n");
             for decl in &self.decls {
+                out.push_str(decl);
+                out.push('\n');
+            }
+        }
+        if !self.extern_decls.is_empty() {
+            out.push_str("\n; -- extern C declarations ----------------------------------------\n");
+            for decl in &self.extern_decls {
                 out.push_str(decl);
                 out.push('\n');
             }
@@ -233,7 +243,8 @@ impl<'p> Emitter<'p> {
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_)
-            | Type::Opaque(_) => "ptr".to_string(),
+            | Type::Opaque(_)
+            | Type::CPtr => "ptr".to_string(),
             Type::Tuple(id) => {
                 let members: Vec<String> = self
                     .types
@@ -878,4 +889,5 @@ pub(crate) fn float_literal(value: f64) -> String {
 mod data;
 mod dict;
 mod exprs;
+mod ffi;
 mod result;

@@ -1,0 +1,13 @@
+# Passing a string with an interior NUL byte to c_str panics before C runs (RFC-0007 4.3 #6).
+# milestone: M3
+# exit: 101
+# stderr: panic: string passed to C function libc.strlen contains a NUL byte
+# wasm: error only available on the native target
+
+extern libc {
+    fn strlen(s: c_str) -> int
+}
+
+fn main() {
+    print(libc.strlen("a\0b"))
+}

@@ -103,6 +103,8 @@ pub(crate) struct Checker<'a> {
     pub(crate) traits: crate::traits::Traits,
     /// The modules of the program and what their imports bind (RFC-0005).
     pub(crate) modules: crate::modules::Modules,
+    /// `extern` blocks, `@link` inputs and native-only uses (RFC-0007).
+    pub(crate) ffi: crate::ffi::Ffi,
 }
 
 /// What the checker knows about the function whose body it is checking; it
@@ -179,6 +181,7 @@ impl<'a> Checker<'a> {
             const_unreached: 0,
             traits: crate::traits::Traits::default(),
             modules: crate::modules::Modules::default(),
+            ffi: crate::ffi::Ffi::default(),
         }
     }
 
@@ -352,7 +355,7 @@ impl<'a> Checker<'a> {
             // `Result` was already reported as reserved; its uses stay quiet.
             "Result" if self.type_param(text).is_some() => TypeId::ERROR,
             "Result" => self.resolve_result(args, span),
-            "int" | "float" | "bool" | "str" if !args.is_empty() => {
+            "int" | "float" | "bool" | "str" | "c_ptr" if !args.is_empty() => {
                 arity_error(self, "no type arguments");
                 TypeId::ERROR
             }
@@ -360,6 +363,8 @@ impl<'a> Checker<'a> {
             "float" => TypeId::FLOAT,
             "bool" => TypeId::BOOL,
             "str" => TypeId::STR,
+            "c_ptr" => self.types.c_ptr(),
+            "c_int" | "c_str" => self.reject_signature_only_type(text, span),
             "dict" | "set" => self.resolve_hash_type(text, args, span),
             "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" => {
                 let what = format!("the fixed-width type `{text}`");

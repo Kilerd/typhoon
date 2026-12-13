@@ -132,6 +132,7 @@ fn pub_marks_top_level_items() {
                 Item::Const(d) => d.is_pub,
                 Item::Struct(d) => d.is_pub,
                 Item::Trait(d) => d.is_pub,
+                Item::Extern(d) => d.is_pub,
                 Item::Impl(_) => false,
             };
             (item.name().name.clone(), is_pub)

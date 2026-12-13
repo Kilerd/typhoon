@@ -1,0 +1,17 @@
+# A C call in a generic function instantiated twice works natively and counts
+# as one native-only use on wasm (RFC-0007 4.10 #1, 4.11 #6).
+# milestone: M3
+# wasm: error `libc.abs` is only available on the native target
+# expect: 3 3
+
+extern libc {
+    fn abs(n: c_int) -> c_int
+}
+
+fn wrap<T>(x: T) -> int {
+    return libc.abs(-3)
+}
+
+fn main() {
+    print(wrap(1), wrap("a"))
+}

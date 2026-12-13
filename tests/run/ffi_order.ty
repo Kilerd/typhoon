@@ -1,0 +1,42 @@
+# Output ordering and call evaluation order across C calls (RFC-0007 4.2 #9, 4.8 #3, 4.11 #6).
+# milestone: M3
+# wasm: error only available on the native target
+# expect: before
+# expect: from C
+# expect: describe ran
+# expect: arg string
+# expect: inner before
+# expect: inner C
+# expect: outer 12
+# expect: done
+
+extern libc {
+    fn puts(s: c_str) -> c_int
+    fn fflush(stream: c_ptr | None) -> c_int
+    fn abs(n: c_int) -> c_int
+}
+
+fn describe() -> str {
+    print("describe ran")
+    return "arg string"
+}
+
+fn inner_val() -> int {
+    print("inner before")
+    libc.puts("inner C")
+    libc.fflush(None)
+    return -12
+}
+
+fn main() {
+    print("before")
+    libc.puts("from C")
+    libc.fflush(None)
+
+    libc.puts(describe())
+    libc.fflush(None)
+
+    let v = libc.abs(inner_val())
+    print("outer", v)
+    print("done")
+}

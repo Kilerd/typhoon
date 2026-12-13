@@ -144,6 +144,16 @@ impl Parser<'_> {
                 self.reject_nested_decl("impl blocks", "an `impl` block", "`impl` block")
             }
             TokenKind::Trait => self.reject_nested_decl("traits", "a `trait`", "trait"),
+            TokenKind::Extern => {
+                let span = self.span();
+                self.report(
+                    Diagnostic::error("an `extern` block must be at the top level of a module")
+                        .with_label(span, "an `extern` block inside a function")
+                        .with_help("move the `extern` block to the top level of the file"),
+                );
+                self.recover_from_stray_header();
+                None
+            }
             TokenKind::At => self.reject_nested_attribute(),
             TokenKind::Ident(name)
                 if name == "class" && matches!(self.kind_at(1), TokenKind::Ident(_)) =>

@@ -15,15 +15,9 @@ use typhoon_sema::hir;
 
 use crate::{Artifact, BuildOptions, DriverError, Target};
 
-/// Loads and type-checks the program whose entry file is `entry`.
-///
-/// # Errors
-///
-/// [`DriverError::Io`] when the entry file cannot be read, and
-/// [`DriverError::Compile`] with the rendered diagnostics of every module
-/// otherwise. A syntax error or an import that names nothing is reported
-/// without type-checking, which would only add noise, as for one file.
-pub fn check_path(entry: &Path) -> Result<hir::Program, DriverError> {
+/// Loads and type-checks the program whose entry file is `entry`, keeping the
+/// [`SourceMap`] so link-time and wasm-rejection diagnostics carry source labels.
+fn check_path_with_sources(entry: &Path) -> Result<(hir::Program, SourceMap), DriverError> {
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
     let modules = typhoon_loader::load(&FsProvider, entry, &mut sources, &mut diags)?;
@@ -33,9 +27,21 @@ pub fn check_path(entry: &Path) -> Result<hir::Program, DriverError> {
         typhoon_sema::check_program(&modules, &mut diags)
     };
     match program {
-        Some(program) if !diags.has_errors() => Ok(program),
+        Some(program) if !diags.has_errors() => Ok((program, sources)),
         _ => Err(DriverError::Compile(render_all(&diags, &sources))),
     }
+}
+
+/// Loads and type-checks the program whose entry file is `entry`.
+///
+/// # Errors
+///
+/// [`DriverError::Io`] when the entry file cannot be read, and
+/// [`DriverError::Compile`] with the rendered diagnostics of every module
+/// otherwise. A syntax error or an import that names nothing is reported
+/// without type-checking, which would only add noise, as for one file.
+pub fn check_path(entry: &Path) -> Result<hir::Program, DriverError> {
+    check_path_with_sources(entry).map(|(program, _)| program)
 }
 
 /// Compiles the program whose entry file is `entry` to LLVM IR.
@@ -54,7 +60,15 @@ pub fn compile_path_to_ir(entry: &Path) -> Result<String, DriverError> {
 /// As [`check_path`], and [`DriverError::Compile`] with an internal error
 /// when the module fails validation.
 pub fn compile_path_to_wasm(entry: &Path) -> Result<Vec<u8>, DriverError> {
-    let program = check_path(entry)?;
+    let (program, sources) = check_path_with_sources(entry)?;
+    let display_entry = entry
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| entry.to_string_lossy().into_owned());
+    let help = typhoon_codegen_wasm::native_only_cli_help(&display_entry);
+    if let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(&program, &help) {
+        return Err(DriverError::Compile(vec![render(&diag, &sources, false)]));
+    }
     typhoon_codegen_wasm::emit_program(&program).map_err(|err| DriverError::Compile(vec![err]))
 }
 
@@ -75,8 +89,10 @@ pub fn compile_path(entry: &Path, opts: &BuildOptions) -> Result<Artifact, Drive
         }
         Target::Native => {
             let start = Instant::now();
-            let ir = compile_path_to_ir(entry)?;
-            crate::build_native(&name, ir, start.elapsed(), opts)
+            let (program, sources) = check_path_with_sources(entry)?;
+            let links = crate::link::resolve_active_links(&program, &sources)?;
+            let ir = typhoon_codegen::emit_program(&program);
+            crate::build_native(&name, ir, &links, start.elapsed(), opts)
         }
     }
 }

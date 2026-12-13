@@ -44,8 +44,40 @@ mod rt;
 
 pub use emit::START_EXPORT;
 
-use typhoon_diag::{Diagnostics, SourceMap, render};
+use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, render};
 use typhoon_sema::hir;
+
+/// The CLI help line for a native-only program rejected on the wasm target
+/// (RFC-0007 §4.10 #2).
+pub fn native_only_cli_help(entry: &str) -> String {
+    format!(
+        "C functions cannot run on WebAssembly; build a native binary with `typhoon build {entry}`"
+    )
+}
+
+/// Builds the compile-time diagnostic when `program` has any native-only use
+/// (RFC-0007 §4.10 #2, #4), or `None` when the program is portable.
+pub fn native_only_diagnostic(program: &hir::Program, help: &str) -> Option<Diagnostic> {
+    let first = program.native_only_uses.first()?;
+    let rest = program.native_only_uses.len() - 1;
+    let mut diag = Diagnostic::error(format!(
+        "`{}` is only available on the native target",
+        first.display
+    ))
+    .with_label(first.span, "calls a C function");
+    if let Some(import_span) = first.entry_import {
+        diag = diag.with_secondary(import_span, "reached through this import");
+    }
+    if rest > 0 {
+        let places = if rest == 1 {
+            "1 more place".to_string()
+        } else {
+            format!("{rest} more places")
+        };
+        diag = diag.with_note(format!("the program calls C functions at {places}"));
+    }
+    Some(diag.with_help(help))
+}
 
 /// Lowers a checked program to a binary wasm module, one module whatever
 /// number of source modules the program has (RFC-0005 §4.6 #4), and
@@ -53,9 +85,16 @@ use typhoon_sema::hir;
 ///
 /// # Errors
 ///
-/// A single `internal error` string if the emitted module fails validation,
-/// which is always a bug in this crate.
+/// An error message if the program has native-only uses (RFC-0007 §4.10 #2)
+/// or if the emitted module fails validation.
 pub fn emit_program(program: &hir::Program) -> Result<Vec<u8>, String> {
+    if let Some(first) = program.native_only_uses.first() {
+        return Err(format!(
+            "error: `{}` is only available on the native target\nhelp: {}",
+            first.display,
+            native_only_cli_help("main.ty")
+        ));
+    }
     let wasm = emit::emit_module(program);
     match validate(&wasm) {
         Ok(()) => Ok(wasm),
@@ -90,7 +129,14 @@ pub fn compile_to_wasm(file_name: &str, source: &str) -> Result<Vec<u8>, Vec<Str
     };
 
     match program {
-        Some(program) if !diags.has_errors() => emit_program(&program).map_err(|e| vec![e]),
+        Some(program) if !diags.has_errors() => {
+            let help = native_only_cli_help(file_name);
+            if let Some(diag) = native_only_diagnostic(&program, &help) {
+                diags.push(diag);
+                return Err(render_all(&diags, &sources));
+            }
+            emit_program(&program).map_err(|e| vec![e])
+        }
         _ => Err(render_all(&diags, &sources)),
     }
 }

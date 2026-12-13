@@ -1,0 +1,28 @@
+# Extern block name resolution, calls, values, shadowing, and consts (RFC-0007 4.2).
+# milestone: M3
+# error: extern block `libc` has no function `strln`
+# error: C functions take positional arguments only
+# error: extern block `libc` is not a value
+# error: C function `libc.abs` must be called
+# error: the name `libc` already refers to the extern block `libc`
+# error: a C function cannot be called in a constant initializer
+# error: C function `libc.abs` cannot take type arguments
+
+extern libc {
+    fn abs(n: c_int) -> c_int
+}
+
+const BAD: int = libc.abs(1)
+
+fn other() {
+    let libc = 1
+    print(libc)
+}
+
+fn main() {
+    print(libc.strln("a"))
+    print(libc.abs(n=1))
+    let b = libc
+    let f = libc.abs
+    print(libc.abs<int>(1))
+}

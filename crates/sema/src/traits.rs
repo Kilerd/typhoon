@@ -989,7 +989,7 @@ impl Checker<'_> {
             }
             Type::Opaque(crate::types::OpaqueKind::IoError) => builtin == Repr,
             Type::Error => true,
-            Type::Unit | Type::Struct(_) => false,
+            Type::Unit | Type::Struct(_) | Type::CPtr => false,
         }
     }
 

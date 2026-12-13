@@ -1,0 +1,27 @@
+# Boundary type restrictions and signature-only types (RFC-0007 4.3 #1–#2).
+# milestone: M3
+# error: type `str` cannot be passed to or returned from C
+# error: write `c_str`: the string is copied and NUL-terminated for the call
+# error: type `list<int>` cannot be passed to or returned from C
+# error: the layout of Typhoon values is not part of the C ABI
+# error: type `Point` cannot be passed to or returned from C
+# error: type `c_int | None` cannot be passed to or returned from C
+# error: `c_int` can only be used in an `extern` function signature
+# error: `c_str` can only be used in an `extern` function signature
+
+struct Point {
+    x: int
+}
+
+extern bad {
+    fn f1(s: str) -> int
+    fn f2(xs: list<int>) -> int
+    fn f3(p: Point) -> int
+    fn f4(x: c_int | None) -> int
+}
+
+fn main() {
+    let n: c_int = 3
+    let s: c_str = "hi"
+    print(n, s)
+}

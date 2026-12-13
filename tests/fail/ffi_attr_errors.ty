@@ -1,0 +1,23 @@
+# Attribute placement and unknown attribute diagnostics (RFC-0007 4.1 #3).
+# milestone: M3
+# error: `@link(...)` can only be applied to an `extern` block
+# error: `@derive(...)` can only be applied to a `struct`
+# error: unknown attribute `@foo`
+# error: attributes are `@derive(...)` above a `struct` and `@link("...")` above an `extern` block
+
+@link("a.c")
+struct P {
+    x: int
+}
+
+@derive(Eq)
+extern libc {
+    fn abs(n: c_int) -> c_int
+}
+
+@foo
+struct Q {
+    y: int
+}
+
+fn main() {}

@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::types::{StructId, TypeId};
 
+pub use crate::ffi::{ExternAbi, ExternRet, ExternType, LinkInput, LinkKind, NativeOnlyUse};
 pub use crate::stdlib::StdFn;
 pub use typhoon_ast::Variant;
 
@@ -57,6 +58,13 @@ pub struct Program {
     /// The `__eq__` / `__repr__` of the classes whose instances are compared
     /// or printed *inside* a container, an optional or a tuple (DESIGN §3.11).
     pub protocols: Protocols,
+    /// `@link(...)` attributes collected from every `extern` block in module
+    /// order then source order (RFC-0007 §4.4 #3). Active only when
+    /// [`Program::native_only_uses`] is non-empty (§4.4 #6).
+    pub links: Vec<LinkInput>,
+    /// Native-only uses collected during name resolution, in module order then
+    /// source order (RFC-0007 §4.10 #1). Empty for portable programs.
+    pub native_only_uses: Vec<NativeOnlyUse>,
 }
 
 impl Program {
@@ -910,6 +918,20 @@ pub enum ExprKind {
         /// Which standard function is called.
         func: StdFn,
         /// Positional arguments, in signature order (receiver first for a method).
+        args: Vec<Expr>,
+    },
+    /// A call to a C function declared in an `extern` block (RFC-0007 §4.2, §4.12).
+    ExternCall {
+        /// The C symbol name, used verbatim in LLVM IR.
+        symbol: String,
+        /// The display name qualified by its block (e.g. `"libc.strlen"`),
+        /// used in boundary panic messages.
+        display: String,
+        /// Boundary types of the parameters, parallel to `args`.
+        params: Vec<ExternType>,
+        /// Boundary return type.
+        ret: ExternRet,
+        /// Positional arguments in source order.
         args: Vec<Expr>,
     },
 }

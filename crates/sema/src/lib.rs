@@ -59,6 +59,7 @@ mod consts;
 mod dump;
 mod dunder;
 mod exprs;
+mod ffi;
 mod generics;
 pub mod hir;
 mod modules;
@@ -197,6 +198,8 @@ fn check_modules(
     checker.types.set_display_module("");
     let types = checker.types.clone();
     let protocols = checker.protocols();
+    let links = std::mem::take(&mut checker.ffi.links);
+    let native_only_uses = std::mem::take(&mut checker.ffi.native_only_uses);
     let errors_after = diags.iter().filter(|d| d.is_error()).count();
     if errors_after > errors_before {
         return None;
@@ -206,6 +209,8 @@ fn check_modules(
         functions,
         main: main?,
         protocols,
+        links,
+        native_only_uses,
     })
 }
 
@@ -226,6 +231,11 @@ impl<'a> Checker<'a> {
     ) -> Vec<&'m ast::FnDecl> {
         for def in structs {
             self.collect_struct_name(def);
+        }
+        for item in &module.items {
+            if let ast::Item::Extern(decl) = item {
+                self.collect_extern(decl);
+            }
         }
         for item in &module.items {
             if let ast::Item::Const(decl) = item {
@@ -258,7 +268,10 @@ impl<'a> Checker<'a> {
                         self.collect_methods(def, &mut decls);
                     }
                 }
-                ast::Item::Impl(_) | ast::Item::Const(_) | ast::Item::Trait(_) => {}
+                ast::Item::Impl(_)
+                | ast::Item::Const(_)
+                | ast::Item::Trait(_)
+                | ast::Item::Extern(_) => {}
             }
         }
         decls
@@ -519,6 +532,7 @@ impl<'a> Checker<'a> {
             .map(|id| self.sigs[id.index()].name_span)
             .or_else(|| self.consts.get(name).map(|c| c.span))
             .or_else(|| self.classes.get(name).map(|c| c.name_span))
+            .or_else(|| self.ffi.block_span(name))
             .or_else(|| self.generics.name_span(name))
             .or_else(|| self.trait_name_span(name))
             // A builtin trait is named bare in every module.

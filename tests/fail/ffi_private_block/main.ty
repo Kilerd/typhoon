@@ -1,0 +1,9 @@
+# Private extern blocks cannot be imported or called from another module (RFC-0007 4.2 #2).
+# milestone: M3
+# error: extern block `secret` is private to module `helper`
+
+import helper
+
+fn main() {
+    print(helper.secret.abs(-1))
+}

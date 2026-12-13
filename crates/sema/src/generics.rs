@@ -926,6 +926,11 @@ impl Checker<'_> {
         expected: Option<TypeId>,
         span: Span,
     ) -> hir::Expr {
+        if let Some(ta) = type_args
+            && let Some(err) = self.try_reject_extern_type_args(callee, ta, args, span)
+        {
+            return err;
+        }
         let name = match &callee.kind {
             ast::ExprKind::Name(name) => name,
             ast::ExprKind::Attribute { base, attr } => {
@@ -1873,6 +1878,9 @@ pub(crate) fn is_builtin_type(name: &str) -> bool {
             | "u64"
             | "f32"
             | "f64"
+            | "c_int"
+            | "c_str"
+            | "c_ptr"
     )
 }
 

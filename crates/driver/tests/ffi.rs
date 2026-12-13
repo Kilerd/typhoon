@@ -1,0 +1,329 @@
+//! End-to-end driver integration tests for RFC-0007 C FFI (§4.4, §4.5, §4.10, §4.11).
+
+mod common;
+
+use std::fs;
+use std::process::Command;
+
+use common::Scratch;
+use typhoon_driver::{
+    BuildOptions, DriverError, Target, compile_path, compile_path_to_wasm, deps, run_binary,
+    toolchain,
+};
+
+const FIXTURE_C: &str = r#"
+#include <stdint.h>
+
+int64_t add_pair(int64_t a, int64_t b) {
+    return a + b;
+}
+
+const char *non_utf8_greeting(void) {
+    static const unsigned char raw[] = { 'o', 'k', '-', 0xFF, '!', 0 };
+    return (const char *)raw;
+}
+"#;
+
+/// Compiles `FIXTURE_C` into a `.o` object file and `.a` static archive using
+/// `clang -c` and `ar rcs`, then links and runs Typhoon programs against each
+/// (RFC-0007 §4.11 #4).
+#[test]
+fn links_object_file_and_static_archive() {
+    common::ensure_runtime_lib();
+    let scratch = Scratch::new("ffi-archive");
+    let c_path = scratch.join("fixture.c");
+    let obj_path = scratch.join("fixture.o");
+    let ar_path = scratch.join("libfixture.a");
+    fs::write(&c_path, FIXTURE_C).expect("write fixture.c");
+
+    let clang = toolchain::clang();
+    let cc = Command::new(&clang)
+        .args(["-O2", "-c"])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&obj_path)
+        .output()
+        .expect("spawn clang -c");
+    assert!(
+        cc.status.success(),
+        "clang -c failed: {}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+
+    let ar = Command::new("ar")
+        .args(["rcs"])
+        .arg(&ar_path)
+        .arg(&obj_path)
+        .output()
+        .expect("spawn ar rcs");
+    assert!(
+        ar.status.success(),
+        "ar rcs failed: {}",
+        String::from_utf8_lossy(&ar.stderr)
+    );
+
+    for (label, link_target) in [("object", "fixture.o"), ("archive", "libfixture.a")] {
+        let ty_path = scratch.join(&format!("main_{label}.ty"));
+        let source = format!(
+            "@link(\"{link_target}\")\n\
+             extern fx {{\n\
+                 fn add_pair(a: int, b: int) -> int\n\
+                 fn non_utf8_greeting() -> c_str\n\
+             }}\n\
+             fn main() {{\n\
+                 print(fx.add_pair(19, 23))\n\
+                 print(fx.non_utf8_greeting())\n\
+             }}\n"
+        );
+        fs::write(&ty_path, source).expect("write main.ty");
+        let opts = BuildOptions {
+            output: Some(scratch.join(&format!("bin_{label}"))),
+            ..BuildOptions::default()
+        };
+        let artifact = compile_path(&ty_path, &opts)
+            .unwrap_or_else(|err| panic!("{label} build failed:\n{err}"));
+        let out = run_binary(artifact.binary(), &[], b"", None).expect("run binary");
+        assert_eq!(out.status, 0);
+        assert_eq!(out.stdout, b"42\nok-\xef\xbf\xbd!\n");
+    }
+}
+
+/// Link-time errors: missing file, disallowed system library, C compile error,
+/// linker script disguised as `.a`, and invalid `.o` (§4.4 #4–#5, §4.5 #3, §4.11 #6).
+#[test]
+fn link_time_errors_report_clear_diagnostics() {
+    common::ensure_runtime_lib();
+    let scratch = Scratch::new("ffi-link-errors");
+
+    // 1. Missing file
+    let missing = scratch.join("missing.ty");
+    fs::write(
+        &missing,
+        "@link(\"does_not_exist.c\")\nextern m { fn f() }\nfn main() { m.f() }\n",
+    )
+    .unwrap();
+    let err = compile_path(&missing, &BuildOptions::default()).unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("cannot find `does_not_exist.c`"),
+        "got:\n{rendered}"
+    );
+
+    // 2. Disallowed system library
+    let syslib = scratch.join("syslib.ty");
+    fs::write(
+        &syslib,
+        "@link(\"ssl\")\nextern s { fn f() }\nfn main() { s.f() }\n",
+    )
+    .unwrap();
+    let err = compile_path(&syslib, &BuildOptions::default()).unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("linking `ssl` would add a dynamic dependency"),
+        "got:\n{rendered}"
+    );
+
+    // 3. C compile error
+    let bad_c = scratch.join("broken.c");
+    fs::write(&bad_c, "int broken(void) { return UNDEFINED_SYMBOL; }\n").unwrap();
+    let bad_c_ty = scratch.join("bad_c.ty");
+    fs::write(
+        &bad_c_ty,
+        "@link(\"broken.c\")\nextern b { fn broken() -> c_int }\nfn main() { print(b.broken()) }\n",
+    )
+    .unwrap();
+    let err = compile_path(&bad_c_ty, &BuildOptions::default()).unwrap_err();
+    assert!(
+        matches!(err, DriverError::Link(_)),
+        "expected DriverError::Link, got: {err:?}"
+    );
+
+    // 4. Linker script disguised as `.a`
+    let fake_a = scratch.join("libfake.a");
+    fs::write(&fake_a, "GROUP ( /usr/lib/libssl.so )\n").unwrap();
+    let fake_a_ty = scratch.join("fake_a.ty");
+    fs::write(
+        &fake_a_ty,
+        "@link(\"libfake.a\")\nextern a { fn f() }\nfn main() { a.f() }\n",
+    )
+    .unwrap();
+    let err = compile_path(&fake_a_ty, &BuildOptions::default()).unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("`libfake.a` is not a static archive"),
+        "got:\n{rendered}"
+    );
+    assert!(rendered.contains("linker scripts"), "got:\n{rendered}");
+
+    // 5. Text file disguised as `.o`
+    let fake_o = scratch.join("fake.o");
+    fs::write(&fake_o, "INPUT(libssl.so)\n").unwrap();
+    let fake_o_ty = scratch.join("fake_o.ty");
+    fs::write(
+        &fake_o_ty,
+        "@link(\"fake.o\")\nextern o { fn f() }\nfn main() { o.f() }\n",
+    )
+    .unwrap();
+    let err = compile_path(&fake_o_ty, &BuildOptions::default()).unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("`fake.o` is not a relocatable object file"),
+        "got:\n{rendered}"
+    );
+}
+
+/// Links a throwaway executable against a throwaway shared library and verifies
+/// that the dynamic-dependency check (§4.5 #2) rejects it and deletes the output.
+#[test]
+fn dynamic_dependency_check_rejects_extra_shared_library_and_deletes_output() {
+    let scratch = Scratch::new("ffi-dyn-check");
+    let clang = toolchain::clang();
+
+    let lib_c = scratch.join("throwaway.c");
+    fs::write(&lib_c, "int throwaway_val(void) { return 7; }\n").unwrap();
+    let main_c = scratch.join("main.c");
+    fs::write(
+        &main_c,
+        "int throwaway_val(void);\nint main(void) { return throwaway_val() - 7; }\n",
+    )
+    .unwrap();
+
+    let (lib_name, shared_flag) = if cfg!(target_os = "macos") {
+        ("libthrowaway.dylib", "-dynamiclib")
+    } else {
+        ("libthrowaway.so", "-shared")
+    };
+    let lib_path = scratch.join(lib_name);
+    let exe_path = scratch.join("throwaway_exe");
+
+    let mut build_lib = Command::new(&clang);
+    build_lib.args([shared_flag, "-fPIC"]).arg(&lib_c);
+    if cfg!(target_os = "macos") {
+        build_lib.args(["-install_name", "@rpath/libthrowaway.dylib"]);
+    }
+    let res = build_lib
+        .arg("-o")
+        .arg(&lib_path)
+        .output()
+        .expect("clang shared");
+    assert!(
+        res.status.success(),
+        "building shared lib failed: {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    let res = Command::new(&clang)
+        .arg(&main_c)
+        .arg(&lib_path)
+        .arg("-o")
+        .arg(&exe_path)
+        .output()
+        .expect("clang exe");
+    assert!(
+        res.status.success(),
+        "building throwaway exe failed: {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert!(exe_path.is_file());
+
+    let err = deps::check_binary_deps(&exe_path, &["vendor/libthrowaway.a".to_string()])
+        .expect_err("extra shared library must be rejected");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("libthrowaway"),
+        "expected shared lib name in error:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("which a Typhoon binary may not depend on"),
+        "got:\n{rendered}"
+    );
+    assert!(
+        !exe_path.exists(),
+        "non-conforming output binary must be deleted"
+    );
+}
+
+/// Multi-module wasm rejection points at the first use, adds a secondary label
+/// on the entry module's `import`, counts remaining uses, and writes no files
+/// (RFC-0007 §4.10 #2).
+#[test]
+fn wasm_rejection_reports_import_label_count_and_writes_no_files() {
+    let scratch = Scratch::new("ffi-wasm-reject");
+    fs::write(
+        scratch.join("native_mod.ty"),
+        "extern libc {\n\
+             fn abs(n: c_int) -> c_int\n\
+         }\n\
+         pub fn run() -> int {\n\
+             return libc.abs(-1) + libc.abs(-2)\n\
+         }\n",
+    )
+    .unwrap();
+    let main_ty = scratch.join("main.ty");
+    fs::write(
+        &main_ty,
+        "import native_mod\n\nfn main() {\n    print(native_mod.run())\n}\n",
+    )
+    .unwrap();
+
+    let out_dir = scratch.join("wasm_out");
+    let opts = BuildOptions {
+        target: Target::Wasm,
+        output: Some(out_dir.clone()),
+        ..BuildOptions::default()
+    };
+    let err = compile_path(&main_ty, &opts).unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("`libc.abs` is only available on the native target"),
+        "got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("the program calls C functions at 1 more place"),
+        "got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("reached through this import"),
+        "got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("build a native binary with `typhoon build main.ty`"),
+        "got:\n{rendered}"
+    );
+    assert!(
+        !out_dir.exists(),
+        "failed wasm build must write no output directory"
+    );
+}
+
+/// A C call inside a generic function instantiated twice is counted as one
+/// native-only use, not two (RFC-0007 §4.10 #1, §4.11 #6).
+#[test]
+fn wasm_rejection_counts_generic_use_once() {
+    let scratch = Scratch::new("ffi-wasm-generic-once");
+    let main_ty = scratch.join("main.ty");
+    fs::write(
+        &main_ty,
+        "extern libc {\n\
+             fn abs(n: c_int) -> c_int\n\
+         }\n\
+         fn wrap<T>(x: T) -> int {\n\
+             return libc.abs(-3)\n\
+         }\n\
+         fn main() {\n\
+             print(wrap(1), wrap(\"a\"))\n\
+         }\n",
+    )
+    .unwrap();
+
+    let err = compile_path_to_wasm(&main_ty).unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("`libc.abs` is only available on the native target"),
+        "got:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("more place"),
+        "single call site in generic function must count once:\n{rendered}"
+    );
+}

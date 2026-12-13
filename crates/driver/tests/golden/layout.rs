@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use typhoon_diag::{Diagnostics, SourceMap};
 use typhoon_loader::FsProvider;
 
-use super::directives::wasm_skip_problem;
+use super::directives::wasm_directive_problem;
 use super::{Case, Directives, Kind, parse_directives};
 
 /// Adds a problem for every such layout among the cases in `dir`.
@@ -123,7 +123,7 @@ pub(crate) fn check_directives(case: &Case, problems: &mut Vec<String>) {
             "{name}: `# stderr:` and `# stderr-exact:` cannot be combined"
         ));
     }
-    if let Some(problem) = wasm_skip_problem(&directives.wasm_skips) {
+    if let Some(problem) = wasm_directive_problem(&directives.wasm) {
         problems.push(format!("{name}: {problem}"));
     }
     match directives.stdin_files.as_slice() {

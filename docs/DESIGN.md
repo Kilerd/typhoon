@@ -16,7 +16,7 @@
 
 - **Python 式易写语法 + 统一 `{}` 大括号块**：全语言统一使用 `{ ... }` 划分块结构（无显著缩进、无块头 `:`、无分号），同时保留无括号控制流头、`for x in ...`、推导式、f-string、局部类型推断等 Python 式可读性。
 - **静态强类型**：所有类型在编译期确定。函数签名必须显式标注，函数体内的局部变量由编译器推断。没有 `Any`，没有由运行时类型驱动的动态分发。
-- **AOT 编译为原生单二进制**：`typhoon build main.ty` 产出一个静态链接（含 runtime 与 GC）的可执行文件。部署时不需要解释器、不需要虚拟机、不需要 `site-packages`。
+- **AOT 编译为原生单二进制**：`typhoon build main.ty` 产出原生可执行文件：runtime、GC 以及程序通过 `@link` 链接的 C 代码一律静态链接进产物，二进制唯一的动态依赖是 runtime 本身已链接的系统库，驱动在每次原生构建结束时校验动态依赖白名单（RFC-0007 §4.5）。部署时不需要解释器、不需要虚拟机、不需要 `site-packages`。
 - **性能对标 Go**：单线程基准与 Go 打平，详见第 2 节。
 
 ### 1.3 路线选择：Python 式易写，而不是 Python 兼容
@@ -45,7 +45,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 - **不支持元类（metaclass）与 `__getattr__` / `__setattr__` 拦截。**
 - **不支持运行时给对象增删属性**：对象布局编译期固定，字段访问编译为常量偏移。
 - **不做运行时反射**：不提供 Go `reflect` 式的运行时类型描述符与动态字段访问（这需要类似 `Any` 的装箱，违背 1.2 节的静态分发承诺，也增加单二进制体积）。编译期反射（在编译期遍历 struct 字段与 enum 变体、经单态化展开）另由将来的 RFC 规定。
-- **不做 CPython C 扩展（CPython ABI）互操作**：numpy / pandas 不能直接用。普通 C FFI 是另一回事，M4 提供。
+- **不做 CPython C 扩展（CPython ABI）互操作**：numpy / pandas 不能直接用。普通 C FFI 是另一回事，见 [RFC-0007](rfcs/0007-c-ffi.md)（仅原生后端支持，wasm 与 playground 在编译期拒绝调用 C 的程序）。
 - **`int` 不是大整数**：`int` 就是 64 位有符号整数，溢出回绕。需要任意精度时用库类型（未来）。
 
 ---
@@ -165,8 +165,8 @@ fn main() {
 ### 3.3 程序结构与入口
 
 - 每个程序必须有 `fn main()`，它是入口；不带参数（命令行参数经 `std.env.args()` 获取，RFC-0006）；不写返回类型（返回 unit），或写成 `fn main() -> Result<None, E>`（RFC-0004，`E` 须实现 `Repr`），其他返回类型报 `` `main` must return nothing or `Result<None, E>` ``。后一种写法让 `?` 一直传播到顶层：返回 `Ok(None)` 时退出码为 0，与不写返回类型时相同；返回 `Err(e)` 时先刷新 stdout，再向 stderr 写 `error: <repr(e)>` 并以退出码 1 退出，与 panic（`panic: <msg>`、退出码 101）区分开，两个后端一致。返回 unit 的 `main` 里不能用 `?`。
-- **顶层只允许声明**：`fn`、`struct`（可带一行 `@derive(...)`）、`impl`、`trait`、`import`、`const`。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用），也不允许顶层 `let` / `let mut`：没有可变的模块级全局状态。
-- **`import` 在最前，条目默认私有**（RFC-0005）：一个程序由入口文件与它（传递地）导入的模块组成，`import` 必须写在其他声明之前。顶层的 `fn`、`struct`、`trait`、`const` 与固有 `impl` 里的函数默认只在本模块可见，加 `pub` 才能被其他模块使用；`pub struct` 连同它的全部字段与关键字构造器一起公开，`impl` 块与 trait 方法没有自己的可见性。模块的规则见 3.10。
+- **顶层只允许声明**：`fn`、`struct`（可带一行 `@derive(...)`）、`impl`、`trait`、`import`、`const`，以及 `extern` 块（可带一行或多行 `@link("...")`，RFC-0007）。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用），也不允许顶层 `let` / `let mut`：没有可变的模块级全局状态。
+- **`import` 在最前，条目默认私有**（RFC-0005）：一个程序由入口文件与它（传递地）导入的模块组成，`import` 必须写在其他声明之前。顶层的 `fn`、`struct`、`trait`、`const`、`extern` 块与固有 `impl` 里的函数默认只在本模块可见，加 `pub` 才能被其他模块使用；`pub struct` 连同它的全部字段与关键字构造器一起公开，`impl` 块与 trait 方法没有自己的可见性。模块的规则见 3.10。
 - **入口是入口模块的 `main`**：只在入口文件里找 `fn main()`，缺失时的诊断指向入口文件，导入的 `main` 不算。其他模块里的 `main` 是普通函数，可见性照常，也不受上面的签名规则约束，所以任何一个模块都可以直接当作入口文件编译运行，运行的是它自己的 `main`。
 
 ```typhoon
@@ -415,6 +415,7 @@ fn main() {
 | 比较链 | `a < b < c` | M3 |
 | 错误处理 | `Result<T, E>`、`Ok(x)` / `Err(e)`、后缀 `?`、`is Ok` / `is Err`（RFC-0004，取代 `try` / `except E as e` / `finally` / `raise`，这四个词仍是保留字） | M4（已提前实现） |
 | 模块 | `import a.b`（绑定 `b`）、`import a.b as x`、`import a.b.Item`（导入一个 `pub` 条目）；`from foo import bar` 写作 `import foo.bar`（RFC-0005） | M4（已提前实现） |
+| C FFI | `@link("...")` 与 `extern Name { fn ... }` 具名外部块，调用写作 `Name.f(...)`（RFC-0007，仅原生后端） | M4（已实现） |
 | 模式匹配 | `match` / `case` | 开放 |
 
 ```typhoon
@@ -606,7 +607,10 @@ fn main() {
 | `tuple<A, B, ...>` | 定长异构元组 | **值类型**，按字段展开 |
 | `Result<T, E>` | `{ i8, T, E }` | **值类型**（RFC-0004）：标签 0 为 `Ok`、1 为 `Err`，两个载荷不重叠，`None` 载荷不占位，非活跃一侧填零；wasm 上展开为标签加两侧载荷 |
 | `std.io.IoError` | 不透明引用 | 指向运行时记录 `{ kind, message }` 的 GC 指针（RFC-0006）；无字段、无构造器、只实现 `Repr` 并提供 `message() -> str`；`IoError \| None` 走空指针 niche |
+| `c_ptr` | 不透明非空指针 | C `void *`（原生 8 字节 `ptr`、wasm 4 字节 `i32`，RFC-0007）；仅由 `extern` 函数产出与消费，无运算符与 trait，`c_ptr \| None` 走空指针 niche，GC 不扫描 |
 | `None` | unit | 唯一值 `None`，零大小 |
+
+此外，`c_int` 与 `c_str` 是仅供 `extern` 签名使用的边界类型名（RFC-0007 §4.3）：调用方仍传递与接收普通的 `int` 与 `str`，不能将它们用作局部变量、字段或普通函数的类型。
 
 ### 4.2 值语义与引用语义
 
@@ -623,7 +627,7 @@ fn main() {
 ### 4.3 数值语义
 
 - **整数溢出回绕**（Go 语义），不 panic。理由：内层循环里不插入溢出检查分支，是第 2 节性能目标的前提之一。*开放*：debug 模式下是否改为 trap（见第 9 节）。
-- **无隐式数值转换**，包括 `int` → `float`。必须写 `float(x)` / `int(x)` / `i32(x)`。`int(f)` 向零截断。
+- **无隐式数值转换**，包括 `int` → `float`。必须写 `float(x)` / `int(x)` / `i32(x)`。`int(f)` 向零截断。在 C FFI 边界上，`c_int` 实参同样不静默截断：调用前做 32 位有符号整数范围检查，越界则 panic（RFC-0007 §4.3 #5），使本条规则在边界处同样成立。
 - 混合宽度运算非法：`a: i32 + b: i64` 报错，需要显式转换。
 - `/` 在两个整数上返回 `float`；`//` 与 `%` 采用 Python 的向下取整（floor）语义，商向负无穷取整、余数符号跟随除数。
 - **除零 panic**（整数除零、`%` 零）；浮点除零遵循 IEEE 754，得到 `inf` / `nan`，不 panic。
@@ -644,7 +648,7 @@ fn main() {
 
 ### 4.5 泛型的实现：单态化
 
-每个 `(泛型函数, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。入口模块的条目保持这些裸名字；非入口模块 `a.b` 的条目在符号里凡是出现条目名的地方都写作 `a$b$Name`（RFC-0005）：`ty_user_geo$area`、`ty_method_geo$shapes$Circle.area`、类型实参里的 `ty_user_first.Lgeo$Point.G`。`$` 可以出现在不加引号的 LLVM 标识符里，却不会出现在 Typhoon 标识符里，所以限定的符号之间、与裸符号之间都不会冲突，单文件程序的输出也不变。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
+每个 `(泛型函数, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。入口模块的条目保持这些裸名字；非入口模块 `a.b` 的条目在符号里凡是出现条目名的地方都写作 `a$b$Name`（RFC-0005）：`ty_user_geo$area`、`ty_method_geo$shapes$Circle.area`、类型实参里的 `ty_user_first.Lgeo$Point.G`。`$` 可以出现在不加引号的 LLVM 标识符里，却不会出现在 Typhoon 标识符里，所以限定的符号之间、与裸符号之间都不会冲突，单文件程序的输出也不变。`extern` 块里的函数不改名，原样使用其 C 符号名；`main` 与 `GC_*` 在所有模块禁止声明，`ty_*` 仅保留给 `std` 模块（RFC-0007 §4.6 #3–#4）。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
 
 ### 4.6 内建函数与输出格式
 
@@ -686,8 +690,9 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 
 ### 5.1 MVP：Boehm GC
 
-- 使用 **Boehm-Demers-Weiser GC（bdwgc）**，**静态链接**进产物，保持「单二进制」承诺。
+- 使用 **Boehm-Demers-Weiser GC（bdwgc）**，与 runtime 及程序经 `@link` 链接的 C 代码一起**静态链接**进产物，并由驱动在每次原生构建后校验动态依赖白名单（RFC-0007 §4.5 #2），保持「单二进制」承诺。
 - 所有堆对象经由 runtime 的 `ty_alloc(size, kind)` 分配；编译器不直接调用 `malloc`，也不生成裸指针算术之外的内存操作。
+- **传给 C 的 GC 内存规则（RFC-0007 §4.7 #3）**：`c_str` 实参由运行时拷贝到带 NUL 结尾的临时缓冲区，调用方保证它在本次调用及其 `c_str` 返回值拷贝完成之前保持可达；C 函数不得在返回后保留该指针，也不得对其调用 `free` 或修改其内容，更不得返回指向该缓冲区的 `c_ptr`。`c_ptr` 指向的 C 侧内存由用户按 C API 契约手动管理，GC 不会释放它。
 - 选 Boehm 的唯一理由是**它让我们跳过整个 GC 工程**，先把语言前端和 codegen 做对。它是保守式、stop-the-world 的标记清扫，性能不理想，但正确性成本极低。
 
 ### 5.2 演进路线
@@ -700,7 +705,7 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 
 ### 5.3 明确不做
 
-**不引入 Rust 式的所有权 / 借用 / 生命周期语法。** typhoon 的目标用户是「写 Python 但要性能」的人，生命周期标注会直接摧毁学习曲线。内存安全靠 GC + 边界检查保证，而不是靠类型系统。
+**不引入 Rust 式的所有权 / 借用 / 生命周期语法。** typhoon 的目标用户是「写 Python 但要性能」的人，生命周期标注会直接摧毁学习曲线。在**不调用任何 C 函数**的代码中，内存安全靠 GC + 边界检查保证，而不是靠类型系统；一旦调用 `extern` 函数，边界的正确性与内存安全改由调用方遵守 C FFI 契约保证（RFC-0007 §4.7 #2）。
 
 ---
 
@@ -761,9 +766,9 @@ clang -O2 out.ll libtyphoon_runtime.a -lgc -o out
 2. **双模块共享内存**：用户程序是独立的第二个 wasm 模块，`import` runtime 实例的 `env.memory` 与用到的每个 `env.ty_*`。加载器先实例化 runtime（提供上述 8 个宿主函数），再用它的导出实例化用户模块，然后调用用户模块导出的 `_start`。加载器 JS 只有一份（`crates/driver/assets/loader.js`），`runTyphoon(options)` 接受 `stdout`、`stderr`、`args`、`stdin`（字节/字符串/流式读回调）和 `readFile`（缺省时 `host_open` 返回 `not supported on this host`），CLI 内嵌它（Node 下以 `fs.writeSync` / `fs.readSync(0)` / `fs.readFileSync` / `process.argv.slice(2)` 接入），playground 也用它。
 3. **`wasm-encoder` 直出**：不经过 LLVM、也不经过文本 WAT，`codegen-wasm` 把 typed HIR 直接下降成二进制模块——HIR 的结构化控制流与 wasm 的 `block` / `loop` / `if` / `br` 一一对应。指针是 i32，因此布局是 target-aware 的：指针 4 字节，`str` / `list` 的头部字段顺序与原生一致，只有指针宽度不同；`int` = i64、`float` = f64、`bool` 在局部变量里是 i32、在内存里是 i8。
 4. **字符串字面量用被动数据段**：用户字符串字面量放进 passive data segment，`_start` 里先 `ty_alloc_atomic` 分配、写入 `{byte_len, char_len}` 头部，再用 `memory.init` 拷贝字节，指针存进 wasm global。这样字面量与运行时分配共用同一个堆，不需要为静态数据预留地址空间。
-5. **差分测试**：`tests/run/*.ty` 与 `examples/*.ty` 的每个用例，以及多文件的目录用例（7.1），都在 wasmtime 下用相同的参数、stdin 与工作目录再跑一遍 wasm 后端，stdout 与 `# expect:` 逐字节比对，`# exit:` / `# stderr:` / `# stderr-exact:` 同样生效，测试名为 `wasm/run/<name>`（目录用例是 `wasm/run/<dir>`）。`# wasm: skip <reason>` 仅保留给触及内存或栈资源边界的用例，`<reason>` 必须以 `memory` 或 `stack` 开头（RFC-0006 §4.11、§4.12 #8）。此外每个产出的模块都用 `wasmparser` 校验，并对小程序做 `wasmprinter` 的 WAT 快照。
+5. **差分测试**：`tests/run/*.ty`、`examples/*.ty` 以及多文件目录用例（7.1）中，凡是两个后端都能编译的用例都在 wasmtime 下用相同的参数、stdin 与工作目录再跑一遍，stdout 与 `# expect:` 逐字节比对，`# exit:` / `# stderr:` / `# stderr-exact:` 同样生效，测试名为 `wasm/run/<name>`（目录用例是 `wasm/run/<dir>`）。包含原生专用使用（当前即调用 C 函数）的用例用 `# wasm: error <substring>` 断言 wasm 后端在编译期按规定拒绝（RFC-0007 §4.11 #1）。`# wasm: skip <reason>` 仅保留给触及内存或栈资源边界的用例，`<reason>` 必须以 `memory` 或 `stack` 开头（RFC-0006 §4.11、§4.12 #8）。此外每个产出的模块都用 `wasmparser` 校验，并对小程序做 `wasmprinter` 的 WAT 快照。
 
-wasm 输出的性能不是 v1 的目标——第 2 节的基准比值一律只针对原生后端——正确性对齐才是：两个后端都能编译的程序，在相同输入且未触及内存/栈资源限制时，stdout、stderr 与退出码必须逐字节一致（允许的差异仅有宿主缺少能力时返回的确定性 `Err` 与 flush 时机，RFC-0006 §4.11）。
+wasm 输出的性能不是 v1 的目标——第 2 节的基准比值一律只针对原生后端——正确性对齐才是。**双后端规则**由两条组成：**wasm 后端编译原生后端编译的每一个程序，除非该程序包含原生专用使用（RFC-0007 §4.10 #1，当前即任何对 C 函数的调用），此时 wasm 后端以固定诊断在编译期拒绝；**对两个后端都能编译的程序，在相同输入且未触及内存/栈资源限制时，stdout、stderr 与退出码必须逐字节一致（允许的差异仅有宿主缺少能力时返回的确定性 `Err` 与 flush 时机，RFC-0006 §4.11、RFC-0007 §4.10 #6）。
 
 ### 6.3 编译管线
 
@@ -775,7 +780,8 @@ entry file (.ty)
   → sema       (whole program: name resolution → type inference/check → definite assignment → monomorphization ⇒ typed AST)
   → ir lowering(typed CFG / SSA, escape analysis @M5)          （M3 起）
   → codegen    (text LLVM IR)
-  → clang -O2  (optimize + link with runtime & GC)
+  → clang -O2  (optimize + link with runtime & GC; in programs calling C, also compile linked .c sources and link archives)
+  → dep check  (verify dynamic dependencies against the allowed system library list, RFC-0007 §4.5 #2)
   → native binary
 ```
 
@@ -796,9 +802,9 @@ typed AST
 
 ### 7.1 Golden tests
 
-- 成功用例放 `tests/run/*.ty`，在文件内用 `# expect: <line>` 注释声明期望的 stdout，**逐行比对**（顺序、数量都要一致）。还支持 `# arg: <value>`（命令行参数）、`# stdin: <line>`（追加 `<line>\n` 到标准输入）、`# stdin-file: <name>`（仅目录用例，原样读入夹具文件字节）、`# stderr-exact: <line>`（整段 stderr 逐字节比对，与 `# stderr:` 互斥）；这四条指令的载荷保留原始空白不做 trim（RFC-0006 §4.12）。目录用例以自身目录为工作目录，单文件用例以全新空目录为工作目录。
+- 成功用例放 `tests/run/*.ty`，在文件内用 `# expect: <line>` 注释声明期望的 stdout，**逐行比对**（顺序、数量都要一致）。还支持 `# arg: <value>`（命令行参数）、`# stdin: <line>`（追加 `<line>\n` 到标准输入）、`# stdin-file: <name>`（仅目录用例，原样读入夹具文件字节）、`# stderr-exact: <line>`（整段 stderr 逐字节比对，与 `# stderr:` 互斥）；这四条指令的载荷保留原始空白不做 trim（RFC-0006 §4.12）。原生专用用例用 `# wasm: error <substring>` 断言 wasm 后端的编译期拒绝（RFC-0007 §4.11 #1），与 `# wasm: skip <reason>` 互斥且不得出现在 `tests/fail` 中。目录用例以自身目录为工作目录，单文件用例以全新空目录为工作目录。
 - 失败用例放 `tests/fail/*.ty`，用 `# error: <substring>` 声明期望的诊断信息子串（子串匹配，避免绑定完整措辞）。
-- 多文件用例是 `tests/run`、`tests/fail` 或 `examples` 下含 `main.ty` 的子目录，用例名取子目录名（`run/<dir>`、`wasm/run/<dir>`）；目录里的其他 `.ty` 文件是它的模块，非 `.ty` 文件可作夹具，指令只能写在 `main.ty` 里，`# error:` 匹配任何一个模块的诊断。测试驱动的清单检查拒绝一切会让用例静默不跑的布局：没有 `main.ty` 的子目录、与 `foo/` 用例并存的 `foo.ty`、写在 `main.ty` 之外的指令、`main.ty` 导入不到的 `.ty` 文件、单文件用例里对非 `std` 模块的 `import`，以及不合规的指令写法（如 `# wasm: skip` 原因不以 `memory`/`stack` 开头）。
+- 多文件用例是 `tests/run`、`tests/fail` 或 `examples` 下含 `main.ty` 的子目录，用例名取子目录名（`run/<dir>`、`wasm/run/<dir>`）；目录里的其他 `.ty` 文件是它的模块，非 `.ty` 文件可作文件夹具或 `@link` 链接的 `.c` 夹具（RFC-0007 §4.11 #3），指令只能写在 `main.ty` 里，`# error:` 匹配任何一个模块的诊断。测试驱动的清单检查拒绝一切会让用例静默不跑的布局：没有 `main.ty` 的子目录、与 `foo/` 用例并存的 `foo.ty`、写在 `main.ty` 之外的指令、`main.ty` 导入不到的 `.ty` 文件、单文件用例里对非 `std` 模块的 `import`，以及不合规的指令写法（如 `# wasm: skip` 原因不以 `memory`/`stack` 开头、同一用例写多条 `# wasm:`、或在 `tests/fail` 里写 `# wasm:`）。
 - 测试驱动统一编译并运行每个文件，比对实际输出。`examples/` 下的示例同样带 `# expect:` 注释，纳入同一套驱动，保证文档里的例子永远是可运行且正确的。
 
 ```typhoon
@@ -825,9 +831,9 @@ fn main() {
 | M0 重置 | 删除旧 crate 与注释掉的代码；新 workspace 骨架；安装工具链：`brew install llvm bdw-gc go`（Go 用于 bench 对照，当前开发机未安装 Go 与 bdw-gc）/ CI；runtime 骨架 + Boehm 链接；golden test 驱动 | `hello.ty` 编译运行通过 CI |
 | M1 数值核心 | lexer/parser、`fn`、`int`/`float`/`bool`、运算符、`if`/`while`/`for range`、递归、`print`、类型检查 | fib / nbody / mandelbrot / spectral-norm ≤ 1.0x Go |
 | M2 数据 | `struct` / `impl`（RFC-0001 前为 `class`）、`str`、`list<T>`、`tuple`、`for-in`、Boehm 接入 | binary-trees ≤ 2.0x、fannkuch ≤ 1.0x |
-| W1 wasm 后端 | HIR → wasm、共享 runtime、CLI `--target wasm`、playground 在线执行 | 全部 golden 用例在 wasmtime 下与原生输出一致 |
+| W1 wasm 后端 | HIR → wasm、共享 runtime、CLI `--target wasm`、playground 在线执行 | 两个后端都能编译的 golden 用例在 wasmtime 下与原生输出逐字节一致（RFC-0007 §4.10 #6）；原生专用用例按 `# wasm: error` 断言在编译期拒绝；仅资源限制允许 `# wasm: skip`（RFC-0007 §4.11 #1） |
 | M3 泛型与推断 | 泛型单态化、`dict`/`set`、推导式、`T \| None`、比较链、名义 trait 与运算符重载 | k-nucleotide ≤ 1.5x |
-| M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已实现）、模块与 `import`（RFC-0005，已实现）、第一批标准库 `std.env`/`std.io`/`std.fs`（RFC-0006，已实现）、C FFI、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
+| M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已实现）、模块与 `import`（RFC-0005，已实现）、第一批标准库 `std.env`/`std.io`/`std.fs`（RFC-0006，已实现）、C FFI（RFC-0007，已实现）、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
 | H1 运行时服务 | `bytes` 与可增长缓冲区、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件元数据）、复合赋值 `+=`（均需 RFC） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
 | H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载、原生 TCP 与 `poll` 事件循环（`std.net`）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.http`、`std.json`）（需 RFC） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
 | H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志）、distroless 镜像与 CI 构建、压测与浸泡测试 | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |

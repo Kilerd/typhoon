@@ -371,6 +371,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             NumberKind::Float => format!("float.parse({})", e(text)),
         },
         ExprKind::StdCall { func, args } => format!("{}({})", func.qualified_name(), list(args)),
+        ExprKind::ExternCall { display, args, .. } => format!("extern {display}({})", list(args)),
     };
     format!("{body}:{}", program.types.name(expr.ty))
 }

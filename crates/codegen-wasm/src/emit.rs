@@ -397,7 +397,8 @@ impl<'p> Emitter<'p> {
             | Type::Optional(_)
             | Type::Dict(..)
             | Type::Set(_)
-            | Type::Opaque(_) => out.push(ValType::I32),
+            | Type::Opaque(_)
+            | Type::CPtr => out.push(ValType::I32),
             Type::Tuple(id) => {
                 for member in self.types.tuple_members(id).to_vec() {
                     self.flatten_into(member, out);

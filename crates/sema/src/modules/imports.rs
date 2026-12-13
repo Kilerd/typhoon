@@ -30,6 +30,7 @@ impl Checker<'_> {
                 self.add_binding(module, import, binding);
             }
         }
+        self.modules.compute_entry_imports(modules);
     }
 
     /// What one import binds, reporting an item that does not exist or is

@@ -451,6 +451,9 @@ impl<'p> Emitter<'p> {
             | hir::ExprKind::ResultUnwrapOr { .. }
             | hir::ExprKind::ParseNumber { .. } => self.result_expr(func, expr),
             hir::ExprKind::StdCall { func: std_fn, args } => self.std_call(func, *std_fn, args),
+            hir::ExprKind::ExternCall { .. } => {
+                unreachable!("native-only calls are rejected before wasm emission")
+            }
         }
     }
 
