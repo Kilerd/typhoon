@@ -2,8 +2,9 @@
 
 - **RFC Number**: 0008
 - **Title**: Enums and Pattern Matching
-- **Status**: Draft
+- **Status**: Accepted
 - **Start Date**: 2026-12-13
+- **Decision Date**: 2026-12-13
 - **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0002 (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60))
 - **Related**: RFC-0006 (Standard Library I/O, Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69)), whose `IoError` stores an internal kind intended to expose an enum once enums exist (`RFC-0006` §4.5 #6; this RFC §4.5 #4)
 - **Implementation Order**: After RFC-0001–RFC-0005 (all implemented); independent of RFC-0006 and RFC-0007 at the compiler level (scheduled in milestone `B1` of `docs/DESIGN.md` §8; `IoError.kind()` in this RFC §4.5 #4 is a standard-library follow-up once both RFC-0006 and this RFC are implemented)
@@ -592,7 +593,7 @@ named_pat_field   ::= IDENT '=' or_pattern
 4. **`sorted` over enums**: Because `is_sortable` is `false` for every enum and every tuple containing one (§4.2 #3), `sorted(xs)` on `list<E>` or `list<tuple<E, int>>`, and `sorted(d)` / `sorted(s)` on enum-keyed tables (which sort a snapshot of the keys), never reach the runtime `ty_list_sorted`. As for structs, `check_sorted` (`crates/sema/src/collections.rs`) lowers them to the synthesized merge sort calling `__lt__` when the element type passes `ensure_ord`.
    - *Concrete element types follow the existing struct rule*: `ensure_ord` accepts an enum that has a visible `__lt__` and `__eq__` with the canonical signature `(self, other: Self) -> bool` (§4.2 #3)—derived, from `impl Ord for E` / `impl Eq for E`, or written in an inherent `impl E`. So an enum that derives `Eq` and `Hash` and defines `__lt__` only in its inherent `impl` can be sorted directly, ordered by that `__lt__`; derived `Ord` gives declaration order (#2).
    - *Generic bounds stay nominal*: A type parameter bounded by `T: Ord` still requires `@derive(Ord)` or `impl Ord for E` (`docs/DESIGN.md` §3.11), so passing that same enum to `fn smallest<T: Ord>(xs: list<T>)` is rejected at the call site by the existing bound check.
-   - An enum without a visible canonical `__lt__`, including one that derives only `Eq` and `Hash`, gets the existing ``` `sorted` cannot order `Color` values ``` diagnostic. The help texts that list key types and sortable types name `enum` alongside `struct`.
+   - *Rejections*: An enum with no canonical `__lt__` at all, including one that derives only `Eq` and `Hash`, gets the existing ``` `sorted` cannot order `Color` values ``` diagnostic. An enum whose canonical `__lt__` or `__eq__` exists but is not visible at the call site (a method without `pub` in another module's inherent `impl`) is rejected by the existing member-visibility check instead, as for structs (`RFC-0005` §4.4), with ``method `__lt__` of `geo.Color` is private`` (help: ``mark it `pub` ``), not with ``` `sorted` cannot order ```. The help texts that list key types and sortable types name `enum` alongside `struct`.
 
 ### 4.7 Memory representation, three-tier layout, and Boehm allocation counts
 
@@ -698,13 +699,13 @@ Every new golden case must actually run in CI on both backends. The harness (`cr
    - **Large switch**: A 60+-variant enum dispatched through `match` on both backends.
 2. **New `tests/fail` cases**:
    - Lexical & syntax diagnostics: `enum` used as an identifier (local, parameter, function, struct, and `import enum`); `case` inside `match`; `match` at top level and in expression position; `enum Empty {}`; `match x {}`; `Variant()` unit parens; mixed positional/named fields; Rust-style `Bin { op: Op }`; variant field default; `pub` on a variant or field; nested `enum` in `fn`; `@derive` on a function; `mut _` and bare `Self` in patterns.
-   - Resolution & visibility diagnostics: bare enum as value; `val.Variant` and `val.field` on an enum instance; `Color.Red()`; positional args to named variant / keyword args to tuple variant; importing a variant (`import m.E.V`); private type in `pub enum`; method colliding with variant name; uninferable generic type argument on `Either.Left(1)`; printing an enum without `Repr`; `E | None` or `tuple<E, int>` as a `dict` key; `sorted` on an enum that derives `Eq` and `Hash` and has no `__lt__`; passing an enum that derives `Eq` and `Hash` and defines `__lt__` only in its inherent `impl` (which `sorted` accepts directly, #1) to `fn smallest<T: Ord>(xs: list<T>)` (bound not satisfied).
+   - Resolution & visibility diagnostics: bare enum as value; `val.Variant` and `val.field` on an enum instance; `Color.Red()`; positional args to named variant / keyword args to tuple variant; importing a variant (`import m.E.V`); private type in `pub enum`; method colliding with variant name; uninferable generic type argument on `Either.Left(1)`; printing an enum without `Repr`; `E | None` or `tuple<E, int>` as a `dict` key; `sorted` on an enum that derives `Eq` and `Hash` and has no `__lt__`; passing an enum that derives `Eq` and `Hash` and defines `__lt__` only in its inherent `impl` (which `sorted` accepts directly, #1) to `fn smallest<T: Ord>(xs: list<T>)` (bound not satisfied); `sorted` in another module on an enum whose inherent canonical `__lt__` is not `pub` (private-method error).
    - Pattern & exhaustiveness diagnostics: `non-exhaustive match` across enum (1 witness, 2–3 witnesses, > 3 witnesses, named `..` witness, cross-module witness), `bool`, `T | None`, `Result`, `int`, `str`, and nested tuples/enums; `unreachable match arm` (including the bare-identifier shadowing hint `Red` → `Color.Red`) and ``unreachable pattern in `|` ``; pattern binding shadowing a visible `const`; float literal pattern; f-string pattern; duplicate binding `(x, x)`; binding inside `|` pattern; missing named field without `..`; `..` on a tuple variant; `is` between enum values and `x is Color.Red`; binding a `None` payload in `Result<None, E>`; `None =>` when matching a local already narrowed by `if x is not None`.
    - Update `crates/parser/tests/errors.rs` (`reserved_but_unimplemented_keywords`), where `match` was previously asserted to fail with `` `match` is not supported yet ``.
 3. **IR and WAT snapshots**:
    - Existing IR and WAT snapshots must show **zero diff** (§4.8 #4).
    - Add targeted IR and WAT snapshots pinning Tier 1 (`i32`, `switch` / `br_table`), Tier 2 (`{ i32, ... }` with zeroed inactive slots), and Tier 3 (global unit singleton, per-variant allocation, and null-pointer `E | None`).
-   - Add IR and WAT snapshots asserting which allocation constructs `struct S { p: Pair<B> }` (§4.2 #3, layout-dependent struct data): `ty_alloc` when `B` has a pointer-holding variant such as `Text(str)`, and `ty_alloc_atomic` when every variant of `B` is pointer-free—each with `S` declared both before and after `B`, plus a generic `struct Box<T>` first instantiated as `Box<Pair<B>>` inside a function body.
+   - Add IR and WAT snapshots asserting which allocation constructs `struct S { p: Pair<B> }` (§4.2 #3, layout-dependent struct data): with `enum Pair<T> { Both(T, T) }`, `ty_alloc` for `enum B { Text(str), Flag }` and `ty_alloc_atomic` for `enum B { Num(int), Flag }`. Both choices keep `Pair<B>` at a canonical 32 B in Tier 2, so the allocation depends only on whether `Pair<B>` has a `ptr` slot. (A larger pointer-free `B` such as `XY(int, int)` would make `Pair<B>` 48 B and Tier 3, a reference, and `S` would correctly use `ty_alloc`; that case is not a substitute for the `ty_alloc_atomic` assertion.) Each assertion covers `S` declared both before and after `B`, plus a generic `struct Box<T>` first instantiated as `Box<Pair<B>>` inside a function body.
 4. **Gate**: Full CI (`fmt`, `clippy`, `build`, native and `wasmtime` golden tests), `web/build.sh`, `bench/compile_time.py --check`, and the Go-comparison benchmarks with no regression. The golden test binary's summary in CI must report `0 ignored`, so every case of #1 and #2 runs natively, every `tests/run` case also runs on `wasmtime`, and none is skipped by its milestone tag.
 
 ### 4.12 Future possibilities
@@ -792,7 +793,7 @@ Upon acceptance, this RFC resolves `docs/DESIGN.md` §9 #7 (`match` / `case` and
 
 ## 7. Unresolved questions
 
-Each question below has a recommended answer; trade-offs are detailed in §6:
+All questions below were resolved on 2026-12-13 (see §8; trade-offs in §6):
 
 1. **Variant payload shapes (§6.1)**: **A1 (Recommended)** support unit (`Red`), positional tuple (`Lit(int)`), and parenthesized named fields (`Bin(op: Op, lhs: Expr)`) vs. **A2** unit and positional tuple only (wrap multi-field data in `struct`) vs. **A3** Rust-style braces in declarations (`Bin { op: Op }`) with parentheses at construction sites?
 2. **Variant scoping (§6.2)**: **B1 (Recommended)** require `Enum.Variant` everywhere (`Self.Variant` inside `impl`), with no bare variant imports vs. **B2** additionally allow contextual `.Variant` shorthand when an expected enum type is known vs. **B3** allow importing bare variant names?
@@ -810,7 +811,7 @@ Each question below has a recommended answer; trade-offs are detailed in §6:
 
 | Field | Value |
 |---|---|
-| **Date** | TBD |
-| **Status** | Draft |
-| **Outcome** | Pending review of §7 questions 1–5. |
-| **Decision rationale** | Pending. |
+| **Date** | 2026-12-13 |
+| **Status** | Accepted |
+| **Outcome** | Accepted with the recommended option for all five questions: (1) unit, positional tuple, and parenthesized named-field variants (§6.1 Option A1); (2) variants always qualified by their enum (`Color.Red`, `Self.Variant`, `ast.BinOp.Add`), with no bare variant imports (§6.2 Option B1); (3) statement-level `match x { Pat => { ... } }`, with `case` kept reserved for a migration diagnostic and expression `match` left to a later RFC (§6.3 Option C1); (4) built-in `T \| None` and `Result<T, E>` kept unchanged, including `is` narrowing, and consumed natively by `match` (§6.4 Option D1); (5) nested patterns and binding-free `\|` alternatives in v1, with pattern guards and `if let` left to follow-up RFCs (§6.5 Option E1). The choices recorded in §6.6–§6.7 stand as written. |
+| **Decision rationale** | The project maintainer approved the design with the recommended options for all five questions. The points listed under *To verify during implementation* in §7 remain open: the implementation PR reports them, and a result that contradicts this RFC reopens the corresponding detail. |
