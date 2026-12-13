@@ -849,3 +849,7 @@ mod tests;
 #[cfg(test)]
 #[path = "slice_keys_miss_tests.rs"]
 mod miss_tests;
+
+#[cfg(test)]
+#[path = "slice_keys_bytes_eq_tests.rs"]
+mod bytes_eq_tests;
