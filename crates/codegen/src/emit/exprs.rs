@@ -90,7 +90,7 @@ impl<'p> Emitter<'p> {
             }
             hir::ExprKind::FloatSquare(value) => {
                 let value = self.expr(func, value);
-                self.binop("fmul contract", "double", &value, &value)
+                self.binop("fmul", "double", &value, &value)
             }
 
             // -- comparisons --------------------------------------------
@@ -171,8 +171,8 @@ impl<'p> Emitter<'p> {
                 ));
                 out
             }
-            // An explicit `float(x)` on a `float` is a contraction barrier
-            // (DESIGN section 4.3), mirroring Go's rule for conversions.
+            // `float(x)` on a `float` emits an arithmetic fence (a no-op now
+            // that native float ops do not carry `contract`, DESIGN §4.3).
             hir::ExprKind::FloatFence(value) => {
                 let value = self.expr(func, value);
                 self.decls
@@ -647,14 +647,14 @@ impl<'p> Emitter<'p> {
         }
     }
 
-    /// Float arithmetic. `fadd` / `fsub` / `fmul` carry the `contract` flag so
-    /// that LLVM may fuse a multiply into an add, which is what Go does on
-    /// arm64 (DESIGN section 4.3).
+    /// Float arithmetic. Plain IEEE-754 operations without `contract`, so that
+    /// the native backend never fuses multiply-add and stays byte-identical to
+    /// the wasm backend (DESIGN section 4.3).
     fn float_bin(&mut self, op: hir::FloatOp, lhs: &str, rhs: &str) -> String {
         match op {
-            hir::FloatOp::Add => self.binop("fadd contract", "double", lhs, rhs),
-            hir::FloatOp::Sub => self.binop("fsub contract", "double", lhs, rhs),
-            hir::FloatOp::Mul => self.binop("fmul contract", "double", lhs, rhs),
+            hir::FloatOp::Add => self.binop("fadd", "double", lhs, rhs),
+            hir::FloatOp::Sub => self.binop("fsub", "double", lhs, rhs),
+            hir::FloatOp::Mul => self.binop("fmul", "double", lhs, rhs),
             hir::FloatOp::Div => self.binop("fdiv", "double", lhs, rhs),
             hir::FloatOp::FloorDiv => {
                 let quotient = self.binop("fdiv", "double", lhs, rhs);
@@ -683,11 +683,12 @@ impl<'p> Emitter<'p> {
                 out
             }
             hir::FloatOp::Pow => {
-                self.decls
-                    .insert("declare double @llvm.pow.f64(double, double)");
+                self.decls.insert(
+                    "declare double @ty_float_pow(double, double) nounwind willreturn memory(none)",
+                );
                 let out = self.fresh();
                 self.emit(&format!(
-                    "{out} = call double @llvm.pow.f64(double {lhs}, double {rhs})"
+                    "{out} = call double @ty_float_pow(double {lhs}, double {rhs})"
                 ));
                 out
             }

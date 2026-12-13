@@ -346,7 +346,7 @@ pub enum FloatOp {
     FloorDiv,
     /// `%`, `a - b * floor(a / b)`.
     Mod,
-    /// `**`, via `llvm.pow.f64`.
+    /// `**`, via `ty_float_pow`.
     Pow,
 }
 
@@ -527,8 +527,8 @@ pub enum ExprKind {
     IntToFloat(Box<Expr>),
     /// `int(x)` on a `float`: a saturating `fptosi`.
     FloatToInt(Box<Expr>),
-    /// `float(x)` on a `float`: an explicit conversion, which is a
-    /// floating-point contraction barrier (DESIGN §4.3).
+    /// `float(x)` on a `float`: an explicit conversion (preserved as an
+    /// arithmetic fence in LLVM IR; contraction is disabled per DESIGN §4.3).
     FloatFence(Box<Expr>),
     /// `abs(x)` on an `int` (wrapping: `abs(-2**63)` is `-2**63`).
     IntAbs(Box<Expr>),

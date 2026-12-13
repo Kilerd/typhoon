@@ -114,7 +114,7 @@ fn conversions_have_the_documented_shape() {
     );
     assert!(dump.contains("a = float(1:int):float"), "{dump}");
     assert!(dump.contains("b = int(1.5:float):int"), "{dump}");
-    // DESIGN 4.3: `float(x)` on a float is a contraction barrier, not a no-op.
+    // `float(x)` on a float lowers to `FloatFence` (DESIGN §4.3).
     assert!(dump.contains("c = fence(1.5:float):float"), "{dump}");
     assert!(dump.contains("d = abs("), "{dump}");
     assert!(dump.contains("e = min("), "{dump}");

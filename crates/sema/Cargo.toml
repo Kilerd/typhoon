@@ -8,6 +8,7 @@ name = "typhoon_sema"
 path = "src/lib.rs"
 
 [dependencies]
+libm.workspace = true
 typhoon-ast = { path = "../ast" }
 typhoon-diag = { path = "../diag" }
 

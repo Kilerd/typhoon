@@ -166,3 +166,9 @@ fn feeding_stdin_tolerates_only_a_broken_pipe() {
     let err = feed(Some(FailingPipe(ErrorKind::Other)), b"input").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Other);
 }
+
+#[test]
+fn clang_compile_flags_pass_opt_and_override_warning() {
+    let flags = clang_compile_flags(2);
+    assert_eq!(flags, ["-O2", "-Wno-override-module"]);
+}
