@@ -6,7 +6,7 @@
 # expect: 4 6 6 6 6
 # expect: 60 60 120 120
 # expect: True False 7 9 3
-# expect: set:3 True False True
+# expect: set:2 True False True
 
 fn main() {
     # 1. Non-ASCII miss -> insert -> re-lookup (both slice and owned).
@@ -89,5 +89,5 @@ fn main() {
     st.remove(p1)
     let has_p1_after = p1 in st
     let has_p2 = "🌀" in st
-    print(f"set:{len(st) + 1} {has_p1} {has_p1_after} {has_p2}")
+    print(f"set:{len(st)} {has_p1} {has_p1_after} {has_p2}")
 }

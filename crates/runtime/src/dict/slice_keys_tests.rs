@@ -1,8 +1,8 @@
-use crate::dict::{KEY_STR, ty_dict_find, ty_dict_insert, ty_dict_new};
-use crate::dict_slice::{
+use super::{
     ty_dict_find_str_slice, ty_dict_get_str_slice, ty_dict_insert_str_slice, ty_dict_pop_str_slice,
     ty_dict_remove_str_slice,
 };
+use crate::dict::{KEY_STR, ty_dict_find, ty_dict_insert, ty_dict_new};
 use crate::str_new;
 
 fn read_i64(p: *const u8) -> i64 {
@@ -72,12 +72,12 @@ fn slice_insert_then_owned_lookup_and_cache_isolation() {
         write_i64(ty_dict_insert_str_slice(d, base, 0, 1), 5);
         assert_eq!(read_i64(ty_dict_find(d, str_new(b"a") as usize as i64)), 5);
 
-        // Remove via slice clears cache (including `word` and `slice_key`) and removes key.
+        // Remove via slice clears cache (including `word` and `slice.key`) and removes key.
         let removed = ty_dict_remove_str_slice(d, base, 1, 4);
         assert!(!removed.is_null());
         assert_eq!(read_i64(removed), 2);
         assert_eq!((*d).cache.word, 0);
-        assert_eq!((*d).cache.slice_key, 0);
+        assert_eq!((*d).cache.slice.key, 0);
         assert!(ty_dict_find_str_slice(d, base, 1, 4).is_null());
         assert!(ty_dict_find(d, bcd as usize as i64).is_null());
 
@@ -85,7 +85,7 @@ fn slice_insert_then_owned_lookup_and_cache_isolation() {
         let popped = ty_dict_pop_str_slice(d, base, -2, i64::MAX);
         assert_eq!(read_i64(popped), 3);
         assert_eq!((*d).cache.word, 0);
-        assert_eq!((*d).cache.slice_key, 0);
+        assert_eq!((*d).cache.slice.key, 0);
         assert!(ty_dict_find_str_slice(d, base, -2, i64::MAX).is_null());
     }
 }
@@ -135,7 +135,7 @@ fn nonascii_slice_miss_insert_relookup_forward_and_backward() {
     // SAFETY: `d` is a `str`-keyed `dict<str, int>` and all strings are valid.
     unsafe {
         // Forward sequential miss -> insert -> re-lookup (exercises cached
-        // `slice_key` reuse across `find` -> `insert` without re-slicing).
+        // `slice.key` reuse across `find` -> `insert` without re-slicing).
         for (i, &want) in expected.iter().enumerate() {
             let start = i as i64;
             let stop = start + 3;
@@ -209,8 +209,8 @@ fn consecutive_single_ascii_slices_reuse_owned_key_cache() {
         // Consecutive misses on identical single-ASCII slices ("a" at 0..1 then 1..2).
         assert!(ty_dict_find_str_slice(d, base, 0, 1).is_null());
         assert!(ty_dict_find_str_slice(d, base, 1, 2).is_null());
-        assert_eq!((*d).cache.slice_start, 1);
-        assert_eq!((*d).cache.slice_stop, 2);
+        assert_eq!((*d).cache.slice.start, 1);
+        assert_eq!((*d).cache.slice.stop, 2);
         write_i64(ty_dict_insert_str_slice(d, base, 1, 2), 10);
         assert_eq!((*d).len, 2);
 
@@ -225,7 +225,7 @@ fn consecutive_single_ascii_slices_reuse_owned_key_cache() {
         let static_a = crate::ascii_str_value(b'a');
         assert_eq!(read_i64(ty_dict_find(d, static_a as usize as i64)), 20);
         assert_eq!(read_i64(ty_dict_find_str_slice(d, base, 0, 1)), 20);
-        assert_eq!((*d).cache.slice_start, 0);
-        assert_eq!((*d).cache.slice_stop, 1);
+        assert_eq!((*d).cache.slice.start, 0);
+        assert_eq!((*d).cache.slice.stop, 1);
     }
 }

@@ -550,14 +550,10 @@ impl<'p> Emitter<'p> {
     fn stmt(&mut self, func: &'p hir::Function, stmt: &hir::Stmt) {
         match stmt {
             hir::Stmt::Assign { local, value } => {
-                if self.slots.slice(*local).is_some()
-                    && let hir::ExprKind::StrSlice {
-                        string,
-                        start,
-                        stop,
-                    } = &value.kind
+                if let Some(slots) = self.slots.slice(*local).cloned()
+                    && let Some(args) = self.eval_str_slice_key(func, value)
                 {
-                    self.emit_slice_local_store(func, *local, string, start, stop);
+                    self.store_slice_local(&slots, &args);
                     return;
                 }
                 let ty = func.locals[local.index()].ty;
