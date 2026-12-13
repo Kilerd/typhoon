@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use typhoon_diag::{Diagnostics, SourceMap};
 use typhoon_loader::FsProvider;
 
-use super::directives::valid_wasm_skip_reason;
+use super::directives::wasm_skip_problem;
 use super::{Case, Directives, Kind, parse_directives};
 
 /// Adds a problem for every such layout among the cases in `dir`.
@@ -123,13 +123,8 @@ pub(crate) fn check_directives(case: &Case, problems: &mut Vec<String>) {
             "{name}: `# stderr:` and `# stderr-exact:` cannot be combined"
         ));
     }
-    if let Some(reason) = &directives.wasm_skip
-        && !valid_wasm_skip_reason(reason)
-    {
-        problems.push(format!(
-            "{name}: `# wasm: skip {reason}` is reserved for resource limits; its reason must \
-             begin with `memory` or `stack`"
-        ));
+    if let Some(problem) = wasm_skip_problem(&directives.wasm_skips) {
+        problems.push(format!("{name}: {problem}"));
     }
     match directives.stdin_files.as_slice() {
         [] => {}
@@ -141,23 +136,46 @@ pub(crate) fn check_directives(case: &Case, problems: &mut Vec<String>) {
 /// `# stdin-file: <file>`: only in a directory case, without `# stdin:`, and
 /// naming an existing file inside the case directory.
 fn check_stdin_file(case: &Case, file: &str, problems: &mut Vec<String>) {
+    if let Some(problem) = stdin_file_problem(case, file) {
+        problems.push(format!("{}: {problem}", case.name));
+    }
+}
+
+/// What is wrong with `# stdin-file: <file>` in `case` (RFC-0006 §4.12 #1),
+/// if anything. The run checks it again before reading the file, so a case
+/// run on its own, without the manifest check, cannot read outside its
+/// directory either.
+pub(crate) fn stdin_file_problem(case: &Case, file: &str) -> Option<String> {
     let leaves_case = Path::new(file)
         .components()
         .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir));
-    let problem = if !case.dir {
+    let path = case.path.with_file_name(file);
+    Some(if !case.dir {
         "`# stdin-file:` needs a directory case".to_string()
     } else if !case.directives.stdin.is_empty() {
         "`# stdin-file:` cannot be combined with `# stdin:`".to_string()
     } else if file.is_empty() {
         "`# stdin-file:` needs a file name".to_string()
-    } else if leaves_case {
+    } else if leaves_case || !resolves_inside(&path, &case.path) {
         format!("`# stdin-file: {file}` must name a file inside the case directory")
-    } else if !case.path.with_file_name(file).is_file() {
+    } else if !path.is_file() {
         format!("`# stdin-file: {file}` names no file in the case directory")
     } else {
-        return;
+        return None;
+    })
+}
+
+/// Whether `path`, with symbolic links resolved, lies in the directory of the
+/// case file `case_file`. A path that does not exist resolves nowhere and is
+/// reported as missing instead.
+fn resolves_inside(path: &Path, case_file: &Path) -> bool {
+    let (Ok(real), Some(Ok(dir))) = (
+        path.canonicalize(),
+        case_file.parent().map(Path::canonicalize),
+    ) else {
+        return true;
     };
-    problems.push(format!("{}: {problem}", case.name));
+    real.starts_with(dir)
 }
 
 /// Every `.ty` file below `dir`, recursively.

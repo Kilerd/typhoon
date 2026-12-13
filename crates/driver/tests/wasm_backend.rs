@@ -15,11 +15,13 @@ use common::wasm::{TRAP_EXIT_CODE, compile_and_run, is_available};
 fn output(source: &str) -> String {
     let result = compile_and_run("test.ty", source).expect("the program runs");
     assert_eq!(
-        result.status, 0,
+        result.status,
+        0,
         "unexpected exit\nstdout: {}\nstderr: {}",
-        result.stdout, result.stderr
+        result.stdout_text(),
+        result.stderr_text()
     );
-    result.stdout
+    result.stdout_text().to_owned()
 }
 
 #[test]
@@ -98,11 +100,13 @@ fn a_panic_exits_with_101_and_writes_to_stderr() {
     .expect("the program runs");
     assert_eq!(result.status, 101);
     // Everything printed before the panic is still flushed.
-    assert_eq!(result.stdout, "before\n");
+    assert_eq!(result.stdout_text(), "before\n");
     assert!(
-        result.stderr.contains("panic: list index out of range"),
+        result
+            .stderr_text()
+            .contains("panic: list index out of range"),
         "{}",
-        result.stderr
+        result.stderr_text()
     );
 }
 
@@ -118,9 +122,11 @@ fn division_by_zero_panics() {
     .expect("the program runs");
     assert_eq!(result.status, 101);
     assert!(
-        result.stderr.contains("panic: integer division by zero"),
+        result
+            .stderr_text()
+            .contains("panic: integer division by zero"),
         "{}",
-        result.stderr
+        result.stderr_text()
     );
     assert_ne!(result.status, TRAP_EXIT_CODE, "a panic must not be a trap");
 }
@@ -141,7 +147,7 @@ fn main() {
 ";
     let result = compile_and_run("many.ty", source).expect("the program runs");
     assert_eq!(result.status, 0);
-    let lines: Vec<&str> = result.stdout.lines().collect();
+    let lines: Vec<&str> = result.stdout_text().lines().collect();
     assert_eq!(lines.len(), 2000);
     assert_eq!(lines[0], "0 台风");
     assert_eq!(lines[1999], "1999 台风");
@@ -170,14 +176,16 @@ fn main() {
     let result = common::wasm::run_wasm_with_limit(&module, Some(32 * 1024 * 1024))
         .expect("the program runs");
     assert_eq!(
-        result.status, 101,
+        result.status,
+        101,
         "stdout: {}\nstderr: {}",
-        result.stdout, result.stderr
+        result.stdout_text(),
+        result.stderr_text()
     );
     assert!(
-        result.stderr.contains("panic: out of memory"),
+        result.stderr_text().contains("panic: out of memory"),
         "{}",
-        result.stderr
+        result.stderr_text()
     );
 }
 
@@ -205,7 +213,16 @@ fn main() {
 }
 ";
     let result = compile_and_run("deep.ty", source).expect("the program runs");
-    assert_eq!(result.status, TRAP_EXIT_CODE, "stderr: {}", result.stderr);
-    assert_eq!(result.stdout, "1000\n");
-    assert!(result.stderr.starts_with("trap: "), "{}", result.stderr);
+    assert_eq!(
+        result.status,
+        TRAP_EXIT_CODE,
+        "stderr: {}",
+        result.stderr_text()
+    );
+    assert_eq!(result.stdout_text(), "1000\n");
+    assert!(
+        result.stderr_text().starts_with("trap: "),
+        "{}",
+        result.stderr_text()
+    );
 }

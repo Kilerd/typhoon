@@ -62,10 +62,15 @@ mod layout;
 mod milestone_tests;
 #[path = "golden/milestones.rs"]
 mod milestones;
+#[path = "golden/output.rs"]
+mod output;
+#[path = "golden/stdin_file_tests.rs"]
+mod stdin_file_tests;
 
 use std::path::{Path, PathBuf};
 
 use directives::{Directives, directive_parser_check, parse_directives};
+use output::check_output;
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use typhoon_driver::{
@@ -74,7 +79,7 @@ use typhoon_driver::{
 };
 
 use common::wasm::{WasmInput, is_available as wasm_is_available, run_wasm_with_io};
-use common::{Scratch, repo_root, unified_diff};
+use common::{Scratch, repo_root};
 
 /// The milestone whose test cases are currently enforced (DESIGN section 8).
 ///
@@ -122,6 +127,9 @@ impl Case {
     /// `# stdin:` lines, each followed by `\n`.
     fn stdin(&self) -> Result<Vec<u8>, Failed> {
         if let Some(file) = self.directives.stdin_files.first() {
+            if let Some(problem) = layout::stdin_file_problem(self, file) {
+                return Err(Failed::from(format!("{}: {problem}", self.name)));
+            }
             return std::fs::read(self.path.with_file_name(file)).map_err(|err| {
                 Failed::from(format!(
                     "{}: cannot read `# stdin-file: {file}`: {err}",
@@ -199,60 +207,6 @@ fn collect_cases() -> Vec<Case> {
     collect_dir(&root.join("examples"), "examples", Kind::Run, &mut cases);
     collect_dir(&root.join("tests/fail"), "fail", Kind::Fail, &mut cases);
     cases
-}
-
-/// Checks exit code, stdout, and stderr (both `# stderr:` and `# stderr-exact:`).
-fn check_output(
-    label: &str,
-    directives: &Directives,
-    status: i32,
-    stdout: &str,
-    stderr: &str,
-) -> Result<(), Failed> {
-    let expected_exit = directives.exit();
-    if status != expected_exit {
-        return Err(Failed::from(format!(
-            "{label} exited with {status} (expected {expected_exit})\nstdout:\n{stdout}\nstderr:\n{stderr}"
-        )));
-    }
-
-    let expected: String = directives
-        .expect
-        .iter()
-        .map(|line| format!("{line}\n"))
-        .collect();
-    if stdout != expected {
-        return Err(Failed::from(format!(
-            "{label}: stdout does not match the `# expect:` lines\n{}",
-            unified_diff(&expected, stdout)
-        )));
-    }
-
-    if !directives.stderr_exact.is_empty() {
-        let expected_stderr: String = directives
-            .stderr_exact
-            .iter()
-            .map(|line| format!("{line}\n"))
-            .collect();
-        if stderr != expected_stderr {
-            return Err(Failed::from(format!(
-                "{label}: stderr does not match the `# stderr-exact:` lines\n{}",
-                unified_diff(&expected_stderr, stderr)
-            )));
-        }
-    }
-
-    let missing: Vec<&String> = directives
-        .stderr
-        .iter()
-        .filter(|want| !stderr.contains(want.as_str()))
-        .collect();
-    if !missing.is_empty() {
-        return Err(Failed::from(format!(
-            "{label}: stderr is missing {missing:?}\nstderr:\n{stderr}"
-        )));
-    }
-    Ok(())
 }
 
 /// Runs one success case: compile, execute, compare stdout/stderr byte for byte.
@@ -443,7 +397,7 @@ fn manifest_check() -> Result<(), Failed> {
                     case.name
                 ));
             }
-            if case.kind == Kind::Fail && case.directives.wasm_skip.is_some() {
+            if case.kind == Kind::Fail && case.directives.wasm_skipped() {
                 problems.push(format!(
                     "{} declares `# wasm: skip`, but a failing case never reaches a backend",
                     case.name
@@ -472,6 +426,8 @@ fn main() {
         Trial::test("harness/directives", directive_parser_check).with_kind("golden"),
     ];
     trials.extend(milestone_tests::trials());
+    trials.extend(output::trials());
+    trials.extend(stdin_file_tests::trials());
 
     // The wasm backend needs the runtime compiled for wasm32; a checkout
     // without that target still runs the native half of the suite.
@@ -484,7 +440,7 @@ fn main() {
 
         // Every running case is also a wasm case, unless it says why not.
         if kind == Kind::Run {
-            let skipped = case.directives.wasm_skip.is_some();
+            let skipped = case.directives.wasm_skipped();
             let wasm_case = case.clone();
             trials.push(
                 Trial::test(format!("wasm/{name}"), move || run_wasm_case(&wasm_case))

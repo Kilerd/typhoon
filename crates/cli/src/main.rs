@@ -18,6 +18,7 @@
 //! Exit codes: `0` success, `1` compile or link error (diagnostics on stderr),
 //! `2` usage error (bad flags, or an input file that cannot be read).
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -85,9 +86,10 @@ enum Cmd {
             value_parser = clap::value_parser!(u8).range(0..=3),
         )]
         opt_level: u8,
-        /// Arguments forwarded to the compiled program, after `--`.
+        /// Arguments forwarded to the compiled program, after `--`, byte for
+        /// byte: they need not be UTF-8.
         #[arg(last = true, value_name = "ARGS")]
-        args: Vec<String>,
+        args: Vec<OsString>,
     },
 
     /// Print the generated LLVM IR and stop (DESIGN section 6.3).

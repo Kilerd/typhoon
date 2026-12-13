@@ -16,6 +16,8 @@ typhoon-parser = { path = "../parser" }
 # The golden suite runs every program on the wasm backend as well, under a real
 # engine, and compares its output with the native one byte for byte.
 wasmtime = "48"
+# Hand-builds the stand-in runtime module of `tests/host_imports.rs`.
+wasm-encoder = "0.258"
 
 [[test]]
 name = "golden"

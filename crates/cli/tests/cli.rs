@@ -408,3 +408,31 @@ fn run_forwards_arguments_and_standard_input_to_the_program() {
     assert_eq!(stdout(&out), "[\"a\", \"b c\"]\npiped\n\n");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn run_forwards_arguments_that_are_not_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    ensure_runtime_lib();
+    let root = temp_program(
+        "std-raw-args",
+        &[(
+            "main.ty",
+            "import std.env\n\nfn main() {\n    let args = env.args()\n    \
+             print(len(args), len(args[0]), args[0])\n}\n",
+        )],
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_typhoon"))
+        .arg("run")
+        .arg(root.join("main.ty"))
+        .arg("--")
+        .arg(OsStr::from_bytes(b"caf\xe9"))
+        .current_dir(repo_root())
+        .output()
+        .expect("failed to run the typhoon binary");
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(out.stdout, "1 4 caf\u{FFFD}\n".as_bytes());
+    let _ = std::fs::remove_dir_all(&root);
+}

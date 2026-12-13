@@ -51,10 +51,38 @@ pub struct WasmInput {
 pub struct WasmOutput {
     /// Exit status: 0 normally, 101 for a panic, 134 for a trap.
     pub status: i32,
-    /// Captured standard output.
-    pub stdout: String,
-    /// Captured standard error.
-    pub stderr: String,
+    /// Captured standard output, byte for byte.
+    pub stdout: Vec<u8>,
+    /// Captured standard error, byte for byte.
+    pub stderr: Vec<u8>,
+}
+
+#[allow(dead_code)] // Not every integration test binary calls every helper.
+impl WasmOutput {
+    /// Standard output as text.
+    ///
+    /// # Panics
+    ///
+    /// When it is not UTF-8, showing the bytes.
+    pub fn stdout_text(&self) -> &str {
+        utf8("stdout", &self.stdout)
+    }
+
+    /// Standard error as text.
+    ///
+    /// # Panics
+    ///
+    /// When it is not UTF-8, showing the bytes.
+    pub fn stderr_text(&self) -> &str {
+        utf8("stderr", &self.stderr)
+    }
+}
+
+/// Decodes captured output strictly, so that a stray byte is never mistaken
+/// for the U+FFFD a lossy decoding would show.
+fn utf8<'a>(stream: &str, bytes: &'a [u8]) -> &'a str {
+    std::str::from_utf8(bytes)
+        .unwrap_or_else(|_| panic!("{stream} is not UTF-8: b\"{}\"", bytes.escape_ascii()))
 }
 
 /// Exit code the loader reports when the module traps instead of exiting.
@@ -126,8 +154,19 @@ fn runtime() -> &'static (Engine, Module) {
 }
 
 /// Whether this build can run wasm programs at all.
+///
+/// # Panics
+///
+/// When `TYPHOON_REQUIRE_WASM=1` is set, as CI sets it, and the build has no
+/// runtime module: the wasm half of a test must then fail, not be skipped.
 pub fn is_available() -> bool {
-    typhoon_driver::wasm::is_available()
+    let available = typhoon_driver::wasm::is_available();
+    let required = std::env::var("TYPHOON_REQUIRE_WASM").as_deref() == Ok("1");
+    assert!(
+        available || !required,
+        "TYPHOON_REQUIRE_WASM=1 is set, but this build has no wasm runtime module"
+    );
+    available
 }
 
 /// Runs a compiled Typhoon wasm module and captures its output.
@@ -161,25 +200,52 @@ pub fn run_wasm_with_limit(
     )
 }
 
-/// Validates that `rel` stays inside the case root directory (RFC-0006 §4.12 #4).
-fn check_contained_path(raw: &str) -> Result<&Path, String> {
+/// The address or length a wasm32 `i32` argument stands for. The host
+/// receives it signed; reading it as unsigned keeps addresses at and above
+/// 2 GiB positive, as `loader.js` does with `>>> 0`.
+pub fn guest_usize(value: i32) -> usize {
+    value as u32 as usize
+}
+
+/// Checks that `raw`, a path a program opens, stays inside the case directory
+/// `root` (RFC-0006 §4.12 #4): lexically, so `sub/../a.txt` passes and
+/// `../a.txt` fails, and with symbolic links resolved, so a link that leads
+/// out of the directory fails too. The caller still opens `raw` as written,
+/// so the operating system reports what it would for the native binary.
+pub fn check_contained_path(root: &Path, raw: &str) -> Result<(), String> {
     let path = Path::new(raw);
+    let leaves = || format!("host_open rejected path `{raw}` that leaves the case directory");
     if path.is_absolute() {
         return Err(format!(
             "host_open rejected absolute path `{raw}` outside the case directory"
         ));
     }
+    let mut depth = 0usize;
     for comp in path.components() {
-        if matches!(
-            comp,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        ) {
-            return Err(format!(
-                "host_open rejected path `{raw}` that leaves the case directory"
-            ));
+        match comp {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => depth = depth.checked_sub(1).ok_or_else(leaves)?,
+            Component::RootDir | Component::Prefix(_) => return Err(leaves()),
         }
     }
-    Ok(path)
+    let real_root = root
+        .canonicalize()
+        .map_err(|err| format!("cannot resolve the case directory: {err}"))?;
+    // The deepest part of the path that exists decides where it really is.
+    let mut probe = root.join(path);
+    loop {
+        if let Ok(real) = probe.canonicalize() {
+            return if real.starts_with(&real_root) {
+                Ok(())
+            } else {
+                Err(leaves())
+            };
+        }
+        if !probe.pop() {
+            return Ok(());
+        }
+    }
 }
 
 fn export_memory(caller: &mut Caller<'_, Host>) -> Result<wasmtime::Memory, wasmtime::Error> {
@@ -189,197 +255,176 @@ fn export_memory(caller: &mut Caller<'_, Host>) -> Result<wasmtime::Memory, wasm
     }
 }
 
+/// Copies `len` bytes of linear memory at the wasm32 address `ptr`.
+fn read_guest(
+    caller: &mut Caller<'_, Host>,
+    import: &str,
+    ptr: i32,
+    len: usize,
+) -> wasmtime::Result<Vec<u8>> {
+    let memory = export_memory(caller)?;
+    let mut bytes = vec![0u8; len];
+    memory
+        .read(caller, guest_usize(ptr), &mut bytes)
+        .map_err(|err| wasmtime::Error::msg(format!("bad {import}: {err}")))?;
+    Ok(bytes)
+}
+
+/// Copies `bytes` into linear memory at the wasm32 address `ptr`.
+fn write_guest(
+    caller: &mut Caller<'_, Host>,
+    import: &str,
+    ptr: i32,
+    bytes: &[u8],
+) -> wasmtime::Result<()> {
+    let memory = export_memory(caller)?;
+    memory
+        .write(caller, guest_usize(ptr), bytes)
+        .map_err(|err| wasmtime::Error::msg(format!("bad {import}: {err}")))
+}
+
+impl Host {
+    /// Up to `len` bytes of descriptor `fd`, or a host error code.
+    fn read(&mut self, fd: i32, len: usize) -> Result<Vec<u8>, i32> {
+        if fd == 0 {
+            let rest = self.stdin.get(self.stdin_pos..).unwrap_or_default();
+            let data = rest[..len.min(rest.len())].to_vec();
+            self.stdin_pos += data.len();
+            return Ok(data);
+        }
+        let file = self.files.get_mut(&fd).ok_or(HOST_ERR_OTHER)?;
+        let mut buf = vec![0u8; len];
+        loop {
+            match file.read(&mut buf) {
+                Ok(n) => {
+                    buf.truncate(n);
+                    return Ok(buf);
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(map_io_error(&err)),
+            }
+        }
+    }
+
+    /// Opens `path` below `root` for reading and returns its descriptor, or a
+    /// host error code.
+    fn open(&mut self, root: &Path, path: &str) -> i32 {
+        // An empty path names no file, as natively (`ENOENT`); joined to the
+        // root it would open the case directory instead.
+        if path.is_empty() {
+            return HOST_ERR_NOT_FOUND;
+        }
+        match std::fs::File::open(root.join(path)) {
+            Ok(file) => {
+                let fd = self.next_fd;
+                self.next_fd += 1;
+                self.files.insert(fd, file);
+                fd
+            }
+            Err(err) => map_io_error(&err),
+        }
+    }
+}
+
+/// `host_write(fd, ptr, len)`: appends to the captured stdout or stderr.
+fn host_write(mut caller: Caller<'_, Host>, fd: i32, ptr: i32, len: i32) -> wasmtime::Result<()> {
+    let len = guest_usize(len);
+    if len == 0 {
+        return Ok(());
+    }
+    let bytes = read_guest(&mut caller, "host_write", ptr, len)?;
+    let host = caller.data_mut();
+    let sink = if fd == 2 {
+        &mut host.stderr
+    } else {
+        &mut host.stdout
+    };
+    sink.extend_from_slice(&bytes);
+    Ok(())
+}
+
+/// `host_exit(code)`: unwinds out of wasm, as the JS loader throws.
+fn host_exit(mut caller: Caller<'_, Host>, code: i32) -> wasmtime::Result<()> {
+    caller.data_mut().exit = Some(code);
+    Err(wasmtime::Error::new(ExitSignal(code)))
+}
+
+/// `host_read(fd, ptr, len)`: standard input or an opened file.
+fn host_read(mut caller: Caller<'_, Host>, fd: i32, ptr: i32, len: i32) -> wasmtime::Result<i32> {
+    // The count read comes back as an `i32`, so read at most `i32::MAX`.
+    let len = guest_usize(len).min(i32::MAX as usize);
+    if len == 0 {
+        return Ok(0);
+    }
+    let data = match caller.data_mut().read(fd, len) {
+        Ok(data) => data,
+        Err(code) => return Ok(code),
+    };
+    write_guest(&mut caller, "host_read", ptr, &data)?;
+    // At most `len`, which is at most `i32::MAX`.
+    Ok(data.len() as i32)
+}
+
+/// `host_open(ptr, len)`: a file below the case directory.
+fn host_open(mut caller: Caller<'_, Host>, ptr: i32, len: i32) -> wasmtime::Result<i32> {
+    let Some(root) = caller.data().root_dir.clone() else {
+        return Ok(HOST_ERR_NOT_SUPPORTED);
+    };
+    let raw = read_guest(&mut caller, "host_open", ptr, guest_usize(len))?;
+    let Ok(path) = String::from_utf8(raw) else {
+        return Ok(HOST_ERR_NOT_FOUND);
+    };
+    if let Err(msg) = check_contained_path(&root, &path) {
+        caller.data_mut().harness_error = Some(msg.clone());
+        return Err(wasmtime::Error::msg(msg));
+    }
+    Ok(caller.data_mut().open(&root, &path))
+}
+
+/// `host_close(fd)`.
+fn host_close(mut caller: Caller<'_, Host>, fd: i32) {
+    caller.data_mut().files.remove(&fd);
+}
+
+/// `host_args_count()`.
+fn host_args_count(caller: Caller<'_, Host>) -> i32 {
+    caller.data().args.len() as i32
+}
+
+/// `host_arg_len(i)`: 0 for an index out of range.
+fn host_arg_len(caller: Caller<'_, Host>, index: i32) -> i32 {
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| caller.data().args.get(i))
+        .map_or(0, |a| a.len() as i32)
+}
+
+/// `host_arg_copy(i, ptr)`: nothing for an index out of range.
+fn host_arg_copy(mut caller: Caller<'_, Host>, index: i32, ptr: i32) -> wasmtime::Result<()> {
+    let bytes = usize::try_from(index)
+        .ok()
+        .and_then(|i| caller.data().args.get(i))
+        .cloned()
+        .unwrap_or_default();
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    write_guest(&mut caller, "host_arg_copy", ptr, &bytes)
+}
+
 /// Wires the eight `env.host_*` imports onto `linker` (RFC-0006 §4.9 #1).
 fn define_host_imports(linker: &mut Linker<Host>) -> Result<(), String> {
-    linker
-        .func_wrap(
-            "env",
-            "host_write",
-            |mut caller: Caller<'_, Host>, fd: i32, ptr: i32, len: i32| {
-                if len <= 0 {
-                    return Ok(());
-                }
-                let memory = export_memory(&mut caller)?;
-                let mut bytes = vec![0u8; len as usize];
-                memory
-                    .read(&mut caller, ptr as usize, &mut bytes)
-                    .map_err(|err| wasmtime::Error::msg(format!("bad host_write: {err}")))?;
-                if fd == 2 {
-                    caller.data_mut().stderr.extend_from_slice(&bytes);
-                } else {
-                    caller.data_mut().stdout.extend_from_slice(&bytes);
-                }
-                Ok(())
-            },
-        )
-        .map_err(|err| err.to_string())?;
-
-    linker
-        .func_wrap(
-            "env",
-            "host_exit",
-            |mut caller: Caller<'_, Host>, code: i32| -> Result<(), wasmtime::Error> {
-                caller.data_mut().exit = Some(code);
-                Err(wasmtime::Error::new(ExitSignal(code)))
-            },
-        )
-        .map_err(|err| err.to_string())?;
-
-    linker
-        .func_wrap(
-            "env",
-            "host_read",
-            |mut caller: Caller<'_, Host>,
-             fd: i32,
-             ptr: i32,
-             len: i32|
-             -> Result<i32, wasmtime::Error> {
-                if len <= 0 {
-                    return Ok(0);
-                }
-                let memory = export_memory(&mut caller)?;
-                if fd == 0 {
-                    let data = {
-                        let host = caller.data_mut();
-                        if host.stdin_pos >= host.stdin.len() {
-                            return Ok(0);
-                        }
-                        let n = (len as usize).min(host.stdin.len() - host.stdin_pos);
-                        let slice = host.stdin[host.stdin_pos..host.stdin_pos + n].to_vec();
-                        host.stdin_pos += n;
-                        slice
-                    };
-                    memory
-                        .write(&mut caller, ptr as usize, &data)
-                        .map_err(|err| wasmtime::Error::msg(format!("bad host_read: {err}")))?;
-                    return Ok(data.len() as i32);
-                }
-                let mut buf = vec![0u8; len as usize];
-                let outcome = {
-                    let Some(file) = caller.data_mut().files.get_mut(&fd) else {
-                        return Ok(HOST_ERR_OTHER);
-                    };
-                    loop {
-                        match file.read(&mut buf) {
-                            Ok(n) => break Ok(n),
-                            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                            Err(err) => break Err(map_io_error(&err)),
-                        }
-                    }
-                };
-                match outcome {
-                    Ok(0) => Ok(0),
-                    Ok(n) => {
-                        memory
-                            .write(&mut caller, ptr as usize, &buf[..n])
-                            .map_err(|err| wasmtime::Error::msg(format!("bad host_read: {err}")))?;
-                        Ok(n as i32)
-                    }
-                    Err(code) => Ok(code),
-                }
-            },
-        )
-        .map_err(|err| err.to_string())?;
-
-    linker
-        .func_wrap(
-            "env",
-            "host_open",
-            |mut caller: Caller<'_, Host>, ptr: i32, len: i32| -> Result<i32, wasmtime::Error> {
-                let Some(root) = caller.data().root_dir.clone() else {
-                    return Ok(HOST_ERR_NOT_SUPPORTED);
-                };
-                if len < 0 {
-                    return Ok(HOST_ERR_OTHER);
-                }
-                let memory = export_memory(&mut caller)?;
-                let mut raw = vec![0u8; len as usize];
-                if len > 0 {
-                    memory
-                        .read(&mut caller, ptr as usize, &mut raw)
-                        .map_err(|err| wasmtime::Error::msg(format!("bad host_open: {err}")))?;
-                }
-                let path_str = match std::str::from_utf8(&raw) {
-                    Ok(s) => s,
-                    Err(_) => return Ok(HOST_ERR_NOT_FOUND),
-                };
-                let rel = match check_contained_path(path_str) {
-                    Ok(rel) => rel,
-                    Err(msg) => {
-                        caller.data_mut().harness_error = Some(msg.clone());
-                        return Err(wasmtime::Error::msg(msg));
-                    }
-                };
-                match std::fs::File::open(root.join(rel)) {
-                    Ok(file) => {
-                        let host = caller.data_mut();
-                        let fd = host.next_fd;
-                        host.next_fd += 1;
-                        host.files.insert(fd, file);
-                        Ok(fd)
-                    }
-                    Err(err) => Ok(map_io_error(&err)),
-                }
-            },
-        )
-        .map_err(|err| err.to_string())?;
-
-    linker
-        .func_wrap(
-            "env",
-            "host_close",
-            |mut caller: Caller<'_, Host>, fd: i32| {
-                caller.data_mut().files.remove(&fd);
-            },
-        )
-        .map_err(|err| err.to_string())?;
-
-    linker
-        .func_wrap(
-            "env",
-            "host_args_count",
-            |caller: Caller<'_, Host>| -> i32 { caller.data().args.len() as i32 },
-        )
-        .map_err(|err| err.to_string())?;
-
-    linker
-        .func_wrap(
-            "env",
-            "host_arg_len",
-            |caller: Caller<'_, Host>, index: i32| -> i32 {
-                usize::try_from(index)
-                    .ok()
-                    .and_then(|i| caller.data().args.get(i))
-                    .map_or(0, |a| a.len() as i32)
-            },
-        )
-        .map_err(|err| err.to_string())?;
-
-    linker
-        .func_wrap(
-            "env",
-            "host_arg_copy",
-            |mut caller: Caller<'_, Host>, index: i32, ptr: i32| -> Result<(), wasmtime::Error> {
-                let bytes = usize::try_from(index)
-                    .ok()
-                    .and_then(|i| caller.data().args.get(i))
-                    .cloned();
-                let Some(bytes) = bytes else {
-                    return Ok(());
-                };
-                if bytes.is_empty() {
-                    return Ok(());
-                }
-                let memory = export_memory(&mut caller)?;
-                memory
-                    .write(&mut caller, ptr as usize, &bytes)
-                    .map_err(|err| wasmtime::Error::msg(format!("bad host_arg_copy: {err}")))?;
-                Ok(())
-            },
-        )
-        .map_err(|err| err.to_string())?;
-
-    Ok(())
+    let wired = |result: wasmtime::Result<&mut Linker<Host>>| {
+        result.map(|_| ()).map_err(|err| err.to_string())
+    };
+    wired(linker.func_wrap("env", "host_write", host_write))?;
+    wired(linker.func_wrap("env", "host_exit", host_exit))?;
+    wired(linker.func_wrap("env", "host_read", host_read))?;
+    wired(linker.func_wrap("env", "host_open", host_open))?;
+    wired(linker.func_wrap("env", "host_close", host_close))?;
+    wired(linker.func_wrap("env", "host_args_count", host_args_count))?;
+    wired(linker.func_wrap("env", "host_arg_len", host_arg_len))?;
+    wired(linker.func_wrap("env", "host_arg_copy", host_arg_copy))
 }
 
 /// Runs a compiled Typhoon wasm module with explicit arguments, standard input,
@@ -391,6 +436,35 @@ fn define_host_imports(linker: &mut Linker<Host>) -> Result<(), String> {
 /// case violates the sandboxed `host_open` path rule.
 pub fn run_wasm_with_io(program: &[u8], input: WasmInput) -> Result<WasmOutput, String> {
     let (engine, runtime_module) = runtime();
+    run_on(engine, runtime_module, program, input)
+}
+
+/// Runs `program` against `runtime`, a stand-in for the Typhoon runtime
+/// module, with the same host imports a real run gets.
+///
+/// # Errors
+///
+/// As [`run_wasm_with_io`].
+#[allow(dead_code)] // Only the host import tests call this helper.
+pub fn run_with_runtime(
+    runtime: &[u8],
+    program: &[u8],
+    input: WasmInput,
+) -> Result<WasmOutput, String> {
+    let engine = Engine::default();
+    let runtime_module =
+        Module::new(&engine, runtime).map_err(|err| format!("invalid runtime module: {err:?}"))?;
+    run_on(&engine, &runtime_module, program, input)
+}
+
+/// Instantiates `runtime_module` with the host imports, then `program` with
+/// the runtime's exports, and calls `_start`.
+fn run_on(
+    engine: &Engine,
+    runtime_module: &Module,
+    program: &[u8],
+    input: WasmInput,
+) -> Result<WasmOutput, String> {
     let program_module =
         Module::new(engine, program).map_err(|err| format!("invalid program module: {err:?}"))?;
 
@@ -464,11 +538,11 @@ pub fn run_wasm_with_io(program: &[u8], input: WasmInput) -> Result<WasmOutput, 
         }
     }
 
-    let host = store.data();
+    let host = store.into_data();
     Ok(WasmOutput {
         status,
-        stdout: String::from_utf8_lossy(&host.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&host.stderr).into_owned(),
+        stdout: host.stdout,
+        stderr: host.stderr,
     })
 }
 

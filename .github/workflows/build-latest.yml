@@ -10,6 +10,9 @@ env:
   # The Node.js smoke test (RFC-0006 §4.12 #6) fails instead of skipping when
   # `node` is missing; both runner images ship Node.js.
   TYPHOON_REQUIRE_NODE: "1"
+  # A wasm runtime that fails to build fails the build instead of skipping
+  # every wasm test (crates/driver/build.rs).
+  TYPHOON_REQUIRE_WASM: "1"
 
 jobs:
   check:

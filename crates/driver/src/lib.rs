@@ -36,7 +36,7 @@
 //! let opts = BuildOptions::default();
 //! let artifact = compile_source("hello.ty", "fn main() {\n    print(\"hi\")\n}\n", &opts)?;
 //! let output = run_binary(artifact.binary(), &[], b"", None)?;
-//! assert_eq!(output.stdout, "hi\n");
+//! assert_eq!(output.stdout, b"hi\n");
 //! # Ok::<(), typhoon_driver::DriverError>(())
 //! ```
 
@@ -153,10 +153,10 @@ impl Artifact {
 pub struct RunOutput {
     /// Exit status; `128 + signal` when the process was killed by a signal.
     pub status: i32,
-    /// Captured standard output, lossily decoded as UTF-8.
-    pub stdout: String,
-    /// Captured standard error, lossily decoded as UTF-8.
-    pub stderr: String,
+    /// Captured standard output, byte for byte.
+    pub stdout: Vec<u8>,
+    /// Captured standard error, byte for byte.
+    pub stderr: Vec<u8>,
 }
 
 /// Everything that can go wrong between a `.ty` file and a running binary.
@@ -528,7 +528,10 @@ fn clang_not_found(clang: &Path) -> DriverError {
 ///
 /// # Errors
 ///
-/// [`DriverError::Io`] when the process cannot be spawned or waited for.
+/// [`DriverError::Io`] when the process cannot be spawned or waited for, when
+/// the thread that writes `stdin` cannot be started (the program is then
+/// killed), or when writing `stdin` fails for any reason but the program
+/// closing it early.
 pub fn run_binary(
     path: &Path,
     args: &[String],
@@ -547,20 +550,45 @@ pub fn run_binary(
     let mut child = command.spawn()?;
     let input = child.stdin.take();
     let out = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            if let Some(mut input) = input {
-                // A program may exit without reading all of it: a broken pipe
-                // is not an error of the run.
-                let _ = input.write_all(stdin);
+        let feeder = std::thread::Builder::new()
+            .name("run_binary stdin".to_owned())
+            .spawn_scoped(scope, move || feed(input, stdin));
+        let feeder = match feeder {
+            Ok(feeder) => feeder,
+            Err(err) => {
+                // The failed spawn dropped the closure and closed the pipe.
+                // Reap the program; the spawn error is the one to report.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
             }
-        });
-        child.wait_with_output()
+        };
+        let out = child.wait_with_output();
+        let fed = feeder
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("the stdin thread panicked")));
+        fed.and(out)
     })?;
     Ok(RunOutput {
         status: exit_status_code(&out.status),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        stdout: out.stdout,
+        stderr: out.stderr,
     })
+}
+
+/// Writes all of `bytes` to a program's standard input, then closes it.
+///
+/// A program may exit without reading all of its input, so a broken pipe is
+/// not an error of the run; any other write error is, since the program would
+/// otherwise have run on part of its input as if it were all of it.
+fn feed(input: Option<impl Write>, bytes: &[u8]) -> std::io::Result<()> {
+    let Some(mut input) = input else {
+        return Ok(());
+    };
+    match input.write_all(bytes) {
+        Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => Err(err),
+        _ => Ok(()),
+    }
 }
 
 /// Normalises an exit status to an integer, mapping signals to `128 + signal`

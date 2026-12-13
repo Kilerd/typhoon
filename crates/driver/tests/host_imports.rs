@@ -1,0 +1,262 @@
+//! The host imports themselves, under `wasmtime` and under the real
+//! `loader.js` in Node.js, driven by a hand-built stand-in for the runtime
+//! module so that a test controls every call (RFC-0006 §4.9, §4.11):
+//!
+//! * addresses at and above 2 GiB, which reach the host as negative `i32`s,
+//!   for `host_arg_copy`, `host_read` and `host_write`;
+//! * a UTF-8 character whose bytes arrive in two `host_write` calls, which
+//!   the loader's streaming decoder must put back together;
+//! * the paths the wasmtime host lets `host_open` reach: anywhere inside the
+//!   case directory, and nowhere outside it, through `..` or a link
+//!   (§4.12 #4).
+
+mod common;
+
+use std::process::Command;
+
+use wasm_encoder::{
+    CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection, Function,
+    FunctionSection, ImportSection, Instruction, MemorySection, MemoryType, Module, TypeSection,
+    ValType,
+};
+
+use common::wasm::{WasmInput, run_with_runtime};
+use common::{Scratch, require_or_detect_node};
+
+/// The first address above 2 GiB: `i32::MIN` as a wasm32 address.
+const HIGH: i32 = i32::MIN;
+/// Where the data segment `a台b\n` lives.
+const LOW: i32 = 1024;
+/// `a台b\n`, with `台` as `e5 8f b0`.
+const TEXT: &[u8] = b"a\xe5\x8f\xb0b\n";
+/// One page past 2 GiB, so that `HIGH` and the bytes after it are in bounds.
+const PAGES: u64 = (1 << 15) + 1;
+
+/// What the stand-in runtime prints for the argument `ab` and the input
+/// `xyz\n`.
+const EXPECTED: &str = "ab\nxyz\na台b\n";
+
+/// The calls the stand-in runtime's `run` makes, in order:
+///
+/// 1. `host_arg_copy(0, HIGH)`, then `host_write(1, HIGH, 2)`: the argument;
+/// 2. `host_write(1, LOW + 5, 1)`: a newline;
+/// 3. `host_write(1, HIGH + 16, host_read(0, HIGH + 16, 8))`: standard input;
+/// 4. `host_write(1, LOW, 2)`, then `host_write(1, LOW + 2, 4)`: `a台b\n`,
+///    with `台` split after its first byte.
+fn run_body() -> Function {
+    const WRITE: u32 = 0;
+    const READ: u32 = 1;
+    const ARG_COPY: u32 = 2;
+    let mut body = Function::new([]);
+    call(&mut body, ARG_COPY, &[0, HIGH]);
+    call(&mut body, WRITE, &[1, HIGH, 2]);
+    call(&mut body, WRITE, &[1, LOW + 5, 1]);
+    push(&mut body, &[1, HIGH + 16]);
+    call(&mut body, READ, &[0, HIGH + 16, 8]);
+    body.instruction(&Instruction::Call(WRITE));
+    call(&mut body, WRITE, &[1, LOW, 2]);
+    call(&mut body, WRITE, &[1, LOW + 2, 4]);
+    body.instruction(&Instruction::End);
+    body
+}
+
+/// Pushes constant `i32`s.
+fn push(body: &mut Function, values: &[i32]) {
+    for &value in values {
+        body.instruction(&Instruction::I32Const(value));
+    }
+}
+
+/// Calls `callee` with constant arguments, after whatever is on the stack.
+fn call(body: &mut Function, callee: u32, args: &[i32]) {
+    push(body, args);
+    body.instruction(&Instruction::Call(callee));
+}
+
+/// A module that stands in for `typhoon_rt.wasm`: it imports three host
+/// functions, owns and exports a memory of just over 2 GiB holding `TEXT`
+/// at `LOW`, and exports `run`.
+fn stand_in_runtime() -> Vec<u8> {
+    let mut types = TypeSection::new();
+    types.ty().function([ValType::I32; 3], []);
+    types.ty().function([ValType::I32; 3], [ValType::I32]);
+    types.ty().function([ValType::I32; 2], []);
+    types.ty().function([], []);
+
+    let mut imports = ImportSection::new();
+    imports.import("env", "host_write", EntityType::Function(0));
+    imports.import("env", "host_read", EntityType::Function(1));
+    imports.import("env", "host_arg_copy", EntityType::Function(2));
+
+    let mut functions = FunctionSection::new();
+    functions.function(3);
+
+    let mut memories = MemorySection::new();
+    memories.memory(MemoryType {
+        minimum: PAGES,
+        maximum: None,
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    exports.export("run", ExportKind::Func, 3);
+
+    let mut code = CodeSection::new();
+    code.function(&run_body());
+
+    let mut data = DataSection::new();
+    data.active(0, &ConstExpr::i32_const(LOW), TEXT.iter().copied());
+
+    let mut module = Module::new();
+    module
+        .section(&types)
+        .section(&imports)
+        .section(&functions)
+        .section(&memories)
+        .section(&exports)
+        .section(&code)
+        .section(&data);
+    module.finish()
+}
+
+/// A program whose `_start` calls the runtime's `run`.
+fn program() -> Vec<u8> {
+    let mut types = TypeSection::new();
+    types.ty().function([], []);
+    let mut imports = ImportSection::new();
+    imports.import("env", "run", EntityType::Function(0));
+    let mut functions = FunctionSection::new();
+    functions.function(0);
+    let mut exports = ExportSection::new();
+    exports.export(typhoon_codegen_wasm::START_EXPORT, ExportKind::Func, 1);
+    let mut start = Function::new([]);
+    start.instruction(&Instruction::Call(0));
+    start.instruction(&Instruction::End);
+    let mut code = CodeSection::new();
+    code.function(&start);
+
+    let mut module = Module::new();
+    module
+        .section(&types)
+        .section(&imports)
+        .section(&functions)
+        .section(&exports)
+        .section(&code);
+    module.finish()
+}
+
+#[test]
+fn wasmtime_host_reads_addresses_above_2_gib_as_unsigned() {
+    let out = run_with_runtime(
+        &stand_in_runtime(),
+        &program(),
+        WasmInput {
+            args: vec![b"ab".to_vec()],
+            stdin: b"xyz\n".to_vec(),
+            ..WasmInput::default()
+        },
+    )
+    .expect("the stand-in runtime runs");
+    assert_eq!(
+        (out.status, out.stdout_text(), out.stderr_text()),
+        (0, EXPECTED, "")
+    );
+}
+
+/// Runs the stand-in runtime under `loader.js` and prints the exit code and
+/// every piece of text the loader handed to its `stdout` callback.
+const NODE_DRIVER: &str = r#"
+import { readFileSync } from "node:fs";
+import { runTyphoon } from "./loader.mjs";
+
+const [runtime, program] = process.argv.slice(2).map((path) => readFileSync(path));
+const chunks = [];
+const { exitCode } = await runTyphoon({
+  runtime,
+  program,
+  stdout: (text) => chunks.push(text),
+  stderr: (text) => chunks.push(`stderr: ${text}`),
+  args: ["ab"],
+  stdin: "xyz\n",
+});
+process.stdout.write(JSON.stringify({ exitCode, chunks }));
+"#;
+
+#[test]
+fn loader_reads_addresses_above_2_gib_and_joins_a_split_character() {
+    if !require_or_detect_node() {
+        return;
+    }
+    let scratch = Scratch::new("host-imports");
+    let files = [
+        (
+            "loader.mjs",
+            typhoon_driver::wasm::LOADER_JS.as_bytes().to_vec(),
+        ),
+        ("driver.mjs", NODE_DRIVER.as_bytes().to_vec()),
+        ("runtime.wasm", stand_in_runtime()),
+        ("program.wasm", program()),
+    ];
+    for (name, bytes) in &files {
+        std::fs::write(scratch.join(name), bytes).expect("write a scratch file");
+    }
+    let out = Command::new("node")
+        .args(["driver.mjs", "runtime.wasm", "program.wasm"])
+        .current_dir(scratch.path())
+        .output()
+        .expect("run node");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // `台` reaches the loader in two writes and comes out whole with the
+    // second: the decoder held its first byte back instead of writing U+FFFD.
+    let expected = r#"{"exitCode":0,"chunks":["ab","\n","xyz\n","a","台b\n"]}"#;
+    assert_eq!(
+        out.stdout,
+        expected.as_bytes(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn guest_addresses_and_lengths_are_unsigned() {
+    use common::wasm::guest_usize;
+    assert_eq!(guest_usize(HIGH), 0x8000_0000);
+    assert_eq!(guest_usize(-1), 0xFFFF_FFFF);
+    assert_eq!(guest_usize(LOW), 1024);
+}
+
+#[test]
+fn host_open_paths_must_stay_in_the_case_directory() {
+    use common::wasm::check_contained_path;
+
+    let scratch = Scratch::new("contained-path");
+    let root = scratch.join("case");
+    std::fs::create_dir_all(root.join("sub")).expect("create the case directory");
+    std::fs::write(root.join("a.txt"), "inside").expect("write a fixture");
+    for inside in ["a.txt", "sub/../a.txt", "./sub/missing.txt", "sub/.."] {
+        assert_eq!(check_contained_path(&root, inside), Ok(()), "{inside}");
+    }
+    for outside in ["..", "../a.txt", "sub/../../a.txt", "/etc/hosts"] {
+        assert!(check_contained_path(&root, outside).is_err(), "{outside}");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        std::fs::write(scratch.join("secret.txt"), "outside").expect("write a file");
+        symlink(root.join("a.txt"), root.join("near.txt")).expect("link inside");
+        symlink(scratch.join("secret.txt"), root.join("far.txt")).expect("link out");
+        symlink(scratch.path(), root.join("up")).expect("link to the parent");
+        assert_eq!(check_contained_path(&root, "near.txt"), Ok(()));
+        for outside in ["far.txt", "up/secret.txt", "up/missing.txt"] {
+            assert!(check_contained_path(&root, outside).is_err(), "{outside}");
+        }
+    }
+}

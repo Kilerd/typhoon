@@ -163,12 +163,16 @@ export async function runTyphoon(options) {
   ]);
 
   let memory = null;
+  // Guest addresses and lengths are wasm `i32`s, which JS receives signed:
+  // `>>> 0` reads them as the unsigned values they are, so that memory above
+  // 2 GiB is addressed correctly.
+  const guestBytes = (ptr, len) => new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
   const env = {
     host_write(fd, ptr, len) {
       if (len === 0 || memory === null) {
         return;
       }
-      const bytes = new Uint8Array(memory.buffer, ptr, len);
+      const bytes = guestBytes(ptr, len);
       // A copy, because the view dies with the next `memory.grow`.
       const copy = bytes.slice();
       if (fd === 2) {
@@ -181,10 +185,10 @@ export async function runTyphoon(options) {
       throw new ExitSignal(code);
     },
     host_read(fd, ptr, len) {
-      if (len <= 0 || memory === null) {
+      if (len === 0 || memory === null) {
         return 0;
       }
-      const view = new Uint8Array(memory.buffer, ptr, len);
+      const view = guestBytes(ptr, len);
       if (fd === 0) {
         if (stdinReader !== null) {
           try {
@@ -196,7 +200,7 @@ export async function runTyphoon(options) {
         if (stdinPos >= stdinBytes.length) {
           return 0;
         }
-        const n = Math.min(len, stdinBytes.length - stdinPos);
+        const n = Math.min(view.length, stdinBytes.length - stdinPos);
         view.set(stdinBytes.subarray(stdinPos, stdinPos + n));
         stdinPos += n;
         return n;
@@ -208,7 +212,7 @@ export async function runTyphoon(options) {
       if (entry.pos >= entry.data.length) {
         return 0;
       }
-      const n = Math.min(len, entry.data.length - entry.pos);
+      const n = Math.min(view.length, entry.data.length - entry.pos);
       view.set(entry.data.subarray(entry.pos, entry.pos + n));
       entry.pos += n;
       return n;
@@ -220,7 +224,7 @@ export async function runTyphoon(options) {
       if (memory === null) {
         return HOST_ERR_OTHER;
       }
-      const pathBytes = new Uint8Array(memory.buffer, ptr, len);
+      const pathBytes = guestBytes(ptr, len);
       const path = pathDecoder.decode(pathBytes);
       try {
         const raw = readFile(path);
@@ -250,7 +254,7 @@ export async function runTyphoon(options) {
       }
       const arg = encodedArgs[i];
       if (arg.length > 0) {
-        new Uint8Array(memory.buffer, ptr, arg.length).set(arg);
+        guestBytes(ptr, arg.length).set(arg);
       }
     },
   };

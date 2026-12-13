@@ -3,18 +3,23 @@
 //!
 //! * Node.js loader smoke test comparing raw stdout/stderr bytes and exit codes
 //!   against the native binary (arguments, piped stdin, fixtures, leading BOM,
-//!   a multi-byte UTF-8 character straddling the 8 KiB wasm flush boundary,
-//!   and `not found` / `is a directory` error lines);
+//!   a line longer than the 8 KiB wasm output buffer, and `not found` /
+//!   `is a directory` error lines); a character split across two
+//!   `host_write` calls is tested in `host_imports.rs`;
 //! * prompt-and-reply pipe test (native and Node.js) with a timeout proving
 //!   that stdout flushes before stdin refills (§4.3 #7);
 //! * standard input on a pipe in non-blocking mode, which waits for input on
-//!   both backends instead of failing with `EAGAIN` (§4.3 #2, #6);
+//!   both backends instead of failing with `EAGAIN` (§4.3 #2, #6), and
+//!   standard output on a full one, which waits to drain instead of dropping
+//!   output or the prompt (§4.3 #7, §4.11);
 //! * `permission denied` with a runtime-created `0o000` file (skipped as root);
-//! * non-UTF-8 command-line arguments replaced with U+FFFD (§4.2 #3);
+//! * non-UTF-8 command-line arguments replaced with U+FFFD natively, under
+//!   wasmtime and under Node.js (§4.2 #3);
 //! * host without file-system support returning `not supported on this host`.
 
 mod common;
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -23,24 +28,8 @@ use std::time::Duration;
 
 use typhoon_driver::{BuildOptions, compile_source, wasm};
 
-use common::Scratch;
 use common::wasm::{WasmInput, is_available as wasm_is_available, run_wasm_with_io};
-
-/// Returns `true` when `node` is installed, or panics when
-/// `TYPHOON_REQUIRE_NODE=1` is set and `node` is missing (RFC-0006 §4.12 #6).
-fn require_or_detect_node() -> bool {
-    let required = std::env::var("TYPHOON_REQUIRE_NODE").ok().as_deref() == Some("1");
-    let found = Command::new("node")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !found && required {
-        panic!("TYPHOON_REQUIRE_NODE=1 is set, but `node` is not installed or not on PATH");
-    }
-    found
-}
+use common::{Scratch, require_or_detect_node};
 
 /// Raw stdout/stderr bytes and exit code of one subprocess run.
 struct RawRun {
@@ -51,7 +40,7 @@ struct RawRun {
 
 /// Runs `program` in `cwd` with `args`, piping `stdin_bytes` to it from a
 /// separate thread, and keeps its output as raw bytes.
-fn run_raw(program: &Path, args: &[&str], stdin_bytes: &[u8], cwd: &Path) -> RawRun {
+fn run_raw(program: &Path, args: &[&OsStr], stdin_bytes: &[u8], cwd: &Path) -> RawRun {
     let mut child = Command::new(program)
         .args(args)
         .current_dir(cwd)
@@ -83,7 +72,7 @@ fn run_raw(program: &Path, args: &[&str], stdin_bytes: &[u8], cwd: &Path) -> Raw
 fn assert_native_matches_node(
     name: &str,
     src: &str,
-    args: &[&str],
+    args: &[&OsStr],
     stdin_bytes: &[u8],
     cwd: &Path,
 ) -> RawRun {
@@ -102,9 +91,8 @@ fn assert_native_matches_node(
     let pkg = wasm::write_package(name, &wasm_bytes, &scratch.join("pkg")).expect("write package");
 
     let nat = run_raw(native.binary(), args, stdin_bytes, cwd);
-    let loader_str = pkg.loader.to_string_lossy().into_owned();
     let mut node_args = Vec::with_capacity(args.len() + 1);
-    node_args.push(loader_str.as_str());
+    node_args.push(pkg.loader.as_os_str());
     node_args.extend_from_slice(args);
     let node = run_raw(Path::new("node"), &node_args, stdin_bytes, cwd);
 
@@ -157,7 +145,7 @@ fn main() -> Result<None, io.IoError> {
     let bom_out = assert_native_matches_node(
         "bom_io",
         bom_src,
-        &["first arg", "", "台风"],
+        &["first arg", "", "台风"].map(OsStr::new),
         b"piped line\r\n",
         fixtures.path(),
     );
@@ -167,14 +155,17 @@ fn main() -> Result<None, io.IoError> {
         &bom_out.stdout[..bom_out.stdout.len().min(32)]
     );
 
-    // 2. Multi-byte UTF-8 character straddling the wasm runtime's 8 KiB flush boundary.
+    // 2. A line longer than the wasm runtime's 8 KiB output buffer, with
+    // multi-byte characters past byte 8192. One `print` hands the buffer the
+    // whole line, so it reaches the host in one write; `host_imports.rs` splits
+    // a character across two writes.
     let boundary_src = "\
 fn main() {
     let mut pad = \"x\"
     for _ in range(13) {
         pad = pad + pad
     }
-    # 8192 bytes; slice to 8190 so the 3-byte char `台` straddles byte 8192.
+    # 8192 bytes; slice to 8190 so the 3-byte char `台` spans byte 8192.
     let s = pad[:8190] + \"台风café\"
     print(s)
 }
@@ -443,6 +434,130 @@ fn main() -> Result<None, io.IoError> {
     }
 }
 
+/// Runs `program` with standard output on a pipe in non-blocking mode that
+/// nobody reads for 300 ms, so the program's writes find it full (`EAGAIN`);
+/// then reads up to the prompt line, which must arrive whole before any
+/// reply, answers `yes` and reads the rest. Fails instead of hanging after
+/// 10 s.
+#[cfg(unix)]
+fn prompt_on_full_nonblocking_stdout(program: &Path, args: &[&str]) -> RawRun {
+    let (reader, output) = std::io::pipe().expect("pipe");
+    set_nonblocking(&output);
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(output))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn {}: {e}", program.display()));
+    let mut input = child.stdin.take().expect("piped stdin");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    std::thread::sleep(Duration::from_millis(300));
+
+    let (prompt_tx, prompt_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let mut out = Vec::new();
+        let _ = reader.read_until(b'\n', &mut out);
+        let _ = reader.read_until(b'\n', &mut out);
+        let _ = prompt_tx.send(out.ends_with(b"prompt?\n"));
+        let _ = reader.read_to_end(&mut out);
+        let mut err = Vec::new();
+        let _ = stderr.read_to_end(&mut err);
+        let _ = done_tx.send((out, err));
+    });
+    let fail = |child: &mut std::process::Child, what: &str| -> ! {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("{}: {what}", program.display());
+    };
+    match prompt_rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(true) => {}
+        Ok(false) => fail(&mut child, "the prompt line did not follow the long line"),
+        Err(_) => fail(&mut child, "timed out waiting for the prompt"),
+    }
+    // A write error means the program has already given up, which the output
+    // assertions report.
+    let _ = input.write_all(b"yes\n");
+    drop(input);
+    let Ok((stdout, stderr)) = done_rx.recv_timeout(Duration::from_secs(10)) else {
+        fail(&mut child, "timed out waiting for the program to finish");
+    };
+    let status = child.wait().expect("wait for the child");
+    RawRun {
+        status: status.code().unwrap_or(-1),
+        stdout,
+        stderr,
+    }
+}
+
+/// Standard output on a full pipe in non-blocking mode loses nothing and
+/// still delivers the prompt before the read: writes and flushes wait for
+/// the pipe to drain, with the same bytes on both backends (RFC-0006 §4.3
+/// #7, §4.11).
+#[cfg(unix)]
+#[test]
+fn full_nonblocking_stdout_waits_on_both_backends() {
+    common::ensure_runtime_lib();
+    let src = "\
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let mut line = \"x\"
+    for _ in range(18) {
+        line = line + line
+    }
+    print(line)
+    print(\"prompt?\")
+    let answer = io.read_line()?
+    print(f\"got: {answer}\")
+    return Ok(None)
+}
+";
+    let mut expected = vec![b'x'; 1 << 18];
+    expected.extend_from_slice(b"\nprompt?\ngot: yes\n");
+    let scratch = Scratch::new("nonblocking-stdout");
+    let native = compile_source(
+        "full.ty",
+        src,
+        &BuildOptions {
+            output: Some(scratch.join("full")),
+            ..BuildOptions::default()
+        },
+    )
+    .expect("native compiles");
+    let nat = prompt_on_full_nonblocking_stdout(native.binary(), &[]);
+    assert_eq!(
+        (nat.status, String::from_utf8_lossy(&nat.stderr).as_ref()),
+        (0, "")
+    );
+    assert!(
+        nat.stdout == expected,
+        "native stdout has {} bytes, expected {}",
+        nat.stdout.len(),
+        expected.len()
+    );
+
+    if wasm_is_available() && require_or_detect_node() {
+        let wasm_bytes = wasm::compile_to_wasm("full.ty", src).expect("wasm compiles");
+        let pkg =
+            wasm::write_package("full", &wasm_bytes, &scratch.join("pkg")).expect("write pkg");
+        let loader = pkg.loader.to_string_lossy().into_owned();
+        let node = prompt_on_full_nonblocking_stdout(Path::new("node"), &[loader.as_str()]);
+        assert_eq!(
+            (node.status, node.stderr.as_slice()),
+            (nat.status, nat.stderr.as_slice())
+        );
+        assert!(
+            node.stdout == nat.stdout,
+            "raw stdout differs between native and node ({} and {} bytes)",
+            nat.stdout.len(),
+            node.stdout.len()
+        );
+    }
+}
+
 #[cfg(unix)]
 fn is_root() -> bool {
     unsafe extern "C" {
@@ -513,15 +628,14 @@ fn main() -> Result<None, io.IoError> {
         assert_eq!(out.status, 1);
         assert_eq!(
             out.stderr,
-            "error: IoError(\"read secret.txt: permission denied\")\n"
+            b"error: IoError(\"read secret.txt: permission denied\")\n"
         );
         if require_or_detect_node() {
             let pkg =
                 wasm::write_package("perm", &wasm_bytes, &scratch.join("pkg")).expect("write pkg");
-            let loader_str = pkg.loader.to_string_lossy().into_owned();
             let node = run_raw(
                 Path::new("node"),
-                &[loader_str.as_str()],
+                &[pkg.loader.as_os_str()],
                 b"",
                 scratch.path(),
             );
@@ -537,7 +651,6 @@ fn main() -> Result<None, io.IoError> {
 #[cfg(unix)]
 #[test]
 fn non_utf8_arguments_are_replaced_with_fffd() {
-    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
     common::ensure_runtime_lib();
@@ -561,13 +674,14 @@ fn main() {
     .expect("native compiles");
 
     let raw_arg = b"caf\xe9";
-    let out = Command::new(native.binary())
-        .arg(OsStr::from_bytes(raw_arg))
-        .output()
-        .expect("run native");
-    assert!(out.status.success());
     let expected = "1 4 caf\u{FFFD}\n".as_bytes();
-    assert_eq!(out.stdout, expected);
+    let out = run_raw(
+        native.binary(),
+        &[OsStr::from_bytes(raw_arg)],
+        b"",
+        scratch.path(),
+    );
+    assert_eq!((out.status, out.stdout.as_slice()), (0, expected));
 
     if wasm_is_available() {
         let wasm_bytes = wasm::compile_to_wasm("badargs.ty", src).expect("wasm compiles");
@@ -579,8 +693,19 @@ fn main() {
             },
         )
         .expect("wasmtime runs");
-        assert_eq!(wout.status, 0);
-        assert_eq!(wout.stdout, "1 4 caf\u{FFFD}\n");
+        assert_eq!((wout.status, wout.stdout.as_slice()), (0, expected));
+
+        if require_or_detect_node() {
+            let pkg = wasm::write_package("badargs", &wasm_bytes, &scratch.join("pkg"))
+                .expect("write package");
+            let node = run_raw(
+                Path::new("node"),
+                &[pkg.loader.as_os_str(), OsStr::from_bytes(raw_arg)],
+                b"",
+                scratch.path(),
+            );
+            assert_eq!((node.status, node.stdout.as_slice()), (0, expected));
+        }
     }
 }
 
@@ -603,5 +728,5 @@ fn main() {
     // `root_dir: None` mirrors the playground host (RFC-0006 §4.10 #3).
     let out = run_wasm_with_io(&wasm_bytes, WasmInput::default()).expect("wasmtime runs");
     assert_eq!(out.status, 0);
-    assert_eq!(out.stdout, "read data.txt: not supported on this host\n");
+    assert_eq!(out.stdout, b"read data.txt: not supported on this host\n");
 }

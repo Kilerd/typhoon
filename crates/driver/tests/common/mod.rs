@@ -131,3 +131,19 @@ pub fn unified_diff(expected: &str, actual: &str) -> String {
     }
     out
 }
+
+/// Returns `true` when `node` is installed, or panics when
+/// `TYPHOON_REQUIRE_NODE=1` is set and `node` is missing (RFC-0006 §4.12 #6).
+pub fn require_or_detect_node() -> bool {
+    let required = std::env::var("TYPHOON_REQUIRE_NODE").ok().as_deref() == Some("1");
+    let found = Command::new("node")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !found && required {
+        panic!("TYPHOON_REQUIRE_NODE=1 is set, but `node` is not installed or not on PATH");
+    }
+    found
+}
