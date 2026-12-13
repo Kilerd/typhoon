@@ -168,8 +168,15 @@ pub fn parse_float(text: &[u8]) -> Result<f64, ParseError> {
 /// bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_int_parse(s: *const u8, out: *mut i64) -> *const u8 {
+    // SAFETY: `s` points at a well-formed string header (caller), so
+    // `str_bytes` reads its `byte_len` initialised payload bytes. `parse_int`
+    // allocates nothing, so no collection can run while it borrows them.
     match parse_int(unsafe { str_bytes(s) }) {
         Ok(value) => {
+            // SAFETY: `out` points at 8 writable bytes (caller): an entry-block
+            // `alloca` natively, the `.parse` scratch cell on wasm.
+            // `write_unaligned` needs no alignment, and the only reference made
+            // here, to `s`'s payload, ended with `parse_int`.
             unsafe { out.write_unaligned(value) };
             std::ptr::null()
         }
@@ -186,8 +193,12 @@ pub unsafe extern "C" fn ty_int_parse(s: *const u8, out: *mut i64) -> *const u8 
 /// bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_float_parse(s: *const u8, out: *mut f64) -> *const u8 {
+    // SAFETY: as in `ty_int_parse`: `s` is a well-formed string (caller), and
+    // `parse_float` allocates nothing while it borrows the payload.
     match parse_float(unsafe { str_bytes(s) }) {
         Ok(value) => {
+            // SAFETY: as in `ty_int_parse`: `out` points at 8 writable bytes
+            // (caller), written unaligned, and no borrow of `s` is live.
             unsafe { out.write_unaligned(value) };
             std::ptr::null()
         }
@@ -214,6 +225,10 @@ pub unsafe extern "C" fn ty_main_error(msg_ptr: *const u8, msg_len: usize) -> ! 
     use std::io::Write;
 
     crate::flush_out();
+    // SAFETY: `msg_ptr` points to `msg_len` readable bytes (caller): the
+    // payload of the `repr(e)` string the entry point just built. Nothing below
+    // allocates from the collector, so no collection can run while `msg`
+    // borrows those bytes.
     let msg = unsafe { crate::bytes(msg_ptr, msg_len) };
     let mut err = crate::blocking::Blocking::new(2, std::io::stderr().lock());
     let _ = write_main_error(&mut err, msg);
@@ -234,6 +249,10 @@ pub unsafe extern "C" fn ty_main_error(msg_ptr: *const u8, msg_len: usize) -> ! 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_main_error(msg_ptr: *const u8, msg_len: usize) -> ! {
     crate::flush_out();
+    // SAFETY: `host_write` only reads the `len` bytes of this module's memory
+    // it is given, copying them before it returns: the 7 bytes of `b"error: "`,
+    // the `msg_len` readable bytes at `msg_ptr` (caller; skipped when empty, as
+    // in `ty_panic`), and the 1 byte of `b"\n"`.
     unsafe {
         crate::host_write(2, b"error: ".as_ptr(), 7);
         if msg_len > 0 {
