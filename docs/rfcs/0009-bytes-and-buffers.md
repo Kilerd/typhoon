@@ -7,7 +7,7 @@
 - **Depends on**: RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0006 (Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69))
 - **Related**: RFC-0007 (C Foreign Function Interface, Accepted, [#70](https://github.com/Kilerd/typhoon/pull/70)), whose future pointer-and-length boundary type (`RFC-0007` §4.16) relies on the layout fixed here (§4.10 #4); RFC-0008 (Enums and Pattern Matching, Accepted, [#72](https://github.com/Kilerd/typhoon/pull/72)), whose integer patterns match bytes and whose payload slots hold `bytes` values (§4.13 #2)
 - **Implementation Order**: After RFC-0006 is implemented, because this RFC extends its standard library table, its file-reading path, and its single validating string constructor (§4.9, §4.5 #2); independent of RFC-0007 and RFC-0008 at the compiler level. Scheduled in milestone `H1` of `docs/DESIGN.md` §8
-- **Tracking**: TBD
+- **Tracking**: [#74](https://github.com/Kilerd/typhoon/pull/74)
 
 ## 1. Summary
 
