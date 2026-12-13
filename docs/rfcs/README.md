@@ -19,3 +19,4 @@ Major language changes—syntax, type system and semantics, data model, error ha
 | [0011](0011-compound-assignment.md) | Compound Assignment | Accepted | [#78](https://github.com/Kilerd/typhoon/pull/78) |
 | [0012](0012-source-std-modules.md) | Source-Written Standard Library Modules | Accepted | [#82](https://github.com/Kilerd/typhoon/pull/82) |
 | [0013](0013-std-net.md) | Standard Library Networking: Non-Blocking TCP and `poll` Event Loop | Accepted | [#84](https://github.com/Kilerd/typhoon/pull/84) |
+| [0014](0014-std-json-http.md) | Source-Written Standard Libraries: `std.json` and `std.http` | Accepted | [#85](https://github.com/Kilerd/typhoon/pull/85) |
