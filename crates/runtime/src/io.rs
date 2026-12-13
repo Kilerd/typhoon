@@ -30,10 +30,7 @@ use std::io::{self, Read};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicI32;
 
-use crate::str_build::str_from_utf8_pieces;
-pub(crate) use crate::str_build::{str_from_utf8, str_from_utf8_lossy};
-#[cfg(test)]
-pub(crate) use crate::str_build::{validate_pieces, validate_utf8_and_count};
+use crate::str_build::{str_from_utf8, str_from_utf8_lossy, str_from_utf8_pieces};
 use crate::{TyList, str_bytes, ty_alloc, ty_list_new, ty_rt_flush_stdout};
 
 /// Size of the stdin buffer and of each [`Staging`] chunk, and so the most

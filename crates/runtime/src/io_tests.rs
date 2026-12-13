@@ -5,8 +5,10 @@ use std::io;
 
 use super::{
     IO_CHUNK_SIZE, IoErrKind, Staging, StdinReader, build_args_list, io_error_new,
-    is_own_allocation_failure, str_from_utf8, str_from_utf8_lossy, ty_fs_read_text,
-    ty_io_error_message, ty_print_io_error, validate_pieces, validate_utf8_and_count,
+    is_own_allocation_failure, ty_fs_read_text, ty_io_error_message, ty_print_io_error,
+};
+use crate::str_build::{
+    str_from_utf8, str_from_utf8_lossy, validate_pieces, validate_utf8_and_count,
 };
 use crate::{str_bytes, str_char_len, str_new, ty_repr_begin, ty_repr_end};
 

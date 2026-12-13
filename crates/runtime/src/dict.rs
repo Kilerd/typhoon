@@ -73,13 +73,12 @@
 //!
 //! # The lookup cache
 //!
-//! `counts[k] = counts.get(k, 0) + 1` and `if k in d: d[k] = d[k] + 1` look the
-//! same key up two or three times in a row. The table remembers its last
-//! probe — key word, hash, slot, entry or miss — and a lookup of the same key
-//! word answers from it. It is only used for `int`, `bool` and `str` keys,
-//! whose key word identifies the key (a `str` is immutable, so the same
-//! address is the same string), and every mutation refreshes or clears it, so
-//! a cached miss still names the empty slot an insertion goes to.
+//! `counts[k] = counts.get(k, 0) + 1` looks the same key up twice in a row.
+//! The embedded [`LookupCache`] records the last probe — `CACHE_NONE`,
+//! `CACHE_WORD` (`int`/`bool`/`str` key word), or `CACHE_SLICE` (borrowed
+//! `str` slice `(base_ptr, start, stop)` on `FAST_STR`) — plus hash, slot, and
+//! entry or `-1` (miss). Every mutation refreshes or clears it (zeroing `word`
+//! on clear), so a cached miss still names the insertion's empty slot.
 //!
 //! # wasm
 //!
@@ -426,8 +425,8 @@ pub(crate) const ENTRY_HASH: usize = 8;
 /// between calls, and every mutation restores them before it returns.
 ///
 /// * **Allocation.** The header is a [`ty_alloc`] block, so the collector,
-///   which never moves a block, scans it and sees `entries`, `index` and
-///   `cache_word`. `entries` and `index` are null until the first insertion
+///   which never moves a block, scans it and sees `entries`, `index`, and
+///   `cache.word`. `entries` and `index` are null until the first insertion
 ///   and never null again. Then `entries` holds `entry_cap * entry_size`
 ///   bytes, in an atomic block only when neither keys nor values hold a
 ///   pointer (`FLAG_ENTRIES_ATOMIC`), and `index` holds `mask + 1` (a power
@@ -447,14 +446,14 @@ pub(crate) const ENTRY_HASH: usize = 8;
 ///   members point at well-formed strings, and a class key is an instance's
 ///   address. The entry array is scanned whenever a key holds a pointer, so
 ///   the table keeps those objects alive.
-/// * **Cache.** `cache_valid != 0` only when `fast != FAST_GENERIC` (a tuple
-///   key word is a reused buffer's address, not the key's identity), and
-///   then the `cache_*` fields describe the current table: `cache_entry >= 0`
-///   is a live entry referenced from slot `cache_pos`, -1 means `cache_pos`
-///   is the empty slot ending `cache_hash`'s probe sequence. `insert_at`
-///   overwrites the cache and `delete_at` and `rebuild` clear it, so it is
-///   never stale; `cache_word` keeps a cached `str` reachable, so the
-///   collector cannot hand its address to a different string.
+/// * **Cache.** `cache.kind` is `CACHE_NONE`, `CACHE_WORD` (`fast !=
+///   FAST_GENERIC`; tuple words alias a reused buffer), or `CACHE_SLICE`
+///   (`FAST_STR`, matched by base `str` pointer and raw `(start, stop)`).
+///   When non-empty, `cache.entry >= 0` is a live entry at slot `cache.pos`
+///   and `-1` marks the empty slot ending `cache.hash`'s probe. `insert_at`
+///   overwrites it; `delete_at`/`rebuild` call `cache.clear()` (zeroing
+///   `cache.word`). While live, `cache.word` sits in the traced header so GC
+///   keeps a cached key or slice base `str` reachable and un-reused.
 #[repr(C)]
 pub struct TyDict {
     /// The number of live entries: `len(d)`. The compiler reads it inline.
@@ -695,7 +694,9 @@ impl TyDict {
                 if self.cache.entry >= 0 {
                     return self.value_of(self.cache.entry as usize);
                 }
-                return self.insert_at(word, self.cache.hash, self.cache.pos as usize);
+                return self
+                    .insert_at(word, self.cache.hash, self.cache.pos as usize)
+                    .0;
             }
             if self.index.is_null() {
                 self.rebuild(8);
@@ -706,21 +707,26 @@ impl TyDict {
                     self.remember(word, h, pos, entry as i64);
                     self.value_of(entry)
                 }
-                Probe::Miss { pos } => self.insert_at(word, h, pos),
+                Probe::Miss { pos } => self.insert_at(word, h, pos).0,
             }
         }
     }
 
     /// Appends a new entry for `word`'s key, whose probe ended at the empty
-    /// slot `pos`, and returns its (uninitialised) value slot.
+    /// slot `pos`, and returns `(value_slot, final_pos, entry_idx)`.
     ///
     /// # Safety
     ///
     /// `word` must be a key word as for [`TyDict::store_key`], `h` its nonzero
     /// table hash, and `pos` the empty slot ending `h`'s probe sequence in the
     /// current index (ignored when the array is full, as growing re-finds it).
-    /// The returned slot is uninitialised, as for [`TyDict::insert`].
-    pub(crate) unsafe fn insert_at(&mut self, word: u64, h: u64, pos: usize) -> *mut u8 {
+    /// The returned value slot is uninitialised, as for [`TyDict::insert`].
+    pub(crate) unsafe fn insert_at(
+        &mut self,
+        word: u64,
+        h: u64,
+        pos: usize,
+    ) -> (*mut u8, usize, usize) {
         // SAFETY: after the capacity check `used < entry_cap` and the index is
         // non-null (a null one has `entry_cap == 0`, which forces `grow`), so
         // entry `idx` and its `key_size` key slot are in the array. `pos` is
@@ -740,7 +746,7 @@ impl TyDict {
             self.used += 1;
             self.len += 1;
             self.remember(word, h, pos, idx as i64);
-            self.value_of(idx)
+            (self.value_of(idx), pos, idx)
         }
     }
 

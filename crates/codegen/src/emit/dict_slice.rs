@@ -39,6 +39,59 @@ pub(super) struct LocalSlots {
     slices: Vec<Option<SliceSlots>>,
 }
 
+/// A `TyDict` key-lookup operation supported by both owned-key and `str`-slice
+/// runtime entry points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TableOp {
+    Find,
+    Get,
+    Insert,
+    Remove,
+    Pop,
+}
+
+impl TableOp {
+    pub(super) fn symbol(self) -> &'static str {
+        match self {
+            Self::Find => "ty_dict_find",
+            Self::Get => "ty_dict_get",
+            Self::Insert => "ty_dict_insert",
+            Self::Remove => "ty_dict_remove",
+            Self::Pop => "ty_dict_pop",
+        }
+    }
+
+    pub(super) fn decl(self) -> &'static str {
+        match self {
+            Self::Find => "declare ptr @ty_dict_find(ptr, i64) nounwind",
+            Self::Get => "declare ptr @ty_dict_get(ptr, i64) nounwind",
+            Self::Insert => "declare ptr @ty_dict_insert(ptr, i64) nounwind",
+            Self::Remove => "declare ptr @ty_dict_remove(ptr, i64) nounwind",
+            Self::Pop => "declare ptr @ty_dict_pop(ptr, i64) nounwind",
+        }
+    }
+
+    pub(super) fn slice_decl(self) -> &'static str {
+        match self {
+            Self::Find => {
+                "declare ptr @ty_dict_find_str_slice(ptr, ptr readonly, i64, i64) nounwind"
+            }
+            Self::Get => {
+                "declare ptr @ty_dict_get_str_slice(ptr, ptr readonly, i64, i64) nounwind"
+            }
+            Self::Insert => {
+                "declare ptr @ty_dict_insert_str_slice(ptr, ptr readonly, i64, i64) nounwind"
+            }
+            Self::Remove => {
+                "declare ptr @ty_dict_remove_str_slice(ptr, ptr readonly, i64, i64) nounwind"
+            }
+            Self::Pop => {
+                "declare ptr @ty_dict_pop_str_slice(ptr, ptr readonly, i64, i64) nounwind"
+            }
+        }
+    }
+}
+
 /// Evaluated dict/set key: either a deferred `(base, start, stop)` slice triple
 /// or an ordinary evaluated key value.
 pub(super) enum KeyEval {
@@ -217,6 +270,48 @@ impl Analyzer<'_> {
         self.visit_expr(key);
     }
 
+    fn visit_pair(&mut self, a: &hir::Expr, b: &hir::Expr) {
+        self.visit_expr(a);
+        self.visit_expr(b);
+    }
+
+    fn visit_triple(&mut self, a: &hir::Expr, b: &hir::Expr, c: &hir::Expr) {
+        self.visit_expr(a);
+        self.visit_expr(b);
+        self.visit_expr(c);
+    }
+
+    fn visit_exprs(&mut self, exprs: &[hir::Expr]) {
+        for expr in exprs {
+            self.visit_expr(expr);
+        }
+    }
+
+    fn visit_table_key(&mut self, table: &hir::Expr, key: &hir::Expr) {
+        self.visit_expr(table);
+        self.visit_str_key_expr(key);
+    }
+
+    fn visit_fstring(&mut self, parts: &[hir::FStringPart]) {
+        for part in parts {
+            if let hir::FStringPart::Value { expr, .. } = part {
+                self.visit_expr(expr);
+            }
+        }
+    }
+
+    fn visit_entries(&mut self, entries: &[(hir::Expr, hir::Expr)]) {
+        for (k, v) in entries {
+            self.visit_pair(k, v);
+        }
+    }
+
+    fn visit_opt(&mut self, expr: Option<&hir::Expr>) {
+        if let Some(expr) = expr {
+            self.visit_expr(expr);
+        }
+    }
+
     fn visit_expr(&mut self, expr: &hir::Expr) {
         use hir::ExprKind as K;
         match &expr.kind {
@@ -241,6 +336,7 @@ impl Analyzer<'_> {
             | K::ListLen(a)
             | K::ListPop(a)
             | K::ListClear(a)
+            | K::ListWithCapacity { cap: a, .. }
             | K::TupleGet { tuple: a, .. }
             | K::GetField { obj: a, .. }
             | K::IsNone { value: a, .. }
@@ -268,130 +364,51 @@ impl Analyzer<'_> {
             | K::Or { lhs, rhs }
             | K::IntMinMax { lhs, rhs, .. }
             | K::FloatMinMax { lhs, rhs, .. }
-            | K::ListGet {
-                list: lhs,
-                index: rhs,
-            }
-            | K::ListAppend {
-                list: lhs,
-                value: rhs,
-            }
+            | K::ListGet { list: lhs, index: rhs }
+            | K::ListAppend { list: lhs, value: rhs }
             | K::ListConcat { lhs, rhs }
-            | K::Contains {
-                haystack: lhs,
-                needle: rhs,
-                ..
-            }
+            | K::Contains { haystack: lhs, needle: rhs, .. }
             | K::RefEq { lhs, rhs, .. }
             | K::StructEq { lhs, rhs, .. }
-            | K::TableKey {
-                table: lhs,
-                pos: rhs,
-            }
-            | K::ResultUnwrapOr {
-                value: lhs,
-                default: rhs,
-            } => {
-                self.visit_expr(lhs);
-                self.visit_expr(rhs);
-            }
-            _ => self.visit_complex_expr(expr),
-        }
-    }
-
-    fn visit_complex_expr(&mut self, expr: &hir::Expr) {
-        use hir::ExprKind as K;
-        match &expr.kind {
+            | K::TableKey { table: lhs, pos: rhs }
+            | K::ResultUnwrapOr { value: lhs, default: rhs } => self.visit_pair(lhs, rhs),
             K::Call { args, .. }
             | K::Print(args)
             | K::ListNew { items: args, .. }
             | K::TupleNew(args)
             | K::New { fields: args, .. }
             | K::SetNew { items: args, .. }
-            | K::StdCall { args, .. } => {
-                for a in args {
-                    self.visit_expr(a);
-                }
-            }
-            K::ExternCall(call) => {
-                for a in &call.args {
-                    self.visit_expr(a);
-                }
-            }
-            K::FString(parts) => {
-                for part in parts {
-                    if let hir::FStringPart::Value { expr, .. } = part {
-                        self.visit_expr(expr);
-                    }
-                }
-            }
+            | K::StdCall { args, .. } => self.visit_exprs(args),
+            K::ExternCall(call) => self.visit_exprs(&call.args),
+            K::FString(parts) => self.visit_fstring(parts),
             K::StrMethod { recv, args, .. } => {
                 self.visit_expr(recv);
-                for a in args {
-                    self.visit_expr(a);
-                }
+                self.visit_exprs(args);
             }
-            K::ListInsert { list, index, value } => {
-                self.visit_expr(list);
-                self.visit_expr(index);
-                self.visit_expr(value);
-            }
-            K::ListWithCapacity { cap, .. } => self.visit_expr(cap),
+            K::ListInsert { list: a, index: b, value: c }
+            | K::TableProbe { table: a, hash: b, after: c }
+            | K::StrSlice { string: a, start: b, stop: c } => self.visit_triple(a, b, c),
             K::Seq { stmts, value } => {
                 self.visit_block(stmts);
                 self.visit_expr(value);
             }
-            K::DictNew { entries, .. } => {
-                for (k, v) in entries {
-                    self.visit_expr(k);
-                    self.visit_expr(v);
-                }
-            }
-            K::DictGet { dict, key } => {
-                self.visit_expr(dict);
-                self.visit_str_key_expr(key);
-            }
+            K::DictNew { entries, .. } => self.visit_entries(entries),
+            K::DictGet { dict: t, key: k }
+            | K::HashContains { table: t, key: k, .. }
+            | K::SetAdd { set: t, value: k }
+            | K::SetRemove { set: t, value: k, .. } => self.visit_table_key(t, k),
             K::DictGetOr { dict, key, default } => {
-                self.visit_expr(dict);
-                self.visit_str_key_expr(key);
+                self.visit_table_key(dict, key);
                 self.visit_expr(default);
             }
             K::DictPop { dict, key, default } => {
-                self.visit_expr(dict);
-                self.visit_str_key_expr(key);
-                if let Some(d) = default {
-                    self.visit_expr(d);
-                }
-            }
-            K::HashContains { table, key, .. } => {
-                self.visit_expr(table);
-                self.visit_str_key_expr(key);
-            }
-            K::SetAdd { set, value } | K::SetRemove { set, value, .. } => {
-                self.visit_expr(set);
-                self.visit_str_key_expr(value);
-            }
-            K::TableProbe { table, hash, after } => {
-                self.visit_expr(table);
-                self.visit_expr(hash);
-                self.visit_expr(after);
-            }
-            K::StrSlice {
-                string,
-                start,
-                stop,
-            } => {
-                self.visit_expr(string);
-                self.visit_expr(start);
-                self.visit_expr(stop);
+                self.visit_table_key(dict, key);
+                self.visit_opt(default.as_deref());
             }
             K::ResultUnwrap { value, message, .. } => {
                 self.visit_expr(value);
-                if let Some(m) = message {
-                    self.visit_expr(m);
-                }
+                self.visit_opt(message.as_deref());
             }
-            _ => unreachable!("all other ExprKind variants are handled in visit_expr"),
         }
     }
 }
@@ -465,50 +482,33 @@ impl<'p> Emitter<'p> {
         }
     }
 
-    /// Dispatches a evaluated key to either `ty_dict_*_str_slice` or `key_slot`.
+    /// Dispatches an evaluated key to either `ty_dict_*_str_slice` or `key_slot`.
     pub(super) fn emit_key_slot(
         &mut self,
-        call: &'static str,
+        op: TableOp,
         table: &str,
         key_ty: TypeId,
         key: &KeyEval,
     ) -> String {
         match key {
-            KeyEval::Slice(slice) => self.str_slice_slot(call, table, slice),
-            KeyEval::Value(value) => self.key_slot(call, table, key_ty, value),
+            KeyEval::Slice(slice) => self.str_slice_slot(op, table, slice),
+            KeyEval::Value(value) => self.key_slot(op, table, key_ty, value),
         }
     }
 
     /// Calls a `ty_dict_*_str_slice` runtime entry point with `(table, s, a, b)`.
     pub(super) fn str_slice_slot(
         &mut self,
-        call: &'static str,
+        op: TableOp,
         table: &str,
         slice: &(String, String, String),
     ) -> String {
-        let decl = match call {
-            "ty_dict_find" => {
-                "declare ptr @ty_dict_find_str_slice(ptr, ptr readonly, i64, i64) nounwind"
-            }
-            "ty_dict_get" => {
-                "declare ptr @ty_dict_get_str_slice(ptr, ptr readonly, i64, i64) nounwind"
-            }
-            "ty_dict_insert" => {
-                "declare ptr @ty_dict_insert_str_slice(ptr, ptr readonly, i64, i64) nounwind"
-            }
-            "ty_dict_remove" => {
-                "declare ptr @ty_dict_remove_str_slice(ptr, ptr readonly, i64, i64) nounwind"
-            }
-            "ty_dict_pop" => {
-                "declare ptr @ty_dict_pop_str_slice(ptr, ptr readonly, i64, i64) nounwind"
-            }
-            other => unreachable!("unknown dict slice call `{other}`"),
-        };
-        self.decls.insert(decl);
+        self.decls.insert(op.slice_decl());
         let (s, a, b) = slice;
+        let sym = op.symbol();
         let out = self.fresh();
         self.emit(&format!(
-            "{out} = call ptr @{call}_str_slice(ptr {table}, ptr {s}, i64 {a}, i64 {b})"
+            "{out} = call ptr @{sym}_str_slice(ptr {table}, ptr {s}, i64 {a}, i64 {b})"
         ));
         out
     }

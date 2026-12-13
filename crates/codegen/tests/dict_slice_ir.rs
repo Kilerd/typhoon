@@ -17,9 +17,13 @@ fn main() {
         print(d[s[1:4]])
         print(d.pop(s[1:4], 0))
     }
+    d[s[2:5]] = 7
+    print(d.pop(s[2:5]))
     let st: set<str> = set()
     st.add(s[0:2])
     st.discard(s[0:2])
+    st.add(s[2:4])
+    st.remove(s[2:4])
 }
 "#,
     );
@@ -27,6 +31,7 @@ fn main() {
     assert!(ir.contains("@ty_dict_insert_str_slice"), "{ir}");
     assert!(ir.contains("@ty_dict_get_str_slice"), "{ir}");
     assert!(ir.contains("@ty_dict_remove_str_slice"), "{ir}");
+    assert!(ir.contains("@ty_dict_pop_str_slice"), "{ir}");
     assert!(
         !ir.contains("@ty_str_slice"),
         "direct slice keys must not materialize via @ty_str_slice:\n{ir}"
@@ -88,4 +93,101 @@ fn main() {
 "#,
     );
     assert!(!ir.contains("_str_slice"), "{ir}");
+}
+
+#[test]
+fn disqualified_slice_locals_fall_back_to_ty_str_slice() {
+    let cases = [
+        (
+            "param",
+            r#"
+fn put_param(d: dict<str, int>, k: str) {
+    d[k] = 1
+}
+fn main() {
+    let d: dict<str, int> = {}
+    put_param(d, "abcd"[1:3])
+}
+"#,
+        ),
+        (
+            "reassigned_in_loop",
+            r#"
+fn main() {
+    let s = "abcdef"
+    let d: dict<str, int> = {}
+    let mut k = s[0:2]
+    for i in range(3) {
+        k = s[i:i + 2]
+        d[k] = i
+    }
+}
+"#,
+        ),
+        (
+            "passed_to_function",
+            r#"
+fn touch(x: str) -> int {
+    return len(x)
+}
+fn main() {
+    let s = "abcdef"
+    let d: dict<str, int> = {}
+    let k = s[1:4]
+    d[k] = touch(k)
+}
+"#,
+        ),
+        (
+            "returned",
+            r#"
+fn record_and_return(s: str, d: dict<str, int>) -> str {
+    let k = s[1:4]
+    d[k] = 1
+    return k
+}
+fn main() {
+    let d: dict<str, int> = {}
+    print(record_and_return("abcdef", d))
+}
+"#,
+        ),
+        (
+            "used_in_fstring",
+            r#"
+fn main() {
+    let s = "abcdef"
+    let d: dict<str, int> = {}
+    let k = s[1:4]
+    d[k] = 1
+    print(f"k={k}")
+}
+"#,
+        ),
+        (
+            "used_in_comparison",
+            r#"
+fn main() {
+    let s = "abcdef"
+    let d: dict<str, int> = {}
+    let k = s[1:4]
+    if k == "bcd" {
+        d[k] = 1
+    }
+}
+"#,
+        ),
+    ];
+
+    for (name, src) in cases {
+        let ir = ir_of(src);
+        assert!(
+            ir.contains("@ty_str_slice"),
+            "case `{name}` must materialize via @ty_str_slice:\n{ir}"
+        );
+        assert!(
+            !ir.contains("@ty_dict_insert_str_slice"),
+            "case `{name}` must not use @ty_dict_insert_str_slice:\n{ir}"
+        );
+    }
 }

@@ -1,0 +1,11 @@
+# Strict set.remove(s[a:b]) panics with key not found on miss.
+#
+# milestone: M4
+# exit: 101
+# stderr: key not found: "bc"
+
+fn main() {
+    let s = "abcd"
+    let st: set<str> = {"ab"}
+    st.remove(s[1:3])
+}

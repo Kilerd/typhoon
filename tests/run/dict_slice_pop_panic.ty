@@ -1,0 +1,11 @@
+# Strict dict.pop(s[a:b]) without default panics with key not found on miss.
+#
+# milestone: M4
+# exit: 101
+# stderr: key not found: "bc"
+
+fn main() {
+    let s = "abcd"
+    let d: dict<str, int> = {"ab": 1}
+    print(d.pop(s[1:3]))
+}

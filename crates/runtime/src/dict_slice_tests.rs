@@ -1,6 +1,6 @@
 use crate::dict::{KEY_STR, ty_dict_find, ty_dict_insert, ty_dict_new};
 use crate::dict_slice::{
-    ty_dict_find_str_slice, ty_dict_get_str_slice, ty_dict_insert_str_slice,
+    ty_dict_find_str_slice, ty_dict_get_str_slice, ty_dict_insert_str_slice, ty_dict_pop_str_slice,
     ty_dict_remove_str_slice,
 };
 use crate::str_new;
@@ -72,12 +72,47 @@ fn slice_insert_then_owned_lookup_and_cache_isolation() {
         write_i64(ty_dict_insert_str_slice(d, base, 0, 1), 5);
         assert_eq!(read_i64(ty_dict_find(d, str_new(b"a") as usize as i64)), 5);
 
-        // Remove via slice clears cache and removes key.
+        // Remove via slice clears cache (including `word`) and removes key.
         let removed = ty_dict_remove_str_slice(d, base, 1, 4);
         assert!(!removed.is_null());
         assert_eq!(read_i64(removed), 2);
+        assert_eq!((*d).cache.word, 0);
         assert!(ty_dict_find_str_slice(d, base, 1, 4).is_null());
         assert!(ty_dict_find(d, bcd as usize as i64).is_null());
+
+        // Strict pop via slice returns the entry's value and clears `cache.word`.
+        let popped = ty_dict_pop_str_slice(d, base, -2, i64::MAX);
+        assert_eq!(read_i64(popped), 3);
+        assert_eq!((*d).cache.word, 0);
+        assert!(ty_dict_find_str_slice(d, base, -2, i64::MAX).is_null());
+    }
+}
+
+#[test]
+fn cached_slice_miss_invalidated_by_owned_insert_before_slice_insert() {
+    let d = ty_dict_new(KEY_STR as i64, 8, 8, 1);
+    let base = str_new(b"abcdef");
+    let seed = str_new(b"seed");
+    let owned_bcd = str_new(b"bcd");
+
+    // SAFETY: `d` is a `str`-keyed `dict<str, int>` and all strings are valid.
+    unsafe {
+        // Seed table so `index` is non-null and slice lookup caches a miss slot.
+        write_i64(ty_dict_insert(d, seed as usize as i64), 1);
+
+        // 1. Slice lookup misses and caches `(CACHE_SLICE, entry = -1, pos)`.
+        assert!(ty_dict_find_str_slice(d, base, 1, 4).is_null());
+
+        // 2. Owned insert puts "bcd" into that slot, replacing the cache.
+        write_i64(ty_dict_insert(d, owned_bcd as usize as i64), 10);
+        assert_eq!((*d).len, 2);
+
+        // 3. Slice insert for "bcd" must find and update the existing entry
+        //    rather than reusing the stale miss slot and duplicating the key.
+        write_i64(ty_dict_insert_str_slice(d, base, 1, 4), 20);
+        assert_eq!((*d).len, 2);
+        assert_eq!(read_i64(ty_dict_find(d, owned_bcd as usize as i64)), 20);
+        assert_eq!(read_i64(ty_dict_find_str_slice(d, base, 1, 4)), 20);
     }
 }
 

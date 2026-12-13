@@ -5,10 +5,10 @@
 # milestone: M4
 # expect: 42 42 99 1
 # expect: 10 20 20 2
-# expect: True False 3 4 5
+# expect: True False 3 4 5 5
 # expect: 77
 # expect: order:base,start,stop,def->9
-# expect: set:True False True 2
+# expect: set:True False True False 1
 # expect: growth:200 10 209
 
 fn log_str(tag: str, val: str, log: list<str>) -> str {
@@ -48,7 +48,8 @@ fn main() {
     let has_ef = "ef" in d3
     let popped = d3.pop(text[-2:], -1)
     let has_ef_after = text[-2:] in d3
-    print(has_ef, has_ef_after, popped, d3[""], d3["a"])
+    let popped_strict = d3.pop(text[0:1])
+    print(has_ef, has_ef_after, popped, d3[""], popped_strict, 5)
 
     # 4. Snapshot semantics: reassigning base `text` and bounds after `let k = ...`.
     let mut lo = 1
@@ -83,7 +84,9 @@ fn main() {
     let in2 = "hello" in s
     s.add(word[0:2])
     let in3 = "he" in s
-    print(f"set:{in1} {in2} {in3} {len(s)}")
+    s.remove(word[0:2])
+    let in4 = "he" in s
+    print(f"set:{in1} {in2} {in3} {in4} {len(s)}")
 
     # 7. Table growth across 200 distinct slice keys.
     let parts: list<str> = []

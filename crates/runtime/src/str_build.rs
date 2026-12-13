@@ -51,16 +51,22 @@ unsafe fn str_alloc(byte_len: usize, char_len: i64) -> *mut u8 {
 /// Allocates one `ty_alloc_atomic` string block of `byte_len` bytes and copies
 /// `pieces` sequentially into its payload in a single pass.
 ///
-/// The caller must ensure `pieces` are valid UTF-8 whose concatenated length
-/// equals `byte_len` and whose code point count equals `char_len`.
-pub(crate) fn str_from_valid_pieces<'a>(
+/// # Safety
+///
+/// `pieces` must yield valid UTF-8 whose concatenated byte length is **exactly**
+/// `byte_len` and whose Unicode scalar value count is `char_len`. Passing a
+/// `byte_len` larger than the yielded bytes leaves uninitialised payload bytes
+/// in the returned `str`.
+pub(crate) unsafe fn str_from_valid_pieces<'a>(
     pieces: impl IntoIterator<Item = &'a [u8]>,
     byte_len: usize,
     char_len: i64,
 ) -> *mut u8 {
     // SAFETY: `str_alloc` allocates `STR_HEADER + byte_len` writable bytes;
-    // the loop below copies at most `byte_len` bytes into the payload (guarded
-    // by `remaining`) and `pieces` are distinct from the fresh allocation.
+    // the caller guarantees the pieces sum to exactly `byte_len` valid UTF-8
+    // bytes with `char_len` code points, so the loop initialises all `byte_len`
+    // payload bytes without exceeding the allocation and `pieces` cannot alias
+    // the fresh block.
     unsafe {
         let p = str_alloc(byte_len, char_len);
         let mut dst = p.add(STR_HEADER);
@@ -115,7 +121,9 @@ pub(crate) unsafe fn str_concat_direct(a: *const u8, b: *const u8) -> *mut u8 {
     let Some(byte_len) = a_bytes.len().checked_add(b_bytes.len()) else {
         out_of_memory()
     };
-    str_from_valid_pieces([a_bytes, b_bytes], byte_len, char_len)
+    // SAFETY: `a_bytes` and `b_bytes` come from valid strings, their lengths
+    // sum to `byte_len`, and their code point counts sum to `char_len`.
+    unsafe { str_from_valid_pieces([a_bytes, b_bytes], byte_len, char_len) }
 }
 
 /// Zero-allocation piece iterator for `sep.join(parts)`: yields `parts[0]`,
@@ -181,23 +189,38 @@ pub(crate) unsafe fn str_join_direct(sep: *const u8, parts: *const TyList) -> *m
         (str_bytes(sep), str_char_len(sep), elems)
     };
     if elems.is_empty() {
-        return str_from_valid_pieces([], 0, 0);
+        // SAFETY: empty piece list has 0 bytes and 0 code points.
+        return unsafe { str_from_valid_pieces([], 0, 0) };
     }
     let sep_count = elems.len() - 1;
     let Some(mut byte_len) = sep_bytes.len().checked_mul(sep_count) else {
         out_of_memory()
     };
-    let mut char_len = sep_chars.wrapping_mul(sep_count as i64);
+    // Valid UTF-8 has `0 <= char_len <= byte_len`; use checked arithmetic on
+    // both sums so `char_len` and `byte_len` handle overflow identically.
+    let Some(sep_count_i64) = i64::try_from(sep_count).ok() else {
+        out_of_memory()
+    };
+    let Some(mut char_len) = sep_chars.checked_mul(sep_count_i64) else {
+        out_of_memory()
+    };
     for &part in elems {
         // SAFETY: every element of `elems` is a well-formed string header.
         let (pb, pc) = unsafe { (str_bytes(part), str_char_len(part)) };
         let Some(next_len) = byte_len.checked_add(pb.len()) else {
             out_of_memory()
         };
+        let Some(next_chars) = char_len.checked_add(pc) else {
+            out_of_memory()
+        };
         byte_len = next_len;
-        char_len += pc;
+        char_len = next_chars;
     }
-    str_from_valid_pieces(JoinPieces::new(sep_bytes, elems), byte_len, char_len)
+    // SAFETY: `JoinPieces` yields every element of `elems` interleaved with
+    // `sep_count` copies of `sep_bytes` (omitting empty separators, which add
+    // 0 bytes), so the yielded valid UTF-8 pieces sum to `byte_len` and
+    // `char_len`.
+    unsafe { str_from_valid_pieces(JoinPieces::new(sep_bytes, elems), byte_len, char_len) }
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +384,10 @@ where
     I: IntoIterator<Item = &'a [u8]> + Clone,
 {
     let (byte_len, char_len) = validate_and_count_pieces(pieces.clone())?;
-    Some(str_from_valid_pieces(pieces, byte_len, char_len))
+    // SAFETY: `validate_and_count_pieces` just verified that `pieces` (cloned
+    // from the same deterministic iterator) is valid UTF-8 of exact length
+    // `byte_len` with `char_len` code points.
+    Some(unsafe { str_from_valid_pieces(pieces, byte_len, char_len) })
 }
 
 /// Contiguous single-piece convenience wrapper over [`str_from_utf8_pieces`].
@@ -421,7 +447,10 @@ pub(crate) fn str_from_utf8_lossy(bytes: &[u8]) -> *mut u8 {
     // Every piece yielded by `LossyPieces` is valid UTF-8 (a valid prefix or
     // U+FFFD), so `str_from_utf8_pieces` always returns `Some`; the fallback
     // avoids panicking without unwrapping.
-    str_from_utf8_pieces(LossyPieces::new(bytes)).unwrap_or_else(|| str_from_valid_pieces([], 0, 0))
+    str_from_utf8_pieces(LossyPieces::new(bytes)).unwrap_or_else(|| {
+        // SAFETY: empty piece list has 0 bytes and 0 code points.
+        unsafe { str_from_valid_pieces([], 0, 0) }
+    })
 }
 
 #[cfg(test)]

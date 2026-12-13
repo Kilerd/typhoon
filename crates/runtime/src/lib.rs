@@ -30,6 +30,7 @@ use std::ffi::{c_int, c_void};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Once;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use dict_slice::{
     ty_dict_find_str_slice, ty_dict_get_str_slice, ty_dict_insert_str_slice, ty_dict_pop_str_slice,
     ty_dict_remove_str_slice,
@@ -609,7 +610,10 @@ pub fn str_new(bytes: &[u8]) -> *mut u8 {
 /// `char_len` must be the true code point count of `bytes`; anything else
 /// makes `len(s)` lie.
 pub fn str_new_with_char_len(bytes: &[u8], char_len: i64) -> *mut u8 {
-    str_from_valid_pieces([bytes], bytes.len(), char_len)
+    // SAFETY: the single-piece view `[bytes]` has exact total length
+    // `bytes.len()`, and the caller supplies valid UTF-8 with `char_len` code
+    // points.
+    unsafe { str_from_valid_pieces([bytes], bytes.len(), char_len) }
 }
 
 /// Copies pure-ASCII `bytes` — the rendering of an `int`, a `float` or a
@@ -968,20 +972,6 @@ pub fn str_split_checked<'a>(s: &'a [u8], sep: &[u8]) -> Option<Vec<&'a [u8]>> {
     }
     parts.push(rest);
     Some(parts)
-}
-
-/// `sep.join(parts)`: the parts in order, with `sep` between neighbours.
-pub fn str_join(sep: &[u8], parts: &[&[u8]]) -> Vec<u8> {
-    let total: usize =
-        parts.iter().map(|p| p.len()).sum::<usize>() + sep.len() * parts.len().saturating_sub(1);
-    let mut out = Vec::with_capacity(total);
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            out.extend_from_slice(sep);
-        }
-        out.extend_from_slice(part);
-    }
-    out
 }
 
 /// `s.split(sep)` as a `list<str>` (DESIGN §4.6).

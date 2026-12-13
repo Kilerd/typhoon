@@ -9,14 +9,17 @@
 //! slice lookups (`CACHE_SLICE`) so `counts[key] = counts.get(key, 0) + 1`
 //! probes and hashes once without allocating on hits.
 
-use crate::dict::{
-    ENTRY_HASH, FAST_GENERIC, FAST_STR, Probe, TOMBSTONE, TyDict, hash_bytes, read_ptr, read_u64,
-};
+use crate::dict::FAST_GENERIC;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::dict::{ENTRY_HASH, FAST_STR, Probe, TOMBSTONE, TyDict, hash_bytes, read_ptr, read_u64};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::slice::{materialize_str_slice, resolve_str_slice};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::{str_bytes, ty_panic, write_str_repr};
 
 const CACHE_NONE: u32 = 0;
 const CACHE_WORD: u32 = 1;
+#[cfg(not(target_arch = "wasm32"))]
 const CACHE_SLICE: u32 = 2;
 
 /// Last-probe cache embedded inside [`TyDict`].
@@ -31,7 +34,9 @@ pub(crate) struct LookupCache {
     pub(crate) hash: u64,
     pub(crate) pos: u64,
     pub(crate) entry: i64,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) slice_start: i64,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) slice_stop: i64,
     pub(crate) kind: u32,
 }
@@ -43,7 +48,9 @@ impl LookupCache {
             hash: 0,
             pos: 0,
             entry: -1,
+            #[cfg(not(target_arch = "wasm32"))]
             slice_start: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             slice_stop: 0,
             kind: CACHE_NONE,
         }
@@ -52,6 +59,7 @@ impl LookupCache {
     #[inline(always)]
     pub(crate) fn clear(&mut self) {
         self.kind = CACHE_NONE;
+        self.word = 0;
     }
 
     #[inline(always)]
@@ -59,6 +67,7 @@ impl LookupCache {
         self.kind == CACHE_WORD && self.word == word
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline(always)]
     pub(crate) fn matches_slice(&self, base_word: u64, start: i64, stop: i64) -> bool {
         self.kind == CACHE_SLICE
@@ -78,6 +87,7 @@ impl LookupCache {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline(always)]
     pub(crate) fn remember_slice(
         &mut self,
@@ -98,6 +108,7 @@ impl LookupCache {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TyDict {
     /// Walks the probe sequence of `h` comparing stored `str` keys directly
     /// against borrowed `bytes`, without allocating a key string.
@@ -148,11 +159,14 @@ impl TyDict {
         if self.len == 0 {
             return None;
         }
-        // SAFETY: caller guarantees `s` is a well-formed `str`, and `len > 0`
-        // implies `self.index` is non-null.
-        let (bytes, _) = unsafe { resolve_str_slice(s, start, stop) };
-        let h = hash_bytes(bytes).max(1);
-        match unsafe { self.probe_bytes(bytes, h) } {
+        // SAFETY: caller guarantees `s` is a well-formed `str` and `self.fast`
+        // is `FAST_STR`; `len > 0` implies `self.index` is non-null.
+        let (h, probe) = unsafe {
+            let (bytes, _) = resolve_str_slice(s, start, stop);
+            let h = hash_bytes(bytes).max(1);
+            (h, self.probe_bytes(bytes, h))
+        };
+        match probe {
             Probe::Hit { pos, entry } => {
                 self.cache
                     .remember_slice(base_word, start, stop, h, pos, entry as i64);
@@ -187,11 +201,10 @@ impl TyDict {
             unsafe {
                 let (bytes, char_len) = resolve_str_slice(s, start, stop);
                 let key_str = materialize_str_slice(s, bytes, char_len);
-                let val_slot = self.insert_at(key_str as usize as u64, h, pos);
-                let entry = self.cache.entry;
-                let final_pos = self.cache.pos as usize;
+                let (val_slot, final_pos, entry) =
+                    self.insert_at(key_str as usize as u64, h, pos);
                 self.cache
-                    .remember_slice(base_word, start, stop, h, final_pos, entry);
+                    .remember_slice(base_word, start, stop, h, final_pos, entry as i64);
                 return val_slot;
             }
         }
@@ -211,11 +224,10 @@ impl TyDict {
                 }
                 Probe::Miss { pos } => {
                     let key_str = materialize_str_slice(s, bytes, char_len);
-                    let val_slot = self.insert_at(key_str as usize as u64, h, pos);
-                    let entry = self.cache.entry;
-                    let final_pos = self.cache.pos as usize;
+                    let (val_slot, final_pos, entry) =
+                        self.insert_at(key_str as usize as u64, h, pos);
                     self.cache
-                        .remember_slice(base_word, start, stop, h, final_pos, entry);
+                        .remember_slice(base_word, start, stop, h, final_pos, entry as i64);
                     val_slot
                 }
             }
@@ -238,10 +250,14 @@ impl TyDict {
             (self.cache.pos as usize, entry)
         } else {
             // SAFETY: caller guarantees `s` is a well-formed `str` and
-            // `len > 0` implies `self.index` is non-null.
-            let (bytes, _) = unsafe { resolve_str_slice(s, start, stop) };
-            let h = hash_bytes(bytes).max(1);
-            match unsafe { self.probe_bytes(bytes, h) } {
+            // `self.fast` is `FAST_STR`; `len > 0` implies `self.index` is
+            // non-null.
+            let probe = unsafe {
+                let (bytes, _) = resolve_str_slice(s, start, stop);
+                let h = hash_bytes(bytes).max(1);
+                self.probe_bytes(bytes, h)
+            };
+            match probe {
                 Probe::Hit { pos, entry } => (pos, entry),
                 Probe::Miss { .. } => return None,
             }
@@ -275,6 +291,7 @@ impl TyDict {
 ///
 /// `d` must be a `str`-keyed [`TyDict`] with exclusive access for this call,
 /// and `s` must be a well-formed `str`.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_find_str_slice(
     d: *mut TyDict,
@@ -298,6 +315,7 @@ pub unsafe extern "C" fn ty_dict_find_str_slice(
 /// # Safety
 ///
 /// As for [`ty_dict_find_str_slice`].
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_get_str_slice(
     d: *mut TyDict,
@@ -322,6 +340,7 @@ pub unsafe extern "C" fn ty_dict_get_str_slice(
 ///
 /// As for [`ty_dict_find_str_slice`], and the caller must initialise a newly
 /// inserted value slot before any further operation on `d`.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_insert_str_slice(
     d: *mut TyDict,
@@ -339,6 +358,7 @@ pub unsafe extern "C" fn ty_dict_insert_str_slice(
 /// # Safety
 ///
 /// As for [`ty_dict_find_str_slice`].
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_remove_str_slice(
     d: *mut TyDict,
@@ -362,6 +382,7 @@ pub unsafe extern "C" fn ty_dict_remove_str_slice(
 /// # Safety
 ///
 /// As for [`ty_dict_find_str_slice`].
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_pop_str_slice(
     d: *mut TyDict,
@@ -379,6 +400,6 @@ pub unsafe extern "C" fn ty_dict_pop_str_slice(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "dict_slice_tests.rs"]
 mod tests;

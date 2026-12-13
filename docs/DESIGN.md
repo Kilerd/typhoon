@@ -637,8 +637,8 @@ fn main() {
 - **`len` 的实参总是恰好求值一次**：tuple 的长度是其类型的一部分，`len(t)` 在编译期折叠成常数，但实参里的函数调用、输入读取与 `?` 照常执行一次（RFC-0006 §4.13 #1 的 Update）。
 - **`for c in s` 产出长度为 1 的 `str`**（一个码点一个值）；ASCII 走运行时的 128 项静态字符串表，整个扫描不分配。
 - **字符串运行时构造与切片键快路径**（M4）：
-  - **统一构造入口（`runtime/src/str_build.rs`）**：运行时所有需要校验 UTF-8 的字符串构造（连续字节、`std.io`/`std.fs` 分块暂存、`std.env`/C FFI 有损解码）统一通过接受分块字节视图的 `str_from_utf8_pieces` 完成——一趟校验 UTF-8 并计数码点，再单次原子分配（`ty_alloc_atomic`）并直接写入字节；`+` 拼接与 `str.join` 同样在预计算字节数和码点数后直写目标块，不分配中间 `Vec` 或 `String`。
-  - **切片作为 `dict<str, V>` / `set<str>` 键的无分配快路径（`runtime/src/dict_slice.rs`、`codegen/src/emit/dict_slice.rs`）**：原生后端对直接写法（如 `d.get(s[a:b], default)`、`d[s[a:b]] = v`、`s[a:b] in d`）以及仅作 `str` 表键使用的单次赋值局部变量（`let k = s[a:b]`）跳过 `ty_str_slice` 分配，改为传递 `(base_str, start, stop)` 给 `ty_dict_*_str_slice`；运行时按借用字节直接哈希与探测，命中时不分配，仅在插入新键时才物化 `str`。`TyDict` 内嵌单槽 `LookupCache` 并以标签区分普通键与切片键（切片缓存保存基串指针于受追踪的 `TyDict` 头部以确保 GC 可达），使 `counts[k] = counts.get(k, 0) + 1` 每轮仅哈希与探测一次。wasm 后端沿用标准物化路径，两边输出逐字节一致。
+  - **统一构造入口**：运行时所有需要校验 UTF-8 的字符串构造（连续字节、`std.io`/`std.fs` 分块暂存、`std.env`/C FFI 有损解码）统一通过接受分块字节视图的内部构造入口完成——一趟校验 UTF-8 并计数码点，再单次原子分配（`ty_alloc_atomic`）并直接写入字节；`+` 拼接与 `str.join` 同样在预计算字节数和码点数后直写目标块，不分配中间 `Vec` 或 `String`。
+  - **切片作为 `dict<str, V>` / `set<str>` 键的无分配快路径**：原生后端对直接写法（如 `d.get(s[a:b], default)`、`d[s[a:b]] = v`、`s[a:b] in d`）以及仅作 `str` 表键使用的单次赋值局部变量（`let k = s[a:b]`）跳过切片分配，改为传递 `(base_str, start, stop)` 给切片键探测入口；运行时按借用字节直接哈希与探测，命中时不分配，仅在插入新键时才物化 `str`。`TyDict` 内嵌单槽查找缓存并以标签区分普通键与切片键（切片缓存保存基串指针于受追踪的 `TyDict` 头部以确保 GC 可达），使 `counts[k] = counts.get(k, 0) + 1` 每轮仅哈希与探测一次。wasm 后端沿用标准物化路径，两边输出逐字节一致。
 - **浮点运算允许 FMA 合并**（与 Go 一致）：`a * b + c` 可以被降低为一条 fused multiply-add，因此 `fadd` / `fsub` / `fmul` 带 `contract` 标志，其余快速数学标志一律不开。**显式 `float(x)` 转换是合并屏障**（同 Go 的显式转换规则），在 IR 上是一次 `llvm.arithmetic.fence.f64`：需要逐位可复现的浮点结果时，用它把要保留的中间量括起来。
 - **幂运算的降低**：`x ** 0.5` 编译为 `sqrt`（硬件指令，不是 libm 的 `pow`），`x ** 2` / `x ** 2.0` 编译为 `x * x`；其余浮点幂走 `llvm.pow.f64`。整数幂由运行时的 `ty_int_pow` 按平方求幂计算，同样回绕；**负指数 panic**（`int ** int` 的结果必须是 `int`，需要负指数请写 `float(x) ** float(y)`）。
 
