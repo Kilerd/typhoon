@@ -69,7 +69,7 @@ mod stdin_file_tests;
 
 use std::path::{Path, PathBuf};
 
-use directives::{Directives, directive_parser_check, parse_directives};
+use directives::{Directives, directive_parser_check, parse_directives, wasm_skip_check};
 use output::check_output;
 
 use libtest_mimic::{Arguments, Failed, Trial};
@@ -424,6 +424,7 @@ fn main() {
     let mut trials = vec![
         Trial::test("harness/manifest", manifest_check).with_kind("golden"),
         Trial::test("harness/directives", directive_parser_check).with_kind("golden"),
+        Trial::test("harness/directives/wasm_skip", wasm_skip_check).with_kind("golden"),
     ];
     trials.extend(milestone_tests::trials());
     trials.extend(output::trials());

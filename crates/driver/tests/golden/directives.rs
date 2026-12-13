@@ -265,17 +265,28 @@ fn main() {
     if parsed.wasm_skips != ["memory limit in v1 without GC"] {
         problems.push(format!("wasm skip parsed as {:?}", parsed.wasm_skips));
     }
-    if !valid_wasm_skip_reason("memory limit")
-        || !valid_wasm_skip_reason("stack depth")
-        || valid_wasm_skip_reason("needs a collector")
-    {
-        problems.push("valid_wasm_skip_reason rejected/accepted wrong reason".into());
-    }
     if parsed.wasm_bad.is_some() {
         problems.push(format!(
             "a valid `# wasm:` line was rejected: {:?}",
             parsed.wasm_bad
         ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(Failed::from(problems.join("\n")))
+    }
+}
+
+/// A meta-test for `# wasm: skip <reason>`: only that form, with a reason
+/// that names a resource limit, once per file (RFC-0006 §4.12 #8).
+pub(super) fn wasm_skip_check() -> Result<(), Failed> {
+    let mut problems = Vec::new();
+    if !valid_wasm_skip_reason("memory limit")
+        || !valid_wasm_skip_reason("stack depth")
+        || valid_wasm_skip_reason("needs a collector")
+    {
+        problems.push("valid_wasm_skip_reason rejected/accepted wrong reason".into());
     }
     // A `# wasm:` line that is not `skip <reason>` must be reported, not
     // silently ignored: a typo would quietly stop enforcing the wasm pass.
