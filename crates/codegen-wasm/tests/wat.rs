@@ -7,12 +7,15 @@
 //! of these programs on both backends and compares the output byte for byte
 //! (`crates/driver/tests/golden.rs`).
 
-#[path = "../../driver/tests/golden/milestones.rs"]
+#[path = "../../../tests/support/milestones.rs"]
 mod milestones;
 
 use std::path::{Path, PathBuf};
 
 use typhoon_codegen_wasm::compile_to_wasm;
+
+/// Highest milestone whose corpus files are verified to emit valid wasm modules.
+const MAX_MILESTONE: &str = "M2";
 
 /// Compiles `src` to WAT, panicking with the rendered diagnostics on failure.
 #[track_caller]
@@ -112,17 +115,11 @@ snapshot_wat!(
 // Every generated module must be a valid wasm module
 // ---------------------------------------------------------------------------
 
-/// The milestone rank a golden file declares, or `M0` when absent.
-fn milestone_of(path: &Path, source: &str) -> usize {
-    milestones::parse_source_milestone(source)
-        .unwrap_or_else(|err| panic!("{}: {err}", path.display()))
-        .unwrap_or(0)
-}
-
 /// Every `.ty` file of the repository the current milestone is expected to
 /// compile.
 fn milestone_sources() -> Vec<(String, String)> {
-    let max_rank = milestones::rank("M2").expect("M2 is a valid milestone");
+    let max_rank = milestones::rank(MAX_MILESTONE)
+        .unwrap_or_else(|err| panic!("invalid MAX_MILESTONE `{MAX_MILESTONE}`: {err}"));
     let mut out = Vec::new();
     for dir in ["examples", "tests/run"] {
         let path = repo_root().join(dir);
@@ -135,7 +132,7 @@ fn milestone_sources() -> Vec<(String, String)> {
         entries.sort();
         for entry in entries {
             let source = std::fs::read_to_string(&entry).unwrap();
-            if milestone_of(&entry, &source) > max_rank {
+            if milestones::source_rank(&entry, &source) > max_rank {
                 continue;
             }
             out.push((
