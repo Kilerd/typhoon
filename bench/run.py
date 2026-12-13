@@ -20,14 +20,18 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(BENCH_DIR)
 
 # Cap inline stdout captured into --json output so large benchmarks like fasta
-# do not bloat result files; full byte-for-byte comparison still runs in memory.
+# do not bloat result files; full byte-for-byte comparison still runs via
+# temporary files without holding multiple full outputs in memory.
 OUTPUT_JSON_LIMIT = 4096
+IO_CHUNK_SIZE = 64 * 1024
+RUN_TIMEOUT_SECONDS = 300
 
 # name, target ratio (typhoon / go), the DESIGN section 2 row it comes from.
 BENCHMARKS = [
@@ -83,7 +87,12 @@ def die(message):
 
 
 def build(cmd, cwd, what):
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True)
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=RUN_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        sys.stderr.write("\n%s build timed out after %ds in %s\n"
+                         % (what, RUN_TIMEOUT_SECONDS, cwd))
+        return False
     if proc.returncode != 0:
         sys.stderr.write("\n%s build failed in %s\n" % (what, cwd))
         sys.stderr.write("  $ %s\n" % " ".join(cmd))
@@ -93,87 +102,213 @@ def build(cmd, cwd, what):
     return True
 
 
-def run_once(binary, cwd):
-    """Run `binary` once and return (elapsed_seconds, stdout_bytes), or (None, None)."""
+def run_to_file(binary, cwd, out_file):
+    """Run `binary` with stdout redirected to `out_file`. Returns elapsed seconds or None.
+
+    Redirecting stdout to a file keeps Python pipe-reading overhead out of the
+    wall-clock measurement and avoids holding multiple full outputs in memory.
+    """
+    out_file.seek(0)
+    out_file.truncate(0)
     start = time.perf_counter()
-    proc = subprocess.run([binary], cwd=cwd, capture_output=True)
+    try:
+        proc = subprocess.run(
+            [binary],
+            cwd=cwd,
+            stdout=out_file,
+            stderr=subprocess.PIPE,
+            timeout=RUN_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        sys.stderr.write("\n%s timed out after %ds\n" % (binary, RUN_TIMEOUT_SECONDS))
+        return None
     elapsed = time.perf_counter() - start
     if proc.returncode != 0:
         sys.stderr.write("\n%s exited with %d\n" % (binary, proc.returncode))
         sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
-        return None, None
-    return elapsed, proc.stdout
+        return None
+    return elapsed
+
+
+def digest_file(handle):
+    """Return (byte_length, sha256_hex, inline_bytes_or_none) for an output file."""
+    handle.seek(0)
+    hasher = hashlib.sha256()
+    total = 0
+    small_chunks = []
+    keep_inline = True
+    while True:
+        chunk = handle.read(IO_CHUNK_SIZE)
+        if not chunk:
+            break
+        hasher.update(chunk)
+        total += len(chunk)
+        if keep_inline:
+            if total <= OUTPUT_JSON_LIMIT:
+                small_chunks.append(chunk)
+            else:
+                small_chunks = []
+                keep_inline = False
+    inline = b"".join(small_chunks) if keep_inline else None
+    return total, hasher.hexdigest(), inline
+
+
+def files_equal(file_a, file_b):
+    """Compare two output files byte-for-byte in bounded memory."""
+    file_a.seek(0)
+    file_b.seek(0)
+    while True:
+        chunk_a = file_a.read(IO_CHUNK_SIZE)
+        chunk_b = file_b.read(IO_CHUNK_SIZE)
+        if chunk_a != chunk_b:
+            return False
+        if not chunk_a:
+            return True
+
+
+def first_diff_info(file_a, file_b):
+    """Find (byte_offset, line_number, a_lines, b_lines) at the first differing byte."""
+    file_a.seek(0)
+    file_b.seek(0)
+    byte_offset = 0
+    line_no = 1
+    while True:
+        chunk_a = file_a.read(IO_CHUNK_SIZE)
+        chunk_b = file_b.read(IO_CHUNK_SIZE)
+        if chunk_a == chunk_b:
+            if not chunk_a:
+                return None
+            byte_offset += len(chunk_a)
+            line_no += chunk_a.count(b"\n")
+            continue
+        limit = min(len(chunk_a), len(chunk_b))
+        diff_idx = limit
+        for i in range(limit):
+            if chunk_a[i] != chunk_b[i]:
+                diff_idx = i
+                break
+        byte_offset += diff_idx
+        line_no += chunk_a[:diff_idx].count(b"\n")
+        break
+
+    def read_window(handle, target_line, radius=2):
+        handle.seek(0)
+        start_line = max(1, target_line - radius)
+        end_line = target_line + radius
+        rows = []
+        for idx, raw in enumerate(handle, start=1):
+            if idx < start_line:
+                continue
+            if idx > end_line:
+                break
+            rows.append((idx, raw.rstrip(b"\r\n").decode("utf-8", "replace")))
+        return rows
+
+    return (
+        byte_offset,
+        line_no,
+        read_window(file_a, line_no),
+        read_window(file_b, line_no),
+    )
+
+
+def show_diff(go_file, ty_file, go_size, ty_size):
+    info = first_diff_info(go_file, ty_file)
+    if info is None:
+        return
+    byte_offset, line_no, go_lines, ty_lines = info
+    sys.stdout.write("      first diff at byte %d (line %d); total bytes go=%d, typhoon=%d\n"
+                     % (byte_offset, line_no, go_size, ty_size))
+    for num, text in go_lines:
+        marker = ">" if num == line_no else " "
+        sys.stdout.write("      %s go     L%-7d | %s\n" % (marker, num, text))
+    for num, text in ty_lines:
+        marker = ">" if num == line_no else " "
+        sys.stdout.write("      %s ty     L%-7d | %s\n" % (marker, num, text))
+
+
+def serialize_output(size, digest, inline_bytes):
+    if inline_bytes is not None:
+        return inline_bytes.decode("utf-8", "replace")
+    return "<%d bytes, sha256=%s>" % (size, digest)
 
 
 def time_single(binary, cwd, runs):
-    """Warm up once, then time `runs` runs of a single binary. Returns (times, stdout_bytes)."""
-    _, output = run_once(binary, cwd)
-    if output is None:
-        return None, None
-    times = []
-    for _ in range(runs):
-        elapsed, out = run_once(binary, cwd)
-        if elapsed is None:
+    """Warm up once, then time `runs` runs of a single binary.
+
+    Returns (times, output_summary_tuple) or (None, None).
+    """
+    with tempfile.TemporaryFile() as ref_file, tempfile.TemporaryFile() as run_file:
+        if run_to_file(binary, cwd, ref_file) is None:
             return None, None
-        if out != output:
-            sys.stderr.write("\n%s is not deterministic across runs\n" % binary)
-            return None, None
-        times.append(elapsed)
-    return times, output
+        ref_meta = digest_file(ref_file)
+        times = []
+        for _ in range(runs):
+            elapsed = run_to_file(binary, cwd, run_file)
+            if elapsed is None:
+                return None, None
+            if not files_equal(ref_file, run_file):
+                sys.stderr.write("\n%s is not deterministic across runs\n" % binary)
+                return None, None
+            times.append(elapsed)
+        return times, ref_meta
 
 
 def time_interleaved(go_bin, ty_bin, cwd, runs):
     """Warm up both binaries once, then interleave `runs` timed rounds.
 
     Even rounds run Go then Typhoon; odd rounds run Typhoon then Go.
-    Returns (go_times, go_out, ty_times, ty_out, failed_side).
+    Returns (go_times, go_meta, ty_times, ty_meta, output_match, failed_side).
     """
-    _, go_out = run_once(go_bin, cwd)
-    if go_out is None:
-        return None, None, None, None, "go"
-    _, ty_out = run_once(ty_bin, cwd)
-    if ty_out is None:
-        return None, go_out, None, None, "typhoon"
+    with tempfile.TemporaryFile() as go_ref, \
+         tempfile.TemporaryFile() as ty_ref, \
+         tempfile.TemporaryFile() as scratch:
+        if run_to_file(go_bin, cwd, go_ref) is None:
+            return None, None, None, None, False, "go"
+        go_meta = digest_file(go_ref)
 
-    go_times = []
-    ty_times = []
-    for round_idx in range(runs):
-        if round_idx % 2 == 0:
-            order = (("go", go_bin, go_out, go_times), ("typhoon", ty_bin, ty_out, ty_times))
-        else:
-            order = (("typhoon", ty_bin, ty_out, ty_times), ("go", go_bin, go_out, go_times))
+        if run_to_file(ty_bin, cwd, ty_ref) is None:
+            return None, go_meta, None, None, False, "typhoon"
+        ty_meta = digest_file(ty_ref)
 
-        for side, binary, expected, bucket in order:
-            elapsed, out = run_once(binary, cwd)
-            if elapsed is None:
-                return go_times or None, go_out, ty_times or None, ty_out, side
-            if out != expected:
-                sys.stderr.write("\n%s is not deterministic across runs\n" % binary)
-                return go_times or None, go_out, ty_times or None, ty_out, side
-            bucket.append(elapsed)
+        output_match = files_equal(go_ref, ty_ref)
+        if not output_match:
+            print("")
+            print("   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+            print("   !! OUTPUT MISMATCH: the two implementations do not agree,")
+            print("   !! so the timing ratio below is meaningless.")
+            print("   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+            show_diff(go_ref, ty_ref, go_meta[0], ty_meta[0])
+            print("")
 
-    return go_times, go_out, ty_times, ty_out, None
+        go_times = []
+        ty_times = []
+        for round_idx in range(runs):
+            if round_idx % 2 == 0:
+                order = (
+                    ("go", go_bin, go_ref, go_times),
+                    ("typhoon", ty_bin, ty_ref, ty_times),
+                )
+            else:
+                order = (
+                    ("typhoon", ty_bin, ty_ref, ty_times),
+                    ("go", go_bin, go_ref, go_times),
+                )
+
+            for side, binary, ref_file, bucket in order:
+                elapsed = run_to_file(binary, cwd, scratch)
+                if elapsed is None:
+                    return go_times or None, go_meta, ty_times or None, ty_meta, output_match, side
+                if not files_equal(ref_file, scratch):
+                    sys.stderr.write("\n%s is not deterministic across runs\n" % binary)
+                    return go_times or None, go_meta, ty_times or None, ty_meta, output_match, side
+                bucket.append(elapsed)
+
+        return go_times, go_meta, ty_times, ty_meta, output_match, None
 
 
 def fmt_spread(times):
     return "%.3f-%.3f" % (min(times), max(times))
-
-
-def serialize_output(raw_bytes):
-    if len(raw_bytes) <= OUTPUT_JSON_LIMIT:
-        return raw_bytes.decode("utf-8", "replace")
-    digest = hashlib.sha256(raw_bytes).hexdigest()
-    return "<%d bytes, sha256=%s>" % (len(raw_bytes), digest)
-
-
-def show(label, text):
-    lines = text.decode("utf-8", "replace").splitlines() or [""]
-    limit = 20
-    for line in lines[:limit]:
-        sys.stdout.write("      %-8s | %s\n" % (label, line))
-    if len(lines) > limit:
-        sys.stdout.write("      %-8s | ... (%d more lines, %d bytes total)\n"
-                         % (label, len(lines) - limit, len(text)))
 
 
 def main():
@@ -235,8 +370,8 @@ def main():
             print("typhoon  : skipped (--no-typhoon), building and timing the Go baselines only.")
         else:
             print("typhoon  : NOT FOUND -- building and timing the Go baselines only.")
-            print("           Build the compiler (cargo build --release) or pass --typhoon PATH")
-            print("           to get the comparison table.")
+            print("           Build the compiler (cargo build --release -p typhoon -p typhoon-runtime)")
+            print("           or pass --typhoon PATH to get the comparison table.")
         print("runs     : %d (+1 warm-up, median reported)" % args.runs)
     else:
         print("typhoon  : %s" % typhoon)
@@ -264,7 +399,7 @@ def main():
                 failures.append("%s: typhoon build failed" % name)
 
         if ty_bin is not None:
-            go_times, go_out, ty_times, ty_out, failed_side = time_interleaved(
+            go_times, go_meta, ty_times, ty_meta, output_match, failed_side = time_interleaved(
                 go_bin, ty_bin, directory, args.runs
             )
             if failed_side == "go":
@@ -272,18 +407,18 @@ def main():
                 continue
             if failed_side == "typhoon":
                 failures.append("%s: typhoon binary failed" % name)
-                # Still record Go baseline if it was not fully timed yet.
                 if go_times is None or len(go_times) < args.runs:
-                    go_times, go_out = time_single(go_bin, directory, args.runs)
+                    go_times, go_meta = time_single(go_bin, directory, args.runs)
                     if go_times is None:
                         failures.append("%s: go binary failed" % name)
                         continue
+                row["interleaved"] = False
                 row["go_median"] = statistics.median(go_times)
                 row["go_min"] = min(go_times)
                 row["go_max"] = max(go_times)
                 row["go_times"] = go_times
-                row["go_output"] = serialize_output(go_out)
-                row["go_output_bytes"] = len(go_out)
+                row["go_output"] = serialize_output(*go_meta)
+                row["go_output_bytes"] = go_meta[0]
                 print("   go      : %.3fs (%s)" % (row["go_median"], fmt_spread(go_times)))
                 results.append(row)
                 continue
@@ -293,28 +428,20 @@ def main():
             row["go_min"] = min(go_times)
             row["go_max"] = max(go_times)
             row["go_times"] = go_times
-            row["go_output"] = serialize_output(go_out)
-            row["go_output_bytes"] = len(go_out)
+            row["go_output"] = serialize_output(*go_meta)
+            row["go_output_bytes"] = go_meta[0]
             print("   go      : %.3fs (%s)" % (row["go_median"], fmt_spread(go_times)))
 
             row["ty_median"] = statistics.median(ty_times)
             row["ty_min"] = min(ty_times)
             row["ty_max"] = max(ty_times)
             row["ty_times"] = ty_times
-            row["ty_output"] = serialize_output(ty_out)
-            row["ty_output_bytes"] = len(ty_out)
+            row["ty_output"] = serialize_output(*ty_meta)
+            row["ty_output_bytes"] = ty_meta[0]
             print("   typhoon : %.3fs (%s)" % (row["ty_median"], fmt_spread(ty_times)))
 
-            row["output_match"] = go_out == ty_out
-            if not row["output_match"]:
-                print("")
-                print("   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
-                print("   !! OUTPUT MISMATCH in %s: the two implementations do not" % name)
-                print("   !! agree, so the timing ratio below is meaningless.")
-                print("   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
-                show("go", go_out)
-                show("typhoon", ty_out)
-                print("")
+            row["output_match"] = output_match
+            if not output_match:
                 failures.append("%s: stdout mismatch between go and typhoon" % name)
 
             row["ratio"] = row["ty_median"] / row["go_median"] if row["go_median"] else float("inf")
@@ -324,7 +451,7 @@ def main():
                 failures.append("%s: ratio %.2fx exceeds target %.1fx (limit %.2fx)"
                                 % (name, row["ratio"], target, limit))
         else:
-            go_times, go_out = time_single(go_bin, directory, args.runs)
+            go_times, go_meta = time_single(go_bin, directory, args.runs)
             if go_times is None:
                 failures.append("%s: go binary failed" % name)
                 continue
@@ -333,8 +460,8 @@ def main():
             row["go_min"] = min(go_times)
             row["go_max"] = max(go_times)
             row["go_times"] = go_times
-            row["go_output"] = serialize_output(go_out)
-            row["go_output_bytes"] = len(go_out)
+            row["go_output"] = serialize_output(*go_meta)
+            row["go_output_bytes"] = go_meta[0]
             print("   go      : %.3fs (%s)" % (row["go_median"], fmt_spread(go_times)))
 
         results.append(row)

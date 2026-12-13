@@ -33,18 +33,20 @@ The Go toolchain used for the baseline is pinned in [`GO_VERSION`](GO_VERSION)
 ### Measurement method
 
 For each benchmark, `run.py` builds both `go_bin` and `ty_bin` first, runs one untimed
-warm-up of each binary (checking exit status and capturing reference stdout), and then
-runs `--runs` interleaved rounds:
+warm-up of each binary (Go then Typhoon, checking exit status and capturing reference
+stdout), and then runs `--runs` interleaved rounds:
 
 - Even rounds (`0, 2, 4, ...`) time Go first, then Typhoon.
 - Odd rounds (`1, 3, 5, ...`) time Typhoon first, then Go.
 
-Interleaving keeps both binaries in the same time window so transient host load or
-frequency drift hits both equally; alternating the order removes systematic first-vs-second
-ordering bias. Every timed run is still verified for determinism against the warm-up
-stdout, and Go vs Typhoon stdout are compared byte-for-byte. The summary table reports
-the median wall-clock time for each side, their min-max spread (`spread go / ty (s)`),
-and the `typhoon / go` median ratio. With `--no-typhoon`, only Go runs.
+With an odd `--runs` (such as the default 5 or 9), Go runs first in one more round than
+Typhoon. Interleaving keeps both binaries in the same time window so transient host load
+or frequency drift hits both equally; alternating the order reduces systematic ordering
+bias. Stdout is redirected to a temporary file during the timed run so Python pipe reads
+are excluded from the wall-clock time, then compared byte-for-byte after the timer stops
+(for determinism across runs and between Go and Typhoon). The summary table reports the
+median wall-clock time for each side, their min-max spread (`spread go / ty (s)`), and
+the `typhoon / go` median ratio. With `--no-typhoon`, only Go runs.
 
 Each Go program is built with `go build -o go_bin ./main.go` and each typhoon program
 with `typhoon build -O2 main.ty -o ty_bin`, from inside the benchmark directory. Both
@@ -52,12 +54,13 @@ binaries are git-ignored. The runner exits non-zero if any ratio exceeds its tar
 if the two implementations disagree on stdout — but only when typhoon actually ran;
 with Go baselines alone there is nothing to pass or fail.
 
-Build the compiler first (`cargo build --release -p typhoon`) so `run.sh` finds
-`target/release/typhoon`; use `--no-typhoon` to just refresh the Go baselines.
+Build the compiler and runtime first (`cargo build --release -p typhoon -p typhoon-runtime`)
+so `run.sh` finds `target/release/typhoon` and `target/release/libtyphoon_runtime.a`; use
+`--no-typhoon` to just refresh the Go baselines.
 
 `bench/go.mod` exists only so `go vet ./...` works inside a benchmark directory; the Go
 programs import nothing outside the standard library (`fmt` and `math`, plus `sort` and
-`strings` in `k_nucleotide`, and `bufio` and `os` in `fasta`).
+`strings` in `k_nucleotide`, and `bufio`, `os` and `strings` in `fasta`).
 
 ## Benchmarks
 
@@ -73,9 +76,10 @@ programs import nothing outside the standard library (`fmt` and `math`, plus `so
 | `k_nucleotide` | `str` slicing and a `dict<str, int>`: 52.5M k-mer lookups over a generated fasta sequence | `N = 1500000` (7.5M nucleotides) | 27 lines, from `A 30.298` to `53	GGTATTTTAATTTATAGT` | <= 1.5x Go (M3) -> <= 1.0x (M4) |
 | `fasta` | `str` slicing, `"".join` over 60-char lines, and 64 KiB buffered line-oriented stdout | `N = 10000000` (100M nucleotides, ~97 MiB stdout) | 1,666,671 lines (`101,666,745` bytes, SHA-256 `1c84026d...`) | <= 1.0x Go (M4) |
 
-Sizes were chosen so Go takes 1-3 s on this machine: long enough that process startup
-and scheduler noise are irrelevant, short enough that a full run of the suite is under
-a minute. See each benchmark's own `README.md` for details.
+Sizes for the first eight rows were chosen so Go takes 1-3 s on Apple M4 (see the Go
+baseline table below); `fasta` was sized for ~1.0-1.5 s on x86-64 Linux (`go1.27.1`)
+while keeping stdout under 100 MiB (see `fasta/README.md`). See each benchmark's own
+`README.md` for details.
 
 The last three rows are the M2 benchmarks. DESIGN section 2 lists `spectral-norm` as an
 M1 float target, but it needs `list<float>` (an n-element vector multiplied by an

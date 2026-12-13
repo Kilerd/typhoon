@@ -5,13 +5,15 @@
 // and cumulative probability tables.
 //
 // Single-threaded, buffered line-oriented stdout via bufio.Writer. Must stay
-// algorithmically identical to main.ty (DESIGN 7.2): same generator, same
-// linear-scan cumulative picker, same 60-char line loop and buffered output.
+// structurally identical to main.ty (DESIGN 7.2): same generator, same
+// linear-scan cumulative picker, same reusable 60-element slice of one-letter
+// strings joined per line and buffered line output.
 package main
 
 import (
 	"bufio"
 	"os"
+	"strings"
 )
 
 const N int = 10000000
@@ -86,29 +88,28 @@ func repeatFasta(w *bufio.Writer, header string, seq string, n int) {
 func randomFasta(
 	w *bufio.Writer,
 	header string,
-	letters []byte,
+	letters []string,
 	probabilities []float64,
 	rng *Lcg,
 	n int,
 ) {
 	writeLine(w, header)
 	cumulative := makeCumulative(probabilities)
-	line := make([]byte, lineLength+1)
-	line[lineLength] = '\n'
+	line := make([]string, lineLength)
 	remaining := n
 	for remaining >= lineLength {
 		for i := 0; i < lineLength; i++ {
 			line[i] = letters[pick(cumulative, rng.Next())]
 		}
-		_, _ = w.Write(line)
+		writeLine(w, strings.Join(line, ""))
 		remaining = remaining - lineLength
 	}
 	if remaining > 0 {
+		tail := []string{}
 		for i := 0; i < remaining; i++ {
-			line[i] = letters[pick(cumulative, rng.Next())]
+			tail = append(tail, letters[pick(cumulative, rng.Next())])
 		}
-		line[remaining] = '\n'
-		_, _ = w.Write(line[:remaining+1])
+		writeLine(w, strings.Join(tail, ""))
 	}
 }
 
@@ -119,14 +120,17 @@ func main() {
 	repeatFasta(w, ">ONE Homo sapiens alu", alu, 2*N)
 
 	rng := &Lcg{last: 42}
-	iubLetters := []byte("acgtBDHKMNRSVWY")
+	iubLetters := []string{
+		"a", "c", "g", "t",
+		"B", "D", "H", "K", "M", "N", "R", "S", "V", "W", "Y",
+	}
 	iubProbs := []float64{
 		0.27, 0.12, 0.12, 0.27,
 		0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02,
 	}
 	randomFasta(w, ">TWO IUB ambiguity codes", iubLetters, iubProbs, rng, 3*N)
 
-	hsLetters := []byte("acgt")
+	hsLetters := []string{"a", "c", "g", "t"}
 	hsProbs := []float64{
 		0.3029549426680,
 		0.1979883004921,

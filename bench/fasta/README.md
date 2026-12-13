@@ -17,10 +17,11 @@ same generator that drives `k_nucleotide`.
 - Parameters: `N = 10000000` (100 M nucleotides total: 20 M ALU, 30 M IUB, 50 M Homo
   sapiens; `101,666,745` bytes / ~97 MiB of stdout across 1,666,671 lines).
 - Why `N = 10000000`: the canonical Benchmarks Game size (`N = 25000000`) emits ~254 MB
-  of stdout and takes ~2.5 s in Go. Because `bench/run.py` captures stdout in memory on
-  every run to compare Go and Typhoon byte-for-byte, `N = 10000000` scales the runtime
-  to ~1.0 s for Go on x86-64 (long enough that startup noise is negligible) while
-  keeping the in-memory stdout buffer under 100 MiB.
+  of stdout (~3.4 s in Go). Because `bench/run.py` redirects each run's stdout to a
+  temporary file and streams chunked byte-for-byte comparisons (O(1) RAM, ~97 MiB
+  temporary file per active reference/run), `N = 10000000` puts Go at ~1.3–1.4 s on
+  x86-64 (long enough that startup noise is negligible) while keeping temporary I/O
+  moderate.
 - Expected output (`101,666,745` bytes, SHA-256
   `1c84026d475985c73cc113a3c94ec7fcb377bf97b5825ce38db341773cbfe44c`):
 
@@ -40,35 +41,29 @@ same generator that drives `k_nucleotide`.
   tccgcggatttaccatcctc
   ```
 
-- Go baseline: **1.000-1.010 s** (two `--runs 9` interleaved runs, x86-64 Linux,
-  go1.27.1; spread `0.995-1.027 s`).
+- Go baseline: **1.334-1.369 s** (two `--runs 9` interleaved runs, x86-64 Linux,
+  go1.27.1; spread `1.303-1.446 s`).
 - Target: `<= 1.0x` Go (M4, DESIGN section 2).
 
 ## What is being compared
 
-Both implementations run the same single-threaded algorithm (no goroutines, no FFI):
-the same `alu + alu` slice loop in section ONE, the same LCG and linear-scan cumulative
-`pick` over 60-character lines in sections TWO and THREE, and the same 64 KiB buffered
-line-oriented stdout (`bufio.NewWriterSize(os.Stdout, 64*1024)` in Go vs Typhoon's
-internal 64 KiB `BufWriter` behind `print`).
+Both implementations run the same single-threaded algorithm and data structures (no
+goroutines, no FFI, DESIGN section 7.2):
 
-The difference is in how each language assembles a 60-character random line:
-
-- **Go** fills a reusable 61-byte `[]byte` line buffer (60 nucleotides plus `\n`) and
-  writes it directly to `bufio.Writer`.
-- **Typhoon** does not have a mutable byte buffer yet, so it writes idiomatic code that
-  fills a reusable 60-element `list<str>` of one-character strings, joins it with
-  `"".join(line)`, and prints the line with `print(...)`.
-
-That difference is deliberate: `fasta` is the M4 string-runtime benchmark, specifically
-intended to measure `str` slicing (section ONE), `"".join(...)`, and line-oriented
-`print(...)` against idiomatic single-threaded Go.
+- **Section ONE**: both build `alu + alu` and slice 60-character lines out of it.
+- **Sections TWO and THREE**: both share the same LCG and linear-scan cumulative `pick`,
+  fill a reusable 60-element list/slice of one-letter strings (`list<str>` in Typhoon,
+  `[]string` in Go, matching the `k_nucleotide` precedent), join the line with
+  `"".join(line)` / `strings.Join(line, "")`, and write whole lines through a 64 KiB
+  buffered stdout writer (`print` in Typhoon, `bufio.NewWriterSize(os.Stdout, 64*1024)`
+  in Go).
 
 ## Baseline
 
 Two consecutive `./run.sh --only fasta --runs 9` runs on x86-64 Linux (`go1.27.1`) gave
-**1.22x** (`go 1.010 s`, `typhoon 1.234 s`) and **1.23x** (`go 1.000 s`, `typhoon 1.226 s`),
-with byte-for-byte identical output. A CPU profile puts ~25% of Typhoon's runtime in
-`ty_str_join` (two temporary Rust `Vec` allocations plus a second copy into the GC
-string) and ~3% in separate `ty_print_str` / `ty_print_end` locks — the M4 string-runtime
-work targets those hot paths to reach `<= 1.0x`.
+**0.90x** (`go 1.334 s`, `typhoon 1.196 s`) and **0.86x** (`go 1.369 s`, `typhoon 1.183 s`),
+with byte-for-byte identical output. Even though `fasta` already passes `<= 1.0x` under
+the equivalent `[]string` + `strings.Join` implementation, a CPU profile still puts
+~25% of Typhoon's runtime in `ty_str_join` (two temporary Rust `Vec` allocations plus a
+second copy into the GC string) and ~3% in separate `ty_print_str` / `ty_print_end`
+locks — easy S-tier string-runtime wins that further improve headroom.
