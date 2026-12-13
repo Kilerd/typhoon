@@ -2,7 +2,7 @@
 
 use libtest_mimic::Failed;
 
-use super::milestones;
+use super::milestones::{self, directive};
 
 /// A `# wasm:` directive line (RFC-0006 §4.12 #8, RFC-0007 §4.11 #1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,16 +86,6 @@ impl Directives {
             || !self.stdin_files.is_empty()
             || !self.stderr_exact.is_empty()
     }
-}
-
-/// Extracts the value of a whole-line `# <key>: <value>` directive (trimmed).
-fn directive<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let line = line.trim();
-    let rest = line.strip_prefix('#')?.trim_start();
-    let rest = rest.strip_prefix(key)?;
-    let rest = rest.strip_prefix(':')?;
-    // A single leading space is the separator, everything after it is payload.
-    Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
 /// Extracts a verbatim directive whose payload is never trimmed (RFC-0006 §4.12 #1).

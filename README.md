@@ -129,7 +129,7 @@ tracked by milestone; each one has a measurable exit criterion
 | **W1** WebAssembly backend | HIR → wasm (`codegen-wasm`), shared runtime, CLI `--target wasm`, browser playground | Every golden case that both backends compile matches native output byte for byte under `wasmtime`; native-only cases assert compile-time rejection via `# wasm: error` | **Done** |
 | **M3** Generics & inference | Monomorphised generics, `dict`/`set`, comprehensions, `T \| None`, comparison chains, nominal traits and operator overloading | k-nucleotide ≤ 1.5x | **Done** — `k_nucleotide` 0.91x–1.07x across runs, with output byte-identical to Go's |
 | M4 Errors & modules | `Result<T, E>` + `?` ([RFC-0004](docs/rfcs/0004-error-handling.md)), modules and `import` ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)), standard library I/O `std.env` / `std.io` / `std.fs` ([RFC-0006](docs/rfcs/0006-standard-library-io.md)), C FFI ([RFC-0007](docs/rfcs/0007-c-ffi.md)) | fasta / k-nucleotide ≤ 1.0x | In progress — error handling, modules, standard library I/O, and C FFI are done; string runtime optimization and `fasta` remain |
-| H1 Runtime services | `bytes` and growable buffers, service stdlib (stderr/`flush`, `exit`, env, time, signals, file writes, directories), compound assignment `+=` (each via RFC) | Golden coverage for `bytes`, service stdlib, and `+=`; long-running output visible within 1 s | Not started |
+| H1 Runtime services | `bytes` and growable buffers, service stdlib (stderr/`flush`, `exit`, env, time, signals, file writes, directories, file metadata), compound assignment `+=` (each via RFC) | Golden coverage for `bytes`, service stdlib, and `+=`; long-running output visible within 1 s | Not started |
 | H2 Networking & HTTP | Source-written stdlib module packaging and loading, native TCP and `poll` event loop (`std.net`), HTTP/1.1 server, static files, and JSON writer (`std.http`, `std.json`) (via RFCs) | Source stdlib modules package and load; native HTTP server passes robustness tests (400/404/405/431, path traversal, slow-client isolation, 30 s idle timeout) | Not started |
 | H3 Website launch | Website server (static playground, `/healthz`, read-only JSON APIs, access logs), distroless Docker image and CI build, load and soak tests | Distroless image ≤ 40 MB, `/healthz` 200 within 1 s, graceful stop ≤ 2 s; 1-core 50-concurrency `/healthz` ≥ 3,000 rps (p99 ≤ 20 ms) and 50 KB static ≥ 1,000 rps (p99 ≤ 50 ms) with 0 errors; 1 h soak RSS flat and ≤ 64 MB; public E2E playground check passes | Not started |
 | B1 Self-hosting prerequisites | Data-carrying `enum` + `match`, `std.process`, compile-time reflection (via RFCs); module-layout trial for `sema`; `clang -O2` compile-time benchmark at ~30k LOC | Golden coverage for `enum` + `match`, `std.process`, and compile-time reflection; `sema` layout decided; ~30k LOC `clang -O2` time and memory measured | Not started |
@@ -361,9 +361,13 @@ tested: `tests/run/panic_div_zero.ty` expects exit 101 and
 `panic: integer division by zero`, and `tests/run/result_main_err.ty` expects
 exit 1 and `error: "invalid digit"` from a `main` that returned an `Err`.
 
-Every file also declares `# milestone: M0` … `M6`. Cases above the harness's
-current milestone are reported as **ignored** rather than failed, so the suite
-can carry future milestones' cases from day one:
+Every file also declares `# milestone: <name>` using a milestone from the
+ordered roadmap table in `docs/DESIGN.md` §8 (`M0`, `M1`, `M2`, `W1`, `M3`,
+`M4`, `H1`–`H3`, `B1`–`B5`, `M5`, `M6`). Unknown milestone names are rejected
+with an error. `TYPHOON_MILESTONE` accepts any exact name from that table
+(shorthands such as `TYPHOON_MILESTONE=3` or lowercase `m3` are not accepted).
+Cases above the harness's current milestone are reported as **ignored** rather
+than failed, so the suite can carry future milestones' cases from day one:
 
 ```sh
 cargo test --workspace                          # enforce the current milestone

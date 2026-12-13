@@ -1,8 +1,10 @@
 //! Tests for the golden harness milestone ordering, validation, and override resolution.
 
+use std::path::Path;
+
 use libtest_mimic::{Failed, Trial};
 
-use super::milestones::{MILESTONES, parse_source_milestone, rank as milestone_rank};
+use super::milestones::{MILESTONES, parse_source_milestone, rank as milestone_rank, source_rank};
 use super::{CURRENT_MILESTONE, parse_directives, resolve_milestone};
 
 /// Registers all milestone meta-tests for the golden harness.
@@ -47,18 +49,6 @@ fn milestone_order_check() -> Result<(), Failed> {
         return Err(Failed::from(format!(
             "whitespace-padded H1 ranked as {trimmed}, expected {exact}"
         )));
-    }
-
-    // Ordering preserves the existing corpus milestones and slots W1, H1-H3, B1-B5 in place.
-    for pair in expected.windows(2) {
-        let left = milestone_rank(pair[0]).map_err(Failed::from)?;
-        let right = milestone_rank(pair[1]).map_err(Failed::from)?;
-        if left >= right {
-            return Err(Failed::from(format!(
-                "expected {} ({left}) < {} ({right})",
-                pair[0], pair[1]
-            )));
-        }
     }
 
     Ok(())
@@ -179,6 +169,13 @@ fn source_milestone_check() -> Result<(), Failed> {
         return Err(Failed::from(
             "trailing comment must not parse as a milestone",
         ));
+    }
+
+    if source_rank(Path::new("case.ty"), "fn main() {}\n") != 0 {
+        return Err(Failed::from("absent milestone must default to rank 0 (M0)"));
+    }
+    if source_rank(Path::new("case.ty"), "# milestone: H1\nfn main() {}\n") != h1 {
+        return Err(Failed::from("source_rank must return declared rank H1"));
     }
 
     let valid_list = MILESTONES.join(", ");

@@ -4,7 +4,7 @@
 //! surface, where diagnostics go, and the exit codes (0 ok, 1 compile/link
 //! error, 2 usage error).
 
-#[path = "../../driver/tests/golden/milestones.rs"]
+#[path = "../../../tests/support/milestones.rs"]
 mod milestones;
 
 use std::path::{Path, PathBuf};

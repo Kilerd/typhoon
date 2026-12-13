@@ -245,6 +245,12 @@ pub fn compile_to_ir(name: &str, src: &str) -> Result<String, DriverError> {
 /// With `opts.output` unset the binary is placed in a scratch directory owned
 /// by the returned [`Artifact`] and deleted when it is dropped.
 ///
+/// Relative `@link("...")` file paths are resolved against `name`'s parent
+/// directory when `name` includes one, and against the current working
+/// directory otherwise (for example when `name` is a bare file name such as
+/// `"main.ty"`). Use [`compile_path`] to compile a file on disk with relative
+/// `@link` paths resolved against that file's directory.
+///
 /// # Errors
 ///
 /// [`DriverError::Compile`] if the frontend rejects the program,

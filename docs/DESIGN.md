@@ -692,7 +692,7 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 
 - 使用 **Boehm-Demers-Weiser GC（bdwgc）**，与 runtime 及程序经 `@link` 链接的 C 代码一起**静态链接**进产物，并由驱动在每次原生构建后校验动态依赖白名单（RFC-0007 §4.5 #2），保持「单二进制」承诺。
 - 所有堆对象经由 runtime 的 `ty_alloc(size, kind)` 分配；编译器不直接调用 `malloc`，也不生成裸指针算术之外的内存操作。
-- **传给 C 的 GC 内存规则（RFC-0007 §4.7 #3、§4.17 #2）**：`c_str` 实参由运行时拷贝到带 NUL 结尾的临时缓冲区，调用方保证它在本次调用及其 `c_str` 返回值拷贝完成之前保持可达；C 函数不得在返回后保留该指针，也不得对其调用 `free` 或修改其内容，更不得返回指向该缓冲区的 `c_ptr`。`c_ptr` 指向的 C 侧内存由用户按 C API 契约手动管理，GC 不会释放它。Linux 平台所用的静态 `libgc.a` 未开启 `REDIRECT_MALLOC`（默认 `GC_all_interior_pointers = 1`），因此 C `malloc` 分配的内存不会被 Boehm GC 扫描；§4.7 的规则在两个平台上均按此契约成立。
+- **传给 C 的 GC 内存规则（RFC-0007 §4.7 #3、§4.17 #2）**：`c_str` 实参由运行时拷贝到带 NUL 结尾的临时缓冲区，调用方保证它在本次调用及其 `c_str` 返回值拷贝完成之前保持可达；C 函数不得在返回后保留该指针，也不得对其调用 `free` 或修改其内容，更不得返回指向该缓冲区的 `c_ptr`。`c_ptr` 指向的 C 侧内存由用户按 C API 契约手动管理，GC 不会释放它。Linux（`libgc-dev`）与 macOS（Homebrew `bdw-gc`）两个 CI 平台所用的静态 `libgc.a` 均未开启 `REDIRECT_MALLOC`（无 `malloc`/`calloc`/`realloc`/`free` 符号定义），且默认 `GC_all_interior_pointers = 1`（`GC_get_all_interior_pointers()` 在 `GC_INIT()` 前后均为 `1`），因此 C `malloc` 分配的内存不会被 Boehm GC 扫描，内部指针默认保持可达；§4.7 的规则在两个平台上均按此契约成立。
 - 选 Boehm 的唯一理由是**它让我们跳过整个 GC 工程**，先把语言前端和 codegen 做对。它是保守式、stop-the-world 的标记清扫，性能不理想，但正确性成本极低。
 
 ### 5.2 演进路线

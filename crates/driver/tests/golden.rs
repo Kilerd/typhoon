@@ -66,7 +66,7 @@ mod directives;
 mod layout;
 #[path = "golden/milestone_tests.rs"]
 mod milestone_tests;
-#[path = "golden/milestones.rs"]
+#[path = "../../../tests/support/milestones.rs"]
 mod milestones;
 #[path = "golden/output.rs"]
 mod output;
