@@ -56,6 +56,8 @@
 mod common;
 #[path = "golden/layout.rs"]
 mod layout;
+#[path = "golden/milestone_tests.rs"]
+mod milestone_tests;
 
 use std::path::{Path, PathBuf};
 
@@ -72,6 +74,14 @@ use common::{Scratch, repo_root, unified_diff};
 ///
 /// Raise this as milestones land; anything above it is reported as ignored.
 const CURRENT_MILESTONE: &str = "M3";
+
+/// Ordered milestones matching `docs/DESIGN.md` section 8.
+///
+/// Each entry's index is its rank: a case whose milestone ranks above the
+/// enforced milestone is reported as ignored.
+const MILESTONES: &[&str] = &[
+    "M0", "M1", "M2", "W1", "M3", "M4", "H1", "H2", "H3", "B1", "B2", "B3", "B4", "B5", "M5", "M6",
+];
 
 /// What a `.ty` file asserts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,9 +108,9 @@ struct Case {
 /// Everything a `.ty` file declares about itself.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Directives {
-    /// The milestone this case starts being enforced at, `None` when the file
-    /// forgot to declare one.
-    milestone: Option<u32>,
+    /// The milestone rank this case starts being enforced at, `None` when the
+    /// file forgot to declare one.
+    milestone: Option<usize>,
     /// The expected lines of stdout, in order.
     expect: Vec<String>,
     /// Substrings every rendered diagnostic set must contain.
@@ -119,9 +129,9 @@ struct Directives {
 }
 
 impl Directives {
-    /// The milestone the case is enforced at; a file without the directive is
-    /// treated as M0 and flagged by the manifest meta-test.
-    fn milestone(&self) -> u32 {
+    /// The milestone rank the case is enforced at; a file without the directive
+    /// is treated as M0 and flagged by the manifest meta-test.
+    fn milestone(&self) -> usize {
         self.milestone.unwrap_or(0)
     }
 
@@ -131,20 +141,36 @@ impl Directives {
     }
 }
 
-/// Parses `M<n>` into its ordinal. Anything else is treated as M0.
-fn milestone_rank(text: &str) -> u32 {
-    text.trim()
-        .trim_start_matches(['M', 'm'])
-        .parse()
-        .unwrap_or(0)
+/// Returns the rank of `text` in [`MILESTONES`].
+///
+/// Unknown names return an error listing every valid milestone rather than
+/// silently falling back to M0.
+fn milestone_rank(text: &str) -> Result<usize, String> {
+    let trimmed = text.trim();
+    MILESTONES
+        .iter()
+        .position(|&name| name == trimmed)
+        .ok_or_else(|| {
+            format!(
+                "unknown milestone `{trimmed}`; valid milestones are: {}",
+                MILESTONES.join(", ")
+            )
+        })
+}
+
+/// Resolves the enforced milestone rank from an optional `TYPHOON_MILESTONE`
+/// override value, falling back to [`CURRENT_MILESTONE`] when unset or empty.
+fn resolve_milestone(override_var: Option<&str>) -> Result<usize, String> {
+    match override_var.filter(|v| !v.is_empty()) {
+        Some(value) => milestone_rank(value).map_err(|err| format!("TYPHOON_MILESTONE: {err}")),
+        None => milestone_rank(CURRENT_MILESTONE),
+    }
 }
 
 /// The milestone the suite enforces, honouring the `TYPHOON_MILESTONE` override.
-fn current_milestone() -> u32 {
-    std::env::var("TYPHOON_MILESTONE")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| milestone_rank(CURRENT_MILESTONE), |v| milestone_rank(&v))
+fn current_milestone() -> usize {
+    let env_val = std::env::var("TYPHOON_MILESTONE").ok();
+    resolve_milestone(env_val.as_deref()).unwrap_or_else(|err| panic!("{err}"))
 }
 
 /// Extracts the value of a whole-line `# <key>: <value>` directive.
@@ -158,11 +184,13 @@ fn directive<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// Reads all directives out of a source file.
-fn parse_directives(source: &str) -> Directives {
+fn parse_directives(source: &str) -> Result<Directives, String> {
     let mut directives = Directives::default();
     for line in source.lines() {
         if let Some(v) = directive(line, "milestone") {
-            directives.milestone = Some(milestone_rank(v));
+            let rank =
+                milestone_rank(v).map_err(|err| format!("invalid `# milestone: {v}`: {err}"))?;
+            directives.milestone = Some(rank);
         } else if let Some(v) = directive(line, "expect") {
             directives.expect.push(v.to_string());
         } else if let Some(v) = directive(line, "error") {
@@ -188,7 +216,7 @@ fn parse_directives(source: &str) -> Directives {
             }
         }
     }
-    directives
+    Ok(directives)
 }
 
 /// Collects every `.ty` file in `dir`, naming the cases `<prefix>/<stem>`,
@@ -216,7 +244,8 @@ fn collect_dir(dir: &Path, prefix: &str, kind: Kind, into: &mut Vec<Case>) {
             Ok(s) => s,
             Err(err) => panic!("cannot read {}: {err}", entry.display()),
         };
-        let directives = parse_directives(&source);
+        let directives =
+            parse_directives(&source).unwrap_or_else(|err| panic!("{}: {err}", entry.display()));
         let name = if is_dir {
             path.file_name().unwrap().to_string_lossy().into_owned()
         } else {
@@ -502,11 +531,12 @@ fn main() {
     print(1)        # expect: not a directive, this is a trailing comment
 }
 ";
-    let parsed = parse_directives(source);
+    let parsed = parse_directives(source).map_err(Failed::from)?;
+    let m2 = milestone_rank("M2").map_err(Failed::from)?;
     let mut problems = Vec::new();
-    if parsed.milestone != Some(2) || parsed.milestone() != 2 {
+    if parsed.milestone != Some(m2) || parsed.milestone() != m2 {
         problems.push(format!(
-            "milestone parsed as {:?}, want 2",
+            "milestone parsed as {:?}, want {m2}",
             parsed.milestone
         ));
     }
@@ -531,11 +561,8 @@ fn main() {
     if Directives::default().exit() != 0 || Directives::default().milestone() != 0 {
         problems.push("an absent `# exit:` must default to 0".into());
     }
-    if parse_directives("fn main() {}\n") != Directives::default() {
+    if parse_directives("fn main() {}\n").map_err(Failed::from)? != Directives::default() {
         problems.push("a file without directives must parse as the default".into());
-    }
-    if milestone_rank("M10") != 10 || milestone_rank("M0") != 0 {
-        problems.push("milestone_rank is wrong".into());
     }
     if parsed.wasm_skip.as_deref() != Some("needs a collector") {
         problems.push(format!("wasm skip parsed as {:?}", parsed.wasm_skip));
@@ -549,7 +576,7 @@ fn main() {
     // A `# wasm:` line that is not `skip <reason>` must be reported, not
     // silently ignored: a typo would quietly stop enforcing the wasm pass.
     for bad in ["# wasm: skip\n", "# wasm: yes\n", "# wasm:\n"] {
-        let parsed = parse_directives(bad);
+        let parsed = parse_directives(bad).map_err(Failed::from)?;
         if parsed.wasm_bad.is_none() || parsed.wasm_skip.is_some() {
             problems.push(format!("`{}` should be reported as malformed", bad.trim()));
         }
@@ -572,6 +599,7 @@ fn main() {
         Trial::test("harness/manifest", manifest_check).with_kind("golden"),
         Trial::test("harness/directives", directive_parser_check).with_kind("golden"),
     ];
+    trials.extend(milestone_tests::trials());
 
     // The wasm backend needs the runtime compiled for wasm32; a checkout
     // without that target still runs the native half of the suite.
