@@ -47,6 +47,11 @@ pub use emit::START_EXPORT;
 use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, render};
 use typhoon_sema::hir;
 
+/// Generic CLI help line when no entry file name is known (used by
+/// [`emit_program`] when called directly on a native-only HIR).
+pub(crate) const GENERIC_NATIVE_ONLY_HELP: &str =
+    "C functions cannot run on WebAssembly; build a native binary with `typhoon build <file>`";
+
 /// Default CLI help line for a native-only program rejected on the wasm target
 /// (RFC-0007 §4.10 #2).
 fn default_native_only_help(entry: &str) -> String {
@@ -90,12 +95,11 @@ pub fn native_only_diagnostic(program: &hir::Program, help: &str) -> Option<Diag
 pub fn emit_program(program: &hir::Program) -> Result<Vec<u8>, String> {
     if let Some(first) = program.native_only_uses.first() {
         return Err(format!(
-            "error: `{}` is only available on the native target\nhelp: {}",
+            "error: `{}` is only available on the native target\nhelp: {GENERIC_NATIVE_ONLY_HELP}",
             first.display,
-            default_native_only_help("main.ty")
         ));
     }
-    let wasm = emit::emit_module(program);
+    let wasm = emit::emit_module(program)?;
     match validate(&wasm) {
         Ok(()) => Ok(wasm),
         Err(message) => Err(format!(

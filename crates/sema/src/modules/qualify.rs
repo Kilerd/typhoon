@@ -262,43 +262,19 @@ impl<'q, 'a> Qualify<'q, 'a> {
             expr.kind = kind;
             return;
         }
+        let span = expr.span;
         match &mut expr.kind {
-            ast::ExprKind::Name(name) => match self.alias(name) {
-                Some(Binding::Module { .. }) => {
-                    let text = name.as_str();
-                    self.checker.error(
-                        Diagnostic::error(format!("module `{text}` is not a value"))
-                            .with_label(name.span, "a module cannot be used as a value")
-                            .with_help(format!("access an item with `{text}.name`")),
-                    );
-                    expr.kind = ast::ExprKind::Error;
+            ast::ExprKind::Name(name) => {
+                if let Some(replacement) = self.qualify_name(name) {
+                    expr.kind = replacement;
                 }
-                Some(_) => expr.kind = ast::ExprKind::Error,
-                None => {}
-            },
+            }
             ast::ExprKind::Attribute { base, .. } => self.expr(base),
             ast::ExprKind::Call {
                 callee,
                 type_args,
                 args,
-            } => {
-                self.expr(callee);
-                if self.in_fn_body
-                    && let ast::ExprKind::Attribute { base, attr } = &callee.kind
-                    && let ast::ExprKind::Name(block_ident) = &base.kind
-                    && let Some(block_name) = self.extern_block_of_ident(block_ident)
-                {
-                    let display = format!("{block_name}.{}", attr.as_str());
-                    let entry_import = self.checker.modules.entry_import_of(self.module);
-                    self.checker
-                        .ffi
-                        .record_native_only(display, expr.span, entry_import);
-                }
-                for ty in type_args.iter_mut().flatten() {
-                    self.ty(ty);
-                }
-                self.args(args);
-            }
+            } => self.qualify_call(callee, type_args, args, span),
             ast::ExprKind::AssocCall(call) => {
                 self.path(&mut call.target);
                 for ty in &mut call.type_args {
@@ -344,6 +320,22 @@ impl<'q, 'a> Qualify<'q, 'a> {
                     self.expr(item);
                 }
             }
+            ast::ExprKind::Dict(_)
+            | ast::ExprKind::ListComp { .. }
+            | ast::ExprKind::SetComp { .. }
+            | ast::ExprKind::DictComp { .. } => self.qualify_composite(expr),
+            ast::ExprKind::Int(_)
+            | ast::ExprKind::Float(_)
+            | ast::ExprKind::Str(_)
+            | ast::ExprKind::Bool(_)
+            | ast::ExprKind::None
+            | ast::ExprKind::Error => {}
+        }
+    }
+
+    /// Qualifies dict literals and comprehension expressions.
+    fn qualify_composite(&mut self, expr: &mut ast::Expr) {
+        match &mut expr.kind {
             ast::ExprKind::Dict(pairs) => {
                 for (key, value) in pairs {
                     self.expr(key);
@@ -364,13 +356,50 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 self.expr(key);
                 self.expr(value);
             }
-            ast::ExprKind::Int(_)
-            | ast::ExprKind::Float(_)
-            | ast::ExprKind::Str(_)
-            | ast::ExprKind::Bool(_)
-            | ast::ExprKind::None
-            | ast::ExprKind::Error => {}
+            _ => {}
         }
+    }
+
+    /// Rejects bare module aliases used in value position.
+    fn qualify_name(&mut self, name: &ast::Ident) -> Option<ast::ExprKind> {
+        match self.alias(name)? {
+            Binding::Module { .. } => {
+                let text = name.as_str();
+                self.checker.error(
+                    Diagnostic::error(format!("module `{text}` is not a value"))
+                        .with_label(name.span, "a module cannot be used as a value")
+                        .with_help(format!("access an item with `{text}.name`")),
+                );
+                Some(ast::ExprKind::Error)
+            }
+            _ => Some(ast::ExprKind::Error),
+        }
+    }
+
+    /// Qualifies a call expression and records native-only `extern` calls.
+    fn qualify_call(
+        &mut self,
+        callee: &mut ast::Expr,
+        type_args: &mut Option<Vec<ast::TypeExpr>>,
+        args: &mut [ast::Arg],
+        span: Span,
+    ) {
+        self.expr(callee);
+        if self.in_fn_body
+            && let ast::ExprKind::Attribute { base, attr } = &callee.kind
+            && let ast::ExprKind::Name(block_ident) = &base.kind
+            && let Some(block_name) = self.extern_block_of_ident(block_ident)
+        {
+            let display = format!("{block_name}.{}", attr.as_str());
+            let entry_import = self.checker.modules.entry_import_of(self.module);
+            self.checker
+                .ffi
+                .record_native_only(display, span, entry_import);
+        }
+        for ty in type_args.iter_mut().flatten() {
+            self.ty(ty);
+        }
+        self.args(args);
     }
 
     fn args(&mut self, args: &mut [ast::Arg]) {

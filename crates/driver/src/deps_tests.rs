@@ -7,8 +7,8 @@ use crate::temp::TempDir;
 use crate::toolchain;
 
 use super::{
-    check_binary_deps, is_elf_relocatable, is_macho_relocatable, is_valid_static_archive,
-    parse_dynamic_deps, parse_elf_needed, parse_macho_dylibs,
+    BinaryFormatError, check_binary_deps, is_elf_relocatable, is_macho_relocatable,
+    is_valid_static_archive, parse_dynamic_deps, parse_elf_needed, parse_macho_dylibs,
 };
 
 #[test]
@@ -280,5 +280,190 @@ fn dynamic_dependency_check_rejects_extra_shared_library_and_deletes_output() {
     assert!(
         !exe_path.exists(),
         "non-conforming output binary must be deleted"
+    );
+}
+
+#[test]
+fn rejects_truncated_elf_pt_load_segment() {
+    // Same layout as `parses_synthetic_elf64_dt_needed`, then drop the last
+    // 64 bytes so PT_LOAD's `p_offset + p_filesz` (512) exceeds file length (448)
+    // while headers, PT_DYNAMIC, and DT_STRTAB remain intact.
+    let mut buf = vec![0u8; 512];
+    buf[0..4].copy_from_slice(b"\x7fELF");
+    buf[4] = 2; // ELF64
+    buf[5] = 1; // LE
+    buf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+    buf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+    buf[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum
+
+    // PT_LOAD: p_offset = 0, p_vaddr = 0x400000, p_filesz = 512
+    buf[64..68].copy_from_slice(&1u32.to_le_bytes());
+    buf[72..80].copy_from_slice(&0u64.to_le_bytes());
+    buf[80..88].copy_from_slice(&0x400000u64.to_le_bytes());
+    buf[96..104].copy_from_slice(&512u64.to_le_bytes());
+
+    // PT_DYNAMIC: p_offset = 256, p_filesz = 64
+    buf[120..124].copy_from_slice(&2u32.to_le_bytes());
+    buf[128..136].copy_from_slice(&256u64.to_le_bytes());
+    buf[152..160].copy_from_slice(&64u64.to_le_bytes());
+
+    buf[256..264].copy_from_slice(&5i64.to_le_bytes()); // DT_STRTAB
+    buf[264..272].copy_from_slice(&0x400180u64.to_le_bytes());
+    buf[272..280].copy_from_slice(&1i64.to_le_bytes()); // DT_NEEDED
+    buf[280..288].copy_from_slice(&1u64.to_le_bytes());
+    buf[288..296].copy_from_slice(&0i64.to_le_bytes()); // DT_NULL
+
+    let strtab = b"\0libc.so.6\0";
+    buf[384..384 + strtab.len()].copy_from_slice(strtab);
+
+    assert_eq!(parse_elf_needed(&buf), Ok(vec!["libc.so.6".to_string()]));
+
+    buf.truncate(buf.len() - 64);
+    assert_eq!(
+        parse_elf_needed(&buf),
+        Err(BinaryFormatError::TruncatedElf(
+            "truncated ELF PT_LOAD segment"
+        ))
+    );
+}
+
+#[test]
+fn accepts_elf_bss_only_pt_load_with_zero_filesz() {
+    // A stripped ELF binary may carry a BSS-only PT_LOAD (p_filesz == 0) whose
+    // p_offset points past EOF; it has no file-backed bytes to truncate.
+    let mut buf = vec![0u8; 256];
+    buf[0..4].copy_from_slice(b"\x7fELF");
+    buf[4] = 2; // ELF64
+    buf[5] = 1; // LE
+    buf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+    buf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+    buf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+
+    // PT_LOAD: p_offset = 4096 (> file len 256), p_filesz = 0
+    buf[64..68].copy_from_slice(&1u32.to_le_bytes());
+    buf[72..80].copy_from_slice(&4096u64.to_le_bytes());
+    buf[80..88].copy_from_slice(&0x600000u64.to_le_bytes());
+    buf[96..104].copy_from_slice(&0u64.to_le_bytes());
+
+    assert_eq!(parse_elf_needed(&buf), Ok(Vec::new()));
+}
+
+#[test]
+fn rejects_truncated_macho_segments() {
+    // Mach-O 64 with one LC_SEGMENT_64 whose fileoff + filesize = 256.
+    let mut seg64 = vec![0u8; 72];
+    seg64[0..4].copy_from_slice(&0x0000_0019u32.to_le_bytes()); // LC_SEGMENT_64
+    seg64[4..8].copy_from_slice(&72u32.to_le_bytes()); // cmdsize
+    seg64[40..48].copy_from_slice(&0u64.to_le_bytes()); // fileoff
+    seg64[48..56].copy_from_slice(&256u64.to_le_bytes()); // filesize
+
+    let mut m64 = vec![0u8; 32];
+    m64[0..4].copy_from_slice(&0xFEED_FACFu32.to_le_bytes()); // MH_MAGIC_64
+    m64[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds
+    m64[20..24].copy_from_slice(&(seg64.len() as u32).to_le_bytes());
+    m64.extend_from_slice(&seg64);
+    m64.resize(256, 0);
+
+    assert_eq!(parse_macho_dylibs(&m64), Ok(Vec::new()));
+    m64.truncate(256 - 64);
+    assert_eq!(
+        parse_macho_dylibs(&m64),
+        Err(BinaryFormatError::TruncatedMachO(
+            "truncated Mach-O segment"
+        ))
+    );
+
+    // Mach-O 32 with one LC_SEGMENT whose fileoff + filesize = 256.
+    let mut seg32 = vec![0u8; 56];
+    seg32[0..4].copy_from_slice(&0x0000_0001u32.to_le_bytes()); // LC_SEGMENT
+    seg32[4..8].copy_from_slice(&56u32.to_le_bytes()); // cmdsize
+    seg32[32..36].copy_from_slice(&0u32.to_le_bytes()); // fileoff
+    seg32[36..40].copy_from_slice(&256u32.to_le_bytes()); // filesize
+
+    let mut m32 = vec![0u8; 28];
+    m32[0..4].copy_from_slice(&0xFEED_FACEu32.to_le_bytes()); // MH_MAGIC_32
+    m32[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds
+    m32[20..24].copy_from_slice(&(seg32.len() as u32).to_le_bytes());
+    m32.extend_from_slice(&seg32);
+    m32.resize(256, 0);
+
+    assert_eq!(parse_macho_dylibs(&m32), Ok(Vec::new()));
+    m32.truncate(256 - 64);
+    assert_eq!(
+        parse_macho_dylibs(&m32),
+        Err(BinaryFormatError::TruncatedMachO(
+            "truncated Mach-O segment"
+        ))
+    );
+}
+
+/// Truncating the final 64 bytes of a real native executable (within the last
+/// segment while keeping headers intact) must be rejected and deleted.
+#[test]
+fn check_binary_deps_rejects_tail_truncated_native_binary_and_deletes_output() {
+    let dir = TempDir::new("typhoon-deps-tail-trunc").expect("temp dir");
+    let clang = toolchain::clang();
+
+    let main_c = dir.path().join("main.c");
+    fs::write(&main_c, "int main(void) { return 0; }\n").expect("write main.c");
+    let exe_path = dir.path().join("intact_exe");
+    let res = Command::new(&clang)
+        .arg(&main_c)
+        .arg("-o")
+        .arg(&exe_path)
+        .output()
+        .expect("clang exe");
+    assert!(
+        res.status.success(),
+        "building intact exe failed: {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // Intact binary passes the check.
+    check_binary_deps(&exe_path, &[]).expect("intact binary must pass");
+
+    // Truncate 64 bytes off the end of the last file-backed segment (so headers
+    // and dynamic tables stay intact, matching the tail-truncation case).
+    let mut raw = fs::read(&exe_path).expect("read exe");
+    let last_seg_end = if raw.starts_with(b"\x7fELF") && raw.len() >= 64 {
+        let phoff = u64::from_le_bytes(raw[32..40].try_into().unwrap()) as usize;
+        let phentsize = u16::from_le_bytes(raw[54..56].try_into().unwrap()) as usize;
+        let phnum = u16::from_le_bytes(raw[56..58].try_into().unwrap()) as usize;
+        (0..phnum)
+            .filter_map(|i| {
+                let b = phoff + i * phentsize;
+                let p_type = u32::from_le_bytes(raw[b..b + 4].try_into().unwrap());
+                (p_type == 1).then(|| {
+                    let off = u64::from_le_bytes(raw[b + 8..b + 16].try_into().unwrap()) as usize;
+                    let sz = u64::from_le_bytes(raw[b + 32..b + 40].try_into().unwrap()) as usize;
+                    off + sz
+                })
+            })
+            .max()
+            .expect("ELF executable has at least one PT_LOAD segment")
+    } else {
+        raw.len()
+    };
+    assert!(last_seg_end > 64);
+    raw.truncate(last_seg_end - 64);
+
+    let trunc_path = dir.path().join("truncated_exe");
+    fs::write(&trunc_path, &raw).expect("write truncated exe");
+    assert!(trunc_path.is_file());
+
+    let err = check_binary_deps(&trunc_path, &[])
+        .expect_err("binary with truncated last segment must be rejected");
+    let expected = if cfg!(target_os = "macos") {
+        "truncated Mach-O segment"
+    } else {
+        "truncated ELF PT_LOAD segment"
+    };
+    assert!(
+        err.to_string().contains(expected),
+        "expected `{expected}`, got: {err}"
+    );
+    assert!(
+        !trunc_path.exists(),
+        "truncated binary must be deleted by check_binary_deps"
     );
 }

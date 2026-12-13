@@ -121,6 +121,15 @@ fn link_time_errors_report_clear_diagnostics() {
         rendered.contains("linking `ssl` would add a dynamic dependency"),
         "got:\n{rendered}"
     );
+    let expected_note = if cfg!(target_os = "macos") {
+        "allowed system libraries on this target: `System`, `c`, `m`"
+    } else {
+        "allowed system libraries on this target: `c`, `m`, `dl`, `pthread`, `rt`, `util`, `gcc_s`"
+    };
+    assert!(
+        rendered.contains(expected_note),
+        "expected `{expected_note}` in:\n{rendered}"
+    );
 
     // 3. C compile error
     let bad_c = scratch.join("broken.c");
@@ -369,4 +378,56 @@ fn wasm_rejection_orders_comprehension_uses_by_source_position() {
         rendered.contains("the program calls C functions at 1 more place"),
         "got:\n{rendered}"
     );
+}
+
+/// A symlinked `@link("...")` C source resolves `#include "x.h"` relative to
+/// the symlink's directory (not the symlink target's directory), while linking
+/// the same underlying file through two paths still compiles and links it once.
+#[cfg(unix)]
+#[test]
+fn symlinked_c_source_resolves_sibling_header_and_deduplicates() {
+    use std::os::unix::fs::symlink;
+
+    common::ensure_runtime_lib();
+    let scratch = Scratch::new("ffi-symlink-include");
+    let link_dir = scratch.join("link_dir");
+    let real_dir = scratch.join("real_dir");
+    fs::create_dir_all(&link_dir).expect("create link_dir");
+    fs::create_dir_all(&real_dir).expect("create real_dir");
+
+    // Header lives ONLY beside the symlink, not beside the target `.c` file.
+    fs::write(link_dir.join("sym_val.h"), "#define SYM_ANSWER 77\n").expect("write header");
+    let real_c = real_dir.join("helper_impl.c");
+    fs::write(
+        &real_c,
+        "#include \"sym_val.h\"\n#include <stdint.h>\nint64_t sym_answer(void) { return SYM_ANSWER; }\n",
+    )
+    .expect("write real helper.c");
+    symlink(&real_c, link_dir.join("helper.c")).expect("create symlink");
+
+    // Link both the symlink and the real path to prove deduplication keeps
+    // working (otherwise clang would fail with duplicate symbol `sym_answer`).
+    let main_ty = scratch.join("main.ty");
+    fs::write(
+        &main_ty,
+        "@link(\"link_dir/helper.c\")\n\
+         @link(\"real_dir/helper_impl.c\")\n\
+         extern sym {\n\
+             fn sym_answer() -> int\n\
+         }\n\
+         fn main() {\n\
+             print(sym.sym_answer())\n\
+         }\n",
+    )
+    .expect("write main.ty");
+
+    let opts = BuildOptions {
+        output: Some(scratch.join("bin_symlink")),
+        ..BuildOptions::default()
+    };
+    let artifact =
+        compile_path(&main_ty, &opts).unwrap_or_else(|err| panic!("symlink build failed:\n{err}"));
+    let out = run_binary(artifact.binary(), &[], b"", None).expect("run binary");
+    assert_eq!(out.status, 0);
+    assert_eq!(out.stdout, b"77\n");
 }

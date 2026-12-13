@@ -4,9 +4,41 @@
 //! `LC_REEXPORT_DYLIB`, `LC_LAZY_LOAD_DYLIB`, `LC_LOAD_UPWARD_DYLIB`) headers
 //! directly in Rust, without spawning `ldd` or `otool`.
 
+use std::fmt;
 use std::path::Path;
 
 use crate::DriverError;
+
+/// Error returned when parsing a native ELF or Mach-O binary fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BinaryFormatError {
+    /// Leading magic bytes are neither ELF64 nor supported Mach-O.
+    UnrecognisedFormat,
+    /// ELF header or program header table is malformed.
+    InvalidElf(&'static str),
+    /// ELF header, program header, segment, or string table is truncated.
+    TruncatedElf(&'static str),
+    /// Mach-O header, load command, or dylib entry is malformed.
+    InvalidMachO(&'static str),
+    /// Mach-O header, load command, segment, or dylib name is truncated.
+    TruncatedMachO(&'static str),
+}
+
+impl fmt::Display for BinaryFormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BinaryFormatError::UnrecognisedFormat => {
+                f.write_str("unrecognised native executable format")
+            }
+            BinaryFormatError::InvalidElf(msg)
+            | BinaryFormatError::TruncatedElf(msg)
+            | BinaryFormatError::InvalidMachO(msg)
+            | BinaryFormatError::TruncatedMachO(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for BinaryFormatError {}
 
 /// Static Unix archive magic (`!<arch>\n`); thin archives (`!<thin>\n`) and
 /// linker scripts are rejected (§4.5 #3).
@@ -38,6 +70,10 @@ const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const MH_MAGIC_32: u32 = 0xFEED_FACE;
 /// Mach-O relocatable object file type (`MH_OBJECT`).
 const MH_OBJECT: u32 = 1;
+
+/// Mach-O segment load commands (used to verify file-backed segment bounds).
+const LC_SEGMENT: u32 = 0x0000_0001;
+const LC_SEGMENT_64: u32 = 0x0000_0019;
 
 /// Mach-O dynamic library load commands (§4.5 #2, §4.17 #8).
 const LC_LOAD_DYLIB: u32 = 0x0000_000C;
@@ -120,11 +156,11 @@ pub(crate) fn allowed_dynamic_deps() -> &'static [&'static str] {
 pub(crate) fn read_dynamic_deps(path: &Path) -> Result<Vec<String>, std::io::Error> {
     let bytes = std::fs::read(path)?;
     parse_dynamic_deps(&bytes)
-        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
 }
 
 /// Parses dynamic dependencies from raw ELF or Mach-O bytes.
-pub(crate) fn parse_dynamic_deps(bytes: &[u8]) -> Result<Vec<String>, String> {
+pub(crate) fn parse_dynamic_deps(bytes: &[u8]) -> Result<Vec<String>, BinaryFormatError> {
     if bytes.len() >= 4 && &bytes[0..4] == ELF_MAGIC {
         parse_elf_needed(bytes)
     } else if bytes.len() >= 4
@@ -132,7 +168,7 @@ pub(crate) fn parse_dynamic_deps(bytes: &[u8]) -> Result<Vec<String>, String> {
     {
         parse_macho_dylibs(bytes)
     } else {
-        Err("unrecognised native executable format".to_string())
+        Err(BinaryFormatError::UnrecognisedFormat)
     }
 }
 
@@ -185,69 +221,157 @@ fn format_input_list(inputs: &[String]) -> String {
     }
 }
 
-/// Parses `DT_NEEDED` entries from an ELF64 binary.
-pub(crate) fn parse_elf_needed(bytes: &[u8]) -> Result<Vec<String>, String> {
+/// Parsed ELF64 program headers needed for dependency extraction.
+struct ElfPhdrs {
+    loads: Vec<(u64, u64, u64)>,
+    dynamic: Option<(usize, usize)>,
+}
+
+/// Parses `DT_NEEDED` entries from an ELF64 binary and verifies that every
+/// `PT_LOAD` and `PT_DYNAMIC` segment lies within `bytes`.
+pub(crate) fn parse_elf_needed(bytes: &[u8]) -> Result<Vec<String>, BinaryFormatError> {
     if bytes.len() < 64 || &bytes[0..4] != ELF_MAGIC || bytes[4] != ELF_CLASS_64 {
-        return Err("invalid ELF64 header".to_string());
+        return Err(BinaryFormatError::InvalidElf("invalid ELF64 header"));
     }
-    let le = elf_is_le(bytes[5]).ok_or_else(|| "invalid ELF endianness".to_string())?;
-    let phoff = read_u64(bytes, 32, le).ok_or_else(|| "truncated ELF header".to_string())? as usize;
-    let phentsize =
-        read_u16(bytes, 54, le).ok_or_else(|| "truncated ELF header".to_string())? as usize;
-    let phnum = read_u16(bytes, 56, le).ok_or_else(|| "truncated ELF header".to_string())? as usize;
-
-    if phentsize < 56 && phnum > 0 {
-        return Err("invalid ELF64 program header size".to_string());
-    }
-
-    let mut loads: Vec<(u64, u64, u64)> = Vec::new();
-    let mut dynamic: Option<(usize, usize)> = None;
-
-    for i in 0..phnum {
-        let base = phoff
-            .checked_add(i.checked_mul(phentsize).ok_or("ELF phdr overflow")?)
-            .ok_or("ELF phdr overflow")?;
-        let p_type = read_u32(bytes, base, le).ok_or("truncated ELF program header")?;
-        let p_offset = base
-            .checked_add(8)
-            .and_then(|o| read_u64(bytes, o, le))
-            .ok_or("truncated ELF program header")?;
-        let p_vaddr = base
-            .checked_add(16)
-            .and_then(|o| read_u64(bytes, o, le))
-            .ok_or("truncated ELF program header")?;
-        let p_filesz = base
-            .checked_add(32)
-            .and_then(|o| read_u64(bytes, o, le))
-            .ok_or("truncated ELF program header")?;
-        if p_type == PT_LOAD {
-            loads.push((p_vaddr, p_offset, p_filesz));
-        } else if p_type == PT_DYNAMIC {
-            dynamic = Some((p_offset as usize, p_filesz as usize));
-        }
-    }
-
-    let Some((dyn_off, dyn_sz)) = dynamic else {
+    let le = elf_is_le(bytes[5]).ok_or(BinaryFormatError::InvalidElf("invalid ELF endianness"))?;
+    let phdrs = parse_elf_phdrs(bytes, le)?;
+    let Some((dyn_off, dyn_sz)) = phdrs.dynamic else {
         // Static ELF binary with no PT_DYNAMIC segment.
         return Ok(Vec::new());
     };
+    let (needed_offsets, strtab_vaddr) = parse_elf_dynamic(bytes, le, dyn_off, dyn_sz)?;
+    if needed_offsets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let strtab_vaddr = strtab_vaddr.ok_or(BinaryFormatError::InvalidElf(
+        "ELF dynamic segment missing DT_STRTAB",
+    ))?;
+    let strtab_off = vaddr_to_file_offset(&phdrs.loads, strtab_vaddr).ok_or(
+        BinaryFormatError::InvalidElf("ELF DT_STRTAB outside PT_LOAD segments"),
+    )?;
+
+    let mut deps = Vec::with_capacity(needed_offsets.len());
+    for off in needed_offsets {
+        let off = usize::try_from(off).map_err(|_| {
+            BinaryFormatError::TruncatedElf("ELF DT_NEEDED string offset out of bounds")
+        })?;
+        let start = strtab_off
+            .checked_add(off)
+            .filter(|&s| s < bytes.len())
+            .ok_or(BinaryFormatError::TruncatedElf(
+                "ELF DT_NEEDED string offset out of bounds",
+            ))?;
+        let name = read_c_str(bytes, start, bytes.len()).ok_or(BinaryFormatError::TruncatedElf(
+            "unterminated ELF DT_NEEDED string",
+        ))?;
+        deps.push(name);
+    }
+    Ok(deps)
+}
+
+/// Parses ELF64 program headers and validates `PT_LOAD` / `PT_DYNAMIC` file bounds.
+fn parse_elf_phdrs(bytes: &[u8], le: bool) -> Result<ElfPhdrs, BinaryFormatError> {
+    let phoff = read_u64(bytes, 32, le)
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or(BinaryFormatError::TruncatedElf("truncated ELF header"))?;
+    let phentsize = read_u16(bytes, 54, le)
+        .ok_or(BinaryFormatError::TruncatedElf("truncated ELF header"))?
+        as usize;
+    let phnum = read_u16(bytes, 56, le)
+        .ok_or(BinaryFormatError::TruncatedElf("truncated ELF header"))? as usize;
+    if phentsize < 56 && phnum > 0 {
+        return Err(BinaryFormatError::InvalidElf(
+            "invalid ELF64 program header size",
+        ));
+    }
+
+    let file_len = bytes.len() as u64;
+    let mut loads = Vec::new();
+    let mut dynamic = None;
+    for i in 0..phnum {
+        let base = phoff
+            .checked_add(
+                i.checked_mul(phentsize)
+                    .ok_or(BinaryFormatError::InvalidElf("ELF phdr overflow"))?,
+            )
+            .ok_or(BinaryFormatError::InvalidElf("ELF phdr overflow"))?;
+        let p_type = read_u32(bytes, base, le).ok_or(BinaryFormatError::TruncatedElf(
+            "truncated ELF program header",
+        ))?;
+        let p_offset = base
+            .checked_add(8)
+            .and_then(|o| read_u64(bytes, o, le))
+            .ok_or(BinaryFormatError::TruncatedElf(
+                "truncated ELF program header",
+            ))?;
+        let p_vaddr = base
+            .checked_add(16)
+            .and_then(|o| read_u64(bytes, o, le))
+            .ok_or(BinaryFormatError::TruncatedElf(
+                "truncated ELF program header",
+            ))?;
+        let p_filesz = base
+            .checked_add(32)
+            .and_then(|o| read_u64(bytes, o, le))
+            .ok_or(BinaryFormatError::TruncatedElf(
+                "truncated ELF program header",
+            ))?;
+        if p_type == PT_LOAD {
+            if p_filesz > 0 {
+                p_offset
+                    .checked_add(p_filesz)
+                    .filter(|&end| end <= file_len)
+                    .ok_or(BinaryFormatError::TruncatedElf(
+                        "truncated ELF PT_LOAD segment",
+                    ))?;
+            }
+            loads.push((p_vaddr, p_offset, p_filesz));
+        } else if p_type == PT_DYNAMIC {
+            p_offset
+                .checked_add(p_filesz)
+                .filter(|&end| end <= file_len)
+                .ok_or(BinaryFormatError::TruncatedElf(
+                    "truncated ELF dynamic segment",
+                ))?;
+            let off = usize::try_from(p_offset)
+                .map_err(|_| BinaryFormatError::TruncatedElf("truncated ELF dynamic segment"))?;
+            let sz = usize::try_from(p_filesz)
+                .map_err(|_| BinaryFormatError::TruncatedElf("truncated ELF dynamic segment"))?;
+            dynamic = Some((off, sz));
+        }
+    }
+    Ok(ElfPhdrs { loads, dynamic })
+}
+
+/// Walks an ELF64 `PT_DYNAMIC` table, returning `(DT_NEEDED offsets, DT_STRTAB vaddr)`.
+fn parse_elf_dynamic(
+    bytes: &[u8],
+    le: bool,
+    dyn_off: usize,
+    dyn_sz: usize,
+) -> Result<(Vec<u64>, Option<u64>), BinaryFormatError> {
     let dyn_end = dyn_off
         .checked_add(dyn_sz)
         .filter(|&end| end <= bytes.len())
-        .ok_or("truncated ELF dynamic segment")?;
+        .ok_or(BinaryFormatError::TruncatedElf(
+            "truncated ELF dynamic segment",
+        ))?;
 
-    let mut needed_offsets: Vec<u64> = Vec::new();
-    let mut strtab_vaddr: Option<u64> = None;
-
+    let mut needed_offsets = Vec::new();
+    let mut strtab_vaddr = None;
     let mut pos = dyn_off;
     while let Some(next_pos) = pos.checked_add(16)
         && next_pos <= dyn_end
     {
-        let d_tag = read_i64(bytes, pos, le).ok_or("truncated ELF dynamic entry")?;
+        let d_tag = read_i64(bytes, pos, le).ok_or(BinaryFormatError::TruncatedElf(
+            "truncated ELF dynamic entry",
+        ))?;
         let d_val = pos
             .checked_add(8)
             .and_then(|o| read_u64(bytes, o, le))
-            .ok_or("truncated ELF dynamic entry")?;
+            .ok_or(BinaryFormatError::TruncatedElf(
+                "truncated ELF dynamic entry",
+            ))?;
         pos = next_pos;
         if d_tag == DT_NULL {
             break;
@@ -258,25 +382,7 @@ pub(crate) fn parse_elf_needed(bytes: &[u8]) -> Result<Vec<String>, String> {
             strtab_vaddr = Some(d_val);
         }
     }
-
-    if needed_offsets.is_empty() {
-        return Ok(Vec::new());
-    }
-    let strtab_vaddr = strtab_vaddr.ok_or("ELF dynamic segment missing DT_STRTAB")?;
-    let strtab_off = vaddr_to_file_offset(&loads, strtab_vaddr)
-        .ok_or("ELF DT_STRTAB outside PT_LOAD segments")?;
-
-    let mut deps = Vec::with_capacity(needed_offsets.len());
-    for off in needed_offsets {
-        let start = strtab_off
-            .checked_add(off as usize)
-            .filter(|&s| s < bytes.len())
-            .ok_or("ELF DT_NEEDED string offset out of bounds")?;
-        let name =
-            read_c_str(bytes, start, bytes.len()).ok_or("unterminated ELF DT_NEEDED string")?;
-        deps.push(name);
-    }
-    Ok(deps)
+    Ok((needed_offsets, strtab_vaddr))
 }
 
 /// Maps a virtual address to a file offset using the binary's `PT_LOAD` segments.
@@ -290,46 +396,66 @@ fn vaddr_to_file_offset(loads: &[(u64, u64, u64)], vaddr: u64) -> Option<usize> 
     None
 }
 
-/// Parses `LC_LOAD*_DYLIB` and `LC_REEXPORT_DYLIB` commands from a Mach-O binary.
-pub(crate) fn parse_macho_dylibs(bytes: &[u8]) -> Result<Vec<String>, String> {
+/// Parses `LC_LOAD*_DYLIB` and `LC_REEXPORT_DYLIB` commands from a Mach-O
+/// binary and verifies that every segment's file-backed bytes lie within `bytes`.
+pub(crate) fn parse_macho_dylibs(bytes: &[u8]) -> Result<Vec<String>, BinaryFormatError> {
     if bytes.len() < 28 {
-        return Err("truncated Mach-O header".to_string());
+        return Err(BinaryFormatError::TruncatedMachO("truncated Mach-O header"));
     }
-    let magic = read_u32(bytes, 0, true).ok_or("truncated Mach-O header")?;
+    let magic = read_u32(bytes, 0, true)
+        .ok_or(BinaryFormatError::TruncatedMachO("truncated Mach-O header"))?;
     let header_size = match magic {
         MH_MAGIC_64 => 32usize,
         MH_MAGIC_32 => 28usize,
-        _ => return Err("unsupported Mach-O magic".to_string()),
+        _ => return Err(BinaryFormatError::InvalidMachO("unsupported Mach-O magic")),
     };
     if bytes.len() < header_size {
-        return Err("truncated Mach-O header".to_string());
+        return Err(BinaryFormatError::TruncatedMachO("truncated Mach-O header"));
     }
-    let ncmds = read_u32(bytes, 16, true).ok_or("truncated Mach-O header")? as usize;
-    let sizeofcmds = read_u32(bytes, 20, true).ok_or("truncated Mach-O header")? as usize;
+    let ncmds = read_u32(bytes, 16, true)
+        .ok_or(BinaryFormatError::TruncatedMachO("truncated Mach-O header"))?
+        as usize;
+    let sizeofcmds = read_u32(bytes, 20, true)
+        .ok_or(BinaryFormatError::TruncatedMachO("truncated Mach-O header"))?
+        as usize;
     let cmds_end = header_size
         .checked_add(sizeofcmds)
         .filter(|&end| end <= bytes.len())
-        .ok_or("truncated Mach-O load commands")?;
+        .ok_or(BinaryFormatError::TruncatedMachO(
+            "truncated Mach-O load commands",
+        ))?;
 
     let mut deps = Vec::new();
     let mut off = header_size;
     for _ in 0..ncmds {
         let Some(cmd_hdr_end) = off.checked_add(8) else {
-            return Err("truncated Mach-O load command".to_string());
+            return Err(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O load command",
+            ));
         };
         if cmd_hdr_end > cmds_end {
-            return Err("truncated Mach-O load command".to_string());
+            return Err(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O load command",
+            ));
         }
-        let cmd = read_u32(bytes, off, true).ok_or("truncated Mach-O load command")?;
+        let cmd = read_u32(bytes, off, true).ok_or(BinaryFormatError::TruncatedMachO(
+            "truncated Mach-O load command",
+        ))?;
         let cmdsize = off
             .checked_add(4)
             .and_then(|o| read_u32(bytes, o, true))
-            .ok_or("truncated Mach-O load command")? as usize;
+            .ok_or(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O load command",
+            ))? as usize;
         let cmd_end = off
             .checked_add(cmdsize)
             .filter(|&end| cmdsize >= 8 && end <= cmds_end)
-            .ok_or("invalid Mach-O load command size")?;
-        if matches!(
+            .ok_or(BinaryFormatError::InvalidMachO(
+                "invalid Mach-O load command size",
+            ))?;
+        if matches!(cmd, LC_SEGMENT | LC_SEGMENT_64) {
+            check_macho_segment_bounds(bytes, off, cmd, cmdsize)?;
+        } else if matches!(
             cmd,
             LC_LOAD_DYLIB
                 | LC_LOAD_WEAK_DYLIB
@@ -337,23 +463,93 @@ pub(crate) fn parse_macho_dylibs(bytes: &[u8]) -> Result<Vec<String>, String> {
                 | LC_LAZY_LOAD_DYLIB
                 | LC_LOAD_UPWARD_DYLIB
         ) {
-            if cmdsize < 24 {
-                return Err("truncated Mach-O dylib_command".to_string());
-            }
-            let name_off = off
-                .checked_add(8)
-                .and_then(|o| read_u32(bytes, o, true))
-                .ok_or("truncated dylib name")? as usize;
-            let start = off
-                .checked_add(name_off)
-                .filter(|&s| s < cmd_end)
-                .ok_or("Mach-O dylib name offset out of bounds")?;
-            let name = read_c_str(bytes, start, cmd_end).ok_or("unterminated Mach-O dylib name")?;
-            deps.push(name);
+            deps.push(parse_macho_dylib_name(bytes, off, cmdsize, cmd_end)?);
         }
         off = cmd_end;
     }
     Ok(deps)
+}
+
+/// Extracts the dylib install name from one Mach-O `dylib_command`.
+fn parse_macho_dylib_name(
+    bytes: &[u8],
+    off: usize,
+    cmdsize: usize,
+    cmd_end: usize,
+) -> Result<String, BinaryFormatError> {
+    if cmdsize < 24 {
+        return Err(BinaryFormatError::TruncatedMachO(
+            "truncated Mach-O dylib_command",
+        ));
+    }
+    let name_off =
+        off.checked_add(8)
+            .and_then(|o| read_u32(bytes, o, true))
+            .ok_or(BinaryFormatError::TruncatedMachO("truncated dylib name"))? as usize;
+    let start = off.checked_add(name_off).filter(|&s| s < cmd_end).ok_or(
+        BinaryFormatError::TruncatedMachO("Mach-O dylib name offset out of bounds"),
+    )?;
+    read_c_str(bytes, start, cmd_end).ok_or(BinaryFormatError::TruncatedMachO(
+        "unterminated Mach-O dylib name",
+    ))
+}
+
+/// Checks that a Mach-O `LC_SEGMENT` / `LC_SEGMENT_64` command's `fileoff +
+/// filesize` fits within `bytes`.
+fn check_macho_segment_bounds(
+    bytes: &[u8],
+    off: usize,
+    cmd: u32,
+    cmdsize: usize,
+) -> Result<(), BinaryFormatError> {
+    let (fileoff, filesize) = if cmd == LC_SEGMENT_64 {
+        if cmdsize < 72 {
+            return Err(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O segment_command_64",
+            ));
+        }
+        let fileoff = off
+            .checked_add(40)
+            .and_then(|o| read_u64(bytes, o, true))
+            .ok_or(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O segment_command_64",
+            ))?;
+        let filesize = off
+            .checked_add(48)
+            .and_then(|o| read_u64(bytes, o, true))
+            .ok_or(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O segment_command_64",
+            ))?;
+        (fileoff, filesize)
+    } else {
+        if cmdsize < 56 {
+            return Err(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O segment_command",
+            ));
+        }
+        let fileoff = off
+            .checked_add(32)
+            .and_then(|o| read_u32(bytes, o, true))
+            .ok_or(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O segment_command",
+            ))? as u64;
+        let filesize = off
+            .checked_add(36)
+            .and_then(|o| read_u32(bytes, o, true))
+            .ok_or(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O segment_command",
+            ))? as u64;
+        (fileoff, filesize)
+    };
+    if filesize > 0 {
+        fileoff
+            .checked_add(filesize)
+            .filter(|&end| end <= bytes.len() as u64)
+            .ok_or(BinaryFormatError::TruncatedMachO(
+                "truncated Mach-O segment",
+            ))?;
+    }
+    Ok(())
 }
 
 fn elf_is_le(data_encoding: u8) -> Option<bool> {

@@ -20,7 +20,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::types::{StructId, TypeId};
 
-pub use crate::ffi::{ExternAbi, ExternRet, ExternType, LinkInput, LinkKind, NativeOnlyUse};
+pub use crate::ffi::{
+    ExternAbi, ExternCall, ExternRet, ExternType, LinkInput, LinkKind, NativeOnlyUse,
+};
 pub use crate::stdlib::StdFn;
 pub use typhoon_ast::Variant;
 
@@ -921,19 +923,7 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     /// A call to a C function declared in an `extern` block (RFC-0007 §4.2, §4.12).
-    ExternCall {
-        /// The C symbol name, used verbatim in LLVM IR.
-        symbol: String,
-        /// The display name qualified by its block (e.g. `"libc.strlen"`),
-        /// used in boundary panic messages.
-        display: String,
-        /// Boundary types of the parameters, parallel to `args`.
-        params: Vec<ExternType>,
-        /// Boundary return type.
-        ret: ExternRet,
-        /// Positional arguments in source order.
-        args: Vec<Expr>,
-    },
+    ExternCall(ExternCall),
 }
 
 /// What a [`ExprKind::Propagate`] unwraps.

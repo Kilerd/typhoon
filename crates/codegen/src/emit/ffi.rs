@@ -26,22 +26,21 @@ fn abi_ret_type(abi: ExternAbi) -> &'static str {
     }
 }
 
-impl<'a> Emitter<'a> {
-    /// Dispatches an `ExprKind::ExternCall` to [`Self::extern_call`].
-    pub(super) fn extern_call_expr(&mut self, func: &'a hir::Function, expr: &hir::Expr) -> String {
-        let hir::ExprKind::ExternCall {
-            symbol,
-            display,
-            params,
-            ret,
-            args,
-        } = &expr.kind
-        else {
-            unreachable!("extern_call_expr called on non-ExternCall");
-        };
-        self.extern_call(func, symbol, display, params, *ret, args)
-    }
+/// Metadata for converting one positional argument of a C call.
+struct ExternArgSpec<'a> {
+    param_ty: ExternType,
+    pos: usize,
+    display: &'a str,
+}
 
+/// One converted C call argument and its optional GC keep-alive handle.
+struct ConvertedExternArg {
+    ty: &'static str,
+    val: String,
+    keep_alive: Option<String>,
+}
+
+impl<'a> Emitter<'a> {
     /// Emits a call to a C function following RFC-0007 §4.2 #9 and §4.12 #1:
     /// 1. evaluate arguments left to right;
     /// 2. convert arguments left to right (`c_int` range check, `c_str` copies);
@@ -52,22 +51,25 @@ impl<'a> Emitter<'a> {
     pub(super) fn extern_call(
         &mut self,
         func: &'a hir::Function,
-        symbol: &str,
-        display: &str,
-        params: &[ExternType],
-        ret: ExternRet,
-        args: &[hir::Expr],
+        call: &hir::ExternCall,
     ) -> String {
         // Step 1: evaluate arguments left to right.
-        let evaluated: Vec<String> = args.iter().map(|a| self.expr(func, a)).collect();
+        let evaluated: Vec<String> = call.args.iter().map(|a| self.expr(func, a)).collect();
 
         // Step 2: convert arguments left to right.
-        let mut call_args = Vec::with_capacity(params.len());
+        let mut call_args = Vec::with_capacity(call.params.len());
         let mut keep_alives = Vec::new();
-        for (idx, (&param_ty, val)) in params.iter().zip(evaluated).enumerate() {
-            let (ty_str, converted) =
-                self.convert_extern_arg(param_ty, val, idx + 1, display, &mut keep_alives);
-            call_args.push(format!("{ty_str} {converted}"));
+        for (idx, (&param_ty, val)) in call.params.iter().zip(evaluated).enumerate() {
+            let spec = ExternArgSpec {
+                param_ty,
+                pos: idx + 1,
+                display: &call.display,
+            };
+            let converted = self.convert_extern_arg(spec, val);
+            call_args.push(format!("{} {}", converted.ty, converted.val));
+            if let Some(copy) = converted.keep_alive {
+                keep_alives.push(copy);
+            }
         }
 
         // Step 3: flush Typhoon's stdout buffer before entering C.
@@ -76,35 +78,41 @@ impl<'a> Emitter<'a> {
         self.emit("call void @ty_rt_flush_stdout()");
 
         // Step 4: declare and call the C function.
-        let param_abis: Vec<&'static str> =
-            params.iter().map(|p| abi_param_type(p.abi())).collect();
-        let ret_abi = match ret.abi() {
+        let param_abis: Vec<&'static str> = call
+            .params
+            .iter()
+            .map(|p| abi_param_type(p.abi()))
+            .collect();
+        let ret_abi = match call.ret.abi() {
             Some(abi) => abi_ret_type(abi),
             None => "void",
         };
         let decl = format!(
-            "declare {ret_abi} @{symbol}({}) nounwind",
+            "declare {ret_abi} @{}({}) nounwind",
+            call.symbol,
             param_abis.join(", ")
         );
         self.extern_decls.insert(decl);
 
-        let raw_result = if ret == ExternRet::Void {
+        let raw_result = if call.ret == ExternRet::Void {
             self.emit(&format!(
-                "call void @{symbol}({}) nounwind",
+                "call void @{}({}) nounwind",
+                call.symbol,
                 call_args.join(", ")
             ));
             String::new()
         } else {
             let out = self.fresh();
             self.emit(&format!(
-                "{out} = call {ret_abi} @{symbol}({}) nounwind",
+                "{out} = call {ret_abi} @{}({}) nounwind",
+                call.symbol,
                 call_args.join(", ")
             ));
             out
         };
 
         // Step 5: convert result.
-        let result = self.convert_extern_result(ret, raw_result, display);
+        let result = self.convert_extern_result(call.ret, raw_result, &call.display);
 
         // Step 6: keep argument copies reachable until result conversion finishes.
         if !keep_alives.is_empty() {
@@ -119,19 +127,30 @@ impl<'a> Emitter<'a> {
     }
 
     /// Converts one evaluated argument into its C ABI representation.
-    fn convert_extern_arg(
-        &mut self,
-        param_ty: ExternType,
-        val: String,
-        pos: usize,
-        display: &str,
-        keep_alives: &mut Vec<String>,
-    ) -> (&'static str, String) {
-        match param_ty {
-            ExternType::Int => ("i64", val),
-            ExternType::Float => ("double", val),
-            ExternType::Bool => ("i1 zeroext", val),
-            ExternType::CPtr | ExternType::CPtrOpt => ("ptr", val),
+    fn convert_extern_arg(&mut self, spec: ExternArgSpec<'_>, val: String) -> ConvertedExternArg {
+        let pos = spec.pos;
+        let display = spec.display;
+        match spec.param_ty {
+            ExternType::Int => ConvertedExternArg {
+                ty: "i64",
+                val,
+                keep_alive: None,
+            },
+            ExternType::Float => ConvertedExternArg {
+                ty: "double",
+                val,
+                keep_alive: None,
+            },
+            ExternType::Bool => ConvertedExternArg {
+                ty: "i1 zeroext",
+                val,
+                keep_alive: None,
+            },
+            ExternType::CPtr | ExternType::CPtrOpt => ConvertedExternArg {
+                ty: "ptr",
+                val,
+                keep_alive: None,
+            },
             ExternType::CInt => {
                 let lo = self.binop("icmp slt", "i64", &val, "-2147483648");
                 let hi = self.binop("icmp sgt", "i64", &val, "2147483647");
@@ -142,7 +161,11 @@ impl<'a> Emitter<'a> {
                 );
                 let trunc = self.fresh();
                 self.emit(&format!("{trunc} = trunc i64 {val} to i32"));
-                ("i32", trunc)
+                ConvertedExternArg {
+                    ty: "i32",
+                    val: trunc,
+                    keep_alive: None,
+                }
             }
             ExternType::CStr => {
                 self.decls
@@ -152,8 +175,11 @@ impl<'a> Emitter<'a> {
                 self.emit(&format!(
                     "{copy} = call ptr @ty_ffi_str_to_c(ptr {val}, ptr {name_g}, i64 {name_len})"
                 ));
-                keep_alives.push(copy.clone());
-                ("ptr", copy)
+                ConvertedExternArg {
+                    ty: "ptr",
+                    val: copy.clone(),
+                    keep_alive: Some(copy),
+                }
             }
             ExternType::CStrOpt => {
                 self.decls
@@ -164,8 +190,11 @@ impl<'a> Emitter<'a> {
                 self.emit(&format!(
                     "{copy} = call ptr @ty_ffi_str_opt_to_c({args_ir})"
                 ));
-                keep_alives.push(copy.clone());
-                ("ptr", copy)
+                ConvertedExternArg {
+                    ty: "ptr",
+                    val: copy.clone(),
+                    keep_alive: Some(copy),
+                }
             }
         }
     }
