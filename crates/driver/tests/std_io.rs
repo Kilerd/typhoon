@@ -12,7 +12,8 @@
 //!   both backends instead of failing with `EAGAIN` (§4.3 #2, #6), and
 //!   standard output on a full one, which waits to drain instead of dropping
 //!   output or the prompt (§4.3 #7, §4.11);
-//! * `permission denied` with a runtime-created `0o000` file (skipped as root);
+//! * `permission denied` with a runtime-created `0o000` file (skipped as root),
+//!   and `other error` for a link that loops, alike on every backend;
 //! * non-UTF-8 command-line arguments replaced with U+FFFD natively, under
 //!   wasmtime and under Node.js (§4.2 #3);
 //! * host without file-system support returning `not supported on this host`.
@@ -611,6 +612,56 @@ fn is_root() -> bool {
     unsafe { geteuid() == 0 }
 }
 
+/// Runs `src`, compiled as `name`, in `dir` natively, under wasmtime and
+/// under Node.js, and checks that each ends `main` with an error and writes
+/// exactly `stderr`.
+fn assert_fails_alike(name: &str, src: &str, dir: &Path, stderr: &[u8]) {
+    let shown = String::from_utf8_lossy(stderr);
+    let native = compile_source(
+        &format!("{name}.ty"),
+        src,
+        &BuildOptions {
+            output: Some(dir.join(name)),
+            ..BuildOptions::default()
+        },
+    )
+    .expect("native compiles");
+    let nat = run_raw(native.binary(), &[], b"", dir);
+    assert_eq!(
+        (nat.status, nat.stderr.as_slice()),
+        (1, stderr),
+        "native: {shown}"
+    );
+
+    if !wasm_is_available() {
+        return;
+    }
+    let wasm_bytes = wasm::compile_to_wasm(&format!("{name}.ty"), src).expect("wasm compiles");
+    let out = run_wasm_with_io(
+        &wasm_bytes,
+        WasmInput {
+            root_dir: Some(dir.to_path_buf()),
+            ..WasmInput::default()
+        },
+    )
+    .expect("wasmtime runs");
+    assert_eq!(
+        (out.status, out.stderr.as_slice()),
+        (1, stderr),
+        "wasmtime: {shown}"
+    );
+
+    if require_or_detect_node() {
+        let pkg = wasm::write_package(name, &wasm_bytes, &dir.join("pkg")).expect("write pkg");
+        let node = run_raw(Path::new("node"), &[pkg.loader.as_os_str()], b"", dir);
+        assert_eq!(
+            (node.status, node.stderr.as_slice()),
+            (1, stderr),
+            "node: {shown}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn permission_denied_matches_across_backends() {
@@ -643,53 +694,38 @@ fn main() -> Result<None, io.IoError> {
     return Ok(None)
 }
 ";
-    let native = compile_source(
-        "perm.ty",
+    assert_fails_alike(
+        "perm",
         src,
-        &BuildOptions {
-            output: Some(scratch.join("perm")),
-            ..BuildOptions::default()
-        },
-    )
-    .expect("native compiles");
-    let nat = run_raw(native.binary(), &[], b"", scratch.path());
-    assert_eq!(nat.status, 1);
-    assert_eq!(
-        nat.stderr,
-        b"error: IoError(\"read secret.txt: permission denied\")\n"
+        scratch.path(),
+        b"error: IoError(\"read secret.txt: permission denied\")\n",
     );
+}
 
-    if wasm_is_available() {
-        let wasm_bytes = wasm::compile_to_wasm("perm.ty", src).expect("wasm compiles");
-        let out = run_wasm_with_io(
-            &wasm_bytes,
-            WasmInput {
-                root_dir: Some(scratch.path().to_path_buf()),
-                ..WasmInput::default()
-            },
-        )
-        .expect("wasmtime runs");
-        assert_eq!(out.status, 1);
-        assert_eq!(
-            out.stderr,
-            b"error: IoError(\"read secret.txt: permission denied\")\n"
-        );
-        if require_or_detect_node() {
-            let pkg =
-                wasm::write_package("perm", &wasm_bytes, &scratch.join("pkg")).expect("write pkg");
-            let node = run_raw(
-                Path::new("node"),
-                &[pkg.loader.as_os_str()],
-                b"",
-                scratch.path(),
-            );
-            assert_eq!(node.status, 1);
-            assert_eq!(
-                node.stderr,
-                b"error: IoError(\"read secret.txt: permission denied\")\n"
-            );
-        }
-    }
+/// A link that loops inside the directory a program reads from is the
+/// program's `other error` on every backend, as `ELOOP` is natively
+/// (RFC-0006 §4.5 #4), not a fault of the test.
+#[cfg(unix)]
+#[test]
+fn link_loop_is_other_error_on_every_backend() {
+    common::ensure_runtime_lib();
+    let scratch = Scratch::new("link-loop");
+    std::os::unix::fs::symlink("loop", scratch.join("loop")).expect("create a link loop");
+    let src = "\
+import std.fs
+import std.io
+
+fn main() -> Result<None, io.IoError> {
+    let _ = fs.read_text(\"loop\")?
+    return Ok(None)
+}
+";
+    assert_fails_alike(
+        "link_loop",
+        src,
+        scratch.path(),
+        b"error: IoError(\"read loop: other error\")\n",
+    );
 }
 
 #[cfg(unix)]

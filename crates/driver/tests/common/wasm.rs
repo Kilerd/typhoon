@@ -230,6 +230,18 @@ fn steps(path: &Path) -> Option<VecDeque<Step>> {
         .collect()
 }
 
+/// Why `check_contained_path` does not let a program open a path.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PathError {
+    /// A fault of the test, which fails the run: the path leaves the case
+    /// directory (RFC-0006 §4.12 #4), or the directory cannot be resolved.
+    Harness(String),
+    /// A link on the path cannot be followed: links loop, the path passes
+    /// more than `MAX_LINKS` of them, or one cannot be read. Natively the
+    /// open fails (`ELOOP`), so the program gets `other error`.
+    Unresolvable,
+}
+
 /// Checks that `raw`, a path a program opens, stays inside the case directory
 /// `root` at every step (RFC-0006 §4.12 #4).
 ///
@@ -241,17 +253,22 @@ fn steps(path: &Path) -> Option<VecDeque<Step>> {
 /// that a later `..` would lead back into all fail. A missing file inside the
 /// directory passes, and opening it reports `not found`. The caller opens
 /// `raw` as written, so the operating system reports what it would for the
-/// native binary.
-pub fn check_contained_path(root: &Path, raw: &str) -> Result<(), String> {
-    let leaves = || format!("host_open rejected path `{raw}` that leaves the case directory");
+/// native binary. A link that cannot be followed, a loop above all, is not
+/// a fault of the test: the native binary gets an error for it too.
+pub fn check_contained_path(root: &Path, raw: &str) -> Result<(), PathError> {
+    let leaves = || {
+        PathError::Harness(format!(
+            "host_open rejected path `{raw}` that leaves the case directory"
+        ))
+    };
     let Some(mut pending) = steps(Path::new(raw)) else {
-        return Err(format!(
+        return Err(PathError::Harness(format!(
             "host_open rejected absolute path `{raw}` outside the case directory"
-        ));
+        )));
     };
     let real_root = root
         .canonicalize()
-        .map_err(|err| format!("cannot resolve the case directory: {err}"))?;
+        .map_err(|err| PathError::Harness(format!("cannot resolve the case directory: {err}")))?;
     let mut here = real_root.clone();
     let mut links = 0;
     while let Some(step) = pending.pop_front() {
@@ -271,12 +288,9 @@ pub fn check_contained_path(root: &Path, raw: &str) -> Result<(), String> {
         }
         links += 1;
         if links > MAX_LINKS {
-            return Err(format!(
-                "host_open rejected `{raw}`: too many symbolic links"
-            ));
+            return Err(PathError::Unresolvable);
         }
-        let target = std::fs::read_link(&next)
-            .map_err(|err| format!("cannot read the link {}: {err}", next.display()))?;
+        let target = std::fs::read_link(&next).map_err(|_| PathError::Unresolvable)?;
         // A relative target is relative to the link's directory, `here`.
         let target = if target.is_absolute() {
             let inside = target
@@ -421,11 +435,14 @@ fn host_open(mut caller: Caller<'_, Host>, ptr: i32, len: i32) -> wasmtime::Resu
     let Ok(path) = String::from_utf8(raw) else {
         return Ok(HOST_ERR_NOT_FOUND);
     };
-    if let Err(msg) = check_contained_path(&root, &path) {
-        caller.data_mut().harness_error = Some(msg.clone());
-        return Err(wasmtime::Error::msg(msg));
+    match check_contained_path(&root, &path) {
+        Ok(()) => Ok(caller.data_mut().open(&root, &path)),
+        Err(PathError::Unresolvable) => Ok(HOST_ERR_OTHER),
+        Err(PathError::Harness(msg)) => {
+            caller.data_mut().harness_error = Some(msg.clone());
+            Err(wasmtime::Error::msg(msg))
+        }
     }
-    Ok(caller.data_mut().open(&root, &path))
 }
 
 /// `host_close(fd)`.

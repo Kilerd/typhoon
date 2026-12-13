@@ -8,7 +8,8 @@
 //!   the loader's streaming decoder must put back together;
 //! * the paths the wasmtime host lets `host_open` reach: anywhere inside the
 //!   case directory, and nowhere outside it, through `..` or a link, even a
-//!   link to a missing file or one that a later `..` leads back (§4.12 #4).
+//!   link to a missing file or one that a later `..` leads back (§4.12 #4);
+//!   a link loop inside it is an error of the program, not of the test.
 
 mod common;
 
@@ -234,7 +235,7 @@ fn guest_addresses_and_lengths_are_unsigned() {
 
 #[test]
 fn host_open_paths_must_stay_in_the_case_directory() {
-    use common::wasm::check_contained_path;
+    use common::wasm::{PathError, check_contained_path};
 
     let scratch = Scratch::new("contained-path");
     let root = scratch.join("case");
@@ -251,20 +252,22 @@ fn host_open_paths_must_stay_in_the_case_directory() {
         assert_eq!(check_contained_path(&root, path), Ok(()), "{path}");
     }
     for path in ["..", "../a.txt", "sub/../../a.txt", "/etc/hosts"] {
-        assert!(check_contained_path(&root, path).is_err(), "{path}");
+        let checked = check_contained_path(&root, path);
+        assert!(matches!(checked, Err(PathError::Harness(_))), "{path}");
     }
 }
 
 /// Links are followed where they stand: a link may lead anywhere inside the
 /// case directory, but not outside it, even to a file that does not exist or
-/// on a detour that a later component leads back in.
+/// on a detour that a later component leads back in. Links that loop inside
+/// it are no fault of the test: the program gets `other error`.
 #[cfg(unix)]
 #[test]
 fn host_open_follows_links_one_component_at_a_time() {
     use std::os::unix::fs::symlink;
     use std::path::Path;
 
-    use common::wasm::check_contained_path;
+    use common::wasm::{PathError, check_contained_path};
 
     let scratch = Scratch::new("contained-links");
     let root = scratch.join("case");
@@ -276,7 +279,7 @@ fn host_open_follows_links_one_component_at_a_time() {
         scratch.join("secret.txt"),
         scratch.join("missing.txt"),
     );
-    let links: [(&Path, &str); 10] = [
+    let links: [(&Path, &str); 12] = [
         (&near, "near.txt"),
         (Path::new("a.txt"), "rel_near.txt"),
         (Path::new("sub"), "subl"),
@@ -287,6 +290,8 @@ fn host_open_follows_links_one_component_at_a_time() {
         (&gone, "gone_abs.txt"),
         (Path::new("../case"), "back"),
         (Path::new("loop"), "loop"),
+        (Path::new("pong"), "ping"),
+        (Path::new("ping"), "pong"),
     ];
     for (target, name) in links {
         symlink(target, root.join(name)).expect("create a link");
@@ -308,9 +313,13 @@ fn host_open_follows_links_one_component_at_a_time() {
         "gone.txt",
         "gone_abs.txt",
         "back/a.txt",
-        "loop",
     ];
     for path in outside {
-        assert!(check_contained_path(&root, path).is_err(), "{path}");
+        let checked = check_contained_path(&root, path);
+        assert!(matches!(checked, Err(PathError::Harness(_))), "{path}");
+    }
+    for path in ["loop", "loop/a.txt", "ping", "sub/../pong"] {
+        let checked = check_contained_path(&root, path);
+        assert_eq!(checked, Err(PathError::Unresolvable), "{path}");
     }
 }
