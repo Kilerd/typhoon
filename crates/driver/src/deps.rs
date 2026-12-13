@@ -348,8 +348,7 @@ pub(crate) fn parse_macho_dylibs(bytes: &[u8]) -> Result<Vec<String>, String> {
                 .checked_add(name_off)
                 .filter(|&s| s < cmd_end)
                 .ok_or("Mach-O dylib name offset out of bounds")?;
-            let name =
-                read_c_str(bytes, start, cmd_end).ok_or("unterminated Mach-O dylib name")?;
+            let name = read_c_str(bytes, start, cmd_end).ok_or("unterminated Mach-O dylib name")?;
             deps.push(name);
         }
         off = cmd_end;

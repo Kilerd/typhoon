@@ -297,7 +297,10 @@ fn wasm_rejection_reports_import_label_count_and_writes_no_files() {
         rendered.contains("reached through this import"),
         "got:\n{rendered}"
     );
-    let expected_help = format!("build a native binary with `typhoon build {}`", main_ty.display());
+    let expected_help = format!(
+        "build a native binary with `typhoon build {}`",
+        main_ty.display()
+    );
     assert!(rendered.contains(&expected_help), "got:\n{rendered}");
     assert!(
         !out_dir.exists(),
