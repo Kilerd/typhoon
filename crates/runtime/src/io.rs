@@ -55,7 +55,7 @@ unsafe extern "C" {
 
 /// Validates `bytes` as UTF-8 and counts its Unicode scalar values in a single
 /// pass, returning `None` if any byte sequence is malformed (RFC 3629).
-pub fn validate_utf8_and_count(bytes: &[u8]) -> Option<i64> {
+pub(crate) fn validate_utf8_and_count(bytes: &[u8]) -> Option<i64> {
     let mut i = 0usize;
     let mut chars = 0i64;
     let len = bytes.len();
@@ -186,7 +186,7 @@ fn incomplete_tail(bytes: &[u8]) -> usize {
 /// [`validate_utf8_and_count`] over the concatenation of `pieces`, without
 /// joining them: a character cut off at the end of one piece is carried over
 /// and completed with the start of the next (RFC-0006 §4.6 #1).
-pub fn validate_pieces<'a>(pieces: impl IntoIterator<Item = &'a [u8]>) -> Option<i64> {
+pub(crate) fn validate_pieces<'a>(pieces: impl IntoIterator<Item = &'a [u8]>) -> Option<i64> {
     let mut chars = 0i64;
     // The start of a character that the previous pieces cut off; `width` is
     // its full length once `carried > 0`.
@@ -218,14 +218,14 @@ pub fn validate_pieces<'a>(pieces: impl IntoIterator<Item = &'a [u8]>) -> Option
 /// The single validating string constructor (RFC-0006 §4.6 #1): validates
 /// `bytes` and counts code points in one pass, then copies into a fresh
 /// `ty_alloc_atomic` string block. Returns `None` if `bytes` is not valid UTF-8.
-pub fn str_from_utf8(bytes: &[u8]) -> Option<*mut u8> {
+pub(crate) fn str_from_utf8(bytes: &[u8]) -> Option<*mut u8> {
     let char_len = validate_utf8_and_count(bytes)?;
     Some(str_new_with_char_len(bytes, char_len))
 }
 
 /// Decodes `bytes` into a valid Typhoon `str`, replacing each maximal invalid
 /// UTF-8 subsequence with U+FFFD (RFC-0006 §4.2 #3, §4.6 #2).
-pub fn str_from_utf8_lossy(bytes: &[u8]) -> *mut u8 {
+pub(crate) fn str_from_utf8_lossy(bytes: &[u8]) -> *mut u8 {
     if let Some(s) = str_from_utf8(bytes) {
         return s;
     }
@@ -242,7 +242,7 @@ pub fn str_from_utf8_lossy(bytes: &[u8]) -> *mut u8 {
 /// Fixed error kinds of `std.io.IoError` (RFC-0006 §4.5 #4).
 #[repr(i64)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IoErrKind {
+pub(crate) enum IoErrKind {
     /// `ENOENT`, `ENOTDIR`, or a path containing a NUL byte.
     NotFound = 1,
     /// `EACCES`, `EPERM`.
@@ -252,6 +252,11 @@ pub enum IoErrKind {
     /// Input failed strict UTF-8 validation.
     InvalidUtf8 = 4,
     /// Host lacks the required capability (e.g. file system in the playground).
+    /// Only a wasm host reports it, through `host_open`.
+    #[cfg_attr(
+        not(any(test, target_arch = "wasm32")),
+        expect(dead_code, reason = "a native host always has a file system")
+    )]
     NotSupported = 5,
     /// Any other OS or host error.
     Other = 6,
@@ -259,7 +264,7 @@ pub enum IoErrKind {
 
 impl IoErrKind {
     /// The fixed English reason text of RFC-0006 §4.5 #4.
-    pub fn reason(self) -> &'static str {
+    pub(crate) fn reason(self) -> &'static str {
         match self {
             IoErrKind::NotFound => "not found",
             IoErrKind::PermissionDenied => "permission denied",
@@ -271,7 +276,8 @@ impl IoErrKind {
     }
 
     /// Maps a negative wasm host error code (RFC-0006 §4.9 #1) to an [`IoErrKind`].
-    pub fn from_host_code(code: i32) -> IoErrKind {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn from_host_code(code: i32) -> IoErrKind {
         match code {
             -1 => IoErrKind::NotFound,
             -2 => IoErrKind::PermissionDenied,
@@ -287,7 +293,7 @@ impl IoErrKind {
     /// `EACCES` / `EPERM` and `EISDIR` into the four kinds matched here, so
     /// every other `errno` is `other error`.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn from_io_error(err: &io::Error) -> IoErrKind {
+    pub(crate) fn from_io_error(err: &io::Error) -> IoErrKind {
         match err.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => IoErrKind::NotFound,
             io::ErrorKind::PermissionDenied => IoErrKind::PermissionDenied,
@@ -308,7 +314,7 @@ pub struct TyIoError {
 }
 
 /// Allocates a new `TyIoError` with message `read <subject>: <reason>`.
-pub fn io_error_new(kind: IoErrKind, subject: &[u8]) -> *mut TyIoError {
+pub(crate) fn io_error_new(kind: IoErrKind, subject: &[u8]) -> *mut TyIoError {
     let reason = kind.reason().as_bytes();
     let mut staging = Vec::with_capacity(5 + subject.len() + 2 + reason.len());
     staging.extend_from_slice(b"read ");
@@ -386,7 +392,7 @@ pub unsafe extern "C" fn ty_rt_set_args(argc: i32, argv: *const *const c_char) {
 
 /// Builds a `list<str>` from raw argument bytes, decoding each element
 /// lossily via [`str_from_utf8_lossy`] (RFC-0006 §4.2 #3).
-pub fn build_args_list(raw_args: &[&[u8]]) -> *mut TyList {
+pub(crate) fn build_args_list(raw_args: &[&[u8]]) -> *mut TyList {
     let count = raw_args.len() as i64;
     let list = ty_list_new(size_of::<*mut u8>() as i64, 0, count);
     if count > 0 {
@@ -495,7 +501,7 @@ pub extern "C" fn ty_env_args() -> *mut TyList {
 /// moved: N bytes of input occupy about N bytes here and N more in the `str`
 /// they become (§4.13 #4). A growing `Vec` would also hold its old blocks while
 /// it reallocates, which wasm's allocator does by copying.
-pub struct Staging {
+pub(crate) struct Staging {
     /// Chunks that are completely filled, in order.
     full: Vec<Vec<u8>>,
     /// The total length of `full`.
@@ -513,7 +519,7 @@ impl Default for Staging {
 
 impl Staging {
     /// An empty staging area; it allocates nothing until bytes arrive.
-    pub const fn new() -> Staging {
+    pub(crate) const fn new() -> Staging {
         Staging {
             full: Vec::new(),
             full_len: 0,
@@ -523,7 +529,7 @@ impl Staging {
     }
 
     /// Stages `bytes` read in one piece, such as a whole file of known size.
-    pub fn from_vec(bytes: Vec<u8>) -> Staging {
+    pub(crate) fn from_vec(bytes: Vec<u8>) -> Staging {
         Staging {
             open_len: bytes.len(),
             open: bytes,
@@ -532,17 +538,17 @@ impl Staging {
     }
 
     /// The number of staged bytes.
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.full_len + self.open_len
     }
 
     /// Whether nothing is staged.
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// The staged bytes, in order.
-    pub fn pieces(&self) -> impl Iterator<Item = &[u8]> {
+    pub(crate) fn pieces(&self) -> impl Iterator<Item = &[u8]> {
         self.full
             .iter()
             .map(Vec::as_slice)
@@ -569,7 +575,7 @@ impl Staging {
     }
 
     /// Stages a copy of `bytes`.
-    pub fn extend_from_slice(&mut self, mut bytes: &[u8]) {
+    pub(crate) fn extend_from_slice(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
             let spare = self.spare();
             let n = spare.len().min(bytes.len());
@@ -581,7 +587,7 @@ impl Staging {
 
     /// Stages everything `read` yields, reading straight into the open chunk,
     /// until `read` returns 0. On an error, the bytes read before it stay.
-    pub fn read_to_end(
+    pub(crate) fn read_to_end(
         &mut self,
         mut read: impl FnMut(&mut [u8]) -> Result<usize, IoErrKind>,
     ) -> Result<(), IoErrKind> {
@@ -605,7 +611,7 @@ impl Staging {
 
     /// Validates the staged bytes and copies them into a fresh `str`, or
     /// returns `None` if they are not valid UTF-8 (RFC-0006 §4.6 #1).
-    pub fn to_str(&self) -> Option<*mut u8> {
+    pub(crate) fn to_str(&self) -> Option<*mut u8> {
         let char_len = validate_pieces(self.pieces())?;
         // SAFETY: `str_alloc` returns a block with room for `len()` payload
         // bytes after the header; the pieces hold exactly `len()` bytes, which
@@ -631,7 +637,7 @@ impl Staging {
 ///
 /// The host is reached only through the `read_chunk` and `flush` callbacks,
 /// so the buffering rules are tested without a process.
-pub struct StdinReader {
+pub(crate) struct StdinReader {
     buf: Vec<u8>,
     pos: usize,
     eof: bool,
@@ -645,7 +651,7 @@ impl Default for StdinReader {
 
 impl StdinReader {
     /// Creates an empty stdin reader.
-    pub const fn new() -> StdinReader {
+    pub(crate) const fn new() -> StdinReader {
         StdinReader {
             buf: Vec::new(),
             pos: 0,
@@ -703,7 +709,7 @@ impl StdinReader {
     /// Reads one line through the next `\n` (stripping `\n` and one preceding
     /// `\r`), or through the end of the input (stripping nothing), returning
     /// `Ok(None)` at the end of the input before any byte (RFC-0006 §4.3 #3–#6).
-    pub fn read_line_with<R, F>(
+    pub(crate) fn read_line_with<R, F>(
         &mut self,
         read_chunk: &mut R,
         flush: &mut F,
@@ -740,7 +746,7 @@ impl StdinReader {
 
     /// Reads every remaining byte up to the end of the input and validates it
     /// as UTF-8 (RFC-0006 §4.3 #2, #4–#6).
-    pub fn read_all_with<R, F>(
+    pub(crate) fn read_all_with<R, F>(
         &mut self,
         read_chunk: &mut R,
         flush: &mut F,
@@ -780,56 +786,13 @@ fn read_host_stdin(dst: &mut [u8]) -> Result<usize, IoErrKind> {
         match stdin.read(dst) {
             Ok(n) => return Ok(n),
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => wait_for_stdin()?,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                crate::blocking::wait_for(0, crate::blocking::POLLIN)
+                    .map_err(|_| IoErrKind::Other)?;
+            }
             Err(_) => return Err(IoErrKind::Other),
         }
     }
-}
-
-/// Blocks until standard input is readable or has reached its end.
-#[cfg(unix)]
-fn wait_for_stdin() -> Result<(), IoErrKind> {
-    use std::ffi::{c_int, c_short};
-
-    /// `struct pollfd` of `<poll.h>`.
-    #[repr(C)]
-    struct PollFd {
-        fd: c_int,
-        events: c_short,
-        revents: c_short,
-    }
-    /// `POLLIN`, the same on every Unix.
-    const POLLIN: c_short = 0x1;
-    /// `nfds_t`: `unsigned long` in glibc and musl, `unsigned int` elsewhere.
-    #[cfg(target_os = "linux")]
-    type NFds = std::ffi::c_ulong;
-    #[cfg(not(target_os = "linux"))]
-    type NFds = std::ffi::c_uint;
-    unsafe extern "C" {
-        fn poll(fds: *mut PollFd, nfds: NFds, timeout: c_int) -> c_int;
-    }
-
-    let mut stdin = PollFd {
-        fd: 0,
-        events: POLLIN,
-        revents: 0,
-    };
-    loop {
-        // SAFETY: `stdin` is one valid `pollfd` for the duration of the call,
-        // and a negative timeout waits without a limit.
-        if unsafe { poll(&mut stdin, 1, -1) } >= 0 {
-            return Ok(());
-        }
-        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            return Err(IoErrKind::Other);
-        }
-    }
-}
-
-/// Hosts without `poll` have no non-blocking standard input to wait for.
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-fn wait_for_stdin() -> Result<(), IoErrKind> {
-    Err(IoErrKind::Other)
 }
 
 /// One `host_read` of descriptor `fd` into `dst` (RFC-0006 §4.9 #1).
@@ -855,7 +818,10 @@ fn read_host_stdin(dst: &mut [u8]) -> Result<usize, IoErrKind> {
 ///
 /// `out` must point at a writable pointer slot.
 unsafe fn succeed(out: *mut *mut u8, value: *mut u8) -> *mut TyIoError {
-    // SAFETY: guaranteed by the caller.
+    // SAFETY: the caller hands on the `out` of a `ty_io_*` / `ty_fs_*` call,
+    // which generated code points at its one pointer-sized scratch slot, an
+    // `alloca` in the calling function's frame (RFC-0006 §4.8 #2): writable,
+    // and live until that call returns. `write_unaligned` needs no alignment.
     unsafe { out.write_unaligned(value) };
     std::ptr::null_mut()
 }
@@ -868,7 +834,8 @@ unsafe fn succeed(out: *mut *mut u8, value: *mut u8) -> *mut TyIoError {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_io_read_stdin(out: *mut *mut u8) -> *mut TyIoError {
     match stdin_lock().read_all_with(&mut read_host_stdin, &mut || ty_rt_flush_stdout()) {
-        // SAFETY: guaranteed by the caller.
+        // SAFETY: `out` is this function's own argument, the writable pointer
+        // slot its contract requires, which is all `succeed` asks for.
         Ok(text) => unsafe { succeed(out, text) },
         Err(kind) => io_error_new(kind, b"stdin"),
     }
@@ -883,7 +850,8 @@ pub unsafe extern "C" fn ty_io_read_stdin(out: *mut *mut u8) -> *mut TyIoError {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_io_read_line(out: *mut *mut u8) -> *mut TyIoError {
     match stdin_lock().read_line_with(&mut read_host_stdin, &mut || ty_rt_flush_stdout()) {
-        // SAFETY: guaranteed by the caller.
+        // SAFETY: `out` is this function's own argument, the writable pointer
+        // slot its contract requires, which is all `succeed` asks for.
         Ok(line) => unsafe { succeed(out, line.unwrap_or(std::ptr::null_mut())) },
         Err(kind) => io_error_new(kind, b"stdin"),
     }
@@ -898,7 +866,7 @@ pub unsafe extern "C" fn ty_io_read_line(out: *mut *mut u8) -> *mut TyIoError {
 #[cfg(not(target_arch = "wasm32"))]
 fn read_file_bytes(path: &[u8]) -> Result<Staging, IoErrKind> {
     let to_kind = |err: io::Error| {
-        if err.kind() == io::ErrorKind::OutOfMemory {
+        if is_own_allocation_failure(&err) {
             crate::out_of_memory();
         }
         IoErrKind::from_io_error(&err)
@@ -917,6 +885,15 @@ fn read_file_bytes(path: &[u8]) -> Result<Staging, IoErrKind> {
     }
     file.read_to_end(&mut staging).map_err(to_kind)?;
     Ok(Staging::from_vec(staging))
+}
+
+/// Whether `err` is the staging buffer failing to grow, which is Typhoon
+/// running out of memory like any other allocation, rather than an error the
+/// operating system returned: `ENOMEM` from `open` or `read` carries its
+/// `errno` and is `other error`, as on the other hosts (RFC-0006 §4.5 #4).
+#[cfg(not(target_arch = "wasm32"))]
+fn is_own_allocation_failure(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::OutOfMemory && err.raw_os_error().is_none()
 }
 
 /// A descriptor from `host_open`, released with `host_close` on drop.
@@ -955,7 +932,9 @@ fn read_file_bytes(path: &[u8]) -> Result<Staging, IoErrKind> {
 /// pointer slot.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_fs_read_text(path: *const u8, out: *mut *mut u8) -> *mut TyIoError {
-    // SAFETY: guaranteed by the caller.
+    // SAFETY: by this function's contract `path` is a `str` value of the
+    // program, a well-formed header followed by its payload bytes, which the
+    // calling frame keeps alive for the whole call.
     let path = unsafe { str_bytes(path) };
     // A path with a NUL byte names no file; the host is not asked (§4.4 #1).
     if path.contains(&0) {
@@ -966,7 +945,8 @@ pub unsafe extern "C" fn ty_fs_read_text(path: *const u8, out: *mut *mut u8) -> 
         Err(kind) => return io_error_new(kind, path),
     };
     match staging.to_str() {
-        // SAFETY: guaranteed by the caller.
+        // SAFETY: `out` is this function's own argument, the writable pointer
+        // slot its contract requires, which is all `succeed` asks for.
         Some(text) => unsafe { succeed(out, text) },
         None => io_error_new(IoErrKind::InvalidUtf8, path),
     }

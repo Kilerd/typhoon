@@ -4,11 +4,38 @@ use std::cell::Cell;
 use std::io;
 
 use super::{
-    IO_CHUNK_SIZE, IoErrKind, Staging, StdinReader, build_args_list, io_error_new, str_from_utf8,
-    str_from_utf8_lossy, ty_fs_read_text, ty_io_error_message, ty_print_io_error, validate_pieces,
-    validate_utf8_and_count,
+    IO_CHUNK_SIZE, IoErrKind, Staging, StdinReader, build_args_list, io_error_new,
+    is_own_allocation_failure, str_from_utf8, str_from_utf8_lossy, ty_fs_read_text,
+    ty_io_error_message, ty_print_io_error, validate_pieces, validate_utf8_and_count,
 };
 use crate::{str_bytes, str_char_len, str_new, ty_repr_begin, ty_repr_end};
+
+/// The payload of `s`, a `str` that a runtime function has just returned.
+fn payload(s: *const u8) -> &'static [u8] {
+    assert!(!s.is_null(), "expected a str, got null");
+    // SAFETY: `s` is non-null, and every caller passes a `str` that a runtime
+    // function has just built: a well-formed header followed by its payload,
+    // in memory the test allocator never frees (`raw_alloc` leaks).
+    unsafe { str_bytes(s) }
+}
+
+/// The code point count in the header of `s`, a `str` that a runtime
+/// function has just returned.
+fn char_len(s: *const u8) -> i64 {
+    assert!(!s.is_null(), "expected a str, got null");
+    // SAFETY: `s` is non-null, and every caller passes a `str` that a runtime
+    // function has just built, whose header the test allocator never frees.
+    unsafe { str_char_len(s) }
+}
+
+/// The message of `err`, an `IoError` that a runtime function has just
+/// returned.
+fn message(err: *const super::TyIoError) -> &'static [u8] {
+    assert!(!err.is_null(), "expected an IoError, got null");
+    // SAFETY: `err` is non-null, and every caller passes an `IoError` record
+    // that `io_error_new` has just built, which the test allocator never frees.
+    payload(unsafe { ty_io_error_message(err) })
+}
 
 #[test]
 fn validator_counts_code_points_and_matches_std_utf8() {
@@ -25,10 +52,8 @@ fn validator_counts_code_points_and_matches_std_utf8() {
         let count = validate_utf8_and_count(case.as_bytes()).expect("valid UTF-8");
         assert_eq!(count, case.chars().count() as i64, "case {case:?}");
         let s = str_from_utf8(case.as_bytes()).expect("constructs str");
-        unsafe {
-            assert_eq!(str_bytes(s), case.as_bytes());
-            assert_eq!(str_char_len(s), case.chars().count() as i64);
-        }
+        assert_eq!(payload(s), case.as_bytes());
+        assert_eq!(char_len(s), case.chars().count() as i64);
     }
 
     let invalid_cases: &[&[u8]] = &[
@@ -70,20 +95,18 @@ fn lossy_decoding_matches_std_and_preserves_valid_utf8() {
     for case in cases {
         let want = String::from_utf8_lossy(case);
         let got = str_from_utf8_lossy(case);
-        unsafe {
-            assert_eq!(str_bytes(got), want.as_bytes());
-            assert_eq!(str_char_len(got), want.chars().count() as i64);
-        }
+        assert_eq!(payload(got), want.as_bytes());
+        assert_eq!(char_len(got), want.chars().count() as i64);
     }
 
     let list = build_args_list(&[b"ok", b"bad\xFFarg", b""]);
-    unsafe {
-        assert_eq!((*list).len, 3);
-        let elems = (*list).data as *const *const u8;
-        assert_eq!(str_bytes(*elems.add(0)), b"ok");
-        assert_eq!(str_bytes(*elems.add(1)), "bad\u{FFFD}arg".as_bytes());
-        assert_eq!(str_bytes(*elems.add(2)), b"");
-    }
+    // SAFETY: `build_args_list` returns a `list[str]` whose `data` holds `len`
+    // pointers to `str`s, none of which the test allocator ever frees.
+    let args = unsafe {
+        std::slice::from_raw_parts((*list).data as *const *const u8, (*list).len as usize)
+    };
+    let args: Vec<&[u8]> = args.iter().map(|&arg| payload(arg)).collect();
+    assert_eq!(args, [b"ok" as &[u8], "bad\u{FFFD}arg".as_bytes(), b""]);
 }
 
 #[test]
@@ -130,34 +153,29 @@ fn host_error_codes_and_os_errors_map_to_fixed_table() {
 #[test]
 fn io_error_message_and_repr_escape_special_characters() {
     let err = io_error_new(IoErrKind::NotFound, b"a\"b\\c\nd");
-    unsafe {
-        let msg = ty_io_error_message(err);
-        assert_eq!(str_bytes(msg), b"read a\"b\\c\nd: not found");
+    assert_eq!(message(err), b"read a\"b\\c\nd: not found");
 
-        ty_repr_begin();
-        ty_print_io_error(err);
-        let repr = ty_repr_end();
-        assert_eq!(
-            str_bytes(repr),
-            b"IoError(\"read a\\\"b\\\\c\\nd: not found\")"
-        );
-    }
+    ty_repr_begin();
+    // SAFETY: `err` is the `IoError` record `io_error_new` just built.
+    unsafe { ty_print_io_error(err) };
+    assert_eq!(
+        payload(ty_repr_end()),
+        b"IoError(\"read a\\\"b\\\\c\\nd: not found\")"
+    );
 }
 
 #[test]
 fn nul_byte_in_path_returns_not_found() {
     let path = str_new(b"foo\0bar");
     let mut out = std::ptr::null_mut();
+    // SAFETY: `path` is the `str` `str_new` just built, and `out` a local
+    // pointer slot that outlives the call.
     let err = unsafe { ty_fs_read_text(path, &mut out) };
     assert!(!err.is_null());
     assert!(out.is_null());
-    unsafe {
-        assert_eq!((*err).kind, IoErrKind::NotFound as i64);
-        assert_eq!(
-            str_bytes(ty_io_error_message(err)),
-            b"read foo\0bar: not found"
-        );
-    }
+    // SAFETY: `err` is non-null and is the record `ty_fs_read_text` just built.
+    assert_eq!(unsafe { (*err).kind }, IoErrKind::NotFound as i64);
+    assert_eq!(message(err), b"read foo\0bar: not found");
 }
 
 #[test]
@@ -187,7 +205,7 @@ fn stdin_line_splitting_across_refills_and_crlf_rules() {
         .read_line_with(&mut read_fn, &mut flush_fn)
         .expect("valid UTF-8")
     {
-        unsafe { got.push(str_bytes(line).to_vec()) };
+        got.push(payload(line).to_vec());
     }
     assert_eq!(
         got,
@@ -228,7 +246,7 @@ fn stdin_refill_flushes_and_buffered_reads_do_not_and_eof_is_final() {
         .read_line_with(&mut read_fn, &mut flush_fn)
         .expect("ok")
         .expect("line 1");
-    unsafe { assert_eq!(str_bytes(l1), b"line1") };
+    assert_eq!(payload(l1), b"line1");
     assert_eq!(reads.get(), 1);
     assert_eq!(flushes.get(), 1);
 
@@ -237,7 +255,7 @@ fn stdin_refill_flushes_and_buffered_reads_do_not_and_eof_is_final() {
         .read_line_with(&mut read_fn, &mut flush_fn)
         .expect("ok")
         .expect("line 2");
-    unsafe { assert_eq!(str_bytes(l2), b"line2") };
+    assert_eq!(payload(l2), b"line2");
     assert_eq!(reads.get(), 1);
     assert_eq!(flushes.get(), 1);
 
@@ -245,7 +263,7 @@ fn stdin_refill_flushes_and_buffered_reads_do_not_and_eof_is_final() {
     let rest = reader
         .read_all_with(&mut read_fn, &mut flush_fn)
         .expect("ok");
-    unsafe { assert_eq!(str_bytes(rest), b"rest") };
+    assert_eq!(payload(rest), b"rest");
     assert_eq!(reads.get(), 2);
     assert_eq!(flushes.get(), 2);
 
@@ -259,7 +277,7 @@ fn stdin_refill_flushes_and_buffered_reads_do_not_and_eof_is_final() {
     let empty = reader
         .read_all_with(&mut read_fn, &mut flush_fn)
         .expect("ok");
-    unsafe { assert_eq!(str_bytes(empty), b"") };
+    assert_eq!(payload(empty), b"");
     assert_eq!(reads.get(), 2);
     assert_eq!(flushes.get(), 2);
 }
@@ -287,7 +305,7 @@ fn stdin_invalid_utf8_consumes_bad_line_and_continues() {
         .read_line_with(&mut read_fn, &mut flush_fn)
         .expect("ok")
         .expect("good line");
-    unsafe { assert_eq!(str_bytes(good), b"good") };
+    assert_eq!(payload(good), b"good");
 }
 
 #[test]
@@ -375,14 +393,12 @@ fn multi_byte_characters_split_across_refills_survive() {
             .read_line_with(&mut read_fn, &mut || {})
             .expect("valid UTF-8")
             .expect("a line");
-        unsafe { assert_eq!(str_bytes(first), "台风 café".as_bytes()) };
+        assert_eq!(payload(first), "台风 café".as_bytes());
         let rest = reader
             .read_all_with(&mut read_fn, &mut || {})
             .expect("valid UTF-8");
-        unsafe {
-            assert_eq!(str_bytes(rest), "🌪️ naïve\nend".as_bytes());
-            assert_eq!(str_char_len(rest), "🌪️ naïve\nend".chars().count() as i64);
-        }
+        assert_eq!(payload(rest), "🌪️ naïve\nend".as_bytes());
+        assert_eq!(char_len(rest), "🌪️ naïve\nend".chars().count() as i64);
     }
 }
 
@@ -397,11 +413,11 @@ fn read_stdin_spanning_many_buffers_is_complete() {
         .read_line_with(&mut read_fn, &mut || {})
         .expect("valid UTF-8")
         .expect("a line");
-    unsafe { assert_eq!(str_bytes(head), line.trim_end().as_bytes()) };
+    assert_eq!(payload(head), line.trim_end().as_bytes());
     let rest = reader
         .read_all_with(&mut read_fn, &mut || {})
         .expect("valid UTF-8");
-    unsafe { assert_eq!(str_bytes(rest), &input.as_bytes()[line.len()..]) };
+    assert_eq!(payload(rest), &input.as_bytes()[line.len()..]);
 }
 
 /// Checks [`validate_pieces`] against [`validate_utf8_and_count`] on `bytes`
@@ -461,10 +477,8 @@ fn staging_fills_each_chunk_before_opening_another() {
     assert_eq!(staging.len(), input.len());
     assert_eq!(staging.pieces().collect::<Vec<_>>().concat(), input);
     let s = staging.to_str().expect("ASCII");
-    unsafe {
-        assert_eq!(str_bytes(s), &input[..]);
-        assert_eq!(str_char_len(s), input.len() as i64);
-    }
+    assert_eq!(payload(s), &input[..]);
+    assert_eq!(char_len(s), input.len() as i64);
 
     let mut copied = Staging::new();
     copied.extend_from_slice(&input[..IO_CHUNK_SIZE - 1]);
@@ -474,10 +488,8 @@ fn staging_fills_each_chunk_before_opening_another() {
 
     let whole = Staging::from_vec("台风".as_bytes().to_vec());
     let s = whole.to_str().expect("valid UTF-8");
-    unsafe {
-        assert_eq!(str_bytes(s), "台风".as_bytes());
-        assert_eq!(str_char_len(s), 2);
-    }
+    assert_eq!(payload(s), "台风".as_bytes());
+    assert_eq!(char_len(s), 2);
     assert!(Staging::new().to_str().is_some());
 }
 
@@ -492,10 +504,8 @@ fn read_stdin_validates_characters_cut_by_a_chunk_boundary() {
             let text = StdinReader::new()
                 .read_all_with(&mut read_fn, &mut || {})
                 .expect("valid UTF-8");
-            unsafe {
-                assert_eq!(str_bytes(text), &input[..]);
-                assert_eq!(str_char_len(text), (IO_CHUNK_SIZE - shift + 2) as i64);
-            }
+            assert_eq!(payload(text), &input[..]);
+            assert_eq!(char_len(text), (IO_CHUNK_SIZE - shift + 2) as i64);
         }
     }
     let mut input = vec![b'a'; IO_CHUNK_SIZE - 1];
@@ -516,7 +526,22 @@ fn a_line_spanning_refills_loses_exactly_one_cr() {
         .read_line_with(&mut read_fn, &mut || {})
         .expect("valid UTF-8")
     {
-        unsafe { lines.push(str_bytes(line).to_vec()) };
+        lines.push(payload(line).to_vec());
     }
     assert_eq!(lines, vec![b"x\r".to_vec(), b"y".to_vec()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_enomem_from_the_os_is_other_error() {
+    /// `ENOMEM`, the same on Linux and macOS.
+    const ENOMEM: i32 = 12;
+    let os = io::Error::from_raw_os_error(ENOMEM);
+    assert_eq!(os.kind(), io::ErrorKind::OutOfMemory);
+    assert!(!is_own_allocation_failure(&os));
+    assert_eq!(IoErrKind::from_io_error(&os), IoErrKind::Other);
+    // What `read_to_end` reports when the staging buffer cannot grow.
+    assert!(is_own_allocation_failure(&io::Error::from(
+        io::ErrorKind::OutOfMemory
+    )));
 }

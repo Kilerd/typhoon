@@ -1,8 +1,10 @@
 //! The buffered stdout that `print` writes to, and the `repr` captures that
 //! borrow it (DESIGN §3.11, §4.6).
 //!
-//! Natively the sink is a 64 KiB [`BufWriter`] over the process's stdout; on
-//! wasm it is [`HostOut`], drained through the host's `host_write`. It is
+//! Natively the sink is a 64 KiB [`BufWriter`] over the process's stdout,
+//! which waits for a full pipe in non-blocking mode to drain rather than drop
+//! output (RFC-0006 §4.11); on wasm it is [`HostOut`], drained through the
+//! host's `host_write`. It is
 //! flushed when it fills, at exit, before a `panic:` or `error:` message, and
 //! before every refill of standard input (RFC-0006 §4.3 #7).
 
@@ -13,12 +15,15 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{BufWriter, Stdout};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::blocking::Blocking;
+
 use crate::str_new;
 
 /// The buffered sink `print` writes to: the process's stdout natively, and a
 /// buffer drained through `host_write` on wasm.
 #[cfg(not(target_arch = "wasm32"))]
-type OutSink = BufWriter<Stdout>;
+type OutSink = BufWriter<Blocking<Stdout>>;
 #[cfg(target_arch = "wasm32")]
 type OutSink = HostOut;
 
@@ -126,7 +131,7 @@ static PENDING: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_arch = "wasm32"))]
 fn new_out() -> Mutex<Output> {
     Mutex::new(Output {
-        sink: BufWriter::with_capacity(64 * 1024, io::stdout()),
+        sink: BufWriter::with_capacity(64 * 1024, Blocking::new(1, io::stdout())),
         captures: Vec::new(),
     })
 }

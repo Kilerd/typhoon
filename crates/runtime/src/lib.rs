@@ -31,6 +31,12 @@ use std::ffi::{c_int, c_void};
 use std::sync::Once;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use io::ty_rt_set_args;
+pub use io::{
+    TyIoError, ty_env_args, ty_fs_read_text, ty_io_error_message, ty_io_read_line,
+    ty_io_read_stdin, ty_print_io_error,
+};
+#[cfg(not(target_arch = "wasm32"))]
 use stdout::flush_at_exit;
 use stdout::{flush_out, out};
 pub use stdout::{ty_repr_begin, ty_repr_end, ty_repr_resume, ty_repr_suspend, ty_rt_flush_stdout};
@@ -154,11 +160,17 @@ fn raw_alloc(size: usize, atomic: bool) -> *mut u8 {
 /// (DESIGN §6.2.1), so memory is allocated from Rust's global allocator and
 /// never given back. A program that allocates without bound therefore runs out
 /// of memory instead of collecting; those golden cases carry `# wasm: skip`.
+///
+/// A size no layout can describe (above `isize::MAX` once aligned) is a
+/// failed allocation: null, which [`ty_alloc`] turns into `out of memory`.
 #[cfg(any(test, target_arch = "wasm32"))]
 fn raw_alloc(size: usize, _atomic: bool) -> *mut u8 {
     // Leaked on purpose: a test process is short lived, and a Typhoon value
     // is never freed explicitly.
-    let layout = std::alloc::Layout::from_size_align(size.max(1), 8).expect("a valid layout");
+    let Ok(layout) = std::alloc::Layout::from_size_align(size.max(1), 8) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: `layout` has a non-zero size.
     unsafe { std::alloc::alloc(layout) }
 }
 
@@ -209,7 +221,7 @@ fn out_of_memory() -> ! {
 pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
     flush_out();
     let msg = unsafe { bytes(msg_ptr, msg_len) };
-    let mut err = stdio::stderr().lock();
+    let mut err = blocking::Blocking::new(2, stdio::stderr().lock());
     let _ = write_panic(&mut err, msg);
     let _ = err.flush();
     std::process::exit(PANIC_EXIT_CODE)
@@ -582,13 +594,25 @@ pub fn utf8_seq_len(lead: u8) -> usize {
 /// The caller must initialise all `byte_len` payload bytes before the value is
 /// handed to any other function, and `char_len` must be the true code point
 /// count of those bytes.
+///
+/// A length whose header and payload overflow `usize` is `out of memory`,
+/// like any other allocation that cannot be satisfied.
 unsafe fn str_alloc(byte_len: usize, char_len: i64) -> *mut u8 {
-    let p = ty_alloc_atomic(STR_HEADER + byte_len);
+    let Some(size) = str_size(byte_len) else {
+        out_of_memory()
+    };
+    let p = ty_alloc_atomic(size);
     unsafe {
         std::ptr::write_unaligned(p as *mut i64, byte_len as i64);
         std::ptr::write_unaligned(p.add(STR_CHAR_LEN_OFFSET) as *mut i64, char_len);
     }
     p
+}
+
+/// The bytes a `str` with `byte_len` payload bytes takes with its header, or
+/// `None` when that overflows `usize`.
+const fn str_size(byte_len: usize) -> Option<usize> {
+    STR_HEADER.checked_add(byte_len)
 }
 
 /// Copies `bytes` into a fresh GC-allocated string, counting its code points.
@@ -1261,8 +1285,10 @@ pub unsafe extern "C" fn ty_list_concat(
 // dict / set, sorted(), str slicing, `int.parse` and `main`'s `Err` exit
 // ---------------------------------------------------------------------------
 
+#[cfg(not(target_arch = "wasm32"))]
+mod blocking;
 pub mod dict;
-pub mod io;
+mod io;
 pub mod result;
 pub mod slice;
 pub mod sort;
