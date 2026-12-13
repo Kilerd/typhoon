@@ -630,6 +630,7 @@ fn main() {
 - **索引越界 panic**，`dict` 取不存在的 key panic。panic 先刷新 stdout，再向 stderr 打印 `panic: <msg>`（不带位置）并以退出码 101 退出。panic **永远不可捕获**，它表示程序自身的 bug；可预期的失败用 `Result<T, E>` 表达（RFC-0004）。用户代码可以用语句 `panic(msg)` 主动 panic。
 - **list / str 的负索引采用 Python 语义**：`xs[-1]` 是最后一个元素，`xs[-len(xs)]` 是第一个；调整后仍越界则 panic（`list index out of range`）。边界检查内联为一次无符号比较（负索引同时被它挡下），负索引的 `+ len` 修正放在冷路径上，因此不使用负索引的循环不为该特性付出代价。
 - **`len(str)` 按 Unicode 码点计数**（Python 语义），长度缓存在字符串头部 `{byte_len, char_len}` 中，因此是 O(1)，不需要扫描 UTF-8。
+- **`len` 的实参总是恰好求值一次**：tuple 的长度是其类型的一部分，`len(t)` 在编译期折叠成常数，但实参里的函数调用、输入读取与 `?` 照常执行一次（RFC-0006 §4.13 #1 的 Update）。
 - **`for c in s` 产出长度为 1 的 `str`**（一个码点一个值）；ASCII 走运行时的 128 项静态字符串表，整个扫描不分配。
 - **浮点运算允许 FMA 合并**（与 Go 一致）：`a * b + c` 可以被降低为一条 fused multiply-add，因此 `fadd` / `fsub` / `fmul` 带 `contract` 标志，其余快速数学标志一律不开。**显式 `float(x)` 转换是合并屏障**（同 Go 的显式转换规则），在 IR 上是一次 `llvm.arithmetic.fence.f64`：需要逐位可复现的浮点结果时，用它把要保留的中间量括起来。
 - **幂运算的降低**：`x ** 0.5` 编译为 `sqrt`（硬件指令，不是 libm 的 `pow`），`x ** 2` / `x ** 2.0` 编译为 `x * x`；其余浮点幂走 `llvm.pow.f64`。整数幂由运行时的 `ty_int_pow` 按平方求幂计算，同样回绕；**负指数 panic**（`int ** int` 的结果必须是 `int`，需要负指数请写 `float(x) ** float(y)`）。
