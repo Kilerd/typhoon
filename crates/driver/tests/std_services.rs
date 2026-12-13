@@ -239,7 +239,10 @@ fn probe_pid_1(prog: &str, args: &[&str]) -> bool {
 #[cfg(target_os = "linux")]
 fn find_pid_unshare_cmd() -> Option<(&'static str, Vec<&'static str>)> {
     let candidates: &[(&str, &[&str])] = &[
-        ("timeout", &["-k", "2s", "15s", "unshare", "--pid", "--fork", "--"]),
+        (
+            "timeout",
+            &["-k", "2s", "15s", "unshare", "--pid", "--fork", "--"],
+        ),
         (
             "timeout",
             &[

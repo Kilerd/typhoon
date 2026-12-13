@@ -164,13 +164,7 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
 }
 
 /// Renders a `for ... in range(...)` statement.
-fn dump_for_range(
-    out: &mut String,
-    program: &Program,
-    func: &Function,
-    stmt: &Stmt,
-    depth: usize,
-) {
+fn dump_for_range(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, depth: usize) {
     let Stmt::ForRange {
         var,
         start,
