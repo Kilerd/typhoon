@@ -429,13 +429,7 @@ impl<'p> Emitter<'p> {
                 String::new()
             }
             hir::ExprKind::SetRemove { set, value, strict } => {
-                let call = if *strict {
-                    "ty_dict_pop"
-                } else {
-                    "ty_dict_remove"
-                };
-                self.set_update(func, set, value, call);
-                String::new()
+                self.set_remove(func, set, value, *strict)
             }
             hir::ExprKind::TableProbe { table, hash, after } => {
                 self.table_probe(func, table, hash, after)
@@ -455,14 +449,25 @@ impl<'p> Emitter<'p> {
             | hir::ExprKind::ResultUnwrapOr { .. }
             | hir::ExprKind::ParseNumber { .. } => self.result_expr(func, expr),
             hir::ExprKind::StdCall { func: f, args } => self.std_call(func, *f, args, expr.ty),
-            hir::ExprKind::ExternCall {
-                symbol,
-                display,
-                params,
-                ret,
-                args,
-            } => self.extern_call(func, symbol, display, params, *ret, args),
+            hir::ExprKind::ExternCall { .. } => self.extern_call_expr(func, expr),
         }
+    }
+
+    /// Emits `set.remove` / `set.discard`.
+    fn set_remove(
+        &mut self,
+        func: &'p hir::Function,
+        set: &hir::Expr,
+        value: &hir::Expr,
+        strict: bool,
+    ) -> String {
+        let call = if strict {
+            "ty_dict_pop"
+        } else {
+            "ty_dict_remove"
+        };
+        self.set_update(func, set, value, call);
+        String::new()
     }
 
     /// Loads local `id` from its stack slot.

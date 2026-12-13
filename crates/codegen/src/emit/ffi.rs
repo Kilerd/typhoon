@@ -27,6 +27,21 @@ fn abi_ret_type(abi: ExternAbi) -> &'static str {
 }
 
 impl<'a> Emitter<'a> {
+    /// Dispatches an `ExprKind::ExternCall` to [`Self::extern_call`].
+    pub(super) fn extern_call_expr(&mut self, func: &'a hir::Function, expr: &hir::Expr) -> String {
+        let hir::ExprKind::ExternCall {
+            symbol,
+            display,
+            params,
+            ret,
+            args,
+        } = &expr.kind
+        else {
+            unreachable!("extern_call_expr called on non-ExternCall");
+        };
+        self.extern_call(func, symbol, display, params, *ret, args)
+    }
+
     /// Emits a call to a C function following RFC-0007 §4.2 #9 and §4.12 #1:
     /// 1. evaluate arguments left to right;
     /// 2. convert arguments left to right (`c_int` range check, `c_str` copies);

@@ -327,3 +327,34 @@ fn wasm_rejection_counts_generic_use_once() {
         "single call site in generic function must count once:\n{rendered}"
     );
 }
+
+/// Native-only uses inside a list comprehension are reported in source order
+/// (element before clause), not evaluation/qualification order (RFC-0007 §4.10 #1).
+#[test]
+fn wasm_rejection_orders_comprehension_uses_by_source_position() {
+    let scratch = Scratch::new("ffi-wasm-comp-order");
+    let main_ty = scratch.join("main.ty");
+    fs::write(
+        &main_ty,
+        "extern libc {\n\
+             fn toupper(c: c_int) -> c_int\n\
+             fn abs(n: c_int) -> c_int\n\
+         }\n\
+         fn main() {\n\
+             let xs = [libc.toupper(x) for x in [libc.abs(-97)]]\n\
+             print(xs)\n\
+         }\n",
+    )
+    .unwrap();
+
+    let err = compile_path_to_wasm(&main_ty).unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("`libc.toupper` is only available on the native target"),
+        "expected earliest source-order call `libc.toupper` first, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("the program calls C functions at 1 more place"),
+        "got:\n{rendered}"
+    );
+}

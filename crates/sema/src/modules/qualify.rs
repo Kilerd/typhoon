@@ -41,6 +41,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
 
     /// Rewrites every qualified name of `module`.
     pub(crate) fn module(&mut self, module: &mut ast::Module) {
+        let uses_start = self.checker.ffi.native_only_uses.len();
         for item in &mut module.items {
             match item {
                 ast::Item::Fn(decl) => self.function(decl),
@@ -78,6 +79,9 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 ast::Item::Extern(_) => {}
             }
         }
+        // Keep this module's native-only uses in exact source order even when
+        // a comprehension walks clauses before its element expression.
+        self.checker.ffi.native_only_uses[uses_start..].sort_by_key(|u| (u.span.start, u.span.end));
     }
 
     /// The module alias or failed import `name` stands for in this module,
