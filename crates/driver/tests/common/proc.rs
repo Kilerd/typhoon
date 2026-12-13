@@ -1,7 +1,6 @@
 //! Shared subprocess, compilation, and Linux PID-namespace helpers for
 //! `std_services` and `std_services_fs_signal` integration tests
 //! (RFC-0010 §4.20 #2).
-#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};

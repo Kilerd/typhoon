@@ -9,8 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 #[cfg(unix)]
 use super::{
-    SHUTDOWN_PIPE_READ, SHUTDOWN_PIPE_WRITE, SetupHooks, errno_ptr, setup_shutdown_with,
-    shutdown_handler_core,
+    SHUTDOWN_PIPE_READ, SHUTDOWN_PIPE_WRITE, SetupHooks, setup_shutdown_with, shutdown_handler_core,
 };
 
 #[cfg(unix)]
@@ -29,13 +28,11 @@ fn handler_preserves_errno_and_distinguishes_first_from_second_delivery() {
     let mut second_sig = None;
 
     // Set a known `errno` before invoking the first delivery.
-    // SAFETY: `errno_ptr` points to this thread's `errno`.
-    unsafe { *errno_ptr() = libc::EINVAL };
+    crate::errno::set(libc::EINVAL);
     shutdown_handler_core(libc::SIGTERM, &requested, &pipe_write, |sig| {
         second_sig = Some(sig);
     });
-    // SAFETY: `errno_ptr` points to this thread's `errno`.
-    assert_eq!(unsafe { *errno_ptr() }, libc::EINVAL);
+    assert_eq!(crate::errno::get(), libc::EINVAL);
     assert!(requested.load(Ordering::Acquire));
     assert_eq!(second_sig, None);
 
@@ -309,23 +306,34 @@ fn send_sigterm_until_poll_returns(main_tid: usize, poll_done: &AtomicBool) {
     loop {
         // SAFETY: `main_tid` remains alive until the main thread joins this thread.
         unsafe { libc::pthread_kill(main_tid as libc::pthread_t, libc::SIGTERM) };
-        let mut wake_fd = libc::pollfd {
-            fd: pipe_read,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `wake_fd` references the open internal pipe read end.
-        if unsafe { libc::poll(&mut wake_fd, 1, 200) } > 0 {
-            let mut byte = 0u8;
-            // SAFETY: `pipe_read` is open and `byte` is 1 writable byte.
-            let _ = unsafe { libc::read(pipe_read, (&raw mut byte).cast(), 1) };
+        // Wait until the wake byte is actually read before ever resetting
+        // `SHUTDOWN_REQUESTED` or sending another signal, so a delayed delivery
+        // can never collide with a new signal and trigger second-signal exit.
+        let mut drained = false;
+        while !drained && std::time::Instant::now() < deadline {
+            let mut wake_fd = libc::pollfd {
+                fd: pipe_read,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `wake_fd` references the open internal pipe read end.
+            if unsafe { libc::poll(&mut wake_fd, 1, 50) } > 0 {
+                let mut byte = 0u8;
+                // SAFETY: `pipe_read` is open and `byte` is 1 writable byte.
+                if unsafe { libc::read(pipe_read, (&raw mut byte).cast(), 1) } == 1 {
+                    drained = true;
+                }
+            }
+        }
+        if !drained {
+            break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
         if poll_done.load(Ordering::Acquire) || std::time::Instant::now() >= deadline {
             break;
         }
-        // The signal arrived before `poll` entered the kernel; clear the flag
-        // before sending the next `SIGTERM` so it behaves as a first delivery.
+        // The previous signal was delivered (wake byte drained) before `poll`
+        // entered the kernel; clear the flag before sending the next `SIGTERM`.
         super::SHUTDOWN_REQUESTED.store(false, Ordering::Release);
     }
 }

@@ -8,7 +8,16 @@ use crate::str_bytes;
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
     fn host_env_get(ptr: *const u8, len: i32) -> i32;
+    fn host_list_dir(ptr: *const u8, len: i32) -> i32;
     fn host_take(ptr: *mut u8);
+}
+
+/// Host imports that stage a pending result consumed via `host_take`
+/// (RFC-0010 §4.13 #2).
+#[cfg(target_arch = "wasm32")]
+pub(crate) enum PendingHostCall {
+    EnvGet,
+    ListDir,
 }
 
 /// Host return code indicating that a pending result exceeded `i32::MAX` bytes
@@ -55,16 +64,27 @@ where
     Ok(buf)
 }
 
-/// Runs `get_len` (which must stage a host pending result on non-negative
-/// return) and consumes it into an exact-sized buffer via `host_take`
-/// (RFC-0010 §4.13 #2).
+/// Invokes a pending-result host import with `arg` and copies its staged bytes
+/// into an exact-sized buffer via `host_take` (RFC-0010 §4.13 #2).
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn take_pending<G: FnOnce() -> i32>(get_len: G) -> Result<Vec<u8>, i32> {
+pub(crate) fn take_pending(call: PendingHostCall, arg: &[u8]) -> Result<Vec<u8>, i32> {
+    let Ok(arg_len) = i32::try_from(arg.len()) else {
+        return Err(-5);
+    };
     take_pending_with(
-        get_len,
+        || match call {
+            PendingHostCall::EnvGet => {
+                // SAFETY: `arg` points to `arg_len` readable bytes in wasm memory.
+                unsafe { host_env_get(arg.as_ptr(), arg_len) }
+            }
+            PendingHostCall::ListDir => {
+                // SAFETY: `arg` points to `arg_len` readable bytes in wasm memory.
+                unsafe { host_list_dir(arg.as_ptr(), arg_len) }
+            }
+        },
         |buf| {
-            // SAFETY: `buf` was just allocated with length equal to the
-            // non-negative pending byte length returned by `get_len`.
+            // SAFETY: `buf` was allocated with length equal to the non-negative
+            // pending byte length staged by `call` above.
             unsafe { host_take(buf.as_mut_ptr()) };
         },
         || crate::out_of_memory(),
@@ -105,14 +125,7 @@ fn host_env_lookup(name: &[u8]) -> *mut u8 {
 /// (RFC-0010 §4.13 #1–#2).
 #[cfg(target_arch = "wasm32")]
 fn host_env_lookup(name: &[u8]) -> *mut u8 {
-    let Ok(name_len) = i32::try_from(name.len()) else {
-        return std::ptr::null_mut();
-    };
-    let result = take_pending(|| {
-        // SAFETY: `name` points to `name_len` readable bytes in wasm memory.
-        unsafe { host_env_get(name.as_ptr(), name_len) }
-    });
-    match result {
+    match take_pending(PendingHostCall::EnvGet, name) {
         Ok(bytes) => str_from_utf8_lossy(&bytes),
         Err(_) => std::ptr::null_mut(),
     }

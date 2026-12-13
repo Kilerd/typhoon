@@ -13,20 +13,6 @@ static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_PIPE_READ: AtomicI32 = AtomicI32::new(-1);
 static SHUTDOWN_PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
 
-/// Returns a pointer to the current thread's `errno` (async-signal-safe).
-#[cfg(target_os = "linux")]
-pub(crate) fn errno_ptr() -> *mut libc::c_int {
-    // SAFETY: `__errno_location` is an async-signal-safe TLS accessor on Linux.
-    unsafe { libc::__errno_location() }
-}
-
-/// Returns a pointer to the current thread's `errno` (async-signal-safe).
-#[cfg(target_os = "macos")]
-pub(crate) fn errno_ptr() -> *mut libc::c_int {
-    // SAFETY: `__error` is an async-signal-safe TLS accessor on macOS.
-    unsafe { libc::__error() }
-}
-
 /// Async-signal-safe core of the shutdown signal handler (RFC-0010 §4.5 #3–#4):
 /// saves and restores `errno`, performs one atomic swap to decide first vs.
 /// second delivery, writes one byte to `pipe_write` on the first delivery, and
@@ -40,8 +26,7 @@ pub(crate) fn shutdown_handler_core<F>(
 ) where
     F: FnOnce(libc::c_int),
 {
-    // SAFETY: `errno_ptr` returns a valid pointer to this thread's `errno`.
-    let saved_errno = unsafe { *errno_ptr() };
+    let saved_errno = crate::errno::get();
     let already_requested = requested.swap(true, Ordering::AcqRel);
     if !already_requested {
         let fd = pipe_write.load(Ordering::Acquire);
@@ -52,8 +37,7 @@ pub(crate) fn shutdown_handler_core<F>(
             // `libc::write` is async-signal-safe and `byte` is 1 readable byte.
             let _ = unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
         }
-        // SAFETY: `errno_ptr` points to this thread's `errno`.
-        unsafe { *errno_ptr() = saved_errno };
+        crate::errno::set(saved_errno);
     } else {
         on_second(sig);
     }

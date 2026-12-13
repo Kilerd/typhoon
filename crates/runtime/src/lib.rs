@@ -1272,6 +1272,8 @@ mod blocking;
 pub mod bytes;
 pub mod dict;
 mod env;
+#[cfg(unix)]
+mod errno;
 #[cfg(not(target_arch = "wasm32"))]
 mod ffi;
 mod fs;

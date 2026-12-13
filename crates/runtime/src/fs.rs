@@ -9,7 +9,7 @@ use crate::str_build::str_from_utf8;
 use crate::{TyList, str_bytes, ty_list_new, ty_rt_flush_stdout};
 
 #[cfg(target_arch = "wasm32")]
-use crate::env::take_pending;
+use crate::env::{PendingHostCall, take_pending};
 
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
@@ -20,7 +20,6 @@ unsafe extern "C" {
         data_ptr: *const u8,
         data_len: i32,
     ) -> i32;
-    fn host_list_dir(ptr: *const u8, len: i32) -> i32;
     fn host_stat(ptr: *const u8, len: i32) -> i32;
 }
 
@@ -98,7 +97,7 @@ fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
         if fd >= 0 {
             return Ok(fd);
         }
-        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        let errno = crate::errno::get();
         if errno == libc::EINTR {
             continue;
         }
@@ -118,7 +117,7 @@ fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
             if n == 0 {
                 return Err(IoErrKind::Other);
             }
-            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            let errno = crate::errno::get();
             if errno == libc::EINTR {
                 continue;
             }
@@ -133,8 +132,7 @@ fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
         if unsafe { libc::close(fd) } == 0 {
             Ok(())
         } else {
-            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-            Err(kind_from_errno(errno))
+            Err(kind_from_errno(crate::errno::get()))
         }
     };
 
@@ -242,19 +240,15 @@ fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
     // SAFETY: `c_path` is NUL-terminated with no interior NULs (`is_valid_fs_path`).
     let dir = unsafe { libc::opendir(c_path.as_ptr().cast()) };
     if dir.is_null() {
-        // SAFETY: `errno_ptr` returns this thread's valid `errno` slot.
-        let errno = unsafe { *crate::signal::errno_ptr() };
-        return Err(kind_from_errno(errno));
+        return Err(kind_from_errno(crate::errno::get()));
     }
     let mut names = Vec::new();
     let res = loop {
-        // SAFETY: `errno_ptr` returns this thread's valid `errno` slot.
-        unsafe { *crate::signal::errno_ptr() = 0 };
+        crate::errno::set(0);
         // SAFETY: `dir` is an open `DIR*` returned by `opendir` above.
         let entry = unsafe { libc::readdir(dir) };
         if entry.is_null() {
-            // SAFETY: `errno_ptr` returns this thread's valid `errno` slot.
-            let errno = unsafe { *crate::signal::errno_ptr() };
+            let errno = crate::errno::get();
             if errno == 0 {
                 break Ok(());
             }
@@ -293,12 +287,7 @@ fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
 
 #[cfg(target_arch = "wasm32")]
 fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
-    let path_len = i32::try_from(path.len()).map_err(|_| IoErrKind::Other)?;
-    let buf = take_pending(|| {
-        // SAFETY: `path` points to `path_len` readable bytes in linear memory.
-        unsafe { host_list_dir(path.as_ptr(), path_len) }
-    })
-    .map_err(IoErrKind::from_host_code)?;
+    let buf = take_pending(PendingHostCall::ListDir, path).map_err(IoErrKind::from_host_code)?;
     Ok(split_nul_terminated_names(&buf))
 }
 
