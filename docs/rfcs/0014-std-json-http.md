@@ -14,26 +14,25 @@
 
 This RFC defines Typhoon's first three source-written standard library modules (`RFC-0012`) under `crates/std-sources/std/`:
 
-1. **`std.json` (`Targets::Both`)**: Write-only streaming RFC 8259 JSON encoder (`JsonWriter` and `json.quote`), with no value tree and no parser (§4.2, §6.1); byte-identical compact UTF-8 output on native and WebAssembly.
-2. **`std.http.proto` (`Targets::Both`)**: Portable HTTP/1.1 framing, static path validation, and MIME table (`Request`, `Response`, `ParseError`, `ParsedRequest`, `parse_request`, `format_response`, `resolve_static_path`, `mime_type`, `reason_phrase`)—covering 8 KiB header limits (`431`), malformed framing (`400`), body caps (`413`), unsupported `Transfer-Encoding` (`501`), keep-alive, `HEAD`, percent-decoding + traversal prevention, and `.wasm` -> `application/wasm` (§4.3).
-3. **`std.http` (`Targets::NativeOnly`)**: Single-threaded non-blocking HTTP/1.1 server built on `RFC-0013` `std.net` (`Handler` trait, monomorphized `serve`/`serve_with`/`serve_listener`, `ServerConfig`, `serve_static`), providing slow-client isolation, 30 s idle timeouts, `EMFILE` backoff, reliable 400/413/431/501/505 delivery via `shutdown_write()`, `SIGTERM`/`SIGINT` graceful shutdown via `std.signal`, and stderr access logging (§4.4).
-4. **Zero runtime/ABI changes**: Pure Typhoon source with zero `extern` blocks, zero new `libtyphoon_runtime.a` or `typhoon_rt.wasm` exports, and byte-identical IR/wasm for programs not importing these modules (§4.6).
-5. **One open question (§7)**: How `JsonWriter.float()` / `field_float()` handles `NaN` and `±inf` (recommended: return `Result<None, str>`).
+1. **`std.json` (`Targets::Both`)**: Write-only streaming RFC 8259 JSON encoder (`JsonWriter` and `json.quote`), with no value tree and no parser (§4.2, §6.1).
+2. **`std.http.proto` (`Targets::Both`)**: Portable HTTP/1.1 framing, IMF-fixdate `Date` formatting, static path validation, and MIME table (§4.3).
+3. **`std.http` (`Targets::NativeOnly`)**: Single-threaded non-blocking HTTP/1.1 server built on `RFC-0013` `std.net` (`Handler` trait, monomorphized `serve*`, `ServerConfig`, `serve_static`), with header/idle timeouts, `EMFILE` backoff, reliable error/close draining, graceful `SIGTERM` shutdown, and stderr access logging (§4.4).
+4. **Zero runtime/ABI changes**: Pure Typhoon source with zero `extern` blocks, zero new runtime or `typhoon_rt.wasm` exports, and byte-identical IR/wasm for non-users (§4.6).
+5. **One open question (§7)**: `JsonWriter.float()` / `field_float()` on `NaN` and `±inf` (recommended: return `Result<None, str>`).
 
 ## 2. Motivation
 
-Milestones `H2`/`H3` (`docs/DESIGN.md` §8) require Typhoon to serve a web backend—static playground assets (including `.wasm`), `/healthz`, and read-only JSON endpoints (`/api/examples`, `/api/examples/<name>`, `/api/version`)—in a ≤ 40 MB distroless container behind a TLS-terminating reverse proxy.
+Milestones `H2`/`H3` (`docs/DESIGN.md` §8) require a web backend serving static playground assets (including `.wasm`), `/healthz`, and read-only JSON endpoints (`/api/examples`, `/api/examples/<name>`, `/api/version`) in a ≤ 40 MB distroless container behind a TLS-terminating reverse proxy.
 
-`RFC-0009`–`0013` supply `bytes`, file/signal/time/stderr primitives, embedded source `std` modules, and non-blocking `std.net` sockets. Writing `std.json`, `std.http.proto`, and `std.http` in Typhoon source avoids duplicating struct/trait/generic logic in `sema` and `crates/runtime`, keeps portable logic (`std.json`, `std.http.proto`) testable on both backends and usable in the browser playground while isolating `std.net`/`std.signal` in `std.http` (`Targets::NativeOnly`), and works today without `enum`/`match` (`B1`), closures, trait objects, or language-level concurrency (`M6`).
+`RFC-0009`–`0013` provide `bytes`, file/signal/time/stderr primitives, embedded source `std` modules, and non-blocking `std.net` sockets. Writing `std.json`, `std.http.proto`, and `std.http` in Typhoon source avoids duplicating struct/trait/generic logic in `sema` and `crates/runtime`, keeps `std.json` and `std.http.proto` dual-backend and playground-usable while isolating `std.net`/`std.signal` in `std.http` (`Targets::NativeOnly`), and requires neither `enum`/`match` (`B1`), closures, trait objects, nor language-level concurrency (`M6`).
 
 | Goal | Design consequence |
 |---|---|
-| Python-like readability | Direct `JsonWriter` (`field_str`/`field_int`), `Response.text`/`json`/`bytes`, `http.serve(addr, site)?`. |
-| Rust-like strong typing | Typed `Request`, `Response`, `ParseError`, `Result<ParsedRequest \| None, ParseError>`, `H: Handler`. |
-| `struct`, not `class` | Handler state lives in a user `struct` implementing `http.Handler`; no closures or trait objects. |
-| Single binary & fast builds | Embedded via `RFC-0012` `include_str!`; on-demand parsing; zero runtime/host ABI additions. |
-| Performance close to Go | Monomorphized `serve<H>`, reusable `bytes` buffers, optimistic first `write_from`, O(n) JSON escaping. |
-| Two backends, one behavior | `std.json` and `std.http.proto` match byte-for-byte on native/wasm; `std.http` fails at compile time on wasm. |
+| Python-like readability | `JsonWriter` (`field_str`/`field_int`), `Response.text`/`json`/`bytes`, `http.serve(addr, site)?`. |
+| Rust-like strong typing | `Request`, `Response`, `ParseError`, `Result<ParsedRequest \| None, ParseError>`, `H: Handler`. |
+| `struct`, not `class` | Handler state lives in a user `struct` implementing `http.Handler`. |
+| Single binary & speed | Embedded `include_str!`; monomorphized `serve<H>`, zero-copy body writes, coarse 1 s timer sweep. |
+| Two backends, one behavior | `std.json` & `std.http.proto` match byte-for-byte on native/wasm; `std.http` rejected on wasm. |
 
 ## 3. Guide-level explanation
 
@@ -90,7 +89,7 @@ Control bytes (`0x00`–`0x1F`), `"`, and `\` follow RFC 8259; valid non-ASCII U
 
 ### 3.2 Complete website backend (`std.http` + `std.json`)
 
-Serves static playground assets (including `.wasm`), `/healthz`, `/api/version`, `/api/examples`, and `/api/examples/<name>`, with `405` + `Allow`, `404`, stderr access logging, 30 s idle timeouts, and graceful `SIGTERM` shutdown:
+Serves static playground assets (including `.wasm`), `/healthz`, `/api/version`, `/api/examples`, and `/api/examples/<name>`, with `405` + `Allow`, `404`, stderr access logging, 10 s header and 30 s idle timeouts, and graceful `SIGTERM` shutdown:
 
 ```typhoon
 import std.env
@@ -188,15 +187,19 @@ impl http.Handler for Site {
 
 fn env_or(name: str, fallback: str) -> str {
     let v = env.get(name)
-    if v is not None { return v }
+    if v is not None {
+        if len(v) > 0 { return v }
+    }
     return fallback
 }
 
 fn main() -> Result<None, io.IoError> {
     let port = env_or("PORT", "8080")
+    let web_dir = env_or("WEB_DIR", "web")
+    if not fs.is_dir(web_dir) { panic(f"invalid WEB_DIR: {web_dir}") }
     let site = Site(
-        web_dir=env_or("WEB_DIR", "web"),
-        examples_dir=env_or("EXAMPLES_DIR", "web/examples"),
+        web_dir=web_dir,
+        examples_dir=env_or("EXAMPLES_DIR", f"{web_dir}/examples"),
         version=env_or("TYPHOON_VERSION", "dev"),
         static_cache={},
     )
@@ -204,7 +207,7 @@ fn main() -> Result<None, io.IoError> {
 }
 ```
 
-Handlers import `Request`/`Response` from `std.http.proto` and `Handler`/`serve` from `std.http` (no `pub import` in `RFC-0005`). `http.serve` infers `H = Site` and monomorphizes the loop directly around `Site.handle`.
+`env_or` treats an empty environment variable (e.g., `WEB_DIR=`) as unset, and `main` verifies `fs.is_dir(web_dir)` before binding. Handlers import `Request`/`Response` from `std.http.proto` and `Handler`/`serve` from `std.http` (no `pub import` in `RFC-0005`). `http.serve` infers `H = Site` and monomorphizes the event loop directly around `Site.handle`.
 
 ### 3.3 Portable `std.http.proto` and WebAssembly rejection of `std.http`
 
@@ -227,34 +230,33 @@ fn main() {
         }
     }
     let out = bytes()
-    proto.format_response(out, proto.Response.text(200, "ok"), "HEAD", True)
-    print(out.decode().expect("utf-8"))
+    let date = proto.format_http_date(0)
+    proto.format_response(out, proto.Response.text(200, "ok"), "HEAD", True, date)
+    print(repr(out.decode().expect("utf-8")))
 }
 ```
 
-Expected output (`HEAD` preserves `Content-Length: 2` while omitting the body):
+Expected output (`repr` renders exact CRLF bytes; `HEAD` preserves `Content-Length: 2` without the body):
 
 ```text
 GET pkg/app.wasm application/wasm v=1 True
-HTTP/1.1 200 OK
-Content-Type: text/plain; charset=utf-8
-Content-Length: 2
-Connection: keep-alive
-
+"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nDate: Thu, 01 Jan 1970 00:00:00 GMT\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n"
 ```
 
-Compiling a program importing `std.http` with `--target wasm` (or in the playground) fails at compile time via `RFC-0012` §4.6 #4:
+Compiling a minimal `server.ty` containing `import std.http` (with no additional calls) on `--target wasm` or in the playground fails at compile time via `RFC-0012` §4.6 #4:
 
 ```text
 $ typhoon build --target wasm server.ty
 error: `std.http` is only available on the native target
- --> server.ty:3:8
+ --> server.ty:1:8
   |
-3 | import std.http
+1 | import std.http
   |        ^^^^^^^^ native-only standard library module
   |
   = help: `std.http` cannot run on WebAssembly; build a native binary with `typhoon build server.ty`
 ```
+
+*(Programs with additional name-resolvable `std.http` calls—such as §3.2's `http.serve_static` and `http.serve`—also emit `= note: the program uses native-only items at 2 more places` per `RFC-0012` §4.6 #4.)*
 
 ## 4. Reference-level design
 
@@ -276,6 +278,7 @@ Adherence to `RFC-0012`:
 3. **One meaning per path & no re-exports** (§4.2 #4, §4.4 #1): `std.http` declares no top-level item named `proto` (`import std.http.proto` is an import binding, not a declared item); `Request`, `Response`, `ParseError`, and `ParsedRequest` live canonically in `std.http.proto`.
 4. **Definition-checked generics & no conditional `impl`** (§4.5 #3, §4.10 #2): no generic `pub struct`; `serve*<H: Handler>` are bounded free functions calling `handler.handle(req)` positionally (`docs/DESIGN.md` §3.11 #3).
 5. **Library errors & `_`-prefixed state** (§4.4 #3, §4.10 #2): `io.IoError` cannot be constructed in source `std`, so `std.json` uses `str`, `std.http.proto` defines `ParseError`, and `std.http` propagates `io.IoError` from `std.net`. Stateful `JsonWriter` prefixes internal fields with `_` (documented unstable); plain-data structs expose normal fields.
+6. **Diagnostic note update** (`RFC-0012` §4.2 #2): Registering these three modules adds `std.http`, `std.http.proto`, and `std.json` (sorted) to the `available standard library modules` note on unknown `std.*` imports.
 
 ### 4.2 `std.json`: Streaming JSON Writer (`Targets::Both`)
 
@@ -286,16 +289,15 @@ Adherence to `RFC-0012`:
 | `std.json` | `quote` | `pub fn quote(s: str) -> str` | RFC 8259 quoted string literal for `s`. |
 | `std.json` | `JsonWriter` | `pub struct JsonWriter` | Streaming compact writer; unstable internal fields `_buf: bytes`, `_frames: list<int>`, `_state: int`. |
 | `JsonWriter` | `new` | `pub fn new() -> Self` | Empty writer expecting one root value. |
-| `JsonWriter` | `begin_object`, `end_object` | `pub fn ...(self)` | Write `{` (with `,` if needed) + push object frame / write `}` + pop frame. |
-| `JsonWriter` | `begin_array`, `end_array` | `pub fn ...(self)` | Write `[` (with `,` if needed) + push array frame / write `]` + pop frame. |
+| `JsonWriter` | `begin_object`, `end_object` | `pub fn begin_object(self)`, `pub fn end_object(self)` | Write `{` (with `,` if needed) + push object frame / write `}` + pop frame. |
+| `JsonWriter` | `begin_array`, `end_array` | `pub fn begin_array(self)`, `pub fn end_array(self)` | Write `[` (with `,` if needed) + push array frame / write `]` + pop frame. |
 | `JsonWriter` | `key` | `pub fn key(self, name: str)` | Write `,` (if not first key), escaped `name`, and `:`; await value. |
-| `JsonWriter` | `null`, `bool`, `int`, `str` | `(self)`, `(self, v: bool\|int\|str)` | Write `null`, `true`/`false`, `f"{v}"`, or RFC 8259 quoted `v`. |
-| `JsonWriter` | `float` | `pub fn float(self, v: float) -> Result<None, str>` | On `NaN`/`±inf` return `Err("json: non-finite float")` with no mutation; else write `f"{v}"` -> `Ok(None)` (§7 Q1). |
-| `JsonWriter` | `field_null`, `field_bool`, `field_int`, `field_str` | `(self, k: str[, v])` | Shorthand for `self.key(k)` followed by the matching value method. |
-| `JsonWriter` | `field_float` | `pub fn field_float(self, k: str, v: float) -> Result<None, str>` | Validates object-key state first (panics on misuse), then validates finiteness **before** emitting `,`/key so `Err` leaves `_buf` and state untouched. |
-| `JsonWriter` | `to_bytes` | `pub fn to_bytes(self) -> bytes` | Panics unless root value is complete; returns fresh copy `self._buf[:]` (no aliasing across `clear()`). |
-| `JsonWriter` | `to_str` | `pub fn to_str(self) -> str` | Panics unless root value is complete; returns `self._buf.decode().expect("valid utf-8")`. |
-| `JsonWriter` | `clear` | `pub fn clear(self)` | Calls `_buf.clear()` (keeps capacity), clears `_frames`, resets `_state` for reuse. |
+| `JsonWriter` | `null`, `bool`, `int`, `str` | `pub fn null(self)`, `pub fn bool(self, v: bool)`, `pub fn int(self, v: int)`, `pub fn str(self, v: str)` | Write `null`, `true`/`false`, `f"{v}"`, or RFC 8259 quoted `v`. |
+| `JsonWriter` | `float` | `pub fn float(self, v: float) -> Result<None, str>` | Checks state first (panics on misuse), then finiteness; `NaN`/`±inf` -> `Err("json: non-finite float")` with no mutation; else writes `f"{v}"` -> `Ok(None)` (§7 Q1). |
+| `JsonWriter` | `field_null`, `field_bool`, `field_int`, `field_str` | `pub fn field_null(self, k: str)`, `pub fn field_bool(self, k: str, v: bool)`, `pub fn field_int(self, k: str, v: int)`, `pub fn field_str(self, k: str, v: str)` | Equivalent to `self.key(k)` then the matching value method. |
+| `JsonWriter` | `field_float` | `pub fn field_float(self, k: str, v: float) -> Result<None, str>` | Checks object-key state first (panics on misuse), then finiteness **before** emitting `,`/key so `Err` leaves `_buf` and state untouched. |
+| `JsonWriter` | `to_bytes`, `to_str` | `pub fn to_bytes(self) -> bytes`, `pub fn to_str(self) -> str` | Panic unless root complete; `to_bytes` returns fresh copy `self._buf[:]` (no aliasing); `to_str` decodes UTF-8. |
+| `JsonWriter` | `clear` | `pub fn clear(self)` | Calls `_buf.clear()` (keeps capacity), clears `_frames`, resets `_state`. |
 
 #### 4.2.2 RFC 8259 escaping, numbers, state machine, and parity
 
@@ -306,16 +308,17 @@ Adherence to `RFC-0012`:
 2. **Numbers**:
    - `int`: `f"{v}"` (signed base-10, exact for all 64-bit `int`, matching `print`; JS callers needing > 53-bit precision encode as strings).
    - `float`: tests finiteness portably via `((v.to_bits() >> 52) & 0x7FF) == 0x7FF` (`RFC-0009` §4.7; arithmetic right shift + `0x7FF` mask catches `NaN`, `+inf`, `-inf` while passing all finite binary64 values including `-0.0`). Finite floats use `f"{v}"` (`format_float` in `crates/runtime/src/lib.rs`, identical on both backends per `docs/DESIGN.md` §4.3): always valid RFC 8259 §6 with `.` or `e` (`0.0`, `-0.0`, `1.0`, `1.5`, `1e+20`, `1e-05`).
-3. **State machine panics** (exit 101; duplicate object keys are allowed, O(depth) memory, matching Go `encoding/json` and Rust `serde_json` streaming writers):
+3. **State machine panics** (exit 101; duplicate object keys are allowed, O(depth) memory, matching Rust `serde_json`'s streaming serializer):
    - Value method when expecting object key -> `json: expected object key`
    - Value method after root complete (`DONE`) -> `json: root value already written`
    - `key()` / `field_*()` when not expecting object key -> `json: key() requires an object awaiting a key`
    - `end_object()` outside object or right after `key()` -> `json: unexpected end_object()`
    - `end_array()` outside array -> `json: unexpected end_array()`
    - `to_str()` / `to_bytes()` before `DONE` -> `json: incomplete JSON document`
+   - Note on `float()` after `key()`: because `float()` returns `Err` without changing state, swallowing `Err` after `w.key("k")` leaves the writer awaiting a value, so a following `w.end_object()` or `w.key(...)` panics. Prefer `w.field_float("k", v)` (which leaves the object in key-awaiting state on `Err`) or propagate `w.float(v)?`.
 4. **Parity**: Compact UTF-8 (no extra whitespace or trailing newline), **byte-for-byte identical** across native, Node.js `--target wasm`, `wasmtime`, and the playground.
 
-### 4.3 `std.http.proto`: Portable HTTP/1.1 Protocol, Paths, and MIME (`Targets::Both`)
+### 4.3 `std.http.proto`: Portable HTTP/1.1 Protocol, Paths, Date, and MIME (`Targets::Both`)
 
 #### 4.3.1 API surface
 
@@ -325,11 +328,13 @@ Adherence to `RFC-0012`:
 | `std.http.proto` | `Request` | `pub struct Request` — `method: str`, `target: str`, `path: str`, `query: str`, `version: str`, `headers: dict<str, str>`, `body: bytes`, `keep_alive: bool`. |
 | `Request` | `header` | `pub fn header(self, name: str) -> str \| None` (`self.headers.get(name.lower())`). |
 | `std.http.proto` | `Response` | `pub struct Response` — `status: int`, `headers: list<tuple<str, str>>`, `body: bytes`. |
-| `Response` | Constructors & builder | `pub fn empty(status: int) -> Self`; `text(status, body: str)` (`text/plain; charset=utf-8`); `json(status, body: str)` (`application/json; charset=utf-8`); `bytes(status, content_type: str, body: bytes)` (no copy); `with_header(self, name: str, value: str) -> Self` (appends & returns `self`). |
+| `Response` | Constructors & builder | `pub fn empty(status: int) -> Self`; `text(status: int, body: str) -> Self` (`text/plain; charset=utf-8`); `json(status: int, body: str) -> Self` (`application/json; charset=utf-8`); `bytes(status: int, content_type: str, body: bytes) -> Self` (no copy); `with_header(self, name: str, value: str) -> Self` (appends & returns `self`). |
 | `std.http.proto` | `ParseError` | `pub struct ParseError` (`@derive(Eq, Repr)`) — `status: int` (`400`/`413`/`431`/`501`/`505`), `message: str`. |
 | `std.http.proto` | `ParsedRequest` | `pub struct ParsedRequest` — `request: Request`, `consumed: int`. |
 | `std.http.proto` | `parse_request` | `pub fn parse_request(buf: bytes, max_header_bytes: int = MAX_HEADER_BYTES, max_body_bytes: int = DEFAULT_MAX_BODY_BYTES) -> Result<ParsedRequest \| None, ParseError>` (`Ok(None)` = incomplete). |
-| `std.http.proto` | `format_response` | `pub fn format_response(out: bytes, resp: Response, method: str, keep_alive: bool)` (appends wire response into `out`). |
+| `std.http.proto` | `format_response_head` | `pub fn format_response_head(out: bytes, resp: Response, method: str, keep_alive: bool, date: str = "") -> bool` (appends status line + headers + `\r\n` into `out`; returns `True` iff `resp.body` should be sent). |
+| `std.http.proto` | `format_response` | `pub fn format_response(out: bytes, resp: Response, method: str, keep_alive: bool, date: str = "")` (calls `format_response_head` and appends `resp.body` when it returns `True`). |
+| `std.http.proto` | `format_http_date` | `pub fn format_http_date(unix_sec: int) -> str` (RFC 9110 §5.6.7 IMF-fixdate, e.g. `"Thu, 01 Jan 1970 00:00:00 GMT"`). |
 | `std.http.proto` | `resolve_static_path` | `pub fn resolve_static_path(req_path: str) -> Result<str, ParseError>` (safe relative path or `Err(400)`). |
 | `std.http.proto` | `mime_type`, `reason_phrase` | `pub fn mime_type(path: str) -> str`; `pub fn reason_phrase(status: int) -> str`. |
 
@@ -349,26 +354,24 @@ Adherence to `RFC-0012`:
    - Let `total = head_end + content_length`. If `len(buf) < total`, return `Ok(None)`; else `body = buf[head_end:total]` (or `bytes()` when 0), `consumed = total`.
 7. **Keep-alive**: Split lowercased `connection` header on `","` (OWS-trimmed): `HTTP/1.1` defaults `True` unless `"close"` appears; `HTTP/1.0` defaults `False` unless `"keep-alive"` appears and `"close"` does not.
 
-#### 4.3.3 Response serialization (`format_response`)
+*(Explicit HTTP/1.1 conformance deviations—origin-form only, no leading empty CRLF, `501` for `Transfer-Encoding`, `HTTP/1.2` -> `505`, minimal `Host` check—are recorded in §5 #6.)*
 
-1. Appends `HTTP/1.1 <status> <reason_phrase(status)>\r\n` directly into `out`.
-2. **Header injection guard**: Every `(name, value)` in `resp.headers` must have a non-empty `tchar` `name` and no `\r`, `\n`, or NUL (`0x00`); violation panics (`http: invalid response header`).
-3. **Auto-filled framing headers**: Ignores any caller-supplied `Content-Length` or `Connection` (case-insensitive).
-   - `100 <= status <= 199`, `204`, or `304`: omits `Content-Length` and `resp.body`.
-   - `method == "HEAD"` (all other statuses): emits `Content-Length: <len(resp.body)>\r\n` and **omits `resp.body`** (RFC 9110 §9.3.2).
-   - All other responses: emits `Content-Length: <len(resp.body)>\r\n` and writes `resp.body` after `\r\n`.
-   - Always emits `Connection: keep-alive\r\n` or `Connection: close\r\n`.
-4. **`reason_phrase`**: Standard phrases for `200`, `201`, `204`, `301`, `302`, `304`, `400`, `403`, `404`, `405`, `413`, `431`, `500`, `501`, `503`, `505`; `""` otherwise. `Date` / `Server` omitted in v1 (reverse proxy supplies them; avoids calendar formatting per `RFC-0010` §4.7 #7).
+#### 4.3.3 Response serialization (`format_response_head`, `format_response`, `format_http_date`)
+
+1. **Status & header validation**: `resp.status` MUST be in `200..=599` (outside `100..=599`, or `100..=199` interim responses unsupported as final responses in v1, panics `http: invalid response status`). Every `(name, value)` in `resp.headers` must have a non-empty `tchar` `name` and no `\r`/`\n`/NUL (`0x00`), and `date` must contain no `\r`/`\n`/NUL; violations panic `http: invalid response header`.
+2. **Deterministic wire order & framing takeover**: Framework exclusively owns `Transfer-Encoding`, `Content-Length`, `Connection`, and (when `len(date) > 0`) `Date`—any matching caller header in `resp.headers` (case-insensitive) is **dropped** to prevent proxy desync (`Transfer-Encoding` + `Content-Length` conflict, RFC 9112 §6.3). *(In `std.http`, caller `Connection: close` is honored by setting `keep_alive = False` before serialization; §4.4.2 #3.)* Wire order:
+   1. `HTTP/1.1 <status> <reason_phrase(status)>\r\n`
+   2. Remaining caller headers from `resp.headers` in insertion order
+   3. `Date: <date>\r\n` (when `len(date) > 0`)
+   4. `Content-Length: <len(resp.body)>\r\n` (omitted for `204`/`304`; emitted with true `len(resp.body)` for `HEAD` and all other statuses)
+   5. `Connection: keep-alive\r\n` or `Connection: close\r\n`, then `\r\n`
+   `format_response_head` returns `False` for `method == "HEAD"`, `204`, `304`, or empty `resp.body`, else `True`. `format_response` appends `resp.body` when `format_response_head` returns `True`.
+3. **`reason_phrase` & `format_http_date`**: `reason_phrase` maps `200`, `201`, `204`, `301`, `302`, `304`, `400`, `403`, `404`, `405`, `408`, `413`, `431`, `500`, `501`, `503`, `505` (standard phrases; `""` otherwise). `format_http_date(unix_sec)` formats RFC 9110 §5.6.7 IMF-fixdate (`"Day, DD Mon YYYY HH:MM:SS GMT"`) via pure-integer civil-from-days conversion (~30 lines, fulfilling `RFC-0010` §4.7 #7); `unix_sec < 0` or `> 253402300799` (outside years `1970..=9999`) panics `http: timestamp out of range`.
 
 #### 4.3.4 Static path validation (`resolve_static_path`) and MIME table (`mime_type`)
 
-1. **`resolve_static_path(req_path)`**:
-   - Requires leading `"/"` (else `400`).
-   - **Percent-decode**: `%XX` requires two ASCII hex digits (`0-9 a-f A-F`), else `400`; `+` stays literal; `%00` -> `400`; result must pass `decoded.decode()` (valid UTF-8), else `400`.
-   - **Root & trailing slash**: `"/"` -> `Ok("index.html")`. Strip leading `"/"`; if remainder ends with `"/"`, append `"index.html"` (`"/docs/"` -> `"docs/index.html"`, while `"//"` -> `"/index.html"` fails empty-segment check below).
-   - **Segment whitelist**: Split on `"/"`. Every segment must be non-empty, `!= "."`, `!= ".."`, and every byte `b` in `seg.encode()` must satisfy `b >= 0x20`, `b != 0x7F`, `b != 0x5C` (`\`), `b != 0x2F` (`/`). Rejects `/../etc/passwd`, `/%2e%2e/etc/passwd`, `/./x`, `/a//b`, `/a\b`, `/%5c..` with `400`. Returns `Ok("/".join(segments))`.
-2. **`mime_type(path)`** (case-insensitive extension after last `"."` in final segment):
-   `.html`/`.htm` -> `text/html; charset=utf-8`; `.js`/`.mjs` -> `text/javascript; charset=utf-8`; `.css` -> `text/css; charset=utf-8`; `.wasm` -> `application/wasm`; `.json` -> `application/json; charset=utf-8`; `.svg` -> `image/svg+xml`; `.png` -> `image/png`; `.jpg`/`.jpeg` -> `image/jpeg`; `.gif` -> `image/gif`; `.webp` -> `image/webp`; `.ico` -> `image/x-icon`; `.txt`/`.ty` -> `text/plain; charset=utf-8`; `.woff2` -> `font/woff2`; default -> `application/octet-stream`.
+1. **`resolve_static_path(req_path)`** (split first, decode once): (1) Require leading `"/"` (else `400`). (2) `"/"` -> `Ok("index.html")`. (3) Strip leading `"/"`; record `trailing_slash = raw.endswith("/")` and strip that single trailing `"/"` (`"/docs/"` -> `"docs"`, `"//"` -> `""`). (4) Split `raw` on `"/"` **before** percent-decoding. (5) For each segment: reject empty (`//`, `/a//b`) with `400`; percent-decode **once** (`%XX` needs two ASCII hex digits, `+` stays literal, `%00` -> `400`, `decoded.decode()` must be valid UTF-8, else `400`; `%252e%252e` yields literal `"%2e%2e"`); reject empty, `"."`, `".."`, any dot-prefixed segment (`decoded.startswith(".")`, blocking `.gitignore`/`.env`/`.DS_Store`), or any byte `< 0x20`, `== 0x7F`, `== 0x2F` (`/` from `%2F`), or `== 0x5C` (`\` from `%5C`) with `400`. (6) If `trailing_slash`, append `"index.html"`. (7) Return `Ok("/".join(segments))`.
+2. **`mime_type(path)`** (lowercased extension after last `"."` in final segment): `.html`/`.htm` `text/html; charset=utf-8`; `.js`/`.mjs` `text/javascript; charset=utf-8`; `.css` `text/css; charset=utf-8`; `.wasm` `application/wasm`; `.json`/`.map` `application/json; charset=utf-8`; `.webmanifest` `application/manifest+json`; `.svg` `image/svg+xml`; `.png` `image/png`; `.jpg`/`.jpeg` `image/jpeg`; `.gif` `image/gif`; `.webp` `image/webp`; `.ico` `image/x-icon`; `.txt`/`.ty` `text/plain; charset=utf-8`; `.woff` `font/woff`; `.woff2` `font/woff2`; default `application/octet-stream`.
 
 ### 4.4 `std.http`: Native-Only HTTP/1.1 Server (`Targets::NativeOnly`)
 
@@ -377,40 +380,46 @@ Adherence to `RFC-0012`:
 | Item | Signature | Semantics |
 |---|---|---|
 | `Handler` | `pub trait Handler { fn handle(self, req: proto.Request) -> proto.Response }` | Monomorphized handler trait. |
-| `ServerConfig` | `pub struct ServerConfig` + `pub fn default() -> Self` | Defaults: `max_header_bytes=8192`, `max_body_bytes=65536`, `idle_timeout_ms=30000`, `drain_timeout_ms=1500`, `error_drain_ms=200`, `accept_backoff_ms=100`, `max_connections=1024`, `access_log=True`. |
+| `ServerConfig` | `pub struct ServerConfig` + `pub fn default() -> Self` | All fields carry defaults: `max_header_bytes=8192`, `max_body_bytes=65536`, `header_timeout_ms=10000`, `idle_timeout_ms=30000`, `drain_timeout_ms=1500`, `error_drain_ms=200`, `accept_backoff_ms=100`, `max_connections=1024`, `access_log=True`. |
 | `serve`, `serve_with` | `pub fn serve<H: Handler>(addr: str, handler: H) -> Result<None, io.IoError>` (+ `config: ServerConfig`) | Calls `net.listen(addr)?` and delegates to `serve_listener`. |
-| `serve_listener` | `pub fn serve_listener<H: Handler>(ln: net.TcpListener, handler: H, config: ServerConfig) -> Result<None, io.IoError>` | Runs event loop on an already-bound listener (enabling `"127.0.0.1:0"` + `local_addr()` tests and future `listen_with`), closing `ln` before returning `Ok(None)`. |
-| `serve_static` | `pub fn serve_static(root_dir: str, req_path: str) -> proto.Response` | `proto.resolve_static_path` -> `fs.is_file` -> `fs.read_bytes` -> `200` (`mime_type`), `400`, or `404`. |
+| `serve_listener` | `pub fn serve_listener<H: Handler>(ln: net.TcpListener, handler: H, config: ServerConfig) -> Result<None, io.IoError>` | Runs event loop on an already-bound listener (installing `signal.catch_shutdown()`, enabling `"127.0.0.1:0"` + `local_addr()` tests and future `listen_with`), closing `ln` before returning `Ok(None)`. |
+| `serve_static` | `pub fn serve_static(root_dir: str, req_path: str) -> proto.Response` | Panics on empty/NUL `root_dir`; validates `req_path` via `proto.resolve_static_path`, checks `fs.is_file`, reads via `fs.read_bytes` -> `200` (`mime_type`), `400`, or `404`. |
 
-Non-positive `ServerConfig` limits (`max_header_bytes <= 0`, `max_body_bytes < 0`, `idle_timeout_ms <= 0`, `drain_timeout_ms < 0`, `error_drain_ms < 0`, `accept_backoff_ms <= 0`, `max_connections <= 0`) panic before binding (`http: invalid ServerConfig`).
+Non-positive `ServerConfig` limits (`max_header_bytes <= 0`, `max_body_bytes < 0`, `header_timeout_ms <= 0`, `idle_timeout_ms <= 0`, `drain_timeout_ms < 0`, `error_drain_ms < 0`, `accept_backoff_ms <= 0`, `max_connections <= 0`) panic before binding (`http: invalid ServerConfig`). Note that `serve*` installs process-wide shutdown signal handling via `signal.catch_shutdown()` (`RFC-0010` §4.5 #1).
 
 #### 4.4.2 Event loop and connection state machine (`RFC-0013` integration)
 
-`serve_listener` calls `signal.catch_shutdown()`, creates `p = net.poller()?`, calls `p.register_listener(ln, 0)?`, and tracks active sockets in `conns: dict<int, Conn>` (tokens `1, 2, ...`). Private `Conn` fields: `stream: net.TcpStream`, `state: int` (`STATE_READING = 0`, `STATE_WRITING = 1`, `STATE_DRAINING = 2`), `read_buf: bytes`, `write_buf: bytes`, `write_off: int`, `keep_alive: bool`, `close_with_drain: bool`, `last_active_ns: int`, `req_start_ns: int`, `drain_deadline_ns: int`, and access-log fields (`log_method`, `log_path`, `log_status`, `log_bytes`).
+`serve_listener` calls `signal.catch_shutdown()`, creates `p = net.poller()?`, calls `p.register_listener(ln, 0)?`, and maintains: `conns: dict<int, Conn>` (tokens `1, 2, ...`), `pending: set<int>` (tokens in `STATE_READING` with remaining userspace bytes in `read_buf`), `draining_count: int`, single listener flag `listening: bool = True` + `accept_resume_ns: int = 0`, coarse timer sweep interval `sweep_ns = min(1_000_000_000, min(idle_timeout_ns, header_timeout_ns))` + `next_sweep_ns = now + sweep_ns`, and per-second cached `Date` (`cached_date_sec`, `cached_date_str` via `proto.format_http_date(time.time_ns() // 1_000_000_000)`).
 
-1. **`Poller.wait(wait_ms)` & timeout**: `-1` when `len(conns) == 0`, `not accept_paused`, and `not closing` (0% idle CPU; wakes immediately on connection or `SIGTERM`/`SIGINT` via `RFC-0013` §4.6 #4's self-pipe). Otherwise `max(0, (earliest - now + 999_999) // 1_000_000)` over all `conns` deadlines (`last_active_ns + idle_timeout_ns` or `drain_deadline_ns`), `accept_resume_ns`, and `shutdown_deadline_ns`. `p.wait` is level-triggered and drains the signal pipe before returning `Ok([])`.
-2. **`accept` & `EMFILE` backoff**: On token `0` readable (`not closing`, `not accept_paused`), loop `ln.accept()`:
-   - `Err` + `would_block()`: `break` (transient `EINTR`/`ECONNABORTED`/Linux protocol errors are absorbed inside `RFC-0013` §4.5 #3).
-   - `Err` + `not would_block()` (`EMFILE`/`ENFILE`/`ENOBUFS`/`ENOMEM` since `ln` is open): `eprint("http accept paused:", e.message())`, `p.unregister(0)`, `accept_paused = True`, `accept_resume_ns = now + accept_backoff_ns`, `break`. Re-registers `p.register_listener(ln, 0)` once `now >= accept_resume_ns` (and `not closing`, `len(conns) < max_connections`).
-   - `Ok(s)`: `p.register(s, seq, True, False)` (close `s` on `Err`), insert `Conn` in `STATE_READING`, `seq += 1`. If `len(conns) >= max_connections`, `p.unregister(0)` until a connection closes.
-3. **Reading (`STATE_READING`)**: Record `req_start_ns = now` when `len(read_buf) == 0`. Call `stream.read_into(read_buf, 4096)` (strictly positive `4096`, avoiding `RFC-0013` §4.4 #1's `max <= 0` panic). Ignore `would_block()`; close on other `Err` or `Ok(0)` (EOF). On `Ok(n > 0)`, update `last_active_ns = now` and call `proto.parse_request(read_buf, max_header_bytes, max_body_bytes)`:
-   - `Ok(None)`: keep reading (`read_buf` bounded to `<= max_header_bytes + 4096` for headers and `<= head_end + max_body_bytes + 4096` for bodies).
-   - `Err(err)` (`400`/`413`/`431`/`501`/`505`): format `proto.Response.text(err.status, err.message)` with `keep_alive = False`, `close_with_drain = True`, log `"-"` / `"-"`, and enter step 4.
-   - `Ok(parsed)`: clear `read_buf` in O(1) if `consumed == len(read_buf)` else `read_buf = read_buf[consumed:]`; `keep = req.keep_alive and not closing`; `resp = handler.handle(req)`; record log fields (`bytes = 0` for `HEAD`/`204`/`304`/`1xx`, else `len(resp.body)`); `write_buf.clear()`; `proto.format_response(write_buf, resp, req.method, keep)`; `write_off = 0`; enter step 4.
-4. **Optimistic first write & partial-write draining (`STATE_WRITING`)**: Attempt `stream.write_from(write_buf, write_off)` immediately before calling `p.modify` (completes small responses like `/healthz` or 50 KB static files in one syscall with zero `p.modify` calls). Advance `write_off += w` (`last_active_ns = now` when `w > 0`); close on non-`would_block` `Err`. If `write_off < len(write_buf)`, set `STATE_WRITING` and `p.modify(tok, False, True)`, resuming on `ev.is_writable()`. When `write_off >= len(write_buf)`:
-   - Emit access log (§4.4.4).
-   - If `close_with_drain`: enter step 5.
-   - Else if `not keep_alive` or `closing`: `conns.pop(tok).stream.close()`.
-   - Else: `write_buf.clear()`, `write_off = 0`; if `state != STATE_READING`, switch to `STATE_READING` and `p.modify(tok, True, False)`. If pipelined bytes remain in `read_buf`, reset `req_start_ns = time.monotonic_ns()` and loop back to `parse_request` (max 16 pipelined requests per tick to prevent peer starvation).
-5. **Reliable error delivery (`STATE_DRAINING`, `RFC-0013` §4.4 #4, §4.10)**: Closing with unread request bytes triggers TCP `RST`, which can drop `400`/`431` responses. After writing the error response: (1) `p.modify(tok, True, False)` **first** (prevents Linux post-`SHUT_WR` `POLLOUT` spin); (2) `stream.shutdown_write()` (FIN; close immediately on `Err`); (3) set `STATE_DRAINING` with `drain_deadline_ns = now + error_drain_ns` (200 ms); (4) on `ev.is_readable()`, drain into a reused 4 KiB scratch buffer via `read_into(drain_buf, 4096)` until `Ok(0)`, non-`would_block` `Err`, or `drain_deadline_ns`, then `close()`.
-6. **Slow-client isolation & 30 s idle timeout**: Silent/slow sockets never block other connections. Each tick scans `conns.keys()` (snapshot) and closes any `READING`/`WRITING` socket with `now - last_active_ns >= idle_timeout_ns` (30 s) or `DRAINING` socket past `drain_deadline_ns`. `stream.close()` auto-detaches from `p` (`RFC-0013` §4.2 #3) and resumes `ln` if `max_connections` had paused it.
-7. **Graceful shutdown (`SIGTERM`/`SIGINT`)**: When `not closing and signal.shutdown_requested()`: set `closing = True`, `shutdown_deadline_ns = now + drain_timeout_ns` (1500 ms, leaving 500 ms margin inside a 2 s `docker stop`); immediately `ln.close()` (`accept_paused = False`); close all idle connections (`STATE_READING` and `len(read_buf) == 0`); keep in-flight connections (`STATE_WRITING`/`STATE_DRAINING`, and `STATE_READING` with buffered partial bytes `len(read_buf) > 0` to finish their one request with `Connection: close`). Exit when `len(conns) == 0` or `now >= shutdown_deadline_ns`, close remaining sockets, `ln.close()`, `p.close()`, and return `Ok(None)` -> exit code **0**. (Second signal exits 143/130 per `RFC-0010` §4.5 #3.)
+Private `Conn` fields: `stream: net.TcpStream`, `state: int` (`STATE_READING=0`, `STATE_WRITING=1`, `STATE_DRAINING=2`), `read_buf: bytes`, `headers_complete: bool`, `eof_seen: bool`, `head_buf: bytes`, `head_off: int`, `body_buf: bytes | None`, `body_off: int`, `keep_alive: bool`, `close_with_drain: bool`, `last_active_ns: int`, `req_start_ns: int`, `drain_deadline_ns: int`, and log fields (`log_method`, `log_path`, `log_status`, `log_bytes`).
 
-#### 4.4.3 Static files (`serve_static`), symlinks, and caching
+**Error policy & helpers**: Startup (`listen`, `poller`, initial `register_listener`) and `p.wait` errors propagate as `Err(IoError)`. Per-connection `p.register` or `p.modify` `Err` only closes that connection. `close_conn(tok)` pops `tok` from `conns`, calls `pending.discard(tok)`, decrements `draining_count` if `STATE_DRAINING`, and calls `stream.close()` (auto-detaching from `p`, `RFC-0013` §4.2 #3). `pause_listener()` calls `p.unregister(0)` and sets `listening = False` iff `listening`.
 
-- `serve_static(root_dir, req_path)` validates `req_path` with `proto.resolve_static_path`, trims trailing `"/"` on `root_dir`, checks `fs.is_file(f"{root}/{rel}")` (`404` if `False`), reads via `fs.read_bytes` (`404` on `Err` to avoid path leaks / TOCTOU `500`), and returns `Response.bytes(200, proto.mime_type(rel), data)`.
-- **Symlink assumption**: Because `std.fs` (`RFC-0010` §4.9 #5) lacks `realpath`/`lstat`, `serve_static` assumes `root_dir` has no symlinks escaping `root_dir` (satisfied by `web/build.sh` and container builds); symlink hardening follows once `std.fs` adds `realpath`/`O_NOFOLLOW`.
-- **Caching**: `serve_static` is stateless (Typhoon forbids mutable module globals, `docs/DESIGN.md` §3.3, and local development sees disk edits immediately). Production servers with immutable bundles cache `dict<str, bytes>` inside their `Handler` struct keyed by `resolve_static_path`'s relative path (§3.2), bounding memory to bundle size (a few MB, well below 64 MB RSS).
+1. **`Poller.wait(wait_ms)` (O(1) per tick)**: `0` if `len(pending) > 0` (never block when userspace `read_buf` holds unparsed pipelined bytes; level-triggered `poll` only watches kernel state); `-1` if `len(conns) == 0 and listening and not closing` (0% idle CPU, wakes on connection or `SIGTERM` self-pipe, `RFC-0013` §4.6 #4); else `max(0, (earliest - now + 999_999) // 1_000_000)` over at most four O(1) timestamps: `next_sweep_ns`, `now + error_drain_ns` (if `draining_count > 0`), `accept_resume_ns` (if `not listening and not closing and len(conns) < max_connections`), and `shutdown_deadline_ns` (if `closing`). `p.wait` drains the signal pipe before returning `Ok([])`.
+2. **`accept`, `max_connections`, & `EMFILE` backoff**: On token `0` readable (`listening and not closing`), loop: if `len(conns) >= max_connections`, `pause_listener()` and `break`; call `ln.accept()`:
+   - `Err` + `would_block()`: `break` (transient `EINTR`/`ECONNABORTED`/Linux errors absorbed in `RFC-0013` §4.5 #3).
+   - `Err` + `not would_block()` (`EMFILE`/`ENFILE`/`ENOBUFS`/`ENOMEM`): `eprint("http accept paused:", e.message())`, `accept_resume_ns = now + accept_backoff_ns`, `pause_listener()`, `break`.
+   - `Ok(s)`: `p.register(s, seq, True, False)` (close `s` on `Err`), insert `Conn` in `STATE_READING`, `seq += 1`; if `len(conns) >= max_connections`, `pause_listener()` and `break`.
+   - **Unified resume point** (once per tick after sweeps): if `not listening and not closing and len(conns) < max_connections and now >= accept_resume_ns`, call `p.register_listener(ln, 0)` -> `listening = True` on `Ok`, or `eprint` + re-arm `accept_resume_ns = now + accept_backoff_ns` on `Err`. (`stream.close()` never re-registers `ln`.)
+3. **Reading, pipelining, & EOF (`STATE_READING`)**: First drain `pending` (snapshot `[t for t in pending]`, reset `pending = set()`), then handle `p.wait` events. On `ev.is_readable()`: if `len(read_buf) == 0`, set `req_start_ns = now`, `headers_complete = False`; call `stream.read_into(read_buf, 4096)` (strictly positive `4096`, avoiding `RFC-0013` §4.4 #1's panic). Ignore `would_block()`; close on other `Err`. On `Ok(0)` (EOF): set `eof_seen = True` and still parse any complete buffered requests before closing. On `Ok(n > 0)`: update `last_active_ns = now`. Parse loop (up to 16 requests/tick/connection):
+   - `Ok(None)`: if `eof_seen`, `close_conn(tok)` and stop; else set `headers_complete = (read_buf.find("\r\n\r\n") != -1)` and wait (`read_buf` bounded to `<= max_header_bytes + 4096` for headers, `<= head_end + max_body_bytes + 4096` for bodies).
+   - `Err(err)` (`400`/`413`/`431`/`501`/`505`): serialize `Response.text(err.status, err.message)` (`keep_alive = False`, `close_with_drain = True`, log `- -`) and enter step 4.
+   - `Ok(parsed)`: clear `read_buf` in O(1) if `consumed == len(read_buf)` else `read_buf = read_buf[consumed:]`; `headers_complete = False`; `resp = handler.handle(req)`; `handler_close =` whether `resp.headers` contains `Connection: close`; `keep = req.keep_alive and not closing and not handler_close and not (eof_seen and len(read_buf) == 0)`; `head_buf.clear()`; `send_body = proto.format_response_head(head_buf, resp, req.method, keep, current_date())`; `head_off = 0`; `body_buf = resp.body` if `send_body` else `None`; `body_off = 0`; `keep_alive = keep`; `close_with_drain = (not keep and len(read_buf) > 0)`; record log fields (`bytes = len(resp.body)` if `send_body` else `0`); enter step 4.
+   - If step 4 completes synchronously with `keep` and `len(read_buf) > 0`: reset `req_start_ns = time.monotonic_ns()` and continue; if the 16-request cap is hit with `len(read_buf) > 0`, `pending.add(tok)` and break (`wait_ms = 0` next tick).
+4. **Two-phase zero-copy write (`STATE_WRITING`)**: Flush `head_buf` from `head_off` via `write_from`, then if `head_off >= len(head_buf)` and `body_buf is not None`, flush `body_buf` directly from `body_off` via `write_from` (**zero copy** of `resp.body`, keeping per-connection buffers tiny across multi-MB `.wasm` downloads). Small responses (`/healthz`) typically finish in one syscall with zero `p.modify`; 50 KB static files typically finish in one or a few syscalls depending on socket send-buffer size. Update `last_active_ns` on progress; `close_conn(tok)` on non-`would_block` `Err`. On partial write / `would_block`, set `STATE_WRITING` and `p.modify(tok, False, True)` (close on `Err`), resuming on `ev.is_writable()`. On completion: `body_buf = None`, emit access log (§4.4.4), then: if `close_with_drain`, enter step 5; else if `not keep_alive` or (`eof_seen` and `len(read_buf) == 0`) or `closing`, `close_conn(tok)`; else `head_buf.clear()`, `head_off = 0`, restore `STATE_READING` + `p.modify(tok, True, False)` if needed, and if `len(read_buf) > 0`, `pending.add(tok)`.
+5. **Reliable error & close drain (`STATE_DRAINING`, `RFC-0013` §4.4 #4, §4.10)**: Prevents TCP `RST` from dropping `400`/`408`/`413`/`431` or `Connection: close` responses with unread peer bytes (RFC 9112 §9.6): (1) `p.modify(tok, True, False)` **first** (prevents Linux post-`SHUT_WR` `POLLOUT` spin; close on `Err`); (2) `stream.shutdown_write()` (close on `Err`); (3) set `STATE_DRAINING`, `draining_count += 1`, `drain_deadline_ns = now + error_drain_ns` (200 ms); (4) on `ev.is_readable()`, drain into a 4 KiB scratch buffer via `read_into(drain_buf, 4096)` until `Ok(0)`, non-`would_block` `Err`, or `drain_deadline_ns`, then `close_conn(tok)`.
+6. **Coarse timeout sweep (`header_timeout_ms` 10 s & `idle_timeout_ms` 30 s)**: Runs only when `now >= next_sweep_ns` (`next_sweep_ns = now + sweep_ns`, 1 s in production; O(1) per request tick) or when `draining_count > 0` and `error_drain_ms` elapsed:
+   - `STATE_READING` with `len(read_buf) > 0 and not headers_complete` and `now - req_start_ns >= header_timeout_ns` (slowloris defense): `pending.discard(tok)`, format `408 Request Timeout` (`keep_alive = False`, `close_with_drain = True`, log `- - 408`), enter step 4 (bounded by `error_drain_ms` drain).
+   - `STATE_READING`/`STATE_WRITING` with `now - last_active_ns >= idle_timeout_ns`: `close_conn(tok)`.
+   - `STATE_DRAINING` with `now >= drain_deadline_ns`: `close_conn(tok)`.
+7. **Graceful shutdown (`SIGTERM`/`SIGINT`)**: When `not closing and signal.shutdown_requested()`: set `closing = True`, `shutdown_deadline_ns = now + drain_timeout_ns` (1500 ms, leaving 500 ms margin inside 2 s `docker stop`), `pause_listener()`, `ln.close()`. Because `RFC-0013` §4.6 #3 returns `Ok([])` on a signal wake without reporting other ready fds, before closing `STATE_READING` connections with `len(read_buf) == 0`, issue one non-blocking `stream.read_into(read_buf, 4096)` on each: `Ok(n > 0)` marks it **in-flight** (`req_start_ns = now`, `last_active_ns = now`, `keep_alive = False`, `pending.add(tok)` -> dispatched next tick with `wait_ms = 0` and `Connection: close`); `Err` or `Ok(0)` closes it via `close_conn(tok)`. Exit when `len(conns) == 0` or `now >= shutdown_deadline_ns`, close remaining sockets, `ln.close()`, `p.close()`, return `Ok(None)` -> exit **0**. (Second signal exits 143/130, `RFC-0010` §4.5 #3.)
+
+#### 4.4.3 Static files (`serve_static`), `root_dir`, symlinks, and caching
+
+- **`root_dir` validation**: `serve_static(root_dir, req_path)` panics with `http: empty root_dir` if `len(root_dir) == 0` or `"\0" in root_dir` (preventing accidental joins like `"/etc/passwd"`). It trims trailing `"/"` only while `len(root) > 1 and root.endswith("/")`; joins as `f"/{rel}"` when `root == "/"` and `f"{root}/{rel}"` otherwise.
+- **Read path**: Validates `req_path` with `proto.resolve_static_path`, checks `fs.is_file(full)` (`404` if `False`), reads via `fs.read_bytes(full)` (`404` on `Err`, avoiding path leaks / TOCTOU `500`), and returns `Response.bytes(200, proto.mime_type(rel), data)`.
+- **Deployment & symlinks**: `resolve_static_path` rejects dot-prefixed segments (`.gitignore`, `.env`), and production container images should mount/copy only built static artifacts (excluding helper scripts like `build.sh`). Because `std.fs` (`RFC-0010` §4.9 #5) lacks `realpath`/`lstat`, `serve_static` assumes `root_dir` contains no symlinks escaping `root_dir` until `std.fs` adds `realpath`/`O_NOFOLLOW`.
+- **Caching**: `serve_static` is stateless (Typhoon forbids mutable module globals, `docs/DESIGN.md` §3.3). Production servers cache `dict<str, bytes>` inside their `Handler` struct keyed by `resolve_static_path`'s relative path (§3.2); paired with two-phase zero-copy writes (§4.4.2 #4), cached bodies are written directly to sockets with zero per-request copy.
 
 #### 4.4.4 Access logging
 
@@ -420,43 +429,43 @@ When `config.access_log` is `True`, `std.http` writes one unbuffered line per co
 <method> <path> <status> <bytes> <duration_ms>ms
 ```
 
-Examples: `GET /healthz 200 2 0.1ms`, `GET /pkg/typhoon_playground_bg.wasm 200 184320 1.4ms`, `POST /healthz 405 0 0.0ms`, `- - 431 25 0.2ms`. Unparsed protocol errors log `- -`; parsed paths are already guaranteed printable ASCII `0x21..=0x7E` (no log-line injection). `<duration_ms>` formats `float(time.monotonic_ns() - req_start_ns) / 1_000_000.0` with `:.1f`. Because `eprint` issues one unbuffered `write(2)` (`RFC-0010` §4.2 #1–#2), lines appear in `docker logs` within well under 1 s.
+Examples: `GET /healthz 200 2 0.1ms`, `GET /pkg/typhoon_playground_bg.wasm 200 184320 1.4ms`, `POST /healthz 405 0 0.0ms`, `- - 431 25 0.2ms`, `- - 408 15 10000.2ms`. Unparsed protocol errors and header timeouts log `- -`; parsed paths are guaranteed printable ASCII `0x21..=0x7E` (no log-line injection). `<duration_ms>` formats `float(time.monotonic_ns() - req_start_ns) / 1_000_000.0` with `:.1f`. Connections aborted by the peer before response write completes emit no line (§5 #5). Because `eprint` issues one unbuffered `write(2)` (`RFC-0010` §4.2 #1–#2), lines appear in `docker logs` well within 1 s.
 
-### 4.5 Alignment with `H2` / `H3` web backend and container criteria
+### 4.5 Alignment with `H2` / `H3` web backend criteria
 
-| `docs/DESIGN.md` §8 (`H2` / `H3`) criterion | Supporting APIs & rules | Verification |
+| `docs/DESIGN.md` §8 (`H2` / `H3`) criterion | Supporting mechanism | Verification |
 |---|---|---|
-| Static files (`web/` incl. `.wasm`), `/healthz`, `/api/examples`, `/api/examples/<name>`, `/api/version` | `http.Handler`, `proto.Request`/`Response`, `json.JsonWriter`, `resolve_static_path`, `mime_type` (`.wasm` -> `application/wasm`), `serve_static`, `fs.list_dir`/`read_text`/`read_bytes` | Golden + `driver/tests/std_http.rs` + `H3` headless browser & sha256 check |
-| One stderr access log line per request, visible ≤ 1 s in `docker logs` | Unbuffered `eprint` on response completion (§4.4.4) | `driver/tests/std_http.rs` stderr timing + `H3` container check |
-| Single-thread `poll` loop as library; multi-process/replica scaling; TLS at reverse proxy | `std.http` over `RFC-0013` `std.net`; zero language concurrency changes | Source `std` module under `crates/std-sources` |
-| Robustness: 404, 405 (+ `Allow`), 400, 431 (> 8 KiB), 413, traversal blocked, slow clients isolated, 30 s idle close | `parse_request`, `MAX_HEADER_BYTES=8192`, `resolve_static_path`, `STATE_DRAINING` (`shutdown_write()`), non-blocking `Poller`, `idle_timeout_ms=30000` | Golden (`std.http.proto`) + `driver/tests/std_http.rs` |
-| Load & soak (1-CPU container: 50 conc. × 30 s `/healthz` ≥ 3,000 rps p99 ≤ 20 ms, 50 KB ≥ 1,000 rps p99 ≤ 50 ms, 0 err; 1 h × 50 rps RSS ≤ 64 MB; 500 idle p99 recorded) | Monomorphized `serve<H>`, optimistic first `write_from`, reusable `bytes` buffers (`ty_alloc_atomic`), app-level `dict<str, bytes>` cache, `RFC-0013` `TCP_NODELAY`/`backlog=128`/inline `would_block()` | **Empirical in `H3`**, not claimed here: `--cpus=1` container benchmark (`wrk`/`oha`) + cgroup RSS sampling |
-| Distroless ≤ 40 MB; ready ≤ 1 s; `docker stop` ≤ 2 s exit 0 with in-flight drain | Embedded source `std`, direct `listen()` + `serve()`, `signal.catch_shutdown()` + `RFC-0013` self-pipe + `drain_timeout_ms=1500` | `driver/tests/std_http.rs` `SIGTERM` + `H3` Docker CI |
+| Static files (`web/` incl. `.wasm`), `/healthz`, `/api/examples`, `/api/examples/<name>`, `/api/version` | `Handler`, `Request`/`Response`, `JsonWriter`, `resolve_static_path`, `mime_type`, `serve_static`, `fs.*` | Golden + `driver/tests/std_http.rs` + `H3` browser/sha256 |
+| Stderr access log ≤ 1 s in `docker logs` | Unbuffered `eprint` (§4.4.4) | `driver/tests/std_http.rs` + `H3` container log check |
+| Single-thread `poll` library; multi-process/replica scaling; TLS at reverse proxy | `std.http` over `RFC-0013` `std.net`; zero language changes | Source `std` (`crates/std-sources`) |
+| Robustness (404/405/400/408/413/431, traversal, slow clients, 10 s header & 30 s idle timeout) | `parse_request`, `resolve_static_path`, `STATE_DRAINING`, `Poller`, coarse sweep | Golden (`std.http.proto`) + `driver/tests/std_http.rs` |
+| Load & soak (`--cpus=1`: 50 conc. × 30 s `/healthz` ≥ 3,000 rps p99 ≤ 20 ms, 50 KB ≥ 1,000 rps p99 ≤ 50 ms, 0 err; 1 h × 50 rps flat RSS ≤ 64 MB; 500 idle p99) | Monomorphized `serve<H>`, zero-copy `write_from`, cached `Date`, coarse sweep, `dict<str, bytes>` cache, `RFC-0013` `TCP_NODELAY`/`backlog=128` | **Empirical in `H3`**: load generator outside server `--cpus=1` container, keep-alive + warm-up; flat RSS = no upward drift over 5-min cgroup samples & peak ≤ 64 MB |
+| Distroless ≤ 40 MB; ready ≤ 1 s; `docker stop` ≤ 2 s exit 0 with in-flight drain | Embedded `std`, `catch_shutdown`, `RFC-0013` self-pipe, kernel pre-read + `drain_timeout_ms=1500` | `driver/tests/std_http.rs` `SIGTERM` + `H3` Docker CI |
 
-### 4.6 Zero-diff invariant, binary size, and compile-time costs
+### 4.6 Zero-diff invariant, binary size, and costs
 
-1. **Zero diff for non-users**: Per `RFC-0012` §4.8 #3, programs not importing `std.json`, `std.http.proto`, or `std.http` load none of them and emit **byte-identical** LLVM IR and user `.wasm`.
-2. **Zero runtime / host ABI impact**: Zero new `libtyphoon_runtime.a` exports, `typhoon_rt.wasm` +0 B with unchanged export table and function bodies, zero new host imports, and zero `loader.js`/`web/` changes.
-3. **Expected scale & costs** (measured at implementation, §7): `std/json.ty` ~250–350 lines (~10 KiB), `std/http/proto.ty` ~350–500 lines (~16 KiB), `std/http.ty` ~400–600 lines (~20 KiB) — ~1,000–1,450 lines total (~40–55 KiB raw, ~12–16 KiB gzipped in `typhoon` and `typhoon_playground_bg.wasm`). On-demand front-end parsing adds an estimated few milliseconds when imported (0 ms otherwise). Without `codegen-wasm` function-level DCE (`RFC-0012` §4.8 #4), importing `std.json` emits only `std.json` into user `.wasm` and not `std.http.proto`, and vice versa.
+1. **Zero diff & zero runtime ABI**: Non-importing programs emit **byte-identical** LLVM IR and user `.wasm` (`RFC-0012` §4.8 #3); zero new `libtyphoon_runtime.a` exports, `typhoon_rt.wasm` +0 B (unchanged exports/bodies), zero new host imports or `loader.js`/`web/` changes.
+2. **Expected scale & costs** (measured at implementation, §7): `std/json.ty` ~250–350 lines (~10 KiB), `std/http/proto.ty` ~420–560 lines (~18 KiB), `std/http.ty` ~480–650 lines (~22 KiB) — ~1,150–1,560 lines (~45–58 KiB raw, ~13–18 KiB gzipped in `typhoon` and `typhoon_playground_bg.wasm`); a few ms front-end parse time when imported (0 ms otherwise); ~5–12 KiB user `.wasm` for `std.json` and ~10–20 KiB for `std.http.proto` without DCE (`RFC-0012` §4.8 #4); ~15–35 µs estimated CPU per `/healthz` keep-alive (`RFC-0013` §4.9 #4) with O(1) timer work, 0 allocations for cached `Date`, and zero body copy for cached static files.
 
 ### 4.7 Testing and verification
 
-1. **Milestone enforcement**: Every new golden case MUST carry the milestone enforced by `CURRENT_MILESTONE` at landing time (or raise `CURRENT_MILESTONE` in the same PR), and CI MUST report **`0 ignored`** in the golden summary (`RFC-0012` §4.9 #3, `RFC-0013` §4.11 #1).
-2. **`RFC-0012` workspace invariants**: Automatically verify file/manifest bijection, zero warnings/errors, disjointness with virtual `std`, one-meaning-per-path, no `extern`/`fn main`, definition-checked generics, and valid wasm emission for `std.json` and `std.http.proto`.
+1. **Milestone & existing diagnostics**: New golden cases carry `CURRENT_MILESTONE` (or raise it) with **`0 ignored`** (`RFC-0012` §4.9 #3). Update existing unknown-`std` golden tests (`tests/fail/std_import_unknown_module.ty`, `tests/fail/module_std`) whose `available standard library modules` note now includes `std.http`, `std.http.proto`, `std.json` (§4.1 #6).
+2. **`RFC-0012` workspace invariants**: Bijection, zero warnings/errors, disjointness with virtual `std`, one-meaning-per-path, no `extern`/`fn main`, definition-checked generics, and valid wasm emission for `std.json` and `std.http.proto`.
 3. **Dual-backend golden (`tests/run/`, native + `wasmtime` byte-identical)**:
-   - **`std.json`**: §3.1 example; all RFC 8259 escapes (`"`, `\`, `\b`/`\x08`, `\f`/`\x0c`, `\n`, `\r`, `\t`, `\x00`..`\x1f` lowercase `\u00xx`); ASCII and multi-byte UTF-8 passthrough (`café`, CJK, emoji, unescaped `/`); 64-bit `int` extremes (`0`, `-1`, `9223372036854775807`, `-9223372036854775807 - 1`); finite floats (`0.0`, `-0.0`, `1.0`, `1e+20`, `1e-05`); `NaN`/`±inf` returning `Err` without mutating writer state; `clear()` reuse and `to_bytes()` non-aliasing; all six misuse panics (§4.2.2 #3, `# exit: 101`, `# stderr-exact:`).
-   - **`std.http.proto`**: `GET`/`HEAD`/`POST` with `Content-Length`, HTTP/1.1 & HTTP/1.0 keep-alive/close, pipelined `consumed`, query split, `req.header()`, repeated headers; incomplete `Ok(None)`; 8192-byte accepted vs. 8193-byte `431`; missing/duplicate `Host` (`400`), duplicate/invalid `Content-Length` (`400`), oversized `Content-Length` (`413`), `Transfer-Encoding` (`501`) and `Transfer-Encoding`+`Content-Length` (`400`), bare `\n`/obs-fold/space-before-`:` (`400`), `HTTP/2.0` (`505`), malformed request line (`400`); `format_response` (`Content-Length`, `Connection`, `HEAD` empty body, `204`, `405`+`Allow`, CR/LF panic); `resolve_static_path` (`/`, `/sub/`, percent-decoded UTF-8, rejecting `..`/`%2e%2e`/`.`/`//`/`\`/`%5c`/`%00`/`%ZZ`/bad UTF-8); `mime_type` (`.wasm`, `.html`, `.js`, `.css`, `.json`, `.svg`, `.png`, `.ty`, `.WASM`, none).
-4. **Native-only & negative golden**: `tests/run/` (`# wasm: error only available on the native target`) for direct/indirect `std.http` imports; `tests/fail/` for non-`Handler` passed to `http.serve`, unknown items, invalid method calls.
-5. **Driver integration (`crates/driver/tests/std_http.rs`)**: Uses `net.listen("127.0.0.1:0")` + `local_addr()` + `http.serve_listener` (hard ≤ 5 s timeout killing children): 50 concurrent requests + keep-alive + `HEAD`; `404`/`405`(+`Allow`)/`400`/`431` (delivered intact without TCP `RST` while client writes)/`413`/`501`/traversal; slow-client isolation; idle timeout (`idle_timeout_ms=300`); multi-MB partial write to slow reader; static files (`.`/`index.html`/`.wasm` MIME/sha256); stderr access logs within 1 s; `SIGTERM` draining an in-flight response with `Connection: close` and exiting 0 in ≤ 2 s.
+   - **`std.json`**: §3.1; all RFC 8259 escapes (`"`, `\`, `\x08`, `\x0c`, `\n`, `\r`, `\t`, `\x00`..`\x1f` lowercase `\u00xx`); UTF-8 passthrough (`café`, CJK, emoji, `/`); 64-bit `int` extremes; finite floats (`0.0`, `-0.0`, `1.0`, `1e+20`, `1e-05`); `NaN`/`±inf` `Err` without mutation (incl. `field_float` keeping object valid and `key()` + swallowed `float()` panicking on `end_object()`); `clear()` & `to_bytes()` non-aliasing; all six misuse panics (§4.2.2 #3, `# exit: 101`, `# stderr-exact:`).
+   - **`std.http.proto`**: `GET`/`HEAD`/`POST` + `Content-Length`, HTTP/1.1 & 1.0 keep-alive/close, pipelined `consumed`, query split, `req.header()`, repeated headers; incomplete `Ok(None)`; 8192-byte OK vs. 8193-byte `431`; missing/dup `Host` (`400`), dup/invalid `Content-Length` (`400`), oversized `Content-Length` (`413`), `Transfer-Encoding` (`501`) and `TE`+`CL` (`400`), bare `\n`/obs-fold/space-before-`:` (`400`), `HTTP/2.0` (`505`), malformed request line (`400`); `format_response_head`/`format_response` (caller-before-framework header order, dropping caller `TE`/`CL`/`Connection`, `Date`, `HEAD`, `204`/`304`, `405`+`Allow`, status `< 200`/`> 599` panic, CR/LF panic); `format_http_date` (epoch `0`, `2000-02-29`, `2026-12-13`, `2100-03-01`); `resolve_static_path` (`/`, `/sub/`, UTF-8, `%252e%252e` -> literal `%2e%2e`, rejecting `..`/`%2e%2e`/`%2F`/`%2f`/`.`/`/.gitignore`/`//`/`\`/`%5c`/`%00`/`%ZZ`/bad UTF-8); `mime_type` (`.wasm`, `.html`, `.js`, `.css`, `.json`, `.map`, `.webmanifest`, `.svg`, `.png`, `.ty`, `.woff`, `.woff2`, `.WASM`, none).
+4. **Native-only & negative golden**: `tests/run/` (`# wasm: error only available on the native target`) for direct/indirect `std.http` imports and `serve_static("", "/x")` panic (`# exit: 101`); `tests/fail/` for non-`Handler` passed to `http.serve`, unknown items, invalid method calls.
+5. **Driver integration (`crates/driver/tests/std_http.rs`)**: Uses `net.listen("127.0.0.1:0")` + `local_addr()` + `http.serve_listener` (hard ≤ 5 s timeout): 50 concurrent requests, keep-alive, `HEAD`, `Date`, handler `Connection: close`; **pipelining & EOF** (20 pipelined requests -> 20 responses; pipelined requests + client FIN -> all buffered responses delivered); `404`/`405`(+`Allow`)/`400`/`431` (intact without `RST` while client writes)/`413`/`501`/traversal (`..`, `%2e%2e`, `%2f`, `/.gitignore`); slow-client & slowloris isolation (silent socket + 1 byte/50 ms trickler with `header_timeout_ms=200` -> `408`; idle close with `idle_timeout_ms=300`); multi-MB two-phase partial write to slow reader; static files (`/`/`index.html`/`.wasm`/sha256); stderr access logs ≤ 1 s; **`SIGTERM`** draining both (a) slow-writing response and (b) kernel-buffered unread request on keep-alive -> `Connection: close`, exit `0` ≤ 2 s.
 6. **CI gate**: `fmt`, `clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (`0 ignored`, Linux + macOS), `cargo build -p typhoon-playground --target wasm32-unknown-unknown`, zero diff on IR/WAT snapshots and `typhoon_rt.wasm`, `web/build.sh`, `bench/compile_time.py --check`.
 
 ### 4.8 Self-hosting reuse and forward-compatible evolution
 
-1. **Self-hosting (`B2`–`B5`)**: `std.json` directly serves structured compiler diagnostics, AST/HIR/metrics dumps, and `examples/index.json` generation; `std.http.proto` demonstrates pure-Typhoon byte/string scanning patterns reusable in `B2`–`B3`.
-2. **Additive evolution (zero breaking changes)**:
-   - **`enum` + `match` (`RFC-0008`, `B1`)**: `std.json` can add `pub enum JsonValue`, `json.parse`, and `json.encode` alongside `JsonWriter`; `std.http.proto` can add typed enums via new functions without changing `Request`, `Response`, `ParseError`, or `parse_request`.
-   - **Compile-time reflection (`B1` / a later RFC)**: A future `pub trait ToJson { fn to_json(self, w: json.JsonWriter) -> Result<None, str> }` with `@derive(ToJson)` writes straight into `JsonWriter` with no intermediate value tree and full compatibility with hand-written callers (Option **F1** aligns `float()` with fallible `ToJson`).
-   - **Opt-in private fields (`RFC-0005` §4.9, `RFC-0012` §4.4 #3)** & **`pub import` (a later RFC)**: Making `JsonWriter._*` private and optionally re-exporting `Request`/`Response`/`ParseError` from `std.http` are both purely additive.
+1. **Self-hosting (`B2`–`B5`)**: `std.json` directly serves structured compiler diagnostics, AST/HIR/metrics dumps, and `examples/index.json` generation; `std.http.proto` exercises pure-Typhoon byte/string scanning reusable in `B2`–`B3`.
+2. **Additive evolution & struct compatibility**:
+   - **`enum` + `match` (`RFC-0008`, `B1`)**: `std.json` can add `pub enum JsonValue`, `json.parse`, and `json.encode` alongside `JsonWriter`; `std.http.proto` can add typed enums via new functions without changing existing signatures.
+   - **Compile-time reflection (`B1` / a later RFC)**: A future `pub trait ToJson { fn to_json(self, w: json.JsonWriter) -> Result<None, str> }` with `@derive(ToJson)` writes straight into `JsonWriter` with zero value tree (Option **F1** aligns `float()` directly with fallible `ToJson`).
+   - **Struct fields**: Every `ServerConfig` field has a constant default, and any future `ServerConfig` field will also carry a default so `ServerConfig(...)` and `ServerConfig.default()` remain backward compatible. Directly constructing `Request(...)` or `ParsedRequest(...)` by keyword literal is **not** covered by forward-compatibility guarantees if future RFCs add fields; callers receive `Request` from `parse_request`/`Handler.handle` and construct `Response` via `Response.empty`/`text`/`json`/`bytes`.
+   - **Private fields (`RFC-0005` §4.9) & `pub import` (a later RFC)**: Making `JsonWriter._*` private and optionally re-exporting `Request`/`Response`/`ParseError` from `std.http` are both purely additive.
 
 ### 4.9 Documentation updates upon acceptance
 
@@ -464,16 +473,16 @@ Update `docs/DESIGN.md` §4.6 (list `std.json`, `std.http.proto`, `std.http` on 
 
 ### 4.10 Future possibilities
 
-All additive: JSON parsing & `JsonValue` (`RFC-0008`); `@derive(ToJson)` via compile-time reflection; HTTP client (`std.http.client`); chunked request/response bodies & streaming file responses; `realpath`/`O_NOFOLLOW` symlink hardening; `Date`/`ETag`/`Range` headers; aggregate `header_timeout_ms`; private struct fields & `pub import`; `codegen-wasm` function-level DCE; per-thread HTTP workers in `M6`.
+All additive: JSON parsing & `JsonValue` (`RFC-0008`); `@derive(ToJson)` via compile-time reflection; HTTP client (`std.http.client`); chunked request/response bodies & streaming file responses; `realpath`/`O_NOFOLLOW` symlink hardening; `ETag`/`If-None-Match`/`Range` headers; private struct fields & `pub import`; `codegen-wasm` function-level DCE; per-thread HTTP workers in `M6`.
 
 ## 5. Drawbacks
 
 1. **Two imports for HTTP servers**: Without `pub import` (`RFC-0005`), servers import `Request`/`Response` from `std.http.proto` and `Handler`/`serve` from `std.http` (§6.4).
-2. **Write-only JSON boilerplate**: Imperative `JsonWriter` calls until compile-time reflection (`@derive(ToJson)`) lands; no JSON parser in v1.
-3. **Whole-file static reads & symlink assumption**: `serve_static` loads whole files via `fs.read_bytes` (fine for multi-MB web assets, not multi-GB downloads) and assumes no escaping symlinks under `root_dir` until `std.fs` adds `realpath`/`lstat`.
+2. **Write-only JSON boilerplate**: Imperative `JsonWriter` calls until `@derive(ToJson)` lands; no JSON parser in v1.
+3. **Whole-file static reads & symlink assumption**: `serve_static` loads whole files via `fs.read_bytes` (suited to multi-MB web assets, not multi-GB downloads) and assumes no escaping symlinks under `root_dir` until `std.fs` adds `realpath`/`lstat`.
 4. **Convention-only encapsulation on `JsonWriter`**: `_`-prefixed fields are not compiler-enforced private yet (`RFC-0012` §4.4 #3).
-5. **Single-threaded handler execution**: A slow synchronous `Handler.handle` blocks other connections on that worker; scale via multiple processes/replicas and app-level caching.
-6. **HTTP/1.1 only, no TLS or chunked request bodies**: Terminated at a reverse proxy.
+5. **Single-threaded process model & operational caveats**: A slow synchronous `Handler.handle` stalls other connections on that worker; a panic inside `Handler.handle` terminates the worker process with exit code 101 (`docs/DESIGN.md` §4.3); a full/stalled stderr pipe blocks `eprint` (`RFC-0010` §4.2 #9); and peer-aborted writes before completion emit no access-log line. Scale via multiple processes/replicas behind a reverse proxy.
+6. **Documented HTTP/1.1 conformance deviations (v1)**: Origin-form targets only (`absolute-form` returns `400`, deviating from RFC 9112 §3.2.2); leading empty CRLF before request line returns `400` (RFC 9112 §2.2 SHOULD ignore); `Transfer-Encoding` returns `501` unconditionally rather than distinguishing non-`chunked` final coding as `400` (RFC 9112 §6.3 #4) and chunked request bodies are unsupported (RFC 9112 §7.1); `Host` checks non-empty/single/no-CTL rather than full URI-host syntax; `HTTP/1.x` (`x >= 2`) returns `505` rather than treating as `HTTP/1.1` (RFC 9110 §2.5); TLS and HTTP/2 terminate at a reverse proxy.
 7. **Wasm binary size without DCE**: Importing `std.json` or `std.http.proto` emits all its non-generic functions into user `.wasm` until `codegen-wasm` adds DCE (`RFC-0012` §4.8 #4).
 
 ## 6. Alternatives
@@ -498,7 +507,7 @@ RFC 8259 §6 forbids `NaN` and `Infinity` tokens. Mainstream comparisons:
 | **JavaScript `JSON.stringify`** | Silently emits `null` | Valid RFC 8259, but hides numeric anomalies. |
 
 Options for `JsonWriter.float()` and `field_float()`:
-- **F1 *(Recommended)*: Return `Result<None, str>` (`Err("json: non-finite float")`, no writer mutation)**. Matches Go `encoding/json` and Python `allow_nan=False`, prevents panicking a single-process server (exit 101), and aligns with fallible `ToJson`. Trade-off: `?`/handling on float writes (`int`/`str`/`bool`/`null` stay infallible).
+- **F1 *(Recommended)*: Return `Result<None, str>` (`Err("json: non-finite float")`, no writer mutation)**. Matches Go `encoding/json` and Python `allow_nan=False`, prevents panicking a single-process server (exit 101), and aligns with fallible `ToJson`. Trade-off: `?`/handling on float writes (`int`/`str`/`bool`/`null` stay infallible), and swallowing `Err` after `w.key("k")` leaves the writer awaiting a value so a subsequent `w.end_object()` panics (use `field_float` or `?` to avoid this, §4.2.2 #3).
 - **F2: `panic` (exit 101)**. Infallible call sites, but one unchecked float crashes the server process.
 - **F3: Emit `null`**. Matches JS `JSON.stringify` / `serde_json::to_string`; never fails or panics, but silently loses numeric anomalies.
 
@@ -532,12 +541,10 @@ Options for `JsonWriter.float()` and `field_float()`:
    - **Option F2**: `float()` and `field_float()` panic (exit 101).
    - **Option F3**: `float()` and `field_float()` emit `null`.
 
-**To verify during implementation.** The implementation PR (and `H3` benchmarks) will measure and report these items; any finding contradicting this RFC reopens the corresponding detail:
-
-1. **Binary & playground sizes**: Raw and compressed delta of `typhoon`, `typhoon_playground_bg.wasm` (`web/build.sh`), and user `.wasm` importing `std.json` vs. `std.http.proto` (§4.6 #3).
-2. **Compile time & zero diff**: `bench/compile_time.py --check`, byte-identical existing IR/WAT snapshots, and `typhoon_rt.wasm` +0 B with unchanged exports/bodies (§4.6 #1–#2).
-3. **Linux & macOS network behavior**: Reliable `431` via `modify(tok, True, False)` + `shutdown_write()` + `STATE_DRAINING`, `EMFILE` backoff, slow-client isolation, and `SIGTERM` drain ≤ 2 s (§4.7 #5).
-4. **Empirical `H3` container load & soak**: `--cpus=1` 50-conc. × 30 s `/healthz` and 50 KB static rps/p99, 500 idle keep-alive p99, 1 h × 50 rps cgroup RSS, distroless image ≤ 40 MB, startup ≤ 1 s, and `docker stop` ≤ 2 s (§4.5).
+**To verify during implementation.** Measure and report in the implementation PR (and `H3` benchmarks); any contradiction reopens the corresponding detail:
+1. Binary, playground (`web/build.sh`), and user `.wasm` size deltas; `bench/compile_time.py --check`; zero diff on IR/WAT snapshots and `typhoon_rt.wasm` (§4.6).
+2. Linux and macOS network edge cases in `crates/driver/tests/std_http.rs`: 20-request pipelining + EOF draining, `431` without `RST`, `408` header timeout, `EMFILE` backoff, and `SIGTERM` kernel-buffered in-flight drain (§4.7 #5).
+3. Empirical `H3` single-core container load, 1 h × 50 rps soak RSS, distroless image size, startup readiness, and `docker stop` exit time (§4.5).
 
 ## 8. Decision record
 
