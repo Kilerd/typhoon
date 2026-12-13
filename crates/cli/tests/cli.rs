@@ -4,6 +4,9 @@
 //! surface, where diagnostics go, and the exit codes (0 ok, 1 compile/link
 //! error, 2 usage error).
 
+#[path = "../../driver/tests/golden/milestones.rs"]
+mod milestones;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -177,13 +180,15 @@ fn a_runtime_panic_propagates_its_exit_code() {
 
 /// The milestone the compiler implements; raise it together with
 /// `CURRENT_MILESTONE` in `crates/driver/tests/golden.rs`.
-const CURRENT_MILESTONE: u32 = 2;
+const CURRENT_MILESTONE: &str = "M2";
 
 #[test]
 fn every_example_is_accepted_or_names_its_milestone() {
     // Examples at or below the current milestone must check; the ones carrying
     // a later one must be rejected with a diagnostic that names it, never with
     // a crash or a silent success.
+    let current = milestones::rank(CURRENT_MILESTONE)
+        .unwrap_or_else(|err| panic!("invalid CURRENT_MILESTONE `{CURRENT_MILESTONE}`: {err}"));
     let examples = std::fs::read_dir(repo_root().join("examples")).unwrap();
     let mut checked = 0;
     for entry in examples.flatten() {
@@ -192,14 +197,12 @@ fn every_example_is_accepted_or_names_its_milestone() {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();
-        let milestone = source
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("# milestone: M"))
-            .and_then(|m| m.trim().parse::<u32>().ok())
+        let milestone = milestones::parse_source_milestone(&source)
+            .unwrap_or_else(|err| panic!("{}: {err}", path.display()))
             .unwrap_or_else(|| panic!("{} has no `# milestone:` line", path.display()));
         let rel = format!("examples/{}", path.file_name().unwrap().to_string_lossy());
         let out = typhoon(&["check", &rel]);
-        if milestone <= CURRENT_MILESTONE {
+        if milestone <= current {
             assert_eq!(code(&out), 0, "{rel} must check:\n{}", stderr(&out));
         } else if code(&out) == 0 {
             // A later milestone's feature that has already landed; the golden

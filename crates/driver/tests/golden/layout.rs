@@ -52,7 +52,7 @@ fn check_case_dir(dir: &Path, case: &str, problems: &mut Vec<String>) {
     walk(dir, &mut files);
     for file in files.iter().filter(|f| **f != main) {
         let source = std::fs::read_to_string(file).unwrap_or_default();
-        if parse_directives(&source) != Directives::default() {
+        if parse_directives(&source) != Ok(Directives::default()) {
             problems.push(format!(
                 "{case}: {} has golden directives, which only main.ty may hold",
                 relative(dir, file)

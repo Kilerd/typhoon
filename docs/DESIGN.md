@@ -44,6 +44,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 - **不支持猴子补丁**：struct、方法、函数在编译期定型，运行时不可替换。
 - **不支持元类（metaclass）与 `__getattr__` / `__setattr__` 拦截。**
 - **不支持运行时给对象增删属性**：对象布局编译期固定，字段访问编译为常量偏移。
+- **不做运行时反射**：不提供 Go `reflect` 式的运行时类型描述符与动态字段访问（这需要类似 `Any` 的装箱，违背 1.2 节的静态分发承诺，也增加单二进制体积）。编译期反射（在编译期遍历 struct 字段与 enum 变体、经单态化展开）另由将来的 RFC 规定。
 - **不做 CPython C 扩展（CPython ABI）互操作**：numpy / pandas 不能直接用。普通 C FFI 是另一回事，M4 提供。
 - **`int` 不是大整数**：`int` 就是 64 位有符号整数，溢出回绕。需要任意精度时用库类型（未来）。
 
@@ -818,6 +819,14 @@ fn main() {
 | W1 wasm 后端 | HIR → wasm、共享 runtime、CLI `--target wasm`、playground 在线执行 | 全部 golden 用例在 wasmtime 下与原生输出一致 |
 | M3 泛型与推断 | 泛型单态化、`dict`/`set`、推导式、`T \| None`、比较链、名义 trait 与运算符重载 | k-nucleotide ≤ 1.5x |
 | M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已提前实现）、模块与 `import`（RFC-0005，已提前实现）、C FFI、字符串运行时优化 | fasta / k-nucleotide ≤ 1.0x |
+| H1 运行时服务 | `bytes` 与可增长缓冲区、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件元数据）、复合赋值 `+=`（均需 RFC） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
+| H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载、原生 TCP 与 `poll` 事件循环（`std.net`）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.http`、`std.json`）（需 RFC） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
+| H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志）、distroless 镜像与 CI 构建、压测与浸泡测试 | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |
+| B1 自举前置 | 带数据的 `enum` + `match`、`std.process`、编译期反射（均需 RFC）；多模块 `sema` 结构试排（排不通时另提模块组织 RFC）；实测 `clang -O2` 编译约 3 万行程序的耗时与内存 | `enum` + `match`、`std.process` 与编译期反射均有 golden 覆盖；`sema` 模块结构试排有结论；`clang -O2` 编译约 3 万行程序的耗时与内存有实测数据 |
+| B2 前端移植 | 用 Typhoon 重写 `lexer`、`parser`、`ast`；规范化 token / AST dump 差分 | 全部 golden 源码的规范化 token 与 AST dump 与 Rust 版编译器一致 |
+| B3 sema 移植 | 用 Typhoon 重写 `loader` 与 `sema`；规范化 HIR dump 与诊断差分 | 全部 golden 的规范化 HIR dump 与 Rust 版一致，全部 fail 用例的诊断子串匹配 |
+| B4 后端与驱动 | 用 Typhoon 重写原生 `codegen`、`diag`、`driver`、`cli`（runtime 保留 Rust，不含 wasm 后端与 playground）；golden harness 支持外部编译器模式 | stage1 通过全部原生 golden 测试 |
+| B5 自举闭环 | stage0 → stage1 → stage2 → stage3 全链路验证（共用 Rust 构建的 runtime）、CI 接入与文档 | stage2 与 stage3 的 `emit-ir` 输出逐字节一致、Linux CI 上二进制逐字节一致；stage2 通过全部原生 golden 测试；CI 运行完整的 stage0 → stage3 |
 | M5 性能与体验 | 逃逸分析、GC 替换评估、JIT `run`、诊断（ariadne / miette 风格）、formatter | binary-trees ≤ 1.0x |
 | M6 并发 | 模型待定（见开放问题） | 待定 |
 
@@ -831,9 +840,9 @@ fn main() {
 
 1. ~~**继承 vs traits/protocols**~~ **已决定（2026-10-12）**：名义 trait，不做继承，只有静态分派，见 3.11。仍然开放的子问题：带虚表的 trait 对象、条件 impl、supertrait。retroactive impl 由 RFC-0005 的孤儿规则解决（3.10）。
 2. ~~**异常 vs Result**~~ **已决定（2026-12-11，RFC-0004）**：`Result<T, E>` + 后缀 `?`，用 `is Ok` / `is Err` 收窄，panic 保持不可捕获；两个后端都没有展开机制。不做 `raise` / `except` 语法皮肤，`try` / `except` / `finally` / `raise` 继续保留为关键字，留给将来可能的皮肤 RFC。
-3. **并发模型**：goroutine + channel（需要可增长栈、调度器，与保守 GC 冲突）？async/await（需要状态机变换与运行时）？还是只提供 OS 线程 + 通道？该选择直接约束 GC 与栈设计，**必须与 M5 的 GC 决策一起做**。
+3. **并发模型**：goroutine + channel（需要可增长栈、调度器，与保守 GC 冲突）？async/await（需要状态机变换与运行时）？还是只提供 OS 线程 + 通道？该选择直接约束 GC 与栈设计，**必须与 M5 的 GC 决策一起做**。在此之前，web 后端先用单线程事件循环库配合多进程扩容，语言级并发仍留待 M5/M6 决定。
 4. ~~**运算符重载**~~ **已决定（2026-10-12）**：允许，dunder 方法、静态分派，见 3.11。反射运算符（`__radd__`）尚未决定。
 5. **`str` 的索引语义**（**部分决定，M3**）：`s[i]` 是字节、码点还是字素簇？Rust 选择禁止整数索引，Go 返回字节，Python 返回码点。UTF-8 存储下按码点索引是 O(n)，与性能目标冲突。倾向禁止整数索引、只提供切片与迭代器。**已决定的部分——切片 `s[a:b]`**：偏移以**码点**为单位，与 `len(s)`、`s.find(sub)` 的单位一致（`s[s.find(x):]` 即字面意思）；沿用 Python 语义：负偏移从末尾数，越界偏移截断到 `[0, len]` 而不是报错，省略的界即开头 / 结尾，空区间得到空串；不支持步长（`s[a:b:c]` 报错），list 切片暂不支持。码点偏移天然落在 UTF-8 边界上，不会切开字符。代价：纯 ASCII 串（`byte_len == char_len`）是 O(b − a) 的拷贝，非 ASCII 串需要一次 O(n) 扫描；单个 ASCII 字符的切片取自 runtime 的静态表，整串切片返回原串，两者都不分配。**仍未决定**：`s[i]` 本身——M3 依旧报错并提示改用迭代、切片或 `find` / `split`。
 6. **debug 模式整数溢出 trap**：release 回绕已定；debug 下是否插入溢出检查并 panic（Rust 模型）？
-7. **`match` / `case`**：是否引入模式匹配，以及是否与 `T | None`、未来的 enum/sum type 统一设计。
+7. **`match` / `case`**：将随带数据的 `enum` 一并纳入，具体语法与语义（含与 `T | None` 的关系）由将来的 `enum` + `match` RFC 决定。
 8. **Python 互操作**：是否永远不做？还是将来提供一个「用 CPython 作为外部进程/嵌入解释器」的桥接层，以便复用 numpy 之类的生态？目前立场是不做，但这是最容易被市场压力推翻的一条。

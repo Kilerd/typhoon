@@ -2,6 +2,9 @@
 //! module the compiler can produce for the repository's programs is accepted
 //! by LLVM itself.
 
+#[path = "../../driver/tests/golden/milestones.rs"]
+mod milestones;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -185,23 +188,16 @@ fn devnull() -> PathBuf {
     PathBuf::from(if cfg!(windows) { "NUL" } else { "/dev/null" })
 }
 
-/// The milestone a golden file declares, or 0.
-fn milestone_of(source: &str) -> u32 {
-    for line in source.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("# milestone:") {
-            return rest
-                .trim()
-                .trim_start_matches(['M', 'm'])
-                .parse()
-                .unwrap_or(0);
-        }
-    }
-    0
+/// The milestone rank a golden file declares, or `M0` when absent.
+fn milestone_of(path: &Path, source: &str) -> usize {
+    milestones::parse_source_milestone(source)
+        .unwrap_or_else(|err| panic!("{}: {err}", path.display()))
+        .unwrap_or(0)
 }
 
 /// Every `.ty` file of the repository that M1 is expected to compile.
 fn m1_sources() -> Vec<(String, String)> {
+    let max_rank = milestones::rank("M1").expect("M1 is a valid milestone");
     let mut out = Vec::new();
     for dir in ["examples", "tests/run"] {
         let path = repo_root().join(dir);
@@ -214,7 +210,7 @@ fn m1_sources() -> Vec<(String, String)> {
         entries.sort();
         for entry in entries {
             let source = std::fs::read_to_string(&entry).unwrap();
-            if milestone_of(&source) > 1 {
+            if milestone_of(&entry, &source) > max_rank {
                 continue;
             }
             out.push((
