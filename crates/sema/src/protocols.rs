@@ -20,9 +20,9 @@
 //!   gives every class used as a key its `__hash__` and probe function in
 //!   [`hir::Protocols`].
 
-use typhoon_diag::Span;
+use typhoon_diag::{Diagnostic, Span};
 
-use crate::check::{Checker, FnSig, ParamSig};
+use crate::check::{Checker, FnSig, ParamSig, a_type};
 use crate::hir;
 use crate::symbols::symbol_safe;
 use crate::traits::{Builtin, SynthJob, SynthKind};
@@ -902,5 +902,24 @@ impl Checker<'_> {
                 vec![ret(expr(hir::ExprKind::FString(parts), TypeId::STR, span))]
             }
         }
+    }
+
+    /// Reports `print(x)` where `x` is, or contains, a non-printable type.
+    pub(crate) fn not_printable(&mut self, value: &hir::Expr) {
+        // A failed derivation of `Repr` was already reported (DESIGN §3.11).
+        if self.derive_failed_in(value.ty, &[Builtin::Repr]) {
+            return;
+        }
+        let found = self.types.name(value.ty);
+        let mut diag = Diagnostic::error(format!("cannot print {}", a_type(&found)))
+            .with_label(value.span, format!("this is {}", a_type(&found)));
+        if matches!(self.types.get(value.ty), Type::CPtr) {
+            diag = diag.with_note("`c_ptr` is an opaque C pointer and cannot be printed");
+        } else {
+            diag = diag
+                .with_help("derive or implement `Repr` for the struct")
+                .with_note("see DESIGN.md section 3.8");
+        }
+        self.error(diag);
     }
 }

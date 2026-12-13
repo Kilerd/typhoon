@@ -8,12 +8,14 @@
 # expect: inner before
 # expect: inner C
 # expect: outer 12
+# expect: nested 12
 # expect: done
 
 extern libc {
     fn puts(s: c_str) -> c_int
     fn fflush(stream: c_ptr | None) -> c_int
     fn abs(n: c_int) -> c_int
+    fn atoi(s: c_str) -> c_int
 }
 
 fn describe() -> str {
@@ -38,5 +40,6 @@ fn main() {
 
     let v = libc.abs(inner_val())
     print("outer", v)
+    print("nested", libc.abs(libc.atoi("-12")))
     print("done")
 }

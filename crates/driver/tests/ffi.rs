@@ -7,8 +7,7 @@ use std::process::Command;
 
 use common::Scratch;
 use typhoon_driver::{
-    BuildOptions, DriverError, Target, compile_path, compile_path_to_wasm, deps, run_binary,
-    toolchain,
+    BuildOptions, DriverError, Target, compile_path, compile_path_to_wasm, run_binary, toolchain,
 };
 
 const FIXTURE_C: &str = r#"
@@ -172,74 +171,86 @@ fn link_time_errors_report_clear_diagnostics() {
     );
 }
 
-/// Links a throwaway executable against a throwaway shared library and verifies
-/// that the dynamic-dependency check (§4.5 #2) rejects it and deletes the output.
+/// An entry file named `std.ty` must not bypass the `ty_*` reserved-symbol
+/// restriction (RFC-0007 §4.6 #3–#4).
 #[test]
-fn dynamic_dependency_check_rejects_extra_shared_library_and_deletes_output() {
-    let scratch = Scratch::new("ffi-dyn-check");
-    let clang = toolchain::clang();
-
-    let lib_c = scratch.join("throwaway.c");
-    fs::write(&lib_c, "int throwaway_val(void) { return 7; }\n").unwrap();
-    let main_c = scratch.join("main.c");
+fn entry_file_named_std_cannot_bind_runtime_symbols() {
+    let scratch = Scratch::new("ffi-std-entry");
+    let std_ty = scratch.join("std.ty");
     fs::write(
-        &main_c,
-        "int throwaway_val(void);\nint main(void) { return throwaway_val() - 7; }\n",
+        &std_ty,
+        "extern rt {\n\
+             fn ty_alloc(n: int) -> c_ptr\n\
+         }\n\
+         fn main() {\n\
+             let p = rt.ty_alloc(8)\n\
+             let opt: c_ptr | None = p\n\
+             print(opt is None)\n\
+         }\n",
     )
     .unwrap();
-
-    let (lib_name, shared_flag) = if cfg!(target_os = "macos") {
-        ("libthrowaway.dylib", "-dynamiclib")
-    } else {
-        ("libthrowaway.so", "-shared")
-    };
-    let lib_path = scratch.join(lib_name);
-    let exe_path = scratch.join("throwaway_exe");
-
-    let mut build_lib = Command::new(&clang);
-    build_lib.args([shared_flag, "-fPIC"]).arg(&lib_c);
-    if cfg!(target_os = "macos") {
-        build_lib.args(["-install_name", "@rpath/libthrowaway.dylib"]);
-    }
-    let res = build_lib
-        .arg("-o")
-        .arg(&lib_path)
-        .output()
-        .expect("clang shared");
-    assert!(
-        res.status.success(),
-        "building shared lib failed: {}",
-        String::from_utf8_lossy(&res.stderr)
-    );
-
-    let res = Command::new(&clang)
-        .arg(&main_c)
-        .arg(&lib_path)
-        .arg("-o")
-        .arg(&exe_path)
-        .output()
-        .expect("clang exe");
-    assert!(
-        res.status.success(),
-        "building throwaway exe failed: {}",
-        String::from_utf8_lossy(&res.stderr)
-    );
-    assert!(exe_path.is_file());
-
-    let err = deps::check_binary_deps(&exe_path, &["vendor/libthrowaway.a".to_string()])
-        .expect_err("extra shared library must be rejected");
+    let err = compile_path(&std_ty, &BuildOptions::default()).unwrap_err();
     let rendered = err.to_string();
     assert!(
-        rendered.contains("libthrowaway"),
-        "expected shared lib name in error:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("which a Typhoon binary may not depend on"),
+        rendered.contains("the C name `ty_alloc` is reserved for the Typhoon runtime"),
         "got:\n{rendered}"
     );
+}
+
+/// `@link` inputs starting with `-` (even with `.c`/`.o`/`.a` suffixes) are
+/// rejected so they can never be interpreted as `clang` flags (RFC-0007 §4.4).
+#[test]
+fn link_input_starting_with_dash_is_rejected() {
+    let scratch = Scratch::new("ffi-dash-link");
+    let dash_dir = scratch.join("-fplugin=.");
+    fs::create_dir_all(&dash_dir).unwrap();
+    fs::write(dash_dir.join("x.c"), "int f(void) { return 1; }\n").unwrap();
+    let main_ty = scratch.join("main.ty");
+    fs::write(
+        &main_ty,
+        "@link(\"-fplugin=./x.c\")\n\
+         extern bad {\n\
+             fn f() -> c_int\n\
+         }\n\
+         fn main() {\n\
+             print(bad.f())\n\
+         }\n",
+    )
+    .unwrap();
+    let err = compile_path(&main_ty, &BuildOptions::default()).unwrap_err();
+    let rendered = err.to_string();
     assert!(
-        !exe_path.exists(),
-        "non-conforming output binary must be deleted"
+        rendered.contains("`@link` input `-fplugin=./x.c` cannot start with `-`"),
+        "got:\n{rendered}"
+    );
+}
+
+/// Calling an `extern` block as a function (`libc(arg)`) checks arguments once
+/// rather than duplicating diagnostics inside the arguments.
+#[test]
+fn calling_extern_block_as_function_checks_arguments_once() {
+    let scratch = Scratch::new("ffi-block-call-once");
+    let main_ty = scratch.join("main.ty");
+    fs::write(
+        &main_ty,
+        "extern libc {\n\
+             fn abs(n: c_int) -> c_int\n\
+         }\n\
+         fn main() {\n\
+             let _ = libc(missing_var)\n\
+         }\n",
+    )
+    .unwrap();
+    let err = compile_path(&main_ty, &BuildOptions::default()).unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("extern block `libc` is not a value"),
+        "got:\n{rendered}"
+    );
+    assert_eq!(
+        rendered.matches("cannot find value `missing_var`").count(),
+        1,
+        "argument diagnostic must not be duplicated:\n{rendered}"
     );
 }
 
@@ -286,10 +297,8 @@ fn wasm_rejection_reports_import_label_count_and_writes_no_files() {
         rendered.contains("reached through this import"),
         "got:\n{rendered}"
     );
-    assert!(
-        rendered.contains("build a native binary with `typhoon build main.ty`"),
-        "got:\n{rendered}"
-    );
+    let expected_help = format!("build a native binary with `typhoon build {}`", main_ty.display());
+    assert!(rendered.contains(&expected_help), "got:\n{rendered}");
     assert!(
         !out_dir.exists(),
         "failed wasm build must write no output directory"

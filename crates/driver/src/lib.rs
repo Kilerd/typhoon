@@ -40,7 +40,7 @@
 //! # Ok::<(), typhoon_driver::DriverError>(())
 //! ```
 
-pub mod deps;
+pub(crate) mod deps;
 mod link;
 mod program;
 pub mod toolchain;

@@ -104,15 +104,16 @@ Besides native binaries, `typhoon build --target wasm main.ty` emits
 `main.wasm`, the runtime module `typhoon_rt.wasm` and a small ES-module
 loader `main.js` that works in Node and browsers (`node main.js arg1 arg2 < in.txt`).
 Under Node, `main.js` forwards `process.argv.slice(2)`, reads standard input
-synchronously, and reads files relative to the current working directory. The wasm backend shares the runtime and the type checker with the native backend.
-Every golden case that both backends compile runs under wasmtime with the same
-inputs and is compared with the native output byte for byte. A native-only case
-(one that calls C through `extern`) instead asserts the wasm backend's
-compile-time diagnostic with `# wasm: error`. A case may skip the wasm
-comparison only for a resource limit, with a `# wasm: skip` reason that begins
-with `memory` or `stack` (such as the lack of a collector on wasm). Requires
-`rustup target add wasm32-unknown-unknown` when building the compiler. v1 has
-no garbage collector on wasm.
+synchronously, and reads files relative to the current working directory.
+The wasm backend shares the runtime and the type checker with the native
+backend. Every golden case that both backends compile runs under wasmtime with
+the same inputs and is compared with the native output byte for byte. A
+native-only case (one that calls C through `extern`) instead asserts the wasm
+backend's compile-time diagnostic with `# wasm: error`. A case may skip the
+wasm comparison only for a resource limit, with a `# wasm: skip` reason that
+begins with `memory` or `stack` (such as the lack of a collector on wasm).
+Requires `rustup target add wasm32-unknown-unknown` when building the compiler.
+v1 has no garbage collector on wasm.
 
 ## Status
 

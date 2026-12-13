@@ -90,7 +90,7 @@ pub(crate) fn is_macho_relocatable(bytes: &[u8]) -> bool {
 
 /// The dynamic dependencies a Typhoon binary is allowed to record on the
 /// current target (RFC-0007 §4.5 #2).
-pub fn allowed_dynamic_deps() -> &'static [&'static str] {
+pub(crate) fn allowed_dynamic_deps() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
         &["/usr/lib/libSystem.B.dylib"]
     } else if cfg!(target_os = "linux") {
@@ -117,7 +117,7 @@ pub fn allowed_dynamic_deps() -> &'static [&'static str] {
 ///
 /// Returns an I/O error if `path` cannot be read or is not a recognised ELF or
 /// Mach-O binary.
-pub fn read_dynamic_deps(path: &Path) -> Result<Vec<String>, std::io::Error> {
+pub(crate) fn read_dynamic_deps(path: &Path) -> Result<Vec<String>, std::io::Error> {
     let bytes = std::fs::read(path)?;
     parse_dynamic_deps(&bytes)
         .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))
@@ -139,13 +139,20 @@ pub(crate) fn parse_dynamic_deps(bytes: &[u8]) -> Result<Vec<String>, String> {
 /// Verifies that the native executable at `binary` depends dynamically only on
 /// [`allowed_dynamic_deps`] (RFC-0007 §4.5 #2).
 ///
-/// Deletes `binary` on violation so no non-conforming binary is left behind.
-pub fn check_binary_deps(binary: &Path, user_inputs: &[String]) -> Result<(), DriverError> {
+/// Deletes `binary` on any violation or unreadable binary so no non-conforming
+/// output is left behind (fail-closed).
+pub(crate) fn check_binary_deps(binary: &Path, user_inputs: &[String]) -> Result<(), DriverError> {
     let allowed = allowed_dynamic_deps();
     if allowed.is_empty() {
         return Ok(());
     }
-    let deps = read_dynamic_deps(binary)?;
+    let deps = match read_dynamic_deps(binary) {
+        Ok(deps) => deps,
+        Err(err) => {
+            let _ = std::fs::remove_file(binary);
+            return Err(err.into());
+        }
+    };
     let Some(bad) = deps.iter().find(|dep| !allowed.contains(&dep.as_str())) else {
         return Ok(());
     };
@@ -201,9 +208,18 @@ pub(crate) fn parse_elf_needed(bytes: &[u8]) -> Result<Vec<String>, String> {
             .checked_add(i.checked_mul(phentsize).ok_or("ELF phdr overflow")?)
             .ok_or("ELF phdr overflow")?;
         let p_type = read_u32(bytes, base, le).ok_or("truncated ELF program header")?;
-        let p_offset = read_u64(bytes, base + 8, le).ok_or("truncated ELF program header")?;
-        let p_vaddr = read_u64(bytes, base + 16, le).ok_or("truncated ELF program header")?;
-        let p_filesz = read_u64(bytes, base + 32, le).ok_or("truncated ELF program header")?;
+        let p_offset = base
+            .checked_add(8)
+            .and_then(|o| read_u64(bytes, o, le))
+            .ok_or("truncated ELF program header")?;
+        let p_vaddr = base
+            .checked_add(16)
+            .and_then(|o| read_u64(bytes, o, le))
+            .ok_or("truncated ELF program header")?;
+        let p_filesz = base
+            .checked_add(32)
+            .and_then(|o| read_u64(bytes, o, le))
+            .ok_or("truncated ELF program header")?;
         if p_type == PT_LOAD {
             loads.push((p_vaddr, p_offset, p_filesz));
         } else if p_type == PT_DYNAMIC {
@@ -224,10 +240,15 @@ pub(crate) fn parse_elf_needed(bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut strtab_vaddr: Option<u64> = None;
 
     let mut pos = dyn_off;
-    while pos + 16 <= dyn_end {
+    while let Some(next_pos) = pos.checked_add(16)
+        && next_pos <= dyn_end
+    {
         let d_tag = read_i64(bytes, pos, le).ok_or("truncated ELF dynamic entry")?;
-        let d_val = read_u64(bytes, pos + 8, le).ok_or("truncated ELF dynamic entry")?;
-        pos += 16;
+        let d_val = pos
+            .checked_add(8)
+            .and_then(|o| read_u64(bytes, o, le))
+            .ok_or("truncated ELF dynamic entry")?;
+        pos = next_pos;
         if d_tag == DT_NULL {
             break;
         }
@@ -262,7 +283,8 @@ pub(crate) fn parse_elf_needed(bytes: &[u8]) -> Result<Vec<String>, String> {
 fn vaddr_to_file_offset(loads: &[(u64, u64, u64)], vaddr: u64) -> Option<usize> {
     for &(seg_vaddr, seg_offset, seg_filesz) in loads {
         if vaddr >= seg_vaddr && vaddr - seg_vaddr < seg_filesz {
-            return usize::try_from(seg_offset + (vaddr - seg_vaddr)).ok();
+            let file_off = seg_offset.checked_add(vaddr - seg_vaddr)?;
+            return usize::try_from(file_off).ok();
         }
     }
     None
@@ -292,15 +314,21 @@ pub(crate) fn parse_macho_dylibs(bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut deps = Vec::new();
     let mut off = header_size;
     for _ in 0..ncmds {
-        if off + 8 > cmds_end {
+        let Some(cmd_hdr_end) = off.checked_add(8) else {
+            return Err("truncated Mach-O load command".to_string());
+        };
+        if cmd_hdr_end > cmds_end {
             return Err("truncated Mach-O load command".to_string());
         }
         let cmd = read_u32(bytes, off, true).ok_or("truncated Mach-O load command")?;
-        let cmdsize =
-            read_u32(bytes, off + 4, true).ok_or("truncated Mach-O load command")? as usize;
-        if cmdsize < 8 || off + cmdsize > cmds_end {
-            return Err("invalid Mach-O load command size".to_string());
-        }
+        let cmdsize = off
+            .checked_add(4)
+            .and_then(|o| read_u32(bytes, o, true))
+            .ok_or("truncated Mach-O load command")? as usize;
+        let cmd_end = off
+            .checked_add(cmdsize)
+            .filter(|&end| cmdsize >= 8 && end <= cmds_end)
+            .ok_or("invalid Mach-O load command size")?;
         if matches!(
             cmd,
             LC_LOAD_DYLIB
@@ -312,16 +340,19 @@ pub(crate) fn parse_macho_dylibs(bytes: &[u8]) -> Result<Vec<String>, String> {
             if cmdsize < 24 {
                 return Err("truncated Mach-O dylib_command".to_string());
             }
-            let name_off = read_u32(bytes, off + 8, true).ok_or("truncated dylib name")? as usize;
+            let name_off = off
+                .checked_add(8)
+                .and_then(|o| read_u32(bytes, o, true))
+                .ok_or("truncated dylib name")? as usize;
             let start = off
                 .checked_add(name_off)
-                .filter(|&s| s < off + cmdsize)
+                .filter(|&s| s < cmd_end)
                 .ok_or("Mach-O dylib name offset out of bounds")?;
             let name =
-                read_c_str(bytes, start, off + cmdsize).ok_or("unterminated Mach-O dylib name")?;
+                read_c_str(bytes, start, cmd_end).ok_or("unterminated Mach-O dylib name")?;
             deps.push(name);
         }
-        off += cmdsize;
+        off = cmd_end;
     }
     Ok(deps)
 }
@@ -335,7 +366,8 @@ fn elf_is_le(data_encoding: u8) -> Option<bool> {
 }
 
 fn read_u16(bytes: &[u8], off: usize, le: bool) -> Option<u16> {
-    let slice: [u8; 2] = bytes.get(off..off + 2)?.try_into().ok()?;
+    let end = off.checked_add(2)?;
+    let slice: [u8; 2] = bytes.get(off..end)?.try_into().ok()?;
     Some(if le {
         u16::from_le_bytes(slice)
     } else {
@@ -344,7 +376,8 @@ fn read_u16(bytes: &[u8], off: usize, le: bool) -> Option<u16> {
 }
 
 fn read_u32(bytes: &[u8], off: usize, le: bool) -> Option<u32> {
-    let slice: [u8; 4] = bytes.get(off..off + 4)?.try_into().ok()?;
+    let end = off.checked_add(4)?;
+    let slice: [u8; 4] = bytes.get(off..end)?.try_into().ok()?;
     Some(if le {
         u32::from_le_bytes(slice)
     } else {
@@ -353,7 +386,8 @@ fn read_u32(bytes: &[u8], off: usize, le: bool) -> Option<u32> {
 }
 
 fn read_u64(bytes: &[u8], off: usize, le: bool) -> Option<u64> {
-    let slice: [u8; 8] = bytes.get(off..off + 8)?.try_into().ok()?;
+    let end = off.checked_add(8)?;
+    let slice: [u8; 8] = bytes.get(off..end)?.try_into().ok()?;
     Some(if le {
         u64::from_le_bytes(slice)
     } else {
@@ -362,7 +396,8 @@ fn read_u64(bytes: &[u8], off: usize, le: bool) -> Option<u64> {
 }
 
 fn read_i64(bytes: &[u8], off: usize, le: bool) -> Option<i64> {
-    let slice: [u8; 8] = bytes.get(off..off + 8)?.try_into().ok()?;
+    let end = off.checked_add(8)?;
+    let slice: [u8; 8] = bytes.get(off..end)?.try_into().ok()?;
     Some(if le {
         i64::from_le_bytes(slice)
     } else {

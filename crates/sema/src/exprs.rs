@@ -1706,9 +1706,6 @@ impl Checker<'_> {
             self.check_expr(&arg.value);
         }
         if let Some(err) = self.extern_block_as_value(name) {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
             return err;
         }
         if name.as_str() == "Result" {
@@ -2179,25 +2176,6 @@ impl Checker<'_> {
                 self.error_expr(span)
             }
         }
-    }
-
-    /// Reports `print(x)` where `x` is, or contains, a non-printable type.
-    fn not_printable(&mut self, value: &hir::Expr) {
-        // A failed derivation of `Repr` was already reported (DESIGN §3.11).
-        if self.derive_failed_in(value.ty, &[Builtin::Repr]) {
-            return;
-        }
-        let found = self.types.name(value.ty);
-        let mut diag = Diagnostic::error(format!("cannot print {}", a_type(&found)))
-            .with_label(value.span, format!("this is {}", a_type(&found)));
-        if matches!(self.types.get(value.ty), Type::CPtr) {
-            diag = diag.with_note("`c_ptr` is an opaque C pointer and cannot be printed");
-        } else {
-            diag = diag
-                .with_help("derive or implement `Repr` for the struct")
-                .with_note("see DESIGN.md section 3.8");
-        }
-        self.error(diag);
     }
 
     fn one_arg(&mut self, builtin: &str, args: &[ast::Arg], span: Span) -> Option<hir::Expr> {

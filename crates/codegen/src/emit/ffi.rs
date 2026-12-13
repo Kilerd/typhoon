@@ -160,9 +160,8 @@ impl<'a> Emitter<'a> {
                     .insert("declare ptr @ty_ffi_str_opt_to_c(ptr, ptr, i64) nounwind");
                 let (name_g, name_len) = self.raw_bytes(display);
                 let copy = self.fresh();
-                self.emit(&format!(
-                    "{copy} = call ptr @ty_ffi_str_opt_to_c(ptr {val}, ptr {name_g}, i64 {name_len})"
-                ));
+                let args_ir = format!("ptr {val}, ptr {name_g}, i64 {name_len}");
+                self.emit(&format!("{copy} = call ptr @ty_ffi_str_opt_to_c({args_ir})"));
                 keep_alives.push(copy.clone());
                 ("ptr", copy)
             }

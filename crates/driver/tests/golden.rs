@@ -80,7 +80,7 @@ use output::check_output;
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use typhoon_driver::{
-    BuildOptions, DriverError, compile_path, compile_path_to_ir, compile_path_to_wasm,
+    BuildOptions, DriverError, check_path, compile_path, compile_path_to_ir, compile_path_to_wasm,
     compile_source, compile_to_ir, run_binary,
 };
 
@@ -425,6 +425,9 @@ fn manifest_check() -> Result<(), Failed> {
                     case.name
                 ));
             }
+            if case.kind == Kind::Run && case.directives.wasm_skipped() {
+                check_wasm_skip_not_native_only(&case, &mut problems);
+            }
             layout::check_directives(&case, &mut problems);
         }
     }
@@ -433,6 +436,58 @@ fn manifest_check() -> Result<(), Failed> {
         Ok(())
     } else {
         Err(Failed::from(problems.join("\n")))
+    }
+}
+
+/// Rejects `# wasm: skip` on a native-only case (RFC-0007 §4.11 #1): `skip`
+/// is reserved for wasm resource limits, never for programs that call C.
+fn check_wasm_skip_not_native_only(case: &Case, problems: &mut Vec<String>) {
+    if let Ok(program) = check_path(&case.path)
+        && !program.native_only_uses.is_empty()
+    {
+        problems.push(format!(
+            "{}: `# wasm: skip` never applies to a native-only case; \
+             use `# wasm: error <substring>` instead",
+            case.name
+        ));
+    }
+}
+
+/// Harness self-test: a native-only case using `# wasm: skip` is caught.
+fn wasm_skip_native_only_check() -> Result<(), Failed> {
+    let scratch = Scratch::new("golden-wasm-skip-native");
+    let path = scratch.join("bad_skip.ty");
+    let source = "\
+# milestone: M3
+# wasm: skip memory limit
+# expect: 1
+extern libc {
+    fn abs(n: c_int) -> c_int
+}
+fn main() {
+    print(libc.abs(-1))
+}
+";
+    std::fs::write(&path, source)?;
+    let directives = parse_directives(source).map_err(Failed::from)?;
+    let case = Case {
+        name: "run/bad_skip".to_string(),
+        path,
+        kind: Kind::Run,
+        directives,
+        dir: false,
+    };
+    let mut problems = Vec::new();
+    check_wasm_skip_not_native_only(&case, &mut problems);
+    if problems
+        .iter()
+        .any(|p| p.contains("never applies to a native-only case"))
+    {
+        Ok(())
+    } else {
+        Err(Failed::from(format!(
+            "expected native-only `# wasm: skip` rejection, got: {problems:?}"
+        )))
     }
 }
 
@@ -447,6 +502,11 @@ fn main() {
         Trial::test("harness/manifest", manifest_check).with_kind("golden"),
         Trial::test("harness/directives", directive_parser_check).with_kind("golden"),
         Trial::test("harness/directives/wasm_skip", wasm_skip_check).with_kind("golden"),
+        Trial::test(
+            "harness/directives/wasm_skip_native_only",
+            wasm_skip_native_only_check,
+        )
+        .with_kind("golden"),
     ];
     trials.extend(milestone_tests::trials());
     trials.extend(output::trials());

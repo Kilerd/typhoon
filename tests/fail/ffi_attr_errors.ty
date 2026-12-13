@@ -4,6 +4,9 @@
 # error: `@derive(...)` can only be applied to a `struct`
 # error: unknown attribute `@foo`
 # error: attributes are `@derive(...)` above a `struct` and `@link("...")` above an `extern` block
+# error: `@link(...)` requires a plain string literal
+# error: `@link(...)` takes exactly one string literal
+# error: `@link(...)` requires one string argument
 
 @link("a.c")
 struct P {
@@ -18,6 +21,13 @@ extern libc {
 @foo
 struct Q {
     y: int
+}
+
+@link(f"bad.c")
+@link("a.c", "b.c")
+@link()
+extern bad_args {
+    fn f()
 }
 
 fn main() {}

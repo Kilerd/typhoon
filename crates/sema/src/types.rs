@@ -809,5 +809,33 @@ pub fn type_name(ty: Type) -> &'static str {
     }
 }
 
+/// Whether `name` is a builtin type a type parameter must not hide.
+pub(crate) fn is_builtin_type(name: &str) -> bool {
+    matches!(
+        name,
+        "int"
+            | "float"
+            | "bool"
+            | "str"
+            | "list"
+            | "tuple"
+            | "dict"
+            | "set"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "f32"
+            | "f64"
+            | "c_int"
+            | "c_str"
+            | "c_ptr"
+    )
+}
+
 #[cfg(test)]
 mod tests;

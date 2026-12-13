@@ -53,6 +53,15 @@ pub fn compile_path_to_ir(entry: &Path) -> Result<String, DriverError> {
     Ok(typhoon_codegen::emit_program(&check_path(entry)?))
 }
 
+/// Formats the CLI help line for a native-only program rejected on wasm
+/// (RFC-0007 §4.10 #2), keeping the entry path as the user wrote it.
+fn native_only_cli_help(entry: &Path) -> String {
+    format!(
+        "C functions cannot run on WebAssembly; build a native binary with `typhoon build {}`",
+        entry.display()
+    )
+}
+
 /// Compiles the program whose entry file is `entry` to a wasm module.
 ///
 /// # Errors
@@ -61,11 +70,7 @@ pub fn compile_path_to_ir(entry: &Path) -> Result<String, DriverError> {
 /// when the module fails validation.
 pub fn compile_path_to_wasm(entry: &Path) -> Result<Vec<u8>, DriverError> {
     let (program, sources) = check_path_with_sources(entry)?;
-    let display_entry = entry
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| entry.to_string_lossy().into_owned());
-    let help = typhoon_codegen_wasm::native_only_cli_help(&display_entry);
+    let help = native_only_cli_help(entry);
     if let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(&program, &help) {
         return Err(DriverError::Compile(vec![render(&diag, &sources, false)]));
     }

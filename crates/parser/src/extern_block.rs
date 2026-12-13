@@ -39,7 +39,10 @@ impl Parser<'_> {
                     p.report(
                         Diagnostic::error("`@link(...)` requires one string argument")
                             .with_label(span, "expected a string literal")
-                            .with_help("name a C file, archive, object or system library, e.g. `@link(\"helper.c\")`"),
+                            .with_help(concat!(
+                                "name a C file, archive, object or system library, ",
+                                "e.g. `@link(\"helper.c\")`",
+                            )),
                     );
                     None
                 }
@@ -288,11 +291,14 @@ impl Parser<'_> {
         let mut_span = self.span();
         let mutable = self.eat(&TokenKind::Mut);
         let name = self.expect_ident("a parameter name")?;
-        if name.as_str() == "self" && !self.at(&TokenKind::Colon) {
+        if name.as_str() == "self" {
             self.report(
                 Diagnostic::error("a C function has no `self`")
                     .with_label(name.span, "unexpected `self` parameter"),
             );
+            if self.eat(&TokenKind::Colon) {
+                self.parse_type();
+            }
             return None;
         }
         if mutable {

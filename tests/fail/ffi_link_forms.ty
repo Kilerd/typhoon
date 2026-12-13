@@ -4,6 +4,7 @@
 # error: only C sources (`.c`) can be compiled
 # error: write the library name alone: `@link("m")`
 # error: `@link` path cannot be empty
+# error: `@link` input `-fplugin=./x.c` cannot start with `-`
 
 @link("libfoo.so")
 @link("libbar.dylib")
@@ -11,6 +12,7 @@
 @link("-lm")
 @link("libm")
 @link("")
+@link("-fplugin=./x.c")
 extern bad_links {
     fn f()
 }

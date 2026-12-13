@@ -17,6 +17,7 @@ extern bad {
     pub fn a()
     fn b<T>(x: int)
     fn c(self)
+    fn c2(self: int)
     fn d(x: int = 1)
     fn e() {
         print(1)

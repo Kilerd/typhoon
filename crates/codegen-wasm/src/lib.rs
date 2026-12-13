@@ -47,9 +47,9 @@ pub use emit::START_EXPORT;
 use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, render};
 use typhoon_sema::hir;
 
-/// The CLI help line for a native-only program rejected on the wasm target
+/// Default CLI help line for a native-only program rejected on the wasm target
 /// (RFC-0007 §4.10 #2).
-pub fn native_only_cli_help(entry: &str) -> String {
+fn default_native_only_help(entry: &str) -> String {
     format!(
         "C functions cannot run on WebAssembly; build a native binary with `typhoon build {entry}`"
     )
@@ -92,7 +92,7 @@ pub fn emit_program(program: &hir::Program) -> Result<Vec<u8>, String> {
         return Err(format!(
             "error: `{}` is only available on the native target\nhelp: {}",
             first.display,
-            native_only_cli_help("main.ty")
+            default_native_only_help("main.ty")
         ));
     }
     let wasm = emit::emit_module(program);
@@ -130,7 +130,7 @@ pub fn compile_to_wasm(file_name: &str, source: &str) -> Result<Vec<u8>, Vec<Str
 
     match program {
         Some(program) if !diags.has_errors() => {
-            let help = native_only_cli_help(file_name);
+            let help = default_native_only_help(file_name);
             if let Some(diag) = native_only_diagnostic(&program, &help) {
                 diags.push(diag);
                 return Err(render_all(&diags, &sources));

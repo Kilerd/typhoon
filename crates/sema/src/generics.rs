@@ -1856,33 +1856,7 @@ fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-/// Whether `name` is a builtin type a type parameter must not hide.
-pub(crate) fn is_builtin_type(name: &str) -> bool {
-    matches!(
-        name,
-        "int"
-            | "float"
-            | "bool"
-            | "str"
-            | "list"
-            | "tuple"
-            | "dict"
-            | "set"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "f32"
-            | "f64"
-            | "c_int"
-            | "c_str"
-            | "c_ptr"
-    )
-}
+pub(crate) use crate::types::is_builtin_type;
 
 /// Shortens an instance name for a diagnostic, since the names polymorphic
 /// recursion produces grow without bound: `f<list<list<…>>>`, with the

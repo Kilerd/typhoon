@@ -88,22 +88,29 @@ fn resolve_links(links: &[LinkInput], sources: &SourceMap) -> Result<ResolvedLin
                 }
                 let canonical =
                     std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
-                if !seen.insert(canonical) {
+                if !seen.insert(canonical.clone()) {
                     continue;
                 }
                 if input.kind == LinkKind::Archive
-                    && let Err(diag) = check_archive_format(&resolved, input)
+                    && let Err(diag) = check_archive_format(&canonical, input)
                 {
                     diags.push(*diag);
                     continue;
                 }
                 if input.kind == LinkKind::Object
-                    && let Err(diag) = check_object_format(&resolved, input)
+                    && let Err(diag) = check_object_format(&canonical, input)
                 {
                     diags.push(*diag);
                     continue;
                 }
-                out.files.push(resolved);
+                // Pass the canonical absolute path to clang so a relative
+                // path can never be interpreted as a flag (RFC-0007 §4.4 #2).
+                let safe_path = if canonical.to_string_lossy().starts_with('-') {
+                    Path::new(".").join(&canonical)
+                } else {
+                    canonical
+                };
+                out.files.push(safe_path);
                 out.labels.push(input.raw.clone());
             }
         }
