@@ -15,7 +15,7 @@
 mod common;
 
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
@@ -244,6 +244,7 @@ fn pid_1_closed_pipe_exits_141_on_linux() {
 #[cfg(target_os = "linux")]
 #[test]
 fn closed_standard_fds_reopened_on_dev_null() {
+    use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt;
 
     let scratch = Scratch::new("closed-fds");
