@@ -52,21 +52,23 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Build
-        run: cargo build --workspace
+        run: cargo build --locked --workspace
 
       # Includes the golden test harness over tests/run, tests/fail and
-      # examples/ (DESIGN 7.1). Also enforces RFC-0010 §4.15 #9: zero ignored
-      # golden tests.
+      # examples/ (DESIGN 7.1). Also enforces RFC-0010 §4.15 #9 (zero ignored
+      # golden tests) and §4.20 #2 (PID 1 closed-pipe test runs on Linux CI).
       - name: Test
         shell: bash
+        env:
+          TYPHOON_REQUIRE_PID_NS: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
           set -o pipefail
           log_file="$(mktemp)"
           trap 'rm -f "$log_file"' EXIT
-          cargo test --workspace 2>&1 | tee "$log_file"
+          cargo test --locked --workspace 2>&1 | tee "$log_file"
           python3 -c '
           import re, sys
           raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()

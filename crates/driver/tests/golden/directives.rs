@@ -288,29 +288,7 @@ fn main() {
     if parsed.args != [" padded \t", ""] {
         problems.push(format!("args parsed as {:?}", parsed.args));
     }
-    if parsed.env
-        != [
-            ("FOO".to_string(), "bar=baz".to_string()),
-            ("EMPTY".to_string(), String::new()),
-        ]
-    {
-        problems.push(format!("env parsed as {:?}", parsed.env));
-    }
-    if !parsed.bad_env.is_empty() {
-        problems.push(format!("unexpected bad_env: {:?}", parsed.bad_env));
-    }
-    for bad in [
-        "# env: NO_EQUALS\n",
-        "# env: =val\n",
-        "# env: A=1\n# env: A=2\n",
-        "# env: A=b\0c\n",
-        "# env: A\0B=1\n",
-    ] {
-        let p = parse_directives(bad).map_err(Failed::from)?;
-        if p.bad_env.is_empty() {
-            problems.push(format!("`{bad:?}` should be flagged in bad_env"));
-        }
-    }
+    check_env_directives(&parsed, &mut problems)?;
     if parsed.stdin != ["  leading and trailing  ", ""] {
         problems.push(format!("stdin parsed as {:?}", parsed.stdin));
     }
@@ -368,6 +346,34 @@ fn main() {
     } else {
         Err(Failed::from(problems.join("\n")))
     }
+}
+
+/// Verifies `# env:` parsing and malformed-entry rejection (RFC-0010 §4.15 #1).
+fn check_env_directives(parsed: &Directives, problems: &mut Vec<String>) -> Result<(), Failed> {
+    if parsed.env
+        != [
+            ("FOO".to_string(), "bar=baz".to_string()),
+            ("EMPTY".to_string(), String::new()),
+        ]
+    {
+        problems.push(format!("env parsed as {:?}", parsed.env));
+    }
+    if !parsed.bad_env.is_empty() {
+        problems.push(format!("unexpected bad_env: {:?}", parsed.bad_env));
+    }
+    for bad in [
+        "# env: NO_EQUALS\n",
+        "# env: =val\n",
+        "# env: A=1\n# env: A=2\n",
+        "# env: A=b\0c\n",
+        "# env: A\0B=1\n",
+    ] {
+        let p = parse_directives(bad).map_err(Failed::from)?;
+        if p.bad_env.is_empty() {
+            problems.push(format!("`{bad:?}` should be flagged in bad_env"));
+        }
+    }
+    Ok(())
 }
 
 /// A meta-test for `# wasm: skip <reason>` and `# wasm: error <substring>`:

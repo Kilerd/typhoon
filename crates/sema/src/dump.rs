@@ -90,17 +90,9 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             stop,
             step,
             body,
-        } => {
-            let _ = writeln!(
-                out,
-                "{pad}for {} in range({}, {}, {}):",
-                func.slot_name(*var),
-                dump_expr(program, func, start),
-                dump_expr(program, func, stop),
-                dump_expr(program, func, step)
-            );
-            dump_block(out, program, func, body, depth + 1);
-        }
+        } => dump_for_range(
+            out, program, func, &pad, *var, start, stop, step, body, depth,
+        ),
         Stmt::ForEach {
             var,
             iter,
@@ -179,7 +171,32 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
     }
 }
 
-/// Renders one expression, annotated with its type.
+/// Renders a `for ... in range(...)` statement.
+#[allow(clippy::too_many_arguments)]
+fn dump_for_range(
+    out: &mut String,
+    program: &Program,
+    func: &Function,
+    pad: &str,
+    var: crate::hir::LocalId,
+    start: &Expr,
+    stop: &Expr,
+    step: &Expr,
+    body: &Block,
+    depth: usize,
+) {
+    let _ = writeln!(
+        out,
+        "{pad}for {} in range({}, {}, {}):",
+        func.slot_name(var),
+        dump_expr(program, func, start),
+        dump_expr(program, func, stop),
+        dump_expr(program, func, step)
+    );
+    dump_block(out, program, func, body, depth + 1);
+}
+
+/// Renders an indexed assignment statement.
 fn dump_indexed_assign(
     out: &mut String,
     program: &Program,
@@ -245,10 +262,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             };
             format!("{name}({}, {})", e(lhs), e(rhs))
         }
-        ExprKind::Print { args, stderr } => {
-            let name = if *stderr { "eprint" } else { "print" };
-            format!("{name}({})", list(args))
-        }
+        ExprKind::Print { args, stderr } => dump_print(program, func, args, *stderr),
         ExprKind::FString(parts) => dump_fstring(program, func, parts),
         ExprKind::StrLen(v) | ExprKind::ListLen(v) => format!("len({})", e(v)),
         ExprKind::StrMethod { op, recv, args } => {
@@ -368,6 +382,15 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::Bytes(b) => dump_bytes_expr(program, func, b),
     };
     format!("{body}:{}", program.types.name(expr.ty))
+}
+
+fn dump_print(program: &Program, func: &Function, args: &[Expr], stderr: bool) -> String {
+    let name = if stderr { "eprint" } else { "print" };
+    let rendered: Vec<String> = args
+        .iter()
+        .map(|arg| dump_expr(program, func, arg))
+        .collect();
+    format!("{name}({})", rendered.join(", "))
 }
 
 fn dump_seq(program: &Program, func: &Function, stmts: &Block, value: &Expr) -> String {

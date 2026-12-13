@@ -90,6 +90,67 @@ fn fill_pipe(pipe: &mut impl Write) -> usize {
     filled
 }
 
+/// Kills and reaps a spawned child process on drop so any assertion failure or
+/// handshake timeout never leaves orphan processes behind (RFC-0010 §4.20 #2).
+#[cfg(unix)]
+struct KillOnDrop(std::process::Child);
+
+#[cfg(unix)]
+impl std::ops::Deref for KillOnDrop {
+    type Target = std::process::Child;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+impl std::ops::DerefMut for KillOnDrop {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+#[cfg(unix)]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// The five closed-pipe cases covered by PR A (RFC-0010 §4.20 #2).
+#[cfg(unix)]
+const CLOSED_PIPE_CASES: &[(&str, &str, bool)] = &[
+    (
+        "buffered_return",
+        "fn main() {\n    print(\"hello\")\n}\n",
+        false,
+    ),
+    (
+        "process_exit",
+        "import std.process\nfn main() {\n    print(\"hello\")\n    process.exit(0)\n}\n",
+        false,
+    ),
+    (
+        "flush_stops_before_eprint",
+        "import std.io\nfn main() {\n    io.write(\"hello\")\n    io.flush()\n    eprint(\"must-not-appear\")\n}\n",
+        false,
+    ),
+    (
+        "eprint_closed_stderr",
+        "fn main() {\n    eprint(\"oops\")\n}\n",
+        true,
+    ),
+    (
+        "fs_flushes_closed_stdout",
+        "import std.fs\nimport std.io\nfn main() -> Result<None, io.IoError> {\n    print(\"hello\")\n    let _ = fs.read_text(\"f.txt\")?\n    return Ok(None)\n}\n",
+        false,
+    ),
+];
+
 // -- closed pipes (RFC-0010 §4.2 #9, §4.4 #3–#7, §4.20 #2) -----------------
 
 #[cfg(unix)]
@@ -122,36 +183,8 @@ fn closed_pipe_ends_with_sigpipe_native_and_node() {
     let scratch = Scratch::new("closed-pipes");
     std::fs::write(scratch.join("f.txt"), "hello\n").expect("write fixture");
 
-    let cases: &[(&str, &str, bool)] = &[
-        (
-            "buffered_return",
-            "fn main() {\n    print(\"hello\")\n}\n",
-            false,
-        ),
-        (
-            "process_exit",
-            "import std.process\nfn main() {\n    print(\"hello\")\n    process.exit(0)\n}\n",
-            false,
-        ),
-        (
-            "flush_stops_before_eprint",
-            "import std.io\nfn main() {\n    io.write(\"hello\")\n    io.flush()\n    eprint(\"must-not-appear\")\n}\n",
-            false,
-        ),
-        (
-            "eprint_closed_stderr",
-            "fn main() {\n    eprint(\"oops\")\n}\n",
-            true,
-        ),
-        (
-            "fs_flushes_closed_stdout",
-            "import std.fs\nimport std.io\nfn main() -> Result<None, io.IoError> {\n    print(\"hello\")\n    let _ = fs.read_text(\"f.txt\")?\n    return Ok(None)\n}\n",
-            false,
-        ),
-    ];
-
     let check_node = wasm_is_available() && require_or_detect_node();
-    for &(name, src, close_stderr) in cases {
+    for &(name, src, close_stderr) in CLOSED_PIPE_CASES {
         let bin = compile_native(name, src, scratch.path());
         let (status, out, err) = run_with_closed_stream(&bin, &[], scratch.path(), close_stderr);
         assert_eq!(
@@ -185,17 +218,47 @@ fn closed_pipe_ends_with_sigpipe_native_and_node() {
     }
 }
 
-/// Probes whether `unshare` can create a PID namespace on this host.
+/// Probes how `unshare` can create a PID namespace on this host, falling back
+/// to passwordless `sudo -n unshare` where the runner forbids unprivileged
+/// user namespaces (RFC-0010 §4.20 #2).
 #[cfg(target_os = "linux")]
-fn find_pid_unshare_args() -> Option<Vec<&'static str>> {
-    for args in [
-        vec!["--pid", "--fork", "--"],
-        vec!["--user", "--map-root-user", "--pid", "--fork", "--"],
-    ] {
-        let mut cmd = Command::new("unshare");
-        cmd.args(&args).arg("/bin/true");
-        if cmd.status().is_ok_and(|s| s.success()) {
-            return Some(args);
+fn find_pid_unshare_cmd() -> Option<(&'static str, Vec<&'static str>)> {
+    let candidates: &[(&str, &[&str])] = &[
+        ("unshare", &["--pid", "--fork", "--"]),
+        (
+            "unshare",
+            &["--user", "--map-root-user", "--pid", "--fork", "--"],
+        ),
+    ];
+    for &(prog, args) in candidates {
+        if Command::new(prog)
+            .args(args)
+            .arg("/bin/true")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return Some((prog, args.to_vec()));
+        }
+    }
+    if Command::new("sudo")
+        .args(["-n", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        let sudo_args = vec!["-n", "unshare", "--pid", "--fork", "--"];
+        if Command::new("sudo")
+            .args(&sudo_args)
+            .arg("/bin/true")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return Some(("sudo", sudo_args));
         }
     }
     None
@@ -205,38 +268,44 @@ fn find_pid_unshare_args() -> Option<Vec<&'static str>> {
 #[test]
 fn pid_1_closed_pipe_exits_141_on_linux() {
     let required = std::env::var("TYPHOON_REQUIRE_PID_NS").ok().as_deref() == Some("1");
-    let Some(unshare_args) = find_pid_unshare_args() else {
+    let Some((unshare_prog, unshare_args)) = find_pid_unshare_cmd() else {
         assert!(
             !required,
-            "TYPHOON_REQUIRE_PID_NS=1 is set, but `unshare --pid --fork` is not permitted"
+            "TYPHOON_REQUIRE_PID_NS=1 is set, but neither `unshare --pid --fork` \
+             nor `sudo -n unshare --pid --fork` is permitted"
         );
         return;
     };
 
     let scratch = Scratch::new("pid1-pipe");
-    let bin = compile_native(
-        "pid1",
-        "fn main() {\n    print(\"hello\")\n}\n",
-        scratch.path(),
-    );
-    let (r, w) = std::io::pipe().expect("pipe");
-    drop(r);
-    let out = Command::new("unshare")
-        .args(&unshare_args)
-        .arg(&bin)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(w))
-        .stderr(Stdio::piped())
-        .output()
-        .expect("run unshare");
-    assert_eq!(
-        effective_status(out.status),
-        141,
-        "PID 1 closed pipe status={:?}, stderr={:?}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(out.stderr.is_empty());
+    std::fs::write(scratch.join("f.txt"), "hello\n").expect("write fixture");
+    for &(name, src, close_stderr) in CLOSED_PIPE_CASES {
+        let bin = compile_native(&format!("pid1_{name}"), src, scratch.path());
+        let mut args: Vec<&OsStr> = unshare_args.iter().map(OsStr::new).collect();
+        args.push(bin.as_os_str());
+        let (status, out, err) =
+            run_with_closed_stream(Path::new(unshare_prog), &args, scratch.path(), close_stderr);
+        assert_eq!(
+            effective_status(status),
+            141,
+            "PID 1 closed pipe ({name}) via `{unshare_prog}` status={status:?}, stderr={:?}",
+            String::from_utf8_lossy(&err)
+        );
+        assert!(out.is_empty(), "PID 1 ({name}): stdout should be empty");
+        assert!(err.is_empty(), "PID 1 ({name}): stderr should be empty");
+    }
+}
+
+/// Parses the `SigIgn:` hex bitmask from `/proc/<pid>/status`.
+#[cfg(target_os = "linux")]
+fn proc_sig_ign_mask(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("read proc status");
+    let hex = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("SigIgn line present in /proc/<pid>/status")
+        .trim();
+    u64::from_str_radix(hex, 16).expect("parse SigIgn hex mask")
 }
 
 // -- closed standard descriptors (RFC-0010 §4.4 #1, §4.20 #2) --------------
@@ -278,7 +347,7 @@ fn main() -> Result<None, io.IoError> {
             Ok(())
         });
     }
-    let mut child = cmd.spawn().expect("spawn closed_fds");
+    let mut child = KillOnDrop(cmd.spawn().expect("spawn closed_fds"));
     let pid = child.id();
     let stderr = child.stderr.take().expect("piped stderr");
 
@@ -300,8 +369,15 @@ fn main() -> Result<None, io.IoError> {
     assert_eq!(fd0, Path::new("/dev/null"));
     assert_eq!(fd1, Path::new("/dev/null"));
 
-    let _ = child.kill();
-    let _ = child.wait();
+    // Verify `ty_rt_init` set `SIGPIPE` (signal 13, bit 12) to `SIG_IGN`.
+    let sig_ign = proc_sig_ign_mask(pid);
+    let sigpipe_bit = 1u64 << (libc::SIGPIPE - 1);
+    assert_ne!(
+        sig_ign & sigpipe_bit,
+        0,
+        "expected SIGPIPE (bit {}) ignored in /proc/{pid}/status SigIgn={sig_ign:#x}",
+        libc::SIGPIPE - 1
+    );
 }
 
 // -- io.flush without other flush points (RFC-0010 §4.2 #5, §4.20 #2) ------
@@ -386,9 +462,10 @@ fn run_full_nonblocking_case(
     } else {
         cmd.stdout(Stdio::from(tested_w)).stderr(Stdio::piped());
     }
-    let mut child = cmd
-        .spawn()
-        .unwrap_or_else(|e| panic!("spawn {}: {e}", program.display()));
+    let mut child = KillOnDrop(
+        cmd.spawn()
+            .unwrap_or_else(|e| panic!("spawn {}: {e}", program.display())),
+    );
     drop(cmd);
     let mut stdin = child.stdin.take().expect("piped stdin");
     let other_stream: Box<dyn Read + Send> = if test_stderr {
@@ -882,10 +959,16 @@ fs.writeSync = function wrapped(fd, buf, offset, length, position) {
     return orig(fd, buf, offset || 0, len, position);
   }
   if (mode === "zero_return") {
-    return 0;
+    if (step++ === 0) {
+      return 0;
+    }
+    return orig(fd, buf, offset, length, position);
   }
   if (mode === "eio") {
-    throw Object.assign(new Error("eio"), { code: "EIO" });
+    if (step++ === 0) {
+      throw Object.assign(new Error("eio"), { code: "EIO" });
+    }
+    return orig(fd, buf, offset, length, position);
   }
   if (mode === "epipe") {
     throw Object.assign(new Error("epipe"), { code: "EPIPE" });
@@ -915,12 +998,12 @@ mod.syncBuiltinESMExports();
     let zero = run_mode("zero_return");
     assert_eq!(zero.status.code(), Some(0));
     assert!(zero.stdout.is_empty());
-    assert!(zero.stderr.is_empty());
+    assert_eq!(zero.stderr, b"err!");
 
     let eio = run_mode("eio");
     assert_eq!(eio.status.code(), Some(0));
     assert!(eio.stdout.is_empty());
-    assert!(eio.stderr.is_empty());
+    assert_eq!(eio.stderr, b"err!");
 
     let epipe = run_mode("epipe");
     assert_eq!(epipe.status.code(), Some(141));

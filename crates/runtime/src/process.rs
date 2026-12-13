@@ -98,7 +98,7 @@ pub(crate) fn ensure_standard_fds() {
             // SAFETY: `c"/dev/null"` is a valid static NUL-terminated path.
             let opened = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDWR) };
             if opened < 0 {
-                // SAFETY: RFC-0010 §4.4 #8 requires aborting if `/dev/null` cannot be opened.
+                // SAFETY: `libc::abort` has no preconditions and immediately terminates the process.
                 unsafe { libc::abort() };
             }
             if opened != fd {
@@ -107,7 +107,7 @@ pub(crate) fn ensure_standard_fds() {
                 // SAFETY: `opened` is a distinct open descriptor no longer needed.
                 unsafe { libc::close(opened) };
                 if duped < 0 {
-                    // SAFETY: RFC-0010 §4.4 #8 requires aborting on descriptor setup failure.
+                    // SAFETY: `libc::abort` has no preconditions and immediately terminates the process.
                     unsafe { libc::abort() };
                 }
             }

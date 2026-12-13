@@ -382,87 +382,28 @@ impl<'p> Emitter<'p> {
         args: &[hir::Expr],
         ty: TypeId,
     ) -> String {
-        match std_fn {
-            hir::StdFn::IoWrite => self.std_io_write(func, &args[0], false),
-            hir::StdFn::IoWriteErr => self.std_io_write(func, &args[0], true),
-            hir::StdFn::IoFlush => {
+        match plan_std_call(std_fn) {
+            StdCallPlan::IoWrite { stderr } => self.std_io_write(func, &args[0], stderr),
+            StdCallPlan::IoFlush => {
                 self.decls
                     .insert("declare void @ty_rt_flush_stdout() nounwind");
                 self.emit("call void @ty_rt_flush_stdout()");
                 String::new()
             }
-            hir::StdFn::TimeTime => self.std_time_secs(0),
-            hir::StdFn::TimeMonotonic => self.std_time_secs(1),
-            hir::StdFn::TimeTimeNs => self.std_time_ns(0),
-            hir::StdFn::TimeMonotonicNs => self.std_time_ns(1),
-            hir::StdFn::ProcessExit => String::new(),
-            hir::StdFn::EnvArgs => {
-                self.uses_env_args = true;
-                self.std_ptr_call(
-                    func,
-                    args,
-                    ty,
-                    "declare ptr @ty_env_args() nounwind",
-                    "ty_env_args",
-                    false,
-                )
+            StdCallPlan::TimeSecs(clock) => self.std_time_secs(clock),
+            StdCallPlan::TimeNs(clock) => self.std_time_ns(clock),
+            StdCallPlan::NoValue => String::new(),
+            StdCallPlan::Ptr {
+                decl,
+                symbol,
+                fallible,
+                uses_env_args,
+            } => {
+                if uses_env_args {
+                    self.uses_env_args = true;
+                }
+                self.std_ptr_call(func, args, ty, decl, symbol, fallible)
             }
-            hir::StdFn::EnvGet => self.std_ptr_call(
-                func,
-                args,
-                ty,
-                "declare ptr @ty_env_get(ptr nocapture readonly) nounwind",
-                "ty_env_get",
-                false,
-            ),
-            hir::StdFn::IoReadStdin => self.std_ptr_call(
-                func,
-                args,
-                ty,
-                "declare ptr @ty_io_read_stdin(ptr) nounwind",
-                "ty_io_read_stdin",
-                true,
-            ),
-            hir::StdFn::IoReadStdinBytes => self.std_ptr_call(
-                func,
-                args,
-                ty,
-                "declare ptr @ty_io_read_stdin_bytes(ptr) nounwind",
-                "ty_io_read_stdin_bytes",
-                true,
-            ),
-            hir::StdFn::IoReadLine => self.std_ptr_call(
-                func,
-                args,
-                ty,
-                "declare ptr @ty_io_read_line(ptr) nounwind",
-                "ty_io_read_line",
-                true,
-            ),
-            hir::StdFn::FsReadText => self.std_ptr_call(
-                func,
-                args,
-                ty,
-                "declare ptr @ty_fs_read_text(ptr, ptr) nounwind",
-                "ty_fs_read_text",
-                true,
-            ),
-            hir::StdFn::FsReadBytes => self.std_ptr_call(
-                func,
-                args,
-                ty,
-                "declare ptr @ty_fs_read_bytes(ptr, ptr) nounwind",
-                "ty_fs_read_bytes",
-                true,
-            ),
-            hir::StdFn::IoErrorMessage => self.std_ptr_call(
-                func,
-                args,
-                ty,
-                "declare ptr @ty_io_error_message(ptr) nounwind",
-                "ty_io_error_message",
-                false,
-            ),
         }
     }
 
@@ -610,6 +551,84 @@ impl<'p> Emitter<'p> {
              entry:\n{}{}}}\n",
             self.allocas, self.body
         );
+    }
+}
+
+/// Lowering plan for a standard library function call (RFC-0006 §4.8, RFC-0010 §4.12 #3).
+enum StdCallPlan {
+    IoWrite {
+        stderr: bool,
+    },
+    IoFlush,
+    TimeSecs(i32),
+    TimeNs(i32),
+    NoValue,
+    Ptr {
+        decl: &'static str,
+        symbol: &'static str,
+        fallible: bool,
+        uses_env_args: bool,
+    },
+}
+
+/// Maps every [`hir::StdFn`] variant exhaustively to its LLVM lowering plan.
+fn plan_std_call(std_fn: hir::StdFn) -> StdCallPlan {
+    let ptr = |decl, symbol, fallible| StdCallPlan::Ptr {
+        decl,
+        symbol,
+        fallible,
+        uses_env_args: false,
+    };
+    match std_fn {
+        hir::StdFn::IoWrite => StdCallPlan::IoWrite { stderr: false },
+        hir::StdFn::IoWriteErr => StdCallPlan::IoWrite { stderr: true },
+        hir::StdFn::IoFlush => StdCallPlan::IoFlush,
+        hir::StdFn::TimeTime => StdCallPlan::TimeSecs(0),
+        hir::StdFn::TimeMonotonic => StdCallPlan::TimeSecs(1),
+        hir::StdFn::TimeTimeNs => StdCallPlan::TimeNs(0),
+        hir::StdFn::TimeMonotonicNs => StdCallPlan::TimeNs(1),
+        hir::StdFn::ProcessExit => StdCallPlan::NoValue,
+        hir::StdFn::EnvArgs => StdCallPlan::Ptr {
+            decl: "declare ptr @ty_env_args() nounwind",
+            symbol: "ty_env_args",
+            fallible: false,
+            uses_env_args: true,
+        },
+        hir::StdFn::EnvGet => ptr(
+            "declare ptr @ty_env_get(ptr nocapture readonly) nounwind",
+            "ty_env_get",
+            false,
+        ),
+        hir::StdFn::IoReadStdin => ptr(
+            "declare ptr @ty_io_read_stdin(ptr) nounwind",
+            "ty_io_read_stdin",
+            true,
+        ),
+        hir::StdFn::IoReadStdinBytes => ptr(
+            "declare ptr @ty_io_read_stdin_bytes(ptr) nounwind",
+            "ty_io_read_stdin_bytes",
+            true,
+        ),
+        hir::StdFn::IoReadLine => ptr(
+            "declare ptr @ty_io_read_line(ptr) nounwind",
+            "ty_io_read_line",
+            true,
+        ),
+        hir::StdFn::FsReadText => ptr(
+            "declare ptr @ty_fs_read_text(ptr, ptr) nounwind",
+            "ty_fs_read_text",
+            true,
+        ),
+        hir::StdFn::FsReadBytes => ptr(
+            "declare ptr @ty_fs_read_bytes(ptr, ptr) nounwind",
+            "ty_fs_read_bytes",
+            true,
+        ),
+        hir::StdFn::IoErrorMessage => ptr(
+            "declare ptr @ty_io_error_message(ptr) nounwind",
+            "ty_io_error_message",
+            false,
+        ),
     }
 }
 

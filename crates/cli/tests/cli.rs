@@ -512,6 +512,31 @@ fn wait_for_ready_line(stdout: std::process::ChildStdout) {
     assert_eq!(line, "ready\n");
 }
 
+/// Kills the child's entire process group and reaps the child if a test
+/// assertion or handshake timeout unwinds early (RFC-0010 §4.20 #2).
+#[cfg(unix)]
+struct KillPgrpOnDrop {
+    child: std::process::Child,
+    reaped: bool,
+}
+
+#[cfg(unix)]
+impl Drop for KillPgrpOnDrop {
+    fn drop(&mut self) {
+        if self.reaped {
+            return;
+        }
+        let pgid = -(self.child.id() as libc::pid_t);
+        // SAFETY: `pgid` is the negative PID of the child's own process group
+        // created via `setpgid(0, 0)` and not yet reaped.
+        unsafe {
+            let _ = libc::kill(pgid, libc::SIGKILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 #[cfg(unix)]
 fn check_sigint_to_run_pgrp(block_sigint_in_runner: bool) {
     use std::time::{Duration, Instant};
@@ -533,23 +558,25 @@ fn check_sigint_to_run_pgrp(block_sigint_in_runner: bool) {
              let _ = time.monotonic_ns()\n    }\n}\n",
         )],
     );
-    let mut child = run_typhoon_in_own_pgrp(&root.join("main.ty"), block_sigint_in_runner);
-    let child_stdout = child.stdout.take().expect("piped stdout");
+    let mut guard = KillPgrpOnDrop {
+        child: run_typhoon_in_own_pgrp(&root.join("main.ty"), block_sigint_in_runner),
+        reaped: false,
+    };
+    let child_stdout = guard.child.stdout.take().expect("piped stdout");
     wait_for_ready_line(child_stdout);
 
-    let pgid = -(child.id() as libc::pid_t);
+    let pgid = -(guard.child.id() as libc::pid_t);
     // SAFETY: `pgid` is the negative PID of the process group we created with `setpgid(0, 0)`.
     let rc = unsafe { libc::kill(pgid, libc::SIGINT) };
     assert_eq!(rc, 0, "kill(-pgid, SIGINT) failed");
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
-        if let Some(status) = child.try_wait().expect("try_wait") {
+        if let Some(status) = guard.child.try_wait().expect("try_wait") {
+            guard.reaped = true;
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
             panic!("timed out waiting for typhoon run to exit after SIGINT");
         }
         std::thread::sleep(Duration::from_millis(20));
