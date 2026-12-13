@@ -74,11 +74,10 @@
 //! # The lookup cache
 //!
 //! `counts[k] = counts.get(k, 0) + 1` looks the same key up twice in a row.
-//! The embedded `LookupCache` records the last probe — `CACHE_NONE`,
-//! `CACHE_WORD` (`int`/`bool`/`str` key word), or `CACHE_SLICE` (borrowed
-//! `str` slice `(base_ptr, start, stop)` on `FAST_STR`) — plus hash, slot, and
-//! entry or `-1` (miss). Every mutation refreshes or clears it (zeroing `word`
-//! on clear), so a cached miss still names the insertion's empty slot.
+//! The embedded `LookupCache` (the `cache` module) records the last probe —
+//! its key, hash, slot, and entry or `-1` (miss) — and every mutation
+//! refreshes or clears it, so a cached miss still names the insertion's empty
+//! slot.
 //!
 //! # wasm
 //!
@@ -89,8 +88,12 @@
 
 use std::io::Write;
 
-use crate::dict_slice::LookupCache;
 use crate::{TyList, str_bytes, ty_alloc, ty_alloc_atomic, ty_list_new, ty_panic};
+use cache::LookupCache;
+
+mod cache;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod slice_keys;
 
 // ---------------------------------------------------------------------------
 // Key descriptors
@@ -215,7 +218,7 @@ impl KeyShape {
 /// # Safety
 ///
 /// `p` must be valid for reading 8 initialised bytes, at any alignment.
-pub(crate) unsafe fn read_u64(p: *const u8) -> u64 {
+unsafe fn read_u64(p: *const u8) -> u64 {
     // SAFETY: guaranteed by the caller; `read_unaligned` needs no alignment.
     unsafe { std::ptr::read_unaligned(p as *const u64) }
 }
@@ -232,7 +235,7 @@ unsafe fn write_u64(p: *mut u8, value: u64) {
 ///
 /// `p` must be valid for reading [`PTR_SIZE`] initialised bytes, at any
 /// alignment. The pointer read is returned, not followed.
-pub(crate) unsafe fn read_ptr(p: *const u8) -> *const u8 {
+unsafe fn read_ptr(p: *const u8) -> *const u8 {
     // SAFETY: guaranteed by the caller; `read_unaligned` needs no alignment.
     unsafe { std::ptr::read_unaligned(p as *const *const u8) }
 }
@@ -403,19 +406,19 @@ unsafe fn write_field(w: &mut Vec<u8>, kind: u64, p: *const u8) {
 // ---------------------------------------------------------------------------
 
 /// How a table compares and hashes its keys.
-pub(crate) const FAST_GENERIC: u32 = 0;
+const FAST_GENERIC: u32 = 0;
 const FAST_INT: u32 = 1;
 const FAST_BOOL: u32 = 2;
-pub(crate) const FAST_STR: u32 = 3;
+const FAST_STR: u32 = 3;
 /// A class key, hashed and compared by the generated code through the
 /// `ty_dict_probe*` entry points (see [class keys](self#class-keys)).
 const FAST_EXTERN: u32 = 4;
 
 /// The low half of a deleted index slot.
-pub(crate) const TOMBSTONE: u32 = u32::MAX;
+const TOMBSTONE: u32 = u32::MAX;
 
 /// Size of the hash at the start of every entry.
-pub(crate) const ENTRY_HASH: usize = 8;
+const ENTRY_HASH: usize = 8;
 
 /// The header of a `dict<K, V>` or `set<T>` value; see the module docs.
 ///
@@ -446,17 +449,9 @@ pub(crate) const ENTRY_HASH: usize = 8;
 ///   members point at well-formed strings, and a class key is an instance's
 ///   address. The entry array is scanned whenever a key holds a pointer, so
 ///   the table keeps those objects alive.
-/// * **Cache.** `cache.kind` is `CACHE_NONE`, `CACHE_WORD` (`fast !=
-///   FAST_GENERIC`; tuple words alias a reused buffer), or `CACHE_SLICE`
-///   (`FAST_STR`, matched by base `str` pointer and raw `(start, stop)`).
-///   When non-empty, `cache.entry >= 0` is a live entry at slot `cache.pos`
-///   and `-1` marks the empty slot ending `cache.hash`'s probe. Under
-///   `CACHE_SLICE`, `cache.slice_key` is either a materialised `str` equal to
-///   `s[start:stop]` (non-ASCII, empty, whole-string, or single-ASCII static
-///   string) or `0` (borrowed multi-byte ASCII subslice not yet materialised).
-///   `insert_at` / `insert_str_slice` overwrite it; `delete_at`/`rebuild`
-///   call `cache.clear()` (zeroing `cache.word` and `cache.slice_key`). While
-///   live, both pointers sit in the traced header so GC keeps them alive.
+/// * **Cache.** `cache` describes the current table as the `cache` module
+///   documents: every insertion overwrites it, and `delete_at` / `rebuild`
+///   clear it.
 #[repr(C)]
 pub struct TyDict {
     /// The number of live entries: `len(d)`. The compiler reads it inline.
@@ -466,15 +461,15 @@ pub struct TyDict {
     /// How many entries `entries` has room for.
     entry_cap: i64,
     /// Index slots minus one; the slot count is a power of two.
-    pub(crate) mask: u64,
+    mask: u64,
     /// The entry array, null until the first insertion.
     entries: *mut u8,
     /// The index, null until the first insertion.
-    pub(crate) index: *mut u64,
+    index: *mut u64,
     /// The key descriptor.
     desc: u64,
     /// One of the `FAST_*` key classes.
-    pub(crate) fast: u32,
+    fast: u32,
     /// Size of a key, padded like a list element.
     key_size: u32,
     /// Offset of the value inside an entry.
@@ -488,7 +483,7 @@ pub struct TyDict {
     /// Bit 0: the entry array holds no pointers. Bit 1: values hold none.
     flags: u32,
     /// Last-probe lookup cache (key word or borrowed `str` slice).
-    pub(crate) cache: LookupCache,
+    cache: LookupCache,
 }
 
 /// Byte offset of a table's `len` field, which the compiler reads inline.
@@ -500,7 +495,7 @@ const FLAG_ENTRIES_ATOMIC: u32 = 1;
 const FLAG_VALUES_ATOMIC: u32 = 2;
 
 /// The outcome of one probe sequence.
-pub(crate) enum Probe {
+enum Probe {
     /// The key is in entry `entry`, referenced from index slot `pos`.
     Hit { pos: usize, entry: usize },
     /// The key is absent; `pos` is the empty slot that ended the search.
@@ -520,7 +515,7 @@ impl TyDict {
     ///
     /// `entries` must be non-null and `idx <= entry_cap`.
     #[inline(always)]
-    pub(crate) unsafe fn entry(&self, idx: usize) -> *mut u8 {
+    unsafe fn entry(&self, idx: usize) -> *mut u8 {
         // SAFETY: `entries` holds `entry_cap * entry_size` bytes (allocation
         // invariant), so the offset stays within it or one past its end.
         unsafe { self.entries.add(idx * self.entry_size as usize) }
@@ -532,7 +527,7 @@ impl TyDict {
     ///
     /// `entries` must be non-null and `idx < entry_cap`.
     #[inline(always)]
-    pub(crate) unsafe fn value_of(&self, idx: usize) -> *mut u8 {
+    unsafe fn value_of(&self, idx: usize) -> *mut u8 {
         // SAFETY: entry `idx` is in the array, and `ty_dict_new` makes
         // `val_off + val_size <= entry_size`, so the slot is inside it.
         unsafe { self.entry(idx).add(self.val_off as usize) }
@@ -721,7 +716,7 @@ impl TyDict {
     /// is its probe's empty slot. Callers must refresh or clear `self.cache`
     /// before any later lookup/insert so a stale miss cannot overwrite a slot.
     #[inline(always)]
-    pub(crate) unsafe fn insert_entry(
+    unsafe fn insert_entry(
         &mut self,
         word: u64,
         h: u64,
@@ -808,7 +803,7 @@ impl TyDict {
     /// `slots` must be a power of two, at least 8, with
     /// `capacity_for(slots) > len`. Value slots handed out before stay in the
     /// old array, no longer the table's.
-    pub(crate) unsafe fn rebuild(&mut self, slots: usize) {
+    unsafe fn rebuild(&mut self, slots: usize) {
         let cap = capacity_for(slots);
         let entry_size = self.entry_size as usize;
         let bytes = cap * entry_size;
@@ -903,7 +898,7 @@ impl TyDict {
     ///
     /// `entry` must be a live entry and `pos` the index slot referencing it.
     #[inline(always)]
-    pub(crate) unsafe fn delete_at(&mut self, pos: usize, entry: usize) {
+    unsafe fn delete_at(&mut self, pos: usize, entry: usize) {
         // SAFETY: slot `pos` and entry `entry < used`, with its `key_size`
         // key after the hash, are in bounds (caller). The tombstone keeps
         // probes walking past the slot; the zero hash marks the entry deleted

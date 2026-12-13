@@ -1,8 +1,8 @@
-use crate::ascii_str_value;
-use crate::dict::{KEY_STR, ty_dict_find, ty_dict_insert, ty_dict_new};
-use crate::dict_slice::{
+use super::{
     ty_dict_find_str_slice, ty_dict_get_str_slice, ty_dict_insert_str_slice, ty_dict_pop_str_slice,
 };
+use crate::ascii_str_value;
+use crate::dict::{KEY_STR, ty_dict_find, ty_dict_insert, ty_dict_new};
 use crate::str_new;
 
 fn read_i64(p: *const u8) -> i64 {
