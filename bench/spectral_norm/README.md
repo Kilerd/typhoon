@@ -20,7 +20,8 @@ counterpart to `loops`, and the benchmark that keeps `list<float>` honest.
   `(i+j)*(i+j+1)//2` and an explicit `float(...)` for the conversion, matching Go's
   `float64((i+j)*(i+j+1)/2+i+1)`. Both operands are non-negative and the product is
   always even, so floor and truncating division cannot differ here.
-- Unlike `mandelbrot`, this benchmark is written in its canonical form and lets both
-  compilers contract `total + eval_a(i, j)*u[j]` into an FMA. The result is a smooth
-  float, not a count: a last-bit rounding difference moves the value by ~1e-16
-  relative, six orders of magnitude below the ninth printed decimal.
+- Unlike `mandelbrot`, this benchmark is written in its canonical form: Go still
+  contracts `total + eval_a(i, j)*u[j]` into an FMA on arm64 while Typhoon emits plain
+  unfused IEEE-754 operations (DESIGN section 4.3). The result is a smooth float, not a
+  count: a last-bit rounding difference moves the value by ~1e-16 relative, six orders of
+  magnitude below the ninth printed decimal, so both print `1.274224153` byte for byte.

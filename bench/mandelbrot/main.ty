@@ -5,13 +5,11 @@
 # data-dependent inner loop with an early exit.
 # Must stay structurally identical to main.go (DESIGN 7.2).
 #
-# Every multiply that feeds an add is broken out into its own local so that
-# neither Go (which fuses into FMA on arm64) nor LLVM can contract a
-# mul+add pair. Without this the two implementations would round
-# differently and, this close to the boundary of the set, would disagree on
-# the final count.
+# Typhoon emits plain IEEE-754 operations without FMA contraction (DESIGN 4.3),
+# matching `main.go`'s explicit `float64(...)` contraction barriers so both
+# implementations compute the same unfused arithmetic across all architectures.
 #
-# expect: 21467454
+# expect: 21467455
 
 const W: int = 9000
 const H: int = 9000

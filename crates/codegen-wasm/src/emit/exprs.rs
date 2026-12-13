@@ -169,9 +169,8 @@ impl<'p> Emitter<'p> {
                 self.expr(func, value);
                 self.ins(Instruction::I64TruncSatF64S);
             }
-            // An explicit `float(x)` on a `float` is a contraction barrier for
-            // LLVM (DESIGN §4.3). wasm has no fused multiply-add at all, so
-            // nothing can be contracted and the conversion is the identity.
+            // `float(x)` on a `float` is the identity (neither backend emits
+            // contracted floating-point ops; DESIGN §4.3).
             hir::ExprKind::FloatFence(value) => self.expr(func, value),
             hir::ExprKind::IntAbs(value) => {
                 self.expr(func, value);
@@ -692,11 +691,9 @@ impl<'p> Emitter<'p> {
 
     /// Float arithmetic, with both operands already on the stack.
     ///
-    /// The native backend marks `+`, `-` and `*` `contract`, which lets LLVM
-    /// fuse a multiply into an add on targets that have FMA. wasm has no FMA
-    /// instruction, so every operation here is a plain IEEE-754 one; a program
-    /// whose output depends on contraction is the one place the two backends
-    /// can legitimately disagree, and such a case carries `# wasm: skip`.
+    /// Both backends emit plain IEEE-754 operations without contraction, so
+    /// every finite value, infinity, and zero agrees with the native backend
+    /// (all NaNs print identically as `nan`).
     fn float_bin(&mut self, op: hir::FloatOp) {
         match op {
             hir::FloatOp::Add => self.ins(Instruction::F64Add),

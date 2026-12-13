@@ -1,7 +1,7 @@
-# Float arithmetic: `+ - * /` (the `contract`-flagged path plus the `float()`
-# contraction barrier), IEEE-754 division by zero, floor `//` and `%` with
-# negative operands, `**` including square root and squaring, negative zero,
-# and `float()` / `int()` round trips.
+# Float arithmetic: `+ - * /` (plain IEEE-754 without FMA contraction),
+# IEEE-754 division by zero, floor `//` and `%` with negative operands,
+# `**` including square root and squaring, negative zero, and
+# `float()` / `int()` round trips.
 # milestone: M1
 # expect: 3.75
 # expect: -0.75
@@ -47,9 +47,6 @@ fn div(a: float, b: float) -> float {
 }
 
 fn poly(a: float, b: float, c: float) -> float {
-    # `+`, `-` and `*` carry LLVM's `contract` flag, so the multiply may be
-    # fused into the add; every value here is an exact dyadic rational, so
-    # fusing cannot change the result.
     return a * b + c
 }
 
