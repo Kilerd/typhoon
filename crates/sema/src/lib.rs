@@ -68,6 +68,7 @@ mod optional;
 mod protocols;
 mod result;
 mod result_api;
+mod str_api;
 mod structs;
 mod symbols;
 mod traits;
