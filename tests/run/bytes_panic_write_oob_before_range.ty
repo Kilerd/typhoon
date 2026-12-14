@@ -1,0 +1,10 @@
+# Indexed `bytes` assignment checks the index bounds before checking the
+# byte value range (RFC-0009 4.3 #2, 4.15 #1).
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: bytes index out of range
+
+fn main() {
+    let b = b"ab"
+    b[5] = 256
+}

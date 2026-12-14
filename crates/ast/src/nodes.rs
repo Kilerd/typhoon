@@ -429,6 +429,8 @@ pub struct ExternFn {
 pub struct ExternDecl {
     /// Whether the block and all of its functions are `pub`.
     pub is_pub: bool,
+    /// Span of the `extern` keyword itself.
+    pub keyword_span: Span,
     /// The block name, used to qualify calls (`libc.strlen(s)`).
     pub name: Ident,
     /// `@link(...)` attributes above the block, in source order.

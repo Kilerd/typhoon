@@ -39,6 +39,35 @@ const STR_CHAR_LEN_OFFSET: u32 = 8;
 /// Size of the `str` header, `{ byte_len: i64, char_len: i64 }`.
 const STR_HEADER: u32 = 16;
 
+/// Formatting and capture mode for [`Emitter::print_value_in`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PrintContext {
+    /// Top-level `print`: strings print verbatim, no capture buffer is open.
+    Stdout,
+    /// Top-level `eprint`: strings print verbatim inside a capture buffer.
+    Stderr,
+    /// Inside a container or `repr`: strings print quoted inside a capture buffer.
+    Repr,
+}
+
+impl PrintContext {
+    pub(super) fn top_level(stderr: bool) -> Self {
+        if stderr {
+            PrintContext::Stderr
+        } else {
+            PrintContext::Stdout
+        }
+    }
+
+    fn is_quoted(self) -> bool {
+        matches!(self, PrintContext::Repr)
+    }
+
+    fn in_capture(self) -> bool {
+        matches!(self, PrintContext::Stderr | PrintContext::Repr)
+    }
+}
+
 /// The type-based alias analysis (TBAA) tags the emitter attaches to memory
 /// accesses.
 ///

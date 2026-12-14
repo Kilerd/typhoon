@@ -381,3 +381,18 @@ fn generic_parameters_take_bounds() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn extern_block_records_keyword_span() {
+    for src in [
+        "extern libc {\n    fn abs(x: int) -> int\n}\n",
+        "pub extern libc {\n    fn abs(x: int) -> int\n}\n",
+        "@link(\"m\")\npub extern libm {\n    fn sin(x: float) -> float\n}\n",
+    ] {
+        let m = module(src);
+        let Item::Extern(decl) = &m.items[0] else {
+            panic!("expected extern block in {src:?}");
+        };
+        assert_eq!(&src[decl.keyword_span.range()], "extern");
+    }
+}

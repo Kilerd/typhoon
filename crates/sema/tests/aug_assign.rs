@@ -257,3 +257,35 @@ fn main() {
         ],
     );
 }
+
+#[test]
+fn uninitialized_mut_compound_assign_does_not_cascade_and_immutable_stays_uninitialized() {
+    // Mutable local: `u += 1` reports one uninitialized-use error and suppresses
+    // the cascading error at `print(u)`.
+    rejects(
+        "\
+fn main() {
+    let mut u: int
+    u += 1
+    print(u)
+}
+",
+        1,
+        &["use of possibly-uninitialized variable `u`"],
+    );
+
+    // Immutable `let`: compound assignment never counts as an initializing write
+    // (RFC-0011 §4.2 #2), so a subsequent `v = 1` does not report a second write.
+    rejects(
+        "\
+fn main() {
+    let v: int
+    v += 1
+    v = 1
+    print(v)
+}
+",
+        1,
+        &["use of possibly-uninitialized variable `v`"],
+    );
+}

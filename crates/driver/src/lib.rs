@@ -585,6 +585,15 @@ fn clang_not_found(clang: &Path) -> DriverError {
     ))
 }
 
+/// Environment configuration for [`run_binary_with_env`] (RFC-0010 §4.15 #2).
+#[derive(Debug, Clone, Copy)]
+pub enum RunEnv<'a> {
+    /// Inherit the parent process's environment unchanged.
+    Inherit,
+    /// Clear the inherited environment and set only the given `(key, value)` pairs.
+    Clear(&'a [(String, String)]),
+}
+
 /// Runs a compiled program with `args`, capturing its output.
 ///
 /// `stdin` is piped to the program from a separate thread, so that a large
@@ -603,12 +612,11 @@ pub fn run_binary(
     stdin: &[u8],
     cwd: Option<&Path>,
 ) -> Result<RunOutput, DriverError> {
-    run_binary_with_env(path, args, stdin, cwd, false, &[])
+    run_binary_with_env(path, args, stdin, cwd, RunEnv::Inherit)
 }
 
-/// Runs a compiled program with `args`, `stdin`, optional `cwd`, and optional
-/// environment control: when `clear_env` is true, the child inherits an empty
-/// environment plus `env` (RFC-0010 §4.15 #2).
+/// Runs a compiled program with `args`, `stdin`, optional `cwd`, and explicit
+/// environment policy (`env`) (RFC-0010 §4.15 #2).
 ///
 /// # Errors
 ///
@@ -618,8 +626,7 @@ pub fn run_binary_with_env(
     args: &[String],
     stdin: &[u8],
     cwd: Option<&Path>,
-    clear_env: bool,
-    env: &[(String, String)],
+    env: RunEnv<'_>,
 ) -> Result<RunOutput, DriverError> {
     let mut command = Command::new(path);
     command
@@ -630,11 +637,11 @@ pub fn run_binary_with_env(
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    if clear_env {
+    if let RunEnv::Clear(vars) = env {
         command.env_clear();
-    }
-    for (key, value) in env {
-        command.env(key, value);
+        for (key, value) in vars {
+            command.env(key, value);
+        }
     }
     let mut child = command.spawn()?;
     let input = child.stdin.take();

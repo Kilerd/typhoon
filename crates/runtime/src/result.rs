@@ -16,14 +16,14 @@ pub const MAIN_ERROR_EXIT_CODE: i32 = 1;
 /// A static ASCII error message, laid out like a heap `str`: `byte_len`,
 /// `char_len`, then the bytes.
 #[repr(C, align(8))]
-struct StaticStr<const N: usize> {
+pub(crate) struct StaticStr<const N: usize> {
     byte_len: i64,
     char_len: i64,
     bytes: [u8; N],
 }
 
 /// The static `str` holding the ASCII `text`.
-const fn static_str<const N: usize>(text: &[u8; N]) -> StaticStr<N> {
+pub(crate) const fn static_str<const N: usize>(text: &[u8; N]) -> StaticStr<N> {
     StaticStr {
         byte_len: N as i64,
         char_len: N as i64,

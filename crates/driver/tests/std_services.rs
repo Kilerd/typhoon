@@ -435,16 +435,27 @@ fn run_full_nonblocking_case(
     if close_while_waiting {
         finish_nonblocking_close(program, &mut child, drain_tx, done_rx);
     } else {
-        finish_nonblocking_drain(
+        finish_nonblocking_drain(NonblockingDrain {
             program,
-            &mut child,
+            child: &mut child,
             test_stderr,
             filled,
             drain_tx,
             done_rx,
             other_stream,
-        );
+        });
     }
+}
+
+#[cfg(unix)]
+struct NonblockingDrain<'a> {
+    program: &'a Path,
+    child: &'a mut std::process::Child,
+    test_stderr: bool,
+    filled: usize,
+    drain_tx: mpsc::Sender<Option<usize>>,
+    done_rx: mpsc::Receiver<Vec<u8>>,
+    other_stream: Box<dyn Read + Send>,
 }
 
 #[cfg(unix)]
@@ -477,46 +488,41 @@ fn finish_nonblocking_close(
 }
 
 #[cfg(unix)]
-fn finish_nonblocking_drain(
-    program: &Path,
-    child: &mut std::process::Child,
-    test_stderr: bool,
-    filled: usize,
-    drain_tx: mpsc::Sender<Option<usize>>,
-    done_rx: mpsc::Receiver<Vec<u8>>,
-    mut other_stream: Box<dyn Read + Send>,
-) {
-    let _ = drain_tx.send(Some(filled));
-    let tail = done_rx
+fn finish_nonblocking_drain(mut drain: NonblockingDrain<'_>) {
+    let _ = drain.drain_tx.send(Some(drain.filled));
+    let tail = drain
+        .done_rx
         .recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|e| {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = drain.child.kill();
+            let _ = drain.child.wait();
             panic!(
-                "{}: timed out draining tested pipe (stderr={test_stderr}, filled={filled}): {e}",
-                program.display()
+                "{}: timed out draining tested pipe (stderr={}, filled={}): {e}",
+                drain.program.display(),
+                drain.test_stderr,
+                drain.filled,
             );
         });
     let mut other = Vec::new();
-    let _ = other_stream.read_to_end(&mut other);
-    let status = child.wait().expect("wait child");
+    let _ = drain.other_stream.read_to_end(&mut other);
+    let status = drain.child.wait().expect("wait child");
     assert_eq!(
         effective_status(status),
         0,
         "{}: expected exit 0",
-        program.display()
+        drain.program.display()
     );
     assert_eq!(
         tail,
         b"x",
         "{}: tested stream lost bytes",
-        program.display()
+        drain.program.display()
     );
     assert_eq!(
         other,
         b"done\n",
         "{}: other stream mismatch",
-        program.display()
+        drain.program.display()
     );
 }
 

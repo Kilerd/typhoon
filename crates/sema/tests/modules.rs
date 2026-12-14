@@ -267,3 +267,38 @@ fn builtin_type_names_resolve_before_a_module_alias() {
     ]);
     assert!(symbols(&program).contains(&"ty_user_str$shout"));
 }
+
+#[test]
+fn std_extern_diagnostic_points_at_extern_keyword_with_pub_and_link() {
+    use typhoon_loader::load_with_std_sources;
+    use typhoon_sema::check_program_with_std_sources;
+    use typhoon_std_sources::{StdSourceModule, StdSources, Targets};
+
+    static BAD_STD: &[StdSourceModule] = &[StdSourceModule {
+        path: "std.badext",
+        display_name: "<std>/badext.ty",
+        source: "@link(\"m\")\npub extern libm {\n    fn sin(x: float) -> float\n}\n",
+        targets: Targets::Both,
+    }];
+    let std_sources = StdSources(BAD_STD);
+    let provider = MemoryProvider::with([("main.ty", "import std.badext\n\nfn main() {}\n")]);
+    let mut sources = SourceMap::new();
+    let mut diags = Diagnostics::new();
+    let modules = load_with_std_sources(
+        &provider,
+        "main.ty".as_ref(),
+        std_sources,
+        &mut sources,
+        &mut diags,
+    )
+    .expect("load entry");
+    assert!(!diags.has_errors());
+    assert!(check_program_with_std_sources(&modules, std_sources, &mut diags).is_none());
+    let diag = diags
+        .iter()
+        .find(|d| d.message.contains("`extern` blocks are not allowed"))
+        .expect("extern diagnostic");
+    let primary = diag.span().expect("primary span");
+    let text = sources.text(primary.file);
+    assert_eq!(&text[primary.range()], "extern");
+}

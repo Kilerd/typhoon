@@ -919,18 +919,17 @@ impl<'p> Emitter<'p> {
     /// `quoted` is set inside a container, where a `str` prints as its repr —
     /// `["a", "b"]` — instead of verbatim.
     pub(super) fn print_value(&mut self, ty: TypeId, value: &str, quoted: bool) {
-        self.print_value_with_capture(ty, value, quoted, quoted);
+        let ctx = if quoted {
+            super::PrintContext::Repr
+        } else {
+            super::PrintContext::Stdout
+        };
+        self.print_value_in(ty, value, ctx);
     }
 
-    /// Writes one value, suspending any open capture buffer around a struct's
-    /// `__repr__` when `in_capture` is set (`repr` or `eprint`, RFC-0010 §4.2 #2).
-    pub(super) fn print_value_with_capture(
-        &mut self,
-        ty: TypeId,
-        value: &str,
-        quoted: bool,
-        in_capture: bool,
-    ) {
+    /// Writes one value in `ctx`, suspending any open capture buffer around a
+    /// struct's `__repr__` when inside `repr` or `eprint` (RFC-0010 §4.2 #2).
+    pub(super) fn print_value_in(&mut self, ty: TypeId, value: &str, ctx: super::PrintContext) {
         match self.types.get(ty) {
             Type::Int => {
                 self.decls
@@ -948,7 +947,7 @@ impl<'p> Emitter<'p> {
                 let byte = self.widen(ty, value);
                 self.emit(&format!("call void @ty_print_bool(i8 {byte})"));
             }
-            Type::Str if quoted => {
+            Type::Str if ctx.is_quoted() => {
                 self.decls
                     .insert("declare void @ty_print_str_repr(ptr) nounwind");
                 self.emit(&format!("call void @ty_print_str_repr(ptr {value})"));
@@ -1007,7 +1006,7 @@ impl<'p> Emitter<'p> {
                 self.cond_br(&present, &some, &none);
                 self.start_block(&some);
                 let payload = self.optional_payload(ty, value);
-                self.print_value_with_capture(inner, &payload, quoted, in_capture);
+                self.print_value_in(inner, &payload, ctx);
                 self.br(&end);
                 self.start_block(&none);
                 self.print_raw("None");
@@ -1018,7 +1017,7 @@ impl<'p> Emitter<'p> {
             // a container or `eprint` a capture is open: the method's own
             // `print`s go to stdout, not into the capture buffer.
             Type::Struct(class) => {
-                let user = in_capture && self.program.protocols.repr.contains_key(&class);
+                let user = ctx.in_capture() && self.program.protocols.repr.contains_key(&class);
                 if user {
                     self.decls
                         .insert("declare void @ty_repr_suspend() nounwind");

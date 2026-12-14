@@ -108,7 +108,8 @@ impl Parser<'_> {
         links: Vec<LinkAttr>,
         attr_start: Option<Span>,
     ) -> Option<ExternDecl> {
-        let start = attr_start.unwrap_or_else(|| self.span());
+        let keyword_span = self.span();
+        let start = attr_start.unwrap_or(keyword_span);
         self.bump(); // `extern`
         if matches!(self.kind(), TokenKind::Str(_)) {
             let span = self.span();
@@ -132,6 +133,7 @@ impl Parser<'_> {
         if !self.expect_lbrace("the extern block header", true) {
             return Some(ExternDecl {
                 is_pub: false,
+                keyword_span,
                 name,
                 links,
                 fns: Vec::new(),
@@ -143,6 +145,7 @@ impl Parser<'_> {
         self.expect_stmt_end("the extern block");
         Some(ExternDecl {
             is_pub: false,
+            keyword_span,
             name,
             links,
             fns,

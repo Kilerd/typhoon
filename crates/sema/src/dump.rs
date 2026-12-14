@@ -105,22 +105,20 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             dump_block(out, program, func, body, depth + 1);
         }
         Stmt::SetIndex {
-            list: t,
-            index: k,
-            value: v,
+            list: target,
+            index: key,
+            value,
         }
         | Stmt::SetByte {
-            bytes: t,
-            index: k,
-            value: v,
+            bytes: target,
+            index: key,
+            value,
         }
         | Stmt::DictSet {
-            dict: t,
-            key: k,
-            value: v,
-        } => {
-            dump_indexed_assign(out, program, func, &pad, t, k, v);
-        }
+            dict: target,
+            key,
+            value,
+        } => IndexedAssign { target, key, value }.dump(out, program, func, &pad),
         Stmt::SetField {
             obj,
             class,
@@ -164,6 +162,8 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
 }
 
 /// Renders a `for ... in range(...)` statement.
+///
+/// The caller guarantees `stmt` is [`Stmt::ForRange`].
 fn dump_for_range(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, depth: usize) {
     let Stmt::ForRange {
         var,
@@ -173,6 +173,8 @@ fn dump_for_range(out: &mut String, program: &Program, func: &Function, stmt: &S
         body,
     } = stmt
     else {
+        // Caller guarantees `stmt` is `Stmt::ForRange` (only invoked from
+        // `dump_stmt`'s `Stmt::ForRange` arm).
         return;
     };
     let pad = "  ".repeat(depth);
@@ -187,25 +189,27 @@ fn dump_for_range(out: &mut String, program: &Program, func: &Function, stmt: &S
     dump_block(out, program, func, body, depth + 1);
 }
 
-/// Renders an indexed assignment statement.
-fn dump_indexed_assign(
-    out: &mut String,
-    program: &Program,
-    func: &Function,
-    pad: &str,
-    target: &Expr,
-    key: &Expr,
-    value: &Expr,
-) {
-    let _ = writeln!(
-        out,
-        "{pad}{}[{}] = {}",
-        dump_expr(program, func, target),
-        dump_expr(program, func, key),
-        dump_expr(program, func, value)
-    );
+/// Borrowed parts of an indexed assignment statement (`target[key] = value`).
+struct IndexedAssign<'a> {
+    target: &'a Expr,
+    key: &'a Expr,
+    value: &'a Expr,
 }
 
+impl IndexedAssign<'_> {
+    /// Renders this indexed assignment statement.
+    fn dump(self, out: &mut String, program: &Program, func: &Function, pad: &str) {
+        let _ = writeln!(
+            out,
+            "{pad}{}[{}] = {}",
+            dump_expr(program, func, self.target),
+            dump_expr(program, func, self.key),
+            dump_expr(program, func, self.value)
+        );
+    }
+}
+
+/// Renders one expression, annotated with its type.
 fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
     let e = |inner: &Expr| dump_expr(program, func, inner);
     let list = |items: &[Expr]| items.iter().map(&e).collect::<Vec<_>>().join(", ");
