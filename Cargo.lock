@@ -1460,7 +1460,7 @@ dependencies = [
  "typhoon-codegen-wasm",
  "typhoon-diag",
  "typhoon-lexer",
- "typhoon-parser",
+ "typhoon-loader",
  "typhoon-sema",
  "wasm-bindgen",
  "web-time",
@@ -1484,7 +1484,12 @@ dependencies = [
  "typhoon-diag",
  "typhoon-loader",
  "typhoon-parser",
+ "typhoon-std-sources",
 ]
+
+[[package]]
+name = "typhoon-std-sources"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-ident"

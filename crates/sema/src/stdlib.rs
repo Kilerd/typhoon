@@ -6,19 +6,11 @@
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
+pub(crate) use typhoon_std_sources::Targets;
 
 use crate::check::{Checker, Flow};
 use crate::hir;
 use crate::types::{OpaqueKind, TypeId, TypeTable};
-
-/// Which compilation targets support a standard library item (RFC-0006 §4.1 #6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Targets {
-    /// Supported on both the native and WebAssembly backends.
-    Both,
-    /// Supported only on the native backend (RFC-0006 §4.1 #6, RFC-0010 §4.5 #6).
-    NativeOnly,
-}
 
 /// A built-in standard library function lowered via [`crate::hir::ExprKind::StdCall`]
 /// (or [`crate::hir::Stmt::ProcessExit`] for `std.process.exit`).

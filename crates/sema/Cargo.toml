@@ -11,6 +11,7 @@ path = "src/lib.rs"
 libm.workspace = true
 typhoon-ast = { path = "../ast" }
 typhoon-diag = { path = "../diag" }
+typhoon-std-sources = { path = "../std-sources" }
 
 [dev-dependencies]
 insta = "1.48.0"

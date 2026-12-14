@@ -57,6 +57,9 @@ jobs:
       - name: Build
         run: cargo build --locked --workspace
 
+      - name: Build playground (wasm32)
+        run: cargo build --locked -p typhoon-playground --target wasm32-unknown-unknown
+
       # Includes the golden test harness over tests/run, tests/fail and
       # examples/ (DESIGN 7.1). Also enforces RFC-0010 §4.15 #9 (zero ignored
       # golden tests) and §4.20 #2 (PID 1 closed-pipe test runs on Linux CI).

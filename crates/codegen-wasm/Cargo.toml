@@ -10,7 +10,7 @@ path = "src/lib.rs"
 
 [dependencies]
 typhoon-diag = { path = "../diag" }
-typhoon-parser = { path = "../parser" }
+typhoon-loader = { path = "../loader" }
 typhoon-sema = { path = "../sema" }
 
 wasm-encoder = "0.258"
@@ -20,6 +20,6 @@ wasmparser = "0.258"
 
 [dev-dependencies]
 insta = "1.48.0"
-typhoon-loader = { path = "../loader" }
+typhoon-parser = { path = "../parser" }
 wasmprinter = "0.258"
 wasmtime = "48"

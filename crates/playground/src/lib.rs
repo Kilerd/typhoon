@@ -30,7 +30,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
-use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, render};
+use typhoon_diag::{Diagnostic, Diagnostics, FileId, SourceMap, render};
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
@@ -40,15 +40,14 @@ const FILE_NAME: &str = "playground.ty";
 
 /// How long each phase of the pipeline took, in milliseconds.
 ///
-/// The numbers are wall-clock and measured separately per phase, so they
-/// overlap a little: `parse` includes lexing (the parser drives the lexer
-/// itself) and `codegen` currently includes a re-parse and a re-check, because
-/// [`typhoon_codegen`] only exposes a source-to-IR entry point.
+/// The numbers are wall-clock and measured separately per phase: `parse`
+/// includes lexing (the loader drives the parser and lexer itself), while
+/// `sema` and `codegen` measure checking and LLVM IR emission once each.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Timings {
     /// Tokenizing the source for the token dump.
     pub lex: f64,
-    /// Parsing (lexes again internally).
+    /// Loading and parsing the source (lexes again internally).
     pub parse: f64,
     /// Name resolution, type checking and lowering to the typed HIR.
     pub sema: f64,
@@ -89,33 +88,38 @@ pub struct PlaygroundOutput {
 /// `hir` is `None` as soon as the parser reported an error.
 pub fn compile_playground(source: &str) -> PlaygroundOutput {
     let mut sources = SourceMap::new();
-    let file = sources.add(FILE_NAME, source);
+    let mut diags = Diagnostics::new();
+
+    let started = Instant::now();
+    let modules = typhoon_loader::load_single_source(FILE_NAME, source, &mut sources, &mut diags);
+    let parse = millis(started);
+    let entry = modules.last();
+    let entry_file = entry.map_or(FileId(0), |m| m.file);
+    let ast = entry.map_or_else(String::new, |m| typhoon_ast::dump(&m.module));
 
     // The parser lexes the file again itself, so this pass exists only to
     // produce the token dump; its diagnostics would be exact duplicates of the
-    // ones `parse_module` reports and go into a sink that is thrown away.
+    // ones the loader's parse reports and go into a sink that is thrown away.
     let mut lexer_diags = Diagnostics::new();
     let started = Instant::now();
-    let tokens = typhoon_lexer::tokenize(file, source, &mut lexer_diags);
+    let tokens = typhoon_lexer::tokenize(entry_file, source, &mut lexer_diags);
     let lex = millis(started);
     let tokens = typhoon_lexer::dump_tokens(&tokens);
 
-    let mut diags = Diagnostics::new();
-    let started = Instant::now();
-    let module = typhoon_parser::parse_module(file, source, &mut diags);
-    let parse = millis(started);
-    let ast = typhoon_ast::dump(&module);
-
-    // The playground has one file and no loader (RFC-0005 §4.7 #4).
-    reject_imports(&module, &mut diags);
+    // The playground compiles one user file in the editor (RFC-0005 §4.7 #4,
+    // RFC-0012 §4.7 #4).
+    if let Some(entry) = entry {
+        reject_imports(&entry.module, &mut diags);
+    }
     let mut sema = 0.0;
+    let mut program = None;
     let hir = if diags.has_errors() {
         None
     } else {
         let started = Instant::now();
-        let program = typhoon_sema::check_module(&module, file, &mut diags);
+        let checked = typhoon_sema::check_program_single_file(&modules, &mut diags);
         sema = millis(started);
-        if let Some(ref prog) = program
+        if let Some(ref prog) = checked
             && let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(
                 prog,
                 typhoon_codegen_wasm::NativeOnlyContext::Playground,
@@ -123,39 +127,22 @@ pub fn compile_playground(source: &str) -> PlaygroundOutput {
         {
             diags.push(diag);
         }
-        program.as_ref().map(typhoon_sema::dump_program)
+        let dumped = checked.as_ref().map(typhoon_sema::dump_program);
+        program = checked;
+        dumped
     };
 
     let mut codegen = 0.0;
-    let mut llvm_ir = None;
-    if hir.is_some() && !diags.has_errors() {
+    let llvm_ir = if !diags.has_errors()
+        && let Some(ref prog) = program
+    {
         let started = Instant::now();
-        // `typhoon_codegen` only takes source, so this re-runs the parser and
-        // the checker; see `Timings`.
-        let emitted = typhoon_codegen::compile_to_llvm_ir(FILE_NAME, source);
+        let ir = typhoon_codegen::emit_program(prog);
         codegen = millis(started);
-        match emitted {
-            Ok(ir) => llvm_ir = Some(ir),
-            // Unreachable unless codegen disagrees with the run above; the
-            // diagnostics are already rendered, so keep them as they are.
-            Err(rendered) => {
-                return PlaygroundOutput {
-                    ok: false,
-                    diagnostics: rendered,
-                    tokens,
-                    ast,
-                    hir,
-                    llvm_ir: None,
-                    timings_ms: Timings {
-                        lex,
-                        parse,
-                        sema,
-                        codegen,
-                    },
-                };
-            }
-        }
-    }
+        Some(ir)
+    } else {
+        None
+    };
 
     PlaygroundOutput {
         ok: llvm_ir.is_some(),
@@ -261,10 +248,11 @@ pub struct WasmOutput {
 pub fn compile_wasm_playground(source: &str) -> WasmOutput {
     let started = Instant::now();
     let mut sources = SourceMap::new();
-    let file = sources.add(FILE_NAME, source);
     let mut diags = Diagnostics::new();
-    let module = typhoon_parser::parse_module(file, source, &mut diags);
-    let rejected = reject_imports(&module, &mut diags);
+    let modules = typhoon_loader::load_single_source(FILE_NAME, source, &mut sources, &mut diags);
+    let rejected = modules
+        .last()
+        .is_some_and(|entry| reject_imports(&entry.module, &mut diags));
     if rejected || diags.has_errors() {
         return WasmOutput {
             ok: false,
@@ -273,7 +261,7 @@ pub fn compile_wasm_playground(source: &str) -> WasmOutput {
             compile_ms: millis(started),
         };
     }
-    let program = typhoon_sema::check_module(&module, file, &mut diags);
+    let program = typhoon_sema::check_program_single_file(&modules, &mut diags);
     let Some(program) = program.filter(|_| !diags.has_errors()) else {
         return WasmOutput {
             ok: false,
@@ -304,8 +292,6 @@ pub fn compile_wasm_playground(source: &str) -> WasmOutput {
             wasm: Some(BASE64.encode(module)),
             compile_ms,
         },
-        // `compile_to_wasm` renders its diagnostics itself, so there is no
-        // source map to consult here.
         Err(rendered) => WasmOutput {
             ok: false,
             diagnostics: rendered,

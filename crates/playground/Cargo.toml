@@ -17,7 +17,7 @@ typhoon-codegen = { path = "../codegen" }
 typhoon-codegen-wasm = { path = "../codegen-wasm" }
 typhoon-diag = { path = "../diag" }
 typhoon-lexer = { path = "../lexer" }
-typhoon-parser = { path = "../parser" }
+typhoon-loader = { path = "../loader" }
 typhoon-sema = { path = "../sema" }
 
 # The compiled wasm module crosses into JS as JSON, which has no byte string;

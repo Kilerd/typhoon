@@ -22,13 +22,12 @@ pub(crate) fn check_source_with_sources(
     src: &str,
 ) -> Result<(hir::Program, SourceMap), DriverError> {
     let mut sources = SourceMap::new();
-    let file = sources.add(name, src);
     let mut diags = Diagnostics::new();
-    let module = typhoon_parser::parse_module(file, src, &mut diags);
+    let modules = typhoon_loader::load_single_source(name, src, &mut sources, &mut diags);
     let program = if diags.has_errors() {
         None
     } else {
-        typhoon_sema::check_module(&module, file, &mut diags)
+        typhoon_sema::check_program_single_file(&modules, &mut diags)
     };
     finish_check(program, &diags, sources)
 }

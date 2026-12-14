@@ -7,8 +7,9 @@
 //! The crate owns the last step of the pipeline and nothing else:
 //! [`emit_program`] lowers a checked [`hir::Program`], one file or a whole
 //! multi-module program (RFC-0005 §4.6 #4), and [`compile_to_llvm_ir`] runs
-//! [`typhoon_parser::parse_module`] and [`typhoon_sema::check_module`] on one
-//! file first. It never looks at the AST itself (DESIGN §6.1).
+//! [`typhoon_loader::load_single_source`] and
+//! [`typhoon_sema::check_program_single_file`] on one file first. It never
+//! looks at the AST itself (DESIGN §6.1).
 //!
 //! ```
 //! let ir = typhoon_codegen::compile_to_llvm_ir(
@@ -53,16 +54,15 @@ pub fn emit_program(program: &hir::Program) -> String {
 /// the program does not compile.
 pub fn compile_to_llvm_ir(file_name: &str, source: &str) -> Result<String, Vec<String>> {
     let mut sources = SourceMap::new();
-    let file = sources.add(file_name, source);
     let mut diags = Diagnostics::new();
 
-    let module = typhoon_parser::parse_module(file, source, &mut diags);
+    let modules = typhoon_loader::load_single_source(file_name, source, &mut sources, &mut diags);
     // A syntax error leaves error nodes all over the tree; type-checking it
     // would only add noise, so the parser's diagnostics are reported alone.
     let program = if diags.has_errors() {
         None
     } else {
-        typhoon_sema::check_module(&module, file, &mut diags)
+        typhoon_sema::check_program_single_file(&modules, &mut diags)
     };
 
     match program {
@@ -78,7 +78,7 @@ fn render_all(diags: &Diagnostics, sources: &SourceMap) -> Vec<String> {
         .map(|diag| render(diag, sources, false))
         .collect();
     if rendered.is_empty() {
-        // Should not happen: `check_module` only fails after a diagnostic.
+        // Should not happen: checking only fails after a diagnostic.
         return vec!["internal error: compilation failed without a diagnostic".to_string()];
     }
     rendered

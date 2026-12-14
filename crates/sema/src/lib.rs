@@ -129,6 +129,19 @@ pub fn check_program(
     check_modules(modules, ImportMode::Program, diags)
 }
 
+/// Type-checks a single-file program loaded via
+/// `typhoon_loader::load_single_source` (RFC-0012 §4.7 #2).
+///
+/// Non-`std` imports left [`ast::ImportKind::Unresolved`] by the loader are
+/// reported with the single-file diagnostic in source order alongside type
+/// errors.
+pub fn check_program_single_file(
+    modules: &[ast::ParsedModule],
+    diags: &mut Diagnostics,
+) -> Option<hir::Program> {
+    check_modules(modules, ImportMode::SingleFile, diags)
+}
+
 fn check_modules(
     modules: &[ast::ParsedModule],
     mode: ImportMode,

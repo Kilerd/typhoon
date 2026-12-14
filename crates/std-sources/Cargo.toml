@@ -1,0 +1,11 @@
+[package]
+name = "typhoon-std-sources"
+version.workspace = true
+edition.workspace = true
+description = "Embedded Typhoon source standard library manifest and target classification"
+
+[lib]
+name = "typhoon_std_sources"
+path = "src/lib.rs"
+
+[dependencies]
