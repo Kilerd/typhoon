@@ -9,8 +9,29 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 #[cfg(unix)]
 use super::{
-    SHUTDOWN_PIPE_READ, SHUTDOWN_PIPE_WRITE, SetupHooks, setup_shutdown_with, shutdown_handler_core,
+    SHUTDOWN_PIPE_READ, SHUTDOWN_PIPE_WRITE, SetupHooks, create_nonblocking_cloexec_pipe,
+    setup_shutdown_with, shutdown_handler_core,
 };
+
+#[cfg(unix)]
+#[test]
+fn internal_pipe_has_cloexec_and_nonblock_flags() {
+    let (read_fd, write_fd) = create_nonblocking_cloexec_pipe().expect("create internal pipe");
+    for fd in [read_fd, write_fd] {
+        // SAFETY: `fd` is an open pipe descriptor returned above.
+        unsafe {
+            let fd_flags = libc::fcntl(fd, libc::F_GETFD);
+            assert!(fd_flags >= 0 && (fd_flags & libc::FD_CLOEXEC) != 0);
+            let fl_flags = libc::fcntl(fd, libc::F_GETFL);
+            assert!(fl_flags >= 0 && (fl_flags & libc::O_NONBLOCK) != 0);
+        }
+    }
+    // SAFETY: Both descriptors came from `create_nonblocking_cloexec_pipe` above.
+    unsafe {
+        libc::close(read_fd);
+        libc::close(write_fd);
+    }
+}
 
 #[cfg(unix)]
 #[test]

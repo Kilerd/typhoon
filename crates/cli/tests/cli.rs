@@ -472,10 +472,20 @@ fn run_typhoon_in_own_pgrp(main_path: &Path, block_sigint_in_runner: bool) -> st
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: `pre_exec` calls only async-signal-safe POSIX functions
-    // (`setpgid`, `sigemptyset`, `sigaddset`, `pthread_sigmask`).
+    // (`setpgid`, `sigemptyset`, `sigaction`, `sigaddset`, `pthread_sigmask`).
     unsafe {
         cmd.pre_exec(move || {
             if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Reset `SIGINT` to `SIG_DFL` so running tests in a background
+            // shell or under `nohup` (where `SIGINT` is inherited as `SIG_IGN`)
+            // does not cause `typhoon run` to leave `SIGINT` ignored.
+            let mut dfl: libc::sigaction = std::mem::zeroed();
+            dfl.sa_sigaction = libc::SIG_DFL;
+            libc::sigemptyset(&mut dfl.sa_mask);
+            dfl.sa_flags = 0;
+            if libc::sigaction(libc::SIGINT, &dfl, std::ptr::null_mut()) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             if block_sigint_in_runner {

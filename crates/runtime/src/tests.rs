@@ -283,6 +283,28 @@ fn print_lowering_of_mixed_arguments() {
 // -- allocation ----------------------------------------------------
 
 #[test]
+fn gc_init_sets_interior_pointers_before_init_and_verifies_after() {
+    let events = std::cell::RefCell::new(Vec::new());
+    let ok = process::init_gc_with(
+        |enable| events.borrow_mut().push(("set", enable)),
+        || events.borrow_mut().push(("init", 0)),
+        || {
+            events.borrow_mut().push(("get", 0));
+            1
+        },
+    );
+    assert!(ok);
+    assert_eq!(*events.borrow(), vec![("set", 1), ("init", 0), ("get", 0)]);
+
+    let failed = process::init_gc_with(|_| {}, || {}, || 0);
+    assert!(!failed);
+
+    ty_rt_init();
+    // SAFETY: `GC_get_all_interior_pointers` reads a Boehm GC global flag.
+    assert_ne!(unsafe { GC_get_all_interior_pointers() }, 0);
+}
+
+#[test]
 fn allocation_returns_distinct_writable_blocks() {
     ty_rt_init();
     let mut blocks = Vec::new();
@@ -1014,6 +1036,21 @@ fn ascii_characters_come_from_the_static_table() {
     let b = unsafe { ty_str_char_at(wide, 0) };
     assert_ne!(a, b);
     assert_eq!(read(a), read(b));
+}
+
+#[test]
+fn char_at_past_end_and_large_offset_yields_empty_string() {
+    ty_rt_init();
+    let s = str_new(b"abc");
+    for off in [3i64, 100, 1i64 << 32, i64::MAX] {
+        let c = unsafe { ty_str_char_at(s, off) };
+        assert_eq!(read(c), "");
+        assert_eq!(byte_len(c), 0);
+        assert_eq!(unsafe { str_char_len(c) }, 0);
+    }
+    assert_eq!(read(unsafe { ty_str_char_at(s, -5) }), "a");
+    let empty = str_new(b"");
+    assert_eq!(read(unsafe { ty_str_char_at(empty, 0) }), "");
 }
 
 // -- lists ---------------------------------------------------------

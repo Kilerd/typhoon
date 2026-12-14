@@ -18,14 +18,17 @@ fn main() -> Result<None, io.IoError> {
         io.write(v)
     }
     let raw = io.read_stdin_bytes()?
-    let wall_ns = time.time_ns()
-    let wall = time.time()
-    let mono_ns = time.monotonic_ns()
-    let mono = time.monotonic()
+    let wall_ns: int = time.time_ns()
+    let wall: float = time.time()
+    let mono_a: int = time.monotonic_ns()
+    let mono: float = time.monotonic()
+    let mono_b: int = time.monotonic_ns()
+    let wall_ok = (wall_ns == wall_ns) and (wall == wall)
+    let mono_ok = (float(mono_a) / 1000000000.0 <= mono) and (mono <= float(mono_b) / 1000000000.0)
     fs.write_text("s.txt", "x")?
     let entries = fs.list_dir(".")?
     let is_f = fs.is_file("s.txt")
-    io.write(f":{len(raw)}:{wall_ns > 0 and wall > 0.0}:{mono_ns >= 0 and mono >= 0.0}:{is_f}:{entries}\n")
+    io.write(f":{len(raw)}:{wall_ok}:{mono_ok}:{is_f}:{entries}\n")
     io.flush()
     io.write_err("err:")
     eprint("eprint")

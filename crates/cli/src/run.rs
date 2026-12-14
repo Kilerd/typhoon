@@ -11,8 +11,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus};
 
-/// Exit code fallback for a non-representable status.
-const EXIT_ERROR: u8 = 1;
+use crate::EXIT_ERROR;
 
 /// Spawns `binary` with `args` inheriting stdio and returns the exit code to
 /// propagate from `typhoon run` (RFC-0010 §4.3 #5, §4.5 #8).

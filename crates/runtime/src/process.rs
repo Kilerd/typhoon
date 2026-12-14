@@ -75,6 +75,20 @@ pub extern "C" fn ty_process_exit(code: i64) -> ! {
     crate::ty_rt_exit(status)
 }
 
+/// Enables Boehm interior-pointer recognition before `GC_init` and verifies
+/// that it remained active after initialization (required by string/bytes
+/// slice and FFI helpers that keep payload pointers live across allocations).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn init_gc_with(
+    set_interior: impl FnOnce(std::ffi::c_int),
+    init: impl FnOnce(),
+    get_interior: impl FnOnce() -> std::ffi::c_int,
+) -> bool {
+    set_interior(1);
+    init();
+    get_interior() != 0
+}
+
 /// Performs native process start-up before GC initialization (RFC-0010 §4.4 #8):
 /// ensures standard descriptors 0, 1, 2 are open, then ignores `SIGPIPE`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -84,6 +98,8 @@ pub(crate) fn init_process() {
         ensure_standard_fds();
         ignore_sigpipe();
     }
+    #[cfg(not(unix))]
+    compile_error!("typhoon-runtime std.process requires a Unix target");
 }
 
 /// Reopens any closed standard descriptor (0, 1, or 2) on `/dev/null`
@@ -155,11 +171,8 @@ pub(crate) fn end_by_signal(sig: libc::c_int) -> ! {
     }
 }
 
-/// Non-Unix fallback for ending by signal.
 #[cfg(all(not(unix), not(target_arch = "wasm32")))]
-pub(crate) fn end_by_signal(sig: i32) -> ! {
-    std::process::exit(128 + sig)
-}
+compile_error!("typhoon-runtime std.process requires a Unix or wasm32 target");
 
 #[cfg(test)]
 #[path = "process_tests.rs"]

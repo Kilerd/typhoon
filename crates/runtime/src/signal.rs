@@ -52,8 +52,22 @@ extern "C" fn shutdown_handler(sig: libc::c_int) {
 }
 
 /// Creates a non-blocking, close-on-exec pipe `(read_fd, write_fd)`.
-#[cfg(unix)]
-fn create_nonblocking_cloexec_pipe() -> Result<(libc::c_int, libc::c_int), ()> {
+///
+/// Uses atomic `pipe2(O_CLOEXEC | O_NONBLOCK)` on Linux so a concurrent FFI
+/// `fork` / `exec` cannot inherit either descriptor.
+#[cfg(target_os = "linux")]
+pub(crate) fn create_nonblocking_cloexec_pipe() -> Result<(libc::c_int, libc::c_int), ()> {
+    let mut fds = [-1 as libc::c_int; 2];
+    // SAFETY: `fds` is a valid writable 2-element `c_int` array.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+        return Err(());
+    }
+    Ok((fds[0], fds[1]))
+}
+
+/// Creates a non-blocking, close-on-exec pipe `(read_fd, write_fd)` on macOS.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn create_nonblocking_cloexec_pipe() -> Result<(libc::c_int, libc::c_int), ()> {
     let mut fds = [-1 as libc::c_int; 2];
     // SAFETY: `fds` is a valid writable 2-element `c_int` array.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -239,9 +253,7 @@ pub extern "C" fn ty_signal_catch_shutdown() {
         }
     }
     #[cfg(not(unix))]
-    {
-        SHUTDOWN_INSTALLED.store(true, Ordering::Release);
-    }
+    compile_error!("std.signal requires a Unix target");
 }
 
 /// `std.signal.shutdown_requested() -> bool` (RFC-0010 §4.5 #2, §4.12 #3).

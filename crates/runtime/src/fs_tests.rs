@@ -3,7 +3,12 @@
 
 use std::cell::Cell;
 
-use super::{build_sorted_dir_list, is_valid_fs_path, split_nul_terminated_names, write_file_ops};
+#[cfg(unix)]
+use super::{MAX_WRITE_CHUNK, max_write_chunk};
+use super::{
+    build_sorted_dir_list, is_valid_fs_path, split_nul_terminated_names, wasm_unsigned_len,
+    write_file_ops,
+};
 use crate::io::{IoErrKind, io_error_with_verb};
 use crate::str_bytes;
 
@@ -147,5 +152,47 @@ fn io_error_verbs_format_write_and_list_messages() {
         // SAFETY: `io_error_with_verb` returns a valid `TyIoError` with a valid `str`.
         let msg = unsafe { std::str::from_utf8(str_bytes((*err).message)).expect("utf8") };
         assert_eq!(msg, expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn write_chunk_ceiling_clamps_to_c_int_max_minus_one_on_macos() {
+    assert_eq!(max_write_chunk(true), (libc::c_int::MAX - 1) as usize);
+    assert_eq!(max_write_chunk(false), isize::MAX as usize);
+    #[cfg(target_os = "macos")]
+    assert_eq!(MAX_WRITE_CHUNK, (libc::c_int::MAX - 1) as usize);
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(MAX_WRITE_CHUNK, isize::MAX as usize);
+}
+
+#[test]
+fn wasm_unsigned_len_passes_lengths_at_and_above_2_gib() {
+    assert_eq!(wasm_unsigned_len(0), Ok(0));
+    assert_eq!(wasm_unsigned_len(i32::MAX as usize), Ok(i32::MAX));
+    assert_eq!(wasm_unsigned_len(0x8000_0000), Ok(i32::MIN));
+    assert_eq!(wasm_unsigned_len(u32::MAX as usize), Ok(-1));
+}
+
+#[cfg(unix)]
+#[test]
+fn errno_mapping_matches_std_io_error_table() {
+    let cases = [
+        (libc::ENOENT, IoErrKind::NotFound),
+        (libc::ENOTDIR, IoErrKind::NotFound),
+        (libc::EACCES, IoErrKind::PermissionDenied),
+        (libc::EPERM, IoErrKind::PermissionDenied),
+        (libc::EISDIR, IoErrKind::IsADirectory),
+        (libc::EFBIG, IoErrKind::Other),
+        (libc::EINVAL, IoErrKind::Other),
+        (libc::EIO, IoErrKind::Other),
+    ];
+    for (errno, expected) in cases {
+        assert_eq!(IoErrKind::from_errno(errno), expected, "errno={errno}");
+        assert_eq!(
+            IoErrKind::from_errno(errno),
+            IoErrKind::from_io_error(&std::io::Error::from_raw_os_error(errno)),
+            "errno={errno}"
+        );
     }
 }

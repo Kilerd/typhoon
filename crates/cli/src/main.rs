@@ -29,7 +29,7 @@ use clap::{Parser, Subcommand};
 use typhoon_driver::{BuildOptions, DriverError, Target, compile_path, compile_path_to_ir};
 
 /// Exit code for a compile or link failure.
-const EXIT_ERROR: u8 = 1;
+pub(crate) const EXIT_ERROR: u8 = 1;
 /// Exit code for a usage error, matching clap's own convention.
 const EXIT_USAGE: u8 = 2;
 

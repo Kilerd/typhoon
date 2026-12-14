@@ -12,11 +12,10 @@
 //!
 //! That use of `src` after `ty_list_new` and after every `str_new` but the
 //! last is a data dependency, so the compiler has to keep `src` (or `s`) in a
-//! callee-saved register or a stack slot across each of those calls. Boehm
-//! scans both conservatively when it collects, and `src` points into the
-//! block of `s`: an interior pointer, which Boehm's default
-//! `ALL_INTERIOR_POINTERS` configuration recognises. The last part is held the
-//! same way by `str_new` itself, which allocates first and copies afterwards.
+//! callee-saved register or a stack slot across each of those calls. On native
+//! targets we also pin the base pointer `s` directly with an empty `asm!`
+//! barrier after the loop (`GC_reachable_here` pattern), so keeping `s` alive
+//! does not depend on Boehm's interior-pointer recognition.
 //! A barrier such as `std::hint::black_box(s)` would only be a best effort,
 //! which is all its documentation promises.
 //!
@@ -26,6 +25,21 @@
 use std::ops::Range;
 
 use crate::{TyList, str_bytes, str_find_bytes, str_new, ty_list_new, ty_panic};
+
+/// Keeps `ptr` live in a register across all preceding allocations on native
+/// targets (Boehm GC's `GC_reachable_here` pattern).
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn gc_reachable_here(ptr: *const u8) {
+    // SAFETY: Empty inline assembly emits no instructions, does not touch the
+    // stack or flags, and never dereferences `ptr`. Omitting `nomem` /
+    // `readonly` prevents reordering earlier payload loads past this point and
+    // forces the base pointer `ptr` to stay live in a register until the split
+    // loop finishes.
+    unsafe {
+        core::arch::asm!("/* {0} */", in(reg) ptr, options(nostack, preserves_flags));
+    }
+}
 
 /// The byte ranges of the parts of `s.split(sep)`, or `None` when `sep` is
 /// empty (which Python rejects).
@@ -60,12 +74,12 @@ pub(crate) fn split_ranges(s: &[u8], sep: &[u8]) -> Option<Vec<Range<usize>>> {
 /// Both arguments must point at well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_split(s: *const u8, sep: *const u8) -> *mut TyList {
-    // SAFETY: both are well-formed strings (caller), and `msg` is a static literal. `src` is
-    // read again after `ty_list_new` and after every `str_new` but the last, so this frame
-    // keeps the interior pointer where the collector looks and the block of `s` is not
-    // reclaimed; the last `str_new` holds its part until it has copied it. Every range came
-    // from splitting `src`, so it lies within it. The new list has room for `parts.len()`
-    // pointers, each written once before `len` is set.
+    // SAFETY: both are well-formed strings (caller), and `msg` is a static literal. On native
+    // targets `gc_reachable_here(s)` pins the base pointer `s` in a register until after the
+    // loop finishes, so the collector keeps `s`'s block alive across `ty_list_new` and every
+    // `str_new` without relying on interior-pointer recognition; on wasm memory is never
+    // reclaimed. Every range came from splitting `src`, so it lies within it. The new list has
+    // room for `parts.len()` pointers, each written once before `len` is set.
     unsafe {
         let src = str_bytes(s);
         let Some(parts) = split_ranges(src, str_bytes(sep)) else {
@@ -78,6 +92,8 @@ pub unsafe extern "C" fn ty_str_split(s: *const u8, sep: *const u8) -> *mut TyLi
         for (i, part) in parts.iter().enumerate() {
             std::ptr::write(data.add(i), str_new(src.get_unchecked(part.clone())));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        gc_reachable_here(s);
         (*list).len = parts.len() as i64;
         list
     }

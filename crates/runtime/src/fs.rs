@@ -29,16 +29,30 @@ pub(crate) fn is_valid_fs_path(path: &[u8]) -> bool {
     !path.is_empty() && !path.contains(&0)
 }
 
-/// Maps a raw POSIX `errno` value to an [`IoErrKind`] (RFC-0006 §4.5 #4,
-/// RFC-0010 §4.8 #5, §4.9 #3).
+/// Maximum byte count passed to a single POSIX `write(2)` call.
+///
+/// macOS rejects `nbyte > INT_MAX` with `EINVAL`; clamping to `c_int::MAX - 1`
+/// matches `std`'s write ceiling so large writes loop cleanly.
 #[cfg(unix)]
-pub(crate) fn kind_from_errno(errno: libc::c_int) -> IoErrKind {
-    match errno {
-        libc::ENOENT | libc::ENOTDIR => IoErrKind::NotFound,
-        libc::EACCES | libc::EPERM => IoErrKind::PermissionDenied,
-        libc::EISDIR => IoErrKind::IsADirectory,
-        _ => IoErrKind::Other,
+pub(crate) const fn max_write_chunk(is_macos: bool) -> usize {
+    if is_macos {
+        (libc::c_int::MAX - 1) as usize
+    } else {
+        isize::MAX as usize
     }
+}
+
+/// Active platform write-chunk ceiling for `libc::write`.
+#[cfg(unix)]
+pub(crate) const MAX_WRITE_CHUNK: usize = max_write_chunk(cfg!(target_os = "macos"));
+
+/// Encodes a wasm32 byte length into the `i32` ABI parameter that every host
+/// import reads as unsigned (RFC-0010 §4.13 #1).
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn wasm_unsigned_len(len: usize) -> Result<i32, IoErrKind> {
+    u32::try_from(len)
+        .map(|n| n as i32)
+        .map_err(|_| IoErrKind::Other)
 }
 
 /// Runs the checked open → write → close sequence of RFC-0010 §4.8 #6:
@@ -101,12 +115,12 @@ fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
         if errno == libc::EINTR {
             continue;
         }
-        return Err(kind_from_errno(errno));
+        return Err(IoErrKind::from_errno(errno));
     };
 
     let write_all = |fd: &mut libc::c_int, mut remaining: &[u8]| {
         while !remaining.is_empty() {
-            let chunk = remaining.len().min(isize::MAX as usize);
+            let chunk = remaining.len().min(MAX_WRITE_CHUNK);
             // SAFETY: `*fd` is an open writable descriptor and `remaining`
             // holds at least `chunk` readable bytes.
             let n = unsafe { libc::write(*fd, remaining.as_ptr().cast(), chunk) };
@@ -121,7 +135,7 @@ fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
             if errno == libc::EINTR {
                 continue;
             }
-            return Err(kind_from_errno(errno));
+            return Err(IoErrKind::from_errno(errno));
         }
         Ok(())
     };
@@ -132,7 +146,7 @@ fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
         if unsafe { libc::close(fd) } == 0 {
             Ok(())
         } else {
-            Err(kind_from_errno(crate::errno::get()))
+            Err(IoErrKind::from_errno(crate::errno::get()))
         }
     };
 
@@ -140,20 +154,14 @@ fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
 }
 
 #[cfg(all(not(unix), not(target_arch = "wasm32")))]
-fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
-    use std::io::Write;
-    let path_str = std::str::from_utf8(path).map_err(|_| IoErrKind::NotFound)?;
-    let mut file = std::fs::File::create(path_str).map_err(|e| IoErrKind::from_io_error(&e))?;
-    file.write_all(data)
-        .map_err(|e| IoErrKind::from_io_error(&e))
-}
+compile_error!("typhoon-runtime std.fs requires a Unix or wasm32 target");
 
 #[cfg(target_arch = "wasm32")]
 fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
-    let path_len = i32::try_from(path.len()).map_err(|_| IoErrKind::Other)?;
-    let data_len = i32::try_from(data.len()).map_err(|_| IoErrKind::Other)?;
-    // SAFETY: `path` and `data` point to `path_len` and `data_len` readable
-    // bytes in linear memory.
+    let path_len = wasm_unsigned_len(path.len())?;
+    let data_len = wasm_unsigned_len(data.len())?;
+    // SAFETY: `path` and `data` point to `path.len()` and `data.len()` readable
+    // bytes in linear memory, passed as unsigned 32-bit lengths.
     let rc = unsafe { host_write_file(path.as_ptr(), path_len, data.as_ptr(), data_len) };
     if rc == 0 {
         Ok(())
@@ -240,7 +248,7 @@ fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
     // SAFETY: `c_path` is NUL-terminated with no interior NULs (`is_valid_fs_path`).
     let dir = unsafe { libc::opendir(c_path.as_ptr().cast()) };
     if dir.is_null() {
-        return Err(kind_from_errno(crate::errno::get()));
+        return Err(IoErrKind::from_errno(crate::errno::get()));
     }
     let mut names = Vec::new();
     let res = loop {
@@ -252,7 +260,7 @@ fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
             if errno == 0 {
                 break Ok(());
             }
-            break Err(kind_from_errno(errno));
+            break Err(IoErrKind::from_errno(errno));
         }
         // SAFETY: `entry` is non-null and `d_name` is a NUL-terminated C string
         // valid until the next `readdir` or `closedir` call.
@@ -264,24 +272,6 @@ fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
     // SAFETY: `dir` was returned by `opendir` above and is closed once here.
     unsafe { libc::closedir(dir) };
     res?;
-    Ok(names)
-}
-
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-fn read_dir_names(path: &[u8]) -> Result<Vec<Vec<u8>>, IoErrKind> {
-    let path_str = std::str::from_utf8(path).map_err(|_| IoErrKind::NotFound)?;
-    let entries = std::fs::read_dir(path_str).map_err(|e| IoErrKind::from_io_error(&e))?;
-    let mut names = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| IoErrKind::from_io_error(&e))?;
-        let raw = entry
-            .file_name()
-            .to_str()
-            .ok_or(IoErrKind::InvalidUtf8)?
-            .as_bytes()
-            .to_vec();
-        names.push(raw);
-    }
     Ok(names)
 }
 
@@ -352,19 +342,6 @@ fn fs_kind_host(path: &[u8]) -> i32 {
         libc::S_IFREG => 1,
         libc::S_IFDIR => 2,
         _ => 3,
-    }
-}
-
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-fn fs_kind_host(path: &[u8]) -> i32 {
-    let Ok(path_str) = std::str::from_utf8(path) else {
-        return 0;
-    };
-    match std::fs::metadata(path_str) {
-        Ok(meta) if meta.is_file() => 1,
-        Ok(meta) if meta.is_dir() => 2,
-        Ok(_) => 3,
-        Err(_) => 0,
     }
 }
 

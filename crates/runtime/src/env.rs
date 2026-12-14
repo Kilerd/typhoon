@@ -1,6 +1,8 @@
 //! Environment variable lookup (`std.env.get`, RFC-0010 §4.6) and the wasm
 //! host pending-result transfer protocol (RFC-0010 §4.13 #2).
 
+#[cfg(target_arch = "wasm32")]
+use crate::io::HOST_ERR_OTHER;
 use crate::str_build::str_from_utf8_lossy;
 use crate::str_bytes;
 
@@ -16,7 +18,9 @@ unsafe extern "C" {
 /// (RFC-0010 §4.13 #2).
 #[cfg(target_arch = "wasm32")]
 pub(crate) enum PendingHostCall {
+    /// `host_env_get(ptr, len)`: looks up an environment variable by name.
     EnvGet,
+    /// `host_list_dir(ptr, len)`: reads raw entry names of a directory.
     ListDir,
 }
 
@@ -69,7 +73,7 @@ where
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn take_pending(call: PendingHostCall, arg: &[u8]) -> Result<Vec<u8>, i32> {
     let Ok(arg_len) = i32::try_from(arg.len()) else {
-        return Err(-5);
+        return Err(HOST_ERR_OTHER);
     };
     take_pending_with(
         || match call {
@@ -109,17 +113,8 @@ fn host_env_lookup(name: &[u8]) -> *mut u8 {
     str_from_utf8_lossy(bytes)
 }
 
-/// Non-Unix native fallback via `std::env::var_os`.
 #[cfg(all(not(unix), not(target_arch = "wasm32")))]
-fn host_env_lookup(name: &[u8]) -> *mut u8 {
-    let Ok(name_str) = std::str::from_utf8(name) else {
-        return std::ptr::null_mut();
-    };
-    let Some(val) = std::env::var_os(name_str) else {
-        return std::ptr::null_mut();
-    };
-    str_from_utf8_lossy(val.to_string_lossy().as_bytes())
-}
+compile_error!("typhoon-runtime std.env requires a Unix or wasm32 target");
 
 /// Looks up `name` via the wasm host imports `host_env_get` and `host_take`
 /// (RFC-0010 §4.13 #1–#2).

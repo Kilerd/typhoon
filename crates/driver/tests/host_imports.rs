@@ -716,3 +716,368 @@ fn wasmtime_fs_imports_reject_paths_escaping_case_directory() {
         );
     }
 }
+
+/// Builds a 1-page stand-in runtime whose `run` calls `host_exit(0)` and
+/// optionally exports `ty_rt_exit_reason() -> reason`.
+fn exit_reason_stand_in(reason: Option<i32>) -> Vec<u8> {
+    let mut types = TypeSection::new();
+    types.ty().function([ValType::I32], []); // 0: host_exit
+    types.ty().function([], []); // 1: run
+    types.ty().function([], [ValType::I32]); // 2: ty_rt_exit_reason
+
+    let mut imports = ImportSection::new();
+    imports.import("env", "host_exit", EntityType::Function(0));
+
+    let mut functions = FunctionSection::new();
+    functions.function(1);
+    if reason.is_some() {
+        functions.function(2);
+    }
+
+    let mut memories = MemorySection::new();
+    memories.memory(MemoryType {
+        minimum: 1,
+        maximum: Some(1),
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    exports.export("run", ExportKind::Func, 1);
+    if reason.is_some() {
+        exports.export("ty_rt_exit_reason", ExportKind::Func, 2);
+    }
+
+    let mut run_fn = Function::new([]);
+    call(&mut run_fn, 0, &[0]);
+    run_fn.instruction(&Instruction::End);
+
+    let mut code = CodeSection::new();
+    code.function(&run_fn);
+    if let Some(code_val) = reason {
+        let mut reason_fn = Function::new([]);
+        reason_fn.instruction(&Instruction::I32Const(code_val));
+        reason_fn.instruction(&Instruction::End);
+        code.function(&reason_fn);
+    }
+
+    let mut module = Module::new();
+    module
+        .section(&types)
+        .section(&imports)
+        .section(&functions)
+        .section(&memories)
+        .section(&exports)
+        .section(&code);
+    module.finish()
+}
+
+/// Builds a 1-page (65,536-byte) stand-in runtime importing a single host
+/// function and invoking it with `args`.
+fn single_import_call_runtime(
+    import_name: &str,
+    params: &[ValType],
+    results: &[ValType],
+    args: &[i32],
+) -> Vec<u8> {
+    let mut types = TypeSection::new();
+    types
+        .ty()
+        .function(params.iter().copied(), results.iter().copied()); // 0: import
+    types.ty().function([], []); // 1: run
+
+    let mut imports = ImportSection::new();
+    imports.import("env", import_name, EntityType::Function(0));
+
+    let mut functions = FunctionSection::new();
+    functions.function(1);
+
+    let mut memories = MemorySection::new();
+    memories.memory(MemoryType {
+        minimum: 1,
+        maximum: Some(1),
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    exports.export("run", ExportKind::Func, 1);
+
+    let mut body = Function::new([]);
+    call(&mut body, 0, args);
+    for _ in results {
+        body.instruction(&Instruction::Drop);
+    }
+    body.instruction(&Instruction::End);
+
+    let mut code = CodeSection::new();
+    code.function(&body);
+
+    let mut module = Module::new();
+    module
+        .section(&types)
+        .section(&imports)
+        .section(&functions)
+        .section(&memories)
+        .section(&exports)
+        .section(&code);
+    module.finish()
+}
+
+/// Runs a stand-in runtime through `loader.js` in Node.js with no fs options
+/// and returns `{ exitCode, trapped, exitReason }` as JSON.
+fn run_stand_in_in_node(scratch: &Scratch, tag: &str, runtime_bytes: &[u8]) -> String {
+    const DRIVER: &str = r#"
+import { readFileSync } from "node:fs";
+import { runTyphoon } from "./loader.mjs";
+
+const [runtime, program] = process.argv.slice(2).map((p) => readFileSync(p));
+const res = await runTyphoon({ runtime, program, stdoutBytes: () => {}, stderrBytes: () => {} });
+process.stdout.write(JSON.stringify(res));
+"#;
+    let rt_name = format!("{tag}_rt.wasm");
+    std::fs::write(scratch.join("loader.mjs"), typhoon_driver::wasm::LOADER_JS)
+        .expect("write loader");
+    std::fs::write(scratch.join("driver.mjs"), DRIVER).expect("write driver");
+    std::fs::write(scratch.join(&rt_name), runtime_bytes).expect("write runtime");
+    std::fs::write(scratch.join("program.wasm"), program()).expect("write program");
+    let out = Command::new("node")
+        .args(["driver.mjs", &rt_name, "program.wasm"])
+        .current_dir(scratch.path())
+        .output()
+        .expect("run node");
+    assert!(
+        out.status.success(),
+        "{tag}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("utf8 json")
+}
+
+#[test]
+fn missing_or_unknown_exit_reason_reports_unknown_on_both_hosts() {
+    let has_node = require_or_detect_node();
+    let scratch = Scratch::new("exit-reason-unknown");
+
+    for (tag, reason) in [("missing", None), ("unknown_code", Some(99))] {
+        let rt = exit_reason_stand_in(reason);
+        let out =
+            run_with_runtime(&rt, &program(), WasmInput::default()).expect("stand-in runtime runs");
+        assert_eq!(out.status, 0, "{tag}");
+        assert_eq!(out.exit_reason, common::wasm::ExitReason::Unknown, "{tag}");
+
+        if has_node {
+            let json = run_stand_in_in_node(&scratch, tag, &rt);
+            assert_eq!(
+                json, r#"{"exitCode":0,"trapped":false,"exitReason":"unknown"}"#,
+                "{tag}"
+            );
+        }
+    }
+}
+
+const MEM_END: i32 = 65_536;
+const WILD_PTR: i32 = 65_537;
+
+struct HostTrapCase {
+    tag: &'static str,
+    import: &'static str,
+    params: &'static [ValType],
+    results: &'static [ValType],
+    args: &'static [i32],
+}
+
+const OOB_HOST_TRAP_CASES: &[HostTrapCase] = &[
+    HostTrapCase {
+        tag: "write_zero_wild",
+        import: "host_write",
+        params: &[ValType::I32; 3],
+        results: &[],
+        args: &[1, WILD_PTR, 0],
+    },
+    HostTrapCase {
+        tag: "read_zero_wild",
+        import: "host_read",
+        params: &[ValType::I32; 3],
+        results: &[ValType::I32],
+        args: &[0, WILD_PTR, 0],
+    },
+    HostTrapCase {
+        tag: "open_unsupported_oob",
+        import: "host_open",
+        params: &[ValType::I32; 2],
+        results: &[ValType::I32],
+        args: &[WILD_PTR, 4],
+    },
+    HostTrapCase {
+        tag: "write_file_unsupported_path_oob",
+        import: "host_write_file",
+        params: &[ValType::I32; 4],
+        results: &[ValType::I32],
+        args: &[WILD_PTR, 4, 0, 0],
+    },
+    HostTrapCase {
+        tag: "write_file_unsupported_data_oob",
+        import: "host_write_file",
+        params: &[ValType::I32; 4],
+        results: &[ValType::I32],
+        args: &[0, 1, WILD_PTR, 4],
+    },
+    HostTrapCase {
+        tag: "write_file_unsupported_data_zero_wild",
+        import: "host_write_file",
+        params: &[ValType::I32; 4],
+        results: &[ValType::I32],
+        args: &[0, 1, WILD_PTR, 0],
+    },
+    HostTrapCase {
+        tag: "list_dir_unsupported_oob",
+        import: "host_list_dir",
+        params: &[ValType::I32; 2],
+        results: &[ValType::I32],
+        args: &[WILD_PTR, 4],
+    },
+    HostTrapCase {
+        tag: "stat_unsupported_oob",
+        import: "host_stat",
+        params: &[ValType::I32; 2],
+        results: &[ValType::I32],
+        args: &[WILD_PTR, 4],
+    },
+];
+
+#[test]
+fn both_hosts_bounds_check_zero_len_write_and_unsupported_fs_imports() {
+    let has_node = require_or_detect_node();
+    let scratch = Scratch::new("host-bounds-checks");
+
+    // `host_write(1, MEM_END, 0)` is at the exact end of memory: allowed.
+    let ok_rt = single_import_call_runtime("host_write", &[ValType::I32; 3], &[], &[1, MEM_END, 0]);
+    let ok = run_with_runtime(&ok_rt, &program(), WasmInput::default()).expect("runs");
+    assert_eq!(ok.status, 0);
+    if has_node {
+        let json = run_stand_in_in_node(&scratch, "write_end_ok", &ok_rt);
+        assert_eq!(
+            json,
+            r#"{"exitCode":0,"trapped":false,"exitReason":"return"}"#
+        );
+    }
+
+    // Out-of-bounds calls MUST trap even when length is 0 or fs is unsupported.
+    for case in OOB_HOST_TRAP_CASES {
+        let rt = single_import_call_runtime(case.import, case.params, case.results, case.args);
+        let out = run_with_runtime(&rt, &program(), WasmInput::default())
+            .expect("stand-in trap runtime runs");
+        assert_eq!(out.status, common::wasm::TRAP_EXIT_CODE, "{}", case.tag);
+        assert_eq!(
+            out.exit_reason,
+            common::wasm::ExitReason::Trap,
+            "{}",
+            case.tag
+        );
+
+        if has_node {
+            let json = run_stand_in_in_node(&scratch, case.tag, &rt);
+            assert_eq!(
+                json, r#"{"exitCode":134,"trapped":true,"exitReason":"trap"}"#,
+                "{}",
+                case.tag
+            );
+        }
+    }
+}
+
+/// Builds a minimal wasm module that allocates `"abc"`, calls
+/// `ty_str_char_at(s, 1 << 32)`, prints the returned string's `byte_len`, and
+/// exits 0.
+fn char_at_high_offset_wasm() -> Vec<u8> {
+    let mut types = TypeSection::new();
+    types.ty().function([], []); // 0: () -> ()
+    types.ty().function([ValType::I32], [ValType::I32]); // 1: ty_alloc_atomic
+    types
+        .ty()
+        .function([ValType::I32, ValType::I64], [ValType::I32]); // 2: ty_str_char_at
+    types.ty().function([ValType::I32], []); // 3: ty_rt_exit
+    types.ty().function([ValType::I64], []); // 4: ty_print_int
+
+    let mut imports = ImportSection::new();
+    imports.import(
+        "env",
+        "memory",
+        EntityType::Memory(MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        }),
+    );
+    imports.import("env", "ty_rt_init", EntityType::Function(0));
+    imports.import("env", "ty_alloc_atomic", EntityType::Function(1));
+    imports.import("env", "ty_str_char_at", EntityType::Function(2));
+    imports.import("env", "ty_print_int", EntityType::Function(4));
+    imports.import("env", "ty_rt_exit", EntityType::Function(3));
+
+    let mut functions = FunctionSection::new();
+    functions.function(0);
+    let mut exports = ExportSection::new();
+    exports.export(typhoon_codegen_wasm::START_EXPORT, ExportKind::Func, 5);
+
+    let mem = |offset: u64, align: u32| wasm_encoder::MemArg {
+        offset,
+        align,
+        memory_index: 0,
+    };
+    let mut body = Function::new([(2, ValType::I32)]);
+    body.instruction(&Instruction::Call(0));
+    body.instruction(&Instruction::I32Const(19));
+    body.instruction(&Instruction::Call(1));
+    body.instruction(&Instruction::LocalTee(0));
+    body.instruction(&Instruction::I64Const(3));
+    body.instruction(&Instruction::I64Store(mem(0, 3)));
+    body.instruction(&Instruction::LocalGet(0));
+    body.instruction(&Instruction::I64Const(3));
+    body.instruction(&Instruction::I64Store(mem(8, 3)));
+    for (off, byte) in [(16u64, b'a'), (17, b'b'), (18, b'c')] {
+        body.instruction(&Instruction::LocalGet(0));
+        body.instruction(&Instruction::I32Const(i32::from(byte)));
+        body.instruction(&Instruction::I32Store8(mem(off, 0)));
+    }
+    body.instruction(&Instruction::LocalGet(0));
+    body.instruction(&Instruction::I64Const(1i64 << 32));
+    body.instruction(&Instruction::Call(2));
+    body.instruction(&Instruction::LocalTee(1));
+    body.instruction(&Instruction::I64Load(mem(0, 3)));
+    body.instruction(&Instruction::Call(3));
+    body.instruction(&Instruction::I32Const(0));
+    body.instruction(&Instruction::Call(4));
+    body.instruction(&Instruction::End);
+
+    let mut code = CodeSection::new();
+    code.function(&body);
+    let mut module = Module::new();
+    module
+        .section(&types)
+        .section(&imports)
+        .section(&functions)
+        .section(&exports)
+        .section(&code);
+    module.finish()
+}
+
+/// Calls the real wasm32 `ty_str_char_at` with `byte_off = 1 << 32`, which
+/// would wrap to `0` if truncated via `as usize`; must return an empty string.
+#[test]
+fn wasm32_ty_str_char_at_does_not_truncate_offsets_above_u32_max() {
+    if !common::wasm::is_available() {
+        return;
+    }
+    let out = common::wasm::run_wasm_with_io(&char_at_high_offset_wasm(), WasmInput::default())
+        .expect("wasm runs");
+    assert_eq!(out.status, 0);
+    assert_eq!(out.stdout_text(), "0");
+}

@@ -56,6 +56,19 @@ unsafe extern "C" {
 // IoError (RFC-0006 §4.5)
 // ---------------------------------------------------------------------------
 
+/// Negative wasm host error codes shared with the host imports
+/// (RFC-0006 §4.9 #1, RFC-0010 §4.13 #1).
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) const HOST_ERR_NOT_FOUND: i32 = -1;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) const HOST_ERR_PERMISSION_DENIED: i32 = -2;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) const HOST_ERR_IS_A_DIRECTORY: i32 = -3;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) const HOST_ERR_NOT_SUPPORTED: i32 = -4;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) const HOST_ERR_OTHER: i32 = -5;
+
 /// Fixed error kinds of `std.io.IoError` (RFC-0006 §4.5 #4).
 #[repr(i64)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,10 +109,10 @@ impl IoErrKind {
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn from_host_code(code: i32) -> IoErrKind {
         match code {
-            -1 => IoErrKind::NotFound,
-            -2 => IoErrKind::PermissionDenied,
-            -3 => IoErrKind::IsADirectory,
-            -4 => IoErrKind::NotSupported,
+            HOST_ERR_NOT_FOUND => IoErrKind::NotFound,
+            HOST_ERR_PERMISSION_DENIED => IoErrKind::PermissionDenied,
+            HOST_ERR_IS_A_DIRECTORY => IoErrKind::IsADirectory,
+            HOST_ERR_NOT_SUPPORTED => IoErrKind::NotSupported,
             _ => IoErrKind::Other,
         }
     }
@@ -117,6 +130,14 @@ impl IoErrKind {
             io::ErrorKind::IsADirectory => IoErrKind::IsADirectory,
             _ => IoErrKind::Other,
         }
+    }
+
+    /// Maps a raw POSIX `errno` through [`IoErrKind::from_io_error`] so native
+    /// `libc` and `std::io` paths share a single classification table
+    /// (RFC-0006 §4.5 #4, RFC-0010 §4.8 #5, §4.9 #3).
+    #[cfg(unix)]
+    pub(crate) fn from_errno(errno: libc::c_int) -> IoErrKind {
+        Self::from_io_error(&io::Error::from_raw_os_error(errno))
     }
 }
 
@@ -354,6 +375,7 @@ impl Staging {
     }
 
     /// Stages `bytes` read in one piece, such as a whole file of known size.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn from_vec(bytes: Vec<u8>) -> Staging {
         Staging {
             open_len: bytes.len(),

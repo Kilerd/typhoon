@@ -14,6 +14,12 @@ fn the_loader_is_embedded() {
         "host_args_count",
         "host_arg_len",
         "host_arg_copy",
+        "host_env_get",
+        "host_clock",
+        "host_write_file",
+        "host_list_dir",
+        "host_stat",
+        "host_take",
     ] {
         assert!(LOADER_JS.contains(import), "missing {import}");
     }
