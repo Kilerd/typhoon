@@ -62,3 +62,22 @@ pub fn load(
 ) -> io::Result<Vec<ParsedModule>> {
     graph::Loader::new(provider, entry, sources, diags).run()
 }
+
+/// Loads one in-memory Typhoon source file without touching the file system
+/// (RFC-0012 §4.7 #2).
+///
+/// Registers `source` in `sources` under `name` verbatim, classifies `std.*`
+/// imports as [`typhoon_ast::ImportKind::Std`] without emitting segment
+/// diagnostics (leaving them to `sema` in source order), and leaves non-`std`
+/// imports as [`typhoon_ast::ImportKind::Unresolved`] without emitting
+/// diagnostics.
+pub fn load_single_source(
+    name: &str,
+    source: &str,
+    sources: &mut SourceMap,
+    diags: &mut Diagnostics,
+) -> Vec<ParsedModule> {
+    let provider = MemoryProvider::new();
+    graph::Loader::new_single_source(&provider, name, sources, diags)
+        .run_single_source(name, source)
+}

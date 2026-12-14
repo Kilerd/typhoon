@@ -11,9 +11,18 @@ use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, Span};
 use crate::provider::{DirEntry, EntryKind, SourceProvider};
 use crate::resolve::Target;
 
+/// Whether the loader is walking files on disk/provider or a single in-memory
+/// source string (RFC-0012 §4.2 #2, §4.7 #2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoadMode {
+    Path,
+    SingleSource,
+}
+
 /// The state of one walk over a program's modules.
 pub(crate) struct Loader<'l> {
     pub(crate) provider: &'l dyn SourceProvider,
+    pub(crate) mode: LoadMode,
     /// The directory of the entry file; empty for the current directory.
     pub(crate) root: PathBuf,
     /// The module path of the entry module, the stem of its file.
@@ -51,9 +60,35 @@ impl<'l> Loader<'l> {
             .unwrap_or_default();
         Loader {
             provider,
+            mode: LoadMode::Path,
             root,
             entry: stem,
             entry_file,
+            sources,
+            diags,
+            listings: HashMap::new(),
+            seen: HashSet::new(),
+            stack: Vec::new(),
+            order: Vec::new(),
+        }
+    }
+
+    pub(crate) fn new_single_source(
+        provider: &'l dyn SourceProvider,
+        name: &str,
+        sources: &'l mut SourceMap,
+        diags: &'l mut Diagnostics,
+    ) -> Loader<'l> {
+        let stem = Path::new(name)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Loader {
+            provider,
+            mode: LoadMode::SingleSource,
+            root: PathBuf::new(),
+            entry: stem,
+            entry_file: name.to_string(),
             sources,
             diags,
             listings: HashMap::new(),
@@ -67,17 +102,36 @@ impl<'l> Loader<'l> {
     pub(crate) fn run(mut self) -> io::Result<Vec<ParsedModule>> {
         let text = self.provider.read_file(&self.root.join(&self.entry_file))?;
         let entry = self.entry.clone();
-        let file = self.entry_file.clone();
-        self.visit(entry, &file, text, true, None);
+        let display_name = self
+            .root
+            .join(&self.entry_file)
+            .to_string_lossy()
+            .into_owned();
+        self.visit(entry, display_name, text, true, None);
         self.check_paths();
         Ok(self.order)
     }
 
-    /// Parses the module `path` from `text` (the file `rel` below the root),
-    /// then loads what it imports before adding it to the load order.
-    fn visit(&mut self, path: String, rel: &str, text: String, is_entry: bool, via: Option<Span>) {
-        let name = self.root.join(rel).to_string_lossy().into_owned();
-        let file = self.sources.add(name, text);
+    /// Loads a single in-memory source registered verbatim under `name`.
+    pub(crate) fn run_single_source(mut self, name: &str, source: &str) -> Vec<ParsedModule> {
+        let entry = self.entry.clone();
+        self.visit(entry, name.to_string(), source.to_string(), true, None);
+        self.check_paths();
+        self.order
+    }
+
+    /// Parses the module `path` from `text` (registered in `SourceMap` under
+    /// `display_name`), then loads what it imports before adding it to the
+    /// load order.
+    fn visit(
+        &mut self,
+        path: String,
+        display_name: String,
+        text: String,
+        is_entry: bool,
+        via: Option<Span>,
+    ) {
+        let file = self.sources.add(display_name, text);
         let mut module = typhoon_parser::parse_module(file, self.sources.text(file), self.diags);
         self.seen.insert(path.clone());
         self.stack.push((path.clone(), via));
@@ -103,7 +157,10 @@ impl<'l> Loader<'l> {
             }
             let rel = module.replace('.', "/") + ".ty";
             match self.provider.read_file(&self.root.join(&rel)) {
-                Ok(text) => self.visit(module, &rel, text, false, Some(import.span)),
+                Ok(text) => {
+                    let display = self.root.join(&rel).to_string_lossy().into_owned();
+                    self.visit(module, display, text, false, Some(import.span));
+                }
                 Err(err) => {
                     self.diags.push(
                         Diagnostic::error(format!("cannot read module `{module}`: {err}"))
@@ -114,7 +171,11 @@ impl<'l> Loader<'l> {
             }
         }
         self.stack.pop();
-        let submodules = self.submodules(&path);
+        let submodules = if self.mode == LoadMode::SingleSource {
+            Vec::new()
+        } else {
+            self.submodules(&path)
+        };
         self.order.push(ParsedModule {
             path,
             is_entry,

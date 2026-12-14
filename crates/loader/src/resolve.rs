@@ -1,9 +1,9 @@
 //! What an import path names (RFC-0005 §4.2 #2–#4).
 
-use typhoon_ast::Path;
+use typhoon_ast::{Ident, Path};
 use typhoon_diag::Diagnostic;
 
-use crate::graph::Loader;
+use crate::graph::{LoadMode, Loader};
 use crate::provider::EntryKind;
 
 /// The names of the builtin traits, which no path segment may be
@@ -26,6 +26,9 @@ impl Loader<'_> {
     /// The module or the item of a module `path` names, or `None` after
     /// reporting why it names neither.
     pub(crate) fn resolve(&mut self, path: &Path) -> Option<Target> {
+        if self.mode == LoadMode::SingleSource {
+            return self.resolve_single_source(path);
+        }
         if !self.valid_segments(path) {
             return None;
         }
@@ -49,25 +52,26 @@ impl Loader<'_> {
         None
     }
 
+    /// Resolution in single-source mode (RFC-0012 §4.2 #2, §4.7 #2):
+    /// `std.*` paths (including bare `std` and invalid-segment `std.*`) are
+    /// handed to `sema` as [`Target::Std`] without diagnostics, and non-`std`
+    /// paths stay `ImportKind::Unresolved` without touching `SourceProvider`.
+    fn resolve_single_source(&self, path: &Path) -> Option<Target> {
+        (path.first().as_str() == "std").then_some(Target::Std)
+    }
+
     /// Whether every segment of `path` may name a module or an item,
     /// reporting the first that may not.
     fn valid_segments(&mut self, path: &Path) -> bool {
-        for segment in &path.segments {
-            let text = segment.as_str();
-            let why = if BUILTIN_TRAITS.contains(&text) {
-                "the name of a builtin trait"
-            } else if text == "self" || text == "Self" {
-                "a keyword"
-            } else {
-                continue;
-            };
-            self.diags.push(
-                Diagnostic::error(format!("`{text}` cannot appear in an import path"))
-                    .with_label(segment.span, format!("`{text}` is {why}")),
-            );
-            return false;
-        }
-        true
+        let Some((segment, why)) = first_invalid_segment(path) else {
+            return true;
+        };
+        let text = segment.as_str();
+        self.diags.push(
+            Diagnostic::error(format!("`{text}` cannot appear in an import path"))
+                .with_label(segment.span, format!("`{text}` is {why}")),
+        );
+        false
     }
 
     /// Reports a path that names no module and no item of one (§4.2 #4).
@@ -153,4 +157,19 @@ impl Loader<'_> {
             segments.join(".")
         ))
     }
+}
+
+/// Returns the first disallowed segment of `path` (`self`, `Self`, or a builtin
+/// trait name) together with the reason string for diagnostics (RFC-0005 §4.2 #2).
+fn first_invalid_segment(path: &Path) -> Option<(&Ident, &'static str)> {
+    for segment in &path.segments {
+        let text = segment.as_str();
+        if BUILTIN_TRAITS.contains(&text) {
+            return Some((segment, "the name of a builtin trait"));
+        }
+        if text == "self" || text == "Self" {
+            return Some((segment, "a keyword"));
+        }
+    }
+    None
 }
