@@ -240,20 +240,15 @@ pub extern "C" fn ty_signal_catch_shutdown() {
     if SHUTDOWN_INSTALLED.load(Ordering::Acquire) {
         return;
     }
-    #[cfg(unix)]
-    {
-        let hooks = SetupHooks {
-            install_term: real_install_term,
-            install_int: real_install_int,
-        };
-        if setup_shutdown_with(&hooks).is_err() {
-            let msg = b"cannot catch shutdown signals";
-            // SAFETY: `msg` points to a static byte slice of `msg.len()` bytes.
-            unsafe { crate::ty_panic(msg.as_ptr(), msg.len()) }
-        }
+    let hooks = SetupHooks {
+        install_term: real_install_term,
+        install_int: real_install_int,
+    };
+    if setup_shutdown_with(&hooks).is_err() {
+        let msg = b"cannot catch shutdown signals";
+        // SAFETY: `msg` points to a static byte slice of `msg.len()` bytes.
+        unsafe { crate::ty_panic(msg.as_ptr(), msg.len()) }
     }
-    #[cfg(not(unix))]
-    compile_error!("std.signal requires a Unix target");
 }
 
 /// `std.signal.shutdown_requested() -> bool` (RFC-0010 §4.5 #2, §4.12 #3).

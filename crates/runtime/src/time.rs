@@ -44,9 +44,6 @@ fn read_clock_ns(clock: i32) -> i64 {
     sec.wrapping_mul(1_000_000_000).wrapping_add(nsec)
 }
 
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-compile_error!("typhoon-runtime std.time requires a Unix or wasm32 target");
-
 /// Reads clock `0` or `1` from the wasm host (RFC-0010 §4.13 #1).
 #[cfg(target_arch = "wasm32")]
 fn read_clock_ns(clock: i32) -> i64 {

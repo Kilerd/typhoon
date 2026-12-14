@@ -116,6 +116,20 @@ pub const PANIC_EXIT_CODE: i32 = 101;
 // Lifecycle
 // ---------------------------------------------------------------------------
 
+/// Enables Boehm interior-pointer recognition before `GC_init` and verifies
+/// that it remained active after initialization (required by string/bytes
+/// slice and FFI helpers that keep payload pointers live across allocations).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn init_gc_with(
+    set_interior: impl FnOnce(c_int),
+    init: impl FnOnce(),
+    get_interior: impl FnOnce() -> c_int,
+) -> bool {
+    set_interior(1);
+    init();
+    get_interior() != 0
+}
+
 /// Initialises the runtime once: sets up process fds/signals, enables Boehm
 /// interior pointers before `GC_init` (and verifies they stayed enabled), and
 /// registers the stdout flush hook.
@@ -128,7 +142,7 @@ pub extern "C" fn ty_rt_init() {
         // SAFETY: `GC_set_all_interior_pointers(1)` runs once via `Once` before
         // `GC_init()`; `GC_get_all_interior_pointers` reads the active setting.
         let ok = unsafe {
-            process::init_gc_with(
+            init_gc_with(
                 |v| GC_set_all_interior_pointers(v),
                 || GC_init(),
                 || GC_get_all_interior_pointers(),
@@ -1027,12 +1041,20 @@ pub unsafe extern "C" fn ty_str_join(sep: *const u8, parts: *const TyList) -> *m
     unsafe { str_join_direct(sep, parts) }
 }
 
-/// The one-code-point `str` starting at `byte_off` of `s` (ASCII from static table).
+/// The one-code-point `str` starting at byte offset `byte_off` of `s`.
+///
+/// The sequence length comes from the lead byte and is clamped so that it
+/// never runs past the end of the payload; the caller advances its own byte
+/// offset by the `byte_len` of the returned string, which is how `for c in s`
+/// walks a string. An ASCII code point is answered with a pointer into a
+/// static table, so iterating over ASCII text allocates nothing.
 ///
 /// # Safety
 ///
-/// `s` must point at a well-formed string header; an offset past the end yields
-/// an empty string rather than reading out of bounds or truncating on `wasm32`.
+/// `s` must point at a well-formed string header. `byte_off` should be the
+/// offset of a lead byte within it; an offset past the end yields an empty
+/// string rather than reading out of bounds (including offsets `>= 2^32` on
+/// `wasm32`, which do not truncate).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_char_at(s: *const u8, byte_off: i64) -> *const u8 {
     // SAFETY: `s` is well-formed (caller) and `byte_off` a lead-byte offset, so the piece is one

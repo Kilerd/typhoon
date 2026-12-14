@@ -3,8 +3,10 @@
 
 use std::cell::Cell;
 
-use super::{HOST_ERR_TOO_LONG, is_valid_env_name, take_pending_with};
-use crate::io::{HOST_ERR_NOT_FOUND, HOST_ERR_OTHER, HOST_ERR_PERMISSION_DENIED, IoErrKind};
+use super::{is_valid_env_name, take_pending_with};
+use crate::io::{
+    HOST_ERR_NOT_FOUND, HOST_ERR_OTHER, HOST_ERR_PERMISSION_DENIED, HOST_ERR_TOO_LONG, IoErrKind,
+};
 
 #[test]
 fn env_name_validation_rejects_empty_equals_and_nul() {

@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 #[cfg(unix)]
-use super::{MAX_WRITE_CHUNK, max_write_chunk};
+use super::write_all_with_limit;
 use super::{
     build_sorted_dir_list, is_valid_fs_path, split_nul_terminated_names, wasm_unsigned_len,
     write_file_ops,
@@ -157,13 +157,29 @@ fn io_error_verbs_format_write_and_list_messages() {
 
 #[cfg(unix)]
 #[test]
-fn write_chunk_ceiling_clamps_to_c_int_max_minus_one_on_macos() {
-    assert_eq!(max_write_chunk(true), (libc::c_int::MAX - 1) as usize);
-    assert_eq!(max_write_chunk(false), isize::MAX as usize);
-    #[cfg(target_os = "macos")]
-    assert_eq!(MAX_WRITE_CHUNK, (libc::c_int::MAX - 1) as usize);
-    #[cfg(not(target_os = "macos"))]
-    assert_eq!(MAX_WRITE_CHUNK, isize::MAX as usize);
+fn write_all_with_limit_caps_each_write_chunk_and_retries_eintr() {
+    let mut chunks = Vec::new();
+    let mut step = 0usize;
+    let res = write_all_with_limit(b"0123456789", 3, |chunk| {
+        assert!(chunk.len() <= 3, "chunk exceeded limit: {}", chunk.len());
+        step += 1;
+        if step == 2 {
+            return Err(libc::EINTR);
+        }
+        let take = if step == 3 { 2 } else { chunk.len() };
+        chunks.push(chunk[..take].to_vec());
+        Ok(take)
+    });
+    assert_eq!(res, Ok(()));
+    assert_eq!(
+        chunks,
+        vec![
+            b"012".to_vec(),
+            b"34".to_vec(),
+            b"567".to_vec(),
+            b"89".to_vec()
+        ]
+    );
 }
 
 #[test]

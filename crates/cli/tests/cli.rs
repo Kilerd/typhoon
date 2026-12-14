@@ -609,6 +609,54 @@ fn run_sigint_with_blocked_runner_mask_still_exits_130() {
 }
 
 #[cfg(unix)]
+#[test]
+fn run_sigint_resets_inherited_sig_ign_in_test_helper() {
+    use std::os::unix::process::CommandExt;
+
+    const GUARD: &str = "TYPHOON_TEST_CLI_SIGIGN_CHILD";
+    if std::env::var_os(GUARD).is_none() {
+        let exe = std::env::current_exe().expect("current cli test binary");
+        let mut cmd = Command::new(exe);
+        cmd.args([
+            "--exact",
+            "run_sigint_resets_inherited_sig_ign_in_test_helper",
+            "--test-threads=1",
+        ])
+        .env(GUARD, "1");
+        // SAFETY: `pre_exec` calls only async-signal-safe `sigemptyset` and `sigaction`.
+        unsafe {
+            cmd.pre_exec(|| {
+                let mut ign: libc::sigaction = std::mem::zeroed();
+                ign.sa_sigaction = libc::SIG_IGN;
+                libc::sigemptyset(&mut ign.sa_mask);
+                if libc::sigaction(libc::SIGINT, &ign, std::ptr::null_mut()) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().expect("spawn SIG_IGN child test");
+        assert!(
+            out.status.success(),
+            "child failed under inherited SIG_IGN:\nstdout={}\nstderr={}",
+            stdout(&out),
+            stderr(&out)
+        );
+        return;
+    }
+
+    // Confirm this child genuinely inherited `SIGINT = SIG_IGN` across `exec`.
+    // SAFETY: `cur` is a stack-local `sigaction` struct queried for `SIGINT`.
+    unsafe {
+        let mut cur: libc::sigaction = std::mem::zeroed();
+        assert_eq!(libc::sigaction(libc::SIGINT, std::ptr::null(), &mut cur), 0);
+        assert_eq!(cur.sa_sigaction, libc::SIG_IGN);
+    }
+    check_sigint_to_run_pgrp(false);
+    check_sigint_to_run_pgrp(true);
+}
+
+#[cfg(unix)]
 fn wait_for_exit_within(
     guard: &mut KillPgrpOnDrop,
     timeout: std::time::Duration,

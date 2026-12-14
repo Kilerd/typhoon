@@ -9,6 +9,9 @@
 //! the two ever disagree, the golden suite and the browser would disagree too
 //! — so they are deliberately spelled the same way.
 
+#[cfg(not(unix))]
+compile_error!("wasmtime test host requires a Unix host for checked file writes and raw dir names");
+
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -560,13 +563,15 @@ fn host_arg_len(caller: Caller<'_, Host>, index: i32) -> i32 {
         .map_or(0, |a| a.len() as i32)
 }
 
-/// `host_arg_copy(i, ptr)`: nothing for an index out of range.
+/// `host_arg_copy(i, ptr)`: bounds-checks `ptr` even when `i` is out of range
+/// or the argument is empty (RFC-0010 §4.13 #1).
 fn host_arg_copy(mut caller: Caller<'_, Host>, index: i32, ptr: i32) -> wasmtime::Result<()> {
     let bytes = usize::try_from(index)
         .ok()
         .and_then(|i| caller.data().args.get(i))
         .cloned()
         .unwrap_or_default();
+    check_guest_bounds(&mut caller, "host_arg_copy", ptr, bytes.len())?;
     if bytes.is_empty() {
         return Ok(());
     }
@@ -643,7 +648,6 @@ fn resolve_host_fs_path(
 
 /// Writes `data` to `target` with explicit checked `open` / `write` / `close`
 /// per RFC-0010 §4.8 #6 and §4.13 #8.
-#[cfg(unix)]
 fn write_file_checked(target: &Path, data: &[u8]) -> i32 {
     use std::os::unix::ffi::OsStrExt;
     let raw = target.as_os_str().as_bytes();
@@ -710,11 +714,6 @@ fn write_file_checked(target: &Path, data: &[u8]) -> i32 {
     0
 }
 
-#[cfg(not(unix))]
-fn write_file_checked(_target: &Path, _data: &[u8]) -> i32 {
-    compile_error!("wasmtime test host write_file_checked requires a Unix host for checked close")
-}
-
 /// `host_write_file(path_ptr, path_len, data_ptr, data_len)` (RFC-0010 §4.13 #1, #8).
 fn host_write_file(
     mut caller: Caller<'_, Host>,
@@ -765,16 +764,8 @@ fn host_list_dir(mut caller: Caller<'_, Host>, ptr: i32, len: i32) -> wasmtime::
             Err(err) => return Ok(map_io_error(&err)),
         };
         let name = entry.file_name();
-        #[cfg(unix)]
-        let raw = {
-            use std::os::unix::ffi::OsStrExt;
-            name.as_bytes()
-        };
-        #[cfg(not(unix))]
-        let raw = match name.to_str() {
-            Some(s) => s.as_bytes(),
-            None => return Ok(HOST_ERR_OTHER),
-        };
+        use std::os::unix::ffi::OsStrExt;
+        let raw = name.as_bytes();
         packed.extend_from_slice(raw);
         packed.push(0);
     }

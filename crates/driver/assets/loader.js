@@ -120,7 +120,10 @@ class OutputStream {
   }
 }
 
-/** Maps `ty_rt_exit_reason()` integer codes to loader reason strings. */
+/**
+ * Maps `ty_rt_exit_reason()` integer codes to loader reason strings.
+ * Returns `"unknown"` for any unrecognised code (and when the export is absent).
+ */
 function decodeExitReason(code) {
   switch (code) {
     case 0:
@@ -195,7 +198,7 @@ async function toModule(source) {
  * @param {(path: string) => ("file"|"dir"|"other")} [options.stat] queries a
  *        path's type (following symlinks), throwing an error with a Node.js-style
  *        `code` on failure; when absent, `host_stat` returns `-4`.
- * @returns {Promise<{exitCode: number, trapped: boolean, exitReason: string}>}
+ * @returns {Promise<{exitCode: number, trapped: boolean, exitReason: "return"|"exit"|"error"|"panic"|"pipe"|"trap"|"unknown"}>}
  */
 export async function runTyphoon(options) {
   const { runtime, program } = options;
@@ -327,12 +330,10 @@ export async function runTyphoon(options) {
       return encodedArgs[i].length;
     },
     host_arg_copy(i, ptr) {
-      if (memory === null || i < 0 || i >= encodedArgs.length) {
-        return;
-      }
-      const arg = encodedArgs[i];
-      if (arg.length > 0) {
-        guestBytes(ptr, arg.length).set(arg);
+      const arg = i >= 0 && i < encodedArgs.length ? encodedArgs[i] : null;
+      const view = guestBytes(ptr, arg ? arg.length : 0);
+      if (arg && arg.length > 0) {
+        view.set(arg);
       }
     },
     host_env_get(ptr, len) {

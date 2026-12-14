@@ -14,9 +14,6 @@ pub(crate) fn ptr() -> *mut libc::c_int {
     unsafe { libc::__error() }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-compile_error!("typhoon-runtime errno accessor only supports Linux and macOS");
-
 /// Reads the current thread's `errno`.
 pub(crate) fn get() -> libc::c_int {
     // SAFETY: `ptr()` returns a valid pointer to this thread's `errno`.

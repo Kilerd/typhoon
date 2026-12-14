@@ -29,23 +29,6 @@ pub(crate) fn is_valid_fs_path(path: &[u8]) -> bool {
     !path.is_empty() && !path.contains(&0)
 }
 
-/// Maximum byte count passed to a single POSIX `write(2)` call.
-///
-/// macOS rejects `nbyte > INT_MAX` with `EINVAL`; clamping to `c_int::MAX - 1`
-/// matches `std`'s write ceiling so large writes loop cleanly.
-#[cfg(unix)]
-pub(crate) const fn max_write_chunk(is_macos: bool) -> usize {
-    if is_macos {
-        (libc::c_int::MAX - 1) as usize
-    } else {
-        isize::MAX as usize
-    }
-}
-
-/// Active platform write-chunk ceiling for `libc::write`.
-#[cfg(unix)]
-pub(crate) const MAX_WRITE_CHUNK: usize = max_write_chunk(cfg!(target_os = "macos"));
-
 /// Encodes a wasm32 byte length into the `i32` ABI parameter that every host
 /// import reads as unsigned (RFC-0010 §4.13 #1).
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -53,6 +36,29 @@ pub(crate) fn wasm_unsigned_len(len: usize) -> Result<i32, IoErrKind> {
     u32::try_from(len)
         .map(|n| n as i32)
         .map_err(|_| IoErrKind::Other)
+}
+
+/// Writes every byte of `remaining` in chunks of at most `max_chunk`, retrying
+/// `EINTR` and continuing after partial writes (RFC-0010 §4.8 #6).
+#[cfg(unix)]
+pub(crate) fn write_all_with_limit<W>(
+    mut remaining: &[u8],
+    max_chunk: usize,
+    mut write_once: W,
+) -> Result<(), IoErrKind>
+where
+    W: FnMut(&[u8]) -> Result<usize, libc::c_int>,
+{
+    while !remaining.is_empty() {
+        let chunk = remaining.len().min(max_chunk);
+        match write_once(&remaining[..chunk]) {
+            Ok(0) => return Err(IoErrKind::Other),
+            Ok(n) => remaining = &remaining[n.min(chunk)..],
+            Err(errno) if errno == libc::EINTR => continue,
+            Err(errno) => return Err(IoErrKind::from_errno(errno)),
+        }
+    }
+    Ok(())
 }
 
 /// Runs the checked open → write → close sequence of RFC-0010 §4.8 #6:
@@ -118,26 +124,17 @@ fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
         return Err(IoErrKind::from_errno(errno));
     };
 
-    let write_all = |fd: &mut libc::c_int, mut remaining: &[u8]| {
-        while !remaining.is_empty() {
-            let chunk = remaining.len().min(MAX_WRITE_CHUNK);
-            // SAFETY: `*fd` is an open writable descriptor and `remaining`
-            // holds at least `chunk` readable bytes.
-            let n = unsafe { libc::write(*fd, remaining.as_ptr().cast(), chunk) };
-            if n > 0 {
-                remaining = &remaining[n as usize..];
-                continue;
+    let write_all = |fd: &mut libc::c_int, remaining: &[u8]| {
+        write_all_with_limit(remaining, crate::blocking::MAX_WRITE_CHUNK, |chunk| {
+            // SAFETY: `*fd` is an open writable descriptor and `chunk` holds
+            // readable bytes.
+            let n = unsafe { libc::write(*fd, chunk.as_ptr().cast(), chunk.len()) };
+            if n >= 0 {
+                Ok(n as usize)
+            } else {
+                Err(crate::errno::get())
             }
-            if n == 0 {
-                return Err(IoErrKind::Other);
-            }
-            let errno = crate::errno::get();
-            if errno == libc::EINTR {
-                continue;
-            }
-            return Err(IoErrKind::from_errno(errno));
-        }
-        Ok(())
+        })
     };
 
     let close = |fd: libc::c_int| {
@@ -152,9 +149,6 @@ fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {
 
     write_file_ops(data, open, write_all, close)
 }
-
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-compile_error!("typhoon-runtime std.fs requires a Unix or wasm32 target");
 
 #[cfg(target_arch = "wasm32")]
 fn write_file_host(path: &[u8], data: &[u8]) -> Result<(), IoErrKind> {

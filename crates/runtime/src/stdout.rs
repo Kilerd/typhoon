@@ -237,10 +237,7 @@ pub(crate) fn write_stderr_raw(data: &[u8]) {
     #[cfg(not(target_arch = "wasm32"))]
     write_standard_fd(2, data);
     #[cfg(target_arch = "wasm32")]
-    // SAFETY: `data` points to `data.len()` readable bytes in wasm memory.
-    unsafe {
-        crate::host_write(2, data.as_ptr(), data.len());
-    }
+    let _ = DirectHostWriter(2).write(data);
 }
 
 /// Starts assembling an `eprint` line (RFC-0010 §4.2 #2, §4.12 #3–#4).

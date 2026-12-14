@@ -33,6 +33,97 @@ fn internal_pipe_has_cloexec_and_nonblock_flags() {
     }
 }
 
+/// Installs a seccomp filter in the current isolated test child process that
+/// returns `EPERM` for `fcntl(F_SETFD)` and `fcntl(F_SETFL)` while allowing
+/// `F_GETFD`, `F_GETFL`, `pipe2`, and all other syscalls.
+#[cfg(all(target_os = "linux", target_endian = "little"))]
+fn install_deny_fcntl_set_seccomp() {
+    const BPF_LD_W_ABS: u16 = 0x20;
+    const BPF_JMP_JEQ_K: u16 = 0x15;
+    const BPF_RET_K: u16 = 0x06;
+    const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+    const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+    // `struct seccomp_data`: `nr` (4) + `arch` (4) + `ip` (8) + `args[0]` (8) = 24.
+    const OFF_NR: u32 = 0;
+    const OFF_ARG1_LO: u32 = 24;
+
+    let stmt = |code: u16, jt: u8, jf: u8, k: u32| libc::sock_filter { code, jt, jf, k };
+    let mut filter = [
+        stmt(BPF_LD_W_ABS, 0, 0, OFF_NR),
+        stmt(BPF_JMP_JEQ_K, 0, 3, libc::SYS_fcntl as u32),
+        stmt(BPF_LD_W_ABS, 0, 0, OFF_ARG1_LO),
+        stmt(BPF_JMP_JEQ_K, 2, 0, libc::F_SETFD as u32),
+        stmt(BPF_JMP_JEQ_K, 1, 0, libc::F_SETFL as u32),
+        stmt(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
+        stmt(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | (libc::EPERM as u32)),
+    ];
+    let prog = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: Isolated `--exact` child process; `prog` points to a valid
+    // 7-instruction BPF program that only blocks `fcntl(F_SETFD | F_SETFL)`.
+    unsafe {
+        assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+        assert_eq!(
+            libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER,
+                &prog as *const libc::sock_fprog,
+            ),
+            0
+        );
+    }
+}
+
+/// Proves that Linux `create_nonblocking_cloexec_pipe` sets `FD_CLOEXEC` and
+/// `O_NONBLOCK` atomically via `pipe2` without any post-hoc `fcntl(F_SETFD)` or
+/// `fcntl(F_SETFL)` calls.
+#[cfg(all(target_os = "linux", target_endian = "little"))]
+#[test]
+fn linux_internal_pipe_uses_atomic_pipe2_without_fcntl_setters() {
+    const GUARD: &str = "TYPHOON_TEST_SIGNAL_PIPE2_SECCOMP";
+    if std::env::var_os(GUARD).is_none() {
+        let out = run_in_child(
+            "signal::tests::linux_internal_pipe_uses_atomic_pipe2_without_fcntl_setters",
+            GUARD,
+        );
+        assert!(
+            out.status.success(),
+            "child failed: status={:?}\nstdout={}\nstderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+
+    install_deny_fcntl_set_seccomp();
+    // Confirm the filter blocks post-hoc `fcntl(F_SETFD)` with `EPERM`.
+    // SAFETY: `fcntl(0, F_SETFD, 0)` is intercepted by the seccomp filter above.
+    unsafe {
+        assert_eq!(libc::fcntl(0, libc::F_SETFD, 0), -1);
+        assert_eq!(crate::errno::get(), libc::EPERM);
+    }
+
+    let (read_fd, write_fd) =
+        create_nonblocking_cloexec_pipe().expect("pipe2 must not need fcntl(F_SETFD/F_SETFL)");
+    for fd in [read_fd, write_fd] {
+        // SAFETY: `fd` is an open pipe descriptor returned above; `F_GETFD`/`F_GETFL` are allowed.
+        unsafe {
+            let fd_flags = libc::fcntl(fd, libc::F_GETFD);
+            assert!(fd_flags >= 0 && (fd_flags & libc::FD_CLOEXEC) != 0);
+            let fl_flags = libc::fcntl(fd, libc::F_GETFL);
+            assert!(fl_flags >= 0 && (fl_flags & libc::O_NONBLOCK) != 0);
+        }
+    }
+    // SAFETY: Both descriptors were created above and are closed once here.
+    unsafe {
+        libc::close(read_fd);
+        libc::close(write_fd);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn handler_preserves_errno_and_distinguishes_first_from_second_delivery() {

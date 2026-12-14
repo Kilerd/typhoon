@@ -907,6 +907,13 @@ const OOB_HOST_TRAP_CASES: &[HostTrapCase] = &[
         args: &[0, WILD_PTR, 0],
     },
     HostTrapCase {
+        tag: "arg_copy_oob_wild",
+        import: "host_arg_copy",
+        params: &[ValType::I32; 2],
+        results: &[],
+        args: &[0, WILD_PTR],
+    },
+    HostTrapCase {
         tag: "open_unsupported_oob",
         import: "host_open",
         params: &[ValType::I32; 2],

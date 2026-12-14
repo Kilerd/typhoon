@@ -87,3 +87,24 @@ fn write_stream_policy_handles_partial_eintr_eagain_zero_other_and_epipe() {
     assert!(broken);
     assert_eq!(calls, 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn raw_write_with_clamps_each_call_to_max_chunk_and_macos_ceiling_is_c_int_max_minus_one() {
+    use super::{MAX_WRITE_CHUNK, max_write_chunk, raw_write_with};
+
+    assert_eq!(max_write_chunk(true), (libc::c_int::MAX - 1) as usize);
+    assert_eq!(max_write_chunk(false), isize::MAX as usize);
+    #[cfg(target_os = "macos")]
+    assert_eq!(MAX_WRITE_CHUNK, (libc::c_int::MAX - 1) as usize);
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(MAX_WRITE_CHUNK, isize::MAX as usize);
+
+    let mut seen_len = 0usize;
+    let res = raw_write_with(b"abcdefghij", 3, |_ptr, len| {
+        seen_len = len;
+        len as isize
+    });
+    assert_eq!(res, Ok(3));
+    assert_eq!(seen_len, 3);
+}

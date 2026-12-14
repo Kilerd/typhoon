@@ -68,6 +68,10 @@ pub(crate) const HOST_ERR_IS_A_DIRECTORY: i32 = -3;
 pub(crate) const HOST_ERR_NOT_SUPPORTED: i32 = -4;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) const HOST_ERR_OTHER: i32 = -5;
+/// Host return code indicating that a pending result exceeded `i32::MAX` bytes
+/// (RFC-0010 §4.13 #1–#2).
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) const HOST_ERR_TOO_LONG: i32 = -6;
 
 /// Fixed error kinds of `std.io.IoError` (RFC-0006 §4.5 #4).
 #[repr(i64)]

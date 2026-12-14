@@ -3,6 +3,8 @@
 
 #[cfg(target_arch = "wasm32")]
 use crate::io::HOST_ERR_OTHER;
+#[cfg(any(test, target_arch = "wasm32"))]
+use crate::io::HOST_ERR_TOO_LONG;
 use crate::str_build::str_from_utf8_lossy;
 use crate::str_bytes;
 
@@ -23,11 +25,6 @@ pub(crate) enum PendingHostCall {
     /// `host_list_dir(ptr, len)`: reads raw entry names of a directory.
     ListDir,
 }
-
-/// Host return code indicating that a pending result exceeded `i32::MAX` bytes
-/// (RFC-0010 §4.13 #1–#2).
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) const HOST_ERR_TOO_LONG: i32 = -6;
 
 /// Whether `name` can name an environment variable (RFC-0010 §4.6 #2):
 /// non-empty, containing neither `=` nor a NUL byte.
@@ -112,9 +109,6 @@ fn host_env_lookup(name: &[u8]) -> *mut u8 {
     let bytes = unsafe { std::ffi::CStr::from_ptr(raw) }.to_bytes();
     str_from_utf8_lossy(bytes)
 }
-
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-compile_error!("typhoon-runtime std.env requires a Unix or wasm32 target");
 
 /// Looks up `name` via the wasm host imports `host_env_get` and `host_take`
 /// (RFC-0010 §4.13 #1–#2).
