@@ -29,7 +29,7 @@ compile_error!("typhoon-runtime only supports Linux, macOS, and wasm32 targets")
 use std::io::{self as stdio, Write};
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Once;
 
@@ -70,20 +70,8 @@ pub use stdout::{
 pub use str_split::ty_str_split;
 pub use time::{ty_time_ns, ty_time_secs};
 
-// Boehm-Demers-Weiser GC. Declared only: the archive does not link it, the
-// final `clang` invocation does (`-lgc`). The wasm build has no GC at all
-// (DESIGN §6.2.1), so it does not declare these symbols either.
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
-    fn GC_init();
-    fn GC_set_all_interior_pointers(enable: c_int);
-    fn GC_get_all_interior_pointers() -> c_int;
-    // Unused in `cfg(test)`, where allocation goes through Rust's allocator;
-    // see `raw_alloc`.
-    #[cfg_attr(test, allow(dead_code))]
-    fn GC_malloc(n: usize) -> *mut c_void;
-    #[cfg_attr(test, allow(dead_code))]
-    fn GC_malloc_atomic(n: usize) -> *mut c_void;
     fn atexit(cb: extern "C" fn()) -> c_int;
 }
 
@@ -116,20 +104,6 @@ pub const PANIC_EXIT_CODE: i32 = 101;
 // Lifecycle
 // ---------------------------------------------------------------------------
 
-/// Enables Boehm interior-pointer recognition before `GC_init` and verifies
-/// that it remained active after initialization (required by string/bytes
-/// slice and FFI helpers that keep payload pointers live across allocations).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn init_gc_with(
-    set_interior: impl FnOnce(c_int),
-    init: impl FnOnce(),
-    get_interior: impl FnOnce() -> c_int,
-) -> bool {
-    set_interior(1);
-    init();
-    get_interior() != 0
-}
-
 /// Initialises the runtime once: sets up process fds/signals, enables Boehm
 /// interior pointers before `GC_init` (and verifies they stayed enabled), and
 /// registers the stdout flush hook.
@@ -139,16 +113,8 @@ pub extern "C" fn ty_rt_init() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         process::init_process();
-        // SAFETY: `GC_set_all_interior_pointers(1)` runs once via `Once` before
-        // `GC_init()`; `GC_get_all_interior_pointers` reads the active setting.
-        let ok = unsafe {
-            init_gc_with(
-                |v| GC_set_all_interior_pointers(v),
-                || GC_init(),
-                || GC_get_all_interior_pointers(),
-            )
-        };
-        if !ok {
+        // SAFETY: Runs once via `Once` before any GC allocation.
+        if !unsafe { gc::init() } {
             let msg = b"Boehm GC interior pointers must be enabled";
             // SAFETY: `msg` is a static literal of `msg.len()` readable bytes.
             unsafe { ty_panic(msg.as_ptr(), msg.len()) }
@@ -207,15 +173,9 @@ pub extern "C" fn ty_rt_exit(code: i32) -> ! {
 /// compiled programs.
 #[cfg(all(not(test), not(target_arch = "wasm32")))]
 fn raw_alloc(size: usize, atomic: bool) -> *mut u8 {
-    // SAFETY: `ty_rt_init` ran `GC_init` first (calling contract) on the program's only
-    // thread; both calls take any `size` and return null on failure, which the callers check.
-    unsafe {
-        if atomic {
-            GC_malloc_atomic(size) as *mut u8
-        } else {
-            GC_malloc(size) as *mut u8
-        }
-    }
+    // SAFETY: `ty_rt_init` ran `gc::init` first (calling contract) on the program's only
+    // thread; `gc::malloc` returns null on failure, which the callers check.
+    unsafe { gc::malloc(size, atomic) }
 }
 
 /// The allocator used by `cargo test` and by the wasm build.
@@ -1290,6 +1250,8 @@ mod errno;
 #[cfg(not(target_arch = "wasm32"))]
 mod ffi;
 mod fs;
+#[cfg(not(target_arch = "wasm32"))]
+mod gc;
 mod io;
 mod process;
 pub mod result;

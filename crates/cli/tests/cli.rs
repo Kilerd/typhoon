@@ -636,10 +636,10 @@ fn run_sigint_resets_inherited_sig_ign_in_test_helper() {
             });
         }
         let out = cmd.output().expect("spawn SIG_IGN child test");
+        let child_out = stdout(&out);
         assert!(
-            out.status.success(),
-            "child failed under inherited SIG_IGN:\nstdout={}\nstderr={}",
-            stdout(&out),
+            out.status.success() && child_out.contains("1 passed"),
+            "child failed or did not run under inherited SIG_IGN:\nstdout={child_out}\nstderr={}",
             stderr(&out)
         );
         return;

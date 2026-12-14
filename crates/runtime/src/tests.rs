@@ -285,7 +285,7 @@ fn print_lowering_of_mixed_arguments() {
 #[test]
 fn gc_init_sets_interior_pointers_before_init_and_verifies_after() {
     let events = std::cell::RefCell::new(Vec::new());
-    let ok = init_gc_with(
+    let ok = gc::init_gc_with(
         |enable| events.borrow_mut().push(("set", enable)),
         || events.borrow_mut().push(("init", 0)),
         || {
@@ -296,12 +296,11 @@ fn gc_init_sets_interior_pointers_before_init_and_verifies_after() {
     assert!(ok);
     assert_eq!(*events.borrow(), vec![("set", 1), ("init", 0), ("get", 0)]);
 
-    let failed = init_gc_with(|_| {}, || {}, || 0);
+    let failed = gc::init_gc_with(|_| {}, || {}, || 0);
     assert!(!failed);
 
     ty_rt_init();
-    // SAFETY: `GC_get_all_interior_pointers` reads a Boehm GC global flag.
-    assert_ne!(unsafe { GC_get_all_interior_pointers() }, 0);
+    assert_ne!(gc::all_interior_pointers(), 0);
 }
 
 #[test]

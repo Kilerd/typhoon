@@ -36,8 +36,12 @@ fn internal_pipe_has_cloexec_and_nonblock_flags() {
 /// Installs a seccomp filter in the current isolated test child process that
 /// returns `EPERM` for `fcntl(F_SETFD)` and `fcntl(F_SETFL)` while allowing
 /// `F_GETFD`, `F_GETFL`, `pipe2`, and all other syscalls.
-#[cfg(all(target_os = "linux", target_endian = "little"))]
-fn install_deny_fcntl_set_seccomp() {
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    target_pointer_width = "64"
+))]
+fn install_deny_fcntl_set_seccomp() -> Result<(), libc::c_int> {
     const BPF_LD_W_ABS: u16 = 0x20;
     const BPF_JMP_JEQ_K: u16 = 0x15;
     const BPF_RET_K: u16 = 0x06;
@@ -64,22 +68,38 @@ fn install_deny_fcntl_set_seccomp() {
     // SAFETY: Isolated `--exact` child process; `prog` points to a valid
     // 7-instruction BPF program that only blocks `fcntl(F_SETFD | F_SETFL)`.
     unsafe {
-        assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
-        assert_eq!(
-            libc::prctl(
-                libc::PR_SET_SECCOMP,
-                libc::SECCOMP_MODE_FILTER,
-                &prog as *const libc::sock_fprog,
-            ),
-            0
-        );
+        if libc::prctl(
+            libc::PR_SET_NO_NEW_PRIVS,
+            1 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        ) != 0
+        {
+            return Err(crate::errno::get());
+        }
+        if libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+            (&prog as *const libc::sock_fprog) as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        ) != 0
+        {
+            return Err(crate::errno::get());
+        }
     }
+    Ok(())
 }
 
 /// Proves that Linux `create_nonblocking_cloexec_pipe` sets `FD_CLOEXEC` and
 /// `O_NONBLOCK` atomically via `pipe2` without any post-hoc `fcntl(F_SETFD)` or
 /// `fcntl(F_SETFL)` calls.
-#[cfg(all(target_os = "linux", target_endian = "little"))]
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    target_pointer_width = "64"
+))]
 #[test]
 fn linux_internal_pipe_uses_atomic_pipe2_without_fcntl_setters() {
     const GUARD: &str = "TYPHOON_TEST_SIGNAL_PIPE2_SECCOMP";
@@ -98,7 +118,17 @@ fn linux_internal_pipe_uses_atomic_pipe2_without_fcntl_setters() {
         return;
     }
 
-    install_deny_fcntl_set_seccomp();
+    if let Err(errno) = install_deny_fcntl_set_seccomp() {
+        let required = std::env::vars_os().any(|(k, v)| {
+            k.to_str()
+                .is_some_and(|name| name.starts_with("TYPHOON_REQUIRE_"))
+                && v == "1"
+        });
+        if (errno == libc::EINVAL || errno == libc::ENOSYS) && !required {
+            return;
+        }
+        panic!("seccomp setup failed with errno={errno} (required={required})");
+    }
     // Confirm the filter blocks post-hoc `fcntl(F_SETFD)` with `EPERM`.
     // SAFETY: `fcntl(0, F_SETFD, 0)` is intercepted by the seccomp filter above.
     unsafe {
@@ -169,15 +199,24 @@ fn handler_preserves_errno_and_distinguishes_first_from_second_delivery() {
 }
 
 /// Runs `test_name` in a fresh child process with `--exact --test-threads=1`
-/// and `env_key=1`, returning its exit status and output.
+/// and `env_key=1`, verifying that the child succeeded and actually ran `1 passed`
+/// test (so a misspelled test name cannot pass silently with `0 passed`).
 #[cfg(unix)]
 fn run_in_child(test_name: &str, env_key: &str) -> std::process::Output {
     let exe = std::env::current_exe().expect("current test binary");
-    std::process::Command::new(exe)
+    let out = std::process::Command::new(exe)
         .args(["--exact", test_name, "--test-threads=1", "--nocapture"])
         .env(env_key, "1")
         .output()
-        .expect("spawn signal child test")
+        .expect("spawn signal child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "child test `{test_name}` did not run and pass: status={:?}\nstdout={stdout}\nstderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
 }
 
 #[cfg(unix)]
