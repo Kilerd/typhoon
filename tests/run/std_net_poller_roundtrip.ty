@@ -1,0 +1,135 @@
+# Single-process loopback round trip driven by std.net.Poller (RFC-0013 3.1,
+# 4.6, 4.11 #1). Every wait loop carries a 5 s monotonic deadline.
+# milestone: M4
+# expect: before connect: True
+# expect: server received: ping
+# expect: client received: pong
+# expect: eof reached: True
+# wasm: error only available on the native target
+
+import std.io
+import std.net
+import std.time
+
+const TIMEOUT_NS: int = 5_000_000_000
+
+fn accept_one(ln: net.TcpListener, p: net.Poller) -> Result<net.TcpStream, io.IoError> {
+    let deadline = time.monotonic_ns() + TIMEOUT_NS
+    while time.monotonic_ns() < deadline {
+        for ev in p.wait(500)? {
+            if ev.token() == 1 and ev.is_readable() {
+                let s = ln.accept()
+                if s is Ok {
+                    return Ok(s)
+                }
+                if not s.would_block() {
+                    return Err(s)
+                }
+            }
+        }
+    }
+    panic("timeout waiting for accept")
+}
+
+fn write_all(s: net.TcpStream, p: net.Poller, tok: int, data: str) -> Result<None, io.IoError> {
+    let deadline = time.monotonic_ns() + TIMEOUT_NS
+    let total = data.byte_len()
+    let mut off = 0
+    while off < total {
+        if time.monotonic_ns() >= deadline {
+            panic("timeout waiting for write")
+        }
+        let w = s.write_from(data, off)
+        if w is Err {
+            if not w.would_block() {
+                return Err(w)
+            }
+            p.modify(tok, True, True)?
+            let _ = p.wait(500)?
+            p.modify(tok, True, False)?
+        } else {
+            off += w
+        }
+    }
+    return Ok(None)
+}
+
+fn read_n(s: net.TcpStream, p: net.Poller, tok: int, want: int) -> Result<str, io.IoError> {
+    let deadline = time.monotonic_ns() + TIMEOUT_NS
+    let buf = bytes()
+    while len(buf) < want {
+        if time.monotonic_ns() >= deadline {
+            panic("timeout waiting for read_n")
+        }
+        for ev in p.wait(500)? {
+            if ev.token() == tok and ev.is_readable() {
+                let n = s.read_into(buf, want - len(buf))
+                if n is Err {
+                    if not n.would_block() {
+                        return Err(n)
+                    }
+                } else if n == 0 {
+                    panic("unexpected eof")
+                }
+            }
+        }
+    }
+    return Ok(buf.decode().expect("valid utf-8"))
+}
+
+fn read_to_eof(s: net.TcpStream, p: net.Poller, tok: int) -> Result<str, io.IoError> {
+    let deadline = time.monotonic_ns() + TIMEOUT_NS
+    let buf = bytes()
+    let mut done = False
+    while not done {
+        if time.monotonic_ns() >= deadline {
+            panic("timeout waiting for eof")
+        }
+        for ev in p.wait(500)? {
+            if ev.token() == tok and ev.is_readable() {
+                let n = s.read_into(buf, 4096)
+                if n is Err {
+                    if not n.would_block() {
+                        return Err(n)
+                    }
+                } else if n == 0 {
+                    done = True
+                }
+            }
+        }
+    }
+    return Ok(buf.decode().expect("valid utf-8"))
+}
+
+fn main() -> Result<None, io.IoError> {
+    let ln = net.listen("127.0.0.1:0")?
+    let addr = ln.local_addr()?
+    let empty = ln.accept()
+    if empty is Err {
+        print("before connect:", empty.would_block())
+    }
+
+    let client = net.connect(addr, 5000)?
+    let p = net.poller()?
+    p.register_listener(ln, 1)?
+
+    let server = accept_one(ln, p)?
+    ln.close()
+    p.register(server, 2, True, False)?
+    p.register(client, 3, True, False)?
+
+    write_all(client, p, 3, "ping")?
+    print("server received:", read_n(server, p, 2, 4)?)
+    write_all(server, p, 2, "pong")?
+    server.shutdown_write()?
+
+    print("client received:", read_to_eof(client, p, 3)?)
+    print("eof reached:", True)
+    p.unregister(2)
+    server.close()
+    client.close()
+    client.close()
+    p.close()
+    p.close()
+    return Ok(None)
+}

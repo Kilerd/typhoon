@@ -427,17 +427,7 @@ impl<'p> Emitter<'p> {
             }
             hir::StdFn::SignalCatchShutdown
             | hir::StdFn::SignalShutdownRequested
-            | hir::StdFn::NetListen
-            | hir::StdFn::NetConnect
-            | hir::StdFn::NetListenerAccept
-            | hir::StdFn::NetListenerLocalAddr
-            | hir::StdFn::NetListenerClose
-            | hir::StdFn::NetStreamReadInto
-            | hir::StdFn::NetStreamWrite
-            | hir::StdFn::NetStreamWriteFrom
-            | hir::StdFn::NetStreamShutdownWrite
-            | hir::StdFn::NetStreamPeerAddr
-            | hir::StdFn::NetStreamClose => {
+            | hir::StdFn::Net(_) => {
                 self.record_native_only_std_error(std_fn, ty);
             }
             hir::StdFn::IoErrorMessage => self.std_ptr_call(func, args, Rt::IoErrorMessage, false),

@@ -259,6 +259,18 @@ pub extern "C" fn ty_signal_shutdown_requested() -> u8 {
     u8::from(SHUTDOWN_REQUESTED.load(Ordering::Acquire))
 }
 
+/// Returns the read end of the shutdown signal self-pipe once
+/// `std.signal.catch_shutdown()` has installed handlers (RFC-0010 §4.5 #4,
+/// RFC-0013 §4.6 #4).
+#[cfg(unix)]
+pub(crate) fn signal_wakeup_fd() -> Option<libc::c_int> {
+    if !SHUTDOWN_INSTALLED.load(Ordering::Acquire) {
+        return None;
+    }
+    let fd = SHUTDOWN_PIPE_READ.load(Ordering::Acquire);
+    (fd >= 0).then_some(fd)
+}
+
 #[cfg(test)]
 #[path = "signal_tests.rs"]
 mod tests;

@@ -1,0 +1,28 @@
+# Poller and PollEvent opaque rules: no constructors, no impl, no ==, no
+# unknown methods (RFC-0013 4.2 #1, 4.11 #1).
+# milestone: M4
+# error: cannot implement anything for the builtin type
+# error: the type `std.net.Poller` has no constructor
+# error: the type `std.net.PollEvent` has no constructor
+# error: `std.net.Poller` values cannot be compared with `==`
+# error: `std.net.PollEvent` values cannot be compared with `==`
+# error: `std.net.Poller` has no method `bogus`
+# error: `std.net.PollEvent` has no method `bogus`
+# errors: 7
+
+import std.net
+
+impl net.Poller {
+    fn extra(self) {}
+}
+
+fn bad_ops(p: net.Poller, ev: net.PollEvent) {
+    let _ = net.Poller()
+    let _ = net.PollEvent()
+    let _ = p == p
+    let _ = ev == ev
+    let _ = p.bogus()
+    let _ = ev.bogus()
+}
+
+fn main() {}

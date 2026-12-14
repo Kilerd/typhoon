@@ -6,6 +6,7 @@
 //! close-on-exec before returning to Typhoon code, and `close()` is explicit
 //! and idempotent with no GC finalizers.
 
+mod poller;
 mod sys;
 
 #[cfg(unix)]

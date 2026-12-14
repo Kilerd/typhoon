@@ -36,3 +36,44 @@ fn unused_std_net_import_leaves_ir_unchanged() {
     .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
     assert_eq!(with_net, plain);
 }
+
+#[test]
+fn poller_and_poll_event_lower_to_expected_runtime_symbols() {
+    let src = "\
+import std.io
+import std.net
+
+fn check(ln: net.TcpListener, s: net.TcpStream) -> Result<None, io.IoError> {
+    let p = net.poller()?
+    p.register_listener(ln, 1)?
+    p.register(s, 2, True, False)?
+    p.modify(2, True, True)?
+    for ev in p.wait(0)? {
+        let _ = ev.token()
+        let _ = ev.is_readable()
+        let _ = ev.is_writable()
+    }
+    p.unregister(2)
+    p.close()
+    return Ok(None)
+}
+
+fn main() {}
+";
+    let ir = typhoon_codegen::compile_to_llvm_ir("poller.ty", src)
+        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
+    for sym in [
+        "@ty_net_poller_new",
+        "@ty_net_poller_register_listener",
+        "@ty_net_poller_register",
+        "@ty_net_poller_modify",
+        "@ty_net_poller_unregister",
+        "@ty_net_poller_wait",
+        "@ty_net_poller_close",
+        "@ty_net_event_token",
+        "@ty_net_event_is_readable",
+        "@ty_net_event_is_writable",
+    ] {
+        assert!(ir.contains(sym), "expected symbol `{sym}` in IR:\n{ir}");
+    }
+}

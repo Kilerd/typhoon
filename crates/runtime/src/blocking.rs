@@ -15,26 +15,34 @@ pub(crate) const POLLIN: c_short = 0x1;
 /// `POLLOUT`, the same on every Unix.
 pub(crate) const POLLOUT: c_short = 0x4;
 
+/// `struct pollfd` of `<poll.h>`, shared by standard-stream waiting and
+/// `std.net.Poller` (RFC-0013 §4.6 #1).
+#[cfg(unix)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct PollFd {
+    pub(crate) fd: c_int,
+    pub(crate) events: c_short,
+    pub(crate) revents: c_short,
+}
+
+/// `nfds_t`: `unsigned long` in glibc and musl, `unsigned int` elsewhere
+/// (RFC-0013 §4.6 #1, §4.11 #4).
+#[cfg(all(unix, target_os = "linux"))]
+pub(crate) type NFds = std::ffi::c_ulong;
+/// `nfds_t` on non-Linux Unix targets (macOS).
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) type NFds = std::ffi::c_uint;
+
+#[cfg(unix)]
+unsafe extern "C" {
+    pub(crate) fn poll(fds: *mut PollFd, nfds: NFds, timeout: c_int) -> c_int;
+}
+
 /// Blocks until descriptor `fd` is ready for `events`, has hung up or has
 /// failed; the read or write that follows reports which.
 #[cfg(unix)]
 pub(crate) fn wait_for(fd: c_int, events: c_short) -> io::Result<()> {
-    /// `struct pollfd` of `<poll.h>`.
-    #[repr(C)]
-    struct PollFd {
-        fd: c_int,
-        events: c_short,
-        revents: c_short,
-    }
-    /// `nfds_t`: `unsigned long` in glibc and musl, `unsigned int` elsewhere.
-    #[cfg(target_os = "linux")]
-    type NFds = std::ffi::c_ulong;
-    #[cfg(not(target_os = "linux"))]
-    type NFds = std::ffi::c_uint;
-    unsafe extern "C" {
-        fn poll(fds: *mut PollFd, nfds: NFds, timeout: c_int) -> c_int;
-    }
-
     let mut entry = PollFd {
         fd,
         events,

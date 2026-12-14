@@ -29,3 +29,22 @@ fn main() {
         "expected inline i64.load / i64.const 7 / i64.eq:\n{main_body}"
     );
 }
+
+#[test]
+fn poller_is_rejected_on_wasm_with_std_net_help() {
+    let src = "\
+import std.net
+
+fn main() {
+    let _ = net.poller()
+}
+";
+    let errs = typhoon_codegen_wasm::compile_to_wasm("poller.ty", src)
+        .expect_err("std.net.poller must fail on wasm");
+    let joined = errs.join("\n");
+    assert!(
+        joined.contains("only available on the native target")
+            && joined.contains("network sockets"),
+        "unexpected wasm diagnostic:\n{joined}"
+    );
+}

@@ -1,0 +1,20 @@
+# Fallible Poller calls produce must-use Results (RFC-0004 4.5 #2, RFC-0013 4.1).
+# milestone: M4
+# error: unused `Result` value
+# error: unused `Result` value
+# error: unused `Result` value
+# error: unused `Result` value
+# error: unused `Result` value
+# errors: 5
+
+import std.net
+
+fn check(p: net.Poller, ln: net.TcpListener, s: net.TcpStream) {
+    net.poller()
+    p.register_listener(ln, 1)
+    p.register(s, 2, True, False)
+    p.modify(2, True, True)
+    p.wait(0)
+}
+
+fn main() {}
