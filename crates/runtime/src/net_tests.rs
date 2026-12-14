@@ -508,14 +508,19 @@ fn ipv6_v6only_option_and_rejects_ipv4_client() {
 #[cfg(unix)]
 #[test]
 fn per_socket_nosigpipe_survives_default_sigpipe_disposition() {
-    use std::os::unix::process::CommandExt;
-
     if std::env::var_os("TYPHOON_NET_SIGPIPE_CHILD").is_some() {
+        // Rust's libtest startup resets SIGPIPE to SIG_IGN before entering this
+        // test function, so restore SIG_DFL here (safe because `--exact` runs
+        // only this single test in the child process).
+        // SAFETY: Setting `SIGPIPE` to `SIG_DFL` is valid on Unix.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
         let (ln, client, server, _) = open_loopback_pair();
         // SAFETY: `server` is a valid open `TyTcpStream`.
         unsafe { ty_net_stream_close(server) };
         let chunk = [b'z'; 4096];
-        let mut saw_pipe_or_reset = false;
+        let mut saw_broken_pipe = false;
         for _ in 0..200 {
             let mut written: i64 = 0;
             // SAFETY: `client` is valid and `chunk` has 4096 readable bytes.
@@ -530,8 +535,11 @@ fn per_socket_nosigpipe_survives_default_sigpipe_disposition() {
             };
             if !err.is_null() {
                 let (kind, _) = read_err(err);
-                if kind == 9 || kind == 8 {
-                    saw_pipe_or_reset = true;
+                // Keep writing past an initial `ECONNRESET` (kind 8) until the
+                // kernel hits `EPIPE` (kind 9), which is the write that raises
+                // `SIGPIPE` if per-socket `MSG_NOSIGNAL`/`SO_NOSIGPIPE` is missing.
+                if kind == 9 {
+                    saw_broken_pipe = true;
                     break;
                 }
             }
@@ -542,34 +550,27 @@ fn per_socket_nosigpipe_survives_default_sigpipe_disposition() {
             ty_net_stream_close(client);
             ty_net_listener_close(ln);
         }
-        assert!(
-            saw_pipe_or_reset,
-            "expected broken pipe or connection reset"
-        );
+        assert!(saw_broken_pipe, "expected broken pipe (EPIPE)");
         return;
     }
 
     let exe = std::env::current_exe().expect("test binary path");
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args([
-        "--exact",
-        "net::tests::per_socket_nosigpipe_survives_default_sigpipe_disposition",
-        "--nocapture",
-    ])
-    .env("TYPHOON_NET_SIGPIPE_CHILD", "1");
-    // SAFETY: `pre_exec` calls only async-signal-safe `libc::signal`.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-            Ok(())
-        });
-    }
-    let output = cmd.output().expect("spawn sigpipe child test");
+    let output = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "net::tests::per_socket_nosigpipe_survives_default_sigpipe_disposition",
+            "--nocapture",
+        ])
+        .env("TYPHOON_NET_SIGPIPE_CHILD", "1")
+        .output()
+        .expect("spawn sigpipe child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success(),
-        "child died (likely SIGPIPE without MSG_NOSIGNAL/SO_NOSIGPIPE): {:?}\nstdout: {}\nstderr: {}",
+        output.status.success() && stdout.contains("1 passed"),
+        "child failed or ran 0 tests (likely SIGPIPE without MSG_NOSIGNAL/SO_NOSIGPIPE): {:?}\nstdout: {}\nstderr: {}",
         output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
+        stdout,
+        stderr,
     );
 }

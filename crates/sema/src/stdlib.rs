@@ -219,6 +219,8 @@ impl StdFn {
             let err = t.opaque_ty(OpaqueKind::IoError);
             t.result_of(ok, err)
         };
+        let ln_ty = |t: &mut TypeTable| t.opaque_ty(OpaqueKind::TcpListener);
+        let stream_ty = |t: &mut TypeTable| t.opaque_ty(OpaqueKind::TcpStream);
         match self {
             StdFn::EnvArgs => (Vec::new(), types.list_of(TypeId::STR)),
             StdFn::EnvGet => (vec![TypeId::STR], types.optional_of(TypeId::STR)),
@@ -244,65 +246,37 @@ impl StdFn {
             StdFn::FsExists | StdFn::FsIsFile | StdFn::FsIsDir => (vec![TypeId::STR], TypeId::BOOL),
             StdFn::IoErrorMessage => (vec![types.opaque_ty(OpaqueKind::IoError)], TypeId::STR),
             StdFn::IoErrorWouldBlock => (vec![types.opaque_ty(OpaqueKind::IoError)], TypeId::BOOL),
-            StdFn::NetListen => net_fn_signature(NetStdFn::Listen, types),
-            StdFn::NetConnect => net_fn_signature(NetStdFn::Connect, types),
-            StdFn::NetListenerAccept => net_fn_signature(NetStdFn::ListenerAccept, types),
-            StdFn::NetListenerLocalAddr => net_fn_signature(NetStdFn::ListenerLocalAddr, types),
-            StdFn::NetListenerClose => net_fn_signature(NetStdFn::ListenerClose, types),
-            StdFn::NetStreamReadInto => net_fn_signature(NetStdFn::StreamReadInto, types),
-            StdFn::NetStreamWrite => net_fn_signature(NetStdFn::StreamWrite, types),
-            StdFn::NetStreamWriteFrom => net_fn_signature(NetStdFn::StreamWriteFrom, types),
-            StdFn::NetStreamShutdownWrite => net_fn_signature(NetStdFn::StreamShutdownWrite, types),
-            StdFn::NetStreamPeerAddr => net_fn_signature(NetStdFn::StreamPeerAddr, types),
-            StdFn::NetStreamClose => net_fn_signature(NetStdFn::StreamClose, types),
+            StdFn::NetListen => {
+                let ln = ln_ty(types);
+                (vec![TypeId::STR], io_res(types, ln))
+            }
+            StdFn::NetConnect => {
+                let s = stream_ty(types);
+                (vec![TypeId::STR, TypeId::INT], io_res(types, s))
+            }
+            StdFn::NetListenerAccept => {
+                let (ln, s) = (ln_ty(types), stream_ty(types));
+                (vec![ln], io_res(types, s))
+            }
+            StdFn::NetListenerLocalAddr => (vec![ln_ty(types)], io_res(types, TypeId::STR)),
+            StdFn::NetListenerClose => (vec![ln_ty(types)], TypeId::UNIT),
+            StdFn::NetStreamReadInto | StdFn::NetStreamWriteFrom => (
+                vec![stream_ty(types), TypeId::BYTES, TypeId::INT],
+                io_res(types, TypeId::INT),
+            ),
+            StdFn::NetStreamWrite => (
+                vec![stream_ty(types), TypeId::BYTES],
+                io_res(types, TypeId::INT),
+            ),
+            StdFn::NetStreamShutdownWrite => (vec![stream_ty(types)], io_res(types, TypeId::UNIT)),
+            StdFn::NetStreamPeerAddr => (vec![stream_ty(types)], io_res(types, TypeId::STR)),
+            StdFn::NetStreamClose => (vec![stream_ty(types)], TypeId::UNIT),
             StdFn::ProcessExit => (vec![TypeId::INT], TypeId::UNIT),
             StdFn::SignalCatchShutdown => (Vec::new(), TypeId::UNIT),
             StdFn::SignalShutdownRequested => (Vec::new(), TypeId::BOOL),
             StdFn::TimeTime | StdFn::TimeMonotonic => (Vec::new(), TypeId::FLOAT),
             StdFn::TimeTimeNs | StdFn::TimeMonotonicNs => (Vec::new(), TypeId::INT),
         }
-    }
-}
-
-/// Narrowed sub-enum of `std.net` functions so [`net_fn_signature`] is exhaustive
-/// without any wildcard arm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NetStdFn {
-    Listen,
-    Connect,
-    ListenerAccept,
-    ListenerLocalAddr,
-    ListenerClose,
-    StreamReadInto,
-    StreamWrite,
-    StreamWriteFrom,
-    StreamShutdownWrite,
-    StreamPeerAddr,
-    StreamClose,
-}
-
-fn net_fn_signature(func: NetStdFn, types: &mut TypeTable) -> (Vec<TypeId>, TypeId) {
-    let err = types.opaque_ty(OpaqueKind::IoError);
-    let ln = types.opaque_ty(OpaqueKind::TcpListener);
-    let s = types.opaque_ty(OpaqueKind::TcpStream);
-    match func {
-        NetStdFn::Listen => (vec![TypeId::STR], types.result_of(ln, err)),
-        NetStdFn::Connect => (vec![TypeId::STR, TypeId::INT], types.result_of(s, err)),
-        NetStdFn::ListenerAccept => (vec![ln], types.result_of(s, err)),
-        NetStdFn::ListenerLocalAddr => (vec![ln], types.result_of(TypeId::STR, err)),
-        NetStdFn::ListenerClose => (vec![ln], TypeId::UNIT),
-        NetStdFn::StreamReadInto => (
-            vec![s, TypeId::BYTES, TypeId::INT],
-            types.result_of(TypeId::INT, err),
-        ),
-        NetStdFn::StreamWrite => (vec![s, TypeId::BYTES], types.result_of(TypeId::INT, err)),
-        NetStdFn::StreamWriteFrom => (
-            vec![s, TypeId::BYTES, TypeId::INT],
-            types.result_of(TypeId::INT, err),
-        ),
-        NetStdFn::StreamShutdownWrite => (vec![s], types.result_of(TypeId::UNIT, err)),
-        NetStdFn::StreamPeerAddr => (vec![s], types.result_of(TypeId::STR, err)),
-        NetStdFn::StreamClose => (vec![s], TypeId::UNIT),
     }
 }
 

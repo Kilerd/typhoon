@@ -335,10 +335,12 @@ fn accept_absorbs_queued_peer_rst_and_accepts_next_client() {
     let addr = recv_line(&out_rx, "local_addr").trim().to_string();
 
     // Connect and immediately RST while queued in the accept backlog.
+    // Wait >=200 ms so Darwin's async loopback dlil thread delivers the RST
+    // before the server calls accept(2).
     let doomed = TcpStream::connect(&addr).expect("connect doomed client");
     set_linger_zero(&doomed);
     drop(doomed);
-    std::thread::sleep(Duration::from_millis(20));
+    std::thread::sleep(Duration::from_millis(200));
 
     writeln!(stdin, "go1").expect("signal first accept");
     stdin.flush().expect("flush stdin");

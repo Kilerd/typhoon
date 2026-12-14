@@ -863,6 +863,7 @@ pub unsafe extern "C" fn ty_fs_read_bytes(path: *const u8, out: *mut *mut u8) ->
 
 /// Shared core for [`io_error_with_verb`] and `net::sys::net_error`: builds
 /// `<verb> <subject>: <reason>` and allocates a traced [`TyIoError`] record.
+// Forced inline so `io_error_with_verb` keeps an identical wasm function body.
 #[inline(always)]
 pub(crate) fn io_error_from_parts(
     verb: &str,
