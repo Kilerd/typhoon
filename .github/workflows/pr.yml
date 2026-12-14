@@ -123,3 +123,47 @@ jobs:
 
       - name: Check for conflict markers
         run: python3 .github/scripts/check_conflict_markers.py
+
+  # Informational diff report for `typhoon_rt.wasm` against the base branch:
+  # writes size, export table, and function-body diffs to $GITHUB_STEP_SUMMARY
+  # for review reference without blocking PRs. `--self-test` still fails the
+  # job if the checker script itself is broken.
+  wasm-runtime:
+    name: wasm-runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      BASE_REF: ${{ github.base_ref }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Self-test wasm runtime checker
+        run: python3 .github/scripts/check_wasm_rt.py --self-test
+
+      - name: Build head typhoon_rt.wasm
+        run: |
+          cargo rustc --locked -p typhoon-runtime \
+            --target wasm32-unknown-unknown --profile wasm-release --crate-type cdylib
+
+      - name: Fetch base and report typhoon_rt.wasm diff
+        run: |
+          git fetch --no-tags --depth=1 origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          base_dir="$(mktemp -d)"
+          trap 'git worktree remove --force "$base_dir" 2>/dev/null || rm -rf "$base_dir"' EXIT
+          git worktree add --detach "$base_dir" "origin/${BASE_REF}"
+          (cd "$base_dir" && CARGO_TARGET_DIR="$base_dir/target" cargo rustc --locked -p typhoon-runtime \
+            --target wasm32-unknown-unknown --profile wasm-release --crate-type cdylib)
+          python3 .github/scripts/check_wasm_rt.py \
+            --report-only \
+            --summary-file "$GITHUB_STEP_SUMMARY" \
+            --base "$base_dir/target/wasm32-unknown-unknown/wasm-release/typhoon_runtime.wasm" \
+            --head "target/wasm32-unknown-unknown/wasm-release/typhoon_runtime.wasm"

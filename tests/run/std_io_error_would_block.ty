@@ -1,0 +1,13 @@
+# IoError.would_block() is portable (Targets::Both) and returns False for fs
+# errors on both native and WebAssembly backends (RFC-0013 4.1, 4.9 #1, 4.11 #1).
+# milestone: M4
+# expect: False
+
+import std.fs
+
+fn main() {
+    let r = fs.read_text("missing.txt")
+    if r is Err {
+        print(r.would_block())
+    }
+}

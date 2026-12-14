@@ -1,0 +1,14 @@
+# Opaque std.net types cannot be compared with == (RFC-0013 3.5, 4.2 #1, 4.11 #1).
+# milestone: M4
+# error: `std.net.TcpStream` values cannot be compared with `==`
+# error: `std.net.TcpListener` values cannot be compared with `!=`
+# errors: 2
+
+import std.net
+
+fn check(a: net.TcpStream, b: net.TcpStream, x: net.TcpListener, y: net.TcpListener) {
+    let _ = a == b
+    let _ = x != y
+}
+
+fn main() {}

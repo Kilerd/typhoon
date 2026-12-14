@@ -209,55 +209,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Checks a single `bytes | str` positional parameter (RFC-0009 §4.4 #1,
-    /// RFC-0010 §4.1 #2).
-    pub(crate) fn check_bytes_or_str_arg(
-        &mut self,
-        receiver: &str,
-        method: &str,
-        args: &[ast::Arg],
-        span: Span,
-    ) -> Option<hir::Expr> {
-        if let Some(kw) = args.iter().find(|a| a.name.is_some()) {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
-                Diagnostic::error(format!(
-                    "`{receiver}.{method}` does not take keyword arguments"
-                ))
-                .with_label(kw.span, "unexpected keyword argument"),
-            );
-            return None;
-        }
-        if args.len() != 1 {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
-                Diagnostic::error(format!(
-                    "`{receiver}.{method}` takes 1 argument but {} {} supplied",
-                    args.len(),
-                    if args.len() == 1 { "was" } else { "were" }
-                ))
-                .with_label(span, "wrong number of arguments"),
-            );
-            return None;
-        }
-        let value = self.check_expr(&args[0].value);
-        if value.ty == TypeId::ERROR || value.ty == TypeId::BYTES || value.ty == TypeId::STR {
-            return Some(value);
-        }
-        let found = self.types.name(value.ty);
-        self.error(
-            Diagnostic::error(format!("expected `bytes` or `str`, found `{found}`")).with_label(
-                value.span,
-                format!("expected `bytes` or `str`, found `{found}`"),
-            ),
-        );
-        None
-    }
-
     /// `ord(s: str) -> int` (RFC-0009 §4.6 #1).
     ///
     /// A literal argument written directly in the source is evaluated here,

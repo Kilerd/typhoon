@@ -11,11 +11,15 @@
 
 use std::collections::HashMap;
 
-/// Built-in opaque runtime-owned types (RFC-0006 §4.5 #1).
+/// Built-in opaque runtime-owned types (RFC-0006 §4.5 #1, RFC-0013 §4.2 #1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpaqueKind {
     /// `std.io.IoError`: an opaque I/O error holding a kind and message.
     IoError,
+    /// `std.net.TcpListener`: a non-blocking TCP listening socket.
+    TcpListener,
+    /// `std.net.TcpStream`: a non-blocking connected TCP stream.
+    TcpStream,
 }
 
 impl OpaqueKind {
@@ -23,6 +27,8 @@ impl OpaqueKind {
     pub fn name(self) -> &'static str {
         match self {
             OpaqueKind::IoError => "IoError",
+            OpaqueKind::TcpListener => "TcpListener",
+            OpaqueKind::TcpStream => "TcpStream",
         }
     }
 
@@ -30,6 +36,8 @@ impl OpaqueKind {
     pub fn qualified_name(self) -> &'static str {
         match self {
             OpaqueKind::IoError => "std.io.IoError",
+            OpaqueKind::TcpListener => "std.net.TcpListener",
+            OpaqueKind::TcpStream => "std.net.TcpStream",
         }
     }
 
@@ -37,6 +45,17 @@ impl OpaqueKind {
     pub fn symbol_name(self) -> &'static str {
         match self {
             OpaqueKind::IoError => "std$io$IoError",
+            OpaqueKind::TcpListener => "std$net$TcpListener",
+            OpaqueKind::TcpStream => "std$net$TcpStream",
+        }
+    }
+
+    /// Whether `self` implements built-in `Repr` (and can be printed)
+    /// (RFC-0006 §4.5 #3, RFC-0013 §4.2 #1).
+    pub fn has_repr(self) -> bool {
+        match self {
+            OpaqueKind::IoError => true,
+            OpaqueKind::TcpListener | OpaqueKind::TcpStream => false,
         }
     }
 }
@@ -616,12 +635,8 @@ impl TypeTable {
             return self.is_printable(inner);
         }
         match self.get(ty) {
-            Type::Int
-            | Type::Float
-            | Type::Bool
-            | Type::Str
-            | Type::Bytes
-            | Type::Opaque(OpaqueKind::IoError) => true,
+            Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes => true,
+            Type::Opaque(kind) => kind.has_repr(),
             Type::List(elem) | Type::Set(elem) => self.is_printable(elem),
             Type::Dict(key, value) => self.is_printable(key) && self.is_printable(value),
             Type::Tuple(id) => self.tuple_members(id).iter().all(|m| self.is_printable(*m)),

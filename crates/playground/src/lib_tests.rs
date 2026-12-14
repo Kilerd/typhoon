@@ -403,6 +403,54 @@ fn main() {
 }
 
 #[test]
+fn playground_rejects_std_net_with_network_help() {
+    let source = "\
+import std.net
+
+fn main() {
+    let _ = net.listen(\"127.0.0.1:0\")
+}
+";
+    let out = compile_playground(source);
+    assert!(!out.ok);
+    assert!(out.llvm_ir.is_none());
+    let diags = all_diagnostics(&out);
+    assert!(
+        diags.contains("`std.net` is only available on the native target"),
+        "got:\n{diags}"
+    );
+    assert!(
+        diags.contains("native-only standard library module"),
+        "got:\n{diags}"
+    );
+    assert!(
+        diags.contains("the program uses native-only items at 1 more place"),
+        "got:\n{diags}"
+    );
+    assert!(
+        diags.contains(
+            "the playground runs WebAssembly; use the command-line compiler to use network sockets"
+        ),
+        "got:\n{diags}"
+    );
+
+    let run = compile_wasm_playground(source);
+    assert!(!run.ok);
+    assert!(run.wasm.is_none());
+    let run_diags = run.diagnostics.join("\n");
+    assert!(
+        run_diags.contains("`std.net` is only available on the native target"),
+        "got:\n{run_diags}"
+    );
+    assert!(
+        run_diags.contains(
+            "the playground runs WebAssembly; use the command-line compiler to use network sockets"
+        ),
+        "got:\n{run_diags}"
+    );
+}
+
+#[test]
 fn playground_accepts_unused_extern_declarations() {
     let source = "\
 @link(\"unused.c\")

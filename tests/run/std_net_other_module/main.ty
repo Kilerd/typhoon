@@ -1,0 +1,11 @@
+# A std.net use in another module's unreachable and uninstantiated generic
+# functions is still rejected on the wasm backend (RFC-0013 4.8 #1, 4.11 #1).
+# milestone: M4
+# expect: ok
+# wasm: error only available on the native target
+
+import helper
+
+fn main() {
+    print("ok")
+}

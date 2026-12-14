@@ -989,7 +989,7 @@ impl Checker<'_> {
                         .into_iter()
                         .all(|p| p == TypeId::UNIT || self.satisfies(p, builtin.id()))
             }
-            Type::Opaque(crate::types::OpaqueKind::IoError) => builtin == Repr,
+            Type::Opaque(kind) => kind.has_repr() && builtin == Repr,
             Type::Error => true,
             Type::Unit | Type::Struct(_) | Type::CPtr => false,
         }

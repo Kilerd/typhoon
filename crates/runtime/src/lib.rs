@@ -1376,5 +1376,7 @@ pub extern "C" fn ty_float_pow(base: f64, exp: f64) -> f64 {
     libm::pow(base, exp)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod net;
 #[cfg(test)]
 mod tests;

@@ -21,6 +21,13 @@ const CELL: MemArg = MemArg {
     memory_index: 0,
 };
 
+/// Offset 0 (`kind: i64`) of `TyIoError` (RFC-0013 §4.9 #1).
+const IO_ERROR_KIND: MemArg = MemArg {
+    offset: 0,
+    align: 3,
+    memory_index: 0,
+};
+
 /// The 32-bit pointer access to the scratch cell (for fallible stdlib calls).
 const CELL_PTR: MemArg = MemArg {
     offset: 0,
@@ -364,12 +371,14 @@ impl<'p> Emitter<'p> {
         self.fallible_call(rt, Instruction::I32Load(CELL_PTR));
     }
 
-    /// A call to a standard library function (RFC-0006 §4.8, RFC-0010 §4.12 #3).
+    /// A call to a standard library function (RFC-0006 §4.8, RFC-0010 §4.12 #3,
+    /// RFC-0013 §4.8 #2, §4.9 #1).
     pub(crate) fn std_call(
         &mut self,
         func: &'p hir::Function,
         std_fn: hir::StdFn,
         args: &[hir::Expr],
+        ty: TypeId,
     ) {
         match std_fn {
             hir::StdFn::IoWrite | hir::StdFn::IoWriteErr => {
@@ -416,10 +425,28 @@ impl<'p> Emitter<'p> {
             hir::StdFn::FsExists | hir::StdFn::FsIsFile | hir::StdFn::FsIsDir => {
                 self.std_fs_kind(func, &args[0], std_fn);
             }
-            hir::StdFn::SignalCatchShutdown | hir::StdFn::SignalShutdownRequested => {
-                self.record_native_only_std_error(std_fn);
+            hir::StdFn::SignalCatchShutdown
+            | hir::StdFn::SignalShutdownRequested
+            | hir::StdFn::NetListen
+            | hir::StdFn::NetConnect
+            | hir::StdFn::NetListenerAccept
+            | hir::StdFn::NetListenerLocalAddr
+            | hir::StdFn::NetListenerClose
+            | hir::StdFn::NetStreamReadInto
+            | hir::StdFn::NetStreamWrite
+            | hir::StdFn::NetStreamWriteFrom
+            | hir::StdFn::NetStreamShutdownWrite
+            | hir::StdFn::NetStreamPeerAddr
+            | hir::StdFn::NetStreamClose => {
+                self.record_native_only_std_error(std_fn, ty);
             }
             hir::StdFn::IoErrorMessage => self.std_ptr_call(func, args, Rt::IoErrorMessage, false),
+            hir::StdFn::IoErrorWouldBlock => {
+                self.expr(func, &args[0]);
+                self.ins(Instruction::I64Load(IO_ERROR_KIND));
+                self.ins(Instruction::I64Const(7));
+                self.ins(Instruction::I64Eq);
+            }
         }
     }
 
@@ -461,7 +488,7 @@ impl<'p> Emitter<'p> {
         }
     }
 
-    fn record_native_only_std_error(&mut self, std_fn: hir::StdFn) {
+    fn record_native_only_std_error(&mut self, std_fn: hir::StdFn, ty: TypeId) {
         if self.native_only_error.is_none() {
             let display = std_fn
                 .qualified_name()
@@ -476,9 +503,7 @@ impl<'p> Emitter<'p> {
                 "error: `{display}` is only available on the native target\nhelp: {help}",
             ));
         }
-        if std_fn == hir::StdFn::SignalShutdownRequested {
-            self.ins(Instruction::I32Const(0));
-        }
+        self.push_zero(ty);
     }
 
     fn std_ptr_call(

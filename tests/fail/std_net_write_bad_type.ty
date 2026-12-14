@@ -1,0 +1,14 @@
+# TcpStream.write and write_from accept only bytes or str (RFC-0013 3.5, 4.4 #3).
+# milestone: M4
+# error: expected `bytes` or `str`, found `int`
+# error: expected `bytes` or `str`, found `bool`
+# errors: 2
+
+import std.net
+
+fn bad(s: net.TcpStream) {
+    let _ = s.write(123)
+    let _ = s.write_from(True, 0)
+}
+
+fn main() {}

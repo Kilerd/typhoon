@@ -118,13 +118,8 @@ impl Checker<'_> {
     /// codegen needs inside containers.
     pub(crate) fn ensure_repr(&mut self, ty: TypeId, at: Span) -> bool {
         match self.types.get(ty) {
-            Type::Error
-            | Type::Int
-            | Type::Float
-            | Type::Bool
-            | Type::Str
-            | Type::Bytes
-            | Type::Opaque(crate::types::OpaqueKind::IoError) => true,
+            Type::Error | Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes => true,
+            Type::Opaque(kind) => kind.has_repr(),
             Type::Unit | Type::CPtr => false,
             Type::List(elem) | Type::Optional(elem) | Type::Set(elem) => self.ensure_repr(elem, at),
             Type::Dict(key, value) => self.ensure_repr(key, at) && self.ensure_repr(value, at),

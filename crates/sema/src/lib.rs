@@ -52,6 +52,7 @@
 mod assoc;
 mod aug_assign;
 mod bindings;
+mod builtin_args;
 mod bytes_api;
 mod chain;
 mod check;

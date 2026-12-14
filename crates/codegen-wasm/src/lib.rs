@@ -85,6 +85,15 @@ pub(crate) fn native_only_help(
             "the playground runs WebAssembly; use the command-line compiler to handle signals"
                 .to_string()
         }
+        (hir::NativeOnlyKind::StdVirtual, "std.net", NativeOnlyContext::Cli { entry }) => {
+            format!(
+                "network sockets cannot be used in a WebAssembly program; build a native binary with `typhoon build {entry}`"
+            )
+        }
+        (hir::NativeOnlyKind::StdVirtual, "std.net", NativeOnlyContext::Playground) => {
+            "the playground runs WebAssembly; use the command-line compiler to use network sockets"
+                .to_string()
+        }
         (
             hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
             module,

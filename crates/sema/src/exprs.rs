@@ -763,13 +763,7 @@ impl Checker<'_> {
     ) -> hir::Expr {
         let op = entry.op.as_str();
         let diag = if let Type::Opaque(kind) = other {
-            let name = kind.qualified_name();
-            Diagnostic::error(format!("`{name}` values cannot be compared with `{op}`"))
-                .with_label(
-                    entry.op_span,
-                    format!("`{name}` implements neither `Eq` nor `Ord`"),
-                )
-                .with_help("compare their messages instead: `a.message() == b.message()`")
+            self.opaque_compare_error(kind, op, entry.op_span)
         } else if other == Type::CPtr {
             Diagnostic::error(format!("`c_ptr` values cannot be compared with `{op}`"))
                 .with_label(entry.op_span, "`c_ptr` implements neither `Eq` nor `Ord`")
@@ -1497,58 +1491,6 @@ impl Checker<'_> {
                 self.error_expr(span)
             }
         }
-    }
-
-    /// Checks the fixed argument list of a builtin method, returning the
-    /// checked arguments when the arity matches.
-    pub(crate) fn builtin_args(
-        &mut self,
-        receiver: &str,
-        method: &str,
-        args: &[ast::Arg],
-        wanted: &[TypeId],
-        span: Span,
-    ) -> Option<Vec<hir::Expr>> {
-        if let Some(kw) = args.iter().find(|a| a.name.is_some()) {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
-                Diagnostic::error(format!(
-                    "`{receiver}.{method}` does not take keyword arguments"
-                ))
-                .with_label(kw.span, "unexpected keyword argument"),
-            );
-            return None;
-        }
-        if args.len() != wanted.len() {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
-                Diagnostic::error(format!(
-                    "`{receiver}.{method}` takes {} argument{} but {} {} supplied",
-                    wanted.len(),
-                    if wanted.len() == 1 { "" } else { "s" },
-                    args.len(),
-                    if args.len() == 1 { "was" } else { "were" }
-                ))
-                .with_label(span, "wrong number of arguments"),
-            );
-            return None;
-        }
-        let mut checked = Vec::with_capacity(args.len());
-        let mut ok = true;
-        for (arg, want) in args.iter().zip(wanted) {
-            let value = self.check_expr_hint(&arg.value, Some(*want));
-            if !self.assignable(*want, value.ty) {
-                self.mismatch(value.span, *want, value.ty);
-                ok = false;
-                continue;
-            }
-            checked.push(self.coerce(value, *want));
-        }
-        ok.then_some(checked)
     }
 
     // -- calls ------------------------------------------------------------
