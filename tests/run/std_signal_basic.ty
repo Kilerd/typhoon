@@ -1,0 +1,15 @@
+# Calling signal.catch_shutdown twice and polling shutdown_requested natively;
+# wasm backend rejects std.signal at compile time (RFC-0010 4.5, 4.20 #1).
+# milestone: M4
+# expect: False
+# expect: False
+# wasm: error only available on the native target
+
+import std.signal
+
+fn main() {
+    print(signal.shutdown_requested())
+    signal.catch_shutdown()
+    signal.catch_shutdown()
+    print(signal.shutdown_requested())
+}

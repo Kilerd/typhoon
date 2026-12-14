@@ -540,3 +540,179 @@ fn main() {
         "-250000000\n-0.25\n1700000000123456789\n1700000000.1234567\n"
     );
 }
+
+fn emit_trap_if_ne(body: &mut Function, expected: i32) {
+    if expected != 0 {
+        body.instruction(&Instruction::I32Const(expected));
+        body.instruction(&Instruction::I32Ne);
+    }
+    body.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
+    body.instruction(&Instruction::Unreachable);
+    body.instruction(&Instruction::End);
+}
+
+/// Stand-in runtime calling `host_write_file`, `host_stat`, `host_list_dir`
+/// (on an empty directory, returning 0), and `host_take` with addresses above
+/// 2 GiB (RFC-0010 §4.13 #1–#2, §4.20 #3).
+fn fs_high_addr_runtime() -> Vec<u8> {
+    let mut types = TypeSection::new();
+    types.ty().function([ValType::I32; 3], []); // 0: host_write
+    types.ty().function([ValType::I32; 4], [ValType::I32]); // 1: host_write_file
+    types.ty().function([ValType::I32; 2], [ValType::I32]); // 2: host_list_dir
+    types.ty().function([ValType::I32; 2], [ValType::I32]); // 3: host_stat
+    types.ty().function([ValType::I32; 1], []); // 4: host_take
+    types.ty().function([], []); // 5: run
+
+    let mut imports = ImportSection::new();
+    for (idx, name) in [
+        "host_write",
+        "host_write_file",
+        "host_list_dir",
+        "host_stat",
+        "host_take",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        imports.import("env", name, EntityType::Function(idx as u32));
+    }
+
+    let mut functions = FunctionSection::new();
+    functions.function(5);
+    let mut memories = MemorySection::new();
+    memories.memory(MemoryType {
+        minimum: PAGES,
+        maximum: None,
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    exports.export("run", ExportKind::Func, 5);
+
+    let mut body = Function::new([]);
+    call(&mut body, 1, &[HIGH, 7, HIGH + 16, 5]);
+    emit_trap_if_ne(&mut body, 0);
+    call(&mut body, 3, &[HIGH, 7]);
+    emit_trap_if_ne(&mut body, 1);
+    call(&mut body, 2, &[HIGH + 32, 5]);
+    emit_trap_if_ne(&mut body, 0);
+    call(&mut body, 4, &[HIGH + 64]);
+    call(&mut body, 0, &[1, LOW, 3]);
+    body.instruction(&Instruction::End);
+
+    let mut code = CodeSection::new();
+    code.function(&body);
+    let mut data = DataSection::new();
+    for (off, bytes) in [
+        (LOW, &b"ok\n"[..]),
+        (HIGH, &b"out.txt"[..]),
+        (HIGH + 16, &b"hello"[..]),
+        (HIGH + 32, &b"empty"[..]),
+    ] {
+        data.active(0, &ConstExpr::i32_const(off), bytes.iter().copied());
+    }
+
+    let mut module = Module::new();
+    module
+        .section(&types)
+        .section(&imports)
+        .section(&functions)
+        .section(&memories)
+        .section(&exports)
+        .section(&code)
+        .section(&data);
+    module.finish()
+}
+
+#[test]
+fn wasmtime_host_fs_imports_handle_high_addresses_and_empty_list_dir() {
+    let scratch = Scratch::new("fs-high-addr");
+    std::fs::create_dir(scratch.join("empty")).expect("create empty dir");
+    let out = run_with_runtime(
+        &fs_high_addr_runtime(),
+        &program(),
+        WasmInput {
+            root_dir: Some(scratch.path().to_path_buf()),
+            ..WasmInput::default()
+        },
+    )
+    .expect("stand-in fs runtime runs");
+    assert_eq!(
+        (out.status, out.stdout_text(), out.stderr_text()),
+        (0, "ok\n", "")
+    );
+    assert_eq!(
+        std::fs::read(scratch.join("out.txt")).expect("read out.txt"),
+        b"hello"
+    );
+}
+
+#[test]
+fn wasmtime_list_dir_too_long_panics_out_of_memory() {
+    if !common::wasm::is_available() {
+        return;
+    }
+    let src = r#"
+import std.fs
+
+fn main() {
+    let r = fs.list_dir(".")
+    print(r)
+}
+"#;
+    let wasm_bytes =
+        typhoon_driver::wasm::compile_to_wasm("list_oom.ty", src).expect("wasm compiles");
+    let out = common::wasm::run_wasm_with_io(
+        &wasm_bytes,
+        WasmInput {
+            force_list_dir_too_long: true,
+            ..WasmInput::default()
+        },
+    )
+    .expect("wasmtime runs");
+    assert_eq!(out.status, 101);
+    assert_eq!(out.exit_reason, common::wasm::ExitReason::Panic);
+    assert_eq!(out.stdout, b"");
+    assert_eq!(out.stderr_text(), "panic: out of memory\n");
+}
+
+#[test]
+fn wasmtime_fs_imports_reject_paths_escaping_case_directory() {
+    if !common::wasm::is_available() {
+        return;
+    }
+    let scratch = Scratch::new("fs-escape");
+    let root = scratch.join("case");
+    std::fs::create_dir(&root).expect("create case dir");
+    for (name, src) in [
+        (
+            "write_escape",
+            "import std.fs\nfn main() {\n    let _ = fs.write_text(\"../outside.txt\", \"x\")\n}\n",
+        ),
+        (
+            "list_escape",
+            "import std.fs\nfn main() {\n    let _ = fs.list_dir(\"..\")\n}\n",
+        ),
+        (
+            "stat_escape",
+            "import std.fs\nfn main() {\n    print(fs.exists(\"../outside.txt\"))\n}\n",
+        ),
+    ] {
+        let wasm_bytes =
+            typhoon_driver::wasm::compile_to_wasm(&format!("{name}.ty"), src).expect("compiles");
+        let err = common::wasm::run_wasm_with_io(
+            &wasm_bytes,
+            WasmInput {
+                root_dir: Some(root.clone()),
+                ..WasmInput::default()
+            },
+        )
+        .expect_err(&format!("{name} must be rejected by wasmtime host"));
+        assert!(
+            err.contains("leaves the case directory"),
+            "{name}: unexpected error: {err}"
+        );
+    }
+}

@@ -38,11 +38,6 @@ use web_time::Instant;
 /// is what the `--> here:line:col` line of every diagnostic shows.
 const FILE_NAME: &str = "playground.ty";
 
-/// The help line shown when a playground program calls a C function
-/// (RFC-0007 §4.10 #4).
-const PLAYGROUND_NATIVE_ONLY_HELP: &str =
-    "the playground runs WebAssembly; use the command-line compiler to call C functions";
-
 /// How long each phase of the pipeline took, in milliseconds.
 ///
 /// The numbers are wall-clock and measured separately per phase, so they
@@ -121,8 +116,10 @@ pub fn compile_playground(source: &str) -> PlaygroundOutput {
         let program = typhoon_sema::check_module(&module, file, &mut diags);
         sema = millis(started);
         if let Some(ref prog) = program
-            && let Some(diag) =
-                typhoon_codegen_wasm::native_only_diagnostic(prog, PLAYGROUND_NATIVE_ONLY_HELP)
+            && let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(
+                prog,
+                typhoon_codegen_wasm::NativeOnlyContext::Playground,
+            )
         {
             diags.push(diag);
         }
@@ -285,9 +282,10 @@ pub fn compile_wasm_playground(source: &str) -> WasmOutput {
             compile_ms: millis(started),
         };
     };
-    if let Some(diag) =
-        typhoon_codegen_wasm::native_only_diagnostic(&program, PLAYGROUND_NATIVE_ONLY_HELP)
-    {
+    if let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(
+        &program,
+        typhoon_codegen_wasm::NativeOnlyContext::Playground,
+    ) {
         diags.push(diag);
         return WasmOutput {
             ok: false,

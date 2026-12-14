@@ -1,0 +1,11 @@
+# fs.write_text returns Result<None, IoError> and must be used (RFC-0010 4.1 #5, 4.20 #1).
+# milestone: M4
+# error: unused `Result` value
+# error: Result<None, std.io.IoError>
+# errors: 1
+
+import std.fs
+
+fn main() {
+    fs.write_text("out.txt", "hi")
+}

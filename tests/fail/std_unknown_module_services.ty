@@ -5,6 +5,7 @@
 # error: std.fs
 # error: std.io
 # error: std.process
+# error: std.signal
 # error: std.time
 # errors: 1
 

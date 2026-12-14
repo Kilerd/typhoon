@@ -91,27 +91,34 @@ The real compiler runs as WebAssembly in the page: it shows diagnostics,
 tokens, AST, HIR and LLVM IR as you type, and the Run button compiles your
 program with the WebAssembly backend and executes it in a Web Worker.
 The playground compiles a single file, so user-module `import`s need the
-command-line compiler, while virtual standard library modules (`std.env`,
-`std.io`, `std.fs`) work directly in the browser. An arguments field
-(split on whitespace) and a standard-input box feed `std.env.args()`,
-`std.io.read_line()`, and `std.io.read_stdin()`; `std.fs.read_text()` returns a
-deterministic `Err` (`not supported on this host`) because the browser has no
-file system.
+command-line compiler, while portable virtual standard library modules
+(`std.env`, `std.io`, `std.fs`, `std.process`, `std.time`) work directly in the
+browser (`std.signal` is native-only and rejected at compile time). An arguments
+field (split on whitespace) and a standard-input box feed `std.env.args()`,
+`std.io.read_line()`, `std.io.read_stdin()`, and `std.io.read_stdin_bytes()`;
+standard output and standard error appear in one output pane in program order.
+Because the browser has no environment variables or file system, `std.env.get()`
+always returns `None`, `std.fs.exists()` / `is_file()` / `is_dir()` return
+`False`, and `std.fs.read_*` / `write_*` / `list_dir()` return a deterministic
+`Err` (`not supported on this host`).
 
 ## WebAssembly target
 
 Besides native binaries, `typhoon build --target wasm main.ty` emits
 `main.wasm`, the runtime module `typhoon_rt.wasm` and a small ES-module
 loader `main.js` that works in Node and browsers (`node main.js arg1 arg2 < in.txt`).
-Under Node, `main.js` forwards `process.argv.slice(2)`, reads standard input
-synchronously, and reads files relative to the current working directory.
+Under Node, `main.js` forwards `process.argv.slice(2)` and `process.env`, writes
+raw stdout and stderr bytes to descriptors 1 and 2, reads standard input
+synchronously, and reads, writes, lists, and queries files relative to the
+current working directory.
 The wasm backend shares the runtime and the type checker with the native
 backend. Every golden case that both backends compile runs under wasmtime with
 the same inputs and is compared with the native output byte for byte. A
-native-only case (one that calls C through `extern`) instead asserts the wasm
-backend's compile-time diagnostic with `# wasm: error`. A case may skip the
-wasm comparison only for a resource limit, with a `# wasm: skip` reason that
-begins with `memory` or `stack` (such as the lack of a collector on wasm).
+native-only case (one that calls C through `extern` or uses `std.signal`)
+instead asserts the wasm backend's compile-time diagnostic with `# wasm: error`.
+A case may skip the wasm comparison only for a resource limit, with a
+`# wasm: skip` reason that begins with `memory` or `stack` (such as the lack of
+a collector on wasm).
 Requires `rustup target add wasm32-unknown-unknown` when building the compiler.
 v1 has no garbage collector on wasm.
 
@@ -129,7 +136,7 @@ tracked by milestone; each one has a measurable exit criterion
 | **W1** WebAssembly backend | HIR → wasm (`codegen-wasm`), shared runtime, CLI `--target wasm`, browser playground | Every golden case that both backends compile matches native output byte for byte under `wasmtime`; native-only cases assert compile-time rejection via `# wasm: error` | **Done** |
 | **M3** Generics & inference | Monomorphised generics, `dict`/`set`, comprehensions, `T \| None`, comparison chains, nominal traits and operator overloading | k-nucleotide ≤ 1.5x | **Done** — `k_nucleotide` 0.91x–1.07x across runs, with output byte-identical to Go's |
 | **M4** Errors & modules | `Result<T, E>` + `?` ([RFC-0004](docs/rfcs/0004-error-handling.md)), modules and `import` ([RFC-0005](docs/rfcs/0005-modules-and-imports.md)), standard library I/O `std.env` / `std.io` / `std.fs` ([RFC-0006](docs/rfcs/0006-standard-library-io.md)), C FFI ([RFC-0007](docs/rfcs/0007-c-ffi.md)), string runtime optimization | fasta / k-nucleotide ≤ 1.0x | **Done** — `k_nucleotide` 0.65x and `fasta` 0.88x (interleaved `--runs 9`, byte-identical output to Go) |
-| **H1** Runtime services | `bytes` and growable buffers ([RFC-0009](docs/rfcs/0009-bytes-and-buffers.md)), service stdlib (stderr/`flush`, `exit`, env, time, signals, file writes, directories, file metadata), compound assignment `+=` (each via RFC) | Golden coverage for `bytes`, service stdlib, and `+=`; long-running output visible within 1 s | In progress |
+| **H1** Runtime services | `bytes` and growable buffers ([RFC-0009](docs/rfcs/0009-bytes-and-buffers.md)), service stdlib ([RFC-0010](docs/rfcs/0010-standard-library-services.md): stderr/`flush`, `exit`, env, time, signals, file writes, directories, file-type queries), compound assignment `+=` ([RFC-0011](docs/rfcs/0011-compound-assignment.md)) | Golden coverage for `bytes`, service stdlib, and `+=`; long-running output visible within 1 s | **Done** |
 | H2 Networking & HTTP | Source-written stdlib module packaging and loading, native TCP and `poll` event loop (`std.net`), HTTP/1.1 server, static files, and JSON writer (`std.http`, `std.json`) (via RFCs) | Source stdlib modules package and load; native HTTP server passes robustness tests (400/404/405/431, path traversal, slow-client isolation, 30 s idle timeout) | Not started |
 | H3 Website launch | Website server (static playground, `/healthz`, read-only JSON APIs, access logs), distroless Docker image and CI build, load and soak tests | Distroless image ≤ 40 MB, `/healthz` 200 within 1 s, graceful stop ≤ 2 s; 1-core 50-concurrency `/healthz` ≥ 3,000 rps (p99 ≤ 20 ms) and 50 KB static ≥ 1,000 rps (p99 ≤ 50 ms) with 0 errors; 1 h soak RSS flat and ≤ 64 MB; public E2E playground check passes | Not started |
 | B1 Self-hosting prerequisites | Data-carrying `enum` + `match`, `std.process`, compile-time reflection (via RFCs); module-layout trial for `sema`; `clang -O2` compile-time benchmark at ~30k LOC | Golden coverage for `enum` + `match`, `std.process`, and compile-time reflection; `sema` layout decided; ~30k LOC `clang -O2` time and memory measured | Not started |

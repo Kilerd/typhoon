@@ -296,6 +296,7 @@ impl<'p> Emitter<'p> {
             Rt::IoReadLine,
             Rt::FsReadText,
             Rt::FsReadBytes,
+            Rt::FsListDir,
             Rt::BytesDecode,
         ]
         .iter()
@@ -408,7 +409,75 @@ impl<'p> Emitter<'p> {
             hir::StdFn::IoReadLine => self.std_ptr_call(func, args, Rt::IoReadLine, true),
             hir::StdFn::FsReadText => self.std_ptr_call(func, args, Rt::FsReadText, true),
             hir::StdFn::FsReadBytes => self.std_ptr_call(func, args, Rt::FsReadBytes, true),
+            hir::StdFn::FsWriteText | hir::StdFn::FsWriteBytes => {
+                self.std_fs_write(func, &args[0], &args[1]);
+            }
+            hir::StdFn::FsListDir => self.std_ptr_call(func, args, Rt::FsListDir, true),
+            hir::StdFn::FsExists | hir::StdFn::FsIsFile | hir::StdFn::FsIsDir => {
+                self.std_fs_kind(func, &args[0], std_fn);
+            }
+            hir::StdFn::SignalCatchShutdown | hir::StdFn::SignalShutdownRequested => {
+                self.record_native_only_std_error(std_fn);
+            }
             hir::StdFn::IoErrorMessage => self.std_ptr_call(func, args, Rt::IoErrorMessage, false),
+        }
+    }
+
+    fn std_fs_write(
+        &mut self,
+        func: &'p hir::Function,
+        path_arg: &hir::Expr,
+        data_arg: &hir::Expr,
+    ) {
+        let path = self.spill_expr(func, path_arg)[0];
+        let data = self.spill_expr(func, data_arg)[0];
+        self.ins(Instruction::LocalGet(path));
+        self.push_bytes_arg_parts(data_arg.ty, data);
+        self.call_rt(Rt::FsWrite);
+        let err = self.scratch(ValType::I32);
+        self.ins(Instruction::LocalSet(err));
+        self.ins(Instruction::LocalGet(err));
+        self.ins(Instruction::I32Const(0));
+        self.ins(Instruction::I32Ne);
+        self.ins(Instruction::LocalGet(err));
+    }
+
+    fn std_fs_kind(&mut self, func: &'p hir::Function, path_arg: &hir::Expr, std_fn: hir::StdFn) {
+        self.expr(func, path_arg);
+        self.call_rt(Rt::FsKind);
+        match std_fn {
+            hir::StdFn::FsExists => {
+                self.ins(Instruction::I32Const(0));
+                self.ins(Instruction::I32Ne);
+            }
+            hir::StdFn::FsIsFile => {
+                self.ins(Instruction::I32Const(1));
+                self.ins(Instruction::I32Eq);
+            }
+            _ => {
+                self.ins(Instruction::I32Const(2));
+                self.ins(Instruction::I32Eq);
+            }
+        }
+    }
+
+    fn record_native_only_std_error(&mut self, std_fn: hir::StdFn) {
+        if self.native_only_error.is_none() {
+            let display = std_fn
+                .qualified_name()
+                .strip_prefix("std.")
+                .unwrap_or(std_fn.qualified_name());
+            let help = crate::native_only_help(
+                hir::NativeOnlyKind::StdVirtual,
+                std_fn.module(),
+                crate::NativeOnlyContext::Cli { entry: "<file>" },
+            );
+            self.native_only_error = Some(format!(
+                "error: `{display}` is only available on the native target\nhelp: {help}",
+            ));
+        }
+        if std_fn == hir::StdFn::SignalShutdownRequested {
+            self.ins(Instruction::I32Const(0));
         }
     }
 

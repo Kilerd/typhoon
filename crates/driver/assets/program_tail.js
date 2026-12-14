@@ -10,6 +10,9 @@
  * @param {Record<string, string>} [options.env]
  * @param {Uint8Array|string|((buffer: Uint8Array) => number)} [options.stdin]
  * @param {(path: string) => Uint8Array} [options.readFile]
+ * @param {(path: string, bytes: Uint8Array) => void} [options.writeFile]
+ * @param {(path: string) => Uint8Array[]} [options.listDir]
+ * @param {(path: string) => ("file"|"dir"|"other")} [options.stat]
  */
 export async function run(options = {}) {
   const isNode =
@@ -29,11 +32,41 @@ export async function run(options = {}) {
       : nodeFs
         ? (path) => nodeFs.readFileSync(path)
         : undefined;
+  const writeFile =
+    options.writeFile !== undefined
+      ? options.writeFile
+      : nodeFs
+        ? (path, bytes) => writeFileSyncChecked(nodeFs, path, bytes)
+        : undefined;
+  const listDir =
+    options.listDir !== undefined
+      ? options.listDir
+      : nodeFs
+        ? (path) => nodeFs.readdirSync(path, { encoding: "buffer" })
+        : undefined;
+  const stat =
+    options.stat !== undefined
+      ? options.stat
+      : nodeFs
+        ? (path) => {
+            const st = nodeFs.statSync(path);
+            if (st.isFile()) {
+              return "file";
+            }
+            if (st.isDirectory()) {
+              return "dir";
+            }
+            return "other";
+          }
+        : undefined;
   const runOptions = {
     args,
     env,
     stdin,
     readFile,
+    writeFile,
+    listDir,
+    stat,
   };
   if (options.stdoutBytes !== undefined) {
     runOptions.stdoutBytes = options.stdoutBytes;
@@ -94,6 +127,43 @@ function readStdinSync(readSync, buf) {
       }
       throw err;
     }
+  }
+}
+
+// Opens, writes every byte, and closes a file in RFC-0010 §4.8 #6 error order:
+// open error ends immediately; write error closes and ignores close error;
+// close error is reported when writing succeeded.
+function writeFileSyncChecked(nodeFs, path, bytes) {
+  const fd = nodeFs.openSync(path, "w");
+  let writeErr = null;
+  try {
+    let offset = 0;
+    while (offset < bytes.length) {
+      try {
+        const written = nodeFs.writeSync(fd, bytes, offset, bytes.length - offset);
+        if (written <= 0) {
+          throw new Error("short write");
+        }
+        offset += written;
+      } catch (err) {
+        if (err && err.code === "EINTR") {
+          continue;
+        }
+        throw err;
+      }
+    }
+  } catch (err) {
+    writeErr = err;
+  }
+  try {
+    nodeFs.closeSync(fd);
+  } catch (closeErr) {
+    if (writeErr === null) {
+      throw closeErr;
+    }
+  }
+  if (writeErr !== null) {
+    throw writeErr;
   }
 }
 

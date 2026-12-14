@@ -599,6 +599,107 @@ fn run_sigint_with_blocked_runner_mask_still_exits_130() {
 }
 
 #[cfg(unix)]
+fn wait_for_exit_within(
+    guard: &mut KillPgrpOnDrop,
+    timeout: std::time::Duration,
+) -> std::process::ExitStatus {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(status) = guard.child.try_wait().expect("try_wait") {
+            guard.reaped = true;
+            return status;
+        }
+        if std::time::Instant::now() >= deadline {
+            panic!("timed out waiting for typhoon run to exit");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn run_sigint_caught_by_program_returns_program_status() {
+    ensure_runtime_lib();
+    let root = temp_program(
+        "run-sigint-catch",
+        &[(
+            "main.ty",
+            "import std.io\nimport std.process\nimport std.signal\n\n\
+             fn main() {\n    signal.catch_shutdown()\n    print(\"ready\")\n    io.flush()\n    \
+             while not signal.shutdown_requested() {\n    }\n    process.exit(7)\n}\n",
+        )],
+    );
+    let mut guard = KillPgrpOnDrop {
+        child: run_typhoon_in_own_pgrp(&root.join("main.ty"), false),
+        reaped: false,
+    };
+    let child_stdout = guard.child.stdout.take().expect("piped stdout");
+    wait_for_ready_line(child_stdout);
+
+    let pgid = -(guard.child.id() as libc::pid_t);
+    // SAFETY: `pgid` is the negative PID of the process group created via `setpgid(0, 0)`.
+    assert_eq!(unsafe { libc::kill(pgid, libc::SIGINT) }, 0);
+
+    let status = wait_for_exit_within(&mut guard, std::time::Duration::from_secs(10));
+    assert_eq!(status.code(), Some(7));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_second_sigint_to_catching_program_exits_130() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    ensure_runtime_lib();
+    let root = temp_program(
+        "run-sigint-twice",
+        &[(
+            "main.ty",
+            "import std.io\nimport std.signal\n\n\
+             fn main() {\n    signal.catch_shutdown()\n    print(\"ready\")\n    io.flush()\n    \
+             while not signal.shutdown_requested() {\n    }\n    print(\"ack\")\n    io.flush()\n    \
+             while True {\n    }\n}\n",
+        )],
+    );
+    let mut guard = KillPgrpOnDrop {
+        child: run_typhoon_in_own_pgrp(&root.join("main.ty"), false),
+        reaped: false,
+    };
+    let child_stdout = guard.child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(child_stdout);
+        for _ in 0..2 {
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(15)).expect("ready"),
+        "ready\n"
+    );
+    let pgid = -(guard.child.id() as libc::pid_t);
+    // SAFETY: `pgid` is the negative PID of the process group created via `setpgid(0, 0)`.
+    assert_eq!(unsafe { libc::kill(pgid, libc::SIGINT) }, 0);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)).expect("ack"),
+        "ack\n"
+    );
+    // SAFETY: `pgid` is still the live process group we created above.
+    assert_eq!(unsafe { libc::kill(pgid, libc::SIGINT) }, 0);
+
+    let status = wait_for_exit_within(&mut guard, Duration::from_secs(10));
+    assert_eq!(status.code(), Some(128 + libc::SIGINT));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
 #[test]
 fn run_maps_child_signal_death_to_128_plus_signal() {
     ensure_runtime_lib();
