@@ -11,7 +11,7 @@ path = "src/lib.rs"
 typhoon-diag = { path = "../diag" }
 typhoon-loader = { path = "../loader" }
 typhoon-sema = { path = "../sema" }
+typhoon-std-sources = { path = "../std-sources" }
 
 [dev-dependencies]
 insta = "1.48.0"
-typhoon-parser = { path = "../parser" }

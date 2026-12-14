@@ -45,16 +45,30 @@ fn std_items_belong_to_known_modules_without_duplicates() {
     assert!(!is_native_only_module("std.os"));
 }
 
-/// RFC-0006 §4.1 #3 / RFC-0005 §4.2 #5: no standard module may declare an item
-/// with the same name as one of its submodules, so module-first resolution
-/// always gives every `std` path a single meaning.
+/// RFC-0006 §4.1 #3 / RFC-0005 §4.2 #5 / RFC-0012 §4.2 #3–#4: virtual and
+/// source `std` module tables are strictly disjoint, and no standard module
+/// may declare an item with the same name as a module in either table.
 #[test]
 fn no_std_item_collides_with_a_submodule() {
-    let modules: HashSet<&str> = STD_MODULES.iter().copied().collect();
+    let source_modules: HashSet<&str> = typhoon_std_sources::STD_SOURCE_MODULES
+        .iter()
+        .map(|m| m.path)
+        .collect();
+    for &virtual_mod in STD_MODULES {
+        assert!(
+            !source_modules.contains(virtual_mod),
+            "std module `{virtual_mod}` appears in both virtual STD_MODULES and STD_SOURCE_MODULES"
+        );
+    }
+    let all_modules: HashSet<&str> = STD_MODULES
+        .iter()
+        .copied()
+        .chain(source_modules.iter().copied())
+        .collect();
     for item in STD_ITEMS {
         let full = format!("{}.{}", item.module, item.name);
         assert!(
-            !modules.contains(full.as_str()),
+            !all_modules.contains(full.as_str()),
             "std item `{full}` collides with a standard module of the same path"
         );
     }

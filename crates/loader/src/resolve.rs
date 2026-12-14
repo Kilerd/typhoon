@@ -2,6 +2,7 @@
 
 use typhoon_ast::{Ident, Path};
 use typhoon_diag::Diagnostic;
+use typhoon_std_sources::StdSourceModule;
 
 use crate::graph::{LoadMode, Loader};
 use crate::provider::EntryKind;
@@ -14,28 +15,51 @@ const BUILTIN_TRAITS: [&str; 11] = [
 
 /// What an import path names.
 pub(crate) enum Target {
-    /// The module at this path.
+    /// The user module at this path.
     Module(String),
-    /// An item of the module at this path.
+    /// An item of the user module at this path.
     Item(String),
-    /// A virtual standard library path (`std`, `std.io`, `std.io.IoError`, ...).
+    /// An embedded source `std` module (RFC-0012 §4.2 #2).
+    StdSourceModule(&'static StdSourceModule),
+    /// An item of an embedded source `std` module (RFC-0012 §4.2 #2).
+    StdSourceItem(&'static StdSourceModule),
+    /// A virtual or unknown `std` path (`std`, `std.io`, `std.io.IoError`, ...).
     Std,
 }
 
 impl Loader<'_> {
     /// The module or the item of a module `path` names, or `None` after
     /// reporting why it names neither.
-    pub(crate) fn resolve(&mut self, path: &Path) -> Option<Target> {
+    pub(crate) fn resolve(
+        &mut self,
+        path: &Path,
+        current_module: &str,
+        current_is_std: bool,
+    ) -> Option<Target> {
+        if current_is_std && path.first().as_str() != "std" {
+            let target = path.text();
+            self.diags.push(
+                Diagnostic::error(format!(
+                    "standard library module `{current_module}` cannot import non-`std` module `{target}`"
+                ))
+                .with_label(
+                    path.span(),
+                    "standard library modules may only import `std` modules",
+                ),
+            );
+            return None;
+        }
         if self.mode == LoadMode::SingleSource {
             return self.resolve_single_source(path);
         }
         if !self.valid_segments(path) {
             return None;
         }
-        // RFC-0006 §4.1 #1, §4.7 #1: `std` paths are virtual and never touch
-        // the `SourceProvider`.
+        // RFC-0006 §4.1 #1, RFC-0012 §4.2 #1–#2: `std` paths resolve strictly
+        // against the embedded source table then the virtual table, never
+        // touching `SourceProvider`.
         if path.first().as_str() == "std" {
-            return Some(Target::Std);
+            return self.resolve_std_source(path);
         }
         let segments: Vec<&str> = path.segments.iter().map(|s| s.as_str()).collect();
         let module_file = format!("{}.ty", segments.join("/"));
@@ -53,11 +77,54 @@ impl Loader<'_> {
     }
 
     /// Resolution in single-source mode (RFC-0012 §4.2 #2, §4.7 #2):
-    /// `std.*` paths (including bare `std` and invalid-segment `std.*`) are
-    /// handed to `sema` as [`Target::Std`] without diagnostics, and non-`std`
-    /// paths stay `ImportKind::Unresolved` without touching `SourceProvider`.
-    fn resolve_single_source(&self, path: &Path) -> Option<Target> {
-        (path.first().as_str() == "std").then_some(Target::Std)
+    /// invalid-segment `std.*` paths are handed to `sema` as [`Target::Std`]
+    /// without diagnostics, valid `std.*` paths check [`StdSources`] first, and
+    /// non-`std` paths stay `ImportKind::Unresolved` without touching
+    /// `SourceProvider`.
+    fn resolve_single_source(&mut self, path: &Path) -> Option<Target> {
+        if path.first().as_str() != "std" {
+            return None;
+        }
+        if first_invalid_segment(path).is_some() {
+            return Some(Target::Std);
+        }
+        self.resolve_std_source(path)
+    }
+
+    /// Module-first lookup of a valid-segment `std.*` path against
+    /// `self.std_sources` (RFC-0012 §4.2 #2).
+    fn resolve_std_source(&mut self, path: &Path) -> Option<Target> {
+        let segments: Vec<&str> = path.segments.iter().map(|s| s.as_str()).collect();
+        if segments.len() == 1 {
+            return Some(Target::Std);
+        }
+        let full = segments.join(".");
+        if let Some(entry) = self.std_sources.find(&full) {
+            return Some(Target::StdSourceModule(entry));
+        }
+        if segments.len() >= 3 {
+            let parent = segments[..segments.len() - 1].join(".");
+            if let Some(entry) = self.std_sources.find(&parent) {
+                return Some(Target::StdSourceItem(entry));
+            }
+        }
+        if segments.len() >= 4 {
+            let grand = segments[..segments.len() - 2].join(".");
+            if self.std_sources.find(&grand).is_some() {
+                let ty = segments[segments.len() - 2];
+                let member = segments[segments.len() - 1];
+                self.diags.push(
+                    Diagnostic::error(format!("cannot find module or item `{full}`"))
+                        .with_label(path.span(), "no module or item at this path")
+                        .with_help(format!(
+                            "methods and associated functions cannot be imported; write \
+                             `import {grand}.{ty}` and call `{ty}.{member}(...)`"
+                        )),
+                );
+                return None;
+            }
+        }
+        Some(Target::Std)
     }
 
     /// Whether every segment of `path` may name a module or an item,

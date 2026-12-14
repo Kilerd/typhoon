@@ -80,6 +80,7 @@ pub mod types;
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
+use typhoon_std_sources::StdSources;
 
 use crate::bindings::Binding;
 use crate::check::{Checker, ConstEntry, ConstValue, FnSig, FnState, ParamSig, StructEntry};
@@ -108,11 +109,18 @@ pub fn check_module(
     let parsed = ast::ParsedModule {
         path: "main".to_string(),
         is_entry: true,
+        is_std: false,
+        native_only: false,
         file,
         module: module.clone(),
         submodules: Vec::new(),
     };
-    check_modules(&[parsed], ImportMode::SingleFile, diags)
+    check_modules(
+        &[parsed],
+        ImportMode::SingleFile,
+        StdSources::production(),
+        diags,
+    )
 }
 
 /// Type-checks a whole program, the modules the loader produced in load
@@ -126,7 +134,17 @@ pub fn check_program(
     modules: &[ast::ParsedModule],
     diags: &mut Diagnostics,
 ) -> Option<hir::Program> {
-    check_modules(modules, ImportMode::Program, diags)
+    check_program_with_std_sources(modules, StdSources::production(), diags)
+}
+
+/// Like [`check_program`], consulting an explicit [`StdSources`] table
+/// (RFC-0012 §4.9 #1).
+pub fn check_program_with_std_sources(
+    modules: &[ast::ParsedModule],
+    std_sources: StdSources,
+    diags: &mut Diagnostics,
+) -> Option<hir::Program> {
+    check_modules(modules, ImportMode::Program, std_sources, diags)
 }
 
 /// Type-checks a single-file program loaded via
@@ -139,22 +157,34 @@ pub fn check_program_single_file(
     modules: &[ast::ParsedModule],
     diags: &mut Diagnostics,
 ) -> Option<hir::Program> {
-    check_modules(modules, ImportMode::SingleFile, diags)
+    check_program_single_file_with_std_sources(modules, StdSources::production(), diags)
+}
+
+/// Like [`check_program_single_file`], consulting an explicit [`StdSources`]
+/// table (RFC-0012 §4.9 #1).
+pub fn check_program_single_file_with_std_sources(
+    modules: &[ast::ParsedModule],
+    std_sources: StdSources,
+    diags: &mut Diagnostics,
+) -> Option<hir::Program> {
+    check_modules(modules, ImportMode::SingleFile, std_sources, diags)
 }
 
 fn check_modules(
     modules: &[ast::ParsedModule],
     mode: ImportMode,
+    std_sources: StdSources,
     diags: &mut Diagnostics,
 ) -> Option<hir::Program> {
     let errors_before = diags.iter().filter(|d| d.is_error()).count();
-    let mut checker = Checker::new(diags);
+    let mut checker = Checker::new(diags, std_sources);
     checker.modules = Modules::new(modules);
     checker.poisoned.insert(UNRESOLVED.to_string());
     // What every import binds, then every qualified name rewritten into the
     // key of its item (RFC-0005 §4.3); the checker sees the items of all
     // modules as one list, in load order.
     checker.bind_imports(modules, mode);
+    checker.check_std_invariants(modules);
     let entry = checker.modules.entry();
     let mut all = Vec::new();
     for (index, parsed) in modules.iter().enumerate() {
@@ -214,7 +244,10 @@ fn check_modules(
     let types = checker.types.clone();
     let protocols = checker.protocols();
     let links = std::mem::take(&mut checker.ffi.links);
-    let native_only_uses = std::mem::take(&mut checker.ffi.native_only_uses);
+    let mut native_only_uses = std::mem::take(&mut checker.ffi.native_only_uses);
+    // RFC-0012 §4.6 #3: deterministic order by (module load order, byte offset).
+    native_only_uses.sort_by_key(|u| (checker.modules.of_span(u.span).0, u.span.start, u.span.end));
+    native_only_uses.dedup_by_key(|u| u.span);
     let errors_after = diags.iter().filter(|d| d.is_error()).count();
     if errors_after > errors_before {
         return None;

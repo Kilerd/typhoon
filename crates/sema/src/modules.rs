@@ -31,6 +31,7 @@ mod coherence;
 mod imports;
 mod interface;
 mod qualify;
+mod std_diag;
 mod visibility;
 
 pub(crate) use imports::ImportMode;
@@ -121,6 +122,12 @@ pub(crate) struct ModuleInfo {
     /// The dotted path, `geo.shapes`; the entry file's stem for the entry.
     pub(crate) path: String,
     pub(crate) is_entry: bool,
+    /// Whether this module is a built-in standard library module (source or
+    /// virtual, RFC-0012 §4.2 #7).
+    pub(crate) is_std: bool,
+    /// Whether this `std` module is native-only (`Targets::NativeOnly`,
+    /// RFC-0012 §4.2 #7, §4.6 #1).
+    pub(crate) native_only: bool,
     /// The top-level items it declares, by name; the first of a repeated
     /// name (the repeat is reported with the item tables).
     pub(crate) items: HashMap<String, ItemInfo>,
@@ -177,13 +184,29 @@ impl Modules {
                     span: name.span,
                 });
             }
+            let mut submodules = parsed.submodules.clone();
+            if parsed.is_std {
+                for &vmod in crate::stdlib::STD_MODULES {
+                    if let Some(child) = vmod
+                        .strip_prefix(&parsed.path)
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        && !child.contains('.')
+                    {
+                        submodules.push(child.to_string());
+                    }
+                }
+                submodules.sort();
+                submodules.dedup();
+            }
             table.list.push(ModuleInfo {
                 path: parsed.path.clone(),
                 is_entry: parsed.is_entry,
+                is_std: parsed.is_std,
+                native_only: parsed.native_only,
                 items,
                 bindings: HashMap::new(),
                 imported_from: HashMap::new(),
-                submodules: parsed.submodules.clone(),
+                submodules,
             });
             table.by_file.insert(parsed.file, id);
             if parsed.is_entry {
@@ -198,6 +221,11 @@ impl Modules {
     /// The module behind `id`.
     pub(crate) fn get(&self, id: ModuleId) -> &ModuleInfo {
         &self.list[id.index()]
+    }
+
+    /// Every registered module in the program.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &ModuleInfo> {
+        self.list.iter()
     }
 
     fn get_mut(&mut self, id: ModuleId) -> &mut ModuleInfo {
@@ -240,6 +268,8 @@ impl Modules {
         self.list.push(ModuleInfo {
             path: path.to_string(),
             is_entry: false,
+            is_std: true,
+            native_only: crate::stdlib::is_native_only_module(path),
             items,
             bindings: HashMap::new(),
             imported_from: HashMap::new(),

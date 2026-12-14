@@ -40,6 +40,7 @@ use std::path::Path;
 
 use typhoon_ast::ParsedModule;
 use typhoon_diag::{Diagnostics, SourceMap};
+use typhoon_std_sources::StdSources;
 
 pub use provider::{DirEntry, EntryKind, FsProvider, MemoryProvider, SourceProvider};
 
@@ -60,24 +61,53 @@ pub fn load(
     sources: &mut SourceMap,
     diags: &mut Diagnostics,
 ) -> io::Result<Vec<ParsedModule>> {
-    graph::Loader::new(provider, entry, sources, diags).run()
+    load_with_std_sources(provider, entry, StdSources::production(), sources, diags)
+}
+
+/// Like [`load`], resolving source-written `std` modules against an explicit
+/// [`StdSources`] table (RFC-0012 §4.9 #1).
+///
+/// # Errors
+///
+/// The error reading the entry file; every other problem is a diagnostic.
+pub fn load_with_std_sources(
+    provider: &dyn SourceProvider,
+    entry: &Path,
+    std_sources: StdSources,
+    sources: &mut SourceMap,
+    diags: &mut Diagnostics,
+) -> io::Result<Vec<ParsedModule>> {
+    graph::Loader::new(provider, entry, std_sources, sources, diags).run()
 }
 
 /// Loads one in-memory Typhoon source file without touching the file system
 /// (RFC-0012 §4.7 #2).
 ///
-/// Registers `source` in `sources` under `name` verbatim, classifies `std.*`
-/// imports as [`typhoon_ast::ImportKind::Std`] without emitting segment
-/// diagnostics (leaving them to `sema` in source order), and leaves non-`std`
-/// imports as [`typhoon_ast::ImportKind::Unresolved`] without emitting
-/// diagnostics.
+/// Registers `source` in `sources` under `name` verbatim, resolves embedded
+/// source `std` modules from [`StdSources::production`], classifies remaining
+/// `std.*` imports (including bare `std` and invalid-segment `std.*`) as
+/// [`typhoon_ast::ImportKind::Std`] without emitting diagnostics, and leaves
+/// non-`std` imports as [`typhoon_ast::ImportKind::Unresolved`] without
+/// emitting diagnostics.
 pub fn load_single_source(
     name: &str,
     source: &str,
     sources: &mut SourceMap,
     diags: &mut Diagnostics,
 ) -> Vec<ParsedModule> {
+    load_single_source_with_std_sources(name, source, StdSources::production(), sources, diags)
+}
+
+/// Like [`load_single_source`], resolving source-written `std` modules against
+/// an explicit [`StdSources`] table (RFC-0012 §4.9 #1).
+pub fn load_single_source_with_std_sources(
+    name: &str,
+    source: &str,
+    std_sources: StdSources,
+    sources: &mut SourceMap,
+    diags: &mut Diagnostics,
+) -> Vec<ParsedModule> {
     let provider = MemoryProvider::new();
-    graph::Loader::new_single_source(&provider, name, sources, diags)
-        .run_single_source(name, source)
+    graph::Loader::new_single_source(&provider, name, std_sources, sources, diags)
+        .run_single_source(source)
 }

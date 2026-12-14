@@ -52,3 +52,45 @@ fn main() {}
         ]
     );
 }
+
+#[test]
+fn loads_embedded_source_std_modules_in_post_order_without_filesystem() {
+    use typhoon_std_sources::{StdSourceModule, StdSources, Targets};
+
+    static TABLE: &[StdSourceModule] = &[
+        StdSourceModule {
+            path: "std.demo",
+            display_name: "<std>/demo.ty",
+            source: "import std.demo.sub\n\npub fn f() {}\n",
+            targets: Targets::Both,
+        },
+        StdSourceModule {
+            path: "std.demo.sub",
+            display_name: "<std>/demo/sub.ty",
+            source: "pub fn g() {}\n",
+            targets: Targets::NativeOnly,
+        },
+    ];
+
+    let mut sources = SourceMap::new();
+    let mut diags = Diagnostics::new();
+    let modules = typhoon_loader::load_single_source_with_std_sources(
+        "main.ty",
+        "import std.demo\nimport helper\n\nfn main() {}\n",
+        StdSources(TABLE),
+        &mut sources,
+        &mut diags,
+    );
+
+    assert!(!diags.has_errors(), "{:?}", diags.into_vec());
+    let paths: Vec<&str> = modules.iter().map(|m| m.path.as_str()).collect();
+    assert_eq!(paths, ["std.demo.sub", "std.demo", "main"]);
+    assert!(modules[0].is_std && modules[0].native_only);
+    assert!(modules[1].is_std && !modules[1].native_only);
+    assert_eq!(modules[1].submodules, ["sub"]);
+    assert!(!modules[2].is_std && modules[2].is_entry);
+    assert_eq!(sources.name(modules[0].file), "<std>/demo/sub.ty");
+    assert_eq!(sources.name(modules[1].file), "<std>/demo.ty");
+    assert_eq!(modules[2].module.imports[0].kind, ImportKind::Module);
+    assert_eq!(modules[2].module.imports[1].kind, ImportKind::Unresolved);
+}

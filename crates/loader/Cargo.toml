@@ -11,3 +11,4 @@ path = "src/lib.rs"
 typhoon-ast = { path = "../ast" }
 typhoon-diag = { path = "../diag" }
 typhoon-parser = { path = "../parser" }
+typhoon-std-sources = { path = "../std-sources" }

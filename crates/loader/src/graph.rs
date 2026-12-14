@@ -6,10 +6,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use typhoon_ast::{ImportKind, ParsedModule};
-use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, Span};
+use typhoon_diag::{Diagnostic, Diagnostics, FileId, Label, SourceMap, Span};
+use typhoon_std_sources::{StdSources, Targets};
 
 use crate::provider::{DirEntry, EntryKind, SourceProvider};
 use crate::resolve::Target;
+
+/// Note attached to diagnostics whose primary span lies inside `<std>/...`
+/// (RFC-0012 §4.5 #4).
+const STD_BUG_NOTE: &str = "this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler";
 
 /// Whether the loader is walking files on disk/provider or a single in-memory
 /// source string (RFC-0012 §4.2 #2, §4.7 #2).
@@ -19,10 +24,22 @@ pub(crate) enum LoadMode {
     SingleSource,
 }
 
+/// Inputs to [`Loader::visit`] for one module.
+struct VisitSpec {
+    path: String,
+    display_name: String,
+    text: String,
+    is_entry: bool,
+    is_std: bool,
+    native_only: bool,
+    via: Option<Span>,
+}
+
 /// The state of one walk over a program's modules.
 pub(crate) struct Loader<'l> {
     pub(crate) provider: &'l dyn SourceProvider,
     pub(crate) mode: LoadMode,
+    pub(crate) std_sources: StdSources,
     /// The directory of the entry file; empty for the current directory.
     pub(crate) root: PathBuf,
     /// The module path of the entry module, the stem of its file.
@@ -38,6 +55,9 @@ pub(crate) struct Loader<'l> {
     /// The modules being visited, outermost first, each with the import
     /// that led into it.
     stack: Vec<(String, Option<Span>)>,
+    /// Embedded source `std` files visited so far, mapped to the entry
+    /// module's `import` span through which each was first reached.
+    std_files: HashMap<FileId, Option<Span>>,
     /// The finished modules, in load order.
     order: Vec<ParsedModule>,
 }
@@ -46,6 +66,7 @@ impl<'l> Loader<'l> {
     pub(crate) fn new(
         provider: &'l dyn SourceProvider,
         entry: &Path,
+        std_sources: StdSources,
         sources: &'l mut SourceMap,
         diags: &'l mut Diagnostics,
     ) -> Loader<'l> {
@@ -61,6 +82,7 @@ impl<'l> Loader<'l> {
         Loader {
             provider,
             mode: LoadMode::Path,
+            std_sources,
             root,
             entry: stem,
             entry_file,
@@ -69,6 +91,7 @@ impl<'l> Loader<'l> {
             listings: HashMap::new(),
             seen: HashSet::new(),
             stack: Vec::new(),
+            std_files: HashMap::new(),
             order: Vec::new(),
         }
     }
@@ -76,113 +99,201 @@ impl<'l> Loader<'l> {
     pub(crate) fn new_single_source(
         provider: &'l dyn SourceProvider,
         name: &str,
+        std_sources: StdSources,
         sources: &'l mut SourceMap,
         diags: &'l mut Diagnostics,
     ) -> Loader<'l> {
-        let stem = Path::new(name)
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        Loader {
-            provider,
-            mode: LoadMode::SingleSource,
-            root: PathBuf::new(),
-            entry: stem,
-            entry_file: name.to_string(),
-            sources,
-            diags,
-            listings: HashMap::new(),
-            seen: HashSet::new(),
-            stack: Vec::new(),
-            order: Vec::new(),
-        }
+        let mut loader = Loader::new(provider, Path::new(name), std_sources, sources, diags);
+        loader.mode = LoadMode::SingleSource;
+        loader.root = PathBuf::new();
+        loader.entry_file = name.to_string();
+        loader
     }
 
     /// Loads every module reachable from the entry module.
     pub(crate) fn run(mut self) -> io::Result<Vec<ParsedModule>> {
         let text = self.provider.read_file(&self.root.join(&self.entry_file))?;
-        let entry = self.entry.clone();
+        let diags_start = self.diags.len();
         let display_name = self
             .root
             .join(&self.entry_file)
             .to_string_lossy()
             .into_owned();
-        self.visit(entry, display_name, text, true, None);
+        self.visit(VisitSpec {
+            path: self.entry.clone(),
+            display_name,
+            text,
+            is_entry: true,
+            is_std: false,
+            native_only: false,
+            via: None,
+        });
         self.check_paths();
+        self.annotate_std_diags(diags_start);
         Ok(self.order)
     }
 
-    /// Loads a single in-memory source registered verbatim under `name`.
-    pub(crate) fn run_single_source(mut self, name: &str, source: &str) -> Vec<ParsedModule> {
-        let entry = self.entry.clone();
-        self.visit(entry, name.to_string(), source.to_string(), true, None);
+    /// Loads a single in-memory source registered verbatim under `self.entry_file`.
+    pub(crate) fn run_single_source(mut self, source: &str) -> Vec<ParsedModule> {
+        let diags_start = self.diags.len();
+        self.visit(VisitSpec {
+            path: self.entry.clone(),
+            display_name: self.entry_file.clone(),
+            text: source.to_string(),
+            is_entry: true,
+            is_std: false,
+            native_only: false,
+            via: None,
+        });
         self.check_paths();
+        self.annotate_std_diags(diags_start);
         self.order
     }
 
-    /// Parses the module `path` from `text` (registered in `SourceMap` under
-    /// `display_name`), then loads what it imports before adding it to the
+    /// Parses one module, then loads what it imports before adding it to the
     /// load order.
-    fn visit(
-        &mut self,
-        path: String,
-        display_name: String,
-        text: String,
-        is_entry: bool,
-        via: Option<Span>,
-    ) {
-        let file = self.sources.add(display_name, text);
+    fn visit(&mut self, spec: VisitSpec) {
+        let file = self.sources.add(spec.display_name, spec.text);
+        if spec.is_std {
+            let entry_import = if self.stack.len() >= 2 {
+                self.stack[1].1
+            } else {
+                spec.via
+            };
+            self.std_files.entry(file).or_insert(entry_import);
+        }
         let mut module = typhoon_parser::parse_module(file, self.sources.text(file), self.diags);
-        self.seen.insert(path.clone());
-        self.stack.push((path.clone(), via));
+        self.seen.insert(spec.path.clone());
+        self.stack.push((spec.path.clone(), spec.via));
         for import in &mut module.imports {
-            let Some(target) = self.resolve(&import.path) else {
+            let Some(target) = self.resolve(&import.path, &spec.path, spec.is_std) else {
                 continue;
             };
-            let (kind, module) = match target {
-                Target::Module(module) => (ImportKind::Module, module),
-                Target::Item(module) => (ImportKind::Item, module),
+            match target {
                 Target::Std => {
                     import.kind = ImportKind::Std;
-                    continue;
                 }
-            };
-            if let Some(at) = self.stack.iter().position(|(m, _)| *m == module) {
-                self.cycle(at, &module, import.span);
-                continue;
-            }
-            import.kind = kind;
-            if self.seen.contains(&module) {
-                continue;
-            }
-            let rel = module.replace('.', "/") + ".ty";
-            match self.provider.read_file(&self.root.join(&rel)) {
-                Ok(text) => {
-                    let display = self.root.join(&rel).to_string_lossy().into_owned();
-                    self.visit(module, display, text, false, Some(import.span));
+                Target::Module(target_mod) => {
+                    self.follow_user_import(import, ImportKind::Module, target_mod);
                 }
-                Err(err) => {
-                    self.diags.push(
-                        Diagnostic::error(format!("cannot read module `{module}`: {err}"))
-                            .with_label(import.path.span(), format!("`{rel}` could not be read")),
-                    );
-                    import.kind = ImportKind::Unresolved;
+                Target::Item(target_mod) => {
+                    self.follow_user_import(import, ImportKind::Item, target_mod);
+                }
+                Target::StdSourceModule(entry) => {
+                    self.follow_std_source_import(import, ImportKind::Module, entry);
+                }
+                Target::StdSourceItem(entry) => {
+                    self.follow_std_source_import(import, ImportKind::Item, entry);
                 }
             }
         }
         self.stack.pop();
-        let submodules = if self.mode == LoadMode::SingleSource {
+        let submodules = if spec.is_std {
+            self.std_sources.direct_submodules(&spec.path)
+        } else if self.mode == LoadMode::SingleSource {
             Vec::new()
         } else {
-            self.submodules(&path)
+            self.submodules(&spec.path)
         };
         self.order.push(ParsedModule {
-            path,
-            is_entry,
+            path: spec.path,
+            is_entry: spec.is_entry,
+            is_std: spec.is_std,
+            native_only: spec.native_only,
             file,
             module,
             submodules,
         });
+    }
+
+    /// Follows a resolved user module or item import via `SourceProvider`.
+    fn follow_user_import(
+        &mut self,
+        import: &mut typhoon_ast::ImportDecl,
+        kind: ImportKind,
+        module: String,
+    ) {
+        if let Some(at) = self.stack.iter().position(|(m, _)| *m == module) {
+            self.cycle(at, &module, import.span);
+            return;
+        }
+        import.kind = kind;
+        if self.seen.contains(&module) {
+            return;
+        }
+        let rel = module.replace('.', "/") + ".ty";
+        match self.provider.read_file(&self.root.join(&rel)) {
+            Ok(text) => {
+                let display_name = self.root.join(&rel).to_string_lossy().into_owned();
+                self.visit(VisitSpec {
+                    path: module,
+                    display_name,
+                    text,
+                    is_entry: false,
+                    is_std: false,
+                    native_only: false,
+                    via: Some(import.span),
+                });
+            }
+            Err(err) => {
+                self.diags.push(
+                    Diagnostic::error(format!("cannot read module `{module}`: {err}"))
+                        .with_label(import.path.span(), format!("`{rel}` could not be read")),
+                );
+                import.kind = ImportKind::Unresolved;
+            }
+        }
+    }
+
+    /// Follows a resolved source `std` module or item import from `StdSources`.
+    fn follow_std_source_import(
+        &mut self,
+        import: &mut typhoon_ast::ImportDecl,
+        kind: ImportKind,
+        entry: &'static typhoon_std_sources::StdSourceModule,
+    ) {
+        if let Some(at) = self.stack.iter().position(|(m, _)| m == entry.path) {
+            self.cycle(at, entry.path, import.span);
+            return;
+        }
+        import.kind = kind;
+        if self.seen.contains(entry.path) {
+            return;
+        }
+        self.visit(VisitSpec {
+            path: entry.path.to_string(),
+            display_name: entry.display_name.to_string(),
+            text: entry.source.to_string(),
+            is_entry: false,
+            is_std: true,
+            native_only: entry.targets == Targets::NativeOnly,
+            via: Some(import.span),
+        });
+    }
+
+    /// Annotates any diagnostic added during this load whose primary span falls
+    /// inside an embedded `<std>/...` source file (RFC-0012 §4.5 #4).
+    fn annotate_std_diags(&mut self, start: usize) {
+        if self.std_files.is_empty() {
+            return;
+        }
+        for diag in &mut self.diags.as_mut_slice()[start..] {
+            let Some(span) = diag.span() else {
+                continue;
+            };
+            let Some(&entry_import) = self.std_files.get(&span.file) else {
+                continue;
+            };
+            if let Some(import_span) = entry_import
+                && !diag.labels.iter().any(|l| l.span == import_span)
+            {
+                diag.labels
+                    .push(Label::secondary(import_span, "reached through this import"));
+            }
+            if !diag.notes.iter().any(|n| n == STD_BUG_NOTE) {
+                diag.notes.push(STD_BUG_NOTE.to_string());
+            }
+        }
     }
 
     /// Reports the import at `closing` of the module on top of the stack,
@@ -260,7 +371,7 @@ impl<'l> Loader<'l> {
     }
 
     /// Reports every top-level item `c` of a loaded module `F` while a file
-    /// `F/c.ty` exists (§4.2 #5).
+    /// `F/c.ty` exists (§4.2 #5, RFC-0012 §4.2 #4).
     fn check_paths(&mut self) {
         let mut found = Vec::new();
         for module in &self.order {
@@ -271,13 +382,18 @@ impl<'l> Loader<'l> {
                 }
                 let name = item.name();
                 if stems.iter().any(|s| **s == name.name) {
-                    found.push((module.path.clone(), name.clone()));
+                    found.push((module.path.clone(), module.is_std, name.clone()));
                 }
             }
         }
-        for (path, name) in found {
-            let file = format!("{}/{}.ty", path.replace('.', "/"), name.as_str());
+        for (path, is_std, name) in found {
             let item = name.as_str();
+            let file = if is_std {
+                let rel = path.strip_prefix("std.").unwrap_or(&path).replace('.', "/");
+                format!("<std>/{rel}/{item}.ty")
+            } else {
+                format!("{}/{item}.ty", path.replace('.', "/"))
+            };
             self.diags.push(
                 Diagnostic::error(format!(
                     "item `{item}` of module `{path}` has the same path as the module file `{file}`"

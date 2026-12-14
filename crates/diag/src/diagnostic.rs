@@ -217,6 +217,11 @@ impl Diagnostics {
         &self.items
     }
 
+    /// The collected diagnostics as a mutable slice.
+    pub fn as_mut_slice(&mut self) -> &mut [Diagnostic] {
+        &mut self.items
+    }
+
     /// Consumes the collector and returns the diagnostics.
     pub fn into_vec(self) -> Vec<Diagnostic> {
         self.items

@@ -11,10 +11,10 @@ use typhoon_sema::types::TypeId;
 fn extern_declaration_deduplicates_against_runtime_declarations() {
     let src = "fn main() {\n    print(1)\n}\n";
     let mut sources = SourceMap::new();
-    let file = sources.add("std_test.ty", src);
     let mut diags = Diagnostics::new();
-    let module = typhoon_parser::parse_module(file, src, &mut diags);
-    let mut program = typhoon_sema::check_module(&module, file, &mut diags)
+    let modules = typhoon_loader::load_single_source("std_test.ty", src, &mut sources, &mut diags);
+    let file = modules.last().expect("entry module").file;
+    let mut program = typhoon_sema::check_program_single_file(&modules, &mut diags)
         .expect("minimal program checks cleanly");
     assert!(!diags.has_errors());
 

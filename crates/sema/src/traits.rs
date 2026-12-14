@@ -1036,12 +1036,17 @@ impl Checker<'_> {
             }
         }
 
-        // Generic functions with at least one bound.
+        // Generic functions with at least one bound, plus every generic
+        // function declared in a source `std` module (RFC-0012 §4.5 #3).
         for index in 0..self.generics.templates.len() {
             let template = &self.generics.templates[index];
+            let in_std = self
+                .modules
+                .get(self.module_of(template.decl.name.span))
+                .is_std;
             if template.class.is_some()
                 || template.poisoned
-                || template.decl.generics.iter().all(|g| g.bounds.is_empty())
+                || (!in_std && template.decl.generics.iter().all(|g| g.bounds.is_empty()))
             {
                 continue;
             }
@@ -1058,13 +1063,20 @@ impl Checker<'_> {
             }
         }
 
-        // Generic structs with at least one bound: an opaque instance, its
-        // conformance and every method.
+        // Generic structs with at least one bound, plus every generic struct
+        // declared in a source `std` module (RFC-0012 §4.5 #3): an opaque
+        // instance, its conformance and every method.
         for name in self.generics.class_order.clone() {
             let Some(template) = self.generics.classes.get(&name) else {
                 continue;
             };
-            if template.poisoned || template.decl.generics.iter().all(|g| g.bounds.is_empty()) {
+            let in_std = self
+                .modules
+                .get(self.module_of(template.decl.name.span))
+                .is_std;
+            if template.poisoned
+                || (!in_std && template.decl.generics.iter().all(|g| g.bounds.is_empty()))
+            {
                 continue;
             }
             let decl = Rc::clone(&template.decl);

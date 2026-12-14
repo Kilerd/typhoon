@@ -45,6 +45,40 @@ impl StdSources {
     pub const fn production() -> StdSources {
         StdSources(STD_SOURCE_MODULES)
     }
+
+    /// Looks up the embedded module with exact dotted `path`.
+    pub fn find(self, path: &str) -> Option<&'static StdSourceModule> {
+        self.0.iter().find(|entry| entry.path == path)
+    }
+
+    /// Returns the first embedded module whose path lies strictly beneath
+    /// `prefix` (i.e. starts with `"{prefix}."`), sorted by path when the table
+    /// is sorted.
+    pub fn first_with_prefix(self, prefix: &str) -> Option<&'static StdSourceModule> {
+        self.0.iter().find(|entry| {
+            entry
+                .path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
+    }
+
+    /// Returns the sorted, deduplicated names of direct child submodules of
+    /// `parent` in this table (e.g. `["wrap"]` for `"std.textfmt"` when
+    /// `"std.textfmt.wrap"` exists).
+    pub fn direct_submodules(self, parent: &str) -> Vec<String> {
+        let mut children: Vec<String> = self
+            .0
+            .iter()
+            .filter_map(|entry| {
+                let rest = entry.path.strip_prefix(parent)?.strip_prefix('.')?;
+                (!rest.contains('.')).then(|| rest.to_string())
+            })
+            .collect();
+        children.sort();
+        children.dedup();
+        children
+    }
 }
 
 /// The production embedded standard library table (sorted by `path`, unique).

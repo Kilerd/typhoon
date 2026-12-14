@@ -124,6 +124,8 @@ pub enum NativeOnlyKind {
     ExternCall,
     /// An import or call of a native-only virtual `std` module or item.
     StdVirtual,
+    /// An import or call of a native-only source `std` module or item (RFC-0012 §4.6 #2).
+    StdSource,
 }
 
 /// Syntactic form of a [`NativeOnlyUse`], selecting its primary diagnostic
@@ -222,6 +224,11 @@ impl Ffi {
     /// Where the extern block `key` was declared, if it exists.
     pub(crate) fn block_span(&self, key: &str) -> Option<Span> {
         self.blocks.get(key).map(|b| b.name_span)
+    }
+
+    /// Whether a native-only use at `span` has already been recorded.
+    pub(crate) fn has_seen_use(&self, span: Span) -> bool {
+        self.seen_uses.contains(&span)
     }
 
     /// Records a native-only use once per source span (§4.10 #1).
@@ -327,10 +334,27 @@ fn is_system_lib_name(s: &str) -> bool {
 
 impl Checker<'_> {
     /// Registers an `extern` block, validates its `@link` attributes and
-    /// function signatures (RFC-0007 §4.2–§4.4, §4.6).
+    /// function signatures (RFC-0007 §4.2–§4.4, §4.6, RFC-0012 §4.3 #2).
     pub(crate) fn collect_extern(&mut self, decl: &ast::ExternDecl) {
         self.display_from(decl.name.span);
         let key = self.decl_key(&decl.name);
+        if self.modules.get(self.module_of(decl.span)).is_std {
+            let label_span =
+                if decl.links.is_empty() && !decl.is_pub && decl.span.end >= decl.span.start + 6 {
+                    Span::new(decl.span.file, decl.span.start, decl.span.start + 6)
+                } else {
+                    decl.name.span
+                };
+            self.error(
+                Diagnostic::error("`extern` blocks are not allowed in standard library modules")
+                    .with_label(
+                        label_span,
+                        "standard library modules call runtime primitives through virtual `std` modules",
+                    ),
+            );
+            self.poisoned.insert(key);
+            return;
+        }
         if self.duplicate_name(&key, decl.name.span) {
             self.poisoned.insert(key);
             return;
@@ -477,11 +501,10 @@ impl Checker<'_> {
         }
     }
 
-    /// Rejects reserved C symbol names (RFC-0007 §4.6 #3–#4).
-    ///
-    /// Source-written `std` modules do not exist yet, so `ty_*` is reserved
-    /// everywhere (an entry file named `std.ty` must not bypass this check).
-    /// Reintroduce an `is_std_module` exemption once source `std` modules land.
+    /// Rejects reserved C symbol names (RFC-0007 §4.6 #3; RFC-0012 §4.3 #2
+    /// forbids `extern` blocks in source `std` modules altogether in v1, so
+    /// `ty_*` remains reserved everywhere and a user entry file named `std.ty`
+    /// never bypasses this check).
     fn check_reserved_c_name(&mut self, name: &str, span: Span) {
         let msg = if name == "main" {
             Some(
@@ -740,14 +763,17 @@ impl Checker<'_> {
         // construction (deduplicated by span against the Qualify pass).
         let module = self.module_of(span);
         let entry_import = self.modules.entry_import_of(module);
-        self.ffi.record_native_only(NativeOnlyUse {
-            display: sig.display.clone(),
-            source: block.name.clone(),
-            span,
-            entry_import,
-            kind: NativeOnlyKind::ExternCall,
-            form: NativeOnlyForm::Call,
-        });
+        self.record_native_only(
+            module,
+            NativeOnlyUse {
+                display: sig.display.clone(),
+                source: block.name.clone(),
+                span,
+                entry_import,
+                kind: NativeOnlyKind::ExternCall,
+                form: NativeOnlyForm::Call,
+            },
+        );
 
         hir::Expr {
             kind: hir::ExprKind::ExternCall(ExternCall {
