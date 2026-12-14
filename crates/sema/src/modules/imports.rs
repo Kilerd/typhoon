@@ -2,6 +2,7 @@
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
+use typhoon_std_sources::invalid_import_segment_reason;
 
 use super::std_diag::STD_INTERNAL_NOTE;
 use super::{Binding, ItemInfo, ItemKind, ModuleId};
@@ -104,24 +105,21 @@ impl Checker<'_> {
         // `sema` reports them in source order (RFC-0012 §4.2 #2).
         for segment in &import.path.segments {
             let text = segment.as_str();
-            let why = if Builtin::ALL.iter().any(|b| b.name() == text) {
-                "the name of a builtin trait"
-            } else if text == "self" || text == "Self" {
-                "a keyword"
-            } else {
-                continue;
-            };
-            self.error(
-                Diagnostic::error(format!("`{text}` cannot appear in an import path"))
-                    .with_label(segment.span, format!("`{text}` is {why}")),
-            );
-            return Binding::Poisoned { span };
+            if let Some(why) = invalid_import_segment_reason(text) {
+                self.error(
+                    Diagnostic::error(format!("`{text}` cannot appear in an import path"))
+                        .with_label(segment.span, format!("`{text}` is {why}")),
+                );
+                return Binding::Poisoned { span };
+            }
         }
 
         let segments: Vec<&str> = import.path.segments.iter().map(|s| s.as_str()).collect();
         if segments.len() >= 2 {
             let full = import.path.text();
-            if self.std_sources.first_with_prefix(&full).is_some() {
+            if !crate::stdlib::has_module(&full)
+                && self.std_sources.first_with_prefix(&full).is_some()
+            {
                 self.unknown_std_module(&full, import.path.span());
                 return Binding::Poisoned { span };
             }
@@ -138,7 +136,9 @@ impl Checker<'_> {
             ["std", module_name] => {
                 let mod_path = format!("std.{module_name}");
                 if crate::stdlib::has_module(&mod_path) {
-                    let target = self.modules.register_std_module(&mod_path);
+                    let target = self
+                        .modules
+                        .register_std_module(&mod_path, self.std_sources);
                     Binding::Module {
                         module: target,
                         span,
@@ -154,7 +154,9 @@ impl Checker<'_> {
                     self.unknown_std_module(&mod_path, import.path.span());
                     return Binding::Poisoned { span };
                 }
-                let target = self.modules.register_std_module(&mod_path);
+                let target = self
+                    .modules
+                    .register_std_module(&mod_path, self.std_sources);
                 if crate::stdlib::lookup_item(&mod_path, item_name).is_some() {
                     Binding::Item {
                         key: format!("{mod_path}.{item_name}"),
@@ -166,23 +168,37 @@ impl Checker<'_> {
                 }
             }
             ["std", module_name, ty, member, ..] => {
-                let text = import.path.text();
-                let mod_path = format!("std.{module_name}");
-                let mut diag = Diagnostic::error(format!("cannot find module or item `{text}`"))
-                    .with_label(import.path.span(), "no module or item at this path");
-                let is_type = crate::stdlib::lookup_item(&mod_path, ty)
-                    .is_some_and(|item| matches!(item.kind, crate::stdlib::StdItemKind::Type(_)));
-                if segments.len() == 4 && is_type {
-                    diag = diag.with_help(format!(
-                        "methods cannot be imported; write `import {mod_path}.{ty}` and call \
-                         the method on a value: `e.{member}()`"
-                    ));
-                }
-                self.error(diag);
+                self.reject_std_member_import(import, module_name, ty, member, segments.len());
                 Binding::Poisoned { span }
             }
             _ => Binding::Poisoned { span },
         }
+    }
+
+    /// Reports a four-or-more-segment virtual `std` import such as
+    /// `import std.io.IoError.message`, adding a method-import help line when
+    /// the third segment names a built-in type.
+    fn reject_std_member_import(
+        &mut self,
+        import: &ast::ImportDecl,
+        module_name: &str,
+        ty: &str,
+        member: &str,
+        segment_count: usize,
+    ) {
+        let text = import.path.text();
+        let mod_path = format!("std.{module_name}");
+        let mut diag = Diagnostic::error(format!("cannot find module or item `{text}`"))
+            .with_label(import.path.span(), "no module or item at this path");
+        let is_type = crate::stdlib::lookup_item(&mod_path, ty)
+            .is_some_and(|item| matches!(item.kind, crate::stdlib::StdItemKind::Type(_)));
+        if segment_count == 4 && is_type {
+            diag = diag.with_help(format!(
+                "methods cannot be imported; write `import {mod_path}.{ty}` and call \
+                 the method on a value: `e.{member}()`"
+            ));
+        }
+        self.error(diag);
     }
 
     /// Reports an unknown `std.<name>` module with the sorted union of

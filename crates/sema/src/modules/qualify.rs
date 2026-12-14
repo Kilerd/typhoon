@@ -12,9 +12,25 @@ use std::collections::HashSet;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use super::{Binding, ItemKind, ModuleId, UNRESOLVED};
+use super::{Binding, ItemKind, ModuleId, ModuleInfo, UNRESOLVED};
 use crate::check::Checker;
+use crate::ffi::{NativeOnlyForm, NativeOnlyKind, NativeOnlyUse};
 use crate::generics::is_builtin_type;
+
+/// Classified native-only target of an `import` statement.
+struct NativeOnlyImportHit {
+    display: String,
+    source: String,
+    kind: NativeOnlyKind,
+    form: NativeOnlyForm,
+}
+
+/// Classified native-only target of a name-resolvable call expression.
+struct NativeOnlyCallHit {
+    display: String,
+    source: String,
+    kind: NativeOnlyKind,
+}
 
 /// The walk over one module's tree.
 pub(crate) struct Qualify<'q, 'a> {
@@ -46,7 +62,6 @@ impl<'q, 'a> Qualify<'q, 'a> {
 
     /// Rewrites every qualified name of `module`.
     pub(crate) fn module(&mut self, module: &mut ast::Module) {
-        let uses_start = self.checker.ffi.native_only_uses.len();
         self.record_native_only_std_imports(&module.imports);
         for item in &mut module.items {
             match item {
@@ -85,9 +100,6 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 ast::Item::Extern(_) => {}
             }
         }
-        // Keep this module's native-only uses in exact source order even when
-        // a comprehension walks clauses before its element expression.
-        self.checker.ffi.native_only_uses[uses_start..].sort_by_key(|u| (u.span.start, u.span.end));
     }
 
     /// The module alias or failed import `name` stands for in this module,
@@ -390,23 +402,53 @@ impl<'q, 'a> Qualify<'q, 'a> {
         }
     }
 
+    /// Returns `module`'s metadata when it is a native-only source-written
+    /// standard library module (excluding virtual `std` modules).
+    fn native_only_source(&self, module: ModuleId) -> Option<&ModuleInfo> {
+        let info = self.checker.modules.get(module);
+        (info.is_std && info.native_only && !crate::stdlib::has_module(&info.path)).then_some(info)
+    }
+
+    /// Returns `module`'s metadata when it is a native-only source `std` module
+    /// declaring struct `name`.
+    fn native_only_source_struct(&self, module: ModuleId, name: &str) -> Option<&ModuleInfo> {
+        let info = self.native_only_source(module)?;
+        info.items
+            .get(name)
+            .is_some_and(|item| item.kind == ItemKind::Struct)
+            .then_some(info)
+    }
+
+    /// Returns the home module metadata when `name` is an unshadowed imported
+    /// struct from a native-only source `std` module.
+    fn native_only_imported_struct(&self, name: &str) -> Option<&ModuleInfo> {
+        if self.locals.contains(name) {
+            return None;
+        }
+        let Binding::Item { key, .. } = self.checker.modules.get(self.module).bindings.get(name)?
+        else {
+            return None;
+        };
+        let (home, bare) = self.checker.modules.split_key(key);
+        self.native_only_source_struct(home, bare)
+    }
+
     /// Records imports of native-only standard modules or items, both virtual
     /// and source-written (RFC-0007 §4.10 #1, RFC-0010 §4.5 #6, RFC-0012 §4.6
     /// #2–#3, RFC-0013 §4.8 #1).
     fn record_native_only_std_imports(&mut self, imports: &[ast::ImportDecl]) {
         let entry_import = self.checker.modules.entry_import_of(self.module);
         for import in imports {
-            let hit = self.native_only_import_target(import);
-            if let Some((display, source, kind, form)) = hit {
+            if let Some(hit) = self.native_only_import_target(import) {
                 self.checker.record_native_only(
                     self.module,
-                    crate::ffi::NativeOnlyUse {
-                        display,
-                        source,
+                    NativeOnlyUse {
+                        display: hit.display,
+                        source: hit.source,
                         span: import.path.span(),
                         entry_import,
-                        kind,
-                        form,
+                        kind: hit.kind,
+                        form: hit.form,
                     },
                 );
             }
@@ -415,44 +457,30 @@ impl<'q, 'a> Qualify<'q, 'a> {
 
     /// Classifies `import` if it names a native-only virtual or source `std`
     /// module or item.
-    fn native_only_import_target(
-        &self,
-        import: &ast::ImportDecl,
-    ) -> Option<(
-        String,
-        String,
-        crate::ffi::NativeOnlyKind,
-        crate::ffi::NativeOnlyForm,
-    )> {
+    fn native_only_import_target(&self, import: &ast::ImportDecl) -> Option<NativeOnlyImportHit> {
         match import.kind {
             ast::ImportKind::Module => {
                 let full = import.path.text();
                 let target = self.checker.modules.by_path(&full)?;
-                let info = self.checker.modules.get(target);
-                return (info.is_std && info.native_only && !crate::stdlib::has_module(&info.path))
-                    .then(|| {
-                        (
-                            full,
-                            info.path.clone(),
-                            crate::ffi::NativeOnlyKind::StdSource,
-                            crate::ffi::NativeOnlyForm::ModuleImport,
-                        )
-                    });
+                let info = self.native_only_source(target)?;
+                return Some(NativeOnlyImportHit {
+                    display: full,
+                    source: info.path.clone(),
+                    kind: NativeOnlyKind::StdSource,
+                    form: NativeOnlyForm::ModuleImport,
+                });
             }
             ast::ImportKind::Item => {
                 let full = import.path.text();
                 let parent = full.rsplit_once('.').map_or(full.as_str(), |(p, _)| p);
                 let target = self.checker.modules.by_path(parent)?;
-                let info = self.checker.modules.get(target);
-                return (info.is_std && info.native_only && !crate::stdlib::has_module(&info.path))
-                    .then(|| {
-                        (
-                            full,
-                            info.path.clone(),
-                            crate::ffi::NativeOnlyKind::StdSource,
-                            crate::ffi::NativeOnlyForm::ItemImport,
-                        )
-                    });
+                let info = self.native_only_source(target)?;
+                return Some(NativeOnlyImportHit {
+                    display: full,
+                    source: info.path.clone(),
+                    kind: NativeOnlyKind::StdSource,
+                    form: NativeOnlyForm::ItemImport,
+                });
             }
             ast::ImportKind::Std | ast::ImportKind::Unresolved => {}
         }
@@ -460,26 +488,22 @@ impl<'q, 'a> Qualify<'q, 'a> {
         match segments.as_slice() {
             ["std", module_name] => {
                 let mod_path = format!("std.{module_name}");
-                crate::stdlib::is_native_only_module(&mod_path).then(|| {
-                    (
-                        mod_path.clone(),
-                        mod_path,
-                        crate::ffi::NativeOnlyKind::StdVirtual,
-                        crate::ffi::NativeOnlyForm::ModuleImport,
-                    )
+                crate::stdlib::is_native_only_module(&mod_path).then(|| NativeOnlyImportHit {
+                    display: mod_path.clone(),
+                    source: mod_path,
+                    kind: NativeOnlyKind::StdVirtual,
+                    form: NativeOnlyForm::ModuleImport,
                 })
             }
             ["std", module_name, item_name] => {
                 let mod_path = format!("std.{module_name}");
                 crate::stdlib::lookup_item(&mod_path, item_name)
                     .filter(|item| item.targets == crate::stdlib::Targets::NativeOnly)
-                    .map(|_| {
-                        (
-                            format!("{mod_path}.{item_name}"),
-                            mod_path,
-                            crate::ffi::NativeOnlyKind::StdVirtual,
-                            crate::ffi::NativeOnlyForm::ItemImport,
-                        )
+                    .map(|_| NativeOnlyImportHit {
+                        display: format!("{mod_path}.{item_name}"),
+                        source: mod_path,
+                        kind: NativeOnlyKind::StdVirtual,
+                        form: NativeOnlyForm::ItemImport,
                     })
             }
             _ => None,
@@ -501,17 +525,17 @@ impl<'q, 'a> Qualify<'q, 'a> {
             ast::ExprKind::Name(ident) => self.native_only_name_callee(ident.as_str()),
             _ => None,
         };
-        if let Some((display, source, kind)) = hit {
+        if let Some(hit) = hit {
             let entry_import = self.checker.modules.entry_import_of(self.module);
             self.checker.record_native_only(
                 self.module,
-                crate::ffi::NativeOnlyUse {
-                    display,
-                    source,
+                NativeOnlyUse {
+                    display: hit.display,
+                    source: hit.source,
                     span,
                     entry_import,
-                    kind,
-                    form: crate::ffi::NativeOnlyForm::Call,
+                    kind: hit.kind,
+                    form: NativeOnlyForm::Call,
                 },
             );
         }
@@ -519,60 +543,32 @@ impl<'q, 'a> Qualify<'q, 'a> {
 
     /// Classifies `base.attr(...)` for native-only virtual or source `std`
     /// calls: `alias.f(...)`, `Item.f(...)`, and `alias.Item.f(...)`.
-    fn native_only_attr_callee(
-        &self,
-        base: &ast::Expr,
-        attr: &str,
-    ) -> Option<(String, String, crate::ffi::NativeOnlyKind)> {
+    fn native_only_attr_callee(&self, base: &ast::Expr, attr: &str) -> Option<NativeOnlyCallHit> {
         match &base.kind {
             ast::ExprKind::Name(first) => {
                 if let Some(Binding::Module { module, .. }) = self.alias(first) {
                     let info = self.checker.modules.get(*module);
                     if let Some(item) = crate::stdlib::lookup_item(&info.path, attr) {
                         return (item.targets == crate::stdlib::Targets::NativeOnly).then(|| {
-                            (
-                                format!("{}.{attr}", first.as_str()),
-                                info.path.clone(),
-                                crate::ffi::NativeOnlyKind::StdVirtual,
-                            )
+                            NativeOnlyCallHit {
+                                display: format!("{}.{attr}", first.as_str()),
+                                source: info.path.clone(),
+                                kind: NativeOnlyKind::StdVirtual,
+                            }
                         });
                     }
                     return (info.is_std && info.native_only && info.items.contains_key(attr))
-                        .then(|| {
-                            (
-                                format!("{}.{attr}", first.as_str()),
-                                info.path.clone(),
-                                crate::ffi::NativeOnlyKind::StdSource,
-                            )
+                        .then(|| NativeOnlyCallHit {
+                            display: format!("{}.{attr}", first.as_str()),
+                            source: info.path.clone(),
+                            kind: NativeOnlyKind::StdSource,
                         });
                 }
-                if self.locals.contains(first.as_str()) {
-                    return None;
-                }
-                let Binding::Item { key, .. } = self
-                    .checker
-                    .modules
-                    .get(self.module)
-                    .bindings
-                    .get(first.as_str())?
-                else {
-                    return None;
-                };
-                let (home, bare) = self.checker.modules.split_key(key);
-                let home_info = self.checker.modules.get(home);
-                (home_info.is_std
-                    && home_info.native_only
-                    && !crate::stdlib::has_module(&home_info.path)
-                    && home_info
-                        .items
-                        .get(bare)
-                        .is_some_and(|item| item.kind == ItemKind::Struct))
-                .then(|| {
-                    (
-                        format!("{}.{attr}", first.as_str()),
-                        home_info.path.clone(),
-                        crate::ffi::NativeOnlyKind::StdSource,
-                    )
+                let home_info = self.native_only_imported_struct(first.as_str())?;
+                Some(NativeOnlyCallHit {
+                    display: format!("{}.{attr}", first.as_str()),
+                    source: home_info.path.clone(),
+                    kind: NativeOnlyKind::StdSource,
                 })
             }
             ast::ExprKind::Attribute {
@@ -585,20 +581,11 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 let Binding::Module { module, .. } = self.alias(alias)? else {
                     return None;
                 };
-                let info = self.checker.modules.get(*module);
-                (info.is_std
-                    && info.native_only
-                    && !crate::stdlib::has_module(&info.path)
-                    && info
-                        .items
-                        .get(item_name.as_str())
-                        .is_some_and(|item| item.kind == ItemKind::Struct))
-                .then(|| {
-                    (
-                        format!("{}.{}.{attr}", alias.as_str(), item_name.as_str()),
-                        info.path.clone(),
-                        crate::ffi::NativeOnlyKind::StdSource,
-                    )
+                let info = self.native_only_source_struct(*module, item_name.as_str())?;
+                Some(NativeOnlyCallHit {
+                    display: format!("{}.{}.{attr}", alias.as_str(), item_name.as_str()),
+                    source: info.path.clone(),
+                    kind: NativeOnlyKind::StdSource,
                 })
             }
             _ => None,
@@ -607,10 +594,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
 
     /// Classifies a bare imported-item call `f(...)` for native-only virtual or
     /// source `std` items.
-    fn native_only_name_callee(
-        &self,
-        name: &str,
-    ) -> Option<(String, String, crate::ffi::NativeOnlyKind)> {
+    fn native_only_name_callee(&self, name: &str) -> Option<NativeOnlyCallHit> {
         if self.shadowed.contains(name) || self.locals.contains(name) {
             return None;
         }
@@ -620,21 +604,19 @@ impl<'q, 'a> Qualify<'q, 'a> {
         };
         if let Some(item) = crate::stdlib::lookup_key(key) {
             return (item.targets == crate::stdlib::Targets::NativeOnly).then(|| {
-                (
-                    key.strip_prefix("std.").unwrap_or(key).to_string(),
-                    item.module.to_string(),
-                    crate::ffi::NativeOnlyKind::StdVirtual,
-                )
+                NativeOnlyCallHit {
+                    display: key.strip_prefix("std.").unwrap_or(key).to_string(),
+                    source: item.module.to_string(),
+                    kind: NativeOnlyKind::StdVirtual,
+                }
             });
         }
         let (home, _) = self.checker.modules.split_key(key);
-        let home_info = self.checker.modules.get(home);
-        (home_info.is_std && home_info.native_only).then(|| {
-            (
-                key.strip_prefix("std.").unwrap_or(key).to_string(),
-                home_info.path.clone(),
-                crate::ffi::NativeOnlyKind::StdSource,
-            )
+        let home_info = self.native_only_source(home)?;
+        Some(NativeOnlyCallHit {
+            display: key.strip_prefix("std.").unwrap_or(key).to_string(),
+            source: home_info.path.clone(),
+            kind: NativeOnlyKind::StdSource,
         })
     }
 
@@ -647,44 +629,18 @@ impl<'q, 'a> Qualify<'q, 'a> {
         }
         let method = call.method.as_str();
         let hit = match call.target.segments.as_slice() {
-            [item] if !self.locals.contains(item.as_str()) => self
-                .checker
-                .modules
-                .get(self.module)
-                .bindings
-                .get(item.as_str())
-                .and_then(|binding| match binding {
-                    Binding::Item { key, .. } => {
-                        let (home, bare) = self.checker.modules.split_key(key);
-                        let info = self.checker.modules.get(home);
-                        (info.is_std
-                            && info.native_only
-                            && !crate::stdlib::has_module(&info.path)
-                            && info
-                                .items
-                                .get(bare)
-                                .is_some_and(|i| i.kind == ItemKind::Struct))
-                        .then(|| (format!("{}.{method}", item.as_str()), info.path.clone()))
-                    }
-                    _ => None,
-                }),
+            [item] => self
+                .native_only_imported_struct(item.as_str())
+                .map(|info| (format!("{}.{method}", item.as_str()), info.path.clone())),
             [alias, item] => self.alias(alias).and_then(|binding| match binding {
-                Binding::Module { module, .. } => {
-                    let info = self.checker.modules.get(*module);
-                    (info.is_std
-                        && info.native_only
-                        && !crate::stdlib::has_module(&info.path)
-                        && info
-                            .items
-                            .get(item.as_str())
-                            .is_some_and(|i| i.kind == ItemKind::Struct))
-                    .then(|| {
+                Binding::Module { module, .. } => self
+                    .native_only_source_struct(*module, item.as_str())
+                    .map(|info| {
                         (
                             format!("{}.{}.{method}", alias.as_str(), item.as_str()),
                             info.path.clone(),
                         )
-                    })
-                }
+                    }),
                 _ => None,
             }),
             _ => None,
@@ -693,13 +649,13 @@ impl<'q, 'a> Qualify<'q, 'a> {
             let entry_import = self.checker.modules.entry_import_of(self.module);
             self.checker.record_native_only(
                 self.module,
-                crate::ffi::NativeOnlyUse {
+                NativeOnlyUse {
                     display,
                     source,
                     span,
                     entry_import,
-                    kind: crate::ffi::NativeOnlyKind::StdSource,
-                    form: crate::ffi::NativeOnlyForm::Call,
+                    kind: NativeOnlyKind::StdSource,
+                    form: NativeOnlyForm::Call,
                 },
             );
         }

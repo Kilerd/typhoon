@@ -6,15 +6,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use typhoon_ast::{ImportKind, ParsedModule};
-use typhoon_diag::{Diagnostic, Diagnostics, FileId, Label, SourceMap, Span};
-use typhoon_std_sources::{StdSources, Targets};
+use typhoon_diag::{Diagnostic, Diagnostics, FileId, SourceMap, Span};
+use typhoon_std_sources::{
+    REACHED_THROUGH_IMPORT_LABEL, STD_BUG_NOTE, StdSources, Targets, item_file_conflict_texts,
+    std_submodule_display_path,
+};
 
 use crate::provider::{DirEntry, EntryKind, SourceProvider};
 use crate::resolve::Target;
-
-/// Note attached to diagnostics whose primary span lies inside `<std>/...`
-/// (RFC-0012 §4.5 #4).
-const STD_BUG_NOTE: &str = "this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler";
 
 /// Whether the loader is walking files on disk/provider or a single in-memory
 /// source string (RFC-0012 §4.2 #2, §4.7 #2).
@@ -284,15 +283,10 @@ impl<'l> Loader<'l> {
             let Some(&entry_import) = self.std_files.get(&span.file) else {
                 continue;
             };
-            if let Some(import_span) = entry_import
-                && !diag.labels.iter().any(|l| l.span == import_span)
-            {
-                diag.labels
-                    .push(Label::secondary(import_span, "reached through this import"));
+            if let Some(import_span) = entry_import {
+                diag.ensure_secondary(import_span, REACHED_THROUGH_IMPORT_LABEL);
             }
-            if !diag.notes.iter().any(|n| n == STD_BUG_NOTE) {
-                diag.notes.push(STD_BUG_NOTE.to_string());
-            }
+            diag.ensure_note(STD_BUG_NOTE);
         }
     }
 
@@ -389,20 +383,15 @@ impl<'l> Loader<'l> {
         for (path, is_std, name) in found {
             let item = name.as_str();
             let file = if is_std {
-                let rel = path.strip_prefix("std.").unwrap_or(&path).replace('.', "/");
-                format!("<std>/{rel}/{item}.ty")
+                std_submodule_display_path(&path, item)
             } else {
                 format!("{}/{item}.ty", path.replace('.', "/"))
             };
+            let (headline, label, help) = item_file_conflict_texts(&path, item, &file);
             self.diags.push(
-                Diagnostic::error(format!(
-                    "item `{item}` of module `{path}` has the same path as the module file `{file}`"
-                ))
-                .with_label(
-                    name.span,
-                    format!("`{path}.{item}` would also name `{file}`"),
-                )
-                .with_help("rename the item or the file"),
+                Diagnostic::error(headline)
+                    .with_label(name.span, label)
+                    .with_help(help),
             );
         }
     }

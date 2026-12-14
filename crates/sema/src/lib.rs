@@ -186,21 +186,8 @@ fn check_modules(
     checker.bind_imports(modules, mode);
     checker.check_std_invariants(modules);
     let entry = checker.modules.entry();
-    let mut all = Vec::new();
-    for (index, parsed) in modules.iter().enumerate() {
-        let module = ModuleId(index as u32);
-        let mut tree = parsed.module.clone();
-        checker.display_module(module);
-        Qualify::new(&mut checker, module).module(&mut tree);
-        checker.check_interfaces(module, &tree.items);
-        all.extend(tree.items);
-    }
     let entry_file = modules.get(entry.0 as usize).map_or(FileId(0), |m| m.file);
-    let module = ast::Module {
-        imports: Vec::new(),
-        items: all,
-        span: Span::new(entry_file, 0, 0),
-    };
+    let module = qualify_program_modules(&mut checker, modules, entry_file);
     let module = &module;
     // Diagnostics about the program as a whole point at the start of the
     // entry file.
@@ -244,10 +231,7 @@ fn check_modules(
     let types = checker.types.clone();
     let protocols = checker.protocols();
     let links = std::mem::take(&mut checker.ffi.links);
-    let mut native_only_uses = std::mem::take(&mut checker.ffi.native_only_uses);
-    // RFC-0012 §4.6 #3: deterministic order by (module load order, byte offset).
-    native_only_uses.sort_by_key(|u| (checker.modules.of_span(u.span).0, u.span.start, u.span.end));
-    native_only_uses.dedup_by_key(|u| u.span);
+    let native_only_uses = take_sorted_native_only_uses(&mut checker);
     let errors_after = diags.iter().filter(|d| d.is_error()).count();
     if errors_after > errors_before {
         return None;
@@ -260,6 +244,39 @@ fn check_modules(
         links,
         native_only_uses,
     })
+}
+
+/// Qualifies every module in load order, checks public interfaces, and flattens
+/// all items into one program-wide AST module (RFC-0005 §4.3).
+fn qualify_program_modules(
+    checker: &mut Checker<'_>,
+    modules: &[ast::ParsedModule],
+    entry_file: FileId,
+) -> ast::Module {
+    let mut all = Vec::new();
+    for (index, parsed) in modules.iter().enumerate() {
+        let module = ModuleId(index as u32);
+        let mut tree = parsed.module.clone();
+        checker.display_module(module);
+        Qualify::new(checker, module).module(&mut tree);
+        checker.check_interfaces(module, &tree.items);
+        all.extend(tree.items);
+    }
+    ast::Module {
+        imports: Vec::new(),
+        items: all,
+        span: Span::new(entry_file, 0, 0),
+    }
+}
+
+/// Returns recorded native-only uses sorted deterministically by
+/// `(module_index, span.start, span.end)` and deduplicated by span
+/// (RFC-0012 §4.6 #3).
+fn take_sorted_native_only_uses(checker: &mut Checker<'_>) -> Vec<hir::NativeOnlyUse> {
+    let mut uses = std::mem::take(&mut checker.ffi.native_only_uses);
+    uses.sort_by_key(|u| (checker.modules.of_span(u.span).0, u.span.start, u.span.end));
+    uses.dedup_by_key(|u| u.span);
+    uses
 }
 
 impl<'a> Checker<'a> {

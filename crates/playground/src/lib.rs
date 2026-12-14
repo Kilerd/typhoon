@@ -112,48 +112,14 @@ pub fn compile_playground_with_std_sources(
     let parse = millis(started);
     let entry = modules.last();
     let ast = entry.map_or_else(String::new, |m| typhoon_ast::dump(&m.module));
-
-    // The parser lexes the file again itself, so this pass exists only to
-    // produce the token dump; its diagnostics would be exact duplicates of the
-    // ones the loader's parse reports and go into a sink that is thrown away.
-    let mut lex = 0.0;
-    let tokens = match entry {
-        Some(entry) => {
-            let mut lexer_diags = Diagnostics::new();
-            let started = Instant::now();
-            let raw_tokens = typhoon_lexer::tokenize(entry.file, source, &mut lexer_diags);
-            lex = millis(started);
-            typhoon_lexer::dump_tokens(&raw_tokens)
-        }
-        None => String::new(),
-    };
+    let (tokens, lex) = dump_entry_tokens(entry, source);
 
     // The playground compiles one user file in the editor (RFC-0005 §4.7 #4,
     // RFC-0012 §4.7 #4).
     if let Some(entry) = entry {
         reject_imports(&entry.module, &mut diags);
     }
-    let mut sema = 0.0;
-    let program = if diags.has_errors() {
-        None
-    } else {
-        let started = Instant::now();
-        let checked = typhoon_sema::check_program_single_file_with_std_sources(
-            &modules,
-            std_sources,
-            &mut diags,
-        );
-        sema = millis(started);
-        if let Some(ref prog) = checked
-            && let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(
-                prog,
-                typhoon_codegen_wasm::NativeOnlyContext::Playground,
-            )
-        {
-            diags.push(diag);
-        }
-        checked
-    };
+    let (program, sema) = check_playground_program(&modules, std_sources, &mut diags);
     let hir = program.as_ref().map(typhoon_sema::dump_program);
 
     let mut codegen = 0.0;
@@ -185,6 +151,44 @@ pub fn compile_playground_with_std_sources(
             codegen,
         },
     }
+}
+
+/// Dumps the raw token stream for the playground entry module, discarding
+/// duplicate lexer diagnostics already reported by the loader.
+fn dump_entry_tokens(entry: Option<&typhoon_ast::ParsedModule>, source: &str) -> (String, f64) {
+    let Some(entry) = entry else {
+        return (String::new(), 0.0);
+    };
+    let mut lexer_diags = Diagnostics::new();
+    let started = Instant::now();
+    let raw_tokens = typhoon_lexer::tokenize(entry.file, source, &mut lexer_diags);
+    let lex = millis(started);
+    (typhoon_lexer::dump_tokens(&raw_tokens), lex)
+}
+
+/// Runs single-file semantic analysis and playground native-only rejection when
+/// earlier phases succeeded without errors.
+fn check_playground_program(
+    modules: &[typhoon_ast::ParsedModule],
+    std_sources: StdSources,
+    diags: &mut Diagnostics,
+) -> (Option<typhoon_sema::hir::Program>, f64) {
+    if diags.has_errors() {
+        return (None, 0.0);
+    }
+    let started = Instant::now();
+    let checked =
+        typhoon_sema::check_program_single_file_with_std_sources(modules, std_sources, diags);
+    let sema = millis(started);
+    if let Some(ref prog) = checked
+        && let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(
+            prog,
+            typhoon_codegen_wasm::NativeOnlyContext::Playground,
+        )
+    {
+        diags.push(diag);
+    }
+    (checked, sema)
 }
 
 /// Reports the non-`std` imports of `module`, which the playground cannot load:

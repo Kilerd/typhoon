@@ -125,3 +125,15 @@ fn lookups_and_suggestions_match_table() {
     assert_eq!(suggestion.module, "std.fs");
     assert_eq!(suggestion.name, "read_text");
 }
+
+#[test]
+fn std_sources_builtin_trait_names_match_sema_builtins() {
+    let sema_names: Vec<&str> = crate::traits::Builtin::ALL
+        .iter()
+        .map(|b| b.name())
+        .collect();
+    assert_eq!(
+        typhoon_std_sources::BUILTIN_TRAIT_NAMES,
+        sema_names.as_slice()
+    );
+}

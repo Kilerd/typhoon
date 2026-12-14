@@ -997,11 +997,17 @@ impl Checker<'_> {
 
     // -- definition-time checking -------------------------------------------
 
-    /// Checks every trait default and every generic item with a bound once,
-    /// at its definition, with its type parameters opaque (DESIGN §3.11).
+    /// Checks every trait default, every generic item with a bound, and every
+    /// generic item declared in a source `std` module once, at its definition,
+    /// with its type parameters opaque (DESIGN §3.11, RFC-0012 §4.5 #3).
     /// A failed item is poisoned, so that its uses add nothing.
     pub(crate) fn check_definitions(&mut self) {
-        // Trait defaults, with `Self` an opaque implementor of the trait.
+        self.check_trait_default_definitions();
+        self.check_generic_fn_definitions();
+        self.check_generic_class_definitions();
+    }
+
+    fn check_trait_default_definitions(&mut self) {
         for index in Builtin::ALL.len()..self.traits.list.len() {
             if self.traits.list[index].poisoned {
                 continue;
@@ -1035,9 +1041,9 @@ impl Checker<'_> {
                 self.traits.list[index].methods[method].poisoned = true;
             }
         }
+    }
 
-        // Generic functions with at least one bound, plus every generic
-        // function declared in a source `std` module (RFC-0012 §4.5 #3).
+    fn check_generic_fn_definitions(&mut self) {
         for index in 0..self.generics.templates.len() {
             let template = &self.generics.templates[index];
             let in_std = self
@@ -1062,10 +1068,9 @@ impl Checker<'_> {
                 self.generics.templates[index].poisoned = true;
             }
         }
+    }
 
-        // Generic structs with at least one bound, plus every generic struct
-        // declared in a source `std` module (RFC-0012 §4.5 #3): an opaque
-        // instance, its conformance and every method.
+    fn check_generic_class_definitions(&mut self) {
         for name in self.generics.class_order.clone() {
             let Some(template) = self.generics.classes.get(&name) else {
                 continue;

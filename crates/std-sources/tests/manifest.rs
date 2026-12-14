@@ -5,11 +5,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use typhoon_std_sources::{STD_SOURCE_MODULES, StdSourceModule, StdSources, Targets};
-
-const BUILTIN_TRAITS: &[&str] = &[
-    "Eq", "Ord", "Hash", "Repr", "Add", "Sub", "Mul", "Div", "FloorDiv", "Mod", "Neg",
-];
+use typhoon_std_sources::{
+    STD_SOURCE_MODULES, StdSourceModule, StdSources, Targets, invalid_import_segment_reason,
+};
 
 fn collect_disk_std_files(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
     let entries = fs::read_dir(dir).expect("read std directory");
@@ -41,10 +39,8 @@ fn is_valid_segment(seg: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && seg != "self"
-        && seg != "Self"
         && seg != "__init__"
-        && !BUILTIN_TRAITS.contains(&seg)
+        && invalid_import_segment_reason(seg).is_none()
 }
 
 #[test]

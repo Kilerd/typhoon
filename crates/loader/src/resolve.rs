@@ -2,16 +2,10 @@
 
 use typhoon_ast::{Ident, Path};
 use typhoon_diag::Diagnostic;
-use typhoon_std_sources::StdSourceModule;
+use typhoon_std_sources::{StdSourceModule, invalid_import_segment_reason};
 
 use crate::graph::{LoadMode, Loader};
 use crate::provider::EntryKind;
-
-/// The names of the builtin traits, which no path segment may be
-/// (RFC-0005 §4.2 #2).
-const BUILTIN_TRAITS: [&str; 11] = [
-    "Eq", "Ord", "Hash", "Repr", "Add", "Sub", "Mul", "Div", "FloorDiv", "Mod", "Neg",
-];
 
 /// What an import path names.
 pub(crate) enum Target {
@@ -116,10 +110,7 @@ impl Loader<'_> {
                 self.diags.push(
                     Diagnostic::error(format!("cannot find module or item `{full}`"))
                         .with_label(path.span(), "no module or item at this path")
-                        .with_help(format!(
-                            "methods and associated functions cannot be imported; write \
-                             `import {grand}.{ty}` and call `{ty}.{member}(...)`"
-                        )),
+                        .with_help(method_import_help(&grand, ty, member)),
                 );
                 return None;
             }
@@ -175,10 +166,7 @@ impl Loader<'_> {
             && self.has_file(&format!("{}.ty", owner.join("/")))
         {
             let owner = owner.join(".");
-            diag = diag.with_help(format!(
-                "methods and associated functions cannot be imported; write \
-                 `import {owner}.{ty}` and call `{ty}.{member}(...)`"
-            ));
+            diag = diag.with_help(method_import_help(&owner, ty, member));
         }
         self.diags.push(diag);
     }
@@ -226,17 +214,18 @@ impl Loader<'_> {
     }
 }
 
+/// Formats the help line for importing a method or associated function directly.
+fn method_import_help(owner: &str, ty: &str, member: &str) -> String {
+    format!(
+        "methods and associated functions cannot be imported; write \
+         `import {owner}.{ty}` and call `{ty}.{member}(...)`"
+    )
+}
+
 /// Returns the first disallowed segment of `path` (`self`, `Self`, or a builtin
 /// trait name) together with the reason string for diagnostics (RFC-0005 §4.2 #2).
 fn first_invalid_segment(path: &Path) -> Option<(&Ident, &'static str)> {
-    for segment in &path.segments {
-        let text = segment.as_str();
-        if BUILTIN_TRAITS.contains(&text) {
-            return Some((segment, "the name of a builtin trait"));
-        }
-        if text == "self" || text == "Self" {
-            return Some((segment, "a keyword"));
-        }
-    }
-    None
+    path.segments
+        .iter()
+        .find_map(|segment| invalid_import_segment_reason(segment.as_str()).map(|w| (segment, w)))
 }

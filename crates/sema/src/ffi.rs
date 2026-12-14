@@ -761,19 +761,7 @@ impl Checker<'_> {
 
         // Ensure every emitted `ExternCall` is recorded as native-only by
         // construction (deduplicated by span against the Qualify pass).
-        let module = self.module_of(span);
-        let entry_import = self.modules.entry_import_of(module);
-        self.record_native_only(
-            module,
-            NativeOnlyUse {
-                display: sig.display.clone(),
-                source: block.name.clone(),
-                span,
-                entry_import,
-                kind: NativeOnlyKind::ExternCall,
-                form: NativeOnlyForm::Call,
-            },
-        );
+        self.record_extern_call_use(&sig.display, &block.name, span);
 
         hir::Expr {
             kind: hir::ExprKind::ExternCall(ExternCall {
@@ -786,6 +774,23 @@ impl Checker<'_> {
             ty: sig.ret_ty,
             span,
         }
+    }
+
+    /// Records a checked `extern` function call as a native-only use.
+    fn record_extern_call_use(&mut self, display: &str, block_name: &str, span: Span) {
+        let module = self.module_of(span);
+        let entry_import = self.modules.entry_import_of(module);
+        self.record_native_only(
+            module,
+            NativeOnlyUse {
+                display: display.to_string(),
+                source: block_name.to_string(),
+                span,
+                entry_import,
+                kind: NativeOnlyKind::ExternCall,
+                form: NativeOnlyForm::Call,
+            },
+        );
     }
 
     /// Checks `args` for secondary diagnostics, emits `diag`, and returns an error expr.

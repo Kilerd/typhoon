@@ -41,6 +41,7 @@ use std::collections::{HashMap, HashSet};
 
 use typhoon_ast as ast;
 use typhoon_diag::{FileId, Span};
+use typhoon_std_sources::StdSources;
 
 use crate::check::Checker;
 use crate::traits::{Builtin, TraitId};
@@ -245,7 +246,7 @@ impl Modules {
 
     /// Registers a virtual standard library module (RFC-0006 §4.7 #3), or
     /// returns the existing [`ModuleId`] if it was already registered.
-    pub(crate) fn register_std_module(&mut self, path: &str) -> ModuleId {
+    pub(crate) fn register_std_module(&mut self, path: &str, std_sources: StdSources) -> ModuleId {
         if let Some(id) = self.by_path.get(path).copied() {
             return id;
         }
@@ -273,7 +274,7 @@ impl Modules {
             items,
             bindings: HashMap::new(),
             imported_from: HashMap::new(),
-            submodules: Vec::new(),
+            submodules: std_sources.direct_submodules(path),
         });
         self.by_path.insert(path.to_string(), id);
         id

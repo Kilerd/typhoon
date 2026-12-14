@@ -2,15 +2,15 @@
 //! tracking (RFC-0012 §4.2 #3–#4, §4.5 #3–#4, §4.6 #3).
 
 use typhoon_ast as ast;
-use typhoon_diag::{Diagnostic, Label};
+use typhoon_diag::{Diagnostic, Label, Span};
+use typhoon_std_sources::{
+    REACHED_THROUGH_IMPORT_LABEL, STD_BUG_NOTE, item_file_conflict_texts,
+    std_submodule_display_path,
+};
 
 use super::ModuleId;
 use crate::check::Checker;
 use crate::ffi::NativeOnlyUse;
-
-/// Note attached to internal diagnostics whose primary span lies in `<std>/...`
-/// (RFC-0012 §4.5 #4).
-const STD_BUG_NOTE: &str = "this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler";
 
 /// Note replacing user-edit help strings when referencing a private `std` item
 /// (RFC-0012 §4.5 #2).
@@ -25,10 +25,18 @@ impl Checker<'_> {
     pub(crate) fn check_std_invariants(&mut self, modules: &[ast::ParsedModule]) {
         for entry in self.std_sources.0 {
             if crate::stdlib::has_module(entry.path) {
-                self.error(Diagnostic::error(format!(
+                let mut diag = Diagnostic::error(format!(
                     "standard library module `{}` is defined as both a source module and a virtual module",
                     entry.path
-                )));
+                ))
+                .with_note(STD_BUG_NOTE);
+                if let Some(loaded) = modules.iter().find(|m| m.is_std && m.path == entry.path) {
+                    diag = diag.with_label(
+                        Span::new(loaded.file, 0, 0),
+                        "collides with a built-in virtual standard library module",
+                    );
+                }
+                self.error(diag);
             }
         }
         for parsed in modules {
@@ -42,20 +50,13 @@ impl Checker<'_> {
                 let name = item.name();
                 let full = format!("{}.{}", parsed.path, name.as_str());
                 if crate::stdlib::has_module(&full) {
-                    let rel = parsed
-                        .path
-                        .strip_prefix("std.")
-                        .unwrap_or(&parsed.path)
-                        .replace('.', "/");
-                    let file = format!("<std>/{rel}/{}.ty", name.as_str());
+                    let file = std_submodule_display_path(&parsed.path, name.as_str());
+                    let (headline, label, help) =
+                        item_file_conflict_texts(&parsed.path, name.as_str(), &file);
                     self.error(
-                        Diagnostic::error(format!(
-                            "item `{}` of module `{}` has the same path as the module file `{file}`",
-                            name.as_str(),
-                            parsed.path
-                        ))
-                        .with_label(name.span, format!("`{full}` would also name `{file}`"))
-                        .with_help("rename the item or the file"),
+                        Diagnostic::error(headline)
+                            .with_label(name.span, label)
+                            .with_help(help),
                     );
                 }
             }
@@ -124,15 +125,10 @@ impl Checker<'_> {
             return diag;
         }
 
-        if let Some(import_span) = self.modules.entry_import_of(std_mod)
-            && !diag.labels.iter().any(|l| l.span == import_span)
-        {
-            diag.labels
-                .push(Label::secondary(import_span, "reached through this import"));
+        if let Some(import_span) = self.modules.entry_import_of(std_mod) {
+            diag.ensure_secondary(import_span, REACHED_THROUGH_IMPORT_LABEL);
         }
-        if !diag.notes.iter().any(|n| n == STD_BUG_NOTE) {
-            diag.notes.push(STD_BUG_NOTE.to_string());
-        }
+        diag.ensure_note(STD_BUG_NOTE);
         diag
     }
 }

@@ -714,28 +714,48 @@ fn portable_std_module_cannot_depend_on_native_only_module() {
         "import std.port_src\n\nfn main() {}\n",
         StdSources(BAD_DEP_STD),
     ));
-    let joined = src_diags.join("\n");
+    assert_eq!(src_diags.len(), 2, "{}", src_diags.join("\n"));
     assert!(
-        joined.contains(
+        src_diags[0].contains(
             "portable standard library module `std.port_src` cannot depend on native-only module or item `std.nat`"
         ),
-        "{joined}"
+        "{}",
+        src_diags[0]
     );
-    assert!(joined.contains(STD_BUG_NOTE), "{joined}");
+    assert!(
+        src_diags[1].contains(
+            "portable standard library module `std.port_src` cannot depend on native-only module or item `nat.n`"
+        ),
+        "{}",
+        src_diags[1]
+    );
+    for d in &src_diags {
+        assert!(d.contains(STD_BUG_NOTE), "{d}");
+    }
 
     let virt_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
         "import std.port_virt\n\nfn main() {}\n",
         StdSources(BAD_DEP_STD),
     ));
-    let joined = virt_diags.join("\n");
+    assert_eq!(virt_diags.len(), 2, "{}", virt_diags.join("\n"));
     assert!(
-        joined.contains(
+        virt_diags[0].contains(
             "portable standard library module `std.port_virt` cannot depend on native-only module or item `std.signal`"
         ),
-        "{joined}"
+        "{}",
+        virt_diags[0]
     );
-    assert!(joined.contains(STD_BUG_NOTE), "{joined}");
+    assert!(
+        virt_diags[1].contains(
+            "portable standard library module `std.port_virt` cannot depend on native-only module or item `signal.shutdown_requested`"
+        ),
+        "{}",
+        virt_diags[1]
+    );
+    for d in &virt_diags {
+        assert!(d.contains(STD_BUG_NOTE), "{d}");
+    }
 }
 
 #[test]
@@ -845,6 +865,113 @@ fn main() {
         !sug_diags[2].contains("std.extra"),
         "private helper in another std module must not be suggested:\n{}",
         sug_diags[2]
+    );
+
+    // 4. Private `std` struct field (`visible_field`), private `std` struct
+    //    `pub` method (`MemberVis::Struct`), and private `std` trait method
+    //    (`MemberVis::Trait`) all replace user-edit help with `STD_INTERNAL_NOTE`.
+    static PRIV_MEMBERS_STD: &[StdSourceModule] = &[StdSourceModule {
+        path: "std.priv_members",
+        display_name: "<std>/priv_members.ty",
+        source: "\
+trait SecretTrait {
+    fn hidden_op(self) -> int
+}
+
+pub struct PubItem {
+    v: int
+}
+
+impl SecretTrait for PubItem {
+    fn hidden_op(self) -> int {
+        return self.v
+    }
+}
+
+struct HiddenStruct {
+    n: int
+}
+
+impl HiddenStruct {
+    pub fn peek(self) -> int {
+        return self.n
+    }
+}
+
+pub fn leak_hidden() -> HiddenStruct {
+    return HiddenStruct(n=7)
+}
+",
+        targets: Targets::Both,
+    }];
+    let trait_diags = compile_errors(compile_to_ir_with_std_sources(
+        "main.ty",
+        "\
+import std.priv_members.PubItem
+
+fn main() {
+    let p = PubItem(v=1)
+    print(p.hidden_op())
+}
+",
+        StdSources(PRIV_MEMBERS_STD),
+    ));
+    let trait_err = trait_diags
+        .iter()
+        .find(|d| d.contains("comes from the private trait"))
+        .unwrap_or_else(|| panic!("expected private trait diag:\n{}", trait_diags.join("\n")));
+    assert!(trait_err.contains("--> main.ty:5:"), "{trait_err}");
+    assert!(trait_err.contains(STD_INTERNAL_NOTE), "{trait_err}");
+    assert!(!trait_err.contains("mark the trait `pub`"), "{trait_err}");
+    assert!(!trait_err.contains(STD_BUG_NOTE), "{trait_err}");
+
+    let field_diags = compile_errors(compile_to_ir_with_std_sources(
+        "main.ty",
+        "\
+import std.priv_members
+
+fn main() {
+    let h = priv_members.leak_hidden()
+    print(h.n, h.peek())
+}
+",
+        StdSources(PRIV_MEMBERS_STD),
+    ));
+    let field_err = field_diags
+        .iter()
+        .find(|d| d.contains("field `n` of `std.priv_members.HiddenStruct` is private"))
+        .unwrap_or_else(|| panic!("expected visible_field diag:\n{}", field_diags.join("\n")));
+    assert!(field_err.contains("--> main.ty:5:"), "{field_err}");
+    assert!(field_err.contains(STD_INTERNAL_NOTE), "{field_err}");
+    assert!(
+        !field_err.contains("every field of a `pub struct`"),
+        "{field_err}"
+    );
+    assert!(!field_err.contains(STD_BUG_NOTE), "{field_err}");
+    let struct_method_err = field_diags
+        .iter()
+        .find(|d| d.contains("method `peek` of `std.priv_members.HiddenStruct` is private"))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected private struct method diag:\n{}",
+                field_diags.join("\n")
+            )
+        });
+    assert!(
+        struct_method_err.contains("--> main.ty:5:"),
+        "{struct_method_err}"
+    );
+    assert!(
+        struct_method_err.contains(STD_INTERNAL_NOTE),
+        "{struct_method_err}"
+    );
+    assert!(
+        !struct_method_err.contains("make `std.priv_members.HiddenStruct` pub"),
+        "{struct_method_err}"
+    );
+    assert!(
+        !struct_method_err.contains(STD_BUG_NOTE),
+        "{struct_method_err}"
     );
     assert!(
         !sug_diags[2].contains("no file"),
@@ -1009,13 +1136,16 @@ fn std_disjointness_and_one_meaning_per_path_enforced() {
         "import std.io\n\nfn main() {}\n",
         StdSources(HYBRID_STD),
     ));
+    let hybrid_err = hybrid_diags
+        .iter()
+        .find(|d| d.contains("defined as both a source module and a virtual module"))
+        .unwrap_or_else(|| panic!("expected disjointness diag:\n{}", hybrid_diags.join("\n")));
+    assert!(hybrid_err.contains("--> <std>/io.ty:1:1"), "{hybrid_err}");
     assert!(
-        hybrid_diags
-            .iter()
-            .any(|d| d.contains("defined as both a source module and a virtual module")),
-        "{}",
-        hybrid_diags.join("\n")
+        hybrid_err.contains("reached through this import"),
+        "{hybrid_err}"
     );
+    assert!(hybrid_err.contains(STD_BUG_NOTE), "{hybrid_err}");
 
     // One meaning per path inside `std`: `<std>/foo/bar.ty` formatting.
     static COLLIDE_STD: &[StdSourceModule] = &[
@@ -1142,6 +1272,34 @@ fn main() {
         method_diags[0].contains("the program uses native-only items at 1 more place"),
         "value-receiver calls must not be counted:\n{}",
         method_diags[0]
+    );
+
+    // Single-segment generic associated call `Item<T>.f()` is counted alongside its import.
+    let single_assoc_src = "\
+import std.native_demo.Box
+
+fn main() {
+    let b = Box<int>.make(7)
+    print(b.get())
+}
+";
+    let single_assoc_diags = typhoon_codegen_wasm::compile_to_wasm_with_std_sources(
+        "main.ty",
+        single_assoc_src,
+        std_sources,
+    )
+    .expect_err("must reject on wasm");
+    assert_eq!(single_assoc_diags.len(), 1);
+    assert!(
+        single_assoc_diags[0]
+            .contains("`std.native_demo.Box` is only available on the native target"),
+        "{}",
+        single_assoc_diags[0]
+    );
+    assert!(
+        single_assoc_diags[0].contains("the program uses native-only items at 1 more place"),
+        "expected single-segment `Box<int>.make(7)` counted once (excluding `b.get()`):\n{}",
+        single_assoc_diags[0]
     );
 
     // Indirect via `server.ty` imported by `main.ty`.
@@ -1286,8 +1444,106 @@ fn verify_std_sources_invariants(std_sources: StdSources) -> Result<(), String> 
                 )
             })?;
         }
+        // When `entry.path` lives under a virtual `std.<m>` parent (e.g.
+        // `std.io.buf` under `std.io`), ensure importing the virtual parent
+        // still succeeds alongside `entry.path` (RFC-0012 §4.2 #2–#3).
+        let mut parent = entry.path;
+        while let Some((head, _)) = parent.rsplit_once('.') {
+            parent = head;
+            if parent.matches('.').count() == 1 && std_sources.find(parent).is_none() {
+                let probe = format!("import {parent}\n\nfn main() {{}}\n");
+                if compile_to_ir_with_std_sources("probe.ty", &probe, StdSources(&[])).is_ok() {
+                    let both =
+                        format!("import {parent}\nimport {}\n\nfn main() {{}}\n", entry.path);
+                    compile_to_ir_with_std_sources("check_parent.ty", &both, std_sources).map_err(
+                        |err| {
+                            format!(
+                                "virtual parent `{parent}` failed when `{}` is registered:\n{err}",
+                                entry.path,
+                            )
+                        },
+                    )?;
+                }
+            }
+        }
     }
     Ok(())
+}
+
+#[test]
+fn source_submodule_under_virtual_std_preserves_parent_import_and_suggestions() {
+    common::ensure_runtime_lib();
+    static VIRTUAL_SUB_STD: &[StdSourceModule] = &[StdSourceModule {
+        path: "std.io.buf",
+        display_name: "<std>/io/buf.ty",
+        source: "\
+import std.io
+
+pub fn format_line(s: str) -> str {
+    return f\"[buf:{s}]\"
+}
+
+pub fn write_buf(s: str) {
+    io.write(format_line(s))
+}
+",
+        targets: Targets::Both,
+    }];
+    let std_sources = StdSources(VIRTUAL_SUB_STD);
+
+    // 1. `import std.io` and `import std.io as x` still resolve to virtual `std.io`.
+    for src in [
+        "import std.io\n\nfn main() {\n    io.write(\"plain\\n\")\n}\n",
+        "import std.io as x\n\nfn main() {\n    x.write(\"alias\\n\")\n}\n",
+    ] {
+        let art =
+            compile_source_with_std_sources("main.ty", src, &BuildOptions::default(), std_sources)
+                .unwrap_or_else(|e| panic!("expected virtual std.io to compile:\n{e}"));
+        let out = run_binary(art.binary(), &[], b"", None).expect("run native");
+        assert_eq!(out.status, 0);
+        assert!(out.stdout == b"plain\n" || out.stdout == b"alias\n");
+    }
+
+    // 2. `import std.io` and `import std.io.buf` work together on native and wasm.
+    let combined = "\
+import std.io
+import std.io.buf
+
+fn main() {
+    io.write(\"a:\")
+    buf.write_buf(\"ok\")
+    print(\"\")
+}
+";
+    let dir = Scratch::new("virtual-sub-std");
+    let main_ty = write_file(&dir, "main.ty", combined);
+    let art = compile_path_with_std_sources(&main_ty, &BuildOptions::default(), std_sources)
+        .expect("combined native build");
+    let out = run_binary(art.binary(), &[], b"", None).expect("run combined");
+    assert_eq!(out.status, 0);
+    assert_eq!(out.stdout, b"a:[buf:ok]\n");
+
+    let wasm_bytes =
+        compile_path_to_wasm_with_std_sources(&main_ty, std_sources).expect("combined wasm build");
+    let wasm_out = run_wasm_with_io(&wasm_bytes, WasmInput::default()).expect("run combined wasm");
+    assert_eq!(wasm_out.stdout, out.stdout);
+
+    // 3. `io.buf` suggests importing the source submodule `std.io.buf` (RFC-0012 §4.5 #2).
+    let sug_diags = compile_errors(compile_to_ir_with_std_sources(
+        "main.ty",
+        "import std.io\n\nfn main() {\n    let _ = io.buf\n}\n",
+        std_sources,
+    ));
+    assert_eq!(sug_diags.len(), 1, "{}", sug_diags.join("\n"));
+    assert!(
+        sug_diags[0].contains("import it with `import std.io.buf`"),
+        "{}",
+        sug_diags[0]
+    );
+
+    // 4. Invariant harness verifies virtual-parent coexistence too.
+    verify_std_sources_invariants(std_sources)
+        .expect("synthetic virtual-parent source submodule table passes invariants");
 }
 
 #[test]
