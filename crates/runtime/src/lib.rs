@@ -157,6 +157,8 @@ pub extern "C" fn ty_rt_exit(code: i32) -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn ty_rt_exit(code: i32) -> ! {
     flush_out();
+    // SAFETY: the host supplies `env.host_exit` (the import block above), which takes one
+    // `i32` and no pointer into this module's memory.
     unsafe { host_exit(code) };
     core::arch::wasm32::unreachable()
 }
@@ -177,6 +179,8 @@ pub extern "C" fn ty_rt_exit(code: i32) -> ! {
 /// compiled programs.
 #[cfg(all(not(test), not(target_arch = "wasm32")))]
 fn raw_alloc(size: usize, atomic: bool) -> *mut u8 {
+    // SAFETY: `ty_rt_init` ran `GC_init` first (calling contract) on the program's only
+    // thread; both calls take any `size` and return null on failure, which the callers check.
     unsafe {
         if atomic {
             GC_malloc_atomic(size) as *mut u8
@@ -235,6 +239,7 @@ pub extern "C" fn ty_alloc_atomic(size: usize) -> *mut u8 {
 
 fn out_of_memory() -> ! {
     let msg = b"out of memory";
+    // SAFETY: `msg` is a static literal: `msg.len()` readable bytes at `msg.as_ptr()`.
     unsafe { ty_panic(msg.as_ptr(), msg.len()) }
 }
 
@@ -366,6 +371,8 @@ pub extern "C" fn ty_print_bool(value: u8) {
 /// `ptr` must point to `len` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_print_str(ptr: *const u8, len: usize) {
+    // SAFETY: `ptr` points to `len` readable bytes (caller); copying them into the stdout
+    // buffer allocates nothing from the collector, so no collection can run meanwhile.
     let s = unsafe { bytes(ptr, len) };
     let _ = write_str(&mut *out(), s);
 }
@@ -401,11 +408,15 @@ pub extern "C" fn ty_print_end() {
 /// # Safety
 ///
 /// `ptr` must point to `len` readable bytes (or `len` must be zero).
+/// The caller chooses `'a` and must keep the bytes valid and unmodified for all of it; a
+/// Typhoon string is immutable and never moved by the GC, so it only has to stay reachable.
 unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if len == 0 {
         return &[];
     }
     debug_assert!(!ptr.is_null());
+    // SAFETY: `len > 0`, so `ptr` is non-null and points to `len` initialised bytes of one
+    // object (caller), valid for `'a`; a `u8` slice needs no alignment.
     unsafe { std::slice::from_raw_parts(ptr, len) }
 }
 
@@ -655,7 +666,11 @@ fn ascii_str_new(bytes: &[u8]) -> *mut u8 {
 /// # Safety
 ///
 /// `s` must point at a well-formed string header.
+/// The payload must stay valid and unmodified for the caller-chosen `'a`: strings are
+/// immutable and never moved by the GC, so `s` must stay reachable (or static) that long.
 pub unsafe fn str_bytes<'a>(s: *const u8) -> &'a [u8] {
+    // SAFETY: `s` is a well-formed string header (caller): 16 readable bytes, read unaligned,
+    // followed by `byte_len` initialised payload bytes.
     unsafe {
         let len = std::ptr::read_unaligned(s as *const i64) as usize;
         bytes(s.add(STR_HEADER), len)
@@ -668,6 +683,7 @@ pub unsafe fn str_bytes<'a>(s: *const u8) -> &'a [u8] {
 ///
 /// `s` must point at a well-formed string header.
 pub unsafe fn str_char_len(s: *const u8) -> i64 {
+    // SAFETY: `s` is a well-formed string header (caller); its bytes 8..16 hold `char_len`.
     unsafe { std::ptr::read_unaligned(s.add(STR_CHAR_LEN_OFFSET) as *const i64) }
 }
 
@@ -739,6 +755,8 @@ pub unsafe extern "C" fn ty_str_concat(a: *const u8, b: *const u8) -> *mut u8 {
 /// Both arguments must point at well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_eq(a: *const u8, b: *const u8) -> u8 {
+    // SAFETY: `a` and `b` are well-formed string headers (caller), and comparing allocates
+    // nothing, so no collection can run while their payloads are borrowed.
     unsafe { u8::from(str_bytes(a) == str_bytes(b)) }
 }
 
@@ -844,6 +862,7 @@ pub fn str_strip(bytes: &[u8]) -> &[u8] {
 /// Both arguments must point at well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_cmp(a: *const u8, b: *const u8) -> i64 {
+    // SAFETY: as in `ty_str_eq`: well-formed strings (caller); `str_cmp` allocates nothing.
     unsafe { str_cmp(str_bytes(a), str_bytes(b)) }
 }
 
@@ -855,6 +874,7 @@ pub unsafe extern "C" fn ty_str_cmp(a: *const u8, b: *const u8) -> i64 {
 /// Both arguments must point at well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_contains(s: *const u8, needle: *const u8) -> u8 {
+    // SAFETY: as in `ty_str_eq`: well-formed strings (caller); the search allocates nothing.
     unsafe { u8::from(str_find_bytes(str_bytes(s), str_bytes(needle)).is_some()) }
 }
 
@@ -865,6 +885,7 @@ pub unsafe extern "C" fn ty_str_contains(s: *const u8, needle: *const u8) -> u8 
 /// Both arguments must point at well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_startswith(s: *const u8, prefix: *const u8) -> u8 {
+    // SAFETY: as in `ty_str_eq`: well-formed strings (caller); `starts_with` allocates nothing.
     unsafe { u8::from(str_bytes(s).starts_with(str_bytes(prefix))) }
 }
 
@@ -875,6 +896,7 @@ pub unsafe extern "C" fn ty_str_startswith(s: *const u8, prefix: *const u8) -> u
 /// Both arguments must point at well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_endswith(s: *const u8, suffix: *const u8) -> u8 {
+    // SAFETY: as in `ty_str_eq`: well-formed strings (caller); `ends_with` allocates nothing.
     unsafe { u8::from(str_bytes(s).ends_with(str_bytes(suffix))) }
 }
 
@@ -885,6 +907,7 @@ pub unsafe extern "C" fn ty_str_endswith(s: *const u8, suffix: *const u8) -> u8 
 /// Both arguments must point at well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_find(s: *const u8, needle: *const u8) -> i64 {
+    // SAFETY: as in `ty_str_eq`: well-formed strings (caller); `str_find_chars` allocates nothing.
     unsafe { str_find_chars(str_bytes(s), str_bytes(needle)) }
 }
 
@@ -913,6 +936,7 @@ unsafe fn str_map(s: *const u8, map: fn(&u8) -> u8) -> *mut u8 {
 /// `s` must point at a well-formed string header.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_upper(s: *const u8) -> *mut u8 {
+    // SAFETY: `s` is well-formed (caller); `to_ascii_uppercase` leaves bytes >= 0x80 alone.
     unsafe { str_map(s, u8::to_ascii_uppercase) }
 }
 
@@ -924,6 +948,7 @@ pub unsafe extern "C" fn ty_str_upper(s: *const u8) -> *mut u8 {
 /// `s` must point at a well-formed string header.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_lower(s: *const u8) -> *mut u8 {
+    // SAFETY: `s` is well-formed (caller); `to_ascii_lowercase` leaves bytes >= 0x80 alone.
     unsafe { str_map(s, u8::to_ascii_lowercase) }
 }
 
@@ -934,6 +959,8 @@ pub unsafe extern "C" fn ty_str_lower(s: *const u8) -> *mut u8 {
 /// `s` must point at a well-formed string header.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_strip(s: *const u8) -> *mut u8 {
+    // SAFETY: `s` is well-formed (caller); `kept`, its payload cut at ASCII bytes, is UTF-8 and
+    // stays live across the allocation, so the collector keeps `s`'s block (interior pointer).
     unsafe {
         let src = str_bytes(s);
         let kept = str_strip(src);
@@ -979,6 +1006,8 @@ pub fn str_replace(s: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
 /// All three arguments must point at well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_replace(s: *const u8, old: *const u8, new: *const u8) -> *mut u8 {
+    // SAFETY: all three are well-formed strings (caller), borrowed only until `str_replace`
+    // returns an owned copy, before `str_new` allocates.
     unsafe { str_new(&str_replace(str_bytes(s), str_bytes(old), str_bytes(new))) }
 }
 
@@ -1010,6 +1039,9 @@ pub fn str_split_checked<'a>(s: &'a [u8], sep: &[u8]) -> Option<Vec<&'a [u8]>> {
 /// Both arguments must point at well-formed string headers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_split(s: *const u8, sep: *const u8) -> *mut TyList {
+    // SAFETY: both are well-formed strings (caller). `parts` borrows `s`'s payload from Rust's
+    // unscanned heap, so `s` must stay reachable (caller) across `ty_list_new`; the new list has
+    // room for `parts.len()` pointers, each written once before `len` is set.
     unsafe {
         let Some(parts) = str_split_checked(str_bytes(s), str_bytes(sep)) else {
             let msg = b"empty separator";
@@ -1054,6 +1086,8 @@ pub unsafe extern "C" fn ty_str_join(sep: *const u8, parts: *const TyList) -> *m
 /// string rather than reading out of bounds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_char_at(s: *const u8, byte_off: i64) -> *const u8 {
+    // SAFETY: `s` is well-formed (caller) and `byte_off` a lead-byte offset, so the piece is one
+    // code point; it stays live across the allocation, so the collector keeps `s`'s block.
     unsafe {
         let src = str_bytes(s);
         let at = byte_off.max(0) as usize;
@@ -1158,6 +1192,7 @@ pub extern "C" fn ty_list_new(elem_size: i64, atomic: u8, cap: i64) -> *mut TyLi
         list_alloc_data(cap, elem_size, atomic)
     };
     let list = ty_alloc(size_of::<TyList>()) as *mut TyList;
+    // SAFETY: `ty_alloc` returned a non-null, 8-aligned block of `size_of::<TyList>()` bytes.
     unsafe { std::ptr::write(list, TyList { len: 0, cap, data }) };
     list
 }
@@ -1173,6 +1208,8 @@ pub extern "C" fn ty_list_new(elem_size: i64, atomic: u8, cap: i64) -> *mut TyLi
 /// `elem_size` bytes wide.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_list_grow(list: *mut TyList, elem_size: i64, atomic: u8, needed: i64) {
+    // SAFETY: `list` is well-formed (caller), so `old` holds `len <= cap` elements and stays
+    // reachable through `list`; the new `data` is another block with room for `new_cap > cap`.
     unsafe {
         let cap = (*list).cap;
         if cap >= needed {
@@ -1208,6 +1245,8 @@ pub unsafe extern "C" fn ty_list_insert_slot(
     elem_size: i64,
     atomic: u8,
 ) -> *mut u8 {
+    // SAFETY: `list` is well-formed (caller) and grown to `cap > len`; with `0 <= index <= len`
+    // the moved tail and the returned slot lie inside `data`.
     unsafe {
         let len = (*list).len.max(0);
         let mut index = index;
@@ -1243,6 +1282,8 @@ pub unsafe extern "C" fn ty_list_concat(
     elem_size: i64,
     atomic: u8,
 ) -> *mut TyList {
+    // SAFETY: `a` and `b` are well-formed (caller), holding `a_len` and `b_len` elements; the
+    // new list, a different block, has room for both back to back.
     unsafe {
         let (a_len, b_len) = ((*a).len.max(0), (*b).len.max(0));
         let list = ty_list_new(elem_size, atomic, a_len + b_len);
@@ -1336,6 +1377,7 @@ pub fn write_str_repr(w: &mut impl Write, bytes: &[u8]) -> stdio::Result<()> {
 /// `s` must point at a well-formed string header.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_hash(s: *const u8) -> i64 {
+    // SAFETY: `s` is well-formed (caller), and `hash_bytes` allocates nothing.
     dict::hash_bytes(unsafe { str_bytes(s) }) as i64
 }
 
@@ -1346,6 +1388,7 @@ pub unsafe extern "C" fn ty_str_hash(s: *const u8) -> i64 {
 /// `s` must point at a well-formed string header.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_print_str_repr(s: *const u8) {
+    // SAFETY: as in `ty_print_str`, for the payload of the well-formed string `s` (caller).
     let value = unsafe { str_bytes(s) };
     let _ = write_str_repr(&mut *out(), value);
 }
@@ -1382,6 +1425,7 @@ pub extern "C" fn ty_int_pow(base: i64, exp: i64) -> i64 {
         Some(value) => value,
         None => {
             let msg = b"negative exponent in integer power";
+            // SAFETY: `msg` is a static literal: `msg.len()` readable bytes at `msg.as_ptr()`.
             unsafe { ty_panic(msg.as_ptr(), msg.len()) }
         }
     }
