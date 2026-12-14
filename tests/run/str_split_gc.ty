@@ -1,0 +1,90 @@
+# `s.split(sep)` under collector pressure, on a string nothing but the call
+# holds: every `s` here is a temporary (a fresh `join`), so while the split
+# allocates its list and one string per part, only the split itself keeps `s`
+# alive (DESIGN 5.1). Every part has to come back byte for byte, for many
+# short parts, runs of empty parts, a few parts too long for the small-object
+# heap, and non-ASCII text. The other runtime functions that copy out of a
+# temporary's payload while they allocate (strip, slicing, replace, upper,
+# join, concatenation, sorted) run under the same pressure.
+# The 300 rounds allocate enough for hundreds of native collections (measured
+# with `GC_PRINT_STATS=1` on x86-64 Linux: 334) and grow wasm's linear memory,
+# which is never collected, to about 68 MiB, well inside its 4 GiB.
+# milestone: M4
+# expect: 0 0 300
+# expect: 0:7 599:7 600
+# expect: 401 end
+# expect: 3000 2900 3100
+# expect: ["台风", "αβγ", "🌀", ""]
+
+fn numbered(n: int, salt: int) -> list<str> {
+    let out: list<str> = []
+    for k in range(n) {
+        out.append(f"{k}:{salt}")
+    }
+    return out
+}
+
+fn repeated(n: int, c: str) -> str {
+    let mut w = ""
+    for k in range(n) {
+        w = w + c
+    }
+    return w
+}
+
+fn main() {
+    let short = numbered(600, 7)
+    let empties: list<str> = []
+    for k in range(400) {
+        empties.append("")
+    }
+    empties.append("end")
+    let longs: list<str> = [repeated(3000, "a"), repeated(2900, "b"), repeated(3100, "c")]
+    let wide: list<str> = ["台风", "αβγ", "🌀", ""]
+    let sorted_short = sorted(short)
+    let shouted = ",".join(short).upper()
+
+    let mut bad_split = 0
+    let mut bad_other = 0
+    let rounds = 300
+    for round in range(rounds) {
+        if ",".join(short).split(",") != short {
+            bad_split = bad_split + 1
+        }
+        if ",".join(empties).split(",") != empties {
+            bad_split = bad_split + 1
+        }
+        if "|".join(longs).split("|") != longs {
+            bad_split = bad_split + 1
+        }
+        if "::".join(wide).split("::") != wide {
+            bad_split = bad_split + 1
+        }
+
+        # The same pressure on the functions that take a payload apart.
+        if ("  " + ",".join(short) + "\n").strip().split(",") != short {
+            bad_other = bad_other + 1
+        }
+        if ("<" + ",".join(short) + ">")[1:-1].split(",") != short {
+            bad_other = bad_other + 1
+        }
+        if ",".join(short).replace(",", ";").split(";") != short {
+            bad_other = bad_other + 1
+        }
+        if sorted(",".join(short).split(",")) != sorted_short {
+            bad_other = bad_other + 1
+        }
+        if ",".join(short).upper() != shouted {
+            bad_other = bad_other + 1
+        }
+    }
+    print(bad_split, bad_other, rounds)
+
+    let parts = ",".join(short).split(",")
+    print(parts[0], parts[-1], len(parts))
+    let gaps = ",".join(empties).split(",")
+    print(len(gaps), gaps[-1])
+    let pieces = "|".join(longs).split("|")
+    print(len(pieces[0]), len(pieces[1]), len(pieces[2]))
+    print("::".join(wide).split("::"))
+}

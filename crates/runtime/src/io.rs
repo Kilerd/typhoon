@@ -800,8 +800,10 @@ pub unsafe extern "C" fn ty_fs_read_text(path: *const u8, out: *mut *mut u8) -> 
     // RFC-0010 §4.2 #8: flush pending stdout before every `std.fs` operation.
     ty_rt_flush_stdout();
     // SAFETY: by this function's contract `path` is a `str` value of the
-    // program, a well-formed header followed by its payload bytes, which the
-    // calling frame keeps alive for the whole call.
+    // program, a well-formed header followed by its payload bytes. The borrow
+    // never spans an allocation from the collector: reading the file allocates
+    // only from Rust's heap, `io_error_new` copies `path` before it allocates,
+    // and a successful read no longer needs it.
     let path = unsafe { str_bytes(path) };
     // An empty path or one with a NUL byte names no file; the host is not asked
     // (RFC-0006 §4.4 #1, RFC-0010 §4.8 #4).

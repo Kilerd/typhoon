@@ -64,6 +64,7 @@ pub use stdout::{
     ty_eprint_begin, ty_eprint_end, ty_io_write, ty_io_write_err, ty_repr_begin, ty_repr_end,
     ty_repr_resume, ty_repr_suspend, ty_rt_flush_stdout,
 };
+pub use str_split::ty_str_split;
 pub use time::{ty_time_ns, ty_time_secs};
 
 // Boehm-Demers-Weiser GC. Declared only: the archive does not link it, the
@@ -1011,56 +1012,6 @@ pub unsafe extern "C" fn ty_str_replace(s: *const u8, old: *const u8, new: *cons
     unsafe { str_new(&str_replace(str_bytes(s), str_bytes(old), str_bytes(new))) }
 }
 
-/// `s.split(sep)`, or `None` when `sep` is empty (which Python rejects).
-///
-/// The result always holds at least one part: `"".split(",") == [""]`, and
-/// every run between two separators becomes a part of its own, so
-/// `"a,,b".split(",") == ["a", "", "b"]`.
-pub fn str_split_checked<'a>(s: &'a [u8], sep: &[u8]) -> Option<Vec<&'a [u8]>> {
-    if sep.is_empty() {
-        return None;
-    }
-    let mut parts = Vec::new();
-    let mut rest = s;
-    while let Some(at) = str_find_bytes(rest, sep) {
-        parts.push(&rest[..at]);
-        rest = &rest[at + sep.len()..];
-    }
-    parts.push(rest);
-    Some(parts)
-}
-
-/// `s.split(sep)` as a `list<str>` (DESIGN §4.6).
-///
-/// Panics with `empty separator` when `sep` is empty.
-///
-/// # Safety
-///
-/// Both arguments must point at well-formed string headers.
-/// `s` must also stay reachable by the collector for the whole call: the split parts borrow
-/// its payload from Rust's heap, which the collector does not scan, across every allocation.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ty_str_split(s: *const u8, sep: *const u8) -> *mut TyList {
-    // SAFETY: both are well-formed strings, and `s` stays reachable for the whole call
-    // (caller, see `# Safety`), so the payload `parts` borrows outlives `ty_list_new` and every
-    // `str_new` below; `msg` is a static literal. The new list has room for `parts.len()`
-    // pointers, each written once before `len` is set.
-    unsafe {
-        let Some(parts) = str_split_checked(str_bytes(s), str_bytes(sep)) else {
-            let msg = b"empty separator";
-            ty_panic(msg.as_ptr(), msg.len())
-        };
-        // A `list<str>` stores pointers, so its buffer has to be scanned.
-        let list = ty_list_new(size_of::<*mut u8>() as i64, 0, parts.len() as i64);
-        let data = (*list).data as *mut *mut u8;
-        for (i, part) in parts.iter().enumerate() {
-            std::ptr::write(data.add(i), str_new(part));
-        }
-        (*list).len = parts.len() as i64;
-        list
-    }
-}
-
 /// `sep.join(parts)` where `parts` is a `list<str>` (DESIGN §4.6).
 ///
 /// # Safety
@@ -1308,7 +1259,7 @@ pub unsafe extern "C" fn ty_list_concat(
 }
 
 // ---------------------------------------------------------------------------
-// dict / set, sorted(), str slicing, `int.parse` and `main`'s `Err` exit
+// dict / set, sorted(), str slicing and splitting, `int.parse` and `main`'s `Err` exit
 // ---------------------------------------------------------------------------
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1330,6 +1281,7 @@ pub mod slice;
 pub mod sort;
 mod stdout;
 mod str_build;
+mod str_split;
 mod time;
 
 // ---------------------------------------------------------------------------
