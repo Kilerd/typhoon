@@ -472,10 +472,20 @@ fn run_typhoon_in_own_pgrp(main_path: &Path, block_sigint_in_runner: bool) -> st
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: `pre_exec` calls only async-signal-safe POSIX functions
-    // (`setpgid`, `sigemptyset`, `sigaddset`, `pthread_sigmask`).
+    // (`setpgid`, `sigemptyset`, `sigaction`, `sigaddset`, `pthread_sigmask`).
     unsafe {
         cmd.pre_exec(move || {
             if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Reset `SIGINT` to `SIG_DFL` so running tests in a background
+            // shell or under `nohup` (where `SIGINT` is inherited as `SIG_IGN`)
+            // does not cause `typhoon run` to leave `SIGINT` ignored.
+            let mut dfl: libc::sigaction = std::mem::zeroed();
+            dfl.sa_sigaction = libc::SIG_DFL;
+            libc::sigemptyset(&mut dfl.sa_mask);
+            dfl.sa_flags = 0;
+            if libc::sigaction(libc::SIGINT, &dfl, std::ptr::null_mut()) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             if block_sigint_in_runner {
@@ -595,6 +605,54 @@ fn run_sigint_to_process_group_exits_130() {
 #[cfg(unix)]
 #[test]
 fn run_sigint_with_blocked_runner_mask_still_exits_130() {
+    check_sigint_to_run_pgrp(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_sigint_resets_inherited_sig_ign_in_test_helper() {
+    use std::os::unix::process::CommandExt;
+
+    const GUARD: &str = "TYPHOON_TEST_CLI_SIGIGN_CHILD";
+    if std::env::var_os(GUARD).is_none() {
+        let exe = std::env::current_exe().expect("current cli test binary");
+        let mut cmd = Command::new(exe);
+        cmd.args([
+            "--exact",
+            "run_sigint_resets_inherited_sig_ign_in_test_helper",
+            "--test-threads=1",
+        ])
+        .env(GUARD, "1");
+        // SAFETY: `pre_exec` calls only async-signal-safe `sigemptyset` and `sigaction`.
+        unsafe {
+            cmd.pre_exec(|| {
+                let mut ign: libc::sigaction = std::mem::zeroed();
+                ign.sa_sigaction = libc::SIG_IGN;
+                libc::sigemptyset(&mut ign.sa_mask);
+                if libc::sigaction(libc::SIGINT, &ign, std::ptr::null_mut()) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().expect("spawn SIG_IGN child test");
+        let child_out = stdout(&out);
+        assert!(
+            out.status.success() && child_out.contains("1 passed"),
+            "child failed or did not run under inherited SIG_IGN:\nstdout={child_out}\nstderr={}",
+            stderr(&out)
+        );
+        return;
+    }
+
+    // Confirm this child genuinely inherited `SIGINT = SIG_IGN` across `exec`.
+    // SAFETY: `cur` is a stack-local `sigaction` struct queried for `SIGINT`.
+    unsafe {
+        let mut cur: libc::sigaction = std::mem::zeroed();
+        assert_eq!(libc::sigaction(libc::SIGINT, std::ptr::null(), &mut cur), 0);
+        assert_eq!(cur.sa_sigaction, libc::SIG_IGN);
+    }
+    check_sigint_to_run_pgrp(false);
     check_sigint_to_run_pgrp(true);
 }
 

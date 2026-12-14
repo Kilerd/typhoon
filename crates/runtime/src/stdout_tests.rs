@@ -71,23 +71,40 @@ fn run_flush_order_child(out_path: &std::ffi::OsStr) -> ! {
         ty_io_write_err(b"err1|".as_ptr(), 5);
         // Buffer on stdout, then call `ty_fs_read_text`: stdout must flush
         // before the fs operation even when the path does not exist.
-        ty_io_write(b"out2".as_ptr(), 4);
+        ty_io_write(b"out2|".as_ptr(), 5);
     }
     let missing = crate::str_new(b"/nonexistent_typhoon_test_path_xyz");
     let mut slot = std::ptr::null_mut();
     // SAFETY: `missing` is a valid `TyStr` allocated by `str_new` and `slot`
     // is a valid writable out-pointer.
     let _ = unsafe { crate::ty_fs_read_text(missing, &mut slot) };
+    assert!(!PENDING.load(Ordering::Relaxed));
 
-    // Exit immediately without `atexit` flush: if `ty_fs_read_text` did not
-    // flush `out2`, those bytes would remain buffered and be lost.
+    // Buffer on stdout, then call `ty_fs_list_dir`: stdout must flush first.
+    // SAFETY: byte literal has length 5.
+    unsafe { ty_io_write(b"list|".as_ptr(), 5) };
+    assert!(PENDING.load(Ordering::Relaxed));
+    // SAFETY: `missing` is a valid `TyStr` and `slot` is a writable pointer slot.
+    let _ = unsafe { crate::ty_fs_list_dir(missing, &mut slot) };
+    assert!(!PENDING.load(Ordering::Relaxed));
+
+    // Buffer on stdout, then call `ty_fs_kind`: stdout must flush first.
+    // SAFETY: byte literal has length 4.
+    unsafe { ty_io_write(b"kind".as_ptr(), 4) };
+    assert!(PENDING.load(Ordering::Relaxed));
+    // SAFETY: `missing` is a valid `TyStr`.
+    let _ = unsafe { crate::ty_fs_kind(missing) };
+    assert!(!PENDING.load(Ordering::Relaxed));
+
+    // Exit immediately without `atexit` flush: if any of the `ty_fs_*` calls
+    // did not flush pending stdout, those bytes would remain buffered and be lost.
     // SAFETY: `libc::_exit` has no preconditions and terminates immediately.
     unsafe { libc::_exit(0) }
 }
 
 #[cfg(unix)]
 #[test]
-fn stderr_write_and_fs_read_flush_pending_stdout_in_order() {
+fn stderr_write_and_fs_ops_flush_pending_stdout_in_order() {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -105,7 +122,7 @@ fn stderr_write_and_fs_read_flush_pending_stdout_in_order() {
     let mut child = Command::new(exe)
         .args([
             "--exact",
-            "stdout::tests::stderr_write_and_fs_read_flush_pending_stdout_in_order",
+            "stdout::tests::stderr_write_and_fs_ops_flush_pending_stdout_in_order",
             "--test-threads=1",
         ])
         .env(FLUSH_CHILD_ENV, &out_path)
@@ -132,5 +149,5 @@ fn stderr_write_and_fs_read_flush_pending_stdout_in_order() {
     let merged = std::fs::read(&out_path).expect("read child capture file");
     let _ = std::fs::remove_file(&out_path);
     assert!(status.success(), "child exited with {status:?}");
-    assert_eq!(merged, b"out1|err1|out2");
+    assert_eq!(merged, b"out1|err1|out2|list|kind");
 }

@@ -74,6 +74,26 @@ impl Write for HostOut {
     }
 }
 
+/// Zero-allocation writer directly to wasm `host_write` (used on panic and
+/// `main` error paths so an out-of-memory panic still writes its message).
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct DirectHostWriter(pub(crate) i32);
+
+#[cfg(target_arch = "wasm32")]
+impl Write for DirectHostWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if !data.is_empty() {
+            // SAFETY: `data` points to `data.len()` readable bytes in wasm memory.
+            unsafe { crate::host_write(self.0, data.as_ptr(), data.len()) };
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Where `print` writes: the buffered stdout, or — between [`ty_repr_begin`]
 /// and [`ty_repr_end`] — the innermost capture buffer, which is how `repr(x)`
 /// reuses the printer to render any value into a `str` (DESIGN §3.11).
@@ -217,10 +237,7 @@ pub(crate) fn write_stderr_raw(data: &[u8]) {
     #[cfg(not(target_arch = "wasm32"))]
     write_standard_fd(2, data);
     #[cfg(target_arch = "wasm32")]
-    // SAFETY: `data` points to `data.len()` readable bytes in wasm memory.
-    unsafe {
-        crate::host_write(2, data.as_ptr(), data.len());
-    }
+    let _ = DirectHostWriter(2).write(data);
 }
 
 /// Starts assembling an `eprint` line (RFC-0010 §4.2 #2, §4.12 #3–#4).

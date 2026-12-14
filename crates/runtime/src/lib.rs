@@ -23,10 +23,13 @@
 //!   [`ty_panic`] and by an `atexit` hook installed by [`ty_rt_init`], so a
 //!   plain `return 0` from `main` still produces complete output.
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "linux", target_os = "macos")))]
+compile_error!("typhoon-runtime only supports Linux, macOS, and wasm32 targets");
+
 use std::io::{self as stdio, Write};
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Once;
 
@@ -67,18 +70,8 @@ pub use stdout::{
 pub use str_split::ty_str_split;
 pub use time::{ty_time_ns, ty_time_secs};
 
-// Boehm-Demers-Weiser GC. Declared only: the archive does not link it, the
-// final `clang` invocation does (`-lgc`). The wasm build has no GC at all
-// (DESIGN §6.2.1), so it does not declare these symbols either.
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
-    fn GC_init();
-    // Unused in `cfg(test)`, where allocation goes through Rust's allocator;
-    // see `raw_alloc`.
-    #[cfg_attr(test, allow(dead_code))]
-    fn GC_malloc(n: usize) -> *mut c_void;
-    #[cfg_attr(test, allow(dead_code))]
-    fn GC_malloc_atomic(n: usize) -> *mut c_void;
     fn atexit(cb: extern "C" fn()) -> c_int;
 }
 
@@ -111,23 +104,23 @@ pub const PANIC_EXIT_CODE: i32 = 101;
 // Lifecycle
 // ---------------------------------------------------------------------------
 
-/// Initialises the runtime: starts Boehm GC and installs the stdout flush hook.
-///
-/// Must be the first runtime call made by a Typhoon program. Calling it more
-/// than once, or from several threads at once, is harmless: the work happens
-/// exactly once (Boehm's `GC_init` is not itself reentrant).
+/// Initialises the runtime once: sets up process fds/signals, enables Boehm
+/// interior pointers before `GC_init` (and verifies they stayed enabled), and
+/// registers the stdout flush hook.
 #[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn ty_rt_init() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         process::init_process();
-        // SAFETY: `GC_init` runs once via `Once` before any allocation, and
-        // `flush_at_exit` is a valid `extern "C"` callback for `atexit`.
-        unsafe {
-            GC_init();
-            atexit(flush_at_exit);
+        // SAFETY: Runs once via `Once` before any GC allocation.
+        if !unsafe { gc::init() } {
+            let msg = b"Boehm GC interior pointers must be enabled";
+            // SAFETY: `msg` is a static literal of `msg.len()` readable bytes.
+            unsafe { ty_panic(msg.as_ptr(), msg.len()) }
         }
+        // SAFETY: `flush_at_exit` is a valid `extern "C"` callback for `atexit`.
+        unsafe { atexit(flush_at_exit) };
     });
 }
 
@@ -180,15 +173,9 @@ pub extern "C" fn ty_rt_exit(code: i32) -> ! {
 /// compiled programs.
 #[cfg(all(not(test), not(target_arch = "wasm32")))]
 fn raw_alloc(size: usize, atomic: bool) -> *mut u8 {
-    // SAFETY: `ty_rt_init` ran `GC_init` first (calling contract) on the program's only
-    // thread; both calls take any `size` and return null on failure, which the callers check.
-    unsafe {
-        if atomic {
-            GC_malloc_atomic(size) as *mut u8
-        } else {
-            GC_malloc(size) as *mut u8
-        }
-    }
+    // SAFETY: `ty_rt_init` ran `gc::init` first (calling contract) on the program's only
+    // thread; `gc::malloc` returns null on failure, which the callers check.
+    unsafe { gc::malloc(size, atomic) }
 }
 
 /// The allocator used by `cargo test` and by the wasm build.
@@ -260,9 +247,7 @@ pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
     flush_out();
     // SAFETY: Caller guarantees `msg_ptr` points to `msg_len` readable bytes.
     let msg = unsafe { bytes(msg_ptr, msg_len) };
-    stdout::write_stderr_raw(b"panic: ");
-    stdout::write_stderr_raw(msg);
-    stdout::write_stderr_raw(b"\n");
+    let _ = write_panic(&mut blocking::StandardFdWriter::new(2), msg);
     std::process::exit(PANIC_EXIT_CODE)
 }
 
@@ -277,22 +262,13 @@ pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
 pub unsafe extern "C" fn ty_panic(msg_ptr: *const u8, msg_len: usize) -> ! {
     flush_out();
     process::set_exit_reason(process::EXIT_REASON_PANIC);
-    // Deliberately *not* [`write_panic`]: the most likely reason a wasm program
-    // panics is that it ran out of memory (v1 has no collector), and at that
-    // point even the seven bytes of `panic: ` cannot be buffered — the
-    // allocation would fail, Rust would call the allocation error handler, and
-    // the program would abort with an opaque `unreachable` trap instead of
-    // reporting the panic. Three writes straight to the host allocate nothing.
-    // SAFETY: `host_write` only reads the given bytes in wasm memory, and
-    // `host_exit` reports the panic status before trapping.
-    unsafe {
-        host_write(2, b"panic: ".as_ptr(), 7);
-        if msg_len > 0 {
-            host_write(2, msg_ptr, msg_len);
-        }
-        host_write(2, b"\n".as_ptr(), 1);
-        host_exit(PANIC_EXIT_CODE);
-    }
+    // SAFETY: Caller guarantees `msg_ptr` points to `msg_len` readable bytes.
+    let msg = unsafe { bytes(msg_ptr, msg_len) };
+    // `DirectHostWriter` writes straight to `host_write` without allocating,
+    // so an out-of-memory panic still reports its message.
+    let _ = write_panic(&mut stdout::DirectHostWriter(2), msg);
+    // SAFETY: the host supplies `env.host_exit`, which takes one `i32`.
+    unsafe { host_exit(PANIC_EXIT_CODE) };
     core::arch::wasm32::unreachable()
 }
 
@@ -1037,16 +1013,18 @@ pub unsafe extern "C" fn ty_str_join(sep: *const u8, parts: *const TyList) -> *m
 ///
 /// `s` must point at a well-formed string header. `byte_off` should be the
 /// offset of a lead byte within it; an offset past the end yields an empty
-/// string rather than reading out of bounds.
+/// string rather than reading out of bounds (including offsets `>= 2^32` on
+/// `wasm32`, which do not truncate).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_char_at(s: *const u8, byte_off: i64) -> *const u8 {
     // SAFETY: `s` is well-formed (caller) and `byte_off` a lead-byte offset, so the piece is one
     // code point; it stays live across the allocation, so the collector keeps `s`'s block.
     unsafe {
         let src = str_bytes(s);
-        let at = byte_off.max(0) as usize;
+        let Ok(at) = usize::try_from(byte_off.max(0)) else {
+            return str_new_with_char_len(b"", 0);
+        };
         if at >= src.len() {
-            debug_assert!(false, "ty_str_char_at past the end of the string");
             return str_new_with_char_len(b"", 0);
         }
         let lead = src[at];
@@ -1272,6 +1250,8 @@ mod errno;
 #[cfg(not(target_arch = "wasm32"))]
 mod ffi;
 mod fs;
+#[cfg(not(target_arch = "wasm32"))]
+mod gc;
 mod io;
 mod process;
 pub mod result;

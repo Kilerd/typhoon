@@ -44,23 +44,6 @@ fn read_clock_ns(clock: i32) -> i64 {
     sec.wrapping_mul(1_000_000_000).wrapping_add(nsec)
 }
 
-/// Non-Unix native fallback using Rust's `SystemTime` and `Instant`.
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-fn read_clock_ns(clock: i32) -> i64 {
-    use std::sync::OnceLock;
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-    if clock == 0 {
-        match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(d) => d.as_nanos() as i64,
-            Err(e) => -(e.duration().as_nanos() as i64),
-        }
-    } else {
-        static START: OnceLock<Instant> = OnceLock::new();
-        START.get_or_init(Instant::now).elapsed().as_nanos() as i64
-    }
-}
-
 /// Reads clock `0` or `1` from the wasm host (RFC-0010 §4.13 #1).
 #[cfg(target_arch = "wasm32")]
 fn read_clock_ns(clock: i32) -> i64 {

@@ -3,7 +3,10 @@
 
 use std::cell::Cell;
 
-use super::{HOST_ERR_TOO_LONG, is_valid_env_name, take_pending_with};
+use super::{is_valid_env_name, take_pending_with};
+use crate::io::{
+    HOST_ERR_NOT_FOUND, HOST_ERR_OTHER, HOST_ERR_PERMISSION_DENIED, HOST_ERR_TOO_LONG, IoErrKind,
+};
 
 #[test]
 fn env_name_validation_rejects_empty_equals_and_nul() {
@@ -19,8 +22,14 @@ fn env_name_validation_rejects_empty_equals_and_nul() {
 
 #[test]
 fn pending_result_protocol_handles_zero_positive_missing_and_too_long() {
+    assert_eq!(IoErrKind::from_host_code(HOST_ERR_OTHER), IoErrKind::Other);
     // Missing (-1) and other negative codes return `Err(code)` without calling `take` or `on_oom`.
-    for code in [-1, -2, -5, -99] {
+    for code in [
+        HOST_ERR_NOT_FOUND,
+        HOST_ERR_PERMISSION_DENIED,
+        HOST_ERR_OTHER,
+        -99,
+    ] {
         let taken = Cell::new(false);
         let oom = Cell::new(false);
         let res = take_pending_with(|| code, |_| taken.set(true), || oom.set(true));

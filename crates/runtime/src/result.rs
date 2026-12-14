@@ -228,16 +228,14 @@ pub unsafe extern "C" fn ty_main_error(msg_ptr: *const u8, msg_len: usize) -> ! 
     // allocates from the collector, so no collection can run while `msg`
     // borrows those bytes.
     let msg = unsafe { crate::bytes(msg_ptr, msg_len) };
-    crate::stdout::write_stderr_raw(b"error: ");
-    crate::stdout::write_stderr_raw(msg);
-    crate::stdout::write_stderr_raw(b"\n");
+    let _ = write_main_error(&mut crate::blocking::StandardFdWriter::new(2), msg);
     crate::ty_rt_exit(MAIN_ERROR_EXIT_CODE)
 }
 
 /// Flushes stdout, writes `error: <msg>` to the host's stderr and reports
 /// exit code 1 through `host_exit`, then traps.
 ///
-/// Like `ty_panic`, the message goes straight to the host in three writes,
+/// Like `ty_panic`, the message goes straight to the host without buffering,
 /// so the report allocates nothing.
 ///
 /// # Safety
@@ -247,17 +245,10 @@ pub unsafe extern "C" fn ty_main_error(msg_ptr: *const u8, msg_len: usize) -> ! 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_main_error(msg_ptr: *const u8, msg_len: usize) -> ! {
     crate::flush_out();
-    // SAFETY: `host_write` only reads the `len` bytes of this module's memory
-    // it is given, copying them before it returns: the 7 bytes of `b"error: "`,
-    // the `msg_len` readable bytes at `msg_ptr` (caller; skipped when empty, as
-    // in `ty_panic`), and the 1 byte of `b"\n"`.
-    unsafe {
-        crate::host_write(2, b"error: ".as_ptr(), 7);
-        if msg_len > 0 {
-            crate::host_write(2, msg_ptr, msg_len);
-        }
-        crate::host_write(2, b"\n".as_ptr(), 1);
-    }
+    // SAFETY: `msg_ptr` points to `msg_len` readable bytes (caller): the
+    // payload of the `repr(e)` string the entry point just built.
+    let msg = unsafe { crate::bytes(msg_ptr, msg_len) };
+    let _ = write_main_error(&mut crate::stdout::DirectHostWriter(2), msg);
     crate::process::set_exit_reason(crate::process::EXIT_REASON_MAIN_ERROR);
     crate::ty_rt_exit(MAIN_ERROR_EXIT_CODE)
 }
