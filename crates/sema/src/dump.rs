@@ -118,15 +118,7 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             dict: target,
             key,
             value,
-        } => {
-            dump_indexed_assign(
-                out,
-                program,
-                func,
-                &pad,
-                IndexedAssign { target, key, value },
-            );
-        }
+        } => IndexedAssign { target, key, value }.dump(out, program, func, &pad),
         Stmt::SetField {
             obj,
             class,
@@ -204,21 +196,17 @@ struct IndexedAssign<'a> {
     value: &'a Expr,
 }
 
-/// Renders an indexed assignment statement.
-fn dump_indexed_assign(
-    out: &mut String,
-    program: &Program,
-    func: &Function,
-    pad: &str,
-    assign: IndexedAssign<'_>,
-) {
-    let _ = writeln!(
-        out,
-        "{pad}{}[{}] = {}",
-        dump_expr(program, func, assign.target),
-        dump_expr(program, func, assign.key),
-        dump_expr(program, func, assign.value)
-    );
+impl IndexedAssign<'_> {
+    /// Renders this indexed assignment statement.
+    fn dump(self, out: &mut String, program: &Program, func: &Function, pad: &str) {
+        let _ = writeln!(
+            out,
+            "{pad}{}[{}] = {}",
+            dump_expr(program, func, self.target),
+            dump_expr(program, func, self.key),
+            dump_expr(program, func, self.value)
+        );
+    }
 }
 
 /// Renders one expression, annotated with its type.

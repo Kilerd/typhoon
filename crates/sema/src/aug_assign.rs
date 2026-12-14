@@ -215,15 +215,7 @@ impl Checker<'_> {
             return None;
         }
         if !self.fn_state.assigned.is_definite(id) {
-            let _ = self.check_name(name);
-            self.check_expr(aug.value);
-            // Suppress cascading uninitialized-use diagnostics on later reads
-            // of a mutable local, matching `u = u + 1; print(u)`. For an
-            // immutable `let`, RFC-0011 §4.2 #2 says compound assignment never
-            // acts as an initializing write, so leave it unassigned.
-            if self.fn_state.bindings[id.index()].mutable {
-                self.mark_assigned_ty(id, declared);
-            }
+            self.reject_uninit_aug_target(id, name, declared, aug.value);
             return None;
         }
         let read = hir::Expr {
@@ -278,6 +270,24 @@ impl Checker<'_> {
             local: id,
             value: new_val,
         })
+    }
+
+    /// Reports a compound assignment on an uninitialized local and suppresses
+    /// cascading reads on mutable locals (RFC-0011 §4.2 #2).
+    fn reject_uninit_aug_target(
+        &mut self,
+        id: hir::LocalId,
+        name: &ast::Ident,
+        declared: TypeId,
+        value: &ast::Expr,
+    ) {
+        let _ = self.check_name(name);
+        self.check_expr(value);
+        // For an immutable `let`, compound assignment never acts as an
+        // initializing write, so leave it unassigned.
+        if self.fn_state.bindings[id.index()].mutable {
+            self.mark_assigned_ty(id, declared);
+        }
     }
 
     /// `obj.field op= value` (RFC-0011 §4.3 #2, §4.6 #1).
