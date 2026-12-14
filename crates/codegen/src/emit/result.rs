@@ -396,16 +396,7 @@ impl<'p> Emitter<'p> {
             StdCallPlan::FsKind(cmp) => self.std_fs_kind(func, &args[0], cmp),
             StdCallPlan::TimeSecs(clock) => self.std_time_secs(clock),
             StdCallPlan::TimeNs(clock) => self.std_time_ns(clock),
-            StdCallPlan::FallibleUnit { decl, symbol } => {
-                self.std_fallible_unit_call(func, args, ty, decl, symbol)
-            }
-            StdCallPlan::NetConnect => self.std_net_connect(func, &args[0], &args[1], ty),
-            StdCallPlan::NetReadInto => {
-                self.std_net_read_into(func, &args[0], &args[1], &args[2], ty)
-            }
-            StdCallPlan::NetWrite { has_start } => {
-                self.std_net_write_from(func, args, ty, has_start)
-            }
+            StdCallPlan::Net(net_fn) => self.emit_net_call(func, net_fn, args, ty),
             StdCallPlan::NoValue => String::new(),
             StdCallPlan::Ptr {
                 decl,
@@ -443,7 +434,7 @@ impl<'p> Emitter<'p> {
     /// Packs a `Result<None, IoError>` returned directly as null (`Ok`) or an
     /// error pointer (`Err`) without an `out` slot (RFC-0010 §4.12 #3,
     /// RFC-0013 §4.9 #2).
-    fn fallible_unit_result(&mut self, ty: TypeId, error: String) -> String {
+    pub(super) fn fallible_unit_result(&mut self, ty: TypeId, error: String) -> String {
         let failed = self.binop("icmp ne", "ptr", &error, "null");
         let tag = self.fresh();
         self.emit(&format!("{tag} = zext i1 {failed} to i8"));
@@ -464,7 +455,7 @@ impl<'p> Emitter<'p> {
         self.binop("icmp eq", "i64", &kind, "7")
     }
 
-    fn std_void_call(
+    pub(super) fn std_void_call(
         &mut self,
         func: &'p hir::Function,
         args: &[hir::Expr],
@@ -480,7 +471,7 @@ impl<'p> Emitter<'p> {
         String::new()
     }
 
-    fn std_fallible_unit_call(
+    pub(super) fn std_fallible_unit_call(
         &mut self,
         func: &'p hir::Function,
         args: &[hir::Expr],
@@ -499,75 +490,6 @@ impl<'p> Emitter<'p> {
             operands.join(", ")
         ));
         self.fallible_unit_result(ty, error)
-    }
-
-    fn std_net_connect(
-        &mut self,
-        func: &'p hir::Function,
-        addr_arg: &hir::Expr,
-        timeout_arg: &hir::Expr,
-        ty: TypeId,
-    ) -> String {
-        let addr = self.expr(func, addr_arg);
-        let timeout_ms = self.expr(func, timeout_arg);
-        self.decls
-            .insert("declare ptr @ty_net_connect(ptr nocapture readonly, i64, ptr) nounwind");
-        let slot = self.scratch("ptr", 8);
-        self.emit(&format!("store ptr null, ptr {slot}, align 8"));
-        let error = self.fresh();
-        self.emit(&format!(
-            "{error} = call ptr @ty_net_connect(ptr {addr}, i64 {timeout_ms}, ptr {slot})"
-        ));
-        self.fallible_result(ty, "ptr", &slot, error)
-    }
-
-    fn std_net_read_into(
-        &mut self,
-        func: &'p hir::Function,
-        stream_arg: &hir::Expr,
-        buf_arg: &hir::Expr,
-        max_arg: &hir::Expr,
-        ty: TypeId,
-    ) -> String {
-        let stream = self.expr(func, stream_arg);
-        let buf = self.expr(func, buf_arg);
-        let max = self.expr(func, max_arg);
-        self.decls
-            .insert("declare ptr @ty_net_stream_read_into(ptr, ptr, i64, ptr) nounwind");
-        let slot = self.scratch("i64", 8);
-        self.emit(&format!("store i64 0, ptr {slot}, align 8"));
-        let error = self.fresh();
-        self.emit(&format!(
-            "{error} = call ptr @ty_net_stream_read_into(ptr {stream}, ptr {buf}, i64 {max}, ptr {slot})"
-        ));
-        self.fallible_result(ty, "i64", &slot, error)
-    }
-
-    fn std_net_write_from(
-        &mut self,
-        func: &'p hir::Function,
-        args: &[hir::Expr],
-        ty: TypeId,
-        has_start: bool,
-    ) -> String {
-        let stream = self.expr(func, &args[0]);
-        let data = self.expr(func, &args[1]);
-        let (ptr, len) = self.bytes_arg_parts(args[1].ty, &data);
-        let start = if has_start {
-            self.expr(func, &args[2])
-        } else {
-            "0".to_string()
-        };
-        self.decls.insert(
-            "declare ptr @ty_net_stream_write_from(ptr, ptr nocapture readonly, i64, i64, ptr) nounwind",
-        );
-        let slot = self.scratch("i64", 8);
-        self.emit(&format!("store i64 0, ptr {slot}, align 8"));
-        let error = self.fresh();
-        self.emit(&format!(
-            "{error} = call ptr @ty_net_stream_write_from(ptr {stream}, ptr {ptr}, i64 {len}, i64 {start}, ptr {slot})"
-        ));
-        self.fallible_result(ty, "i64", &slot, error)
     }
 
     fn std_fs_kind(
@@ -621,7 +543,7 @@ impl<'p> Emitter<'p> {
         out
     }
 
-    fn std_ptr_call(
+    pub(super) fn std_ptr_call(
         &mut self,
         func: &'p hir::Function,
         args: &[hir::Expr],
@@ -760,15 +682,7 @@ enum StdCallPlan {
     FsKind(FsKindCmp),
     TimeSecs(i32),
     TimeNs(i32),
-    FallibleUnit {
-        decl: &'static str,
-        symbol: &'static str,
-    },
-    NetConnect,
-    NetReadInto,
-    NetWrite {
-        has_start: bool,
-    },
+    Net(hir::NetFn),
     NoValue,
     Ptr {
         decl: &'static str,
@@ -790,13 +704,6 @@ const DECL_IO_ERROR_MESSAGE: &str = "declare ptr @ty_io_error_message(ptr) nounw
 const DECL_FLUSH_STDOUT: &str = "declare void @ty_rt_flush_stdout() nounwind";
 const DECL_SIGNAL_CATCH: &str = "declare void @ty_signal_catch_shutdown() nounwind";
 const DECL_SIGNAL_REQUESTED: &str = "declare i8 @ty_signal_shutdown_requested() nounwind";
-const DECL_NET_LISTEN: &str = "declare ptr @ty_net_listen(ptr nocapture readonly, ptr) nounwind";
-const DECL_NET_ACCEPT: &str = "declare ptr @ty_net_listener_accept(ptr, ptr) nounwind";
-const DECL_NET_LOCAL_ADDR: &str = "declare ptr @ty_net_listener_local_addr(ptr, ptr) nounwind";
-const DECL_NET_LISTENER_CLOSE: &str = "declare void @ty_net_listener_close(ptr) nounwind";
-const DECL_NET_SHUTDOWN_WRITE: &str = "declare ptr @ty_net_stream_shutdown_write(ptr) nounwind";
-const DECL_NET_PEER_ADDR: &str = "declare ptr @ty_net_stream_peer_addr(ptr, ptr) nounwind";
-const DECL_NET_STREAM_CLOSE: &str = "declare void @ty_net_stream_close(ptr) nounwind";
 
 /// Maps every [`hir::StdFn`] variant exhaustively to its LLVM lowering plan.
 fn plan_std_call(std_fn: hir::StdFn) -> StdCallPlan {
@@ -842,22 +749,7 @@ fn plan_std_call(std_fn: hir::StdFn) -> StdCallPlan {
         hir::StdFn::FsListDir => ptr(DECL_FS_LIST_DIR, "ty_fs_list_dir", true),
         hir::StdFn::IoErrorMessage => ptr(DECL_IO_ERROR_MESSAGE, "ty_io_error_message", false),
         hir::StdFn::IoErrorWouldBlock => StdCallPlan::IoErrorWouldBlock,
-        hir::StdFn::NetListen => ptr(DECL_NET_LISTEN, "ty_net_listen", true),
-        hir::StdFn::NetConnect => StdCallPlan::NetConnect,
-        hir::StdFn::NetListenerAccept => ptr(DECL_NET_ACCEPT, "ty_net_listener_accept", true),
-        hir::StdFn::NetListenerLocalAddr => {
-            ptr(DECL_NET_LOCAL_ADDR, "ty_net_listener_local_addr", true)
-        }
-        hir::StdFn::NetListenerClose => void(DECL_NET_LISTENER_CLOSE, "ty_net_listener_close"),
-        hir::StdFn::NetStreamReadInto => StdCallPlan::NetReadInto,
-        hir::StdFn::NetStreamWrite => StdCallPlan::NetWrite { has_start: false },
-        hir::StdFn::NetStreamWriteFrom => StdCallPlan::NetWrite { has_start: true },
-        hir::StdFn::NetStreamShutdownWrite => StdCallPlan::FallibleUnit {
-            decl: DECL_NET_SHUTDOWN_WRITE,
-            symbol: "ty_net_stream_shutdown_write",
-        },
-        hir::StdFn::NetStreamPeerAddr => ptr(DECL_NET_PEER_ADDR, "ty_net_stream_peer_addr", true),
-        hir::StdFn::NetStreamClose => void(DECL_NET_STREAM_CLOSE, "ty_net_stream_close"),
+        hir::StdFn::Net(net_fn) => StdCallPlan::Net(net_fn),
     }
 }
 

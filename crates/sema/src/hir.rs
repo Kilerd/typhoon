@@ -25,7 +25,7 @@ pub use crate::ffi::{
     ExternAbi, ExternCall, ExternRet, ExternType, LinkInput, LinkKind, NativeOnlyForm,
     NativeOnlyKind, NativeOnlyUse,
 };
-pub use crate::stdlib::StdFn;
+pub use crate::stdlib::{NetFn, StdFn};
 pub use typhoon_ast::Variant;
 
 /// Index of a function in [`Program::functions`].

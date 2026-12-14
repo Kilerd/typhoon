@@ -30,6 +30,8 @@ pub(super) const LISTEN_BACKLOG: c_int = 128;
 #[repr(i64)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NetErrKind {
+    /// `1`: unregistered or closed token in `Poller.modify`.
+    NotFound = 1,
     /// `2`: `EACCES`, `EPERM`.
     PermissionDenied = 2,
     /// `6`: other OS error, closed handle, `EMFILE`/`ENFILE`/`ENOBUFS`/`ENOMEM`.
@@ -54,6 +56,7 @@ impl NetErrKind {
     /// Fixed English `<reason>` text from RFC-0013 §4.5 #2.
     pub(crate) fn reason(self) -> &'static str {
         match self {
+            NetErrKind::NotFound => "not found",
             NetErrKind::PermissionDenied => "permission denied",
             NetErrKind::Other => "other error",
             NetErrKind::WouldBlock => "would block",

@@ -1,0 +1,78 @@
+# Poller error paths: missing token (not found), listener modify (other error),
+# duplicate token/fd, auto-detach on close(), closed poller errors, and
+# poller.close() leaving sockets open (RFC-0013 4.2 #3, 4.6 #2, 4.11 #1).
+# milestone: M4
+# expect: dup token err: True
+# expect: dup fd err: True
+# expect: mod missing: poll poller: not found
+# expect: mod listener: poll poller: other error
+# expect: mod after close: poll poller: not found
+# expect: closed wait err: True
+# expect: socket still open: True
+# wasm: error only available on the native target
+
+import std.io
+import std.net
+import std.time
+
+const TIMEOUT_NS: int = 5_000_000_000
+
+fn accept_spin(ln: net.TcpListener) -> Result<net.TcpStream, io.IoError> {
+    let deadline = time.monotonic_ns() + TIMEOUT_NS
+    while time.monotonic_ns() < deadline {
+        let s = ln.accept()
+        if s is Ok {
+            return Ok(s)
+        }
+        if not s.would_block() {
+            return Err(s)
+        }
+    }
+    panic("timeout accepting")
+}
+
+fn main() -> Result<None, io.IoError> {
+    let ln = net.listen("127.0.0.1:0")?
+    let addr = ln.local_addr()?
+    let client = net.connect(addr, 5000)?
+    let server = accept_spin(ln)?
+    let p = net.poller()?
+
+    p.register_listener(ln, 1)?
+    p.register(client, 2, True, False)?
+
+    let dup_tok = p.register(server, 2, True, False)
+    print("dup token err:", dup_tok is Err)
+
+    let dup_fd = p.register(client, 9, True, False)
+    print("dup fd err:", dup_fd is Err)
+
+    let missing = p.modify(999, True, True)
+    if missing is Err {
+        print("mod missing:", missing.message())
+    }
+
+    let mod_ln = p.modify(1, True, True)
+    if mod_ln is Err {
+        print("mod listener:", mod_ln.message())
+    }
+
+    client.close()
+    let after_close = p.modify(2, True, False)
+    if after_close is Err {
+        print("mod after close:", after_close.message())
+    }
+
+    p.register(server, 2, True, False)?
+    p.close()
+
+    let closed_wait = p.wait(0)
+    print("closed wait err:", closed_wait is Err)
+    p.unregister(2)
+
+    let peer = server.peer_addr()
+    print("socket still open:", peer is Ok)
+    server.close()
+    ln.close()
+    return Ok(None)
+}

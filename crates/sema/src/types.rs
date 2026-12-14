@@ -20,6 +20,10 @@ pub enum OpaqueKind {
     TcpListener,
     /// `std.net.TcpStream`: a non-blocking connected TCP stream.
     TcpStream,
+    /// `std.net.Poller`: a `poll(2)` readiness poller over TCP handles.
+    Poller,
+    /// `std.net.PollEvent`: one readiness event returned by `Poller.wait`.
+    PollEvent,
 }
 
 impl OpaqueKind {
@@ -29,6 +33,8 @@ impl OpaqueKind {
             OpaqueKind::IoError => "IoError",
             OpaqueKind::TcpListener => "TcpListener",
             OpaqueKind::TcpStream => "TcpStream",
+            OpaqueKind::Poller => "Poller",
+            OpaqueKind::PollEvent => "PollEvent",
         }
     }
 
@@ -38,6 +44,8 @@ impl OpaqueKind {
             OpaqueKind::IoError => "std.io.IoError",
             OpaqueKind::TcpListener => "std.net.TcpListener",
             OpaqueKind::TcpStream => "std.net.TcpStream",
+            OpaqueKind::Poller => "std.net.Poller",
+            OpaqueKind::PollEvent => "std.net.PollEvent",
         }
     }
 
@@ -47,6 +55,8 @@ impl OpaqueKind {
             OpaqueKind::IoError => "std$io$IoError",
             OpaqueKind::TcpListener => "std$net$TcpListener",
             OpaqueKind::TcpStream => "std$net$TcpStream",
+            OpaqueKind::Poller => "std$net$Poller",
+            OpaqueKind::PollEvent => "std$net$PollEvent",
         }
     }
 
@@ -55,7 +65,10 @@ impl OpaqueKind {
     pub fn has_repr(self) -> bool {
         match self {
             OpaqueKind::IoError => true,
-            OpaqueKind::TcpListener | OpaqueKind::TcpStream => false,
+            OpaqueKind::TcpListener
+            | OpaqueKind::TcpStream
+            | OpaqueKind::Poller
+            | OpaqueKind::PollEvent => false,
         }
     }
 }
