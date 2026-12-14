@@ -209,6 +209,86 @@ impl Checker<'_> {
         }
     }
 
+    /// Validates that `args` has no keyword arguments and exactly `expected_len`
+    /// positional arguments, checking every argument expression on error so
+    /// secondary diagnostics still surface.
+    fn check_positional_arity(
+        &mut self,
+        receiver: &str,
+        method: &str,
+        args: &[ast::Arg],
+        expected_len: usize,
+        span: Span,
+    ) -> bool {
+        if let Some(kw) = args.iter().find(|a| a.name.is_some()) {
+            for arg in args {
+                self.check_expr(&arg.value);
+            }
+            self.error(
+                Diagnostic::error(format!(
+                    "`{receiver}.{method}` does not take keyword arguments"
+                ))
+                .with_label(kw.span, "unexpected keyword argument"),
+            );
+            return false;
+        }
+        if args.len() != expected_len {
+            for arg in args {
+                self.check_expr(&arg.value);
+            }
+            self.error(
+                Diagnostic::error(format!(
+                    "`{receiver}.{method}` takes {expected_len} argument{} but {} {} supplied",
+                    if expected_len == 1 { "" } else { "s" },
+                    args.len(),
+                    if args.len() == 1 { "was" } else { "were" }
+                ))
+                .with_label(span, "wrong number of arguments"),
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Checks a slice of positional arguments against `wanted`, appending each
+    /// coerced expression into `into` and returning whether all matched.
+    fn check_typed_args(
+        &mut self,
+        args: &[ast::Arg],
+        wanted: &[TypeId],
+        into: &mut Vec<hir::Expr>,
+    ) -> bool {
+        let mut ok = true;
+        for (arg, want) in args.iter().zip(wanted) {
+            let value = self.check_expr_hint(&arg.value, Some(*want));
+            if !self.assignable(*want, value.ty) {
+                self.mismatch(value.span, *want, value.ty);
+                ok = false;
+                continue;
+            }
+            into.push(self.coerce(value, *want));
+        }
+        ok
+    }
+
+    /// Checks the fixed argument list of a builtin method, returning the
+    /// checked arguments when the arity and types match.
+    pub(crate) fn builtin_args(
+        &mut self,
+        receiver: &str,
+        method: &str,
+        args: &[ast::Arg],
+        wanted: &[TypeId],
+        span: Span,
+    ) -> Option<Vec<hir::Expr>> {
+        if !self.check_positional_arity(receiver, method, args, wanted.len(), span) {
+            return None;
+        }
+        let mut checked = Vec::with_capacity(args.len());
+        self.check_typed_args(args, wanted, &mut checked)
+            .then_some(checked)
+    }
+
     /// Checks a single `bytes | str` positional parameter (RFC-0009 §4.4 #1,
     /// RFC-0010 §4.1 #2).
     pub(crate) fn check_bytes_or_str_arg(
@@ -233,32 +313,8 @@ impl Checker<'_> {
         tail_wanted: &[TypeId],
         span: Span,
     ) -> Option<Vec<hir::Expr>> {
-        if let Some(kw) = args.iter().find(|a| a.name.is_some()) {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
-                Diagnostic::error(format!(
-                    "`{receiver}.{method}` does not take keyword arguments"
-                ))
-                .with_label(kw.span, "unexpected keyword argument"),
-            );
-            return None;
-        }
         let expected_len = 1 + tail_wanted.len();
-        if args.len() != expected_len {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
-                Diagnostic::error(format!(
-                    "`{receiver}.{method}` takes {expected_len} argument{} but {} {} supplied",
-                    if expected_len == 1 { "" } else { "s" },
-                    args.len(),
-                    if args.len() == 1 { "was" } else { "were" }
-                ))
-                .with_label(span, "wrong number of arguments"),
-            );
+        if !self.check_positional_arity(receiver, method, args, expected_len, span) {
             return None;
         }
         let mut checked = Vec::with_capacity(expected_len);
@@ -277,16 +333,8 @@ impl Checker<'_> {
             );
             ok = false;
         }
-        for (arg, want) in args[1..].iter().zip(tail_wanted) {
-            let value = self.check_expr_hint(&arg.value, Some(*want));
-            if !self.assignable(*want, value.ty) {
-                self.mismatch(value.span, *want, value.ty);
-                ok = false;
-                continue;
-            }
-            checked.push(self.coerce(value, *want));
-        }
-        ok.then_some(checked)
+        let tail_ok = self.check_typed_args(&args[1..], tail_wanted, &mut checked);
+        (ok && tail_ok).then_some(checked)
     }
 
     /// `ord(s: str) -> int` (RFC-0009 §4.6 #1).

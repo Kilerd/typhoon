@@ -215,71 +215,46 @@ impl StdFn {
 
     /// The parameter and return types of `self` in `types`.
     pub(crate) fn signature(self, types: &mut TypeTable) -> (Vec<TypeId>, TypeId) {
+        let io_res = |t: &mut TypeTable, ok| {
+            let err = t.opaque_ty(OpaqueKind::IoError);
+            t.result_of(ok, err)
+        };
         match self {
             StdFn::EnvArgs => (Vec::new(), types.list_of(TypeId::STR)),
             StdFn::EnvGet => (vec![TypeId::STR], types.optional_of(TypeId::STR)),
-            StdFn::IoReadStdin => {
-                let err = types.opaque_ty(OpaqueKind::IoError);
-                (Vec::new(), types.result_of(TypeId::STR, err))
-            }
-            StdFn::IoReadStdinBytes => {
-                let err = types.opaque_ty(OpaqueKind::IoError);
-                (Vec::new(), types.result_of(TypeId::BYTES, err))
-            }
+            StdFn::IoReadStdin => (Vec::new(), io_res(types, TypeId::STR)),
+            StdFn::IoReadStdinBytes => (Vec::new(), io_res(types, TypeId::BYTES)),
             StdFn::IoReadLine => {
                 let opt = types.optional_of(TypeId::STR);
-                let err = types.opaque_ty(OpaqueKind::IoError);
-                (Vec::new(), types.result_of(opt, err))
+                (Vec::new(), io_res(types, opt))
             }
             StdFn::IoWrite | StdFn::IoWriteErr => (vec![TypeId::BYTES], TypeId::UNIT),
             StdFn::IoFlush => (Vec::new(), TypeId::UNIT),
-            StdFn::FsReadText => {
-                let err = types.opaque_ty(OpaqueKind::IoError);
-                (vec![TypeId::STR], types.result_of(TypeId::STR, err))
-            }
-            StdFn::FsReadBytes => {
-                let err = types.opaque_ty(OpaqueKind::IoError);
-                (vec![TypeId::STR], types.result_of(TypeId::BYTES, err))
-            }
-            StdFn::FsWriteText => {
-                let err = types.opaque_ty(OpaqueKind::IoError);
-                (
-                    vec![TypeId::STR, TypeId::STR],
-                    types.result_of(TypeId::UNIT, err),
-                )
-            }
-            StdFn::FsWriteBytes => {
-                let err = types.opaque_ty(OpaqueKind::IoError);
-                (
-                    vec![TypeId::STR, TypeId::BYTES],
-                    types.result_of(TypeId::UNIT, err),
-                )
-            }
+            StdFn::FsReadText => (vec![TypeId::STR], io_res(types, TypeId::STR)),
+            StdFn::FsReadBytes => (vec![TypeId::STR], io_res(types, TypeId::BYTES)),
+            StdFn::FsWriteText => (vec![TypeId::STR, TypeId::STR], io_res(types, TypeId::UNIT)),
+            StdFn::FsWriteBytes => (
+                vec![TypeId::STR, TypeId::BYTES],
+                io_res(types, TypeId::UNIT),
+            ),
             StdFn::FsListDir => {
                 let names = types.list_of(TypeId::STR);
-                let err = types.opaque_ty(OpaqueKind::IoError);
-                (vec![TypeId::STR], types.result_of(names, err))
+                (vec![TypeId::STR], io_res(types, names))
             }
             StdFn::FsExists | StdFn::FsIsFile | StdFn::FsIsDir => (vec![TypeId::STR], TypeId::BOOL),
-            StdFn::IoErrorMessage => {
-                let err = types.opaque_ty(OpaqueKind::IoError);
-                (vec![err], TypeId::STR)
-            }
-            StdFn::IoErrorWouldBlock => {
-                let err = types.opaque_ty(OpaqueKind::IoError);
-                (vec![err], TypeId::BOOL)
-            }
-            StdFn::NetListen
-            | StdFn::NetConnect
-            | StdFn::NetListenerAccept
-            | StdFn::NetListenerLocalAddr
-            | StdFn::NetListenerClose
-            | StdFn::NetStreamReadInto
-            | StdFn::NetStreamWrite
-            | StdFn::NetStreamWriteFrom
-            | StdFn::NetStreamShutdownWrite
-            | StdFn::NetStreamPeerAddr
-            | StdFn::NetStreamClose => self.net_signature(types),
+            StdFn::IoErrorMessage => (vec![types.opaque_ty(OpaqueKind::IoError)], TypeId::STR),
+            StdFn::IoErrorWouldBlock => (vec![types.opaque_ty(OpaqueKind::IoError)], TypeId::BOOL),
+            StdFn::NetListen => net_fn_signature(NetStdFn::Listen, types),
+            StdFn::NetConnect => net_fn_signature(NetStdFn::Connect, types),
+            StdFn::NetListenerAccept => net_fn_signature(NetStdFn::ListenerAccept, types),
+            StdFn::NetListenerLocalAddr => net_fn_signature(NetStdFn::ListenerLocalAddr, types),
+            StdFn::NetListenerClose => net_fn_signature(NetStdFn::ListenerClose, types),
+            StdFn::NetStreamReadInto => net_fn_signature(NetStdFn::StreamReadInto, types),
+            StdFn::NetStreamWrite => net_fn_signature(NetStdFn::StreamWrite, types),
+            StdFn::NetStreamWriteFrom => net_fn_signature(NetStdFn::StreamWriteFrom, types),
+            StdFn::NetStreamShutdownWrite => net_fn_signature(NetStdFn::StreamShutdownWrite, types),
+            StdFn::NetStreamPeerAddr => net_fn_signature(NetStdFn::StreamPeerAddr, types),
+            StdFn::NetStreamClose => net_fn_signature(NetStdFn::StreamClose, types),
             StdFn::ProcessExit => (vec![TypeId::INT], TypeId::UNIT),
             StdFn::SignalCatchShutdown => (Vec::new(), TypeId::UNIT),
             StdFn::SignalShutdownRequested => (Vec::new(), TypeId::BOOL),
@@ -287,32 +262,47 @@ impl StdFn {
             StdFn::TimeTimeNs | StdFn::TimeMonotonicNs => (Vec::new(), TypeId::INT),
         }
     }
+}
 
-    /// The parameter and return types of a `std.net` function or method.
-    fn net_signature(self, types: &mut TypeTable) -> (Vec<TypeId>, TypeId) {
-        let err = types.opaque_ty(OpaqueKind::IoError);
-        let ln = types.opaque_ty(OpaqueKind::TcpListener);
-        let s = types.opaque_ty(OpaqueKind::TcpStream);
-        match self {
-            StdFn::NetListen => (vec![TypeId::STR], types.result_of(ln, err)),
-            StdFn::NetConnect => (vec![TypeId::STR, TypeId::INT], types.result_of(s, err)),
-            StdFn::NetListenerAccept => (vec![ln], types.result_of(s, err)),
-            StdFn::NetListenerLocalAddr => (vec![ln], types.result_of(TypeId::STR, err)),
-            StdFn::NetListenerClose => (vec![ln], TypeId::UNIT),
-            StdFn::NetStreamReadInto => (
-                vec![s, TypeId::BYTES, TypeId::INT],
-                types.result_of(TypeId::INT, err),
-            ),
-            StdFn::NetStreamWrite => (vec![s, TypeId::BYTES], types.result_of(TypeId::INT, err)),
-            StdFn::NetStreamWriteFrom => (
-                vec![s, TypeId::BYTES, TypeId::INT],
-                types.result_of(TypeId::INT, err),
-            ),
-            StdFn::NetStreamShutdownWrite => (vec![s], types.result_of(TypeId::UNIT, err)),
-            StdFn::NetStreamPeerAddr => (vec![s], types.result_of(TypeId::STR, err)),
-            StdFn::NetStreamClose => (vec![s], TypeId::UNIT),
-            _ => (Vec::new(), TypeId::ERROR),
-        }
+/// Narrowed sub-enum of `std.net` functions so [`net_fn_signature`] is exhaustive
+/// without any wildcard arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NetStdFn {
+    Listen,
+    Connect,
+    ListenerAccept,
+    ListenerLocalAddr,
+    ListenerClose,
+    StreamReadInto,
+    StreamWrite,
+    StreamWriteFrom,
+    StreamShutdownWrite,
+    StreamPeerAddr,
+    StreamClose,
+}
+
+fn net_fn_signature(func: NetStdFn, types: &mut TypeTable) -> (Vec<TypeId>, TypeId) {
+    let err = types.opaque_ty(OpaqueKind::IoError);
+    let ln = types.opaque_ty(OpaqueKind::TcpListener);
+    let s = types.opaque_ty(OpaqueKind::TcpStream);
+    match func {
+        NetStdFn::Listen => (vec![TypeId::STR], types.result_of(ln, err)),
+        NetStdFn::Connect => (vec![TypeId::STR, TypeId::INT], types.result_of(s, err)),
+        NetStdFn::ListenerAccept => (vec![ln], types.result_of(s, err)),
+        NetStdFn::ListenerLocalAddr => (vec![ln], types.result_of(TypeId::STR, err)),
+        NetStdFn::ListenerClose => (vec![ln], TypeId::UNIT),
+        NetStdFn::StreamReadInto => (
+            vec![s, TypeId::BYTES, TypeId::INT],
+            types.result_of(TypeId::INT, err),
+        ),
+        NetStdFn::StreamWrite => (vec![s, TypeId::BYTES], types.result_of(TypeId::INT, err)),
+        NetStdFn::StreamWriteFrom => (
+            vec![s, TypeId::BYTES, TypeId::INT],
+            types.result_of(TypeId::INT, err),
+        ),
+        NetStdFn::StreamShutdownWrite => (vec![s], types.result_of(TypeId::UNIT, err)),
+        NetStdFn::StreamPeerAddr => (vec![s], types.result_of(TypeId::STR, err)),
+        NetStdFn::StreamClose => (vec![s], TypeId::UNIT),
     }
 }
 

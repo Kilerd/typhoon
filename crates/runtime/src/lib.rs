@@ -1378,12 +1378,5 @@ pub extern "C" fn ty_float_pow(base: f64, exp: f64) -> f64 {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
-#[cfg(not(target_arch = "wasm32"))]
-pub use net::{
-    ty_net_connect, ty_net_listen, ty_net_listener_accept, ty_net_listener_close,
-    ty_net_listener_local_addr, ty_net_stream_close, ty_net_stream_peer_addr,
-    ty_net_stream_read_into, ty_net_stream_shutdown_write, ty_net_stream_write_from,
-};
-
 #[cfg(test)]
 mod tests;

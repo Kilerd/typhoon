@@ -4,13 +4,14 @@
 use std::net::SocketAddr;
 
 use crate::io::TyIoError;
-use crate::str_build::str_from_utf8_lossy;
-use crate::{ty_alloc, ty_panic};
+use crate::ty_panic;
 
 #[cfg(unix)]
 use std::ffi::c_int;
 #[cfg(unix)]
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -81,32 +82,33 @@ pub(crate) fn net_err_kind(errno: c_int) -> NetErrKind {
     }
 }
 
+/// Maps a POSIX `errno` from `connect(2)` to a `std.net` [`NetErrKind`]:
+/// `EAGAIN`/`EWOULDBLOCK` (e.g., routing cache exhaustion on Linux) maps to
+/// `Other` because `net.connect` does not produce `would block` (RFC-0013 §4.1).
+#[cfg(unix)]
+pub(crate) fn connect_err_kind(errno: c_int) -> NetErrKind {
+    match net_err_kind(errno) {
+        NetErrKind::WouldBlock => NetErrKind::Other,
+        other => other,
+    }
+}
+
+/// Maps a post-`accept` socket configuration error (`fcntl`/`setsockopt`) so
+/// queued peer-RST sockets on macOS (`EINVAL`/`ECONNRESET`) are absorbed by
+/// [`accept_loop_with`] (RFC-0013 §4.5 #3).
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
+pub(crate) fn map_post_accept_errno(errno: c_int) -> c_int {
+    if errno == libc::EINVAL || errno == libc::ECONNRESET {
+        libc::ECONNABORTED
+    } else {
+        errno
+    }
+}
+
 /// Allocates a `TyIoError` formatted as `<verb> <subject>: <reason>`
 /// (RFC-0010 §4.11, RFC-0013 §4.5 #2).
 pub(crate) fn net_error(verb: &str, kind: NetErrKind, subject: &[u8]) -> *mut TyIoError {
-    let reason = kind.reason().as_bytes();
-    let verb_bytes = verb.as_bytes();
-    let mut staging = Vec::with_capacity(verb_bytes.len() + 1 + subject.len() + 2 + reason.len());
-    staging.extend_from_slice(verb_bytes);
-    staging.push(b' ');
-    staging.extend_from_slice(subject);
-    staging.extend_from_slice(b": ");
-    staging.extend_from_slice(reason);
-    let message = str_from_utf8_lossy(&staging);
-    let ptr = ty_alloc(size_of::<TyIoError>()) as *mut TyIoError;
-    // SAFETY: `ty_alloc` returns a valid writable block of at least
-    // `size_of::<TyIoError>()` bytes on the traced GC heap; `message` stays
-    // live on the stack across `ty_alloc`.
-    unsafe {
-        std::ptr::write(
-            ptr,
-            TyIoError {
-                kind: kind as i64,
-                message,
-            },
-        );
-    }
-    ptr
+    crate::io::io_error_from_parts(verb, kind as i64, kind.reason(), subject)
 }
 
 /// Panics with a static ASCII message via [`ty_panic`].
@@ -129,11 +131,11 @@ pub(crate) fn parse_socket_addr(raw: &[u8]) -> Option<SocketAddr> {
 /// Converts a [`SocketAddr`] into a POSIX `(sockaddr_storage, socklen_t)` pair.
 #[cfg(unix)]
 pub(crate) fn addr_to_sockaddr(addr: SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
-    // SAFETY: `sockaddr_storage` is a plain C data struct that can be zero-initialized.
+    // SAFETY: An all-zero byte pattern is a valid representation of `libc::sockaddr_storage`.
     let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
     match addr {
         SocketAddr::V4(v4) => {
-            // SAFETY: `sockaddr_in` is a plain C data struct that can be zero-initialized.
+            // SAFETY: An all-zero byte pattern is a valid representation of `libc::sockaddr_in`.
             let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
             #[cfg(target_os = "macos")]
             {
@@ -156,7 +158,7 @@ pub(crate) fn addr_to_sockaddr(addr: SocketAddr) -> (libc::sockaddr_storage, lib
             (storage, len as libc::socklen_t)
         }
         SocketAddr::V6(v6) => {
-            // SAFETY: `sockaddr_in6` is a plain C data struct that can be zero-initialized.
+            // SAFETY: An all-zero byte pattern is a valid representation of `libc::sockaddr_in6`.
             let mut sa: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
             #[cfg(target_os = "macos")]
             {
@@ -230,34 +232,6 @@ pub(crate) fn sockaddr_to_addr(
 // ---------------------------------------------------------------------------
 // POSIX socket helpers (RFC-0013 §4.5, §4.7)
 // ---------------------------------------------------------------------------
-
-/// Owned file descriptor closed on drop unless transferred via [`Self::into_raw`].
-#[cfg(unix)]
-pub(super) struct OwnedFd(pub(super) c_int);
-
-#[cfg(unix)]
-impl OwnedFd {
-    pub(super) fn fd(&self) -> c_int {
-        self.0
-    }
-
-    pub(super) fn into_raw(self) -> c_int {
-        let fd = self.0;
-        std::mem::forget(self);
-        fd
-    }
-}
-
-#[cfg(unix)]
-impl Drop for OwnedFd {
-    fn drop(&mut self) {
-        if self.0 >= 0 {
-            // SAFETY: `self.0` is an open descriptor owned exclusively by `self`.
-            // RFC-0013 §4.5 #3: `close` never retries `EINTR`.
-            unsafe { libc::close(self.0) };
-        }
-    }
-}
 
 /// Sets an integer socket option via `setsockopt(2)`.
 #[cfg(unix)]
@@ -333,10 +307,11 @@ pub(super) fn create_tcp_socket(addr: SocketAddr) -> Result<OwnedFd, c_int> {
     if raw < 0 {
         return Err(crate::errno::get());
     }
-    let fd = OwnedFd(raw);
+    // SAFETY: `raw >= 0` is a newly created open socket descriptor owned exclusively here.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
     #[cfg(not(target_os = "linux"))]
-    set_nonblock_cloexec(fd.fd())?;
-    set_nosigpipe(fd.fd())?;
+    set_nonblock_cloexec(fd.as_raw_fd())?;
+    set_nosigpipe(fd.as_raw_fd())?;
     Ok(fd)
 }
 
@@ -433,11 +408,11 @@ where
 
         match poll_once(wait_ms) {
             Ok(n) if n > 0 => {
-                let so_err = get_so_error().map_err(net_err_kind)?;
+                let so_err = get_so_error().map_err(connect_err_kind)?;
                 return if so_err == 0 {
                     Ok(())
                 } else {
-                    Err(net_err_kind(so_err))
+                    Err(connect_err_kind(so_err))
                 };
             }
             Ok(_) => {
@@ -451,7 +426,7 @@ where
                 }
             }
             Err(errno) if errno == libc::EINTR => continue,
-            Err(errno) => return Err(net_err_kind(errno)),
+            Err(errno) => return Err(connect_err_kind(errno)),
         }
     }
 }

@@ -12,9 +12,13 @@
 
 import std.io
 import std.net
+import std.time
+
+const TIMEOUT_NS: int = 5_000_000_000
 
 fn accept_spin(ln: net.TcpListener) -> Result<net.TcpStream, io.IoError> {
-    while True {
+    let deadline = time.monotonic_ns() + TIMEOUT_NS
+    while time.monotonic_ns() < deadline {
         let s = ln.accept()
         if s is Ok {
             return Ok(s)
@@ -23,12 +27,16 @@ fn accept_spin(ln: net.TcpListener) -> Result<net.TcpStream, io.IoError> {
             return Err(s)
         }
     }
-    panic("unreachable")
+    panic("timeout waiting for accept")
 }
 
 fn write_all_bytes(s: net.TcpStream, data: bytes, start: int) -> Result<None, io.IoError> {
+    let deadline = time.monotonic_ns() + TIMEOUT_NS
     let mut off = start
     while off < len(data) {
+        if time.monotonic_ns() >= deadline {
+            panic("timeout writing bytes")
+        }
         let w = s.write_from(data, off)
         if w is Err {
             if not w.would_block() {
@@ -42,9 +50,13 @@ fn write_all_bytes(s: net.TcpStream, data: bytes, start: int) -> Result<None, io
 }
 
 fn write_all_str(s: net.TcpStream, data: str, start: int) -> Result<None, io.IoError> {
+    let deadline = time.monotonic_ns() + TIMEOUT_NS
     let total = data.byte_len()
     let mut off = start
     while off < total {
+        if time.monotonic_ns() >= deadline {
+            panic("timeout writing str")
+        }
         let w = s.write_from(data, off)
         if w is Err {
             if not w.would_block() {
@@ -58,8 +70,12 @@ fn write_all_str(s: net.TcpStream, data: str, start: int) -> Result<None, io.IoE
 }
 
 fn read_n(s: net.TcpStream, buf: bytes, want: int) -> Result<str, io.IoError> {
+    let deadline = time.monotonic_ns() + TIMEOUT_NS
     buf.clear()
     while len(buf) < want {
+        if time.monotonic_ns() >= deadline {
+            panic("timeout reading fixed bytes")
+        }
         let n = s.read_into(buf, want - len(buf))
         if n is Err {
             if not n.would_block() {
@@ -73,9 +89,13 @@ fn read_n(s: net.TcpStream, buf: bytes, want: int) -> Result<str, io.IoError> {
 }
 
 fn read_to_eof(s: net.TcpStream, buf: bytes) -> Result<str, io.IoError> {
+    let deadline = time.monotonic_ns() + TIMEOUT_NS
     buf.clear()
     let mut done = False
     while not done {
+        if time.monotonic_ns() >= deadline {
+            panic("timeout reading to eof")
+        }
         let n = s.read_into(buf, 64)
         if n is Err {
             if not n.would_block() {

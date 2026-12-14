@@ -158,28 +158,7 @@ pub struct TyIoError {
 /// Allocates a new `TyIoError` with message `<verb> <subject>: <reason>`
 /// (RFC-0006 §4.5 #4, RFC-0010 §4.11 #1).
 pub(crate) fn io_error_with_verb(verb: &str, kind: IoErrKind, subject: &[u8]) -> *mut TyIoError {
-    let reason = kind.reason().as_bytes();
-    let verb_bytes = verb.as_bytes();
-    let mut staging = Vec::with_capacity(verb_bytes.len() + 1 + subject.len() + 2 + reason.len());
-    staging.extend_from_slice(verb_bytes);
-    staging.push(b' ');
-    staging.extend_from_slice(subject);
-    staging.extend_from_slice(b": ");
-    staging.extend_from_slice(reason);
-    let message = str_from_utf8_lossy(&staging);
-    let ptr = ty_alloc(size_of::<TyIoError>()) as *mut TyIoError;
-    // SAFETY: `ty_alloc` returns a valid writable block of at least `size_of::<TyIoError>()`
-    // bytes on the traced GC heap.
-    unsafe {
-        std::ptr::write(
-            ptr,
-            TyIoError {
-                kind: kind as i64,
-                message,
-            },
-        );
-    }
-    ptr
+    io_error_from_parts(verb, kind as i64, kind.reason(), subject)
 }
 
 /// Allocates a new `TyIoError` with message `read <subject>: <reason>`.
@@ -880,6 +859,33 @@ pub unsafe extern "C" fn ty_fs_read_bytes(path: *const u8, out: *mut *mut u8) ->
     let result = staging.to_bytes();
     // SAFETY: `out` is this function's own argument, a writable pointer slot.
     unsafe { succeed(out, result as *mut u8) }
+}
+
+/// Shared core for [`io_error_with_verb`] and `net::sys::net_error`: builds
+/// `<verb> <subject>: <reason>` and allocates a traced [`TyIoError`] record.
+#[inline(always)]
+pub(crate) fn io_error_from_parts(
+    verb: &str,
+    kind: i64,
+    reason: &str,
+    subject: &[u8],
+) -> *mut TyIoError {
+    let reason = reason.as_bytes();
+    let verb_bytes = verb.as_bytes();
+    let mut staging = Vec::with_capacity(verb_bytes.len() + 1 + subject.len() + 2 + reason.len());
+    staging.extend_from_slice(verb_bytes);
+    staging.push(b' ');
+    staging.extend_from_slice(subject);
+    staging.extend_from_slice(b": ");
+    staging.extend_from_slice(reason);
+    let message = str_from_utf8_lossy(&staging);
+    let ptr = ty_alloc(size_of::<TyIoError>()) as *mut TyIoError;
+    // SAFETY: `ty_alloc` returns a valid writable block of at least `size_of::<TyIoError>()`
+    // bytes on the traced GC heap; `message` remains live on the stack across `ty_alloc`.
+    unsafe {
+        std::ptr::write(ptr, TyIoError { kind, message });
+    }
+    ptr
 }
 
 #[cfg(test)]

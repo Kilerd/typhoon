@@ -49,6 +49,15 @@ impl OpaqueKind {
             OpaqueKind::TcpStream => "std$net$TcpStream",
         }
     }
+
+    /// Whether `self` implements built-in `Repr` (and can be printed)
+    /// (RFC-0006 §4.5 #3, RFC-0013 §4.2 #1).
+    pub fn has_repr(self) -> bool {
+        match self {
+            OpaqueKind::IoError => true,
+            OpaqueKind::TcpListener | OpaqueKind::TcpStream => false,
+        }
+    }
 }
 
 /// A structural type, the key the [`TypeTable`] interns.
@@ -626,12 +635,8 @@ impl TypeTable {
             return self.is_printable(inner);
         }
         match self.get(ty) {
-            Type::Int
-            | Type::Float
-            | Type::Bool
-            | Type::Str
-            | Type::Bytes
-            | Type::Opaque(OpaqueKind::IoError) => true,
+            Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes => true,
+            Type::Opaque(kind) => kind.has_repr(),
             Type::List(elem) | Type::Set(elem) => self.is_printable(elem),
             Type::Dict(key, value) => self.is_printable(key) && self.is_printable(value),
             Type::Tuple(id) => self.tuple_members(id).iter().all(|m| self.is_printable(*m)),
@@ -639,12 +644,7 @@ impl TypeTable {
             Type::Result(ok, err) => [ok, err]
                 .into_iter()
                 .all(|p| p == TypeId::UNIT || self.is_printable(p)),
-            Type::Error
-            | Type::Unit
-            | Type::Struct(_)
-            | Type::Optional(_)
-            | Type::CPtr
-            | Type::Opaque(OpaqueKind::TcpListener | OpaqueKind::TcpStream) => false,
+            Type::Error | Type::Unit | Type::Struct(_) | Type::Optional(_) | Type::CPtr => false,
         }
     }
 

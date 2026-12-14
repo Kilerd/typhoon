@@ -16,8 +16,8 @@ use crate::{str_bytes, ty_list_new};
 
 #[cfg(unix)]
 use super::sys::{
-    accept_loop_with, addr_to_sockaddr, is_transient_accept_errno, net_err_kind, poll_connect_with,
-    retry_eintr_with, sockaddr_to_addr,
+    accept_loop_with, addr_to_sockaddr, connect_err_kind, is_transient_accept_errno,
+    map_post_accept_errno, net_err_kind, poll_connect_with, retry_eintr_with, sockaddr_to_addr,
 };
 
 fn make_ty_str(s: &str) -> *mut u8 {
@@ -34,6 +34,97 @@ fn read_err(err: *mut TyIoError) -> (i64, String) {
     assert!(!err.is_null(), "expected non-null TyIoError");
     // SAFETY: `err` is a valid `TyIoError` allocated by `net_error`.
     unsafe { ((*err).kind, read_ty_str((*err).message)) }
+}
+
+#[cfg(unix)]
+fn get_sockopt_int(fd: libc::c_int, level: libc::c_int, optname: libc::c_int) -> libc::c_int {
+    let mut val: libc::c_int = 0;
+    let mut optlen = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `val` and `optlen` are valid writable out-parameters.
+    let rc = unsafe { libc::getsockopt(fd, level, optname, (&raw mut val).cast(), &mut optlen) };
+    assert_eq!(rc, 0, "getsockopt({level}, {optname}) failed");
+    val
+}
+
+#[cfg(unix)]
+fn assert_nonblock_and_cloexec(fd: libc::c_int) {
+    assert!(fd >= 0);
+    // SAFETY: `fd` is an open socket descriptor.
+    assert_ne!(
+        unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK,
+        0
+    );
+    // SAFETY: `fd` is an open socket descriptor.
+    assert_ne!(
+        unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
+        0
+    );
+}
+
+#[cfg(unix)]
+fn open_loopback_listener(addr: &str) -> (*mut TyTcpListener, *mut u8, String) {
+    let addr_in = make_ty_str(addr);
+    let mut ln_ptr: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `addr_in` is a valid Typhoon `str` and `ln_ptr` is a writable pointer slot.
+    let err = unsafe { ty_net_listen(addr_in, &mut ln_ptr) };
+    assert!(err.is_null(), "listen({addr}) failed");
+    let ln = ln_ptr as *mut TyTcpListener;
+    let mut bound_ptr: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `ln` is valid and `bound_ptr` is a writable pointer slot.
+    assert!(unsafe { ty_net_listener_local_addr(ln, &mut bound_ptr) }.is_null());
+    let bound = read_ty_str(bound_ptr);
+    (ln, bound_ptr, bound)
+}
+
+#[cfg(unix)]
+fn accept_with_retry(ln: *mut TyTcpListener) -> *mut TyTcpStream {
+    let mut server_ptr: *mut u8 = std::ptr::null_mut();
+    for _ in 0..50 {
+        // SAFETY: `ln` is a valid open `TyTcpListener`.
+        let e = unsafe { ty_net_listener_accept(ln, &mut server_ptr) };
+        if e.is_null() {
+            return server_ptr as *mut TyTcpStream;
+        }
+        let (k, _) = read_err(e);
+        assert_eq!(k, 7);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("accept did not receive client");
+}
+
+#[cfg(unix)]
+fn open_loopback_pair() -> (
+    *mut TyTcpListener,
+    *mut TyTcpStream,
+    *mut TyTcpStream,
+    String,
+) {
+    let (ln, bound_ptr, bound) = open_loopback_listener("127.0.0.1:0");
+    let mut client_ptr: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `bound_ptr` is a valid Typhoon `str`.
+    let conn_err = unsafe { ty_net_connect(bound_ptr, 2000, &mut client_ptr) };
+    assert!(conn_err.is_null(), "connect failed");
+    let client = client_ptr as *mut TyTcpStream;
+    let server = accept_with_retry(ln);
+    (ln, client, server, bound)
+}
+
+#[cfg(unix)]
+fn assert_stream_options(stream: *mut TyTcpStream) {
+    // SAFETY: `stream` is an open `TyTcpStream`.
+    let sfd = unsafe { (*stream).fd };
+    assert_nonblock_and_cloexec(sfd);
+    assert_ne!(
+        get_sockopt_int(sfd, libc::IPPROTO_TCP, libc::TCP_NODELAY),
+        0,
+        "TCP_NODELAY must be enabled"
+    );
+    #[cfg(target_os = "macos")]
+    assert_ne!(
+        get_sockopt_int(sfd, libc::SOL_SOCKET, libc::SO_NOSIGPIPE),
+        0,
+        "SO_NOSIGPIPE must be enabled on macOS"
+    );
 }
 
 #[test]
@@ -67,7 +158,6 @@ fn parse_socket_addr_accepts_literals_and_rejects_invalid() {
         Some("[::1]:9000".to_string())
     );
 
-    // Hostnames, missing ports, whitespace, out-of-range ports, NUL bytes.
     for bad in [
         &b""[..],
         b"localhost:80",
@@ -126,7 +216,15 @@ fn net_err_kind_maps_network_errnos_and_stays_isolated_from_io_err_kind() {
     assert_eq!(net_err_kind(libc::ENFILE), NetErrKind::Other);
     assert_eq!(net_err_kind(libc::EADDRNOTAVAIL), NetErrKind::Other);
 
-    // RFC-0013 §4.5 #2: `IoErrKind::from_io_error` must remain untouched for `std.fs`/`std.io`.
+    // L2: `connect` maps EAGAIN/EWOULDBLOCK to Other (never would block).
+    assert_eq!(connect_err_kind(libc::EAGAIN), NetErrKind::Other);
+    assert_eq!(connect_err_kind(libc::EWOULDBLOCK), NetErrKind::Other);
+    assert_eq!(
+        connect_err_kind(libc::ECONNREFUSED),
+        NetErrKind::ConnectionRefused
+    );
+
+    // RFC-0013 §4.5 #2: `IoErrKind::from_io_error` must remain untouched.
     for errno in [
         libc::EAGAIN,
         libc::ECONNRESET,
@@ -146,9 +244,12 @@ fn net_err_kind_maps_network_errnos_and_stays_isolated_from_io_err_kind() {
 
 #[cfg(unix)]
 #[test]
-fn accept_transient_absorption_and_non_transient_passthrough() {
+fn accept_transient_absorption_and_post_accept_rst_mapping() {
     assert!(is_transient_accept_errno(libc::EINTR));
     assert!(is_transient_accept_errno(libc::ECONNABORTED));
+    assert_eq!(map_post_accept_errno(libc::EINVAL), libc::ECONNABORTED);
+    assert_eq!(map_post_accept_errno(libc::ECONNRESET), libc::ECONNABORTED);
+    assert_eq!(map_post_accept_errno(libc::EMFILE), libc::EMFILE);
     #[cfg(target_os = "linux")]
     for errno in [
         libc::ENETDOWN,
@@ -178,7 +279,13 @@ fn accept_transient_absorption_and_non_transient_passthrough() {
         );
     }
 
-    let mut seq = vec![Err(libc::EINTR), Err(libc::ECONNABORTED), Ok(42)].into_iter();
+    let mut seq = vec![
+        Err(libc::EINTR),
+        Err(map_post_accept_errno(libc::EINVAL)),
+        Err(libc::ECONNABORTED),
+        Ok(42),
+    ]
+    .into_iter();
     assert_eq!(accept_loop_with(|| seq.next().unwrap()), Ok(42));
 
     let mut emfile = vec![Err::<i32, _>(libc::ECONNABORTED), Err(libc::EMFILE)].into_iter();
@@ -206,20 +313,16 @@ fn retry_eintr_and_poll_connect_paths() {
         Err(NetErrKind::BrokenPipe)
     );
 
-    // poll_connect_with: EINTR followed by readiness with SO_ERROR == 0.
     let mut polls = vec![Err(libc::EINTR), Ok(1)].into_iter();
     assert_eq!(
         poll_connect_with(500, |_| polls.next().unwrap(), || Ok(0)),
         Ok(())
     );
 
-    // poll_connect_with: readiness with SO_ERROR == ECONNREFUSED.
     assert_eq!(
         poll_connect_with(500, |_| Ok(1), || Ok(libc::ECONNREFUSED)),
         Err(NetErrKind::ConnectionRefused)
     );
-
-    // poll_connect_with: immediate timeout with timeout_ms == 0.
     assert_eq!(
         poll_connect_with(
             0,
@@ -235,105 +338,46 @@ fn retry_eintr_and_poll_connect_paths() {
 
 #[cfg(unix)]
 #[test]
-fn loopback_listen_connect_accept_io_shutdown_and_close() {
-    let addr_in = make_ty_str("127.0.0.1:0");
-    let mut ln_ptr: *mut u8 = std::ptr::null_mut();
-    // SAFETY: `addr_in` is a valid Typhoon `str` and `ln_ptr` is a writable pointer slot.
-    let err = unsafe { ty_net_listen(addr_in, &mut ln_ptr) };
-    assert!(err.is_null(), "listen failed");
-    let ln = ln_ptr as *mut TyTcpListener;
-
-    // Verify O_NONBLOCK, FD_CLOEXEC, and SO_REUSEADDR on the listener.
-    // SAFETY: `ln` is a valid open `TyTcpListener`.
-    let ln_fd = unsafe { (*ln).fd };
-    assert!(ln_fd >= 0);
-    // SAFETY: `ln_fd` is an open socket descriptor.
-    let fl = unsafe { libc::fcntl(ln_fd, libc::F_GETFL) };
-    assert_ne!(fl & libc::O_NONBLOCK, 0);
-    // SAFETY: `ln_fd` is an open socket descriptor.
-    let fd_flags = unsafe { libc::fcntl(ln_fd, libc::F_GETFD) };
-    assert_ne!(fd_flags & libc::FD_CLOEXEC, 0);
-
-    let mut bound_ptr: *mut u8 = std::ptr::null_mut();
-    // SAFETY: `ln` is valid and `bound_ptr` is a writable pointer slot.
-    assert!(unsafe { ty_net_listener_local_addr(ln, &mut bound_ptr) }.is_null());
-    let bound = read_ty_str(bound_ptr);
+fn loopback_listener_options_and_addr_in_use() {
+    let (ln, bound_ptr, bound) = open_loopback_listener("127.0.0.1:0");
     assert!(bound.starts_with("127.0.0.1:"), "got {bound}");
 
-    // Second listen on the same bound port fails with EADDRINUSE (kind 10).
+    // SAFETY: `ln` is a valid open `TyTcpListener`.
+    let ln_fd = unsafe { (*ln).fd };
+    assert_nonblock_and_cloexec(ln_fd);
+    assert_ne!(
+        get_sockopt_int(ln_fd, libc::SOL_SOCKET, libc::SO_REUSEADDR),
+        0,
+        "SO_REUSEADDR must be enabled"
+    );
+
     let mut dup_ptr: *mut u8 = std::ptr::null_mut();
     // SAFETY: `bound_ptr` is a valid Typhoon `str`.
-    let dup_err = unsafe { ty_net_listen(bound_ptr, &mut dup_ptr) };
-    let (dup_kind, dup_msg) = read_err(dup_err);
+    let (dup_kind, dup_msg) = read_err(unsafe { ty_net_listen(bound_ptr, &mut dup_ptr) });
     assert_eq!(dup_kind, 10, "expected address in use, got {dup_msg}");
     assert!(dup_msg.ends_with(": address in use"), "got {dup_msg}");
 
-    // Empty accept returns would_block (kind 7).
     let mut s_ptr: *mut u8 = std::ptr::null_mut();
     // SAFETY: `ln` is valid.
-    let wb_err = unsafe { ty_net_listener_accept(ln, &mut s_ptr) };
-    let (wb_kind, wb_msg) = read_err(wb_err);
+    let (wb_kind, wb_msg) = read_err(unsafe { ty_net_listener_accept(ln, &mut s_ptr) });
     assert_eq!(wb_kind, 7, "got {wb_msg}");
 
-    // Connect from the same process.
-    let mut client_ptr: *mut u8 = std::ptr::null_mut();
-    // SAFETY: `bound_ptr` is a valid Typhoon `str`.
-    let conn_err = unsafe { ty_net_connect(bound_ptr, 2000, &mut client_ptr) };
-    assert!(conn_err.is_null(), "connect failed");
-    let client = client_ptr as *mut TyTcpStream;
+    // SAFETY: `ln` is valid.
+    unsafe { ty_net_listener_close(ln) };
+}
 
-    // Accept on the listener (loop briefly in case loopback handshake completes asynchronously).
-    let mut server_ptr: *mut u8 = std::ptr::null_mut();
-    for _ in 0..50 {
-        // SAFETY: `ln` is valid.
-        let e = unsafe { ty_net_listener_accept(ln, &mut server_ptr) };
-        if e.is_null() {
-            break;
-        }
-        let (k, _) = read_err(e);
-        assert_eq!(k, 7);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(!server_ptr.is_null(), "accept did not receive client");
-    let server = server_ptr as *mut TyTcpStream;
+#[cfg(unix)]
+#[test]
+fn loopback_roundtrip_io_and_shutdown() {
+    let (ln, client, server, bound) = open_loopback_pair();
+    assert_stream_options(client);
+    assert_stream_options(server);
 
-    // Verify TCP_NODELAY=1 and non-blocking/CLOEXEC on both streams.
-    for stream in [client, server] {
-        // SAFETY: `stream` is an open `TyTcpStream`.
-        let sfd = unsafe { (*stream).fd };
-        let mut nodelay: libc::c_int = 0;
-        let mut optlen = size_of::<libc::c_int>() as libc::socklen_t;
-        // SAFETY: `nodelay` and `optlen` are valid out-parameters.
-        let rc = unsafe {
-            libc::getsockopt(
-                sfd,
-                libc::IPPROTO_TCP,
-                libc::TCP_NODELAY,
-                (&raw mut nodelay).cast(),
-                &mut optlen,
-            )
-        };
-        assert_eq!(rc, 0);
-        assert_ne!(nodelay, 0, "TCP_NODELAY must be enabled");
-        // SAFETY: `sfd` is open.
-        assert_ne!(
-            unsafe { libc::fcntl(sfd, libc::F_GETFL) } & libc::O_NONBLOCK,
-            0
-        );
-        // SAFETY: `sfd` is open.
-        assert_ne!(
-            unsafe { libc::fcntl(sfd, libc::F_GETFD) } & libc::FD_CLOEXEC,
-            0
-        );
-    }
-
-    // Verify peer_addr on client matches listener's bound address.
     let mut peer_ptr: *mut u8 = std::ptr::null_mut();
     // SAFETY: `client` is valid.
     assert!(unsafe { ty_net_stream_peer_addr(client, &mut peer_ptr) }.is_null());
     assert_eq!(read_ty_str(peer_ptr), bound);
 
-    // Write from offset 2 of "xxping" and read into reusable `bytes` buffer.
     let payload = b"xxping";
     let mut written: i64 = -1;
     // SAFETY: `client` is valid and `payload` has 6 readable bytes.
@@ -341,8 +385,6 @@ fn loopback_listen_connect_accept_io_shutdown_and_close() {
         unsafe { ty_net_stream_write_from(client, payload.as_ptr(), 6, 2, &mut written) }.is_null()
     );
     assert_eq!(written, 4);
-
-    // shutdown_write sends FIN so server reads "ping" then EOF (0).
     // SAFETY: `client` is valid.
     assert!(unsafe { ty_net_stream_shutdown_write(client) }.is_null());
 
@@ -358,8 +400,7 @@ fn loopback_listen_connect_accept_io_shutdown_and_close() {
                 break;
             }
         } else {
-            let (k, _) = read_err(e);
-            assert_eq!(k, 7);
+            assert_eq!(read_err(e).0, 7);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -367,8 +408,19 @@ fn loopback_listen_connect_accept_io_shutdown_and_close() {
     // SAFETY: `buf` is a well-formed `bytes` `TyList`.
     assert_eq!(unsafe { crate::bytes::bytes_slice(buf) }, b"ping");
 
-    // Idempotent close and closed-handle errors (`other error`, subject `socket`).
     // SAFETY: all handles are valid.
+    unsafe {
+        ty_net_stream_close(server);
+        ty_net_stream_close(client);
+        ty_net_listener_close(ln);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn loopback_closed_handle_errors() {
+    let (ln, client, server, _) = open_loopback_pair();
+    // SAFETY: all handles are valid; double close must be a no-op.
     unsafe {
         ty_net_stream_close(server);
         ty_net_stream_close(server);
@@ -377,35 +429,147 @@ fn loopback_listen_connect_accept_io_shutdown_and_close() {
         ty_net_listener_close(ln);
     }
 
+    let buf = ty_list_new(1, 1, 0);
     let mut out_n: i64 = 0;
-    // SAFETY: `server` is closed; `buf` is valid.
-    assert_eq!(
-        read_err(unsafe { ty_net_stream_read_into(server, buf, 4, &mut out_n) }),
-        (6, "read socket: other error".to_string())
+    let mut out_ptr: *mut u8 = std::ptr::null_mut();
+    // SAFETY: closed handles must return `other error` without touching an fd.
+    unsafe {
+        assert_eq!(
+            read_err(ty_net_stream_read_into(server, buf, 4, &mut out_n)),
+            (6, "read socket: other error".to_string())
+        );
+        assert_eq!(
+            read_err(ty_net_stream_write_from(
+                server,
+                b"x".as_ptr(),
+                1,
+                0,
+                &mut out_n
+            )),
+            (6, "write socket: other error".to_string())
+        );
+        assert_eq!(
+            read_err(ty_net_stream_shutdown_write(server)),
+            (6, "shutdown socket: other error".to_string())
+        );
+        assert_eq!(
+            read_err(ty_net_stream_peer_addr(server, &mut out_ptr)),
+            (6, "addr socket: other error".to_string())
+        );
+        assert_eq!(
+            read_err(ty_net_listener_accept(ln, &mut out_ptr)),
+            (6, "accept socket: other error".to_string())
+        );
+        assert_eq!(
+            read_err(ty_net_listener_local_addr(ln, &mut out_ptr)),
+            (6, "addr socket: other error".to_string())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ipv6_v6only_option_and_rejects_ipv4_client() {
+    let Ok(probe) = std::net::TcpListener::bind("[::]:0") else {
+        return;
+    };
+    drop(probe);
+
+    let (ln, _, bound) = open_loopback_listener("[::]:0");
+    // SAFETY: `ln` is a valid open IPv6 `TyTcpListener`.
+    let ln_fd = unsafe { (*ln).fd };
+    assert_ne!(
+        get_sockopt_int(ln_fd, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY),
+        0,
+        "IPV6_V6ONLY must be enabled on IPv6 listeners"
     );
-    // SAFETY: `server` is closed; `payload` is valid.
+
+    let port = bound
+        .parse::<SocketAddr>()
+        .expect("valid bound v6 addr")
+        .port();
+    let v4_target = make_ty_str(&format!("127.0.0.1:{port}"));
+    let mut out_ptr: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `v4_target` is a valid Typhoon `str`.
+    let err = unsafe { ty_net_connect(v4_target, 1000, &mut out_ptr) };
+    let (kind, msg) = read_err(err);
     assert_eq!(
-        read_err(unsafe { ty_net_stream_write_from(server, payload.as_ptr(), 6, 0, &mut out_n) }),
-        (6, "write socket: other error".to_string())
+        kind, 11,
+        "IPv4 connect to [::] with IPV6_V6ONLY=1 must be refused: {msg}"
     );
-    // SAFETY: `server` is closed.
-    assert_eq!(
-        read_err(unsafe { ty_net_stream_shutdown_write(server) }),
-        (6, "shutdown socket: other error".to_string())
-    );
-    // SAFETY: `server` is closed.
-    assert_eq!(
-        read_err(unsafe { ty_net_stream_peer_addr(server, &mut peer_ptr) }),
-        (6, "addr socket: other error".to_string())
-    );
-    // SAFETY: `ln` is closed.
-    assert_eq!(
-        read_err(unsafe { ty_net_listener_accept(ln, &mut server_ptr) }),
-        (6, "accept socket: other error".to_string())
-    );
-    // SAFETY: `ln` is closed.
-    assert_eq!(
-        read_err(unsafe { ty_net_listener_local_addr(ln, &mut bound_ptr) }),
-        (6, "addr socket: other error".to_string())
+
+    // SAFETY: `ln` is valid.
+    unsafe { ty_net_listener_close(ln) };
+}
+
+/// Verifies per-socket `MSG_NOSIGNAL` (Linux) and `SO_NOSIGPIPE` (macOS) even
+/// when process-wide `SIGPIPE` has default disposition (`SIG_DFL`) and
+/// `ty_rt_init` has not been called (RFC-0013 §4.5 #4, §4.11 #3).
+#[cfg(unix)]
+#[test]
+fn per_socket_nosigpipe_survives_default_sigpipe_disposition() {
+    use std::os::unix::process::CommandExt;
+
+    if std::env::var_os("TYPHOON_NET_SIGPIPE_CHILD").is_some() {
+        let (ln, client, server, _) = open_loopback_pair();
+        // SAFETY: `server` is a valid open `TyTcpStream`.
+        unsafe { ty_net_stream_close(server) };
+        let chunk = [b'z'; 4096];
+        let mut saw_pipe_or_reset = false;
+        for _ in 0..200 {
+            let mut written: i64 = 0;
+            // SAFETY: `client` is valid and `chunk` has 4096 readable bytes.
+            let err = unsafe {
+                ty_net_stream_write_from(
+                    client,
+                    chunk.as_ptr(),
+                    chunk.len() as i64,
+                    0,
+                    &mut written,
+                )
+            };
+            if !err.is_null() {
+                let (kind, _) = read_err(err);
+                if kind == 9 || kind == 8 {
+                    saw_pipe_or_reset = true;
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // SAFETY: handles are valid.
+        unsafe {
+            ty_net_stream_close(client);
+            ty_net_listener_close(ln);
+        }
+        assert!(
+            saw_pipe_or_reset,
+            "expected broken pipe or connection reset"
+        );
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([
+        "--exact",
+        "net::tests::per_socket_nosigpipe_survives_default_sigpipe_disposition",
+        "--nocapture",
+    ])
+    .env("TYPHOON_NET_SIGPIPE_CHILD", "1");
+    // SAFETY: `pre_exec` calls only async-signal-safe `libc::signal`.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let output = cmd.output().expect("spawn sigpipe child test");
+    assert!(
+        output.status.success(),
+        "child died (likely SIGPIPE without MSG_NOSIGNAL/SO_NOSIGPIPE): {:?}\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
     );
 }

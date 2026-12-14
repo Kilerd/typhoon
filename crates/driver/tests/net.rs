@@ -1,17 +1,21 @@
 //! End-to-end driver tests for RFC-0013 `std.net` TCP listener/stream
 //! (PR A, §4.11 #2): `connect` errors (invalid address, connection refused,
-//! timed out), loopback subprocess round trip, `SO_LINGER` RST without
-//! `SIGPIPE`, IPv6 `[::1]:0`, `check_binary_deps`, wasm CLI diagnostics, and
-//! opaque comparison diagnostics.
+//! timed out), queued peer-RST absorption on `accept`, loopback subprocess
+//! round trip, `shutdown_write()` half-close with unread peer bytes,
+//! `SO_LINGER` RST without `SIGPIPE`, IPv6 `[::1]:0`, `check_binary_deps`,
+//! wasm CLI diagnostics, and opaque comparison diagnostics.
 
 mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
+
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use typhoon_driver::{
     BuildOptions, Target, check_path, compile_path, compile_path_to_wasm, compile_source,
@@ -53,12 +57,12 @@ fn recv_line(rx: &mpsc::Receiver<String>, label: &str) -> String {
 /// Spawns `bin` with `SIGINT` and `SIGTERM` reset to `SIG_DFL` so background
 /// runner environments that ignore signals do not affect child behavior.
 #[cfg(unix)]
-fn spawn_net_child(bin: &Path, args: &[&str]) -> KillOnDrop {
+fn spawn_net_child(bin: &Path, args: &[&str], stdin: Stdio) -> KillOnDrop {
     use std::os::unix::process::CommandExt;
 
     let mut cmd = Command::new(bin);
     cmd.args(args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: `pre_exec` invokes only async-signal-safe `libc::signal`.
@@ -74,7 +78,7 @@ fn spawn_net_child(bin: &Path, args: &[&str]) -> KillOnDrop {
 
 #[cfg(unix)]
 fn run_child_stdout(bin: &Path, args: &[&str]) -> (i32, String, String) {
-    let mut child = spawn_net_child(bin, args);
+    let mut child = spawn_net_child(bin, args, Stdio::null());
     let out_rx = spawn_line_reader(child.child.stdout.take().expect("piped stdout"));
     let err_rx = spawn_line_reader(child.child.stderr.take().expect("piped stderr"));
     let status = child.wait_within(HARD_TIMEOUT);
@@ -84,49 +88,30 @@ fn run_child_stdout(bin: &Path, args: &[&str]) -> (i32, String, String) {
 }
 
 #[cfg(unix)]
-struct OwnedFd(libc::c_int);
-
-#[cfg(unix)]
-impl Drop for OwnedFd {
-    fn drop(&mut self) {
-        if self.0 >= 0 {
-            // SAFETY: `self.0` is an open descriptor owned exclusively by this test helper.
-            unsafe { libc::close(self.0) };
-        }
-    }
-}
-
-/// Opens a loopback listener with backlog 1 (never accepting) and saturates its
-/// accept queue with non-blocking filler sockets so an additional `connect`
-/// stalls in `EINPROGRESS` until timeout (works on Linux and macOS without
-/// external network access).
-#[cfg(unix)]
-fn open_stalled_loopback_listener() -> Option<(SocketAddr, OwnedFd, Vec<OwnedFd>)> {
-    let ln = TcpListener::bind("127.0.0.1:0").ok()?;
-    let addr = ln.local_addr().ok()?;
-    drop(ln);
-
-    // SAFETY: `socket(2)` takes integer constants.
-    let raw = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
-    if raw < 0 {
-        return None;
-    }
-    let listen_fd = OwnedFd(raw);
-    let one: libc::c_int = 1;
-    // SAFETY: `one` is a valid `c_int`.
-    let _ = unsafe {
+fn set_linger_zero(stream: &TcpStream) {
+    let linger = libc::linger {
+        l_onoff: 1,
+        l_linger: 0,
+    };
+    // SAFETY: `stream` is an open TCP socket and `linger` is a valid `libc::linger`.
+    let rc = unsafe {
         libc::setsockopt(
-            listen_fd.0,
+            stream.as_raw_fd(),
             libc::SOL_SOCKET,
-            libc::SO_REUSEADDR,
-            (&raw const one).cast(),
-            size_of::<libc::c_int>() as libc::socklen_t,
+            libc::SO_LINGER,
+            (&raw const linger).cast(),
+            size_of::<libc::linger>() as libc::socklen_t,
         )
     };
+    assert_eq!(rc, 0, "setsockopt SO_LINGER failed");
+}
+
+#[cfg(unix)]
+fn make_sockaddr_v4(addr: SocketAddr) -> Option<libc::sockaddr_in> {
     let SocketAddr::V4(v4) = addr else {
         return None;
     };
-    // SAFETY: `sockaddr_in` is a plain C data struct.
+    // SAFETY: An all-zero byte pattern is a valid representation of `libc::sockaddr_in`.
     let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     #[cfg(target_os = "macos")]
     {
@@ -137,61 +122,96 @@ fn open_stalled_loopback_listener() -> Option<(SocketAddr, OwnedFd, Vec<OwnedFd>
     sa.sin_addr = libc::in_addr {
         s_addr: u32::from_ne_bytes(v4.ip().octets()),
     };
-    // SAFETY: `sa` is a valid `sockaddr_in`.
-    if unsafe {
-        libc::bind(
-            listen_fd.0,
-            (&raw const sa).cast(),
-            size_of::<libc::sockaddr_in>() as libc::socklen_t,
+    Some(sa)
+}
+
+#[cfg(unix)]
+fn bind_backlog_one_listener() -> Option<(SocketAddr, libc::sockaddr_in, OwnedFd)> {
+    let ln = TcpListener::bind("127.0.0.1:0").ok()?;
+    let addr = ln.local_addr().ok()?;
+    drop(ln);
+    let sa = make_sockaddr_v4(addr)?;
+
+    // SAFETY: `socket(2)` takes integer constants.
+    let raw = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+    if raw < 0 {
+        return None;
+    }
+    // SAFETY: `raw >= 0` is a newly created open socket owned exclusively here.
+    let listen_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let one: libc::c_int = 1;
+    // SAFETY: `one` is a valid `c_int`.
+    let _ = unsafe {
+        libc::setsockopt(
+            listen_fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            (&raw const one).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
         )
-    } != 0
-    {
+    };
+    let len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    // SAFETY: `sa` is a valid `sockaddr_in` and `listen_fd` is open.
+    if unsafe { libc::bind(listen_fd.as_raw_fd(), (&raw const sa).cast(), len) } != 0 {
         return None;
     }
     // SAFETY: `listen_fd` is a bound TCP socket.
-    if unsafe { libc::listen(listen_fd.0, 1) } != 0 {
+    if unsafe { libc::listen(listen_fd.as_raw_fd(), 1) } != 0 {
         return None;
     }
+    Some((addr, sa, listen_fd))
+}
 
+#[cfg(unix)]
+fn poll_writable(fd: libc::c_int, timeout_ms: libc::c_int) -> libc::c_int {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is one valid `pollfd`.
+    unsafe { libc::poll(&mut pfd, 1, timeout_ms) }
+}
+
+/// Opens a loopback listener with backlog 1 (never accepting) and saturates its
+/// accept queue until two consecutive non-blocking fillers remain stalled in
+/// `EINPROGRESS` for 250 ms, ensuring a subsequent `connect` deterministically
+/// hits `timed out` on Linux and macOS without external network access.
+#[cfg(unix)]
+fn open_stalled_loopback_listener() -> Option<(SocketAddr, OwnedFd, Vec<OwnedFd>, usize)> {
+    let (addr, sa, listen_fd) = bind_backlog_one_listener()?;
+    let len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
     let mut fillers = Vec::new();
+    let mut consecutive_stalled = 0usize;
+
     for _ in 0..32 {
         // SAFETY: `socket(2)` takes integer constants.
-        let c = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
-        if c < 0 {
+        let raw = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+        if raw < 0 {
             break;
         }
-        let filler = OwnedFd(c);
-        // SAFETY: `filler.0` is an open socket.
-        let fl = unsafe { libc::fcntl(filler.0, libc::F_GETFL) };
-        // SAFETY: `filler.0` is an open socket and `fl` came from `F_GETFL`.
-        let _ = unsafe { libc::fcntl(filler.0, libc::F_SETFL, fl | libc::O_NONBLOCK) };
+        // SAFETY: `raw >= 0` is a newly created open socket owned exclusively here.
+        let filler = unsafe { OwnedFd::from_raw_fd(raw) };
+        let fd = filler.as_raw_fd();
+        // SAFETY: `fd` is an open socket.
+        let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        // SAFETY: `fd` is open and `fl` came from `F_GETFL`.
+        let _ = unsafe { libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK) };
         // SAFETY: `sa` is a valid `sockaddr_in`.
-        let rc = unsafe {
-            libc::connect(
-                filler.0,
-                (&raw const sa).cast(),
-                size_of::<libc::sockaddr_in>() as libc::socklen_t,
-            )
-        };
-        if rc < 0 {
-            let err = std::io::Error::last_os_error().raw_os_error();
-            if err == Some(libc::EINPROGRESS) {
-                let mut pfd = libc::pollfd {
-                    fd: filler.0,
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                // SAFETY: `pfd` is one valid `pollfd`.
-                let prc = unsafe { libc::poll(&mut pfd, 1, 30) };
-                fillers.push(filler);
-                if prc == 0 {
-                    // Queue is saturated; another SYN will stall in EINPROGRESS.
-                    return Some((addr, listen_fd, fillers));
-                }
-                continue;
-            }
-        }
+        let rc = unsafe { libc::connect(fd, (&raw const sa).cast(), len) };
+        let stalled = rc < 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINPROGRESS)
+            && poll_writable(fd, 250) == 0;
         fillers.push(filler);
+        if stalled {
+            consecutive_stalled += 1;
+            if consecutive_stalled >= 2 {
+                let last_idx = fillers.len() - 1;
+                return Some((addr, listen_fd, fillers, last_idx));
+            }
+        } else {
+            consecutive_stalled = 0;
+        }
     }
     None
 }
@@ -222,14 +242,12 @@ fn main() {
 "#;
     let bin = compile_native("connect_err", src, scratch.path());
 
-    // 1. Invalid address (hostname, missing port, invalid port).
     for bad in ["localhost:80", "127.0.0.1", "127.0.0.1:70000"] {
         let (code, stdout, stderr) = run_child_stdout(&bin, &[bad, "500"]);
         assert_eq!(code, 0, "stderr: {stderr}");
         assert_eq!(stdout, format!("False\nconnect {bad}: invalid address\n"));
     }
 
-    // 2. Connection refused (bound ephemeral port immediately closed).
     let closed_addr = {
         let tmp = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
         tmp.local_addr().expect("local addr").to_string()
@@ -241,103 +259,22 @@ fn main() {
         format!("False\nconnect {closed_addr}: connection refused\n")
     );
 
-    // 3. Timed out (saturated listen queue on loopback, no external network).
-    let (stalled_addr, _ln, _fillers) = open_stalled_loopback_listener()
+    let (stalled_addr, _ln, fillers, last_idx) = open_stalled_loopback_listener()
         .expect("must saturate loopback listen queue to test connect timeout");
+    assert_eq!(
+        poll_writable(fillers[last_idx].as_raw_fd(), 0),
+        0,
+        "stalled filler must still be incomplete before spawning child"
+    );
     let addr_s = stalled_addr.to_string();
     let (code, stdout, stderr) = run_child_stdout(&bin, &[&addr_s, "120"]);
     assert_eq!(code, 0, "stderr: {stderr}");
     assert_eq!(stdout, format!("False\nconnect {addr_s}: timed out\n"));
 }
 
-// -- loopback subprocess echo and half-close --------------------------------
+// -- H1: queued peer RST before accept is absorbed (Linux & macOS) ----------
 
-#[cfg(unix)]
-#[test]
-fn loopback_subprocess_roundtrip_and_half_close() {
-    let scratch = Scratch::new("net-loopback-subproc");
-    let src = r#"
-import std.io
-import std.net
-
-fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    print(ln.local_addr()?)
-    io.flush()
-
-    let mut srv: net.TcpStream | None = None
-    while srv is None {
-        let a = ln.accept()
-        if a is Ok {
-            srv = a
-        } else if not a.would_block() {
-            return Err(a)
-        }
-    }
-    ln.close()
-
-    let s = srv
-    if s is None {
-        panic("unreachable")
-    }
-    let buf = bytes()
-    while len(buf) < 5 {
-        let n = s.read_into(buf, 5 - len(buf))
-        if n is Err {
-            if not n.would_block() {
-                return Err(n)
-            }
-        } else if n == 0 {
-            panic("unexpected eof")
-        }
-    }
-    let reply = b"echo:" + buf
-    let mut off = 0
-    while off < len(reply) {
-        let w = s.write_from(reply, off)
-        if w is Err {
-            if not w.would_block() {
-                return Err(w)
-            }
-        } else {
-            off += w
-        }
-    }
-    s.shutdown_write()?
-    s.close()
-    print("done")
-    return Ok(None)
-}
-"#;
-    let bin = compile_native("echo_once", src, scratch.path());
-    let mut child = spawn_net_child(&bin, &[]);
-    let out_rx = spawn_line_reader(child.child.stdout.take().expect("piped stdout"));
-    let addr = recv_line(&out_rx, "local_addr").trim().to_string();
-
-    let mut peer = TcpStream::connect(&addr).expect("connect to typhoon server");
-    peer.set_read_timeout(Some(HARD_TIMEOUT))
-        .expect("set read timeout");
-    peer.write_all(b"hello").expect("write request");
-
-    let mut resp = Vec::new();
-    peer.read_to_end(&mut resp).expect("read until FIN");
-    assert_eq!(resp, b"echo:hello");
-    drop(peer);
-
-    assert_eq!(recv_line(&out_rx, "done"), "done\n");
-    let status = child.wait_within(HARD_TIMEOUT);
-    assert_eq!(status.code(), Some(0));
-}
-
-// -- SO_LINGER RST -> connection reset / broken pipe, never SIGPIPE ---------
-
-#[cfg(unix)]
-#[test]
-fn so_linger_rst_reports_io_error_without_sigpipe() {
-    use std::os::unix::io::AsRawFd;
-
-    let scratch = Scratch::new("net-rst");
-    let src = r#"
+const ACCEPT_QUEUED_RST_SRC: &str = r#"
 import std.io
 import std.net
 import std.time
@@ -347,8 +284,217 @@ fn main() -> Result<None, io.IoError> {
     print(ln.local_addr()?)
     io.flush()
 
+    let _ = io.read_line()?
+    let first = ln.accept()
+    if first is Err {
+        print("err:", first.would_block())
+    } else {
+        first.close()
+        let next = ln.accept()
+        if next is Err {
+            print("ok-then-err:", next.would_block())
+        } else {
+            next.close()
+            print("ok-then-ok")
+        }
+    }
+    io.flush()
+
+    let _ = io.read_line()?
+    let deadline = time.monotonic_ns() + 3_000_000_000
     let mut srv: net.TcpStream | None = None
-    while srv is None {
+    while srv is None and time.monotonic_ns() < deadline {
+        let a = ln.accept()
+        if a is Ok {
+            srv = a
+        } else if not a.would_block() {
+            return Err(a)
+        }
+    }
+    ln.close()
+    let s = srv
+    if s is None {
+        panic("timeout waiting for second client")
+    }
+    let _ = s.write("ok")?
+    s.shutdown_write()?
+    s.close()
+    print("done")
+    return Ok(None)
+}
+"#;
+
+#[cfg(unix)]
+#[test]
+fn accept_absorbs_queued_peer_rst_and_accepts_next_client() {
+    let scratch = Scratch::new("net-accept-rst");
+    let bin = compile_native("accept_rst", ACCEPT_QUEUED_RST_SRC, scratch.path());
+    let mut child = spawn_net_child(&bin, &[], Stdio::piped());
+    let mut stdin = child.child.stdin.take().expect("piped stdin");
+    let out_rx = spawn_line_reader(child.child.stdout.take().expect("piped stdout"));
+    let addr = recv_line(&out_rx, "local_addr").trim().to_string();
+
+    // Connect and immediately RST while queued in the accept backlog.
+    let doomed = TcpStream::connect(&addr).expect("connect doomed client");
+    set_linger_zero(&doomed);
+    drop(doomed);
+    std::thread::sleep(Duration::from_millis(20));
+
+    writeln!(stdin, "go1").expect("signal first accept");
+    stdin.flush().expect("flush stdin");
+    let first_status = recv_line(&out_rx, "first accept status");
+    #[cfg(target_os = "macos")]
+    assert_eq!(first_status, "err: True\n");
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        first_status == "err: True\n" || first_status == "ok-then-err: True\n",
+        "unexpected first accept status: {first_status:?}"
+    );
+
+    // Subsequent healthy client must still be accepted normally.
+    let mut healthy = TcpStream::connect(&addr).expect("connect healthy client");
+    healthy
+        .set_read_timeout(Some(HARD_TIMEOUT))
+        .expect("set read timeout");
+    writeln!(stdin, "go2").expect("signal second accept");
+    stdin.flush().expect("flush stdin");
+
+    let mut reply = Vec::new();
+    healthy.read_to_end(&mut reply).expect("read reply");
+    assert_eq!(reply, b"ok");
+    assert_eq!(recv_line(&out_rx, "done"), "done\n");
+    assert_eq!(child.wait_within(HARD_TIMEOUT).code(), Some(0));
+}
+
+// -- M2: shutdown_write() half-close with unread peer bytes (no RST) --------
+
+const HALF_CLOSE_UNREAD_SRC: &str = r#"
+import std.io
+import std.net
+import std.time
+
+fn main() -> Result<None, io.IoError> {
+    let ln = net.listen("127.0.0.1:0")?
+    print(ln.local_addr()?)
+    io.flush()
+
+    let deadline = time.monotonic_ns() + 4_000_000_000
+    let mut srv: net.TcpStream | None = None
+    while srv is None and time.monotonic_ns() < deadline {
+        let a = ln.accept()
+        if a is Ok {
+            srv = a
+        } else if not a.would_block() {
+            return Err(a)
+        }
+    }
+    ln.close()
+    let s = srv
+    if s is None {
+        panic("accept timeout")
+    }
+
+    let buf = bytes()
+    while len(buf) < 4 and time.monotonic_ns() < deadline {
+        let n = s.read_into(buf, 4 - len(buf))
+        if n is Err {
+            if not n.would_block() {
+                return Err(n)
+            }
+        } else if n == 0 {
+            panic("unexpected early eof")
+        }
+    }
+    let mut total = len(buf)
+
+    let resp = "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 3\r\n\r\n431"
+    let resp_len = resp.byte_len()
+    let mut off = 0
+    while off < resp_len and time.monotonic_ns() < deadline {
+        let w = s.write_from(resp, off)
+        if w is Err {
+            if not w.would_block() {
+                return Err(w)
+            }
+        } else {
+            off += w
+        }
+    }
+    s.shutdown_write()?
+
+    let mut eof = False
+    while not eof and time.monotonic_ns() < deadline {
+        buf.clear()
+        let n = s.read_into(buf, 4096)
+        if n is Err {
+            if not n.would_block() {
+                return Err(n)
+            }
+        } else if n == 0 {
+            eof = True
+        } else {
+            total += n
+        }
+    }
+    s.close()
+    print("drained:", total)
+    return Ok(None)
+}
+"#;
+
+#[cfg(unix)]
+#[test]
+fn shutdown_write_half_close_with_unread_bytes_delivers_response_without_rst() {
+    let scratch = Scratch::new("net-half-close-unread");
+    let bin = compile_native("half_close_unread", HALF_CLOSE_UNREAD_SRC, scratch.path());
+    let mut child = spawn_net_child(&bin, &[], Stdio::null());
+    let out_rx = spawn_line_reader(child.child.stdout.take().expect("piped stdout"));
+    let addr = recv_line(&out_rx, "local_addr").trim().to_string();
+
+    let mut peer = TcpStream::connect(&addr).expect("connect to server");
+    peer.set_read_timeout(Some(HARD_TIMEOUT))
+        .expect("set read timeout");
+    let mut writer = peer.try_clone().expect("clone tcp stream");
+
+    const PAYLOAD_LEN: usize = 96 * 1024;
+    let writer_thread = std::thread::spawn(move || {
+        let payload = vec![b'A'; PAYLOAD_LEN];
+        writer.write_all(&payload).expect("write 96 KiB request");
+        writer.shutdown(Shutdown::Write).expect("shutdown write");
+    });
+
+    let mut resp = Vec::new();
+    peer.read_to_end(&mut resp)
+        .expect("must read complete response without ECONNRESET");
+    assert_eq!(
+        resp,
+        b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 3\r\n\r\n431"
+    );
+    writer_thread.join().expect("writer thread");
+    drop(peer);
+
+    assert_eq!(
+        recv_line(&out_rx, "drained"),
+        format!("drained: {PAYLOAD_LEN}\n")
+    );
+    assert_eq!(child.wait_within(HARD_TIMEOUT).code(), Some(0));
+}
+
+// -- SO_LINGER RST -> connection reset / broken pipe, never SIGPIPE ---------
+
+const RST_SERVER_SRC: &str = r#"
+import std.io
+import std.net
+import std.time
+
+fn main() -> Result<None, io.IoError> {
+    let ln = net.listen("127.0.0.1:0")?
+    print(ln.local_addr()?)
+    io.flush()
+
+    let deadline = time.monotonic_ns() + 3_000_000_000
+    let mut srv: net.TcpStream | None = None
+    while srv is None and time.monotonic_ns() < deadline {
         let a = ln.accept()
         if a is Ok {
             srv = a
@@ -360,10 +506,9 @@ fn main() -> Result<None, io.IoError> {
 
     let s = srv
     if s is None {
-        panic("unreachable")
+        panic("accept timeout")
     }
     let _ = s.write("go\n")?
-    let deadline = time.monotonic_ns() + 3_000_000_000
     let buf = bytes()
     let mut saw = ""
     while time.monotonic_ns() < deadline {
@@ -389,8 +534,13 @@ fn main() -> Result<None, io.IoError> {
     return Ok(None)
 }
 "#;
-    let bin = compile_native("rst_check", src, scratch.path());
-    let mut child = spawn_net_child(&bin, &[]);
+
+#[cfg(unix)]
+#[test]
+fn so_linger_rst_reports_io_error_without_sigpipe() {
+    let scratch = Scratch::new("net-rst");
+    let bin = compile_native("rst_check", RST_SERVER_SRC, scratch.path());
+    let mut child = spawn_net_child(&bin, &[], Stdio::null());
     let out_rx = spawn_line_reader(child.child.stdout.take().expect("piped stdout"));
     let addr = recv_line(&out_rx, "local_addr").trim().to_string();
 
@@ -401,21 +551,7 @@ fn main() -> Result<None, io.IoError> {
     peer.read_exact(&mut go).expect("read go");
     assert_eq!(&go, b"go\n");
 
-    let linger = libc::linger {
-        l_onoff: 1,
-        l_linger: 0,
-    };
-    // SAFETY: `peer` is an open TCP socket and `linger` is a valid `libc::linger`.
-    let rc = unsafe {
-        libc::setsockopt(
-            peer.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_LINGER,
-            (&raw const linger).cast(),
-            size_of::<libc::linger>() as libc::socklen_t,
-        )
-    };
-    assert_eq!(rc, 0, "setsockopt SO_LINGER failed");
+    set_linger_zero(&peer);
     drop(peer);
 
     let err_line = recv_line(&out_rx, "rst error").trim().to_string();
@@ -433,7 +569,6 @@ fn main() -> Result<None, io.IoError> {
 #[test]
 fn ipv6_loopback_roundtrip_if_available() {
     let Ok(probe) = TcpListener::bind("[::1]:0") else {
-        // Host lacks IPv6 loopback support; skip cleanly.
         return;
     };
     drop(probe);
@@ -442,14 +577,16 @@ fn ipv6_loopback_roundtrip_if_available() {
     let src = r#"
 import std.io
 import std.net
+import std.time
 
 fn main() -> Result<None, io.IoError> {
     let ln = net.listen("[::1]:0")?
     let addr = ln.local_addr()?
     print(addr.startswith("[::1]:"))
     let client = net.connect(addr, 3000)?
+    let deadline = time.monotonic_ns() + 3_000_000_000
     let mut srv: net.TcpStream | None = None
-    while srv is None {
+    while srv is None and time.monotonic_ns() < deadline {
         let a = ln.accept()
         if a is Ok {
             srv = a
@@ -460,13 +597,13 @@ fn main() -> Result<None, io.IoError> {
     ln.close()
     let s = srv
     if s is None {
-        panic("unreachable")
+        panic("accept timeout")
     }
     let _ = client.write("v6ok")?
     client.shutdown_write()?
     let buf = bytes()
     let mut done = False
-    while not done {
+    while not done and time.monotonic_ns() < deadline {
         let n = s.read_into(buf, 32)
         if n is Err {
             if not n.would_block() {
@@ -506,8 +643,6 @@ fn main() -> Result<None, io.IoError> {
     return Ok(None)
 }
 "#;
-    // `compile_source` runs `deps::check_binary_deps` unconditionally on every
-    // produced native binary and fails if any non-allowlisted shared library is linked.
     let artifact = compile_source(
         "net_deps.ty",
         src,
@@ -526,7 +661,6 @@ fn main() -> Result<None, io.IoError> {
 fn wasm_cli_rejects_std_net_and_picks_first_use_help() {
     let scratch = Scratch::new("net-wasm-diag");
 
-    // 1. Direct `import std.net`.
     let direct = scratch.join("direct.ty");
     std::fs::write(
         &direct,
@@ -544,7 +678,6 @@ fn wasm_cli_rejects_std_net_and_picks_first_use_help() {
         "got:\n{rendered}"
     );
 
-    // 2. Item import `import std.net.listen as bind`.
     let item = scratch.join("item.ty");
     std::fs::write(
         &item,
@@ -566,7 +699,6 @@ fn wasm_cli_rejects_std_net_and_picks_first_use_help() {
         "got:\n{item_rendered}"
     );
 
-    // 3. Mixed `std.signal` before `std.net` picks `std.signal` help.
     let sig_first = scratch.join("sig_first.ty");
     std::fs::write(
         &sig_first,
