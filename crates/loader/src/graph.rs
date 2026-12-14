@@ -23,14 +23,37 @@ pub(crate) enum LoadMode {
     SingleSource,
 }
 
+/// Where a module came from in the import graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModuleOrigin {
+    /// The program's entry module.
+    Entry,
+    /// A non-entry user module loaded through [`SourceProvider`].
+    User,
+    /// An embedded source `std` module from [`StdSources`].
+    Std { native_only: bool },
+}
+
+impl ModuleOrigin {
+    fn is_entry(self) -> bool {
+        matches!(self, ModuleOrigin::Entry)
+    }
+
+    fn is_std(self) -> bool {
+        matches!(self, ModuleOrigin::Std { .. })
+    }
+
+    fn is_native_only(self) -> bool {
+        matches!(self, ModuleOrigin::Std { native_only: true })
+    }
+}
+
 /// Inputs to [`Loader::visit`] for one module.
 struct VisitSpec {
     path: String,
     display_name: String,
     text: String,
-    is_entry: bool,
-    is_std: bool,
-    native_only: bool,
+    origin: ModuleOrigin,
     via: Option<Span>,
 }
 
@@ -122,9 +145,7 @@ impl<'l> Loader<'l> {
             path: self.entry.clone(),
             display_name,
             text,
-            is_entry: true,
-            is_std: false,
-            native_only: false,
+            origin: ModuleOrigin::Entry,
             via: None,
         });
         self.check_paths();
@@ -139,9 +160,7 @@ impl<'l> Loader<'l> {
             path: self.entry.clone(),
             display_name: self.entry_file.clone(),
             text: source.to_string(),
-            is_entry: true,
-            is_std: false,
-            native_only: false,
+            origin: ModuleOrigin::Entry,
             via: None,
         });
         self.check_paths();
@@ -152,8 +171,9 @@ impl<'l> Loader<'l> {
     /// Parses one module, then loads what it imports before adding it to the
     /// load order.
     fn visit(&mut self, spec: VisitSpec) {
+        let is_std = spec.origin.is_std();
         let file = self.sources.add(spec.display_name, spec.text);
-        if spec.is_std {
+        if is_std {
             let entry_import = if self.stack.len() >= 2 {
                 self.stack[1].1
             } else {
@@ -165,7 +185,7 @@ impl<'l> Loader<'l> {
         self.seen.insert(spec.path.clone());
         self.stack.push((spec.path.clone(), spec.via));
         for import in &mut module.imports {
-            let Some(target) = self.resolve(&import.path, &spec.path, spec.is_std) else {
+            let Some(target) = self.resolve(&import.path, &spec.path, is_std) else {
                 continue;
             };
             match target {
@@ -187,7 +207,7 @@ impl<'l> Loader<'l> {
             }
         }
         self.stack.pop();
-        let submodules = if spec.is_std {
+        let submodules = if is_std {
             self.std_sources.direct_submodules(&spec.path)
         } else if self.mode == LoadMode::SingleSource {
             Vec::new()
@@ -196,9 +216,9 @@ impl<'l> Loader<'l> {
         };
         self.order.push(ParsedModule {
             path: spec.path,
-            is_entry: spec.is_entry,
-            is_std: spec.is_std,
-            native_only: spec.native_only,
+            is_entry: spec.origin.is_entry(),
+            is_std,
+            native_only: spec.origin.is_native_only(),
             file,
             module,
             submodules,
@@ -228,9 +248,7 @@ impl<'l> Loader<'l> {
                     path: module,
                     display_name,
                     text,
-                    is_entry: false,
-                    is_std: false,
-                    native_only: false,
+                    origin: ModuleOrigin::User,
                     via: Some(import.span),
                 });
             }
@@ -263,9 +281,9 @@ impl<'l> Loader<'l> {
             path: entry.path.to_string(),
             display_name: entry.display_name.to_string(),
             text: entry.source.to_string(),
-            is_entry: false,
-            is_std: true,
-            native_only: entry.targets == Targets::NativeOnly,
+            origin: ModuleOrigin::Std {
+                native_only: entry.targets == Targets::NativeOnly,
+            },
             via: Some(import.span),
         });
     }

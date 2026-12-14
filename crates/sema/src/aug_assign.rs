@@ -36,6 +36,66 @@ struct AugOp<'a> {
     stmt_span: Span,
 }
 
+/// Container kind for an indexed compound-assignment target (`base[index] op= v`).
+#[derive(Clone, Copy)]
+enum IndexedSlot {
+    Bytes,
+    Dict,
+    List,
+}
+
+impl IndexedSlot {
+    /// Builds the HIR read expression for `base[index]`.
+    fn read_kind(self, base: hir::Expr, index: hir::Expr) -> hir::ExprKind {
+        match self {
+            IndexedSlot::Bytes => hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Get {
+                bytes: Box::new(base),
+                index: Box::new(index),
+            })),
+            IndexedSlot::Dict => hir::ExprKind::DictGet {
+                dict: Box::new(base),
+                key: Box::new(index),
+            },
+            IndexedSlot::List => hir::ExprKind::ListGet {
+                list: Box::new(base),
+                index: Box::new(index),
+            },
+        }
+    }
+
+    /// Builds the HIR write-back statement for `base[index] = value`.
+    fn write_stmt(self, base: hir::Expr, index: hir::Expr, value: hir::Expr) -> hir::Stmt {
+        match self {
+            IndexedSlot::Bytes => hir::Stmt::SetByte {
+                bytes: base,
+                index,
+                value,
+            },
+            IndexedSlot::Dict => hir::Stmt::DictSet {
+                dict: base,
+                key: index,
+                value,
+            },
+            IndexedSlot::List => hir::Stmt::SetIndex {
+                list: base,
+                index,
+                value,
+            },
+        }
+    }
+}
+
+/// Checked parts of an indexed compound-assignment target (`base[index] op= v`).
+struct IndexedAugTarget {
+    target_span: Span,
+    container: hir::Expr,
+    index: hir::Expr,
+    index_ty: TypeId,
+    index_span: Span,
+    elem_ty: TypeId,
+    slot: IndexedSlot,
+}
+
 /// Classification of the 12 reserved `__i<op>__` method names (RFC-0011 §4.5 #2).
 enum ReservedDunder {
     /// Operator that has an overloadable binary dunder (`__add__`–`__mod__`).
@@ -157,6 +217,13 @@ impl Checker<'_> {
         if !self.fn_state.assigned.is_definite(id) {
             let _ = self.check_name(name);
             self.check_expr(aug.value);
+            // Suppress cascading uninitialized-use diagnostics on later reads
+            // of a mutable local, matching `u = u + 1; print(u)`. For an
+            // immutable `let`, RFC-0011 §4.2 #2 says compound assignment never
+            // acts as an initializing write, so leave it unassigned.
+            if self.fn_state.bindings[id.index()].mutable {
+                self.mark_assigned_ty(id, declared);
+            }
             return None;
         }
         let read = hir::Expr {
@@ -287,14 +354,55 @@ impl Checker<'_> {
         aug: AugOp<'_>,
     ) -> Option<hir::Stmt> {
         let container = self.check_expr(base);
-        if self.types.as_dict(container.ty).is_some() {
-            return self.check_dict_aug_assign(target_span, container, index, aug);
+        if let Some((key_ty, val_ty)) = self.types.as_dict(container.ty) {
+            let Some(key) = self.check_dict_key_of(&container, index) else {
+                self.check_expr(aug.value);
+                return None;
+            };
+            return self.lower_indexed_aug_assign(
+                IndexedAugTarget {
+                    target_span,
+                    container,
+                    index: key,
+                    index_ty: key_ty,
+                    index_span: index.span,
+                    elem_ty: val_ty,
+                    slot: IndexedSlot::Dict,
+                },
+                aug,
+            );
         }
         if container.ty == TypeId::BYTES {
-            return self.check_bytes_aug_assign(target_span, container, index, aug);
+            let idx = self.check_expr(index);
+            let idx = self.expect_ty(idx, TypeId::INT);
+            return self.lower_indexed_aug_assign(
+                IndexedAugTarget {
+                    target_span,
+                    container,
+                    index: idx,
+                    index_ty: TypeId::INT,
+                    index_span: index.span,
+                    elem_ty: TypeId::INT,
+                    slot: IndexedSlot::Bytes,
+                },
+                aug,
+            );
         }
         if let Some(elem_ty) = self.types.as_list(container.ty) {
-            return self.check_list_aug_assign(target_span, container, index, elem_ty, aug);
+            let idx = self.check_expr(index);
+            let idx = self.expect_ty(idx, TypeId::INT);
+            return self.lower_indexed_aug_assign(
+                IndexedAugTarget {
+                    target_span,
+                    container,
+                    index: idx,
+                    index_ty: TypeId::INT,
+                    index_span: index.span,
+                    elem_ty,
+                    slot: IndexedSlot::List,
+                },
+                aug,
+            );
         }
         self.reject_non_index_assign(container.ty, base.span);
         self.check_expr(index);
@@ -302,206 +410,64 @@ impl Checker<'_> {
         None
     }
 
-    /// `b[i] op= value` on `bytes` (RFC-0011 §4.3 #3, §4.4, §4.7).
-    fn check_bytes_aug_assign(
+    /// Shared lowering for `b[i] op= v`, `d[k] op= v`, and `xs[i] op= v`:
+    /// stages hidden locals for `base`, `index`, and `old` so each target
+    /// sub-expression is evaluated once, left to right (RFC-0011 §4.3 #3, §4.6 #1).
+    fn lower_indexed_aug_assign(
         &mut self,
-        target_span: Span,
-        container: hir::Expr,
-        index: &ast::Expr,
+        target: IndexedAugTarget,
         aug: AugOp<'_>,
     ) -> Option<hir::Stmt> {
-        let idx = self.check_expr(index);
-        let idx = self.expect_ty(idx, TypeId::INT);
-        let base_local = self.declare_hidden("aug", TypeId::BYTES, container.span);
-        let idx_local = self.declare_hidden("aug", TypeId::INT, index.span);
+        let base_ty = target.container.ty;
+        let base_span = target.container.span;
+        let base_local = self.declare_hidden("aug", base_ty, base_span);
+        let idx_local = self.declare_hidden("aug", target.index_ty, target.index_span);
         let base_read = hir::Expr {
             kind: hir::ExprKind::Local(base_local),
-            ty: TypeId::BYTES,
-            span: container.span,
+            ty: base_ty,
+            span: base_span,
         };
         let idx_read = hir::Expr {
             kind: hir::ExprKind::Local(idx_local),
-            ty: TypeId::INT,
-            span: index.span,
+            ty: target.index_ty,
+            span: target.index_span,
         };
         let get_expr = hir::Expr {
-            kind: hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Get {
-                bytes: Box::new(base_read.clone()),
-                index: Box::new(idx_read.clone()),
-            })),
-            ty: TypeId::INT,
-            span: target_span,
+            kind: target.slot.read_kind(base_read.clone(), idx_read.clone()),
+            ty: target.elem_ty,
+            span: target.target_span,
         };
-        let old_local = self.declare_hidden("aug", TypeId::INT, target_span);
+        let old_local = self.declare_hidden("aug", target.elem_ty, target.target_span);
         let old_read = hir::Expr {
             kind: hir::ExprKind::Local(old_local),
-            ty: TypeId::INT,
-            span: target_span,
+            ty: target.elem_ty,
+            span: target.target_span,
         };
-        let new_val = self.eval_aug_op(old_read, aug);
-        if !self.check_aug_result_assignable(TypeId::INT, TypeId::INT, aug, &new_val) {
-            return None;
-        }
-        let new_val = self.coerce(new_val, TypeId::INT);
-        Some(hir::Stmt::Group(hir::Block {
-            stmts: vec![
-                hir::Stmt::Assign {
-                    local: base_local,
-                    value: container,
-                },
-                hir::Stmt::Assign {
-                    local: idx_local,
-                    value: idx,
-                },
-                hir::Stmt::Assign {
-                    local: old_local,
-                    value: get_expr,
-                },
-                hir::Stmt::SetByte {
-                    bytes: base_read,
-                    index: idx_read,
-                    value: new_val,
-                },
-            ],
-        }))
-    }
-
-    /// `d[k] op= value`.
-    fn check_dict_aug_assign(
-        &mut self,
-        target_span: Span,
-        container: hir::Expr,
-        index: &ast::Expr,
-        aug: AugOp<'_>,
-    ) -> Option<hir::Stmt> {
-        let (key_ty, val_ty) = self.types.as_dict(container.ty)?;
-        let Some(key) = self.check_dict_key_of(&container, index) else {
-            self.check_expr(aug.value);
-            return None;
-        };
-        let base_local = self.declare_hidden("aug", container.ty, container.span);
-        let idx_local = self.declare_hidden("aug", key_ty, index.span);
-        let base_read = hir::Expr {
-            kind: hir::ExprKind::Local(base_local),
-            ty: container.ty,
-            span: container.span,
-        };
-        let idx_read = hir::Expr {
-            kind: hir::ExprKind::Local(idx_local),
-            ty: key_ty,
-            span: index.span,
-        };
-        let get_expr = hir::Expr {
-            kind: hir::ExprKind::DictGet {
-                dict: Box::new(base_read.clone()),
-                key: Box::new(idx_read.clone()),
-            },
-            ty: val_ty,
-            span: target_span,
-        };
-        let old_local = self.declare_hidden("aug", val_ty, target_span);
-        let old_read = hir::Expr {
-            kind: hir::ExprKind::Local(old_local),
-            ty: val_ty,
-            span: target_span,
-        };
-        if self.is_deferred_container_target(val_ty) {
+        if self.is_deferred_container_target(target.elem_ty) {
             self.reject_container_aug_assign(old_read, aug);
             return None;
         }
         let new_val = self.eval_aug_op(old_read, aug);
-        if !self.check_aug_result_assignable(val_ty, val_ty, aug, &new_val) {
+        if !self.check_aug_result_assignable(target.elem_ty, target.elem_ty, aug, &new_val) {
             return None;
         }
-        let new_val = self.coerce(new_val, val_ty);
+        let new_val = self.coerce(new_val, target.elem_ty);
+        let write_stmt = target.slot.write_stmt(base_read, idx_read, new_val);
         Some(hir::Stmt::Group(hir::Block {
             stmts: vec![
                 hir::Stmt::Assign {
                     local: base_local,
-                    value: container,
+                    value: target.container,
                 },
                 hir::Stmt::Assign {
                     local: idx_local,
-                    value: key,
+                    value: target.index,
                 },
                 hir::Stmt::Assign {
                     local: old_local,
                     value: get_expr,
                 },
-                hir::Stmt::DictSet {
-                    dict: base_read,
-                    key: idx_read,
-                    value: new_val,
-                },
-            ],
-        }))
-    }
-
-    /// `xs[i] op= value`.
-    fn check_list_aug_assign(
-        &mut self,
-        target_span: Span,
-        container: hir::Expr,
-        index: &ast::Expr,
-        elem_ty: TypeId,
-        aug: AugOp<'_>,
-    ) -> Option<hir::Stmt> {
-        let idx = self.check_expr(index);
-        let idx = self.expect_ty(idx, TypeId::INT);
-        let base_local = self.declare_hidden("aug", container.ty, container.span);
-        let idx_local = self.declare_hidden("aug", TypeId::INT, index.span);
-        let base_read = hir::Expr {
-            kind: hir::ExprKind::Local(base_local),
-            ty: container.ty,
-            span: container.span,
-        };
-        let idx_read = hir::Expr {
-            kind: hir::ExprKind::Local(idx_local),
-            ty: TypeId::INT,
-            span: index.span,
-        };
-        let get_expr = hir::Expr {
-            kind: hir::ExprKind::ListGet {
-                list: Box::new(base_read.clone()),
-                index: Box::new(idx_read.clone()),
-            },
-            ty: elem_ty,
-            span: target_span,
-        };
-        let old_local = self.declare_hidden("aug", elem_ty, target_span);
-        let old_read = hir::Expr {
-            kind: hir::ExprKind::Local(old_local),
-            ty: elem_ty,
-            span: target_span,
-        };
-        if self.is_deferred_container_target(elem_ty) {
-            self.reject_container_aug_assign(old_read, aug);
-            return None;
-        }
-        let new_val = self.eval_aug_op(old_read, aug);
-        if !self.check_aug_result_assignable(elem_ty, elem_ty, aug, &new_val) {
-            return None;
-        }
-        let new_val = self.coerce(new_val, elem_ty);
-        Some(hir::Stmt::Group(hir::Block {
-            stmts: vec![
-                hir::Stmt::Assign {
-                    local: base_local,
-                    value: container,
-                },
-                hir::Stmt::Assign {
-                    local: idx_local,
-                    value: idx,
-                },
-                hir::Stmt::Assign {
-                    local: old_local,
-                    value: get_expr,
-                },
-                hir::Stmt::SetIndex {
-                    list: base_read,
-                    index: idx_read,
-                    value: new_val,
-                },
+                write_stmt,
             ],
         }))
     }

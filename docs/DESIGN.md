@@ -732,7 +732,7 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | `lexer` | 手写词法器；每物理行至多产出一个 `NEWLINE`，每个 token 带 span |
 | `parser` | 手写递归下降 + Pratt 表达式解析；通过 `expr_delim_depth` 区分表达式与块换行；带错误恢复（按 `{}` 深度同步到行尾/顶层项）；泛型 `<>` 的推测解析与 `>>` 拆分 |
 | `ast` | 纯数据结构，无逻辑；节点带 span |
-| `std-sources` | 零依赖 crate（RFC-0012）：定义 `Targets`、`StdSourceModule`、`StdSources` 以及以 `include_str!` 内嵌的 `std/*.ty` 源码标准库清单（`STD_SOURCE_MODULES`），供 `loader` 与 `sema` 共享 |
+| `std-sources` | 零依赖 crate（RFC-0012）：定义 `Targets`、`StdSourceModule`、`StdSources`、以 `include_str!` 内嵌的 `std/*.ty` 源码标准库清单（`STD_SOURCE_MODULES`），以及共享的 `<std>/...` 诊断原文与 import 路径段规则，供 `loader` 与 `sema` 共用 |
 | `loader` | 模块发现（RFC-0005、RFC-0012）：经 `SourceProvider`（读文件、列目录；driver 用文件系统，测试与单文件入口用 `MemoryProvider`）加载用户模块，并按需加载被导入的源码 `std` 模块（路径登记为 `<std>/<rel>.ty`、禁止反向导入用户代码），检查导入环与路径冲突后按深度优先后序交给 sema；剩余虚拟/未知 `std.*` 路径标为 `ImportKind::Std` 而不读文件（RFC-0006）；`load_single_source` 统一服务所有单文件与 playground 入口 |
 | `sema` | 名字解析、类型推断与检查、定值分析、单态化；内置虚拟标准库表（`stdlib.rs`，RFC-0006）并复用 `std-sources` 的 `Targets`；对源码 `std` 模块禁止 v1 `extern`、定义期检查全部泛型、调整 `<std>/...` 诊断并追踪原生专用源码 `std` 使用（RFC-0012）；类型经 interning 表示为 `TypeId`。`check_program` 与 `check_program_single_file` 检查 loader 组装的程序，`check_module` 仅保留给 sema 直接 AST 单测 |
 | `ir` | 带类型的中间表示（CFG + 简单 SSA），后端无关；逃逸分析等优化在此层。**推迟到 M3**（排在逃逸分析之前）：M0–M2 没有独立的 IR crate，`codegen` 直接下降 `sema` 输出的 typed HIR |

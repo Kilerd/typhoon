@@ -820,9 +820,7 @@ impl<'p> Emitter<'p> {
                 self.print_value(TypeId::STR, &text, false);
                 continue;
             }
-            // Only a top-level `str` prints verbatim; inside a container it
-            // prints as its repr (DESIGN §4.6).
-            self.print_value_with_capture(*ty, value, false, stderr);
+            self.print_value_in(*ty, value, super::PrintContext::top_level(stderr));
         }
         if stderr {
             self.decls.insert("declare void @ty_eprint_end() nounwind");

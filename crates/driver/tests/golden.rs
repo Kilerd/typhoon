@@ -80,8 +80,8 @@ use output::check_output;
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use typhoon_driver::{
-    BuildOptions, DriverError, check_path, compile_path, compile_path_to_ir, compile_path_to_wasm,
-    compile_source, compile_to_ir, run_binary_with_env,
+    BuildOptions, DriverError, RunEnv, check_path, compile_path, compile_path_to_ir,
+    compile_path_to_wasm, compile_source, compile_to_ir, run_binary_with_env,
 };
 
 use common::wasm::{WasmInput, is_available as wasm_is_available, run_wasm_with_io};
@@ -248,8 +248,7 @@ fn run_case(case: &Case) -> Result<(), Failed> {
         &case.directives.args,
         &stdin,
         Some(&cwd),
-        true,
-        &case.directives.env,
+        RunEnv::Clear(&case.directives.env),
     )?;
     check_output(
         &case.name,

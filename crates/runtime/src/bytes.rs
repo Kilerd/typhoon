@@ -8,33 +8,12 @@
 use std::io::{self as stdio, Write};
 use std::ptr;
 
+use crate::result::{StaticStr, static_str};
 use crate::slice::clamp_bound;
 use crate::str_build::{str_from_utf8, str_from_utf8_lossy};
 use crate::{
-    STR_HEADER, TyList, ascii_str_value, bytes as raw_bytes, out, out_of_memory, str_bytes,
-    str_char_len, str_new_with_char_len, ty_list_grow, ty_list_new, ty_panic,
-};
-
-/// A static ASCII error `str`, matching the heap `str` header layout.
-#[repr(C, align(8))]
-struct StaticStr<const N: usize> {
-    byte_len: i64,
-    char_len: i64,
-    bytes: [u8; N],
-}
-
-const fn static_str<const N: usize>(text: &[u8; N]) -> StaticStr<N> {
-    StaticStr {
-        byte_len: N as i64,
-        char_len: N as i64,
-        bytes: *text,
-    }
-}
-
-const _: () = {
-    let probe = static_str(b"x");
-    assert!(probe.byte_len == 1 && probe.char_len == 1 && probe.bytes[0] == b'x');
-    assert!(std::mem::offset_of!(StaticStr<1>, bytes) == STR_HEADER);
+    TyList, ascii_str_value, bytes as raw_bytes, out, out_of_memory, str_bytes, str_char_len,
+    str_new_with_char_len, ty_list_grow, ty_list_new, ty_panic,
 };
 
 /// Fixed error message returned by `b.decode()` on invalid UTF-8 (RFC-0009 §4.5 #2).
@@ -46,7 +25,7 @@ static INVALID_UTF8: StaticStr<13> = static_str(b"invalid UTF-8");
 /// # Safety
 ///
 /// `b` must point at a well-formed `bytes` [`TyList`] header.
-pub unsafe fn bytes_slice<'a>(b: *const TyList) -> &'a [u8] {
+pub(crate) unsafe fn bytes_slice<'a>(b: *const TyList) -> &'a [u8] {
     // SAFETY: Caller guarantees `b` is a valid `TyList` whose `data` holds at
     // least `len` readable bytes whenever `len > 0`.
     unsafe {
@@ -56,7 +35,7 @@ pub unsafe fn bytes_slice<'a>(b: *const TyList) -> &'a [u8] {
 }
 
 /// Allocates a new `bytes` holding a copy of `src`.
-pub fn bytes_from_slice(src: &[u8]) -> *mut TyList {
+pub(crate) fn bytes_from_slice(src: &[u8]) -> *mut TyList {
     let Some(n) = i64::try_from(src.len()).ok() else {
         out_of_memory()
     };
@@ -106,7 +85,7 @@ pub(crate) fn bytes_from_pieces<'a>(
 /// Byte offset of the first occurrence of `needle` in `haystack`, or `-1`.
 ///
 /// An empty `needle` is found at offset `0` (RFC-0009 §4.4 #1).
-pub fn bytes_find(haystack: &[u8], needle: &[u8]) -> i64 {
+pub(crate) fn bytes_find(haystack: &[u8], needle: &[u8]) -> i64 {
     if needle.is_empty() {
         return 0;
     }
@@ -141,7 +120,7 @@ pub fn bytes_find(haystack: &[u8], needle: &[u8]) -> i64 {
 /// verbatim; `\`, `"`, `\n`, `\t`, and `\r` take their short escapes; every
 /// other byte (`0x00..=0x1F`, `0x7F`, `0x80..=0xFF`) is written `\xNN` in
 /// lower-case hexadecimal.
-pub fn write_bytes_repr(w: &mut impl Write, data: &[u8]) -> stdio::Result<()> {
+pub(crate) fn write_bytes_repr(w: &mut impl Write, data: &[u8]) -> stdio::Result<()> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     w.write_all(b"b\"")?;
     let mut verbatim = 0usize;
@@ -170,7 +149,7 @@ pub fn write_bytes_repr(w: &mut impl Write, data: &[u8]) -> stdio::Result<()> {
 
 /// Decodes the single Unicode scalar value in `text` (whose pre-computed code
 /// point count is `char_len`), or returns the panic message when `char_len != 1`.
-pub fn ord_checked(text: &[u8], char_len: i64) -> Result<i64, String> {
+pub(crate) fn ord_checked(text: &[u8], char_len: i64) -> Result<i64, String> {
     if char_len != 1 {
         return Err(format!(
             "ord() expected a character, but string of length {char_len} found"
@@ -187,7 +166,7 @@ pub fn ord_checked(text: &[u8], char_len: i64) -> Result<i64, String> {
 
 /// Validates that `n` is a Unicode scalar value (`0..=0x10FFFF`, excluding
 /// `0xD800..=0xDFFF`).
-pub fn chr_scalar(n: i64) -> Option<char> {
+pub(crate) fn chr_scalar(n: i64) -> Option<char> {
     u32::try_from(n).ok().and_then(char::from_u32)
 }
 

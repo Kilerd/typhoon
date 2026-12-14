@@ -1,10 +1,14 @@
-//! `typhoon-std-sources` — embedded Typhoon source standard library manifest
-//! and target classification (RFC-0012 §4.1).
+//! `typhoon-std-sources` — embedded Typhoon source standard library manifest,
+//! target classification, shared diagnostic texts, and import-segment rules
+//! (RFC-0012 §4.1, §4.2, §4.5).
 //!
 //! This crate intentionally has zero external or workspace dependencies so
 //! `typhoon-loader` and `typhoon-sema` can share [`Targets`],
-//! [`StdSourceModule`], and [`StdSources`] without introducing a dependency
-//! from `sema` onto `parser`.
+//! [`StdSourceModule`], [`StdSources`], `<std>/...` diagnostic wording
+//! ([`STD_BUG_NOTE`], [`REACHED_THROUGH_IMPORT_LABEL`],
+//! [`item_file_conflict_texts`], [`std_submodule_display_path`]), and
+//! [`invalid_import_segment_reason`] without introducing a dependency from
+//! `sema` onto `parser`.
 
 #![warn(missing_docs)]
 

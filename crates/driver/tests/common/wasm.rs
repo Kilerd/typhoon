@@ -157,6 +157,30 @@ struct Host {
     harness_error: Option<String>,
 }
 
+impl Host {
+    fn from_input(input: WasmInput) -> Self {
+        Self {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            exit: None,
+            memory_limit: input.memory_limit,
+            args: input.args,
+            stdin: input.stdin,
+            stdin_pos: 0,
+            root_dir: input.root_dir,
+            files: HashMap::new(),
+            next_fd: 3,
+            env: input.env.into_iter().collect(),
+            pending_result: None,
+            started_at: std::time::Instant::now(),
+            fixed_clocks: input.fixed_clocks,
+            force_env_too_long: input.force_env_too_long,
+            force_list_dir_too_long: input.force_list_dir_too_long,
+            harness_error: None,
+        }
+    }
+}
+
 /// The memory budget of a run, so that a test can watch the wasm backend hit
 /// the limit v1 has no collector to avoid.
 impl wasmtime::ResourceLimiter for Host {
@@ -854,6 +878,41 @@ pub fn run_with_runtime(
     run_on(&engine, &runtime_module, program, input)
 }
 
+/// Resolves `_start`'s outcome into `(status, exit_reason)`, appending a trap
+/// line to `store`'s stderr when the trap did not come from `host_exit`.
+fn resolve_run_outcome(
+    store: &mut Store<Host>,
+    runtime_instance: &wasmtime::Instance,
+    outcome: Result<(), wasmtime::Error>,
+) -> Result<(i32, ExitReason), String> {
+    if let Some(err) = store.data().harness_error.clone() {
+        return Err(err);
+    }
+    let Err(err) = outcome else {
+        return Ok((0, ExitReason::Return));
+    };
+    if let Some(code) = store.data().exit {
+        let reason_code = runtime_instance
+            .get_typed_func::<(), i32>(&mut *store, "ty_rt_exit_reason")
+            .ok()
+            .and_then(|f| f.call(&mut *store, ()).ok());
+        return Ok((code, decode_exit_reason(reason_code)));
+    }
+    // A trap that is not our exit signal: report it the way the JS loader does,
+    // with the message on stderr. The trap code alone (`unreachable`, `out of
+    // bounds memory access`, …) is what a browser shows too; the wasm backtrace
+    // under it would bury it.
+    let message = match err.downcast_ref::<wasmtime::Trap>() {
+        Some(trap) => format!("trap: {trap}\n"),
+        None => format!("trap: {err}\n"),
+    };
+    store
+        .data_mut()
+        .stderr
+        .extend_from_slice(message.as_bytes());
+    Ok((TRAP_EXIT_CODE, ExitReason::Trap))
+}
+
 /// Instantiates `runtime_module` with the host imports, then `program` with
 /// the runtime's exports, and calls `_start`.
 fn run_on(
@@ -865,28 +924,7 @@ fn run_on(
     let program_module =
         Module::new(engine, program).map_err(|err| format!("invalid program module: {err:?}"))?;
 
-    let mut store = Store::new(
-        engine,
-        Host {
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-            exit: None,
-            memory_limit: input.memory_limit,
-            args: input.args,
-            stdin: input.stdin,
-            stdin_pos: 0,
-            root_dir: input.root_dir,
-            files: HashMap::new(),
-            next_fd: 3,
-            env: input.env.into_iter().collect(),
-            pending_result: None,
-            started_at: std::time::Instant::now(),
-            fixed_clocks: input.fixed_clocks,
-            force_env_too_long: input.force_env_too_long,
-            force_list_dir_too_long: input.force_list_dir_too_long,
-            harness_error: None,
-        },
-    );
+    let mut store = Store::new(engine, Host::from_input(input));
     store.limiter(|host| host);
 
     let mut linker: Linker<Host> = Linker::new(engine);
@@ -916,40 +954,7 @@ fn run_on(
         .map_err(|err| format!("the program exports no _start: {err}"))?;
 
     let outcome = start.call(&mut store, ());
-    if let Some(err) = store.data().harness_error.clone() {
-        return Err(err);
-    }
-    let mut status = 0;
-    let mut exit_reason = ExitReason::Return;
-    if let Err(err) = outcome {
-        match store.data().exit {
-            Some(code) => {
-                status = code;
-                let reason_code = runtime_instance
-                    .get_typed_func::<(), i32>(&mut store, "ty_rt_exit_reason")
-                    .ok()
-                    .and_then(|f| f.call(&mut store, ()).ok());
-                exit_reason = decode_exit_reason(reason_code);
-            }
-            None => {
-                // A trap that is not our exit signal: report it the way the JS
-                // loader does, with the message on stderr. The trap code alone
-                // (`unreachable`, `out of bounds memory access`, …) is what a
-                // browser shows too; the wasm backtrace under it would bury it.
-                status = TRAP_EXIT_CODE;
-                exit_reason = ExitReason::Trap;
-                let message = match err.downcast_ref::<wasmtime::Trap>() {
-                    Some(trap) => format!("trap: {trap}\n"),
-                    None => format!("trap: {err}\n"),
-                };
-                store
-                    .data_mut()
-                    .stderr
-                    .extend_from_slice(message.as_bytes());
-            }
-        }
-    }
-
+    let (status, exit_reason) = resolve_run_outcome(&mut store, &runtime_instance, outcome)?;
     let host = store.into_data();
     Ok(WasmOutput {
         status,
