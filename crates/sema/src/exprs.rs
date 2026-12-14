@@ -763,13 +763,7 @@ impl Checker<'_> {
     ) -> hir::Expr {
         let op = entry.op.as_str();
         let diag = if let Type::Opaque(kind) = other {
-            let name = kind.qualified_name();
-            Diagnostic::error(format!("`{name}` values cannot be compared with `{op}`"))
-                .with_label(
-                    entry.op_span,
-                    format!("`{name}` implements neither `Eq` nor `Ord`"),
-                )
-                .with_help("compare their messages instead: `a.message() == b.message()`")
+            self.opaque_compare_error(kind, op, entry.op_span)
         } else if other == Type::CPtr {
             Diagnostic::error(format!("`c_ptr` values cannot be compared with `{op}`"))
                 .with_label(entry.op_span, "`c_ptr` implements neither `Eq` nor `Ord`")

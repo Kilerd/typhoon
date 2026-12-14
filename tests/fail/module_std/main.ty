@@ -2,10 +2,10 @@
 # (RFC-0006 4.1 #4, 4.17).
 # milestone: M3
 # error: the standard library is not a module
-# error: cannot find module `std.net`
+# error: cannot find module `std.os`
 # errors: 2
 
 import std
-import std.net
+import std.os
 
 fn main() {}

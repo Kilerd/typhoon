@@ -1,0 +1,20 @@
+# Fallible std.net calls return Result and cannot be discarded (RFC-0013 3.5, 4.1, 4.11 #1).
+# milestone: M4
+# error: unused `Result` value
+# errors: 9
+
+import std.net
+
+fn discard_all(ln: net.TcpListener, s: net.TcpStream, buf: bytes) {
+    net.listen("127.0.0.1:0")
+    net.connect("127.0.0.1:80", 100)
+    ln.accept()
+    ln.local_addr()
+    s.read_into(buf, 16)
+    s.write("hi")
+    s.write_from(b"hi", 0)
+    s.shutdown_write()
+    s.peer_addr()
+}
+
+fn main() {}

@@ -1,0 +1,16 @@
+# Mixed std.net + std.signal program selects first-use help (`std.net`) on
+# WebAssembly (RFC-0013 4.8 #2, 4.11 #1).
+# milestone: M4
+# expect: False
+# wasm: error network sockets cannot be used in a WebAssembly program
+
+import std.net
+import std.signal
+
+fn main() {
+    let ln = net.listen("127.0.0.1:0")
+    if ln is Ok {
+        ln.close()
+    }
+    print(signal.shutdown_requested())
+}

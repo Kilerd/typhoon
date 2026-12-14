@@ -7,5 +7,5 @@
 # last line is gone.
 #
 # <path> <prod_loc> <total_loc>
-crates/sema/src/exprs.rs 2340 2340
+crates/sema/src/exprs.rs 2334 2334
 crates/sema/src/generics.rs 1882 1884

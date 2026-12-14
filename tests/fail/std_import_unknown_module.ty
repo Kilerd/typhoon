@@ -1,11 +1,12 @@
 # An unknown `std.*` module lists the available standard modules (RFC-0006 4.1 #4).
 # milestone: M3
-# error: cannot find module `std.net`
+# error: cannot find module `std.os`
 # error: std.env
 # error: std.fs
 # error: std.io
+# error: std.net
 # errors: 1
 
-import std.net
+import std.os
 
 fn main() {}

@@ -1,0 +1,17 @@
+# Unknown methods on opaque std.net and IoError types are rejected (RFC-0013 4.11 #1).
+# milestone: M4
+# error: `std.net.TcpListener` has no method `nope`
+# error: `std.net.TcpStream` has no method `flush`
+# error: `std.io.IoError` has no method `kind`
+# errors: 3
+
+import std.io
+import std.net
+
+fn bad(ln: net.TcpListener, s: net.TcpStream, e: io.IoError) {
+    ln.nope()
+    s.flush()
+    e.kind()
+}
+
+fn main() {}

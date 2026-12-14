@@ -11,11 +11,15 @@
 
 use std::collections::HashMap;
 
-/// Built-in opaque runtime-owned types (RFC-0006 §4.5 #1).
+/// Built-in opaque runtime-owned types (RFC-0006 §4.5 #1, RFC-0013 §4.2 #1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpaqueKind {
     /// `std.io.IoError`: an opaque I/O error holding a kind and message.
     IoError,
+    /// `std.net.TcpListener`: a non-blocking TCP listening socket.
+    TcpListener,
+    /// `std.net.TcpStream`: a non-blocking connected TCP stream.
+    TcpStream,
 }
 
 impl OpaqueKind {
@@ -23,6 +27,8 @@ impl OpaqueKind {
     pub fn name(self) -> &'static str {
         match self {
             OpaqueKind::IoError => "IoError",
+            OpaqueKind::TcpListener => "TcpListener",
+            OpaqueKind::TcpStream => "TcpStream",
         }
     }
 
@@ -30,6 +36,8 @@ impl OpaqueKind {
     pub fn qualified_name(self) -> &'static str {
         match self {
             OpaqueKind::IoError => "std.io.IoError",
+            OpaqueKind::TcpListener => "std.net.TcpListener",
+            OpaqueKind::TcpStream => "std.net.TcpStream",
         }
     }
 
@@ -37,6 +45,8 @@ impl OpaqueKind {
     pub fn symbol_name(self) -> &'static str {
         match self {
             OpaqueKind::IoError => "std$io$IoError",
+            OpaqueKind::TcpListener => "std$net$TcpListener",
+            OpaqueKind::TcpStream => "std$net$TcpStream",
         }
     }
 }
@@ -629,7 +639,12 @@ impl TypeTable {
             Type::Result(ok, err) => [ok, err]
                 .into_iter()
                 .all(|p| p == TypeId::UNIT || self.is_printable(p)),
-            Type::Error | Type::Unit | Type::Struct(_) | Type::Optional(_) | Type::CPtr => false,
+            Type::Error
+            | Type::Unit
+            | Type::Struct(_)
+            | Type::Optional(_)
+            | Type::CPtr
+            | Type::Opaque(OpaqueKind::TcpListener | OpaqueKind::TcpStream) => false,
         }
     }
 

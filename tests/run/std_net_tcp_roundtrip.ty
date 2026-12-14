@@ -1,0 +1,163 @@
+# Non-blocking loopback TCP round trip, write_from offsets (bytes and str),
+# local_addr/peer_addr, shutdown_write EOF, idempotent close, and closed-handle
+# errors (RFC-0013 4.1, 4.2, 4.4, 4.7, 4.11 #1).
+# milestone: M4
+# expect: before connect: True
+# expect: addr match: True
+# expect: zero write: 0
+# expect: server received: ping
+# expect: client received: pongπ
+# expect: closed errors ok: True
+# wasm: error only available on the native target
+
+import std.io
+import std.net
+
+fn accept_spin(ln: net.TcpListener) -> Result<net.TcpStream, io.IoError> {
+    while True {
+        let s = ln.accept()
+        if s is Ok {
+            return Ok(s)
+        }
+        if not s.would_block() {
+            return Err(s)
+        }
+    }
+    panic("unreachable")
+}
+
+fn write_all_bytes(s: net.TcpStream, data: bytes, start: int) -> Result<None, io.IoError> {
+    let mut off = start
+    while off < len(data) {
+        let w = s.write_from(data, off)
+        if w is Err {
+            if not w.would_block() {
+                return Err(w)
+            }
+        } else {
+            off += w
+        }
+    }
+    return Ok(None)
+}
+
+fn write_all_str(s: net.TcpStream, data: str, start: int) -> Result<None, io.IoError> {
+    let total = data.byte_len()
+    let mut off = start
+    while off < total {
+        let w = s.write_from(data, off)
+        if w is Err {
+            if not w.would_block() {
+                return Err(w)
+            }
+        } else {
+            off += w
+        }
+    }
+    return Ok(None)
+}
+
+fn read_n(s: net.TcpStream, buf: bytes, want: int) -> Result<str, io.IoError> {
+    buf.clear()
+    while len(buf) < want {
+        let n = s.read_into(buf, want - len(buf))
+        if n is Err {
+            if not n.would_block() {
+                return Err(n)
+            }
+        } else if n == 0 {
+            panic("unexpected eof")
+        }
+    }
+    return Ok(buf.decode().expect("valid utf-8"))
+}
+
+fn read_to_eof(s: net.TcpStream, buf: bytes) -> Result<str, io.IoError> {
+    buf.clear()
+    let mut done = False
+    while not done {
+        let n = s.read_into(buf, 64)
+        if n is Err {
+            if not n.would_block() {
+                return Err(n)
+            }
+        } else if n == 0 {
+            done = True
+        }
+    }
+    return Ok(buf.decode().expect("valid utf-8"))
+}
+
+fn check_closed_str(r: Result<str, io.IoError>, want: str) -> bool {
+    if r is Err {
+        return not r.would_block() and r.message() == want
+    }
+    return False
+}
+
+fn check_closed_int(r: Result<int, io.IoError>, want: str) -> bool {
+    if r is Err {
+        return not r.would_block() and r.message() == want
+    }
+    return False
+}
+
+fn check_closed_none(r: Result<None, io.IoError>, want: str) -> bool {
+    if r is Err {
+        return not r.would_block() and r.message() == want
+    }
+    return False
+}
+
+fn main() -> Result<None, io.IoError> {
+    let ln = net.listen("127.0.0.1:0")?
+    let addr = ln.local_addr()?
+    let empty = ln.accept()
+    if empty is Err {
+        print("before connect:", empty.would_block())
+    }
+
+    let client = net.connect(addr, 5000)?
+    let peer = client.peer_addr()?
+    print("addr match:", peer == addr)
+
+    let server = accept_spin(ln)?
+    ln.close()
+    ln.close()
+
+    let zero_w = client.write_from(b"abc", 3)?
+    print("zero write:", zero_w)
+
+    write_all_bytes(client, b"xxping", 2)?
+    let buf = bytes()
+    print("server received:", read_n(server, buf, 4)?)
+
+    let n_pong = server.write("pong")?
+    if n_pong < 4 {
+        write_all_str(server, "pong", n_pong)?
+    }
+    write_all_str(server, "yyπ", 2)?
+    server.shutdown_write()?
+    print("client received:", read_to_eof(client, buf)?)
+
+    server.close()
+    server.close()
+    client.close()
+    client.close()
+
+    let mut closed_ok = True
+    let acc_closed = ln.accept()
+    if acc_closed is Err {
+        closed_ok = closed_ok and not acc_closed.would_block() and acc_closed.message() == "accept socket: other error"
+    } else {
+        closed_ok = False
+    }
+    closed_ok = closed_ok and check_closed_str(ln.local_addr(), "addr socket: other error")
+    closed_ok = closed_ok and check_closed_str(server.peer_addr(), "addr socket: other error")
+    closed_ok = closed_ok and check_closed_int(server.read_into(buf, 8), "read socket: other error")
+    closed_ok = closed_ok and check_closed_int(server.write("x"), "write socket: other error")
+    closed_ok = closed_ok and check_closed_int(server.write_from(b"x", 0), "write socket: other error")
+    closed_ok = closed_ok and check_closed_none(server.shutdown_write(), "shutdown socket: other error")
+    print("closed errors ok:", closed_ok)
+    return Ok(None)
+}

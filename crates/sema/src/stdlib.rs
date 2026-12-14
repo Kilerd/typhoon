@@ -50,6 +50,30 @@ pub enum StdFn {
     FsIsDir,
     /// `std.io.IoError.message(self) -> str`.
     IoErrorMessage,
+    /// `std.io.IoError.would_block(self) -> bool` (RFC-0013 §4.1).
+    IoErrorWouldBlock,
+    /// `std.net.listen(addr: str) -> Result<TcpListener, IoError>` (native only, RFC-0013 §4.1).
+    NetListen,
+    /// `std.net.connect(addr: str, timeout_ms: int) -> Result<TcpStream, IoError>` (native only, RFC-0013 §4.1).
+    NetConnect,
+    /// `std.net.TcpListener.accept(self) -> Result<TcpStream, IoError>` (native only, RFC-0013 §4.1).
+    NetListenerAccept,
+    /// `std.net.TcpListener.local_addr(self) -> Result<str, IoError>` (native only, RFC-0013 §4.1).
+    NetListenerLocalAddr,
+    /// `std.net.TcpListener.close(self)` (native only, RFC-0013 §4.1).
+    NetListenerClose,
+    /// `std.net.TcpStream.read_into(self, buf: bytes, max: int) -> Result<int, IoError>` (native only, RFC-0013 §4.1).
+    NetStreamReadInto,
+    /// `std.net.TcpStream.write(self, data: bytes | str) -> Result<int, IoError>` (native only, RFC-0013 §4.1).
+    NetStreamWrite,
+    /// `std.net.TcpStream.write_from(self, data: bytes | str, start: int) -> Result<int, IoError>` (native only, RFC-0013 §4.1).
+    NetStreamWriteFrom,
+    /// `std.net.TcpStream.shutdown_write(self) -> Result<None, IoError>` (native only, RFC-0013 §4.1).
+    NetStreamShutdownWrite,
+    /// `std.net.TcpStream.peer_addr(self) -> Result<str, IoError>` (native only, RFC-0013 §4.1).
+    NetStreamPeerAddr,
+    /// `std.net.TcpStream.close(self)` (native only, RFC-0013 §4.1).
+    NetStreamClose,
     /// `std.process.exit(code: int)` (diverging statement, RFC-0010 §4.3).
     ProcessExit,
     /// `std.signal.catch_shutdown()` (native only, RFC-0010 §4.5 #1).
@@ -77,7 +101,19 @@ impl StdFn {
             | StdFn::IoWrite
             | StdFn::IoWriteErr
             | StdFn::IoFlush
-            | StdFn::IoErrorMessage => "std.io",
+            | StdFn::IoErrorMessage
+            | StdFn::IoErrorWouldBlock => "std.io",
+            StdFn::NetListen
+            | StdFn::NetConnect
+            | StdFn::NetListenerAccept
+            | StdFn::NetListenerLocalAddr
+            | StdFn::NetListenerClose
+            | StdFn::NetStreamReadInto
+            | StdFn::NetStreamWrite
+            | StdFn::NetStreamWriteFrom
+            | StdFn::NetStreamShutdownWrite
+            | StdFn::NetStreamPeerAddr
+            | StdFn::NetStreamClose => "std.net",
             StdFn::FsReadText
             | StdFn::FsReadBytes
             | StdFn::FsWriteText
@@ -114,6 +150,17 @@ impl StdFn {
             StdFn::FsIsFile => "is_file",
             StdFn::FsIsDir => "is_dir",
             StdFn::IoErrorMessage => "message",
+            StdFn::IoErrorWouldBlock => "would_block",
+            StdFn::NetListen => "listen",
+            StdFn::NetConnect => "connect",
+            StdFn::NetListenerAccept => "accept",
+            StdFn::NetListenerLocalAddr => "local_addr",
+            StdFn::NetListenerClose | StdFn::NetStreamClose => "close",
+            StdFn::NetStreamReadInto => "read_into",
+            StdFn::NetStreamWrite => "write",
+            StdFn::NetStreamWriteFrom => "write_from",
+            StdFn::NetStreamShutdownWrite => "shutdown_write",
+            StdFn::NetStreamPeerAddr => "peer_addr",
             StdFn::ProcessExit => "exit",
             StdFn::SignalCatchShutdown => "catch_shutdown",
             StdFn::SignalShutdownRequested => "shutdown_requested",
@@ -144,6 +191,18 @@ impl StdFn {
             StdFn::FsIsFile => "std.fs.is_file",
             StdFn::FsIsDir => "std.fs.is_dir",
             StdFn::IoErrorMessage => "std.io.IoError.message",
+            StdFn::IoErrorWouldBlock => "std.io.IoError.would_block",
+            StdFn::NetListen => "std.net.listen",
+            StdFn::NetConnect => "std.net.connect",
+            StdFn::NetListenerAccept => "std.net.TcpListener.accept",
+            StdFn::NetListenerLocalAddr => "std.net.TcpListener.local_addr",
+            StdFn::NetListenerClose => "std.net.TcpListener.close",
+            StdFn::NetStreamReadInto => "std.net.TcpStream.read_into",
+            StdFn::NetStreamWrite => "std.net.TcpStream.write",
+            StdFn::NetStreamWriteFrom => "std.net.TcpStream.write_from",
+            StdFn::NetStreamShutdownWrite => "std.net.TcpStream.shutdown_write",
+            StdFn::NetStreamPeerAddr => "std.net.TcpStream.peer_addr",
+            StdFn::NetStreamClose => "std.net.TcpStream.close",
             StdFn::ProcessExit => "std.process.exit",
             StdFn::SignalCatchShutdown => "std.signal.catch_shutdown",
             StdFn::SignalShutdownRequested => "std.signal.shutdown_requested",
@@ -206,11 +265,53 @@ impl StdFn {
                 let err = types.opaque_ty(OpaqueKind::IoError);
                 (vec![err], TypeId::STR)
             }
+            StdFn::IoErrorWouldBlock => {
+                let err = types.opaque_ty(OpaqueKind::IoError);
+                (vec![err], TypeId::BOOL)
+            }
+            StdFn::NetListen
+            | StdFn::NetConnect
+            | StdFn::NetListenerAccept
+            | StdFn::NetListenerLocalAddr
+            | StdFn::NetListenerClose
+            | StdFn::NetStreamReadInto
+            | StdFn::NetStreamWrite
+            | StdFn::NetStreamWriteFrom
+            | StdFn::NetStreamShutdownWrite
+            | StdFn::NetStreamPeerAddr
+            | StdFn::NetStreamClose => self.net_signature(types),
             StdFn::ProcessExit => (vec![TypeId::INT], TypeId::UNIT),
             StdFn::SignalCatchShutdown => (Vec::new(), TypeId::UNIT),
             StdFn::SignalShutdownRequested => (Vec::new(), TypeId::BOOL),
             StdFn::TimeTime | StdFn::TimeMonotonic => (Vec::new(), TypeId::FLOAT),
             StdFn::TimeTimeNs | StdFn::TimeMonotonicNs => (Vec::new(), TypeId::INT),
+        }
+    }
+
+    /// The parameter and return types of a `std.net` function or method.
+    fn net_signature(self, types: &mut TypeTable) -> (Vec<TypeId>, TypeId) {
+        let err = types.opaque_ty(OpaqueKind::IoError);
+        let ln = types.opaque_ty(OpaqueKind::TcpListener);
+        let s = types.opaque_ty(OpaqueKind::TcpStream);
+        match self {
+            StdFn::NetListen => (vec![TypeId::STR], types.result_of(ln, err)),
+            StdFn::NetConnect => (vec![TypeId::STR, TypeId::INT], types.result_of(s, err)),
+            StdFn::NetListenerAccept => (vec![ln], types.result_of(s, err)),
+            StdFn::NetListenerLocalAddr => (vec![ln], types.result_of(TypeId::STR, err)),
+            StdFn::NetListenerClose => (vec![ln], TypeId::UNIT),
+            StdFn::NetStreamReadInto => (
+                vec![s, TypeId::BYTES, TypeId::INT],
+                types.result_of(TypeId::INT, err),
+            ),
+            StdFn::NetStreamWrite => (vec![s, TypeId::BYTES], types.result_of(TypeId::INT, err)),
+            StdFn::NetStreamWriteFrom => (
+                vec![s, TypeId::BYTES, TypeId::INT],
+                types.result_of(TypeId::INT, err),
+            ),
+            StdFn::NetStreamShutdownWrite => (vec![s], types.result_of(TypeId::UNIT, err)),
+            StdFn::NetStreamPeerAddr => (vec![s], types.result_of(TypeId::STR, err)),
+            StdFn::NetStreamClose => (vec![s], TypeId::UNIT),
+            _ => (Vec::new(), TypeId::ERROR),
         }
     }
 }
@@ -242,6 +343,7 @@ pub(crate) const STD_MODULES: &[&str] = &[
     "std.env",
     "std.fs",
     "std.io",
+    "std.net",
     "std.process",
     "std.signal",
     "std.time",
@@ -350,6 +452,30 @@ pub(crate) const STD_ITEMS: &[StdItem] = &[
         name: "is_dir",
         kind: StdItemKind::Fn(StdFn::FsIsDir),
         targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.net",
+        name: "TcpListener",
+        kind: StdItemKind::Type(OpaqueKind::TcpListener),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.net",
+        name: "TcpStream",
+        kind: StdItemKind::Type(OpaqueKind::TcpStream),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.net",
+        name: "listen",
+        kind: StdItemKind::Fn(StdFn::NetListen),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.net",
+        name: "connect",
+        kind: StdItemKind::Fn(StdFn::NetConnect),
+        targets: Targets::NativeOnly,
     },
     StdItem {
         module: "std.process",
@@ -615,7 +741,30 @@ impl Checker<'_> {
         self.error_expr(span)
     }
 
-    /// Checks a method call on an opaque built-in type (RFC-0006 §4.5 #2, §4.7 #5).
+    /// Formats the diagnostic when two values of an opaque standard type are
+    /// compared with `==`, `!=`, `<`, `<=`, `>`, or `>=` (RFC-0006 §4.5 #3,
+    /// RFC-0013 §4.3).
+    pub(crate) fn opaque_compare_error(
+        &self,
+        kind: OpaqueKind,
+        op: &str,
+        op_span: Span,
+    ) -> Diagnostic {
+        let name = kind.qualified_name();
+        let diag = Diagnostic::error(format!("`{name}` values cannot be compared with `{op}`"))
+            .with_label(
+                op_span,
+                format!("`{name}` implements neither `Eq` nor `Ord`"),
+            );
+        if kind == OpaqueKind::IoError {
+            diag.with_help("compare their messages instead: `a.message() == b.message()`")
+        } else {
+            diag
+        }
+    }
+
+    /// Checks a method call on an opaque built-in type (RFC-0006 §4.5 #2, §4.7 #5,
+    /// RFC-0013 §4.1, §4.3).
     pub(crate) fn check_opaque_method(
         &mut self,
         recv: hir::Expr,
@@ -624,36 +773,81 @@ impl Checker<'_> {
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
-        match (kind, name.as_str()) {
-            (OpaqueKind::IoError, "message") => {
-                let Some(_) = self.builtin_args(kind.qualified_name(), "message", args, &[], span)
+        let Some(func) = lookup_opaque_method(kind, name.as_str()) else {
+            for arg in args {
+                self.check_expr(&arg.value);
+            }
+            self.error(
+                Diagnostic::error(format!(
+                    "`{}` has no method `{}`",
+                    kind.qualified_name(),
+                    name.as_str()
+                ))
+                .with_label(name.span, "unknown method"),
+            );
+            return self.error_expr(span);
+        };
+        let (param_tys, ret_ty) = func.signature(&mut self.types);
+        let checked = match func {
+            StdFn::NetStreamWrite => {
+                let Some(data) =
+                    self.check_bytes_or_str_arg(kind.qualified_name(), name.as_str(), args, span)
                 else {
                     return self.error_expr(span);
                 };
-                hir::Expr {
-                    kind: hir::ExprKind::StdCall {
-                        func: StdFn::IoErrorMessage,
-                        args: vec![recv],
-                    },
-                    ty: TypeId::STR,
+                vec![data]
+            }
+            StdFn::NetStreamWriteFrom => {
+                let Some(pair) = self.check_bytes_or_str_plus_args(
+                    kind.qualified_name(),
+                    name.as_str(),
+                    args,
+                    &[TypeId::INT],
                     span,
-                }
+                ) else {
+                    return self.error_expr(span);
+                };
+                pair
             }
             _ => {
-                for arg in args {
-                    self.check_expr(&arg.value);
-                }
-                self.error(
-                    Diagnostic::error(format!(
-                        "`{}` has no method `{}`",
-                        kind.qualified_name(),
-                        name.as_str()
-                    ))
-                    .with_label(name.span, "unknown method"),
-                );
-                self.error_expr(span)
+                let tail = param_tys.get(1..).unwrap_or(&[]);
+                let Some(checked) =
+                    self.builtin_args(kind.qualified_name(), name.as_str(), args, tail, span)
+                else {
+                    return self.error_expr(span);
+                };
+                checked
             }
+        };
+        let mut all_args = Vec::with_capacity(1 + checked.len());
+        all_args.push(recv);
+        all_args.extend(checked);
+        hir::Expr {
+            kind: hir::ExprKind::StdCall {
+                func,
+                args: all_args,
+            },
+            ty: ret_ty,
+            span,
         }
+    }
+}
+
+/// Resolves a method name on a built-in opaque type to its [`StdFn`] variant.
+fn lookup_opaque_method(kind: OpaqueKind, name: &str) -> Option<StdFn> {
+    match (kind, name) {
+        (OpaqueKind::IoError, "message") => Some(StdFn::IoErrorMessage),
+        (OpaqueKind::IoError, "would_block") => Some(StdFn::IoErrorWouldBlock),
+        (OpaqueKind::TcpListener, "accept") => Some(StdFn::NetListenerAccept),
+        (OpaqueKind::TcpListener, "local_addr") => Some(StdFn::NetListenerLocalAddr),
+        (OpaqueKind::TcpListener, "close") => Some(StdFn::NetListenerClose),
+        (OpaqueKind::TcpStream, "read_into") => Some(StdFn::NetStreamReadInto),
+        (OpaqueKind::TcpStream, "write") => Some(StdFn::NetStreamWrite),
+        (OpaqueKind::TcpStream, "write_from") => Some(StdFn::NetStreamWriteFrom),
+        (OpaqueKind::TcpStream, "shutdown_write") => Some(StdFn::NetStreamShutdownWrite),
+        (OpaqueKind::TcpStream, "peer_addr") => Some(StdFn::NetStreamPeerAddr),
+        (OpaqueKind::TcpStream, "close") => Some(StdFn::NetStreamClose),
+        _ => None,
     }
 }
 

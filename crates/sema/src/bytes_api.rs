@@ -218,6 +218,21 @@ impl Checker<'_> {
         args: &[ast::Arg],
         span: Span,
     ) -> Option<hir::Expr> {
+        self.check_bytes_or_str_plus_args(receiver, method, args, &[], span)?
+            .into_iter()
+            .next()
+    }
+
+    /// Checks a `bytes | str` leading positional argument followed by fixed
+    /// typed positional arguments (RFC-0009 §4.4 #1, RFC-0013 §4.4 #3).
+    pub(crate) fn check_bytes_or_str_plus_args(
+        &mut self,
+        receiver: &str,
+        method: &str,
+        args: &[ast::Arg],
+        tail_wanted: &[TypeId],
+        span: Span,
+    ) -> Option<Vec<hir::Expr>> {
         if let Some(kw) = args.iter().find(|a| a.name.is_some()) {
             for arg in args {
                 self.check_expr(&arg.value);
@@ -230,13 +245,15 @@ impl Checker<'_> {
             );
             return None;
         }
-        if args.len() != 1 {
+        let expected_len = 1 + tail_wanted.len();
+        if args.len() != expected_len {
             for arg in args {
                 self.check_expr(&arg.value);
             }
             self.error(
                 Diagnostic::error(format!(
-                    "`{receiver}.{method}` takes 1 argument but {} {} supplied",
+                    "`{receiver}.{method}` takes {expected_len} argument{} but {} {} supplied",
+                    if expected_len == 1 { "" } else { "s" },
                     args.len(),
                     if args.len() == 1 { "was" } else { "were" }
                 ))
@@ -244,18 +261,32 @@ impl Checker<'_> {
             );
             return None;
         }
-        let value = self.check_expr(&args[0].value);
-        if value.ty == TypeId::ERROR || value.ty == TypeId::BYTES || value.ty == TypeId::STR {
-            return Some(value);
+        let mut checked = Vec::with_capacity(expected_len);
+        let mut ok = true;
+        let first = self.check_expr(&args[0].value);
+        if first.ty == TypeId::ERROR || first.ty == TypeId::BYTES || first.ty == TypeId::STR {
+            checked.push(first);
+        } else {
+            let found = self.types.name(first.ty);
+            self.error(
+                Diagnostic::error(format!("expected `bytes` or `str`, found `{found}`"))
+                    .with_label(
+                        first.span,
+                        format!("expected `bytes` or `str`, found `{found}`"),
+                    ),
+            );
+            ok = false;
         }
-        let found = self.types.name(value.ty);
-        self.error(
-            Diagnostic::error(format!("expected `bytes` or `str`, found `{found}`")).with_label(
-                value.span,
-                format!("expected `bytes` or `str`, found `{found}`"),
-            ),
-        );
-        None
+        for (arg, want) in args[1..].iter().zip(tail_wanted) {
+            let value = self.check_expr_hint(&arg.value, Some(*want));
+            if !self.assignable(*want, value.ty) {
+                self.mismatch(value.span, *want, value.ty);
+                ok = false;
+                continue;
+            }
+            checked.push(self.coerce(value, *want));
+        }
+        ok.then_some(checked)
     }
 
     /// `ord(s: str) -> int` (RFC-0009 §4.6 #1).

@@ -312,7 +312,7 @@ fn path_mode_module_std_and_nested_unknown_std_preserved() {
         "main.ty",
         "\
 import std
-import std.net
+import std.os
 
 fn main() {}
 ",
@@ -320,20 +320,20 @@ fn main() {}
     let diags = compile_errors(check_path(&main_ty));
     assert_eq!(diags.len(), 2, "got diagnostics:\n{}", diags.join("\n"));
     assert!(diags[0].contains("the standard library is not a module"));
-    assert!(diags[1].contains("cannot find module `std.net`"));
+    assert!(diags[1].contains("cannot find module `std.os`"));
 
     let nested_ty = write_file(
         &dir,
         "nested.ty",
         "\
-import std.net.Socket
+import std.os.Socket
 
 fn main() {}
 ",
     );
     let nested_diags = compile_errors(check_path(&nested_ty));
     assert_eq!(nested_diags.len(), 1);
-    assert!(nested_diags[0].contains("cannot find module `std.net`"));
+    assert!(nested_diags[0].contains("cannot find module `std.os`"));
 }
 
 #[test]
@@ -492,7 +492,7 @@ fn namespace_prefix_and_method_import_diagnostics_match_spec() {
         ns_diags[0]
     );
     assert!(
-        ns_diags[0].contains("`std.env`, `std.extra`, `std.fs`, `std.io`, `std.ns.leaf`, `std.process`, `std.signal`, `std.textfmt`, `std.textfmt.sub`, `std.textfmt.wrap`, `std.time`"),
+        ns_diags[0].contains("`std.env`, `std.extra`, `std.fs`, `std.io`, `std.net`, `std.ns.leaf`, `std.process`, `std.signal`, `std.textfmt`, `std.textfmt.sub`, `std.textfmt.wrap`, `std.time`"),
         "expected sorted union of virtual and source std modules:\n{}",
         ns_diags[0]
     );

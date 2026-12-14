@@ -1,0 +1,12 @@
+# Builtin opaque std.net types reject impl blocks (RFC-0013 3.5, 4.2 #1, 4.11 #1).
+# milestone: M4
+# error: cannot implement anything for the builtin type `std.net.TcpStream`
+# errors: 1
+
+import std.net
+
+impl net.TcpStream {
+    fn ping(self) {}
+}
+
+fn main() {}

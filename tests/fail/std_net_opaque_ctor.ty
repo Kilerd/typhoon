@@ -1,0 +1,12 @@
+# Opaque std.net types have no constructors (RFC-0013 3.5, 4.2 #1, 4.11 #1).
+# milestone: M4
+# error: the type `std.net.TcpListener` has no constructor
+# error: the type `std.net.TcpStream` has no constructor
+# errors: 2
+
+import std.net
+
+fn main() {
+    let _ = net.TcpListener()
+    let _ = net.TcpStream()
+}

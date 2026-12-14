@@ -33,13 +33,14 @@ fn std_items_belong_to_known_modules_without_duplicates() {
             item.module,
             item.name
         );
-        let expected_target = if item.module == "std.signal" {
+        let expected_target = if matches!(item.module, "std.net" | "std.signal") {
             Targets::NativeOnly
         } else {
             Targets::Both
         };
         assert_eq!(item.targets, expected_target);
     }
+    assert!(is_native_only_module("std.net"));
     assert!(is_native_only_module("std.signal"));
     assert!(!is_native_only_module("std.fs"));
     assert!(!is_native_only_module("std.os"));
@@ -95,6 +96,10 @@ fn lookups_and_suggestions_match_table() {
     assert_eq!(lookup_fn("std.fs.exists"), Some(StdFn::FsExists));
     assert_eq!(lookup_fn("std.fs.is_file"), Some(StdFn::FsIsFile));
     assert_eq!(lookup_fn("std.fs.is_dir"), Some(StdFn::FsIsDir));
+    assert_eq!(lookup_fn("std.net.listen"), Some(StdFn::NetListen));
+    assert_eq!(lookup_fn("std.net.connect"), Some(StdFn::NetConnect));
+    assert_eq!(lookup_fn("std.net.TcpListener"), None);
+    assert_eq!(lookup_fn("std.net.TcpStream"), None);
     assert_eq!(lookup_fn("std.process.exit"), Some(StdFn::ProcessExit));
     assert_eq!(
         lookup_fn("std.signal.catch_shutdown"),
@@ -114,7 +119,16 @@ fn lookups_and_suggestions_match_table() {
     assert_eq!(lookup_fn("std.io.IoError"), None);
 
     assert_eq!(lookup_type("std.io.IoError"), Some(OpaqueKind::IoError));
+    assert_eq!(
+        lookup_type("std.net.TcpListener"),
+        Some(OpaqueKind::TcpListener)
+    );
+    assert_eq!(
+        lookup_type("std.net.TcpStream"),
+        Some(OpaqueKind::TcpStream)
+    );
     assert_eq!(lookup_type("std.io.read_line"), None);
+    assert_eq!(lookup_type("std.net.listen"), None);
 
     assert_eq!(
         lookup_item("std.io", "IoError").map(|i| i.kind),
