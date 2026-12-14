@@ -1,3 +1,16 @@
+//! Collection and declaration-time validation of generic structs and functions.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use super::{FnTemplate, StructTemplate, is_builtin_type, unknown_env};
+use crate::check::{Checker, ConstValue};
+use crate::structs::StructDef;
+use crate::types::{FieldInfo, TypeId};
+
 impl Checker<'_> {
     // -- declarations -------------------------------------------------------
 
@@ -206,7 +219,7 @@ impl Checker<'_> {
     /// Resolves the fields of a struct declaration and their constant defaults
     /// under the current type-parameter bindings (the counterpart of
     /// `collect_struct_fields`).
-    fn resolve_fields(
+    pub(super) fn resolve_fields(
         &mut self,
         decl: &ast::StructDecl,
     ) -> (Vec<FieldInfo>, Vec<Option<ConstValue>>) {

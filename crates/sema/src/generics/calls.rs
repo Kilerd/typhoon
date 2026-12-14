@@ -1,3 +1,16 @@
+//! Calls to generic functions, generic struct constructors, and generic methods.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use super::{FnTemplate, Site, Slot, bind, count};
+use crate::check::{Checker, ConstValue};
+use crate::hir;
+use crate::types::{StructId, Type, TypeId};
+
 impl Checker<'_> {
     // -- calls ------------------------------------------------------------------
 

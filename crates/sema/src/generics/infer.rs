@@ -1,3 +1,13 @@
+//! Type-argument inference, substitution, unification, and instance naming.
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use super::{CheckedArg, Inferred, Site, Slot};
+use crate::check::{Checker, ConstValue};
+use crate::hir;
+use crate::types::{Type, TypeId};
+
 impl Checker<'_> {
     /// Matches the arguments of a generic call to its slots and infers the
     /// type arguments (DESIGN §4.4): first from the arguments, by first-order
@@ -336,7 +346,7 @@ impl Checker<'_> {
 
     /// Checks call arguments only for their own diagnostics, when the call
     /// itself has already been rejected.
-    fn check_args_plain(&mut self, args: &[ast::Arg]) {
+    pub(super) fn check_args_plain(&mut self, args: &[ast::Arg]) {
         for arg in args {
             self.check_expr(&arg.value);
         }
@@ -536,12 +546,12 @@ impl Checker<'_> {
     // -- names ------------------------------------------------------------------
 
     /// `Stack<int, str>` for the template `Stack`.
-    fn instance_name(&self, template: &str, args: &[TypeId]) -> String {
+    pub(super) fn instance_name(&self, template: &str, args: &[TypeId]) -> String {
         format!("{template}<{}>", self.type_list(args))
     }
 
     /// `int, list<str>`.
-    fn type_list(&self, args: &[TypeId]) -> String {
+    pub(super) fn type_list(&self, args: &[TypeId]) -> String {
         args.iter()
             .map(|t| self.types.qualified_name(*t))
             .collect::<Vec<_>>()
@@ -561,14 +571,14 @@ fn mentions(te: &ast::TypeExpr, name: &str) -> bool {
 }
 
 /// `1 type argument`, `2 arguments`.
-fn count(n: usize, what: &str) -> String {
+pub(super) fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 /// Shortens an instance name for a diagnostic, since the names polymorphic
 /// recursion produces grow without bound: `f<list<list<…>>>`, with the
 /// brackets still balanced.
-fn shorten(name: &str) -> String {
+pub(super) fn shorten(name: &str) -> String {
     const LIMIT: usize = 48;
     if name.len() <= LIMIT {
         return name.to_string();

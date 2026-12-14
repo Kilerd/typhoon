@@ -4,7 +4,7 @@
 //! A generic declaration is kept as AST — a *template*. Every distinct tuple
 //! of type arguments it is used with produces one *instance*: an ordinary
 //! struct in the [`TypeTable`](crate::types::TypeTable), or an ordinary
-//! [`FnSig`] plus a queued body. The body is checked like any other function,
+//! [`FnSig`](crate::check::FnSig) plus a queued body. The body is checked like any other function,
 //! with the type parameters bound to the concrete type arguments, so the HIR
 //! both backends consume is entirely monomorphic: neither codegen knows that
 //! generics exist.
@@ -38,13 +38,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use typhoon_ast as ast;
-use typhoon_diag::{Diagnostic, Span};
+use typhoon_diag::Span;
 
-use crate::check::{Checker, ConstValue, FnSig, ParamSig, StructEntry};
 use crate::hir;
-use crate::structs::{Method, StructDef};
+use crate::structs::Method;
 use crate::symbols::symbol_safe;
-use crate::types::{FieldInfo, StructId, Type, TypeId};
+use crate::types::{StructId, TypeId};
+
+use infer::{count, shorten};
 
 /// A generic function, or a method of one instance of a generic class.
 pub(crate) struct FnTemplate {
@@ -52,14 +53,14 @@ pub(crate) struct FnTemplate {
     /// The class instance a method belongs to; `None` for a free function.
     pub(crate) class: Option<StructId>,
     /// The bindings of the enclosing class's type parameters.
-    outer: Vec<(String, TypeId)>,
+    pub(super) outer: Vec<(String, TypeId)>,
     /// The display name before type arguments: `max`, `Stack<int>.push`.
-    name: String,
+    pub(super) name: String,
     /// The symbol before type arguments: `ty_user_max`.
-    symbol: String,
+    pub(super) symbol: String,
     /// The signature was rejected; every use is silently an error.
     pub(crate) poisoned: bool,
-    instances: HashMap<Vec<TypeId>, hir::FuncId>,
+    pub(super) instances: HashMap<Vec<TypeId>, hir::FuncId>,
 }
 
 /// A generic struct.
@@ -69,7 +70,7 @@ pub(crate) struct StructTemplate {
     pub(crate) methods: Vec<Method>,
     /// The declaration was rejected; every use is silently an error.
     pub(crate) poisoned: bool,
-    instances: HashMap<Vec<TypeId>, StructId>,
+    pub(super) instances: HashMap<Vec<TypeId>, StructId>,
 }
 
 /// One frame of the instantiation stack.
@@ -82,22 +83,22 @@ pub(crate) struct Frame {
 }
 
 /// An instance whose body still has to be checked.
-struct Pending {
-    id: hir::FuncId,
-    decl: Rc<ast::FnDecl>,
-    env: Vec<(String, TypeId)>,
-    stack: Vec<Frame>,
-    checked: bool,
+pub(super) struct Pending {
+    pub(super) id: hir::FuncId,
+    pub(super) decl: Rc<ast::FnDecl>,
+    pub(super) env: Vec<(String, TypeId)>,
+    pub(super) stack: Vec<Frame>,
+    pub(super) checked: bool,
 }
 
 /// Everything the checker knows about generics.
 #[derive(Default)]
 pub(crate) struct Generics {
     /// Generic free functions by name, as indices into `templates`.
-    fns: HashMap<String, usize>,
+    pub(super) fns: HashMap<String, usize>,
     pub(crate) templates: Vec<FnTemplate>,
     /// Method templates of generic class instances, created on first call.
-    methods: HashMap<(StructId, String), usize>,
+    pub(super) methods: HashMap<(StructId, String), usize>,
     pub(crate) classes: HashMap<String, StructTemplate>,
     /// Generic classes in declaration order, so diagnostics are stable.
     pub(crate) class_order: Vec<String>,
@@ -107,17 +108,17 @@ pub(crate) struct Generics {
     pub(crate) env: Vec<(String, TypeId)>,
     /// The instantiation stack of the code being checked.
     pub(crate) stack: Vec<Frame>,
-    pending: VecDeque<Pending>,
+    pub(super) pending: VecDeque<Pending>,
     /// Diagnostics already reported from generic code, so that a mistake in a
     /// template is reported once, not once per instance.
-    seen: HashSet<(String, Option<Span>)>,
+    pub(super) seen: HashSet<(String, Option<Span>)>,
     /// Set while a template is validated at its declaration, and while a
     /// bounded item is checked at its definition (DESIGN §3.11).
     pub(crate) validating: bool,
     /// Every error reported so far, including suppressed duplicates.
     pub(crate) errors: usize,
     /// Instances created so far.
-    count: usize,
+    pub(super) count: usize,
     /// The must-use rule's view of generic code (RFC-0004 §4.5 #3).
     pub(crate) must_use: crate::must_use::MustUse,
     pub(crate) aug: crate::aug_assign::AugGenerics,
@@ -212,7 +213,7 @@ pub(crate) struct Site<'s> {
 impl Site<'_> {
     /// How to write the type arguments of this call explicitly, for a
     /// call whose `count` type arguments could not be inferred.
-    fn explicit_args_help(&self, count: usize) -> String {
+    pub(super) fn explicit_args_help(&self, count: usize) -> String {
         let example = vec!["int"; count].join(", ");
         match self.assoc {
             Some((name, f)) => format!(
@@ -230,11 +231,11 @@ impl Site<'_> {
 /// One argument of a generic call, checked during inference.
 pub(crate) struct CheckedArg {
     /// The slot it fills.
-    slot: usize,
-    value: hir::Expr,
+    pub(super) slot: usize,
+    pub(super) value: hir::Expr,
     /// When its parameter type mentions a type parameter another argument
     /// fixed: that argument and what it fixed, to explain a mismatch.
-    why: Option<(Span, String)>,
+    pub(super) why: Option<(Span, String)>,
 }
 
 /// The arguments of a call after inference: the type arguments, and every

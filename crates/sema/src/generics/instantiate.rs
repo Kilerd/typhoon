@@ -1,3 +1,15 @@
+//! Monomorphization, instance queues, limits, and instantiation-stack diagnostics.
+
+use std::rc::Rc;
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use super::{Frame, Pending, bind, count, shorten, symbol_safe};
+use crate::check::{Checker, FnSig, ParamSig, StructEntry};
+use crate::hir;
+use crate::types::{StructId, TypeId};
+
 /// How deep a chain of instantiations may get before it is treated as
 /// polymorphic recursion.
 const MAX_DEPTH: usize = 64;
@@ -137,7 +149,7 @@ impl Checker<'_> {
 
     /// The instance of a function template for `args`, created on first use:
     /// its signature is resolved now, its body is queued (DESIGN §4.5).
-    fn instantiate_fn(&mut self, index: usize, args: Vec<TypeId>, at: Span) -> Option<hir::FuncId> {
+    pub(super) fn instantiate_fn(&mut self, index: usize, args: Vec<TypeId>, at: Span) -> Option<hir::FuncId> {
         if args.contains(&TypeId::ERROR) {
             return None;
         }
