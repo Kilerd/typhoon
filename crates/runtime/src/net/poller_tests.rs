@@ -98,12 +98,44 @@ fn empty_poller_wait_zero_and_short_timeout_succeed() {
     let p = new_poller();
     // Exercises RFC-0013 §4.6 #3 / §7 #2(d): `poll(dummy, 0, timeout)` on Linux & macOS.
     assert!(wait_events(p, 0, None).is_empty());
+    let t0 = Instant::now();
     assert!(wait_events(p, 10, None).is_empty());
+    assert!(
+        t0.elapsed() >= Duration::from_millis(5),
+        "poll(dummy, 0, 10) returned too early: {:?}",
+        t0.elapsed()
+    );
     // SAFETY: `p` is valid.
     unsafe { ty_net_poller_close(p) };
     // Double close is idempotent.
     // SAFETY: `p` is valid.
     unsafe { ty_net_poller_close(p) };
+}
+
+#[cfg(unix)]
+#[test]
+fn poller_wait_timeout_above_i32_max_returns_immediately_when_ready() {
+    let p = new_poller();
+    let (ln, client, server) = open_pair();
+    // SAFETY: handles are valid.
+    unsafe {
+        assert!(ty_net_poller_register(p, client, 42, 0, 1).is_null());
+        let t0 = Instant::now();
+        let evs = wait_events(p, i64::from(i32::MAX) + 1, None);
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "expected immediate return on ready socket, took {:?}",
+            t0.elapsed()
+        );
+        assert!(
+            evs.iter().any(|&(tok, _, w)| tok == 42 && w),
+            "expected token 42 writable, got {evs:?}"
+        );
+        ty_net_poller_close(p);
+        ty_net_stream_close(client);
+        ty_net_stream_close(server);
+        ty_net_listener_close(ln);
+    }
 }
 
 #[cfg(unix)]
@@ -193,7 +225,7 @@ fn poller_reports_read_write_and_folds_hangup() {
             "expected server readable, got {evs:?}"
         );
 
-        // Drain server and half-close client so server sees EOF/POLLIN|POLLHUP.
+        // Drain server and half-close client so server sees EOF.
         let buf = ty_list_new(1, 1, 16);
         let mut n: i64 = 0;
         assert!(ty_net_stream_read_into(server, buf, 16, &mut n).is_null());
@@ -210,6 +242,64 @@ fn poller_reports_read_write_and_folds_hangup() {
 
         ty_net_poller_close(p);
         ty_net_stream_close(client);
+        ty_net_stream_close(server);
+        ty_net_listener_close(ln);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn poller_folds_rst_hangup_into_both_readable_and_writable() {
+    let p = new_poller();
+    let (ln, client, server) = open_pair();
+
+    // SAFETY: handles are valid.
+    unsafe {
+        // Watch only readable (r=1, w=0), then trigger peer RST via SO_LINGER 0.
+        assert!(ty_net_poller_register(p, server, 10, 1, 0).is_null());
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        assert_eq!(
+            libc::setsockopt(
+                (*client).fd,
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                (&raw const linger).cast(),
+                size_of::<libc::linger>() as libc::socklen_t,
+            ),
+            0
+        );
+        ty_net_stream_close(client);
+
+        // Poll until the RST arrives (POLLHUP/POLLERR): because POLLOUT was not
+        // requested, `is_writable` can only be true via err_bits folding.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_folded_rw = false;
+        while Instant::now() < deadline {
+            let evs = wait_events(p, 100, None);
+            if evs.iter().any(|&(tok, r, w)| tok == 10 && r && w) {
+                saw_folded_rw = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            saw_folded_rw,
+            "expected (r=1, w=0) RST event to fold into both is_readable and is_writable"
+        );
+
+        // Also watch only writable (r=0, w=1): POLLIN is not requested, so
+        // `is_readable` can only be true via err_bits folding.
+        assert!(ty_net_poller_modify(p, 10, 0, 1).is_null());
+        let evs = wait_events(p, 1000, None);
+        assert!(
+            evs.iter().any(|&(tok, r, w)| tok == 10 && r && w),
+            "expected (r=0, w=1) RST event to fold into both is_readable and is_writable, got {evs:?}"
+        );
+
+        ty_net_poller_close(p);
         ty_net_stream_close(server);
         ty_net_listener_close(ln);
     }

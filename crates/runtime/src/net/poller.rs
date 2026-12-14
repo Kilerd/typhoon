@@ -11,8 +11,6 @@ use crate::blocking::{NFds, PollFd, poll};
 use crate::io::{TyIoError, succeed};
 use crate::{TyList, out_of_memory, ty_alloc, ty_alloc_atomic, ty_list_grow, ty_list_new};
 
-#[cfg(unix)]
-use super::sys::net_err_kind;
 use super::sys::{NetErrKind, net_error};
 use super::{TyTcpListener, TyTcpStream};
 
@@ -445,10 +443,10 @@ pub(crate) unsafe fn poller_wait_with_wake(
             // SAFETY: Caller guarantees `out` is writable.
             return unsafe { succeed(out, empty_event_list() as *mut u8) };
         }
-        Err(errno) => return net_error("poll", net_err_kind(errno), b"poller"),
+        Err(_) => return net_error("poll", NetErrKind::Other, b"poller"),
     };
     if let Some(rfd) = wake_fd
-        && (fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0
+        && (fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
     {
         drain_wakeup_fd(rfd);
         // SAFETY: Caller guarantees `out` is writable.

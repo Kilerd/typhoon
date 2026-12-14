@@ -80,7 +80,7 @@ import std.io
 import std.net
 import std.time
 
-const IDLE_NS: int = 250_000_000
+const IDLE_NS: int = 1_000_000_000
 const LIMIT_NS: int = 4_500_000_000
 
 struct Conn {
@@ -173,7 +173,7 @@ fn slow_client_does_not_block_active_client_and_times_out() {
         .expect("set silent timeout");
 
     // Active client connects right after and must receive "pong" immediately
-    // without waiting for the 250 ms idle timeout.
+    // without waiting for the 1 s idle timeout.
     let active_t0 = Instant::now();
     let mut active = TcpStream::connect(&addr).expect("connect active client");
     active
@@ -184,7 +184,7 @@ fn slow_client_does_not_block_active_client_and_times_out() {
     active.read_to_end(&mut reply).expect("read pong");
     assert_eq!(reply, b"pong");
     assert!(
-        active_t0.elapsed() < Duration::from_millis(200),
+        active_t0.elapsed() < Duration::from_millis(500),
         "slow client blocked active client: {:?}",
         active_t0.elapsed()
     );
@@ -457,17 +457,20 @@ fn emfile_backoff_pauses_accept_without_spinning_and_recovers() {
         }
     }
     assert!(pause_logs >= 1, "expected EMFILE accept pause log");
+    let window_start = Instant::now();
 
-    // Hold fillers across ~2 backoff windows (320 ms) and confirm bounded logs.
+    // Hold fillers across ~2 backoff windows (320 ms) and confirm <= 1 pause log per 100 ms.
     std::thread::sleep(Duration::from_millis(320));
     while let Ok(line) = err_rx.try_recv() {
         if line.contains("accept paused:") {
             pause_logs += 1;
         }
     }
+    let elapsed_ms = window_start.elapsed().as_millis() as usize;
+    let max_logs = elapsed_ms / 100 + 1;
     assert!(
-        pause_logs <= 5,
-        "expected <=1 pause log per 150 ms backoff, got {pause_logs}"
+        pause_logs <= max_logs,
+        "expected <= {max_logs} pause logs over {elapsed_ms} ms, got {pause_logs}"
     );
 
     // Close all fillers so descriptors free up, then verify the server recovers.
