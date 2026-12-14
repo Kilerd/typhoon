@@ -91,9 +91,9 @@ pub unsafe extern "C" fn ty_list_sorted(list: *const TyList, desc: i64) -> *mut 
     // and no copy overlaps. A `KEY_INT` element is 8 bytes and a `KEY_STR`
     // element one pointer (`size`), read and written unaligned. The `str`
     // pointers in the `Vec` sit in Rust's heap, which the collector does not
-    // scan, but each one is still held by `list`'s buffer, which the caller
-    // keeps alive, and nothing allocates from the collector while the `Vec`
-    // lives.
+    // scan, but no collection can run while the `Vec` lives: nothing after
+    // `ty_list_new` allocates from the collector, and during that allocation
+    // `list` is still live in this frame, since its `data` is read afterwards.
     unsafe {
         let n = (*list).len.max(0) as usize;
         let out = ty_list_new(size as i64, u8::from(!shape.has_pointers), n as i64);
