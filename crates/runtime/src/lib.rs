@@ -1037,11 +1037,14 @@ pub fn str_split_checked<'a>(s: &'a [u8], sep: &[u8]) -> Option<Vec<&'a [u8]>> {
 /// # Safety
 ///
 /// Both arguments must point at well-formed string headers.
+/// `s` must also stay reachable by the collector for the whole call: the split parts borrow
+/// its payload from Rust's heap, which the collector does not scan, across every allocation.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_str_split(s: *const u8, sep: *const u8) -> *mut TyList {
-    // SAFETY: both are well-formed strings (caller). `parts` borrows `s`'s payload from Rust's
-    // unscanned heap, so `s` must stay reachable (caller) across `ty_list_new`; the new list has
-    // room for `parts.len()` pointers, each written once before `len` is set.
+    // SAFETY: both are well-formed strings, and `s` stays reachable for the whole call
+    // (caller, see `# Safety`), so the payload `parts` borrows outlives `ty_list_new` and every
+    // `str_new` below; `msg` is a static literal. The new list has room for `parts.len()`
+    // pointers, each written once before `len` is set.
     unsafe {
         let Some(parts) = str_split_checked(str_bytes(s), str_bytes(sep)) else {
             let msg = b"empty separator";
