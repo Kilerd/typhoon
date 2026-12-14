@@ -344,27 +344,22 @@ pub(super) fn create_tcp_socket(addr: SocketAddr) -> Result<OwnedFd, c_int> {
 /// discarded inside the runtime loop (RFC-0013 §4.5 #3).
 #[cfg(unix)]
 pub(crate) fn is_transient_accept_errno(errno: c_int) -> bool {
-    if errno == libc::EINTR || errno == libc::ECONNABORTED {
-        return true;
-    }
+    let common = errno == libc::EINTR || errno == libc::ECONNABORTED;
     #[cfg(target_os = "linux")]
-    {
-        matches!(
-            errno,
-            libc::ENETDOWN
-                | libc::EPROTO
-                | libc::ENOPROTOOPT
-                | libc::EHOSTDOWN
-                | libc::ENONET
-                | libc::EHOSTUNREACH
-                | libc::EOPNOTSUPP
-                | libc::ENETUNREACH
-        )
-    }
+    let platform = matches!(
+        errno,
+        libc::ENETDOWN
+            | libc::EPROTO
+            | libc::ENOPROTOOPT
+            | libc::EHOSTDOWN
+            | libc::ENONET
+            | libc::EHOSTUNREACH
+            | libc::EOPNOTSUPP
+            | libc::ENETUNREACH
+    );
     #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
+    let platform = false;
+    common || platform
 }
 
 /// Runs an accept loop with injectable `try_accept` for unit testing
