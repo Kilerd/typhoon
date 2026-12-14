@@ -463,14 +463,17 @@ impl Checker<'_> {
             let entry_import = self.modules.entry_import_of(module);
             let short_mod = item.module.strip_prefix("std.").unwrap_or(item.module);
             let display = format!("{short_mod}.{}", item.name);
-            self.ffi.record_native_only(crate::ffi::NativeOnlyUse {
-                display,
-                source: item.module.to_string(),
-                span,
-                entry_import,
-                kind: crate::ffi::NativeOnlyKind::StdVirtual,
-                form: crate::ffi::NativeOnlyForm::Call,
-            });
+            self.record_native_only(
+                module,
+                crate::ffi::NativeOnlyUse {
+                    display,
+                    source: item.module.to_string(),
+                    span,
+                    entry_import,
+                    kind: crate::ffi::NativeOnlyKind::StdVirtual,
+                    form: crate::ffi::NativeOnlyForm::Call,
+                },
+            );
         }
         match item.kind {
             StdItemKind::Fn(func) => self.check_std_call(func, args, span),

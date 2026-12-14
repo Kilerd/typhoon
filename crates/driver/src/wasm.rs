@@ -64,7 +64,24 @@ pub fn is_available() -> bool {
 ///
 /// [`DriverError::Compile`] with the rendered diagnostics.
 pub fn compile_to_wasm(name: &str, src: &str) -> Result<Vec<u8>, DriverError> {
-    typhoon_codegen_wasm::compile_to_wasm(name, src).map_err(DriverError::Compile)
+    compile_to_wasm_with_std_sources(name, src, typhoon_std_sources::StdSources::production())
+}
+
+/// Like [`compile_to_wasm`], with an explicit
+/// [`StdSources`](typhoon_std_sources::StdSources) table for integration tests
+/// (RFC-0012 §4.9 #1).
+///
+/// # Errors
+///
+/// As [`compile_to_wasm`].
+#[doc(hidden)]
+pub fn compile_to_wasm_with_std_sources(
+    name: &str,
+    src: &str,
+    std_sources: typhoon_std_sources::StdSources,
+) -> Result<Vec<u8>, DriverError> {
+    typhoon_codegen_wasm::compile_to_wasm_with_std_sources(name, src, std_sources)
+        .map_err(DriverError::Compile)
 }
 
 /// The files written by [`write_package`].

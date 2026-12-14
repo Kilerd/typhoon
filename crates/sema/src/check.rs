@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, Span};
+use typhoon_std_sources::StdSources;
 
 use crate::bindings::{Assigned, Binding, BindingKind, Scopes};
 pub(crate) use crate::consts::ConstValue;
@@ -105,6 +106,8 @@ pub(crate) struct Checker<'a> {
     pub(crate) modules: crate::modules::Modules,
     /// `extern` blocks, `@link` inputs and native-only uses (RFC-0007).
     pub(crate) ffi: crate::ffi::Ffi,
+    /// Active embedded source `std` module table (RFC-0012 §4.1 #2, §4.9 #1).
+    pub(crate) std_sources: StdSources,
 }
 
 /// What the checker knows about the function whose body it is checking; it
@@ -165,7 +168,7 @@ impl Flow {
 }
 
 impl<'a> Checker<'a> {
-    pub(crate) fn new(diags: &'a mut Diagnostics) -> Checker<'a> {
+    pub(crate) fn new(diags: &'a mut Diagnostics, std_sources: StdSources) -> Checker<'a> {
         Checker {
             diags,
             types: TypeTable::new(),
@@ -182,6 +185,7 @@ impl<'a> Checker<'a> {
             traits: crate::traits::Traits::default(),
             modules: crate::modules::Modules::default(),
             ffi: crate::ffi::Ffi::default(),
+            std_sources,
         }
     }
 
@@ -190,6 +194,7 @@ impl<'a> Checker<'a> {
     pub(crate) fn error(&mut self, diag: Diagnostic) {
         // Inside generic code, add the instantiation stack (or drop a repeat).
         if let Some(diag) = self.in_instantiation(diag) {
+            let diag = self.finalize_std_diag(diag);
             self.diags.push(diag);
         }
     }

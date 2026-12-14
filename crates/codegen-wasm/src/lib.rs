@@ -46,6 +46,7 @@ pub use emit::START_EXPORT;
 
 use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, render};
 use typhoon_sema::hir;
+use typhoon_std_sources::StdSources;
 
 /// Context in which a native-only diagnostic is rendered, determining its help
 /// text (RFC-0012 §4.6 #4, RFC-0013 §4.8 #2).
@@ -84,10 +85,18 @@ pub(crate) fn native_only_help(
             "the playground runs WebAssembly; use the command-line compiler to handle signals"
                 .to_string()
         }
-        (hir::NativeOnlyKind::StdVirtual, module, NativeOnlyContext::Cli { entry }) => format!(
+        (
+            hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
+            module,
+            NativeOnlyContext::Cli { entry },
+        ) => format!(
             "`{module}` cannot run on WebAssembly; build a native binary with `typhoon build {entry}`"
         ),
-        (hir::NativeOnlyKind::StdVirtual, module, NativeOnlyContext::Playground) => format!(
+        (
+            hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
+            module,
+            NativeOnlyContext::Playground,
+        ) => format!(
             "the playground runs WebAssembly; use the command-line compiler to use `{module}`"
         ),
     }
@@ -104,15 +113,18 @@ pub fn native_only_diagnostic(
     let rest = program.native_only_uses.len() - 1;
     let label = match (first.kind, first.form) {
         (hir::NativeOnlyKind::ExternCall, _) => "calls a C function",
-        (hir::NativeOnlyKind::StdVirtual, hir::NativeOnlyForm::ModuleImport) => {
-            "native-only standard library module"
-        }
-        (hir::NativeOnlyKind::StdVirtual, hir::NativeOnlyForm::ItemImport) => {
-            "native-only standard library item"
-        }
-        (hir::NativeOnlyKind::StdVirtual, hir::NativeOnlyForm::Call) => {
-            "calls a native-only standard library function"
-        }
+        (
+            hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
+            hir::NativeOnlyForm::ModuleImport,
+        ) => "native-only standard library module",
+        (
+            hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
+            hir::NativeOnlyForm::ItemImport,
+        ) => "native-only standard library item",
+        (
+            hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
+            hir::NativeOnlyForm::Call,
+        ) => "calls a native-only standard library function",
     };
     let mut diag = Diagnostic::error(format!(
         "`{}` is only available on the native target",
@@ -183,16 +195,37 @@ pub fn emit_program(program: &hir::Program) -> Result<Vec<u8>, String> {
 /// the program does not compile — or a single `internal error` string if the
 /// emitted module fails validation, which is always a bug in this crate.
 pub fn compile_to_wasm(file_name: &str, source: &str) -> Result<Vec<u8>, Vec<String>> {
+    compile_to_wasm_with_std_sources(file_name, source, StdSources::production())
+}
+
+/// Like [`compile_to_wasm`], with an explicit [`StdSources`] table for
+/// integration tests (RFC-0012 §4.9 #1).
+///
+/// # Errors
+///
+/// As [`compile_to_wasm`].
+#[doc(hidden)]
+pub fn compile_to_wasm_with_std_sources(
+    file_name: &str,
+    source: &str,
+    std_sources: StdSources,
+) -> Result<Vec<u8>, Vec<String>> {
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
 
-    let modules = typhoon_loader::load_single_source(file_name, source, &mut sources, &mut diags);
+    let modules = typhoon_loader::load_single_source_with_std_sources(
+        file_name,
+        source,
+        std_sources,
+        &mut sources,
+        &mut diags,
+    );
     // A syntax error leaves error nodes all over the tree; type-checking it
     // would only add noise, so the parser's diagnostics are reported alone.
     let program = if diags.has_errors() {
         None
     } else {
-        typhoon_sema::check_program_single_file(&modules, &mut diags)
+        typhoon_sema::check_program_single_file_with_std_sources(&modules, std_sources, &mut diags)
     };
 
     match program {

@@ -48,7 +48,11 @@ pub mod wasm;
 
 pub(crate) mod temp;
 
-pub use program::{check_path, compile_path, compile_path_to_ir, compile_path_to_wasm};
+pub use program::{
+    check_path, check_path_with_std_sources, compile_path, compile_path_to_ir,
+    compile_path_to_ir_with_std_sources, compile_path_to_wasm,
+    compile_path_to_wasm_with_std_sources, compile_path_with_std_sources,
+};
 
 use std::fmt;
 use std::io::Write;
@@ -58,6 +62,7 @@ use std::time::{Duration, Instant};
 
 use link::ResolvedLinks;
 use temp::TempDir;
+use typhoon_std_sources::StdSources;
 
 /// What a build produces (DESIGN §6.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -236,7 +241,23 @@ impl From<std::io::Error> for DriverError {
 ///
 /// [`DriverError::Compile`] with the rendered diagnostics.
 pub fn compile_to_ir(name: &str, src: &str) -> Result<String, DriverError> {
-    typhoon_codegen::compile_to_llvm_ir(name, src).map_err(DriverError::Compile)
+    compile_to_ir_with_std_sources(name, src, StdSources::production())
+}
+
+/// Like [`compile_to_ir`], with an explicit [`StdSources`] table for
+/// integration tests (RFC-0012 §4.9 #1).
+///
+/// # Errors
+///
+/// As [`compile_to_ir`].
+#[doc(hidden)]
+pub fn compile_to_ir_with_std_sources(
+    name: &str,
+    src: &str,
+    std_sources: StdSources,
+) -> Result<String, DriverError> {
+    typhoon_codegen::compile_to_llvm_ir_with_std_sources(name, src, std_sources)
+        .map_err(DriverError::Compile)
 }
 
 /// Compiles Typhoon source all the way to a native executable.
@@ -256,13 +277,29 @@ pub fn compile_to_ir(name: &str, src: &str) -> Result<String, DriverError> {
 /// [`DriverError::Link`] if `clang` fails, [`DriverError::Toolchain`] if part
 /// of the toolchain is missing.
 pub fn compile_source(name: &str, src: &str, opts: &BuildOptions) -> Result<Artifact, DriverError> {
+    compile_source_with_std_sources(name, src, opts, StdSources::production())
+}
+
+/// Like [`compile_source`], with an explicit [`StdSources`] table for
+/// integration tests (RFC-0012 §4.9 #1).
+///
+/// # Errors
+///
+/// As [`compile_source`].
+#[doc(hidden)]
+pub fn compile_source_with_std_sources(
+    name: &str,
+    src: &str,
+    opts: &BuildOptions,
+    std_sources: StdSources,
+) -> Result<Artifact, DriverError> {
     if opts.target == Target::Wasm {
-        let module = wasm::compile_to_wasm(name, src)?;
+        let module = wasm::compile_to_wasm_with_std_sources(name, src, std_sources)?;
         return package_wasm(name, &module, opts);
     }
 
     let frontend_start = Instant::now();
-    let (program, sources) = program::check_source_with_sources(name, src)?;
+    let (program, sources) = program::check_source_with_sources(name, src, std_sources)?;
     let links = link::resolve_active_links(&program, &sources)?;
     let ir = typhoon_codegen::emit_program(&program);
     build_native(name, ir, &links, frontend_start.elapsed(), opts)

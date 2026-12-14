@@ -4,11 +4,10 @@ use typhoon_diag::{Diagnostics, SourceMap};
 
 fn check_source(name: &str, src: &str) -> typhoon_sema::hir::Program {
     let mut sources = SourceMap::new();
-    let file = sources.add(name, src);
     let mut diags = Diagnostics::new();
-    let module = typhoon_parser::parse_module(file, src, &mut diags);
-    let program =
-        typhoon_sema::check_module(&module, file, &mut diags).expect("program must type-check");
+    let modules = typhoon_loader::load_single_source(name, src, &mut sources, &mut diags);
+    let program = typhoon_sema::check_program_single_file(&modules, &mut diags)
+        .expect("program must type-check");
     assert!(!diags.has_errors());
     program
 }

@@ -9,9 +9,11 @@ typhoon-codegen-wasm = { path = "../codegen-wasm" }
 typhoon-diag = { path = "../diag" }
 typhoon-loader = { path = "../loader" }
 typhoon-sema = { path = "../sema" }
+typhoon-std-sources = { path = "../std-sources" }
 
 [dev-dependencies]
 libtest-mimic = "0.8"
+typhoon-ast = { path = "../ast" }
 typhoon-parser = { path = "../parser" }
 # The golden suite runs every program on the wasm backend as well, under a real
 # engine, and compares its output with the native one byte for byte.
