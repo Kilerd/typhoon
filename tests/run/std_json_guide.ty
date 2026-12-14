@@ -1,0 +1,38 @@
+# RFC-0014 §3.1 streaming JSON writer guide example (native + wasm parity).
+# milestone: M4
+# expect: {"name":"typhoon","major":0,"ready":true,"note":null,"ratio":1.5,"tags":["a\"b\\c\n\t\u0001","café",-42,1.0,false,null]}
+# expect: "hi\r\n\"\\"
+# expect: True 7
+
+import std.json
+
+fn build_payload() -> Result<str, str> {
+    let w = json.JsonWriter.new()
+    w.begin_object()
+    w.field_str("name", "typhoon")
+    w.field_int("major", 0)
+    w.field_bool("ready", True)
+    w.field_null("note")
+    w.field_float("ratio", 1.5)?
+    w.key("tags")
+    w.begin_array()
+    w.str("a\"b\\c\n\t\x01")
+    w.str("café")
+    w.int(-42)
+    w.float(1.0)?
+    w.bool(False)
+    w.null()
+    w.end_array()
+    w.end_object()
+    return Ok(w.to_str())
+}
+
+fn main() -> Result<None, str> {
+    print(build_payload()?)
+    print(json.quote("hi\r\n\"\\"))
+    let w = json.JsonWriter.new()
+    let bad = w.float(0.0 / 0.0)
+    w.int(7)
+    print(bad.is_err(), w.to_str())
+    return Ok(None)
+}

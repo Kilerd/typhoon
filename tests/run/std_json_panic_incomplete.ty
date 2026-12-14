@@ -1,0 +1,12 @@
+# RFC-0014 §4.2.2 #3: to_str()/to_bytes() before root is complete panics.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: json: incomplete JSON document
+
+import std.json
+
+fn main() {
+    let w = json.JsonWriter.new()
+    w.begin_object()
+    let _ = w.to_str()
+}

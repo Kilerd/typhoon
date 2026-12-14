@@ -1,0 +1,22 @@
+# RFC-0014 §4.2, §4.3: fallible std.json / std.http.proto calls are must-use,
+# private helpers stay hidden, and unknown items are rejected.
+# milestone: M4
+# error: unused `Result` value
+# error: function `is_finite_float` is private to module `std.json`
+# error: function `is_token` is private to module `std.http.proto`
+# error: module `std.json` has no item `parse`
+# errors: 7
+
+import std.http.proto
+import std.json
+
+fn main() {
+    let w = json.JsonWriter.new()
+    w.float(1.0)
+    w.field_float("a", 1.0)
+    proto.parse_request(b"")
+    proto.resolve_static_path("/")
+    let _ = json.is_finite_float(1.0)
+    let _ = proto.is_token("GET")
+    let _ = json.parse("{}")
+}

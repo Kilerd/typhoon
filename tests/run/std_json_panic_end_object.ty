@@ -1,0 +1,15 @@
+# RFC-0014 §4.2.2 #3, §4.7 #3: key() + swallowed non-finite float() leaves the
+# writer awaiting a value so end_object() panics.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: json: unexpected end_object()
+
+import std.json
+
+fn main() {
+    let w = json.JsonWriter.new()
+    w.begin_object()
+    w.key("k")
+    let _ = w.float(0.0 / 0.0)
+    w.end_object()
+}

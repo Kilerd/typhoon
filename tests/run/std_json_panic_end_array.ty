@@ -1,0 +1,12 @@
+# RFC-0014 §4.2.2 #3: end_array() outside an array panics.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: json: unexpected end_array()
+
+import std.json
+
+fn main() {
+    let w = json.JsonWriter.new()
+    w.begin_object()
+    w.end_array()
+}

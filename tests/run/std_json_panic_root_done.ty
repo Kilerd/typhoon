@@ -1,0 +1,12 @@
+# RFC-0014 §4.2.2 #3: writing a value after root completion panics.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: json: root value already written
+
+import std.json
+
+fn main() {
+    let w = json.JsonWriter.new()
+    w.int(1)
+    w.int(2)
+}

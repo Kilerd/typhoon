@@ -1,0 +1,255 @@
+# Streaming RFC 8259 JSON encoder (`Targets::Both`).
+
+const FRAME_ARRAY: int = 0
+const FRAME_OBJECT: int = 1
+
+const STATE_ROOT: int = 0
+const STATE_DONE: int = 1
+const STATE_ARR_FIRST: int = 2
+const STATE_ARR_NEXT: int = 3
+const STATE_OBJ_FIRST_KEY: int = 4
+const STATE_OBJ_NEXT_KEY: int = 5
+const STATE_OBJ_VALUE: int = 6
+
+fn hex_lower(nibble: int) -> int {
+    if nibble < 10 {
+        return 48 + nibble
+    }
+    return 87 + nibble
+}
+
+fn is_finite_float(v: float) -> bool {
+    return ((v.to_bits() >> 52) & 0x7FF) != 0x7FF
+}
+
+fn append_quoted(out: bytes, s: str) {
+    out.append(0x22)
+    let raw = s.encode()
+    let n = len(raw)
+    let mut run = 0
+    let mut escaped = False
+    let mut i = 0
+    while i < n {
+        let b = raw[i]
+        if b < 0x20 or b == 0x22 or b == 0x5C {
+            if i > run {
+                out.extend(raw[run:i])
+            }
+            escaped = True
+            if b == 0x22 {
+                out.extend("\\\"")
+            } else if b == 0x5C {
+                out.extend("\\\\")
+            } else if b == 0x08 {
+                out.extend("\\b")
+            } else if b == 0x0C {
+                out.extend("\\f")
+            } else if b == 0x0A {
+                out.extend("\\n")
+            } else if b == 0x0D {
+                out.extend("\\r")
+            } else if b == 0x09 {
+                out.extend("\\t")
+            } else {
+                out.extend("\\u00")
+                out.append(hex_lower((b >> 4) & 0xF))
+                out.append(hex_lower(b & 0xF))
+            }
+            run = i + 1
+        }
+        i += 1
+    }
+    if not escaped {
+        out.extend(s)
+    } else if run < n {
+        out.extend(raw[run:n])
+    }
+    out.append(0x22)
+}
+
+pub fn quote(s: str) -> str {
+    let buf = bytes()
+    append_quoted(buf, s)
+    return buf.decode().expect("json: valid UTF-8")
+}
+
+# Streaming compact JSON writer.
+# Internal fields (`_buf`, `_frames`, `_state`) are unstable implementation details.
+pub struct JsonWriter {
+    _buf: bytes
+    _frames: list<int>
+    _state: int
+}
+
+impl JsonWriter {
+    pub fn new() -> Self {
+        let frames: list<int> = []
+        return JsonWriter(_buf=bytes(), _frames=frames, _state=STATE_ROOT)
+    }
+
+    fn check_value_slot(self) {
+        if self._state == STATE_OBJ_FIRST_KEY or self._state == STATE_OBJ_NEXT_KEY {
+            panic("json: expected object key")
+        }
+        if self._state == STATE_DONE {
+            panic("json: root value already written")
+        }
+    }
+
+    fn check_key_slot(self) {
+        if self._state != STATE_OBJ_FIRST_KEY and self._state != STATE_OBJ_NEXT_KEY {
+            panic("json: key() requires an object awaiting a key")
+        }
+    }
+
+    fn prepare_value(self) {
+        self.check_value_slot()
+        if self._state == STATE_ARR_NEXT {
+            self._buf.append(0x2C)
+        }
+    }
+
+    fn finish_value(self) {
+        let depth = len(self._frames)
+        if depth == 0 {
+            self._state = STATE_DONE
+        } else if self._frames[depth - 1] == FRAME_ARRAY {
+            self._state = STATE_ARR_NEXT
+        } else {
+            self._state = STATE_OBJ_NEXT_KEY
+        }
+    }
+
+    pub fn begin_object(self) {
+        self.prepare_value()
+        self._buf.append(0x7B)
+        self._frames.append(FRAME_OBJECT)
+        self._state = STATE_OBJ_FIRST_KEY
+    }
+
+    pub fn end_object(self) {
+        if self._state != STATE_OBJ_FIRST_KEY and self._state != STATE_OBJ_NEXT_KEY {
+            panic("json: unexpected end_object()")
+        }
+        let _ = self._frames.pop()
+        self._buf.append(0x7D)
+        self.finish_value()
+    }
+
+    pub fn begin_array(self) {
+        self.prepare_value()
+        self._buf.append(0x5B)
+        self._frames.append(FRAME_ARRAY)
+        self._state = STATE_ARR_FIRST
+    }
+
+    pub fn end_array(self) {
+        if self._state != STATE_ARR_FIRST and self._state != STATE_ARR_NEXT {
+            panic("json: unexpected end_array()")
+        }
+        let _ = self._frames.pop()
+        self._buf.append(0x5D)
+        self.finish_value()
+    }
+
+    pub fn key(self, name: str) {
+        self.check_key_slot()
+        if self._state == STATE_OBJ_NEXT_KEY {
+            self._buf.append(0x2C)
+        }
+        append_quoted(self._buf, name)
+        self._buf.append(0x3A)
+        self._state = STATE_OBJ_VALUE
+    }
+
+    pub fn null(self) {
+        self.prepare_value()
+        self._buf.extend("null")
+        self.finish_value()
+    }
+
+    pub fn bool(self, v: bool) {
+        self.prepare_value()
+        if v {
+            self._buf.extend("true")
+        } else {
+            self._buf.extend("false")
+        }
+        self.finish_value()
+    }
+
+    pub fn int(self, v: int) {
+        self.prepare_value()
+        self._buf.extend(f"{v}")
+        self.finish_value()
+    }
+
+    pub fn str(self, v: str) {
+        self.prepare_value()
+        append_quoted(self._buf, v)
+        self.finish_value()
+    }
+
+    pub fn float(self, v: float) -> Result<None, str> {
+        self.check_value_slot()
+        if not is_finite_float(v) {
+            return Err("json: non-finite float")
+        }
+        self.prepare_value()
+        self._buf.extend(f"{v}")
+        self.finish_value()
+        return Ok(None)
+    }
+
+    pub fn field_null(self, k: str) {
+        self.key(k)
+        self.null()
+    }
+
+    pub fn field_bool(self, k: str, v: bool) {
+        self.key(k)
+        self.bool(v)
+    }
+
+    pub fn field_int(self, k: str, v: int) {
+        self.key(k)
+        self.int(v)
+    }
+
+    pub fn field_str(self, k: str, v: str) {
+        self.key(k)
+        self.str(v)
+    }
+
+    pub fn field_float(self, k: str, v: float) -> Result<None, str> {
+        self.check_key_slot()
+        if not is_finite_float(v) {
+            return Err("json: non-finite float")
+        }
+        self.key(k)
+        self.prepare_value()
+        self._buf.extend(f"{v}")
+        self.finish_value()
+        return Ok(None)
+    }
+
+    pub fn to_bytes(self) -> bytes {
+        if self._state != STATE_DONE {
+            panic("json: incomplete JSON document")
+        }
+        return self._buf[:]
+    }
+
+    pub fn to_str(self) -> str {
+        if self._state != STATE_DONE {
+            panic("json: incomplete JSON document")
+        }
+        return self._buf.decode().expect("json: valid UTF-8")
+    }
+
+    pub fn clear(self) {
+        self._buf.clear()
+        self._frames.clear()
+        self._state = STATE_ROOT
+    }
+}

@@ -1,0 +1,13 @@
+# RFC-0014 §4.2.1, §4.2.2 #3: key()/field_*() outside object awaiting key panics
+# before finiteness check.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: json: key() requires an object awaiting a key
+
+import std.json
+
+fn main() {
+    let w = json.JsonWriter.new()
+    w.begin_array()
+    let _ = w.field_float("k", 0.0 / 0.0)
+}

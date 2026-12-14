@@ -1,0 +1,109 @@
+# RFC-0014 §4.3.4, §4.7 #3: std.http.proto resolve_static_path and mime_type.
+# milestone: M4
+# expect: index.html sub/index.html pkg/app.wasm café.txt café.txt a+b.txt %2e%2e
+# expect: all_rejected True 24
+# expect: application/wasm
+# expect: text/html; charset=utf-8
+# expect: text/html; charset=utf-8
+# expect: text/javascript; charset=utf-8
+# expect: text/javascript; charset=utf-8
+# expect: text/css; charset=utf-8
+# expect: application/json; charset=utf-8
+# expect: application/json; charset=utf-8
+# expect: application/manifest+json
+# expect: image/svg+xml
+# expect: image/png
+# expect: image/jpeg
+# expect: image/jpeg
+# expect: image/gif
+# expect: image/webp
+# expect: image/x-icon
+# expect: text/plain; charset=utf-8
+# expect: text/plain; charset=utf-8
+# expect: font/woff
+# expect: font/woff2
+# expect: application/wasm
+# expect: application/octet-stream
+# expect: application/octet-stream
+# expect: application/octet-stream
+
+import std.http.proto
+
+fn main() {
+    print(
+        proto.resolve_static_path("/").expect("root"),
+        proto.resolve_static_path("/sub/").expect("sub"),
+        proto.resolve_static_path("/pkg/app.wasm").expect("wasm"),
+        proto.resolve_static_path("/café.txt").expect("utf8"),
+        proto.resolve_static_path("/caf%C3%A9.txt").expect("pct-utf8"),
+        proto.resolve_static_path("/a+b.txt").expect("plus"),
+        proto.resolve_static_path("/%252e%252e").expect("double-pct"),
+    )
+
+    let bad_paths = [
+        "",
+        "relative/path",
+        "/..",
+        "/../secret",
+        "/a/../b",
+        "/%2e%2e/secret",
+        "/%2E%2E",
+        "/a%2Fb",
+        "/a%2fb",
+        "/.",
+        "/a/./b",
+        "/.gitignore",
+        "/.env",
+        "/a/.hidden",
+        "//",
+        "/a//b",
+        "/a\\",
+        "/a%5cb",
+        "/a%5Cb",
+        "/a%00b",
+        "/a%ZZ",
+        "/a%2",
+        "/%ff",
+        "/a%0ab",
+    ]
+    let mut all_400 = True
+    for p in bad_paths {
+        let r = proto.resolve_static_path(p)
+        if r is Ok {
+            all_400 = False
+        } else if r.status != 400 {
+            all_400 = False
+        }
+    }
+    print("all_rejected", all_400, len(bad_paths))
+
+    let files = [
+        "pkg/app.wasm",
+        "index.html",
+        "old.htm",
+        "main.js",
+        "mod.mjs",
+        "style.css",
+        "data.json",
+        "app.js.map",
+        "site.webmanifest",
+        "logo.svg",
+        "pic.png",
+        "a.jpg",
+        "b.jpeg",
+        "c.gif",
+        "d.webp",
+        "favicon.ico",
+        "readme.txt",
+        "fib.ty",
+        "a.woff",
+        "b.woff2",
+        "UPPER.WASM",
+        "dir.html/noext",
+        "README",
+        "trailing.",
+    ]
+    for f in files {
+        print(proto.mime_type(f))
+    }
+}

@@ -648,3 +648,28 @@ fn main() {
     assert!(run.wasm.is_none());
     assert_eq!(run.diagnostics, out.diagnostics);
 }
+
+#[test]
+fn playground_compiles_production_std_json_and_http_proto() {
+    let source = "\
+import std.http.proto
+import std.json
+
+fn main() -> Result<None, str> {
+    let w = json.JsonWriter.new()
+    w.begin_object()
+    w.field_str(\"mime\", proto.mime_type(\"app.wasm\"))
+    w.field_str(\"date\", proto.format_http_date(0))
+    w.end_object()
+    print(w.to_str())
+    return Ok(None)
+}
+";
+    let out = compile_playground(source);
+    assert!(out.ok, "diagnostics: {}", all_diagnostics(&out));
+    assert!(out.llvm_ir.is_some());
+
+    let run = compile_wasm_playground(source);
+    assert!(run.ok, "diagnostics: {:?}", run.diagnostics);
+    assert_eq!(&wasm_bytes(&run)[..4], b"\0asm");
+}
