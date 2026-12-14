@@ -328,9 +328,9 @@ fn host_open_follows_links_one_component_at_a_time() {
 /// above 2 GiB (RFC-0010 §4.13 #3, #8, §4.20 #3):
 ///
 /// 1. writes `"KEY"` at `HIGH`, calls `host_env_get(HIGH, 3)` -> returns 2;
-/// 2. calls `host_take(HIGH + 16, 2)` and prints those 2 bytes to stdout;
+/// 2. calls `host_take(HIGH + 16)` and prints those 2 bytes to stdout;
 /// 3. writes `"EMPTY"` at `HIGH + 32`, calls `host_env_get(HIGH + 32, 5)` -> returns 0;
-/// 4. calls `host_take(HIGH + 64, 0)` (must consume the empty pending result without trapping);
+/// 4. calls `host_take(HIGH + 64)` (must consume the empty pending result without trapping);
 /// 5. prints `"ok\n"` from `LOW`.
 fn env_high_addr_runtime() -> Vec<u8> {
     const WRITE: u32 = 0;

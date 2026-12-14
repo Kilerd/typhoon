@@ -271,13 +271,24 @@ fn qualify_program_modules(
 }
 
 /// Returns recorded native-only uses sorted deterministically by
-/// `(module_index, span.start, span.end)` and deduplicated by span
-/// (RFC-0012 §4.6 #3).
+/// `(module_index, span.start, span.end)` (RFC-0012 §4.6 #3).
+///
+/// [`Ffi::record_native_only`] already deduplicates by source span, so every
+/// key is unique and an unstable sort produces the exact same order without
+/// pulling in a stable-sort monomorphization.
 fn take_sorted_native_only_uses(checker: &mut Checker<'_>) -> Vec<hir::NativeOnlyUse> {
-    let mut uses = std::mem::take(&mut checker.ffi.native_only_uses);
-    uses.sort_by_key(|u| (checker.modules.of_span(u.span).0, u.span.start, u.span.end));
-    uses.dedup_by_key(|u| u.span);
-    uses
+    let mut keyed: Vec<((u32, u32, u32), hir::NativeOnlyUse)> =
+        std::mem::take(&mut checker.ffi.native_only_uses)
+            .into_iter()
+            .map(|u| {
+                (
+                    (checker.modules.of_span(u.span).0, u.span.start, u.span.end),
+                    u,
+                )
+            })
+            .collect();
+    keyed.sort_unstable_by_key(|(key, _)| *key);
+    keyed.into_iter().map(|(_, u)| u).collect()
 }
 
 impl<'a> Checker<'a> {

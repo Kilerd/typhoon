@@ -306,23 +306,7 @@ impl Dumper {
                 then,
                 elifs,
                 else_,
-            } => {
-                self.line("", "If", stmt.span);
-                self.nested(|d| {
-                    d.expr("cond", cond);
-                    d.block("then", then);
-                    for elif in elifs {
-                        d.line("elif", "ElifBranch", elif.span);
-                        d.nested(|d| {
-                            d.expr("cond", &elif.cond);
-                            d.block("body", &elif.body);
-                        });
-                    }
-                    if let Some(else_) = else_ {
-                        d.block("else", else_);
-                    }
-                });
-            }
+            } => self.if_stmt(stmt.span, cond, then, elifs, else_.as_ref()),
             StmtKind::While { cond, body } => {
                 self.line("", "While", stmt.span);
                 self.nested(|d| {
@@ -346,6 +330,31 @@ impl Dumper {
             StmtKind::Break => self.line("", "Break", stmt.span),
             StmtKind::Continue => self.line("", "Continue", stmt.span),
         }
+    }
+
+    fn if_stmt(
+        &mut self,
+        span: Span,
+        cond: &Expr,
+        then: &Block,
+        elifs: &[ElifBranch],
+        else_: Option<&Block>,
+    ) {
+        self.line("", "If", span);
+        self.nested(|d| {
+            d.expr("cond", cond);
+            d.block("then", then);
+            for elif in elifs {
+                d.line("elif", "ElifBranch", elif.span);
+                d.nested(|d| {
+                    d.expr("cond", &elif.cond);
+                    d.block("body", &elif.body);
+                });
+            }
+            if let Some(else_) = else_ {
+                d.block("else", else_);
+            }
+        });
     }
 
     fn expr(&mut self, label: &str, expr: &Expr) {

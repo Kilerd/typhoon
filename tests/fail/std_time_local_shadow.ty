@@ -1,4 +1,4 @@
-# A local cannot shadow an imported `std.time` module alias (RFC-0010 4.7 #4,
+# A local cannot shadow an imported `std.time` module alias (RFC-0010 4.1 #4,
 # 4.20 #1).
 # milestone: M4
 # error: the name `time` already refers to the module `std.time`

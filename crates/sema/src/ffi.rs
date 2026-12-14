@@ -339,16 +339,10 @@ impl Checker<'_> {
         self.display_from(decl.name.span);
         let key = self.decl_key(&decl.name);
         if self.modules.get(self.module_of(decl.span)).is_std {
-            let label_span =
-                if decl.links.is_empty() && !decl.is_pub && decl.span.end >= decl.span.start + 6 {
-                    Span::new(decl.span.file, decl.span.start, decl.span.start + 6)
-                } else {
-                    decl.name.span
-                };
             self.error(
                 Diagnostic::error("`extern` blocks are not allowed in standard library modules")
                     .with_label(
-                        label_span,
+                        decl.keyword_span,
                         "standard library modules call runtime primitives through virtual `std` modules",
                     ),
             );

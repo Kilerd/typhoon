@@ -18,410 +18,235 @@ const I: ValType = ValType::I32;
 const L: ValType = ValType::I64;
 const F: ValType = ValType::F64;
 
-/// One runtime entry point the generated module can import.
-///
-/// The order of the variants is the order the imports appear in the module,
-/// which keeps the emitted binary (and its WAT snapshot) stable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Rt {
+macro_rules! define_rt {
+    ($( $(#[doc = $doc:literal])+ $variant:ident => $name:literal, )+) => {
+        /// One runtime entry point the generated module can import.
+        ///
+        /// The order of the variants is the order the imports appear in the module,
+        /// which keeps the emitted binary (and its WAT snapshot) stable.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Rt {
+            $(
+                $(#[doc = $doc])+
+                $variant,
+            )+
+        }
+
+        impl Rt {
+            const COUNT: usize = <[Rt]>::len(&[$(Rt::$variant,)+]);
+
+            /// Every runtime function, in import order.
+            pub const ALL: [Rt; Self::COUNT] = [$(Rt::$variant,)+];
+
+            /// The exported symbol name.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Rt::$variant => $name,)+
+                }
+            }
+        }
+    };
+}
+
+define_rt! {
     /// `ty_rt_init()`: start the runtime.
-    Init,
+    Init => "ty_rt_init",
     /// `ty_rt_exit(code)`: flush stdout, tell the host, trap.
-    Exit,
+    Exit => "ty_rt_exit",
     /// `ty_panic(msg, len)`: abort with `panic: <msg>` and exit code 101.
-    Panic,
+    Panic => "ty_panic",
     /// `ty_alloc(size)`: a traced allocation.
-    Alloc,
+    Alloc => "ty_alloc",
     /// `ty_alloc_atomic(size)`: a pointer-free allocation.
-    AllocAtomic,
+    AllocAtomic => "ty_alloc_atomic",
     /// `ty_print_int(value)`.
-    PrintInt,
+    PrintInt => "ty_print_int",
     /// `ty_print_float(value)`.
-    PrintFloat,
+    PrintFloat => "ty_print_float",
     /// `ty_print_bool(value)`.
-    PrintBool,
+    PrintBool => "ty_print_bool",
     /// `ty_print_str(ptr, len)`: raw bytes, no quoting.
-    PrintStr,
+    PrintStr => "ty_print_str",
     /// `ty_print_str_repr(str)`: the quoted form used inside containers.
-    PrintStrRepr,
+    PrintStrRepr => "ty_print_str_repr",
     /// `ty_print_sep()`: the single space between `print` arguments.
-    PrintSep,
+    PrintSep => "ty_print_sep",
     /// `ty_print_end()`: the trailing newline.
-    PrintEnd,
+    PrintEnd => "ty_print_end",
     /// `ty_int_pow(base, exp)`.
-    IntPow,
+    IntPow => "ty_int_pow",
     /// `ty_float_pow(base, exp)`: shared `libm::pow` implementation used by
     /// both backends.
-    FloatPow,
+    FloatPow => "ty_float_pow",
     /// `ty_str_concat(a, b)`.
-    StrConcat,
+    StrConcat => "ty_str_concat",
     /// `ty_str_eq(a, b)`.
-    StrEq,
+    StrEq => "ty_str_eq",
     /// `ty_str_cmp(a, b)`.
-    StrCmp,
+    StrCmp => "ty_str_cmp",
     /// `ty_str_contains(haystack, needle)`.
-    StrContains,
+    StrContains => "ty_str_contains",
     /// `ty_str_startswith(s, prefix)`.
-    StrStartsWith,
+    StrStartsWith => "ty_str_startswith",
     /// `ty_str_endswith(s, suffix)`.
-    StrEndsWith,
+    StrEndsWith => "ty_str_endswith",
     /// `ty_str_find(s, needle)`.
-    StrFind,
+    StrFind => "ty_str_find",
     /// `ty_str_upper(s)`.
-    StrUpper,
+    StrUpper => "ty_str_upper",
     /// `ty_str_lower(s)`.
-    StrLower,
+    StrLower => "ty_str_lower",
     /// `ty_str_strip(s)`.
-    StrStrip,
+    StrStrip => "ty_str_strip",
     /// `ty_str_split(s, sep)`.
-    StrSplit,
+    StrSplit => "ty_str_split",
     /// `ty_str_join(sep, parts)`.
-    StrJoin,
+    StrJoin => "ty_str_join",
     /// `ty_str_replace(s, old, new)`.
-    StrReplace,
+    StrReplace => "ty_str_replace",
     /// `ty_str_char_at(s, byte_offset)`.
-    StrCharAt,
+    StrCharAt => "ty_str_char_at",
     /// `ty_str_from_int(value)`.
-    StrFromInt,
+    StrFromInt => "ty_str_from_int",
     /// `ty_str_from_float(value)`.
-    StrFromFloat,
+    StrFromFloat => "ty_str_from_float",
     /// `ty_str_from_bool(value)`.
-    StrFromBool,
+    StrFromBool => "ty_str_from_bool",
     /// `ty_str_from_float_fixed(value, precision)`.
-    StrFromFloatFixed,
+    StrFromFloatFixed => "ty_str_from_float_fixed",
     /// `ty_list_new(elem_size, atomic, cap)`.
-    ListNew,
+    ListNew => "ty_list_new",
     /// `ty_list_grow(list, elem_size, atomic, needed)`.
-    ListGrow,
+    ListGrow => "ty_list_grow",
     /// `ty_list_insert_slot(list, index, elem_size, atomic)`.
-    ListInsertSlot,
+    ListInsertSlot => "ty_list_insert_slot",
     /// `ty_list_concat(a, b, elem_size, atomic)`.
-    ListConcat,
+    ListConcat => "ty_list_concat",
     /// `ty_dict_new(desc, val_size, val_align, val_atomic)`: a dict or a set.
-    DictNew,
+    DictNew => "ty_dict_new",
     /// `ty_dict_find(table, key) -> slot or 0`.
-    DictFind,
+    DictFind => "ty_dict_find",
     /// `ty_dict_get(table, key) -> slot`, panicking on a missing key.
-    DictGet,
+    DictGet => "ty_dict_get",
     /// `ty_dict_insert(table, key) -> slot`.
-    DictInsert,
+    DictInsert => "ty_dict_insert",
     /// `ty_dict_remove(table, key) -> slot or 0`.
-    DictRemove,
+    DictRemove => "ty_dict_remove",
     /// `ty_dict_pop(table, key) -> slot`, panicking on a missing key.
-    DictPop,
+    DictPop => "ty_dict_pop",
     /// `ty_dict_keys(table) -> list<K>`.
-    DictKeys,
+    DictKeys => "ty_dict_keys",
     /// `ty_dict_values(table) -> list<V>`.
-    DictValues,
+    DictValues => "ty_dict_values",
     /// `ty_dict_items(table) -> list<tuple<K, V>>`.
-    DictItems,
+    DictItems => "ty_dict_items",
     /// `ty_key_buf() -> ptr`: where a tuple key is laid out for a lookup.
-    KeyBuf,
+    KeyBuf => "ty_key_buf",
     /// `ty_list_sorted(list, desc) -> list`.
-    ListSorted,
+    ListSorted => "ty_list_sorted",
     /// `ty_str_slice(s, start, stop) -> str`.
-    StrSlice,
+    StrSlice => "ty_str_slice",
     /// `ty_repr_begin()`: start capturing `print` output for `repr(x)`.
-    ReprBegin,
+    ReprBegin => "ty_repr_begin",
     /// `ty_repr_end() -> str`: the captured output.
-    ReprEnd,
+    ReprEnd => "ty_repr_end",
     /// `ty_str_hash(s) -> int`: `hash(s)`.
-    StrHash,
+    StrHash => "ty_str_hash",
     /// `ty_dict_probe(table, hash, after) -> pos`: one step of a class-key
     /// lookup (DESIGN §3.11).
-    DictProbe,
+    DictProbe => "ty_dict_probe",
     /// `ty_dict_probe_key(table, pos) -> key`.
-    DictProbeKey,
+    DictProbeKey => "ty_dict_probe_key",
     /// `ty_dict_probe_slot(table, hash, pos) -> slot or 0`.
-    DictProbeSlot,
+    DictProbeSlot => "ty_dict_probe_slot",
     /// `ty_dict_probe_insert(table, key, hash, pos) -> slot`.
-    DictProbeInsert,
+    DictProbeInsert => "ty_dict_probe_insert",
     /// `ty_dict_probe_remove(table, hash, pos) -> slot or 0`.
-    DictProbeRemove,
+    DictProbeRemove => "ty_dict_probe_remove",
     /// `ty_dict_key_missing(repr)`: the `key not found` panic of a class key.
-    DictKeyMissing,
+    DictKeyMissing => "ty_dict_key_missing",
     /// `ty_repr_suspend()`: let a `__repr__` run for an element print to
     /// stdout while a capture is open (DESIGN §3.11).
-    ReprSuspend,
+    ReprSuspend => "ty_repr_suspend",
     /// `ty_repr_resume()`: back to the open capture.
-    ReprResume,
+    ReprResume => "ty_repr_resume",
     /// `ty_int_parse(s, out) -> error`: `int.parse(s)`, writing the number
     /// to `out` and returning 0, or returning a static error `str`.
-    IntParse,
+    IntParse => "ty_int_parse",
     /// `ty_float_parse(s, out) -> error`: `float.parse(s)`, likewise.
-    FloatParse,
+    FloatParse => "ty_float_parse",
     /// `ty_main_error(msg, len)`: the `error: <msg>` exit, code 1, of a
     /// `main` that returned an `Err`.
-    MainError,
+    MainError => "ty_main_error",
     /// `ty_env_args() -> list<str>` (RFC-0006 §4.8 #1).
-    EnvArgs,
+    EnvArgs => "ty_env_args",
     /// `ty_io_read_stdin(out) -> err_ptr`.
-    IoReadStdin,
+    IoReadStdin => "ty_io_read_stdin",
     /// `ty_io_read_line(out) -> err_ptr`.
-    IoReadLine,
+    IoReadLine => "ty_io_read_line",
     /// `ty_fs_read_text(path, out) -> err_ptr`.
-    FsReadText,
+    FsReadText => "ty_fs_read_text",
     /// `ty_io_error_message(e) -> str`.
-    IoErrorMessage,
+    IoErrorMessage => "ty_io_error_message",
     /// `ty_print_io_error(e)`.
-    PrintIoError,
+    PrintIoError => "ty_print_io_error",
     /// `ty_bytes_from(src, n) -> bytes` (RFC-0009 §4.11 #2).
-    BytesFrom,
+    BytesFrom => "ty_bytes_from",
     /// `ty_bytes_extend(b, src, n)`.
-    BytesExtend,
+    BytesExtend => "ty_bytes_extend",
     /// `ty_bytes_find(b, src, n) -> i64`.
-    BytesFind,
+    BytesFind => "ty_bytes_find",
     /// `ty_bytes_startswith(b, src, n) -> u8`.
-    BytesStartsWith,
+    BytesStartsWith => "ty_bytes_startswith",
     /// `ty_bytes_endswith(b, src, n) -> u8`.
-    BytesEndsWith,
+    BytesEndsWith => "ty_bytes_endswith",
     /// `ty_bytes_eq(a, c) -> u8`.
-    BytesEq,
+    BytesEq => "ty_bytes_eq",
     /// `ty_bytes_concat(a, c) -> bytes`.
-    BytesConcat,
+    BytesConcat => "ty_bytes_concat",
     /// `ty_bytes_slice(b, start, stop) -> bytes`.
-    BytesSlice,
+    BytesSlice => "ty_bytes_slice",
     /// `ty_bytes_decode(b, out) -> err_ptr`.
-    BytesDecode,
+    BytesDecode => "ty_bytes_decode",
     /// `ty_bytes_decode_lossy(b) -> str`.
-    BytesDecodeLossy,
+    BytesDecodeLossy => "ty_bytes_decode_lossy",
     /// `ty_print_bytes(b)`.
-    PrintBytes,
+    PrintBytes => "ty_print_bytes",
     /// `ty_ord(s) -> i64`.
-    Ord,
+    Ord => "ty_ord",
     /// `ty_chr(n) -> str`.
-    Chr,
+    Chr => "ty_chr",
     /// `ty_fs_read_bytes(path, out) -> err_ptr`.
-    FsReadBytes,
+    FsReadBytes => "ty_fs_read_bytes",
     /// `ty_eprint_begin()` (RFC-0010 §4.12 #3).
-    EprintBegin,
+    EprintBegin => "ty_eprint_begin",
     /// `ty_eprint_end()`.
-    EprintEnd,
+    EprintEnd => "ty_eprint_end",
     /// `ty_io_write(data, n)`.
-    IoWrite,
+    IoWrite => "ty_io_write",
     /// `ty_io_write_err(data, n)`.
-    IoWriteErr,
+    IoWriteErr => "ty_io_write_err",
     /// `ty_rt_flush_stdout()`.
-    FlushStdout,
+    FlushStdout => "ty_rt_flush_stdout",
     /// `ty_io_read_stdin_bytes(out) -> err_ptr`.
-    IoReadStdinBytes,
+    IoReadStdinBytes => "ty_io_read_stdin_bytes",
     /// `ty_process_exit(code)`.
-    ProcessExit,
+    ProcessExit => "ty_process_exit",
     /// `ty_env_get(name) -> str | null`.
-    EnvGet,
+    EnvGet => "ty_env_get",
     /// `ty_time_ns(clock) -> i64`.
-    TimeNs,
+    TimeNs => "ty_time_ns",
     /// `ty_time_secs(clock) -> f64`.
-    TimeSecs,
+    TimeSecs => "ty_time_secs",
     /// `ty_fs_write(path, data, n) -> err_ptr`.
-    FsWrite,
+    FsWrite => "ty_fs_write",
     /// `ty_fs_list_dir(path, out) -> err_ptr`.
-    FsListDir,
+    FsListDir => "ty_fs_list_dir",
     /// `ty_fs_kind(path) -> i32`.
-    FsKind,
+    FsKind => "ty_fs_kind",
 }
 
 impl Rt {
-    /// Every runtime function, in import order.
-    pub const ALL: [Rt; 95] = [
-        Rt::Init,
-        Rt::Exit,
-        Rt::Panic,
-        Rt::Alloc,
-        Rt::AllocAtomic,
-        Rt::PrintInt,
-        Rt::PrintFloat,
-        Rt::PrintBool,
-        Rt::PrintStr,
-        Rt::PrintStrRepr,
-        Rt::PrintSep,
-        Rt::PrintEnd,
-        Rt::IntPow,
-        Rt::FloatPow,
-        Rt::StrConcat,
-        Rt::StrEq,
-        Rt::StrCmp,
-        Rt::StrContains,
-        Rt::StrStartsWith,
-        Rt::StrEndsWith,
-        Rt::StrFind,
-        Rt::StrUpper,
-        Rt::StrLower,
-        Rt::StrStrip,
-        Rt::StrSplit,
-        Rt::StrJoin,
-        Rt::StrReplace,
-        Rt::StrCharAt,
-        Rt::StrFromInt,
-        Rt::StrFromFloat,
-        Rt::StrFromBool,
-        Rt::StrFromFloatFixed,
-        Rt::ListNew,
-        Rt::ListGrow,
-        Rt::ListInsertSlot,
-        Rt::ListConcat,
-        Rt::DictNew,
-        Rt::DictFind,
-        Rt::DictGet,
-        Rt::DictInsert,
-        Rt::DictRemove,
-        Rt::DictPop,
-        Rt::DictKeys,
-        Rt::DictValues,
-        Rt::DictItems,
-        Rt::KeyBuf,
-        Rt::ListSorted,
-        Rt::StrSlice,
-        Rt::ReprBegin,
-        Rt::ReprEnd,
-        Rt::StrHash,
-        Rt::DictProbe,
-        Rt::DictProbeKey,
-        Rt::DictProbeSlot,
-        Rt::DictProbeInsert,
-        Rt::DictProbeRemove,
-        Rt::DictKeyMissing,
-        Rt::ReprSuspend,
-        Rt::ReprResume,
-        Rt::IntParse,
-        Rt::FloatParse,
-        Rt::MainError,
-        Rt::EnvArgs,
-        Rt::IoReadStdin,
-        Rt::IoReadLine,
-        Rt::FsReadText,
-        Rt::IoErrorMessage,
-        Rt::PrintIoError,
-        Rt::BytesFrom,
-        Rt::BytesExtend,
-        Rt::BytesFind,
-        Rt::BytesStartsWith,
-        Rt::BytesEndsWith,
-        Rt::BytesEq,
-        Rt::BytesConcat,
-        Rt::BytesSlice,
-        Rt::BytesDecode,
-        Rt::BytesDecodeLossy,
-        Rt::PrintBytes,
-        Rt::Ord,
-        Rt::Chr,
-        Rt::FsReadBytes,
-        Rt::EprintBegin,
-        Rt::EprintEnd,
-        Rt::IoWrite,
-        Rt::IoWriteErr,
-        Rt::FlushStdout,
-        Rt::IoReadStdinBytes,
-        Rt::ProcessExit,
-        Rt::EnvGet,
-        Rt::TimeNs,
-        Rt::TimeSecs,
-        Rt::FsWrite,
-        Rt::FsListDir,
-        Rt::FsKind,
-    ];
-
-    /// The exported symbol name.
-    pub fn name(self) -> &'static str {
-        match self {
-            Rt::Init => "ty_rt_init",
-            Rt::Exit => "ty_rt_exit",
-            Rt::Panic => "ty_panic",
-            Rt::Alloc => "ty_alloc",
-            Rt::AllocAtomic => "ty_alloc_atomic",
-            Rt::PrintInt => "ty_print_int",
-            Rt::PrintFloat => "ty_print_float",
-            Rt::PrintBool => "ty_print_bool",
-            Rt::PrintStr => "ty_print_str",
-            Rt::PrintStrRepr => "ty_print_str_repr",
-            Rt::PrintSep => "ty_print_sep",
-            Rt::PrintEnd => "ty_print_end",
-            Rt::IntPow => "ty_int_pow",
-            Rt::FloatPow => "ty_float_pow",
-            Rt::StrConcat => "ty_str_concat",
-            Rt::StrEq => "ty_str_eq",
-            Rt::StrCmp => "ty_str_cmp",
-            Rt::StrContains => "ty_str_contains",
-            Rt::StrStartsWith => "ty_str_startswith",
-            Rt::StrEndsWith => "ty_str_endswith",
-            Rt::StrFind => "ty_str_find",
-            Rt::StrUpper => "ty_str_upper",
-            Rt::StrLower => "ty_str_lower",
-            Rt::StrStrip => "ty_str_strip",
-            Rt::StrSplit => "ty_str_split",
-            Rt::StrJoin => "ty_str_join",
-            Rt::StrReplace => "ty_str_replace",
-            Rt::StrCharAt => "ty_str_char_at",
-            Rt::StrFromInt => "ty_str_from_int",
-            Rt::StrFromFloat => "ty_str_from_float",
-            Rt::StrFromBool => "ty_str_from_bool",
-            Rt::StrFromFloatFixed => "ty_str_from_float_fixed",
-            Rt::ListNew => "ty_list_new",
-            Rt::ListGrow => "ty_list_grow",
-            Rt::ListInsertSlot => "ty_list_insert_slot",
-            Rt::ListConcat => "ty_list_concat",
-            Rt::DictNew => "ty_dict_new",
-            Rt::DictFind => "ty_dict_find",
-            Rt::DictGet => "ty_dict_get",
-            Rt::DictInsert => "ty_dict_insert",
-            Rt::DictRemove => "ty_dict_remove",
-            Rt::DictPop => "ty_dict_pop",
-            Rt::DictKeys => "ty_dict_keys",
-            Rt::DictValues => "ty_dict_values",
-            Rt::DictItems => "ty_dict_items",
-            Rt::KeyBuf => "ty_key_buf",
-            Rt::ListSorted => "ty_list_sorted",
-            Rt::StrSlice => "ty_str_slice",
-            Rt::ReprBegin => "ty_repr_begin",
-            Rt::ReprEnd => "ty_repr_end",
-            Rt::StrHash => "ty_str_hash",
-            Rt::DictProbe => "ty_dict_probe",
-            Rt::DictProbeKey => "ty_dict_probe_key",
-            Rt::DictProbeSlot => "ty_dict_probe_slot",
-            Rt::DictProbeInsert => "ty_dict_probe_insert",
-            Rt::DictProbeRemove => "ty_dict_probe_remove",
-            Rt::DictKeyMissing => "ty_dict_key_missing",
-            Rt::ReprSuspend => "ty_repr_suspend",
-            Rt::ReprResume => "ty_repr_resume",
-            Rt::IntParse => "ty_int_parse",
-            Rt::FloatParse => "ty_float_parse",
-            Rt::MainError => "ty_main_error",
-            Rt::EnvArgs => "ty_env_args",
-            Rt::IoReadStdin => "ty_io_read_stdin",
-            Rt::IoReadLine => "ty_io_read_line",
-            Rt::FsReadText => "ty_fs_read_text",
-            Rt::IoErrorMessage => "ty_io_error_message",
-            Rt::PrintIoError => "ty_print_io_error",
-            Rt::BytesFrom => "ty_bytes_from",
-            Rt::BytesExtend => "ty_bytes_extend",
-            Rt::BytesFind => "ty_bytes_find",
-            Rt::BytesStartsWith => "ty_bytes_startswith",
-            Rt::BytesEndsWith => "ty_bytes_endswith",
-            Rt::BytesEq => "ty_bytes_eq",
-            Rt::BytesConcat => "ty_bytes_concat",
-            Rt::BytesSlice => "ty_bytes_slice",
-            Rt::BytesDecode => "ty_bytes_decode",
-            Rt::BytesDecodeLossy => "ty_bytes_decode_lossy",
-            Rt::PrintBytes => "ty_print_bytes",
-            Rt::Ord => "ty_ord",
-            Rt::Chr => "ty_chr",
-            Rt::FsReadBytes => "ty_fs_read_bytes",
-            Rt::EprintBegin => "ty_eprint_begin",
-            Rt::EprintEnd => "ty_eprint_end",
-            Rt::IoWrite => "ty_io_write",
-            Rt::IoWriteErr => "ty_io_write_err",
-            Rt::FlushStdout => "ty_rt_flush_stdout",
-            Rt::IoReadStdinBytes => "ty_io_read_stdin_bytes",
-            Rt::ProcessExit => "ty_process_exit",
-            Rt::EnvGet => "ty_env_get",
-            Rt::TimeNs => "ty_time_ns",
-            Rt::TimeSecs => "ty_time_secs",
-            Rt::FsWrite => "ty_fs_write",
-            Rt::FsListDir => "ty_fs_list_dir",
-            Rt::FsKind => "ty_fs_kind",
-        }
-    }
-
     /// The wasm signature: `(params, results)`.
     pub fn signature(self) -> (&'static [ValType], &'static [ValType]) {
         match self {

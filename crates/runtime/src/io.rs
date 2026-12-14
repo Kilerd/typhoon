@@ -810,12 +810,7 @@ pub unsafe extern "C" fn ty_fs_read_text(path: *const u8, out: *mut *mut u8) -> 
     // only from Rust's heap, `io_error_new` copies `path` before it allocates,
     // and a successful read no longer needs it.
     let path = unsafe { str_bytes(path) };
-    // An empty path or one with a NUL byte names no file; the host is not asked
-    // (RFC-0006 §4.4 #1, RFC-0010 §4.8 #4).
-    if !crate::fs::is_valid_fs_path(path) {
-        return io_error_new(IoErrKind::NotFound, path);
-    }
-    let staging = match read_file_bytes(path) {
+    let staging = match read_bytes_with_path_check(path, read_file_bytes) {
         Ok(bytes) => bytes,
         Err(kind) => return io_error_new(kind, path),
     };

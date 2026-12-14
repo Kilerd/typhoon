@@ -1,0 +1,11 @@
+# Compound assignment on an uninitialized `let mut` local reports the
+# uninitialized read once without cascading to later reads (RFC-0011 §4.2 #2).
+# milestone: M4
+# errors: 1
+# error: use of possibly-uninitialized variable `u`
+
+fn main() {
+    let mut u: int
+    u += 1
+    print(u)
+}
