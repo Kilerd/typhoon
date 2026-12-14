@@ -149,7 +149,12 @@ impl Checker<'_> {
 
     /// The instance of a function template for `args`, created on first use:
     /// its signature is resolved now, its body is queued (DESIGN §4.5).
-    pub(super) fn instantiate_fn(&mut self, index: usize, args: Vec<TypeId>, at: Span) -> Option<hir::FuncId> {
+    pub(super) fn instantiate_fn(
+        &mut self,
+        index: usize,
+        args: Vec<TypeId>,
+        at: Span,
+    ) -> Option<hir::FuncId> {
         if args.contains(&TypeId::ERROR) {
             return None;
         }
