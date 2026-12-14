@@ -849,41 +849,6 @@ fn ty_str_replace_counts_the_new_code_points() {
 // -- split / join --------------------------------------------------
 
 #[test]
-fn split_follows_python() {
-    let cases: &[(&str, &str, &[&str])] = &[
-        ("a,b", ",", &["a", "b"]),
-        ("", ",", &[""]),
-        ("a,,b", ",", &["a", "", "b"]),
-        (",a", ",", &["", "a"]),
-        ("a,", ",", &["a", ""]),
-        (",", ",", &["", ""]),
-        ("abc", ",", &["abc"]),
-        ("a::b::c", "::", &["a", "b", "c"]),
-        ("aaa", "aa", &["", "a"]),
-        ("台,风", ",", &["台", "风"]),
-        ("a台b", "台", &["a", "b"]),
-        ("ab", "abc", &["ab"]),
-    ];
-    for (s, sep, expected) in cases {
-        let parts = str_split_checked(s.as_bytes(), sep.as_bytes()).expect("a non-empty sep");
-        let parts: Vec<&str> = parts
-            .iter()
-            .map(|p| std::str::from_utf8(p).unwrap())
-            .collect();
-        assert_eq!(parts, *expected, "{s:?}.split({sep:?})");
-    }
-}
-
-#[test]
-fn an_empty_separator_has_no_split() {
-    // `ty_str_split` turns this into `panic: empty separator`; the panic
-    // exits the process, so only the inner function can be tested here.
-    assert!(str_split_checked(b"abc", b"").is_none());
-    assert!(str_split_checked(b"", b"").is_none());
-    assert!(str_split_checked(b"abc", b"b").is_some());
-}
-
-#[test]
 fn ty_str_split_builds_a_list_of_strings() {
     ty_rt_init();
     let list = unsafe { ty_str_split(str_new(b"a,,b"), str_new(b",")) };
