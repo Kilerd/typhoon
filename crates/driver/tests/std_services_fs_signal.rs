@@ -356,6 +356,67 @@ fn main() {
     assert_eq!(status.code(), Some(0));
 }
 
+#[cfg(unix)]
+#[test]
+fn flush_before_list_dir_and_fs_kind_delivers_buffered_stdout() {
+    let scratch = Scratch::new("flush-fs-ops");
+    let cases = [
+        (
+            "flush_list_dir",
+            r#"
+import std.fs
+import std.io
+import std.signal
+
+fn main() {
+    signal.catch_shutdown()
+    io.write("ready!\n")
+    let _ = fs.list_dir(".")
+    while not signal.shutdown_requested() {
+    }
+}
+"#,
+        ),
+        (
+            "flush_fs_kind",
+            r#"
+import std.fs
+import std.io
+import std.signal
+
+fn main() {
+    signal.catch_shutdown()
+    io.write("ready!\n")
+    let _ = fs.exists(".")
+    while not signal.shutdown_requested() {
+    }
+}
+"#,
+        ),
+    ];
+
+    for (name, src) in cases {
+        let bin = compile_native(name, src, scratch.path());
+        let mut child = KillOnDrop::new(
+            Command::new(&bin)
+                .current_dir(scratch.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn flush-fs child"),
+        );
+        let rx = spawn_line_reader(child.child.stdout.take().expect("piped stdout"));
+        assert_eq!(recv_line(&rx, name), "ready!\n");
+
+        let pid = child.child.id() as libc::pid_t;
+        // SAFETY: `pid` is the live child waiting for SIGTERM.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        let status = child.wait_within(Duration::from_secs(10));
+        assert_eq!(status.code(), Some(0));
+    }
+}
+
 // -- stdout redirected to a file, write half (RFC-0010 §4.2 #8, §4.14 #5) ---
 
 #[cfg(unix)]
@@ -845,33 +906,49 @@ fn wasm_rejection_for_std_signal_single_and_multi_module() {
 
 #[test]
 fn wasm_rejection_for_std_signal_item_import_and_alias() {
-    let scratch = Scratch::new("signal-wasm-item");
-    let item_ty = scratch.join("item.ty");
-    std::fs::write(
-        &item_ty,
-        "import std.signal.catch_shutdown as cs\n\nfn main() {\n    cs()\n}\n",
-    )
-    .expect("write item.ty");
-    let item_err = compile_path(
-        &item_ty,
-        &BuildOptions {
-            target: Target::Wasm,
-            ..BuildOptions::default()
-        },
-    )
-    .expect_err("std.signal item import must fail on wasm");
-    let item_rendered = item_err.to_string();
-    assert!(
-        item_rendered
-            .contains("`std.signal.catch_shutdown` is only available on the native target"),
-        "got:\n{item_rendered}"
-    );
-    assert!(
-        item_rendered.contains("native-only standard library item"),
-        "got:\n{item_rendered}"
-    );
-    assert!(
-        item_rendered.contains("signals cannot be delivered to a WebAssembly program"),
-        "got:\n{item_rendered}"
-    );
+    let scratch = Scratch::new("signal-wasm-forms");
+    let cases = [
+        (
+            "mod_alias.ty",
+            "import std.signal as sig\n\nfn main() {\n    sig.catch_shutdown()\n}\n",
+            "`std.signal` is only available on the native target",
+            "native-only standard library module",
+        ),
+        (
+            "item_plain.ty",
+            "import std.signal.catch_shutdown\n\nfn main() {\n    catch_shutdown()\n}\n",
+            "`std.signal.catch_shutdown` is only available on the native target",
+            "native-only standard library item",
+        ),
+        (
+            "item_alias.ty",
+            "import std.signal.catch_shutdown as cs\n\nfn main() {\n    cs()\n}\n",
+            "`std.signal.catch_shutdown` is only available on the native target",
+            "native-only standard library item",
+        ),
+    ];
+
+    for (file, src, expected_primary, expected_label) in cases {
+        let path = scratch.join(file);
+        std::fs::write(&path, src).expect("write source");
+        let err = compile_path(
+            &path,
+            &BuildOptions {
+                target: Target::Wasm,
+                ..BuildOptions::default()
+            },
+        )
+        .expect_err("std.signal must fail on wasm");
+        let rendered = err.to_string();
+        assert!(rendered.contains(expected_primary), "{file}:\n{rendered}");
+        assert!(rendered.contains(expected_label), "{file}:\n{rendered}");
+        assert!(
+            rendered.contains("the program uses native-only items at 1 more place"),
+            "{file}:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("signals cannot be delivered to a WebAssembly program"),
+            "{file}:\n{rendered}"
+        );
+    }
 }

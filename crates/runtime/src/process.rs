@@ -77,13 +77,10 @@ pub extern "C" fn ty_process_exit(code: i64) -> ! {
 
 /// Performs native process start-up before GC initialization (RFC-0010 §4.4 #8):
 /// ensures standard descriptors 0, 1, 2 are open, then ignores `SIGPIPE`.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(unix)]
 pub(crate) fn init_process() {
-    #[cfg(unix)]
-    {
-        ensure_standard_fds();
-        ignore_sigpipe();
-    }
+    ensure_standard_fds();
+    ignore_sigpipe();
 }
 
 /// Reopens any closed standard descriptor (0, 1, or 2) on `/dev/null`
@@ -153,12 +150,6 @@ pub(crate) fn end_by_signal(sig: libc::c_int) -> ! {
         libc::raise(sig);
         libc::_exit(128 + sig);
     }
-}
-
-/// Non-Unix fallback for ending by signal.
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-pub(crate) fn end_by_signal(sig: i32) -> ! {
-    std::process::exit(128 + sig)
 }
 
 #[cfg(test)]

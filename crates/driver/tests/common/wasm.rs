@@ -9,6 +9,9 @@
 //! the two ever disagree, the golden suite and the browser would disagree too
 //! — so they are deliberately spelled the same way.
 
+#[cfg(not(unix))]
+compile_error!("wasmtime test host requires a Unix host for checked file writes and raw dir names");
+
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -45,6 +48,17 @@ pub enum ExitReason {
     Error,
     Panic,
     Trap,
+    Unknown,
+}
+
+fn decode_exit_reason(code: Option<i32>) -> ExitReason {
+    match code {
+        Some(0) => ExitReason::Return,
+        Some(1) => ExitReason::Exit,
+        Some(2) => ExitReason::Error,
+        Some(3) => ExitReason::Panic,
+        _ => ExitReason::Unknown,
+    }
 }
 
 /// Inputs supplied to a wasm run (RFC-0006 §4.12 #4, RFC-0010 §4.13 #8).
@@ -380,6 +394,19 @@ fn checked_guest_start(
     Ok(start)
 }
 
+/// Checks that `ptr..ptr + len` fits inside the runtime's linear memory
+/// without copying any bytes (RFC-0010 §4.13 #1).
+fn check_guest_bounds(
+    caller: &mut Caller<'_, Host>,
+    import: &str,
+    ptr: i32,
+    len: usize,
+) -> wasmtime::Result<()> {
+    let memory = export_memory(caller)?;
+    let _ = checked_guest_start(&memory, caller, import, ptr, len)?;
+    Ok(())
+}
+
 /// Copies `len` bytes of linear memory at the wasm32 address `ptr`.
 fn read_guest(
     caller: &mut Caller<'_, Host>,
@@ -455,11 +482,10 @@ impl Host {
 
 /// `host_write(fd, ptr, len)`: appends to the captured stdout or stderr.
 fn host_write(mut caller: Caller<'_, Host>, fd: i32, ptr: i32, len: i32) -> wasmtime::Result<()> {
-    let len = guest_usize(len);
-    if len == 0 {
+    let bytes = read_guest(&mut caller, "host_write", ptr, guest_usize(len))?;
+    if bytes.is_empty() {
         return Ok(());
     }
-    let bytes = read_guest(&mut caller, "host_write", ptr, len)?;
     let host = caller.data_mut();
     let sink = if fd == 2 {
         &mut host.stderr
@@ -478,8 +504,10 @@ fn host_exit(mut caller: Caller<'_, Host>, code: i32) -> wasmtime::Result<()> {
 
 /// `host_read(fd, ptr, len)`: standard input or an opened file.
 fn host_read(mut caller: Caller<'_, Host>, fd: i32, ptr: i32, len: i32) -> wasmtime::Result<i32> {
+    let raw_len = guest_usize(len);
+    check_guest_bounds(&mut caller, "host_read", ptr, raw_len)?;
     // The count read comes back as an `i32`, so read at most `i32::MAX`.
-    let len = guest_usize(len).min(i32::MAX as usize);
+    let len = raw_len.min(i32::MAX as usize);
     if len == 0 {
         return Ok(0);
     }
@@ -494,10 +522,10 @@ fn host_read(mut caller: Caller<'_, Host>, fd: i32, ptr: i32, len: i32) -> wasmt
 
 /// `host_open(ptr, len)`: a file below the case directory.
 fn host_open(mut caller: Caller<'_, Host>, ptr: i32, len: i32) -> wasmtime::Result<i32> {
+    let raw = read_guest(&mut caller, "host_open", ptr, guest_usize(len))?;
     let Some(root) = caller.data().root_dir.clone() else {
         return Ok(HOST_ERR_NOT_SUPPORTED);
     };
-    let raw = read_guest(&mut caller, "host_open", ptr, guest_usize(len))?;
     let Ok(path) = String::from_utf8(raw) else {
         return Ok(HOST_ERR_NOT_FOUND);
     };
@@ -535,13 +563,15 @@ fn host_arg_len(caller: Caller<'_, Host>, index: i32) -> i32 {
         .map_or(0, |a| a.len() as i32)
 }
 
-/// `host_arg_copy(i, ptr)`: nothing for an index out of range.
+/// `host_arg_copy(i, ptr)`: bounds-checks `ptr` even when `i` is out of range
+/// or the argument is empty (RFC-0010 §4.13 #1).
 fn host_arg_copy(mut caller: Caller<'_, Host>, index: i32, ptr: i32) -> wasmtime::Result<()> {
     let bytes = usize::try_from(index)
         .ok()
         .and_then(|i| caller.data().args.get(i))
         .cloned()
         .unwrap_or_default();
+    check_guest_bounds(&mut caller, "host_arg_copy", ptr, bytes.len())?;
     if bytes.is_empty() {
         return Ok(());
     }
@@ -593,10 +623,10 @@ fn resolve_host_fs_path(
     ptr: i32,
     len: i32,
 ) -> wasmtime::Result<Result<PathBuf, i32>> {
+    let raw = read_guest(caller, import, ptr, guest_usize(len))?;
     let Some(root) = caller.data().root_dir.clone() else {
         return Ok(Err(HOST_ERR_NOT_SUPPORTED));
     };
-    let raw = read_guest(caller, import, ptr, guest_usize(len))?;
     let Ok(path) = String::from_utf8(raw) else {
         return Ok(Err(HOST_ERR_NOT_FOUND));
     };
@@ -618,7 +648,6 @@ fn resolve_host_fs_path(
 
 /// Writes `data` to `target` with explicit checked `open` / `write` / `close`
 /// per RFC-0010 §4.8 #6 and §4.13 #8.
-#[cfg(unix)]
 fn write_file_checked(target: &Path, data: &[u8]) -> i32 {
     use std::os::unix::ffi::OsStrExt;
     let raw = target.as_os_str().as_bytes();
@@ -647,10 +676,15 @@ fn write_file_checked(target: &Path, data: &[u8]) -> i32 {
         return map_io_error(&err);
     };
 
+    #[cfg(target_os = "macos")]
+    const MAX_WRITE_CHUNK: usize = (libc::c_int::MAX - 1) as usize;
+    #[cfg(not(target_os = "macos"))]
+    const MAX_WRITE_CHUNK: usize = isize::MAX as usize;
+
     let mut remaining = data;
     let mut write_err = None;
     while !remaining.is_empty() {
-        let chunk = remaining.len().min(isize::MAX as usize);
+        let chunk = remaining.len().min(MAX_WRITE_CHUNK);
         // SAFETY: `fd` is open for writing and `remaining` has `chunk` bytes.
         let n = unsafe { libc::write(fd, remaining.as_ptr().cast(), chunk) };
         if n > 0 {
@@ -680,19 +714,6 @@ fn write_file_checked(target: &Path, data: &[u8]) -> i32 {
     0
 }
 
-#[cfg(not(unix))]
-fn write_file_checked(target: &Path, data: &[u8]) -> i32 {
-    use std::io::Write;
-    let mut file = match std::fs::File::create(target) {
-        Ok(f) => f,
-        Err(err) => return map_io_error(&err),
-    };
-    match file.write_all(data) {
-        Ok(()) => 0,
-        Err(err) => map_io_error(&err),
-    }
-}
-
 /// `host_write_file(path_ptr, path_len, data_ptr, data_len)` (RFC-0010 §4.13 #1, #8).
 fn host_write_file(
     mut caller: Caller<'_, Host>,
@@ -701,6 +722,12 @@ fn host_write_file(
     data_ptr: i32,
     data_len: i32,
 ) -> wasmtime::Result<i32> {
+    check_guest_bounds(
+        &mut caller,
+        "host_write_file",
+        data_ptr,
+        guest_usize(data_len),
+    )?;
     let target = match resolve_host_fs_path(&mut caller, "host_write_file", path_ptr, path_len)? {
         Ok(path) => path,
         Err(code) => return Ok(code),
@@ -737,16 +764,8 @@ fn host_list_dir(mut caller: Caller<'_, Host>, ptr: i32, len: i32) -> wasmtime::
             Err(err) => return Ok(map_io_error(&err)),
         };
         let name = entry.file_name();
-        #[cfg(unix)]
-        let raw = {
-            use std::os::unix::ffi::OsStrExt;
-            name.as_bytes()
-        };
-        #[cfg(not(unix))]
-        let raw = match name.to_str() {
-            Some(s) => s.as_bytes(),
-            None => return Ok(HOST_ERR_OTHER),
-        };
+        use std::os::unix::ffi::OsStrExt;
+        let raw = name.as_bytes();
         packed.extend_from_slice(raw);
         packed.push(0);
     }
@@ -906,17 +925,11 @@ fn run_on(
         match store.data().exit {
             Some(code) => {
                 status = code;
-                exit_reason = match runtime_instance
+                let reason_code = runtime_instance
                     .get_typed_func::<(), i32>(&mut store, "ty_rt_exit_reason")
                     .ok()
-                    .and_then(|f| f.call(&mut store, ()).ok())
-                {
-                    Some(0) => ExitReason::Return,
-                    Some(1) => ExitReason::Exit,
-                    Some(2) => ExitReason::Error,
-                    Some(3) => ExitReason::Panic,
-                    _ => ExitReason::Exit,
-                };
+                    .and_then(|f| f.call(&mut store, ()).ok());
+                exit_reason = decode_exit_reason(reason_code);
             }
             None => {
                 // A trap that is not our exit signal: report it the way the JS

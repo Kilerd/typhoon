@@ -52,8 +52,22 @@ extern "C" fn shutdown_handler(sig: libc::c_int) {
 }
 
 /// Creates a non-blocking, close-on-exec pipe `(read_fd, write_fd)`.
-#[cfg(unix)]
-fn create_nonblocking_cloexec_pipe() -> Result<(libc::c_int, libc::c_int), ()> {
+///
+/// Uses atomic `pipe2(O_CLOEXEC | O_NONBLOCK)` on Linux so a concurrent FFI
+/// `fork` / `exec` cannot inherit either descriptor.
+#[cfg(target_os = "linux")]
+pub(crate) fn create_nonblocking_cloexec_pipe() -> Result<(libc::c_int, libc::c_int), ()> {
+    let mut fds = [-1 as libc::c_int; 2];
+    // SAFETY: `fds` is a valid writable 2-element `c_int` array.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+        return Err(());
+    }
+    Ok((fds[0], fds[1]))
+}
+
+/// Creates a non-blocking, close-on-exec pipe `(read_fd, write_fd)` on macOS.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn create_nonblocking_cloexec_pipe() -> Result<(libc::c_int, libc::c_int), ()> {
     let mut fds = [-1 as libc::c_int; 2];
     // SAFETY: `fds` is a valid writable 2-element `c_int` array.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -226,21 +240,14 @@ pub extern "C" fn ty_signal_catch_shutdown() {
     if SHUTDOWN_INSTALLED.load(Ordering::Acquire) {
         return;
     }
-    #[cfg(unix)]
-    {
-        let hooks = SetupHooks {
-            install_term: real_install_term,
-            install_int: real_install_int,
-        };
-        if setup_shutdown_with(&hooks).is_err() {
-            let msg = b"cannot catch shutdown signals";
-            // SAFETY: `msg` points to a static byte slice of `msg.len()` bytes.
-            unsafe { crate::ty_panic(msg.as_ptr(), msg.len()) }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        SHUTDOWN_INSTALLED.store(true, Ordering::Release);
+    let hooks = SetupHooks {
+        install_term: real_install_term,
+        install_int: real_install_int,
+    };
+    if setup_shutdown_with(&hooks).is_err() {
+        let msg = b"cannot catch shutdown signals";
+        // SAFETY: `msg` points to a static byte slice of `msg.len()` bytes.
+        unsafe { crate::ty_panic(msg.as_ptr(), msg.len()) }
     }
 }
 

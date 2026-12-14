@@ -120,7 +120,10 @@ class OutputStream {
   }
 }
 
-/** Maps `ty_rt_exit_reason()` integer codes to loader reason strings. */
+/**
+ * Maps `ty_rt_exit_reason()` integer codes to loader reason strings.
+ * Returns `"unknown"` for any unrecognised code (and when the export is absent).
+ */
 function decodeExitReason(code) {
   switch (code) {
     case 0:
@@ -132,7 +135,7 @@ function decodeExitReason(code) {
     case 3:
       return "panic";
     default:
-      return "exit";
+      return "unknown";
   }
 }
 
@@ -195,7 +198,7 @@ async function toModule(source) {
  * @param {(path: string) => ("file"|"dir"|"other")} [options.stat] queries a
  *        path's type (following symlinks), throwing an error with a Node.js-style
  *        `code` on failure; when absent, `host_stat` returns `-4`.
- * @returns {Promise<{exitCode: number, trapped: boolean, exitReason: string}>}
+ * @returns {Promise<{exitCode: number, trapped: boolean, exitReason: "return"|"exit"|"error"|"panic"|"pipe"|"trap"|"unknown"}>}
  */
 export async function runTyphoon(options) {
   const { runtime, program } = options;
@@ -250,11 +253,10 @@ export async function runTyphoon(options) {
 
   const env = {
     host_write(fd, ptr, len) {
-      const size = len >>> 0;
-      if (size === 0 || memory === null) {
+      const bytes = guestBytes(ptr, len);
+      if (bytes.length === 0) {
         return;
       }
-      const bytes = guestBytes(ptr, size);
       // A copy, because the view dies with the next `memory.grow`.
       const copy = bytes.slice();
       if (fd === 2) {
@@ -267,11 +269,10 @@ export async function runTyphoon(options) {
       throw new ExitSignal(code);
     },
     host_read(fd, ptr, len) {
-      const size = len >>> 0;
-      if (size === 0 || memory === null) {
+      const view = guestBytes(ptr, len);
+      if (view.length === 0) {
         return 0;
       }
-      const view = guestBytes(ptr, size);
       if (fd === 0) {
         if (stdinReader !== null) {
           try {
@@ -301,13 +302,10 @@ export async function runTyphoon(options) {
       return n;
     },
     host_open(ptr, len) {
+      const pathBytes = guestBytes(ptr, len);
       if (readFile === null) {
         return HOST_ERR_NOT_SUPPORTED;
       }
-      if (memory === null) {
-        return HOST_ERR_OTHER;
-      }
-      const pathBytes = guestBytes(ptr, len);
       const path = pathDecoder.decode(pathBytes);
       try {
         const raw = readFile(path);
@@ -332,12 +330,10 @@ export async function runTyphoon(options) {
       return encodedArgs[i].length;
     },
     host_arg_copy(i, ptr) {
-      if (memory === null || i < 0 || i >= encodedArgs.length) {
-        return;
-      }
-      const arg = encodedArgs[i];
-      if (arg.length > 0) {
-        guestBytes(ptr, arg.length).set(arg);
+      const arg = i >= 0 && i < encodedArgs.length ? encodedArgs[i] : null;
+      const view = guestBytes(ptr, arg ? arg.length : 0);
+      if (arg && arg.length > 0) {
+        view.set(arg);
       }
     },
     host_env_get(ptr, len) {
@@ -365,14 +361,13 @@ export async function runTyphoon(options) {
       return readHostClock(clock);
     },
     host_write_file(pathPtr, pathLen, dataPtr, dataLen) {
+      const pathBytes = guestBytes(pathPtr, pathLen);
+      const dataView = guestBytes(dataPtr, dataLen);
       if (writeFile === null) {
         return HOST_ERR_NOT_SUPPORTED;
       }
-      if (memory === null) {
-        return HOST_ERR_OTHER;
-      }
-      const path = pathDecoder.decode(guestBytes(pathPtr, pathLen));
-      const data = guestBytes(dataPtr, dataLen).slice();
+      const path = pathDecoder.decode(pathBytes);
+      const data = dataView.slice();
       try {
         writeFile(path, data);
         return 0;
@@ -381,13 +376,11 @@ export async function runTyphoon(options) {
       }
     },
     host_list_dir(ptr, len) {
+      const pathBytes = guestBytes(ptr, len);
       if (listDir === null) {
         return HOST_ERR_NOT_SUPPORTED;
       }
-      if (memory === null) {
-        return HOST_ERR_OTHER;
-      }
-      const path = pathDecoder.decode(guestBytes(ptr, len));
+      const path = pathDecoder.decode(pathBytes);
       try {
         const entries = listDir(path);
         let total = 0;
@@ -420,13 +413,11 @@ export async function runTyphoon(options) {
       }
     },
     host_stat(ptr, len) {
+      const pathBytes = guestBytes(ptr, len);
       if (stat === null) {
         return HOST_ERR_NOT_SUPPORTED;
       }
-      if (memory === null) {
-        return HOST_ERR_OTHER;
-      }
-      const path = pathDecoder.decode(guestBytes(ptr, len));
+      const path = pathDecoder.decode(pathBytes);
       try {
         const kind = stat(path);
         if (kind === "file") {
@@ -486,7 +477,7 @@ export async function runTyphoon(options) {
       } else if (typeof exports.ty_rt_exit_reason === "function") {
         exitReason = decodeExitReason(exports.ty_rt_exit_reason());
       } else {
-        exitReason = "exit";
+        exitReason = "unknown";
       }
     } else {
       // Anything that is not our exit signal ended the program the hard way.

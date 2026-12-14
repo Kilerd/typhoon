@@ -53,11 +53,22 @@ pub(crate) fn wait_for(fd: c_int, events: c_short) -> io::Result<()> {
     }
 }
 
-/// Hosts without `poll` have no non-blocking stream to wait for.
-#[cfg(not(unix))]
-pub(crate) fn wait_for(_fd: c_int, _events: c_short) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+/// Maximum byte count passed to a single POSIX `write(2)` call.
+///
+/// macOS rejects `nbyte > INT_MAX` with `EINVAL`; clamping to `c_int::MAX - 1`
+/// matches `std`'s write ceiling so large writes loop cleanly.
+#[cfg(unix)]
+pub(crate) const fn max_write_chunk(is_macos: bool) -> usize {
+    if is_macos {
+        (libc::c_int::MAX - 1) as usize
+    } else {
+        isize::MAX as usize
+    }
 }
+
+/// Active platform write-chunk ceiling for `libc::write`.
+#[cfg(unix)]
+pub(crate) const MAX_WRITE_CHUNK: usize = max_write_chunk(cfg!(target_os = "macos"));
 
 /// Outcome of one write attempt under the standard-stream write policy
 /// (RFC-0010 §4.2 #9).
@@ -110,10 +121,16 @@ pub(crate) fn write_stream_with<W, Wait, Pipe>(
 }
 
 #[cfg(unix)]
-fn raw_write_fd(fd: c_int, data: &[u8]) -> Result<usize, StreamWriteError> {
-    // SAFETY: `data` points to `data.len()` readable bytes; `fd` is a standard
-    // stream descriptor (1 or 2).
-    let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
+pub(crate) fn raw_write_with<W>(
+    data: &[u8],
+    max_chunk: usize,
+    write_once: W,
+) -> Result<usize, StreamWriteError>
+where
+    W: FnOnce(*const libc::c_void, usize) -> isize,
+{
+    let chunk = data.len().min(max_chunk);
+    let n = write_once(data.as_ptr().cast(), chunk);
     if n >= 0 {
         return Ok(n as usize);
     }
@@ -123,6 +140,15 @@ fn raw_write_fd(fd: c_int, data: &[u8]) -> Result<usize, StreamWriteError> {
         io::ErrorKind::BrokenPipe => Err(StreamWriteError::BrokenPipe),
         _ => Err(StreamWriteError::Other),
     }
+}
+
+#[cfg(unix)]
+fn raw_write_fd(fd: c_int, data: &[u8]) -> Result<usize, StreamWriteError> {
+    raw_write_with(data, MAX_WRITE_CHUNK, |ptr, len| {
+        // SAFETY: `ptr` points to `len` readable bytes of `data`; `fd` is a
+        // standard stream descriptor (1 or 2).
+        unsafe { libc::write(fd, ptr, len) }
+    })
 }
 
 /// Writes `data` to standard stream descriptor `fd` (1 or 2) under the policy
@@ -135,16 +161,6 @@ pub(crate) fn write_standard_fd(fd: c_int, data: &[u8]) {
         || wait_for(fd, POLLOUT).is_ok(),
         || crate::process::end_by_signal(libc::SIGPIPE),
     );
-}
-
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-pub(crate) fn write_standard_fd(fd: c_int, data: &[u8]) {
-    let mut handle: Box<dyn Write> = if fd == 2 {
-        Box::new(io::stderr().lock())
-    } else {
-        Box::new(io::stdout().lock())
-    };
-    let _ = handle.write_all(data);
 }
 
 /// A writer for standard descriptor `fd` (1 or 2) implementing RFC-0010 §4.2 #9.
@@ -167,46 +183,6 @@ impl Write for StandardFdWriter {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
-    }
-}
-
-/// A writer over the stream on descriptor `fd` that waits for it to drain
-/// instead of failing when it is in non-blocking mode and full.
-#[cfg(test)]
-pub(crate) struct Blocking<W> {
-    fd: c_int,
-    inner: W,
-}
-
-#[cfg(test)]
-impl<W> Blocking<W> {
-    /// Wraps `inner`, which writes to descriptor `fd`.
-    pub(crate) const fn new(fd: c_int, inner: W) -> Blocking<W> {
-        Blocking { fd, inner }
-    }
-
-    /// Runs `op` until it neither would block nor is interrupted.
-    fn retry<T>(&mut self, mut op: impl FnMut(&mut W) -> io::Result<T>) -> io::Result<T> {
-        loop {
-            match op(&mut self.inner) {
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    wait_for(self.fd, POLLOUT)?;
-                }
-                result => return result,
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-impl<W: Write> Write for Blocking<W> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.retry(|inner| inner.write(data))
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.retry(W::flush)
     }
 }
 
