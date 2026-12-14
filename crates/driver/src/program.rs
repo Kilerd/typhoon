@@ -12,6 +12,7 @@ use std::time::Instant;
 use typhoon_diag::{Diagnostics, SourceMap, render};
 use typhoon_loader::FsProvider;
 use typhoon_sema::hir;
+use typhoon_std_sources::StdSources;
 
 use crate::{Artifact, BuildOptions, DriverError, Target};
 
@@ -20,28 +21,44 @@ use crate::{Artifact, BuildOptions, DriverError, Target};
 pub(crate) fn check_source_with_sources(
     name: &str,
     src: &str,
+    std_sources: StdSources,
 ) -> Result<(hir::Program, SourceMap), DriverError> {
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
-    let modules = typhoon_loader::load_single_source(name, src, &mut sources, &mut diags);
+    let modules = typhoon_loader::load_single_source_with_std_sources(
+        name,
+        src,
+        std_sources,
+        &mut sources,
+        &mut diags,
+    );
     let program = if diags.has_errors() {
         None
     } else {
-        typhoon_sema::check_program_single_file(&modules, &mut diags)
+        typhoon_sema::check_program_single_file_with_std_sources(&modules, std_sources, &mut diags)
     };
     finish_check(program, &diags, sources)
 }
 
 /// Loads and type-checks the program whose entry file is `entry`, keeping the
 /// [`SourceMap`] so link-time and wasm-rejection diagnostics carry source labels.
-fn check_path_with_sources(entry: &Path) -> Result<(hir::Program, SourceMap), DriverError> {
+fn check_path_with_sources(
+    entry: &Path,
+    std_sources: StdSources,
+) -> Result<(hir::Program, SourceMap), DriverError> {
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
-    let modules = typhoon_loader::load(&FsProvider, entry, &mut sources, &mut diags)?;
+    let modules = typhoon_loader::load_with_std_sources(
+        &FsProvider,
+        entry,
+        std_sources,
+        &mut sources,
+        &mut diags,
+    )?;
     let program = if diags.has_errors() {
         None
     } else {
-        typhoon_sema::check_program(&modules, &mut diags)
+        typhoon_sema::check_program_with_std_sources(&modules, std_sources, &mut diags)
     };
     finish_check(program, &diags, sources)
 }
@@ -67,7 +84,21 @@ fn finish_check(
 /// otherwise. A syntax error or an import that names nothing is reported
 /// without type-checking, which would only add noise, as for one file.
 pub fn check_path(entry: &Path) -> Result<hir::Program, DriverError> {
-    check_path_with_sources(entry).map(|(program, _)| program)
+    check_path_with_std_sources(entry, StdSources::production())
+}
+
+/// Like [`check_path`], with an explicit [`StdSources`] table for integration
+/// tests (RFC-0012 §4.9 #1).
+///
+/// # Errors
+///
+/// As [`check_path`].
+#[doc(hidden)]
+pub fn check_path_with_std_sources(
+    entry: &Path,
+    std_sources: StdSources,
+) -> Result<hir::Program, DriverError> {
+    check_path_with_sources(entry, std_sources).map(|(program, _)| program)
 }
 
 /// Compiles the program whose entry file is `entry` to LLVM IR.
@@ -76,7 +107,24 @@ pub fn check_path(entry: &Path) -> Result<hir::Program, DriverError> {
 ///
 /// As [`check_path`].
 pub fn compile_path_to_ir(entry: &Path) -> Result<String, DriverError> {
-    Ok(typhoon_codegen::emit_program(&check_path(entry)?))
+    compile_path_to_ir_with_std_sources(entry, StdSources::production())
+}
+
+/// Like [`compile_path_to_ir`], with an explicit [`StdSources`] table for
+/// integration tests (RFC-0012 §4.9 #1).
+///
+/// # Errors
+///
+/// As [`compile_path_to_ir`].
+#[doc(hidden)]
+pub fn compile_path_to_ir_with_std_sources(
+    entry: &Path,
+    std_sources: StdSources,
+) -> Result<String, DriverError> {
+    Ok(typhoon_codegen::emit_program(&check_path_with_std_sources(
+        entry,
+        std_sources,
+    )?))
 }
 
 /// Compiles the program whose entry file is `entry` to a wasm module.
@@ -86,7 +134,21 @@ pub fn compile_path_to_ir(entry: &Path) -> Result<String, DriverError> {
 /// As [`check_path`], and [`DriverError::Compile`] with an internal error
 /// when the module fails validation.
 pub fn compile_path_to_wasm(entry: &Path) -> Result<Vec<u8>, DriverError> {
-    let (program, sources) = check_path_with_sources(entry)?;
+    compile_path_to_wasm_with_std_sources(entry, StdSources::production())
+}
+
+/// Like [`compile_path_to_wasm`], with an explicit [`StdSources`] table for
+/// integration tests (RFC-0012 §4.9 #1).
+///
+/// # Errors
+///
+/// As [`compile_path_to_wasm`].
+#[doc(hidden)]
+pub fn compile_path_to_wasm_with_std_sources(
+    entry: &Path,
+    std_sources: StdSources,
+) -> Result<Vec<u8>, DriverError> {
+    let (program, sources) = check_path_with_sources(entry, std_sources)?;
     let entry_display = entry.display().to_string();
     let ctx = typhoon_codegen_wasm::NativeOnlyContext::Cli {
         entry: &entry_display,
@@ -106,15 +168,30 @@ pub fn compile_path_to_wasm(entry: &Path) -> Result<Vec<u8>, DriverError> {
 /// As [`compile_source`](crate::compile_source), and [`DriverError::Io`]
 /// when the entry file cannot be read.
 pub fn compile_path(entry: &Path, opts: &BuildOptions) -> Result<Artifact, DriverError> {
+    compile_path_with_std_sources(entry, opts, StdSources::production())
+}
+
+/// Like [`compile_path`], with an explicit [`StdSources`] table for integration
+/// tests (RFC-0012 §4.9 #1).
+///
+/// # Errors
+///
+/// As [`compile_path`].
+#[doc(hidden)]
+pub fn compile_path_with_std_sources(
+    entry: &Path,
+    opts: &BuildOptions,
+    std_sources: StdSources,
+) -> Result<Artifact, DriverError> {
     let name = entry.to_string_lossy();
     match opts.target {
         Target::Wasm => {
-            let module = compile_path_to_wasm(entry)?;
+            let module = compile_path_to_wasm_with_std_sources(entry, std_sources)?;
             crate::package_wasm(&name, &module, opts)
         }
         Target::Native => {
             let start = Instant::now();
-            let (program, sources) = check_path_with_sources(entry)?;
+            let (program, sources) = check_path_with_sources(entry, std_sources)?;
             let links = crate::link::resolve_active_links(&program, &sources)?;
             let ir = typhoon_codegen::emit_program(&program);
             crate::build_native(&name, ir, &links, start.elapsed(), opts)

@@ -37,6 +37,7 @@ mod emit;
 
 use typhoon_diag::{Diagnostics, SourceMap, render};
 use typhoon_sema::hir;
+use typhoon_std_sources::StdSources;
 
 /// Lowers a checked program to textual LLVM IR: one module, whatever number
 /// of source modules the program has, every symbol taken from the HIR.
@@ -53,16 +54,37 @@ pub fn emit_program(program: &hir::Program) -> String {
 /// Returns the rendered compiler diagnostics, one string per diagnostic, when
 /// the program does not compile.
 pub fn compile_to_llvm_ir(file_name: &str, source: &str) -> Result<String, Vec<String>> {
+    compile_to_llvm_ir_with_std_sources(file_name, source, StdSources::production())
+}
+
+/// Like [`compile_to_llvm_ir`], with an explicit [`StdSources`] table for
+/// integration tests (RFC-0012 §4.9 #1).
+///
+/// # Errors
+///
+/// As [`compile_to_llvm_ir`].
+#[doc(hidden)]
+pub fn compile_to_llvm_ir_with_std_sources(
+    file_name: &str,
+    source: &str,
+    std_sources: StdSources,
+) -> Result<String, Vec<String>> {
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
 
-    let modules = typhoon_loader::load_single_source(file_name, source, &mut sources, &mut diags);
+    let modules = typhoon_loader::load_single_source_with_std_sources(
+        file_name,
+        source,
+        std_sources,
+        &mut sources,
+        &mut diags,
+    );
     // A syntax error leaves error nodes all over the tree; type-checking it
     // would only add noise, so the parser's diagnostics are reported alone.
     let program = if diags.has_errors() {
         None
     } else {
-        typhoon_sema::check_program_single_file(&modules, &mut diags)
+        typhoon_sema::check_program_single_file_with_std_sources(&modules, std_sources, &mut diags)
     };
 
     match program {

@@ -479,14 +479,14 @@ fn main() {
 }
 ```
 
-- **文件即模块**：入口文件所在的目录是根，模块 `a.b` 就是文件 `<root>/a/b.ty`，与导入它的文件在哪里无关；`a.ty` 与目录 `a/` 可以并存，没有 `__init__.ty`。`import x.y.z` 在文件 `x/y/z.ty` 存在时导入这个模块，否则在 `x/y.ty` 存在时导入它的 `pub` 条目 `z`（方法与关联函数不能导入）。一个路径只有一种含义：模块文件 `F.ty`（入口文件也一样）不能声明与文件 `F/c.ty` 同名的顶层条目 `c`。文件只经由目录列表查找、按字节比较大小写，所以在 macOS 上能编译的程序在 Linux 上也能编译；首段 `std` 是标准库（RFC-0006）：`std.m` 是标准模块，`std.m.x` 是它的条目，都不对应文件；路径段不能是关键字、`self` / `Self` 或内建 trait 名。`from ... import`、`import a, b`、通配符、相对导入与函数体里的 `import` 都各有专门的诊断。
+- **文件即模块**：入口文件所在的目录是根，模块 `a.b` 就是文件 `<root>/a/b.ty`，与导入它的文件在哪里无关；`a.ty` 与目录 `a/` 可以并存，没有 `__init__.ty`。`import x.y.z` 在文件 `x/y/z.ty` 存在时导入这个模块，否则在 `x/y.ty` 存在时导入它的 `pub` 条目 `z`（方法与关联函数不能导入）。一个路径只有一种含义：模块文件 `F.ty`（入口文件也一样）不能声明与文件 `F/c.ty` 同名的顶层条目 `c`。文件只经由目录列表查找、按字节比较大小写，所以在 macOS 上能编译的程序在 Linux 上也能编译；首段 `std` 是标准库（RFC-0006、RFC-0012）：`std.*` 按模块优先依次在编译器内嵌的源码标准库表（`crates/std-sources/std/*.ty`）和虚拟标准库表里查找，绝不读取用户目录下的 `std.ty` 或 `std/`；路径段不能是关键字、`self` / `Self` 或内建 trait 名。`from ... import`、`import a, b`、通配符、相对导入与函数体里的 `import` 都各有专门的诊断。
 - **导入图**：从入口文件出发，按源码顺序深度优先、后序加载，每个模块只读一次；依赖先于使用者，入口模块最后。这个顺序决定常量求值、诊断与函数生成的顺序，输出因而确定；模块顶层只有声明，所以没有模块初始化代码。导入不能成环，环报 `import cycle: main -> a -> b -> a` 并标出其中每一个 `import`；入口模块可以从任何模块到达，所以导入它（或它的条目）总是成环，并附注 `the entry module cannot be imported`。
 - **名字**：每个模块一个命名空间，本模块的声明与导入绑定不能重名（提示用 `as` 改名）。条目导入绑定的名字与本模块声明的条目完全一样，可以被局部遮蔽；在值位置与调用位置按「局部 → 当前模块命名空间（函数、struct、常量、模块别名）→ 内建」解析（RFC-0005 §4.3 #3、RFC-0009 §4.6 #4、RFC-0010 §4.12 #2），因此与内建同名的常量也会遮蔽对应内建并报错（不会回退到内建）；模块导入绑定的别名只能以 `alias.Item` 的形式使用，`geo` 单独作值报 ``module `geo` is not a value``，局部变量、参数、循环变量与类型参数也不能与模块别名同名，所以 `x.y` 的含义从不取决于局部变量；类型位置上内建类型名先于模块的名字，有 `import str` 时 `let s: str` 仍是内建的 `str`。`const` 的初始值可以使用导入模块的可见常量（`const TAU: float = 2.0 * geo.PI`）。
 - **函数体在声明处解析名字**：函数与方法体、trait 默认方法（包括复制进实现者的副本）、模板泛型的每个实例、字段与参数的默认值，都在声明它们的模块里解析名字、检查可见性，与使用处或实例化处的名字无关：别的模块实现 trait 时，默认方法照样能调用 trait 所在模块的私有辅助函数，实现者模块里的同名条目也不会捕获它。
 - **可见性**：使用别的模块的私有条目报错，如 ``constant `FEE` is private to module `bank` ``，并提示 ``mark it `pub` ``。trait 方法的可见性随 trait（不需要导入 trait 就能调用它的方法，只有在约束与 `impl` 头里提到 trait 时才要写 `geo.Shape` 或导入它）；内建 trait 的方法与全部派生方法处处可见。字段的可见性就是 struct 的可见性，固有 `impl` 里的 `pub` 方法也只在能看见 struct 的模块里可用：别的模块的模板拿到一个私有 struct 时，读写它的字段、调用它的 `pub` 方法都报错（如 ``field `n` of `Secret` is private to module `main` ``），经由可见 trait 分派的方法照常可用。运算符与 `print` / `hash` / `sorted` 等内建函数调用的 dunder 方法在使用处同样必须可见：固有 `impl` 里不带 `pub` 的 `__mul__` 让 `v * 2.0` 在别的模块里报错。`pub` 条目的接口（参数与返回类型、泛型约束、`pub struct` 的字段类型、`pub trait` 的方法签名、`pub const` 的类型）不能提到私有的 struct 或 trait。没有再导出：`pub import` 报错，一个模块的导入绑定对其他模块不可见，所以每个公开条目只有一条路径。
 - **跨模块的 `impl`**：固有 `impl S` 必须写在声明 `S` 的模块里；`impl Trait for S` 遵循孤儿规则，`Trait` 与 `S` 至少有一个声明在当前模块，所以给别的模块的 struct 实现内建 trait 只能在那个模块里做。`S` 的全部 dunder 方法都必须来自 `S` 的模块（派生、固有 `impl` 或那里的 `impl Trait for S`），因此一个 struct 怎么打印、比较、哈希只由它自己的模块决定。成员命名空间（3.8）与重复实现在整个程序范围内检查。
 - **显示名与运行时文本**：诊断里与主标签同一模块的 struct / trait 用裸名，其他模块的用完整路径（`geo.shapes.Circle`），所以单文件程序的诊断不变；运行时文本（派生的 `Repr` 与 `<Point object>`）在两个后端都只用裸名。两个模块里的同名 struct 是不同的类型。
-- **工具**：`typhoon build` / `run` / `emit-ir` / `check` 都以入口文件的路径编译整个程序（一个 `.ll`、一次 `clang`，或一个 wasm 模块），单文件程序的 LLVM IR 与 wasm 输出逐字节不变。playground 只编译单个文件：标准库的导入照常可用（RFC-0006 §4.10），遇到其他 `import` 时报 ``the playground compiles a single file; `import` needs the command-line compiler``。
+- **工具**：`typhoon build` / `run` / `emit-ir` / `check` 都以入口文件的路径编译整个程序（一个 `.ll`、一次 `clang`，或一个 wasm 模块），单文件程序的 LLVM IR 与 wasm 输出逐字节不变。playground 经由 `typhoon-loader` + `MemoryProvider` 编译单个用户文件：虚拟与可移植的源码 `std.*` 导入照常可用（RFC-0006 §4.10、RFC-0012 §4.7），原生专用 `std` 模块在编译期报错，遇到其他非 `std` `import` 时报 ``the playground compiles a single file; `import` needs the command-line compiler``。
 
 ### 3.11 trait 与运算符重载（M3，2026-10-12 决定，同日实现）
 
@@ -732,15 +732,16 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | `lexer` | 手写词法器；每物理行至多产出一个 `NEWLINE`，每个 token 带 span |
 | `parser` | 手写递归下降 + Pratt 表达式解析；通过 `expr_delim_depth` 区分表达式与块换行；带错误恢复（按 `{}` 深度同步到行尾/顶层项）；泛型 `<>` 的推测解析与 `>>` 拆分 |
 | `ast` | 纯数据结构，无逻辑；节点带 span |
-| `loader` | 模块发现（RFC-0005）：经 `SourceProvider`（读文件、列目录；driver 用文件系统，测试用内存）从入口文件解析 `import` 路径、检查导入环与路径冲突，把每个模块读一次、解析一次，按依赖顺序交给 sema；首段为 `std` 的路径直接标为 `ImportKind::Std` 而不读文件（RFC-0006） |
-| `sema` | 名字解析、类型推断与检查、定值分析、单态化；内置虚拟标准库表（`stdlib.rs`，RFC-0006）；类型经 interning 表示为 `TypeId`。`check_program` 把全部模块当作一个程序检查，`check_module` 检查单个文件（同样解析 `std.*`） |
+| `std-sources` | 零依赖 crate（RFC-0012）：定义 `Targets`、`StdSourceModule`、`StdSources` 以及以 `include_str!` 内嵌的 `std/*.ty` 源码标准库清单（`STD_SOURCE_MODULES`），供 `loader` 与 `sema` 共享 |
+| `loader` | 模块发现（RFC-0005、RFC-0012）：经 `SourceProvider`（读文件、列目录；driver 用文件系统，测试与单文件入口用 `MemoryProvider`）加载用户模块，并按需加载被导入的源码 `std` 模块（路径登记为 `<std>/<rel>.ty`、禁止反向导入用户代码），检查导入环与路径冲突后按深度优先后序交给 sema；剩余虚拟/未知 `std.*` 路径标为 `ImportKind::Std` 而不读文件（RFC-0006）；`load_single_source` 统一服务所有单文件与 playground 入口 |
+| `sema` | 名字解析、类型推断与检查、定值分析、单态化；内置虚拟标准库表（`stdlib.rs`，RFC-0006）并复用 `std-sources` 的 `Targets`；对源码 `std` 模块禁止 v1 `extern`、定义期检查全部泛型、调整 `<std>/...` 诊断并追踪原生专用源码 `std` 使用（RFC-0012）；类型经 interning 表示为 `TypeId`。`check_program` 与 `check_program_single_file` 检查 loader 组装的程序，`check_module` 仅保留给 sema 直接 AST 单测 |
 | `ir` | 带类型的中间表示（CFG + 简单 SSA），后端无关；逃逸分析等优化在此层。**推迟到 M3**（排在逃逸分析之前）：M0–M2 没有独立的 IR crate，`codegen` 直接下降 `sema` 输出的 typed HIR |
-| `codegen` | IR → LLVM IR（M0–M2 是 typed HIR → LLVM IR）；`emit_program` 接受检查过的 `hir::Program`，源码入口是它的单文件包装 |
-| `codegen-wasm` | typed HIR → WebAssembly 二进制（`wasm-encoder` 直出），与 `codegen` 语义对齐；用于浏览器执行与 `typhoon build --target wasm`；同样有 HIR 入口 `emit_program` |
+| `codegen` | IR → LLVM IR（M0–M2 是 typed HIR → LLVM IR）；`emit_program` 接受检查过的 `hir::Program`，单文件入口 `compile_to_llvm_ir` 经 `loader::load_single_source` + `sema::check_program_single_file` 包装 |
+| `codegen-wasm` | typed HIR → WebAssembly 二进制（`wasm-encoder` 直出），与 `codegen` 语义对齐；用于浏览器执行与 `typhoon build --target wasm`；同样有 HIR 入口 `emit_program` 与经 `load_single_source` 包装的 `compile_to_wasm`，并在编译期拒绝原生专用 C 调用、虚拟 `std` 与源码 `std` 模块（RFC-0007、RFC-0010、RFC-0012） |
 | `runtime` | Rust `staticlib`，`extern "C"` 导出 `ty_alloc`、str/list/dict 操作、`ty_print_*`、`ty_panic` 以及标准库 I/O 入口（`io.rs`，RFC-0006） |
-| `driver` | 串起整条管线：`compile_path` 从入口文件路径经 loader 编译整个程序，`compile_source` 编译内存里的单个文件；调用 `clang` 链接或打包 wasm |
+| `driver` | 串起整条管线：`compile_path` 与 `compile_source` 均经 `loader`（文件系统或 `load_single_source`）加载并检查整个程序，再调用 `clang` 链接或打包 wasm |
 | `cli` | `typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>`、`typhoon check <file>`，`<file>` 是入口文件 |
-| `playground` | 浏览器里的单文件编译（不用 loader），放行虚拟 `std.*` 导入，遇到其他 `import` 时报错并提示改用命令行编译器（RFC-0006） |
+| `playground` | 浏览器里的单文件编译（经 `typhoon-loader::load_single_source` + `MemoryProvider`，RFC-0012 §4.7），放行虚拟与可移植源码 `std.*` 导入，拒绝原生专用使用与非 `std` `import` |
 
 **手写 lexer/parser 而不是用 parser generator**：无分号换行终止、表达式 `{}` 与块 `{}` 的上下文区分、泛型 `<>` 推测与 `>>` 拆分、以及精准的错误恢复与诊断只有手写才能完全掌控。这也意味着放弃早期基于 nom 的解析实现。
 
@@ -781,13 +782,13 @@ clang -O2 out.ll libtyphoon_runtime.a -lgc -o out
 4. **字符串字面量用被动数据段**：用户字符串字面量放进 passive data segment，`_start` 里先 `ty_alloc_atomic` 分配、写入 `{byte_len, char_len}` 头部，再用 `memory.init` 拷贝字节，指针存进 wasm global。这样字面量与运行时分配共用同一个堆，不需要为静态数据预留地址空间。
 5. **差分测试**：`tests/run/*.ty`、`examples/*.ty` 以及多文件目录用例（7.1）中，凡是两个后端都能编译的用例都在 wasmtime 下用相同的参数、环境变量、stdin 与临时工作目录再跑一遍，stdout、stderr 与写入的文件内容逐字节比对，`# exit:` / `# stderr:` / `# stderr-exact:` 同样生效，测试名为 `wasm/run/<name>`（目录用例是 `wasm/run/<dir>`）。包含原生专用使用（调用 C 函数或使用 `std.signal`）的用例用 `# wasm: error <substring>` 断言 wasm 后端在编译期按规定拒绝（RFC-0007 §4.11 #1、RFC-0010 §4.5 #6）。`# wasm: skip <reason>` 仅保留给触及内存或栈资源边界的用例，`<reason>` 必须以 `memory` 或 `stack` 开头（RFC-0006 §4.11、§4.12 #8；harness 启动前确保 `RLIMIT_FSIZE` 为无限，RFC-0010 §4.14 #8）。此外每个产出的模块都用 `wasmparser` 校验，并对小程序做 `wasmprinter` 的 WAT 快照。
 
-wasm 输出的性能不是 v1 的目标——第 2 节的基准比值一律只针对原生后端——正确性对齐才是。**双后端规则**由两条组成：**wasm 后端编译原生后端编译的每一个程序，除非该程序包含原生专用使用（RFC-0007 §4.10 #1、RFC-0010 §4.5 #6，当前即调用 C 函数或使用 `std.signal`），此时 wasm 后端以固定诊断在编译期拒绝；**对两个后端都能编译的程序，在相同输入（参数、stdin、相对路径可见的文件系统状态、环境变量与时钟读数）且未触及资源限制（内存——含超过 `2^31 - 1` 字节的 wasm 宿主结果——、栈或文件大小上限 `RLIMIT_FSIZE`）且标准流写入未失败时，stdout、stderr、合并到同一文件/管道时的交错字节、写入文件内容与退出码必须逐字节一致（允许的差异仅有宿主缺少能力时返回的确定性结果与 flush 时机，RFC-0006 §4.11、RFC-0007 §4.10 #6、RFC-0010 §4.14）。
+wasm 输出的性能不是 v1 的目标——第 2 节的基准比值一律只针对原生后端——正确性对齐才是。**双后端规则**由两条组成：**wasm 后端编译原生后端编译的每一个程序，除非该程序包含原生专用使用（RFC-0007 §4.10 #1、RFC-0010 §4.5 #6、RFC-0012 §4.6，即调用 C 函数、使用 `std.signal` 等原生专用虚拟 `std`，或导入/调用标为 `Targets::NativeOnly` 的源码 `std` 模块），此时 wasm 后端与 playground 以固定诊断在编译期拒绝；可移植（`Targets::Both`）源码 `std` 模块在两个后端与 playground 上一视同仁运行；**对两个后端都能编译的程序，在相同输入（参数、stdin、相对路径可见的文件系统状态、环境变量与时钟读数）且未触及资源限制（内存——含超过 `2^31 - 1` 字节的 wasm 宿主结果——、栈或文件大小上限 `RLIMIT_FSIZE`）且标准流写入未失败时，stdout、stderr、合并到同一文件/管道时的交错字节、写入文件内容与退出码必须逐字节一致（允许的差异仅有宿主缺少能力时返回的确定性结果与 flush 时机，RFC-0006 §4.11、RFC-0007 §4.10 #6、RFC-0010 §4.14）。
 
 ### 6.3 编译管线
 
 ```
 entry file (.ty)
-  → loader     (module graph: resolve imports, cycle check, load order)
+  → loader     (module graph: load user modules & imported embedded source `std` modules in DFS post-order, cycle check)
   → lexer      (tokens + NEWLINE, spans; once per file)
   → parser     (AST; once per file)
   → sema       (whole program: name resolution → type inference/check → definite assignment → monomorphization ⇒ typed AST)
@@ -848,7 +849,7 @@ fn main() {
 | M3 泛型与推断 | 泛型单态化、`dict`/`set`、推导式、`T \| None`、比较链、名义 trait 与运算符重载 | k-nucleotide ≤ 1.5x |
 | M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已实现）、模块与 `import`（RFC-0005，已实现）、第一批标准库 `std.env`/`std.io`/`std.fs`（RFC-0006，已实现）、C FFI（RFC-0007，已实现）、字符串运行时优化（已实现） | fasta / k-nucleotide ≤ 1.0x |
 | H1 运行时服务 | `bytes` 与可增长缓冲区（[RFC-0009](rfcs/0009-bytes-and-buffers.md)，已实现）、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件类型查询，[RFC-0010](rfcs/0010-standard-library-services.md)，已实现）、复合赋值 `+=`（[RFC-0011](rfcs/0011-compound-assignment.md)，已实现） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
-| H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载、原生 TCP 与 `poll` 事件循环（`std.net`）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.http`、`std.json`）（需 RFC） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
+| H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载（[RFC-0012](rfcs/0012-source-std-modules.md)，已实现）、原生 TCP 与 `poll` 事件循环（`std.net`，[RFC-0013](rfcs/0013-std-net.md)）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.http`、`std.json`，[RFC-0014](rfcs/0014-std-json-http.md)） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
 | H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志）、distroless 镜像与 CI 构建、压测与浸泡测试 | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |
 | B1 自举前置 | 带数据的 `enum` + `match`、`std.process`、编译期反射（均需 RFC）；多模块 `sema` 结构试排（排不通时另提模块组织 RFC）；实测 `clang -O2` 编译约 3 万行程序的耗时与内存 | `enum` + `match`、`std.process` 与编译期反射均有 golden 覆盖；`sema` 模块结构试排有结论；`clang -O2` 编译约 3 万行程序的耗时与内存有实测数据 |
 | B2 前端移植 | 用 Typhoon 重写 `lexer`、`parser`、`ast`；规范化 token / AST dump 差分 | 全部 golden 源码的规范化 token 与 AST dump 与 Rust 版编译器一致 |

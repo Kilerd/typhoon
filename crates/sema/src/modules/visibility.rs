@@ -17,6 +17,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use super::ModuleId;
+use super::std_diag::STD_INTERNAL_NOTE;
 use crate::check::Checker;
 use crate::hir;
 use crate::traits::{Builtin, TraitId};
@@ -106,30 +107,48 @@ impl Checker<'_> {
         };
         let (name, owner) = (&member.name, self.display_item(&member.owner, at));
         let diag = match member.vis {
-            MemberVis::Trait(id) => Diagnostic::error(format!(
-                "{kind} `{name}` comes from the private trait `{owner}`"
-            ))
-            .with_label(at, format!("`{owner}` is not `pub`"))
-            .with_secondary(
-                self.trait_name_span(self.trait_name(id)).unwrap_or(decl),
-                "the trait is declared here",
-            )
-            .with_help("mark the trait `pub`"),
+            MemberVis::Trait(id) => {
+                let trait_span = self.trait_name_span(self.trait_name(id)).unwrap_or(decl);
+                let trait_is_std =
+                    !trait_span.is_dummy() && self.modules.get(self.module_of(trait_span)).is_std;
+                let diag = Diagnostic::error(format!(
+                    "{kind} `{name}` comes from the private trait `{owner}`"
+                ))
+                .with_label(at, format!("`{owner}` is not `pub`"))
+                .with_secondary(trait_span, "the trait is declared here");
+                if trait_is_std {
+                    diag.with_note(STD_INTERNAL_NOTE)
+                } else {
+                    diag.with_help("mark the trait `pub`")
+                }
+            }
             MemberVis::Struct(home) => {
-                let module = &self.modules.get(home).path;
-                Diagnostic::error(format!(
+                let home_info = self.modules.get(home);
+                let module = &home_info.path;
+                let diag = Diagnostic::error(format!(
                     "{kind} `{name}` of `{owner}` is private to module `{module}`"
                 ))
                 .with_label(at, format!("`{owner}` is not `pub`"))
-                .with_secondary(decl, "declared here")
-                .with_help(format!(
-                    "make `{owner}` pub; a `pub` method is only visible where its struct is"
-                ))
+                .with_secondary(decl, "declared here");
+                if home_info.is_std {
+                    diag.with_note(STD_INTERNAL_NOTE)
+                } else {
+                    diag.with_help(format!(
+                        "make `{owner}` pub; a `pub` method is only visible where its struct is"
+                    ))
+                }
             }
-            _ => Diagnostic::error(format!("{kind} `{name}` of `{owner}` is private"))
-                .with_label(at, format!("`{name}` is not `pub`"))
-                .with_secondary(decl, "declared here")
-                .with_help("mark it `pub`"),
+            MemberVis::Private(home) => {
+                let diag = Diagnostic::error(format!("{kind} `{name}` of `{owner}` is private"))
+                    .with_label(at, format!("`{name}` is not `pub`"))
+                    .with_secondary(decl, "declared here");
+                if self.modules.get(home).is_std {
+                    diag.with_note(STD_INTERNAL_NOTE)
+                } else {
+                    diag.with_help("mark it `pub`")
+                }
+            }
+            MemberVis::Public => return,
         };
         self.error(diag);
     }
@@ -145,18 +164,22 @@ impl Checker<'_> {
         if self.modules.reported.insert((name.span, decl)) {
             let base = &self.types.class(class).path.base;
             let owner = self.display_item(&self.modules.key(home, base), name.span);
-            let module = &self.modules.get(home).path;
-            self.error(
-                Diagnostic::error(format!(
-                    "field `{}` of `{owner}` is private to module `{module}`",
-                    name.as_str()
-                ))
-                .with_label(name.span, format!("`{owner}` is not `pub`"))
-                .with_secondary(decl, format!("`{owner}` declared here"))
-                .with_help(format!(
+            let home_info = self.modules.get(home);
+            let module = &home_info.path;
+            let diag = Diagnostic::error(format!(
+                "field `{}` of `{owner}` is private to module `{module}`",
+                name.as_str()
+            ))
+            .with_label(name.span, format!("`{owner}` is not `pub`"))
+            .with_secondary(decl, format!("`{owner}` declared here"));
+            let diag = if home_info.is_std {
+                diag.with_note(STD_INTERNAL_NOTE)
+            } else {
+                diag.with_help(format!(
                     "make `{owner}` pub; every field of a `pub struct` is public"
-                )),
-            );
+                ))
+            };
+            self.error(diag);
         }
         Some(index)
     }

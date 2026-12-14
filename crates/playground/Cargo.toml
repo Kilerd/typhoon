@@ -19,6 +19,7 @@ typhoon-diag = { path = "../diag" }
 typhoon-lexer = { path = "../lexer" }
 typhoon-loader = { path = "../loader" }
 typhoon-sema = { path = "../sema" }
+typhoon-std-sources = { path = "../std-sources" }
 
 # The compiled wasm module crosses into JS as JSON, which has no byte string;
 # base64 is the smallest dependency that fixes that, and its `Engine` API keeps

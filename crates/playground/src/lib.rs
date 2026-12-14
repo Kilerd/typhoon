@@ -30,7 +30,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
-use typhoon_diag::{Diagnostic, Diagnostics, FileId, SourceMap, render};
+use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, render};
+use typhoon_std_sources::StdSources;
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
@@ -87,50 +88,39 @@ pub struct PlaygroundOutput {
 /// them — type checking a tree with syntax errors would only add noise, so
 /// `hir` is `None` as soon as the parser reported an error.
 pub fn compile_playground(source: &str) -> PlaygroundOutput {
+    compile_playground_with_std_sources(source, StdSources::production())
+}
+
+/// Like [`compile_playground`], resolving embedded source `std` modules from
+/// an explicit [`StdSources`] table for integration tests (RFC-0012 §4.9 #1).
+#[doc(hidden)]
+pub fn compile_playground_with_std_sources(
+    source: &str,
+    std_sources: StdSources,
+) -> PlaygroundOutput {
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
 
     let started = Instant::now();
-    let modules = typhoon_loader::load_single_source(FILE_NAME, source, &mut sources, &mut diags);
+    let modules = typhoon_loader::load_single_source_with_std_sources(
+        FILE_NAME,
+        source,
+        std_sources,
+        &mut sources,
+        &mut diags,
+    );
     let parse = millis(started);
     let entry = modules.last();
-    let entry_file = entry.map_or(FileId(0), |m| m.file);
     let ast = entry.map_or_else(String::new, |m| typhoon_ast::dump(&m.module));
-
-    // The parser lexes the file again itself, so this pass exists only to
-    // produce the token dump; its diagnostics would be exact duplicates of the
-    // ones the loader's parse reports and go into a sink that is thrown away.
-    let mut lexer_diags = Diagnostics::new();
-    let started = Instant::now();
-    let tokens = typhoon_lexer::tokenize(entry_file, source, &mut lexer_diags);
-    let lex = millis(started);
-    let tokens = typhoon_lexer::dump_tokens(&tokens);
+    let (tokens, lex) = dump_entry_tokens(entry, source);
 
     // The playground compiles one user file in the editor (RFC-0005 §4.7 #4,
     // RFC-0012 §4.7 #4).
     if let Some(entry) = entry {
         reject_imports(&entry.module, &mut diags);
     }
-    let mut sema = 0.0;
-    let mut program = None;
-    let hir = if diags.has_errors() {
-        None
-    } else {
-        let started = Instant::now();
-        let checked = typhoon_sema::check_program_single_file(&modules, &mut diags);
-        sema = millis(started);
-        if let Some(ref prog) = checked
-            && let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(
-                prog,
-                typhoon_codegen_wasm::NativeOnlyContext::Playground,
-            )
-        {
-            diags.push(diag);
-        }
-        let dumped = checked.as_ref().map(typhoon_sema::dump_program);
-        program = checked;
-        dumped
-    };
+    let (program, sema) = check_playground_program(&modules, std_sources, &mut diags);
+    let hir = program.as_ref().map(typhoon_sema::dump_program);
 
     let mut codegen = 0.0;
     let llvm_ir = if !diags.has_errors()
@@ -161,6 +151,44 @@ pub fn compile_playground(source: &str) -> PlaygroundOutput {
             codegen,
         },
     }
+}
+
+/// Dumps the raw token stream for the playground entry module, discarding
+/// duplicate lexer diagnostics already reported by the loader.
+fn dump_entry_tokens(entry: Option<&typhoon_ast::ParsedModule>, source: &str) -> (String, f64) {
+    let Some(entry) = entry else {
+        return (String::new(), 0.0);
+    };
+    let mut lexer_diags = Diagnostics::new();
+    let started = Instant::now();
+    let raw_tokens = typhoon_lexer::tokenize(entry.file, source, &mut lexer_diags);
+    let lex = millis(started);
+    (typhoon_lexer::dump_tokens(&raw_tokens), lex)
+}
+
+/// Runs single-file semantic analysis and playground native-only rejection when
+/// earlier phases succeeded without errors.
+fn check_playground_program(
+    modules: &[typhoon_ast::ParsedModule],
+    std_sources: StdSources,
+    diags: &mut Diagnostics,
+) -> (Option<typhoon_sema::hir::Program>, f64) {
+    if diags.has_errors() {
+        return (None, 0.0);
+    }
+    let started = Instant::now();
+    let checked =
+        typhoon_sema::check_program_single_file_with_std_sources(modules, std_sources, diags);
+    let sema = millis(started);
+    if let Some(ref prog) = checked
+        && let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(
+            prog,
+            typhoon_codegen_wasm::NativeOnlyContext::Playground,
+        )
+    {
+        diags.push(diag);
+    }
+    (checked, sema)
 }
 
 /// Reports the non-`std` imports of `module`, which the playground cannot load:
@@ -246,10 +274,27 @@ pub struct WasmOutput {
 /// Never fails and never panics; a program that does not compile comes back
 /// with `ok: false`, `wasm: None` and the diagnostics that explain it.
 pub fn compile_wasm_playground(source: &str) -> WasmOutput {
+    compile_wasm_playground_with_std_sources(source, StdSources::production())
+}
+
+/// Like [`compile_wasm_playground`], resolving embedded source `std` modules
+/// from an explicit [`StdSources`] table for integration tests
+/// (RFC-0012 §4.9 #1).
+#[doc(hidden)]
+pub fn compile_wasm_playground_with_std_sources(
+    source: &str,
+    std_sources: StdSources,
+) -> WasmOutput {
     let started = Instant::now();
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
-    let modules = typhoon_loader::load_single_source(FILE_NAME, source, &mut sources, &mut diags);
+    let modules = typhoon_loader::load_single_source_with_std_sources(
+        FILE_NAME,
+        source,
+        std_sources,
+        &mut sources,
+        &mut diags,
+    );
     let rejected = modules
         .last()
         .is_some_and(|entry| reject_imports(&entry.module, &mut diags));
@@ -261,7 +306,8 @@ pub fn compile_wasm_playground(source: &str) -> WasmOutput {
             compile_ms: millis(started),
         };
     }
-    let program = typhoon_sema::check_program_single_file(&modules, &mut diags);
+    let program =
+        typhoon_sema::check_program_single_file_with_std_sources(&modules, std_sources, &mut diags);
     let Some(program) = program.filter(|_| !diags.has_errors()) else {
         return WasmOutput {
             ok: false,

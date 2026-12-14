@@ -127,6 +127,13 @@ pub struct ParsedModule {
     /// Whether this is the entry module, the one whose `main` runs and whose
     /// symbols keep their bare names (RFC-0005 §4.2 #9, §4.6 #3).
     pub is_entry: bool,
+    /// Whether this module is a compiler-embedded source `std` module
+    /// (RFC-0012 §4.2 #7).
+    pub is_std: bool,
+    /// Whether this module is restricted to the native target
+    /// (`Targets::NativeOnly`, RFC-0012 §4.2 #7, §4.6 #1). Always `false` for
+    /// user modules.
+    pub native_only: bool,
     /// The file the module was parsed from.
     pub file: FileId,
     /// The syntax tree, with the [`ImportKind`] of every import resolved.

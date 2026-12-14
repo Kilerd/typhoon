@@ -144,6 +144,21 @@ impl Diagnostic {
         self
     }
 
+    /// Adds a secondary label at `span` unless a label at `span` is already present.
+    pub fn ensure_secondary(&mut self, span: Span, message: impl Into<String>) {
+        if !self.labels.iter().any(|l| l.span == span) {
+            self.labels.push(Label::secondary(span, message));
+        }
+    }
+
+    /// Adds a `= note: ...` footer unless an identical note is already present.
+    pub fn ensure_note(&mut self, note: impl Into<String>) {
+        let note = note.into();
+        if !self.notes.iter().any(|n| n == &note) {
+            self.notes.push(note);
+        }
+    }
+
     /// The span of the primary label, or of the first label if none is marked
     /// primary, or `None` for a diagnostic without labels.
     pub fn span(&self) -> Option<Span> {
@@ -215,6 +230,11 @@ impl Diagnostics {
     /// The collected diagnostics as a slice.
     pub fn as_slice(&self) -> &[Diagnostic] {
         &self.items
+    }
+
+    /// The collected diagnostics as a mutable slice.
+    pub fn as_mut_slice(&mut self) -> &mut [Diagnostic] {
+        &mut self.items
     }
 
     /// Consumes the collector and returns the diagnostics.

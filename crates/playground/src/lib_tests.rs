@@ -421,3 +421,182 @@ fn main() {
     assert!(run.ok, "diagnostics: {:?}", run.diagnostics);
     assert_eq!(&wasm_bytes(&run)[..4], b"\0asm");
 }
+
+#[test]
+fn playground_llvm_ir_matches_codegen_on_all_examples() {
+    let mut checked = 0;
+    for entry in fs::read_dir(examples_dir()).expect("examples/ is readable") {
+        let path = entry.expect("readable entry").path();
+        if path.extension().is_none_or(|ext| ext != "ty") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("readable example");
+        let out = compile_playground(&source);
+        let expected = typhoon_codegen::compile_to_llvm_ir(FILE_NAME, &source).ok();
+        assert_eq!(
+            out.llvm_ir,
+            expected,
+            "playground LLVM IR disagreed with typhoon_codegen on {}",
+            path.display()
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "found no examples in {:?}", examples_dir());
+}
+
+#[test]
+fn grouped_non_std_imports_preserve_exact_playground_diagnostic() {
+    let source = "\
+import std.io
+import alpha
+import beta
+
+fn main() {}
+";
+    let out = compile_playground(source);
+    assert!(!out.ok);
+    assert_eq!(out.diagnostics.len(), 1, "{}", all_diagnostics(&out));
+    let diag = &out.diagnostics[0];
+    assert!(
+        diag.contains(
+            "the playground compiles a single file; `import` needs the command-line compiler"
+        ),
+        "got:\n{diag}"
+    );
+    assert!(
+        diag.contains("this module would be read from another file"),
+        "got:\n{diag}"
+    );
+    assert!(diag.contains("and this one"), "got:\n{diag}");
+    assert!(
+        diag.contains("run `typhoon run main.ty` next to the module files"),
+        "got:\n{diag}"
+    );
+    assert!(out.hir.is_none());
+    assert!(out.llvm_ir.is_none());
+
+    let run = compile_wasm_playground(source);
+    assert!(!run.ok);
+    assert_eq!(run.diagnostics, out.diagnostics);
+}
+
+#[test]
+fn portable_source_std_module_compiles_in_playground() {
+    use typhoon_std_sources::{StdSourceModule, StdSources, Targets};
+
+    static SYNTH_STD: &[StdSourceModule] = &[
+        StdSourceModule {
+            path: "std.textfmt",
+            display_name: "<std>/textfmt.ty",
+            source: "\
+import std.textfmt.wrap
+
+pub const DEFAULT_WIDTH: int = 8
+
+pub fn box_label(s: str) -> str {
+    return wrap.bracket(s)
+}
+",
+            targets: Targets::Both,
+        },
+        StdSourceModule {
+            path: "std.textfmt.wrap",
+            display_name: "<std>/textfmt/wrap.ty",
+            source: "\
+pub fn bracket(s: str) -> str {
+    return f\"<{s}>\"
+}
+",
+            targets: Targets::Both,
+        },
+    ];
+
+    let source = "\
+import std.textfmt
+
+fn main() {
+    print(textfmt.box_label(\"ok\"), textfmt.DEFAULT_WIDTH)
+}
+";
+    let out = compile_playground_with_std_sources(source, StdSources(SYNTH_STD));
+    assert!(out.ok, "diagnostics:\n{}", all_diagnostics(&out));
+    assert!(out.diagnostics.is_empty());
+    // `tokens` and `ast` dump only `playground.ty`, while `hir` and `llvm_ir`
+    // include the imported source `std` modules (RFC-0012 §4.7 #4).
+    assert!(!out.ast.contains("bracket"));
+    assert!(!out.ast.contains("fn box_label"));
+    assert!(!out.tokens.contains("bracket"));
+    assert!(
+        out.hir
+            .as_deref()
+            .unwrap_or("")
+            .contains("std.textfmt.box_label")
+    );
+    assert!(
+        out.llvm_ir
+            .as_deref()
+            .unwrap_or("")
+            .contains("ty_user_std$textfmt$box_label")
+    );
+
+    let run = compile_wasm_playground_with_std_sources(source, StdSources(SYNTH_STD));
+    assert!(run.ok, "diagnostics: {:?}", run.diagnostics);
+    assert_eq!(&wasm_bytes(&run)[..4], b"\0asm");
+}
+
+#[test]
+fn native_only_source_std_module_is_rejected_in_playground() {
+    use typhoon_std_sources::{StdSourceModule, StdSources, Targets};
+
+    static NATIVE_STD: &[StdSourceModule] = &[StdSourceModule {
+        path: "std.native_demo",
+        display_name: "<std>/native_demo.ty",
+        source: "\
+import std.signal
+
+pub fn run() -> bool {
+    return signal.shutdown_requested()
+}
+",
+        targets: Targets::NativeOnly,
+    }];
+
+    let source = "\
+import std.native_demo
+
+fn main() {
+    print(native_demo.run())
+}
+";
+    let out = compile_playground_with_std_sources(source, StdSources(NATIVE_STD));
+    assert!(!out.ok);
+    assert!(out.llvm_ir.is_none());
+    let diags = all_diagnostics(&out);
+    assert!(
+        diags.contains("`std.native_demo` is only available on the native target"),
+        "got:\n{diags}"
+    );
+    assert!(
+        diags.contains("native-only standard library module"),
+        "got:\n{diags}"
+    );
+    assert!(
+        diags.contains("the program uses native-only items at 1 more place"),
+        "got:\n{diags}"
+    );
+    assert!(
+        diags.contains(
+            "the playground runs WebAssembly; use the command-line compiler to use `std.native_demo`"
+        ),
+        "got:\n{diags}"
+    );
+    assert!(
+        !diags.contains("--> <std>/"),
+        "primary span must not point into <std>/:\n{diags}"
+    );
+
+    let run = compile_wasm_playground_with_std_sources(source, StdSources(NATIVE_STD));
+    assert!(!run.ok);
+    assert!(run.wasm.is_none());
+    assert_eq!(run.diagnostics, out.diagnostics);
+}

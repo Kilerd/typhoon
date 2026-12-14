@@ -23,13 +23,19 @@ impl Checker<'_> {
             return true;
         }
         let name = self.display_item(&self.decl_key(&target.name), decl.span);
-        let path = self.modules.get(home).path.clone();
+        let home_info = self.modules.get(home);
+        let path = home_info.path.clone();
+        let help = if home_info.is_std {
+            "wrap the struct in a local struct".to_string()
+        } else {
+            format!("move this `impl` block into module `{path}`")
+        };
         self.error(
             Diagnostic::error(format!(
                 "inherent `impl` for `{name}` must be in module `{path}`"
             ))
             .with_label(decl.target_name.span(), "declared in another module")
-            .with_help(format!("move this `impl` block into module `{path}`")),
+            .with_help(help),
         );
         false
     }
@@ -50,12 +56,19 @@ impl Checker<'_> {
             return true;
         }
         let struct_name = self.display_item(&self.decl_key(&target.name), decl.span);
-        let path = self.modules.get(home).path.clone();
+        let home_info = self.modules.get(home);
+        let path = home_info.path.clone();
+        let home_is_std = home_info.is_std;
         let trait_span = self.trait_name_span(self.trait_name(id));
         let declared_here = Builtin::of_id(id).is_none()
             && trait_span.is_some_and(|span| self.module_of(span) == here);
         if !declared_here {
             let trait_name = trait_ident.as_str();
+            let help = if home_is_std {
+                "wrap the struct in a local struct".to_string()
+            } else {
+                format!("implement it in module `{path}`, or wrap the struct in a local struct")
+            };
             self.error(
                 Diagnostic::error(format!(
                     "neither `{trait_name}` nor `{struct_name}` is defined in this module"
@@ -64,9 +77,7 @@ impl Checker<'_> {
                     decl.header_span(),
                     "an `impl` of a foreign trait for a foreign struct",
                 )
-                .with_help(format!(
-                    "implement it in module `{path}`, or wrap the struct in a local struct"
-                )),
+                .with_help(help),
             );
             return false;
         }
