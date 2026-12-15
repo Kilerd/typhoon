@@ -125,8 +125,8 @@ jobs:
         run: python3 .github/scripts/check_conflict_markers.py
 
   # The website image (Dockerfile) builds from a clean checkout and passes the
-  # smoke test in .github/scripts/check_site_image.py: at most 40 MB, healthy
-  # within 1 s, stopped within 2 s with status 0. Nothing is pushed.
+  # smoke test in .github/scripts/check_site_image.py: at most 40 MB unpacked,
+  # healthy within 1 s, stopped within 2 s with status 0. Nothing is pushed.
   site-image:
     name: site-image
     runs-on: ubuntu-latest
@@ -137,7 +137,7 @@ jobs:
       GIT_SHA: ${{ github.event.pull_request.head.sha }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Build the image
         run: docker build --build-arg GIT_SHA="$GIT_SHA" --tag typhoon-site:ci .
