@@ -861,7 +861,7 @@ typed AST
 
 **playground 的封顶**：wasm32 的 `usize` 只有 32 位，64 MiB + 1024 × 源码字节在源码达到 4,128,768 字节（4032 KiB）时饱和成 `usize::MAX`，而那正是“无上限”。封顶 1 GiB 是 wasm32 内存 4 GiB 地址空间的四分之一，计数看不到的部分——分配器自身的开销与碎片、栈与静态数据、页面在 JS 与 wasm 之间复制的源码和结果——都落在余量里。按下文实测的最坏比例（每字节源码 166 字节），超过约 6 MB 的程序即使正常也会撞到封顶；playground 面向的是小程序。CLI 不封顶（内部用 `isize::MAX` 字节，只为在 32 位主机上不饱和成“无上限”），资源有限时用 `TYPHOON_MEMORY_LIMIT` 设固定值。
 
-**常数的依据**（实测存活堆峰值，计法同上）：仓库全部语料 731 个程序（`tests/run`、`tests/fail`、`examples`、`bench`、`site` 的单文件与多文件入口）在 CLI 的 `check`、wasm 编译与原生 `build -O0` 中，受限的这几步峰值不超过 4 MiB（以 1、2、3、4 MiB 的固定上限逐档重跑全部语料核实，3 MiB 时只有 `site/server.ty` 超出）；playground 的两个入口不超过 2.7 MiB。生成的大程序（成组的 struct / impl / 函数、扁平 if 链、长列表字面量、长字符串拼接、大量函数调用，0.4–8.7 MB）每字节源码在 CLI 中 50–155 字节，在 playground 中 58–166 字节。上限对语料的余量是 64 倍（CLI）与 24 倍（playground），对生成的大程序至少 6.4 倍。
+**常数的依据**（实测存活堆峰值，计法同上）：仓库全部语料 751 个程序（`tests/run`、`tests/fail`、`examples`、`bench`、`site` 的单文件与多文件入口）在 CLI 的 `check`、wasm 编译与原生 `build -O0` 中，受限的这几步峰值不超过 4 MiB（以 1、2、3、4 MiB 等固定上限逐档重跑全部语料核实，3 MiB 时只有 `site/server.ty` 超出）；例外是故意让 `match` 检查撞上步数上限的三个 `tests/fail/match_too_complex*.ty`，不超过 32 MiB。playground 的两个入口不超过 2.7 MiB，那三个例外不超过 25 MiB（原生 64 位下按同样的计法测，是 wasm32 的上界）。生成的大程序（成组的 struct / impl / 函数、扁平 if 链、长列表字面量、长字符串拼接、大量函数调用，0.4–8.7 MB）每字节源码在 CLI 中 50–155 字节，在 playground 中 58–166 字节。上限对语料的余量是 64 倍（CLI）与 24 倍（playground），那三个例外是 8 倍与 2.6 倍；对生成的大程序至少 6.4 倍。
 
 **超限时**：
 
