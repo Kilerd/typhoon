@@ -105,22 +105,26 @@ impl Parser<'_> {
                 self.unsupported_keyword();
                 None
             }
-            _ => {
-                let span = self.span();
-                self.report(
-                    Diagnostic::error("top-level statements are not allowed")
-                        .with_label(
-                            span,
-                            "only `fn`, `struct`, `impl`, `trait` and `const` declarations \
-                             may appear here",
-                        )
-                        .with_help("put code in `fn main() {}`"),
-                );
-                self.bump();
-                self.sync_to_item();
-                None
-            }
+            _ => self.reject_top_level_stmt(),
         }
+    }
+
+    /// Reports a statement at the top level, at its first token, and skips
+    /// to the next declaration.
+    fn reject_top_level_stmt(&mut self) -> Option<Item> {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("top-level statements are not allowed")
+                .with_label(
+                    span,
+                    "only `fn`, `struct`, `impl`, `trait` and `const` declarations \
+                     may appear here",
+                )
+                .with_help("put code in `fn main() {}`"),
+        );
+        self.bump();
+        self.sync_to_item();
+        None
     }
 
     /// `fn name<T>(params) -> ret { ... }`.

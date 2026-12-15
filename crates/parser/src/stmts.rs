@@ -99,23 +99,7 @@ impl Parser<'_> {
                     span,
                 })
             }
-            TokenKind::Return => {
-                self.bump();
-                let value = if matches!(
-                    self.kind(),
-                    TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
-                ) {
-                    None
-                } else {
-                    Some(self.parse_expr_or_bare_tuple())
-                };
-                let span = self.span_from(start);
-                self.expect_stmt_end("`return`");
-                Some(Stmt {
-                    kind: StmtKind::Return(value),
-                    span,
-                })
-            }
+            TokenKind::Return => self.parse_return(),
             TokenKind::Let => self.parse_let(),
             TokenKind::Const => self.reject_nested_const(),
             TokenKind::If => self.parse_if(),
@@ -184,6 +168,26 @@ impl Parser<'_> {
                 self.parse_stmt_after_expr(start, expr)
             }
         }
+    }
+
+    /// `return` or `return value`, at `return`.
+    fn parse_return(&mut self) -> Option<Stmt> {
+        let start = self.span();
+        self.bump();
+        let value = if matches!(
+            self.kind(),
+            TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+        ) {
+            None
+        } else {
+            Some(self.parse_expr_or_bare_tuple())
+        };
+        let span = self.span_from(start);
+        self.expect_stmt_end("`return`");
+        Some(Stmt {
+            kind: StmtKind::Return(value),
+            span,
+        })
     }
 
     /// `let [mut] x [: T] [= value]` or `let (a, mut b) [: T] = value`
