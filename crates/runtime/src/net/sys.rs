@@ -12,8 +12,6 @@ use std::ffi::c_int;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-#[cfg(unix)]
-use std::time::{Duration, Instant};
 
 /// Listen backlog passed to `listen(2)` (RFC-0013 §4.7 #2).
 #[cfg(unix)]
@@ -372,6 +370,40 @@ where
     }
 }
 
+/// Monotonic deadline in nanoseconds backed by [`crate::time::ty_time_ns`],
+/// avoiding `std::time::Instant` / `u128` division in the native runtime.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+pub(crate) struct MonotonicDeadline(Option<i64>);
+
+#[cfg(unix)]
+impl MonotonicDeadline {
+    /// Creates a deadline `timeout_ms` milliseconds from now (`None` when
+    /// converting or adding `timeout_ms` overflows `i64` nanoseconds).
+    #[inline]
+    pub(crate) fn after_ms(timeout_ms: i64) -> Self {
+        let deadline = timeout_ms
+            .checked_mul(1_000_000)
+            .and_then(|ns| crate::time::ty_time_ns(1).checked_add(ns));
+        Self(deadline)
+    }
+
+    /// Remaining wait time in milliseconds clamped to `1..=c_int::MAX`, or
+    /// `None` once the deadline has elapsed.
+    #[inline]
+    pub(crate) fn remaining_poll_ms(self) -> Option<c_int> {
+        let Some(dl) = self.0 else {
+            return Some(c_int::MAX);
+        };
+        let rem_ns = dl.saturating_sub(crate::time::ty_time_ns(1));
+        if rem_ns <= 0 {
+            return None;
+        }
+        let ms = (rem_ns / 1_000_000).clamp(1, i64::from(c_int::MAX));
+        Some(ms as c_int)
+    }
+}
+
 /// Waits for an in-progress non-blocking `connect(2)` to finish within
 /// `timeout_ms` (negative = infinite, `0` = immediate poll), then checks
 /// `SO_ERROR` via `get_so_error` (RFC-0013 §4.5 #3, §4.7 #3).
@@ -386,9 +418,9 @@ where
     E: FnMut() -> Result<c_int, c_int>,
 {
     let deadline = if timeout_ms > 0 {
-        Instant::now().checked_add(Duration::from_millis(timeout_ms as u64))
+        MonotonicDeadline::after_ms(timeout_ms)
     } else {
-        None
+        MonotonicDeadline(None)
     };
 
     loop {
@@ -396,17 +428,11 @@ where
             -1
         } else if timeout_ms == 0 {
             0
-        } else if let Some(dl) = deadline {
-            let now = Instant::now();
-            if now >= dl {
-                return Err(NetErrKind::TimedOut);
-            }
-            let rem = dl.duration_since(now);
-            let ms = rem.as_millis();
-            let clamped = if ms == 0 { 1 } else { ms.min(i32::MAX as u128) };
-            clamped as c_int
         } else {
-            i32::MAX
+            match deadline.remaining_poll_ms() {
+                Some(ms) => ms,
+                None => return Err(NetErrKind::TimedOut),
+            }
         };
 
         match poll_once(wait_ms) {
@@ -420,11 +446,6 @@ where
             }
             Ok(_) => {
                 if timeout_ms == 0 {
-                    return Err(NetErrKind::TimedOut);
-                }
-                if let Some(dl) = deadline
-                    && Instant::now() >= dl
-                {
                     return Err(NetErrKind::TimedOut);
                 }
             }

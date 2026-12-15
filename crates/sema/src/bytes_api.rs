@@ -265,20 +265,9 @@ impl Checker<'_> {
 
     /// `chr(n: int) -> str` (RFC-0009 §4.6 #2).
     pub(crate) fn check_chr(&mut self, args: &[ast::Arg], span: Span) -> hir::Expr {
-        if args.len() != 1 {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
-                Diagnostic::error(format!(
-                    "`chr` takes 1 argument but {} were supplied",
-                    args.len()
-                ))
-                .with_label(span, "wrong number of arguments"),
-            );
+        let Some(value) = self.one_arg("chr", args, span) else {
             return self.error_expr(span);
-        }
-        let value = self.check_expr(&args[0].value);
+        };
         if value.ty == TypeId::ERROR {
             return self.error_expr(span);
         }
@@ -441,55 +430,9 @@ impl Checker<'_> {
         match builtin {
             "bytes" => self.check_bytes_ctor(args, span),
             "ord" => self.check_ord(args, span),
-            _ => self.check_chr(args, span),
+            "chr" => self.check_chr(args, span),
+            // Caller (`check_builtin_call`) only dispatches `"bytes" | "ord" | "chr"`.
+            _ => self.error_expr(span),
         }
-    }
-
-    /// Constructs a `RefEq` (`is` / `is not`) expression.
-    pub(crate) fn ref_eq(
-        &self,
-        lhs: hir::Expr,
-        rhs: hir::Expr,
-        negated: bool,
-        span: Span,
-    ) -> hir::Expr {
-        hir::Expr {
-            kind: hir::ExprKind::RefEq {
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                negated,
-            },
-            ty: TypeId::BOOL,
-            span,
-        }
-    }
-
-    /// Reports a binary or comparison operand type mismatch, attaching
-    /// `float(x)` or `encode()`/`decode()` help when applicable.
-    pub(crate) fn report_operand_mismatch(
-        &mut self,
-        lhs: &hir::Expr,
-        rhs: &hir::Expr,
-        numeric_note: bool,
-        span: Span,
-    ) -> hir::Expr {
-        let (l, r) = (self.types.name(lhs.ty), self.types.name(rhs.ty));
-        let mut diag = Diagnostic::error(format!("mismatched types: expected `{l}`, found `{r}`"))
-            .with_label(rhs.span, format!("expected `{l}`, found `{r}`"))
-            .with_secondary(lhs.span, format!("this is {}", a_type(&l)));
-        if (lhs.ty == TypeId::FLOAT && rhs.ty == TypeId::INT)
-            || (lhs.ty == TypeId::INT && rhs.ty == TypeId::FLOAT)
-        {
-            diag = diag.with_help("use `float(x)` to convert an `int` to a `float`");
-            if numeric_note {
-                diag = diag.with_note(
-                    "there are no implicit numeric conversions, see DESIGN.md section 4.3",
-                );
-            }
-        } else if let Some(help) = self.bytes_str_mismatch_help(lhs.ty, rhs.ty) {
-            diag = diag.with_help(help);
-        }
-        self.error(diag);
-        self.error_expr(span)
     }
 }

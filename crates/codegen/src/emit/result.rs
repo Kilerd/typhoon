@@ -397,6 +397,9 @@ impl<'p> Emitter<'p> {
             StdCallPlan::TimeSecs(clock) => self.std_time_secs(clock),
             StdCallPlan::TimeNs(clock) => self.std_time_ns(clock),
             StdCallPlan::Net(net_fn) => self.emit_net_call(func, net_fn, args, ty),
+            // Invariant: sema lowers `std.process.exit` exclusively to
+            // `hir::Stmt::ProcessExit` (`sema/src/stdlib.rs`), never to
+            // `hir::ExprKind::StdCall`; return empty without panicking.
             StdCallPlan::NoValue => String::new(),
             StdCallPlan::Ptr {
                 decl,
@@ -407,7 +410,12 @@ impl<'p> Emitter<'p> {
                 if uses_env_args {
                     self.uses_env_args = true;
                 }
-                self.std_ptr_call(func, args, ty, decl, symbol, fallible)
+                let ret = if fallible {
+                    PtrCallReturn::Fallible(ty)
+                } else {
+                    PtrCallReturn::Direct
+                };
+                self.std_ptr_call(func, args, PtrCallSpec { decl, symbol, ret })
             }
         }
     }
@@ -547,30 +555,33 @@ impl<'p> Emitter<'p> {
         &mut self,
         func: &'p hir::Function,
         args: &[hir::Expr],
-        ty: TypeId,
-        decl: &'static str,
-        symbol: &str,
-        fallible: bool,
+        spec: PtrCallSpec<'_>,
     ) -> String {
-        self.decls.insert(decl);
+        self.decls.insert(spec.decl);
         let mut operands: Vec<String> = args
             .iter()
             .map(|arg| format!("ptr {}", self.expr(func, arg)))
             .collect();
-        let slot = fallible.then(|| {
-            let slot = self.scratch("ptr", 8);
-            self.emit(&format!("store ptr null, ptr {slot}, align 8"));
-            operands.push(format!("ptr {slot}"));
-            slot
-        });
+        let slot = match spec.ret {
+            PtrCallReturn::Fallible(_) => {
+                let slot = self.scratch("ptr", 8);
+                self.emit(&format!("store ptr null, ptr {slot}, align 8"));
+                operands.push(format!("ptr {slot}"));
+                Some(slot)
+            }
+            PtrCallReturn::Direct => None,
+        };
         let result = self.fresh();
         self.emit(&format!(
-            "{result} = call ptr @{symbol}({})",
+            "{result} = call ptr @{}({})",
+            spec.symbol,
             operands.join(", ")
         ));
-        match slot {
-            Some(slot) => self.fallible_result(ty, "ptr", &slot, result),
-            None => result,
+        match (spec.ret, slot) {
+            (PtrCallReturn::Fallible(ty), Some(slot)) => {
+                self.fallible_result(ty, "ptr", &slot, result)
+            }
+            _ => result,
         }
     }
 
@@ -656,6 +667,32 @@ impl<'p> Emitter<'p> {
     }
 }
 
+/// Return-handling convention for [`Emitter::std_ptr_call`].
+pub(super) enum PtrCallReturn {
+    /// Returns the pointer directly without an out-parameter slot.
+    Direct,
+    /// Appends a trailing `out` scratch slot and packs `Result<ptr, IoError>`.
+    Fallible(TypeId),
+}
+
+/// Target declaration, symbol, and return convention for [`Emitter::std_ptr_call`].
+pub(super) struct PtrCallSpec<'a> {
+    pub(super) decl: &'static str,
+    pub(super) symbol: &'a str,
+    pub(super) ret: PtrCallReturn,
+}
+
+impl<'a> PtrCallSpec<'a> {
+    /// Spec for a fallible call packing `Result<ptr, IoError>` of type `ty`.
+    pub(super) fn fallible(decl: &'static str, symbol: &'a str, ty: TypeId) -> Self {
+        Self {
+            decl,
+            symbol,
+            ret: PtrCallReturn::Fallible(ty),
+        }
+    }
+}
+
 /// Inline comparison applied to `ty_fs_kind`'s return code (RFC-0010 §4.12 #3).
 enum FsKindCmp {
     Exists,
@@ -683,6 +720,8 @@ enum StdCallPlan {
     TimeSecs(i32),
     TimeNs(i32),
     Net(hir::NetFn),
+    /// Unreachable in `ExprKind::StdCall`: sema lowers `std.process.exit`
+    /// exclusively to `hir::Stmt::ProcessExit`.
     NoValue,
     Ptr {
         decl: &'static str,

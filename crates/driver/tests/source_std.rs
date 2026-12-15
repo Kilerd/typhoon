@@ -1492,16 +1492,17 @@ pub fn write_buf(s: str) {
     let std_sources = StdSources(VIRTUAL_SUB_STD);
 
     // 1. `import std.io` and `import std.io as x` still resolve to virtual `std.io`.
-    for src in [
-        "import std.io\n\nfn main() {\n    io.write(\"plain\\n\")\n}\n",
-        "import std.io as x\n\nfn main() {\n    x.write(\"alias\\n\")\n}\n",
+    for (stmt, call, word) in [
+        ("import std.io", "io", "plain"),
+        ("import std.io as x", "x", "alias"),
     ] {
+        let src = format!("{stmt}\n\nfn main() {{\n    {call}.write(\"{word}\\n\")\n}}\n");
         let art =
-            compile_source_with_std_sources("main.ty", src, &BuildOptions::default(), std_sources)
+            compile_source_with_std_sources("main.ty", &src, &BuildOptions::default(), std_sources)
                 .unwrap_or_else(|e| panic!("expected virtual std.io to compile:\n{e}"));
         let out = run_binary(art.binary(), &[], b"", None).expect("run native");
         assert_eq!(out.status, 0);
-        assert!(out.stdout == b"plain\n" || out.stdout == b"alias\n");
+        assert_eq!(out.stdout, format!("{word}\n").as_bytes());
     }
 
     // 2. `import std.io` and `import std.io.buf` work together on native and wasm.

@@ -408,6 +408,9 @@ impl<'p> Emitter<'p> {
                 self.ins(Instruction::I32Const(1));
                 self.call_rt(Rt::TimeNs);
             }
+            // Invariant: sema lowers `std.process.exit` exclusively to
+            // `hir::Stmt::ProcessExit` (`sema/src/stdlib.rs`), never to
+            // `hir::ExprKind::StdCall`; no-op without panicking.
             hir::StdFn::ProcessExit => {}
             hir::StdFn::EnvArgs => self.std_ptr_call(func, args, Rt::EnvArgs, false),
             hir::StdFn::EnvGet => self.std_ptr_call(func, args, Rt::EnvGet, false),

@@ -887,33 +887,29 @@ impl<'p> Emitter<'p> {
     /// `quoted` is set inside a container, where a `str` prints as its repr —
     /// `["a", "b"]` — instead of verbatim.
     pub(crate) fn print_value(&mut self, ty: TypeId, value: &[u32], quoted: bool) {
-        self.print_value_with_capture(ty, value, quoted, quoted);
+        let ctx = if quoted {
+            crate::PrintContext::Repr
+        } else {
+            crate::PrintContext::Stdout
+        };
+        self.print_value_in(ty, value, ctx);
     }
 
-    /// Writes one spilled value, suspending any open capture buffer around a
-    /// struct's `__repr__` when `in_capture` is set (`repr` or `eprint`,
-    /// RFC-0010 §4.2 #2).
-    pub(crate) fn print_value_with_capture(
-        &mut self,
-        ty: TypeId,
-        value: &[u32],
-        quoted: bool,
-        in_capture: bool,
-    ) {
+    /// Writes one spilled value in `ctx`, suspending any open capture buffer
+    /// around a struct's `__repr__` when inside `repr` or `eprint`
+    /// (RFC-0010 §4.2 #2).
+    pub(crate) fn print_value_in(&mut self, ty: TypeId, value: &[u32], ctx: crate::PrintContext) {
         match self.types.get(ty) {
-            Type::Int => {
+            Type::Int | Type::Float | Type::Bool => {
+                let rt = match self.types.get(ty) {
+                    Type::Int => Rt::PrintInt,
+                    Type::Float => Rt::PrintFloat,
+                    _ => Rt::PrintBool,
+                };
                 self.ins(Instruction::LocalGet(value[0]));
-                self.call_rt(Rt::PrintInt);
+                self.call_rt(rt);
             }
-            Type::Float => {
-                self.ins(Instruction::LocalGet(value[0]));
-                self.call_rt(Rt::PrintFloat);
-            }
-            Type::Bool => {
-                self.ins(Instruction::LocalGet(value[0]));
-                self.call_rt(Rt::PrintBool);
-            }
-            Type::Str if quoted => {
+            Type::Str if ctx.is_quoted() => {
                 self.ins(Instruction::LocalGet(value[0]));
                 self.call_rt(Rt::PrintStrRepr);
             }
@@ -955,7 +951,7 @@ impl<'p> Emitter<'p> {
                 let inner_value = value[payload..].to_vec();
                 self.optional_present(ty, value);
                 self.open_if(BlockType::Empty);
-                self.print_value_with_capture(inner, &inner_value, quoted, in_capture);
+                self.print_value_in(inner, &inner_value, ctx);
                 self.else_();
                 self.print_raw("None");
                 self.end();
@@ -964,7 +960,7 @@ impl<'p> Emitter<'p> {
             // a container or `eprint` a capture is open: the method's own
             // `print`s go to stdout, not into the capture buffer.
             Type::Struct(class) => {
-                let user = in_capture && self.program.protocols.repr.contains_key(&class);
+                let user = ctx.in_capture() && self.program.protocols.repr.contains_key(&class);
                 if user {
                     self.call_rt(Rt::ReprSuspend);
                 }

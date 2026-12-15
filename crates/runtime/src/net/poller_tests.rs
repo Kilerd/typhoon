@@ -1,5 +1,7 @@
 //! Unit tests for `std.net.Poller` and `std.net.PollEvent` (RFC-0013 §4.6, §4.11 #3).
 
+use std::time::{Duration, Instant};
+
 use super::*;
 use crate::io::TyIoError;
 use crate::net::{
