@@ -9,11 +9,17 @@
 //! the query allows any value: a value the query matches can hold, there,
 //! a literal no pattern names, and that value escapes the row. So `_`
 //! after a thousand literal arms is asked about none of them.
+//!
+//! The rows of a group are found by their constructors at the positions a
+//! query shares with it, in a view of the group by those positions. A
+//! view costs a word per row and position to build, so a group is scanned
+//! instead until the scans for the same positions have cost as much: a
+//! query that shares many positions with a group, and is the only one to
+//! share those, costs no view.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
-use std::rc::Rc;
 
+use super::budget::{Budget, Paid, PaidMap};
 use super::{Checked, Ctor, CtorId, ListId, PatId, Shape, Usefulness, WILD};
 
 /// A position in a value: the value itself, or a field of the constructor
@@ -21,157 +27,319 @@ use super::{Checked, Ctor, CtorId, ListId, PatId, Shape, Usefulness, WILD};
 pub(super) type PosId = usize;
 
 /// The position of the value itself.
-const ROOT: PosId = 0;
+pub(super) const ROOT: PosId = 0;
 
 /// Rows of one column, grouped by the positions their patterns constrain.
-#[derive(Default)]
 pub(crate) struct RowIndex {
-    groups: Vec<Group>,
-    group_ids: HashMap<Rc<[PosId]>, usize>,
-    /// Every row, in the order added.
-    pub(super) all: Vec<ListId>,
+    groups: Paid<Group>,
+    group_ids: PaidMap<Paid<PosId>, usize>,
+    /// Every row, in the order added, each once.
+    pub(super) all: Paid<ListId>,
+    /// The rows in `all`.
+    members: PaidMap<ListId, ()>,
 }
 
 /// The rows of a group by their constructors at some of its positions.
-type View = HashMap<Vec<CtorId>, Vec<ListId>>;
+type View = PaidMap<Paid<CtorId>, Paid<ListId>>;
 
 /// What a pattern constrains, outside its `|`s.
-struct Constraints {
+pub(super) struct Constraints {
     /// The positions it names a constructor at, sorted.
-    positions: Rc<[PosId]>,
+    positions: Paid<PosId>,
     /// The constructor at each.
-    ctors: Vec<CtorId>,
+    ctors: Paid<CtorId>,
     /// The positions of its `|`s, sorted.
-    ors: Vec<PosId>,
+    ors: Paid<PosId>,
+}
+
+/// The lists the index reuses from one query to the next, so that their
+/// room is paid for once.
+pub(super) struct Scratch {
+    /// The positions a pattern names a constructor at, and the constructor.
+    found: Paid<(PosId, CtorId)>,
+    /// The constructors being walked: the position of each, it, its fields
+    /// not walked yet and the index of the next one.
+    stack: Paid<(PosId, CtorId, ListId, usize)>,
+    /// The positions, by index, a query shares with a group.
+    at: Paid<usize>,
+    /// The constructors the query names at them.
+    key: Paid<CtorId>,
+}
+
+impl Scratch {
+    pub(super) fn new(budget: &Budget) -> Scratch {
+        Scratch {
+            found: budget.list(),
+            stack: budget.list(),
+            at: budget.list(),
+            key: budget.list(),
+        }
+    }
 }
 
 /// The rows whose patterns constrain the same positions.
 struct Group {
     /// Sorted.
-    positions: Rc<[PosId]>,
+    positions: Paid<PosId>,
     /// The indices of the positions that hold an `int` or `str`.
-    literals: Vec<usize>,
+    literals: Paid<usize>,
     /// Each row, with its constructor at each position.
-    rows: Vec<(Vec<CtorId>, ListId)>,
+    rows: Paid<(Paid<CtorId>, ListId)>,
     /// For some of the positions, by index, the rows by their constructors
     /// there.
-    views: HashMap<Rc<[usize]>, View>,
+    views: PaidMap<Paid<usize>, View>,
+    /// For the positions, by index, that have no view yet, the work the
+    /// scans for them took.
+    scans: PaidMap<Paid<usize>, usize>,
+}
+
+impl RowIndex {
+    pub(super) fn new(budget: &Budget) -> RowIndex {
+        RowIndex {
+            groups: budget.list(),
+            group_ids: budget.map(),
+            all: budget.list(),
+            members: budget.map(),
+        }
+    }
 }
 
 impl Usefulness {
-    /// Adds the row holding `pat` to `index`.
+    /// An index of no rows yet.
+    pub(crate) fn row_index(&self) -> RowIndex {
+        RowIndex::new(&self.budget)
+    }
+
+    /// Adds the row holding `pat` to `index`, unless it holds it already.
     pub(crate) fn index_row(&mut self, index: &mut RowIndex, pat: PatId) -> Checked<()> {
+        let row = self.row(pat)?;
+        if index.members.contains_key(&row) {
+            return Ok(());
+        }
         let Constraints {
             positions, ctors, ..
-        } = self.constraints(pat)?;
-        let row = self.row(pat);
-        let next = index.groups.len();
-        let at = *index.group_ids.entry(Rc::clone(&positions)).or_insert(next);
-        if at == next {
-            let literals = (0..ctors.len())
-                .filter(|&i| matches!(self.ctors[ctors[i]], Ctor::Int(_) | Ctor::Str(_)))
-                .collect();
-            index.groups.push(Group {
-                positions,
-                literals,
-                rows: Vec::new(),
-                views: HashMap::new(),
-            });
-        }
+        } = self.constraints_of(pat)?;
+        let at = match index.group_ids.get(&positions[..]) {
+            Some(&at) => at,
+            None => {
+                let mut literals = self.budget.list();
+                for (i, &ctor) in ctors.iter().enumerate() {
+                    if matches!(self.ctors.get(ctor), Some(Ctor::Int(_) | Ctor::Str(_))) {
+                        literals.add(&mut self.budget, i)?;
+                    }
+                }
+                let key = positions.copy(&mut self.budget)?;
+                let at = index.groups.len();
+                index.group_ids.put(&mut self.budget, key, at)?;
+                let group = Group {
+                    positions,
+                    literals,
+                    rows: self.budget.list(),
+                    views: self.budget.map(),
+                    scans: self.budget.map(),
+                };
+                index.groups.add(&mut self.budget, group)?;
+                at
+            }
+        };
         let Some(group) = index.groups.get_mut(at) else {
             return Ok(());
         };
-        self.charge(1 + group.views.len() * ctors.len())?;
-        for (indices, view) in &mut group.views {
-            let key = indices.iter().map(|&i| ctors[i]).collect();
-            view.entry(key).or_default().push(row);
+        self.budget.charge(1)?;
+        for (indices, view) in group.views.iter_mut() {
+            let key = self.key(&ctors, indices)?;
+            self.file(view, key, row)?;
         }
-        group.rows.push((ctors, row));
-        index.all.push(row);
+        group.rows.add(&mut self.budget, (ctors, row))?;
+        index.all.add(&mut self.budget, row)?;
+        index.members.put(&mut self.budget, row, ())?;
         Ok(())
     }
 
-    /// The rows of `index` that can match a value `pat` matches and that
-    /// can keep it from being useful.
-    pub(crate) fn candidates(&mut self, index: &mut RowIndex, pat: PatId) -> Checked<Vec<ListId>> {
-        let query = self.constraints(pat)?;
-        let Constraints {
-            positions, ctors, ..
-        } = &query;
-        let mut out = Vec::new();
-        for group in &mut index.groups {
-            self.charge(1 + group.positions.len() + positions.len())?;
-            if group
-                .literals
-                .iter()
-                .any(|&i| self.free(&query, group.positions[i]))
-            {
+    /// Adds to `out` the rows of `index` that can match a value the
+    /// pattern constraining `query` matches, and that can keep it from
+    /// being useful.
+    pub(super) fn candidates(
+        &mut self,
+        index: &mut RowIndex,
+        query: &Constraints,
+        out: &mut Paid<ListId>,
+    ) -> Checked<()> {
+        let mut scratch = std::mem::replace(&mut self.scratch, Scratch::new(&self.budget));
+        let (at, key) = (&mut scratch.at, &mut scratch.key);
+        for group in index.groups.iter_mut() {
+            self.budget
+                .charge(1 + group.positions.len() + query.positions.len())?;
+            if group.literals.iter().any(|&i| {
+                group
+                    .positions
+                    .get(i)
+                    .is_some_and(|&position| self.free(query, position))
+            }) {
                 continue;
             }
-            let mut at = Vec::new();
-            let mut key = Vec::new();
+            at.truncate(0);
+            key.truncate(0);
             let (mut i, mut j) = (0, 0);
-            while let (Some(mine), Some(theirs)) = (group.positions.get(i), positions.get(j)) {
+            while let (Some(mine), Some(theirs)) = (group.positions.get(i), query.positions.get(j))
+            {
                 match mine.cmp(theirs) {
                     Ordering::Less => i += 1,
                     Ordering::Greater => j += 1,
                     Ordering::Equal => {
-                        at.push(i);
-                        key.push(ctors[j]);
+                        at.add(&mut self.budget, i)?;
+                        let ctor = query.ctors.get(j).copied().unwrap_or(WILD);
+                        key.add(&mut self.budget, ctor)?;
                         i += 1;
                         j += 1;
                     }
                 }
             }
             if at.is_empty() {
-                out.extend(group.rows.iter().map(|&(_, row)| row));
-                continue;
+                out.add_all(&mut self.budget, group.rows.iter().map(|&(_, row)| row))?;
+            } else {
+                self.meet(group, at, key, out)?;
             }
-            if !group.views.contains_key(at.as_slice()) {
-                self.charge(group.rows.len())?;
-                let mut view = View::new();
-                for (row_ctors, row) in &group.rows {
-                    let row_key = at.iter().map(|&i| row_ctors[i]).collect();
-                    view.entry(row_key).or_default().push(*row);
-                }
-                group.views.insert(at.as_slice().into(), view);
-            }
-            let found = group
-                .views
-                .get(at.as_slice())
-                .and_then(|view| view.get(&key));
-            out.extend(found.into_iter().flatten());
         }
-        Ok(out)
+        self.scratch = scratch;
+        Ok(())
+    }
+
+    /// Adds to `out` the rows of `group` whose constructors at its
+    /// positions `at`, by index, are `key`: out of the view by `at`, which
+    /// is built once the scans for `at` have cost as much as it does.
+    fn meet(
+        &mut self,
+        group: &mut Group,
+        at: &Paid<usize>,
+        key: &[CtorId],
+        out: &mut Paid<ListId>,
+    ) -> Checked<()> {
+        if !group.views.contains_key(&at[..]) {
+            let view_cost = group.rows.len().saturating_mul(1 + at.len());
+            let scanned = group.scans.get(&at[..]).copied().unwrap_or(0);
+            if scanned < view_cost {
+                let cost = self.scan(group, at, key, out)?;
+                let total = scanned.saturating_add(cost);
+                match group.scans.get_mut(&at[..]) {
+                    Some(cost) => *cost = total,
+                    None => {
+                        let positions = at.copy(&mut self.budget)?;
+                        group.scans.put(&mut self.budget, positions, total)?;
+                    }
+                }
+                return Ok(());
+            }
+            let mut view = self.budget.map();
+            for (ctors, row) in group.rows.iter() {
+                let row_key = self.key(ctors, at)?;
+                self.file(&mut view, row_key, *row)?;
+            }
+            let positions = at.copy(&mut self.budget)?;
+            group.views.put(&mut self.budget, positions, view)?;
+        }
+        if let Some(rows) = group.views.get(&at[..]).and_then(|view| view.get(key)) {
+            out.add_all(&mut self.budget, rows.iter().copied())?;
+        }
+        Ok(())
+    }
+
+    /// Adds to `out` the rows of `group` whose constructors at its
+    /// positions `at` are `key`, comparing each row until it differs; the
+    /// work that took.
+    fn scan(
+        &mut self,
+        group: &Group,
+        at: &[usize],
+        key: &[CtorId],
+        out: &mut Paid<ListId>,
+    ) -> Checked<usize> {
+        let mut cost = 0usize;
+        for (ctors, row) in group.rows.iter() {
+            let same = at
+                .iter()
+                .zip(key)
+                .take_while(|&(&i, want)| ctors.get(i) == Some(want))
+                .count();
+            self.budget.charge(1 + same)?;
+            cost = cost.saturating_add(1 + same);
+            if same == at.len() {
+                out.add(&mut self.budget, *row)?;
+            }
+        }
+        Ok(cost)
+    }
+
+    /// The constructors `ctors` of a row at its positions `at`, by index.
+    fn key(&mut self, ctors: &[CtorId], at: &[usize]) -> Checked<Paid<CtorId>> {
+        let key = at.iter().map(|&i| ctors.get(i).copied().unwrap_or(WILD));
+        self.budget.list_of(key)
+    }
+
+    /// Files `row` in `view` under `key`.
+    fn file(&mut self, view: &mut View, key: Paid<CtorId>, row: ListId) -> Checked<()> {
+        match view.get_mut(&key[..]) {
+            Some(rows) => rows.add(&mut self.budget, row),
+            None => {
+                let mut rows = self.budget.list();
+                rows.add(&mut self.budget, row)?;
+                view.put(&mut self.budget, key, rows)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// What `pat` constrains: the constraints last found, when they were
+    /// `pat`'s, as a query and then its row ask for the same.
+    pub(super) fn constraints_of(&mut self, pat: PatId) -> Checked<Constraints> {
+        match self.last.take() {
+            Some((cached, constraints)) if cached == pat => Ok(constraints),
+            Some(_) | None => self.constraints(pat),
+        }
     }
 
     /// What `pat` constrains. What a `|` allows is left to the search:
     /// only its position is kept.
     fn constraints(&mut self, pat: PatId) -> Checked<Constraints> {
-        let mut found = Vec::new();
-        let mut ors = Vec::new();
-        let mut stack = vec![(ROOT, pat)];
-        while let Some((at, pat)) = stack.pop() {
-            match self.shapes[pat] {
-                Shape::Ctor(ctor, fields) => {
-                    found.push((at, ctor));
-                    let items = self.rows.items(fields);
-                    self.charge(1 + items.len())?;
-                    for (field, &item) in items.iter().enumerate() {
-                        if item != WILD {
-                            stack.push((self.position(at, ctor, field), item));
-                        }
+        let mut scratch = std::mem::replace(&mut self.scratch, Scratch::new(&self.budget));
+        let (found, stack) = (&mut scratch.found, &mut scratch.stack);
+        found.truncate(0);
+        stack.truncate(0);
+        let mut ors: Paid<PosId> = self.budget.list();
+        let mut next = Some((ROOT, pat));
+        loop {
+            if let Some((at, pat)) = next.take() {
+                match self.shapes.get(pat).copied() {
+                    Some(Shape::Ctor(ctor, fields)) => {
+                        found.add(&mut self.budget, (at, ctor))?;
+                        stack.add(&mut self.budget, (at, ctor, fields, 0))?;
                     }
+                    Some(Shape::Or(_)) => ors.add(&mut self.budget, at)?,
+                    Some(Shape::Wild) | None => {}
                 }
-                Shape::Or(_) => ors.push(at),
-                Shape::Wild => {}
+            }
+            let Some(top) = stack.last_mut() else {
+                break;
+            };
+            let (at, ctor, fields, field) = *top;
+            let Some((item, rest)) = self.rows.split(fields) else {
+                stack.pop();
+                continue;
+            };
+            *top = (at, ctor, rest, field + 1);
+            self.budget.charge(1)?;
+            if item != WILD {
+                next = Some((self.position(at, ctor, field)?, item));
             }
         }
         found.sort_unstable();
         ors.sort_unstable();
+        let positions = self.budget.list_of(found.iter().map(|&(at, _)| at))?;
+        let ctors = self.budget.list_of(found.iter().map(|&(_, ctor)| ctor))?;
+        self.scratch = scratch;
         Ok(Constraints {
-            positions: found.iter().map(|&(at, _)| at).collect(),
-            ctors: found.into_iter().map(|(_, ctor)| ctor).collect(),
+            positions,
+            ctors,
             ors,
         })
     }
@@ -195,13 +363,14 @@ impl Usefulness {
     }
 
     /// The position of field `field` of `ctor` at `parent`.
-    fn position(&mut self, parent: PosId, ctor: CtorId, field: usize) -> PosId {
+    fn position(&mut self, parent: PosId, ctor: CtorId, field: usize) -> Checked<PosId> {
         if let Some(&at) = self.positions.get(&(parent, ctor, field)) {
-            return at;
+            return Ok(at);
         }
         let at = self.parents.len();
-        self.parents.push(parent);
-        self.positions.insert((parent, ctor, field), at);
-        at
+        self.parents.add(&mut self.budget, parent)?;
+        self.positions
+            .put(&mut self.budget, (parent, ctor, field), at)?;
+        Ok(at)
     }
 }

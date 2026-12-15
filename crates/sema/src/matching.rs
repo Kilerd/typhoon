@@ -14,11 +14,11 @@ mod patterns;
 mod usefulness;
 
 use typhoon_ast as ast;
-use typhoon_diag::Span;
+use typhoon_diag::{Diagnostic, Span};
 
 use self::lower::ArmLowering;
 use self::patterns::{ArmPattern, PatBinding};
-use self::usefulness::{Checked, TooComplex, Usefulness};
+use self::usefulness::{Checked, Usefulness};
 use crate::bindings::{Assigned, Binding, BindingKind};
 use crate::check::{Checker, Flow};
 use crate::hir;
@@ -33,8 +33,30 @@ struct ArmExit {
     narrowed: Narrowed,
 }
 
+/// The patterns of the arms of a `match`, checked before their bodies.
+struct ArmPatterns {
+    patterns: Vec<ArmPattern>,
+    /// The type of each binding of each arm, narrowed where the arms before
+    /// it leave no `None` (RFC-0008 §4.4 #2).
+    types: Vec<Vec<TypeId>>,
+    /// What the matrix found: unreachable arms and `|` alternatives, and the
+    /// missing patterns, held back until it has decided everything.
+    found: Vec<Diagnostic>,
+    /// Whether a pattern failed to check.
+    failed: bool,
+}
+
 impl Checker<'_> {
     /// `match subject { arms }`; `span` is the `match` keyword.
+    ///
+    /// The patterns are checked first, and the matrix asked about them;
+    /// the arm bodies only once that is done. When the checks run out of
+    /// work, the `match` gets that one error and nothing else: what the
+    /// matrix found before is dropped, and neither the patterns after nor
+    /// any arm body is checked (RFC-0008 §4.4 #3). The code after it is
+    /// checked as after an error: as if the `match` did not fall through
+    /// and its arms assigned every local, so that nothing they might have
+    /// done is reported again.
     pub(crate) fn check_match(
         &mut self,
         subject: &ast::Expr,
@@ -43,41 +65,21 @@ impl Checker<'_> {
     ) -> (Option<hir::Stmt>, Flow) {
         let subject = self.check_expr(subject);
         let ty = subject.ty;
+        let Ok(checked) = self.check_arm_patterns(arms, ty, span) else {
+            self.report_too_complex(span);
+            self.fn_state.assigned.assume_assigned();
+            return (None, Flow::Diverges);
+        };
+        let rejected = checked.failed || !checked.found.is_empty() || arms.is_empty();
+        for diag in checked.found {
+            self.error(diag);
+        }
         let entry = self.fn_state.assigned.clone();
         let entry_narrow = self.fn_state.narrowed.clone();
-        let mut usefulness = Usefulness::new();
-        let mut patterns: Vec<ArmPattern> = Vec::with_capacity(arms.len());
         let mut lowered = Vec::with_capacity(arms.len());
         let mut exits = Vec::with_capacity(arms.len());
-        // A pattern that failed to check stands for anything, and checks
-        // that ran out of work decide nothing, so after either the matrix is
-        // asked nothing more. An arm or alternative that no value reaches
-        // does not keep the `match` from being checked for exhaustiveness
-        // (RFC-0008 §4.4 #3).
-        let mut failed = false;
-        let mut too_complex = false;
-        let mut unreachable = false;
-        let mut catch_all = None;
-        for arm in arms {
-            let pattern = self.check_arm_pattern(&arm.pattern, ty);
-            failed |= pattern.failed;
-            let mut types = pattern.bindings.iter().map(|b| b.ty).collect();
-            if !failed && !too_complex {
-                let earlier = catch_all.map(|i: usize| &patterns[i]);
-                match self.analyze_arm(&mut usefulness, earlier, &pattern, ty) {
-                    Ok((reported, narrowed)) => {
-                        unreachable |= reported;
-                        types = narrowed;
-                    }
-                    Err(TooComplex) => {
-                        too_complex = true;
-                        self.report_too_complex(span);
-                    }
-                }
-            }
-            if catch_all.is_none() && pattern.pat.is_catch_all() {
-                catch_all = Some(patterns.len());
-            }
+        let parts = checked.patterns.into_iter().zip(checked.types);
+        for (arm, (pattern, types)) in arms.iter().zip(parts) {
             self.fn_state.assigned = entry.clone();
             self.fn_state.narrowed = entry_narrow.clone();
             let (locals, body, flow) = self.in_scope(|checker| {
@@ -91,45 +93,63 @@ impl Checker<'_> {
                 narrowed: std::mem::take(&mut self.fn_state.narrowed),
             });
             lowered.push(ArmLowering {
-                pat: pattern.pat.clone(),
+                pat: pattern.pat,
                 locals,
                 body,
             });
-            patterns.push(pattern);
-        }
-        let mut missing = false;
-        if !failed && !too_complex && !arms.is_empty() {
-            match self.report_non_exhaustive(&mut usefulness, ty, span) {
-                Ok(reported) => missing = reported,
-                Err(TooComplex) => {
-                    too_complex = true;
-                    self.report_too_complex(span);
-                }
-            }
         }
         let flow = self.join_arms(exits, entry, entry_narrow);
-        if failed || too_complex || unreachable || missing || arms.is_empty() {
+        if rejected {
             return (None, flow);
         }
         (Some(self.lower_match(subject, lowered, span)), flow)
     }
 
-    /// Asks the arms before `pattern`, which `usefulness` holds, whether it
-    /// is reachable and how its bindings narrow, reporting what is
-    /// unreachable, then adds it to them. `catch_all` is the first
-    /// catch-all of the earlier arms.
-    fn analyze_arm(
+    /// Checks the pattern of each of `arms` against the subject type `ty`,
+    /// and asks the matrix whether each is reachable, how its bindings
+    /// narrow, and, at the `match` keyword `span`, what no arm matches. A
+    /// pattern that failed to check stands for anything, so past one the
+    /// matrix is asked nothing more; an arm or alternative that no value
+    /// reaches does not keep the `match` from being checked for
+    /// exhaustiveness (RFC-0008 §4.4 #3).
+    fn check_arm_patterns(
         &mut self,
-        usefulness: &mut Usefulness,
-        catch_all: Option<&ArmPattern>,
-        pattern: &ArmPattern,
+        arms: &[ast::MatchArm],
         ty: TypeId,
-    ) -> Checked<(bool, Vec<TypeId>)> {
-        let reported = self.report_unreachable(usefulness, catch_all, pattern, ty)?;
-        let types = self.binding_types(usefulness, pattern, ty)?;
-        let id = usefulness.intern(&pattern.pat);
-        usefulness.add_arm(id)?;
-        Ok((reported, types))
+        span: Span,
+    ) -> Checked<ArmPatterns> {
+        let mut usefulness = Usefulness::new()?;
+        let mut checked = ArmPatterns {
+            patterns: Vec::with_capacity(arms.len()),
+            types: Vec::with_capacity(arms.len()),
+            found: Vec::new(),
+            failed: false,
+        };
+        let mut catch_all = None;
+        for arm in arms {
+            let pattern = self.check_arm_pattern(&arm.pattern, ty);
+            checked.failed |= pattern.failed;
+            let types = if checked.failed {
+                pattern.bindings.iter().map(|b| b.ty).collect()
+            } else {
+                let earlier = catch_all.map(|i: usize| &checked.patterns[i]);
+                let arm = (&pattern, usefulness.intern(&pattern.pat)?);
+                self.find_unreachable(&mut usefulness, earlier, arm, ty, &mut checked.found)?;
+                let types = self.binding_types(&mut usefulness, arm, ty)?;
+                usefulness.add_arm(arm.1)?;
+                types
+            };
+            if catch_all.is_none() && pattern.pat.is_catch_all() {
+                catch_all = Some(checked.patterns.len());
+            }
+            checked.patterns.push(pattern);
+            checked.types.push(types);
+        }
+        if !checked.failed && !arms.is_empty() {
+            let missing = self.non_exhaustive(&mut usefulness, ty, span)?;
+            checked.found.extend(missing);
+        }
+        Ok(checked)
     }
 
     /// Declares the bindings of one arm in the current scope, with their

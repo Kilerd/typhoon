@@ -5,7 +5,7 @@
 //! the literals the patterns use and one more.
 
 use super::super::*;
-use super::{int, lit, or, span, wild};
+use super::{Plain, found_plain, int, lit, or, span, wild};
 use crate::types::{FieldInfo, StructPath, VariantInfo, VariantShape};
 
 /// How many `match`es are drawn, and the most arms one has.
@@ -218,10 +218,10 @@ fn matches(pat: &Pat, value: &Value) -> bool {
 }
 
 /// A witness as a pattern: `_` stands for any value.
-fn witness_pat(witness: &Witness) -> Pat {
+fn witness_pat(witness: &Plain) -> Pat {
     match witness {
-        Witness::Wild => wild(),
-        Witness::Ctor(ctor, fields) => Pat::ctor(
+        Plain::Wild => wild(),
+        Plain::Ctor(ctor, fields) => Pat::ctor(
             ctor.clone(),
             fields.iter().map(witness_pat).collect(),
             span(),
@@ -295,9 +295,9 @@ fn check_one(rng: &mut Rng, types: &mut TypeTable, e: TypeId) -> Checked<usize> 
     let arms: Vec<Pat> = (0..1 + rng.below(ARMS))
         .map(|_| random_pat(rng, &ty, false))
         .collect();
-    let mut usefulness = Usefulness::new();
+    let mut usefulness = Usefulness::new()?;
     for (i, arm) in arms.iter().enumerate() {
-        let query = usefulness.intern(arm);
+        let query = usefulness.intern(arm)?;
         let reachable = usefulness.useful(types, query, id, &mut [])?;
         let reached = all
             .iter()
@@ -305,14 +305,14 @@ fn check_one(rng: &mut Rng, types: &mut TypeTable, e: TypeId) -> Checked<usize> 
         assert_eq!(reachable, reached, "arm {i} of {arms:#?} on {ty:?}");
         usefulness.add_arm(query)?;
     }
-    let wild = usefulness.intern(&wild());
+    let wild = usefulness.intern(&wild())?;
     let open = usefulness.useful(types, wild, id, &mut [])?;
     let missed: Vec<&Value> = all
         .iter()
         .filter(|v| !arms.iter().any(|a| matches(a, v)))
         .collect();
     assert_eq!(open, !missed.is_empty(), "{arms:#?} on {ty:?}");
-    let found = usefulness.witnesses(types, id, 4)?;
+    let found = found_plain(&mut usefulness, types, id, 4)?;
     assert_eq!(
         found.is_empty(),
         missed.is_empty(),
@@ -325,7 +325,7 @@ fn check_one(rng: &mut Rng, types: &mut TypeTable, e: TypeId) -> Checked<usize> 
             "{witness:?} stands for no missed value of {arms:#?} on {ty:?}"
         );
     }
-    Ok(usefulness.work)
+    Ok(usefulness.spent())
 }
 
 #[test]

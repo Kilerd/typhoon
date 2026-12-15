@@ -3,6 +3,8 @@ use typhoon_diag::{FileId, Span};
 use super::*;
 use crate::types::{FieldInfo, StructPath, VariantInfo, VariantShape};
 
+mod bounds;
+mod heap;
 mod oracle;
 
 const COLUMNS: usize = 30;
@@ -53,6 +55,37 @@ fn in_one_column(value: bool, at: usize) -> Pat {
     Pat::ctor(Ctor::Tuple, fields, span())
 }
 
+/// A witness as a test reads it: its constructors themselves.
+#[derive(Debug, PartialEq)]
+enum Plain {
+    Wild,
+    Ctor(Ctor, Vec<Plain>),
+}
+
+fn plain(usefulness: &Usefulness, witness: &Witness) -> Plain {
+    match witness {
+        Witness::Wild => Plain::Wild,
+        Witness::Ctor(id, fields) => Plain::Ctor(
+            usefulness.ctor_of(*id).cloned().unwrap_or(Ctor::None),
+            fields
+                .iter()
+                .map(|field| plain(usefulness, field))
+                .collect(),
+        ),
+    }
+}
+
+/// Up to `limit` missing values of `ty`, as a test reads them.
+fn found_plain(
+    usefulness: &mut Usefulness,
+    types: &TypeTable,
+    ty: TypeId,
+    limit: usize,
+) -> Checked<Vec<Plain>> {
+    let found = usefulness.witnesses(types, ty, limit)?;
+    Ok(found.iter().map(|w| plain(usefulness, w)).collect())
+}
+
 /// Adds `arms` in turn, as a `match` does; whether each was reachable.
 fn add_arms(
     usefulness: &mut Usefulness,
@@ -62,7 +95,7 @@ fn add_arms(
 ) -> Checked<Vec<bool>> {
     arms.iter()
         .map(|arm| {
-            let id = usefulness.intern(arm);
+            let id = usefulness.intern(arm)?;
             let reachable = usefulness.useful(types, id, ty, &mut [])?;
             usefulness.add_arm(id)?;
             Ok(reachable)
@@ -72,7 +105,7 @@ fn add_arms(
 
 /// Whether some value of `ty` matches no arm `usefulness` holds.
 fn open(usefulness: &mut Usefulness, types: &TypeTable, ty: TypeId) -> Checked<bool> {
-    let wild = usefulness.intern(&wild());
+    let wild = usefulness.intern(&wild())?;
     usefulness.useful(types, wild, ty, &mut [])
 }
 
@@ -104,8 +137,8 @@ fn a_bar_in_every_column_takes_a_step_per_column() -> Checked<()> {
     // solved once, it is not searched again.
     let mut types = TypeTable::new();
     let ty = types.tuple_of(&[TypeId::BOOL; COLUMNS]);
-    let mut usefulness = Usefulness::new();
-    let arm = usefulness.intern(&every_column_either());
+    let mut usefulness = Usefulness::new()?;
+    let arm = usefulness.intern(&every_column_either())?;
     usefulness.add_arm(arm)?;
     assert!(!open(&mut usefulness, &types, ty)?);
     assert!(usefulness.witnesses(&types, ty, 4)?.is_empty());
@@ -121,19 +154,19 @@ fn the_witness_search_skips_what_is_covered() -> Checked<()> {
     let mut types = TypeTable::new();
     let tuple = types.tuple_of(&[TypeId::BOOL; COLUMNS]);
     let ty = types.result_of(tuple, TypeId::INT);
-    let mut usefulness = Usefulness::new();
+    let mut usefulness = Usefulness::new()?;
     let ok = Pat::ctor(
         Ctor::Result(hir::Variant::Ok),
         vec![every_column_either()],
         span(),
     );
-    let arm = usefulness.intern(&ok);
+    let arm = usefulness.intern(&ok)?;
     usefulness.add_arm(arm)?;
-    let found = usefulness.witnesses(&types, ty, 4)?;
-    let [Witness::Ctor(Ctor::Result(hir::Variant::Err), fields)] = found.as_slice() else {
+    let found = found_plain(&mut usefulness, &types, ty, 4)?;
+    let [Plain::Ctor(Ctor::Result(hir::Variant::Err), fields)] = found.as_slice() else {
         panic!("expected only `Err(_)`, found {found:?}");
     };
-    assert!(matches!(fields.as_slice(), [Witness::Wild]), "{fields:?}");
+    assert!(matches!(fields.as_slice(), [Plain::Wild]), "{fields:?}");
     let steps = usefulness.stats.steps;
     assert!(
         steps <= 2 * COLUMNS + 4,
@@ -152,7 +185,7 @@ fn arms_past_a_covering_pair_take_a_few_steps_each() -> Checked<()> {
     let arms: Vec<Pat> = (0..COLUMNS)
         .flat_map(|at| [in_one_column(true, at), in_one_column(false, at)])
         .collect();
-    let mut usefulness = Usefulness::new();
+    let mut usefulness = Usefulness::new()?;
     let reachable = add_arms(&mut usefulness, &types, ty, &arms)?;
     assert_eq!(reachable.iter().filter(|&&r| r).count(), 2, "{reachable:?}");
     assert!(!open(&mut usefulness, &types, ty)?);
@@ -174,18 +207,18 @@ fn a_value_in_each_column_leaves_one_missing_value() -> Checked<()> {
     let mut types = TypeTable::new();
     let ty = types.tuple_of(&[TypeId::BOOL; COLUMNS]);
     let arms: Vec<Pat> = (0..COLUMNS).map(|at| in_one_column(true, at)).collect();
-    let mut usefulness = Usefulness::new();
+    let mut usefulness = Usefulness::new()?;
     let reachable = add_arms(&mut usefulness, &types, ty, &arms)?;
     assert!(reachable.iter().all(|&r| r), "{reachable:?}");
-    let found = usefulness.witnesses(&types, ty, 4)?;
-    let [Witness::Ctor(Ctor::Tuple, fields)] = found.as_slice() else {
+    let found = found_plain(&mut usefulness, &types, ty, 4)?;
+    let [Plain::Ctor(Ctor::Tuple, fields)] = found.as_slice() else {
         panic!("expected one tuple, found {found:?}");
     };
     assert_eq!(fields.len(), COLUMNS);
     assert!(
         fields
             .iter()
-            .all(|f| matches!(f, Witness::Ctor(Ctor::Bool(false), _))),
+            .all(|f| matches!(f, Plain::Ctor(Ctor::Bool(false), _))),
         "{fields:?}"
     );
     let steps = usefulness.stats.steps;
@@ -248,7 +281,7 @@ fn literals_the_query_leaves_open_are_not_asked_about() -> Checked<()> {
     let mut members = vec![TypeId::BOOL; BOOLS];
     members.extend([TypeId::INT, TypeId::BOOL]);
     let ty = types.tuple_of(&members);
-    let mut usefulness = Usefulness::new();
+    let mut usefulness = Usefulness::new()?;
     let reachable = add_arms(&mut usefulness, &types, ty, &arms)?;
     assert!(reachable.iter().all(|&r| r), "{reachable:?}");
     assert!(!open(&mut usefulness, &types, ty)?);
@@ -278,7 +311,9 @@ fn rests_that_differ_in_every_column_run_out_of_work() {
             let tag = u32::try_from(k).unwrap_or_default();
             Pat::ctor(Ctor::Variant(tag), Vec::new(), span())
         };
-        let mut usefulness = Usefulness::new();
+        let Ok(mut usefulness) = Usefulness::new() else {
+            panic!("no room for an empty matrix");
+        };
         let checked = add_arms(&mut usefulness, &types, ty, &pairs_then_z(bools, &key))
             .and_then(|reachable| Ok((reachable, open(&mut usefulness, &types, ty)?)));
         match checked {
@@ -289,8 +324,8 @@ fn rests_that_differ_in_every_column_run_out_of_work() {
             }
             Err(TooComplex) => {
                 assert!(!decided, "gave up with {bools} columns");
-                assert!(usefulness.work > MAX_WORK);
-                assert!(usefulness.stats.peak_held <= MAX_WORK);
+                assert!(usefulness.spent() > MAX_WORK);
+                assert!(usefulness.usage().allocated <= MAX_WORK);
             }
         }
     }
@@ -306,10 +341,10 @@ fn equal_rests_are_searched_once_per_column() -> Checked<()> {
     let ty = types.tuple_of(&[TypeId::BOOL; COLUMNS + 1]);
     let mut fields = vec![or(vec![lit(false), wild()]); COLUMNS];
     fields.push(lit(true));
-    let mut usefulness = Usefulness::new();
-    let arm = usefulness.intern(&Pat::ctor(Ctor::Tuple, fields, span()));
+    let mut usefulness = Usefulness::new()?;
+    let arm = usefulness.intern(&Pat::ctor(Ctor::Tuple, fields, span()))?;
     usefulness.add_arm(arm)?;
-    let found = usefulness.witnesses(&types, ty, 4)?;
+    let found = found_plain(&mut usefulness, &types, ty, 4)?;
     assert_eq!(found.len(), 4, "{found:?}");
     assert_eq!(usefulness.stats.widest, 1);
     Ok(())
@@ -327,37 +362,35 @@ fn a_long_bar_on_an_optional_keeps_little() -> Checked<()> {
     let mut types = TypeTable::new();
     let ty = types.optional_of(TypeId::INT);
     let present = |inner: Pat| Pat::ctor(Ctor::Present, vec![inner], span());
-    let mut usefulness = Usefulness::new();
-    let first = usefulness.intern(&present(or(vec![int(-1), int(-2)])));
+    let mut usefulness = Usefulness::new()?;
+    let first = usefulness.intern(&present(or(vec![int(-1), int(-2)])))?;
     usefulness.add_arm(first)?;
-    let mut levels = vec![RowIndex::default()];
+    let mut levels = vec![usefulness.row_index()];
     let mut alternatives = Vec::new();
     for i in 0..ALTERNATIVES {
         let alternative = present(int(i64::try_from(i).unwrap_or_default()));
-        let id = usefulness.intern(&alternative);
+        let id = usefulness.intern(&alternative)?;
         assert!(usefulness.useful(&types, id, ty, &mut levels)?);
         if let Some(level) = levels.last_mut() {
             usefulness.index_row(level, id)?;
         }
         alternatives.push(alternative);
     }
-    assert!(
-        usefulness.stats.peak_held <= 4,
-        "{}",
-        usefulness.stats.peak_held
-    );
-    let arm = usefulness.intern(&or(alternatives));
+    let kept = usefulness.stats.peak_remembered;
+    assert!(kept <= 4, "{kept} rows remembered");
+    let arm = usefulness.intern(&or(alternatives))?;
     usefulness.add_arm(arm)?;
     assert!(open(&mut usefulness, &types, ty)?);
-    let fallback = usefulness.intern(&wild());
+    let fallback = usefulness.intern(&wild())?;
     usefulness.add_arm(fallback)?;
     assert!(!open(&mut usefulness, &types, ty)?);
-    // The `_` queries meet every alternative once.
-    let peak = usefulness.stats.peak_held;
-    assert!(peak <= 2 * (ALTERNATIVES + 2), "{peak} rows held");
-    let work = usefulness.work;
+    // The `_` queries meet every alternative once. The work counts the few
+    // hundred words each query allocates.
+    let kept = usefulness.stats.peak_remembered;
+    assert!(kept <= 2 * (ALTERNATIVES + 2), "{kept} rows remembered");
+    let work = usefulness.spent();
     assert!(
-        work <= 40 * ALTERNATIVES,
+        work <= 400 * ALTERNATIVES,
         "{work} work for {ALTERNATIVES} alternatives"
     );
     Ok(())
@@ -377,20 +410,20 @@ fn the_search_for_missing_values_stops_at_the_fourth() -> Checked<()> {
         Pat::ctor(Ctor::Tuple, vec![wild(), p(true)], span()),
         Pat::ctor(Ctor::Tuple, vec![lit(false), p(false)], span()),
     ];
-    let mut usefulness = Usefulness::new();
+    let mut usefulness = Usefulness::new()?;
     add_arms(&mut usefulness, &types, ty, &arms)?;
-    let found = usefulness.witnesses(&types, ty, 4)?;
+    let found = found_plain(&mut usefulness, &types, ty, 4)?;
     let heads: Vec<(bool, u32)> = found
         .iter()
         .filter_map(|w| match w {
-            Witness::Ctor(Ctor::Tuple, fields) => match fields.as_slice() {
+            Plain::Ctor(Ctor::Tuple, fields) => match fields.as_slice() {
                 [
-                    Witness::Ctor(Ctor::Bool(b), _),
-                    Witness::Ctor(Ctor::Variant(t), _),
+                    Plain::Ctor(Ctor::Bool(b), _),
+                    Plain::Ctor(Ctor::Variant(t), _),
                 ] => Some((*b, *t)),
                 _ => None,
             },
-            Witness::Wild | Witness::Ctor(..) => None,
+            Plain::Wild | Plain::Ctor(..) => None,
         })
         .collect();
     assert_eq!(heads, [(false, 0), (false, 1), (false, 2), (true, 0)]);
@@ -400,23 +433,24 @@ fn the_search_for_missing_values_stops_at_the_fourth() -> Checked<()> {
 }
 
 #[test]
-fn equal_patterns_share_one_id_whatever_they_bind() {
-    let mut usefulness = Usefulness::new();
+fn equal_patterns_share_one_id_whatever_they_bind() -> Checked<()> {
+    let mut usefulness = Usefulness::new()?;
     let bind = Pat {
         kind: PatKind::Bind(0),
         span: span(),
     };
-    let wild = usefulness.intern(&wild());
-    assert_eq!(usefulness.intern(&bind), wild);
+    let wild = usefulness.intern(&wild())?;
+    assert_eq!(usefulness.intern(&bind)?, wild);
     let a = usefulness.intern(&Pat::ctor(
         Ctor::Tuple,
         vec![either(), bind.clone()],
         span(),
-    ));
+    ))?;
     let b = usefulness.intern(&Pat::ctor(
         Ctor::Tuple,
         vec![either(), Pat::wild(span())],
         span(),
-    ));
+    ))?;
     assert_eq!(a, b);
+    Ok(())
 }

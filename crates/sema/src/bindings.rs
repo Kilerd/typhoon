@@ -158,6 +158,13 @@ impl Assigned {
         self.declare(id, true);
     }
 
+    /// The state after code that was rejected without being checked: every
+    /// local declared so far counts as assigned, so no later read of one is
+    /// reported for what that code might have done.
+    pub(crate) fn assume_assigned(&mut self) {
+        self.definite.fill(true);
+    }
+
     /// The state where the two branches of an `if` meet. A branch that
     /// cannot fall through does not reach the join; when neither does, the
     /// join is unreachable and nothing counts as assigned.

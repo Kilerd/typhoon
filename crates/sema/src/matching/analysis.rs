@@ -3,8 +3,6 @@
 //! of a binding at a `T | None` position, and the missing patterns of a
 //! non-exhaustive `match`.
 
-use std::rc::Rc;
-
 use typhoon_diag::{Diagnostic, Span};
 
 use super::patterns::{ArmPattern, Ctor, Pat, PatKind};
@@ -16,43 +14,33 @@ use crate::types::{TypeId, TypeTable, VariantShape};
 const LISTED_WITNESSES: usize = 3;
 
 impl Checker<'_> {
-    /// Reports `arm` when no value reaches it past the arms `usefulness`
-    /// holds, the first catch-all among them being `catch_all`, or else
-    /// each `|` alternative in it that no value reaches; whether anything
-    /// was reported.
-    pub(crate) fn report_unreachable(
-        &mut self,
+    /// Finds, into `found`, `arm`, interned as `id`, when no value reaches
+    /// it past the arms `usefulness` holds, the first catch-all among them
+    /// being `catch_all`, or else each `|` alternative in it that no value
+    /// reaches.
+    pub(crate) fn find_unreachable(
+        &self,
         usefulness: &mut Usefulness,
         catch_all: Option<&ArmPattern>,
-        arm: &ArmPattern,
+        (arm, id): (&ArmPattern, PatId),
         ty: TypeId,
-    ) -> Checked<bool> {
-        let id = usefulness.intern(&arm.pat);
+        found: &mut Vec<Diagnostic>,
+    ) -> Checked<()> {
         if !usefulness.useful(&self.types, id, ty, &mut [])? {
-            let diag = self.unreachable_arm(catch_all, arm, ty);
-            self.error(diag);
-            return Ok(true);
+            found.push(self.unreachable_arm(catch_all, arm, ty));
+            return Ok(());
         }
         if !has_or(&arm.pat) {
-            return Ok(false);
+            return Ok(());
         }
-        let mut walk = AlternativeWalk {
+        let mut walk = ArmWalk {
             usefulness,
             types: &self.types,
             ty,
             path: Vec::new(),
             levels: Vec::new(),
-            unreachable: Vec::new(),
         };
-        walk.visit(&arm.pat)?;
-        let reported = walk.unreachable;
-        for &span in &reported {
-            self.error(Diagnostic::error("unreachable pattern in `|`").with_label(
-                span,
-                "this pattern is already covered by an earlier pattern",
-            ));
-        }
-        Ok(!reported.is_empty())
+        walk.alternatives(&arm.pat, id, found)
     }
 
     /// The diagnostic of `arm`, which no value reaches past the earlier
@@ -94,50 +82,53 @@ impl Checker<'_> {
         ))
     }
 
-    /// The type of each binding of `arm`: the `T` of a binding at a
-    /// `T | None` position where `None` cannot reach the arm past the arms
-    /// `usefulness` holds, its position's type otherwise (RFC-0008 §4.4 #2).
+    /// The type of each binding of `arm`, interned as `root`: the `T` of a
+    /// binding at a `T | None` position where `None` cannot reach the arm
+    /// past the arms `usefulness` holds, its position's type otherwise
+    /// (RFC-0008 §4.4 #2).
     pub(crate) fn binding_types(
         &self,
         usefulness: &mut Usefulness,
-        arm: &ArmPattern,
+        (arm, root): (&ArmPattern, PatId),
         ty: TypeId,
     ) -> Checked<Vec<TypeId>> {
-        (0..arm.bindings.len())
-            .map(|binding| {
-                let declared = arm.bindings[binding].ty;
-                let Some(inner) = self.types.as_optional(declared) else {
-                    return Ok(declared);
-                };
-                let none = Pat::ctor(Ctor::None, Vec::new(), arm.pat.span);
-                let query = usefulness.intern(&replace_binding(&arm.pat, binding, &none));
-                Ok(if usefulness.useful(&self.types, query, ty, &mut [])? {
-                    declared
-                } else {
-                    inner
-                })
-            })
-            .collect()
+        let mut types: Vec<TypeId> = arm.bindings.iter().map(|binding| binding.ty).collect();
+        // When no earlier arm can match what the arm matches, none can
+        // match it with `None` at a binding either.
+        if !types.iter().any(|&t| self.types.as_optional(t).is_some())
+            || !usefulness.meets_any(root)?
+        {
+            return Ok(types);
+        }
+        let none = usefulness.ctor_pat(&Ctor::None, &[])?;
+        let mut walk = ArmWalk {
+            usefulness,
+            types: &self.types,
+            ty,
+            path: Vec::new(),
+            levels: Vec::new(),
+        };
+        walk.bindings(&arm.pat, root, none, &mut types)?;
+        Ok(types)
     }
 
-    /// Reports a `match` whose arms, which `usefulness` holds, leave some
-    /// value of `ty` unmatched, listing what is missing; whether it was
-    /// reported.
-    pub(crate) fn report_non_exhaustive(
-        &mut self,
+    /// The error of a `match` whose arms, which `usefulness` holds, leave
+    /// some value of `ty` unmatched, listing what is missing.
+    pub(crate) fn non_exhaustive(
+        &self,
         usefulness: &mut Usefulness,
         ty: TypeId,
         at: Span,
-    ) -> Checked<bool> {
-        let wild = usefulness.intern(&Pat::wild(at));
+    ) -> Checked<Option<Diagnostic>> {
+        let wild = usefulness.intern(&Pat::wild(at))?;
         if !usefulness.useful(&self.types, wild, ty, &mut [])? {
-            return Ok(false);
+            return Ok(None);
         }
         let found = usefulness.witnesses(&self.types, ty, LISTED_WITNESSES + 1)?;
         let shown: Vec<String> = found
             .iter()
             .take(LISTED_WITNESSES)
-            .map(|w| format!("`{}`", self.render_witness(w, ty)))
+            .map(|w| format!("`{}`", self.render_witness(usefulness, w, ty)))
             .collect();
         let label = match found.len() {
             1 => format!("missing pattern: {}", shown.join(", ")),
@@ -146,12 +137,11 @@ impl Checker<'_> {
             }
             _ => format!("missing patterns: {}", shown.join(", ")),
         };
-        self.error(
+        Ok(Some(
             Diagnostic::error("non-exhaustive match")
                 .with_label(at, label)
                 .with_help("add arms for the missing cases, or add a `_ => { ... }` arm"),
-        );
-        Ok(true)
+        ))
     }
 
     /// Reports a `match` whose checks would take more than [`MAX_WORK`]:
@@ -169,14 +159,20 @@ impl Checker<'_> {
     }
 
     /// A missing value of type `ty` as a pattern reads.
-    fn render_witness(&self, w: &Witness, ty: TypeId) -> String {
-        let Witness::Ctor(ctor, fields) = w else {
+    fn render_witness(&self, usefulness: &Usefulness, w: &Witness, ty: TypeId) -> String {
+        let Witness::Ctor(id, fields) = w else {
+            return "_".to_string();
+        };
+        let Some(ctor) = usefulness.ctor_of(*id) else {
             return "_".to_string();
         };
         let field_tys = ctor_fields(&self.types, ctor, ty);
-        let field = |i: usize| self.render_witness(&fields[i], field_tys[i]);
+        let field = |i: usize| match (fields.get(i), field_tys.get(i)) {
+            (Some(field), Some(ty)) => self.render_witness(usefulness, field, ty),
+            (None, _) | (_, None) => "_".to_string(),
+        };
         match ctor {
-            Ctor::Variant(tag) => self.render_variant(ty, *tag, fields),
+            Ctor::Variant(tag) => self.render_variant(usefulness, ty, *tag, fields),
             Ctor::Bool(true) => "True".to_string(),
             Ctor::Bool(false) => "False".to_string(),
             Ctor::None => "None".to_string(),
@@ -194,7 +190,13 @@ impl Checker<'_> {
     }
 
     /// `E.V`, `E.V(a, _)`, `E.V(..)` or `E.V(f=p, ..)`.
-    fn render_variant(&self, ty: TypeId, tag: u32, fields: &[Witness]) -> String {
+    fn render_variant(
+        &self,
+        usefulness: &Usefulness,
+        ty: TypeId,
+        tag: u32,
+        fields: &[Witness],
+    ) -> String {
         let Some(id) = self.types.enum_of(ty) else {
             return "_".to_string();
         };
@@ -203,8 +205,11 @@ impl Checker<'_> {
             return "_".to_string();
         };
         let path = format!("{}.{}", self.enum_display(id), variant.name);
-        let field_tys = variant.shape.field_types();
-        let field = |i: usize| self.render_witness(&fields[i], field_tys[i]);
+        let field_tys = ctor_fields(&self.types, &Ctor::Variant(tag), ty);
+        let field = |i: usize| match (fields.get(i), field_tys.get(i)) {
+            (Some(field), Some(ty)) => self.render_witness(usefulness, field, ty),
+            (None, _) | (_, None) => "_".to_string(),
+        };
         match &variant.shape {
             VariantShape::Unit => path,
             VariantShape::Tuple(_) => {
@@ -213,8 +218,8 @@ impl Checker<'_> {
             }
             VariantShape::Named(named) => {
                 let listed: Vec<String> = (0..fields.len())
-                    .filter(|&i| matches!(fields[i], Witness::Ctor(..)))
-                    .map(|i| format!("{}={}", named[i].name, field(i)))
+                    .filter(|&i| matches!(fields.get(i), Some(Witness::Ctor(..))))
+                    .filter_map(|i| Some(format!("{}={}", named.get(i)?.name, field(i))))
                     .collect();
                 match listed.len() {
                     0 => format!("{path}(..)"),
@@ -226,60 +231,82 @@ impl Checker<'_> {
     }
 }
 
-/// The walk over the `|`s of one arm's pattern, left to right, that asks of
-/// each alternative whether a value reaches it past the earlier arms, the
-/// alternatives before it in its `|`, and those before the alternatives
-/// around it. Each question is asked as the walk meets it, against rows
-/// that share the arm's interned parts, so a long `|` costs no copy of the
+/// A walk down the pattern of one arm that asks the matrix about each
+/// part it meets: of each `|` alternative, whether a value reaches it past
+/// the earlier arms, the alternatives before it in its `|`, and those
+/// before the alternatives around it; of each binding at a `T | None`
+/// position, whether `None` reaches it. Each question is asked as the walk
+/// meets it, of the arm's pattern with the part in place, built from the
+/// interned parts of the arm, so a long `|` costs no copy of the
 /// alternatives before each one.
-struct AlternativeWalk<'a> {
+struct ArmWalk<'a> {
     usefulness: &'a mut Usefulness,
     types: &'a TypeTable,
     ty: TypeId,
-    /// The constructors from the top of the pattern down to the walk: each
-    /// with its fields and the index of the field the walk is in. A `|` on
-    /// the way stands for the alternative the walk is in.
-    path: Vec<(Ctor, Rc<[PatId]>, usize)>,
+    /// The constructors from the top of the pattern down to the walk, each
+    /// with the index of the field the walk is in. A `|` on the way stands
+    /// for the alternative the walk is in.
+    path: Vec<(PatId, usize)>,
     /// For each `|` the walk is in, outermost first: the arm's pattern
     /// narrowed to each of its alternatives before the walk's.
     levels: Vec<RowIndex>,
-    unreachable: Vec<Span>,
 }
 
-impl AlternativeWalk<'_> {
-    fn visit(&mut self, pat: &Pat) -> Checked<()> {
+impl ArmWalk<'_> {
+    /// Finds, into `found`, the alternatives of the `|`s in `pat`, interned
+    /// as `id`, that no value reaches.
+    fn alternatives(&mut self, pat: &Pat, id: PatId, found: &mut Vec<Diagnostic>) -> Checked<()> {
         match &pat.kind {
-            PatKind::Or(alternatives) => self.visit_or(alternatives)?,
-            PatKind::Ctor(ctor, fields) => {
-                let ids: Rc<[PatId]> = fields.iter().map(|f| self.usefulness.intern(f)).collect();
+            PatKind::Or(alternatives) => self.alternatives_of_or(alternatives, id, found),
+            PatKind::Ctor(_, fields) => {
+                let mut items = self.usefulness.parts(id);
                 for (index, field) in fields.iter().enumerate() {
+                    let Some((item, next)) = self.usefulness.split(items) else {
+                        break;
+                    };
+                    items = next;
                     if !has_or(field) {
                         continue;
                     }
-                    self.path.push((ctor.clone(), Rc::clone(&ids), index));
-                    self.visit(field)?;
+                    self.path.push((id, index));
+                    let walked = self.alternatives(field, item, found);
                     self.path.pop();
+                    walked?;
                 }
+                Ok(())
             }
-            PatKind::Wild | PatKind::Bind(_) => {}
+            PatKind::Wild | PatKind::Bind(_) => Ok(()),
         }
-        Ok(())
     }
 
-    /// The alternatives of one `|`: each against the earlier ones, here and
-    /// in the `|`s around it, then the `|`s inside it.
-    fn visit_or(&mut self, alternatives: &[Pat]) -> Checked<()> {
-        self.levels.push(RowIndex::default());
+    /// The alternatives of one `|`, interned as `id`: each against the
+    /// earlier ones, here and in the `|`s around it, then the `|`s inside
+    /// it.
+    fn alternatives_of_or(
+        &mut self,
+        alternatives: &[Pat],
+        id: PatId,
+        found: &mut Vec<Diagnostic>,
+    ) -> Checked<()> {
+        let level = self.usefulness.row_index();
+        self.levels.push(level);
+        let mut items = self.usefulness.parts(id);
         for alternative in alternatives {
-            let id = self.usefulness.intern(alternative);
-            let query = self.wrap(id);
+            let Some((item, next)) = self.usefulness.split(items) else {
+                break;
+            };
+            items = next;
+            let query = self.wrap(item)?;
             if self
                 .usefulness
                 .useful(self.types, query, self.ty, &mut self.levels)?
             {
-                self.visit(alternative)?;
+                self.alternatives(alternative, item, found)?;
             } else {
-                self.unreachable.push(alternative.span);
+                found.push(Diagnostic::error("unreachable pattern in `|`").with_label(
+                    alternative.span,
+                    "this pattern is already covered by an earlier pattern",
+                ));
             }
             if let Some(level) = self.levels.last_mut() {
                 self.usefulness.index_row(level, query)?;
@@ -289,19 +316,53 @@ impl AlternativeWalk<'_> {
         Ok(())
     }
 
-    /// The arm's pattern with `pat` where the walk is.
-    fn wrap(&mut self, pat: PatId) -> PatId {
-        let mut pat = pat;
-        for level in (0..self.path.len()).rev() {
-            let (ctor, fields) = {
-                let (ctor, ids, index) = &self.path[level];
-                let mut fields = ids.to_vec();
-                fields[*index] = pat;
-                (ctor.clone(), fields)
-            };
-            pat = self.usefulness.ctor_pat(&ctor, &fields);
+    /// Narrows, in `types`, each binding in `pat`, interned as `id`, at a
+    /// `T | None` position where the arm's pattern with `none` in its place
+    /// matches nothing the earlier arms leave.
+    fn bindings(&mut self, pat: &Pat, id: PatId, none: PatId, types: &mut [TypeId]) -> Checked<()> {
+        match &pat.kind {
+            PatKind::Bind(binding) => {
+                let Some(slot) = types.get_mut(*binding) else {
+                    return Ok(());
+                };
+                let Some(inner) = self.types.as_optional(*slot) else {
+                    return Ok(());
+                };
+                let query = self.wrap(none)?;
+                if !self
+                    .usefulness
+                    .useful(self.types, query, self.ty, &mut [])?
+                {
+                    *slot = inner;
+                }
+                Ok(())
+            }
+            PatKind::Ctor(_, fields) => {
+                let mut items = self.usefulness.parts(id);
+                for (index, field) in fields.iter().enumerate() {
+                    let Some((item, next)) = self.usefulness.split(items) else {
+                        break;
+                    };
+                    items = next;
+                    self.path.push((id, index));
+                    let walked = self.bindings(field, item, none, types);
+                    self.path.pop();
+                    walked?;
+                }
+                Ok(())
+            }
+            // A `|` binds nothing.
+            PatKind::Or(_) | PatKind::Wild => Ok(()),
         }
-        pat
+    }
+
+    /// The arm's pattern with `pat` where the walk is.
+    fn wrap(&mut self, pat: PatId) -> Checked<PatId> {
+        let mut pat = pat;
+        for &(node, index) in self.path.iter().rev() {
+            pat = self.usefulness.with_field(node, index, pat)?;
+        }
+        Ok(pat)
     }
 }
 
@@ -311,23 +372,6 @@ fn has_or(pat: &Pat) -> bool {
         PatKind::Or(_) => true,
         PatKind::Ctor(_, fields) => fields.iter().any(has_or),
         PatKind::Wild | PatKind::Bind(_) => false,
-    }
-}
-
-/// `pat` with the binding `binding` replaced by `with`.
-fn replace_binding(pat: &Pat, binding: usize, with: &Pat) -> Pat {
-    match &pat.kind {
-        PatKind::Bind(b) if *b == binding => with.clone(),
-        PatKind::Ctor(ctor, fields) => Pat::ctor(
-            ctor.clone(),
-            fields
-                .iter()
-                .map(|f| replace_binding(f, binding, with))
-                .collect(),
-            pat.span,
-        ),
-        // A `|` binds nothing.
-        PatKind::Or(_) | PatKind::Wild | PatKind::Bind(_) => pat.clone(),
     }
 }
 

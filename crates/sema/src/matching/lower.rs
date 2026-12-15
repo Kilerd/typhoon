@@ -207,6 +207,8 @@ impl Checker<'_> {
     /// The field types of `ctor` on a value of type `ty`.
     fn ctor_field_types(&self, ctor: &Ctor, ty: TypeId) -> Vec<TypeId> {
         super::usefulness::ctor_fields(&self.types, ctor, ty)
+            .iter()
+            .collect()
     }
 
     /// Field `index`, of type `ty`, of the value `at`, which `ctor` built.
