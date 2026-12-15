@@ -62,6 +62,8 @@
 mod common;
 #[path = "golden/directives.rs"]
 mod directives;
+#[path = "golden/gc_stress.rs"]
+mod gc_stress;
 #[path = "golden/layout.rs"]
 mod layout;
 #[path = "golden/milestone_tests.rs"]
@@ -248,7 +250,7 @@ fn run_case(case: &Case) -> Result<(), Failed> {
         &case.directives.args,
         &stdin,
         Some(&cwd),
-        RunEnv::Clear(&case.directives.env),
+        RunEnv::Clear(&gc_stress::native_env(&case.directives.env)?),
     )?;
     check_output(
         &case.name,
@@ -581,6 +583,7 @@ fn main() {
     trials.extend(milestone_tests::trials());
     trials.extend(output::trials());
     trials.extend(stdin_file_tests::trials());
+    trials.extend(gc_stress::trials());
 
     // The wasm backend needs the runtime compiled for wasm32; a checkout
     // without that target still runs the native half of the suite.

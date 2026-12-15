@@ -85,6 +85,19 @@ jobs:
           print("Golden summary verified: 0 ignored.")
           ' "$log_file"
 
+      # The native golden cases again under the GC pressure mode of DESIGN
+      # 5.1.1: a full collection before every 16th allocation, and every block
+      # poisoned once found unreachable, so a live block the conservative
+      # collector cannot see is likely to fail the case rather than pass by
+      # chance (the harness passes TYPHOON_GC_STRESS on to every native case
+      # that does not set it). `--workspace` keeps the dependency features of
+      # the Test step, so its build is reused; with `-p typhoon-driver`, macOS
+      # rebuilt some 40 dependencies first.
+      - name: Golden under GC pressure
+        env:
+          TYPHOON_GC_STRESS: "16,poison"
+        run: cargo test --locked --workspace --test golden -- --skip wasm/
+
   # Ratcheted size limits for every .rs file: files over a hard limit are
   # listed in ci/module_size_exceptions.txt and may only shrink (rules in
   # .github/scripts/check_module_size.py).
