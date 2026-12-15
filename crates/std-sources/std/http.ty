@@ -88,9 +88,10 @@ fn has_connection_close(headers: list<tuple<str, str>>) -> bool {
 }
 
 # Precondition: called only immediately after `proto.parse_request` returned
-# `Ok(None)` without EOF, so the header block is already validated (unique
-# decimal Content-Length within limits, no Transfer-Encoding) and only body
-# bytes remain.
+# `Ok(None)` without EOF. Returns 0 if the header block is still incomplete;
+# otherwise the header block has already been validated by `parse_request`
+# (byte and field-count caps, unique decimal Content-Length within limits, no
+# Transfer-Encoding) and only body bytes remain.
 fn compute_expected_request_len(buf: bytes) -> int {
     let idx = buf.find("\r\n\r\n")
     if idx == -1 {
@@ -101,8 +102,11 @@ fn compute_expected_request_len(buf: bytes) -> int {
         return 0
     }
     let lines = head_res.split("\r\n")
-    let mut i = 1
     let n = len(lines)
+    if n - 1 > proto.MAX_HEADER_FIELDS {
+        return 0
+    }
+    let mut i = 1
     while i < n {
         let line = lines[i]
         let colon = line.find(":")
@@ -599,7 +603,12 @@ fn parse_and_dispatch<H: Handler>(st: LoopState, tok: int, handler: H) {
             }
             conn.expected_len = 0
         }
-        let parsed = proto.parse_request(conn.read_buf, st.config.max_header_bytes, st.config.max_body_bytes)
+        let parsed = proto.parse_request(
+            conn.read_buf,
+            st.config.max_header_bytes,
+            st.config.max_body_bytes,
+            proto.MAX_HEADER_FIELDS,
+        )
         if parsed is Err {
             st.start_error_response(tok, conn, parsed.status, parsed.message, True)
             return

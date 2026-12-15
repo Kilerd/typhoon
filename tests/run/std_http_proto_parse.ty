@@ -7,6 +7,7 @@
 # expect: pipeline /one /two 40 40
 # expect: post_pipe True b"hello" GET /next
 # expect: rep_2000 5998 2000 True True
+# expect: hdr_fields_cap 100 True 431:request header fields too large 431:request header fields too large True 431 431 431
 # expect: incomplete True True True
 # expect: cap_8192 True 431 431 True
 # expect: cl_boundary True 413
@@ -35,8 +36,13 @@ fn must_hdr(req: proto.Request, name: str) -> str {
     return v
 }
 
-fn err_status(raw: bytes, max_hdr: int = proto.MAX_HEADER_BYTES, max_body: int = proto.DEFAULT_MAX_BODY_BYTES) -> int {
-    let res = proto.parse_request(raw, max_hdr, max_body)
+fn err_status(
+    raw: bytes,
+    max_hdr: int = proto.MAX_HEADER_BYTES,
+    max_body: int = proto.DEFAULT_MAX_BODY_BYTES,
+    max_fields: int = proto.MAX_HEADER_FIELDS,
+) -> int {
+    let res = proto.parse_request(raw, max_hdr, max_body, max_fields)
     if res is Err {
         return res.status
     }
@@ -70,7 +76,7 @@ fn repeat_a(n: int) -> str {
     return buf.decode().expect("ascii")
 }
 
-fn main() {
+fn test_valid_and_pipelining() {
     # Valid GET with query, repeated headers, OWS (SP + HTAB), case-insensitive lookup.
     let r1 = must_parse(
         "GET /items?a=1&b=2 HTTP/1.1\r\nHost: \t example.com \t\r\nX-Tag: a\r\nx-tag:  b \r\n\r\n".encode()
@@ -127,7 +133,9 @@ fn main() {
         pp2.request.method,
         pp2.request.path,
     )
+}
 
+fn test_repeated_and_field_cap() {
     # 2000 repeated headers merge linearly with ", " without quadratic copying.
     let rep_buf = bytes()
     rep_buf.extend("GET / HTTP/1.1\r\nHost: a\r\n")
@@ -137,7 +145,7 @@ fn main() {
         k += 1
     }
     rep_buf.extend("\r\n")
-    let rep_maybe = proto.parse_request(rep_buf, 16384).expect("rep ok")
+    let rep_maybe = proto.parse_request(rep_buf, 16384, proto.DEFAULT_MAX_BODY_BYTES, 2001).expect("rep ok")
     if rep_maybe is None {
         panic("expected complete repeated-header request")
     }
@@ -150,6 +158,52 @@ fn main() {
         rep_x.endswith(", 1, 1"),
     )
 
+    # Header field count cap: default 100 passes, 101 (distinct or duplicate) -> 431,
+    # custom cap enforced, and non-positive caps reject with 431.
+    let h100 = bytes()
+    h100.extend("GET / HTTP/1.1\r\nHost: a\r\n")
+    let mut hi = 0
+    while hi < 99 {
+        h100.extend(f"X-{hi}: 1\r\n")
+        hi += 1
+    }
+    h100.extend("\r\n")
+
+    let h101 = bytes()
+    h101.extend("GET / HTTP/1.1\r\nHost: a\r\n")
+    hi = 0
+    while hi < 100 {
+        h101.extend(f"X-{hi}: 1\r\n")
+        hi += 1
+    }
+    h101.extend("\r\n")
+
+    let h101_dup = bytes()
+    h101_dup.extend("GET / HTTP/1.1\r\nHost: a\r\n")
+    hi = 0
+    while hi < 100 {
+        h101_dup.extend("x: 1\r\n")
+        hi += 1
+    }
+    h101_dup.extend("\r\n")
+
+    let h2 = "GET / HTTP/1.1\r\nHost: a\r\nX-1: 1\r\n\r\n".encode()
+    let h3 = "GET / HTTP/1.1\r\nHost: a\r\nX-1: 1\r\nX-2: 2\r\n\r\n".encode()
+    let h0 = "GET / HTTP/1.0\r\n\r\n".encode()
+    print(
+        "hdr_fields_cap",
+        proto.MAX_HEADER_FIELDS,
+        proto.parse_request(h100).is_ok(),
+        err_pair(h101),
+        err_pair(h101_dup),
+        proto.parse_request(h2, proto.MAX_HEADER_BYTES, proto.DEFAULT_MAX_BODY_BYTES, 2).is_ok(),
+        err_status(h3, proto.MAX_HEADER_BYTES, proto.DEFAULT_MAX_BODY_BYTES, 2),
+        err_status(h0, proto.MAX_HEADER_BYTES, proto.DEFAULT_MAX_BODY_BYTES, 0),
+        err_status(h0, proto.MAX_HEADER_BYTES, proto.DEFAULT_MAX_BODY_BYTES, -1),
+    )
+}
+
+fn test_incomplete_and_limits() {
     # Incomplete header and incomplete body.
     print(
         "incomplete",
@@ -175,7 +229,9 @@ fn main() {
     let cl_eq_ok = proto.parse_request(cl_eq_raw, proto.MAX_HEADER_BYTES, 5).is_ok()
     let cl_gt_err = err_status(cl_eq_raw, proto.MAX_HEADER_BYTES, 4)
     print("cl_boundary", cl_eq_ok, cl_gt_err)
+}
 
+fn test_error_cases() {
     # Host errors: missing, empty, duplicate.
     print(
         "err_host",
@@ -236,4 +292,11 @@ fn main() {
     let e_b = proto.ParseError(status=400, message="bad")
     let e_c = proto.ParseError(status=431, message="big")
     print("eq_repr", e_a == e_b, e_a == e_c, repr(e_a))
+}
+
+fn main() {
+    test_valid_and_pipelining()
+    test_repeated_and_field_cap()
+    test_incomplete_and_limits()
+    test_error_cases()
 }

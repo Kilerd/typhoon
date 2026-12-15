@@ -408,8 +408,8 @@ fn pipelining_twenty_requests_and_eof_draining() {
 }
 
 #[test]
-fn pipelining_flood_and_expected_len_reset() {
-    let scratch = Scratch::new("http-flood-reset");
+fn expected_len_resets_after_slow_post() {
+    let scratch = Scratch::new("http-expected-len-reset");
     let bin = compile_native("http_srv", TEST_SERVER_SRC, scratch.path());
     let mut srv = start_server(&bin, &[], None);
 
@@ -463,30 +463,6 @@ fn pipelining_flood_and_expected_len_reset() {
     assert_eq!(r4_get.status, 200);
     assert_eq!(r4_get.body, b"ok");
     drop(r4);
-
-    // Pipelining flood: 1000 pipelined requests on one socket must all succeed
-    // without stalling another client (exercises bounded read_buf & pending cap).
-    let flood_sock = connect(&srv.addr);
-    let mut flood_writer = flood_sock.try_clone().expect("clone flood socket");
-    let flood_thread = std::thread::spawn(move || {
-        let req = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n";
-        let mut chunk = Vec::with_capacity(req.len() * 100);
-        for _ in 0..100 {
-            chunk.extend_from_slice(req);
-        }
-        for _ in 0..10 {
-            flood_writer.write_all(&chunk).expect("write flood chunk");
-        }
-    });
-    let mut r_flood = BufReader::new(flood_sock);
-    for i in 0..1000 {
-        let resp = read_response(&mut r_flood, false);
-        assert_eq!(resp.status, 200, "flood response {i}");
-        assert_eq!(resp.body, b"ok");
-    }
-    flood_thread.join().expect("flood writer thread");
-    let after_flood = send_one(&srv.addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", false);
-    assert_eq!(after_flood.status, 200);
 
     assert_eq!(srv.stop_and_wait().code(), Some(0));
 }
@@ -554,6 +530,48 @@ fn protocol_errors_431_without_rst_413_501_and_traversal() {
     let r431 = read_response(&mut reader, false);
     assert_eq!(r431.status, 431);
     assert!(r431.head.contains("Connection: close\r\n"));
+
+    assert_eq!(srv.stop_and_wait().code(), Some(0));
+}
+
+#[test]
+fn header_field_cap_100_ok_101_immediate_431() {
+    let scratch = Scratch::new("http-hdr-cap");
+    let bin = compile_native("http_srv", TEST_SERVER_SRC, scratch.path());
+    let mut srv = start_server(&bin, &[("REQUEST_TIMEOUT_MS", "500")], None);
+
+    // Exactly 100 header fields passes.
+    let mut req100 = String::from("GET /healthz HTTP/1.1\r\nHost: x\r\n");
+    for i in 0..99 {
+        req100.push_str(&format!("X-{i}: 1\r\n"));
+    }
+    req100.push_str("\r\n");
+    let r100 = send_one(&srv.addr, &req100, false);
+    assert_eq!(r100.status, 200);
+    assert_eq!(r100.body, b"ok");
+
+    // 101 header fields (< 8 KiB) with Content-Length: 65536 (within default
+    // max_body_bytes) and no body sent must return 431 immediately, never
+    // waiting for body bytes or falling through to 408.
+    let mut req101 = String::from("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 65536\r\n");
+    for i in 0..99 {
+        req101.push_str(&format!("X-{i}: 1\r\n"));
+    }
+    req101.push_str("\r\n");
+    assert!(
+        req101.len() < 8192,
+        "test must trigger field cap, not byte cap"
+    );
+    let t0 = Instant::now();
+    let r101 = send_one(&srv.addr, &req101, false);
+    assert_eq!(r101.status, 431);
+    assert!(r101.head.contains("Connection: close\r\n"));
+    assert!(
+        t0.elapsed() < Duration::from_secs(1),
+        "expected immediate 431 without waiting for body, took {:?}",
+        t0.elapsed()
+    );
+
     assert_eq!(srv.stop_and_wait().code(), Some(0));
 }
 

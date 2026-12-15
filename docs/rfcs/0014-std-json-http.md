@@ -326,14 +326,14 @@ Adherence to `RFC-0012`:
 
 | Owner | Item / Method | Signature / Fields |
 |---|---|---|
-| `std.http.proto` | Constants | `pub const MAX_HEADER_BYTES: int = 8192`; `pub const DEFAULT_MAX_BODY_BYTES: int = 65536`. |
+| `std.http.proto` | Constants | `pub const MAX_HEADER_BYTES: int = 8192`; `pub const DEFAULT_MAX_BODY_BYTES: int = 65536`; `pub const MAX_HEADER_FIELDS: int = 100`. |
 | `std.http.proto` | `Request` | `pub struct Request` — `method: str`, `target: str`, `path: str`, `query: str`, `version: str`, `headers: dict<str, str>`, `body: bytes`, `keep_alive: bool`. |
 | `Request` | `header` | `pub fn header(self, name: str) -> str \| None` (`self.headers.get(name.lower())`). |
 | `std.http.proto` | `Response` | `pub struct Response` — `status: int`, `headers: list<tuple<str, str>>`, `body: bytes`. |
 | `Response` | Constructors & builder | `pub fn empty(status: int) -> Self`; `text(status: int, body: str) -> Self` (`text/plain; charset=utf-8`); `json(status: int, body: str) -> Self` (`application/json; charset=utf-8`); `bytes(status: int, content_type: str, body: bytes) -> Self` (no copy; `body` is borrowed read-only by `std.http` until written, §4.4.2 #4); `with_header(self, name: str, value: str) -> Self` (appends & returns `self`). |
 | `std.http.proto` | `ParseError` | `pub struct ParseError` (`@derive(Eq, Repr)`) — `status: int` (`400`/`413`/`431`/`501`/`505`), `message: str`. |
 | `std.http.proto` | `ParsedRequest` | `pub struct ParsedRequest` — `request: Request`, `consumed: int`. |
-| `std.http.proto` | `parse_request` | `pub fn parse_request(buf: bytes, max_header_bytes: int = MAX_HEADER_BYTES, max_body_bytes: int = DEFAULT_MAX_BODY_BYTES) -> Result<ParsedRequest \| None, ParseError>` (`Ok(None)` = incomplete). |
+| `std.http.proto` | `parse_request` | `pub fn parse_request(buf: bytes, max_header_bytes: int = MAX_HEADER_BYTES, max_body_bytes: int = DEFAULT_MAX_BODY_BYTES, max_header_fields: int = MAX_HEADER_FIELDS) -> Result<ParsedRequest \| None, ParseError>` (`Ok(None)` = incomplete). |
 | `std.http.proto` | `format_response_head` | `pub fn format_response_head(out: bytes, resp: Response, method: str, keep_alive: bool, date: str = "") -> bool` (appends status line + headers + `\r\n` into `out`; returns `True` iff `resp.body` should be sent). |
 | `std.http.proto` | `format_response` | `pub fn format_response(out: bytes, resp: Response, method: str, keep_alive: bool, date: str = "")` (calls `format_response_head` and appends `resp.body` when it returns `True`). |
 | `std.http.proto` | `format_http_date` | `pub fn format_http_date(unix_sec: int) -> str` (RFC 9110 §5.6.7 IMF-fixdate, e.g. `"Thu, 01 Jan 1970 00:00:00 GMT"`). |
@@ -342,13 +342,13 @@ Adherence to `RFC-0012`:
 
 #### 4.3.2 Request parsing rules (`parse_request`)
 
-1. **8 KiB header cap (`431`)**: Find `idx = buf.find("\r\n\r\n")`. If `idx == -1`: return `Err(431)` when `len(buf) >= max_header_bytes`, else `Ok(None)`. If `idx + 4 > max_header_bytes`, return `Err(431)`. Let `head_end = idx + 4`.
+1. **8 KiB header cap (`431`)**: Find `idx = buf.find("\r\n\r\n")`. If `idx == -1`: return `Err(431)` when `len(buf) >= max_header_bytes`, else `Ok(None)`. If `idx + 4 > max_header_bytes`, return `Err(431)`. Let `head_end = idx + 4`. *(See step 4 amendment for the per-request header field count cap.)*
 2. **Strict CRLF & UTF-8 (`400`)**: Reject NUL (`0x00`), bare `\r`, or bare `\n` in `head = buf[:idx]` with `400` (RFC 9112 §2.2); require valid UTF-8 (`head.decode()`); split on `"\r\n"`.
 3. **Request line**: Split `lines[0]` on single ASCII space `" "` -> must yield **exactly 3** parts (`400` otherwise):
    - `method`: non-empty RFC 9110 `tchar` token (`0-9 A-Z a-z !#$%&'*+-.^_`|~`); handlers enforce allowed methods with `405` + `Allow`.
    - `target`: non-empty printable ASCII `0x21..=0x7E` starting with `"/"` (origin-form); split at first `"?"` into percent-encoded `path` and `query` (`""` if absent).
    - `version`: `"HTTP/1.1"` or `"HTTP/1.0"`; any other `HTTP/<d>.<d>` -> `505`; anything else -> `400`.
-4. **Headers**: Each header line requires `":"`; `name` (before first `:`) must be a non-empty `tchar` token with no whitespace before `:` (RFC 9112 §5.1, rejects obs-fold -> `400`), stored ASCII-lowercased; `value` strips leading/trailing SP/HTAB and rejects CTL bytes (`< 0x20` except `0x09`, or `0x7F`) -> `400`. Duplicate `host` or duplicate `content-length` -> `400`; other duplicates join with `", "`.
+4. **Headers**: *(Amended: At the start of step 4, before any `dict` insertion, `parse_request` enforces a per-request header field count cap via `max_header_fields: int = MAX_HEADER_FIELDS` (default `100`), counting every header line (`len(lines) - 1`, including duplicate names) and returning `Err(ParseError(status=431, message="request header fields too large"))` when `max_header_fields <= 0` or `field_count > max_header_fields`—matching `max_header_bytes <= 0` without panicking. This bounds worst-case unseeded-hash `dict` insertion cost per request; overall error precedence is therefore: byte limit `431` (step 1) → framing/UTF-8 `400` (step 2) → request-line `400`/`505` (step 3) → field-count limit `431` (start of step 4) → header syntax `400` (step 4).)* Each header line requires `":"`; `name` (before first `:`) must be a non-empty `tchar` token with no whitespace before `:` (RFC 9112 §5.1, rejects obs-fold -> `400`), stored ASCII-lowercased; `value` strips leading/trailing SP/HTAB and rejects CTL bytes (`< 0x20` except `0x09`, or `0x7F`) -> `400`. Duplicate `host` or duplicate `content-length` -> `400`; other duplicates join with `", "`.
 5. **Mandatory `Host`**: `HTTP/1.1` requires non-empty `host` (`400` if absent/empty).
 6. **Body framing**:
    - `transfer-encoding` present: `400` if `content-length` also present (RFC 9112 §6.3), else `501` (chunked request bodies out of scope in v1).
