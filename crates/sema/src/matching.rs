@@ -121,15 +121,17 @@ impl Checker<'_> {
 
     /// The state after a `match` whose arms left `exits`: what every arm that
     /// falls through agrees on (RFC-0008 §4.4 #4). The `match` diverges when
-    /// every arm does.
+    /// every arm does, and then, as after an `if` whose branches all diverge,
+    /// nothing counts as assigned or narrowed.
     fn join_arms(&mut self, exits: Vec<ArmExit>, entry: Assigned, entry_narrow: Narrowed) -> Flow {
-        let mut exits = exits.into_iter();
-        let Some(first) = exits.next() else {
+        if exits.is_empty() {
             self.fn_state.assigned = entry;
             self.fn_state.narrowed = entry_narrow;
             return Flow::Falls;
-        };
-        let (mut flow, mut assigned, mut narrowed) = (first.flow, first.assigned, first.narrowed);
+        }
+        let mut flow = Flow::Diverges;
+        let mut assigned = Assigned::default();
+        let mut narrowed = Narrowed::new();
         for exit in exits {
             assigned = Assigned::join(flow, &assigned, exit.flow, &exit.assigned);
             narrowed = narrow::join(flow, narrowed, exit.flow, exit.narrowed);
