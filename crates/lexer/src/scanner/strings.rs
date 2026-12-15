@@ -5,6 +5,22 @@ use typhoon_diag::Diagnostic;
 use super::Scanner;
 use crate::token::{RawFStringPart, TokenKind};
 
+/// Where the parts of a closed f-string hole, `{expr}` or `{expr:spec}`, sit
+/// in the source.
+struct FStringHole {
+    /// The opening `{`.
+    open: usize,
+    /// The start of the expression, just after the `{`.
+    expr_start: usize,
+    /// The end of the expression, at the `:` of the spec; `None` when there
+    /// is no spec, in which case it ends at `close`.
+    expr_end: Option<usize>,
+    /// The start of the spec, just after its `:`.
+    spec_start: Option<usize>,
+    /// The closing `}`.
+    close: usize,
+}
+
 impl Scanner<'_> {
     // ---------------------------------------------------------------- strings
 
@@ -332,44 +348,41 @@ impl Scanner<'_> {
             }
         }
 
-        self.finish_fstring_hole(parts, open, expr_start, expr_end, spec_start, close)
+        let hole = FStringHole {
+            open,
+            expr_start,
+            expr_end,
+            spec_start,
+            close,
+        };
+        self.finish_fstring_hole(parts, hole);
+        true
     }
 
-    /// Pushes the [`RawFStringPart::Expr`] of the hole `open..self.pos`, whose
-    /// closing `}` (at `close`) has just been consumed, or reports its
-    /// expression as empty. The expression starts at `expr_start` and ends at
-    /// `expr_end`, or at `close` when there is no `:spec` (which starts at
-    /// `spec_start`). Returns `true`, as [`Scanner::scan_fstring_hole`] does
-    /// for a closed hole: the enclosing f-string goes on either way.
-    fn finish_fstring_hole(
-        &mut self,
-        parts: &mut Vec<RawFStringPart>,
-        open: usize,
-        expr_start: usize,
-        expr_end: Option<usize>,
-        spec_start: Option<usize>,
-        close: usize,
-    ) -> bool {
-        let raw_end = expr_end.unwrap_or(close);
-        let raw = &self.src[expr_start..raw_end];
+    /// Pushes the [`RawFStringPart::Expr`] of `hole`, which ends at
+    /// `self.pos` (its closing `}` has just been consumed), or reports its
+    /// expression as empty. The enclosing f-string goes on either way.
+    fn finish_fstring_hole(&mut self, parts: &mut Vec<RawFStringPart>, hole: FStringHole) {
+        let raw_end = hole.expr_end.unwrap_or(hole.close);
+        let raw = &self.src[hole.expr_start..raw_end];
         if raw.trim().is_empty() {
-            let span = self.span(open, self.pos);
+            let span = self.span(hole.open, self.pos);
             self.error(
                 Diagnostic::error("empty expression in f-string")
                     .with_label(span, "this hole has no expression")
                     .with_help("write an expression between `{` and `}`, or `{{` for a brace"),
             );
-            return true;
+            return;
         }
         // Surrounding whitespace is trimmed off `text` and its span together,
         // so that re-lexing the text does not start with an `Indent`.
         let text = raw.trim();
-        let text_start = expr_start + (raw.len() - raw.trim_start().len());
+        let text_start = hole.expr_start + (raw.len() - raw.trim_start().len());
         let text_end = text_start + text.len();
-        let (spec, spec_span) = match spec_start {
+        let (spec, spec_span) = match hole.spec_start {
             Some(at) => (
-                Some(self.src[at..close].to_string()),
-                Some(self.span(at, close)),
+                Some(self.src[at..hole.close].to_string()),
+                Some(self.span(at, hole.close)),
             ),
             None => (None, None),
         };
@@ -378,9 +391,8 @@ impl Scanner<'_> {
             span: self.span(text_start, text_end),
             spec,
             spec_span,
-            full_span: self.span(open, self.pos),
+            full_span: self.span(hole.open, self.pos),
         });
-        true
     }
 
     /// Skips over a string literal of the *other* quote kind inside an
@@ -411,3 +423,7 @@ impl Scanner<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "strings_tests.rs"]
+mod tests;
