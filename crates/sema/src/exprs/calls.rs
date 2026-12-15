@@ -280,7 +280,7 @@ impl Checker<'_> {
         let mut next_positional = 0usize;
 
         for arg in args {
-            match &arg.name {
+            let idx = match &arg.name {
                 None => {
                     if next_positional >= params.len() {
                         self.error(
@@ -300,15 +300,7 @@ impl Checker<'_> {
                     }
                     let idx = next_positional;
                     next_positional += 1;
-                    let want = params[idx].1;
-                    let value = self.check_expr_hint(&arg.value, Some(want));
-                    if !self.assignable(want, value.ty) {
-                        self.mismatch(value.span, want, value.ty);
-                        ok = false;
-                        continue;
-                    }
-                    slots[idx] = Some(self.coerce(value, want));
-                    eval_order.push(idx as u32);
+                    idx
                 }
                 Some(name) => {
                     let Some(idx) = params.iter().position(|p| p.0 == name.as_str()) else {
@@ -336,19 +328,45 @@ impl Checker<'_> {
                         ok = false;
                         continue;
                     }
-                    let want = params[idx].1;
-                    let value = self.check_expr_hint(&arg.value, Some(want));
-                    if !self.assignable(want, value.ty) {
-                        self.mismatch(value.span, want, value.ty);
-                        ok = false;
-                        continue;
-                    }
-                    slots[idx] = Some(self.coerce(value, want));
-                    eval_order.push(idx as u32);
+                    idx
                 }
+            };
+            let want = params[idx].1;
+            let value = self.check_expr_hint(&arg.value, Some(want));
+            if !self.assignable(want, value.ty) {
+                self.mismatch(value.span, want, value.ty);
+                ok = false;
+                continue;
             }
+            slots[idx] = Some(self.coerce(value, want));
+            eval_order.push(idx as u32);
         }
 
+        ok = self.fill_default_args(fn_name, callee_span, params, &mut slots, span, ok);
+        if !ok {
+            return None;
+        }
+        Some(CallArgs {
+            args: slots
+                .into_iter()
+                .map(|s| s.expect("filled above"))
+                .collect(),
+            eval_order,
+        })
+    }
+
+    /// Fills every slot no argument was matched to with its parameter's default,
+    /// then reports the parameters without one, unless an argument error was
+    /// already reported (`ok` is false). Returns whether the call is still `ok`.
+    fn fill_default_args(
+        &mut self,
+        fn_name: &str,
+        callee_span: Span,
+        params: &[(String, TypeId, Span, Option<crate::check::ConstValue>)],
+        slots: &mut [Option<hir::Expr>],
+        span: Span,
+        mut ok: bool,
+    ) -> bool {
         let mut missing = Vec::new();
         for (idx, slot) in slots.iter_mut().enumerate() {
             if slot.is_some() {
@@ -378,16 +396,7 @@ impl Checker<'_> {
             );
             ok = false;
         }
-        if !ok {
-            return None;
-        }
-        Some(CallArgs {
-            args: slots
-                .into_iter()
-                .map(|s| s.expect("filled above"))
-                .collect(),
-            eval_order,
-        })
+        ok
     }
 
     // -- builtins ---------------------------------------------------------
@@ -413,110 +422,8 @@ impl Checker<'_> {
         }
         match builtin {
             "print" | "eprint" => self.check_print(builtin == "eprint", args, span),
-            "float" | "int" | "abs" => {
-                let Some(value) = self.one_arg(builtin, args, span) else {
-                    return self.error_expr(span);
-                };
-                if value.ty == TypeId::ERROR {
-                    return self.error_expr(span);
-                }
-                let (kind, ty) = match (builtin, value.ty) {
-                    ("float", TypeId::INT) => {
-                        (hir::ExprKind::IntToFloat(Box::new(value)), TypeId::FLOAT)
-                    }
-                    // Explicit `float(x)` on a `float` lowers to `FloatFence`
-                    // (a no-op barrier now that contraction is off, DESIGN §4.3).
-                    ("float", TypeId::FLOAT) => {
-                        (hir::ExprKind::FloatFence(Box::new(value)), TypeId::FLOAT)
-                    }
-                    ("int", TypeId::FLOAT) => {
-                        (hir::ExprKind::FloatToInt(Box::new(value)), TypeId::INT)
-                    }
-                    ("int", TypeId::INT) => (value.kind, TypeId::INT),
-                    ("abs", TypeId::INT) => (hir::ExprKind::IntAbs(Box::new(value)), TypeId::INT),
-                    ("abs", TypeId::FLOAT) => {
-                        (hir::ExprKind::FloatAbs(Box::new(value)), TypeId::FLOAT)
-                    }
-                    _ => {
-                        let found = self.types.name(value.ty);
-                        self.error(
-                            Diagnostic::error(format!(
-                                "`{builtin}` cannot be applied to a value of type `{found}`"
-                            ))
-                            .with_label(value.span, format!("this is {}", a_type(&found)))
-                            .with_help("`float`, `int` and `abs` take an `int` or a `float`"),
-                        );
-                        return self.error_expr(span);
-                    }
-                };
-                hir::Expr { kind, ty, span }
-            }
-            "min" | "max" => {
-                if args.len() != 2 {
-                    for arg in args {
-                        self.check_expr(&arg.value);
-                    }
-                    self.error(
-                        Diagnostic::error(format!(
-                            "`{builtin}` takes 2 arguments but {} were supplied",
-                            args.len()
-                        ))
-                        .with_label(span, "wrong number of arguments")
-                        .with_note("`min` and `max` over a container arrive in M2"),
-                    );
-                    return self.error_expr(span);
-                }
-                let lhs = self.check_expr(&args[0].value);
-                let rhs = self.check_expr(&args[1].value);
-                if lhs.ty == TypeId::ERROR || rhs.ty == TypeId::ERROR {
-                    return self.error_expr(span);
-                }
-                if lhs.ty != rhs.ty {
-                    self.mismatch(rhs.span, lhs.ty, rhs.ty);
-                    return self.error_expr(span);
-                }
-                let op = if builtin == "min" {
-                    hir::MinMax::Min
-                } else {
-                    hir::MinMax::Max
-                };
-                let kind = match lhs.ty {
-                    TypeId::INT => hir::ExprKind::IntMinMax {
-                        op,
-                        lhs: Box::new(lhs),
-                        rhs: Box::new(rhs),
-                    },
-                    TypeId::FLOAT => hir::ExprKind::FloatMinMax {
-                        op,
-                        lhs: Box::new(lhs),
-                        rhs: Box::new(rhs),
-                    },
-                    other => {
-                        // DESIGN §3.11: any other `Ord` type, through `__lt__`.
-                        if let Some(call) = self.ordered_min_max(builtin == "max", lhs, rhs, span) {
-                            return call;
-                        }
-                        if self.derive_failed_in(other, &[Builtin::Ord, Builtin::Eq]) {
-                            return self.error_expr(span);
-                        }
-                        let found = self.types.name(other);
-                        self.error(
-                            Diagnostic::error(format!(
-                                "`{builtin}` cannot be applied to values of type `{found}`"
-                            ))
-                            .with_label(span, "expected an `Ord` type such as `int` or `float`")
-                            .with_help("a struct needs `__lt__` and `__eq__` (`@derive(Eq, Ord)`)"),
-                        );
-                        return self.error_expr(span);
-                    }
-                };
-                let ty = if lhs_ty_is_float(&kind) {
-                    TypeId::FLOAT
-                } else {
-                    TypeId::INT
-                };
-                hir::Expr { kind, ty, span }
-            }
+            "float" | "int" | "abs" => self.check_numeric_builtin(builtin, args, span),
+            "min" | "max" => self.check_min_max_builtin(builtin, args, span),
             "repr" | "hash" => {
                 let Some(value) = self.one_arg(builtin, args, span) else {
                     return self.error_expr(span);
@@ -542,54 +449,7 @@ impl Checker<'_> {
                 self.error_expr(span)
             }
             "len" => self.check_len_builtin(args, span),
-            "str" => {
-                let Some(value) = self.one_arg(builtin, args, span) else {
-                    return self.error_expr(span);
-                };
-                if value.ty == TypeId::ERROR {
-                    return self.error_expr(span);
-                }
-                match value.ty {
-                    // `str(s)` on a `str` is the identity.
-                    TypeId::STR => value,
-                    TypeId::INT | TypeId::FLOAT | TypeId::BOOL => hir::Expr {
-                        kind: hir::ExprKind::StrFrom(Box::new(value)),
-                        ty: TypeId::STR,
-                        span,
-                    },
-                    // `str(x)` of a `T | None` is `"None"` or `str` of the value.
-                    ty if self.types.as_optional(ty).is_some_and(is_scalar) => hir::Expr {
-                        kind: hir::ExprKind::StrFrom(Box::new(value)),
-                        ty: TypeId::STR,
-                        span,
-                    },
-                    // A class instance through its `__repr__` (DESIGN §3.11).
-                    ty if self.types.class_of(ty).is_some() && self.ensure_repr(ty, span) => {
-                        hir::Expr {
-                            kind: hir::ExprKind::StrFrom(Box::new(value)),
-                            ty: TypeId::STR,
-                            span,
-                        }
-                    }
-                    // A container is its `repr`, what `print` writes for it
-                    // (DESIGN §3.11, §4.6): `str([1, "a"])` is `[1, "a"]`.
-                    ty if self.ensure_repr(ty, span) => self.repr_value(value, span),
-                    ty if self.derive_failed_in(ty, &[Builtin::Repr]) => self.error_expr(span),
-                    _ => {
-                        let found = self.types.name(value.ty);
-                        self.error(
-                            Diagnostic::error(format!("`str` is not defined for `{found}`"))
-                                .with_label(value.span, format!("this is {}", a_type(&found)))
-                                .with_help("`str` takes any value `print` can render")
-                                .with_note(
-                                    "a struct needs `__repr__` (derive or implement `Repr`), \
-                                     also inside a container, see DESIGN.md section 3.11",
-                                ),
-                        );
-                        self.error_expr(span)
-                    }
-                }
-            }
+            "str" => self.check_str_builtin(builtin, args, span),
             "sorted" => self.check_sorted(args, span),
             "panic" => self.panic_as_value(args, span),
             "bytes" | "ord" | "chr" => self.check_bytes_builtin(builtin, args, span),
@@ -603,6 +463,106 @@ impl Checker<'_> {
                 self.error_expr(span)
             }
         }
+    }
+
+    /// `float(x)`, `int(x)` and `abs(x)` of an `int` or a `float`.
+    fn check_numeric_builtin(&mut self, builtin: &str, args: &[ast::Arg], span: Span) -> hir::Expr {
+        let Some(value) = self.one_arg(builtin, args, span) else {
+            return self.error_expr(span);
+        };
+        if value.ty == TypeId::ERROR {
+            return self.error_expr(span);
+        }
+        let (kind, ty) = match (builtin, value.ty) {
+            ("float", TypeId::INT) => (hir::ExprKind::IntToFloat(Box::new(value)), TypeId::FLOAT),
+            // Explicit `float(x)` on a `float` lowers to `FloatFence`
+            // (a no-op barrier now that contraction is off, DESIGN §4.3).
+            ("float", TypeId::FLOAT) => (hir::ExprKind::FloatFence(Box::new(value)), TypeId::FLOAT),
+            ("int", TypeId::FLOAT) => (hir::ExprKind::FloatToInt(Box::new(value)), TypeId::INT),
+            ("int", TypeId::INT) => (value.kind, TypeId::INT),
+            ("abs", TypeId::INT) => (hir::ExprKind::IntAbs(Box::new(value)), TypeId::INT),
+            ("abs", TypeId::FLOAT) => (hir::ExprKind::FloatAbs(Box::new(value)), TypeId::FLOAT),
+            _ => {
+                let found = self.types.name(value.ty);
+                self.error(
+                    Diagnostic::error(format!(
+                        "`{builtin}` cannot be applied to a value of type `{found}`"
+                    ))
+                    .with_label(value.span, format!("this is {}", a_type(&found)))
+                    .with_help("`float`, `int` and `abs` take an `int` or a `float`"),
+                );
+                return self.error_expr(span);
+            }
+        };
+        hir::Expr { kind, ty, span }
+    }
+
+    /// `min(a, b)` and `max(a, b)` of two values of the same `Ord` type.
+    fn check_min_max_builtin(&mut self, builtin: &str, args: &[ast::Arg], span: Span) -> hir::Expr {
+        if args.len() != 2 {
+            for arg in args {
+                self.check_expr(&arg.value);
+            }
+            self.error(
+                Diagnostic::error(format!(
+                    "`{builtin}` takes 2 arguments but {} were supplied",
+                    args.len()
+                ))
+                .with_label(span, "wrong number of arguments")
+                .with_note("`min` and `max` over a container arrive in M2"),
+            );
+            return self.error_expr(span);
+        }
+        let lhs = self.check_expr(&args[0].value);
+        let rhs = self.check_expr(&args[1].value);
+        if lhs.ty == TypeId::ERROR || rhs.ty == TypeId::ERROR {
+            return self.error_expr(span);
+        }
+        if lhs.ty != rhs.ty {
+            self.mismatch(rhs.span, lhs.ty, rhs.ty);
+            return self.error_expr(span);
+        }
+        let op = if builtin == "min" {
+            hir::MinMax::Min
+        } else {
+            hir::MinMax::Max
+        };
+        let kind = match lhs.ty {
+            TypeId::INT => hir::ExprKind::IntMinMax {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            TypeId::FLOAT => hir::ExprKind::FloatMinMax {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            other => {
+                // DESIGN §3.11: any other `Ord` type, through `__lt__`.
+                if let Some(call) = self.ordered_min_max(builtin == "max", lhs, rhs, span) {
+                    return call;
+                }
+                if self.derive_failed_in(other, &[Builtin::Ord, Builtin::Eq]) {
+                    return self.error_expr(span);
+                }
+                let found = self.types.name(other);
+                self.error(
+                    Diagnostic::error(format!(
+                        "`{builtin}` cannot be applied to values of type `{found}`"
+                    ))
+                    .with_label(span, "expected an `Ord` type such as `int` or `float`")
+                    .with_help("a struct needs `__lt__` and `__eq__` (`@derive(Eq, Ord)`)"),
+                );
+                return self.error_expr(span);
+            }
+        };
+        let ty = if lhs_ty_is_float(&kind) {
+            TypeId::FLOAT
+        } else {
+            TypeId::INT
+        };
+        hir::Expr { kind, ty, span }
     }
 
     fn check_len_builtin(&mut self, args: &[ast::Arg], span: Span) -> hir::Expr {
@@ -645,6 +605,54 @@ impl Checker<'_> {
                         .with_help(
                             "`len` takes a `str`, `bytes`, a `list<T>`, a `tuple<...>`, \
                              a `dict<K, V>` or a `set<T>`",
+                        ),
+                );
+                self.error_expr(span)
+            }
+        }
+    }
+
+    /// `str(x)` of any value `print` can render.
+    fn check_str_builtin(&mut self, builtin: &str, args: &[ast::Arg], span: Span) -> hir::Expr {
+        let Some(value) = self.one_arg(builtin, args, span) else {
+            return self.error_expr(span);
+        };
+        if value.ty == TypeId::ERROR {
+            return self.error_expr(span);
+        }
+        match value.ty {
+            // `str(s)` on a `str` is the identity.
+            TypeId::STR => value,
+            TypeId::INT | TypeId::FLOAT | TypeId::BOOL => hir::Expr {
+                kind: hir::ExprKind::StrFrom(Box::new(value)),
+                ty: TypeId::STR,
+                span,
+            },
+            // `str(x)` of a `T | None` is `"None"` or `str` of the value.
+            ty if self.types.as_optional(ty).is_some_and(is_scalar) => hir::Expr {
+                kind: hir::ExprKind::StrFrom(Box::new(value)),
+                ty: TypeId::STR,
+                span,
+            },
+            // A class instance through its `__repr__` (DESIGN §3.11).
+            ty if self.types.class_of(ty).is_some() && self.ensure_repr(ty, span) => hir::Expr {
+                kind: hir::ExprKind::StrFrom(Box::new(value)),
+                ty: TypeId::STR,
+                span,
+            },
+            // A container is its `repr`, what `print` writes for it
+            // (DESIGN §3.11, §4.6): `str([1, "a"])` is `[1, "a"]`.
+            ty if self.ensure_repr(ty, span) => self.repr_value(value, span),
+            ty if self.derive_failed_in(ty, &[Builtin::Repr]) => self.error_expr(span),
+            _ => {
+                let found = self.types.name(value.ty);
+                self.error(
+                    Diagnostic::error(format!("`str` is not defined for `{found}`"))
+                        .with_label(value.span, format!("this is {}", a_type(&found)))
+                        .with_help("`str` takes any value `print` can render")
+                        .with_note(
+                            "a struct needs `__repr__` (derive or implement `Repr`), \
+                             also inside a container, see DESIGN.md section 3.11",
                         ),
                 );
                 self.error_expr(span)
