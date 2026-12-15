@@ -419,8 +419,9 @@ impl<'a> Scanner<'a> {
             );
         } else {
             self.take_digits(&mut norm);
+            // `1..2` is `1`, `..`, `2` (RFC-0008 §4.1 #1), not `1.` and `.2`.
             let dot_is_decimal_point = self.peek() == Some('.')
-                && !matches!(self.peek_nth(1), Some(c) if is_ident_start(c));
+                && !matches!(self.peek_nth(1), Some(c) if c == '.' || is_ident_start(c));
             if dot_is_decimal_point {
                 is_float = true;
                 self.bump();

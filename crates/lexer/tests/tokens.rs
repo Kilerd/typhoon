@@ -335,8 +335,9 @@ fn maximal_munch_equals() {
 /// before a digit is still left to the float scanner.
 #[test]
 fn maximal_munch_dots() {
+    // An int followed by `..` stays an int: `1..2` is not `1.` and `.2`.
     assert_eq!(
-        content_kinds(". .. ... ..5 x.y 1.5"),
+        content_kinds(". .. ... ..5 x.y 1.5 1..2 1.."),
         vec![
             K::Dot,
             K::DotDot,
@@ -348,6 +349,11 @@ fn maximal_munch_dots() {
             K::Dot,
             K::Ident("y".into()),
             K::Float(1.5),
+            K::Int(1),
+            K::DotDot,
+            K::Int(2),
+            K::Int(1),
+            K::DotDot,
         ]
     );
 }
