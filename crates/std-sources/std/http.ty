@@ -88,8 +88,9 @@ fn has_connection_close(headers: list<tuple<str, str>>) -> bool {
 }
 
 # Precondition: called only immediately after `proto.parse_request` returned
-# `Ok(None)` without EOF, so the header block is already validated (byte and
-# field-count caps, unique decimal Content-Length within limits, no
+# `Ok(None)` without EOF. Returns 0 if the header block is still incomplete;
+# otherwise the header block has already been validated by `parse_request`
+# (byte and field-count caps, unique decimal Content-Length within limits, no
 # Transfer-Encoding) and only body bytes remain.
 fn compute_expected_request_len(buf: bytes) -> int {
     let idx = buf.find("\r\n\r\n")

@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -21,59 +21,30 @@ use typhoon_driver::{
     BuildOptions, Target, check_path, compile_path, compile_path_to_wasm, compile_source,
 };
 
-#[cfg(unix)]
-use common::proc::KillOnDrop;
 use common::proc::compile_native;
+#[cfg(unix)]
+use common::proc::{
+    KillOnDrop, recv_line as recv_line_within, spawn_line_reader, spawn_with_default_signals,
+};
 use common::{Scratch, ensure_runtime_lib};
 
 const HARD_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(unix)]
-fn spawn_line_reader<R: Read + Send + 'static>(stream: R) -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stream);
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if tx.send(line).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    rx
-}
-
-#[cfg(unix)]
 fn recv_line(rx: &mpsc::Receiver<String>, label: &str) -> String {
-    rx.recv_timeout(HARD_TIMEOUT)
-        .unwrap_or_else(|e| panic!("timed out waiting for `{label}`: {e}"))
+    recv_line_within(rx, HARD_TIMEOUT, label)
 }
 
 /// Spawns `bin` with `SIGINT` and `SIGTERM` reset to `SIG_DFL` so background
 /// runner environments that ignore signals do not affect child behavior.
 #[cfg(unix)]
 fn spawn_net_child(bin: &Path, args: &[&str], stdin: Stdio) -> KillOnDrop {
-    use std::os::unix::process::CommandExt;
-
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: `pre_exec` invokes only async-signal-safe `libc::signal`.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::signal(libc::SIGINT, libc::SIG_DFL);
-            libc::signal(libc::SIGTERM, libc::SIG_DFL);
-            Ok(())
-        });
-    }
-    KillOnDrop::new(cmd.spawn().expect("spawn net test binary"))
+    spawn_with_default_signals(&mut cmd, None)
 }
 
 #[cfg(unix)]

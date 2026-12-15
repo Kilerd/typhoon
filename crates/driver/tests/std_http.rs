@@ -408,8 +408,8 @@ fn pipelining_twenty_requests_and_eof_draining() {
 }
 
 #[test]
-fn pipelining_flood_and_expected_len_reset() {
-    let scratch = Scratch::new("http-flood-reset");
+fn expected_len_resets_after_slow_post() {
+    let scratch = Scratch::new("http-expected-len-reset");
     let bin = compile_native("http_srv", TEST_SERVER_SRC, scratch.path());
     let mut srv = start_server(&bin, &[], None);
 
@@ -464,30 +464,70 @@ fn pipelining_flood_and_expected_len_reset() {
     assert_eq!(r4_get.body, b"ok");
     drop(r4);
 
-    // Pipelining flood: 1000 pipelined requests on one socket must all succeed
-    // without stalling another client (exercises bounded read_buf & pending cap).
+    assert_eq!(srv.stop_and_wait().code(), Some(0));
+}
+
+// Pipelining flood (~4.8 MB = 140,000 minimal requests) must complete within 5 s;
+// without skipping reads while `tok in st.pending`, `read_buf` grows without
+// bound and quadratic slice copying exceeds the 5 s deadline.
+#[test]
+fn pipelining_flood_completes_within_deadline() {
+    const FLOOD_REQS: usize = 140_000;
+    let scratch = Scratch::new("http-flood");
+    let bin = compile_native("http_srv", TEST_SERVER_SRC, scratch.path());
+    let mut srv = start_server(&bin, &[("ACCESS_LOG", "0")], None);
+
     let flood_sock = connect(&srv.addr);
     let mut flood_writer = flood_sock.try_clone().expect("clone flood socket");
+    let started = Instant::now();
+    let deadline = started + HARD_TIMEOUT;
     let flood_thread = std::thread::spawn(move || {
         let req = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n";
-        let mut chunk = Vec::with_capacity(req.len() * 100);
-        for _ in 0..100 {
+        let mut chunk = Vec::with_capacity(req.len() * 1000);
+        for _ in 0..1000 {
             chunk.extend_from_slice(req);
         }
-        for _ in 0..10 {
-            flood_writer.write_all(&chunk).expect("write flood chunk");
+        for _ in 0..(FLOOD_REQS / 1000) {
+            if flood_writer.write_all(&chunk).is_err() {
+                break;
+            }
         }
     });
-    let mut r_flood = BufReader::new(flood_sock);
-    for i in 0..1000 {
-        let resp = read_response(&mut r_flood, false);
-        assert_eq!(resp.status, 200, "flood response {i}");
-        assert_eq!(resp.body, b"ok");
+
+    let mut r_flood = BufReader::with_capacity(64 * 1024, flood_sock);
+    let mut line = Vec::with_capacity(128);
+    let mut body = [0u8; 2];
+    for i in 0..FLOOD_REQS {
+        assert!(
+            Instant::now() < deadline,
+            "pipelining flood timed out after {i}/{FLOOD_REQS} responses ({:?})",
+            started.elapsed()
+        );
+        line.clear();
+        let n = r_flood.read_until(b'\n', &mut line).expect("read status");
+        assert!(
+            n > 0 && line.starts_with(b"HTTP/1.1 200 OK\r\n"),
+            "resp {i}"
+        );
+        loop {
+            line.clear();
+            let h = r_flood.read_until(b'\n', &mut line).expect("read hdr");
+            assert!(h > 0, "unexpected EOF in headers at resp {i}");
+            if line == b"\r\n" {
+                break;
+            }
+        }
+        r_flood.read_exact(&mut body).expect("read ok body");
+        assert_eq!(&body, b"ok", "bad body at resp {i}");
     }
     flood_thread.join().expect("flood writer thread");
-    let after_flood = send_one(&srv.addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", false);
-    assert_eq!(after_flood.status, 200);
-
+    assert!(
+        started.elapsed() < HARD_TIMEOUT,
+        "{FLOOD_REQS} pipelining flood exceeded 5 s: {:?}",
+        started.elapsed()
+    );
+    let after = send_one(&srv.addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", false);
+    assert_eq!(after.status, 200);
     assert_eq!(srv.stop_and_wait().code(), Some(0));
 }
 
