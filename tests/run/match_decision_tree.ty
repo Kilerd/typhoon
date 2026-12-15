@@ -3,9 +3,9 @@
 # patterns that overlap) running their body once with the bindings of the
 # path taken, shared arms that `return` or `break` out of a loop, and the
 # widest `match` of one shape whose tree costs at most eight times its
-# arms (136 nodes for arms that cost 26) next to the same shape one column
-# pair wider (266 nodes for 31), lowered arm by arm, also with arms that
-# fall through.
+# arms (139 nodes for arms that cost 20 one by one) next to the same shape
+# one column pair wider (269 nodes for 24), lowered arm by arm, also with
+# arms that fall through.
 # milestone: M4
 # expect: ends red:RG red:RB ends mid-green mid-green ends rest rest
 # expect: red:GR red:GG cool mid-green mid-green mid-green rest rest cool
@@ -13,8 +13,8 @@
 # expect: tally 2 2 3 BB;GB;
 # expect: 3 4 -1
 # expect: 2 0 3
-# expect: -1 4 1 2 -1
-# expect: -1 5 1 2 -1
+# expect: -1 4 1 2 -1 -1
+# expect: -1 5 1 2 -1 -1
 # expect: none p5 p1
 
 enum Color {
@@ -108,47 +108,48 @@ fn on(cols: list<int>, c: int) -> bool {
     return False
 }
 
-fn within_ratio(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
+fn within_ratio(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
     match t {
-        (True, True, _, _, _, _, _, _, _, _) => { return 0 }
-        (_, _, True, True, _, _, _, _, _, _) => { return 1 }
-        (_, _, _, _, True, True, _, _, _, _) => { return 2 }
-        (_, _, _, _, _, _, True, True, _, _) => { return 3 }
-        (_, _, _, _, _, _, _, _, True, True) => { return 4 }
+        (True, True, True, _, _, _, _, _, _, _, _) => { return 0 }
+        (True, _, _, True, True, _, _, _, _, _, _) => { return 1 }
+        (True, _, _, _, _, True, True, _, _, _, _) => { return 2 }
+        (True, _, _, _, _, _, _, True, True, _, _) => { return 3 }
+        (True, _, _, _, _, _, _, _, _, True, True) => { return 4 }
         _ => { return -1 }
     }
 }
 
-fn past_ratio(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
+fn past_ratio(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
     match t {
-        (True, True, _, _, _, _, _, _, _, _, _, _) => { return 0 }
-        (_, _, True, True, _, _, _, _, _, _, _, _) => { return 1 }
-        (_, _, _, _, True, True, _, _, _, _, _, _) => { return 2 }
-        (_, _, _, _, _, _, True, True, _, _, _, _) => { return 3 }
-        (_, _, _, _, _, _, _, _, True, True, _, _) => { return 4 }
-        (_, _, _, _, _, _, _, _, _, _, True, True) => { return 5 }
+        (True, True, True, _, _, _, _, _, _, _, _, _, _) => { return 0 }
+        (True, _, _, True, True, _, _, _, _, _, _, _, _) => { return 1 }
+        (True, _, _, _, _, True, True, _, _, _, _, _, _) => { return 2 }
+        (True, _, _, _, _, _, _, True, True, _, _, _, _) => { return 3 }
+        (True, _, _, _, _, _, _, _, _, True, True, _, _) => { return 4 }
+        (True, _, _, _, _, _, _, _, _, _, _, True, True) => { return 5 }
         _ => { return -1 }
     }
 }
 
 # Past the ratio too, so tested arm by arm, with arms that fall through:
 # the first that matches sets a flag the arms after it test.
-fn noted(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> str {
+fn noted(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> str {
     let mut note = "none"
     match t {
-        (True, True, _, _, _, _, _, _, _, _, _, _) => { note = "p0" }
-        (_, _, True, True, _, _, _, _, _, _, _, _) => { note = "p1" }
-        (_, _, _, _, True, True, _, _, _, _, _, _) => { note = "p2" }
-        (_, _, _, _, _, _, True, True, _, _, _, _) => { note = "p3" }
-        (_, _, _, _, _, _, _, _, True, True, _, _) => { note = "p4" }
-        (_, _, _, _, _, _, _, _, _, _, True, True) => { note = "p5" }
+        (True, True, True, _, _, _, _, _, _, _, _, _, _) => { note = "p0" }
+        (True, _, _, True, True, _, _, _, _, _, _, _, _) => { note = "p1" }
+        (True, _, _, _, _, True, True, _, _, _, _, _, _) => { note = "p2" }
+        (True, _, _, _, _, _, _, True, True, _, _, _, _) => { note = "p3" }
+        (True, _, _, _, _, _, _, _, _, True, True, _, _) => { note = "p4" }
+        (True, _, _, _, _, _, _, _, _, _, _, True, True) => { note = "p5" }
         _ => {}
     }
     return note
 }
 
-fn five(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool> {
+fn five(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool> {
     return (
+        not on(cols, -1),
         on(cols, 0),
         on(cols, 1),
         on(cols, 2),
@@ -162,8 +163,9 @@ fn five(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool
     )
 }
 
-fn six(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool> {
+fn six(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool> {
     return (
+        not on(cols, -1),
         on(cols, 0),
         on(cols, 1),
         on(cols, 2),
@@ -203,6 +205,7 @@ fn main() {
         within_ratio(five([2, 3, 8, 9])),
         within_ratio(five([4, 5])),
         within_ratio(five([0, 3, 4])),
+        within_ratio(five([-1, 0, 1])),
     )
     print(
         past_ratio(six([])),
@@ -210,6 +213,7 @@ fn main() {
         past_ratio(six([2, 3, 10, 11])),
         past_ratio(six([4, 5])),
         past_ratio(six([0, 3, 4])),
+        past_ratio(six([-1, 0, 1])),
     )
     print(noted(six([])), noted(six([10, 11])), noted(six([2, 3, 10, 11])))
 }
