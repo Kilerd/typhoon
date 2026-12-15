@@ -1,0 +1,21 @@
+# `is` compares the identity of struct and `bytes` references; an enum value
+# has none (RFC-0008 4.2 #1), and `is` does not test variants (4.5 #3).
+# milestone: M4
+# errors: 3
+# error: `is` cannot compare enum values
+# error: use `==` or `match` instead
+# error: `is` cannot test enum variants; use `match` or `==`
+
+@derive(Eq)
+enum Color {
+    Red
+    Green
+}
+
+fn main() {
+    let a = Color.Red
+    let b = Color.Green
+    print(a is b)
+    print(a is Color.Red)
+    print(a is not Color.Green)
+}

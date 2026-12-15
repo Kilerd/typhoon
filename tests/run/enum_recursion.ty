@@ -1,0 +1,53 @@
+# Recursion through containers and between enums (RFC-0008 4.2 #3): `Json`
+# reaches itself only through a `list` and a `dict`, which hold pointers, so
+# it stays inline; `Expr` and `Stmt` hold each other by value, so both are
+# heap objects.
+# milestone: M4
+# expect: Json.Arr([Json.Num(1.5), Json.Str("a"), Json.Null, Json.Obj({"k": Json.Bool(True), "n": Json.Arr([])})])
+# expect: {"k": Json.Bool(True), "n": Json.Arr([])}
+# expect: Stmt.Block([Stmt.Let(name="x", value=Expr.Lit(1)), Stmt.Eval(Expr.Call(Stmt.Eval(Expr.Lit(2))))])
+# expect: True False True
+# expect: Expr.Call(Stmt.Opt(None)) Expr.Call(Stmt.Opt(Expr.Lit(3)))
+
+@derive(Repr)
+enum Json {
+    Null
+    Bool(bool)
+    Num(float)
+    Str(str)
+    Arr(list<Json>)
+    Obj(dict<str, Json>)
+}
+
+@derive(Eq, Repr)
+enum Expr {
+    Lit(int)
+    Call(Stmt)
+}
+
+@derive(Eq, Repr)
+enum Stmt {
+    Eval(Expr)
+    Let(name: str, value: Expr)
+    Block(list<Stmt>)
+    Opt(Expr | None)
+}
+
+fn program() -> Stmt {
+    return Stmt.Block([
+        Stmt.Let(name="x", value=Expr.Lit(1)),
+        Stmt.Eval(Expr.Call(Stmt.Eval(Expr.Lit(2)))),
+    ])
+}
+
+fn main() {
+    let empty: list<Json> = []
+    let obj: dict<str, Json> = {"k": Json.Bool(True), "n": Json.Arr(empty)}
+    print(Json.Arr([Json.Num(1.5), Json.Str("a"), Json.Null, Json.Obj(obj)]))
+    print(obj)
+
+    let s = program()
+    print(s)
+    print(s == program(), Expr.Lit(1) == Expr.Call(Stmt.Eval(Expr.Lit(1))), Stmt.Opt(None) == Stmt.Opt(None))
+    print(Expr.Call(Stmt.Opt(None)), Expr.Call(Stmt.Opt(Expr.Lit(3))))
+}

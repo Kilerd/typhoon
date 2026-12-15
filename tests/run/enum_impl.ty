@@ -1,0 +1,76 @@
+# Methods and associated functions on enums (RFC-0008 4.2 #4, 4.3 #1):
+# `Self.Variant` inside `impl`, a trait implemented for an enum, an enum
+# passed to a generic function with a bound, and a hand-written `__repr__`.
+# milestone: M4
+# expect: Light.Red Light.Green Light.Amber Light.Red
+# expect: light Light.Red
+# expect: Light.Amber [Light.Green]
+# expect: Light.Red Light.Green
+# expect: paid free
+# expect: [free, paid]
+# expect: Light.Green
+
+trait Describe {
+    fn describe(self) -> str
+}
+
+@derive(Eq, Repr)
+enum Light {
+    Red
+    Amber
+    Green
+}
+
+impl Light {
+    fn start() -> Light {
+        return Self.Red
+    }
+
+    fn next(self) -> Light {
+        if self == Light.Red {
+            return Self.Green
+        }
+        if self == Self.Green {
+            return Light.Amber
+        }
+        return Light.Red
+    }
+}
+
+impl Describe for Light {
+    fn describe(self) -> str {
+        return f"light {repr(self)}"
+    }
+}
+
+@derive(Eq)
+enum Money {
+    Cents(int)
+    Free
+}
+
+impl Money {
+    fn __repr__(self) -> str {
+        if self == Money.Free {
+            return "free"
+        }
+        return "paid"
+    }
+}
+
+fn show<T: Repr>(x: T) -> str {
+    return repr(x)
+}
+
+fn main() {
+    let l = Light.start()
+    print(l, l.next(), l.next().next(), l.next().next().next())
+    print(l.describe())
+    print(show(Light.Amber), show([Light.Green]))
+    print(repr(Light.Red), str(Light.Green))
+    print(Money.Cents(5), Money.Free)
+    print([Money.Free, Money.Cents(1)])
+    let lights = [Light.Red, Light.Amber]
+    lights[1] = lights[0].next()
+    print(lights[1])
+}

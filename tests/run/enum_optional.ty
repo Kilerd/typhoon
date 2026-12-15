@@ -1,0 +1,90 @@
+# `E | None` for an enum of each tier (RFC-0008 4.7): a tag beside the value
+# for Tiers 1 and 2, the null pointer for Tier 3. Returning `None`, `is None`
+# and `is not None` narrowing, lists of optional enums, and optional struct
+# fields.
+# milestone: M4
+# expect: Dir.South None
+# expect: True
+# expect: None Shape.Dot Shape.Square(side=4)
+# expect: True False
+# expect: None Tree.Node(Tree.Leaf(3), Tree.Leaf(4))
+# expect: True
+# expect: [Shape.Square(side=3), None, Shape.Circle(r=0.5)]
+# expect: None Shape.Dot Tree.Node(Tree.Leaf(0), Tree.Leaf(1))
+# expect: Dir.South Shape.Dot None
+
+@derive(Eq, Repr)
+enum Dir {
+    North
+    South
+}
+
+@derive(Eq, Repr)
+enum Shape {
+    Circle(r: float)
+    Square(side: int)
+    Dot
+}
+
+@derive(Eq, Repr)
+enum Tree {
+    Leaf(int)
+    Node(Tree, Tree)
+}
+
+fn first_dir(xs: list<Dir>) -> Dir | None {
+    for x in xs {
+        return x
+    }
+    return None
+}
+
+fn shape_of(n: int) -> Shape | None {
+    if n == 0 {
+        return None
+    }
+    if n == 1 {
+        return Shape.Dot
+    }
+    return Shape.Square(side=n)
+}
+
+fn tree_of(n: int) -> Tree | None {
+    if n < 0 {
+        return None
+    }
+    return Tree.Node(Tree.Leaf(n), Tree.Leaf(n + 1))
+}
+
+struct Slot {
+    dir: Dir | None
+    shape: Shape | None
+    tree: Tree | None
+}
+
+fn main() {
+    let none: list<Dir> = []
+    print(first_dir([Dir.South, Dir.North]), first_dir(none))
+    let d = first_dir([Dir.North])
+    if d is not None {
+        print(d == Dir.North)
+    }
+
+    print(shape_of(0), shape_of(1), shape_of(4))
+    print(shape_of(0) is None, shape_of(2) is None)
+
+    print(tree_of(-1), tree_of(3))
+    let t = tree_of(1)
+    if t is not None {
+        print(t == Tree.Node(Tree.Leaf(1), Tree.Leaf(2)))
+    }
+
+    let xs: list<Shape | None> = [shape_of(3), None, Shape.Circle(r=0.5)]
+    print(xs)
+
+    let s = Slot(dir=None, shape=Shape.Dot, tree=tree_of(0))
+    print(s.dir, s.shape, s.tree)
+    s.dir = Dir.South
+    s.tree = None
+    print(s.dir, s.shape, s.tree)
+}

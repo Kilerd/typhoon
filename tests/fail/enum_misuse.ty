@@ -1,0 +1,42 @@
+# Misusing enums (RFC-0008 4.3 #1): a bare enum is a type, a variant is
+# reached through its enum and never through a value, payload fields are not
+# members, and each payload shape takes its own argument form.
+# milestone: M4
+# errors: 10
+# error: enum `Color` is a type, not a value
+# error: variant `Red` must be accessed on the type `Color`, not a value
+# error: cannot access variant field `r` directly on enum `Shape`
+# error: unit variant `Color.Red` takes no arguments
+# error: write `Color.Red` without `()`
+# error: tuple variant `Shape.Square` takes positional arguments only
+# error: named variant `Shape.Circle` requires keyword arguments
+# error: variant `Shape.Square` requires arguments
+# error: `Color` has no variant `Purple`
+# error: `Shape.Square` takes 1 argument but 2 were supplied
+# error: enum `Color` cannot be called
+# error: construct a variant such as `Color.Red`
+
+enum Color {
+    Red
+    Green
+}
+
+enum Shape {
+    Circle(r: float)
+    Square(int)
+}
+
+fn main() {
+    let c = Color
+    let d = Color.Green
+    let e = d.Red
+    let s = Shape.Circle(r=1.0)
+    let r = s.r
+    let f = Color.Red()
+    let g = Shape.Square(side=2)
+    let h = Shape.Circle(1.0)
+    let i = Shape.Square
+    let j = Color.Purple
+    let k = Shape.Square(1, 2)
+    let l = Color(1)
+}

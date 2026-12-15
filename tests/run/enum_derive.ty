@@ -1,0 +1,70 @@
+# `@derive(Eq, Ord, Hash, Repr)` on enums of each tier (RFC-0008 4.6):
+# declaration order first, then the payload fields in order; equal values
+# hash equally; `sorted` orders through the derived `__lt__`.
+# milestone: M4
+# expect: True False True
+# expect: [Level.Low, Level.Low, Level.Mid, Level.High]
+# expect: True False
+# expect: [Score.Points(-1), Score.Points(3), Score.Ratio(0.5), Score.Named(who="al", level=Level.Low), Score.Named(who="al", level=Level.High), Score.Named(who="bo", level=Level.Low), Score.Zero]
+# expect: True False
+# expect: True False
+# expect: True True
+# expect: True False True True
+# expect: [Chain.End, Chain.Link(1, Chain.Link(2, Chain.End)), Chain.Link(1, Chain.Link(3, Chain.End))]
+# expect: True True False
+
+@derive(Eq, Ord, Hash, Repr)
+enum Level {
+    Low
+    Mid
+    High
+}
+
+# Tier 2, with a Tier 1 enum in an `i32` slot. A `float` has no `Hash`.
+@derive(Eq, Ord, Repr)
+enum Score {
+    Points(int)
+    Ratio(float)
+    Named(who: str, level: Level)
+    Zero
+}
+
+# Tier 2 again, hashable.
+@derive(Eq, Hash)
+enum Key {
+    Id(int)
+    Tag(str, Level)
+    Nothing
+}
+
+@derive(Eq, Ord, Hash, Repr)
+enum Chain {
+    End
+    Link(int, Chain)
+}
+
+fn main() {
+    print(Level.Low < Level.Mid, Level.High < Level.Mid, Level.Mid <= Level.Mid)
+    print(sorted([Level.High, Level.Low, Level.Mid, Level.Low]))
+    print(hash(Level.Mid) == hash(Level.Mid), hash(Level.Low) == hash(Level.High))
+
+    let scores = [
+        Score.Zero,
+        Score.Named(who="bo", level=Level.Low),
+        Score.Points(3),
+        Score.Ratio(0.5),
+        Score.Points(-1),
+        Score.Named(who="al", level=Level.High),
+        Score.Named(who="al", level=Level.Low),
+    ]
+    print(sorted(scores))
+    print(Score.Points(2) < Score.Points(10), Score.Ratio(9.0) < Score.Points(1))
+    print(hash(Key.Id(7)) == hash(Key.Id(7)), hash(Key.Id(7)) == hash(Key.Id(8)))
+    print(hash(Key.Tag("x", Level.Mid)) == hash(Key.Tag("x", Level.Mid)), hash(Key.Nothing) == hash(Key.Nothing))
+
+    let a = Chain.Link(1, Chain.Link(2, Chain.End))
+    let b = Chain.Link(1, Chain.Link(3, Chain.End))
+    print(a < b, b < a, a == a, hash(a) == hash(Chain.Link(1, Chain.Link(2, Chain.End))))
+    print(sorted([b, Chain.End, a]))
+    print(b > a, a >= a, Chain.End > a)
+}

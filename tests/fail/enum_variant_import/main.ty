@@ -1,0 +1,11 @@
+# A variant is not an item of the module, so it cannot be imported on its
+# own (RFC-0008 4.3 #2).
+# milestone: M4
+# errors: 1
+# error: cannot find module or item `shapes.Shape.Circle`
+# error: variants cannot be imported individually; import the enum with `import shapes.Shape` and write `Shape.Circle`
+
+import shapes
+import shapes.Shape.Circle
+
+fn main() {}

@@ -134,3 +134,39 @@ fn main() {
     );
     insta::assert_snapshot!(ir);
 }
+
+#[test]
+fn a_struct_declared_before_its_enum_field_knows_its_pointers() {
+    let ir = ir("\
+struct Flat {
+    t: Num
+}
+
+struct Named {
+    t: Text
+}
+
+enum Num {
+    Int(int)
+    Flag(bool)
+}
+
+enum Text {
+    Str(str)
+    Flag(bool)
+}
+
+fn main() {
+    let a = Flat(t=Num.Int(1))
+    let b = Named(t=Text.Str(\"x\"))
+    print(a is a, b is b)
+}
+");
+    let main = &ir[ir.find("@ty_user_main()").expect("main is defined")..];
+    // `Num` has no `ptr` slot and `Text` has one, so only `Named` is scanned.
+    let atomic = main
+        .find("@ty_alloc_atomic(i64 16)")
+        .expect("Flat is atomic");
+    let scanned = main.find("@ty_alloc(i64 16)").expect("Named is scanned");
+    assert!(atomic < scanned, "{main}");
+}

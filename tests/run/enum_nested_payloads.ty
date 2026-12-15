@@ -1,0 +1,75 @@
+# Payload fields that are aggregates themselves (RFC-0008 4.7 #3): a tagged
+# `int | None`, a `Result`, a tuple and a nested Tier 2 enum are spread over
+# the slots of a Tier 2 enum leaf by leaf, and stored whole in a Tier 3
+# object; both read back the same through derived `Eq` and `Repr`.
+# milestone: M4
+# expect: [Mixed.Opt(5), Mixed.Opt(None), Mixed.Res(Ok(3)), Mixed.Res(Err("bad")), Mixed.Tup((True, 7)), Mixed.Nest(Inner.Q(False)), Mixed.Nest(Inner.P(-2)), Mixed.Two(True, False)]
+# expect: True True True False True False
+# expect: [Heavy.Opt(5), Heavy.Opt(None), Heavy.Res(Ok(3)), Heavy.Res(Err("bad")), Heavy.Tup((True, 7)), Heavy.Nest(Inner.Q(False)), Heavy.Again(Heavy.Nest(Inner.P(1)))]
+# expect: True True False True False
+
+@derive(Eq, Repr)
+enum Inner {
+    P(int)
+    Q(bool)
+}
+
+# Tier 2: `{ i32, i8, i8, i32, ptr, i64 }`, 32 bytes.
+@derive(Eq, Repr)
+enum Mixed {
+    Opt(int | None)
+    Res(Result<int, str>)
+    Tup(tuple<bool, int>)
+    Nest(Inner)
+    Two(bool, bool)
+}
+
+# Tier 3: the same payloads, and recursive.
+@derive(Eq, Repr)
+enum Heavy {
+    Opt(int | None)
+    Res(Result<int, str>)
+    Tup(tuple<bool, int>)
+    Nest(Inner)
+    Again(Heavy)
+}
+
+fn main() {
+    let mixed = [
+        Mixed.Opt(5),
+        Mixed.Opt(None),
+        Mixed.Res(Ok(3)),
+        Mixed.Res(Err("bad")),
+        Mixed.Tup((True, 7)),
+        Mixed.Nest(Inner.Q(False)),
+        Mixed.Nest(Inner.P(-2)),
+        Mixed.Two(True, False),
+    ]
+    print(mixed)
+    print(
+        Mixed.Opt(None) == Mixed.Opt(None),
+        Mixed.Res(Ok(3)) == Mixed.Res(Ok(3)),
+        Mixed.Nest(Inner.P(1)) == Mixed.Nest(Inner.P(1)),
+        Mixed.Nest(Inner.P(1)) == Mixed.Nest(Inner.Q(True)),
+        Mixed.Two(False, True) == Mixed.Two(False, True),
+        Mixed.Two(False, True) == Mixed.Two(True, True),
+    )
+
+    let heavy = [
+        Heavy.Opt(5),
+        Heavy.Opt(None),
+        Heavy.Res(Ok(3)),
+        Heavy.Res(Err("bad")),
+        Heavy.Tup((True, 7)),
+        Heavy.Nest(Inner.Q(False)),
+        Heavy.Again(Heavy.Nest(Inner.P(1))),
+    ]
+    print(heavy)
+    print(
+        Heavy.Opt(None) == Heavy.Opt(None),
+        Heavy.Tup((True, 7)) == Heavy.Tup((True, 7)),
+        Heavy.Res(Ok(3)) == Heavy.Res(Err("3")),
+        Heavy.Again(Heavy.Opt(1)) == Heavy.Again(Heavy.Opt(1)),
+        Heavy.Again(Heavy.Opt(1)) == Heavy.Again(Heavy.Opt(None)),
+    )
+}
