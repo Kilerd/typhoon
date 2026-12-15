@@ -62,6 +62,8 @@
 mod common;
 #[path = "golden/directives.rs"]
 mod directives;
+#[path = "golden/gc_stress.rs"]
+mod gc_stress;
 #[path = "golden/layout.rs"]
 mod layout;
 #[path = "golden/milestone_tests.rs"]
@@ -248,7 +250,7 @@ fn run_case(case: &Case) -> Result<(), Failed> {
         &case.directives.args,
         &stdin,
         Some(&cwd),
-        RunEnv::Clear(&native_env(&case.directives.env)),
+        RunEnv::Clear(&gc_stress::native_env(&case.directives.env)?),
     )?;
     check_output(
         &case.name,
@@ -257,23 +259,6 @@ fn run_case(case: &Case) -> Result<(), Failed> {
         &output.stdout,
         &output.stderr,
     )
-}
-
-/// The GC pressure mode switch of the native runtime (DESIGN §5.1.1).
-const GC_STRESS: &str = "TYPHOON_GC_STRESS";
-
-/// The environment a native case runs in: its `# env:` variables, plus the
-/// harness's own [`GC_STRESS`] unless the case sets it, so the whole native
-/// suite can run under GC pressure. The wasm backend has no collector and
-/// never gets it.
-fn native_env(vars: &[(String, String)]) -> Vec<(String, String)> {
-    let mut env = vars.to_vec();
-    if let Ok(value) = std::env::var(GC_STRESS)
-        && !env.iter().any(|(name, _)| name == GC_STRESS)
-    {
-        env.push((GC_STRESS.to_string(), value));
-    }
-    env
 }
 
 /// Runs one success case on the wasm backend: compile to a module, run it
@@ -598,6 +583,7 @@ fn main() {
     trials.extend(milestone_tests::trials());
     trials.extend(output::trials());
     trials.extend(stdin_file_tests::trials());
+    trials.extend(gc_stress::trials());
 
     // The wasm backend needs the runtime compiled for wasm32; a checkout
     // without that target still runs the native half of the suite.
