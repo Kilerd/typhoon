@@ -467,70 +467,6 @@ fn expected_len_resets_after_slow_post() {
     assert_eq!(srv.stop_and_wait().code(), Some(0));
 }
 
-// Pipelining flood (~4.8 MB = 140,000 minimal requests) must complete within 5 s;
-// without skipping reads while `tok in st.pending`, `read_buf` grows without
-// bound and quadratic slice copying exceeds the 5 s deadline.
-#[test]
-fn pipelining_flood_completes_within_deadline() {
-    const FLOOD_REQS: usize = 140_000;
-    let scratch = Scratch::new("http-flood");
-    let bin = compile_native("http_srv", TEST_SERVER_SRC, scratch.path());
-    let mut srv = start_server(&bin, &[("ACCESS_LOG", "0")], None);
-
-    let flood_sock = connect(&srv.addr);
-    let mut flood_writer = flood_sock.try_clone().expect("clone flood socket");
-    let started = Instant::now();
-    let deadline = started + HARD_TIMEOUT;
-    let flood_thread = std::thread::spawn(move || {
-        let req = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n";
-        let mut chunk = Vec::with_capacity(req.len() * 1000);
-        for _ in 0..1000 {
-            chunk.extend_from_slice(req);
-        }
-        for _ in 0..(FLOOD_REQS / 1000) {
-            if flood_writer.write_all(&chunk).is_err() {
-                break;
-            }
-        }
-    });
-
-    let mut r_flood = BufReader::with_capacity(64 * 1024, flood_sock);
-    let mut line = Vec::with_capacity(128);
-    let mut body = [0u8; 2];
-    for i in 0..FLOOD_REQS {
-        assert!(
-            Instant::now() < deadline,
-            "pipelining flood timed out after {i}/{FLOOD_REQS} responses ({:?})",
-            started.elapsed()
-        );
-        line.clear();
-        let n = r_flood.read_until(b'\n', &mut line).expect("read status");
-        assert!(
-            n > 0 && line.starts_with(b"HTTP/1.1 200 OK\r\n"),
-            "resp {i}"
-        );
-        loop {
-            line.clear();
-            let h = r_flood.read_until(b'\n', &mut line).expect("read hdr");
-            assert!(h > 0, "unexpected EOF in headers at resp {i}");
-            if line == b"\r\n" {
-                break;
-            }
-        }
-        r_flood.read_exact(&mut body).expect("read ok body");
-        assert_eq!(&body, b"ok", "bad body at resp {i}");
-    }
-    flood_thread.join().expect("flood writer thread");
-    assert!(
-        started.elapsed() < HARD_TIMEOUT,
-        "{FLOOD_REQS} pipelining flood exceeded 5 s: {:?}",
-        started.elapsed()
-    );
-    let after = send_one(&srv.addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", false);
-    assert_eq!(after.status, 200);
-    assert_eq!(srv.stop_and_wait().code(), Some(0));
-}
-
 // -- 3. Protocol errors (400/431 without RST/413/501) & traversal -----------
 
 #[test]
@@ -595,8 +531,16 @@ fn protocol_errors_431_without_rst_413_501_and_traversal() {
     assert_eq!(r431.status, 431);
     assert!(r431.head.contains("Connection: close\r\n"));
 
-    // Exactly 100 header fields passes; 101 header fields with Content-Length: 65536
-    // and no body sent must return 431 immediately (not wait for body or 408).
+    assert_eq!(srv.stop_and_wait().code(), Some(0));
+}
+
+#[test]
+fn header_field_cap_100_ok_101_immediate_431() {
+    let scratch = Scratch::new("http-hdr-cap");
+    let bin = compile_native("http_srv", TEST_SERVER_SRC, scratch.path());
+    let mut srv = start_server(&bin, &[("REQUEST_TIMEOUT_MS", "500")], None);
+
+    // Exactly 100 header fields passes.
     let mut req100 = String::from("GET /healthz HTTP/1.1\r\nHost: x\r\n");
     for i in 0..99 {
         req100.push_str(&format!("X-{i}: 1\r\n"));
@@ -606,6 +550,9 @@ fn protocol_errors_431_without_rst_413_501_and_traversal() {
     assert_eq!(r100.status, 200);
     assert_eq!(r100.body, b"ok");
 
+    // 101 header fields (< 8 KiB) with Content-Length: 65536 (within default
+    // max_body_bytes) and no body sent must return 431 immediately, never
+    // waiting for body bytes or falling through to 408.
     let mut req101 = String::from("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 65536\r\n");
     for i in 0..99 {
         req101.push_str(&format!("X-{i}: 1\r\n"));

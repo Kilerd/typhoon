@@ -76,7 +76,7 @@ fn repeat_a(n: int) -> str {
     return buf.decode().expect("ascii")
 }
 
-fn main() {
+fn test_valid_and_pipelining() {
     # Valid GET with query, repeated headers, OWS (SP + HTAB), case-insensitive lookup.
     let r1 = must_parse(
         "GET /items?a=1&b=2 HTTP/1.1\r\nHost: \t example.com \t\r\nX-Tag: a\r\nx-tag:  b \r\n\r\n".encode()
@@ -133,7 +133,9 @@ fn main() {
         pp2.request.method,
         pp2.request.path,
     )
+}
 
+fn test_repeated_and_field_cap() {
     # 2000 repeated headers merge linearly with ", " without quadratic copying.
     let rep_buf = bytes()
     rep_buf.extend("GET / HTTP/1.1\r\nHost: a\r\n")
@@ -199,7 +201,9 @@ fn main() {
         err_status(h0, proto.MAX_HEADER_BYTES, proto.DEFAULT_MAX_BODY_BYTES, 0),
         err_status(h0, proto.MAX_HEADER_BYTES, proto.DEFAULT_MAX_BODY_BYTES, -1),
     )
+}
 
+fn test_incomplete_and_limits() {
     # Incomplete header and incomplete body.
     print(
         "incomplete",
@@ -225,7 +229,9 @@ fn main() {
     let cl_eq_ok = proto.parse_request(cl_eq_raw, proto.MAX_HEADER_BYTES, 5).is_ok()
     let cl_gt_err = err_status(cl_eq_raw, proto.MAX_HEADER_BYTES, 4)
     print("cl_boundary", cl_eq_ok, cl_gt_err)
+}
 
+fn test_error_cases() {
     # Host errors: missing, empty, duplicate.
     print(
         "err_host",
@@ -286,4 +292,11 @@ fn main() {
     let e_b = proto.ParseError(status=400, message="bad")
     let e_c = proto.ParseError(status=431, message="big")
     print("eq_repr", e_a == e_b, e_a == e_c, repr(e_a))
+}
+
+fn main() {
+    test_valid_and_pipelining()
+    test_repeated_and_field_cap()
+    test_incomplete_and_limits()
+    test_error_cases()
 }
