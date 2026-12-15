@@ -22,7 +22,7 @@
 //! so element and field access widen on the way in and narrow on the way out.
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{StructId, Type, TypeId};
+use typhoon_sema::types::{Nominal, StructId, Type, TypeId};
 use wasm_encoder::{BlockType, Instruction, MemArg, ValType};
 
 use super::{Emitter, USER_CALL_BASE};
@@ -32,7 +32,7 @@ use crate::layout::{
 use crate::rt::Rt;
 
 /// A `MemArg` for a naturally aligned access to memory 0.
-fn mem(offset: u32, size: u32) -> MemArg {
+pub(super) fn mem(offset: u32, size: u32) -> MemArg {
     MemArg {
         offset: u64::from(offset),
         align: size.trailing_zeros(),
@@ -87,6 +87,7 @@ impl<'p> Emitter<'p> {
                     self.load_value(address, *member, offset + member_offset);
                 }
             }
+            Type::Enum(id) => self.load_enum(address, id, offset),
             Type::Unit | Type::Error => {}
         }
     }
@@ -140,6 +141,7 @@ impl<'p> Emitter<'p> {
                     start += width;
                 }
             }
+            Type::Enum(id) => self.store_enum(address, id, offset, value),
             Type::Unit | Type::Error => {}
         }
     }
@@ -490,34 +492,52 @@ impl<'p> Emitter<'p> {
         fields: &[hir::Expr],
         eval_order: &[u32],
     ) {
-        // Written order first, then the constant defaults (DESIGN §3.2).
-        let mut values: Vec<Option<Vec<u32>>> = vec![None; fields.len()];
-        for index in eval_order {
-            let index = *index as usize;
-            values[index] = Some(self.spill_expr(func, &fields[index]));
-        }
-        for (index, value) in values.iter_mut().enumerate() {
-            if value.is_none() {
-                let field = &fields[index];
-                self.expr(func, field);
-                *value = Some(self.spill(field.ty));
-            }
-        }
-
+        let values = self.eval_in_order(func, fields, eval_order);
         let size = self.layout.class_size(class);
-        let atomic = !self.types.class(class).has_pointers;
-        self.ins(Instruction::I32Const(size as i32));
-        self.call_rt(if atomic { Rt::AllocAtomic } else { Rt::Alloc });
-        let obj = self.scratch(ValType::I32);
-        self.ins(Instruction::LocalSet(obj));
+        let obj = self.alloc_object(size, !self.types.class(class).has_pointers);
 
         let types = self.layout.class_fields(class);
         let offsets = self.layout.class_offsets(class);
         for (index, value) in values.iter().enumerate() {
-            let value = value.clone().expect("filled above");
-            self.store_value(obj, types[index], offsets[index], &value);
+            self.store_value(obj, types[index], offsets[index], value);
         }
         self.ins(Instruction::LocalGet(obj));
+    }
+
+    /// Evaluates `values`, the arguments of a constructor, in `eval_order`
+    /// first and then the rest in order: the written arguments before the
+    /// constant defaults (DESIGN §3.2). The spilled values come back in field
+    /// order.
+    pub(crate) fn eval_in_order(
+        &mut self,
+        func: &'p hir::Function,
+        values: &[hir::Expr],
+        eval_order: &[u32],
+    ) -> Vec<Vec<u32>> {
+        let mut done: Vec<Option<Vec<u32>>> = vec![None; values.len()];
+        for index in eval_order {
+            let index = *index as usize;
+            if let (Some(value), Some(slot)) = (values.get(index), done.get_mut(index)) {
+                *slot = Some(self.spill_expr(func, value));
+            }
+        }
+        done.into_iter()
+            .zip(values)
+            .map(|(done, value)| match done {
+                Some(spilled) => spilled,
+                None => self.spill_expr(func, value),
+            })
+            .collect()
+    }
+
+    /// A local holding a fresh heap object of `size` bytes, in an unscanned
+    /// block when `atomic` (DESIGN §5.1).
+    pub(crate) fn alloc_object(&mut self, size: u32, atomic: bool) -> u32 {
+        self.ins(Instruction::I32Const(size as i32));
+        self.call_rt(if atomic { Rt::AllocAtomic } else { Rt::Alloc });
+        let obj = self.scratch(ValType::I32);
+        self.ins(Instruction::LocalSet(obj));
+        obj
     }
 
     /// `obj.field = value`.
@@ -689,25 +709,38 @@ impl<'p> Emitter<'p> {
                 self.ins(Instruction::I32Eq);
                 self.end();
             }
-            // A class instance inside a container: the same instance, or its
-            // `__eq__` says so — CPython's identity shortcut (DESIGN §3.11).
-            Type::Struct(class) => match self.program.protocols.eq.get(&class) {
+            Type::Struct(class) => self.same_or_eq(class, lhs[0], rhs[0]),
+            // An enum value has no identity: its `__eq__` alone (RFC-0008
+            // §4.2 #1).
+            Type::Enum(id) => match self.program.protocols.eq_of(id) {
                 Some(func) => {
-                    let func = *func;
-                    self.ins(Instruction::LocalGet(lhs[0]));
-                    self.ins(Instruction::LocalGet(rhs[0]));
-                    self.ins(Instruction::I32Eq);
-                    self.open_if(BlockType::Result(ValType::I32));
-                    self.ins(Instruction::I32Const(1));
-                    self.else_();
-                    self.ins(Instruction::LocalGet(lhs[0]));
-                    self.ins(Instruction::LocalGet(rhs[0]));
+                    self.push_locals(lhs);
+                    self.push_locals(rhs);
                     self.call_protocol(func);
-                    self.end();
                 }
                 None => self.ins(Instruction::I32Const(0)),
             },
             _ => self.ins(Instruction::I32Const(0)),
+        }
+    }
+
+    /// A class instance inside a container: the same instance, or its
+    /// `__eq__` says so — CPython's identity shortcut (DESIGN §3.11).
+    fn same_or_eq(&mut self, class: StructId, lhs: u32, rhs: u32) {
+        match self.program.protocols.eq_of(class) {
+            Some(func) => {
+                self.ins(Instruction::LocalGet(lhs));
+                self.ins(Instruction::LocalGet(rhs));
+                self.ins(Instruction::I32Eq);
+                self.open_if(BlockType::Result(ValType::I32));
+                self.ins(Instruction::I32Const(1));
+                self.else_();
+                self.ins(Instruction::LocalGet(lhs));
+                self.ins(Instruction::LocalGet(rhs));
+                self.call_protocol(func);
+                self.end();
+            }
+            None => self.ins(Instruction::I32Const(0)),
         }
     }
 
@@ -717,16 +750,13 @@ impl<'p> Emitter<'p> {
         self.ins(Instruction::Call(USER_CALL_BASE + func.index() as u32));
     }
 
-    /// Replaces the class instance on top of the stack with the `str` its
-    /// `__repr__` returns (DESIGN §3.11).
-    pub(crate) fn class_repr(&mut self, class: StructId) {
-        match self.program.protocols.repr.get(&class) {
-            Some(func) => {
-                let func = *func;
-                self.call_protocol(func);
-            }
+    /// Replaces the class instance or enum value of type `ty` on top of the
+    /// stack with the `str` its `__repr__` returns (DESIGN §3.11).
+    pub(crate) fn class_repr(&mut self, ty: TypeId, class: Nominal) {
+        match self.program.protocols.repr_of(class) {
+            Some(func) => self.call_protocol(func),
             None => {
-                self.ins(Instruction::Drop);
+                self.drop_value(ty);
                 self.push_string("");
             }
         }
@@ -869,159 +899,5 @@ impl<'p> Emitter<'p> {
         self.end();
 
         self.ins(Instruction::LocalGet(result));
-    }
-
-    // -- printing ----------------------------------------------------------
-
-    /// Writes a literal run of bytes to stdout, for the punctuation around a
-    /// container.
-    pub(crate) fn print_raw(&mut self, text: &str) {
-        let (global, len) = self.raw_bytes(text);
-        self.ins(Instruction::GlobalGet(global));
-        self.ins(Instruction::I32Const(len as i32));
-        self.call_rt(Rt::PrintStr);
-    }
-
-    /// Writes one spilled value the way `print` does (DESIGN §4.6).
-    ///
-    /// `quoted` is set inside a container, where a `str` prints as its repr —
-    /// `["a", "b"]` — instead of verbatim.
-    pub(crate) fn print_value(&mut self, ty: TypeId, value: &[u32], quoted: bool) {
-        let ctx = if quoted {
-            crate::PrintContext::Repr
-        } else {
-            crate::PrintContext::Stdout
-        };
-        self.print_value_in(ty, value, ctx);
-    }
-
-    /// Writes one spilled value in `ctx`, suspending any open capture buffer
-    /// around a struct's `__repr__` when inside `repr` or `eprint`
-    /// (RFC-0010 §4.2 #2).
-    pub(crate) fn print_value_in(&mut self, ty: TypeId, value: &[u32], ctx: crate::PrintContext) {
-        match self.types.get(ty) {
-            Type::Int => {
-                self.ins(Instruction::LocalGet(value[0]));
-                self.call_rt(Rt::PrintInt);
-            }
-            Type::Float => {
-                self.ins(Instruction::LocalGet(value[0]));
-                self.call_rt(Rt::PrintFloat);
-            }
-            Type::Bool => {
-                self.ins(Instruction::LocalGet(value[0]));
-                self.call_rt(Rt::PrintBool);
-            }
-            Type::Str if ctx.is_quoted() => {
-                self.ins(Instruction::LocalGet(value[0]));
-                self.call_rt(Rt::PrintStrRepr);
-            }
-            Type::Str => {
-                self.str_parts(value[0]);
-                self.call_rt(Rt::PrintStr);
-            }
-            Type::Bytes => self.print_bytes_value(value[0]),
-            Type::List(elem) => self.print_list(elem, value[0]),
-            Type::Dict(key, value_ty) => self.print_dict(key, value_ty, value[0]),
-            Type::Set(elem) => self.print_set(elem, value[0]),
-            Type::Result(..) => self.print_result(ty, value),
-            Type::Opaque(typhoon_sema::types::OpaqueKind::IoError) => {
-                self.ins(Instruction::LocalGet(value[0]));
-                self.call_rt(Rt::PrintIoError);
-            }
-            Type::Tuple(_) => {
-                let members = self.layout.tuple_members(ty);
-                self.print_raw("(");
-                let mut start = 0;
-                for (index, member) in members.iter().enumerate() {
-                    if index > 0 {
-                        self.print_raw(", ");
-                    }
-                    let width = self.flat(*member).len();
-                    let slice: Vec<u32> = value[start..start + width].to_vec();
-                    self.print_value(*member, &slice, true);
-                    start += width;
-                }
-                // Python spells a one-member tuple `(1,)`.
-                if members.len() == 1 {
-                    self.print_raw(",");
-                }
-                self.print_raw(")");
-            }
-            // The value, or `None` (DESIGN §4.6).
-            Type::Optional(inner) => {
-                let payload = usize::from(self.types.is_tagged_optional(ty));
-                let inner_value = value[payload..].to_vec();
-                self.optional_present(ty, value);
-                self.open_if(BlockType::Empty);
-                self.print_value_in(inner, &inner_value, ctx);
-                self.else_();
-                self.print_raw("None");
-                self.end();
-            }
-            // Whatever its `__repr__` returns, verbatim (DESIGN §3.11). Inside
-            // a container or `eprint` a capture is open: the method's own
-            // `print`s go to stdout, not into the capture buffer.
-            Type::Struct(class) => {
-                let user = ctx.in_capture() && self.program.protocols.repr.contains_key(&class);
-                if user {
-                    self.call_rt(Rt::ReprSuspend);
-                }
-                self.ins(Instruction::LocalGet(value[0]));
-                self.class_repr(class);
-                if user {
-                    self.call_rt(Rt::ReprResume);
-                }
-                let text = self.scratch(ValType::I32);
-                self.ins(Instruction::LocalSet(text));
-                self.str_parts(text);
-                self.call_rt(Rt::PrintStr);
-            }
-            _ => {}
-        }
-    }
-
-    /// `[1, 2]`: an inline loop writing the elements with `, ` between them.
-    fn print_list(&mut self, elem: TypeId, list: u32) {
-        self.print_raw("[");
-
-        let len = self.scratch(ValType::I64);
-        self.list_len(list);
-        self.ins(Instruction::LocalSet(len));
-        let cursor = self.scratch(ValType::I64);
-        self.ins(Instruction::I64Const(0));
-        self.ins(Instruction::LocalSet(cursor));
-
-        let done = self.open_block(BlockType::Empty);
-        let head = self.open_loop(BlockType::Empty);
-
-        self.ins(Instruction::LocalGet(cursor));
-        self.ins(Instruction::LocalGet(len));
-        self.ins(Instruction::I64LtS);
-        self.ins(Instruction::I32Eqz);
-        self.br_if(done);
-
-        self.ins(Instruction::LocalGet(cursor));
-        self.ins(Instruction::I64Const(0));
-        self.ins(Instruction::I64Ne);
-        self.open_if(BlockType::Empty);
-        self.print_raw(", ");
-        self.end();
-
-        let data = self.list_data(list);
-        let slot = self.elem_slot(data, elem, cursor);
-        self.load_value(slot, elem, 0);
-        let value = self.spill(elem);
-        self.ins(Instruction::LocalGet(cursor));
-        self.ins(Instruction::I64Const(1));
-        self.ins(Instruction::I64Add);
-        self.ins(Instruction::LocalSet(cursor));
-        self.print_value(elem, &value, true);
-        self.br(head);
-
-        self.end();
-        self.end();
-
-        self.print_raw("]");
     }
 }

@@ -786,9 +786,9 @@ impl Checker<'_> {
             return self.error_expr(span);
         };
         if !self.types.is_sortable(elem) {
-            // Any other `Ord` type — a class with `__lt__` and `__eq__`, a
-            // tuple holding one — through a merge sort calling `__lt__`
-            // (DESIGN §3.11).
+            // Any other `Ord` type — a struct or enum with `__lt__` and
+            // `__eq__`, a tuple holding one — through a merge sort calling
+            // `__lt__` (DESIGN §3.11, RFC-0008 §4.6 #4).
             if self.ensure_ord(elem, value.span) {
                 let func = self.synth_fn(SynthKind::Sort, elem, span);
                 return self.call_fn(func, vec![value], vec![0], span);
@@ -801,8 +801,8 @@ impl Checker<'_> {
                 Diagnostic::error(format!("`sorted` cannot order `{name}` values"))
                     .with_label(value.span, format!("the elements are `{name}`"))
                     .with_help(
-                        "`sorted` orders `int`, `float`, `bool`, `str`, tuples, \
-                         and structs with `__lt__` and `__eq__` (derive `Eq` and `Ord`)",
+                        "`sorted` orders `int`, `float`, `bool`, `str`, tuples, and \
+                         structs and enums with `__lt__` and `__eq__` (derive `Eq` and `Ord`)",
                     )
                     .with_note("see DESIGN.md section 3.11"),
             );

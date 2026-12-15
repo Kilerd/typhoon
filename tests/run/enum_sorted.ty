@@ -1,0 +1,77 @@
+# `sorted` on lists of enums goes through the `__lt__` merge sort (RFC-0008
+# 4.6 #4): derived `Ord` gives declaration order, `impl Ord for E` and a
+# `__lt__` written only in the inherent `impl` order by that `__lt__`, and a
+# `list<tuple<E, int>>` compares the enum first, then the `int`.
+# milestone: M4
+# expect: [Level.Low, Level.Mid, Level.High]
+# expect: [(Level.Low, 2), (Level.Low, 5), (Level.Mid, 1), (Level.High, 0)]
+# expect: [Size.Large, Size.Medium, Size.Small]
+# expect: [(Size.Large, 7), (Size.Small, 1), (Size.Small, 3)]
+# expect: [Rank.Ace, Rank.King, Rank.Two]
+# expect: [(Rank.Ace, 9), (Rank.Two, 4), (Rank.Two, 8)]
+
+@derive(Eq, Ord, Repr)
+enum Level {
+    Low
+    Mid
+    High
+}
+
+# `Ord` written by hand: the largest size first.
+@derive(Eq, Repr)
+enum Size {
+    Small
+    Medium
+    Large
+}
+
+impl Size {
+    fn weight(self) -> int {
+        if self == Size.Small {
+            return 1
+        }
+        if self == Size.Medium {
+            return 2
+        }
+        return 3
+    }
+}
+
+impl Ord for Size {
+    fn __lt__(self, other: Self) -> bool {
+        return self.weight() > other.weight()
+    }
+}
+
+# No `Ord`: `__lt__` only in the inherent `impl`, the highest card first.
+@derive(Eq, Hash, Repr)
+enum Rank {
+    Two
+    King
+    Ace
+}
+
+impl Rank {
+    fn value(self) -> int {
+        if self == Rank.Two {
+            return 2
+        }
+        if self == Rank.King {
+            return 13
+        }
+        return 14
+    }
+
+    fn __lt__(self, other: Self) -> bool {
+        return self.value() > other.value()
+    }
+}
+
+fn main() {
+    print(sorted([Level.High, Level.Low, Level.Mid]))
+    print(sorted([(Level.High, 0), (Level.Low, 5), (Level.Mid, 1), (Level.Low, 2)]))
+    print(sorted([Size.Small, Size.Large, Size.Medium]))
+    print(sorted([(Size.Small, 3), (Size.Large, 7), (Size.Small, 1)]))
+    print(sorted([Rank.Two, Rank.Ace, Rank.King]))
+    print(sorted([(Rank.Two, 8), (Rank.Ace, 9), (Rank.Two, 4)]))
+}

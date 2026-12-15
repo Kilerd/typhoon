@@ -5,7 +5,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::{Checker, a_type};
 use crate::hir;
-use crate::types::{Type, TypeId};
+use crate::types::TypeId;
 
 impl Checker<'_> {
     // -- operators --------------------------------------------------------
@@ -33,7 +33,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         // DESIGN §3.11: `-x` on a class instance calls `x.__neg__()`.
-        if matches!(self.types.get(value.ty), Type::Struct(_)) {
+        if self.types.nominal_of(value.ty).is_some() {
             return self.class_unary(op, op_span, value, span);
         }
         // `-1` is a negated literal, not a negative literal (Python has no
@@ -114,7 +114,7 @@ impl Checker<'_> {
         let lhs = self.check_expr(lhs);
         // DESIGN §3.11: on a class instance the operator is its dunder, whose
         // parameter types the right operand is checked against.
-        if matches!(self.types.get(lhs.ty), Type::Struct(_)) {
+        if self.types.nominal_of(lhs.ty).is_some() {
             return self.class_binary(op, op_span, lhs, rhs, span);
         }
         let rhs = self.check_expr_hint(rhs, Some(lhs.ty));

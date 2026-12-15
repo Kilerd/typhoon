@@ -1,0 +1,42 @@
+# A `pub enum` used from another module (RFC-0008 4.3 #2): constructed
+# through the module alias (`shapes.Shape.Circle`) and through an imported
+# name, printed with its bare name (RFC-0005 4.3 #7), and given an `impl` of
+# a trait of this module (the orphan rule, RFC-0005 4.4).
+# milestone: M4
+# expect: Shape.Circle(r=2) Shape.Empty Shape.Square(1)
+# expect: True False
+# expect: [Shape.Circle(r=2), Shape.Empty]
+# expect: Shape.Square(1) 2
+# expect: 1 0
+
+import shapes
+import shapes.Shape
+
+trait Sized {
+    fn size(self) -> int
+}
+
+impl Sized for shapes.Shape {
+    fn size(self) -> int {
+        if self == Shape.Empty {
+            return 0
+        }
+        return 1
+    }
+}
+
+fn twice(s: shapes.Shape) -> list<Shape> {
+    return [s, s]
+}
+
+fn main() {
+    let a = shapes.Shape.Circle(r=2)
+    let b = Shape.Empty
+    print(a, b, shapes.unit())
+    print(a == shapes.Shape.Circle(r=2), b == Shape.Square(0))
+    let xs: list<shapes.Shape> = [a, b]
+    print(xs)
+    let ys = twice(shapes.unit())
+    print(ys[0], len(ys))
+    print(a.size(), b.size())
+}

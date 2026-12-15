@@ -1,0 +1,10 @@
+pub enum Shape {
+    Circle
+    Square
+}
+
+impl Shape {
+    pub fn unit() -> Shape {
+        return Shape.Square
+    }
+}

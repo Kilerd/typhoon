@@ -14,6 +14,10 @@ env:
   # every wasm test (crates/driver/build.rs).
   TYPHOON_REQUIRE_WASM: "1"
 
+# Read-only unless a job asks for more; site-image adds the package write.
+permissions:
+  contents: read
+
 jobs:
   check:
     name: check (${{ matrix.os }})
@@ -62,3 +66,45 @@ jobs:
       # examples/ (DESIGN 7.1).
       - name: Test
         run: cargo test --workspace
+
+  # The website image, published for deployment: built and smoke-tested as on
+  # pull requests (pr.yml), then pushed to ghcr.io/kilerd/typhoon tagged
+  # sha-<commit>, but only once `check` has passed on every runner. Deployments
+  # pin the digest this job prints, never the tag. `contents: read` is what
+  # actions/checkout needs; the only write is the package.
+  site-image:
+    name: site-image
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/kilerd/typhoon
+      GIT_SHA: ${{ github.sha }}
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Build the image
+        run: docker build --build-arg GIT_SHA="$GIT_SHA" --tag "$IMAGE:sha-$GIT_SHA" .
+
+      - name: Smoke-test the image
+        run: python3 .github/scripts/check_site_image.py "$IMAGE:sha-$GIT_SHA" --git-sha "$GIT_SHA"
+
+      - name: Push to GHCR
+        env:
+          ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          trap 'docker logout ghcr.io' EXIT
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          docker push "$IMAGE:sha-$GIT_SHA"
+          digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE:sha-$GIT_SHA" | grep -F "$IMAGE@sha256:" | head -n 1)"
+          if [ -z "$digest" ]; then
+            echo "no $IMAGE digest after the push" >&2
+            exit 1
+          fi
+          echo "pushed $IMAGE:sha-$GIT_SHA as $digest"
+          printf '### Website image\n\n`%s` (tag `sha-%s`)\n' "$digest" "$GIT_SHA" >> "$GITHUB_STEP_SUMMARY"

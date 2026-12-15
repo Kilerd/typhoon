@@ -1,0 +1,28 @@
+# Variant and field names are unique within an enum, a payload field cannot
+# be `None`, and a method cannot share a variant's name (RFC-0008 4.2 #1,
+# 4.2 #4).
+# milestone: M4
+# errors: 4
+# error: the variant `Red` is declared twice
+# error: the field `x` is declared twice
+# error: a payload field cannot have type `None`
+# error: member `Green` conflicts with variant `Green` of enum `Color`
+
+enum Color {
+    Red
+    Green
+    Red
+}
+
+enum Point {
+    At(x: int, x: int)
+    Nothing(None)
+}
+
+impl Color {
+    fn Green(self) -> int {
+        return 1
+    }
+}
+
+fn main() {}

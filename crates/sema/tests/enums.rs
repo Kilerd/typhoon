@@ -1,0 +1,134 @@
+//! Enum layout tiers (RFC-0008 §4.7): fixed once every enum is collected,
+//! from value containment and the canonical slot-merged inline size.
+
+use typhoon_diag::{Diagnostics, SourceMap, render_all};
+use typhoon_sema::check_module;
+use typhoon_sema::hir::Program;
+use typhoon_sema::types::{EnumInfo, EnumLayout, InlineLayout, SlotClass};
+
+/// Type-checks `src`, panicking with the rendered diagnostics on failure.
+#[track_caller]
+fn ok(src: &str) -> Program {
+    let mut sources = SourceMap::new();
+    let file = sources.add("main.ty", src);
+    let mut diags = Diagnostics::new();
+    let module = typhoon_parser::parse_module(file, src, &mut diags);
+    check_module(&module, file, &mut diags)
+        .unwrap_or_else(|| panic!("{}", render_all(&diags, &sources, false)))
+}
+
+/// The enum named `name` in `program`.
+#[track_caller]
+fn info<'p>(program: &'p Program, name: &str) -> &'p EnumInfo {
+    program
+        .types
+        .enums()
+        .iter()
+        .find(|e| e.name == name)
+        .unwrap_or_else(|| panic!("no enum `{name}`"))
+}
+
+/// The slots of the Tier 2 enum `name`.
+#[track_caller]
+fn inline<'p>(program: &'p Program, name: &str) -> &'p InlineLayout {
+    match &info(program, name).layout {
+        EnumLayout::Inline(inline) => inline,
+        other => panic!("`{name}` is {other:?}, not Tier 2"),
+    }
+}
+
+#[test]
+fn unit_only_enums_are_tier_1() {
+    let program = ok("enum Color {\n    Red\n    Green\n}\n\nfn main() {}\n");
+    assert_eq!(info(&program, "Color").layout, EnumLayout::Unit);
+}
+
+#[test]
+fn slots_are_shared_by_class_between_variants() {
+    let program = ok(concat!(
+        "enum Mid {\n    A(int, float)\n    B(int, int)\n    C\n}\n\n",
+        "fn main() {}\n",
+    ));
+    let mid = inline(&program, "Mid");
+    assert_eq!(mid.slots, [SlotClass::I64, SlotClass::I64, SlotClass::F64]);
+    // `A` takes the first `i64` and the `f64`, `B` both `i64`s, `C` none.
+    assert_eq!(
+        mid.fields,
+        [vec![vec![0], vec![2]], vec![vec![0], vec![1]], vec![]]
+    );
+}
+
+#[test]
+fn aggregate_payloads_spread_over_slots_leaf_by_leaf() {
+    let program = ok(concat!(
+        "enum Inner {\n    P(int)\n    Q(bool)\n}\n\n",
+        "enum Mixed {\n    Opt(int | None)\n    Res(Result<int, str>)\n",
+        "    Tup(tuple<bool, int>)\n    Nest(Inner)\n    Two(bool, bool)\n}\n\n",
+        "fn main() {}\n",
+    ));
+    assert_eq!(
+        inline(&program, "Inner").slots,
+        [SlotClass::I8, SlotClass::I64]
+    );
+    // `{ i32, i8, i8, i32, ptr, i64 }`: 32 bytes, the largest Tier 2.
+    let mixed = inline(&program, "Mixed");
+    assert_eq!(
+        mixed.slots,
+        [
+            SlotClass::I8,
+            SlotClass::I8,
+            SlotClass::I32,
+            SlotClass::Ptr,
+            SlotClass::I64,
+        ]
+    );
+    // `Nest(Inner)`: the inner tag, then the inner slots.
+    assert_eq!(mixed.fields[3], [vec![2, 0, 4]]);
+}
+
+#[test]
+fn more_than_32_bytes_is_tier_3() {
+    let program = ok(concat!(
+        "enum Big {\n    Wide(int, int, int, int, int)\n    Small\n}\n\n",
+        "enum Edge {\n    Four(int, int, int)\n    Flag(bool)\n}\n\n",
+        "fn main() {}\n",
+    ));
+    let big = info(&program, "Big");
+    assert_eq!(big.layout, EnumLayout::Heap);
+    assert!(!big.is_recursive);
+    // `{ i32, i8, i64, i64, i64 }` packs the `i8` into the padding: 32 bytes.
+    assert_eq!(inline(&program, "Edge").slots.len(), 4);
+}
+
+#[test]
+fn containment_through_a_container_is_not_recursion() {
+    let program = ok(concat!(
+        "enum Json {\n    Null\n    Bool(bool)\n    Num(float)\n    Str(str)\n",
+        "    Arr(list<Json>)\n    Obj(dict<str, Json>)\n}\n\n",
+        "fn main() {}\n",
+    ));
+    assert!(!info(&program, "Json").is_recursive);
+    // `Str`, `Arr` and `Obj` share one `ptr` slot: 24 bytes.
+    assert_eq!(
+        inline(&program, "Json").slots,
+        [SlotClass::I8, SlotClass::Ptr, SlotClass::F64]
+    );
+}
+
+#[test]
+fn value_recursion_through_other_enums_is_tier_3() {
+    let program = ok(concat!(
+        "enum Expr {\n    Lit(int)\n    Call(Stmt)\n}\n\n",
+        "enum Stmt {\n    Eval(Expr)\n    Pair(tuple<Expr, int>)\n    Opt(Expr | None)\n}\n\n",
+        "enum Leaf {\n    Holds(Expr)\n}\n\n",
+        "fn main() {}\n",
+    ));
+    for name in ["Expr", "Stmt"] {
+        let e = info(&program, name);
+        assert!(e.is_recursive, "{name}");
+        assert_eq!(e.layout, EnumLayout::Heap, "{name}");
+    }
+    // `Leaf` holds a Tier 3 pointer without being part of the cycle.
+    assert!(!info(&program, "Leaf").is_recursive);
+    assert_eq!(inline(&program, "Leaf").slots, [SlotClass::Ptr]);
+}

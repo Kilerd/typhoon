@@ -6,7 +6,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::{Checker, a_type};
 use crate::hir;
-use crate::types::{StructId, Type, TypeId};
+use crate::types::{Nominal, StructId, Type, TypeId};
 
 impl Checker<'_> {
     // -- literals with an expected type ------------------------------------
@@ -167,7 +167,9 @@ impl Checker<'_> {
                         name.as_str()
                     ))
                     .with_label(name.span, "unknown field");
-                    if self.methods.contains_key(&(class, name.name.clone()))
+                    if self
+                        .methods
+                        .contains_key(&(Nominal::Struct(class), name.name.clone()))
                         || self.is_generic_method(class, name.as_str())
                     {
                         diag = diag.with_help(format!("`{}` is a method; call it", name.as_str()));
@@ -178,6 +180,10 @@ impl Checker<'_> {
                     None
                 }
             },
+            Type::Enum(id) => {
+                self.enum_member_on_value(id, name);
+                None
+            }
             Type::Optional(_) => {
                 self.require_narrowed(obj.span, obj.ty);
                 None
@@ -196,18 +202,13 @@ impl Checker<'_> {
 
     /// `x`, `x and y`: the fields of a class, for a diagnostic.
     pub(crate) fn field_list(&self, class: StructId) -> String {
-        let names: Vec<String> = self
-            .types
-            .class(class)
-            .fields
-            .iter()
-            .map(|f| format!("`{}`", f.name))
-            .collect();
-        match names.len() {
-            0 => String::new(),
-            1 => format!("one field, {}", names[0]),
-            _ => format!("the fields {}", names.join(", ")),
-        }
+        describe_fields(
+            self.types
+                .class(class)
+                .fields
+                .iter()
+                .map(|f| f.name.as_str()),
+        )
     }
 
     pub(super) fn check_attribute(
@@ -218,6 +219,10 @@ impl Checker<'_> {
     ) -> hir::Expr {
         if let Some(err) = self.extern_fn_as_value(base, attr, span) {
             return err;
+        }
+        // RFC-0008 §4.3 #1: `Color.Red`.
+        if let Some(id) = self.enum_named_by(base) {
+            return self.check_variant_value(id, attr, span);
         }
         let obj = self.check_expr(base);
         let Some((class, field)) = self.resolve_field(&obj, attr) else {
@@ -372,5 +377,16 @@ fn constant_index(expr: &ast::Expr) -> Option<i64> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// `one field, `x``, `the fields `x`, `y``: field names for a diagnostic;
+/// empty when there are none.
+pub(crate) fn describe_fields<'n>(names: impl Iterator<Item = &'n str>) -> String {
+    let names: Vec<String> = names.map(|n| format!("`{n}`")).collect();
+    match names.len() {
+        0 => String::new(),
+        1 => format!("one field, {}", names[0]),
+        _ => format!("the fields {}", names.join(", ")),
     }
 }

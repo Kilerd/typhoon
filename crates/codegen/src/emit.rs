@@ -120,9 +120,10 @@ struct Emitter<'p> {
     program: &'p hir::Program,
     /// The program's type table, for layouts and LLVM type names.
     types: &'p TypeTable,
-    /// `%C.<name> = type { … }` for every class, emitted before the functions.
+    /// `%C.<name> = type { … }` for every class and the types of the enums
+    /// (see `emit/enums.rs`), emitted before the functions.
     type_defs: String,
-    /// Global definitions (string literals, panic messages).
+    /// Global definitions (string literals, panic messages, enum singletons).
     globals: String,
     /// The runtime and intrinsic declarations actually used. One returning a
     /// list or `bytes` header is never `noalias`, so no pointer derived from
@@ -260,6 +261,7 @@ impl<'p> Emitter<'p> {
                 fields.join(", ")
             );
         }
+        self.emit_enum_type_defs();
     }
 
     /// The name of the list header type, recording that its definition is
@@ -304,6 +306,7 @@ impl<'p> Emitter<'p> {
                 format!("{{ {} }}", members.join(", "))
             }
             Type::Result(ok, err) => self.result_llvm_ty(ok, err),
+            Type::Enum(id) => self.enum_llvm_ty(id),
             Type::Unit | Type::Error => "void".to_string(),
         }
     }
@@ -346,6 +349,7 @@ impl<'p> Emitter<'p> {
                 .map(|m| self.store_align_of(*m))
                 .max()
                 .unwrap_or(1),
+            Type::Enum(id) => self.enum_align(id),
             _ => 8,
         }
     }
@@ -374,6 +378,7 @@ impl<'p> Emitter<'p> {
                 self.struct_size(&members)
             }
             Type::Result(ok, err) => self.struct_size(&Self::result_members(ok, err)),
+            Type::Enum(id) => self.enum_size(id),
             Type::Unit | Type::Error => 0,
             _ => 8,
         }
@@ -638,20 +643,29 @@ impl<'p> Emitter<'p> {
             } => self.emit_set_field(func, obj, *class, *field, value),
             hir::Stmt::DictSet { dict, key, value } => self.emit_dict_set(func, dict, key, value),
             hir::Stmt::Group(block) => self.block(func, block),
-            hir::Stmt::Break => {
-                let target = self.loops.last().expect("`break` inside a loop").0.clone();
-                self.br(&target);
-            }
-            hir::Stmt::Continue => {
-                let target = self
-                    .loops
-                    .last()
-                    .expect("`continue` inside a loop")
-                    .1
-                    .clone();
-                self.br(&target);
-            }
+            hir::Stmt::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => self.emit_switch(func, scrutinee, cases, default),
+            hir::Stmt::Break => self.emit_break(),
+            hir::Stmt::Continue => self.emit_continue(),
         }
+    }
+
+    fn emit_break(&mut self) {
+        let target = self.loops.last().expect("`break` inside a loop").0.clone();
+        self.br(&target);
+    }
+
+    fn emit_continue(&mut self) {
+        let target = self
+            .loops
+            .last()
+            .expect("`continue` inside a loop")
+            .1
+            .clone();
+        self.br(&target);
     }
 
     fn emit_if(
@@ -951,7 +965,10 @@ mod bytes;
 mod data;
 mod dict;
 mod dict_slice;
+mod enums;
 mod exprs;
 mod ffi;
 mod net;
+mod print;
 mod result;
+mod switch;

@@ -1,0 +1,11 @@
+@derive(Eq, Hash, Repr)
+pub enum Rank {
+    Two
+    Ace
+}
+
+impl Rank {
+    fn __lt__(self, other: Self) -> bool {
+        return self == Rank.Two and other == Rank.Ace
+    }
+}

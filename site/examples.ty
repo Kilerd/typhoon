@@ -1,0 +1,159 @@
+# The examples the playground offers, read once at start-up from the
+# `examples/*.ty` sources. Each one carries the fields web/build.sh writes to
+# web/examples/index.json, and its source without the golden-test directives,
+# as the static copy in web/examples/ has it.
+
+import std.fs
+import std.json
+
+pub struct Example {
+    name: str
+    file: str
+    milestone: str
+    description: str
+    source: str
+}
+
+# The directives of the golden harness (DESIGN 7.1). They mean nothing in the
+# browser, so the playground never shows them.
+fn is_directive(word: str) -> bool {
+    return (
+        word == "milestone"
+        or word == "expect"
+        or word == "error"
+        or word == "errors"
+        or word == "exit"
+        or word == "stderr"
+        or word == "stderr-exact"
+        or word == "arg"
+        or word == "env"
+        or word == "stdin"
+        or word == "stdin-file"
+        or word == "wasm"
+    )
+}
+
+# Whether `text` starts with a directive name and its colon (`expect: 3`).
+fn starts_with_directive(text: str) -> bool {
+    let colon = text.find(":")
+    return colon > 0 and is_directive(text[:colon])
+}
+
+fn skip_spaces(text: str) -> str {
+    let mut rest = text
+    while rest.startswith(" ") {
+        rest = rest[1:]
+    }
+    return rest
+}
+
+# `# expect: 3`, `#expect: 3`: the lines that web/build.sh deletes.
+fn is_directive_line(line: str) -> bool {
+    return line.startswith("#") and starts_with_directive(skip_spaces(line[1:]))
+}
+
+fn is_alnum(b: int) -> bool {
+    return ord("0") <= b <= ord("9") or ord("A") <= b <= ord("Z") or ord("a") <= b <= ord("z")
+}
+
+# The run of letters and digits after the first `# milestone:`, or "?" when
+# there is none.
+fn milestone_of(lines: list<str>) -> str {
+    for line in lines {
+        if line.startswith("# milestone:") {
+            let raw = skip_spaces(line[12:]).encode()
+            let mut end = 0
+            while end < len(raw) and is_alnum(raw[end]) {
+                end += 1
+            }
+            if end == 0 {
+                return "?"
+            }
+            return raw[:end].decode().expect("ASCII letters and digits")
+        }
+    }
+    return "?"
+}
+
+# The first comment line that is prose rather than a directive.
+fn description_of(lines: list<str>) -> str {
+    for line in lines {
+        if not line.startswith("#") {
+            continue
+        }
+        let mut text = line[1:]
+        if text.startswith(" ") {
+            text = text[1:]
+        }
+        if text != "" and not starts_with_directive(text) {
+            return text
+        }
+    }
+    return ""
+}
+
+fn parse(file: str, text: str) -> Example {
+    let lines = text.split("\n")
+    let kept = [line for line in lines if not is_directive_line(line)]
+    return Example(
+        name=file[:-3],
+        file=file,
+        milestone=milestone_of(lines),
+        description=description_of(lines),
+        source="\n".join(kept),
+    )
+}
+
+# Every `*.ty` file directly in `dir`, in the byte order of their names.
+pub fn load(dir: str) -> Result<list<Example>, str> {
+    let names = fs.list_dir(dir)
+    if names is Err {
+        return Err(names.message())
+    }
+    let found: list<Example> = []
+    for file in names {
+        if file.startswith(".") or not file.endswith(".ty") {
+            continue
+        }
+        let path = f"{dir}/{file}"
+        if not fs.is_file(path) {
+            continue
+        }
+        let text = fs.read_text(path)
+        if text is Err {
+            return Err(text.message())
+        }
+        found.append(parse(file, text))
+    }
+    return Ok(found)
+}
+
+fn write_fields(w: json.JsonWriter, ex: Example) {
+    w.field_str("name", ex.name)
+    w.field_str("file", ex.file)
+    w.field_str("milestone", ex.milestone)
+    w.field_str("description", ex.description)
+}
+
+# `/api/examples`: the array web/examples/index.json holds.
+pub fn index_json(found: list<Example>) -> bytes {
+    let w = json.JsonWriter.new()
+    w.begin_array()
+    for ex in found {
+        w.begin_object()
+        write_fields(w, ex)
+        w.end_object()
+    }
+    w.end_array()
+    return w.to_bytes()
+}
+
+# `/api/examples/<name>`: the index entry plus the source.
+pub fn detail_json(ex: Example) -> bytes {
+    let w = json.JsonWriter.new()
+    w.begin_object()
+    write_fields(w, ex)
+    w.field_str("source", ex.source)
+    w.end_object()
+    return w.to_bytes()
+}

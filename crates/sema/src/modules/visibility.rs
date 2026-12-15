@@ -20,6 +20,7 @@ use super::ModuleId;
 use super::std_diag::STD_INTERNAL_NOTE;
 use crate::check::Checker;
 use crate::hir;
+use crate::structs::TypeDecl;
 use crate::traits::{Builtin, TraitId};
 use crate::types::StructId;
 
@@ -53,21 +54,21 @@ impl Checker<'_> {
     pub(crate) fn record_member(
         &mut self,
         method: &ast::FnDecl,
-        owner: &ast::StructDecl,
+        owner: &TypeDecl,
         via: Option<TraitId>,
     ) {
         let (vis, owner) = match via {
             Some(id) if Builtin::of_id(id).is_some() => (MemberVis::Public, String::new()),
             Some(id) => (MemberVis::Trait(id), self.trait_name(id).to_string()),
-            None if method.is_pub && owner.is_pub => (MemberVis::Public, String::new()),
+            None if method.is_pub && owner.is_pub() => (MemberVis::Public, String::new()),
             None => {
-                let home = self.module_of(owner.name.span);
+                let home = self.module_of(owner.name().span);
                 let vis = if method.is_pub {
                     MemberVis::Struct(home)
                 } else {
                     MemberVis::Private(home)
                 };
-                (vis, self.decl_key(&owner.name))
+                (vis, self.decl_key(owner.name()))
             }
         };
         if vis == MemberVis::Public {

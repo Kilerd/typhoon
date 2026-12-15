@@ -25,7 +25,7 @@
 use std::fmt::Write;
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{StructId, Type, TypeId};
+use typhoon_sema::types::{Nominal, StructId, Type, TypeId};
 
 use super::{Emitter, STR_CHAR_LEN_OFFSET, STR_HEADER, Tbaa, class_type_name};
 
@@ -460,21 +460,7 @@ impl<'p> Emitter<'p> {
         fields: &[hir::Expr],
         eval_order: &[u32],
     ) -> String {
-        // Written order first, then the constant defaults (DESIGN §3.2).
-        let mut values: Vec<Option<String>> = vec![None; fields.len()];
-        for index in eval_order {
-            let index = *index as usize;
-            values[index] = Some(self.expr(func, &fields[index]));
-        }
-        for (index, value) in values.iter_mut().enumerate() {
-            if value.is_none() {
-                *value = Some(self.expr(func, &fields[index]));
-            }
-        }
-        let values: Vec<String> = values
-            .into_iter()
-            .map(|v| v.expect("filled above"))
-            .collect();
+        let values = self.eval_in_order(func, fields, eval_order);
         let types: Vec<TypeId> = self
             .types
             .class(class)
@@ -483,7 +469,42 @@ impl<'p> Emitter<'p> {
             .map(|f| f.ty)
             .collect();
         let size = self.struct_size(&types).max(1);
-        let atomic = !self.types.class(class).has_pointers;
+        let obj = self.alloc_object(size, !self.types.class(class).has_pointers);
+        for (index, value) in values.iter().enumerate() {
+            let slot = self.field_slot(&obj, class, index as u32);
+            self.store_slot(&slot, types[index], value, Tbaa::ClassField);
+        }
+        obj
+    }
+
+    /// Evaluates `values`, the arguments of a constructor, in `eval_order`
+    /// first and then the rest in order: the written arguments before the
+    /// constant defaults (DESIGN §3.2). The operands come back in field order.
+    pub(super) fn eval_in_order(
+        &mut self,
+        func: &'p hir::Function,
+        values: &[hir::Expr],
+        eval_order: &[u32],
+    ) -> Vec<String> {
+        let mut done: Vec<Option<String>> = vec![None; values.len()];
+        for index in eval_order {
+            let index = *index as usize;
+            if let (Some(value), Some(slot)) = (values.get(index), done.get_mut(index)) {
+                *slot = Some(self.expr(func, value));
+            }
+        }
+        done.into_iter()
+            .zip(values)
+            .map(|(done, value)| match done {
+                Some(operand) => operand,
+                None => self.expr(func, value),
+            })
+            .collect()
+    }
+
+    /// A fresh heap object of `size` bytes, in an unscanned block when
+    /// `atomic` (DESIGN §5.1).
+    pub(super) fn alloc_object(&mut self, size: u64, atomic: bool) -> String {
         let name = if atomic {
             "ty_alloc_atomic"
         } else {
@@ -496,10 +517,6 @@ impl<'p> Emitter<'p> {
         });
         let obj = self.fresh();
         self.emit(&format!("{obj} = call ptr @{name}(i64 {size})"));
-        for (index, value) in values.iter().enumerate() {
-            let slot = self.field_slot(&obj, class, index as u32);
-            self.store_slot(&slot, types[index], value, Tbaa::ClassField);
-        }
         obj
     }
 
@@ -704,8 +721,14 @@ impl<'p> Emitter<'p> {
             Type::Result(..) => self.results_equal(ty, lhs, rhs),
             // A class instance inside a container: the same instance, or its
             // `__eq__` says so — CPython's identity shortcut (DESIGN §3.11).
-            Type::Struct(class) => match self.program.protocols.eq.get(&class).copied() {
+            Type::Struct(class) => match self.program.protocols.eq_of(class) {
                 Some(func) => self.same_or_eq(func, ty, lhs, rhs),
+                None => "false".to_string(),
+            },
+            // An enum value has no identity: its `__eq__` alone (RFC-0008
+            // §4.2 #1).
+            Type::Enum(id) => match self.program.protocols.eq_of(id) {
+                Some(func) => self.call_protocol(func, &[(ty, lhs), (ty, rhs)]),
                 None => "false".to_string(),
             },
             _ => "false".to_string(),
@@ -749,10 +772,11 @@ impl<'p> Emitter<'p> {
         out
     }
 
-    /// The `str` a class instance's `__repr__` returns (DESIGN §3.11).
-    pub(super) fn class_repr(&mut self, ty: TypeId, class: StructId, value: &str) -> String {
-        match self.program.protocols.repr.get(&class) {
-            Some(func) => self.call_protocol(*func, &[(ty, value)]),
+    /// The `str` the `__repr__` of a class instance or an enum value returns
+    /// (DESIGN §3.11).
+    pub(super) fn class_repr(&mut self, ty: TypeId, class: Nominal, value: &str) -> String {
+        match self.program.protocols.repr_of(class) {
+            Some(func) => self.call_protocol(func, &[(ty, value)]),
             None => self.string_literal(""),
         }
     }
@@ -901,182 +925,5 @@ impl<'p> Emitter<'p> {
         let out = self.fresh();
         self.emit(&format!("{out} = load i1, ptr {result}, align 1"));
         out
-    }
-
-    // -- printing ----------------------------------------------------------
-
-    /// Writes a literal run of bytes to stdout, for the punctuation around a
-    /// container.
-    pub(super) fn print_raw(&mut self, text: &str) {
-        self.decls
-            .insert("declare void @ty_print_str(ptr, i64) nounwind");
-        let (global, len) = self.raw_bytes(text);
-        self.emit(&format!("call void @ty_print_str(ptr {global}, i64 {len})"));
-    }
-
-    /// Writes one value the way `print` does (DESIGN §4.6).
-    ///
-    /// `quoted` is set inside a container, where a `str` prints as its repr —
-    /// `["a", "b"]` — instead of verbatim.
-    pub(super) fn print_value(&mut self, ty: TypeId, value: &str, quoted: bool) {
-        let ctx = if quoted {
-            super::PrintContext::Repr
-        } else {
-            super::PrintContext::Stdout
-        };
-        self.print_value_in(ty, value, ctx);
-    }
-
-    /// Writes one value in `ctx`, suspending any open capture buffer around a
-    /// struct's `__repr__` when inside `repr` or `eprint` (RFC-0010 §4.2 #2).
-    pub(super) fn print_value_in(&mut self, ty: TypeId, value: &str, ctx: super::PrintContext) {
-        match self.types.get(ty) {
-            Type::Int => {
-                self.decls
-                    .insert("declare void @ty_print_int(i64) nounwind");
-                self.emit(&format!("call void @ty_print_int(i64 {value})"));
-            }
-            Type::Float => {
-                self.decls
-                    .insert("declare void @ty_print_float(double) nounwind");
-                self.emit(&format!("call void @ty_print_float(double {value})"));
-            }
-            Type::Bool => {
-                self.decls
-                    .insert("declare void @ty_print_bool(i8) nounwind");
-                let byte = self.widen(ty, value);
-                self.emit(&format!("call void @ty_print_bool(i8 {byte})"));
-            }
-            Type::Str if ctx.is_quoted() => {
-                self.decls
-                    .insert("declare void @ty_print_str_repr(ptr) nounwind");
-                self.emit(&format!("call void @ty_print_str_repr(ptr {value})"));
-            }
-            Type::Str => {
-                self.decls
-                    .insert("declare void @ty_print_str(ptr, i64) nounwind");
-                let (bytes, len) = self.str_parts(value);
-                self.emit(&format!("call void @ty_print_str(ptr {bytes}, i64 {len})"));
-            }
-            Type::Bytes => {
-                self.decls
-                    .insert("declare void @ty_print_bytes(ptr) nounwind");
-                self.emit(&format!("call void @ty_print_bytes(ptr {value})"));
-            }
-            Type::List(elem) => self.print_list(elem, value),
-            Type::Result(..) => self.print_result(ty, value),
-            Type::Opaque(typhoon_sema::types::OpaqueKind::IoError) => {
-                self.decls
-                    .insert("declare void @ty_print_io_error(ptr) nounwind");
-                self.emit(&format!("call void @ty_print_io_error(ptr {value})"));
-            }
-            Type::Dict(key, value_ty) => self.print_dict(key, value_ty, value),
-            Type::Set(elem) => self.print_set(elem, value),
-            Type::Tuple(id) => {
-                let members = self.types.tuple_members(id).to_vec();
-                let llvm = self.llvm_ty(ty);
-                self.print_raw("(");
-                for (index, member) in members.iter().enumerate() {
-                    if index > 0 {
-                        self.print_raw(", ");
-                    }
-                    let raw = self.fresh();
-                    self.emit(&format!("{raw} = extractvalue {llvm} {value}, {index}"));
-                    let raw = if self.types.get(*member) == Type::Bool {
-                        let out = self.fresh();
-                        self.emit(&format!("{out} = trunc i8 {raw} to i1"));
-                        out
-                    } else {
-                        raw
-                    };
-                    self.print_value(*member, &raw, true);
-                }
-                // Python spells a one-member tuple `(1,)`.
-                if members.len() == 1 {
-                    self.print_raw(",");
-                }
-                self.print_raw(")");
-            }
-            // The value, or `None` (DESIGN §4.6).
-            Type::Optional(inner) => {
-                let present = self.optional_present(ty, value);
-                let some = self.fresh_label("print.some");
-                let none = self.fresh_label("print.none");
-                let end = self.fresh_label("print.end");
-                self.cond_br(&present, &some, &none);
-                self.start_block(&some);
-                let payload = self.optional_payload(ty, value);
-                self.print_value_in(inner, &payload, ctx);
-                self.br(&end);
-                self.start_block(&none);
-                self.print_raw("None");
-                self.br(&end);
-                self.start_block(&end);
-            }
-            // Whatever its `__repr__` returns, verbatim (DESIGN §3.11). Inside
-            // a container or `eprint` a capture is open: the method's own
-            // `print`s go to stdout, not into the capture buffer.
-            Type::Struct(class) => {
-                let user = ctx.in_capture() && self.program.protocols.repr.contains_key(&class);
-                if user {
-                    self.decls
-                        .insert("declare void @ty_repr_suspend() nounwind");
-                    self.emit("call void @ty_repr_suspend()");
-                }
-                let text = self.class_repr(ty, class, value);
-                if user {
-                    self.decls.insert("declare void @ty_repr_resume() nounwind");
-                    self.emit("call void @ty_repr_resume()");
-                }
-                self.decls
-                    .insert("declare void @ty_print_str(ptr, i64) nounwind");
-                let (bytes, len) = self.str_parts(&text);
-                self.emit(&format!("call void @ty_print_str(ptr {bytes}, i64 {len})"));
-            }
-            _ => {}
-        }
-    }
-
-    /// `[1, 2]`: an inline loop writing the elements with `, ` between them.
-    fn print_list(&mut self, elem: TypeId, list: &str) {
-        self.print_raw("[");
-        let len = self.list_len(list);
-
-        self.lbl += 1;
-        let cursor = format!("%repr.iv.{}", self.lbl);
-        let _ = writeln!(self.allocas, "  {cursor} = alloca i64, align 8");
-        self.emit(&format!("store i64 0, ptr {cursor}, align 8"));
-
-        let head = self.fresh_label("repr.cond");
-        let body = self.fresh_label("repr.body");
-        let sep = self.fresh_label("repr.sep");
-        let item = self.fresh_label("repr.item");
-        let end = self.fresh_label("repr.end");
-
-        self.br(&head);
-        self.start_block(&head);
-        let index = self.fresh();
-        self.emit(&format!("{index} = load i64, ptr {cursor}, align 8"));
-        let more = self.binop("icmp slt", "i64", &index, &len);
-        self.cond_br(&more, &body, &end);
-
-        self.start_block(&body);
-        let first = self.binop("icmp eq", "i64", &index, "0");
-        self.cond_br(&first, &item, &sep);
-        self.start_block(&sep);
-        self.print_raw(", ");
-        self.br(&item);
-
-        self.start_block(&item);
-        let data = self.list_data(list);
-        let slot = self.elem_slot(&data, elem, &index);
-        let value = self.load_slot(&slot, elem, Tbaa::ListData);
-        let step = self.binop("add", "i64", &index, "1");
-        self.emit(&format!("store i64 {step}, ptr {cursor}, align 8"));
-        self.print_value(elem, &value, true);
-        self.br(&head);
-
-        self.start_block(&end);
-        self.print_raw("]");
     }
 }

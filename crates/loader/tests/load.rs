@@ -172,6 +172,25 @@ fn methods_cannot_be_imported() {
 }
 
 #[test]
+fn variants_cannot_be_imported() {
+    let (_, diags, _) = load_files(&[
+        ("main.ty", "import geo.Shape.Circle\n\nfn main() {}\n"),
+        ("geo.ty", "pub enum Shape {\n    Circle\n}\n"),
+    ]);
+    assert_eq!(
+        messages(&diags),
+        ["cannot find module or item `geo.Shape.Circle`"]
+    );
+    assert_eq!(
+        diags[0].help,
+        [
+            "variants cannot be imported individually; import the enum with `import geo.Shape` \
+          and write `Shape.Circle`"
+        ]
+    );
+}
+
+#[test]
 fn std_paths_are_virtual_and_builtin_traits_are_no_segments() {
     let (modules, diags, _) = load_files(&[
         (

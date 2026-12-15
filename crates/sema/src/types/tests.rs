@@ -87,6 +87,7 @@ fn classes_may_refer_to_themselves() {
             },
         ],
     );
+    types.freeze_layouts();
     assert_eq!(types.name(node_ty), "Node");
     assert_eq!(types.name(optional), "Node | None");
     assert_eq!(types.field_index(node, "next"), Some(1));
