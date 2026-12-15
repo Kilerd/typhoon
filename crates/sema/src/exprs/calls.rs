@@ -474,22 +474,14 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         let (kind, ty) = match (builtin, value.ty) {
-            ("float", TypeId::INT) => {
-                (hir::ExprKind::IntToFloat(Box::new(value)), TypeId::FLOAT)
-            }
+            ("float", TypeId::INT) => (hir::ExprKind::IntToFloat(Box::new(value)), TypeId::FLOAT),
             // Explicit `float(x)` on a `float` lowers to `FloatFence`
             // (a no-op barrier now that contraction is off, DESIGN §4.3).
-            ("float", TypeId::FLOAT) => {
-                (hir::ExprKind::FloatFence(Box::new(value)), TypeId::FLOAT)
-            }
-            ("int", TypeId::FLOAT) => {
-                (hir::ExprKind::FloatToInt(Box::new(value)), TypeId::INT)
-            }
+            ("float", TypeId::FLOAT) => (hir::ExprKind::FloatFence(Box::new(value)), TypeId::FLOAT),
+            ("int", TypeId::FLOAT) => (hir::ExprKind::FloatToInt(Box::new(value)), TypeId::INT),
             ("int", TypeId::INT) => (value.kind, TypeId::INT),
             ("abs", TypeId::INT) => (hir::ExprKind::IntAbs(Box::new(value)), TypeId::INT),
-            ("abs", TypeId::FLOAT) => {
-                (hir::ExprKind::FloatAbs(Box::new(value)), TypeId::FLOAT)
-            }
+            ("abs", TypeId::FLOAT) => (hir::ExprKind::FloatAbs(Box::new(value)), TypeId::FLOAT),
             _ => {
                 let found = self.types.name(value.ty);
                 self.error(
@@ -643,13 +635,11 @@ impl Checker<'_> {
                 span,
             },
             // A class instance through its `__repr__` (DESIGN §3.11).
-            ty if self.types.class_of(ty).is_some() && self.ensure_repr(ty, span) => {
-                hir::Expr {
-                    kind: hir::ExprKind::StrFrom(Box::new(value)),
-                    ty: TypeId::STR,
-                    span,
-                }
-            }
+            ty if self.types.class_of(ty).is_some() && self.ensure_repr(ty, span) => hir::Expr {
+                kind: hir::ExprKind::StrFrom(Box::new(value)),
+                ty: TypeId::STR,
+                span,
+            },
             // A container is its `repr`, what `print` writes for it
             // (DESIGN §3.11, §4.6): `str([1, "a"])` is `[1, "a"]`.
             ty if self.ensure_repr(ty, span) => self.repr_value(value, span),
