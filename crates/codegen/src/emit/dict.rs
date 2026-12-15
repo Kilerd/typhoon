@@ -470,9 +470,9 @@ impl<'p> Emitter<'p> {
     /// `keys()`, `values()` or `items()`: a fresh list from the runtime.
     pub(super) fn table_list(&mut self, table: &str, name: &'static str) -> String {
         self.decls.insert(match name {
-            "ty_dict_keys" => "declare noalias ptr @ty_dict_keys(ptr) nounwind",
-            "ty_dict_values" => "declare noalias ptr @ty_dict_values(ptr) nounwind",
-            _ => "declare noalias ptr @ty_dict_items(ptr) nounwind",
+            "ty_dict_keys" => "declare ptr @ty_dict_keys(ptr) nounwind",
+            "ty_dict_values" => "declare ptr @ty_dict_values(ptr) nounwind",
+            _ => "declare ptr @ty_dict_items(ptr) nounwind",
         });
         let out = self.fresh();
         self.emit(&format!("{out} = call ptr @{name}(ptr {table})"));
@@ -491,7 +491,7 @@ impl<'p> Emitter<'p> {
             .key_desc(elem)
             .expect("sema sorts other element types itself");
         self.decls
-            .insert("declare noalias ptr @ty_list_sorted(ptr, i64) nounwind");
+            .insert("declare ptr @ty_list_sorted(ptr, i64) nounwind");
         let out = self.fresh();
         self.emit(&format!(
             "{out} = call ptr @ty_list_sorted(ptr {value}, i64 {desc})"

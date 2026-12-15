@@ -1,9 +1,10 @@
 # Exhaustiveness over the built-in types (RFC-0008 4.4 #3): `bool`,
 # `T | None` (whose present state reads as its pattern, here `_`),
 # `Result`, `int` and `str` (only a wildcard covers every value, reported
-# once as `_`), and a tuple whose second column is an enum.
+# once as `_`, a `str` written with its escapes), and a tuple whose second
+# column is an enum.
 # milestone: M4
-# errors: 8
+# errors: 9
 # error: missing pattern: `False`
 # error: missing pattern: `_`
 # error: missing patterns: `None`, `_`
@@ -11,6 +12,7 @@
 # error: missing patterns: `Color.Green`, `Color.Blue`
 # error: missing patterns: `(True, Color.Green)`, `(True, Color.Blue)`
 # error: missing pattern: `Ok(False)`
+# error: missing patterns: `("\0", False)`, `(_, _)`
 
 enum Color {
     Red
@@ -56,6 +58,12 @@ fn tuples(t: tuple<bool, Color>) {
     match t {
         (True, Color.Red) => { print("tr") }
         (False, _) => { print("f") }
+    }
+}
+
+fn escaped(t: tuple<str, bool>) {
+    match t {
+        ("\0", True) => { print("nul") }
     }
 }
 

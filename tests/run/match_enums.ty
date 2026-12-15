@@ -2,7 +2,7 @@
 # variants, `Self.Variant` inside `impl`, patterns nested three levels deep,
 # partial named patterns `V(a=p, ..)` and `V(..)` with fields in any order,
 # and binding-free `|` at the top and nested, whose arm body runs once even
-# when several alternatives match.
+# when several alternatives match, at the top or nested.
 # milestone: M4
 # expect: East South West North
 # expect: True False
@@ -16,6 +16,7 @@
 # expect: op Token.Pair(a=2, b=1)
 # expect: 3
 # expect: Light.Green Light.Red
+# expect: overlapping 2
 
 enum Dir {
     North
@@ -146,6 +147,17 @@ fn count_ops(ts: list<Token>) -> int {
     return n
 }
 
+fn overlapping(ts: list<tuple<Dir, bool>>) -> int {
+    let mut hits = 0
+    for t in ts {
+        match t {
+            (Dir.North | _, True) => { hits = hits + 1 }
+            _ => {}
+        }
+    }
+    return hits
+}
+
 fn main() {
     print(dir_name(turn(Dir.North)), dir_name(turn(Dir.East)), dir_name(turn(Dir.South)), dir_name(turn(Dir.West)))
     print(is_vertical(Dir.South), is_vertical(Dir.West))
@@ -170,4 +182,5 @@ fn main() {
     print(sum(tree), leaves(tree))
     print(count_ops([Token.Plus, Token.Num(1), Token.Pair(a=1, b=1), Token.Pair(a=2, b=1), Token.Pair(a=3, b=3)]))
     print(Light.Red.next(), Light.Amber.next())
+    print("overlapping", overlapping([(Dir.North, True), (Dir.East, True), (Dir.South, False)]))
 }

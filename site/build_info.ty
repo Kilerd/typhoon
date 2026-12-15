@@ -1,0 +1,5 @@
+# What `/api/version` reports. The Dockerfile rewrites this file with the
+# compiler's version and the commit it builds; a plain checkout says "dev".
+
+pub const COMPILER_VERSION: str = "dev"
+pub const GIT_SHA: str = "unknown"

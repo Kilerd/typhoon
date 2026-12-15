@@ -163,7 +163,7 @@ entry:
 }
 
 ; -- runtime and intrinsics ---------------------------------------
-declare noalias ptr @ty_bytes_from(ptr nocapture readonly, i64) nounwind
+declare ptr @ty_bytes_from(ptr nocapture readonly, i64) nounwind
 declare void @ty_panic(ptr, i64) noreturn nounwind
 declare void @ty_print_end() nounwind
 declare void @ty_print_int(i64) nounwind

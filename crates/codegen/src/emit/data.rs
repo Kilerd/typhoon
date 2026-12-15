@@ -91,7 +91,7 @@ impl<'p> Emitter<'p> {
             ),
             hir::StrMethod::Split => (
                 "ty_str_split",
-                "declare noalias ptr @ty_str_split(ptr nocapture readonly, ptr nocapture readonly) nounwind",
+                "declare ptr @ty_str_split(ptr nocapture readonly, ptr nocapture readonly) nounwind",
                 "ptr",
             ),
             hir::StrMethod::Join => (
@@ -280,7 +280,7 @@ impl<'p> Emitter<'p> {
     /// `ty_list_new(elem_size, atomic, cap)`.
     fn list_alloc(&mut self, elem: TypeId, cap: u64) -> String {
         self.decls
-            .insert("declare noalias ptr @ty_list_new(i64, i8, i64) nounwind");
+            .insert("declare ptr @ty_list_new(i64, i8, i64) nounwind");
         let out = self.fresh();
         self.emit(&format!(
             "{out} = call ptr @ty_list_new(i64 {}, i8 {}, i64 {cap})",
@@ -408,7 +408,7 @@ impl<'p> Emitter<'p> {
         let lhs = self.expr(func, lhs);
         let rhs = self.expr(func, rhs);
         self.decls
-            .insert("declare noalias ptr @ty_list_concat(ptr, ptr, i64, i8) nounwind");
+            .insert("declare ptr @ty_list_concat(ptr, ptr, i64, i8) nounwind");
         let out = self.fresh();
         self.emit(&format!(
             "{out} = call ptr @ty_list_concat(ptr {lhs}, ptr {rhs}, i64 {}, i8 {})",

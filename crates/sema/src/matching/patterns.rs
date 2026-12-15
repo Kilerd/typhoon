@@ -6,15 +6,27 @@
 //! its bindings are still bound, with the error type, so that the arm body
 //! adds no diagnostic of its own. The arm is marked failed, and a `match`
 //! with a failed arm skips the exhaustiveness and reachability checks.
+//!
+//! What a pattern takes beyond its own source is paid for out of the
+//! budget of the `match`'s checks (RFC-0008 §4.4 #3): the wildcards of the
+//! fields a named pattern leaves out, before they are made; a search of a
+//! variant's fields, before it runs; and the diagnostics, after they are
+//! made, by the memory they take. Those made while a pattern is checked
+//! are paid for when the check of it, or of its next sub-pattern, returns,
+//! so the ones held unpaid at once belong to the patterns that enclose the
+//! one being checked, each at most as large as the declarations it quotes
+//! and the source it names.
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
+use super::analysis::diagnostic_words;
+use super::usefulness::{Checked, Usefulness, words_of};
 use crate::check::Checker;
 use crate::exprs::describe_fields;
 use crate::hir;
 use crate::modules::UNRESOLVED;
-use crate::types::{EnumId, Nominal, Type, TypeId, VariantShape};
+use crate::types::{EnumId, FieldInfo, Nominal, Type, TypeId, VariantShape};
 
 /// A checked pattern.
 #[derive(Debug, Clone)]
@@ -37,7 +49,7 @@ pub(crate) enum PatKind {
 }
 
 /// The constructors a pattern can test for (RFC-0008 §4.4 #3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Ctor {
     /// The variant of an enum with this tag; one field per payload field.
     Variant(u32),
@@ -100,8 +112,14 @@ pub(crate) struct ArmPattern {
 }
 
 /// The state of checking one arm's pattern.
-#[derive(Default)]
-struct PatCx {
+struct PatCx<'u> {
+    /// The checks of the `match`, out of whose budget the pattern pays.
+    usefulness: &'u mut Usefulness,
+    /// Whether the budget had room for everything paid so far; once it has
+    /// run out, nothing more is checked.
+    status: Checked<()>,
+    /// How many of the checker's diagnostics are paid for.
+    paid: usize,
     bindings: Vec<PatBinding>,
     failed: bool,
     /// Inside a `|` pattern, where bindings are rejected.
@@ -110,19 +128,58 @@ struct PatCx {
     or_reported: bool,
 }
 
+impl PatCx<'_> {
+    /// Counts `amount` of work; whether the budget had room for it.
+    fn charge(&mut self, amount: usize) -> bool {
+        if self.status.is_ok() {
+            self.status = self.usefulness.charge(amount);
+        }
+        self.status.is_ok()
+    }
+}
+
 impl Checker<'_> {
-    /// Checks the pattern of one arm against the subject type `ty`.
-    pub(crate) fn check_arm_pattern(&mut self, pattern: &ast::Pattern, ty: TypeId) -> ArmPattern {
-        let mut cx = PatCx::default();
+    /// Checks the pattern of one arm against the subject type `ty`, paying
+    /// out of the budget of `usefulness`, the checks of its `match`.
+    pub(crate) fn check_arm_pattern(
+        &mut self,
+        pattern: &ast::Pattern,
+        ty: TypeId,
+        usefulness: &mut Usefulness,
+    ) -> Checked<ArmPattern> {
+        let mut cx = PatCx {
+            usefulness,
+            status: Ok(()),
+            paid: self.diags.len(),
+            bindings: Vec::new(),
+            failed: false,
+            in_or: false,
+            or_reported: false,
+        };
         let pat = self.check_pattern(&mut cx, pattern, ty);
-        ArmPattern {
+        cx.status?;
+        Ok(ArmPattern {
             pat,
             bindings: cx.bindings,
             failed: cx.failed || ty == TypeId::ERROR,
-        }
+        })
     }
 
+    /// Checks `pattern` against `ty`, then pays for the diagnostics checking
+    /// it made. Once the budget has run out, a pattern is a wildcard.
     fn check_pattern(&mut self, cx: &mut PatCx, pattern: &ast::Pattern, ty: TypeId) -> Pat {
+        if cx.status.is_err() {
+            return Pat::wild(pattern.span);
+        }
+        let pat = self.pattern_of(cx, pattern, ty);
+        let made = self.diags.as_slice().get(cx.paid..).unwrap_or_default();
+        let words = made.iter().map(diagnostic_words).sum();
+        cx.paid = self.diags.len();
+        cx.charge(words);
+        pat
+    }
+
+    fn pattern_of(&mut self, cx: &mut PatCx, pattern: &ast::Pattern, ty: TypeId) -> Pat {
         let span = pattern.span;
         match &pattern.kind {
             ast::PatternKind::Wildcard => Pat::wild(span),
@@ -386,31 +443,37 @@ impl Checker<'_> {
     }
 
     /// The enum the type path of a variant pattern names: `E`, `mod.E`
-    /// (which the qualify pass made a key) or `Self`.
+    /// (which the qualify pass made a key) or `Self`. A type parameter, and
+    /// `Self` among them, comes before an item of its name (RFC-0005 §4.3
+    /// #3): it names an enum only when it stands for one.
     fn pattern_enum(&mut self, type_path: &ast::Path) -> Option<EnumId> {
         let name = type_path.as_ident()?;
         let text = name.as_str();
         if text == UNRESOLVED {
             return None;
         }
-        if text == "Self" {
-            let found = self.type_param("Self").map(|t| self.types.get(t));
-            if let Some(Type::Enum(id)) = found {
-                return Some(id);
-            }
-        } else {
-            let key = self.key_of(name);
-            if let Some(id) = self.enum_by_key(&key) {
-                return Some(id);
-            }
-            if self.poisoned.contains(&key) {
-                return None;
+        let param = self.type_param(text);
+        match param.map(|t| self.types.get(t)) {
+            Some(Type::Enum(id)) => return Some(id),
+            Some(_) => {}
+            None => {
+                let key = self.key_of(name);
+                if let Some(id) = self.enum_by_key(&key) {
+                    return Some(id);
+                }
+                if self.poisoned.contains(&key) {
+                    return None;
+                }
             }
         }
         let shown = type_path.text();
+        let label = match param {
+            Some(_) if text != "Self" => "a type parameter, not an enum",
+            Some(_) | None => "not an enum",
+        };
         self.error(
             Diagnostic::error(format!("cannot find enum `{shown}`"))
-                .with_label(type_path.span(), "not an enum")
+                .with_label(type_path.span(), label)
                 .with_help("a variant pattern is written `Enum.Variant`"),
         );
         None
@@ -427,15 +490,13 @@ impl Checker<'_> {
         args: &ast::VariantPatArgs,
         span: Span,
     ) -> Option<Vec<Pat>> {
-        let shape = self.types.enum_info(id).variants[tag as usize]
-            .shape
-            .clone();
         let path = self.variant_path(id, variant);
-        let diag = match (&shape, args) {
+        let diag = match (self.variant_shape(id, tag), args) {
             (VariantShape::Unit, ast::VariantPatArgs::Unit) => return Some(Vec::new()),
             (VariantShape::Tuple(types), ast::VariantPatArgs::Tuple(items)) => {
                 if types.len() == items.len() {
-                    return Some(self.check_patterns(cx, items, types));
+                    let types = types.clone();
+                    return Some(self.check_patterns(cx, items, &types));
                 }
                 Diagnostic::error(format!(
                     "`{path}` has {} field{}, but this pattern has {}",
@@ -446,21 +507,20 @@ impl Checker<'_> {
                 .with_label(span, format!("expected {} sub-pattern(s)", types.len()))
             }
             (
-                VariantShape::Named(fields),
+                VariantShape::Named(_),
                 ast::VariantPatArgs::Named {
                     fields: written,
                     rest,
                 },
             ) => {
-                let fields: Vec<(String, TypeId)> =
-                    fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
-                return self.named_fields(cx, &path, &fields, written, *rest, span);
+                return self.named_fields(cx, (id, tag), &path, (written, *rest), span);
             }
-            (VariantShape::Unit, _) => {
-                Diagnostic::error(format!("unit variant `{path}` has no payload"))
-                    .with_label(span, "this variant carries nothing")
-                    .with_help(format!("write `{path}` without `(...)`"))
-            }
+            (
+                VariantShape::Unit,
+                ast::VariantPatArgs::Tuple(_) | ast::VariantPatArgs::Named { .. },
+            ) => Diagnostic::error(format!("unit variant `{path}` has no payload"))
+                .with_label(span, "this variant carries nothing")
+                .with_help(format!("write `{path}` without `(...)`")),
             (VariantShape::Tuple(_), ast::VariantPatArgs::Named { fields, .. })
                 if fields.is_empty() =>
             {
@@ -481,14 +541,11 @@ impl Checker<'_> {
             .with_help(format!(
                 "write `field=pattern` for each field, or `{path}(..)` to ignore them"
             )),
-            (_, ast::VariantPatArgs::Unit) => {
-                let fill = match shape {
-                    VariantShape::Named(_) => "..",
-                    _ => "_",
-                };
-                Diagnostic::error(format!("variant `{path}` carries a payload"))
-                    .with_label(span, "this pattern does not match its payload")
-                    .with_help(format!("write `{path}({fill})` to ignore it"))
+            (VariantShape::Tuple(types), ast::VariantPatArgs::Unit) => {
+                payload_ignored(&path, &vec!["_"; types.len()].join(", "), span)
+            }
+            (VariantShape::Named(_), ast::VariantPatArgs::Unit) => {
+                payload_ignored(&path, "..", span)
             }
         };
         self.error(diag);
@@ -496,29 +553,39 @@ impl Checker<'_> {
         None
     }
 
-    /// `V(name=p, ...)` and `V(name=p, ..)` against the named `fields`.
+    /// `V(name=p, ...)` and `V(name=p, ..)`, of the named variant `tag` of
+    /// `id`, shown as `path`. The fields the pattern leaves out become
+    /// wildcards, paid for before they are made; the names of those it
+    /// misses are listed only when that is an error, without `..`.
     fn named_fields(
         &mut self,
         cx: &mut PatCx,
+        (id, tag): (EnumId, u32),
         path: &str,
-        fields: &[(String, TypeId)],
-        written: &[(ast::Ident, ast::Pattern)],
-        rest: bool,
+        (written, rest): (&[(ast::Ident, ast::Pattern)], bool),
         span: Span,
     ) -> Option<Vec<Pat>> {
-        let mut slots: Vec<Option<Pat>> = vec![None; fields.len()];
+        let count = self.named_shape(id, tag).len();
+        let slot = words_of::<Option<Pat>>() + words_of::<Pat>();
+        if !cx.charge(count.saturating_mul(slot)) {
+            return None;
+        }
+        let mut slots: Vec<Option<Pat>> = vec![None; count];
         let mut ok = true;
+        let mut next = 0;
         for (name, pattern) in written {
-            let index = fields.iter().position(|f| f.0 == name.name);
-            let diag = match index {
-                Some(index) if slots[index].is_none() => {
-                    slots[index] = Some(self.check_pattern(cx, pattern, fields[index].1));
+            let diag = match self.field_index(cx, (id, tag), name.as_str(), next) {
+                Some((index, ty)) if slots[index].is_none() => {
+                    next = index + 1;
+                    slots[index] = Some(self.check_pattern(cx, pattern, ty));
                     continue;
                 }
                 Some(_) => Diagnostic::error(format!("field `{}` specified twice", name.as_str()))
                     .with_label(name.span, "already matched"),
+                None if cx.status.is_err() => return None,
                 None => {
-                    let known = describe_fields(fields.iter().map(|f| f.0.as_str()));
+                    let fields = self.named_shape(id, tag).iter();
+                    let known = describe_fields(fields.map(|f| f.name.as_str()));
                     Diagnostic::error(format!("`{path}` has no field `{}`", name.as_str()))
                         .with_label(name.span, "unknown field")
                         .with_help(format!("`{path}` has {known}"))
@@ -528,23 +595,26 @@ impl Checker<'_> {
             self.check_pattern(cx, pattern, TypeId::ERROR);
             ok = false;
         }
-        let missing: Vec<String> = fields
-            .iter()
-            .zip(&slots)
-            .filter(|(_, slot)| slot.is_none())
-            .map(|(f, _)| format!("`{}`", f.0))
-            .collect();
-        if ok && !rest && !missing.is_empty() {
-            self.error(
-                Diagnostic::error(format!(
-                    "pattern for `{path}` is missing field{}: {}",
-                    if missing.len() == 1 { "" } else { "s" },
-                    missing.join(", ")
-                ))
-                .with_label(span, "these fields are not matched")
-                .with_help("list the remaining fields or add `, ..` to ignore them"),
-            );
-            ok = false;
+        if ok && !rest {
+            let missing: Vec<String> = self
+                .named_shape(id, tag)
+                .iter()
+                .zip(&slots)
+                .filter(|(_, slot)| slot.is_none())
+                .map(|(f, _)| format!("`{}`", f.name))
+                .collect();
+            if !missing.is_empty() {
+                self.error(
+                    Diagnostic::error(format!(
+                        "pattern for `{path}` is missing field{}: {}",
+                        if missing.len() == 1 { "" } else { "s" },
+                        missing.join(", ")
+                    ))
+                    .with_label(span, "these fields are not matched")
+                    .with_help("list the remaining fields or add `, ..` to ignore them"),
+                );
+                ok = false;
+            }
         }
         ok.then(|| {
             slots
@@ -552,6 +622,43 @@ impl Checker<'_> {
                 .map(|slot| slot.unwrap_or_else(|| Pat::wild(span)))
                 .collect()
         })
+    }
+
+    /// The position and type of the field `name` of the named variant
+    /// `tag` of `id`. The field at `next` is tried first, as fields are
+    /// mostly written in order; a search of them all is paid for.
+    fn field_index(
+        &self,
+        cx: &mut PatCx,
+        (id, tag): (EnumId, u32),
+        name: &str,
+        next: usize,
+    ) -> Option<(usize, TypeId)> {
+        let fields = self.named_shape(id, tag);
+        if let Some(field) = fields.get(next).filter(|f| f.name == name) {
+            return Some((next, field.ty));
+        }
+        if !cx.charge(fields.len()) {
+            return None;
+        }
+        fields
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.name == name)
+            .map(|(index, f)| (index, f.ty))
+    }
+
+    /// The payload shape of variant `tag` of `id`.
+    fn variant_shape(&self, id: EnumId, tag: u32) -> &VariantShape {
+        &self.types.enum_info(id).variants[tag as usize].shape
+    }
+
+    /// The fields of variant `tag` of `id`, when it is a named variant.
+    fn named_shape(&self, id: EnumId, tag: u32) -> &[FieldInfo] {
+        match self.variant_shape(id, tag) {
+            VariantShape::Named(fields) => fields,
+            VariantShape::Unit | VariantShape::Tuple(_) => &[],
+        }
     }
 
     /// Checks `items` against the field types `types`, pairwise.
@@ -621,6 +728,14 @@ impl Checker<'_> {
     pub(crate) fn enum_display(&self, id: EnumId) -> String {
         self.types.nominal_name(Nominal::Enum(id))
     }
+}
+
+/// The diagnostic of a variant pattern without the payload its variant
+/// carries; `fill` ignores that payload.
+fn payload_ignored(path: &str, fill: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!("variant `{path}` carries a payload"))
+        .with_label(span, "this pattern does not match its payload")
+        .with_help(format!("write `{path}({fill})` to ignore it"))
 }
 
 /// `pat`, or the present state of a `T | None` holding it.

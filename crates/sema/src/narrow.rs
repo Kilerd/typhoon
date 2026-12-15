@@ -176,6 +176,26 @@ impl Checker<'_> {
         }
     }
 
+    /// The state after the arms of a `match` that was too complex to check,
+    /// whose bodies were not checked (RFC-0008 §4.4 #3): a local that one of
+    /// them might assign counts as assigned and loses its narrowing, as
+    /// after a loop; every other local keeps what was known of it.
+    pub(crate) fn assume_arms_ran(&mut self, arms: &[ast::MatchArm]) {
+        let mut shadowed = Vec::new();
+        let mut names = HashSet::new();
+        for arm in arms {
+            pattern_names(&arm.pattern, &mut shadowed);
+            assigned_names(&arm.body, &mut shadowed, &mut names);
+            shadowed.clear();
+        }
+        for name in names {
+            if let Some(id) = self.fn_state.scope.get(name) {
+                self.fn_state.narrowed.remove(&id);
+                self.fn_state.assigned.assume_assigned(id);
+            }
+        }
+    }
+
     /// The read of the local `id`, as the flow has narrowed it: the payload
     /// of a `T | None` proved non-`None` (the same pointer for a reference),
     /// or the `Ok` / `Err` payload of a `Result` whose variant is known.

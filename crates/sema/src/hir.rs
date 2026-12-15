@@ -156,6 +156,12 @@ pub struct Local {
     pub span: Span,
     /// Whether this local is a parameter.
     pub is_param: bool,
+    /// Whether a member of the tuple it holds is read where the local holds
+    /// it rather than from a copy of the whole tuple. Only the hidden locals
+    /// of a lowered `match` set it (RFC-0008 §4.8 #2), whose arms may read
+    /// every member of a wide tuple; a backend that copies a tuple to read
+    /// one member does so for every other local, as before.
+    pub members_in_place: bool,
 }
 
 /// A sequence of statements.

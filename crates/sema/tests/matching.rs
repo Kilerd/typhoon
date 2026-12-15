@@ -1,26 +1,13 @@
-//! `match` (RFC-0008 §4.4, §4.8 #2): the types of pattern bindings, how `|`
+//! `match` (RFC-0008 §4.4): the types of pattern bindings, how `|`
 //! alternatives are judged, how a mistake in a pattern keeps to one
-//! diagnostic, and the shape of the lowered statement: a decision tree, or
-//! arm by arm past `MAX_DECISION_NODES`.
+//! diagnostic, and the shape of the lowered statement.
 
-use typhoon_diag::{Diagnostics, SourceMap, render_all};
-use typhoon_sema::check_module;
+#[path = "common/check.rs"]
+mod common;
+
+use common::check;
 use typhoon_sema::dump_program;
 use typhoon_sema::hir::Program;
-
-/// Type-checks `src`, returning the program or the rendered diagnostics.
-fn check(src: &str) -> Result<Program, String> {
-    let mut sources = SourceMap::new();
-    let file = sources.add("main.ty", src);
-    let mut diags = Diagnostics::new();
-    let module = typhoon_parser::parse_module(file, src, &mut diags);
-    assert!(
-        !diags.has_errors(),
-        "the test program must parse:\n{}",
-        render_all(&diags, &sources, false)
-    );
-    check_module(&module, file, &mut diags).ok_or_else(|| render_all(&diags, &sources, false))
-}
 
 #[track_caller]
 fn ok(src: &str) -> Program {
@@ -144,77 +131,29 @@ fn every_arm_body_is_lowered_once() {
 }
 
 #[test]
-fn an_enum_is_dispatched_by_one_switch_on_its_tag() {
-    let program = ok(concat!(
-        "enum Dir {\n    North\n    East\n    South\n    West\n}\n\n",
-        "fn f(d: Dir) {\n    match d {\n        Dir.North => { print(\"n\") }\n",
-        "        Dir.East => { print(\"e\") }\n        Dir.South => { print(\"s\") }\n",
-        "        Dir.West => { print(\"w\") }\n    }\n}\n\nfn main() {}\n",
-    ));
-    let dump = dump_program(&program);
-    // The last variant is the default.
-    assert_eq!(dump.matches("switch ").count(), 1, "{dump}");
-    assert_eq!(dump.matches("case ").count(), 3, "{dump}");
-    assert_eq!(lines_starting(&dump, "if "), 0, "{dump}");
+fn an_unreachable_arm_does_not_hide_a_missing_one() {
+    rejects(
+        "fn f(b: bool) {\n    match b {\n        True | True => {}\n    }\n}\n\nfn main() {}\n",
+        2,
+        &["unreachable pattern in `|`", "missing pattern: `False`"],
+    );
+    rejects(
+        concat!(
+            "fn f(b: bool) {\n    match b {\n        True => {}\n        True => {}\n    }\n}\n\n",
+            "fn main() {}\n",
+        ),
+        2,
+        &["unreachable match arm", "missing pattern: `False`"],
+    );
 }
 
 #[test]
-fn an_arm_several_paths_reach_runs_once_after_the_tree() {
-    // `(_, Color.Green)` and `(x, y)` are each reached from `Color.Green`
-    // and from `Color.Blue` in the first column.
-    let program = ok(concat!(
-        "enum Color {\n    Red\n    Green\n    Blue\n}\n\n",
-        "fn keep(a: Color, b: Color) {}\n\n",
-        "fn f(a: Color, b: Color) {\n    match (a, b) {\n",
-        "        (Color.Red, _) => { print(\"red\") }\n",
-        "        (Color.Green, Color.Red) => { print(\"green-red\") }\n",
-        "        (_, Color.Green) => { print(\"any-green\") }\n",
-        "        (x, y) => {\n            print(\"rest\")\n            keep(x, y)\n        }\n",
-        "    }\n}\n\nfn main() {}\n",
+fn a_match_whose_arms_all_diverge_leaves_nothing_assigned() {
+    // As after an `if` whose branches all diverge, whatever follows is
+    // unreachable and assigns `x` for the first time.
+    ok(concat!(
+        "fn f(n: int) -> int {\n    let x: int\n    match n {\n",
+        "        _ => {\n            x = 1\n            return x\n        }\n    }\n",
+        "    x = 2\n    return x\n}\n\nfn main() {}\n",
     ));
-    let dump = dump_program(&program);
-    for body in ["\"red\"", "\"green-red\"", "\"any-green\"", "\"rest\""] {
-        assert_eq!(dump.matches(body).count(), 1, "{body} in:\n{dump}");
-    }
-    // One switch per column test, and one on the arm the tree chose.
-    assert_eq!(dump.matches("switch ").count(), 4, "{dump}");
-}
-
-#[test]
-fn a_tree_over_the_node_budget_falls_back_to_arm_by_arm() {
-    // `n` pairs of `bool` columns, one arm per pair: every pair the first
-    // arms leave untested is tested again on both paths, so the tree has
-    // `2^(n + 2) - 2` nodes, 4094 for ten pairs and 8190 for eleven.
-    let tree = dump_program(&ok(&pairs_match(10)));
-    assert!(lines_starting(&tree, "if ") > 1000, "{tree}");
-    // Arm by arm: one test per arm but the last.
-    let linear = dump_program(&ok(&pairs_match(11)));
-    assert_eq!(lines_starting(&linear, "if "), 11, "{linear}");
-}
-
-/// A `match` on a tuple of `n` pairs of `bool`s, one arm per pair that is
-/// `(True, True)`, then `_`.
-fn pairs_match(n: usize) -> String {
-    let mut arms = String::new();
-    for pair in 0..n {
-        let columns: Vec<&str> = (0..2 * n)
-            .map(|c| if c / 2 == pair { "True" } else { "_" })
-            .collect();
-        arms.push_str(&format!(
-            "        ({}) => {{ return {pair} }}\n",
-            columns.join(", ")
-        ));
-    }
-    let types = vec!["bool"; 2 * n].join(", ");
-    format!(
-        "fn f(t: tuple<{types}>) -> int {{\n    match t {{\n{arms}        _ => {{ return -1 }}\n    }}\n}}\n\nfn main() {{}}\n"
-    )
-}
-
-/// The number of lines of `dump` that start with `prefix` after their
-/// indentation.
-fn lines_starting(dump: &str, prefix: &str) -> usize {
-    dump.lines()
-        .filter(|line| line.trim_start().starts_with(prefix))
-        .count()
 }

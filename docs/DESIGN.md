@@ -720,6 +720,23 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 - **传给 C 的 GC 内存规则（RFC-0007 §4.7 #3、§4.17 #2）**：`c_str` 实参由运行时拷贝到带 NUL 结尾的临时缓冲区，调用方保证它在本次调用及其 `c_str` 返回值拷贝完成之前保持可达；C 函数不得在返回后保留该指针，也不得对其调用 `free` 或修改其内容，更不得返回指向该缓冲区的 `c_ptr`。`c_ptr` 指向的 C 侧内存由用户按 C API 契约手动管理，GC 不会释放它。Linux（`libgc-dev`）与 macOS（Homebrew `bdw-gc`）两个 CI 平台所用的静态 `libgc.a` 均未开启 `REDIRECT_MALLOC`（无 `malloc`/`calloc`/`realloc`/`free` 符号定义），且默认 `GC_all_interior_pointers = 1`（`GC_get_all_interior_pointers()` 在 `GC_INIT()` 前后均为 `1`），因此 C `malloc` 分配的内存不会被 Boehm GC 扫描，内部指针默认保持可达；§4.7 的规则在两个平台上均按此契约成立。
 - 选 Boehm 的唯一理由是**它让我们跳过整个 GC 工程**，先把语言前端和 codegen 做对。它是保守式、stop-the-world 的标记清扫，性能不理想，但正确性成本极低。
 
+#### 5.1.1 代码生成的 GC 安全约束
+
+Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首和块内的指针（interior pointer 已开），但不认落在块外的派生指针。LLVM 不保证「对象还会被访问时，寄存器或栈上一定留着指向它的块内指针」。例如原生 `-O2` 下，循环强度削减会把循环里 `names[i % 7]` 的地址改写成每轮加 8 的指针，几轮之后它就越过了数据块的末尾；如果 list 头部又被证明不会被调用改写、因而不再保留，循环里的分配一旦触发回收，仍在读取的数据块就会被回收。程序随后崩溃，或者不崩但结果错。
+
+原生代码生成因此遵守下面四条前提：
+
+1. **变量下标的取址不跨调用**：list 和 `bytes` 的元素访问先从头部读出 `data`，再做变量下标取址（`elem_slot`、`load_byte_at`、`store_byte_at`）并读写这个元素，从读出 `data` 到用完元素地址之间没有调用。头部的其他字段按语义需要读取，比如 `append` 的快路径把调用 `ty_list_grow` 之前读到的 `len` 用作新元素的下标，grow 之后只重读 `data`。另有几处把数据块的块首指针本身作为实参直接传给 runtime：`bytes_arg_parts` 为 `str` 或 `bytes` 实参拆出 `(data, len)`，供 `bytes` 的部分方法、`std.io` 和 `std.fs` 的写入、`std.net` 的 `write_from` 使用。它们传的是块首而不是派生地址，也不做变量下标取址，不在这一条的范围内；runtime 的 Rust 代码在自己分配时要保证手里的裸指针仍然可达（例如 `ty_str_split` 的 `gc_reachable_here`）。
+2. **返回 list 或 `bytes` 头部的 runtime 函数不标 `noalias`，也不标分配器属性**（`allocsize`、`allockind` 等）；runtime 以静态库链接，不和用户模块做 LTO。struct、`str` 这类单块对象的字段偏移是常量，派生指针总在块内，所以 `ty_alloc`、`ty_str_*` 等保留 `noalias`。
+3. **会分配的 runtime 函数不标 `memory(...)`、`readonly` 之类的内存属性**。目前只有不分配的 `ty_float_pow` 标了 `memory(none)`。
+4. **回收只发生在本线程的分配调用里**：runtime 不起线程，也不开增量或并发回收。
+
+为什么这样能挡住所有优化 pass 造成的这类问题：由第 4 条，回收点一定是一次对外部函数的调用；由第 2、3 条，这次调用可能改写任何一个 list 或 `bytes` 头部。按 LLVM 的别名语义，调用之前读到的头部字段值（`data`、`len`）在调用之后不能无条件沿用，需要时只能从头部重读。于是没有哪个 pass 能把 `data` 或从它派生的地址提到含分配调用的循环之外、拿它代替调用之后的重读，而这正是本次故障的前提：派生地址跨过回收点走出数据块，头部却不再被用到。这条理由用的是别名语义，不是「某个 pass 不会做某事」，所以对循环强度削减、GVN 和 LICM 的提升、InstCombine 拆分 GEP 等所有中端 pass、所有优化级别都成立。代价只是头部字段不能跨调用缓存，第 2 节的 10 项基准上没有可测的差异。`tests/run/gc_derived_ptr_*.ty` 覆盖已知的触发形状：去掉第 2 条，它们在 `-O2` 下崩溃或输出错误结果；`crates/codegen/tests/gc_safety_ir.rs` 逐个检查这些声明的属性，不依赖某个架构上的优化是否真的改写。
+
+**这条论证的边界**：别名语义约束的是读到的值，不约束机器码怎样表示根。回收点上仍然要有可扫描的头部指针、块内指针或等价的可达链留在寄存器或栈上。理论上后端可以把头部指针存成「头部 + 常量」这样的块外地址跨过调用、回来再还原，这在语义上同样合法，只是目前的目标上没有见到。所以升级 clang、LLVM 或新增目标平台时，要用上面的回归用例和汇编检查核实；要得到与后端无关的硬保证，需要显式的可扫描根或与 GC 协作的机制（例如 5.2 的精确 GC）。
+
+**加并发时必须重新设计。** 其他线程的分配可以在任意一条指令处触发回收，第 4 条不再成立，上面的论证随之失效，要和 GC 方案（5.2、第 9 节第 3 条）一起重做。届时的后备方案是**访问点保活**：每次变量下标访问之后插入一条以 `data` 为输入的空内联汇编（同 bdwgc 的 `GC_reachable_here`），让数据块的基址在之前的每个回收点都还活着。它不依赖第 4 条，代价是不含调用的 list 循环失去向量化，要先解决这部分性能损失。将来逃逸分析（5.2）如果要给头部加回 `noalias`，也要先换成这个方案。
+
 ### 5.2 演进路线
 
 1. **逃逸分析（M5）**：在 IR 层判定对象是否逃出当前函数（被返回、被存入堆对象、被传给可能存储它的调用），不逃逸的直接栈分配。这是分配密集基准上收益最大的一步。
@@ -779,6 +796,8 @@ clang -O2 out.ll libtyphoon_runtime.a -lgc -o out
 - **优化效果与二进制 LLVM 完全一致**：优化由真正的 `-O2` 管线完成，我们不重复造轮子。
 
 以 **LLVM 18+ 的 IR 语法**为准（opaque pointers，即统一的 `ptr` 而非 `i8*`）。
+
+runtime 声明上的 `noalias` 和内存属性不只是优化提示：保守式 GC 的正确性依赖它们，改动之前先核对 5.1.1 的四条前提。
 
 **阶段二（M5，需要 JIT 支撑 `typhoon run` 与 REPL 时）：** 自己写一个薄的 `llvm-sys` FFI 封装 crate，只封装 IR 构建 + ORC JIT 所需的最小子集（不做通用安全封装）。`codegen` 通过 trait 抽象输出目标，同时支持「文本 .ll」与「内存中 LLVM 模块」两条路径。
 
@@ -862,7 +881,7 @@ fn main() {
 | M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已实现）、模块与 `import`（RFC-0005，已实现）、第一批标准库 `std.env`/`std.io`/`std.fs`（RFC-0006，已实现）、C FFI（RFC-0007，已实现）、字符串运行时优化（已实现） | fasta / k-nucleotide ≤ 1.0x |
 | H1 运行时服务 | `bytes` 与可增长缓冲区（[RFC-0009](rfcs/0009-bytes-and-buffers.md)，已实现）、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件类型查询，[RFC-0010](rfcs/0010-standard-library-services.md)，已实现）、复合赋值 `+=`（[RFC-0011](rfcs/0011-compound-assignment.md)，已实现） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
 | H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载（[RFC-0012](rfcs/0012-source-std-modules.md)，已实现）、原生 TCP 与 `poll` 事件循环（`std.net`，[RFC-0013](rfcs/0013-std-net.md)，已实现）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.json`、`std.http.proto`、`std.http`，[RFC-0014](rfcs/0014-std-json-http.md)，已实现） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
-| H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志）、distroless 镜像与 CI 构建、压测与浸泡测试 | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |
+| H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志，已实现）、distroless 镜像与 CI 构建（已实现）、压测与浸泡测试（已通过）；已上线 <https://typhoon.kilerd.me> | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |
 | B1 自举前置 | 带数据的 `enum` + `match`、`std.process`、编译期反射（均需 RFC）；多模块 `sema` 结构试排（排不通时另提模块组织 RFC）；实测 `clang -O2` 编译约 3 万行程序的耗时与内存 | `enum` + `match`、`std.process` 与编译期反射均有 golden 覆盖；`sema` 模块结构试排有结论；`clang -O2` 编译约 3 万行程序的耗时与内存有实测数据 |
 | B2 前端移植 | 用 Typhoon 重写 `lexer`、`parser`、`ast`；规范化 token / AST dump 差分 | 全部 golden 源码的规范化 token 与 AST dump 与 Rust 版编译器一致 |
 | B3 sema 移植 | 用 Typhoon 重写 `loader` 与 `sema`；规范化 HIR dump 与诊断差分 | 全部 golden 的规范化 HIR dump 与 Rust 版一致，全部 fail 用例的诊断子串匹配 |
@@ -881,7 +900,7 @@ fn main() {
 
 1. ~~**继承 vs traits/protocols**~~ **已决定（2026-10-12）**：名义 trait，不做继承，只有静态分派，见 3.11。仍然开放的子问题：带虚表的 trait 对象、条件 impl、supertrait。retroactive impl 由 RFC-0005 的孤儿规则解决（3.10）。
 2. ~~**异常 vs Result**~~ **已决定（2026-12-11，RFC-0004）**：`Result<T, E>` + 后缀 `?`，用 `is Ok` / `is Err` 收窄，panic 保持不可捕获；两个后端都没有展开机制。不做 `raise` / `except` 语法皮肤，`try` / `except` / `finally` / `raise` 继续保留为关键字，留给将来可能的皮肤 RFC。
-3. **并发模型**：goroutine + channel（需要可增长栈、调度器，与保守 GC 冲突）？async/await（需要状态机变换与运行时）？还是只提供 OS 线程 + 通道？该选择直接约束 GC 与栈设计，**必须与 M5 的 GC 决策一起做**。在此之前，web 后端先用单线程事件循环库配合多进程扩容，语言级并发仍留待 M5/M6 决定。
+3. **并发模型**：goroutine + channel（需要可增长栈、调度器，与保守 GC 冲突）？async/await（需要状态机变换与运行时）？还是只提供 OS 线程 + 通道？该选择直接约束 GC 与栈设计，**必须与 M5 的 GC 决策一起做**；凡是引入多线程的选择都会让 5.1.1 的第 4 条前提失效，代码生成的 GC 安全约束要一起重新设计。在此之前，web 后端先用单线程事件循环库配合多进程扩容，语言级并发仍留待 M5/M6 决定。
 4. ~~**运算符重载**~~ **已决定（2026-10-12）**：允许，dunder 方法、静态分派，见 3.11。反射运算符（`__radd__`）尚未决定。
 5. **`str` 的索引语义**（**部分决定，M3 + RFC-0009**）：**切片 `s[a:b]`**：偏移以**码点**为单位，与 `len(s)`、`s.find(sub)` 的单位一致（`s[s.find(x):]` 即字面意思）；沿用 Python 语义：负偏移从末尾数，越界偏移截断到 `[0, len]` 而不是报错，省略的界即开头 / 结尾，空区间得到空串；不支持步长（`s[a:b:c]` 报错）；`bytes[a:b]` 采用同样规则但按字节偏移，list 切片暂不支持。码点偏移天然落在 UTF-8 边界上，不会切开字符。代价：纯 ASCII 串（`byte_len == char_len`）是 O(b − a) 的拷贝，非 ASCII 串需要一次 O(n) 扫描；单个 ASCII 字符的切片取自 runtime 的静态表，整串切片返回原串，两者都不分配。**字节访问（RFC-0009 §4.5）**：`s.byte_len()` 返回 O(1) UTF-8 字节长度，`s.encode()` 返回拷贝的 `bytes`。**仍未决定**：`s[i]` 本身依旧报错并提示改用迭代、切片、`find` / `split` 或 `s.encode()[i]`。
 6. **debug 模式整数溢出 trap**：release 回绕已定；debug 下是否插入溢出检查并 panic（Rust 模型）？
