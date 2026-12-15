@@ -8,8 +8,12 @@
 //!
 //! Nothing here nests deeper than the patterns do: the arms follow each
 //! other rather than nest as `else` branches, and the tests of a wide tuple
-//! or a long `|` join into a balanced tree.
+//! or a long `|` join into a balanced tree. A part of the subject that the
+//! arms read more than once is read once, before them ([`parts`]).
 
+mod parts;
+
+use self::parts::{PartId, Parts, SUBJECT};
 use super::patterns::{Ctor, Pat, PatKind};
 use crate::check::Checker;
 use crate::hir;
@@ -26,9 +30,10 @@ pub(crate) struct ArmLowering {
 
 impl Checker<'_> {
     /// The statements of a `match` whose subject was stored in the local
-    /// `subject`: the arms tested in order (the `match` is exhaustive, so
-    /// the last one needs no test). The arm that matches sets a hidden flag
-    /// that skips the tests of the arms after it.
+    /// `subject`: the parts of it read more than once, then the arms tested
+    /// in order (the `match` is exhaustive, so the last one needs no test).
+    /// The arm that matches sets a hidden flag that skips the tests of the
+    /// arms after it.
     pub(crate) fn lower_arms_linear(
         &mut self,
         subject: &hir::Expr,
@@ -36,8 +41,9 @@ impl Checker<'_> {
     ) -> hir::Block {
         let span = subject.span;
         let last = arms.len().saturating_sub(1);
+        let mut parts = self.count_parts(subject, &arms);
+        let mut stmts = self.hoist_parts(&mut parts);
         let done = (last > 0).then(|| self.declare_hidden("match.done", TypeId::BOOL, span));
-        let mut stmts = Vec::with_capacity(arms.len() + 1);
         if let Some(done) = done {
             stmts.push(hir::Stmt::Assign {
                 local: done,
@@ -48,7 +54,7 @@ impl Checker<'_> {
             let test = if index == last {
                 None
             } else {
-                self.pattern_test(&arm.pat, subject)
+                self.pattern_test(&arm.pat, SUBJECT, &mut parts)
             };
             let mut body = Vec::new();
             if let Some(done) = done
@@ -59,7 +65,7 @@ impl Checker<'_> {
                     value: boolean(true, span),
                 });
             }
-            body.extend(self.arm_binds(&arm, subject));
+            body.extend(self.arm_binds(&arm, &mut parts));
             body.extend(arm.body.stmts);
             let skip = done
                 .filter(|_| index > 0)
@@ -80,10 +86,10 @@ impl Checker<'_> {
         hir::Block { stmts }
     }
 
-    /// The assignments of the bindings of `arm` when it matches `subject`.
-    fn arm_binds(&self, arm: &ArmLowering, subject: &hir::Expr) -> Vec<hir::Stmt> {
+    /// The assignments of the bindings of `arm` when it matches the subject.
+    fn arm_binds(&self, arm: &ArmLowering, parts: &mut Parts) -> Vec<hir::Stmt> {
         let mut binds = Vec::new();
-        self.collect_binds(&arm.pat, subject, &mut binds);
+        self.collect_binds(&arm.pat, SUBJECT, parts, &mut binds);
         binds
             .into_iter()
             .map(|(binding, value)| {
@@ -99,47 +105,59 @@ impl Checker<'_> {
     /// The value a binding stores into `local`: `value` itself, or its `T`
     /// when `value` is a `T | None` the binding was narrowed from
     /// (RFC-0008 §4.4 #2).
-    pub(crate) fn binding_value(&self, local: hir::LocalId, value: hir::Expr) -> hir::Expr {
+    fn binding_value(&self, local: hir::LocalId, value: hir::Expr) -> hir::Expr {
         if self.fn_state.locals[local.index()].ty == value.ty {
             return value;
         }
         self.present_value(&value)
     }
 
-    /// The condition under which `pat` matches the value `at`; `None` when it
-    /// matches anything.
-    pub(crate) fn pattern_test(&self, pat: &Pat, at: &hir::Expr) -> Option<hir::Expr> {
+    /// The condition under which `pat` matches the part `at`; `None` when
+    /// it matches anything. A part is tested for its constructor before its
+    /// fields are read.
+    fn pattern_test(&self, pat: &Pat, at: PartId, parts: &mut Parts) -> Option<hir::Expr> {
         match &pat.kind {
             PatKind::Wild | PatKind::Bind(_) => None,
             PatKind::Or(alternatives) => {
                 let mut tests = Vec::with_capacity(alternatives.len());
                 for alt in alternatives {
-                    tests.push(self.pattern_test(alt, at)?);
+                    tests.push(self.pattern_test(alt, at, parts)?);
                 }
                 balanced(tests, or)
             }
             PatKind::Ctor(ctor, fields) => {
-                let own = self.ctor_test(ctor, at);
-                let field_tys = self.ctor_field_types(ctor, at.ty);
-                let parts = fields.iter().enumerate().filter_map(|(index, field)| {
-                    let part = self.ctor_field(ctor, at, index, field_tys[index]);
-                    self.pattern_test(field, &part)
-                });
-                balanced(own.into_iter().chain(parts).collect(), and)
+                let mut tests: Vec<hir::Expr> =
+                    self.part_test(parts, ctor, at).into_iter().collect();
+                let field_tys = self.ctor_field_types(ctor, parts.ty(at));
+                for (index, (field, &ty)) in fields.iter().zip(&field_tys).enumerate() {
+                    if !matches!(field.kind, PatKind::Wild | PatKind::Bind(_)) {
+                        let part = self.field_part(parts, at, ctor, index, ty);
+                        tests.extend(self.pattern_test(field, part, parts));
+                    }
+                }
+                balanced(tests, and)
             }
         }
     }
 
-    /// The values the bindings of `pat` take when it matches `at`, by
-    /// binding index.
-    fn collect_binds(&self, pat: &Pat, at: &hir::Expr, out: &mut Vec<(usize, hir::Expr)>) {
+    /// The values the bindings of `pat` take when it matches the part `at`,
+    /// by binding index.
+    fn collect_binds(
+        &self,
+        pat: &Pat,
+        at: PartId,
+        parts: &mut Parts,
+        out: &mut Vec<(usize, hir::Expr)>,
+    ) {
         match &pat.kind {
-            PatKind::Bind(binding) => out.push((*binding, at.clone())),
+            PatKind::Bind(binding) => out.push((*binding, parts.value(at).clone())),
             PatKind::Ctor(ctor, fields) => {
-                let field_tys = self.ctor_field_types(ctor, at.ty);
-                for (index, field) in fields.iter().enumerate() {
-                    let part = self.ctor_field(ctor, at, index, field_tys[index]);
-                    self.collect_binds(field, &part, out);
+                let field_tys = self.ctor_field_types(ctor, parts.ty(at));
+                for (index, (field, &ty)) in fields.iter().zip(&field_tys).enumerate() {
+                    if matches!(field.kind, PatKind::Bind(_) | PatKind::Ctor(..)) {
+                        let part = self.field_part(parts, at, ctor, index, ty);
+                        self.collect_binds(field, part, parts, out);
+                    }
                 }
             }
             // A `|` binds nothing.
@@ -149,7 +167,7 @@ impl Checker<'_> {
 
     /// The test that `at` was built by `ctor`, beyond what its type already
     /// says; `None` when the type has no other constructor.
-    pub(crate) fn ctor_test(&self, ctor: &Ctor, at: &hir::Expr) -> Option<hir::Expr> {
+    fn ctor_test(&self, ctor: &Ctor, at: &hir::Expr) -> Option<hir::Expr> {
         let span = at.span;
         let boxed = || Box::new(at.clone());
         let kind = match ctor {
@@ -187,18 +205,12 @@ impl Checker<'_> {
     }
 
     /// The field types of `ctor` on a value of type `ty`.
-    pub(crate) fn ctor_field_types(&self, ctor: &Ctor, ty: TypeId) -> Vec<TypeId> {
+    fn ctor_field_types(&self, ctor: &Ctor, ty: TypeId) -> Vec<TypeId> {
         super::usefulness::ctor_fields(&self.types, ctor, ty)
     }
 
     /// Field `index`, of type `ty`, of the value `at`, which `ctor` built.
-    pub(crate) fn ctor_field(
-        &self,
-        ctor: &Ctor,
-        at: &hir::Expr,
-        index: usize,
-        ty: TypeId,
-    ) -> hir::Expr {
+    fn ctor_field(&self, ctor: &Ctor, at: &hir::Expr, index: usize, ty: TypeId) -> hir::Expr {
         let span = at.span;
         let value = Box::new(at.clone());
         let kind = match ctor {
@@ -228,7 +240,7 @@ impl Checker<'_> {
 
     /// The `T` of the `T | None` value `at`, known not to be `None`: the same
     /// pointer for a reference, the payload of the pair otherwise.
-    pub(crate) fn present_value(&self, at: &hir::Expr) -> hir::Expr {
+    fn present_value(&self, at: &hir::Expr) -> hir::Expr {
         let Some(inner) = self.types.as_optional(at.ty) else {
             return at.clone();
         };

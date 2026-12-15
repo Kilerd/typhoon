@@ -1,9 +1,11 @@
 //! `match` at sizes no hand-written case reaches (RFC-0008 §4.4 #3, §4.8
 //! #2): thousands of arms, a `|` of ten thousand alternatives, a tuple of
-//! thousands of members, and a `|` in each of thirty columns. Each
-//! program is compiled for both backends, and none may run the compiler's
-//! stack out or cost more than a little work per arm, alternative or
-//! column; a smaller program of the same shape is run on both.
+//! thousands of members, a `|` in each of thirty columns, and thousands of
+//! arms that each test a value inside a constructor. Each program is
+//! compiled for both backends, and none may run the compiler's stack out,
+//! cost more than a little work per arm, alternative or column, or take
+//! wasm locals in proportion to its arms; a smaller program of the same
+//! shape is run on both.
 
 mod common;
 
@@ -207,4 +209,103 @@ fn the_missing_values_of_a_wide_tuple() {
         );
         assert!(err.contains(", and more"), "{err}");
     }
+}
+
+/// A `match` on a `subject` whose `count` arms each return `k` for the
+/// pattern `arm(k)`, followed by the arms `rest`; `main` prints what
+/// `code` returns for each of `probes`.
+fn inside(
+    subject: &str,
+    count: usize,
+    arm: &dyn Fn(usize) -> String,
+    rest: &str,
+    probes: &str,
+) -> String {
+    let arms = join(count, "\n", |k| {
+        format!("        {} => {{ return {k} }}", arm(k))
+    });
+    format!(
+        "fn code(v: {subject}) -> int {{\n    match v {{\n{arms}\n{rest}\n    }}\n}}\n\n\
+         fn main() {{\n    print({probes})\n}}\n"
+    )
+}
+
+/// Compiles `source` to wasm, which validates the module.
+fn compiles_to_wasm(name: &str, source: &str) {
+    if let Err(diagnostics) = typhoon_codegen_wasm::compile_to_wasm(name, source) {
+        panic!("{name} did not compile to wasm: {}", diagnostics.join("\n"));
+    }
+}
+
+// Each arm below tests the payload of an `Ok`, the `int` of an `int | None`
+// or the first member of a pair. The wasm backend copies a value into
+// locals of its own each time it reads a part of it, so the part, and the
+// tag that tells its constructors apart, are read once before the arms
+// rather than once per arm.
+
+#[test]
+fn ten_thousand_arms_inside_ok() {
+    let source = |count: usize| {
+        let probes = format!(
+            "code(Ok(0)), code(Ok({})), code(Ok({count})), code(Err(\"e\"))",
+            count - 1
+        );
+        let rest = "        Ok(_) => { return -1 }\n        Err(_) => { return -2 }";
+        inside(
+            "Result<int, str>",
+            count,
+            &|k| format!("Ok({k})"),
+            rest,
+            &probes,
+        )
+    };
+    compiles_to_wasm("ok_arms", &source(10_000));
+    both("few_ok_arms", &source(100), "0 99 -1 -2\n");
+}
+
+#[test]
+fn fifteen_thousand_arms_on_an_optional() {
+    let source = |count: usize| {
+        let probes = format!("code(0), code({}), code({count}), code(None)", count - 1);
+        let rest = "        None => { return -2 }\n        _ => { return -1 }";
+        inside("int | None", count, &|k| k.to_string(), rest, &probes)
+    };
+    compiles_to_wasm("optional_arms", &source(15_000));
+    both("few_optional_arms", &source(100), "0 99 -1 -2\n");
+}
+
+#[test]
+fn thirty_thousand_arms_on_a_pair() {
+    let source = |count: usize| {
+        let probes = format!("code((0, 5)), code(({}, 5)), code(({count}, 5))", count - 1);
+        inside(
+            "tuple<int, int>",
+            count,
+            &|k| format!("({k}, _)"),
+            "        _ => { return -1 }",
+            &probes,
+        )
+    };
+    compiles_to_wasm("pair_arms", &source(30_000));
+    both("few_pair_arms", &source(100), "0 99 -1\n");
+}
+
+#[test]
+fn a_pattern_nested_sixty_deep() {
+    // `Ok(Ok(...Ok(1)...))`: every level is tested, and its payload read,
+    // once; read from the subject at each level, the copies would grow
+    // with the cube of the depth.
+    const DEPTH: usize = 60;
+    let ty = (0..DEPTH).fold("int".to_string(), |inner, _| {
+        format!("Result<{inner}, str>")
+    });
+    let nest = |inner: &str| (0..DEPTH).fold(inner.to_string(), |inner, _| format!("Ok({inner})"));
+    let source = format!(
+        "fn code(v: {ty}) -> int {{\n    match v {{\n        {} => {{ return 1 }}\n        _ => {{ return 0 }}\n    }}\n}}\n\n\
+         fn main() {{\n    print(code({}), code({}))\n}}\n",
+        nest("1"),
+        nest("1"),
+        nest("2"),
+    );
+    both("nested_sixty_deep", &source, "1 0\n");
 }
