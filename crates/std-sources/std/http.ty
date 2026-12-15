@@ -87,6 +87,10 @@ fn has_connection_close(headers: list<tuple<str, str>>) -> bool {
     return False
 }
 
+# Precondition: called only immediately after `proto.parse_request` returned
+# `Ok(None)` without EOF, so the header block is already validated (unique
+# decimal Content-Length within limits, no Transfer-Encoding) and only body
+# bytes remain.
 fn compute_expected_request_len(buf: bytes) -> int {
     let idx = buf.find("\r\n\r\n")
     if idx == -1 {
@@ -681,6 +685,9 @@ fn handle_readable<H: Handler>(st: LoopState, tok: int, handler: H) {
     if conn.state != STATE_READING {
         return
     }
+    if tok in st.pending {
+        return
+    }
     let now = time.monotonic_ns()
     if len(conn.read_buf) == 0 {
         conn.req_start_ns = now
@@ -707,7 +714,12 @@ pub fn serve<H: Handler>(addr: str, handler: H) -> Result<None, io.IoError> {
 pub fn serve_with<H: Handler>(addr: str, handler: H, config: ServerConfig) -> Result<None, io.IoError> {
     validate_config(config)
     let ln = net.listen(addr)?
-    return serve_listener(ln, handler, config)
+    let res = serve_listener(ln, handler, config)
+    if res is Err {
+        ln.close()
+        return Err(res)
+    }
+    return Ok(None)
 }
 
 pub fn serve_listener<H: Handler>(ln: net.TcpListener, handler: H, config: ServerConfig) -> Result<None, io.IoError> {
