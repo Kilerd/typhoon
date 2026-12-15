@@ -456,10 +456,6 @@ fn reserved_but_unimplemented_keywords() {
         "fn main() {\n    try {\n        print(1)\n    }\n}\n",
         "`try` is not supported yet",
     );
-    has_error(
-        "fn main() {\n    match x {\n        print(1)\n    }\n}\n",
-        "`match` is not supported yet",
-    );
 }
 
 #[test]

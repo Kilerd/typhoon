@@ -1,5 +1,6 @@
 //! Top-level declarations: `fn`, `struct`, `impl`, `trait` and `const`
-//! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001, RFC-0003).
+//! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001, RFC-0003); `enum` is in
+//! `enum_decl.rs`.
 
 use typhoon_ast::{
     Block, ConstDecl, Field, FnDecl, Ident, ImplDecl, Item, LinkAttr, Param, Path, StructDecl,
@@ -16,6 +17,7 @@ impl Parser<'_> {
         match self.kind() {
             TokenKind::Fn => self.parse_fn_decl(true).map(Item::Fn),
             TokenKind::Struct => self.parse_struct_decl(Vec::new(), None).map(Item::Struct),
+            TokenKind::Enum => self.parse_enum_decl(Vec::new(), None).map(Item::Enum),
             TokenKind::Impl => self.parse_impl_decl().map(Item::Impl),
             TokenKind::Trait => self.parse_trait_decl().map(Item::Trait),
             TokenKind::Const => {
@@ -96,31 +98,35 @@ impl Parser<'_> {
                 self.sync_to_item();
                 None
             }
-            TokenKind::Try
-            | TokenKind::Except
-            | TokenKind::Finally
-            | TokenKind::Raise
-            | TokenKind::Match
-            | TokenKind::Case => {
+            TokenKind::Try | TokenKind::Except | TokenKind::Finally | TokenKind::Raise => {
                 self.unsupported_keyword();
                 None
             }
-            _ => {
-                let span = self.span();
-                self.report(
-                    Diagnostic::error("top-level statements are not allowed")
-                        .with_label(
-                            span,
-                            "only `fn`, `struct`, `impl`, `trait` and `const` declarations \
-                             may appear here",
-                        )
-                        .with_help("put code in `fn main() {}`"),
-                );
-                self.bump();
+            TokenKind::Case => {
+                self.report_case();
                 self.sync_to_item();
                 None
             }
+            _ => self.reject_top_level_stmt(),
         }
+    }
+
+    /// Reports a statement at the top level, at its first token, and skips
+    /// to the next declaration.
+    fn reject_top_level_stmt(&mut self) -> Option<Item> {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("top-level statements are not allowed")
+                .with_label(
+                    span,
+                    "only `fn`, `struct`, `enum`, `impl`, `trait` and `const` \
+                     declarations may appear here",
+                )
+                .with_help("put code in `fn main() {}`"),
+        );
+        self.bump();
+        self.sync_to_item();
+        None
     }
 
     /// `fn name<T>(params) -> ret { ... }`.
@@ -262,24 +268,33 @@ impl Parser<'_> {
     }
 
     /// The `@derive(...)` or `@link(...)` line(s) above an item, then the item.
-    /// `@derive` applies to a `struct` (RFC-0001) and `@link` applies to an
-    /// `extern` block (RFC-0007).
+    /// `@derive` applies to a `struct` (RFC-0001) or an `enum` (RFC-0008) and
+    /// `@link` applies to an `extern` block (RFC-0007).
     fn parse_attributed_item(&mut self) -> Option<Item> {
         let start = self.span();
         let (derives, first_derive, links) = self.parse_item_attributes();
         // RFC-0005 §4.1, RFC-0007 §4.1: attributes come before `pub`.
         let is_pub = self.at(&TokenKind::Pub)
-            && matches!(self.kind_at(1), TokenKind::Struct | TokenKind::Extern);
+            && matches!(
+                self.kind_at(1),
+                TokenKind::Struct | TokenKind::Enum | TokenKind::Extern
+            );
         if is_pub {
             self.bump(); // `pub`
         }
-        if self.at(&TokenKind::Struct) {
+        if matches!(self.kind(), TokenKind::Struct | TokenKind::Enum) {
             if let Some(first_link) = links.first() {
                 self.report(
                     Diagnostic::error("`@link(...)` can only be applied to an `extern` block")
                         .with_label(self.span(), "expected `extern` here")
                         .with_secondary(first_link.span, "attribute written here"),
                 );
+            }
+            if self.at(&TokenKind::Enum) {
+                return self.parse_enum_decl(derives, Some(start)).map(|mut decl| {
+                    decl.is_pub = is_pub;
+                    Item::Enum(decl)
+                });
             }
             return self
                 .parse_struct_decl(derives, Some(start))
@@ -292,9 +307,10 @@ impl Parser<'_> {
             if let Some(first) = first_derive {
                 self.report(
                     Diagnostic::error(
-                        "`@derive(...)` can only be applied to a `struct`, found `extern`",
+                        "`@derive(...)` can only be applied to a `struct` or `enum`, \
+                         found `extern`",
                     )
-                    .with_label(self.span(), "expected `struct` here")
+                    .with_label(self.span(), "expected `struct` or `enum` here")
                     .with_secondary(first, "attribute written here"),
                 );
             }
@@ -363,16 +379,17 @@ impl Parser<'_> {
         (derives, first_derive, links)
     }
 
-    /// Reports `@derive` / `@link` attributes that precede neither `struct` nor `extern`.
+    /// Reports `@derive` / `@link` attributes that precede neither `struct`,
+    /// `enum` nor `extern`.
     fn report_misplaced_attrs(&mut self, first_derive: Option<Span>, links: &[LinkAttr]) {
         if let Some(first) = first_derive {
             let span = self.error_span();
             let found = self.kind().describe();
             self.report(
                 Diagnostic::error(format!(
-                    "`@derive(...)` can only be applied to a `struct`, found {found}"
+                    "`@derive(...)` can only be applied to a `struct` or `enum`, found {found}"
                 ))
-                .with_label(span, "expected `struct` here")
+                .with_label(span, "expected `struct` or `enum` here")
                 .with_secondary(first, "attribute written here"),
             );
         }
@@ -405,12 +422,13 @@ impl Parser<'_> {
         }
         match self.kind() {
             TokenKind::Newline => {}
-            // `@derive(Eq) struct P {}`: report, then parse the struct anyway.
-            TokenKind::Struct => {
+            // `@derive(Eq) struct P {}`: report, then parse the item anyway.
+            TokenKind::Struct | TokenKind::Enum => {
                 let span = self.span();
+                let item = self.kind().describe();
                 self.report(
                     Diagnostic::error("`@derive(...)` must be on a line of its own")
-                        .with_label(span, "start a new line before `struct`"),
+                        .with_label(span, format!("start a new line before {item}")),
                 );
             }
             _ => {
@@ -500,7 +518,10 @@ impl Parser<'_> {
                     p.bump();
                     p.expect_stmt_end("`pass`");
                 }
-                TokenKind::Ident(_) if matches!(p.kind_at(1), TokenKind::Colon) => {
+                // `enum: T` is reported by the field parser (RFC-0008 §4.1 #1).
+                TokenKind::Ident(_) | TokenKind::Enum
+                    if matches!(p.kind_at(1), TokenKind::Colon) =>
+                {
                     p.parse_field_group(fields);
                 }
                 _ => {

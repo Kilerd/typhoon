@@ -260,99 +260,6 @@ impl<'a> Scanner<'a> {
         self.emit(kind, start, self.pos);
     }
 
-    /// Consumes `=` if present, returning `with_eq` when matched and `plain` otherwise.
-    fn pick_eq(&mut self, with_eq: TokenKind, plain: TokenKind) -> TokenKind {
-        if self.eat('=') { with_eq } else { plain }
-    }
-
-    /// Scans an operator or a punctuation token, maximal munch first.
-    fn scan_operator(&mut self) {
-        let start = self.pos;
-        let Some(c) = self.bump() else { return };
-        let kind = match c {
-            '+' => self.pick_eq(TokenKind::PlusEq, TokenKind::Plus),
-            '-' => {
-                if self.eat('=') {
-                    TokenKind::MinusEq
-                } else if self.eat('>') {
-                    TokenKind::Arrow
-                } else {
-                    TokenKind::Minus
-                }
-            }
-            '*' => {
-                if self.eat('*') {
-                    self.pick_eq(TokenKind::StarStarEq, TokenKind::StarStar)
-                } else {
-                    self.pick_eq(TokenKind::StarEq, TokenKind::Star)
-                }
-            }
-            '/' => {
-                if self.eat('/') {
-                    self.pick_eq(TokenKind::SlashSlashEq, TokenKind::SlashSlash)
-                } else {
-                    self.pick_eq(TokenKind::SlashEq, TokenKind::Slash)
-                }
-            }
-            '%' => self.pick_eq(TokenKind::PercentEq, TokenKind::Percent),
-            '=' => self.pick_eq(TokenKind::EqEq, TokenKind::Eq),
-            '!' => {
-                if self.eat('=') {
-                    TokenKind::BangEq
-                } else {
-                    self.error(
-                        Diagnostic::error("unknown character `!`")
-                            .with_label(self.span(start, self.pos), "not a typhoon operator")
-                            .with_help("use `not` for logical negation, `!=` for inequality"),
-                    );
-                    return;
-                }
-            }
-            '<' => {
-                if self.eat('=') {
-                    TokenKind::LtEq
-                } else if self.eat('<') {
-                    self.pick_eq(TokenKind::LtLtEq, TokenKind::LtLt)
-                } else {
-                    TokenKind::Lt
-                }
-            }
-            '>' => {
-                if self.eat('=') {
-                    TokenKind::GtEq
-                } else if self.eat('>') {
-                    self.pick_eq(TokenKind::GtGtEq, TokenKind::GtGt)
-                } else {
-                    TokenKind::Gt
-                }
-            }
-            ':' => TokenKind::Colon,
-            ',' => TokenKind::Comma,
-            '.' => TokenKind::Dot,
-            ';' => TokenKind::Semi,
-            '@' => TokenKind::At,
-            '?' => TokenKind::Question,
-            '|' => self.pick_eq(TokenKind::PipeEq, TokenKind::Pipe),
-            '&' => self.pick_eq(TokenKind::AmpEq, TokenKind::Amp),
-            '^' => self.pick_eq(TokenKind::CaretEq, TokenKind::Caret),
-            '~' => TokenKind::Tilde,
-            '(' => TokenKind::LParen,
-            '[' => TokenKind::LBracket,
-            '{' => TokenKind::LBrace,
-            ')' => TokenKind::RParen,
-            ']' => TokenKind::RBracket,
-            '}' => TokenKind::RBrace,
-            other => {
-                self.error(
-                    Diagnostic::error(format!("unknown character {}", quoted(other)))
-                        .with_label(self.span(start, self.pos), "not valid in typhoon source"),
-                );
-                return;
-            }
-        };
-        self.emit(kind, start, self.pos);
-    }
-
     // ---------------------------------------------------------------- numbers
 
     /// Scans a number literal: `Int` or `Float`.
@@ -512,8 +419,9 @@ impl<'a> Scanner<'a> {
             );
         } else {
             self.take_digits(&mut norm);
+            // `1..2` is `1`, `..`, `2` (RFC-0008 §4.1 #1), not `1.` and `.2`.
             let dot_is_decimal_point = self.peek() == Some('.')
-                && !matches!(self.peek_nth(1), Some(c) if is_ident_start(c));
+                && !matches!(self.peek_nth(1), Some(c) if c == '.' || is_ident_start(c));
             if dot_is_decimal_point {
                 is_float = true;
                 self.bump();
@@ -991,6 +899,7 @@ impl<'a> Scanner<'a> {
 }
 
 mod bytes;
+mod operators;
 
 #[cfg(test)]
 mod tests;

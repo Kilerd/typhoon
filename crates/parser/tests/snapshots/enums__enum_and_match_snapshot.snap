@@ -1,0 +1,44 @@
+---
+source: crates/parser/tests/enums.rs
+expression: "typhoon_ast::dump(&module(\"@derive(Eq, Repr)\\npub enum Expr<T> {\\n    Int(int)\\n    Bin(op: BinOp, lhs: Expr<T>)\\n    Empty\\n}\\n\\nfn eval(e: Expr<int>) -> int {\\n    match e {\\n        Expr.Int(mut n) | Expr.Empty => { return 0 }\\n        Expr.Bin(op=BinOp.Add, ..) => {}\\n        _ => {}\\n    }\\n    return 1\\n}\\n\"))"
+---
+Module @0..272
+  pub EnumDecl `Expr` @0..94
+    derive `Eq` @8..10
+    derive `Repr` @12..16
+    generic `T` @32..33
+    variant `Int` (tuple) @41..49
+      field Named `int` @45..48
+    variant `Bin` (named) @54..82
+      field `op` @58..67
+        type Named `BinOp` @62..67
+      field `lhs` @69..81
+        type Named `Expr` @74..81
+          arg Named `T` @79..80
+    variant `Empty` @87..92
+  FnDecl `eval` @96..271
+    param `e` @104..116
+      type Named `Expr` @107..116
+        arg Named `int` @112..115
+    ret Named `int` @121..124
+    body Block @125..271
+      Match @131..256
+        keyword `match` @131..136
+        subject Name `e` @137..138
+        arm MatchArm @149..193
+          pattern Or @149..177
+            Variant `Expr`.`Int` (tuple) @149..164
+              Binding mut `n` @158..163
+            Variant `Expr`.`Empty` @167..177
+          body Block @181..193
+            Return @183..191
+              Int 0 @190..191
+        arm MatchArm @202..234
+          pattern Variant `Expr`.`Bin` (named, ..) @202..228
+            `op` Variant `BinOp`.`Add` @214..223
+          body Block @232..234
+        arm MatchArm @243..250
+          pattern Wildcard @243..244
+          body Block @248..250
+      Return @261..269
+        Int 1 @268..269

@@ -1,0 +1,16 @@
+# `match` is a statement: not a top-level item, not an expression
+# (RFC-0008 4.1 #1, #3).
+# milestone: M4
+# errors: 2
+# error: top-level statements are not allowed
+# error: only `fn`, `struct`, `enum`, `impl`, `trait` and `const` declarations may appear here
+# error: `match` is a statement and cannot be used as an expression
+# error: declare `let x: T` before the `match` and assign it in each arm
+
+match 1 {
+    _ => {}
+}
+
+fn main() {
+    let n = match 1 { _ => { 1 } }
+}

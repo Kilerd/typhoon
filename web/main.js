@@ -108,6 +108,7 @@ function setPanel(name, text, placeholder) {
 const TYPHOON_KEYWORDS = new Set([
   "fn",
   "struct",
+  "enum",
   "impl",
   "trait",
   "pub",
@@ -200,6 +201,8 @@ function createTyphoonMode(language) {
         if (TYPHOON_BUILTINS.has(word)) return "builtin";
         return "variableName";
       }
+      // `=>` and `..` (RFC-0008) are single operators.
+      if (stream.match("=>") || stream.match("..")) return "operator";
       const ch = stream.next();
       if (ch === "{" || ch === "(" || ch === "[") {
         state.depth += 1;

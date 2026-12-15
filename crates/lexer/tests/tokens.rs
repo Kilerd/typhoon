@@ -14,6 +14,7 @@ fn every_keyword_is_its_own_token() {
     let keywords = [
         ("fn", K::Fn),
         ("struct", K::Struct),
+        ("enum", K::Enum),
         ("impl", K::Impl),
         ("let", K::Let),
         ("mut", K::Mut),
@@ -73,7 +74,7 @@ fn class_and_def_are_identifiers() {
 fn keywords_only_match_whole_words() {
     for text in [
         "fnord", "iffy", "structs", "impls", "_fn", "None2", "istrue", "As", "letter", "mutable",
-        "constant", "Let", "ok", "err", "OK", "Okay", "Error", "Result",
+        "constant", "Let", "ok", "err", "OK", "Okay", "Error", "Result", "Enum", "enums", "_enum",
     ] {
         assert_eq!(
             content_kinds(text),
@@ -137,6 +138,7 @@ fn every_operator_and_punctuation() {
         (":", K::Colon),
         (",", K::Comma),
         (".", K::Dot),
+        ("..", K::DotDot),
         ("(", K::LParen),
         (")", K::RParen),
         ("[", K::LBracket),
@@ -144,6 +146,7 @@ fn every_operator_and_punctuation() {
         ("{", K::LBrace),
         ("}", K::RBrace),
         ("->", K::Arrow),
+        ("=>", K::FatArrow),
         ("|", K::Pipe),
         ("&", K::Amp),
         ("^", K::Caret),
@@ -311,8 +314,47 @@ fn maximal_munch_bitwise_and_percent_compound() {
 #[test]
 fn maximal_munch_equals() {
     assert_eq!(
-        content_kinds("== = === !="),
-        vec![K::EqEq, K::Eq, K::EqEq, K::Eq, K::BangEq]
+        content_kinds("== = === != => ==> >= =>="),
+        vec![
+            K::EqEq,
+            K::Eq,
+            K::EqEq,
+            K::Eq,
+            K::BangEq,
+            K::FatArrow,
+            K::EqEq,
+            K::Gt,
+            K::GtEq,
+            K::FatArrow,
+            K::Eq,
+        ]
+    );
+}
+
+/// RFC-0008 §4.1 #1: `..` is one token, `...` is `..` then `.`, and a `.`
+/// before a digit is still left to the float scanner.
+#[test]
+fn maximal_munch_dots() {
+    // An int followed by `..` stays an int: `1..2` is not `1.` and `.2`.
+    assert_eq!(
+        content_kinds(". .. ... ..5 x.y 1.5 1..2 1.."),
+        vec![
+            K::Dot,
+            K::DotDot,
+            K::DotDot,
+            K::Dot,
+            K::DotDot,
+            K::Int(5),
+            K::Ident("x".into()),
+            K::Dot,
+            K::Ident("y".into()),
+            K::Float(1.5),
+            K::Int(1),
+            K::DotDot,
+            K::Int(2),
+            K::Int(1),
+            K::DotDot,
+        ]
     );
 }
 

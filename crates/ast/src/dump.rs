@@ -18,6 +18,8 @@
 //! assert_eq!(dump_expr(&expr), "Int 1 @0..1");
 //! ```
 
+mod enums;
+
 use std::fmt::Write as _;
 
 use typhoon_diag::Span;
@@ -119,6 +121,7 @@ impl Dumper {
         match item {
             Item::Fn(decl) => self.fn_decl("", decl),
             Item::Struct(decl) => self.struct_decl(decl),
+            Item::Enum(decl) => self.enum_decl(decl),
             Item::Impl(decl) => self.impl_decl(decl),
             Item::Const(decl) => self.const_decl(decl),
             Item::Trait(decl) => self.trait_decl(decl),
@@ -329,6 +332,11 @@ impl Dumper {
             }
             StmtKind::Break => self.line("", "Break", stmt.span),
             StmtKind::Continue => self.line("", "Continue", stmt.span),
+            StmtKind::Match {
+                subject,
+                arms,
+                span,
+            } => self.match_stmt(stmt.span, *span, subject, arms),
         }
     }
 

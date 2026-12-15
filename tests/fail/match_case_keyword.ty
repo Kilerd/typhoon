@@ -1,0 +1,20 @@
+# `case` stays reserved and explains `match` arms (RFC-0008 4.1 #3), at the
+# top level, as a statement and inside `match`.
+# milestone: M4
+# errors: 3
+# error: `case` is not used in `match`
+# error: write `Pattern => { ... }` instead of `case Pattern`
+# error: remove `case` and follow the pattern with `=> { ... }`
+
+case 1
+
+fn main() {
+    let c = 1
+    match c {
+        case 1 {
+            print("one")
+        }
+        _ => {}
+    }
+    case 2
+}

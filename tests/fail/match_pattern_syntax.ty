@@ -1,0 +1,23 @@
+# Pattern diagnostics found by the parser (RFC-0008 4.1 #1, #3).
+# milestone: M4
+# errors: 7
+# error: wildcard `_` cannot be marked `mut`
+# error: `Self` cannot be used as a pattern binding
+# error: floating-point literals cannot be used in patterns
+# error: floating-point `NaN` and `-0.0` do not have structural pattern equality; use `if` comparisons instead
+# error: f-strings cannot be used in patterns; use a plain string literal
+# error: expected a pattern, found `..`
+# error: cannot mix positional and named fields in a variant
+
+fn main() {
+    let x = 1
+    match x {
+        mut _ => {}
+        Self => {}
+        1.5 => {}
+        -0.0 => {}
+        f"{x}" => {}
+        Pair.Both(a, ..) => {}
+        Pair.Both(a=1, 2) => {}
+    }
+}

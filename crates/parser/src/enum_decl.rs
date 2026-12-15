@@ -1,0 +1,299 @@
+//! `enum` declarations (RFC-0008 §4.1).
+
+use typhoon_ast::{
+    EnumDecl, Ident, TypeExpr, TypeExprKind, VariantDecl, VariantField, VariantPayload,
+};
+use typhoon_diag::{Diagnostic, Span};
+use typhoon_lexer::TokenKind;
+
+use crate::parser::Parser;
+
+impl Parser<'_> {
+    /// `enum Name<T> { variants }`, at `enum`, with the traits of the
+    /// `@derive(...)` line above it; `attr_start` is where the attribute (or
+    /// `pub`) starts.
+    pub(crate) fn parse_enum_decl(
+        &mut self,
+        derives: Vec<Ident>,
+        attr_start: Option<Span>,
+    ) -> Option<EnumDecl> {
+        let start = attr_start.unwrap_or_else(|| self.span());
+        self.bump(); // `enum`
+        let Some(name) = self.expect_ident("an enum name") else {
+            self.sync_to_item();
+            return None;
+        };
+        let generics = self.parse_generic_params();
+        let mut decl = EnumDecl {
+            is_pub: false,
+            derives,
+            name,
+            generics,
+            variants: Vec::new(),
+            span: start,
+        };
+        if !self.expect_lbrace("the enum header", true) {
+            decl.span = start.merge(self.prev_span());
+            return Some(decl);
+        }
+        let open = self.prev_span();
+        let errors = self.diag_count();
+        let end = self.parse_enum_body(&mut decl.variants);
+        if decl.variants.is_empty() && self.diag_count() == errors {
+            // RFC-0008 §4.2 #1.
+            self.report(
+                Diagnostic::error("an `enum` must declare at least one variant")
+                    .with_label(open.merge(end), "no variants")
+                    .with_secondary(decl.name.span, "enum declared here"),
+            );
+        }
+        self.expect_stmt_end("the enum body");
+        decl.span = start.merge(end);
+        Some(decl)
+    }
+
+    /// The `{ ... }` of an `enum`, after its `{`: variants separated by
+    /// newlines, commas or both. Returns the span of the closing `}`.
+    fn parse_enum_body(&mut self, variants: &mut Vec<VariantDecl>) -> Span {
+        let mut p = self.enter_block_delim();
+        loop {
+            p.skip_newlines();
+            if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
+                break;
+            }
+            let before = p.pos();
+            p.parse_variant_group(variants);
+            if p.pos() == before {
+                p.bump();
+            }
+        }
+        p.expect(&TokenKind::RBrace, "`}` to close the enum body");
+        p.prev_span()
+    }
+
+    /// `variant (',' NEWLINE* variant)* ','?`, through the end of its line.
+    fn parse_variant_group(&mut self, variants: &mut Vec<VariantDecl>) {
+        loop {
+            let Some(variant) = self.parse_variant() else {
+                self.sync_to_newline();
+                return;
+            };
+            variants.push(variant);
+            if !self.eat(&TokenKind::Comma) {
+                self.expect_stmt_end("a variant declaration");
+                return;
+            }
+            self.skip_newlines();
+            if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
+                return;
+            }
+        }
+    }
+
+    /// One variant: a name, then `(...)` for a payload.
+    fn parse_variant(&mut self) -> Option<VariantDecl> {
+        if self.at(&TokenKind::Pub) {
+            self.reject_pub_variant();
+        }
+        let name = self.expect_ident("a variant name")?;
+        let payload = match self.kind() {
+            TokenKind::LParen => self.parse_variant_payload(&name),
+            TokenKind::LBrace => self.reject_brace_variant(&name),
+            _ => VariantPayload::Unit,
+        };
+        let span = name.span.merge(self.prev_span());
+        Some(VariantDecl {
+            name,
+            payload,
+            span,
+        })
+    }
+
+    /// The `(...)` of a variant: types, or `name: T` fields when the first
+    /// item starts `IDENT ':'` (RFC-0008 §4.1 #2).
+    fn parse_variant_payload(&mut self, name: &Ident) -> VariantPayload {
+        let open = self.span();
+        self.bump(); // `(`
+        let mut p = self.enter_expr_delim();
+        if p.eat(&TokenKind::RParen) {
+            let parens = open.merge(p.prev_span());
+            p.report(
+                Diagnostic::error("unit variants do not take parentheses")
+                    .with_label(parens, "remove `()`")
+                    .with_help(format!("write `{}` without `()`", name.name)),
+            );
+            return VariantPayload::Unit;
+        }
+        let named = p.at_named_field();
+        let mut types = Vec::new();
+        let mut fields = Vec::new();
+        loop {
+            if matches!(
+                p.kind(),
+                TokenKind::RParen | TokenKind::RBrace | TokenKind::Eof
+            ) {
+                break;
+            }
+            let before = p.pos();
+            p.parse_payload_item(named, &mut types, &mut fields);
+            if p.pos() == before {
+                p.bump();
+            }
+            if !p.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        p.expect(&TokenKind::RParen, "`)` to close the variant payload");
+        if named {
+            VariantPayload::Named(fields)
+        } else {
+            VariantPayload::Tuple(types)
+        }
+    }
+
+    /// One item of a payload whose first item chose `named` or positional;
+    /// an item of the other shape is reported and dropped.
+    fn parse_payload_item(
+        &mut self,
+        named: bool,
+        types: &mut Vec<TypeExpr>,
+        fields: &mut Vec<VariantField>,
+    ) {
+        if self.at(&TokenKind::Pub) {
+            self.reject_pub_variant();
+        }
+        let is_named = self.at_named_field();
+        if is_named != named {
+            let span = self.span();
+            self.report(
+                Diagnostic::error("cannot mix positional and named fields in a variant")
+                    .with_label(span, "every field must be positional, or every one named"),
+            );
+        }
+        if is_named {
+            let field = self.parse_variant_field();
+            if let (true, Some(field)) = (named, field) {
+                fields.push(field);
+            }
+        } else {
+            let ty = self.parse_type();
+            if !named {
+                types.push(ty);
+            }
+        }
+    }
+
+    /// `name: T` inside a payload, at `name`; a default value is reported.
+    fn parse_variant_field(&mut self) -> Option<VariantField> {
+        let start = self.span();
+        let name = self.expect_ident("a field name")?;
+        self.expect(&TokenKind::Colon, "`:` after the field name");
+        let ty = self.parse_type();
+        if self.at(&TokenKind::Eq) {
+            let eq = self.span();
+            self.bump(); // `=`
+            let value = self.parse_expr();
+            self.report(
+                Diagnostic::error("enum variant fields cannot have default values")
+                    .with_label(eq.merge(value.span), "remove the default value"),
+            );
+        }
+        let span = self.span_from(start);
+        Some(VariantField { name, ty, span })
+    }
+
+    /// Whether the current payload item is `name: T`, past a stray `pub`;
+    /// `enum:` counts, so `expect_ident` reports the keyword once.
+    fn at_named_field(&self) -> bool {
+        let at = usize::from(self.at(&TokenKind::Pub));
+        matches!(self.kind_at(at), TokenKind::Ident(_) | TokenKind::Enum)
+            && self.kind_at(at + 1) == &TokenKind::Colon
+    }
+
+    /// Reports a Rust-style `Name { field: T }` variant, at `{`, and reads
+    /// its fields as if they were written in parentheses; `Name {}` reads as
+    /// the unit variant it stands for.
+    fn reject_brace_variant(&mut self, name: &Ident) -> VariantPayload {
+        let open = self.span();
+        self.bump(); // `{`
+        let mut fields = Vec::new();
+        let empty = {
+            let mut p = self.enter_expr_delim();
+            let empty = p.at(&TokenKind::RBrace);
+            while matches!(p.kind(), TokenKind::Ident(_) | TokenKind::Enum)
+                && p.kind_at(1) == &TokenKind::Colon
+            {
+                let Some(field) = p.parse_variant_field() else {
+                    break;
+                };
+                fields.push(field);
+                if !p.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            empty
+        };
+        let (label, help) = if empty {
+            (
+                "a unit variant takes no braces",
+                format!("write `{}` without `{{}}`", name.name),
+            )
+        } else {
+            let mut written: Vec<String> = fields
+                .iter()
+                .map(|f| format!("{}: {}", f.name.name, written_type(&f.ty)))
+                .collect();
+            if written.is_empty() {
+                written.push("field: T".to_string());
+            }
+            let help = format!(
+                "use parentheses for named fields: `{}({})`",
+                name.name,
+                written.join(", ")
+            );
+            ("named fields go in parentheses", help)
+        };
+        self.report(
+            Diagnostic::error("brace-style enum variants are not supported")
+                .with_label(open, label)
+                .with_help(help),
+        );
+        // Whatever the fields did not cover, up to the closing `}`.
+        self.skip_remaining_braces();
+        if empty {
+            VariantPayload::Unit
+        } else {
+            VariantPayload::Named(fields)
+        }
+    }
+
+    /// Reports `pub` on a variant or a payload field (RFC-0008 §4.1 #3), at
+    /// `pub`, and skips it.
+    fn reject_pub_variant(&mut self) {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("variants take the visibility of their enum")
+                .with_label(span, "a variant has no visibility of its own")
+                .with_help("remove `pub`; every variant of a `pub enum` is public"),
+        );
+        self.bump(); // `pub`
+    }
+}
+
+/// A type as it would be written, for a suggestion: `list<int>`,
+/// `int | None`.
+fn written_type(ty: &TypeExpr) -> String {
+    match &ty.kind {
+        TypeExprKind::Named { name, args } if args.is_empty() => name.text(),
+        TypeExprKind::Named { name, args } => {
+            let args: Vec<String> = args.iter().map(written_type).collect();
+            format!("{name}<{}>", args.join(", "))
+        }
+        TypeExprKind::Union(members) => {
+            let members: Vec<String> = members.iter().map(written_type).collect();
+            members.join(" | ")
+        }
+        TypeExprKind::None => "None".to_string(),
+        TypeExprKind::Error => "_".to_string(),
+    }
+}

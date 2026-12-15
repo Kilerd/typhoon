@@ -1,8 +1,14 @@
 //! The syntax tree: pure data, every node carries a [`Span`].
 
+mod enums;
+mod patterns;
+
 use std::fmt;
 
 use typhoon_diag::{FileId, Span};
+
+pub use enums::{EnumDecl, VariantDecl, VariantField, VariantPayload};
+pub use patterns::{MatchArm, Pattern, PatternKind, VariantPatArgs};
 
 use crate::ops::{BinOp, BoolOp, CmpOp, UnaryOp, Variant};
 
@@ -190,6 +196,8 @@ pub enum Item {
     Fn(FnDecl),
     /// `@derive(...) struct Name { ... }` (RFC-0001)
     Struct(StructDecl),
+    /// `@derive(...) enum Name { ... }` (RFC-0008)
+    Enum(EnumDecl),
     /// `impl Name { ... }` or `impl Trait for Name { ... }` (RFC-0001)
     Impl(ImplDecl),
     /// `const NAME: T = value` (RFC-0003)
@@ -206,6 +214,7 @@ impl Item {
         match self {
             Item::Fn(d) => d.span,
             Item::Struct(d) => d.span,
+            Item::Enum(d) => d.span,
             Item::Impl(d) => d.span,
             Item::Const(d) => d.span,
             Item::Trait(d) => d.span,
@@ -219,6 +228,7 @@ impl Item {
         match self {
             Item::Fn(d) => &d.name,
             Item::Struct(d) => &d.name,
+            Item::Enum(d) => &d.name,
             Item::Impl(d) => d.target_name.last(),
             Item::Const(d) => &d.name,
             Item::Trait(d) => &d.name,
@@ -541,6 +551,15 @@ pub enum StmtKind {
     Break,
     /// `continue`.
     Continue,
+    /// `match subject { pattern => { ... } ... }` (RFC-0008 §4.4).
+    Match {
+        /// The matched expression, evaluated once.
+        subject: Expr,
+        /// The arms, tested in source order.
+        arms: Vec<MatchArm>,
+        /// Span of the `match` keyword, where exhaustiveness errors point.
+        span: Span,
+    },
 }
 
 /// One name bound by a `let`, with its own `mut` (RFC-0003).

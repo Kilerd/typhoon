@@ -283,6 +283,14 @@ impl<'a> Parser<'a> {
                 self.report_retired_pass();
                 None
             }
+            // RFC-0008 §4.1 #1: reported, then read as the name it was meant
+            // to be, so the rest of the declaration still parses.
+            TokenKind::Enum => {
+                let span = self.span();
+                self.expected(what);
+                self.bump();
+                Some(Ident::new("enum", span))
+            }
             _ => {
                 self.expected(what);
                 None
@@ -399,24 +407,30 @@ impl<'a> Parser<'a> {
     /// and returns its span.
     pub(crate) fn expected(&mut self, what: &str) -> Span {
         let span = self.error_span();
-        let found = self.tokens[self.effective_pos()].describe();
-        self.report(
-            Diagnostic::error(format!("expected {what}, found {found}"))
-                .with_label(span, format!("expected {what}")),
-        );
+        let diag = self.expected_diag(what, span);
+        self.report(diag);
         span
     }
 
     /// Like [`Parser::expected`], plus a `help` line.
     pub(crate) fn expected_with_help(&mut self, what: &str, help: &str) -> Span {
         let span = self.error_span();
-        let found = self.tokens[self.effective_pos()].describe();
-        self.report(
-            Diagnostic::error(format!("expected {what}, found {found}"))
-                .with_label(span, format!("expected {what}"))
-                .with_help(help),
-        );
+        let diag = self.expected_diag(what, span).with_help(help);
+        self.report(diag);
         span
+    }
+
+    /// `expected <what>, found <token>` at `span`. A keyword that used to be
+    /// an identifier gets a note saying so (RFC-0008 §4.1 #1).
+    fn expected_diag(&self, what: &str, span: Span) -> Diagnostic {
+        let found = &self.tokens[self.effective_pos()].kind;
+        let diag = Diagnostic::error(format!("expected {what}, found {}", found.describe()))
+            .with_label(span, format!("expected {what}"));
+        if *found == TokenKind::Enum {
+            return diag
+                .with_note("`enum` is a reserved keyword since RFC-0008; rename the identifier");
+        }
+        diag
     }
 
     /// Expects `{` on the same logical line as a block header, with dedicated
@@ -540,7 +554,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Skips forward to the next plausible top-level item at the start of a
-    /// line and at brace depth `<= 0`: `fn`, `struct`, `impl`, `trait`,
+    /// line and at brace depth `<= 0`: `fn`, `struct`, `enum`, `impl`, `trait`,
     /// `const`, an `@` attribute, or a declaration that gets its own
     /// diagnostic: a top-level `let`, a constant `NAME :` without `const`, or
     /// a legacy `def` / `class Name` (so that a file full of them gets one
@@ -560,6 +574,7 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Fn
                 | TokenKind::Struct
+                | TokenKind::Enum
                 | TokenKind::Impl
                 | TokenKind::Trait
                 | TokenKind::Const

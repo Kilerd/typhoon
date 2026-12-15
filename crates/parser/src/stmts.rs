@@ -99,28 +99,13 @@ impl Parser<'_> {
                     span,
                 })
             }
-            TokenKind::Return => {
-                self.bump();
-                let value = if matches!(
-                    self.kind(),
-                    TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
-                ) {
-                    None
-                } else {
-                    Some(self.parse_expr_or_bare_tuple())
-                };
-                let span = self.span_from(start);
-                self.expect_stmt_end("`return`");
-                Some(Stmt {
-                    kind: StmtKind::Return(value),
-                    span,
-                })
-            }
+            TokenKind::Return => self.parse_return(),
             TokenKind::Let => self.parse_let(),
             TokenKind::Const => self.reject_nested_const(),
             TokenKind::If => self.parse_if(),
             TokenKind::While => self.parse_while(),
             TokenKind::For => self.parse_for(),
+            TokenKind::Match => self.parse_match(),
             TokenKind::Elif => {
                 self.report_retired_elif();
                 self.recover_from_stray_header();
@@ -140,6 +125,9 @@ impl Parser<'_> {
             }
             TokenKind::Fn => self.reject_nested_decl("functions", "a `fn`", "function"),
             TokenKind::Struct => self.reject_nested_decl("structs", "a `struct`", "struct"),
+            TokenKind::Enum => {
+                self.reject_nested_decl("`enum` declarations", "an `enum`", "`enum`")
+            }
             TokenKind::Impl => {
                 self.reject_nested_decl("impl blocks", "an `impl` block", "`impl` block")
             }
@@ -169,13 +157,12 @@ impl Parser<'_> {
                 self.reject_pub_in_body();
                 self.parse_stmt()
             }
-            TokenKind::Try
-            | TokenKind::Except
-            | TokenKind::Finally
-            | TokenKind::Raise
-            | TokenKind::Match
-            | TokenKind::Case => {
+            TokenKind::Try | TokenKind::Except | TokenKind::Finally | TokenKind::Raise => {
                 self.unsupported_keyword();
+                None
+            }
+            TokenKind::Case => {
+                self.reject_case();
                 None
             }
             TokenKind::LBrace => self.parse_lbrace_stmt(start),
@@ -184,6 +171,26 @@ impl Parser<'_> {
                 self.parse_stmt_after_expr(start, expr)
             }
         }
+    }
+
+    /// `return` or `return value`, at `return`.
+    fn parse_return(&mut self) -> Option<Stmt> {
+        let start = self.span();
+        self.bump();
+        let value = if matches!(
+            self.kind(),
+            TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+        ) {
+            None
+        } else {
+            Some(self.parse_expr_or_bare_tuple())
+        };
+        let span = self.span_from(start);
+        self.expect_stmt_end("`return`");
+        Some(Stmt {
+            kind: StmtKind::Return(value),
+            span,
+        })
     }
 
     /// `let [mut] x [: T] [= value]` or `let (a, mut b) [: T] = value`
@@ -375,20 +382,20 @@ impl Parser<'_> {
     }
 
     /// Reports an `@derive(...)` line inside a function body and recovers
-    /// past the struct it would apply to.
+    /// past the struct or enum it would apply to.
     fn reject_nested_attribute(&mut self) -> Option<Stmt> {
         let span = self.span();
         self.report(
-            Diagnostic::error("attributes are only allowed on top-level structs")
+            Diagnostic::error("attributes are only allowed on top-level structs and enums")
                 .with_label(span, "an attribute inside a function")
-                .with_help("write `@derive(...)` on the line above a top-level `struct`"),
+                .with_help("write `@derive(...)` on the line above a top-level `struct` or `enum`"),
         );
         self.recover_from_stray_header();
         None
     }
 
-    /// Reports a disallowed nested declaration (`fn`, `struct`, `impl` or
-    /// `trait`) inside a function body and recovers past its block.
+    /// Reports a disallowed nested declaration (`fn`, `struct`, `enum`,
+    /// `impl` or `trait`) inside a function body and recovers past its block.
     fn reject_nested_decl(&mut self, plural: &str, subject: &str, singular: &str) -> Option<Stmt> {
         let span = self.span();
         self.report(
@@ -595,7 +602,7 @@ impl Parser<'_> {
     /// leading dict/set expression (`if {"a": 1}["a"] == 1 { ... }`,
     /// `for k in {"a": 1} { ... }`) or a missing condition/iterable
     /// (`if { ... }`, `for x in { ... }`).
-    fn parse_header_expr(&mut self, what: &str) -> Expr {
+    pub(crate) fn parse_header_expr(&mut self, what: &str) -> Expr {
         if !self.at(&TokenKind::LBrace) {
             return self.parse_expr();
         }
@@ -750,15 +757,11 @@ impl Parser<'_> {
     pub(crate) fn unsupported_keyword(&mut self) {
         let span = self.span();
         let text = self.kind().fixed_text().unwrap_or("this keyword");
-        let note = match self.kind() {
-            TokenKind::Match | TokenKind::Case => {
-                "pattern matching is an open question, see DESIGN.md section 9"
-            }
-            _ => "typhoon handles recoverable errors with `Result<T, E>` and `?`, see RFC-0004",
-        };
         let mut diag = Diagnostic::error(format!("`{text}` is not supported yet"))
             .with_label(span, format!("`{text}` is reserved but has no meaning yet"))
-            .with_note(note);
+            .with_note(
+                "typhoon handles recoverable errors with `Result<T, E>` and `?`, see RFC-0004",
+            );
         if matches!(self.kind(), TokenKind::Raise) {
             diag = diag.with_help("return `Err(error)` instead");
         }

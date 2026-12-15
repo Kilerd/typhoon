@@ -72,6 +72,8 @@ pub enum TokenKind {
     Fn,
     /// `struct` (RFC-0001)
     Struct,
+    /// `enum` (RFC-0008)
+    Enum,
     /// `impl` (RFC-0001)
     Impl,
     /// `trait` (M3, DESIGN 3.11)
@@ -136,9 +138,10 @@ pub enum TokenKind {
     Finally,
     /// `raise` (reserved, M4)
     Raise,
-    /// `match` (reserved, open question)
+    /// `match` (RFC-0008)
     Match,
-    /// `case` (reserved, open question)
+    /// `case` (reserved; the parser explains that `match` arms do not use it,
+    /// RFC-0008)
     Case,
     /// `as` (RFC-0005: `import path as name`)
     As,
@@ -190,6 +193,8 @@ pub enum TokenKind {
     Comma,
     /// `.`
     Dot,
+    /// `..`, the rest of a named-variant pattern (RFC-0008)
+    DotDot,
     /// `(`
     LParen,
     /// `)`
@@ -204,6 +209,8 @@ pub enum TokenKind {
     RBrace,
     /// `->`
     Arrow,
+    /// `=>`, between a `match` pattern and its body (RFC-0008)
+    FatArrow,
     /// `|`
     Pipe,
     /// `&`
@@ -260,6 +267,7 @@ impl TokenKind {
         let kind = match text {
             "fn" => TokenKind::Fn,
             "struct" => TokenKind::Struct,
+            "enum" => TokenKind::Enum,
             "impl" => TokenKind::Impl,
             "trait" => TokenKind::Trait,
             "let" => TokenKind::Let,
@@ -304,9 +312,68 @@ impl TokenKind {
     /// Returns `None` for tokens whose text varies (identifiers, literals) and
     /// for layout tokens.
     pub fn fixed_text(&self) -> Option<&'static str> {
+        if let Some(text) = self.keyword_text() {
+            return Some(text);
+        }
+        let text = match self {
+            TokenKind::Plus => "+",
+            TokenKind::Minus => "-",
+            TokenKind::Star => "*",
+            TokenKind::Slash => "/",
+            TokenKind::SlashSlash => "//",
+            TokenKind::Percent => "%",
+            TokenKind::StarStar => "**",
+            TokenKind::EqEq => "==",
+            TokenKind::BangEq => "!=",
+            TokenKind::Lt => "<",
+            TokenKind::LtEq => "<=",
+            TokenKind::Gt => ">",
+            TokenKind::GtEq => ">=",
+            TokenKind::Eq => "=",
+            TokenKind::Colon => ":",
+            TokenKind::Comma => ",",
+            TokenKind::Dot => ".",
+            TokenKind::DotDot => "..",
+            TokenKind::LParen => "(",
+            TokenKind::RParen => ")",
+            TokenKind::LBracket => "[",
+            TokenKind::RBracket => "]",
+            TokenKind::LBrace => "{",
+            TokenKind::RBrace => "}",
+            TokenKind::Arrow => "->",
+            TokenKind::FatArrow => "=>",
+            TokenKind::Pipe => "|",
+            TokenKind::Amp => "&",
+            TokenKind::Caret => "^",
+            TokenKind::Tilde => "~",
+            TokenKind::LtLt => "<<",
+            TokenKind::GtGt => ">>",
+            TokenKind::PlusEq => "+=",
+            TokenKind::MinusEq => "-=",
+            TokenKind::StarEq => "*=",
+            TokenKind::SlashEq => "/=",
+            TokenKind::SlashSlashEq => "//=",
+            TokenKind::PercentEq => "%=",
+            TokenKind::StarStarEq => "**=",
+            TokenKind::AmpEq => "&=",
+            TokenKind::PipeEq => "|=",
+            TokenKind::CaretEq => "^=",
+            TokenKind::LtLtEq => "<<=",
+            TokenKind::GtGtEq => ">>=",
+            TokenKind::Semi => ";",
+            TokenKind::At => "@",
+            TokenKind::Question => "?",
+            _ => return Option::None,
+        };
+        Some(text)
+    }
+
+    /// The source spelling of a keyword; `None` for every other token.
+    fn keyword_text(&self) -> Option<&'static str> {
         let text = match self {
             TokenKind::Fn => "fn",
             TokenKind::Struct => "struct",
+            TokenKind::Enum => "enum",
             TokenKind::Impl => "impl",
             TokenKind::Trait => "trait",
             TokenKind::Let => "let",
@@ -342,51 +409,6 @@ impl TokenKind {
             TokenKind::Match => "match",
             TokenKind::Case => "case",
             TokenKind::As => "as",
-            TokenKind::Plus => "+",
-            TokenKind::Minus => "-",
-            TokenKind::Star => "*",
-            TokenKind::Slash => "/",
-            TokenKind::SlashSlash => "//",
-            TokenKind::Percent => "%",
-            TokenKind::StarStar => "**",
-            TokenKind::EqEq => "==",
-            TokenKind::BangEq => "!=",
-            TokenKind::Lt => "<",
-            TokenKind::LtEq => "<=",
-            TokenKind::Gt => ">",
-            TokenKind::GtEq => ">=",
-            TokenKind::Eq => "=",
-            TokenKind::Colon => ":",
-            TokenKind::Comma => ",",
-            TokenKind::Dot => ".",
-            TokenKind::LParen => "(",
-            TokenKind::RParen => ")",
-            TokenKind::LBracket => "[",
-            TokenKind::RBracket => "]",
-            TokenKind::LBrace => "{",
-            TokenKind::RBrace => "}",
-            TokenKind::Arrow => "->",
-            TokenKind::Pipe => "|",
-            TokenKind::Amp => "&",
-            TokenKind::Caret => "^",
-            TokenKind::Tilde => "~",
-            TokenKind::LtLt => "<<",
-            TokenKind::GtGt => ">>",
-            TokenKind::PlusEq => "+=",
-            TokenKind::MinusEq => "-=",
-            TokenKind::StarEq => "*=",
-            TokenKind::SlashEq => "/=",
-            TokenKind::SlashSlashEq => "//=",
-            TokenKind::PercentEq => "%=",
-            TokenKind::StarStarEq => "**=",
-            TokenKind::AmpEq => "&=",
-            TokenKind::PipeEq => "|=",
-            TokenKind::CaretEq => "^=",
-            TokenKind::LtLtEq => "<<=",
-            TokenKind::GtGtEq => ">>=",
-            TokenKind::Semi => ";",
-            TokenKind::At => "@",
-            TokenKind::Question => "?",
             _ => return Option::None,
         };
         Some(text)
@@ -398,6 +420,7 @@ impl TokenKind {
             self,
             TokenKind::Fn
                 | TokenKind::Struct
+                | TokenKind::Enum
                 | TokenKind::Impl
                 | TokenKind::Trait
                 | TokenKind::Let
