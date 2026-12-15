@@ -357,7 +357,9 @@ Exit codes: `0` success, `1` compile or link error (diagnostics on stderr),
 A compilation that would take more memory than a limit that grows with the
 size of the program stops with
 `error: compiling this program would take more than N MiB of memory` and exit
-code `1`; `TYPHOON_MEMORY_LIMIT` changes the limit (`docs/DESIGN.md` §6.4).
+code `1`, before it has written anything or started `clang`: the limit covers
+loading, checking and generating code, not linking. `TYPHOON_MEMORY_LIMIT`
+changes the limit (`docs/DESIGN.md` §6.4).
 
 ## Environment variables
 
@@ -369,7 +371,7 @@ overridden.
 | `TYPHOON_CLANG` | The `clang` used to optimise and link | `clang` from `PATH` |
 | `TYPHOON_RUNTIME_LIB` | Path of `libtyphoon_runtime.a` | Searched next to the running executable and one directory up (covers `target/debug/` and `target/debug/deps/`) |
 | `TYPHOON_GC_LIB_DIR` | Directory holding Boehm GC (`libgc`) | `brew --prefix bdw-gc`/lib, then the usual system library directories |
-| `TYPHOON_MEMORY_LIMIT` | The most memory one compilation may take: a number of MiB, or `off` | 256 MiB plus 1 KiB per byte of the program's source (`docs/DESIGN.md` §6.4) |
+| `TYPHOON_MEMORY_LIMIT` | The most memory one compilation may take: a positive whole number of MiB in plain digits, or `off` in any case; anything else is a usage error | Unset or empty: 256 MiB plus 1 KiB per byte of the program's source (`docs/DESIGN.md` §6.4) |
 | `TYPHOON_MILESTONE` | Milestone the golden harness enforces | The `CURRENT_MILESTONE` constant in `crates/driver/tests/golden.rs` |
 | `TYPHOON_LLVM_AS` | `llvm-as` used by the codegen tests to verify the emitted IR | `llvm-as` if present, otherwise `clang -c -x ir` |
 
