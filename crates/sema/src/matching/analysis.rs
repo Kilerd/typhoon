@@ -3,62 +3,48 @@
 //! of a binding at a `T | None` position, and the missing patterns of a
 //! non-exhaustive `match`.
 
+use std::rc::Rc;
+
 use typhoon_diag::{Diagnostic, Span};
 
 use super::patterns::{ArmPattern, Ctor, Pat, PatKind};
-use super::usefulness::{Matrix, Row, Witness};
+use super::usefulness::{ListId, PatId, RowIndex, Usefulness, Witness, ctor_fields};
 use crate::check::Checker;
-use crate::types::{Type, TypeId, VariantShape};
+use crate::types::{TypeId, TypeTable, VariantShape};
 
 /// How many missing patterns a diagnostic lists before `, and more`.
 const LISTED_WITNESSES: usize = 3;
 
-/// One alternative of a `|` inside an arm's pattern, as a query against
-/// the rows before it.
-struct Alternative {
-    span: Span,
-    /// The arm's pattern with the `|` (and every `|` around it) narrowed
-    /// to this alternative.
-    query: Pat,
-    /// The arm's pattern narrowed to each earlier alternative of those
-    /// `|`s, left to right.
-    before: Vec<Pat>,
-}
-
 impl Checker<'_> {
-    /// Reports arm `index` when no value reaches it, or else each `|`
-    /// alternative in it that no value reaches; whether anything was
-    /// reported.
+    /// Reports `arm` when no value reaches it past the arms `usefulness`
+    /// holds, which are `earlier`, or else each `|` alternative in it that
+    /// no value reaches; whether anything was reported.
     pub(crate) fn report_unreachable(
         &mut self,
-        arms: &[ArmPattern],
-        index: usize,
+        usefulness: &mut Usefulness,
+        earlier: &[ArmPattern],
+        arm: &ArmPattern,
         ty: TypeId,
     ) -> bool {
-        let matrix = Matrix { types: &self.types };
-        let earlier: Vec<Row<'_>> = arms[..index].iter().map(|a| vec![&a.pat]).collect();
-        let arm = &arms[index].pat;
-        if !matrix.useful(&earlier, &[arm], &[ty]) {
-            let diag = self.unreachable_arm(arms, index, ty);
+        let id = usefulness.intern(&arm.pat);
+        if !usefulness.useful(&self.types, id, ty, &[]) {
+            let diag = self.unreachable_arm(earlier, arm, ty);
             self.error(diag);
             return true;
         }
-        let mut alternatives = Alternatives::default();
-        alternatives.visit(arm, &|p| p, &[]);
-        let mut reported: Vec<Span> = Vec::new();
-        for alt in &alternatives.found {
-            if reported
-                .iter()
-                .any(|r| r.start <= alt.span.start && alt.span.end <= r.end)
-            {
-                continue;
-            }
-            let mut rows = earlier.clone();
-            rows.extend(alt.before.iter().map(|p| vec![p]));
-            if !matrix.useful(&rows, &[&alt.query], &[ty]) {
-                reported.push(alt.span);
-            }
+        if !has_or(&arm.pat) {
+            return false;
         }
+        let mut walk = AlternativeWalk {
+            usefulness,
+            types: &self.types,
+            ty,
+            path: Vec::new(),
+            outer: Vec::new(),
+            unreachable: Vec::new(),
+        };
+        walk.visit(&arm.pat);
+        let reported = walk.unreachable;
         for &span in &reported {
             self.error(Diagnostic::error("unreachable pattern in `|`").with_label(
                 span,
@@ -68,15 +54,15 @@ impl Checker<'_> {
         !reported.is_empty()
     }
 
-    /// The diagnostic of arm `index`, which no value reaches: when an
-    /// earlier arm is a catch-all, it is labelled, and a catch-all binding
-    /// named like a variant of the subject's enum gets a hint.
-    fn unreachable_arm(&self, arms: &[ArmPattern], index: usize, ty: TypeId) -> Diagnostic {
+    /// The diagnostic of `arm`, which no value reaches past `earlier`: when
+    /// an earlier arm is a catch-all, it is labelled, and a catch-all
+    /// binding named like a variant of the subject's enum gets a hint.
+    fn unreachable_arm(&self, earlier: &[ArmPattern], arm: &ArmPattern, ty: TypeId) -> Diagnostic {
         let mut diag = Diagnostic::error("unreachable match arm").with_label(
-            arms[index].pat.span,
+            arm.pat.span,
             "this pattern is already covered by earlier arms",
         );
-        let Some(catch_all) = arms[..index].iter().find(|a| a.pat.is_catch_all()) else {
+        let Some(catch_all) = earlier.iter().find(|a| a.pat.is_catch_all()) else {
             return diag;
         };
         diag = diag.with_secondary(
@@ -87,12 +73,11 @@ impl Checker<'_> {
             return diag;
         };
         let name = catch_all.bindings[binding].name.as_str();
-        let id = match self.types.get(ty) {
-            Type::Enum(id) => Some(id),
-            Type::Optional(inner) => self.types.enum_of(inner),
-            _ => None,
-        };
-        let Some(id) = id.filter(|&id| self.types.variant_index(id, name).is_some()) else {
+        let Some(id) = self
+            .types
+            .enum_of(ty)
+            .filter(|&id| self.types.variant_index(id, name).is_some())
+        else {
             return diag;
         };
         let enum_name = self.enum_display(id);
@@ -102,58 +87,58 @@ impl Checker<'_> {
         ))
     }
 
-    /// The type of each binding of arm `index`: the `T` of a binding at a
-    /// `T | None` position where `None` cannot reach the arm, its position's
-    /// type otherwise (RFC-0008 §4.4 #2).
+    /// The type of each binding of `arm`: the `T` of a binding at a
+    /// `T | None` position where `None` cannot reach the arm past the arms
+    /// `usefulness` holds, its position's type otherwise (RFC-0008 §4.4 #2).
+    /// Only when `analyzed`: no pattern so far failed to check.
     pub(crate) fn binding_types(
         &self,
-        arms: &[ArmPattern],
-        index: usize,
+        usefulness: &mut Usefulness,
+        arm: &ArmPattern,
+        analyzed: bool,
         ty: TypeId,
     ) -> Vec<TypeId> {
-        let matrix = Matrix { types: &self.types };
-        let earlier: Vec<Row<'_>> = arms[..index].iter().map(|a| vec![&a.pat]).collect();
-        let arm = &arms[index];
-        let analyzed = !arms[..=index].iter().any(|a| a.failed);
         (0..arm.bindings.len())
             .map(|binding| {
                 let declared = arm.bindings[binding].ty;
                 let Some(inner) = self.types.as_optional(declared) else {
                     return declared;
                 };
+                if !analyzed {
+                    return declared;
+                }
                 let none = Pat::ctor(Ctor::None, Vec::new(), arm.pat.span);
-                let query = replace_binding(&arm.pat, binding, &none);
-                if analyzed && !matrix.useful(&earlier, &[&query], &[ty]) {
-                    inner
-                } else {
+                let query = usefulness.intern(&replace_binding(&arm.pat, binding, &none));
+                if usefulness.useful(&self.types, query, ty, &[]) {
                     declared
+                } else {
+                    inner
                 }
             })
             .collect()
     }
 
-    /// Reports a `match` whose arms leave some value of `ty` unmatched,
-    /// listing what is missing; whether it was reported.
+    /// Reports a `match` whose arms, which `usefulness` holds, leave some
+    /// value of `ty` unmatched, listing what is missing; whether it was
+    /// reported.
     pub(crate) fn report_non_exhaustive(
         &mut self,
-        arms: &[ArmPattern],
+        usefulness: &mut Usefulness,
         ty: TypeId,
         at: Span,
     ) -> bool {
-        let matrix = Matrix { types: &self.types };
-        let rows: Vec<Row<'_>> = arms.iter().map(|a| vec![&a.pat]).collect();
-        let wild = Pat::wild(at);
-        if !matrix.useful(&rows, &[&wild], &[ty]) {
+        let wild = usefulness.intern(&Pat::wild(at));
+        if !usefulness.useful(&self.types, wild, ty, &[]) {
             return false;
         }
-        let found = matrix.witnesses(&rows, &[ty], LISTED_WITNESSES + 1);
+        let found = usefulness.witnesses(&self.types, ty, LISTED_WITNESSES + 1);
         let shown: Vec<String> = found
             .iter()
             .take(LISTED_WITNESSES)
-            .map(|w| format!("`{}`", self.render_witness(&w[0], ty)))
+            .map(|w| format!("`{}`", self.render_witness(w, ty)))
             .collect();
         let label = match found.len() {
-            1 => format!("missing pattern: {}", shown[0]),
+            1 => format!("missing pattern: {}", shown.join(", ")),
             n if n > LISTED_WITNESSES => {
                 format!("missing patterns: {}, and more", shown.join(", "))
             }
@@ -172,8 +157,7 @@ impl Checker<'_> {
         let Witness::Ctor(ctor, fields) = w else {
             return "_".to_string();
         };
-        let matrix = Matrix { types: &self.types };
-        let field_tys = matrix.fields(ctor, ty);
+        let field_tys = ctor_fields(&self.types, ctor, ty);
         let field = |i: usize| self.render_witness(&fields[i], field_tys[i]);
         match ctor {
             Ctor::Variant(tag) => self.render_variant(ty, *tag, fields),
@@ -199,7 +183,9 @@ impl Checker<'_> {
             return "_".to_string();
         };
         let info = self.types.enum_info(id);
-        let variant = &info.variants[tag as usize];
+        let Some(variant) = info.variants.get(tag as usize) else {
+            return "_".to_string();
+        };
         let path = format!("{}.{}", self.enum_display(id), variant.name);
         let field_tys = variant.shape.field_types();
         let field = |i: usize| self.render_witness(&fields[i], field_tys[i]);
@@ -224,48 +210,90 @@ impl Checker<'_> {
     }
 }
 
-/// The alternatives of every `|` in one arm's pattern, left to right.
-#[derive(Default)]
-struct Alternatives {
-    found: Vec<Alternative>,
+/// The walk over the `|`s of one arm's pattern, left to right, that asks of
+/// each alternative whether a value reaches it past the earlier arms, the
+/// alternatives before it in its `|`, and those before the alternatives
+/// around it. Each question is asked as the walk meets it, against rows
+/// that share the arm's interned parts, so a long `|` costs no copy of the
+/// alternatives before each one.
+struct AlternativeWalk<'a> {
+    usefulness: &'a mut Usefulness,
+    types: &'a TypeTable,
+    ty: TypeId,
+    /// The constructors from the top of the pattern down to the walk: each
+    /// with its fields and the index of the field the walk is in. A `|` on
+    /// the way stands for the alternative the walk is in.
+    path: Vec<(Ctor, Rc<[PatId]>, usize)>,
+    /// The arm's pattern narrowed to each alternative before the ones the
+    /// walk is in, as rows.
+    outer: Vec<ListId>,
+    unreachable: Vec<Span>,
 }
 
-impl Alternatives {
-    /// Adds every alternative of every `|` in `node`, which `wrap` puts back
-    /// into the arm's whole pattern; `earlier` holds the arm's pattern
-    /// narrowed to the alternatives before the ones `node` sits in.
-    fn visit(&mut self, node: &Pat, wrap: &dyn Fn(Pat) -> Pat, earlier: &[Pat]) {
-        match &node.kind {
-            PatKind::Or(alternatives) => {
-                for (index, alt) in alternatives.iter().enumerate() {
-                    let mut before = earlier.to_vec();
-                    if index > 0 {
-                        let prefix = PatKind::Or(alternatives[..index].to_vec());
-                        before.push(wrap(Pat {
-                            kind: prefix,
-                            span: node.span,
-                        }));
-                    }
-                    self.found.push(Alternative {
-                        span: alt.span,
-                        query: wrap(alt.clone()),
-                        before: before.clone(),
-                    });
-                    self.visit(alt, wrap, &before);
-                }
-            }
+impl AlternativeWalk<'_> {
+    fn visit(&mut self, pat: &Pat) {
+        match &pat.kind {
+            PatKind::Or(alternatives) => self.visit_or(alternatives),
             PatKind::Ctor(ctor, fields) => {
-                for index in 0..fields.len() {
-                    let inner = |p: Pat| {
-                        let mut fields = fields.clone();
-                        fields[index] = p;
-                        wrap(Pat::ctor(ctor.clone(), fields, node.span))
-                    };
-                    self.visit(&fields[index], &inner, earlier);
+                let ids: Rc<[PatId]> = fields.iter().map(|f| self.usefulness.intern(f)).collect();
+                for (index, field) in fields.iter().enumerate() {
+                    if !has_or(field) {
+                        continue;
+                    }
+                    self.path.push((ctor.clone(), Rc::clone(&ids), index));
+                    self.visit(field);
+                    self.path.pop();
                 }
             }
             PatKind::Wild | PatKind::Bind(_) => {}
         }
+    }
+
+    /// The alternatives of one `|`: each against the earlier ones that can
+    /// match what it does, then the `|`s inside it.
+    fn visit_or(&mut self, alternatives: &[Pat]) {
+        let mark = self.outer.len();
+        let mut before = RowIndex::default();
+        for alternative in alternatives {
+            let id = self.usefulness.intern(alternative);
+            let head = self.usefulness.head(id);
+            let query = self.wrap(id);
+            let mut rows = self.outer[..mark].to_vec();
+            rows.extend(before.candidates(head));
+            if self.usefulness.useful(self.types, query, self.ty, &rows) {
+                self.visit(alternative);
+            } else {
+                self.unreachable.push(alternative.span);
+            }
+            let row = self.usefulness.row(query);
+            before.add(head, row);
+            self.outer.push(row);
+        }
+        self.outer.truncate(mark);
+    }
+
+    /// The arm's pattern with `pat` where the walk is.
+    fn wrap(&mut self, pat: PatId) -> PatId {
+        let mut pat = pat;
+        for level in (0..self.path.len()).rev() {
+            let (ctor, fields) = {
+                let (ctor, ids, index) = &self.path[level];
+                let mut fields = ids.to_vec();
+                fields[*index] = pat;
+                (ctor.clone(), fields)
+            };
+            pat = self.usefulness.ctor_pat(&ctor, &fields);
+        }
+        pat
+    }
+}
+
+/// Whether `pat` holds a `|`.
+fn has_or(pat: &Pat) -> bool {
+    match &pat.kind {
+        PatKind::Or(_) => true,
+        PatKind::Ctor(_, fields) => fields.iter().any(has_or),
+        PatKind::Wild | PatKind::Bind(_) => false,
     }
 }
 
@@ -286,7 +314,8 @@ fn replace_binding(pat: &Pat, binding: usize, with: &Pat) -> Pat {
     }
 }
 
-/// A `str` literal as written in source.
+/// A `str` literal as written in source, with the escapes the lexer reads:
+/// `\0` and the other control characters escaped too.
 fn quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
@@ -297,7 +326,9 @@ fn quote(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            _ => out.push(ch),
+            '\0' => out.push_str("\\0"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
+            c => out.push(c),
         }
     }
     out.push('"');

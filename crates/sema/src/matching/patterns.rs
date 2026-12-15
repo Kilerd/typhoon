@@ -37,7 +37,7 @@ pub(crate) enum PatKind {
 }
 
 /// The constructors a pattern can test for (RFC-0008 §4.4 #3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Ctor {
     /// The variant of an enum with this tag; one field per payload field.
     Variant(u32),

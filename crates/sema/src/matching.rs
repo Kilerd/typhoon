@@ -18,6 +18,7 @@ use typhoon_diag::Span;
 
 use self::lower::ArmLowering;
 use self::patterns::{ArmPattern, PatBinding};
+use self::usefulness::Usefulness;
 use crate::bindings::{Assigned, Binding, BindingKind};
 use crate::check::{Checker, Flow};
 use crate::hir;
@@ -44,21 +45,29 @@ impl Checker<'_> {
         let ty = subject.ty;
         let entry = self.fn_state.assigned.clone();
         let entry_narrow = self.fn_state.narrowed.clone();
+        let mut usefulness = Usefulness::new();
         let mut patterns: Vec<ArmPattern> = Vec::with_capacity(arms.len());
         let mut lowered = Vec::with_capacity(arms.len());
         let mut exits = Vec::with_capacity(arms.len());
-        let mut sound = true;
-        for (index, arm) in arms.iter().enumerate() {
-            patterns.push(self.check_arm_pattern(&arm.pattern, ty));
-            if patterns.iter().any(|p| p.failed) || self.report_unreachable(&patterns, index, ty) {
-                sound = false;
+        // A pattern that failed to check stands for anything, so once one
+        // has, the matrix is asked nothing more. An arm or alternative that
+        // no value reaches does not keep the `match` from being checked for
+        // exhaustiveness (RFC-0008 §4.4 #3).
+        let mut failed = false;
+        let mut unreachable = false;
+        for arm in arms {
+            let pattern = self.check_arm_pattern(&arm.pattern, ty);
+            failed |= pattern.failed;
+            if !failed {
+                unreachable |= self.report_unreachable(&mut usefulness, &patterns, &pattern, ty);
             }
-            let types = self.binding_types(&patterns, index, ty);
+            let types = self.binding_types(&mut usefulness, &pattern, !failed, ty);
+            let id = usefulness.intern(&pattern.pat);
+            usefulness.add_arm(id);
             self.fn_state.assigned = entry.clone();
             self.fn_state.narrowed = entry_narrow.clone();
-            let bindings = &patterns[index].bindings;
             let (locals, body, flow) = self.in_scope(|checker| {
-                let locals = checker.declare_pattern_bindings(bindings, &types);
+                let locals = checker.declare_pattern_bindings(&pattern.bindings, &types);
                 let (body, flow) = checker.check_block(&arm.body);
                 (locals, body, flow)
             });
@@ -68,16 +77,16 @@ impl Checker<'_> {
                 narrowed: std::mem::take(&mut self.fn_state.narrowed),
             });
             lowered.push(ArmLowering {
-                pat: patterns[index].pat.clone(),
+                pat: pattern.pat.clone(),
                 locals,
                 body,
             });
+            patterns.push(pattern);
         }
-        if sound && !arms.is_empty() && self.report_non_exhaustive(&patterns, ty, span) {
-            sound = false;
-        }
+        let missing =
+            !failed && !arms.is_empty() && self.report_non_exhaustive(&mut usefulness, ty, span);
         let flow = self.join_arms(exits, entry, entry_narrow);
-        if !sound || arms.is_empty() {
+        if failed || unreachable || missing || arms.is_empty() {
             return (None, flow);
         }
         (Some(self.lower_match(subject, lowered, span)), flow)
