@@ -15,5 +15,6 @@ typhoon-std-sources = { path = "../std-sources" }
 
 [dev-dependencies]
 insta = "1.48.0"
+typhoon-codegen-wasm = { path = "../codegen-wasm" }
 typhoon-loader = { path = "../loader" }
 typhoon-parser = { path = "../parser" }

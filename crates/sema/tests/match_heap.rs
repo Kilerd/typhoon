@@ -8,7 +8,8 @@
 //! unreachable arms; a 1 MiB `str` literal; 10,000 arms naming a variant
 //! that an enum of 10,000 does not have, or a field that a variant of 16
 //! long names does not have; the 10,000 fields of a variant written last
-//! first, and in order; and alternatives with `..` over long field names.
+//! first, and in order; alternatives with `..` over long field names; and a
+//! tuple that holds two of a tuple, thirty-one deep.
 //!
 //! This is an empirical bound on the shapes known to stress the checks,
 //! not a proof that no other shape exceeds it: the peak of the heap is at
@@ -213,6 +214,19 @@ fn a_one_mebibyte_str_literal_past_many_forks() {
     let ints = ["int"; 9].join(", ");
     let src = format!(
         "fn f(p: tuple<{ints}, str>) {{\n    match p {{\n        ({forks}, \"{text}\") => {{}}\n        _ => {{}}\n    }}\n}}\n"
+    );
+    let (messages, _) = check(&src);
+    assert!(messages.is_empty(), "{:?}", distinct(&messages));
+}
+
+#[test]
+fn a_tuple_of_two_of_the_last_thirty_one_deep() {
+    // `v31` holds 2^31 `int`s in 32 tuple types: the wasm slots of the
+    // field `x` are counted a type at a time, up to the bound of a
+    // function's trees, not listed one by one.
+    let lets = join(31, "\n", |i| format!("    let v{} = (v{i}, v{i})", i + 1));
+    let src = format!(
+        "fn f() {{\n    let v0 = 0\n{lets}\n    match v31 {{\n        (x, _) => {{}}\n    }}\n}}\n"
     );
     let (messages, _) = check(&src);
     assert!(messages.is_empty(), "{:?}", distinct(&messages));

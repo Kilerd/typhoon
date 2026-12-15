@@ -8,8 +8,8 @@
 //! others. Each program is compiled for both backends, and none may run
 //! the compiler's stack out, cost more than a little work per arm,
 //! alternative or column, or take wasm locals in proportion to its arms or
-//! to the members it reads; a smaller program of the same shape is run on
-//! both.
+//! to the members it reads, or more for its trees than were counted for
+//! them; a smaller program of the same shape is run on both.
 
 mod common;
 
@@ -21,15 +21,14 @@ fn compiles(name: &str, source: &str) {
     if let Err(err) = typhoon_driver::compile_to_ir(name, source) {
         panic!("{name} did not compile to LLVM IR: {err}");
     }
-    if let Err(diagnostics) = typhoon_codegen_wasm::compile_to_wasm(name, source) {
-        panic!("{name} did not compile to wasm: {}", diagnostics.join("\n"));
-    }
+    compiles_to_wasm(name, source);
 }
 
 /// Runs `source` on both backends; both must exit with 0 and print
 /// `expect`. The native build is not optimized: what is measured here is
 /// the compiler, not `clang`.
 fn both(name: &str, source: &str, expect: &str) {
+    trees_counted(name, source);
     let (status, stdout) = run_native(name, source, 0);
     assert_eq!(
         (status, String::from_utf8_lossy(&stdout).as_ref()),
@@ -324,6 +323,15 @@ fn inside(
 fn compiles_to_wasm(name: &str, source: &str) {
     if let Err(diagnostics) = typhoon_codegen_wasm::compile_to_wasm(name, source) {
         panic!("{name} did not compile to wasm: {}", diagnostics.join("\n"));
+    }
+    trees_counted(name, source);
+}
+
+/// Checks that the trees of each function of `source` take no more wasm
+/// locals than were counted for them.
+fn trees_counted(name: &str, source: &str) {
+    if let Err(diagnostics) = typhoon_codegen_wasm::tree_locals_of(name, source) {
+        panic!("{name}: {}", diagnostics.join("\n"));
     }
 }
 

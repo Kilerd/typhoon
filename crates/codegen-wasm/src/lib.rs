@@ -41,8 +41,11 @@
 mod emit;
 mod layout;
 mod rt;
+mod tree_locals;
 
 pub use emit::START_EXPORT;
+#[doc(hidden)]
+pub use tree_locals::{TreeLocals, tree_locals};
 
 /// Formatting and capture mode for wasm `print` / `eprint` / `repr` lowering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,6 +254,30 @@ pub fn compile_to_wasm_with_std_sources(
     source: &str,
     std_sources: StdSources,
 ) -> Result<Vec<u8>, Vec<String>> {
+    let program = check_for_wasm(file_name, source, std_sources)?;
+    emit_program(&program).map_err(|e| vec![e])
+}
+
+/// What the wasm backend takes for the decision trees of each function of
+/// one Typhoon source file, against what the checker counted for them, for
+/// the tests that hold that count to the module (see [`tree_locals`]).
+///
+/// # Errors
+///
+/// As [`compile_to_wasm`], or the message of [`tree_locals`].
+#[doc(hidden)]
+pub fn tree_locals_of(file_name: &str, source: &str) -> Result<Vec<TreeLocals>, Vec<String>> {
+    let program = check_for_wasm(file_name, source, StdSources::production())?;
+    tree_locals(&program).map_err(|e| vec![e])
+}
+
+/// Loads and checks one source file for wasm: the program, or the rendered
+/// diagnostics, a native-only use among them.
+fn check_for_wasm(
+    file_name: &str,
+    source: &str,
+    std_sources: StdSources,
+) -> Result<hir::Program, Vec<String>> {
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
 
@@ -277,7 +304,7 @@ pub fn compile_to_wasm_with_std_sources(
                 diags.push(diag);
                 return Err(render_all(&diags, &sources));
             }
-            emit_program(&program).map_err(|e| vec![e])
+            Ok(program)
         }
         _ => Err(render_all(&diags, &sources)),
     }

@@ -1,7 +1,10 @@
 //! The decision trees of `match` (RFC-0008 §4.8 #2): the shape of the
 //! lowered statement, and the bounds past which a `match` is lowered arm by
-//! arm instead. A tree reads the fields it tests into `match.field` locals,
-//! and the arm-by-arm lowering into `match.part` locals.
+//! arm instead. A tree holds its subject in `match.tree` and reads the
+//! fields it tests into `match.field` locals; the arm-by-arm lowering holds
+//! the subject in `match` and reads into `match.part` locals. Each program
+//! is also compiled to wasm, twice, to check that its trees take no more
+//! wasm locals than were counted for them.
 
 #[path = "common/check.rs"]
 mod common;
@@ -12,9 +15,20 @@ mod source;
 
 use std::collections::BTreeSet;
 
-use program::ok;
 use source::join;
 use typhoon_sema::dump_program;
+use typhoon_sema::hir::Program;
+
+/// The program of `src`, whose trees each function took no more wasm locals
+/// for than were counted.
+#[track_caller]
+fn ok(src: &str) -> Program {
+    let program = program::ok(src);
+    if let Err(err) = typhoon_codegen_wasm::tree_locals(&program) {
+        panic!("{err}");
+    }
+    program
+}
 
 /// The number of lines of `dump` that start with `prefix` after their
 /// indentation.
@@ -267,9 +281,10 @@ fn every_row_a_case_rebuilds_counts_toward_the_work_limit() {
 
 #[test]
 fn the_text_of_a_str_literal_counts_toward_the_work_limit() {
-    // Building a tree hashes a literal twice and copies it twice, a unit
-    // of work for each word: 524,288 units for a mebibyte, within the
-    // limit, and 1,048,576 for two, past it with the rest of the work.
+    // Finding the case of a literal hashes it three times and compares it
+    // once, and the tree copies it twice, a unit of work for each word:
+    // 786,432 units for a mebibyte, within the limit of 1,048,576, and
+    // twice that for two, past it.
     let src = |mebibytes: usize| {
         let text = "x".repeat(mebibytes << 20);
         format!(
@@ -315,8 +330,10 @@ fn wide_optionals(n: usize, matches: usize) -> String {
 #[test]
 fn the_wasm_locals_the_trees_of_a_function_take_are_bounded() {
     // Each case of the `int` tests the optional, which the wasm backend
-    // copies into 129 locals: with the local of each member, 32 arms take
-    // 4,258 of the 8,192 a function's trees may, and 64 arms 8,386.
+    // copies into 129 locals: with the local of each member, the `int` of
+    // the switch, and the index of the `_` arm every case reaches and its
+    // switch, 32 arms take 4,261 of the 8,192 a function's trees may, and
+    // 64 arms 8,389.
     let tree = dump_program(&ok(&wide_optionals(32, 1)));
     assert!(tree.contains("match.field"), "{tree}");
     let linear = dump_program(&ok(&wide_optionals(64, 1)));
@@ -353,4 +370,55 @@ fn arm_by_arm_a_flag_skips_only_what_follows_an_arm_that_falls_through() {
         .collect();
     assert_eq!(sets.len(), 1, "{dump}");
     assert!(lines[sets[0] + 1].contains("\"one\""), "{dump}");
+}
+
+#[test]
+fn the_index_of_a_split_hashes_no_literal_again() {
+    // A literal of 150,000 words, then 16 short ones: finding its case
+    // hashes it three times and compares it once, and the tree copies it
+    // twice, 900,000 units of work with the short ones, within the limit.
+    // An index that grew as the short ones came in would hash it again on
+    // each of three growths, 1,350,000 units, past the limit.
+    let src = |words: usize| {
+        let long = "x".repeat(8 * words);
+        let short = join(16, "\n", |i| {
+            format!(
+                "        \"{}\" => {{ return {i} }}",
+                char::from(b'a' + i as u8)
+            )
+        });
+        format!(
+            "fn f(s: str) -> int {{\n    match s {{\n        \"{long}\" => {{ return -2 }}\n{short}\n        _ => {{ return -1 }}\n    }}\n}}\n\nfn main() {{}}\n"
+        )
+    };
+    assert!(dump_program(&ok(&src(150_000))).contains("match.case"));
+    // With 229,376 words, 1,376,256 units: arm by arm.
+    assert!(!dump_program(&ok(&src(229_376))).contains("match.case"));
+}
+
+#[test]
+fn the_switches_and_indexes_of_a_tree_count_toward_its_wasm_locals() {
+    // Each `match` tests four `int`s for `0 | 1`, then a `str`: 15 `int`
+    // switches, then on each of the 16 paths a `str` test, with its index
+    // and switch, and the first arm, which all 16 paths reach, with its
+    // index and switch. With the 5 fields, a tree takes 54 wasm locals:
+    // 151 trees take 8,154 of the 8,192 of a function, and the 152nd is
+    // lowered arm by arm.
+    let one = "    match p {\n        (0 | 1, 0 | 1, 0 | 1, 0 | 1, \"x\") => { n = n + 1 }\n        _ => {}\n    }";
+    let src = format!(
+        "fn f(p: tuple<int, int, int, int, str>) -> int {{\n    let mut n = 0\n{}\n    return n\n}}\n\nfn main() {{}}\n",
+        join(152, "\n", |_| one.to_string())
+    );
+    let program = ok(&src);
+    let f = program
+        .functions
+        .iter()
+        .find(|f| f.name == "f")
+        .unwrap_or_else(|| panic!("no `f`"));
+    let trees = f
+        .locals
+        .iter()
+        .filter(|local| local.name.starts_with("match.tree."))
+        .count();
+    assert_eq!((trees, f.tree_slots), (151, 151 * 54));
 }
