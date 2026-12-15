@@ -38,32 +38,31 @@ impl Scanner<'_> {
         if self.eat(next) { matched } else { plain }
     }
 
-    /// After `c`, one of `*`, `/`, `<` and `>`: consumes a second `c`, then
-    /// `=`, each if present, and returns the operator they spell (`c`, `c=`,
-    /// `cc` or `cc=`). The character after `c` cannot be both `c` and `=`, so
-    /// the order of the two checks does not matter.
-    fn pick_repeat_eq(&mut self, c: char) -> TokenKind {
-        let doubled = self.eat(c);
-        let eq = self.eat('=');
-        match (c, doubled, eq) {
-            ('*', false, false) => TokenKind::Star,
-            ('*', false, true) => TokenKind::StarEq,
-            ('*', true, false) => TokenKind::StarStar,
-            ('*', true, true) => TokenKind::StarStarEq,
-            ('/', false, false) => TokenKind::Slash,
-            ('/', false, true) => TokenKind::SlashEq,
-            ('/', true, false) => TokenKind::SlashSlash,
-            ('/', true, true) => TokenKind::SlashSlashEq,
-            ('<', false, false) => TokenKind::Lt,
-            ('<', false, true) => TokenKind::LtEq,
-            ('<', true, false) => TokenKind::LtLt,
-            ('<', true, true) => TokenKind::LtLtEq,
-            ('>', false, false) => TokenKind::Gt,
-            ('>', false, true) => TokenKind::GtEq,
-            ('>', true, false) => TokenKind::GtGt,
-            ('>', true, true) => TokenKind::GtGtEq,
-            _ => unreachable!("`{c}` does not start a doubled operator"),
-        }
+    /// After `c`: for `*`, `/`, `<` and `>`, consumes a second `c`, then `=`,
+    /// each if present, and returns the operator they spell (`c`, `c=`, `cc`
+    /// or `cc=`). For any other `c`, returns `None` and consumes nothing.
+    fn pick_repeat_eq(&mut self, c: char) -> Option<TokenKind> {
+        let (doubled, single) = match c {
+            '*' => (
+                (TokenKind::StarStarEq, TokenKind::StarStar),
+                (TokenKind::StarEq, TokenKind::Star),
+            ),
+            '/' => (
+                (TokenKind::SlashSlashEq, TokenKind::SlashSlash),
+                (TokenKind::SlashEq, TokenKind::Slash),
+            ),
+            '<' => (
+                (TokenKind::LtLtEq, TokenKind::LtLt),
+                (TokenKind::LtEq, TokenKind::Lt),
+            ),
+            '>' => (
+                (TokenKind::GtGtEq, TokenKind::GtGt),
+                (TokenKind::GtEq, TokenKind::Gt),
+            ),
+            _ => return None,
+        };
+        let (with_eq, plain) = if self.eat(c) { doubled } else { single };
+        Some(self.pick_eq(with_eq, plain))
     }
 
     /// `!=` after its `!` (at `start`); a lone `!` is reported and yields
@@ -93,7 +92,6 @@ impl Scanner<'_> {
                     self.pick('>', TokenKind::Arrow, TokenKind::Minus)
                 }
             }
-            '*' | '/' | '<' | '>' => self.pick_repeat_eq(c),
             '%' => self.pick_eq(TokenKind::PercentEq, TokenKind::Percent),
             '=' => {
                 if self.eat('=') {
@@ -113,16 +111,17 @@ impl Scanner<'_> {
             '|' => self.pick_eq(TokenKind::PipeEq, TokenKind::Pipe),
             '&' => self.pick_eq(TokenKind::AmpEq, TokenKind::Amp),
             '^' => self.pick_eq(TokenKind::CaretEq, TokenKind::Caret),
-            other => {
-                let Some(kind) = single_char_token(other) else {
+            // `*`, `/`, `<` and `>`, then the lone punctuation.
+            _ => match self.pick_repeat_eq(c).or_else(|| single_char_token(c)) {
+                Some(kind) => kind,
+                None => {
                     self.error(
-                        Diagnostic::error(format!("unknown character {}", quoted(other)))
+                        Diagnostic::error(format!("unknown character {}", quoted(c)))
                             .with_label(self.span(start, self.pos), "not valid in typhoon source"),
                     );
                     return;
-                };
-                kind
-            }
+                }
+            },
         };
         self.emit(kind, start, self.pos);
     }

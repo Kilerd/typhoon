@@ -4,8 +4,8 @@ use super::*;
 use crate::token::TokenKind as K;
 
 /// Runs [`Scanner::pick_repeat_eq`] on `src` after its first character, and
-/// returns the token and the rest of the input.
-fn repeat_eq(src: &str) -> (TokenKind, &str) {
+/// returns the token, if any, and the rest of the input.
+fn repeat_eq(src: &str) -> (Option<TokenKind>, &str) {
     let mut diags = Diagnostics::new();
     let mut scanner = Scanner::new(FileId(0), src, 0, &mut diags);
     let c = scanner.bump().expect("a non-empty source");
@@ -65,7 +65,7 @@ fn pick_repeat_eq_picks_each_of_the_four_spellings() {
         (">>", K::GtGt, ""),
         (">>=", K::GtGtEq, ""),
     ] {
-        assert_eq!(repeat_eq(src), (kind, rest), "{src:?}");
+        assert_eq!(repeat_eq(src), (Some(kind), rest), "{src:?}");
     }
 }
 
@@ -86,12 +86,29 @@ fn pick_repeat_eq_stops_at_the_longest_operator() {
         (">>>=", K::GtGt, ">="),
         ("><", K::Gt, "<"),
     ] {
-        assert_eq!(repeat_eq(src), (kind, rest), "{src:?}");
+        assert_eq!(repeat_eq(src), (Some(kind), rest), "{src:?}");
     }
 }
 
 #[test]
-#[should_panic(expected = "`+` does not start a doubled operator")]
-fn pick_repeat_eq_rejects_other_characters() {
-    repeat_eq("++");
+fn pick_repeat_eq_leaves_other_characters_unconsumed() {
+    for (src, rest) in [
+        ("++", "+"),
+        ("+=", "="),
+        ("--", "-"),
+        ("==", "="),
+        ("!=", "="),
+        ("%=", "="),
+        ("..", "."),
+        ("|=", "="),
+        ("&&", "&"),
+        ("^=", "="),
+        ("::", ":"),
+        ("((", "("),
+        ("{=", "="),
+        ("$$", "$"),
+        ("é=", "="),
+    ] {
+        assert_eq!(repeat_eq(src), (None, rest), "{src:?}");
+    }
 }
