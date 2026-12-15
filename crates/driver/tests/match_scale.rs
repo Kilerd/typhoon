@@ -3,11 +3,13 @@
 //! thousands of members, a `|` in each of thirty columns, thousands of
 //! arms that each test a value inside a constructor, a payload of
 //! thousands of fields that no arm names, and hundreds of bindings asked
-//! about against hundreds of wide arms. Each program is compiled for both
-//! backends, and none may run the compiler's stack out, cost more than a
-//! little work per arm, alternative or column, or take wasm locals in
-//! proportion to its arms or to the members it reads; a smaller program of
-//! the same shape is run on both.
+//! about against hundreds of wide arms; wide values tested or read on the
+//! many paths of a decision tree, and `match`es nested in the arms of
+//! others. Each program is compiled for both backends, and none may run
+//! the compiler's stack out, cost more than a little work per arm,
+//! alternative or column, or take wasm locals in proportion to its arms or
+//! to the members it reads; a smaller program of the same shape is run on
+//! both.
 
 mod common;
 
@@ -396,4 +398,112 @@ fn a_pattern_nested_sixty_deep() {
         nest("2"),
     );
     both("nested_sixty_deep", &source, "1 0\n");
+}
+
+// A decision tree tests and reads a part of the subject on each path that
+// reaches it, and the wasm backend copies a value it tests or reads a part
+// of, unless the value is a tuple or a scalar. Each program below would
+// take such a copy, or a field, on hundreds of paths; its trees must stay
+// within the wasm locals of one function, or it is lowered arm by arm.
+
+/// `count` copies of `item`, joined by `, `.
+fn repeat(count: usize, item: &str) -> String {
+    join(count, ", ", |_| item.to_string())
+}
+
+/// A `match` whose first arm tests `columns` `int`s for `0 | 1`, then the
+/// last member, of type `last_ty`, against `last`, returning `value`; the
+/// last arm returns `-1`. `main` prints the `match` on each of `probes`.
+fn forked(columns: usize, last_ty: &str, last: &str, value: &str, probes: &[String]) -> String {
+    let ints = repeat(columns, "int");
+    let forks = repeat(columns, "0 | 1");
+    let calls = probes
+        .iter()
+        .map(|probe| format!("f({probe})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "fn f(p: tuple<{ints}, {last_ty}>) -> int {{\n    match p {{\n        ({forks}, {last}) => {{ return {value} }}\n        _ => {{ return -1 }}\n    }}\n}}\n\n\
+         fn main() {{\n    print({calls})\n}}\n"
+    )
+}
+
+/// A tuple literal of `width` `int`s, the first `first` and the rest `0`.
+fn ints_literal(width: usize, first: i64) -> String {
+    let rest = repeat(width - 1, "0");
+    format!("({first}, {rest})")
+}
+
+#[test]
+fn a_wide_payload_read_past_many_forks() {
+    // A tuple of 256 `int`s, read on each of the 256 paths of the first
+    // eight columns, would take 65,536 wasm locals.
+    let source = |width: usize| {
+        let wide = format!("tuple<{}>", repeat(width, "int"));
+        let probes = [
+            format!("(0, 1, 0, 1, 0, 1, 0, 1, ({}, 0))", ints_literal(width, 5)),
+            format!("(2, 0, 0, 0, 0, 0, 0, 0, ({}, 0))", ints_literal(width, 5)),
+        ];
+        forked(8, &format!("tuple<{wide}, int>"), "(x, _)", "x[0]", &probes)
+    };
+    compiles_to_wasm("wide_payload_forks", &source(256));
+    both("narrow_payload_forks", &source(4), "5 -1\n");
+}
+
+#[test]
+fn a_wide_optional_tested_past_many_forks() {
+    // A tuple of 128 `int`s or `None`, tested on each of the 512 paths of
+    // the first nine columns, would take 66,048 wasm locals.
+    let source = |width: usize| {
+        let optional = format!("tuple<{}> | None", repeat(width, "int"));
+        let probes = [
+            "(0, 1, 0, 1, 0, 1, 0, 1, 0, None)".to_string(),
+            format!("(0, 0, 0, 0, 0, 0, 0, 0, 0, {})", ints_literal(width, 1)),
+        ];
+        forked(9, &optional, "None", "1", &probes)
+    };
+    compiles_to_wasm("wide_optional_forks", &source(128));
+    both("narrow_optional_forks", &source(4), "1 -1\n");
+}
+
+#[test]
+fn a_wide_optional_tested_under_each_of_hundreds_of_cases() {
+    // `(k, None)`: each case of the `int` tests the optional, a tuple of
+    // 128 `int`s or `None`, which 400 copies of would take 51,600 wasm
+    // locals.
+    let source = |count: usize, width: usize| {
+        let optional = format!("tuple<{}> | None", repeat(width, "int"));
+        let probes = format!(
+            "code((0, None)), code(({}, None)), code((0, {}))",
+            count - 1,
+            ints_literal(width, 1)
+        );
+        inside(
+            &format!("tuple<int, {optional}>"),
+            count,
+            &|k| format!("({k}, None)"),
+            "        _ => { return -1 }",
+            &probes,
+        )
+    };
+    compiles_to_wasm("optional_cases", &source(400, 128));
+    both("few_optional_cases", &source(8, 4), "0 7 -1\n");
+}
+
+#[test]
+fn matches_nested_sixty_deep_in_their_first_arms() {
+    // Each `match` tests 31 `bool`s one after another, so its tree nests
+    // 31 deep, and the next `match` runs inside its first arm.
+    const LEVELS: usize = 60;
+    let all_true = format!("({})", repeat(31, "True"));
+    let mut body = "return 1".to_string();
+    for _ in 0..LEVELS {
+        body = format!("match t {{\n{all_true} => {{\n{body}\n}}\n_ => {{ return 0 }}\n}}");
+    }
+    let one_false = format!("(False, {})", repeat(30, "True"));
+    let source = format!(
+        "fn f(t: tuple<{}>) -> int {{\n{body}\n}}\n\nfn main() {{\n    print(f({all_true}), f({one_false}))\n}}\n",
+        repeat(31, "bool")
+    );
+    both("nested_matches", &source, "1 0\n");
 }

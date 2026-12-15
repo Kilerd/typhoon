@@ -9,19 +9,10 @@
 //!   allocation sized to it (`ty_alloc_atomic` when it holds no pointer), and
 //!   `E | None` the null pointer.
 
-/// Compiles `src`, panicking with the rendered diagnostics on failure.
-#[track_caller]
-fn ir(src: &str) -> String {
-    typhoon_codegen::compile_to_llvm_ir("main.ty", src)
-        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")))
-}
+#[path = "common/ir.rs"]
+mod common;
 
-#[track_caller]
-fn assert_contains(ir: &str, needles: &[&str]) {
-    for needle in needles {
-        assert!(ir.contains(needle), "missing `{needle}` in:\n{ir}");
-    }
-}
+use common::{assert_contains, ir};
 
 #[test]
 fn tier_1_is_an_i32_tag() {

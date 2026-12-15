@@ -18,8 +18,11 @@
 
 #[path = "../src/matching/usefulness/tests/heap.rs"]
 mod heap;
+#[path = "common/source.rs"]
+mod source;
 
 use heap::Heap;
+use source::join;
 use typhoon_diag::{Diagnostics, FileId};
 
 /// The heap a byte of source may take, in bytes: its tokens, its syntax
@@ -75,11 +78,6 @@ fn check(src: &str) -> (Vec<String>, Heap) {
     );
     assert_eq!(checked, messages.is_empty(), "{:?}", distinct(&messages));
     (messages, heap)
-}
-
-/// `n` items made by `item`, separated by `sep`.
-fn join(n: usize, sep: &str, item: impl Fn(usize) -> String) -> String {
-    (0..n).map(item).collect::<Vec<_>>().join(sep)
 }
 
 /// The messages `messages` is made of, once each, in order.
@@ -201,6 +199,20 @@ fn a_one_mebibyte_str_literal() {
     let text = "x".repeat(1 << 20);
     let src = format!(
         "fn f(s: str) {{\n    match s {{\n        \"{text}\" => {{}}\n        _ => {{}}\n    }}\n}}\n"
+    );
+    let (messages, _) = check(&src);
+    assert!(messages.is_empty(), "{:?}", distinct(&messages));
+}
+
+#[test]
+fn a_one_mebibyte_str_literal_past_many_forks() {
+    // Nine columns of `0 | 1` before it: a decision tree would test it on
+    // each of 512 paths, with a copy of it on each.
+    let text = "x".repeat(1 << 20);
+    let forks = ["0 | 1"; 9].join(", ");
+    let ints = ["int"; 9].join(", ");
+    let src = format!(
+        "fn f(p: tuple<{ints}, str>) {{\n    match p {{\n        ({forks}, \"{text}\") => {{}}\n        _ => {{}}\n    }}\n}}\n"
     );
     let (messages, _) = check(&src);
     assert!(messages.is_empty(), "{:?}", distinct(&messages));

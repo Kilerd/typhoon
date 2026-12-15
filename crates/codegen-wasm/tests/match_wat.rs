@@ -5,20 +5,10 @@
 //! and one `i64.eq` per literal otherwise; and an arm several paths reach
 //! runs from one switch on the arm the decision tree chose.
 
-/// Compiles `src` to WAT, panicking with the rendered diagnostics on failure.
-#[track_caller]
-fn wat(src: &str) -> String {
-    let module = typhoon_codegen_wasm::compile_to_wasm("main.ty", src)
-        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
-    wasmprinter::print_bytes(&module).expect("the module prints")
-}
+#[path = "common/wat.rs"]
+mod common;
 
-#[track_caller]
-fn assert_contains(wat: &str, needles: &[&str]) {
-    for needle in needles {
-        assert!(wat.contains(needle), "missing `{needle}` in:\n{wat}");
-    }
-}
+use common::{assert_contains, wat};
 
 #[test]
 fn an_enum_match_is_one_br_table_on_the_tag() {
@@ -76,4 +66,29 @@ fn main() {
 ");
     assert_contains(&wat, &["i64.lt_u", "br_table", "i64.const 10000", "i64.eq"]);
     insta::assert_snapshot!(wat);
+}
+
+#[test]
+fn the_density_of_an_int_switch_decides_its_table_at_both_bounds() {
+    // Whether a `match` on `values` dispatches through a `br_table`: when
+    // they span at most 256, and at most twice as many as there are.
+    let table = |values: &[i64]| {
+        let arms: String = values
+            .iter()
+            .map(|v| format!("        {v} => {{ return 1 }}\n"))
+            .collect();
+        wat(&format!(
+            "fn f(n: int) -> int {{\n    match n {{\n{arms}        _ => {{ return 0 }}\n    }}\n}}\n\nfn main() {{\n    print(f(1))\n}}\n"
+        ))
+        .contains("br_table")
+    };
+    let evens: Vec<i64> = (0..=128).map(|i| 2 * i).collect();
+    assert!(table(&evens), "129 values spanning 256");
+    assert!(
+        !table(&[evens.as_slice(), &[257]].concat()),
+        "130 spanning 257"
+    );
+    let nine: Vec<i64> = (0..9).map(|i| 2 * i).collect();
+    assert!(table(&[nine.as_slice(), &[20]].concat()), "10 spanning 20");
+    assert!(!table(&[nine.as_slice(), &[21]].concat()), "10 spanning 21");
 }

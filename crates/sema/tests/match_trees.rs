@@ -5,15 +5,16 @@
 
 #[path = "common/check.rs"]
 mod common;
+#[path = "common/program.rs"]
+mod program;
+#[path = "common/source.rs"]
+mod source;
 
-use common::check;
+use std::collections::BTreeSet;
+
+use program::ok;
+use source::join;
 use typhoon_sema::dump_program;
-use typhoon_sema::hir::Program;
-
-#[track_caller]
-fn ok(src: &str) -> Program {
-    check(src).unwrap_or_else(|err| panic!("expected the program to check:\n{err}"))
-}
 
 /// The number of lines of `dump` that start with `prefix` after their
 /// indentation.
@@ -23,9 +24,32 @@ fn lines_starting(dump: &str, prefix: &str) -> usize {
         .count()
 }
 
-/// `n` items made by `item`, separated by `sep`.
-fn join(n: usize, sep: &str, item: impl Fn(usize) -> String) -> String {
-    (0..n).map(item).collect::<Vec<_>>().join(sep)
+/// The indentations of the lines of `dump` that start with `prefix`.
+fn indents(dump: &str, prefix: &str) -> BTreeSet<usize> {
+    dump.lines()
+        .filter(|line| line.trim_start().starts_with(prefix))
+        .map(|line| line.len() - line.trim_start().len())
+        .collect()
+}
+
+/// The hidden locals of `dump` named `<prefix>.<n>`.
+fn hidden_locals(dump: &str, prefix: &str) -> BTreeSet<String> {
+    dump.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '_'))
+        .filter(|word| {
+            word.strip_prefix(prefix)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// A program whose function `f` takes `param` and matches it against
+/// `arms`, then returns `-1`.
+fn matching(param: &str, arms: &str) -> String {
+    format!(
+        "fn f(p: {param}) -> int {{\n    match p {{\n{arms}\n    }}\n    return -1\n}}\n\nfn main() {{}}\n"
+    )
 }
 
 #[test]
@@ -74,28 +98,13 @@ fn a_str_is_tested_by_a_flat_run_of_ifs_and_one_switch() {
         "fn f(s: str) {{\n    match s {{\n{arms}\n        _ => {{ print(\"other\") }}\n    }}\n}}\n\nfn main() {{}}\n"
     );
     let dump = dump_program(&ok(&src));
-    // One `if` per literal, none inside another, then the switch on the
-    // index of the literal found.
+    // One `if` per literal, each a statement of the same block as the
+    // switch on the index of the literal found, which follows them.
     assert_eq!(lines_starting(&dump, "if "), 40, "{dump}");
     assert_eq!(lines_starting(&dump, "else"), 0, "{dump}");
     assert_eq!(dump.matches("switch ").count(), 1, "{dump}");
-}
-
-#[test]
-fn a_tree_over_the_node_budget_falls_back_to_arm_by_arm() {
-    // `n` pairs of `bool` columns, one arm per pair: every pair the first
-    // arms leave untested is tested again on both paths, so the tree has
-    // `2^(n + 2) - 2` tests and leaves, and reads `2 n` members: 2,064
-    // nodes for nine pairs and 4,114 for ten.
-    let tree = dump_program(&ok(&pairs_match(9)));
-    assert!(lines_starting(&tree, "if ") > 500, "{tree}");
-    assert!(tree.contains("match.field"), "{tree}");
-    // Arm by arm: one test per arm but the last, and no flag, as every arm
-    // returns.
-    let linear = dump_program(&ok(&pairs_match(10)));
-    assert_eq!(lines_starting(&linear, "if "), 10, "{linear}");
-    assert!(!linear.contains("match.field"), "{linear}");
-    assert!(!linear.contains("match.done"), "{linear}");
+    let level = indents(&dump, "switch ");
+    assert_eq!(indents(&dump, "if "), level, "{dump}");
 }
 
 /// A `match` on a tuple of `n` pairs of `bool`s, one arm per pair that is
@@ -114,9 +123,29 @@ fn pairs_match(n: usize) -> String {
 }
 
 #[test]
-fn more_arms_than_the_node_budget_are_tested_one_by_one() {
-    // Each arm takes a leaf, so 4,096 arms cannot fit a tree of 4,096
-    // nodes; 4,000 fit one `switch`.
+fn a_tree_that_costs_eight_times_its_arms_falls_back_to_arm_by_arm() {
+    // `n` pairs: every pair the first arms leave untested is tested again
+    // on both paths, so the tree has `2^(n + 2) - 2 + 2 n` nodes, while
+    // the arms cost `5 n + 1` one by one (a leaf, and a read and a test
+    // per `True`). Five pairs take 136 nodes, within eight times 26; six
+    // take 266, past eight times 31.
+    let tree = dump_program(&ok(&pairs_match(5)));
+    assert!(lines_starting(&tree, "if ") > 30, "{tree}");
+    assert!(tree.contains("match.field"), "{tree}");
+    // Arm by arm: one test per arm but the last, and no flag, as every arm
+    // returns.
+    let linear = dump_program(&ok(&pairs_match(6)));
+    assert_eq!(lines_starting(&linear, "if "), 6, "{linear}");
+    assert!(!linear.contains("match.field"), "{linear}");
+    assert!(!linear.contains("match.done"), "{linear}");
+}
+
+#[test]
+fn more_nodes_than_the_budget_are_tested_arm_by_arm() {
+    // A switch on `n` literals takes `n + 2` nodes (the test, a leaf for
+    // each arm and one for the default): 4,000 arms fit the budget of
+    // 4,096, and 4,095 do not, though both cost far less than eight times
+    // what they cost arm by arm.
     let int_arms = |n: usize| {
         let arms = join(n, "\n", |i| format!("        {i} => {{ return {i} }}"));
         format!(
@@ -135,6 +164,8 @@ fn more_arms_than_the_node_budget_are_tested_one_by_one() {
 fn a_jump_table_the_default_mostly_takes_counts_toward_the_node_budget() {
     // One arm on the last of `n` variants: the table of the tag test has an
     // entry for each of the `n - 1` other tags, which the default takes.
+    // They count toward the 4,096 nodes, not toward the cost of the tree
+    // against its arms.
     let last_variant = |n: usize| {
         let variants = join(n, "\n", |i| format!("    V{i}"));
         format!(
@@ -168,11 +199,12 @@ fn a_pattern_nested_past_the_depth_of_a_tree_is_tested_arm_by_arm() {
 #[test]
 fn rows_every_case_would_copy_past_the_work_limit_are_tested_arm_by_arm() {
     // Every `(i, _)` case copies the 3,000 `(_, j)` rows below it, though
-    // its own row ends it at once: 4,003 nodes, but 1,000 cases of 3,000
-    // rows each, past the work a tree may take to build.
+    // its own row ends it at once: 4,006 nodes (with the root and its two
+    // reads), but 1,000 cases of 3,000 rows each, past the work a tree may
+    // take to build.
     let src = |firsts: usize| {
         let arms = format!(
-            "{}\n{}",
+            "{}\n{}\n        _ => {{ return -1 }}",
             join(firsts, "\n", |i| format!(
                 "        ({i}, _) => {{ return {i} }}"
             )),
@@ -180,9 +212,7 @@ fn rows_every_case_would_copy_past_the_work_limit_are_tested_arm_by_arm() {
                 "        (_, {j}) => {{ return {j} }}"
             ))
         );
-        format!(
-            "fn f(p: tuple<int, int>) -> int {{\n    match p {{\n{arms}\n        _ => {{ return -1 }}\n    }}\n}}\n\nfn main() {{}}\n"
-        )
+        matching("tuple<int, int>", &arms)
     };
     let linear = dump_program(&ok(&src(1_000)));
     assert!(!linear.contains("match.field"), "{linear}");
@@ -192,9 +222,116 @@ fn rows_every_case_would_copy_past_the_work_limit_are_tested_arm_by_arm() {
 }
 
 #[test]
+fn every_row_a_case_rebuilds_counts_toward_the_work_limit() {
+    // `n` arms test an `int` seven pairs deep in the first of 101 members,
+    // and a last arm binds the other 100, so every row carries them. Each
+    // pair is a case that reads one field and rebuilds each row with it
+    // and the 100 members: with 900 arms that is past the work of a tree,
+    // with 400 within it.
+    let src = |n: usize| {
+        let (ty, pattern) = (0..7).fold(("int".to_string(), "{i}".to_string()), |(t, p), _| {
+            (format!("tuple<{t}, int>"), format!("({p}, _)"))
+        });
+        let wild = ["_"; 100].join(", ");
+        let rows = join(n, "\n", |i| {
+            let first = pattern.replace("{i}", &i.to_string());
+            format!("        ({first}, {wild}) => {{ return {i} }}")
+        });
+        let binds = join(100, ", ", |c| format!("b{c}"));
+        let ints = ["int"; 100].join(", ");
+        let arms = format!("{rows}\n        (_, {binds}) => {{ return b0 }}");
+        matching(&format!("tuple<{ty}, {ints}>"), &arms)
+    };
+    let linear = dump_program(&ok(&src(900)));
+    assert!(!linear.contains("match.field"), "{linear}");
+    let tree = dump_program(&ok(&src(400)));
+    assert!(tree.contains("match.field"), "{tree}");
+    // Three columns crossed: each of the `(_, j, _)` rows is copied into
+    // every `(i, _, _)` case, two members each: 927,883 units of work with
+    // 550 of each, within the limit of 1,048,576, and past it with 600.
+    let crossed = |n: usize| {
+        let arms = format!(
+            "{}\n{}\n        (_, _, 0) => {{ return 0 }}\n        _ => {{ return -1 }}",
+            join(n, "\n", |i| format!(
+                "        ({i}, _, _) => {{ return {i} }}"
+            )),
+            join(n, "\n", |j| format!(
+                "        (_, {j}, _) => {{ return {j} }}"
+            ))
+        );
+        matching("tuple<int, int, int>", &arms)
+    };
+    assert!(dump_program(&ok(&crossed(550))).contains("match.field"));
+    assert!(!dump_program(&ok(&crossed(600))).contains("match.field"));
+}
+
+#[test]
+fn the_text_of_a_str_literal_counts_toward_the_work_limit() {
+    // Building a tree hashes a literal twice and copies it twice, a unit
+    // of work for each word: 524,288 units for a mebibyte, within the
+    // limit, and 1,048,576 for two, past it with the rest of the work.
+    let src = |mebibytes: usize| {
+        let text = "x".repeat(mebibytes << 20);
+        format!(
+            "fn f(s: str) -> int {{\n    match s {{\n        \"{text}\" => {{ return 1 }}\n        _ => {{ return 0 }}\n    }}\n}}\n\nfn main() {{}}\n"
+        )
+    };
+    let tree = dump_program(&ok(&src(1)));
+    assert!(tree.contains("match.case"));
+    let linear = dump_program(&ok(&src(2)));
+    assert!(!linear.contains("match.case"));
+}
+
+#[test]
+fn a_field_several_paths_read_is_held_by_one_local() {
+    // Each `(k, Ok(0))` reads the payload of the `Ok` under its own case of
+    // the `int`, into the same local: with the two members of the tuple,
+    // three `match.field` locals however many arms there are.
+    let arms = join(10, "\n", |k| {
+        format!("        ({k}, Ok(0)) => {{ return {k} }}")
+    });
+    let dump = dump_program(&ok(&matching(
+        "tuple<int, Result<int, str>>",
+        &format!("{arms}\n        _ => {{}}"),
+    )));
+    assert_eq!(lines_starting(&dump, "if "), 10, "{dump}");
+    assert_eq!(hidden_locals(&dump, "match.field").len(), 3, "{dump}");
+}
+
+/// A function that matches a tuple of an `int` and a tuple of 128 `int`s
+/// or `None` `matches` times, each with `n` arms `(k, None)`.
+fn wide_optionals(n: usize, matches: usize) -> String {
+    let optional = format!("tuple<{}> | None", ["int"; 128].join(", "));
+    let arms = join(n, "\n", |k| {
+        format!("        ({k}, None) => {{ return {k} }}")
+    });
+    let one = format!("    match p {{\n{arms}\n        _ => {{}}\n    }}");
+    format!(
+        "fn f(p: tuple<int, {optional}>) -> int {{\n{}\n    return -1\n}}\n\nfn main() {{}}\n",
+        join(matches, "\n", |_| one.clone())
+    )
+}
+
+#[test]
+fn the_wasm_locals_the_trees_of_a_function_take_are_bounded() {
+    // Each case of the `int` tests the optional, which the wasm backend
+    // copies into 129 locals: with the local of each member, 32 arms take
+    // 4,258 of the 8,192 a function's trees may, and 64 arms 8,386.
+    let tree = dump_program(&ok(&wide_optionals(32, 1)));
+    assert!(tree.contains("match.field"), "{tree}");
+    let linear = dump_program(&ok(&wide_optionals(64, 1)));
+    assert!(!linear.contains("match.field"), "{linear}");
+    // Two such `match`es with 32 arms: the second does not fit what the
+    // first left, so only the first reads its members into fields.
+    let twice = dump_program(&ok(&wide_optionals(32, 2)));
+    assert_eq!(hidden_locals(&twice, "match.field").len(), 2, "{twice}");
+}
+
+#[test]
 fn arm_by_arm_a_flag_skips_only_what_follows_an_arm_that_falls_through() {
-    // 4,096 arms: no tree. The first arm returns, the second falls through,
-    // so only the arms after the second test the flag.
+    // 4,097 arms: no tree. The first arm returns, the second falls through,
+    // so only the arms after the second test the flag, and only the second
+    // sets it.
     let arms = join(4_094, "\n", |i| {
         format!("        {} => {{ return {i} }}", i + 2)
     });
@@ -202,7 +339,7 @@ fn arm_by_arm_a_flag_skips_only_what_follows_an_arm_that_falls_through() {
         "fn f(k: int) -> int {{\n    match k {{\n        0 => {{ return 0 }}\n        1 => {{ print(\"one\") }}\n{arms}\n        _ => {{ return -1 }}\n    }}\n    return 1\n}}\n\nfn main() {{}}\n"
     );
     let dump = dump_program(&ok(&src));
-    assert!(!dump.contains("switch "), "a tree for 4,096 arms");
+    assert!(!dump.contains("switch "), "a tree for 4,097 arms");
     // Tested by each arm after the one that falls through, and by no other.
     let guarded = dump
         .lines()
@@ -210,4 +347,10 @@ fn arm_by_arm_a_flag_skips_only_what_follows_an_arm_that_falls_through() {
         .count();
     assert_eq!(guarded, 4_095);
     assert_eq!(lines_starting(&dump, "if "), 4_097);
+    let lines: Vec<&str> = dump.lines().map(str::trim_start).collect();
+    let sets: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].starts_with("match.done") && lines[i].contains(" = True"))
+        .collect();
+    assert_eq!(sets.len(), 1, "{dump}");
+    assert!(lines[sets[0] + 1].contains("\"one\""), "{dump}");
 }
