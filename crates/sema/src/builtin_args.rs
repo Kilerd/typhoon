@@ -10,6 +10,31 @@ use crate::hir;
 use crate::types::TypeId;
 
 impl Checker<'_> {
+    /// Validates that a single-argument builtin call received exactly 1
+    /// argument, returning its AST expression before checking it so callers
+    /// such as `ord("a")` can inspect literals first.
+    pub(crate) fn one_arg_ast<'a>(
+        &mut self,
+        builtin: &str,
+        args: &'a [ast::Arg],
+        span: Span,
+    ) -> Option<&'a ast::Expr> {
+        if args.len() != 1 {
+            for arg in args {
+                self.check_expr(&arg.value);
+            }
+            self.error(
+                Diagnostic::error(format!(
+                    "`{builtin}` takes 1 argument but {} were supplied",
+                    args.len()
+                ))
+                .with_label(span, "wrong number of arguments"),
+            );
+            return None;
+        }
+        Some(&args[0].value)
+    }
+
     /// Validates that `args` has no keyword arguments and exactly `expected_len`
     /// positional arguments, checking every argument expression on error so
     /// secondary diagnostics still surface.

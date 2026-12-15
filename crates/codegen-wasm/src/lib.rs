@@ -44,6 +44,35 @@ mod rt;
 
 pub use emit::START_EXPORT;
 
+/// Formatting and capture mode for wasm `print` / `eprint` / `repr` lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrintContext {
+    /// Top-level `print`: strings print verbatim, no capture buffer is open.
+    Stdout,
+    /// Top-level `eprint`: strings print verbatim inside a capture buffer.
+    Stderr,
+    /// Inside a container or `repr`: strings print quoted inside a capture buffer.
+    Repr,
+}
+
+impl PrintContext {
+    pub(crate) fn top_level(stderr: bool) -> Self {
+        if stderr {
+            PrintContext::Stderr
+        } else {
+            PrintContext::Stdout
+        }
+    }
+
+    pub(crate) fn is_quoted(self) -> bool {
+        matches!(self, PrintContext::Repr)
+    }
+
+    pub(crate) fn in_capture(self) -> bool {
+        matches!(self, PrintContext::Stderr | PrintContext::Repr)
+    }
+}
+
 use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, render};
 use typhoon_sema::hir;
 use typhoon_std_sources::StdSources;
@@ -141,7 +170,10 @@ pub fn native_only_diagnostic(
     ))
     .with_label(first.span, label);
     if let Some(import_span) = first.entry_import {
-        diag = diag.with_secondary(import_span, "reached through this import");
+        diag = diag.with_secondary(
+            import_span,
+            typhoon_std_sources::REACHED_THROUGH_IMPORT_LABEL,
+        );
     }
     if rest > 0 {
         let places = if rest == 1 {

@@ -9,6 +9,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::Checker;
 use crate::hir;
+use crate::types::TypeId;
 
 impl Checker<'_> {
     /// Reports `value` when it is an un-narrowed `T | None` used where a `T`
@@ -76,5 +77,25 @@ impl Checker<'_> {
             .with_note("see DESIGN.md section 3.8"),
         );
         self.error_expr(span)
+    }
+
+    /// Constructs a `RefEq` (`is` / `is not`) expression for reference identity
+    /// checks on structs and `bytes`.
+    pub(crate) fn ref_eq(
+        &self,
+        lhs: hir::Expr,
+        rhs: hir::Expr,
+        negated: bool,
+        span: Span,
+    ) -> hir::Expr {
+        hir::Expr {
+            kind: hir::ExprKind::RefEq {
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                negated,
+            },
+            ty: TypeId::BOOL,
+            span,
+        }
     }
 }

@@ -831,9 +831,7 @@ impl<'p> Emitter<'p> {
                 self.print_value(TypeId::STR, &[text], false);
                 continue;
             }
-            // Only a top-level `str` prints verbatim; inside a container it
-            // prints as its repr (DESIGN §4.6).
-            self.print_value_with_capture(*ty, slots, false, stderr);
+            self.print_value_in(*ty, slots, crate::PrintContext::top_level(stderr));
         }
         self.call_rt(if stderr { Rt::EprintEnd } else { Rt::PrintEnd });
     }

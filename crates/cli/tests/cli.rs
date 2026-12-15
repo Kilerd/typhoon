@@ -41,6 +41,12 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+/// Environment flag passed to re-exec'd helper subprocesses once the parent
+/// test binary has ensured `libtyphoon_runtime.a` is built, preventing
+/// concurrent `cargo build -p typhoon-runtime` invocations from racing with
+/// sibling `typhoon run` link steps.
+const RUNTIME_READY_ENV: &str = "TYPHOON_CLI_RUNTIME_READY";
+
 /// Makes sure `libtyphoon_runtime.a` exists before a test links a binary.
 ///
 /// The runtime is a `staticlib`, so no crate can depend on it and Cargo never
@@ -49,7 +55,9 @@ fn ensure_runtime_lib() {
     use std::sync::OnceLock;
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
-        if std::env::var_os("TYPHOON_RUNTIME_LIB").is_some() {
+        if std::env::var_os("TYPHOON_RUNTIME_LIB").is_some()
+            || std::env::var_os(RUNTIME_READY_ENV).is_some()
+        {
             return;
         }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -504,22 +512,57 @@ fn run_typhoon_in_own_pgrp(main_path: &Path, block_sigint_in_runner: bool) -> st
 }
 
 #[cfg(unix)]
-fn wait_for_ready_line(stdout: std::process::ChildStdout) {
-    use std::io::{BufRead, BufReader};
-    use std::sync::mpsc;
-    use std::time::Duration;
+struct ChildLineReader {
+    rx: std::sync::mpsc::Receiver<std::io::Result<String>>,
+}
 
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        let _ = reader.read_line(&mut line);
-        let _ = tx.send(line);
-    });
-    let line = rx
-        .recv_timeout(Duration::from_secs(15))
-        .expect("timed out waiting for child ready line");
-    assert_eq!(line, "ready\n");
+#[cfg(unix)]
+impl ChildLineReader {
+    fn spawn(stdout: std::process::ChildStdout, max_lines: usize) -> Self {
+        use std::io::{BufRead, BufReader};
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            for _ in 0..max_lines {
+                let mut line = String::new();
+                let res = reader.read_line(&mut line).map(|_| line);
+                if tx.send(res).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { rx }
+    }
+
+    fn expect_line(
+        &self,
+        expected: &str,
+        timeout: std::time::Duration,
+        guard: &mut KillPgrpOnDrop,
+    ) {
+        match self.rx.recv_timeout(timeout) {
+            Ok(Ok(line)) if line == expected => {}
+            Ok(Ok(line)) => panic!(
+                "expected child line {expected:?}, got {line:?} ({})",
+                guard.diagnose()
+            ),
+            Ok(Err(err)) => panic!(
+                "failed reading child line {expected:?}: {err} ({})",
+                guard.diagnose()
+            ),
+            Err(err) => panic!(
+                "timed out waiting for child line {expected:?}: {err} ({})",
+                guard.diagnose()
+            ),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn wait_for_ready_line(guard: &mut KillPgrpOnDrop) {
+    let stdout = guard.child.stdout.take().expect("piped stdout");
+    let lines = ChildLineReader::spawn(stdout, 1);
+    lines.expect_line("ready\n", std::time::Duration::from_secs(30), guard);
 }
 
 /// Kills the child's entire process group and reaps the child if a test
@@ -528,6 +571,40 @@ fn wait_for_ready_line(stdout: std::process::ChildStdout) {
 struct KillPgrpOnDrop {
     child: std::process::Child,
     reaped: bool,
+}
+
+#[cfg(unix)]
+impl KillPgrpOnDrop {
+    /// Collects exit status (if already exited), tears down the process group
+    /// so no surviving grandchild holds `stderr` open, and reads `stderr` for
+    /// failure diagnostics.
+    fn diagnose(&mut self) -> String {
+        use std::io::Read;
+        let status = match self.child.try_wait() {
+            Ok(Some(s)) => {
+                self.reaped = true;
+                format!("exited with {s}")
+            }
+            Ok(None) => "still running".to_string(),
+            Err(err) => format!("try_wait error: {err}"),
+        };
+        let pgid = -(self.child.id() as libc::pid_t);
+        // SAFETY: `pgid` is the negative PID of the process group created via
+        // `setpgid(0, 0)`. Killing the group before reading `stderr` ensures
+        // no surviving grandchild can keep the pipe write end open.
+        unsafe {
+            let _ = libc::kill(pgid, libc::SIGKILL);
+        }
+        if !self.reaped {
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
+        let mut err_buf = String::new();
+        if let Some(mut stderr) = self.child.stderr.take() {
+            let _ = stderr.read_to_string(&mut err_buf);
+        }
+        format!("status={status}, stderr={err_buf:?}")
+    }
 }
 
 #[cfg(unix)]
@@ -573,8 +650,7 @@ fn check_sigint_to_run_pgrp(block_sigint_in_runner: bool) {
         child: run_typhoon_in_own_pgrp(&root.join("main.ty"), block_sigint_in_runner),
         reaped: false,
     };
-    let child_stdout = guard.child.stdout.take().expect("piped stdout");
-    wait_for_ready_line(child_stdout);
+    wait_for_ready_line(&mut guard);
 
     let pgid = -(guard.child.id() as libc::pid_t);
     // SAFETY: `pgid` is the negative PID of the process group we created with `setpgid(0, 0)`.
@@ -615,6 +691,7 @@ fn run_sigint_resets_inherited_sig_ign_in_test_helper() {
 
     const GUARD: &str = "TYPHOON_TEST_CLI_SIGIGN_CHILD";
     if std::env::var_os(GUARD).is_none() {
+        ensure_runtime_lib();
         let exe = std::env::current_exe().expect("current cli test binary");
         let mut cmd = Command::new(exe);
         cmd.args([
@@ -622,7 +699,8 @@ fn run_sigint_resets_inherited_sig_ign_in_test_helper() {
             "run_sigint_resets_inherited_sig_ign_in_test_helper",
             "--test-threads=1",
         ])
-        .env(GUARD, "1");
+        .env(GUARD, "1")
+        .env(RUNTIME_READY_ENV, "1");
         // SAFETY: `pre_exec` calls only async-signal-safe `sigemptyset` and `sigaction`.
         unsafe {
             cmd.pre_exec(|| {
@@ -691,14 +769,13 @@ fn run_sigint_caught_by_program_returns_program_status() {
         child: run_typhoon_in_own_pgrp(&root.join("main.ty"), false),
         reaped: false,
     };
-    let child_stdout = guard.child.stdout.take().expect("piped stdout");
-    wait_for_ready_line(child_stdout);
+    wait_for_ready_line(&mut guard);
 
     let pgid = -(guard.child.id() as libc::pid_t);
     // SAFETY: `pgid` is the negative PID of the process group created via `setpgid(0, 0)`.
     assert_eq!(unsafe { libc::kill(pgid, libc::SIGINT) }, 0);
 
-    let status = wait_for_exit_within(&mut guard, std::time::Duration::from_secs(10));
+    let status = wait_for_exit_within(&mut guard, std::time::Duration::from_secs(15));
     assert_eq!(status.code(), Some(7));
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -706,8 +783,6 @@ fn run_sigint_caught_by_program_returns_program_status() {
 #[cfg(unix)]
 #[test]
 fn run_second_sigint_to_catching_program_exits_130() {
-    use std::io::{BufRead, BufReader};
-    use std::sync::mpsc;
     use std::time::Duration;
 
     ensure_runtime_lib();
@@ -718,41 +793,24 @@ fn run_second_sigint_to_catching_program_exits_130() {
             "import std.io\nimport std.signal\n\n\
              fn main() {\n    signal.catch_shutdown()\n    print(\"ready\")\n    io.flush()\n    \
              while not signal.shutdown_requested() {\n    }\n    print(\"ack\")\n    io.flush()\n    \
-             while True {\n    }\n}\n",
+             while True {\n        let _ = signal.shutdown_requested()\n    }\n}\n",
         )],
     );
     let mut guard = KillPgrpOnDrop {
         child: run_typhoon_in_own_pgrp(&root.join("main.ty"), false),
         reaped: false,
     };
-    let child_stdout = guard.child.stdout.take().expect("piped stdout");
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(child_stdout);
-        for _ in 0..2 {
-            let mut line = String::new();
-            let _ = reader.read_line(&mut line);
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
+    let lines = ChildLineReader::spawn(guard.child.stdout.take().expect("piped stdout"), 2);
 
-    assert_eq!(
-        rx.recv_timeout(Duration::from_secs(15)).expect("ready"),
-        "ready\n"
-    );
+    lines.expect_line("ready\n", Duration::from_secs(30), &mut guard);
     let pgid = -(guard.child.id() as libc::pid_t);
     // SAFETY: `pgid` is the negative PID of the process group created via `setpgid(0, 0)`.
     assert_eq!(unsafe { libc::kill(pgid, libc::SIGINT) }, 0);
-    assert_eq!(
-        rx.recv_timeout(Duration::from_secs(10)).expect("ack"),
-        "ack\n"
-    );
+    lines.expect_line("ack\n", Duration::from_secs(15), &mut guard);
     // SAFETY: `pgid` is still the live process group we created above.
     assert_eq!(unsafe { libc::kill(pgid, libc::SIGINT) }, 0);
 
-    let status = wait_for_exit_within(&mut guard, Duration::from_secs(10));
+    let status = wait_for_exit_within(&mut guard, Duration::from_secs(15));
     assert_eq!(status.code(), Some(128 + libc::SIGINT));
     let _ = std::fs::remove_dir_all(&root);
 }

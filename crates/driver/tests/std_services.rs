@@ -433,18 +433,18 @@ fn run_full_nonblocking_case(
     );
 
     if close_while_waiting {
-        finish_nonblocking_close(program, &mut child, drain_tx, done_rx);
-    } else {
-        finish_nonblocking_drain(NonblockingDrain {
-            program,
-            child: &mut child,
-            test_stderr,
-            filled,
-            drain_tx,
-            done_rx,
-            other_stream,
-        });
+        return finish_nonblocking_close(program, &mut child, drain_tx, done_rx);
     }
+    NonblockingDrain {
+        program,
+        child: &mut child,
+        test_stderr,
+        filled,
+        drain_tx,
+        done_rx,
+        other_stream,
+    }
+    .finish();
 }
 
 #[cfg(unix)]
@@ -488,42 +488,44 @@ fn finish_nonblocking_close(
 }
 
 #[cfg(unix)]
-fn finish_nonblocking_drain(mut drain: NonblockingDrain<'_>) {
-    let _ = drain.drain_tx.send(Some(drain.filled));
-    let tail = drain
-        .done_rx
-        .recv_timeout(Duration::from_secs(10))
-        .unwrap_or_else(|e| {
-            let _ = drain.child.kill();
-            let _ = drain.child.wait();
-            panic!(
-                "{}: timed out draining tested pipe (stderr={}, filled={}): {e}",
-                drain.program.display(),
-                drain.test_stderr,
-                drain.filled,
-            );
-        });
-    let mut other = Vec::new();
-    let _ = drain.other_stream.read_to_end(&mut other);
-    let status = drain.child.wait().expect("wait child");
-    assert_eq!(
-        effective_status(status),
-        0,
-        "{}: expected exit 0",
-        drain.program.display()
-    );
-    assert_eq!(
-        tail,
-        b"x",
-        "{}: tested stream lost bytes",
-        drain.program.display()
-    );
-    assert_eq!(
-        other,
-        b"done\n",
-        "{}: other stream mismatch",
-        drain.program.display()
-    );
+impl NonblockingDrain<'_> {
+    fn finish(mut self) {
+        let _ = self.drain_tx.send(Some(self.filled));
+        let tail = self
+            .done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|e| {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!(
+                    "{}: timed out draining tested pipe (stderr={}, filled={}): {e}",
+                    self.program.display(),
+                    self.test_stderr,
+                    self.filled,
+                );
+            });
+        let mut other = Vec::new();
+        let _ = self.other_stream.read_to_end(&mut other);
+        let status = self.child.wait().expect("wait child");
+        assert_eq!(
+            effective_status(status),
+            0,
+            "{}: expected exit 0",
+            self.program.display()
+        );
+        assert_eq!(
+            tail,
+            b"x",
+            "{}: tested stream lost bytes",
+            self.program.display()
+        );
+        assert_eq!(
+            other,
+            b"done\n",
+            "{}: other stream mismatch",
+            self.program.display()
+        );
+    }
 }
 
 #[cfg(unix)]

@@ -1242,7 +1242,7 @@ pub unsafe extern "C" fn ty_list_concat(
 
 #[cfg(not(target_arch = "wasm32"))]
 mod blocking;
-pub mod bytes;
+mod bytes;
 pub mod dict;
 mod env;
 #[cfg(unix)]
