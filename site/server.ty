@@ -7,9 +7,11 @@
 #
 # Each setting is a flag, else an environment variable, else the default:
 #
-#     --listen ADDR        LISTEN_ADDR    0.0.0.0:8080
+#     --listen ADDR        LISTEN_ADDR    0.0.0.0:$PORT, or 0.0.0.0:8080
 #     --web-dir DIR        WEB_DIR        web        (web/build.sh's output)
 #     --examples-dir DIR   EXAMPLES_DIR   examples   (the *.ty sources)
+#
+# `PORT` is what platforms such as Dokku or Heroku set for the port to listen on.
 #
 # Routes (GET and HEAD; any other method on them is a 405 with `Allow`):
 #
@@ -18,6 +20,10 @@
 #     /api/examples             [{"name", "file", "milestone", "description"}]
 #     /api/examples/<name>      the same fields plus "source"
 #     /<path>                   a file of WEB_DIR (/ is index.html)
+#
+# A 200 carries `Cache-Control: no-cache`: file names do not change between
+# releases, so nothing may be reused without asking again, and a cache in front
+# of the server has to be told explicitly what to keep.
 #
 # SIGTERM or Ctrl-C stops accepting, lets the requests in flight finish for up
 # to 1.5 s, and exits with status 0. Every response logs one line to stderr.
@@ -35,7 +41,7 @@ import assets
 import build_info
 import examples
 
-const DEFAULT_LISTEN: str = "0.0.0.0:8080"
+const DEFAULT_PORT: str = "8080"
 const USAGE: str = "usage: server [--listen ADDR] [--web-dir DIR] [--examples-dir DIR]"
 
 const ALLOW: str = "GET, HEAD"
@@ -61,8 +67,9 @@ struct Options {
 
 impl Options {
     fn parse(args: list<str>) -> Result<Self, str> {
+        let port = env_or("PORT", DEFAULT_PORT)
         let opts = Self(
-            listen=env_or("LISTEN_ADDR", DEFAULT_LISTEN),
+            listen=env_or("LISTEN_ADDR", f"0.0.0.0:{port}"),
             web_dir=env_or("WEB_DIR", "web"),
             examples_dir=env_or("EXAMPLES_DIR", "examples"),
         )
@@ -165,12 +172,15 @@ impl Site {
 impl http.Handler for Site {
     fn handle(self, req: Request) -> Response {
         let resp = self.route(req.path)
+        if resp.status != 200 {
+            return resp
+        }
         # Every resource is read-only. One that exists answers other methods
         # with a 405; a path that names nothing stays a 404 whatever the method.
-        if resp.status == 200 and req.method != "GET" and req.method != "HEAD" {
+        if req.method != "GET" and req.method != "HEAD" {
             return Response.empty(405).with_header("Allow", ALLOW)
         }
-        return resp
+        return resp.with_header("Cache-Control", "no-cache").with_header("X-Content-Type-Options", "nosniff")
     }
 }
 

@@ -116,7 +116,9 @@ also works on a static host. After `cargo build --release --workspace` and
 target/release/typhoon run site/server.ty     # http://localhost:8080/
 ```
 
-The [`Dockerfile`](Dockerfile) packages it as a distroless image:
+It listens on `$PORT`, 8080 by default. The [`Dockerfile`](Dockerfile)
+packages it as a distroless image that runs as a non-root user on a read-only
+root file system:
 
 ```sh
 docker build --build-arg GIT_SHA="$(git rev-parse HEAD)" -t typhoon-site .
