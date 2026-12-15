@@ -752,6 +752,10 @@ pub fn serve_listener<H: Handler>(ln: net.TcpListener, handler: H, config: Serve
             return Err(events)
         }
 
+        if not st.closing and signal.shutdown_requested() {
+            st.begin_shutdown(time.monotonic_ns())
+        }
+
         for ev in events {
             let tok = ev.token()
             if tok == 0 {

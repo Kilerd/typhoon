@@ -731,12 +731,12 @@ fn sigterm_drains_slow_response_and_kernel_buffered_request() {
     // kernel buffer when SIGTERM arrives, deterministically exercising §4.4.2 #7.
     // SAFETY: `pid` is the live child process spawned by this test.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
-    std::thread::sleep(Duration::from_millis(20));
+    std::thread::sleep(Duration::from_millis(30));
     ka_reader
         .get_mut()
         .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
         .expect("write kernel-buffered request");
-    std::thread::sleep(Duration::from_millis(20));
+    std::thread::sleep(Duration::from_millis(30));
     let t0 = Instant::now();
     // SAFETY: `pid` is the live child process spawned by this test.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
