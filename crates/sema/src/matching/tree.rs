@@ -25,8 +25,10 @@
 
 mod emit;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::hash::{Hash, Hasher};
 
 use typhoon_diag::{FileId, Span};
 
@@ -49,24 +51,34 @@ const MAX_COST_RATIO: usize = 8;
 /// The cost any tree may reach, whatever its arms cost one by one.
 const MIN_COST_LIMIT: usize = 128;
 
-/// The most tests on one path through a tree, less the levels by which the
-/// trees nested in its arms already nest deeper than the arm-by-arm
-/// lowering. Each test nests the code below it one level deeper, and the
-/// arm-by-arm lowering nests no deeper than the patterns, so a deeper tree
-/// is not built.
+/// The most tests on one path through a tree, less those the trees nested
+/// in its arms add to a path. Tests on a path can nest the code below them
+/// deeper than the arm-by-arm lowering, which nests no deeper than the
+/// patterns, so a tree with more is not built.
 pub(crate) const MAX_DECISION_DEPTH: usize = 32;
 
 /// The most work building one tree may take: one unit for each pattern
 /// slot copied into the rows of the matrices below its root, and for each
-/// word (8 bytes) of `str` literal text hashed to find its case or copied
-/// into the tree and its code.
+/// word (8 bytes) of `str` literal text that finding its case reads, to
+/// hash it or compare it, or that is copied into the tree and its code.
 const MAX_DECISION_WORK: usize = 1 << 20;
 
-/// The most wasm value slots the trees of one function may take, counted
-/// as wasm lays a value out (one per scalar, a tuple member by member):
-/// the hidden local of each field they read, and the copy the wasm backend
-/// makes of a value each time it tests or reads a part of one that is not
-/// a tuple or a scalar. Past it, a `match` is lowered arm by arm.
+/// The most wasm locals the trees of one function may take, counted as
+/// wasm lays a value out (one per scalar, a tuple member by member):
+/// - the hidden local of each field they read;
+/// - the hidden `match.case` of each `str` test, and `match.arm` of a tree
+///   that several leaves reach an arm of;
+/// - the `int` local the wasm backend holds the value of a `Stmt::Switch`
+///   in, for each one that is not on an enum tag;
+/// - the copy it makes of a value each time it tests or reads a part of
+///   one that is not a tuple or a scalar.
+///
+/// Some of these count more than the backend takes: testing the tag of an
+/// enum that holds no payload in place, testing a `T | None` held as a
+/// pointer, and binding a tagged `T | None` that is not narrowed copy
+/// nothing. The count only has to cover what the backend takes, which
+/// `crates/codegen-wasm/tests/match_locals.rs` checks on every tree the
+/// tests build. Past it, a `match` is lowered arm by arm.
 pub(crate) const MAX_TREE_SLOTS: usize = 8192;
 
 /// The pattern of a field that no pattern names.
@@ -150,6 +162,37 @@ struct Split<'p> {
     default: Vec<Row<'p>>,
 }
 
+/// A constructor as a key of the index of a split. Hashing or comparing a
+/// `str` literal reads its text, and each word read is counted in `read`,
+/// so that building pays for what the index reads, however often.
+struct Key<'p, 'r> {
+    ctor: &'p Ctor,
+    read: &'r Cell<usize>,
+}
+
+impl Key<'_, '_> {
+    fn reads(&self) {
+        self.read
+            .set(self.read.get().saturating_add(text_words(self.ctor)));
+    }
+}
+
+impl Hash for Key<'_, '_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.reads();
+        self.ctor.hash(state);
+    }
+}
+
+impl PartialEq for Key<'_, '_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.reads();
+        self.ctor == other.ctor
+    }
+}
+
+impl Eq for Key<'_, '_> {}
+
 /// What building one tree has spent, each against its limit.
 #[derive(Default)]
 struct Spent {
@@ -160,6 +203,8 @@ struct Spent {
     slots: usize,
     /// The most tests on one path so far.
     depth: usize,
+    /// Whether two leaves reach one arm, which takes `match.arm`.
+    shared: bool,
 }
 
 /// The limits of one tree that depend on its `match` and its function.
@@ -176,7 +221,8 @@ struct Builder<'t> {
     /// The occurrence of each field read so far, by the occurrence it is
     /// read from, its constructor, and its index.
     fields: HashMap<(Occ, Ctor, usize), Occ>,
-    /// The wasm value slots of each type measured so far.
+    /// The wasm value slots of each type measured so far, as
+    /// [`TypeTable::leaf_count`] caps them.
     widths: HashMap<TypeId, usize>,
     leaves: Vec<usize>,
     spent: Spent,
@@ -269,13 +315,11 @@ impl<'t> Builder<'t> {
         Some(row.clone())
     }
 
-    /// The wasm value slots of a value of `ty`.
+    /// The wasm value slots of a value of `ty`, or one past
+    /// [`MAX_TREE_SLOTS`] for any more: a type that holds another twice,
+    /// nested, has far more slots than the program has types.
     fn width(&mut self, ty: TypeId) -> usize {
-        let types = self.types;
-        *self
-            .widths
-            .entry(ty)
-            .or_insert_with(|| types.leaves(ty).len())
+        self.types.leaf_count(ty, MAX_TREE_SLOTS, &mut self.widths)
     }
 
     /// The slots the wasm backend copies a value of `ty` into to test it or
@@ -326,8 +370,8 @@ impl<'t> Builder<'t> {
         self.add_nodes(compares + holes, holes)?;
         // A type of one constructor is not tested.
         if !complete || split.cases.len() > 1 {
-            let copied = self.copied(ty);
-            self.add_slots(copied)?;
+            let taken = self.copied(ty).saturating_add(test_locals(ty));
+            self.add_slots(taken)?;
         }
         let rest: Vec<Occ> = occs.iter().copied().filter(|&o| o != at).collect();
         let mut cases = Vec::with_capacity(split.cases.len());
@@ -361,6 +405,12 @@ impl<'t> Builder<'t> {
             }
         }
         self.leaves[row.arm] += 1;
+        // The first arm two leaves reach takes the hidden `match.arm`, and
+        // the `int` local the `Stmt::Switch` on it is held in.
+        if self.leaves[row.arm] == 2 && !self.spent.shared {
+            self.spent.shared = true;
+            self.add_slots(2)?;
+        }
         Some(Node::Leaf {
             arm: row.arm,
             binds,
@@ -398,17 +448,31 @@ impl<'t> Builder<'t> {
     /// and one whose head is a catch-all to every constructor's rows and to
     /// the default, each in the order of `rows`.
     fn split<'p>(&mut self, rows: &[Row<'p>], col: usize, at: Occ) -> Option<Split<'p>> {
-        let mut index: HashMap<&'p Ctor, usize> = HashMap::new();
+        // Each case takes a node, so the index holds no more constructors
+        // than the nodes left. Room for them up front keeps it from
+        // growing, which would hash each key in it again.
+        let reserved = rows
+            .len()
+            .min(MAX_DECISION_NODES.saturating_sub(self.spent.nodes));
+        let read = Cell::new(0);
+        #[expect(
+            clippy::mutable_key_type,
+            reason = "the cell counts what hashing and comparing a key reads, and is not part of the key"
+        )]
+        let mut index: HashMap<Key<'p, '_>, usize> = HashMap::with_capacity(reserved);
         let mut cases: Vec<(&'p Ctor, Vec<Specialized<'p>>)> = Vec::new();
         for row in rows {
             let head: &'p Pat = row.pats[col];
             if let PatKind::Ctor(ctor, _) = &head.kind {
-                // Finding the case of a `str` hashes its text.
-                self.add_work(text_words(ctor))?;
-                if let Entry::Vacant(slot) = index.entry(ctor) {
-                    slot.insert(cases.len());
+                let key = Key { ctor, read: &read };
+                if !index.contains_key(&key) {
+                    if index.len() == reserved {
+                        return None;
+                    }
+                    index.insert(key, cases.len());
                     cases.push((ctor, Vec::new()));
                 }
+                self.add_work(read.take())?;
             }
         }
         if !self.fits(cases.len(), 0) {
@@ -420,8 +484,9 @@ impl<'t> Builder<'t> {
             let head = rest.pats.remove(col);
             match &head.kind {
                 PatKind::Ctor(ctor, fields) => {
-                    self.add_work(text_words(ctor))?;
-                    let case = index.get(ctor).and_then(|&i| cases.get_mut(i))?;
+                    let found = index.get(&Key { ctor, read: &read }).copied();
+                    self.add_work(read.take())?;
+                    let case = found.and_then(|i| cases.get_mut(i))?;
                     case.1.push((Some(fields.as_slice()), rest));
                 }
                 PatKind::Wild | PatKind::Bind(_) => {
@@ -543,6 +608,21 @@ fn test_size(ty: TypeId, cases: &[(&Ctor, Vec<Specialized<'_>>)]) -> (usize, usi
         .max()
         .unwrap_or(0);
     (0, entries.saturating_sub(cases.len()))
+}
+
+/// The locals the wasm backend takes for a test of a value of `ty` besides a
+/// copy of it: the `int` local its `Stmt::Switch` holds an `int` in, and
+/// for a `str` also the hidden `match.case` that holds the index of the
+/// literal it equals. A `Stmt::Switch` on an enum tag indexes its table
+/// with the tag, and a type of two constructors is tested by one `if`.
+fn test_locals(ty: TypeId) -> usize {
+    if ty == TypeId::INT {
+        1
+    } else if ty == TypeId::STR {
+        2
+    } else {
+        0
+    }
 }
 
 /// The words of text a `str` literal constructor holds; none for any other.

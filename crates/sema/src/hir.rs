@@ -106,6 +106,12 @@ pub struct Function {
     pub body: Block,
     /// Span of the declaration.
     pub span: Span,
+    /// The wasm locals the decision trees of its `match`es take, as the
+    /// checker counted them toward its bound (RFC-0008 §4.8 #2). A tree's
+    /// subject is the hidden `match.tree`, the other locals it declares are
+    /// `match.field`, `match.case` and `match.arm`, and each arm body in
+    /// it is one [`Stmt::Group`]: the rest is its own code.
+    pub tree_slots: usize,
 }
 
 impl Function {

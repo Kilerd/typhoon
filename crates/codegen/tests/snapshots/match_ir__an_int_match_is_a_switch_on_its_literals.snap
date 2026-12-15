@@ -17,13 +17,13 @@ expression: ir
 define internal ptr @ty_user_dense(i64 %n.arg) nounwind {
 entry:
   %n.addr = alloca i64, align 8
-  %match.1.addr = alloca i64, align 8
+  %match.tree.1.addr = alloca i64, align 8
   %match.arm.2.addr = alloca i64, align 8
   store i64 %n.arg, ptr %n.addr, align 8
   %t1 = load i64, ptr %n.addr, align 8
-  store i64 %t1, ptr %match.1.addr, align 8
+  store i64 %t1, ptr %match.tree.1.addr, align 8
   store i64 -1, ptr %match.arm.2.addr, align 8
-  %t2 = load i64, ptr %match.1.addr, align 8
+  %t2 = load i64, ptr %match.tree.1.addr, align 8
   switch i64 %t2, label %switch.default.1 [ i64 0, label %switch.case.3 i64 1, label %switch.case.4 i64 2, label %switch.case.5 i64 3, label %switch.case.6 ]
 
 switch.case.3:
@@ -62,11 +62,11 @@ switch.end.8:
 define internal ptr @ty_user_sparse(i64 %n.arg) nounwind {
 entry:
   %n.addr = alloca i64, align 8
-  %match.1.addr = alloca i64, align 8
+  %match.tree.1.addr = alloca i64, align 8
   store i64 %n.arg, ptr %n.addr, align 8
   %t1 = load i64, ptr %n.addr, align 8
-  store i64 %t1, ptr %match.1.addr, align 8
-  %t2 = load i64, ptr %match.1.addr, align 8
+  store i64 %t1, ptr %match.tree.1.addr, align 8
+  %t2 = load i64, ptr %match.tree.1.addr, align 8
   switch i64 %t2, label %switch.default.1 [ i64 1, label %switch.case.3 i64 100, label %switch.case.4 i64 10000, label %switch.case.5 ]
 
 switch.case.3:

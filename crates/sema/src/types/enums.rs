@@ -4,6 +4,9 @@
 //! The tier is computed once, from canonical 64-bit sizes, so both backends
 //! read the same [`EnumLayout`] and never classify an enum themselves.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use super::{FieldInfo, Nominal, StructPath, Type, TypeId, TypeTable};
 
 /// A handle to one enum inside a [`TypeTable`].
@@ -220,11 +223,56 @@ impl TypeTable {
     }
 
     fn push_leaves(&self, ty: TypeId, out: &mut Vec<SlotClass>) {
+        let (own, parts) = self.leaf_parts(ty);
+        out.extend_from_slice(&own);
+        for part in parts.iter() {
+            self.push_leaves(*part, out);
+        }
+    }
+
+    /// How many [`TypeTable::leaves`] a value of `ty` has, or `cap + 1` for
+    /// any more, without listing them. `counts` keeps the count of each
+    /// type measured with the same `cap`, so a type that holds another many
+    /// times measures it once; and the walk keeps its own stack, so a type
+    /// nested deep does not deepen the call stack. A type is built from the
+    /// types it holds, so the walk ends.
+    pub(crate) fn leaf_count(
+        &self,
+        ty: TypeId,
+        cap: usize,
+        counts: &mut HashMap<TypeId, usize>,
+    ) -> usize {
+        let most = cap.saturating_add(1);
+        let mut stack = vec![(ty, false)];
+        while let Some((at, ready)) = stack.pop() {
+            if counts.contains_key(&at) {
+                continue;
+            }
+            let (own, parts) = self.leaf_parts(at);
+            if ready {
+                // Each part was counted before this entry came back.
+                let count = parts
+                    .iter()
+                    .map(|part| counts.get(part).copied().unwrap_or(most))
+                    .fold(own.len(), usize::saturating_add);
+                counts.insert(at, count.min(most));
+            } else {
+                stack.push((at, true));
+                stack.extend(parts.iter().map(|&part| (part, false)));
+            }
+        }
+        counts.get(&ty).copied().unwrap_or(most)
+    }
+
+    /// The leaves of `ty` itself, and the types whose leaves follow them, in
+    /// order.
+    fn leaf_parts(&self, ty: TypeId) -> (Cow<'_, [SlotClass]>, Cow<'_, [TypeId]>) {
+        let none: Cow<'_, [TypeId]> = Cow::Borrowed(&[]);
         match self.get(ty) {
-            Type::Error | Type::Unit => {}
-            Type::Int => out.push(SlotClass::I64),
-            Type::Float => out.push(SlotClass::F64),
-            Type::Bool => out.push(SlotClass::I8),
+            Type::Error | Type::Unit => (Cow::Borrowed(&[]), none),
+            Type::Int => (Cow::Borrowed(&[SlotClass::I64]), none),
+            Type::Float => (Cow::Borrowed(&[SlotClass::F64]), none),
+            Type::Bool => (Cow::Borrowed(&[SlotClass::I8]), none),
             Type::Str
             | Type::Bytes
             | Type::List(_)
@@ -232,29 +280,22 @@ impl TypeTable {
             | Type::Dict(..)
             | Type::Set(_)
             | Type::Opaque(_)
-            | Type::CPtr => out.push(SlotClass::Ptr),
-            Type::Tuple(id) => {
-                for member in self.tuple_members(id) {
-                    self.push_leaves(*member, out);
-                }
+            | Type::CPtr => (Cow::Borrowed(&[SlotClass::Ptr]), none),
+            Type::Tuple(id) => (Cow::Borrowed(&[]), Cow::Borrowed(self.tuple_members(id))),
+            Type::Optional(inner) if self.is_reference(inner) => {
+                (Cow::Borrowed(&[SlotClass::Ptr]), none)
             }
-            Type::Optional(inner) if self.is_reference(inner) => out.push(SlotClass::Ptr),
-            Type::Optional(inner) => {
-                out.push(SlotClass::I8);
-                self.push_leaves(inner, out);
-            }
-            Type::Result(ok, err) => {
-                out.push(SlotClass::I8);
-                self.push_leaves(ok, out);
-                self.push_leaves(err, out);
-            }
+            Type::Optional(inner) => (Cow::Borrowed(&[SlotClass::I8]), Cow::Owned(vec![inner])),
+            Type::Result(ok, err) => (Cow::Borrowed(&[SlotClass::I8]), Cow::Owned(vec![ok, err])),
             Type::Enum(id) => match &self.enum_info(id).layout {
-                EnumLayout::Unit => out.push(SlotClass::I32),
+                EnumLayout::Unit => (Cow::Borrowed(&[SlotClass::I32]), none),
                 EnumLayout::Inline(inline) => {
-                    out.push(SlotClass::I32);
-                    out.extend(inline.slots.iter().copied());
+                    let mut own = Vec::with_capacity(1 + inline.slots.len());
+                    own.push(SlotClass::I32);
+                    own.extend(inline.slots.iter().copied());
+                    (Cow::Owned(own), none)
                 }
-                EnumLayout::Heap => out.push(SlotClass::Ptr),
+                EnumLayout::Heap => (Cow::Borrowed(&[SlotClass::Ptr]), none),
             },
         }
     }

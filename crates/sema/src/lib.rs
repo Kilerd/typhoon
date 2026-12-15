@@ -676,6 +676,7 @@ impl<'a> Checker<'a> {
                 locals: Vec::new(),
                 body: hir::Block::default(),
                 span: decl.span,
+                tree_slots: 0,
             };
         }
         let self_ty = self.sigs[id.index()].self_ty;
@@ -729,6 +730,7 @@ impl<'a> Checker<'a> {
             locals: std::mem::take(&mut self.fn_state.locals),
             body,
             span: decl.span,
+            tree_slots: self.fn_state.tree_slots,
         }
     }
 

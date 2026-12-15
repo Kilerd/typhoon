@@ -235,28 +235,36 @@ impl Checker<'_> {
     /// subject has one value, so it only runs for its effects.
     fn lower_match(&mut self, subject: hir::Expr, arms: Vec<ArmLowering>, span: Span) -> hir::Stmt {
         let ty = subject.ty;
+        // The trees in the arms add tests to the paths through this one
+        // already, and a tree of `d` tests on a path counts as `d - 1` more
+        // for the `match` whose arm holds it.
+        let nested = self.fn_state.tree_depth;
+        let room = Room {
+            slots: MAX_TREE_SLOTS.saturating_sub(self.fn_state.tree_slots),
+            depth: MAX_DECISION_DEPTH.saturating_sub(nested),
+        };
+        let tree = Tree::build(&self.types, &arms, ty, room);
+        // The subject of a tree is `match.tree`, so that every local a tree
+        // declares is known by its name (see `hir::Function::tree_slots`).
+        let name = if tree.is_some() {
+            "match.tree"
+        } else {
+            "match"
+        };
         let (mut stmts, at) = if ty == TypeId::UNIT {
             let at = expr(hir::ExprKind::Unit, ty, span);
             (vec![hir::Stmt::Expr(subject)], at)
         } else {
-            let id = self.declare_match_local("match", ty, span);
+            let id = self.declare_match_local(name, ty, span);
             let assign = hir::Stmt::Assign {
                 local: id,
                 value: subject,
             };
             (vec![assign], local(id, ty, span))
         };
-        // The trees in the arms nest the code in them that much deeper
-        // already, and a tree of `d` tests on a path nests its arms `d - 1`
-        // levels deeper than the arm-by-arm lowering.
-        let nested = self.fn_state.tree_depth;
-        let room = Room {
-            slots: MAX_TREE_SLOTS.saturating_sub(self.fn_state.tree_slots),
-            depth: MAX_DECISION_DEPTH.saturating_sub(nested),
-        };
-        match Tree::build(&self.types, &arms, ty, room) {
+        match tree {
             Some(tree) => {
-                self.fn_state.tree_slots += tree.slots;
+                self.fn_state.tree_slots = self.fn_state.tree_slots.saturating_add(tree.slots);
                 self.fn_state.tree_depth = nested + tree.depth.saturating_sub(1);
                 stmts.extend(self.emit_tree(tree, at, arms));
             }

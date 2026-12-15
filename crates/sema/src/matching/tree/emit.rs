@@ -8,6 +8,9 @@
 //! arm's index in the hidden `match.arm`, and one `Stmt::Switch` after the
 //! tree runs the body, so every arm body is emitted once.
 //!
+//! Each arm body is one `Stmt::Group`, so that what is not in one is the
+//! tree's own code.
+//!
 //! No test nests a case inside another case of the same test: an enum tag
 //! or an `int` is one `Stmt::Switch`, a type of two constructors one `if`,
 //! and a `str` a flat run of `if`s that finds the index of its case, then
@@ -82,7 +85,10 @@ impl Checker<'_> {
         for (index, arm) in arms.into_iter().enumerate() {
             em.bindings.push(arm.locals);
             if tree.leaves[index] > 1 {
-                after.push((index as i64, arm.body));
+                let body = hir::Block {
+                    stmts: vec![hir::Stmt::Group(arm.body)],
+                };
+                after.push((index as i64, body));
                 em.inline.push(None);
             } else {
                 em.inline.push(Some(arm.body));
@@ -132,7 +138,7 @@ impl Checker<'_> {
             })
             .collect();
         match (em.inline[arm].take(), em.chosen) {
-            (Some(body), _) => stmts.extend(body.stmts),
+            (Some(body), _) => stmts.push(hir::Stmt::Group(body)),
             (None, Some(chosen)) => stmts.push(hir::Stmt::Assign {
                 local: chosen,
                 value: int(arm as i64, em.span),
