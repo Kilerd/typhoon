@@ -22,7 +22,7 @@ pub(crate) fn int(value: i64, span: Span) -> hir::Expr {
     expr(hir::ExprKind::Int(value), TypeId::INT, span)
 }
 
-pub(super) fn boolean(value: bool, span: Span) -> hir::Expr {
+pub(crate) fn boolean(value: bool, span: Span) -> hir::Expr {
     expr(hir::ExprKind::Bool(value), TypeId::BOOL, span)
 }
 

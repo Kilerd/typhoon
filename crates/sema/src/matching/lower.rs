@@ -13,7 +13,7 @@
 use super::patterns::{Ctor, Pat, PatKind};
 use crate::check::Checker;
 use crate::hir;
-use crate::protocols::build::{and, expr, int, int_cmp, local, not, or};
+use crate::protocols::build::{and, boolean, expr, int, int_cmp, local, not, or};
 use crate::types::TypeId;
 
 /// One arm, checked, ready to be lowered.
@@ -37,12 +37,11 @@ impl Checker<'_> {
         let span = subject.span;
         let last = arms.len().saturating_sub(1);
         let done = (last > 0).then(|| self.declare_hidden("match.done", TypeId::BOOL, span));
-        let flag = |value: bool| expr(hir::ExprKind::Bool(value), TypeId::BOOL, span);
         let mut stmts = Vec::with_capacity(arms.len() + 1);
         if let Some(done) = done {
             stmts.push(hir::Stmt::Assign {
                 local: done,
-                value: flag(false),
+                value: boolean(false, span),
             });
         }
         for (index, arm) in arms.into_iter().enumerate() {
@@ -57,7 +56,7 @@ impl Checker<'_> {
             {
                 body.push(hir::Stmt::Assign {
                     local: done,
-                    value: flag(true),
+                    value: boolean(true, span),
                 });
             }
             body.extend(self.arm_binds(&arm, subject));
