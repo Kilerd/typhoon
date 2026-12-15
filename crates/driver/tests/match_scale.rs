@@ -1,11 +1,13 @@
 //! `match` at sizes no hand-written case reaches (RFC-0008 §4.4 #3, §4.8
 //! #2): thousands of arms, a `|` of ten thousand alternatives, a tuple of
-//! thousands of members, a `|` in each of thirty columns, and thousands of
-//! arms that each test a value inside a constructor. Each program is
-//! compiled for both backends, and none may run the compiler's stack out,
-//! cost more than a little work per arm, alternative or column, or take
-//! wasm locals in proportion to its arms; a smaller program of the same
-//! shape is run on both.
+//! thousands of members, a `|` in each of thirty columns, thousands of
+//! arms that each test a value inside a constructor, a payload of
+//! thousands of fields that no arm names, and hundreds of bindings asked
+//! about against hundreds of wide arms. Each program is compiled for both
+//! backends, and none may run the compiler's stack out, cost more than a
+//! little work per arm, alternative or column, or take wasm locals in
+//! proportion to its arms or to the members it reads; a smaller program of
+//! the same shape is run on both.
 
 mod common;
 
@@ -166,17 +168,103 @@ fn every_member(width: usize) -> String {
     )
 }
 
+/// The test of [`every_member`] on a tuple of `width` `int`s that is the
+/// first member of a pair.
+fn nested_member(width: usize) -> String {
+    let ty = format!(
+        "tuple<tuple<{}>, int>",
+        join(width, ", ", |_| "int".to_string())
+    );
+    let ones = format!("({})", join(width, ", ", |_| "1".to_string()));
+    format!(
+        "fn kind(t: {ty}) -> str {{\n    match t {{\n        ({ones}, 0) => {{ return \"ones\" }}\n        _ => {{ return \"other\" }}\n    }}\n}}\n\n\
+         fn main() {{\n    print(kind(({ones}, 0)), kind(({ones}, 1)))\n}}\n"
+    )
+}
+
 #[test]
 fn an_arm_that_tests_every_member_of_a_wide_tuple() {
-    // Both backends read a tuple member by copying the whole tuple, so the
-    // code of reading every member grows with the square of the width: the
-    // LLVM IR is built for 1,000 members, and the programs run with 100,
-    // which stay within the locals a wasm function may have.
-    let source = every_member(1_000);
-    if let Err(err) = typhoon_driver::compile_to_ir("every_member", &source) {
-        panic!("every_member did not compile to LLVM IR: {err}");
-    }
+    // A `match` reads each member of a tuple it holds in a local where the
+    // local holds it, so the wasm backend takes no locals in proportion to
+    // the members read: 1,000 members compile for both backends, and so do
+    // 256 inside the first member of a pair, which is read once into a
+    // local of its own. The programs run with 100.
+    compiles("every_member", &every_member(1_000));
+    compiles("nested_member", &nested_member(256));
     both("every_member", &every_member(100), "ones other other\n");
+    both("nested_member", &nested_member(100), "ones other\n");
+}
+
+#[test]
+fn a_payload_no_arm_names() {
+    // Only `(W.A, ..., W.A)` is matched, and `W.B` carries 2,000 fields:
+    // each missing value ends in `W.B(_, ..., _)`, whose fields are built
+    // only for the values listed.
+    const MEMBERS: usize = 2_000;
+    const FIELDS: usize = 2_000;
+    let fields = join(FIELDS, ", ", |_| "int".to_string());
+    let ty = format!("tuple<{}>", join(MEMBERS, ", ", |_| "W".to_string()));
+    let arm = format!("({})", join(MEMBERS, ", ", |_| "W.A".to_string()));
+    let source = format!(
+        "enum W {{\n    A\n    B({fields})\n}}\n\n\
+         fn f(t: {ty}) {{\n    match t {{\n        {arm} => {{}}\n    }}\n}}\n\nfn main() {{}}\n"
+    );
+    let err = typhoon_driver::compile_to_ir("payload.ty", &source)
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    let blanks = join(FIELDS, ", ", |_| "_".to_string());
+    assert!(err.contains("non-exhaustive match"), "{err}");
+    assert!(err.contains(&format!(", W.B({blanks}))`")), "{err}");
+}
+
+/// A `match` on a tuple of an `int`, `width` `bool`s and `width`
+/// `optional`s: `count` arms `(i, True, ..., True, None, ..., None)`, then
+/// the arms `rest`, then `(-1, True, ..., True, v0, ...)`, whose bindings
+/// are each asked whether `None` reaches them, then `_`.
+fn binds_after(count: usize, width: usize, optional: &str, rest: &str) -> String {
+    let trues = join(width, ", ", |_| "True".to_string());
+    let nones = join(width, ", ", |_| "None".to_string());
+    let arms = join(count, "\n", |i| {
+        format!("        ({i}, {trues}, {nones}) => {{ return {i} }}")
+    });
+    let binds = join(width, ", ", |j| format!("v{j}"));
+    let ty = format!(
+        "tuple<int, {}, {}>",
+        join(width, ", ", |_| "bool".to_string()),
+        join(width, ", ", |_| optional.to_string())
+    );
+    format!(
+        "fn code(t: {ty}) -> int {{\n    match t {{\n{arms}\n{rest}        (-1, {trues}, {binds}) => {{ return -1 }}\n        _ => {{ return -2 }}\n    }}\n}}\n\nfn main() {{}}\n"
+    )
+}
+
+#[test]
+fn arms_that_share_many_positions_with_later_queries() {
+    // 300 arms on 200 `bool`s and 200 `bool | None`s, and one, `(-1, True,
+    // ..., True, True, None, ...)`, that agrees with the arm of bindings
+    // after it: each binding is asked whether `None` reaches it, sharing a
+    // different set of positions with the 300 arms. A view of the arms by
+    // each set would cost more than the checks may take, so the arms are
+    // scanned, each until its first member differs.
+    const WIDTH: usize = 200;
+    let trues = join(WIDTH, ", ", |_| "True".to_string());
+    let nones = join(WIDTH - 1, ", ", |_| "None".to_string());
+    let agrees = format!("        (-1, {trues}, True, {nones}) => {{ return -3 }}\n");
+    compiles("shared", &binds_after(300, WIDTH, "bool | None", &agrees));
+}
+
+#[test]
+fn the_bindings_of_an_arm_no_earlier_arm_meets() {
+    // No earlier arm agrees with `(-1, True, ..., True, v0, ..., v999)`,
+    // so none can match it with `None` at a binding either, and its 1,000
+    // bindings are not asked about one by one, which would cost more than
+    // the checks may take. A wasm function takes no parameter of 3,001
+    // slots, so only the LLVM IR is built.
+    let source = binds_after(10, 1_000, "int | None", "");
+    if let Err(err) = typhoon_driver::compile_to_ir("unmet", &source) {
+        panic!("unmet did not compile to LLVM IR: {err}");
+    }
 }
 
 #[test]

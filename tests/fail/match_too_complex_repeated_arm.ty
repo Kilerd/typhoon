@@ -1,0 +1,89 @@
+# The arms of `f` pin one `x` of sixteen and the key, and take more
+# than the step limit to check (RFC-0008 4.4 #3). The first arm is
+# repeated before the checks run out: no value reaches the copy, but
+# what the checks found before the limit is dropped with the rest, and
+# the `match` gets its one error.
+# milestone: M4
+# errors: 1
+# error: this `match` is too complex to check
+# error: checking it would exceed the limit of 10000000 steps
+# error: split it into smaller matches, or match on fewer fields at once
+
+enum Key {
+    K0
+    K1
+    K2
+    K3
+    K4
+    K5
+    K6
+    K7
+    K8
+    K9
+    K10
+    K11
+    K12
+    K13
+    K14
+    K15
+    K16
+    K17
+    K18
+    K19
+    K20
+    K21
+    K22
+    K23
+    K24
+    K25
+    K26
+    K27
+    K28
+    K29
+    K30
+    K31
+}
+enum Row {
+    V(x0: bool, x1: bool, x2: bool, x3: bool, x4: bool, x5: bool, x6: bool, x7: bool, x8: bool, x9: bool, x10: bool, x11: bool, x12: bool, x13: bool, x14: bool, x15: bool, k: Key, z: bool)
+}
+fn f(r: Row) {
+    match r {
+        Row.V(x0=False, k=Key.K0, ..) => {}
+        Row.V(x0=False, k=Key.K0, ..) => {}
+        Row.V(x0=True, k=Key.K1, ..) => {}
+        Row.V(x1=False, k=Key.K2, ..) => {}
+        Row.V(x1=True, k=Key.K3, ..) => {}
+        Row.V(x2=False, k=Key.K4, ..) => {}
+        Row.V(x2=True, k=Key.K5, ..) => {}
+        Row.V(x3=False, k=Key.K6, ..) => {}
+        Row.V(x3=True, k=Key.K7, ..) => {}
+        Row.V(x4=False, k=Key.K8, ..) => {}
+        Row.V(x4=True, k=Key.K9, ..) => {}
+        Row.V(x5=False, k=Key.K10, ..) => {}
+        Row.V(x5=True, k=Key.K11, ..) => {}
+        Row.V(x6=False, k=Key.K12, ..) => {}
+        Row.V(x6=True, k=Key.K13, ..) => {}
+        Row.V(x7=False, k=Key.K14, ..) => {}
+        Row.V(x7=True, k=Key.K15, ..) => {}
+        Row.V(x8=False, k=Key.K16, ..) => {}
+        Row.V(x8=True, k=Key.K17, ..) => {}
+        Row.V(x9=False, k=Key.K18, ..) => {}
+        Row.V(x9=True, k=Key.K19, ..) => {}
+        Row.V(x10=False, k=Key.K20, ..) => {}
+        Row.V(x10=True, k=Key.K21, ..) => {}
+        Row.V(x11=False, k=Key.K22, ..) => {}
+        Row.V(x11=True, k=Key.K23, ..) => {}
+        Row.V(x12=False, k=Key.K24, ..) => {}
+        Row.V(x12=True, k=Key.K25, ..) => {}
+        Row.V(x13=False, k=Key.K26, ..) => {}
+        Row.V(x13=True, k=Key.K27, ..) => {}
+        Row.V(x14=False, k=Key.K28, ..) => {}
+        Row.V(x14=True, k=Key.K29, ..) => {}
+        Row.V(x15=False, k=Key.K30, ..) => {}
+        Row.V(x15=True, k=Key.K31, ..) => {}
+        Row.V(z=False, ..) => {}
+        Row.V(z=True, ..) => {}
+        Row.V(..) => {}
+    }
+}
+fn main() {}

@@ -2,9 +2,11 @@
 # error and is checked no further (RFC-0008 4.4 #3). The arms of `rows`
 # pin one `x` and the key, and together with the `z` arms cover every
 # value, but the rests they leave differ in every `x`: deciding whether
-# the last arm is reachable takes 2^20 sub-problems. It is not reported
-# unreachable, as nothing past the limit is guessed, while the next
-# `match` is still checked.
+# the last of them is reachable takes 2^20 sub-problems. Nothing past the
+# limit is guessed, and nothing the checks found before it is reported
+# either: not the repeated first arm, which no value reaches; not the
+# `False` arm after the limit, whose pattern is no `Row`; not the error in
+# an arm's body, which is not checked. The next `match` is still checked.
 # milestone: M4
 # errors: 2
 # error: this `match` is too complex to check
@@ -62,6 +64,7 @@ enum Row {
 fn rows(r: Row) {
     match r {
         Row.V(x0=False, k=Key.K0, ..) => {}
+        Row.V(x0=False, k=Key.K0, ..) => {}
         Row.V(x0=True, k=Key.K1, ..) => {}
         Row.V(x1=False, k=Key.K2, ..) => {}
         Row.V(x1=True, k=Key.K3, ..) => {}
@@ -102,8 +105,9 @@ fn rows(r: Row) {
         Row.V(x19=False, k=Key.K38, ..) => {}
         Row.V(x19=True, k=Key.K39, ..) => {}
         Row.V(z=False, ..) => {}
-        Row.V(z=True, ..) => {}
+        Row.V(z=True, ..) => { let n: int = "not an int" }
         Row.V(..) => {}
+        False => {}
     }
 }
 
