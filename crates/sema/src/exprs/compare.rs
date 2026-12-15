@@ -125,26 +125,7 @@ impl Checker<'_> {
             | crate::types::Type::Result(..)
                 if !ordered =>
             {
-                if !self.ensure_eq(lhs.ty, entry.op_span) {
-                    if self.derive_failed_in(lhs.ty, &[Builtin::Eq]) {
-                        return self.error_expr(span);
-                    }
-                    let name = self.types.name(lhs.ty);
-                    self.error(
-                        Diagnostic::error(format!("`{name}` values cannot be compared"))
-                            .with_label(entry.op_span, "no `==` for this type")
-                            .with_help(
-                                "a struct element needs `__eq__(self, other: S) -> bool` \
-                                 (derive or implement `Eq`), see DESIGN.md section 3.11",
-                            ),
-                    );
-                    return self.error_expr(span);
-                }
-                hir::ExprKind::StructEq {
-                    op,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                }
+                return self.check_struct_eq(entry, op, lhs, rhs, span);
             }
             // `T | None` compares as `None == None`, else the payloads.
             crate::types::Type::Optional(_)
@@ -188,6 +169,42 @@ impl Checker<'_> {
         };
         hir::Expr {
             kind,
+            ty: TypeId::BOOL,
+            span,
+        }
+    }
+
+    /// `==` or `!=` on two lists, tuples or results, defined when the values
+    /// they hold have `==` (DESIGN §3.11).
+    fn check_struct_eq(
+        &mut self,
+        entry: &ast::CompareTail,
+        op: hir::CmpOp,
+        lhs: hir::Expr,
+        rhs: hir::Expr,
+        span: Span,
+    ) -> hir::Expr {
+        if !self.ensure_eq(lhs.ty, entry.op_span) {
+            if self.derive_failed_in(lhs.ty, &[Builtin::Eq]) {
+                return self.error_expr(span);
+            }
+            let name = self.types.name(lhs.ty);
+            self.error(
+                Diagnostic::error(format!("`{name}` values cannot be compared"))
+                    .with_label(entry.op_span, "no `==` for this type")
+                    .with_help(
+                        "a struct element needs `__eq__(self, other: S) -> bool` \
+                         (derive or implement `Eq`), see DESIGN.md section 3.11",
+                    ),
+            );
+            return self.error_expr(span);
+        }
+        hir::Expr {
+            kind: hir::ExprKind::StructEq {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
             ty: TypeId::BOOL,
             span,
         }
