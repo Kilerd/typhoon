@@ -1,0 +1,16 @@
+# An enum cannot take a built-in type name either: `Result` and `bytes` are
+# reserved (RFC-0008 4.2 #1, RFC-0004 4.2 #1, RFC-0009 4.14 #2).
+# milestone: M4
+# errors: 2
+# error: the name `Result` is reserved for the builtin type
+# error: the name `bytes` is reserved for the builtin type
+
+enum Result {
+    A
+}
+
+enum bytes {
+    B
+}
+
+fn main() {}
