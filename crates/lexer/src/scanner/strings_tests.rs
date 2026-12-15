@@ -124,3 +124,37 @@ fn a_blank_expression_is_reported_over_the_whole_hole() {
         assert_eq!(diag.span(), Some(at(0, len)), "{src:?}");
     }
 }
+
+#[test]
+fn scanning_goes_on_after_a_blank_hole() {
+    // Byte offsets: `前` 2..5, `{ :>4}` 5..11, `后` 11..14, `{x}` 14..17.
+    let src = "f\"前{ :>4}后{x}\"";
+    let mut diags = Diagnostics::new();
+    let tokens = Scanner::new(F, src, 0, &mut diags).run();
+    let [diag] = diags.as_slice() else {
+        panic!("expected one diagnostic, got {diags:?}");
+    };
+    assert_eq!(diag.message, "empty expression in f-string");
+    assert_eq!(diag.span(), Some(at(5, 11)));
+    assert_eq!(
+        tokens[0].kind,
+        TokenKind::FString(vec![
+            RawFStringPart::Literal {
+                value: "前".into(),
+                span: at(2, 5),
+            },
+            RawFStringPart::Literal {
+                value: "后".into(),
+                span: at(11, 14),
+            },
+            RawFStringPart::Expr {
+                text: "x".into(),
+                span: at(15, 16),
+                spec: None,
+                spec_span: None,
+                full_span: at(14, 17),
+            },
+        ])
+    );
+    assert_eq!(tokens[0].span, at(0, 18));
+}
