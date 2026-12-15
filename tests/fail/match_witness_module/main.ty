@@ -1,0 +1,21 @@
+# Missing patterns name an enum of another module by its full path
+# (RFC-0008 4.4 #3, RFC-0005 4.3 #7), whether the `match` names it through
+# the module alias or an item import.
+# milestone: M4
+# errors: 2
+# error: missing patterns: `shapes.Kind.Square`, `shapes.Kind.Line`
+# error: missing pattern: `shapes.Kind.Circle`
+
+import shapes
+import shapes.Kind
+
+fn main() {
+    let k = shapes.Kind.Circle
+    match k {
+        shapes.Kind.Circle => { print("circle") }
+    }
+    match k {
+        Kind.Square => { print("square") }
+        Kind.Line => { print("line") }
+    }
+}

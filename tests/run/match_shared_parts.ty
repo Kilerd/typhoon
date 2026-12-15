@@ -1,0 +1,74 @@
+# Parts of a `match` subject that several arms read are read once, before
+# the arms (RFC-0008 4.8 #2), each only where the subject holds the
+# constructors on the way to it: the fields of a `Tree.Node` when the
+# subject is a node, the payload of an `Ok` when it is `Ok`, and the tree
+# inside a present `Tree | None`. A pattern nested 48 deep reads each
+# level once, which keeps the wasm function within the locals it may have.
+# milestone: M4
+# expect: leaf-1 node-2 deep 3 node 9 node leaf
+# expect: none one two other 5 x err y
+# expect: both-none leaf node-5 rest False rest True
+# expect: 1 0 0
+
+enum Tree {
+    Leaf
+    Node(Tree, int)
+}
+
+fn shape(t: Tree) -> str {
+    match t {
+        Tree.Node(Tree.Leaf, 1) => { return "leaf-1" }
+        Tree.Node(Tree.Node(_, 2), _) => { return "node-2" }
+        Tree.Node(Tree.Node(Tree.Leaf, n), 4) => { return f"deep {n}" }
+        Tree.Node(_, 9) => { return "node 9" }
+        Tree.Node(_, _) => { return "node" }
+        Tree.Leaf => { return "leaf" }
+    }
+}
+
+fn code(r: Result<int | None, str>) -> str {
+    match r {
+        Ok(None) => { return "none" }
+        Ok(1) => { return "one" }
+        Ok(2) => { return "two" }
+        Ok(n) => { return f"other {n}" }
+        Err("x") => { return "x" }
+        Err(e) => { return f"err {e}" }
+    }
+}
+
+fn pair(p: tuple<Tree | None, bool>) -> str {
+    match p {
+        (None, True) => { return "both-none" }
+        (Tree.Leaf, _) => { return "leaf" }
+        (Tree.Node(_, 5), False) => { return "node-5" }
+        (_, b) => { return f"rest {b}" }
+    }
+}
+
+fn deep(v: Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<int, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>) -> int {
+    match v {
+        Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(1)))))))))))))))))))))))))))))))))))))))))))))))) => { return 1 }
+        _ => { return 0 }
+    }
+}
+
+fn main() {
+    let leaf = Tree.Leaf
+    let one = Tree.Node(leaf, 1)
+    let two = Tree.Node(Tree.Node(leaf, 2), 0)
+    let three = Tree.Node(Tree.Node(leaf, 3), 4)
+    let nine = Tree.Node(leaf, 9)
+    let five = Tree.Node(Tree.Node(leaf, 3), 5)
+    print(shape(one), shape(two), shape(three), shape(nine), shape(five), shape(leaf))
+    print(code(Ok(None)), code(Ok(1)), code(Ok(2)), code(Ok(5)), code(Err("x")), code(Err("y")))
+    let none: Tree | None = None
+    let node5: Tree | None = Tree.Node(leaf, 5)
+    let node6: Tree | None = Tree.Node(leaf, 6)
+    let leaf_or: Tree | None = leaf
+    print(pair((none, True)), pair((leaf_or, False)), pair((node5, False)), pair((none, False)), pair((node6, True)))
+    let hit: Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<int, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str> = Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(1))))))))))))))))))))))))))))))))))))))))))))))))
+    let miss: Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<int, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str> = Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(Ok(2))))))))))))))))))))))))))))))))))))))))))))))))
+    let err: Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<Result<int, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str>, str> = Err("e")
+    print(deep(hit), deep(miss), deep(err))
+}

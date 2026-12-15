@@ -185,7 +185,7 @@ impl Checker<'_> {
     }
 
     /// `Color.Red` as a diagnostic spells it.
-    fn variant_path(&self, id: EnumId, name: &ast::Ident) -> String {
+    pub(crate) fn variant_path(&self, id: EnumId, name: &ast::Ident) -> String {
         format!(
             "{}.{}",
             self.types.nominal_name(Nominal::Enum(id)),
@@ -194,7 +194,7 @@ impl Checker<'_> {
     }
 
     /// Reports `E.name` where `E` has no variant `name`.
-    fn no_variant(&mut self, id: EnumId, name: &ast::Ident) {
+    pub(crate) fn no_variant(&mut self, id: EnumId, name: &ast::Ident) {
         let enum_name = self.types.nominal_name(Nominal::Enum(id));
         let text = name.as_str();
         let mut diag = Diagnostic::error(format!("`{enum_name}` has no variant `{text}`"))

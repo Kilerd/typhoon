@@ -534,6 +534,15 @@ named_pat_field   ::= IDENT '=' or_pattern
           |     ^^^^^ missing pattern: `Color.Blue`
           = help: add arms for the missing cases, or add a `_ => { ... }` arm
        ```
+   - **Checking limit (added during implementation)**: Usefulness is NP-complete in the number of columns, so `sema` counts what checking each `match` takes against a fixed limit of 10,000,000 steps: a step for every subproblem it visits and for every row that subproblem holds, and one for every word of memory the checks allocate, so the limit bounds both the time and the memory of the checks. The lists and maps of the search, the copies of `str` literals it keeps, and the fields of a named pattern, the wildcards of those it leaves out with `..` among them, are counted before they are allocated, and a search of a variant's fields for a name written out of order is counted before it runs. Each diagnostic the checks make is counted after it is made, by the memory its text and parts take. A `match` that would pass the limit gets one error on its `match` keyword and is checked no further: past the limit nothing is guessed, so no arm is reported unreachable, no missing pattern is listed, and the `match` is not lowered. The code after it is checked as if the `match` did not fall through, and as if each local that one of its arms might assign had been assigned and was no longer narrowed; every other local keeps what was known of it. So, in the rest of the function, a missing return is not reported, and neither is a second assignment to an immutable local that one of its arms might assign; the program is rejected by the limit error in any case. Other `match`es are checked as usual. The limit is fixed, so a large enough flat `match` passes it too: 100,000 `int` literal arms take about 89% of it, and the work then grows in steps, as the lists the checks keep for the arms double, so that a flat `match` of more than 131,072 such arms is too complex to check. The `match`es of this repository's tests and examples take at most about 7,000 steps. Larger ones are built to test the limit: those of `crates/driver/tests/match_scale.rs`, with up to 30,000 arms, a `|` of 10,000 alternatives or a tuple of 3,000 members, take at most about 4,800,000, and `tests/fail/match_too_complex*.ty` holds ones that pass it:
+       ```text
+       error: this `match` is too complex to check
+         --> example.ty:9:5
+          |
+        9 |     match row {
+          |     ^^^^^ checking it would exceed the limit of 10000000 steps
+          = help: split it into smaller matches, or match on fewer fields at once
+       ```
 
 4. **Control-flow joins, definite initialization, and narrowing (`RFC-0003` & `RFC-0004`)**:
    - **Divergence**: A `match` has `Flow::Diverges` iff **every** arm body has `Flow::Diverges` (`return`, `break`, `continue`, or `panic(...)`).
@@ -668,7 +677,7 @@ named_pat_field   ::= IDENT '=' or_pattern
 
 1. **Compile time**:
    - Parsing `enum` and `match` is O(source size) with bounded lookahead and no backtracking.
-   - Maranget usefulness checks run in microseconds on typical pattern matrices (1–3 columns, 2–60 arms), and the `MAX_DECISION_NODES` fallback (§4.8 #2) prevents exponential codegen blowup on pathological multi-column tuple matches.
+   - Maranget usefulness checks run in microseconds on typical pattern matrices (1–3 columns, 2–60 arms); a `match` whose check would pass the step limit of §4.4 #3 is rejected rather than checked in exponential time, and the `MAX_DECISION_NODES` fallback (§4.8 #2) prevents exponential codegen blowup on pathological multi-column tuple matches.
    - Capping Tier 2 at 32 bytes prevents oversized SSA aggregates from inflating `clang -O2` `mem2reg` / SROA compile times or WebAssembly local frame sizes.
    - Programs without `enum` or `match` pay zero additional front-end or back-end work.
 

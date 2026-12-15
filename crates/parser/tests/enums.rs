@@ -447,6 +447,19 @@ fn layout_and_placement_errors_are_reported_once() {
             "fn main() {\n    match x {\n        E.V(a=1 b=2) => {}\n    }\n}\n",
             "expected `)` to close the variant pattern, found `b`",
         ),
+        // RFC-0008 §4.1 #1: `..` only ends a list of named fields.
+        (
+            "fn main() {\n    match x {\n        (a, ..) => {}\n    }\n}\n",
+            "expected a pattern, found `..`",
+        ),
+        (
+            "fn main() {\n    match x {\n        Ok(..) => {}\n    }\n}\n",
+            "expected a pattern, found `..`",
+        ),
+        (
+            "fn main() {\n    match x {\n        .. => {}\n    }\n}\n",
+            "expected a pattern, found `..`",
+        ),
     ] {
         let messages = messages(src);
         assert_eq!(messages.len(), 1, "{src:?}: {messages:?}");

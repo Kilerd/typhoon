@@ -1,0 +1,17 @@
+# A pattern binding cannot shadow a constant imported by name (RFC-0008
+# 4.4 #2), while the module alias form leaves the bare name free.
+# milestone: M4
+# errors: 1
+# error: pattern binding `LIMIT` shadows constant `LIMIT`
+
+import limits
+import limits.LIMIT
+
+fn main() {
+    match 3 {
+        LIMIT => { print("hit") }
+    }
+    match limits.STEP {
+        STEP => { print(STEP) }
+    }
+}

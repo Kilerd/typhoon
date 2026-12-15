@@ -1,0 +1,86 @@
+# Literal and tuple patterns (RFC-0008 4.4 #2): `int` literals including
+# negative ones and the smallest `int`, `bool` and `str` literals, `|` over
+# literals, the 1-tuple `(p,)` beside the grouping `(p)`, and n-tuples
+# mixing literals, wildcards and bindings.
+# milestone: M4
+# expect: min minus-one zero small small max other
+# expect: both left right neither
+# expect: go go stop unknown:jump
+# expect: one-tuple zero | one-tuple 5 | grouped 9
+# expect: origin x-axis 3 y-axis 4 point 1 2
+# expect: True True False
+
+fn classify(n: int) -> str {
+    match n {
+        -9223372036854775808 => { return "min" }
+        -1 => { return "minus-one" }
+        0 => { return "zero" }
+        1 | 2 | 3 => { return "small" }
+        9223372036854775807 => { return "max" }
+        _ => { return "other" }
+    }
+}
+
+fn sides(left: bool, right: bool) -> str {
+    match (left, right) {
+        (True, True) => { return "both" }
+        (True, False) => { return "left" }
+        (False, True) => { return "right" }
+        (False, False) => { return "neither" }
+    }
+}
+
+fn command(word: str) -> str {
+    match word {
+        "go" | "start" => { return "go" }
+        "stop" => { return "stop" }
+        other => { return f"unknown:{other}" }
+    }
+}
+
+fn single(t: tuple<int>) -> str {
+    match t {
+        (0,) => { return "one-tuple zero" }
+        (n,) => { return f"one-tuple {n}" }
+    }
+}
+
+fn grouped(n: int) -> str {
+    match (n) {
+        (0) => { return "grouped zero" }
+        (k) => { return f"grouped {k}" }
+    }
+}
+
+fn point(p: tuple<int, int>) -> str {
+    match p {
+        (0, 0) => { return "origin" }
+        (x, 0) => { return f"x-axis {x}" }
+        (0, y) => { return f"y-axis {y}" }
+        (x, y) => { return f"point {x} {y}" }
+    }
+}
+
+fn negate(b: bool) -> bool {
+    match b {
+        True => { return False }
+        False => { return True }
+    }
+}
+
+fn main() {
+    print(
+        classify(-9223372036854775807 - 1),
+        classify(-1),
+        classify(0),
+        classify(1),
+        classify(3),
+        classify(9223372036854775807),
+        classify(4),
+    )
+    print(sides(True, True), sides(True, False), sides(False, True), sides(False, False))
+    print(command("start"), command("go"), command("stop"), command("jump"))
+    print(single((0,)), "|", single((5,)), "|", grouped(9))
+    print(point((0, 0)), point((3, 0)), point((0, 4)), point((1, 2)))
+    print(negate(False), negate(negate(True)), negate(True))
+}

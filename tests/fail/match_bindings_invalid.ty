@@ -1,0 +1,54 @@
+# Bindings a pattern may not make (RFC-0008 4.4 #2): one shadowing a
+# visible constant, the same name twice (in a variant and in a tuple), a
+# name inside `|`, and a `None` payload; and assigning an immutable pattern
+# binding. Each is reported once, and the arm body's uses of the name add
+# nothing.
+# milestone: M4
+# errors: 6
+# error: pattern binding `LIMIT` shadows constant `LIMIT`
+# error: constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding
+# error: identifier `x` is bound more than once in the same pattern
+# error: identifier `y` is bound more than once in the same pattern
+# error: bindings are not supported in `|` patterns
+# error: split into separate arms, or replace the binding with `_`
+# error: cannot declare `v` with type `None`
+# error: use `_` or `None` to ignore a unit payload
+# error: cannot assign twice to immutable variable `k`
+# error: consider making this binding mutable: `mut k`
+
+const LIMIT: int = 10
+
+enum Pair {
+    Both(int, int)
+}
+
+fn check(n: int) -> Result<None, str> {
+    if n < 0 {
+        return Err("negative")
+    }
+    return Ok(None)
+}
+
+fn main() {
+    let n = 3
+    match n {
+        LIMIT => { print(LIMIT + 1) }
+    }
+    match Pair.Both(1, 2) {
+        Pair.Both(x, x) => { print(x) }
+    }
+    match (1, 2) {
+        (y, y) => { print(y) }
+    }
+    match Pair.Both(1, 2) {
+        Pair.Both(a, 1) | Pair.Both(1, a) => { print(a) }
+        _ => {}
+    }
+    match check(n) {
+        Ok(v) => { print(v) }
+        Err(_) => {}
+    }
+    match n {
+        k => { k = 4 }
+    }
+}

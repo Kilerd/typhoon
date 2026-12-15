@@ -1,0 +1,102 @@
+# A pattern must fit the type and the shape of what it matches (RFC-0008
+# 4.4 #1-#2): literals, `None`, variants of another enum and tuples of the
+# wrong size are type mismatches (`None` too on a local narrowed by
+# `if x is not None`); a variant pattern must name a variant and match its
+# payload shape.
+# milestone: M4
+# errors: 14
+# error: mismatched types: expected `int`, found `str`
+# error: mismatched types: expected `Color`, found `None`
+# error: mismatched types: expected `Pair`, found `Color`
+# error: mismatched types: expected `tuple<int, int>`, found a tuple of 3 members
+# error: mismatched types: expected `str`, found `Ok(...)`
+# error: `Pair.Both` has 2 fields, but this pattern has 1
+# error: unit variant `Color.Red` has no payload
+# error: variant `Pair.Both` carries a payload
+# error: write `Pair.Both(_, _)` to ignore it
+# error: named variant `Expr.Bin` requires named field patterns
+# error: tuple variant `Pair.Both` takes positional patterns only
+# error: `..` cannot be used in a pattern for tuple variant `Expr.Int`
+# error: pattern for `Expr.Bin` is missing fields: `lhs`, `rhs`
+# error: list the remaining fields or add `, ..` to ignore them
+# error: `Color` has no variant `Purple`
+# error: cannot find enum `Shade`
+
+enum Color {
+    Red
+    Green
+}
+
+enum Pair {
+    Both(int, int)
+}
+
+enum Expr {
+    Int(int)
+    Bin(op: int, lhs: int, rhs: int)
+}
+
+fn types(n: int, s: str, p: Pair, x: Color | None) {
+    match n {
+        "a" => {}
+        _ => {}
+    }
+    if x is not None {
+        match x {
+            None => {}
+            _ => {}
+        }
+    }
+    match p {
+        Color.Red => {}
+        _ => {}
+    }
+    match (n, n) {
+        (a, b, c) => { print(a + b + c) }
+    }
+    match s {
+        Ok(_) => {}
+        _ => {}
+    }
+}
+
+fn shapes(c: Color, p: Pair, e: Expr) {
+    match p {
+        Pair.Both(1) => {}
+        _ => {}
+    }
+    match c {
+        Color.Red() => {}
+        _ => {}
+    }
+    match p {
+        Pair.Both => {}
+        _ => {}
+    }
+    match e {
+        Expr.Bin(1, 2, 3) => {}
+        _ => {}
+    }
+    match p {
+        Pair.Both(a=1, ..) => {}
+        _ => {}
+    }
+    match e {
+        Expr.Int(..) => {}
+        _ => {}
+    }
+    match e {
+        Expr.Bin(op=o) => { print(o) }
+        _ => {}
+    }
+    match c {
+        Color.Purple => {}
+        _ => {}
+    }
+    match c {
+        Shade.Dark => {}
+        _ => {}
+    }
+}
+
+fn main() {}

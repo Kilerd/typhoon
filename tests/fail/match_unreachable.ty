@@ -1,0 +1,59 @@
+# An arm or a `|` alternative that no value reaches is an error (RFC-0008
+# 4.4 #3). An earlier catch-all arm is labelled, and a catch-all binding
+# named like a variant of the subject's enum gets a hint; arms that cover
+# a pattern together get no such label.
+# milestone: M4
+# errors: 7
+# error: unreachable match arm
+# error: this pattern is already covered by earlier arms
+# error: this earlier arm already covers all values
+# error: the earlier arm binds a variable named `Red` instead of matching a variant; did you mean `Color.Red`?
+# error: unreachable pattern in `|`
+# error: this pattern is already covered by an earlier pattern
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+fn catch_alls(c: Color) {
+    match c {
+        Red => { print("r") }
+        Color.Green => { print("g") }
+    }
+    match c {
+        _ => { print("any") }
+        Color.Red => { print("r") }
+    }
+}
+
+fn repeats(c: Color, t: tuple<bool, bool>) {
+    match c {
+        Color.Red => { print("r") }
+        Color.Red => { print("again") }
+        _ => { print("other") }
+    }
+    match t {
+        (True, _) => { print("t") }
+        (False, _) => { print("f") }
+        (_, True) => { print("never") }
+    }
+}
+
+fn alternatives(c: Color, n: int, r: Result<int, str>) {
+    match c {
+        Color.Red | Color.Green => { print("rg") }
+        Color.Blue | Color.Red => { print("b") }
+    }
+    match n {
+        1 | 2 | 1 => { print("small") }
+        _ => { print("other") }
+    }
+    match r {
+        Ok(0 | 0) => { print("zero") }
+        _ => { print("other") }
+    }
+}
+
+fn main() {}

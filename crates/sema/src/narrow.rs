@@ -176,6 +176,26 @@ impl Checker<'_> {
         }
     }
 
+    /// The state after the arms of a `match` that was too complex to check,
+    /// whose bodies were not checked (RFC-0008 §4.4 #3): a local that one of
+    /// them might assign counts as assigned and loses its narrowing, as
+    /// after a loop; every other local keeps what was known of it.
+    pub(crate) fn assume_arms_ran(&mut self, arms: &[ast::MatchArm]) {
+        let mut shadowed = Vec::new();
+        let mut names = HashSet::new();
+        for arm in arms {
+            pattern_names(&arm.pattern, &mut shadowed);
+            assigned_names(&arm.body, &mut shadowed, &mut names);
+            shadowed.clear();
+        }
+        for name in names {
+            if let Some(id) = self.fn_state.scope.get(name) {
+                self.fn_state.narrowed.remove(&id);
+                self.fn_state.assigned.assume_assigned(id);
+            }
+        }
+    }
+
     /// The read of the local `id`, as the flow has narrowed it: the payload
     /// of a `T | None` proved non-`None` (the same pointer for a reference),
     /// or the `Ok` / `Err` payload of a `Result` whose variant is known.
@@ -311,8 +331,49 @@ fn assigned_names<'a>(
                 assigned_names(body, shadowed, out);
                 shadowed.pop();
             }
+            // RFC-0008 §4.4 #4: an arm body sees its pattern's bindings.
+            ast::StmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    let arm_mark = shadowed.len();
+                    pattern_names(&arm.pattern, shadowed);
+                    assigned_names(&arm.body, shadowed, out);
+                    shadowed.truncate(arm_mark);
+                }
+            }
             _ => {}
         }
     }
     shadowed.truncate(mark);
+}
+
+/// Adds the names `pattern` binds to `out`.
+fn pattern_names<'a>(pattern: &'a ast::Pattern, out: &mut Vec<&'a str>) {
+    match &pattern.kind {
+        ast::PatternKind::Binding { name, .. } => out.push(name.as_str()),
+        ast::PatternKind::Result { inner, .. } => pattern_names(inner, out),
+        ast::PatternKind::Tuple(items) | ast::PatternKind::Or(items) => {
+            for item in items {
+                pattern_names(item, out);
+            }
+        }
+        ast::PatternKind::Variant { args, .. } => match args {
+            ast::VariantPatArgs::Unit => {}
+            ast::VariantPatArgs::Tuple(items) => {
+                for item in items {
+                    pattern_names(item, out);
+                }
+            }
+            ast::VariantPatArgs::Named { fields, .. } => {
+                for (_, item) in fields {
+                    pattern_names(item, out);
+                }
+            }
+        },
+        ast::PatternKind::Wildcard
+        | ast::PatternKind::Int(_)
+        | ast::PatternKind::Bool(_)
+        | ast::PatternKind::Str(_)
+        | ast::PatternKind::None
+        | ast::PatternKind::Error => {}
+    }
 }

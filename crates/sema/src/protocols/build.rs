@@ -10,28 +10,28 @@ pub(super) const HASH_SEED: i64 = 0xcbf2_9ce4_8422_2325_u64 as i64;
 const HASH_PRIME: i64 = 0x0000_0100_0000_01b3;
 
 /// Small constructors for synthesized HIR.
-pub(super) fn expr(kind: hir::ExprKind, ty: TypeId, span: Span) -> hir::Expr {
+pub(crate) fn expr(kind: hir::ExprKind, ty: TypeId, span: Span) -> hir::Expr {
     hir::Expr { kind, ty, span }
 }
 
-pub(super) fn local(id: hir::LocalId, ty: TypeId, span: Span) -> hir::Expr {
+pub(crate) fn local(id: hir::LocalId, ty: TypeId, span: Span) -> hir::Expr {
     expr(hir::ExprKind::Local(id), ty, span)
 }
 
-pub(super) fn int(value: i64, span: Span) -> hir::Expr {
+pub(crate) fn int(value: i64, span: Span) -> hir::Expr {
     expr(hir::ExprKind::Int(value), TypeId::INT, span)
 }
 
-pub(super) fn boolean(value: bool, span: Span) -> hir::Expr {
+pub(crate) fn boolean(value: bool, span: Span) -> hir::Expr {
     expr(hir::ExprKind::Bool(value), TypeId::BOOL, span)
 }
 
-pub(super) fn not(value: hir::Expr) -> hir::Expr {
+pub(crate) fn not(value: hir::Expr) -> hir::Expr {
     let span = value.span;
     expr(hir::ExprKind::Not(Box::new(value)), TypeId::BOOL, span)
 }
 
-pub(super) fn and(lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
+pub(crate) fn and(lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
     let span = lhs.span;
     expr(
         hir::ExprKind::And {
@@ -43,7 +43,7 @@ pub(super) fn and(lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
     )
 }
 
-pub(super) fn or(lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
+pub(crate) fn or(lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
     let span = lhs.span;
     expr(
         hir::ExprKind::Or {
@@ -55,7 +55,7 @@ pub(super) fn or(lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
     )
 }
 
-pub(super) fn int_cmp(op: hir::CmpOp, lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
+pub(crate) fn int_cmp(op: hir::CmpOp, lhs: hir::Expr, rhs: hir::Expr) -> hir::Expr {
     let span = lhs.span;
     expr(
         hir::ExprKind::IntCmp {
@@ -85,6 +85,7 @@ pub(super) fn push_local(
         ty,
         span,
         is_param: false,
+        members_in_place: false,
     });
     hir::LocalId(locals.len() as u32 - 1)
 }
