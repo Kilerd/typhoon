@@ -1,3 +1,4 @@
+use super::key_shape::PTR_SIZE;
 use super::*;
 use crate::{str_new, ty_str_from_int};
 
