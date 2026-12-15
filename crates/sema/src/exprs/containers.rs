@@ -210,7 +210,12 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn check_attribute(&mut self, base: &ast::Expr, attr: &ast::Ident, span: Span) -> hir::Expr {
+    pub(super) fn check_attribute(
+        &mut self,
+        base: &ast::Expr,
+        attr: &ast::Ident,
+        span: Span,
+    ) -> hir::Expr {
         if let Some(err) = self.extern_fn_as_value(base, attr, span) {
             return err;
         }
@@ -232,7 +237,12 @@ impl Checker<'_> {
 
     /// `xs[i]` and `t[k]`. `str` has no positional indexing in M2
     /// (DESIGN §9 item 5 is still open).
-    pub(super) fn check_index(&mut self, base: &ast::Expr, index: &ast::Expr, span: Span) -> hir::Expr {
+    pub(super) fn check_index(
+        &mut self,
+        base: &ast::Expr,
+        index: &ast::Expr,
+        span: Span,
+    ) -> hir::Expr {
         let value = self.check_expr(base);
         match self.types.get(value.ty) {
             Type::Error => {

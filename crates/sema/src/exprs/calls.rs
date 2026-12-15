@@ -130,7 +130,12 @@ impl Checker<'_> {
 
     /// A call without type arguments of something that is not generic; every
     /// call with `<...>` goes through `check_generic_call` (DESIGN §3.9).
-    pub(super) fn check_call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span) -> hir::Expr {
+    pub(super) fn check_call(
+        &mut self,
+        callee: &ast::Expr,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> hir::Expr {
         let name = match &callee.kind {
             ast::ExprKind::Name(name) => name,
             ast::ExprKind::Attribute { base, attr } => {
