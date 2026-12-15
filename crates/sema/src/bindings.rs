@@ -35,6 +35,8 @@ pub(crate) enum BindingKind {
     LoopVar,
     /// The `self` receiver.
     SelfParam,
+    /// A name bound by a `match` pattern (RFC-0008 §4.4 #2).
+    Pattern,
     /// A compiler-generated local, a comprehension variable, or a name bound
     /// by error recovery: no assignment to it is ever reported.
     Hidden,
@@ -670,6 +672,14 @@ impl Checker<'_> {
                             "consider making this binding mutable: `for mut {text} in ...`"
                         ))
                 }
+                BindingKind::Pattern => Diagnostic::error(format!(
+                    "cannot assign twice to immutable variable `{text}`"
+                ))
+                .with_label(name.span, "cannot assign twice to immutable variable")
+                .with_secondary(decl, format!("`{text}` is bound by this pattern"))
+                .with_help(format!(
+                    "consider making this binding mutable: `mut {text}`"
+                )),
                 BindingKind::SelfParam => Diagnostic::error("cannot assign to `self`")
                     .with_label(name.span, "`self` cannot be rebound")
                     .with_help("assign to a field instead, e.g. `self.x = ...`"),

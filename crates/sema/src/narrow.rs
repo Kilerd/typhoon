@@ -311,8 +311,49 @@ fn assigned_names<'a>(
                 assigned_names(body, shadowed, out);
                 shadowed.pop();
             }
+            // RFC-0008 §4.4 #4: an arm body sees its pattern's bindings.
+            ast::StmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    let arm_mark = shadowed.len();
+                    pattern_names(&arm.pattern, shadowed);
+                    assigned_names(&arm.body, shadowed, out);
+                    shadowed.truncate(arm_mark);
+                }
+            }
             _ => {}
         }
     }
     shadowed.truncate(mark);
+}
+
+/// Adds the names `pattern` binds to `out`.
+fn pattern_names<'a>(pattern: &'a ast::Pattern, out: &mut Vec<&'a str>) {
+    match &pattern.kind {
+        ast::PatternKind::Binding { name, .. } => out.push(name.as_str()),
+        ast::PatternKind::Result { inner, .. } => pattern_names(inner, out),
+        ast::PatternKind::Tuple(items) | ast::PatternKind::Or(items) => {
+            for item in items {
+                pattern_names(item, out);
+            }
+        }
+        ast::PatternKind::Variant { args, .. } => match args {
+            ast::VariantPatArgs::Unit => {}
+            ast::VariantPatArgs::Tuple(items) => {
+                for item in items {
+                    pattern_names(item, out);
+                }
+            }
+            ast::VariantPatArgs::Named { fields, .. } => {
+                for (_, item) in fields {
+                    pattern_names(item, out);
+                }
+            }
+        },
+        ast::PatternKind::Wildcard
+        | ast::PatternKind::Int(_)
+        | ast::PatternKind::Bool(_)
+        | ast::PatternKind::Str(_)
+        | ast::PatternKind::None
+        | ast::PatternKind::Error => {}
+    }
 }

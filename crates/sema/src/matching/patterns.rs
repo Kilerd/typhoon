@@ -1,0 +1,633 @@
+//! Checking the patterns of a `match` (RFC-0008 §4.4 #2): each pattern
+//! against the type at its position, into a [`Pat`] that the usefulness
+//! matrix and the lowering read.
+//!
+//! A pattern that fails to check is reported once and becomes a wildcard;
+//! its bindings are still bound, with the error type, so that the arm body
+//! adds no diagnostic of its own. The arm is marked failed, and a `match`
+//! with a failed arm skips the exhaustiveness and reachability checks.
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use crate::check::Checker;
+use crate::exprs::describe_fields;
+use crate::hir;
+use crate::modules::UNRESOLVED;
+use crate::types::{EnumId, Nominal, Type, TypeId, VariantShape};
+
+/// A checked pattern.
+#[derive(Debug, Clone)]
+pub(crate) struct Pat {
+    pub(crate) kind: PatKind,
+    pub(crate) span: Span,
+}
+
+/// What a [`Pat`] matches.
+#[derive(Debug, Clone)]
+pub(crate) enum PatKind {
+    /// `_`, or a pattern that failed to check: anything, binding nothing.
+    Wild,
+    /// `x` or `mut x`: anything, bound to the arm's binding of that index.
+    Bind(usize),
+    /// A constructor, with one sub-pattern per field.
+    Ctor(Ctor, Vec<Pat>),
+    /// `p1 | p2 | ...`; no alternative is itself an `Or`.
+    Or(Vec<Pat>),
+}
+
+/// The constructors a pattern can test for (RFC-0008 §4.4 #3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ctor {
+    /// The variant of an enum with this tag; one field per payload field.
+    Variant(u32),
+    /// `True` or `False`.
+    Bool(bool),
+    /// The absent state of a `T | None`, or the unit value `None`.
+    None,
+    /// The present state of a `T | None`; one field, the `T`.
+    Present,
+    /// `Ok(p)` or `Err(p)`; one field, the payload.
+    Result(hir::Variant),
+    /// A tuple; one field per member.
+    Tuple,
+    /// An `int` literal.
+    Int(i64),
+    /// A `str` literal.
+    Str(String),
+}
+
+impl Pat {
+    /// A wildcard at `span`.
+    pub(crate) fn wild(span: Span) -> Pat {
+        Pat {
+            kind: PatKind::Wild,
+            span,
+        }
+    }
+
+    /// `ctor(fields...)` at `span`.
+    pub(crate) fn ctor(ctor: Ctor, fields: Vec<Pat>, span: Span) -> Pat {
+        Pat {
+            kind: PatKind::Ctor(ctor, fields),
+            span,
+        }
+    }
+
+    /// Whether the pattern matches anything: `_` or a bare binding.
+    pub(crate) fn is_catch_all(&self) -> bool {
+        matches!(self.kind, PatKind::Wild | PatKind::Bind(_))
+    }
+}
+
+/// A name an arm's pattern binds.
+#[derive(Debug, Clone)]
+pub(crate) struct PatBinding {
+    pub(crate) name: ast::Ident,
+    pub(crate) mutable: bool,
+    /// The type at its position; the error type for a rejected binding,
+    /// which is bound only to keep its uses quiet.
+    pub(crate) ty: TypeId,
+}
+
+/// The checked pattern of one arm and the names it binds, indexed by
+/// [`PatKind::Bind`].
+pub(crate) struct ArmPattern {
+    pub(crate) pat: Pat,
+    pub(crate) bindings: Vec<PatBinding>,
+    /// Whether a mistake was reported in the pattern.
+    pub(crate) failed: bool,
+}
+
+/// The state of checking one arm's pattern.
+#[derive(Default)]
+struct PatCx {
+    bindings: Vec<PatBinding>,
+    failed: bool,
+    /// Inside a `|` pattern, where bindings are rejected.
+    in_or: bool,
+    /// Whether the binding in the current outermost `|` was reported.
+    or_reported: bool,
+}
+
+impl Checker<'_> {
+    /// Checks the pattern of one arm against the subject type `ty`.
+    pub(crate) fn check_arm_pattern(&mut self, pattern: &ast::Pattern, ty: TypeId) -> ArmPattern {
+        let mut cx = PatCx::default();
+        let pat = self.check_pattern(&mut cx, pattern, ty);
+        ArmPattern {
+            pat,
+            bindings: cx.bindings,
+            failed: cx.failed || ty == TypeId::ERROR,
+        }
+    }
+
+    fn check_pattern(&mut self, cx: &mut PatCx, pattern: &ast::Pattern, ty: TypeId) -> Pat {
+        let span = pattern.span;
+        match &pattern.kind {
+            ast::PatternKind::Wildcard => Pat::wild(span),
+            ast::PatternKind::Binding { name, mutable } => {
+                self.binding_pattern(cx, name, *mutable, ty)
+            }
+            ast::PatternKind::Int(value) => {
+                self.literal_pattern(cx, Ctor::Int(*value), TypeId::INT, ty, span)
+            }
+            ast::PatternKind::Bool(value) => {
+                self.literal_pattern(cx, Ctor::Bool(*value), TypeId::BOOL, ty, span)
+            }
+            ast::PatternKind::Str(value) => {
+                self.literal_pattern(cx, Ctor::Str(value.clone()), TypeId::STR, ty, span)
+            }
+            ast::PatternKind::None => self.none_pattern(cx, ty, span),
+            ast::PatternKind::Result { variant, inner } => {
+                self.result_pattern(cx, *variant, inner, ty, span)
+            }
+            ast::PatternKind::Tuple(items) => self.tuple_pattern(cx, items, ty, span),
+            ast::PatternKind::Variant {
+                type_path,
+                variant,
+                args,
+            } => self.variant_pattern(cx, type_path, variant, args, ty, span),
+            ast::PatternKind::Or(alternatives) => self.or_pattern(cx, alternatives, ty, span),
+            // The parser has reported it.
+            ast::PatternKind::Error => {
+                cx.failed = true;
+                Pat::wild(span)
+            }
+        }
+    }
+
+    /// `x` / `mut x`: binds the value at its position (RFC-0008 §4.4 #2).
+    fn binding_pattern(
+        &mut self,
+        cx: &mut PatCx,
+        name: &ast::Ident,
+        mutable: bool,
+        ty: TypeId,
+    ) -> Pat {
+        let span = name.span;
+        let text = name.as_str();
+        let rejected = if cx.in_or {
+            if !cx.or_reported {
+                cx.or_reported = true;
+                self.error(
+                    Diagnostic::error("bindings are not supported in `|` patterns")
+                        .with_label(span, "a binding inside `|`")
+                        .with_help("split into separate arms, or replace the binding with `_`"),
+                );
+            }
+            true
+        } else if let Some(first) = cx.bindings.iter().find(|b| b.name.name == text) {
+            let first = first.name.span;
+            self.error(
+                Diagnostic::error(format!(
+                    "identifier `{text}` is bound more than once in the same pattern"
+                ))
+                .with_label(span, "bound again here")
+                .with_secondary(first, "first bound here"),
+            );
+            cx.failed = true;
+            return Pat::wild(span);
+        } else if self.shadows_const(name) {
+            true
+        } else if ty == TypeId::UNIT {
+            self.error(
+                Diagnostic::error(format!("cannot declare `{text}` with type `None`"))
+                    .with_label(span, "this payload is `None`")
+                    .with_help("use `_` or `None` to ignore a unit payload"),
+            );
+            true
+        } else {
+            false
+        };
+        cx.failed |= rejected;
+        cx.bindings.push(PatBinding {
+            name: name.clone(),
+            mutable,
+            ty: if rejected { TypeId::ERROR } else { ty },
+        });
+        if rejected {
+            return Pat::wild(span);
+        }
+        Pat {
+            kind: PatKind::Bind(cx.bindings.len() - 1),
+            span,
+        }
+    }
+
+    /// Reports a binding that would shadow a visible constant: no local of
+    /// that name is in scope, and the module namespace holds a `const` of it
+    /// (RFC-0008 §4.4 #2).
+    fn shadows_const(&mut self, name: &ast::Ident) -> bool {
+        let text = name.as_str();
+        if self.fn_state.scope.contains(text) || !self.consts.contains_key(&self.key_of(name)) {
+            return false;
+        }
+        self.error(
+            Diagnostic::error(format!(
+                "pattern binding `{text}` shadows constant `{text}`"
+            ))
+            .with_label(name.span, "this binds a new variable")
+            .with_help(
+                "constants cannot be matched by name in patterns; match a literal, compare \
+                 with `==` inside an arm, or rename the binding",
+            ),
+        );
+        true
+    }
+
+    /// An `int`, `bool` or `str` literal, whose type is `lit_ty`.
+    fn literal_pattern(
+        &mut self,
+        cx: &mut PatCx,
+        ctor: Ctor,
+        lit_ty: TypeId,
+        ty: TypeId,
+        span: Span,
+    ) -> Pat {
+        let (inner, optional) = self.present_layer(ty);
+        if inner != lit_ty {
+            let found = format!("`{}`", self.types.name(lit_ty));
+            self.pattern_mismatch(cx, span, ty, &found);
+            return Pat::wild(span);
+        }
+        wrap_present(Pat::ctor(ctor, Vec::new(), span), optional)
+    }
+
+    /// `None`: the absent state of a `T | None`, or the unit value.
+    fn none_pattern(&mut self, cx: &mut PatCx, ty: TypeId, span: Span) -> Pat {
+        if ty == TypeId::UNIT || self.types.as_optional(ty).is_some() {
+            return Pat::ctor(Ctor::None, Vec::new(), span);
+        }
+        self.pattern_mismatch(cx, span, ty, "`None`");
+        Pat::wild(span)
+    }
+
+    /// `Ok(p)` / `Err(p)`.
+    fn result_pattern(
+        &mut self,
+        cx: &mut PatCx,
+        variant: hir::Variant,
+        inner: &ast::Pattern,
+        ty: TypeId,
+        span: Span,
+    ) -> Pat {
+        let (outer, optional) = self.present_layer(ty);
+        let Some((ok, err)) = self.types.as_result(outer) else {
+            self.pattern_mismatch(cx, span, ty, &format!("`{variant}(...)`"));
+            self.check_pattern(cx, inner, TypeId::ERROR);
+            return Pat::wild(span);
+        };
+        let payload = match variant {
+            hir::Variant::Ok => ok,
+            hir::Variant::Err => err,
+        };
+        let inner = self.check_pattern(cx, inner, payload);
+        wrap_present(
+            Pat::ctor(Ctor::Result(variant), vec![inner], span),
+            optional,
+        )
+    }
+
+    /// `(p1, ..., pn)` and the 1-tuple `(p,)`.
+    fn tuple_pattern(
+        &mut self,
+        cx: &mut PatCx,
+        items: &[ast::Pattern],
+        ty: TypeId,
+        span: Span,
+    ) -> Pat {
+        let (outer, optional) = self.present_layer(ty);
+        let members = match self.types.as_tuple(outer) {
+            Some(members) if members.len() == items.len() => members.to_vec(),
+            _ => {
+                let n = items.len();
+                let found = format!("a tuple of {n} member{}", if n == 1 { "" } else { "s" });
+                self.pattern_mismatch(cx, span, ty, &found);
+                self.check_failed_patterns(cx, items);
+                return Pat::wild(span);
+            }
+        };
+        let fields = items
+            .iter()
+            .zip(members)
+            .map(|(item, member)| self.check_pattern(cx, item, member))
+            .collect();
+        wrap_present(Pat::ctor(Ctor::Tuple, fields, span), optional)
+    }
+
+    /// `p1 | p2 | ...`, whose alternatives bind nothing.
+    fn or_pattern(
+        &mut self,
+        cx: &mut PatCx,
+        alternatives: &[ast::Pattern],
+        ty: TypeId,
+        span: Span,
+    ) -> Pat {
+        let outermost = !cx.in_or;
+        if outermost {
+            cx.in_or = true;
+            cx.or_reported = false;
+        }
+        let mut alts = Vec::with_capacity(alternatives.len());
+        for alternative in alternatives {
+            match self.check_pattern(cx, alternative, ty) {
+                // `(a | b) | c` is `a | b | c`.
+                Pat {
+                    kind: PatKind::Or(inner),
+                    ..
+                } => alts.extend(inner),
+                pat => alts.push(pat),
+            }
+        }
+        if outermost {
+            cx.in_or = false;
+        }
+        Pat {
+            kind: PatKind::Or(alts),
+            span,
+        }
+    }
+
+    /// `E.V`, `E.V(...)`, `Self.V(...)` or `mod.E.V(...)`.
+    fn variant_pattern(
+        &mut self,
+        cx: &mut PatCx,
+        type_path: &ast::Path,
+        variant: &ast::Ident,
+        args: &ast::VariantPatArgs,
+        ty: TypeId,
+        span: Span,
+    ) -> Pat {
+        let (outer, optional) = self.present_layer(ty);
+        let Some(id) = self.pattern_enum(type_path) else {
+            cx.failed = true;
+            self.check_failed_args(cx, args);
+            return Pat::wild(span);
+        };
+        let enum_ty = self.types.enum_ty(id);
+        if outer != enum_ty {
+            let found = format!("`{}`", self.types.name(enum_ty));
+            self.pattern_mismatch(cx, span, ty, &found);
+            self.check_failed_args(cx, args);
+            return Pat::wild(span);
+        }
+        let Some(tag) = self.types.variant_index(id, variant.as_str()) else {
+            self.no_variant(id, variant);
+            cx.failed = true;
+            self.check_failed_args(cx, args);
+            return Pat::wild(span);
+        };
+        let Some(fields) = self.variant_fields(cx, id, tag, variant, args, span) else {
+            cx.failed = true;
+            return Pat::wild(span);
+        };
+        wrap_present(Pat::ctor(Ctor::Variant(tag), fields, span), optional)
+    }
+
+    /// The enum the type path of a variant pattern names: `E`, `mod.E`
+    /// (which the qualify pass made a key) or `Self`.
+    fn pattern_enum(&mut self, type_path: &ast::Path) -> Option<EnumId> {
+        let name = type_path.as_ident()?;
+        let text = name.as_str();
+        if text == UNRESOLVED {
+            return None;
+        }
+        if text == "Self" {
+            let found = self.type_param("Self").map(|t| self.types.get(t));
+            if let Some(Type::Enum(id)) = found {
+                return Some(id);
+            }
+        } else {
+            let key = self.key_of(name);
+            if let Some(id) = self.enum_by_key(&key) {
+                return Some(id);
+            }
+            if self.poisoned.contains(&key) {
+                return None;
+            }
+        }
+        let shown = type_path.text();
+        self.error(
+            Diagnostic::error(format!("cannot find enum `{shown}`"))
+                .with_label(type_path.span(), "not an enum")
+                .with_help("a variant pattern is written `Enum.Variant`"),
+        );
+        None
+    }
+
+    /// The sub-patterns of variant `tag` of `id`, one per payload field in
+    /// declaration order; `None` after reporting a mismatch with its shape.
+    fn variant_fields(
+        &mut self,
+        cx: &mut PatCx,
+        id: EnumId,
+        tag: u32,
+        variant: &ast::Ident,
+        args: &ast::VariantPatArgs,
+        span: Span,
+    ) -> Option<Vec<Pat>> {
+        let shape = self.types.enum_info(id).variants[tag as usize]
+            .shape
+            .clone();
+        let path = self.variant_path(id, variant);
+        let diag = match (&shape, args) {
+            (VariantShape::Unit, ast::VariantPatArgs::Unit) => return Some(Vec::new()),
+            (VariantShape::Tuple(types), ast::VariantPatArgs::Tuple(items)) => {
+                if types.len() == items.len() {
+                    return Some(self.check_patterns(cx, items, types));
+                }
+                Diagnostic::error(format!(
+                    "`{path}` has {} field{}, but this pattern has {}",
+                    types.len(),
+                    if types.len() == 1 { "" } else { "s" },
+                    items.len()
+                ))
+                .with_label(span, format!("expected {} sub-pattern(s)", types.len()))
+            }
+            (
+                VariantShape::Named(fields),
+                ast::VariantPatArgs::Named {
+                    fields: written,
+                    rest,
+                },
+            ) => {
+                let fields: Vec<(String, TypeId)> =
+                    fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
+                return self.named_fields(cx, &path, &fields, written, *rest, span);
+            }
+            (VariantShape::Unit, _) => {
+                Diagnostic::error(format!("unit variant `{path}` has no payload"))
+                    .with_label(span, "this variant carries nothing")
+                    .with_help(format!("write `{path}` without `(...)`"))
+            }
+            (VariantShape::Tuple(_), ast::VariantPatArgs::Named { fields, .. })
+                if fields.is_empty() =>
+            {
+                Diagnostic::error(format!(
+                    "`..` cannot be used in a pattern for tuple variant `{path}`"
+                ))
+                .with_label(span, "`..` only ignores the fields of a named variant")
+                .with_help("write `_` for each field")
+            }
+            (VariantShape::Tuple(_), ast::VariantPatArgs::Named { .. }) => Diagnostic::error(
+                format!("tuple variant `{path}` takes positional patterns only"),
+            )
+            .with_label(span, "remove the field names"),
+            (VariantShape::Named(_), ast::VariantPatArgs::Tuple(_)) => Diagnostic::error(format!(
+                "named variant `{path}` requires named field patterns"
+            ))
+            .with_label(span, "positional sub-patterns")
+            .with_help(format!(
+                "write `field=pattern` for each field, or `{path}(..)` to ignore them"
+            )),
+            (_, ast::VariantPatArgs::Unit) => {
+                let fill = match shape {
+                    VariantShape::Named(_) => "..",
+                    _ => "_",
+                };
+                Diagnostic::error(format!("variant `{path}` carries a payload"))
+                    .with_label(span, "this pattern does not match its payload")
+                    .with_help(format!("write `{path}({fill})` to ignore it"))
+            }
+        };
+        self.error(diag);
+        self.check_failed_args(cx, args);
+        None
+    }
+
+    /// `V(name=p, ...)` and `V(name=p, ..)` against the named `fields`.
+    fn named_fields(
+        &mut self,
+        cx: &mut PatCx,
+        path: &str,
+        fields: &[(String, TypeId)],
+        written: &[(ast::Ident, ast::Pattern)],
+        rest: bool,
+        span: Span,
+    ) -> Option<Vec<Pat>> {
+        let mut slots: Vec<Option<Pat>> = vec![None; fields.len()];
+        let mut ok = true;
+        for (name, pattern) in written {
+            let index = fields.iter().position(|f| f.0 == name.name);
+            let diag = match index {
+                Some(index) if slots[index].is_none() => {
+                    slots[index] = Some(self.check_pattern(cx, pattern, fields[index].1));
+                    continue;
+                }
+                Some(_) => Diagnostic::error(format!("field `{}` specified twice", name.as_str()))
+                    .with_label(name.span, "already matched"),
+                None => {
+                    let known = describe_fields(fields.iter().map(|f| f.0.as_str()));
+                    Diagnostic::error(format!("`{path}` has no field `{}`", name.as_str()))
+                        .with_label(name.span, "unknown field")
+                        .with_help(format!("`{path}` has {known}"))
+                }
+            };
+            self.error(diag);
+            self.check_pattern(cx, pattern, TypeId::ERROR);
+            ok = false;
+        }
+        let missing: Vec<String> = fields
+            .iter()
+            .zip(&slots)
+            .filter(|(_, slot)| slot.is_none())
+            .map(|(f, _)| format!("`{}`", f.0))
+            .collect();
+        if ok && !rest && !missing.is_empty() {
+            self.error(
+                Diagnostic::error(format!(
+                    "pattern for `{path}` is missing field{}: {}",
+                    if missing.len() == 1 { "" } else { "s" },
+                    missing.join(", ")
+                ))
+                .with_label(span, "these fields are not matched")
+                .with_help("list the remaining fields or add `, ..` to ignore them"),
+            );
+            ok = false;
+        }
+        ok.then(|| {
+            slots
+                .into_iter()
+                .map(|slot| slot.unwrap_or_else(|| Pat::wild(span)))
+                .collect()
+        })
+    }
+
+    /// Checks `items` against the field types `types`, pairwise.
+    fn check_patterns(
+        &mut self,
+        cx: &mut PatCx,
+        items: &[ast::Pattern],
+        types: &[TypeId],
+    ) -> Vec<Pat> {
+        items
+            .iter()
+            .zip(types)
+            .map(|(item, &ty)| self.check_pattern(cx, item, ty))
+            .collect()
+    }
+
+    /// Binds the names in the sub-patterns of a pattern that failed, with
+    /// the error type.
+    fn check_failed_patterns(&mut self, cx: &mut PatCx, items: &[ast::Pattern]) {
+        for item in items {
+            self.check_pattern(cx, item, TypeId::ERROR);
+        }
+    }
+
+    /// [`Checker::check_failed_patterns`] over the arguments of a variant
+    /// pattern.
+    fn check_failed_args(&mut self, cx: &mut PatCx, args: &ast::VariantPatArgs) {
+        match args {
+            ast::VariantPatArgs::Unit => {}
+            ast::VariantPatArgs::Tuple(items) => self.check_failed_patterns(cx, items),
+            ast::VariantPatArgs::Named { fields, .. } => {
+                for (_, pattern) in fields {
+                    self.check_pattern(cx, pattern, TypeId::ERROR);
+                }
+            }
+        }
+    }
+
+    /// The type a non-wildcard pattern at a position of type `ty` is checked
+    /// against: the `T` of a `T | None`, whose present state it matches, or
+    /// `ty` itself; and whether it was the former.
+    fn present_layer(&self, ty: TypeId) -> (TypeId, bool) {
+        match self.types.as_optional(ty) {
+            Some(inner) => (inner, true),
+            None => (ty, false),
+        }
+    }
+
+    /// Reports a pattern that cannot match a value of type `expected`; the
+    /// pattern is described by `found`. Silent on the error type.
+    fn pattern_mismatch(&mut self, cx: &mut PatCx, span: Span, expected: TypeId, found: &str) {
+        cx.failed = true;
+        if expected == TypeId::ERROR {
+            return;
+        }
+        let expected = self.types.name(expected);
+        self.error(
+            Diagnostic::error(format!(
+                "mismatched types: expected `{expected}`, found {found}"
+            ))
+            .with_label(span, format!("expected `{expected}`, found {found}"))
+            .with_note("a pattern must match the type of the value at its position"),
+        );
+    }
+
+    /// The name of the enum `id` as diagnostics read it here.
+    pub(crate) fn enum_display(&self, id: EnumId) -> String {
+        self.types.nominal_name(Nominal::Enum(id))
+    }
+}
+
+/// `pat`, or the present state of a `T | None` holding it.
+fn wrap_present(pat: Pat, optional: bool) -> Pat {
+    if !optional {
+        return pat;
+    }
+    let span = pat.span;
+    Pat::ctor(Ctor::Present, vec![pat], span)
+}

@@ -66,6 +66,7 @@ mod exprs;
 mod ffi;
 mod generics;
 pub mod hir;
+mod matching;
 mod modules;
 mod must_use;
 mod narrow;

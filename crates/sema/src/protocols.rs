@@ -28,7 +28,7 @@ use crate::symbols::symbol_safe;
 use crate::traits::{Builtin, SynthJob, SynthKind};
 use crate::types::{Nominal, StructId, Type, TypeId};
 
-mod build;
+pub(crate) mod build;
 mod enums;
 
 use build::{
