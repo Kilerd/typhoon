@@ -17,7 +17,7 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::{Checker, a_type};
 use crate::hir;
 use crate::traits::{Builtin, SynthKind};
-use crate::types::{StructId, Type, TypeId};
+use crate::types::{Nominal, StructId, Type, TypeId};
 
 impl Checker<'_> {
     /// The parameter type of a dunder used as a binary operator, which must
@@ -74,19 +74,18 @@ impl Checker<'_> {
     }
 
     /// Reports an operator a class has no dunder for.
-    fn no_dunder(&mut self, class: StructId, op: &str, builtin: Option<Builtin>, op_span: Span) {
+    fn no_dunder(&mut self, class: Nominal, op: &str, builtin: Option<Builtin>, op_span: Span) {
         if let Some(b) = builtin
             && self.traits.derive_failed.contains(&(class, b))
         {
             return;
         }
-        let name = self.types.class(class).name.clone();
+        let name = self.types.nominal_bare_name(class).to_string();
         let mut diag = Diagnostic::error(format!("`{op}` cannot be applied to `{name}`"))
             .with_label(op_span, format!("`{name}` has no `{op}` operator"));
+        let opaque = matches!(class, Nominal::Struct(id) if self.is_opaque(id));
         diag = match builtin {
-            Some(b) if self.is_opaque(class) => {
-                diag.with_help(format!("add the bound `{name}: {}`", b.name()))
-            }
+            Some(b) if opaque => diag.with_help(format!("add the bound `{name}: {}`", b.name())),
             Some(b) => diag.with_help(format!("define `{}` on `{name}`", b.method())),
             None => diag.with_help("only `+ - * / // %` and unary `-` can be overloaded"),
         };
@@ -102,7 +101,7 @@ impl Checker<'_> {
         rhs: &ast::Expr,
         span: Span,
     ) -> hir::Expr {
-        let Type::Struct(class) = self.types.get(lhs.ty) else {
+        let Some(class) = self.types.nominal_of(lhs.ty) else {
             return self.error_expr(span);
         };
         let builtin = Builtin::of_binop(op);
@@ -127,7 +126,7 @@ impl Checker<'_> {
         value: hir::Expr,
         span: Span,
     ) -> hir::Expr {
-        let Type::Struct(class) = self.types.get(value.ty) else {
+        let Some(class) = self.types.nominal_of(value.ty) else {
             return self.error_expr(span);
         };
         let builtin = (op == ast::UnaryOp::Neg).then_some(Builtin::Neg);
@@ -173,6 +172,12 @@ impl Checker<'_> {
                 diag.with_label(op_span, format!("`{name}` is a type parameter"))
                     .with_help(format!("add the bound `{name}: {bound}`"))
             }
+            Type::Enum(_) if equality => diag
+                .with_label(op_span, "no equality for enum values")
+                .with_help("derive or implement `Eq`"),
+            Type::Enum(_) => diag
+                .with_label(op_span, "no ordering for enum values")
+                .with_help("derive or implement `Ord`"),
             _ if equality => diag
                 .with_label(op_span, "no equality for struct instances")
                 .with_help("use `is` to compare identity, or derive or implement `Eq`"),
@@ -193,7 +198,7 @@ impl Checker<'_> {
         rhs: &ast::Expr,
         span: Span,
     ) -> hir::Expr {
-        let Type::Struct(class) = self.types.get(lhs.ty) else {
+        let Some(class) = self.types.nominal_of(lhs.ty) else {
             return self.error_expr(span);
         };
         let text = ast_op.as_str();
@@ -247,12 +252,12 @@ impl Checker<'_> {
         rhs: hir::Expr,
         span: Span,
     ) -> hir::Expr {
-        let func = match self.types.get(rhs.ty) {
-            Type::Struct(class) => self.class_method(class, "__lt__", op_span),
-            _ => None,
+        let func = match self.types.nominal_of(rhs.ty) {
+            Some(class) => self.class_method(class, "__lt__", op_span),
+            None => None,
         };
         let Some(func) = func else {
-            let blamed = if matches!(self.types.get(lhs.ty), Type::Struct(_)) {
+            let blamed = if self.types.nominal_of(lhs.ty).is_some() {
                 lhs.ty
             } else {
                 rhs.ty

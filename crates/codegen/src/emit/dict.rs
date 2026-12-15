@@ -158,10 +158,8 @@ impl<'p> Emitter<'p> {
         key: &str,
     ) -> (String, String) {
         let protocols = &self.program.protocols;
-        let (Some(hash_fn), Some(probe_fn)) = (
-            protocols.hash.get(&class).copied(),
-            protocols.key_probe.get(&class).copied(),
-        ) else {
+        let (Some(hash_fn), Some(probe_fn)) = (protocols.hash_of(class), protocols.probe_of(class))
+        else {
             panic!("sema registers the probe of every key class");
         };
         let probe = self.program.function(probe_fn);
@@ -182,7 +180,7 @@ impl<'p> Emitter<'p> {
         let found = self.fresh_label("key.found");
         self.cond_br(&missing, &fail, &found);
         self.start_block(&fail);
-        let text = match self.program.protocols.repr.get(&class).copied() {
+        let text = match self.program.protocols.repr_of(class) {
             Some(repr) => self.call_protocol(repr, &[(key_ty, key)]),
             None => {
                 let name = format!("<{} object>", self.types.class(class).name);

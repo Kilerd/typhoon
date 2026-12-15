@@ -8,7 +8,7 @@ use super::is_effect_free;
 use crate::check::{Checker, a_type};
 use crate::hir;
 use crate::traits::Builtin;
-use crate::types::{Type, TypeId};
+use crate::types::{StructId, Type, TypeId};
 
 impl Checker<'_> {
     pub(crate) fn check_compare(
@@ -47,7 +47,7 @@ impl Checker<'_> {
         };
         // DESIGN §3.11: on a class instance a comparison calls `__eq__` or
         // `__lt__`.
-        if matches!(self.types.get(lhs.ty), Type::Struct(_)) && rhs.is_none() {
+        if self.types.nominal_of(lhs.ty).is_some() && rhs.is_none() {
             return self.class_compare(entry.op, op, entry.op_span, lhs, &entry.rhs, span);
         }
         let rhs = match rhs {
@@ -58,8 +58,7 @@ impl Checker<'_> {
             return self.error_expr(span);
         }
         // `3 > p` is `p < 3`.
-        if matches!(op, hir::CmpOp::Gt | hir::CmpOp::Le)
-            && matches!(self.types.get(rhs.ty), Type::Struct(_))
+        if matches!(op, hir::CmpOp::Gt | hir::CmpOp::Le) && self.types.nominal_of(rhs.ty).is_some()
         {
             return self.reversed_compare(entry.op, op, entry.op_span, lhs, rhs, span);
         }
@@ -205,6 +204,19 @@ impl Checker<'_> {
                 );
                 self.error_expr(span)
             }
+            crate::types::Type::Enum(_) => {
+                let name = self.types.name(lhs.ty);
+                self.error(
+                    Diagnostic::error(format!(
+                        "`{name}` values cannot be compared with `{}`",
+                        entry.op.as_str()
+                    ))
+                    .with_label(entry.op_span, "no equality for enum values")
+                    .with_help("derive or implement `Eq` for the enum")
+                    .with_note("see DESIGN.md section 3.11"),
+                );
+                self.error_expr(span)
+            }
             crate::types::Type::Struct(_) | crate::types::Type::Optional(_) => {
                 let name = self.types.name(lhs.ty);
                 self.error(
@@ -344,21 +356,20 @@ impl Checker<'_> {
             // A type parameter may stand for a value type, which has no
             // identity (DESIGN §3.11).
             (Some(a), _) | (_, Some(a)) if self.is_opaque(a) => {
-                let name = self.types.class(a).name.clone();
-                self.error(
-                    Diagnostic::error(format!(
-                        "`is` cannot compare values of the type parameter `{name}`"
-                    ))
-                    .with_label(op_span, "`is` compares struct and `bytes` references")
-                    .with_help(format!(
-                        "`{name}` may stand for a value type such as `int`; compare with `==` \
-                         and the bound `{name}: Eq`"
-                    ))
-                    .with_note("see DESIGN.md section 3.11"),
-                );
+                self.is_on_type_param(a, op_span);
                 self.error_expr(span)
             }
             (Some(a), Some(b)) if a == b => self.ref_eq(lhs, rhs, negated, span),
+            // RFC-0008 §4.2 #1: a tier is not an identity.
+            _ if self
+                .types
+                .enum_of(lhs.ty)
+                .or(self.types.enum_of(rhs.ty))
+                .is_some() =>
+            {
+                self.is_on_enums(op_span);
+                self.error_expr(span)
+            }
             _ => {
                 let (l, r) = (self.types.name(lhs.ty), self.types.name(rhs.ty));
                 self.error(
@@ -370,6 +381,23 @@ impl Checker<'_> {
                 self.error_expr(span)
             }
         }
+    }
+
+    /// Reports `is` on a value of the type parameter behind the pseudo-class
+    /// `param`, which may stand for a value type (DESIGN §3.11).
+    fn is_on_type_param(&mut self, param: StructId, op_span: Span) {
+        let name = self.types.class(param).name.clone();
+        self.error(
+            Diagnostic::error(format!(
+                "`is` cannot compare values of the type parameter `{name}`"
+            ))
+            .with_label(op_span, "`is` compares struct and `bytes` references")
+            .with_help(format!(
+                "`{name}` may stand for a value type such as `int`; compare with `==` \
+                 and the bound `{name}: Eq`"
+            ))
+            .with_note("see DESIGN.md section 3.11"),
+        );
     }
 
     /// `v in xs` / `v in s` and their `not in` forms (DESIGN §3.6).

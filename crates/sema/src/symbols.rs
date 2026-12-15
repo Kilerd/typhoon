@@ -11,7 +11,7 @@ use typhoon_diag::Diagnostic;
 
 use crate::check::Checker;
 use crate::hir;
-use crate::types::StructId;
+use crate::types::Nominal;
 
 /// The symbol of the method or associated function `method` of the struct
 /// `class` before escaping: `ty_method_<struct>.<method>`. Its own prefix
@@ -72,14 +72,14 @@ impl Checker<'_> {
         &mut self,
         decl: &ast::FnDecl,
         id: hir::FuncId,
-        class: Option<StructId>,
+        class: Option<Nominal>,
         key: &str,
     ) -> Option<(String, String)> {
         match class {
             Some(class) => {
                 // `lower_structs` reported every repeated name already.
                 if self.methods.contains_key(&(class, decl.name.name.clone())) {
-                    let class_name = self.types.class(class).name.clone();
+                    let class_name = self.types.nominal_bare_name(class).to_string();
                     self.error(
                         Diagnostic::error(format!(
                             "the method `{}` is declared twice on `{class_name}`",
@@ -89,8 +89,8 @@ impl Checker<'_> {
                     );
                     return None;
                 }
-                let class_name = self.types.qualified_struct_name(class);
-                let class_symbol = self.types.struct_symbol(class);
+                let class_name = self.types.qualified_nominal_name(class);
+                let class_symbol = self.types.nominal_symbol(class);
                 self.methods.insert((class, decl.name.name.clone()), id);
                 Some((
                     format!("{class_name}.{}", decl.name.as_str()),

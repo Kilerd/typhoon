@@ -1,0 +1,32 @@
+# A derived trait needs every payload field of every variant to implement
+# it, and the error names the variant and the field (RFC-0008 4.6 #1); an
+# enum without `Repr` cannot be printed (4.6 #2).
+# milestone: M4
+# errors: 3
+# error: cannot derive `Eq` for `Reading`: the field `at` of variant `Timed` has type `Clock`, which does not implement `Eq`
+# error: cannot derive `Hash` for `Sample`: field 0 of variant `Real` has type `float`, which does not implement `Hash`
+# error: cannot print a `Plain`
+# error: derive or implement `Repr` for the enum
+
+struct Clock {
+    t: int
+}
+
+@derive(Eq)
+enum Reading {
+    Empty
+    Timed(at: Clock, v: int)
+}
+
+@derive(Eq, Hash)
+enum Sample {
+    Real(float)
+}
+
+enum Plain {
+    A
+}
+
+fn main() {
+    print(Plain.A)
+}

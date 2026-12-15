@@ -8,7 +8,7 @@ use super::{is_builtin, is_effect_free, is_scalar};
 use crate::check::{Checker, a_type};
 use crate::hir;
 use crate::traits::Builtin;
-use crate::types::{Type, TypeId};
+use crate::types::{Nominal, StructId, Type, TypeId};
 
 /// The result of matching the arguments of a call against a signature.
 struct CallArgs {
@@ -31,7 +31,10 @@ impl Checker<'_> {
         let recv = self.check_expr(base);
         // `(3).__lt__(4)` is `3 < 4` (DESIGN §3.11).
         if let Some(builtin) = crate::traits::Builtin::from_method(name.as_str())
-            && !matches!(self.types.get(recv.ty), Type::Struct(_) | Type::Error)
+            && !matches!(
+                self.types.get(recv.ty),
+                Type::Struct(_) | Type::Enum(_) | Type::Error
+            )
         {
             return self.builtin_dunder_call(builtin, recv, name, args, span);
         }
@@ -42,57 +45,8 @@ impl Checker<'_> {
                 }
                 self.error_expr(span)
             }
-            Type::Struct(class) => match self
-                .methods
-                .get(&(class, name.name.clone()))
-                .copied()
-                // The methods of a generic class are instantiated on first call.
-                .or_else(|| self.instantiate_method(class, name))
-            {
-                // A bounded type parameter only promises its traits' parameter
-                // types, not their names (DESIGN §3.11).
-                Some(_) if self.is_opaque(class) && args.iter().any(|a| a.name.is_some()) => {
-                    self.keyword_through_bound(class, name, args);
-                    self.error_expr(span)
-                }
-                Some(func) if !self.sigs[func.index()].has_receiver => {
-                    self.assoc_on_instance(class, name, args, span)
-                }
-                Some(func) => self.check_user_call(func, name.span, args, span, Some(recv)),
-                // It exists but could not be instantiated; that was reported.
-                None if self.is_generic_method(class, name.as_str()) => {
-                    for arg in args {
-                        self.check_expr(&arg.value);
-                    }
-                    self.error_expr(span)
-                }
-                None => {
-                    for arg in args {
-                        self.check_expr(&arg.value);
-                    }
-                    let class_name = self.types.class(class).name.clone();
-                    let mut diag = Diagnostic::error(format!(
-                        "`{class_name}` has no method `{}`",
-                        name.as_str()
-                    ))
-                    .with_label(name.span, "unknown method");
-                    if self.types.field_index(class, name.as_str()).is_some() {
-                        diag = diag
-                            .with_help(format!("`{}` is a field; drop the `()`", name.as_str()));
-                    }
-                    if self.is_opaque(class) {
-                        diag = diag
-                            .with_help(format!(
-                                "a bounded `{class_name}` has exactly the methods of its bounds; \
-                                 add a trait bound that declares `{}`",
-                                name.as_str()
-                            ))
-                            .with_note("see DESIGN.md section 3.11");
-                    }
-                    self.error(diag);
-                    self.error_expr(span)
-                }
-            },
+            Type::Struct(class) => self.struct_method_call(class, recv, name, args, span),
+            Type::Enum(id) => self.enum_method_call(id, recv, name, args, span),
             Type::List(elem) => self.check_list_method(recv, elem, name, args, span),
             Type::Str => self.check_str_method(recv, name, args, span),
             Type::Bytes => self.check_bytes_method(recv, name, args, span),
@@ -121,6 +75,65 @@ impl Checker<'_> {
                              plus `dict` and `set`",
                         ),
                 );
+                self.error_expr(span)
+            }
+        }
+    }
+
+    /// `recv.name(args)` on an instance of the struct `class`.
+    fn struct_method_call(
+        &mut self,
+        class: StructId,
+        recv: hir::Expr,
+        name: &ast::Ident,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> hir::Expr {
+        match self
+            .methods
+            .get(&(Nominal::Struct(class), name.name.clone()))
+            .copied()
+            // The methods of a generic class are instantiated on first call.
+            .or_else(|| self.instantiate_method(class, name))
+        {
+            // A bounded type parameter only promises its traits' parameter
+            // types, not their names (DESIGN §3.11).
+            Some(_) if self.is_opaque(class) && args.iter().any(|a| a.name.is_some()) => {
+                self.keyword_through_bound(class, name, args);
+                self.error_expr(span)
+            }
+            Some(func) if !self.sigs[func.index()].has_receiver => {
+                self.assoc_on_instance(Nominal::Struct(class), name, args, span)
+            }
+            Some(func) => self.check_user_call(func, name.span, args, span, Some(recv)),
+            // It exists but could not be instantiated; that was reported.
+            None if self.is_generic_method(class, name.as_str()) => {
+                for arg in args {
+                    self.check_expr(&arg.value);
+                }
+                self.error_expr(span)
+            }
+            None => {
+                for arg in args {
+                    self.check_expr(&arg.value);
+                }
+                let class_name = self.types.class(class).name.clone();
+                let mut diag =
+                    Diagnostic::error(format!("`{class_name}` has no method `{}`", name.as_str()))
+                        .with_label(name.span, "unknown method");
+                if self.types.field_index(class, name.as_str()).is_some() {
+                    diag = diag.with_help(format!("`{}` is a field; drop the `()`", name.as_str()));
+                }
+                if self.is_opaque(class) {
+                    diag = diag
+                        .with_help(format!(
+                            "a bounded `{class_name}` has exactly the methods of its bounds; \
+                             add a trait bound that declares `{}`",
+                            name.as_str()
+                        ))
+                        .with_note("see DESIGN.md section 3.11");
+                }
+                self.error(diag);
                 self.error_expr(span)
             }
         }
@@ -201,11 +214,8 @@ impl Checker<'_> {
         for arg in args {
             self.check_expr(&arg.value);
         }
-        if let Some(err) = self.extern_block_as_value(name) {
+        if let Some(err) = self.called_not_a_function(name, callee.span, span) {
             return err;
-        }
-        if name.as_str() == "Result" {
-            return self.result_as_value(callee.span);
         }
         self.error(
             Diagnostic::error(format!(
@@ -215,6 +225,23 @@ impl Checker<'_> {
             .with_label(callee.span, "not found in this scope"),
         );
         self.error_expr(span)
+    }
+
+    /// The error for an extern block, an enum or `Result` called like a
+    /// function, once the arguments are checked; `None` for any other name.
+    fn called_not_a_function(
+        &mut self,
+        name: &ast::Ident,
+        callee_span: Span,
+        span: Span,
+    ) -> Option<hir::Expr> {
+        if let Some(err) = self.extern_block_as_value(name) {
+            return Some(err);
+        }
+        if let Some(id) = self.enum_by_key(&self.key_of(name)) {
+            return Some(self.enum_called(id, callee_span, span));
+        }
+        (name.as_str() == "Result").then(|| self.result_as_value(callee_span))
     }
 
     /// A call to a user function, or — when `receiver` is `Some` — to a method,

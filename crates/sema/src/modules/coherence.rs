@@ -11,18 +11,19 @@ use typhoon_ast as ast;
 use typhoon_diag::Diagnostic;
 
 use crate::check::Checker;
+use crate::structs::TypeDecl;
 use crate::traits::{Builtin, TraitId};
 
 impl Checker<'_> {
     /// Whether an inherent `impl` for `target` is in the module that
     /// declares it, reporting one that is not (§4.5 #1). A trait impl is
     /// judged by [`Checker::trait_impl_allowed`].
-    pub(crate) fn impl_at_home(&mut self, decl: &ast::ImplDecl, target: &ast::StructDecl) -> bool {
-        let home = self.module_of(target.name.span);
+    pub(crate) fn impl_at_home(&mut self, decl: &ast::ImplDecl, target: &TypeDecl) -> bool {
+        let home = self.module_of(target.name().span);
         if decl.trait_name.is_some() || self.module_of(decl.span) == home {
             return true;
         }
-        let name = self.display_item(&self.decl_key(&target.name), decl.span);
+        let name = self.display_item(&self.decl_key(target.name()), decl.span);
         let home_info = self.modules.get(home);
         let path = home_info.path.clone();
         let help = if home_info.is_std {
@@ -48,14 +49,14 @@ impl Checker<'_> {
         id: TraitId,
         trait_ident: &ast::Ident,
         decl: &ast::ImplDecl,
-        target: &ast::StructDecl,
+        target: &TypeDecl,
     ) -> bool {
         let here = self.module_of(decl.span);
-        let home = self.module_of(target.name.span);
+        let home = self.module_of(target.name().span);
         if home == here {
             return true;
         }
-        let struct_name = self.display_item(&self.decl_key(&target.name), decl.span);
+        let struct_name = self.display_item(&self.decl_key(target.name()), decl.span);
         let home_info = self.modules.get(home);
         let path = home_info.path.clone();
         let home_is_std = home_info.is_std;

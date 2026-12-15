@@ -1,0 +1,111 @@
+# Enums in the three layout tiers (RFC-0008 4.7): a unit-only enum is its
+# tag, a small payload enum an inline value, and a recursive or large one a
+# heap object. Construction in every payload shape, printing through derived
+# `Repr`, `==` through derived `Eq`, and enums inside lists, tuples and
+# struct fields.
+# milestone: M4
+# expect: Color.Green
+# expect: True False True
+# expect: [Token.Int(42), Token.Float(1.5), Token.Flag(True), Token.Name("x\"y"), Token.Pair(a=7, b=False), Token.End]
+# expect: Token.Int(42)
+# expect: Token.Float(1.5)
+# expect: Token.Flag(True)
+# expect: Token.Name("x\"y")
+# expect: Token.Pair(a=7, b=False)
+# expect: Token.End
+# expect: True
+# expect: False
+# expect: True True
+# expect: Expr.Add(lhs=Expr.Num(1), rhs=Expr.Neg(Expr.Num(2)))
+# expect: True
+# expect: False
+# expect: Big.Wide(1, 2, 3, 4, 5) Big.Small
+# expect: True False True
+# expect: (Color.Blue, Token.Int(3))
+# expect: Color.Red Token.Name("n") Expr.Num(0)
+# expect: Token.End
+# expect: [Color.Red, Color.Green, Color.Blue, Color.Red]
+
+# Tier 1: every variant is a unit.
+@derive(Eq, Repr)
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+# Tier 2: `{ i32, i8, ptr, i64, double }`, 32 bytes.
+@derive(Eq, Repr)
+enum Token {
+    Int(int)
+    Float(float)
+    Flag(bool)
+    Name(str)
+    Pair(a: int, b: bool)
+    End
+}
+
+# Tier 3: value-recursive.
+@derive(Eq, Repr)
+enum Expr {
+    Num(int)
+    Neg(Expr)
+    Add(lhs: Expr, rhs: Expr)
+}
+
+# Tier 3: five `int`s are more than 32 bytes.
+@derive(Eq, Repr)
+enum Big {
+    Wide(int, int, int, int, int)
+    Small
+}
+
+struct Holder {
+    color: Color
+    token: Token
+    expr: Expr
+}
+
+fn main() {
+    let c = Color.Green
+    print(c)
+    print(c == Color.Green, c == Color.Red, c != Color.Blue)
+
+    let tokens = [
+        Token.Int(42),
+        Token.Float(1.5),
+        Token.Flag(True),
+        Token.Name("x\"y"),
+        Token.Pair(a=7, b=False),
+        Token.End,
+    ]
+    print(tokens)
+    for t in tokens {
+        print(t)
+    }
+    # Keyword arguments in any order; tags compared before payloads.
+    print(Token.Pair(b=True, a=1) == Token.Pair(a=1, b=True))
+    print(Token.Int(1) == Token.Float(1.0))
+    print(Token.Name("a") == Token.Name("a"), Token.Name("a") != Token.Name("b"))
+
+    let e = Expr.Add(lhs=Expr.Num(1), rhs=Expr.Neg(Expr.Num(2)))
+    print(e)
+    print(e == Expr.Add(lhs=Expr.Num(1), rhs=Expr.Neg(Expr.Num(2))))
+    print(e == Expr.Num(1))
+
+    let b = Big.Wide(1, 2, 3, 4, 5)
+    print(b, Big.Small)
+    print(b == Big.Wide(1, 2, 3, 4, 5), b == Big.Small, Big.Small == Big.Small)
+
+    let pair = (Color.Blue, Token.Int(3))
+    print(pair)
+    let h = Holder(color=Color.Red, token=Token.Name("n"), expr=Expr.Num(0))
+    print(h.color, h.token, h.expr)
+    h.token = Token.End
+    print(h.token)
+
+    let colors = [Color.Red, Color.Green]
+    colors.append(Color.Blue)
+    colors.append(colors[0])
+    print(colors)
+}

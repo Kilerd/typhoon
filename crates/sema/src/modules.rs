@@ -66,6 +66,7 @@ impl ModuleId {
 pub(crate) enum ItemKind {
     Fn,
     Struct,
+    Enum,
     Trait,
     Const,
     Type,
@@ -78,6 +79,7 @@ impl ItemKind {
         match self {
             ItemKind::Fn => "function",
             ItemKind::Struct => "struct",
+            ItemKind::Enum => "enum",
             ItemKind::Trait => "trait",
             ItemKind::Const => "constant",
             ItemKind::Type => "type",
@@ -173,11 +175,11 @@ impl Modules {
                 let (kind, is_pub) = match item {
                     ast::Item::Fn(d) => (ItemKind::Fn, d.is_pub),
                     ast::Item::Struct(d) => (ItemKind::Struct, d.is_pub),
+                    ast::Item::Enum(d) => (ItemKind::Enum, d.is_pub),
                     ast::Item::Trait(d) => (ItemKind::Trait, d.is_pub),
                     ast::Item::Const(d) => (ItemKind::Const, d.is_pub),
                     ast::Item::Extern(d) => (ItemKind::Extern, d.is_pub),
-                    // Rejected by `collect_items` until enums are checked.
-                    ast::Item::Impl(_) | ast::Item::Enum(_) => continue,
+                    ast::Item::Impl(_) => continue,
                 };
                 let name = item.name();
                 items.entry(name.name.clone()).or_insert(ItemInfo {
