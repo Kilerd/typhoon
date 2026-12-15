@@ -3,6 +3,7 @@
 
 pub const MAX_HEADER_BYTES: int = 8192
 pub const DEFAULT_MAX_BODY_BYTES: int = 65536
+pub const MAX_HEADER_FIELDS: int = 100
 
 const MAX_HTTP_TIMESTAMP: int = 253402300799
 
@@ -211,7 +212,11 @@ fn validate_head_bytes(buf: bytes, idx: int) -> Result<None, ParseError> {
     return Ok(None)
 }
 
-fn parse_headers(lines: list<str>) -> Result<dict<str, str>, ParseError> {
+fn parse_headers(lines: list<str>, max_header_fields: int) -> Result<dict<str, str>, ParseError> {
+    let field_count = len(lines) - 1
+    if max_header_fields <= 0 or field_count > max_header_fields {
+        return Err(parse_err(431, "request header fields too large"))
+    }
     let grouped: dict<str, list<str>> = {}
     let mut i = 1
     let n = len(lines)
@@ -277,6 +282,7 @@ pub fn parse_request(
     buf: bytes,
     max_header_bytes: int = MAX_HEADER_BYTES,
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+    max_header_fields: int = MAX_HEADER_FIELDS,
 ) -> Result<ParsedRequest | None, ParseError> {
     let idx = buf.find("\r\n\r\n")
     if idx == -1 {
@@ -325,7 +331,7 @@ pub fn parse_request(
         query = target[q + 1:]
     }
 
-    let headers = parse_headers(lines)?
+    let headers = parse_headers(lines, max_header_fields)?
     if version == "HTTP/1.1" {
         let host = headers.get("host")
         if host is None {
