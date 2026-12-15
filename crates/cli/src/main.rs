@@ -29,7 +29,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use typhoon_driver::{
-    BuildOptions, DriverError, Target, compile_path_to_ir_with_provider, compile_path_with_provider,
+    BuildOptions, DriverError, Target, compile_path_in_memory, compile_path_to_ir_with_provider,
 };
 
 use memory::{Limit, MeteredFs};
@@ -47,8 +47,8 @@ const EXIT_USAGE: u8 = 2;
     about = "The Typhoon compiler: Python-flavoured syntax, static types, native binaries",
     long_about = None,
     after_help = "Environment:\n  \
-        TYPHOON_MEMORY_LIMIT  The most memory compiling may take, in MiB, or `off` for no \
-        limit [default: grows with the size of the program]",
+        TYPHOON_MEMORY_LIMIT  The most memory compiling may take: a positive whole number \
+        of MiB, or `off` for no limit [default: grows with the size of the program]",
 )]
 struct Cli {
     #[command(subcommand)]
@@ -160,6 +160,21 @@ fn read_source(files: &MeteredFs, file: &Path) -> Result<(), Error> {
         .map_err(|err| Error::Usage(format!("cannot read `{}`: {err}", file.display())))
 }
 
+/// Does the compiler's work in memory under the limit — reads `file`, then
+/// runs `compile`, which loads, checks and generates IR or wasm — and lifts
+/// the limit as soon as that returns, whatever it returns: only then is
+/// anything written, a scratch directory made or `clang` started
+/// (DESIGN §6.4).
+fn in_memory<T>(
+    files: &MeteredFs,
+    file: &Path,
+    compile: impl FnOnce() -> Result<T, DriverError>,
+) -> Result<T, Error> {
+    let done = read_source(files, file).and_then(|()| compile().map_err(Error::Driver));
+    files.lift();
+    done
+}
+
 /// Default output path for `build`: the source file's stem in the current
 /// directory, with `-wasm` appended for a wasm build so that it cannot
 /// overwrite the native executable of the same program.
@@ -189,7 +204,6 @@ fn run(cmd: Cmd, files: &MeteredFs) -> Result<ExitCode, Error> {
             keep_temps,
         } => {
             let target: Target = target.parse().map_err(Error::Usage)?;
-            read_source(files, &file)?;
             let output = output.unwrap_or_else(|| default_output(&file, target));
             let opts = BuildOptions {
                 opt_level,
@@ -198,7 +212,8 @@ fn run(cmd: Cmd, files: &MeteredFs) -> Result<ExitCode, Error> {
                 output: Some(output.clone()),
                 target,
             };
-            let artifact = compile_path_with_provider(files, &file, &opts)?;
+            let compiled = in_memory(files, &file, || compile_path_in_memory(files, &file, &opts))?;
+            let artifact = compiled.write()?;
             if let Some(ir) = artifact.ir() {
                 let ir_path = output.with_extension("ll");
                 std::fs::write(&ir_path, ir).map_err(DriverError::Io)?;
@@ -224,12 +239,12 @@ fn run(cmd: Cmd, files: &MeteredFs) -> Result<ExitCode, Error> {
             opt_level,
             args,
         } => {
-            read_source(files, &file)?;
             let opts = BuildOptions {
                 opt_level,
                 ..BuildOptions::default()
             };
-            let artifact = compile_path_with_provider(files, &file, &opts)?;
+            let compiled = in_memory(files, &file, || compile_path_in_memory(files, &file, &opts))?;
+            let artifact = compiled.write()?;
             // Inherit stdio, leave Ctrl-C to the program, and report signal
             // death n as 128 + n (RFC-0010 §4.3 #5, §4.5 #8).
             let code = run::exec_compiled(artifact.binary(), &args).map_err(DriverError::Io)?;
@@ -237,8 +252,9 @@ fn run(cmd: Cmd, files: &MeteredFs) -> Result<ExitCode, Error> {
         }
 
         Cmd::EmitIr { file, output } => {
-            read_source(files, &file)?;
-            let ir = compile_path_to_ir_with_provider(files, &file)?;
+            let ir = in_memory(files, &file, || {
+                compile_path_to_ir_with_provider(files, &file)
+            })?;
             match output {
                 Some(path) => std::fs::write(&path, ir).map_err(DriverError::Io)?,
                 None => {
@@ -251,8 +267,9 @@ fn run(cmd: Cmd, files: &MeteredFs) -> Result<ExitCode, Error> {
         }
 
         Cmd::Check { file } => {
-            read_source(files, &file)?;
-            compile_path_to_ir_with_provider(files, &file)?;
+            in_memory(files, &file, || {
+                compile_path_to_ir_with_provider(files, &file)
+            })?;
             Ok(ExitCode::SUCCESS)
         }
     }

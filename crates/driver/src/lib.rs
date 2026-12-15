@@ -49,12 +49,11 @@ pub mod wasm;
 pub(crate) mod temp;
 
 pub use program::{
-    check_path, check_path_with_std_sources, compile_path, compile_path_to_ir,
-    compile_path_to_ir_with_provider, compile_path_to_ir_with_std_sources, compile_path_to_wasm,
-    compile_path_to_wasm_with_std_sources, compile_path_with_provider,
-    compile_path_with_std_sources,
+    check_path, check_path_with_std_sources, compile_path, compile_path_in_memory,
+    compile_path_to_ir, compile_path_to_ir_with_provider, compile_path_to_ir_with_std_sources,
+    compile_path_to_wasm, compile_path_to_wasm_with_std_sources, compile_path_with_std_sources,
 };
-/// The file access [`compile_path_with_provider`] and
+/// The file access [`compile_path_in_memory`] and
 /// [`compile_path_to_ir_with_provider`] read a program through.
 pub use typhoon_loader::{DirEntry, EntryKind, FsProvider, SourceProvider};
 
@@ -157,6 +156,59 @@ impl Artifact {
     /// The files of a [`Target::Wasm`] build.
     pub fn wasm_package(&self) -> Option<&wasm::WasmPackage> {
         self.package.as_ref()
+    }
+}
+
+/// A program compiled as far as it goes in memory — loaded, checked, and
+/// turned into LLVM IR and the `@link` inputs it needs, or into a wasm
+/// module — with nothing written yet: no file, no scratch directory, no
+/// `clang`.
+///
+/// [`compile_path_in_memory`] makes one and [`Compiled::write`] finishes it;
+/// the two halves are [`compile_path`]. The CLI lifts its memory limit in
+/// between, so that the limit never stops a build halfway through writing it
+/// (DESIGN §6.4).
+#[derive(Debug)]
+pub struct Compiled {
+    /// The entry file, as `clang` and the wasm package name it.
+    name: String,
+    opts: BuildOptions,
+    code: Code,
+}
+
+/// What [`Compiled`] holds for its target.
+#[derive(Debug)]
+enum Code {
+    /// LLVM IR, the `@link` inputs it needs, and how long producing them
+    /// took, for `TYPHOON_TIMINGS`.
+    Native {
+        ir: String,
+        links: ResolvedLinks,
+        frontend: Duration,
+    },
+    /// A wasm module.
+    Wasm(Vec<u8>),
+}
+
+impl Compiled {
+    /// The second half of [`compile_path`]: links the executable with
+    /// `clang`, or writes the wasm package, where the options it was compiled
+    /// with say.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Link`] if `clang` fails, [`DriverError::Toolchain`] if
+    /// part of the toolchain is missing, [`DriverError::InvalidOptLevel`] for
+    /// `opt_level > 3`, [`DriverError::Io`] if a file cannot be written.
+    pub fn write(self) -> Result<Artifact, DriverError> {
+        match self.code {
+            Code::Native {
+                ir,
+                links,
+                frontend,
+            } => build_native(&self.name, ir, &links, frontend, &self.opts),
+            Code::Wasm(module) => package_wasm(&self.name, &module, &self.opts),
+        }
     }
 }
 

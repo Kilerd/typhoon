@@ -2,12 +2,17 @@
 #![allow(dead_code)]
 
 pub mod proc;
+#[path = "../../../../tests/support/scratch.rs"]
+mod scratch;
 pub mod wasm;
+
+/// The per-test scratch directory every suite here uses (an alias rather
+/// than a re-export, so that a suite without one does not warn).
+pub type Scratch = scratch::Scratch;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The workspace root (`crates/driver/../..`).
 pub fn repo_root() -> &'static Path {
@@ -58,40 +63,6 @@ pub fn ensure_runtime_lib() -> &'static Path {
         }
         typhoon_driver::toolchain::runtime_lib().unwrap_or_else(|err| panic!("{err}"))
     })
-}
-
-static SCRATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// A per-test scratch directory, removed when dropped.
-pub struct Scratch {
-    path: PathBuf,
-}
-
-impl Scratch {
-    pub fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "typhoon-it-{label}-{}-{}",
-            std::process::id(),
-            SCRATCH_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).expect("cannot create scratch directory");
-        Self { path }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn join(&self, name: &str) -> PathBuf {
-        self.path.join(name)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
 }
 
 /// Renders a minimal unified diff between two blocks of text.

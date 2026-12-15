@@ -14,7 +14,7 @@ use typhoon_loader::{FsProvider, SourceProvider};
 use typhoon_sema::hir;
 use typhoon_std_sources::StdSources;
 
-use crate::{Artifact, BuildOptions, DriverError, Target};
+use crate::{Artifact, BuildOptions, Code, Compiled, DriverError, Target};
 
 /// Parses and type-checks one in-memory source file, keeping the [`SourceMap`]
 /// for link-time diagnostics.
@@ -198,19 +198,22 @@ pub fn compile_path(entry: &Path, opts: &BuildOptions) -> Result<Artifact, Drive
     compile_path_with_std_sources(entry, opts, StdSources::production())
 }
 
-/// Like [`compile_path`], reading the program's files through `provider`
-/// rather than straight from the file system; the CLI meters them this way
-/// for its memory limit (DESIGN §6.4).
+/// The first half of [`compile_path`], reading the program's files through
+/// `provider`: loads, checks and compiles the program in memory, to LLVM IR
+/// and the `@link` inputs it needs or to a wasm module, and stops before
+/// [`Compiled::write`] creates a file, a directory or a process. The CLI
+/// limits the memory of this half only (DESIGN §6.4).
 ///
 /// # Errors
 ///
-/// As [`compile_path`].
-pub fn compile_path_with_provider(
+/// [`DriverError::Compile`] if the frontend rejects the program, and
+/// [`DriverError::Io`] when the entry file cannot be read.
+pub fn compile_path_in_memory(
     provider: &dyn SourceProvider,
     entry: &Path,
     opts: &BuildOptions,
-) -> Result<Artifact, DriverError> {
-    compile_path_from(provider, entry, opts, StdSources::production())
+) -> Result<Compiled, DriverError> {
+    compile_path_in_memory_from(provider, entry, opts, StdSources::production())
 }
 
 /// Like [`compile_path`], with an explicit [`StdSources`] table for integration
@@ -225,31 +228,35 @@ pub fn compile_path_with_std_sources(
     opts: &BuildOptions,
     std_sources: StdSources,
 ) -> Result<Artifact, DriverError> {
-    compile_path_from(&FsProvider, entry, opts, std_sources)
+    compile_path_in_memory_from(&FsProvider, entry, opts, std_sources)?.write()
 }
 
-/// Compiles the program whose entry file is `entry`, read through `provider`,
-/// as [`compile_path`] describes.
-fn compile_path_from(
+/// [`compile_path_in_memory`], with an explicit [`StdSources`] table.
+fn compile_path_in_memory_from(
     provider: &dyn SourceProvider,
     entry: &Path,
     opts: &BuildOptions,
     std_sources: StdSources,
-) -> Result<Artifact, DriverError> {
-    let name = entry.to_string_lossy();
-    match opts.target {
-        Target::Wasm => {
-            let module = compile_path_to_wasm_from(provider, entry, std_sources)?;
-            crate::package_wasm(&name, &module, opts)
-        }
+) -> Result<Compiled, DriverError> {
+    let code = match opts.target {
+        Target::Wasm => Code::Wasm(compile_path_to_wasm_from(provider, entry, std_sources)?),
         Target::Native => {
             let start = Instant::now();
             let (program, sources) = check_path_with_sources(provider, entry, std_sources)?;
             let links = crate::link::resolve_active_links(&program, &sources)?;
             let ir = typhoon_codegen::emit_program(&program);
-            crate::build_native(&name, ir, &links, start.elapsed(), opts)
+            Code::Native {
+                ir,
+                links,
+                frontend: start.elapsed(),
+            }
         }
-    }
+    };
+    Ok(Compiled {
+        name: entry.to_string_lossy().into_owned(),
+        opts: opts.clone(),
+        code,
+    })
 }
 
 /// Renders every diagnostic, one string each.
