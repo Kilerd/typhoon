@@ -57,7 +57,7 @@ impl<'p> Emitter<'p> {
     fn bytes_literal(&mut self, data: &[u8]) -> String {
         if data.is_empty() {
             self.decls
-                .insert("declare noalias ptr @ty_list_new(i64, i8, i64) nounwind");
+                .insert("declare ptr @ty_list_new(i64, i8, i64) nounwind");
             let out = self.fresh();
             self.emit(&format!(
                 "{out} = call ptr @ty_list_new(i64 1, i8 1, i64 0)"
@@ -66,7 +66,7 @@ impl<'p> Emitter<'p> {
         }
         let (global, len) = self.raw_bytes_slice(data);
         self.decls
-            .insert("declare noalias ptr @ty_bytes_from(ptr nocapture readonly, i64) nounwind");
+            .insert("declare ptr @ty_bytes_from(ptr nocapture readonly, i64) nounwind");
         let out = self.fresh();
         self.emit(&format!(
             "{out} = call ptr @ty_bytes_from(ptr {global}, i64 {len})"
@@ -294,7 +294,7 @@ impl<'p> Emitter<'p> {
         let start = self.expr(func, start);
         let stop = self.expr(func, stop);
         self.decls.insert(
-            "declare noalias ptr @ty_bytes_slice(ptr nocapture readonly, i64, i64) nounwind",
+            "declare ptr @ty_bytes_slice(ptr nocapture readonly, i64, i64) nounwind",
         );
         let out = self.fresh();
         self.emit(&format!(
@@ -313,7 +313,7 @@ impl<'p> Emitter<'p> {
         let lhs = self.expr(func, lhs);
         let rhs = self.expr(func, rhs);
         self.decls.insert(
-            "declare noalias ptr @ty_bytes_concat(ptr nocapture readonly, ptr nocapture readonly) nounwind",
+            "declare ptr @ty_bytes_concat(ptr nocapture readonly, ptr nocapture readonly) nounwind",
         );
         let out = self.fresh();
         self.emit(&format!(
@@ -372,7 +372,7 @@ impl<'p> Emitter<'p> {
         let recv = self.expr(func, recv);
         let (src, len) = self.str_parts(&recv);
         self.decls
-            .insert("declare noalias ptr @ty_bytes_from(ptr nocapture readonly, i64) nounwind");
+            .insert("declare ptr @ty_bytes_from(ptr nocapture readonly, i64) nounwind");
         let out = self.fresh();
         self.emit(&format!(
             "{out} = call ptr @ty_bytes_from(ptr {src}, i64 {len})"

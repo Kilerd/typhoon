@@ -124,7 +124,9 @@ struct Emitter<'p> {
     type_defs: String,
     /// Global definitions (string literals, panic messages).
     globals: String,
-    /// The runtime and intrinsic declarations actually used.
+    /// The runtime and intrinsic declarations actually used. One returning a
+    /// list or `bytes` header is never `noalias`, so no pointer derived from
+    /// the header's `data` lives across a call (DESIGN §5.1).
     decls: BTreeSet<&'static str>,
     /// Extern C function declarations actually called (RFC-0007 §4.6 #5, §4.12 #2).
     extern_decls: BTreeSet<String>,

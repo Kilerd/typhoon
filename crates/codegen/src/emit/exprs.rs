@@ -364,7 +364,7 @@ impl<'p> Emitter<'p> {
             hir::ExprKind::ListWithCapacity { elem, cap } => {
                 let cap = self.expr(func, cap);
                 self.decls
-                    .insert("declare noalias ptr @ty_list_new(i64, i8, i64) nounwind");
+                    .insert("declare ptr @ty_list_new(i64, i8, i64) nounwind");
                 let out = self.fresh();
                 self.emit(&format!(
                     "{out} = call ptr @ty_list_new(i64 {}, i8 {}, i64 {cap})",
