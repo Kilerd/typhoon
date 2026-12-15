@@ -9,6 +9,8 @@
 // CodeMirror comes from a CDN (with a <textarea> fallback when it does not),
 // and the wasm glue in ./pkg is produced by web/build.sh.
 
+import { guardCompiler } from "./compiler.js";
+
 // CodeMirror is split over several packages that must all end up as *one*
 // instance: extensions are matched by object identity, so a second copy of
 // @codemirror/language means the highlighter silently stops highlighting (and
@@ -324,10 +326,11 @@ function compileNow() {
 
   let result;
   try {
-    result = JSON.parse(compileFn(editor.getValue()));
+    result = compileFn(editor.getValue());
   } catch (err) {
     // A panic in the compiler traps the wasm module; say so instead of
-    // silently showing stale output.
+    // silently showing stale output. (Crossing the memory limit traps it too,
+    // but ./compiler.js turns that into an ordinary result with the error.)
     console.error(err);
     setStatus("error", "the compiler crashed — see the browser console");
     setPanel("diagnostics", String(err), "");
@@ -522,7 +525,7 @@ function runNow() {
 
   let result;
   try {
-    result = JSON.parse(compileWasmFn(editor.getValue()));
+    result = compileWasmFn(editor.getValue());
   } catch (err) {
     console.error(err);
     setStatus("error", "the compiler crashed — see the browser console");
@@ -724,8 +727,9 @@ async function main() {
   try {
     const wasm = await import("./pkg/typhoon_playground.js");
     await wasm.default();
-    compileFn = wasm.compile;
-    compileWasmFn = wasm.compile_wasm;
+    const compiler = guardCompiler(wasm);
+    compileFn = compiler.compile;
+    compileWasmFn = compiler.compileWasm;
     els.run.disabled = false;
   } catch (err) {
     console.error(err);

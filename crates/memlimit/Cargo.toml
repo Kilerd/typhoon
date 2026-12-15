@@ -1,0 +1,11 @@
+[package]
+name = "typhoon-memlimit"
+version.workspace = true
+edition.workspace = true
+description = "The memory limit of a Typhoon compilation: a counting global allocator"
+
+[lib]
+name = "typhoon_memlimit"
+path = "src/lib.rs"
+
+[dependencies]

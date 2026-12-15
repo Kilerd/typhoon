@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 typhoon-driver = { path = "../driver" }
+typhoon-memlimit = { path = "../memlimit" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"

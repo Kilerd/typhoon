@@ -18,6 +18,7 @@ typhoon-codegen-wasm = { path = "../codegen-wasm" }
 typhoon-diag = { path = "../diag" }
 typhoon-lexer = { path = "../lexer" }
 typhoon-loader = { path = "../loader" }
+typhoon-memlimit = { path = "../memlimit" }
 typhoon-sema = { path = "../sema" }
 typhoon-std-sources = { path = "../std-sources" }
 
