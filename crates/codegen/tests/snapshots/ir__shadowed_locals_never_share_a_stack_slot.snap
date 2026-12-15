@@ -169,7 +169,7 @@ entry:
 }
 
 ; -- runtime and intrinsics ---------------------------------------
-declare noalias ptr @ty_list_new(i64, i8, i64) nounwind
+declare ptr @ty_list_new(i64, i8, i64) nounwind
 declare void @ty_list_grow(ptr, i64, i8, i64) nounwind
 declare void @ty_print_end() nounwind
 declare void @ty_print_int(i64) nounwind

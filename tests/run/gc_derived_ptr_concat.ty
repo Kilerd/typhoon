@@ -1,0 +1,22 @@
+# Regression for a native -O2 miscompile under the conservative GC: in a loop
+# that allocates, Loop Strength Reduction rewrote the element address into a
+# pointer that walks past the list's data block, and the list header, the
+# only other reference to the block, was proved untouched by the calls and
+# dropped. The collector then reclaimed the block while the loop still read
+# it. List headers are not `noalias` for that reason (DESIGN 5.1).
+# Shape: the allocation is a string concatenation, `names[i % 7] + "!"`.
+# milestone: M4
+# expect: 454996768
+
+fn main() {
+    let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg"]
+    let out: list<str> = []
+    for i in range(20000) {
+        out.append(names[i % 7] + "!")
+    }
+    let mut total = 0
+    for s in out {
+        total = (total * 31 + len(s)) % 1000000007
+    }
+    print(total)
+}
