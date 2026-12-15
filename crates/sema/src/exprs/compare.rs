@@ -78,6 +78,20 @@ impl Checker<'_> {
             return self.report_operand_mismatch(&lhs, &rhs, false, span);
         }
 
+        self.lower_compare(entry, op, ordered, lhs, rhs, span)
+    }
+
+    /// Lowers a comparison whose operands have the same type, or reports that
+    /// the type lacks it. `ordered` is false for `==` and `!=`.
+    fn lower_compare(
+        &mut self,
+        entry: &ast::CompareTail,
+        op: hir::CmpOp,
+        ordered: bool,
+        lhs: hir::Expr,
+        rhs: hir::Expr,
+        span: Span,
+    ) -> hir::Expr {
         let kind = match self.types.get(lhs.ty) {
             crate::types::Type::Int => hir::ExprKind::IntCmp {
                 op,
