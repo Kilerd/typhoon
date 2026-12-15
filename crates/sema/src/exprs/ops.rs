@@ -141,54 +141,8 @@ impl Checker<'_> {
         }
 
         let ty = lhs.ty;
-        let int_op = |op: ast::BinOp| -> Option<hir::IntOp> {
-            Some(match op {
-                ast::BinOp::Add => hir::IntOp::Add,
-                ast::BinOp::Sub => hir::IntOp::Sub,
-                ast::BinOp::Mul => hir::IntOp::Mul,
-                ast::BinOp::FloorDiv => hir::IntOp::FloorDiv,
-                ast::BinOp::Mod => hir::IntOp::Mod,
-                ast::BinOp::Pow => hir::IntOp::Pow,
-                ast::BinOp::BitAnd => hir::IntOp::BitAnd,
-                ast::BinOp::BitOr => hir::IntOp::BitOr,
-                ast::BinOp::BitXor => hir::IntOp::BitXor,
-                ast::BinOp::Shl => hir::IntOp::Shl,
-                ast::BinOp::Shr => hir::IntOp::Shr,
-                ast::BinOp::Div => return None,
-            })
-        };
-
         match ty {
-            TypeId::INT => {
-                if op == ast::BinOp::Div {
-                    return hir::Expr {
-                        kind: hir::ExprKind::IntDiv {
-                            lhs: Box::new(lhs),
-                            rhs: Box::new(rhs),
-                        },
-                        ty: TypeId::FLOAT,
-                        span,
-                    };
-                }
-                // `x ** 2` is a multiplication, not a runtime call.
-                if op == ast::BinOp::Pow && matches!(rhs.kind, hir::ExprKind::Int(2)) {
-                    return hir::Expr {
-                        kind: hir::ExprKind::IntSquare(Box::new(lhs)),
-                        ty: TypeId::INT,
-                        span,
-                    };
-                }
-                let op = int_op(op).expect("Div handled above");
-                hir::Expr {
-                    kind: hir::ExprKind::IntBin {
-                        op,
-                        lhs: Box::new(lhs),
-                        rhs: Box::new(rhs),
-                    },
-                    ty: TypeId::INT,
-                    span,
-                }
-            }
+            TypeId::INT => Self::int_binary(op, lhs, rhs, span),
             TypeId::FLOAT => {
                 let float_op = match op {
                     ast::BinOp::Add => hir::FloatOp::Add,
@@ -281,6 +235,55 @@ impl Checker<'_> {
                 }
                 self.error_expr(span)
             }
+        }
+    }
+
+    /// An arithmetic or bitwise operator on two `int`s. `/` gives a `float`.
+    fn int_binary(op: ast::BinOp, lhs: hir::Expr, rhs: hir::Expr, span: Span) -> hir::Expr {
+        let int_op = |op: ast::BinOp| -> Option<hir::IntOp> {
+            Some(match op {
+                ast::BinOp::Add => hir::IntOp::Add,
+                ast::BinOp::Sub => hir::IntOp::Sub,
+                ast::BinOp::Mul => hir::IntOp::Mul,
+                ast::BinOp::FloorDiv => hir::IntOp::FloorDiv,
+                ast::BinOp::Mod => hir::IntOp::Mod,
+                ast::BinOp::Pow => hir::IntOp::Pow,
+                ast::BinOp::BitAnd => hir::IntOp::BitAnd,
+                ast::BinOp::BitOr => hir::IntOp::BitOr,
+                ast::BinOp::BitXor => hir::IntOp::BitXor,
+                ast::BinOp::Shl => hir::IntOp::Shl,
+                ast::BinOp::Shr => hir::IntOp::Shr,
+                ast::BinOp::Div => return None,
+            })
+        };
+
+        if op == ast::BinOp::Div {
+            return hir::Expr {
+                kind: hir::ExprKind::IntDiv {
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                ty: TypeId::FLOAT,
+                span,
+            };
+        }
+        // `x ** 2` is a multiplication, not a runtime call.
+        if op == ast::BinOp::Pow && matches!(rhs.kind, hir::ExprKind::Int(2)) {
+            return hir::Expr {
+                kind: hir::ExprKind::IntSquare(Box::new(lhs)),
+                ty: TypeId::INT,
+                span,
+            };
+        }
+        let op = int_op(op).expect("Div handled above");
+        hir::Expr {
+            kind: hir::ExprKind::IntBin {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            ty: TypeId::INT,
+            span,
         }
     }
 
