@@ -401,12 +401,14 @@ unsafe extern "C" fn stressed_malloc_atomic(size: usize) -> *mut c_void {
     unsafe { stressed(size, true) }
 }
 
-/// Words of stack [`clear_stack`] zeroes: room for the frame of [`stressed`]
-/// and those of Boehm down to where it scans the stack.
+/// Words of the array [`clear_stack`] zeroes. An empirical figure, not a
+/// bound: on the toolchains it was checked with, it spans the frame of
+/// [`stressed`] and those of Boehm down to where it scans the stack.
 #[cfg(not(test))]
 const CLEARED_STACK_WORDS: usize = 2048;
 
-/// Zeroes the [`CLEARED_STACK_WORDS`] words of stack below the caller's frame.
+/// Zeroes a local array of [`CLEARED_STACK_WORDS`] words, which lies on the
+/// stack just below the caller's frame, to cut down false roots there.
 ///
 /// Boehm scans every frame that is live during a collection, including the
 /// slots a frame has not written yet. Such a slot still holds whatever an
@@ -414,10 +416,17 @@ const CLEARED_STACK_WORDS: usize = 2048;
 /// program has lost the base of, the very bug the pressure mode hunts: the
 /// collector then keeps the block, so it is neither poisoned nor reused and
 /// the bug goes unseen. Which slots stay unwritten depends on how the
-/// compiler lays out each frame, so instead of relying on a layout, the
-/// entry points clear the stack that [`stressed`] and the collections under
-/// it are about to use. The entry points themselves keep no locals of their
-/// own across the call.
+/// compiler lays out each frame, so rather than rely on one layout, the
+/// entry points clear most of the stack that [`stressed`] and the
+/// collections under it are about to use.
+///
+/// This narrows the problem; it does not close it. Only the array is
+/// zeroed, not the return address and registers this function saves beside
+/// it, and within one stressed allocation, an earlier call into Boehm (a
+/// collection, the allocation or the registration) writes the area again
+/// before a later collection scans it. After a toolchain upgrade, check the
+/// assembly of these functions and rerun the pressure mode with the list
+/// headers `noalias` again (DESIGN 5.1.1).
 #[cfg(not(test))]
 #[inline(never)]
 fn clear_stack() {
@@ -434,7 +443,8 @@ fn clear_stack() {
 /// registered ends the program rather than leave a block unpoisoned.
 ///
 /// Never inlined, so that its frame, and Boehm's below it whenever it
-/// collects, is laid out on the stack [`clear_stack`] has just zeroed.
+/// collects, is laid out on the stack [`clear_stack`] has just cleared (see
+/// there for what that does not cover).
 ///
 /// # Safety
 ///
