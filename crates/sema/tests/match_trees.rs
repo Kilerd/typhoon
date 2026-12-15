@@ -281,10 +281,10 @@ fn every_row_a_case_rebuilds_counts_toward_the_work_limit() {
 
 #[test]
 fn the_text_of_a_str_literal_counts_toward_the_work_limit() {
-    // Finding the case of a literal hashes it three times and compares it
-    // once, and the tree copies it twice, a unit of work for each word:
-    // 786,432 units for a mebibyte, within the limit of 1,048,576, and
-    // twice that for two, past it.
+    // Numbering a literal pays two units a word, and copying it into its
+    // case and its test two more: with the 5 the rows take, 524,293 units
+    // for a mebibyte, within the limit of 1,048,576, and 1,048,581 for two,
+    // past it.
     let src = |mebibytes: usize| {
         let text = "x".repeat(mebibytes << 20);
         format!(
@@ -373,12 +373,13 @@ fn arm_by_arm_a_flag_skips_only_what_follows_an_arm_that_falls_through() {
 }
 
 #[test]
-fn the_index_of_a_split_hashes_no_literal_again() {
-    // A literal of 150,000 words, then 16 short ones: finding its case
-    // hashes it three times and compares it once, and the tree copies it
-    // twice, 900,000 units of work with the short ones, within the limit.
-    // An index that grew as the short ones came in would hash it again on
-    // each of three growths, 1,350,000 units, past the limit.
+fn each_literal_pays_for_its_text_at_fixed_rates() {
+    // A literal of `words` words, then 16 of one word, and `_`. Numbering
+    // each literal pays two units a word, and so does copying it into its
+    // case and its test: `4 * words + 64` units, and 53 for the rows the
+    // split copies. However the hash maps probe, 262,114 words take
+    // 1,048,573 units, within the limit of 1,048,576, and one word more
+    // takes 1,048,577, past it.
     let src = |words: usize| {
         let long = "x".repeat(8 * words);
         let short = join(16, "\n", |i| {
@@ -391,9 +392,8 @@ fn the_index_of_a_split_hashes_no_literal_again() {
             "fn f(s: str) -> int {{\n    match s {{\n        \"{long}\" => {{ return -2 }}\n{short}\n        _ => {{ return -1 }}\n    }}\n}}\n\nfn main() {{}}\n"
         )
     };
-    assert!(dump_program(&ok(&src(150_000))).contains("match.case"));
-    // With 229,376 words, 1,376,256 units: arm by arm.
-    assert!(!dump_program(&ok(&src(229_376))).contains("match.case"));
+    assert!(dump_program(&ok(&src(262_114))).contains("match.case"));
+    assert!(!dump_program(&ok(&src(262_115))).contains("match.case"));
 }
 
 #[test]

@@ -86,8 +86,10 @@ const PATTERN: &str = "checks one arm's pattern once: in proportion to the patte
 const LOWERING: &str = "lowers a checked `match`: in proportion to its patterns";
 /// Builds or emits the decision tree of a checked `match`: at most
 /// `MAX_DECISION_NODES` nodes emitted, and `MAX_DECISION_WORK` units of
-/// work (pattern slots and words of literal text copied) while building
-/// it; the widths it measures are one per type (`src/matching/tree.rs`).
+/// work (pattern slots copied, and words of literal text numbered or
+/// copied) while building it; the widths it measures are one per type of
+/// the program, and the numbers it gives literals one per literal pattern
+/// of the arms (`src/matching/tree.rs`).
 const TREE: &str = "the decision tree: within its limits on nodes and on work";
 /// Keeps a value per arm, per binding or per `|` level of one arm, or
 /// clones the state before the `match` for each arm, as each branch of an
@@ -206,6 +208,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/tree.rs", "field", 4, TREE),
     ("matching/tree.rs", "leaf", 2, TREE),
     ("matching/tree.rs", "node", 6, TREE),
+    ("matching/tree.rs", "number_literals", 11, TREE),
     ("matching/tree.rs", "split", 11, TREE),
     ("matching/tree/emit.rs", "dispatch", 5, TREE),
     ("matching/tree/emit.rs", "dispatch_if", 1, TREE),

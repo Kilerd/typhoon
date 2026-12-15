@@ -25,16 +25,14 @@
 
 mod emit;
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::hash::{Hash, Hasher};
 
 use typhoon_diag::{FileId, Span};
 
 use super::lower::ArmLowering;
 use super::patterns::{Ctor, Pat, PatKind};
-use super::usefulness::{ctor_count, ctor_fields};
+use super::usefulness::{ctor_count, ctor_fields, text_words};
 use crate::types::{Type, TypeId, TypeTable};
 
 /// The most nodes the tree of one `match` may have: its tests and leaves,
@@ -58,9 +56,10 @@ const MIN_COST_LIMIT: usize = 128;
 pub(crate) const MAX_DECISION_DEPTH: usize = 32;
 
 /// The most work building one tree may take: one unit for each pattern
-/// slot copied into the rows of the matrices below its root, and for each
-/// word (8 bytes) of `str` literal text that finding its case reads, to
-/// hash it or compare it, or that is copied into the tree and its code.
+/// slot copied into the rows of the matrices below its root, and two for
+/// each word (8 bytes) of the text of each `str` literal pattern, which is
+/// hashed and compared once to number it ([`Builder::number_literals`]),
+/// and two more each time it is copied into the tree and its code.
 const MAX_DECISION_WORK: usize = 1 << 20;
 
 /// The most wasm locals the trees of one function may take, counted as
@@ -162,36 +161,13 @@ struct Split<'p> {
     default: Vec<Row<'p>>,
 }
 
-/// A constructor as a key of the index of a split. Hashing or comparing a
-/// `str` literal reads its text, and each word read is counted in `read`,
-/// so that building pays for what the index reads, however often.
-struct Key<'p, 'r> {
-    ctor: &'p Ctor,
-    read: &'r Cell<usize>,
+/// A constructor as a key of the index of a split: a `str` literal by the
+/// number its text was given, so that the index reads no text.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Key<'p> {
+    Literal(u32),
+    Ctor(&'p Ctor),
 }
-
-impl Key<'_, '_> {
-    fn reads(&self) {
-        self.read
-            .set(self.read.get().saturating_add(text_words(self.ctor)));
-    }
-}
-
-impl Hash for Key<'_, '_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.reads();
-        self.ctor.hash(state);
-    }
-}
-
-impl PartialEq for Key<'_, '_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.reads();
-        self.ctor == other.ctor
-    }
-}
-
-impl Eq for Key<'_, '_> {}
 
 /// What building one tree has spent, each against its limit.
 #[derive(Default)]
@@ -224,6 +200,9 @@ struct Builder<'t> {
     /// The wasm value slots of each type measured so far, as
     /// [`TypeTable::leaf_count`] caps them, kept for the whole program.
     widths: &'t mut HashMap<TypeId, usize>,
+    /// The number of the text of each `str` literal pattern of the arms,
+    /// by the pattern's address: equal texts have one number.
+    literals: HashMap<*const Pat, u32>,
     leaves: Vec<usize>,
     spent: Spent,
     limits: Limits,
@@ -254,6 +233,7 @@ impl Tree {
             occurrences: vec![ty],
             fields: HashMap::new(),
             widths,
+            literals: HashMap::new(),
             leaves: vec![0; arms.len()],
             spent: Spent::default(),
             limits: Limits {
@@ -261,6 +241,7 @@ impl Tree {
                 room,
             },
         };
+        builder.number_literals(arms)?;
         let rows = arms
             .iter()
             .enumerate()
@@ -309,6 +290,53 @@ impl<'t> Builder<'t> {
     fn add_slots(&mut self, count: usize) -> Option<()> {
         self.spent.slots = self.spent.slots.saturating_add(count);
         (self.spent.slots <= self.limits.room.slots).then_some(())
+    }
+
+    /// Numbers the text of each `str` literal pattern of `arms`, equal texts
+    /// alike, for the index of a split to look up without reading the text.
+    /// Each literal pattern is paid for at a fixed rate, whatever the hash
+    /// map does: a unit for each word to hash its text, and one for each to
+    /// compare it with an equal text numbered before it. The map has room
+    /// for every literal from the start, so it never grows, which would hash
+    /// each text in it again.
+    fn number_literals(&mut self, arms: &[ArmLowering]) -> Option<()> {
+        let mut found: Vec<(&Pat, &str)> = Vec::new();
+        let mut stack: Vec<&Pat> = arms.iter().rev().map(|arm| &arm.pat).collect();
+        while let Some(pat) = stack.pop() {
+            match &pat.kind {
+                PatKind::Wild | PatKind::Bind(_) => {}
+                PatKind::Or(alternatives) => stack.extend(alternatives.iter().rev()),
+                PatKind::Ctor(Ctor::Str(text), _) => found.push((pat, text.as_str())),
+                PatKind::Ctor(_, fields) => stack.extend(fields.iter().rev()),
+            }
+        }
+        let mut texts: HashMap<&str, u32> = HashMap::with_capacity(found.len());
+        self.literals.reserve(found.len());
+        for (pat, text) in found {
+            self.add_work(2 * text_words(text.len()))?;
+            let next = u32::try_from(texts.len()).ok()?;
+            let number = *texts.entry(text).or_insert(next);
+            self.literals.insert(std::ptr::from_ref(pat), number);
+        }
+        Some(())
+    }
+
+    /// The key of the constructor `ctor` of the pattern `head` in the index
+    /// of a split; `None` for a literal that was not numbered.
+    fn key<'p>(&self, head: &'p Pat, ctor: &'p Ctor) -> Option<Key<'p>> {
+        match ctor {
+            Ctor::Str(_) => self
+                .literals
+                .get(&std::ptr::from_ref(head))
+                .map(|&number| Key::Literal(number)),
+            Ctor::Variant(_)
+            | Ctor::Bool(_)
+            | Ctor::None
+            | Ctor::Present
+            | Ctor::Result(_)
+            | Ctor::Tuple
+            | Ctor::Int(_) => Some(Key::Ctor(ctor)),
+        }
     }
 
     /// `row` copied, which is paid for.
@@ -451,22 +479,16 @@ impl<'t> Builder<'t> {
     /// the default, each in the order of `rows`.
     fn split<'p>(&mut self, rows: &[Row<'p>], col: usize, at: Occ) -> Option<Split<'p>> {
         // Each case takes a node, so the index holds no more constructors
-        // than the nodes left. Room for them up front keeps it from
-        // growing, which would hash each key in it again.
+        // than the nodes left, and is given room for them up front.
         let reserved = rows
             .len()
             .min(MAX_DECISION_NODES.saturating_sub(self.spent.nodes));
-        let read = Cell::new(0);
-        #[expect(
-            clippy::mutable_key_type,
-            reason = "the cell counts what hashing and comparing a key reads, and is not part of the key"
-        )]
-        let mut index: HashMap<Key<'p, '_>, usize> = HashMap::with_capacity(reserved);
+        let mut index: HashMap<Key<'p>, usize> = HashMap::with_capacity(reserved);
         let mut cases: Vec<(&'p Ctor, Vec<Specialized<'p>>)> = Vec::new();
         for row in rows {
             let head: &'p Pat = row.pats[col];
             if let PatKind::Ctor(ctor, _) = &head.kind {
-                let key = Key { ctor, read: &read };
+                let key = self.key(head, ctor)?;
                 if !index.contains_key(&key) {
                     if index.len() == reserved {
                         return None;
@@ -474,7 +496,6 @@ impl<'t> Builder<'t> {
                     index.insert(key, cases.len());
                     cases.push((ctor, Vec::new()));
                 }
-                self.add_work(read.take())?;
             }
         }
         if !self.fits(cases.len(), 0) {
@@ -486,8 +507,9 @@ impl<'t> Builder<'t> {
             let head = rest.pats.remove(col);
             match &head.kind {
                 PatKind::Ctor(ctor, fields) => {
-                    let found = index.get(&Key { ctor, read: &read }).copied();
-                    self.add_work(read.take())?;
+                    let found = self
+                        .key(head, ctor)
+                        .and_then(|key| index.get(&key).copied());
                     let case = found.and_then(|i| cases.get_mut(i))?;
                     case.1.push((Some(fields.as_slice()), rest));
                 }
@@ -520,7 +542,9 @@ impl<'t> Builder<'t> {
         depth: usize,
     ) -> Option<Case> {
         // The case and the test it emits each copy the text of a `str`.
-        self.add_work(2 * text_words(ctor))?;
+        if let Ctor::Str(text) = ctor {
+            self.add_work(2 * text_words(text.len()))?;
+        }
         let parent = self.occurrences[at];
         let field_types = ctor_fields(self.types, ctor, parent);
         let mut named = vec![false; field_types.len()];
@@ -624,20 +648,6 @@ fn test_locals(ty: TypeId) -> usize {
         2
     } else {
         0
-    }
-}
-
-/// The words of text a `str` literal constructor holds; none for any other.
-fn text_words(ctor: &Ctor) -> usize {
-    match ctor {
-        Ctor::Str(text) => text.len().div_ceil(8),
-        Ctor::Variant(_)
-        | Ctor::Int(_)
-        | Ctor::Bool(_)
-        | Ctor::None
-        | Ctor::Present
-        | Ctor::Result(_)
-        | Ctor::Tuple => 0,
     }
 }
 
