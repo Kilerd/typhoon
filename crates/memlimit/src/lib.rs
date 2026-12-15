@@ -111,9 +111,12 @@ struct Local {
     credit: Cell<usize>,
     /// The [`EPOCH`] in which this thread last counted an allocation within
     /// the limit. While it is still the epoch, [`LIVE`] is within the limit,
-    /// so the credit, which [`LIVE`] includes, may be spent without a check.
-    /// Epoch 0 has no limit, so a thread that has counted nothing yet starts
-    /// in it.
+    /// so the credit, which [`LIVE`] includes, may be spent without a check —
+    /// provided no other thread was allocating when the limit changed: one
+    /// that had already read the old limit may still count against it. The
+    /// CLI and the playground set their limits while only the main thread
+    /// allocates. Epoch 0 has no limit, so a thread that has counted nothing
+    /// yet starts in it.
     epoch: Cell<usize>,
 }
 
@@ -313,9 +316,10 @@ fn reserve_slow(local: &Local, bytes: usize) -> Result<(), Refused> {
     }
     let ahead = commit(bytes - have, CHUNK)?;
     local.credit.set(ahead);
-    // Only now is [`LIVE`] known to be within the limit. Had `commit` refused,
-    // the epoch would still be the old one, and the next allocation would give
-    // back whatever was freed in between and check again.
+    // Only now is [`LIVE`] known to be within the limit (unless another
+    // thread was allocating as it changed; see `Local::epoch`). Had `commit`
+    // refused, the epoch would still be the old one, and the next allocation
+    // would give back whatever was freed in between and check again.
     local.epoch.set(epoch);
     Ok(())
 }
