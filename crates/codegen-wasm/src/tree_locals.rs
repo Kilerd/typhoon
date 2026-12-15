@@ -42,11 +42,8 @@ pub fn tree_locals(program: &hir::Program) -> Result<Vec<TreeLocals>, String> {
     }
     let with = function_locals(&emit::emit_module(program)?)?;
     let without = function_locals(&emit::emit_module(&bare)?)?;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(program.functions.len());
     for (index, func) in program.functions.iter().enumerate() {
-        if trees[index] == 0 && func.tree_slots == 0 {
-            continue;
-        }
         let (Some(&all), Some(&rest)) = (with.get(index), without.get(index)) else {
             return Err(format!("no body for function `{}`", func.name));
         };
@@ -68,7 +65,14 @@ pub fn tree_locals(program: &hir::Program) -> Result<Vec<TreeLocals>, String> {
             "trees took more wasm locals than were counted for them: {over:?}"
         ));
     }
-    Ok(out)
+    // Every function was held to its count above; those with no tree, and
+    // nothing counted or taken, are not listed.
+    Ok(out
+        .into_iter()
+        .zip(trees)
+        .filter(|(t, found)| *found > 0 || t.counted > 0 || t.taken > 0)
+        .map(|(t, _)| t)
+        .collect())
 }
 
 /// Takes the code of every tree out of `func` and empties the hidden locals
@@ -218,6 +222,12 @@ impl Strip<'_> {
     fn code(&mut self, stmt: hir::Stmt, out: &mut Vec<hir::Stmt>) -> Result<(), String> {
         match stmt {
             hir::Stmt::Group(body) => out.push(hir::Stmt::Group(self.block(body)?)),
+            hir::Stmt::Assign { local, .. } if self.is_subject(local) => {
+                return Err(format!(
+                    "the subject of a tree, local {}, is stored inside a tree",
+                    local.index()
+                ));
+            }
             hir::Stmt::Assign { .. } => {}
             hir::Stmt::If { cond, then, else_ } => {
                 out.push(never(cond.span, self.code_block(then)?));
