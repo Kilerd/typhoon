@@ -1,0 +1,44 @@
+# A trait method cannot share a variant's name, whether the `impl` writes it,
+# leaves a required method out or adopts a default; the conflict is the one
+# error, and the method is not reported missing as well (RFC-0008 4.2 #4).
+# milestone: M4
+# errors: 3
+# error: member `Blue` conflicts with variant `Blue` of enum `Color`
+# error: member `Green` conflicts with variant `Green` of enum `Shade`
+# error: member `Light` conflicts with variant `Light` of enum `Shade`
+
+trait Pick {
+    fn Blue(self) -> int
+}
+
+trait Paint {
+    fn Green(self) -> int
+}
+
+trait Glow {
+    fn Light(self) -> int {
+        return 0
+    }
+}
+
+enum Color {
+    Red
+    Blue
+}
+
+impl Pick for Color {
+    fn Blue(self) -> int {
+        return 1
+    }
+}
+
+enum Shade {
+    Light
+    Green
+}
+
+impl Paint for Shade {}
+
+impl Glow for Shade {}
+
+fn main() {}

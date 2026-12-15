@@ -546,6 +546,10 @@ impl Checker<'_> {
                             self.traits.derive_failed.insert((class, b));
                         }
                     }
+                    // The variant keeps the name, and the conflict is
+                    // reported where the `impl` claims it (RFC-0008 §4.2 #4);
+                    // the method is not missing as well.
+                    (None, _) if self.is_variant_of(class, &name) => {}
                     (None, _) => self.missing_method(class, id, &decl, span),
                 }
             }
@@ -657,6 +661,14 @@ impl Checker<'_> {
             diag = diag.with_secondary(decl.name.span, "required by this declaration");
         }
         self.error(diag);
+    }
+
+    /// Whether `class` is an enum with a variant named `name`.
+    fn is_variant_of(&self, class: Nominal, name: &str) -> bool {
+        match class {
+            Nominal::Enum(id) => self.types.variant_index(id, name).is_some(),
+            Nominal::Struct(_) => false,
+        }
     }
 
     // -- bounds -------------------------------------------------------------
