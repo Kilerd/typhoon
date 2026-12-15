@@ -1,6 +1,8 @@
 # Methods and associated functions on enums (RFC-0008 4.2 #4, 4.3 #1):
 # `Self.Variant` inside `impl`, a trait implemented for an enum, an enum
 # passed to a generic function with a bound, and a hand-written `__repr__`.
+# An associated function that returns a struct is an ordinary `is` operand;
+# only a variant is not (RFC-0008 4.5 #3).
 # milestone: M4
 # expect: Light.Red Light.Green Light.Amber Light.Red
 # expect: light Light.Red
@@ -9,6 +11,11 @@
 # expect: paid free
 # expect: [free, paid]
 # expect: Light.Green
+# expect: False True True True
+
+struct Box {
+    n: int
+}
 
 trait Describe {
     fn describe(self) -> str
@@ -24,6 +31,10 @@ enum Light {
 impl Light {
     fn start() -> Light {
         return Self.Red
+    }
+
+    fn make_box() -> Box {
+        return Box(n=1)
     }
 
     fn next(self) -> Light {
@@ -73,4 +84,7 @@ fn main() {
     let lights = [Light.Red, Light.Amber]
     lights[1] = lights[0].next()
     print(lights[1])
+    let b = Light.make_box()
+    let same = b
+    print(b is Light.make_box(), b is not Light.make_box(), Light.make_box() is not b, b is same)
 }

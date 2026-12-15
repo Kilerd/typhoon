@@ -285,7 +285,8 @@ impl Checker<'_> {
 
     /// Reports `x is E.V`, `E.V is x` and `x is E.V(...)`: `is` does not
     /// test enum variants (RFC-0008 §4.5 #3). `None` when neither operand is
-    /// written as a variant.
+    /// written as a variant; `E.f()` with `f` an associated function is not
+    /// one, so it is checked like any other operand.
     pub(crate) fn reject_is_variant(
         &mut self,
         left: &ast::Expr,
@@ -293,8 +294,12 @@ impl Checker<'_> {
         op_span: Span,
         span: Span,
     ) -> Option<hir::Expr> {
-        let is_variant =
-            |e: &ast::Expr| variant_base(e).is_some_and(|base| self.enum_named_by(base).is_some());
+        let is_variant = |e: &ast::Expr| {
+            variant_path(e).is_some_and(|(base, attr)| {
+                self.enum_named_by(base)
+                    .is_some_and(|id| self.types.variant_index(id, attr.as_str()).is_some())
+            })
+        };
         let variants = [is_variant(left), is_variant(right)];
         if variants == [false, false] {
             return None;
@@ -321,14 +326,14 @@ impl Checker<'_> {
     }
 }
 
-/// The `E` of an operand written `E.V` or `E.V(...)`.
-fn variant_base(expr: &ast::Expr) -> Option<&ast::Expr> {
+/// The `E` and `V` of an operand written `E.V` or `E.V(...)`.
+fn variant_path(expr: &ast::Expr) -> Option<(&ast::Expr, &ast::Ident)> {
     let mut target = expr;
     if let ast::ExprKind::Call { callee, .. } = &expr.kind {
         target = callee;
     }
-    let ast::ExprKind::Attribute { base, .. } = &target.kind else {
+    let ast::ExprKind::Attribute { base, attr } = &target.kind else {
         return None;
     };
-    Some(base)
+    Some((base, attr))
 }
