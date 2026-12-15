@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # The typhoon website: site/server.ty compiled to a native binary by the
 # compiler in this repository, serving the playground that web/build.sh builds.
 # From the repository root:
