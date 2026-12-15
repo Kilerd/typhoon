@@ -1,10 +1,10 @@
 //! What the checks of a `match` take from the heap, against what they paid
 //! for, on the shapes that once took more than the limit counted: queries
 //! that each share many positions with the arms, once; a long `|` of one
-//! literal; a constructor with a wide payload that no arm names; and the
-//! missing values of a wide tuple. Each is decided in work in proportion
-//! to its size, and a search that runs out of a small budget stops having
-//! taken no more than that budget allows.
+//! literal; a constructor with a wide payload that no arm names; the
+//! missing values of a wide tuple; and a long `str` literal. Each is
+//! decided in work in proportion to its size, and a search that runs out
+//! of a small budget stops having taken no more than that budget allows.
 
 use super::super::*;
 use super::heap::{self, Heap};
@@ -249,4 +249,20 @@ fn the_rows_below_a_missing_value_move_up() -> Checked<()> {
     let spent = usefulness.spent();
     assert!(spent <= 200 * WIDTH, "{spent} work for {WIDTH} columns");
     Ok(())
+}
+
+#[test]
+fn a_long_str_literal_is_paid_for_before_it_is_copied() {
+    // A `str` literal is copied into the two tables of constructors the
+    // first time it is met. A 1 MiB literal does not fit in a budget of
+    // 1,000, which runs out before either copy is made.
+    const LIMIT: usize = 1_000;
+    let Ok(mut usefulness) = Usefulness::with_limit(LIMIT) else {
+        panic!("no room for an empty matrix");
+    };
+    let text = "x".repeat(1 << 20);
+    let literal = Pat::ctor(Ctor::Str(text), Vec::new(), span());
+    let (found, heap) = heap::measure(|| usefulness.intern(&literal));
+    assert!(found.is_err(), "a 1 MiB literal interned within {LIMIT}");
+    within_paid(&usefulness, heap);
 }

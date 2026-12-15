@@ -9,10 +9,20 @@
 //! the tests, is scanned for the ways Rust code takes memory from the
 //! heap: making or growing a `Vec`, a map, a set, a `String` or a box,
 //! cloning, collecting, formatting, converting, and the slice methods that
-//! copy. A function that does so is listed in [`ALLOWED`], with how many
-//! times and why what it takes is bounded. A function that is not listed,
-//! or does so a different number of times, fails the scan, and so does a
-//! listed function that no longer does.
+//! copy. So are the functions of `src/bindings.rs` and `src/narrow.rs`
+//! that the checks call for each arm or binding: [`CALLEES`]. A function
+//! that does so is listed in [`ALLOWED`], with how many times and why what
+//! it takes is bounded. A function that is not listed, or does so a
+//! different number of times, fails the scan, and so does a listed
+//! function that no longer does.
+//!
+//! The functions that make diagnostics are not scanned: the checks pay
+//! for each diagnostic by its size as soon as it is made, wherever it is
+//! made (`diagnostic_words` in `src/matching/analysis.rs`), and one
+//! diagnostic is at most as large as the declarations it quotes. Nor are
+//! the arm bodies, which are checked as any block is. The scan finds the
+//! usual ways of allocating, not every way: `tests/match_heap.rs` measures
+//! the heap itself on the shapes known to stress the checks.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -79,18 +89,65 @@ const LOWERING: &str = "lowers a checked `match`: in proportion to its patterns"
 /// `if` does.
 const PER_ARM: &str = "per arm, binding, or `|` an arm nests: in proportion to the source";
 /// A diagnostic: at most one per arm or alternative, and the missing
-/// patterns, of which three are rendered, each as large as its type.
-const DIAGNOSTIC: &str = "a diagnostic per arm or alternative, or three missing patterns";
+/// patterns, of which three are rendered, each as large as its type. Each
+/// is paid for by its size as soon as it is made.
+const DIAGNOSTIC: &str = "a diagnostic, paid for by its size as soon as it is made";
 /// A constructor is copied into the two tables of constructors when first
 /// met: once per literal of the `match`'s patterns, and per constructor
-/// of its types' domains, none of which holds anything on the heap.
-const FIRST_MET: &str = "a constructor copied once, the first time it is met";
+/// of its types' domains. Only a `str` literal holds anything on the heap,
+/// its text, which is paid for, for each copy, before it is copied.
+const FIRST_MET: &str = "a constructor copied once, the first time it is met, paid for";
+
+/// Binds the names of an arm's pattern in its scope, and unbinds them after
+/// it: in proportion to the source.
+const SCOPE: &str = "binds an arm's names in its scope: in proportion to the source";
+/// Joins the state one arm leaves into the one kept for the arms before
+/// it, over the locals before the `match`: one such state is held at once.
+const JOIN: &str = "joins one arm's state into the one kept: in proportion to the locals";
+/// Finds the names the arm bodies of a `match` too complex to check might
+/// assign: in proportion to the source.
+const RECOVER: &str = "the names the unchecked arm bodies assign: in proportion to the source";
+
+/// The functions outside `src/matching` that the checks of a `match` call
+/// for each arm or binding, by file under `src/`.
+const CALLEES: &[(&str, &[&str])] = &[
+    (
+        "bindings.rs",
+        &[
+            "bind",
+            "restore",
+            "join",
+            "truncate",
+            "assume_assigned",
+            "in_scope",
+            "push_local",
+            "declare_local",
+            "declare_hidden",
+        ],
+    ),
+    (
+        "narrow.rs",
+        &[
+            "join",
+            "assume_arms_ran",
+            "assigned_names",
+            "target_names",
+            "pattern_names",
+        ],
+    ),
+];
 
 /// The functions that allocate other than out of the budget: the file,
 /// under `src/`, the function, how many times, and why it is bounded.
 const ALLOWED: &[(&str, &str, usize, &str)] = &[
+    ("bindings.rs", "bind", 4, SCOPE),
+    ("bindings.rs", "declare_hidden", 1, LOWERING),
+    ("bindings.rs", "declare_local", 1, SCOPE),
+    ("bindings.rs", "join", 1, JOIN),
+    ("bindings.rs", "push_local", 2, SCOPE),
+    ("bindings.rs", "restore", 1, SCOPE),
     ("matching.rs", "check_arm_patterns", 9, PER_ARM),
-    ("matching.rs", "check_match", 10, PER_ARM),
+    ("matching.rs", "check_match", 7, PER_ARM),
     ("matching.rs", "declare_pattern_bindings", 1, PER_ARM),
     ("matching.rs", "lower_match", 3, LOWERING),
     ("matching/analysis.rs", "alternatives", 1, PER_ARM),
@@ -121,7 +178,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/lower/parts.rs", "plan", 3, LOWERING),
     ("matching/lower/parts.rs", "tag_of", 2, LOWERING),
     ("matching/patterns.rs", "binding_pattern", 4, PATTERN),
-    ("matching/patterns.rs", "check_pattern", 1, PATTERN),
+    ("matching/patterns.rs", "check_arm_pattern", 1, PATTERN),
     ("matching/patterns.rs", "check_patterns", 1, PATTERN),
     ("matching/patterns.rs", "literal_pattern", 2, PATTERN),
     ("matching/patterns.rs", "named_fields", 9, PATTERN),
@@ -129,11 +186,12 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/patterns.rs", "or_pattern", 4, PATTERN),
     ("matching/patterns.rs", "pattern_enum", 1, PATTERN),
     ("matching/patterns.rs", "pattern_mismatch", 2, PATTERN),
+    ("matching/patterns.rs", "pattern_of", 1, PATTERN),
     ("matching/patterns.rs", "payload_ignored", 2, PATTERN),
     ("matching/patterns.rs", "result_pattern", 2, PATTERN),
     ("matching/patterns.rs", "shadows_const", 1, PATTERN),
     ("matching/patterns.rs", "tuple_pattern", 3, PATTERN),
-    ("matching/patterns.rs", "variant_fields", 14, PATTERN),
+    ("matching/patterns.rs", "variant_fields", 12, PATTERN),
     ("matching/patterns.rs", "variant_pattern", 1, PATTERN),
     ("matching/patterns.rs", "wrap_present", 1, PATTERN),
     ("matching/usefulness.rs", "ctor", 2, FIRST_MET),
@@ -145,6 +203,10 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/usefulness/budget.rs", "put", 2, BUDGET),
     ("matching/usefulness/budget.rs", "room", 1, BUDGET),
     ("matching/usefulness/budget.rs", "split_last", 2, BUDGET),
+    ("narrow.rs", "assume_arms_ran", 2, RECOVER),
+    ("narrow.rs", "join", 1, JOIN),
+    ("narrow.rs", "pattern_names", 1, RECOVER),
+    ("narrow.rs", "target_names", 3, RECOVER),
 ];
 
 /// The Rust files of `src/matching.rs` and `src/matching/`, outside the
@@ -176,12 +238,17 @@ fn sources(src: &Path) -> Vec<(String, PathBuf)> {
     found
 }
 
-/// The name of the function `code` begins, if it begins one.
+/// The name of the function `code` begins, if it begins one, with any
+/// visibility.
 fn fn_name(code: &str) -> Option<&str> {
-    let code = code.trim_start();
-    let rest = ["fn ", "pub fn ", "pub(crate) fn ", "pub(super) fn "]
-        .iter()
-        .find_map(|prefix| code.strip_prefix(prefix))?;
+    let mut code = code.trim_start();
+    if let Some(rest) = code.strip_prefix("pub") {
+        code = match rest.strip_prefix('(') {
+            Some(scope) => scope.split_once(") ").map_or("", |(_, rest)| rest),
+            None => rest.trim_start(),
+        };
+    }
+    let rest = code.strip_prefix("fn ")?;
     let end = rest
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(rest.len());
@@ -221,6 +288,23 @@ fn the_checks_of_a_match_allocate_only_what_they_pay_for() {
         let text = fs::read_to_string(&path).unwrap_or_else(|err| panic!("{rel}: {err}"));
         for (function, count) in allocations(&text) {
             found.insert((rel.clone(), function), count);
+        }
+    }
+    for &(file, functions) in CALLEES {
+        let text = fs::read_to_string(src.join(file)).unwrap_or_else(|err| panic!("{file}: {err}"));
+        let defined: Vec<&str> = text
+            .lines()
+            .filter_map(|line| fn_name(line.split("//").next().unwrap_or("")))
+            .collect();
+        let counts = allocations(&text);
+        for &function in functions {
+            assert!(
+                defined.contains(&function),
+                "{file} has no function `{function}`"
+            );
+            if let Some(&count) = counts.get(function) {
+                found.insert((file.to_string(), function.to_string()), count);
+            }
         }
     }
     let allowed: BTreeMap<(String, String), usize> = ALLOWED

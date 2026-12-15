@@ -1,14 +1,17 @@
 # A `match` too complex to check is checked no further, its arm bodies
 # included, and the code after it as after an error (RFC-0008 4.4 #3):
-# nothing is reported for what its arms might have done. `pick` ends in
-# such a `match` whose arms all return, and gets no missing return;
-# `later` reads a local that every arm of one assigns, and gets no
-# possibly-uninitialized read. Each `match` gets its one error.
+# nothing is reported for what its arms might have done, and everything
+# else is. `pick` ends in such a `match` whose arms all return, and gets
+# no missing return. In `later`, the arms of one assign `n` and `x`: `n`
+# is read without a possibly-uninitialized error, and `x`, which one arm
+# sets to `None`, is no longer known not to be `None`. `m`, which no arm
+# assigns, is still reported. Each `match` gets its one error.
 # milestone: M4
-# errors: 2
+# errors: 3
 # error: this `match` is too complex to check
 # error: checking it would exceed the limit of 10000000 steps
 # error: split it into smaller matches, or match on fewer fields at once
+# error: use of possibly-uninitialized variable `m`
 
 enum Key {
     K0
@@ -105,8 +108,13 @@ fn pick(r: Row) -> int {
     }
 }
 
-fn later(r: Row) -> int {
+fn later(r: Row, v: int | None) -> int {
     let n: int
+    let m: int
+    let mut x = v
+    if x is None {
+        return 0
+    }
     match r {
         Row.V(x0=False, k=Key.K0, ..) => { n = 1 }
         Row.V(x0=True, k=Key.K1, ..) => { n = 1 }
@@ -150,9 +158,13 @@ fn later(r: Row) -> int {
         Row.V(x19=True, k=Key.K39, ..) => { n = 1 }
         Row.V(z=False, ..) => { n = 1 }
         Row.V(z=True, ..) => { n = 1 }
-        Row.V(..) => { n = 1 }
+        Row.V(..) => { x = None }
     }
-    return n + 1
+    match x {
+        None => { return n }
+        _ => {}
+    }
+    return n + m
 }
 
 fn main() {}
