@@ -1,11 +1,14 @@
 //! The wasm locals of decision trees (RFC-0008 §4.8 #2): what the trees of
 //! each function take in the module is never more than the checker counted
 //! toward their bound, on every program under `tests/run` and `examples`;
-//! the bound keeps a function with a thousand trees a valid module; and a
-//! `match` the checker drops leaves no tree to look for.
+//! the bound keeps a function with a thousand trees a valid module; a
+//! `match` the checker drops leaves no tree to look for; and a generic
+//! function checked and rolled back leaves no width behind for a later
+//! type.
 
 use std::path::{Path, PathBuf};
 
+use typhoon_codegen_wasm::TreeLocals;
 use typhoon_diag::{Diagnostics, SourceMap};
 
 /// The programs under `dir`: each `.ty` file, and the `main.ty` of each
@@ -93,4 +96,59 @@ fn a_match_after_a_return_leaves_no_tree_to_look_for() {
         .map(|t| (t.function.as_str(), t.taken))
         .collect();
     assert_eq!(taken, [("f", 0)]);
+}
+
+/// `main`, which makes a tuple of 256 `int`s and reads it in `matches`
+/// `match`es; before it, with `seed`, a generic function with a bound whose
+/// `match` reads its parameter.
+fn wide_after_seed(seed: bool, matches: usize) -> String {
+    let seed = if seed {
+        "fn seed<T: Eq>(v: T) {\n    match (v, 0) {\n        (x, _) => {}\n    }\n}\n\n"
+    } else {
+        ""
+    };
+    let ints = (0..256)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let one = "    match (w, 0) {\n        (x, _) => {}\n    }\n";
+    format!(
+        "{seed}fn main() {{\n    let w = ({ints})\n{}}}\n",
+        one.repeat(matches)
+    )
+}
+
+/// The locals counted for the trees of `main` in `src`, and those they took.
+fn main_trees(src: &str) -> Option<(usize, usize)> {
+    let trees: Vec<TreeLocals> = typhoon_codegen_wasm::tree_locals_of("seed.ty", src)
+        .unwrap_or_else(|diagnostics| panic!("{}", diagnostics.join("\n")));
+    trees
+        .iter()
+        .find(|t| t.function == "main")
+        .map(|t| (t.counted, t.taken))
+}
+
+#[test]
+fn a_generic_checked_and_rolled_back_leaves_no_width_behind() {
+    // `seed` is checked with a stand-in for `T`, whose types are then rolled
+    // back, so a later type can take the stand-in's place in the table. The
+    // width `seed`'s tree measured for the stand-in is not that of the 256
+    // `int`s `main` reads: `main`'s tree counts the same with `seed` as
+    // without it, and as many locals as it takes.
+    let with = main_trees(&wide_after_seed(true, 1));
+    assert_eq!(with, main_trees(&wide_after_seed(false, 1)));
+    assert_eq!(with, Some((256, 256)));
+}
+
+#[test]
+fn seventy_two_wide_trees_after_a_generic_stay_a_valid_module() {
+    // 72 trees of 256 locals would take 18,432, and with `w`, the subjects
+    // and the bindings 55,624, past the 50,000 a wasm function may declare.
+    // Counted right, the first 32 are trees and the rest are lowered arm by
+    // arm, 45,384 in all.
+    let src = wide_after_seed(true, 72);
+    if let Err(diagnostics) = typhoon_codegen_wasm::compile_to_wasm("seed.ty", &src) {
+        panic!("{}", diagnostics.join("\n"));
+    }
+    assert_eq!(main_trees(&src), Some((32 * 256, 32 * 256)));
 }

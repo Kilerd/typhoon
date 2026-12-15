@@ -237,9 +237,9 @@ fn a_tuple_of_two_of_the_last_thirty_one_deep() {
 fn a_wide_tuple_read_by_many_matches() {
     // Each `match` would read `w`, a tuple of 100,000 `int`s, into a local
     // of its tree, which is too wide for one: every `match` is lowered arm
-    // by arm. The wasm slots of its type are counted once for the program,
-    // and only up to one past the bound of a function's trees. Counting
-    // every member again for each tree took a list of 0.8 MB each time.
+    // by arm. Each tree counts the wasm slots of its type only up to one
+    // past the bound of a function's trees. Counting every member, with a
+    // list of them all, took 0.8 MB for each tree.
     const MEMBERS: usize = 100_000;
     const MATCHES: usize = 2_000;
     let ints = join(MEMBERS, ", ", |_| "int".to_string());

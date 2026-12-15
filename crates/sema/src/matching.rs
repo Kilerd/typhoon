@@ -243,7 +243,7 @@ impl Checker<'_> {
             slots: MAX_TREE_SLOTS.saturating_sub(self.fn_state.tree_slots),
             depth: MAX_DECISION_DEPTH.saturating_sub(nested),
         };
-        let tree = Tree::build(&self.types, &mut self.tree_widths, &arms, ty, room);
+        let tree = Tree::build(&self.types, &arms, ty, room);
         // The subject of a tree is `match.tree`, so that every local a tree
         // declares is known by its name (see `hir::Function::tree_slots`).
         let name = if tree.is_some() {

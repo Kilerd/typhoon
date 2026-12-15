@@ -87,9 +87,9 @@ const LOWERING: &str = "lowers a checked `match`: in proportion to its patterns"
 /// Builds or emits the decision tree of a checked `match`: at most
 /// `MAX_DECISION_NODES` nodes emitted, and `MAX_DECISION_WORK` units of
 /// work (pattern slots copied, and words of literal text numbered or
-/// copied) while building it; the widths it measures are one per type of
-/// the program, and the numbers it gives literals one per literal pattern
-/// of the arms (`src/matching/tree.rs`).
+/// copied) while building it; the widths it measures are one per type it
+/// reads, and the numbers it gives literals one per literal pattern of the
+/// arms (`src/matching/tree.rs`).
 const TREE: &str = "the decision tree: within its limits on nodes and on work";
 /// Keeps a value per arm, per binding or per `|` level of one arm, or
 /// clones the state before the `match` for each arm, as each branch of an
@@ -201,7 +201,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/patterns.rs", "variant_fields", 12, PATTERN),
     ("matching/patterns.rs", "variant_pattern", 1, PATTERN),
     ("matching/patterns.rs", "wrap_present", 1, PATTERN),
-    ("matching/tree.rs", "build", 7, TREE),
+    ("matching/tree.rs", "build", 8, TREE),
     ("matching/tree.rs", "case", 14, TREE),
     ("matching/tree.rs", "copy", 1, TREE),
     ("matching/tree.rs", "expand_or", 4, TREE),
