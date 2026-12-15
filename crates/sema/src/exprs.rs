@@ -11,6 +11,8 @@ mod containers;
 mod fstring;
 mod ops;
 
+pub(crate) use containers::describe_fields;
+
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 

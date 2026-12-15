@@ -22,7 +22,7 @@
 //! so element and field access widen on the way in and narrow on the way out.
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{StructId, Type, TypeId};
+use typhoon_sema::types::{Nominal, StructId, Type, TypeId};
 use wasm_encoder::{BlockType, Instruction, MemArg, ValType};
 
 use super::{Emitter, USER_CALL_BASE};
@@ -32,7 +32,7 @@ use crate::layout::{
 use crate::rt::Rt;
 
 /// A `MemArg` for a naturally aligned access to memory 0.
-fn mem(offset: u32, size: u32) -> MemArg {
+pub(super) fn mem(offset: u32, size: u32) -> MemArg {
     MemArg {
         offset: u64::from(offset),
         align: size.trailing_zeros(),
@@ -87,6 +87,7 @@ impl<'p> Emitter<'p> {
                     self.load_value(address, *member, offset + member_offset);
                 }
             }
+            Type::Enum(id) => self.load_enum(address, id, offset),
             Type::Unit | Type::Error => {}
         }
     }
@@ -140,6 +141,7 @@ impl<'p> Emitter<'p> {
                     start += width;
                 }
             }
+            Type::Enum(id) => self.store_enum(address, id, offset, value),
             Type::Unit | Type::Error => {}
         }
     }
@@ -707,24 +709,38 @@ impl<'p> Emitter<'p> {
                 self.ins(Instruction::I32Eq);
                 self.end();
             }
-            // A class instance inside a container: the same instance, or its
-            // `__eq__` says so — CPython's identity shortcut (DESIGN §3.11).
-            Type::Struct(class) => match self.program.protocols.eq_of(class) {
+            Type::Struct(class) => self.same_or_eq(class, lhs[0], rhs[0]),
+            // An enum value has no identity: its `__eq__` alone (RFC-0008
+            // §4.2 #1).
+            Type::Enum(id) => match self.program.protocols.eq_of(id) {
                 Some(func) => {
-                    self.ins(Instruction::LocalGet(lhs[0]));
-                    self.ins(Instruction::LocalGet(rhs[0]));
-                    self.ins(Instruction::I32Eq);
-                    self.open_if(BlockType::Result(ValType::I32));
-                    self.ins(Instruction::I32Const(1));
-                    self.else_();
-                    self.ins(Instruction::LocalGet(lhs[0]));
-                    self.ins(Instruction::LocalGet(rhs[0]));
+                    self.push_locals(lhs);
+                    self.push_locals(rhs);
                     self.call_protocol(func);
-                    self.end();
                 }
                 None => self.ins(Instruction::I32Const(0)),
             },
             _ => self.ins(Instruction::I32Const(0)),
+        }
+    }
+
+    /// A class instance inside a container: the same instance, or its
+    /// `__eq__` says so — CPython's identity shortcut (DESIGN §3.11).
+    fn same_or_eq(&mut self, class: StructId, lhs: u32, rhs: u32) {
+        match self.program.protocols.eq_of(class) {
+            Some(func) => {
+                self.ins(Instruction::LocalGet(lhs));
+                self.ins(Instruction::LocalGet(rhs));
+                self.ins(Instruction::I32Eq);
+                self.open_if(BlockType::Result(ValType::I32));
+                self.ins(Instruction::I32Const(1));
+                self.else_();
+                self.ins(Instruction::LocalGet(lhs));
+                self.ins(Instruction::LocalGet(rhs));
+                self.call_protocol(func);
+                self.end();
+            }
+            None => self.ins(Instruction::I32Const(0)),
         }
     }
 
@@ -734,13 +750,13 @@ impl<'p> Emitter<'p> {
         self.ins(Instruction::Call(USER_CALL_BASE + func.index() as u32));
     }
 
-    /// Replaces the class instance on top of the stack with the `str` its
-    /// `__repr__` returns (DESIGN §3.11).
-    pub(crate) fn class_repr(&mut self, class: StructId) {
+    /// Replaces the class instance or enum value of type `ty` on top of the
+    /// stack with the `str` its `__repr__` returns (DESIGN §3.11).
+    pub(crate) fn class_repr(&mut self, ty: TypeId, class: Nominal) {
         match self.program.protocols.repr_of(class) {
             Some(func) => self.call_protocol(func),
             None => {
-                self.ins(Instruction::Drop);
+                self.drop_value(ty);
                 self.push_string("");
             }
         }

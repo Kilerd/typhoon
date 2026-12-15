@@ -352,6 +352,9 @@ impl Checker<'_> {
         op_span: Span,
         span: Span,
     ) -> Option<hir::Expr> {
+        if let Some(rejected) = self.reject_is_variant(left, right, op_span, span) {
+            return Some(rejected);
+        }
         let variant = [left, right].iter().find_map(|e| match &e.kind {
             ast::ExprKind::ResultCtor { variant, .. } => Some(*variant),
             _ => None,

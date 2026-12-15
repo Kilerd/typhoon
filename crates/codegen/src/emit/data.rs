@@ -25,7 +25,7 @@
 use std::fmt::Write;
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{StructId, Type, TypeId};
+use typhoon_sema::types::{Nominal, StructId, Type, TypeId};
 
 use super::{Emitter, STR_CHAR_LEN_OFFSET, STR_HEADER, Tbaa, class_type_name};
 
@@ -725,6 +725,12 @@ impl<'p> Emitter<'p> {
                 Some(func) => self.same_or_eq(func, ty, lhs, rhs),
                 None => "false".to_string(),
             },
+            // An enum value has no identity: its `__eq__` alone (RFC-0008
+            // §4.2 #1).
+            Type::Enum(id) => match self.program.protocols.eq_of(id) {
+                Some(func) => self.call_protocol(func, &[(ty, lhs), (ty, rhs)]),
+                None => "false".to_string(),
+            },
             _ => "false".to_string(),
         }
     }
@@ -766,8 +772,9 @@ impl<'p> Emitter<'p> {
         out
     }
 
-    /// The `str` a class instance's `__repr__` returns (DESIGN §3.11).
-    pub(super) fn class_repr(&mut self, ty: TypeId, class: StructId, value: &str) -> String {
+    /// The `str` the `__repr__` of a class instance or an enum value returns
+    /// (DESIGN §3.11).
+    pub(super) fn class_repr(&mut self, ty: TypeId, class: Nominal, value: &str) -> String {
         match self.program.protocols.repr_of(class) {
             Some(func) => self.call_protocol(func, &[(ty, value)]),
             None => self.string_literal(""),

@@ -7,7 +7,7 @@ use typhoon_diag::{Diagnostic, Span};
 use super::Builtin;
 use crate::check::Checker;
 use crate::hir;
-use crate::types::{Nominal, StructId, Type, TypeId};
+use crate::types::{Nominal, StructId, Type, TypeId, VariantShape};
 
 impl Checker<'_> {
     /// Checks that every field of `class` implements `builtin`, which a
@@ -18,19 +18,16 @@ impl Checker<'_> {
         builtin: Builtin,
         span: Span,
     ) -> bool {
-        let fields = match class {
-            Nominal::Struct(id) => self.types.class(id).fields.clone(),
-        };
         let class_name = self.types.nominal_bare_name(class).to_string();
         let trait_name = builtin.name();
         let mut ok = true;
-        for field in fields {
-            if self.satisfies(field.ty, builtin.id()) {
+        for (field, field_ty) in self.member_fields(class) {
+            if self.satisfies(field_ty, builtin.id()) {
                 continue;
             }
-            let ty = self.types.name(field.ty);
-            let help = match self.types.get(field.ty) {
-                Type::Struct(_) => format!(
+            let ty = self.types.name(field_ty);
+            let help = match self.types.get(field_ty) {
+                Type::Struct(_) | Type::Enum(_) => format!(
                     "derive or implement `{trait_name}` for `{ty}`, or write `{}` in \
                      `impl {trait_name} for {class_name} {{ ... }}`",
                     builtin.method()
@@ -42,9 +39,8 @@ impl Checker<'_> {
             };
             self.error(
                 Diagnostic::error(format!(
-                    "cannot derive `{trait_name}` for `{class_name}`: the field `{}` has type \
-                     `{ty}`, which does not implement `{trait_name}`",
-                    field.name
+                    "cannot derive `{trait_name}` for `{class_name}`: {field} has type `{ty}`, \
+                     which does not implement `{trait_name}`"
                 ))
                 .with_label(span, format!("`{trait_name}` is derived field by field"))
                 .with_help(help)
@@ -53,6 +49,42 @@ impl Checker<'_> {
             ok = false;
         }
         ok
+    }
+
+    /// Every field of a struct, or every payload field of an enum, with how
+    /// a diagnostic names it: ``the field `x` ``, ``the field `x` of variant
+    /// `V` `` or ``field 0 of variant `V` `` (RFC-0008 §4.6 #1).
+    pub(super) fn member_fields(&self, class: Nominal) -> Vec<(String, TypeId)> {
+        match class {
+            Nominal::Struct(id) => self
+                .types
+                .class(id)
+                .fields
+                .iter()
+                .map(|f| (format!("the field `{}`", f.name), f.ty))
+                .collect(),
+            Nominal::Enum(id) => {
+                let mut out = Vec::new();
+                for variant in &self.types.enum_info(id).variants {
+                    let v = &variant.name;
+                    match &variant.shape {
+                        VariantShape::Unit => {}
+                        VariantShape::Tuple(types) => out.extend(
+                            types
+                                .iter()
+                                .enumerate()
+                                .map(|(i, t)| (format!("field {i} of variant `{v}`"), *t)),
+                        ),
+                        VariantShape::Named(fields) => {
+                            out.extend(fields.iter().map(|f| {
+                                (format!("the field `{}` of variant `{v}`", f.name), f.ty)
+                            }))
+                        }
+                    }
+                }
+                out
+            }
+        }
     }
 
     /// The derived method `name` of an instance of the generic struct
@@ -101,10 +133,10 @@ impl Checker<'_> {
     /// second error (DESIGN §3.11).
     pub(crate) fn derive_failed_in(&self, ty: TypeId, builtins: &[Builtin]) -> bool {
         match self.types.get(ty) {
-            Type::Struct(class) => builtins.iter().any(|b| {
-                self.traits
-                    .derive_failed
-                    .contains(&(Nominal::Struct(class), *b))
+            Type::Struct(_) | Type::Enum(_) => self.types.nominal_of(ty).is_some_and(|class| {
+                builtins
+                    .iter()
+                    .any(|b| self.traits.derive_failed.contains(&(class, *b)))
             }),
             Type::List(elem) | Type::Set(elem) | Type::Optional(elem) => {
                 self.derive_failed_in(elem, builtins)

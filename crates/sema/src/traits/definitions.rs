@@ -235,6 +235,7 @@ impl Checker<'_> {
             types: self.types.clone(),
             sigs: self.sigs.len(),
             classes: self.types.classes().len(),
+            enums: self.types.enums().len(),
             generics: self.generics.snapshot(),
             synth_pending: std::mem::take(&mut self.traits.pending),
             conformance: std::mem::take(&mut self.traits.conformance),
@@ -244,39 +245,41 @@ impl Checker<'_> {
     /// Forgets every type, signature, instance and synthesized function
     /// created since `mark`; only the diagnostics remain.
     pub(crate) fn rollback(&mut self, mark: Mark) {
-        let (sigs, classes) = (mark.sigs, mark.classes);
+        let (sigs, classes, enums) = (mark.sigs, mark.classes, mark.enums);
         self.types = mark.types;
         self.sigs.truncate(sigs);
         self.methods
-            .retain(|(class, _), func| kept(*class, classes) && func.index() < sigs);
+            .retain(|(class, _), func| kept(*class, classes, enums) && func.index() < sigs);
         self.classes.retain(|_, entry| entry.id.index() < classes);
         self.generics.restore(mark.generics, sigs, classes);
         let traits = &mut self.traits;
         traits
             .eq_fns
-            .retain(|class, func| kept(*class, classes) && func.index() < sigs);
+            .retain(|class, func| kept(*class, classes, enums) && func.index() < sigs);
         traits
             .repr_fns
-            .retain(|class, func| kept(*class, classes) && func.index() < sigs);
+            .retain(|class, func| kept(*class, classes, enums) && func.index() < sigs);
         traits
             .hash_fns
-            .retain(|class, func| kept(*class, classes) && func.index() < sigs);
+            .retain(|class, func| kept(*class, classes, enums) && func.index() < sigs);
         traits
             .key_probes
-            .retain(|class, func| kept(*class, classes) && func.index() < sigs);
+            .retain(|class, func| kept(*class, classes, enums) && func.index() < sigs);
         traits.synth.retain(|_, func| func.index() < sigs);
         traits.pending = mark.synth_pending;
         traits
             .derive_failed
-            .retain(|(class, _)| kept(*class, classes));
+            .retain(|(class, _)| kept(*class, classes, enums));
         traits.opaque.retain(|class, _| class.index() < classes);
         traits.conformance = mark.conformance;
     }
 }
 
-/// Whether `class` existed when a mark recorded `classes` structs.
-fn kept(class: Nominal, classes: usize) -> bool {
+/// Whether `class` existed when a mark recorded `classes` structs and
+/// `enums` enums.
+fn kept(class: Nominal, classes: usize, enums: usize) -> bool {
     match class {
         Nominal::Struct(id) => id.index() < classes,
+        Nominal::Enum(id) => id.index() < enums,
     }
 }

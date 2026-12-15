@@ -1,16 +1,18 @@
-//! `struct` declarations and the `impl` blocks that give them behavior
-//! (RFC-0001).
+//! `struct` and `enum` declarations and the `impl` blocks that give them
+//! behavior (RFC-0001, RFC-0008 §4.2 #4).
 //!
 //! The checker sees a struct as one record: its fields, every method and
 //! associated function of the `impl` blocks naming it, and the traits it
 //! implements — derived by `@derive(...)` or written as `impl Trait for S`.
-//! [`Checker::lower_structs`] builds those records before any type is
+//! An enum is the same record with variants where a struct has fields.
+//! [`Checker::lower_types`] builds those records before any type is
 //! resolved and enforces the rules that only need names:
 //!
 //! * an `impl` targets a struct of this module, applying exactly the
 //!   struct's type parameters with the struct's bounds (§4.5.2);
-//! * fields, methods, associated functions, derived methods, trait methods
-//!   and the trait defaults a struct adopts share one namespace (§4.5.3);
+//! * fields (or variants), methods, associated functions, derived methods,
+//!   trait methods and the trait defaults a struct adopts share one
+//!   namespace (§4.5.3);
 //! * an `impl Trait for S` holds only methods `Trait` declares, each taking
 //!   `self`, and a trait is implemented once per struct (§4.5.4);
 //! * `@derive` lists only `Eq`, `Ord`, `Hash` and `Repr`, once each, never
@@ -30,15 +32,61 @@ use crate::check::Checker;
 use crate::generics::is_builtin_type;
 use crate::traits::{Builtin, TraitId};
 
-/// A struct together with everything its `impl` blocks add to it.
-pub(crate) struct StructDef {
-    /// The declaration: name, type parameters and fields.
-    pub(crate) decl: Rc<ast::StructDecl>,
+/// The declaration of a [`TypeDef`].
+#[derive(Clone)]
+pub(crate) enum TypeDecl {
+    Struct(Rc<ast::StructDecl>),
+    Enum(Rc<ast::EnumDecl>),
+}
+
+impl TypeDecl {
+    pub(crate) fn name(&self) -> &ast::Ident {
+        match self {
+            TypeDecl::Struct(decl) => &decl.name,
+            TypeDecl::Enum(decl) => &decl.name,
+        }
+    }
+
+    pub(crate) fn is_pub(&self) -> bool {
+        match self {
+            TypeDecl::Struct(decl) => decl.is_pub,
+            TypeDecl::Enum(decl) => decl.is_pub,
+        }
+    }
+
+    pub(crate) fn generics(&self) -> &[ast::GenericParam] {
+        match self {
+            TypeDecl::Struct(decl) => &decl.generics,
+            TypeDecl::Enum(decl) => &decl.generics,
+        }
+    }
+
+    fn derives(&self) -> &[ast::Ident] {
+        match self {
+            TypeDecl::Struct(decl) => &decl.derives,
+            TypeDecl::Enum(decl) => &decl.derives,
+        }
+    }
+
+    /// `a struct` or `an enum`, for a diagnostic.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            TypeDecl::Struct(_) => "a struct",
+            TypeDecl::Enum(_) => "an enum",
+        }
+    }
+}
+
+/// A struct or an enum together with everything its `impl` blocks add to
+/// it.
+pub(crate) struct TypeDef {
+    /// The declaration: name, type parameters, and fields or variants.
+    pub(crate) decl: TypeDecl,
     /// The traits the struct implements, each with the span conformance
     /// problems are reported at: its name in `@derive(...)`, or in the
     /// header of its `impl Trait for S` block.
     pub(crate) traits: Vec<(TraitId, Span)>,
-    /// The builtin traits among [`StructDef::traits`] the compiler derives.
+    /// The builtin traits among [`TypeDef::traits`] the compiler derives.
     pub(crate) derived: Vec<Builtin>,
     /// Every method and associated function, `impl` block by `impl` block
     /// in source order: an `impl Trait for S` adds the methods written in it,
@@ -60,6 +108,7 @@ pub(crate) struct Method {
 #[derive(Clone, Copy)]
 enum Origin {
     Field,
+    Variant,
     Derived(Builtin),
     /// A method or associated function of an inherent `impl S`.
     Inherent {
@@ -85,7 +134,7 @@ struct Member {
 
 /// A struct being assembled from its declaration and its `impl` blocks.
 struct Pending {
-    def: StructDef,
+    def: TypeDef,
     members: Vec<Member>,
     /// The `impl Trait for S` blocks seen so far, by trait, with their
     /// header spans.
@@ -96,19 +145,21 @@ struct Pending {
 /// checked against the struct's.
 type ImplParams = Rc<[ast::GenericParam]>;
 
-/// The structs of the module by name, as indices into the declaration list.
-type StructNames = HashMap<String, usize>;
+/// The structs and enums of the module by name: an index into the
+/// declaration list, and [`TypeDecl::kind`].
+type StructNames = HashMap<String, (usize, &'static str)>;
 
 impl Checker<'_> {
-    /// Merges every `struct` of `module` with the `impl` blocks targeting it.
-    /// Must run after [`Checker::register_traits`], so that trait names
-    /// resolve.
-    pub(crate) fn lower_structs(&mut self, module: &ast::Module) -> Vec<StructDef> {
-        let decls: Vec<&ast::StructDecl> = module
+    /// Merges every `struct` and `enum` of `module`, in module order, with
+    /// the `impl` blocks targeting it. Must run after
+    /// [`Checker::register_traits`], so that trait names resolve.
+    pub(crate) fn lower_types(&mut self, module: &ast::Module) -> Vec<TypeDef> {
+        let decls: Vec<TypeDecl> = module
             .items
             .iter()
             .filter_map(|item| match item {
-                ast::Item::Struct(decl) => Some(decl),
+                ast::Item::Struct(decl) => Some(TypeDecl::Struct(Rc::new(decl.clone()))),
+                ast::Item::Enum(decl) => Some(TypeDecl::Enum(Rc::new(decl.clone()))),
                 _ => None,
             })
             .collect();
@@ -116,7 +167,9 @@ impl Checker<'_> {
         // its `impl` blocks go to the first declaration.
         let mut by_name: StructNames = HashMap::new();
         for (index, decl) in decls.iter().enumerate() {
-            by_name.entry(self.decl_key(&decl.name)).or_insert(index);
+            by_name
+                .entry(self.decl_key(decl.name()))
+                .or_insert((index, decl.kind()));
         }
         let mut pending: Vec<Pending> = decls
             .iter()
@@ -140,12 +193,12 @@ impl Checker<'_> {
         pending.into_iter().map(|p| p.def).collect()
     }
 
-    /// The record of a struct before its `impl` blocks: its fields and the
-    /// traits of its `@derive(...)` line.
-    fn start_struct(&mut self, decl: &ast::StructDecl, structs: &StructNames) -> Pending {
+    /// The record of a struct before its `impl` blocks: its fields (or
+    /// variants) and the traits of its `@derive(...)` line.
+    fn start_struct(&mut self, decl: &TypeDecl, structs: &StructNames) -> Pending {
         let mut pending = Pending {
-            def: StructDef {
-                decl: Rc::new(decl.clone()),
+            def: TypeDef {
+                decl: decl.clone(),
                 traits: Vec::new(),
                 derived: Vec::new(),
                 methods: Vec::new(),
@@ -153,17 +206,30 @@ impl Checker<'_> {
             members: Vec::new(),
             trait_impls: Vec::new(),
         };
-        for field in &decl.fields {
-            // A repeated field is reported with the field types.
-            if !pending.members.iter().any(|m| m.name == field.name.name) {
+        let names: Vec<(&ast::Ident, Origin)> = match decl {
+            TypeDecl::Struct(decl) => decl
+                .fields
+                .iter()
+                .map(|f| (&f.name, Origin::Field))
+                .collect(),
+            TypeDecl::Enum(decl) => decl
+                .variants
+                .iter()
+                .map(|v| (&v.name, Origin::Variant))
+                .collect(),
+        };
+        for (name, origin) in names {
+            // A repeated field or variant is reported when the types are
+            // resolved.
+            if !pending.members.iter().any(|m| m.name == name.name) {
                 pending.members.push(Member {
-                    name: field.name.name.clone(),
-                    span: field.name.span,
-                    origin: Origin::Field,
+                    name: name.name.clone(),
+                    span: name.span,
+                    origin,
                 });
             }
         }
-        for name in &decl.derives {
+        for name in decl.derives() {
             let Some(builtin) = self.derivable(name, decl, structs) else {
                 continue;
             };
@@ -199,7 +265,7 @@ impl Checker<'_> {
     fn derivable(
         &mut self,
         name: &ast::Ident,
-        decl: &ast::StructDecl,
+        decl: &TypeDecl,
         structs: &StructNames,
     ) -> Option<Builtin> {
         let text = name.as_str();
@@ -210,12 +276,12 @@ impl Checker<'_> {
             let hint = match Builtin::of_id(id) {
                 Some(builtin) => format!(
                     "implement it by hand: `impl {text} for {} {{ fn {}(...) }}`",
-                    decl.name.as_str(),
+                    decl.name().as_str(),
                     builtin.method()
                 ),
                 None => format!(
                     "implement it by hand: `impl {text} for {} {{ ... }}`",
-                    decl.name.as_str()
+                    decl.name().as_str()
                 ),
             };
             self.error(
@@ -226,8 +292,8 @@ impl Checker<'_> {
             );
             return None;
         }
-        let diag = if structs.contains_key(&self.key_of(name)) {
-            Diagnostic::error(format!("`{text}` is a struct, not a trait"))
+        let diag = if let Some((_, kind)) = structs.get(&self.key_of(name)) {
+            Diagnostic::error(format!("`{text}` is {kind}, not a trait"))
                 .with_label(name.span, "not a trait")
         } else {
             Diagnostic::error(format!("cannot find trait `{text}` in this scope"))
@@ -242,7 +308,7 @@ impl Checker<'_> {
     fn impl_target(&mut self, decl: &ast::ImplDecl, by_name: &StructNames) -> Option<usize> {
         let target = decl.target_name.last();
         let key = self.key_of(target);
-        if let Some(index) = by_name.get(&key) {
+        if let Some((index, _)) = by_name.get(&key) {
             return Some(*index);
         }
         let text = target.as_str();
@@ -280,15 +346,15 @@ impl Checker<'_> {
     /// Checks that an `impl` applies exactly the struct's type parameters,
     /// in order and with the same bounds, and returns its own parameters
     /// (RFC-0001 §4.5.2). `None` when the block cannot be attached.
-    fn impl_params(&mut self, decl: &ast::ImplDecl, def: &ast::StructDecl) -> Option<ImplParams> {
-        let name = def.name.as_str();
+    fn impl_params(&mut self, decl: &ast::ImplDecl, def: &TypeDecl) -> Option<ImplParams> {
+        let name = def.name().as_str();
         let wanted = def
-            .generics
+            .generics()
             .iter()
             .map(|g| g.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        if def.generics.is_empty() {
+        if def.generics().is_empty() {
             if let Some(param) = decl.generics.first() {
                 self.error(
                     Diagnostic::error(format!("`{name}` is not generic"))
@@ -310,8 +376,8 @@ impl Checker<'_> {
         if !self.impl_generics_ok(decl, name, &wanted) {
             return None;
         }
-        let applied = decl.target_args.len() == def.generics.len()
-            && decl.generics.len() == def.generics.len()
+        let applied = decl.target_args.len() == def.generics().len()
+            && decl.generics.len() == def.generics().len()
             && decl
                 .target_args
                 .iter()
@@ -332,7 +398,7 @@ impl Checker<'_> {
             });
             let message = if decl.target_args.is_empty() {
                 format!("missing type arguments for `{name}`")
-            } else if specialized && decl.target_args.len() == def.generics.len() {
+            } else if specialized && decl.target_args.len() == def.generics().len() {
                 "specialized impls are not supported".to_string()
             } else {
                 format!("the `impl` must apply its type parameters to `{name}` in order")
@@ -345,7 +411,7 @@ impl Checker<'_> {
             );
             return None;
         }
-        for (param, declared) in decl.generics.iter().zip(&def.generics) {
+        for (param, declared) in decl.generics.iter().zip(def.generics()) {
             self.check_impl_bounds(param, declared, name);
         }
         Some(Rc::from(decl.generics.clone()))
@@ -565,12 +631,9 @@ impl Checker<'_> {
             if self.poisoned.contains(&self.key_of(trait_ident)) {
                 return None;
             }
-            let diag = if structs.contains_key(&self.key_of(trait_ident)) {
+            let diag = if let Some((_, kind)) = structs.get(&self.key_of(trait_ident)) {
                 Diagnostic::error("inheritance is not supported")
-                    .with_label(
-                        trait_ident.span,
-                        format!("`{text}` is a struct, not a trait"),
-                    )
+                    .with_label(trait_ident.span, format!("`{text}` is {kind}, not a trait"))
                     .with_help("compose instead: give the struct a field of the other type")
             } else {
                 Diagnostic::error(format!("cannot find trait `{text}` in this scope"))
@@ -674,7 +737,7 @@ impl Checker<'_> {
             return true;
         };
         // Named as the module of the later member reads it (RFC-0005 §4.3 #7).
-        let struct_name = self.display_item(&self.decl_key(&pending.def.decl.name), member.span);
+        let struct_name = self.display_item(&self.decl_key(pending.def.decl.name()), member.span);
         let diag = self.member_conflict(&struct_name, previous, &member);
         self.error(diag);
         false
@@ -684,6 +747,18 @@ impl Checker<'_> {
     fn member_conflict(&self, struct_name: &str, earlier: &Member, later: &Member) -> Diagnostic {
         let name = later.name.as_str();
         match (earlier.origin, later.origin) {
+            // RFC-0008 §4.2 #4: so that `E.Name` is never ambiguous.
+            (Origin::Variant, _) | (_, Origin::Variant) => {
+                let (variant, member) = match earlier.origin {
+                    Origin::Variant => (earlier.span, later.span),
+                    _ => (later.span, earlier.span),
+                };
+                Diagnostic::error(format!(
+                    "member `{name}` conflicts with variant `{name}` of enum `{struct_name}`"
+                ))
+                .with_label(member, "the member is declared here")
+                .with_secondary(variant, "the variant is declared here")
+            }
             (Origin::Inherent { .. }, Origin::Inherent { .. }) => Diagnostic::error(format!(
                 "the method `{name}` is declared twice on `{struct_name}`"
             ))
@@ -750,6 +825,7 @@ impl Checker<'_> {
         let name = member.name.as_str();
         match member.origin {
             Origin::Field => format!("the field `{name}`"),
+            Origin::Variant => format!("the variant `{name}`"),
             Origin::Derived(builtin) => format!("`@derive({})` defines `{name}`", builtin.name()),
             Origin::Inherent { has_receiver: true } => format!("the method `{name}`"),
             Origin::Inherent {

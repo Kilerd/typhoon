@@ -29,6 +29,7 @@ use crate::traits::{Builtin, SynthJob, SynthKind};
 use crate::types::{Nominal, StructId, Type, TypeId};
 
 mod build;
+mod enums;
 
 use build::{
     HASH_SEED, and, assign, boolean, expr, int, int_cmp, local, member, mix, not, or, push_local,
@@ -53,7 +54,7 @@ impl Checker<'_> {
             Nominal::Struct(id) if self.generics.origins.contains_key(&id) => {
                 self.instantiate_method(id, &typhoon_ast::Ident::new(name, at))
             }
-            Nominal::Struct(_) => None,
+            Nominal::Struct(_) | Nominal::Enum(_) => None,
         }
     }
 
@@ -106,14 +107,18 @@ impl Checker<'_> {
             Type::Result(ok, err) => [ok, err]
                 .into_iter()
                 .all(|p| p == TypeId::UNIT || self.ensure_eq(p, at)),
-            Type::Struct(class) => match self.proto_method(Nominal::Struct(class), Builtin::Eq, at)
-            {
-                Some(func) => {
-                    self.traits.eq_fns.insert(Nominal::Struct(class), func);
-                    true
+            Type::Struct(_) | Type::Enum(_) => {
+                let Some(class) = self.types.nominal_of(ty) else {
+                    return false;
+                };
+                match self.proto_method(class, Builtin::Eq, at) {
+                    Some(func) => {
+                        self.traits.eq_fns.insert(class, func);
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
+            }
         }
     }
 
@@ -133,10 +138,13 @@ impl Checker<'_> {
             Type::Result(ok, err) => [ok, err]
                 .into_iter()
                 .all(|p| p == TypeId::UNIT || self.ensure_repr(p, at)),
-            Type::Struct(class) => {
-                match self.proto_method(Nominal::Struct(class), Builtin::Repr, at) {
+            Type::Struct(_) | Type::Enum(_) => {
+                let Some(class) = self.types.nominal_of(ty) else {
+                    return false;
+                };
+                match self.proto_method(class, Builtin::Repr, at) {
                     Some(func) => {
-                        self.traits.repr_fns.insert(Nominal::Struct(class), func);
+                        self.traits.repr_fns.insert(class, func);
                         true
                     }
                     None => false,
@@ -156,10 +164,11 @@ impl Checker<'_> {
                     .into_iter()
                     .all(|m| self.ensure_ord(m, at) && self.ensure_eq(m, at))
             }
-            Type::Struct(class) => {
-                self.proto_method(Nominal::Struct(class), Builtin::Ord, at)
-                    .is_some()
-                    && self.ensure_eq(ty, at)
+            Type::Struct(_) | Type::Enum(_) => {
+                let Some(class) = self.types.nominal_of(ty) else {
+                    return false;
+                };
+                self.proto_method(class, Builtin::Ord, at).is_some() && self.ensure_eq(ty, at)
             }
             Type::Unit
             | Type::Bytes
@@ -181,9 +190,10 @@ impl Checker<'_> {
         match self.types.get(ty) {
             Type::Error | Type::Int | Type::Bool | Type::Str => true,
             Type::Tuple(_) => self.types.is_hashable(ty),
-            Type::Struct(class) => self
-                .proto_method(Nominal::Struct(class), Builtin::Hash, at)
-                .is_some(),
+            Type::Struct(_) | Type::Enum(_) => self
+                .types
+                .nominal_of(ty)
+                .is_some_and(|class| self.proto_method(class, Builtin::Hash, at).is_some()),
             Type::Unit
             | Type::Float
             | Type::Bytes
@@ -231,8 +241,8 @@ impl Checker<'_> {
             Type::Bool => hir::ExprKind::BoolCmp { op, lhs, rhs },
             Type::Str => hir::ExprKind::StrCmp { op, lhs, rhs },
             Type::Bytes => hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Eq { op, lhs, rhs })),
-            Type::Struct(class) => {
-                return match self.proto_method(Nominal::Struct(class), Builtin::Eq, span) {
+            _ if let Some(class) = self.types.nominal_of(lhs.ty) => {
+                return match self.proto_method(class, Builtin::Eq, span) {
                     Some(func) => self.call_fn(func, vec![*lhs, *rhs], vec![0, 1], span),
                     None => boolean(false, span),
                 };
@@ -266,8 +276,8 @@ impl Checker<'_> {
             Type::Float => hir::ExprKind::FloatCmp { op, lhs, rhs },
             Type::Bool => hir::ExprKind::BoolCmp { op, lhs, rhs },
             Type::Str => hir::ExprKind::StrCmp { op, lhs, rhs },
-            Type::Struct(class) => {
-                return match self.proto_method(Nominal::Struct(class), Builtin::Ord, span) {
+            _ if let Some(class) = self.types.nominal_of(ty) => {
+                return match self.proto_method(class, Builtin::Ord, span) {
                     Some(func) => self.ordered_call(func, op, *lhs, *rhs, span),
                     None => boolean(false, span),
                 };
@@ -307,8 +317,8 @@ impl Checker<'_> {
         match self.types.get(value.ty) {
             Type::Int => value,
             Type::Bool | Type::Str => expr(hir::ExprKind::Hash(Box::new(value)), TypeId::INT, span),
-            Type::Struct(class) => {
-                match self.proto_method(Nominal::Struct(class), Builtin::Hash, span) {
+            _ if let Some(class) = self.types.nominal_of(value.ty) => {
+                match self.proto_method(class, Builtin::Hash, span) {
                     Some(func) => self.call_fn(func, vec![value], vec![0], span),
                     None => int(0, span),
                 }
@@ -328,8 +338,8 @@ impl Checker<'_> {
             Type::Int | Type::Float | Type::Bool => {
                 expr(hir::ExprKind::StrFrom(Box::new(value)), TypeId::STR, span)
             }
-            Type::Struct(class) => {
-                match self.proto_method(Nominal::Struct(class), Builtin::Repr, span) {
+            _ if let Some(class) = self.types.nominal_of(value.ty) => {
+                match self.proto_method(class, Builtin::Repr, span) {
                     Some(func) => self.call_fn(func, vec![value], vec![0], span),
                     None => expr(hir::ExprKind::Str(String::new()), TypeId::STR, span),
                 }
@@ -471,6 +481,9 @@ impl Checker<'_> {
         let params: Vec<hir::LocalId> = (0..locals.len() as u32).map(hir::LocalId).collect();
         let ty = job.ty;
         let stmts = match job.kind {
+            SynthKind::Derive(builtin) if let Type::Enum(id) = self.types.get(ty) => {
+                self.derived_enum_body(builtin, id, ty, span)
+            }
             SynthKind::Derive(builtin) => self.derived_body(builtin, ty, span),
             SynthKind::TupleOrder(op) => {
                 let (a, b) = (hir::LocalId(0), hir::LocalId(1));
@@ -834,7 +847,7 @@ impl Checker<'_> {
         }
     }
 
-    /// The body of a derived method of the class `class_ty`.
+    /// The body of a derived method of the class or enum `class_ty`.
     fn derived_body(&mut self, builtin: Builtin, class_ty: TypeId, span: Span) -> Vec<hir::Stmt> {
         let Type::Struct(class) = self.types.get(class_ty) else {
             return vec![ret(boolean(false, span))];
@@ -929,8 +942,12 @@ impl Checker<'_> {
         if matches!(self.types.get(value.ty), Type::CPtr) {
             diag = diag.with_note("`c_ptr` is an opaque C pointer and cannot be printed");
         } else {
+            let kind = match self.types.enum_of(value.ty) {
+                Some(_) => "enum",
+                None => "struct",
+            };
             diag = diag
-                .with_help("derive or implement `Repr` for the struct")
+                .with_help(format!("derive or implement `Repr` for the {kind}"))
                 .with_note("see DESIGN.md section 3.8");
         }
         self.error(diag);

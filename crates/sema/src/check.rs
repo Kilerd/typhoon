@@ -81,6 +81,8 @@ pub(crate) struct Checker<'a> {
     pub(crate) consts: HashMap<String, ConstEntry>,
     /// Every struct by name (DESIGN §3.8).
     pub(crate) classes: HashMap<String, StructEntry>,
+    /// Every enum by name (RFC-0008).
+    pub(crate) enums: crate::enums::Enums,
     /// `(type, name)` to the function a method or associated function was
     /// lowered into; a method is an ordinary function whose first parameter
     /// is `self`.
@@ -178,6 +180,7 @@ impl<'a> Checker<'a> {
             fn_index: HashMap::new(),
             consts: HashMap::new(),
             classes: HashMap::new(),
+            enums: crate::enums::Enums::default(),
             methods: HashMap::new(),
             poisoned: HashSet::new(),
             fn_state: FnState::new(String::new(), TypeId::UNIT),

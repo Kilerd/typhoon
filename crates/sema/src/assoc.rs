@@ -12,15 +12,18 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::{Checker, ConstValue};
+use crate::exprs::describe_fields;
 use crate::generics::{Site, Slot};
 use crate::hir;
 use crate::structs::Method;
-use crate::types::{Nominal, StructId, Type, TypeId};
+use crate::types::{EnumId, Nominal, StructId, Type, TypeId};
 
 /// What the type named in front of an associated call stands for.
 enum Target {
     /// One struct: a non-generic one, an explicit instance, or `Self`.
     Struct(StructId),
+    /// An enum, or `Self` standing for one (RFC-0008 §4.3 #1).
+    Enum(EnumId),
     /// A generic struct whose type arguments the call infers.
     Template,
     /// Nothing more to check: an error was reported, or `Self` is still
@@ -77,6 +80,7 @@ impl Checker<'_> {
         !self.fn_state.scope.contains(name.as_str())
             && (name.as_str() == "Self"
                 || self.classes.contains_key(&key)
+                || self.enum_by_key(&key).is_some()
                 || self.generics.has_class(&key))
     }
 
@@ -91,6 +95,15 @@ impl Checker<'_> {
         match &callee.kind {
             ast::ExprKind::Name(name) => match self.self_target(name) {
                 Target::Struct(class) => self.check_construct(class, name.span, args, span),
+                Target::Enum(id) => {
+                    let enum_name = self.types.nominal_name(Nominal::Enum(id));
+                    self.error(
+                        Diagnostic::error(format!("enum `{enum_name}` cannot be called"))
+                            .with_label(name.span, "`Self` is an enum here")
+                            .with_help("construct a variant such as `Self.Name(...)`"),
+                    );
+                    self.discard_call(args, span)
+                }
                 Target::Template | Target::Error => self.discard_call(args, span),
             },
             ast::ExprKind::Attribute { base, attr } => match &base.kind {
@@ -116,7 +129,8 @@ impl Checker<'_> {
         span: Span,
     ) -> hir::Expr {
         match self.assoc_target(target, type_args) {
-            Target::Struct(class) => self.call_assoc(class, method, args, span),
+            Target::Struct(class) => self.call_assoc(Nominal::Struct(class), method, args, span),
+            Target::Enum(id) => self.check_enum_call(id, method, args, span),
             Target::Template => self.infer_assoc_call(target, method, args, expected, span),
             Target::Error => self.discard_call(args, span),
         }
@@ -124,7 +138,7 @@ impl Checker<'_> {
 
     /// The error value of a call that cannot be checked, after checking its
     /// arguments for their own mistakes.
-    fn discard_call(&mut self, args: &[ast::Arg], span: Span) -> hir::Expr {
+    pub(crate) fn discard_call(&mut self, args: &[ast::Arg], span: Span) -> hir::Expr {
         for arg in args {
             self.check_expr(&arg.value);
         }
@@ -150,6 +164,18 @@ impl Checker<'_> {
             "`Self`".to_string()
         } else if self.classes.contains_key(&key) || self.has_template(name) {
             format!("struct `{text}`")
+        } else if self.enum_by_key(&key).is_some() {
+            // RFC-0008 §4.3 #1.
+            let first = self
+                .enum_by_key(&key)
+                .and_then(|id| self.types.enum_info(id).variants.first())
+                .map_or("Name", |v| v.name.as_str());
+            self.error(
+                Diagnostic::error(format!("enum `{text}` is a type, not a value"))
+                    .with_label(name.span, "a type cannot be used as a value")
+                    .with_help(format!("construct a variant such as `{text}.{first}`")),
+            );
+            return Some(self.error_expr(name.span));
         } else {
             return None;
         };
@@ -180,6 +206,19 @@ impl Checker<'_> {
                 return Target::Error;
             }
             return self.self_target(target);
+        }
+        if let Some(id) = self.enum_by_key(&self.key_of(target)) {
+            if let Some(span) = written {
+                self.error(
+                    Diagnostic::error(format!(
+                        "`{text}` takes no type arguments; it is not generic"
+                    ))
+                    .with_label(span, "unexpected type arguments")
+                    .with_help(format!("write `{text}.name(...)`")),
+                );
+                return Target::Error;
+            }
+            return Target::Enum(id);
         }
         if let Some(class) = self.classes.get(&self.key_of(target)).map(|c| c.id) {
             if let Some(span) = written {
@@ -240,37 +279,41 @@ impl Checker<'_> {
                 Target::Error
             }
             Type::Struct(class) => Target::Struct(class),
+            Type::Enum(id) => Target::Enum(id),
             // A generic template under validation: `Self` is still unknown.
             _ => Target::Error,
         }
     }
 
     /// Calls the associated function `method` of `class`.
-    fn call_assoc(
+    pub(crate) fn call_assoc(
         &mut self,
-        class: StructId,
+        class: Nominal,
         method: &ast::Ident,
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
-        let func = self
-            .methods
-            .get(&(Nominal::Struct(class), method.name.clone()))
-            .copied()
-            // The functions of a generic struct are instantiated on first call.
-            .or_else(|| self.instantiate_method(class, method));
+        // The functions of a generic struct are instantiated on first call.
+        let func = self.class_method(class, method.as_str(), method.span);
+        let generic = match class {
+            Nominal::Struct(id) => self.is_generic_method(id, method.as_str()),
+            Nominal::Enum(_) => false,
+        };
         match func {
             Some(func) if self.sigs[func.index()].has_receiver => {
-                let struct_name = self.types.struct_name(class);
+                let struct_name = self.types.nominal_name(class);
                 self.method_on_type(&struct_name, method, args);
                 self.discard_call(args, span)
             }
             Some(func) => self.check_user_call(func, method.span, args, span, None),
             // It exists but could not be instantiated; that was reported.
-            None if self.is_generic_method(class, method.as_str()) => self.discard_call(args, span),
+            None if generic => self.discard_call(args, span),
             None => {
-                let struct_name = self.types.struct_name(class);
-                let is_field = self.types.field_index(class, method.as_str()).is_some();
+                let struct_name = self.types.nominal_name(class);
+                let is_field = match class {
+                    Nominal::Struct(id) => self.types.field_index(id, method.as_str()).is_some(),
+                    Nominal::Enum(_) => false,
+                };
                 self.no_assoc_fn(&struct_name, method, is_field);
                 self.discard_call(args, span)
             }
@@ -413,12 +456,12 @@ impl Checker<'_> {
     /// (RFC-0001 §4.5.3), and returns the error value of the call.
     pub(crate) fn assoc_on_instance(
         &mut self,
-        class: StructId,
+        class: Nominal,
         method: &ast::Ident,
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
-        let struct_name = self.types.struct_name(class);
+        let struct_name = self.types.nominal_name(class);
         let name = method.as_str();
         self.error(
             Diagnostic::error(format!(
@@ -484,7 +527,36 @@ impl Checker<'_> {
             .get(&self.types.struct_key(class))
             .map(|c| c.defaults.clone())
             .unwrap_or_default();
+        let Some((fields, eval_order)) =
+            self.keyword_fields(&class_name, &fields, &defaults, callee_span, args, span)
+        else {
+            return self.error_expr(span);
+        };
+        let ty = self.types.class_ty(class);
+        hir::Expr {
+            kind: hir::ExprKind::New {
+                class,
+                fields,
+                eval_order,
+            },
+            ty,
+            span,
+        }
+    }
 
+    /// The keyword arguments of a constructor of `class_name` matched to its
+    /// `fields`, the missing ones taken from `defaults`: one value per field
+    /// in declaration order, and the evaluation order. `None` after
+    /// reporting a mistake.
+    pub(crate) fn keyword_fields(
+        &mut self,
+        class_name: &str,
+        fields: &[(String, TypeId)],
+        defaults: &[Option<ConstValue>],
+        callee_span: Span,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> Option<(Vec<hir::Expr>, Vec<u32>)> {
         let mut slots: Vec<Option<hir::Expr>> = (0..fields.len()).map(|_| None).collect();
         let mut eval_order: Vec<u32> = Vec::with_capacity(args.len());
         let mut ok = true;
@@ -503,7 +575,7 @@ impl Checker<'_> {
             };
             let Some(index) = fields.iter().position(|f| f.0 == name.name) else {
                 self.check_expr(&arg.value);
-                let known = self.field_list(class);
+                let known = describe_fields(fields.iter().map(|f| f.0.as_str()));
                 let mut diag =
                     Diagnostic::error(format!("`{class_name}` has no field `{}`", name.as_str()))
                         .with_label(name.span, "unknown field")
@@ -534,7 +606,27 @@ impl Checker<'_> {
             slots[index] = Some(self.coerce(value, want));
             eval_order.push(index as u32);
         }
+        let filled = self.fill_defaults(fields, defaults, callee_span, &mut slots);
+        if !ok {
+            return None;
+        }
+        if let Err(missing) = filled {
+            self.missing_fields(class_name, &missing, span);
+            return None;
+        }
+        let values = slots.into_iter().collect::<Option<Vec<_>>>()?;
+        Some((values, eval_order))
+    }
 
+    /// Fills the fields no argument supplied with their constant defaults,
+    /// returning the names of those that have none.
+    fn fill_defaults(
+        &mut self,
+        fields: &[(String, TypeId)],
+        defaults: &[Option<ConstValue>],
+        callee_span: Span,
+        slots: &mut [Option<hir::Expr>],
+    ) -> Result<(), Vec<String>> {
         let mut missing = Vec::new();
         for (index, slot) in slots.iter_mut().enumerate() {
             if slot.is_some() {
@@ -548,40 +640,28 @@ impl Checker<'_> {
                 None => missing.push(fields[index].0.clone()),
             }
         }
-        if !missing.is_empty() && ok {
-            let list = missing
-                .iter()
-                .map(|m| format!("`{m}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            self.error(
-                Diagnostic::error(format!(
-                    "missing field{} {list} in the constructor of `{class_name}`",
-                    if missing.len() == 1 { "" } else { "s" }
-                ))
-                .with_label(span, "every field without a default must be supplied")
-                .with_help(
-                    "write `{class_name}(field=value, …)`".replace("{class_name}", &class_name),
-                ),
-            );
-            ok = false;
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(missing)
         }
-        if !ok {
-            return self.error_expr(span);
-        }
-        let ty = self.types.class_ty(class);
-        hir::Expr {
-            kind: hir::ExprKind::New {
-                class,
-                fields: slots
-                    .into_iter()
-                    .map(|s| s.expect("filled above"))
-                    .collect(),
-                eval_order,
-            },
-            ty,
-            span,
-        }
+    }
+
+    /// Reports the fields of `class_name` a constructor left out.
+    fn missing_fields(&mut self, class_name: &str, missing: &[String], span: Span) {
+        let list = missing
+            .iter()
+            .map(|m| format!("`{m}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.error(
+            Diagnostic::error(format!(
+                "missing field{} {list} in the constructor of `{class_name}`",
+                if missing.len() == 1 { "" } else { "s" }
+            ))
+            .with_label(span, "every field without a default must be supplied")
+            .with_help("write `{class_name}(field=value, …)`".replace("{class_name}", class_name)),
+        );
     }
 }
 

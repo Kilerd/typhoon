@@ -2,7 +2,7 @@
 //! behind them, one per type (DESIGN §4.6, RFC-0010 §4.2 #2).
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{Type, TypeId};
+use typhoon_sema::types::{Nominal, Type, TypeId};
 use wasm_encoder::{BlockType, Instruction, ValType};
 
 use super::Emitter;
@@ -100,7 +100,8 @@ impl<'p> Emitter<'p> {
             Type::Float => self.call_rt(Rt::StrFromFloat),
             Type::Bool => self.call_rt(Rt::StrFromBool),
             // `str(obj)` and `{obj}`: its `__repr__` (DESIGN §3.11).
-            Type::Struct(class) => self.class_repr(class),
+            Type::Struct(class) => self.class_repr(ty, class.into()),
+            Type::Enum(id) => self.class_repr(ty, id.into()),
             // Not reachable: sema only lets a `str`, `int`, `float` or `bool`
 
             // into a hole. Mirror the native backend, which renders anything
@@ -200,26 +201,30 @@ impl<'p> Emitter<'p> {
                 self.print_raw("None");
                 self.end();
             }
-            // Whatever its `__repr__` returns, verbatim (DESIGN §3.11). Inside
-            // a container or `eprint` a capture is open: the method's own
-            // `print`s go to stdout, not into the capture buffer.
-            Type::Struct(class) => {
-                let user = ctx.in_capture() && self.program.protocols.repr_of(class).is_some();
-                if user {
-                    self.call_rt(Rt::ReprSuspend);
-                }
-                self.ins(Instruction::LocalGet(value[0]));
-                self.class_repr(class);
-                if user {
-                    self.call_rt(Rt::ReprResume);
-                }
-                let text = self.scratch(ValType::I32);
-                self.ins(Instruction::LocalSet(text));
-                self.str_parts(text);
-                self.call_rt(Rt::PrintStr);
-            }
+            Type::Struct(class) => self.print_class(ty, class.into(), value, ctx),
+            Type::Enum(id) => self.print_class(ty, id.into(), value, ctx),
             _ => {}
         }
+    }
+
+    /// Writes a class instance or an enum value: whatever its `__repr__`
+    /// returns, verbatim (DESIGN §3.11). Inside a container or `eprint` a
+    /// capture is open: the method's own `print`s go to stdout, not into the
+    /// capture buffer.
+    fn print_class(&mut self, ty: TypeId, class: Nominal, value: &[u32], ctx: crate::PrintContext) {
+        let user = ctx.in_capture() && self.program.protocols.repr_of(class).is_some();
+        if user {
+            self.call_rt(Rt::ReprSuspend);
+        }
+        self.push_locals(value);
+        self.class_repr(ty, class);
+        if user {
+            self.call_rt(Rt::ReprResume);
+        }
+        let text = self.scratch(ValType::I32);
+        self.ins(Instruction::LocalSet(text));
+        self.str_parts(text);
+        self.call_rt(Rt::PrintStr);
     }
 
     /// `[1, 2]`: an inline loop writing the elements with `, ` between them.

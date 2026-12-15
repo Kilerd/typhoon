@@ -1,0 +1,142 @@
+---
+source: crates/codegen-wasm/tests/enum_wat.rs
+expression: wat
+---
+(module $typhoon
+  (type (;0;) (func (param i64) (result i32)))
+  (type (;1;) (func))
+  (type (;2;) (func (param i32 i32)))
+  (type (;3;) (func (param i32) (result i32)))
+  (type (;4;) (func (param i32)))
+  (import "env" "memory" (memory (;0;) 0))
+  (import "env" "ty_rt_init" (func $ty_rt_init (;0;) (type 1)))
+  (import "env" "ty_rt_exit" (func $ty_rt_exit (;1;) (type 4)))
+  (import "env" "ty_alloc_atomic" (func $ty_alloc_atomic (;2;) (type 3)))
+  (import "env" "ty_print_str" (func $ty_print_str (;3;) (type 2)))
+  (import "env" "ty_print_end" (func $ty_print_end (;4;) (type 1)))
+  (global (;0;) (mut i32) i32.const 0)
+  (global (;1;) (mut i32) i32.const 0)
+  (global (;2;) (mut i32) i32.const 0)
+  (global (;3;) (mut i32) i32.const 0)
+  (export "_start" (func $_start))
+  (func $ty_user_pick (;5;) (type 0) (param i64) (result i32)
+    local.get 0
+    i64.const 0
+    i64.eq
+    if ;; label = @1
+      i32.const 0
+      return
+    end
+    i32.const 2
+    return
+    unreachable
+  )
+  (func $ty_user_main (;6;) (type 1)
+    (local i32)
+    i64.const 1
+    call $ty_user_pick
+    call $ty_method_Color.__repr__
+    local.set 0
+    local.get 0
+    i32.const 16
+    i32.add
+    local.get 0
+    i64.load
+    i32.wrap_i64
+    call $ty_print_str
+    call $ty_print_end
+  )
+  (func $ty_method_Color.__repr__ (;7;) (type 3) (param i32) (result i32)
+    block ;; label = @1
+      block ;; label = @2
+        block ;; label = @3
+          block ;; label = @4
+            block ;; label = @5
+              local.get 0
+              i64.extend_i32_u
+              i32.wrap_i64
+              br_table 0 (;@5;) 1 (;@4;) 2 (;@3;) 3 (;@2;)
+            end
+            global.get 0
+            return
+            br 3 (;@1;)
+          end
+          global.get 1
+          return
+          br 2 (;@1;)
+        end
+        global.get 2
+        return
+        br 1 (;@1;)
+      end
+      global.get 3
+      return
+    end
+    unreachable
+  )
+  (func $_start (;8;) (type 1)
+    call $ty_rt_init
+    i32.const 25
+    call $ty_alloc_atomic
+    global.set 0
+    global.get 0
+    i64.const 9
+    i64.store
+    global.get 0
+    i64.const 9
+    i64.store offset=8
+    global.get 0
+    i32.const 16
+    i32.add
+    i32.const 0
+    i32.const 9
+    memory.init 0
+    i32.const 27
+    call $ty_alloc_atomic
+    global.set 1
+    global.get 1
+    i64.const 11
+    i64.store
+    global.get 1
+    i64.const 11
+    i64.store offset=8
+    global.get 1
+    i32.const 16
+    i32.add
+    i32.const 0
+    i32.const 11
+    memory.init 1
+    i32.const 26
+    call $ty_alloc_atomic
+    global.set 2
+    global.get 2
+    i64.const 10
+    i64.store
+    global.get 2
+    i64.const 10
+    i64.store offset=8
+    global.get 2
+    i32.const 16
+    i32.add
+    i32.const 0
+    i32.const 10
+    memory.init 2
+    i32.const 16
+    call $ty_alloc_atomic
+    global.set 3
+    global.get 3
+    i64.const 0
+    i64.store
+    global.get 3
+    i64.const 0
+    i64.store offset=8
+    call $ty_user_main
+    i32.const 0
+    call $ty_rt_exit
+    unreachable
+  )
+  (data (;0;) "Color.Red")
+  (data (;1;) "Color.Green")
+  (data (;2;) "Color.Blue")
+  (data (;3;) "")
+)

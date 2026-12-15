@@ -33,7 +33,7 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::Checker;
 use crate::generics::{Frame, GenericsMark};
 use crate::hir;
-use crate::structs::StructDef;
+use crate::structs::TypeDef;
 use crate::types::{Nominal, StructId, Type, TypeId, TypeTable};
 
 mod builtin;
@@ -147,6 +147,7 @@ pub(crate) struct Mark {
     types: TypeTable,
     sigs: usize,
     classes: usize,
+    enums: usize,
     generics: GenericsMark,
     synth_pending: VecDeque<SynthJob>,
     conformance: VecDeque<(StructId, Vec<Frame>)>,
@@ -306,10 +307,10 @@ impl Checker<'_> {
         );
     }
 
-    /// Records the traits a struct implements and derives, which
-    /// [`Checker::lower_structs`] resolved, and checks that `Ord` and `Hash`
+    /// Records the traits a struct or an enum implements and derives, which
+    /// [`Checker::lower_types`] resolved, and checks that `Ord` and `Hash`
     /// come with `Eq` (RFC-0001 §4.5.4).
-    pub(crate) fn collect_struct_traits(&mut self, def: &StructDef) {
+    pub(crate) fn collect_struct_traits(&mut self, def: &TypeDef) {
         for method in &def.methods {
             if method.decl.name.as_str() == "__ne__" {
                 self.reject_ne(method.decl.name.span);
@@ -317,7 +318,7 @@ impl Checker<'_> {
         }
         let list = def.traits.clone();
         let has_eq = list.iter().any(|(t, _)| *t == Builtin::Eq.id());
-        let struct_name = def.decl.name.as_str();
+        let struct_name = def.decl.name().as_str();
         for (id, span) in &list {
             if let Some(builtin) = Builtin::of_id(*id)
                 && builtin.requires_eq()
@@ -341,14 +342,13 @@ impl Checker<'_> {
         if list.is_empty() {
             return;
         }
-        let name = self.decl_key(&def.decl.name);
-        if !def.decl.generics.is_empty() {
+        let name = self.decl_key(def.decl.name());
+        if !def.decl.generics().is_empty() {
             self.traits
                 .template_derived
                 .insert(name.clone(), def.derived.clone());
             self.traits.template_declared.insert(name, list);
-        } else if let Some(entry) = self.classes.get(&name) {
-            let id = Nominal::Struct(entry.id);
+        } else if let Some(id) = self.nominal_by_key(&name) {
             self.traits.derived.insert(id, def.derived.clone());
             self.traits.declared.insert(id, list);
         }
@@ -414,6 +414,7 @@ impl Checker<'_> {
     fn template_of(&self, class: Nominal) -> Option<&str> {
         match class {
             Nominal::Struct(id) => self.generics.origins.get(&id).map(|(t, _)| t.as_str()),
+            Nominal::Enum(_) => None,
         }
     }
 
@@ -456,22 +457,17 @@ impl Checker<'_> {
 
     // -- conformance ------------------------------------------------------
 
-    /// Checks the trait conformance of every non-generic struct and registers
-    /// its derived methods; generic struct instances are checked as they are
-    /// created ([`Checker::queue_conformance`]).
-    pub(crate) fn check_conformance(&mut self, structs: &[StructDef]) {
+    /// Checks the trait conformance of every non-generic struct and enum and
+    /// registers its derived methods; generic struct instances are checked as
+    /// they are created ([`Checker::queue_conformance`]).
+    pub(crate) fn check_conformance(&mut self, structs: &[TypeDef]) {
         for def in structs {
-            if !def.decl.generics.is_empty() {
+            if !def.decl.generics().is_empty() {
                 continue;
             }
-            let Some(class) = self
-                .classes
-                .get(&self.decl_key(&def.decl.name))
-                .map(|c| c.id)
-            else {
+            let Some(class) = self.nominal_by_key(&self.decl_key(def.decl.name())) else {
                 continue;
             };
-            let class = Nominal::Struct(class);
             let list = self.declared_of(class);
             self.check_class_conformance(class, &list);
         }
@@ -533,6 +529,7 @@ impl Checker<'_> {
                         Nominal::Struct(id) => {
                             self.instantiate_method(id, &ast::Ident::new(name.clone(), span))
                         }
+                        Nominal::Enum(_) => None,
                     },
                     None => None,
                 };
@@ -804,6 +801,10 @@ impl Checker<'_> {
                     _ => true,
                 }
             }
+            Type::Enum(e) => self
+                .declared_of(Nominal::Enum(e))
+                .iter()
+                .any(|(t, _)| *t == id),
             _ => match Builtin::of_id(id) {
                 Some(builtin) => self.builtin_satisfies(ty, builtin),
                 None => false,
@@ -835,9 +836,11 @@ impl Checker<'_> {
         if !self.traits.satisfying.insert((class, builtin)) {
             return true;
         }
-        let fields: Vec<TypeId> = match class {
-            Nominal::Struct(id) => self.types.class(id).fields.iter().map(|f| f.ty).collect(),
-        };
+        let fields: Vec<TypeId> = self
+            .member_fields(class)
+            .into_iter()
+            .map(|(_, ty)| ty)
+            .collect();
         let ok = fields
             .into_iter()
             .all(|ty| self.satisfies(ty, builtin.id()));
@@ -896,7 +899,7 @@ impl Checker<'_> {
             }
             Type::Opaque(kind) => kind.has_repr() && builtin == Repr,
             Type::Error => true,
-            Type::Unit | Type::Struct(_) | Type::CPtr => false,
+            Type::Unit | Type::Struct(_) | Type::Enum(_) | Type::CPtr => false,
         }
     }
 }

@@ -8,8 +8,13 @@
 //!
 //! * a `tuple` holds a [`TupleId`] into [`TypeTable::tuple_members`];
 //! * a class holds a [`StructId`] into [`TypeTable::class`].
+//! * an enum holds an [`EnumId`] into [`TypeTable::enum_info`] (RFC-0008).
 
 use std::collections::HashMap;
+
+mod enums;
+
+pub use enums::{EnumId, EnumInfo, EnumLayout, InlineLayout, SlotClass, VariantInfo, VariantShape};
 
 /// Built-in opaque runtime-owned types (RFC-0006 §4.5 #1, RFC-0013 §4.2 #1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -126,6 +131,9 @@ pub enum Type {
     /// Uses the null-pointer niche in `c_ptr | None`, is pointer-free for the
     /// garbage collector, and has no operators or built-in traits.
     CPtr,
+    /// A value of a user enum (RFC-0008), represented per its frozen
+    /// [`EnumLayout`].
+    Enum(EnumId),
 }
 
 /// A handle into a [`TypeTable`].
@@ -161,6 +169,8 @@ impl StructId {
 pub enum Nominal {
     /// A struct, or an instance of a generic struct.
     Struct(StructId),
+    /// An enum (RFC-0008).
+    Enum(EnumId),
 }
 
 impl From<StructId> for Nominal {
@@ -283,6 +293,10 @@ pub struct TypeTable {
     tuples: Vec<Vec<TypeId>>,
     tuple_index: HashMap<Vec<TypeId>, TupleId>,
     classes: Vec<StructInfo>,
+    enums: Vec<EnumInfo>,
+    /// Whether the enum layouts are frozen ([`TypeTable::freeze_layouts`]);
+    /// until then a struct's `has_pointers` waits for them.
+    frozen: bool,
     /// The module whose classes [`TypeTable::name`] spells bare, besides
     /// the entry module's.
     display: String,
@@ -303,6 +317,8 @@ impl TypeTable {
             tuples: Vec::new(),
             tuple_index: HashMap::new(),
             classes: Vec::new(),
+            enums: Vec::new(),
+            frozen: false,
             display: String::new(),
         };
         for ty in [
@@ -533,11 +549,24 @@ impl TypeTable {
     }
 
     /// Fills in the fields of a class declared by [`TypeTable::declare_class`].
+    ///
+    /// Whether a field holds a pointer may depend on an enum's tier, so
+    /// before [`TypeTable::freeze_layouts`] `has_pointers` is left for it to
+    /// compute (RFC-0008 §4.2 #3).
     pub fn set_fields(&mut self, id: StructId, fields: Vec<FieldInfo>) {
-        let has_pointers = fields.iter().any(|f| !self.is_pointer_free(f.ty));
-        let info = &mut self.classes[id.index()];
-        info.fields = fields;
-        info.has_pointers = has_pointers;
+        self.classes[id.index()].fields = fields;
+        if self.frozen {
+            self.update_has_pointers(id.index());
+        }
+    }
+
+    /// Computes `has_pointers` of the class at `index` from its fields.
+    fn update_has_pointers(&mut self, index: usize) {
+        let has_pointers = self.classes[index]
+            .fields
+            .iter()
+            .any(|f| !self.is_pointer_free(f.ty));
+        self.classes[index].has_pointers = has_pointers;
     }
 
     /// The class behind `id`.
@@ -648,6 +677,12 @@ impl TypeTable {
                 .all(|m| self.is_pointer_free(*m)),
             // Both payloads are stored side by side (RFC-0004 §4.7).
             Type::Result(ok, err) => self.is_pointer_free(ok) && self.is_pointer_free(err),
+            // RFC-0008 §4.2 #3: a Tier 2 enum when it has no `ptr` slot.
+            Type::Enum(id) => match &self.enum_info(id).layout {
+                EnumLayout::Unit => true,
+                EnumLayout::Inline(inline) => !inline.slots.contains(&SlotClass::Ptr),
+                EnumLayout::Heap => false,
+            },
         }
     }
 
@@ -672,7 +707,12 @@ impl TypeTable {
             Type::Result(ok, err) => [ok, err]
                 .into_iter()
                 .all(|p| p == TypeId::UNIT || self.is_printable(p)),
-            Type::Error | Type::Unit | Type::Struct(_) | Type::Optional(_) | Type::CPtr => false,
+            Type::Error
+            | Type::Unit
+            | Type::Struct(_)
+            | Type::Enum(_)
+            | Type::Optional(_)
+            | Type::CPtr => false,
         }
     }
 
@@ -684,15 +724,16 @@ impl TypeTable {
     pub fn prints_with_user_code(&self, ty: TypeId) -> bool {
         match self.get(ty) {
             Type::Optional(inner) => self.prints_with_user_code(inner),
-            Type::Struct(_) => false,
+            Type::Struct(_) | Type::Enum(_) => false,
             _ => self.contains_class(ty),
         }
     }
 
-    /// Whether a value of `ty` may hold a class instance.
+    /// Whether a value of `ty` may hold a class instance or an enum value,
+    /// whose `__repr__` is user code.
     fn contains_class(&self, ty: TypeId) -> bool {
         match self.get(ty) {
-            Type::Struct(_) => true,
+            Type::Struct(_) | Type::Enum(_) => true,
             Type::List(elem) | Type::Set(elem) | Type::Optional(elem) => self.contains_class(elem),
             Type::Dict(key, value) | Type::Result(key, value) => {
                 self.contains_class(key) || self.contains_class(value)
@@ -708,9 +749,12 @@ impl TypeTable {
     /// Whether `ty` is a reference to a GC object, i.e. an LLVM `ptr`.
     ///
     /// A `T | None` is one exactly when `T` is: it then uses the null niche.
+    /// So is a Tier 3 enum (RFC-0008 §4.2 #3).
     pub fn is_reference(&self, ty: TypeId) -> bool {
-        if let Type::Optional(inner) = self.get(ty) {
-            return self.is_reference(inner);
+        match self.get(ty) {
+            Type::Optional(inner) => return self.is_reference(inner),
+            Type::Enum(id) => return self.enum_info(id).layout == EnumLayout::Heap,
+            _ => {}
         }
         matches!(
             self.get(ty),
@@ -742,6 +786,7 @@ impl TypeTable {
     pub fn nominal_of(&self, ty: TypeId) -> Option<Nominal> {
         match self.get(ty) {
             Type::Struct(id) => Some(Nominal::Struct(id)),
+            Type::Enum(id) => Some(Nominal::Enum(id)),
             _ => None,
         }
     }
@@ -750,6 +795,7 @@ impl TypeTable {
     pub fn nominal_ty(&mut self, nominal: Nominal) -> TypeId {
         match nominal {
             Nominal::Struct(id) => self.class_ty(id),
+            Nominal::Enum(id) => self.enum_ty(id),
         }
     }
 
@@ -773,12 +819,14 @@ impl TypeTable {
     pub fn nominal_bare_name(&self, nominal: Nominal) -> &str {
         match nominal {
             Nominal::Struct(id) => &self.class(id).name,
+            Nominal::Enum(id) => &self.enum_info(id).name,
         }
     }
 
     fn nominal_path(&self, nominal: Nominal) -> &StructPath {
         match nominal {
             Nominal::Struct(id) => &self.class(id).path,
+            Nominal::Enum(id) => &self.enum_info(id).path,
         }
     }
 
@@ -862,6 +910,7 @@ impl TypeTable {
                 format!("tuple<{}>", inner.join(", "))
             }
             Type::Struct(c) => self.render_struct(&self.class(c).path, spelling),
+            Type::Enum(e) => self.render_struct(&self.enum_info(e).path, spelling),
             Type::Optional(inner) => format!("{} | None", name(inner)),
             Type::Dict(key, value) => format!("dict<{}, {}>", name(key), name(value)),
             Type::Set(elem) => format!("set<{}>", name(elem)),
@@ -915,6 +964,7 @@ pub fn type_name(ty: Type) -> &'static str {
         Type::Result(..) => "Result",
         Type::Opaque(kind) => kind.name(),
         Type::CPtr => "c_ptr",
+        Type::Enum(_) => "enum",
     }
 }
 

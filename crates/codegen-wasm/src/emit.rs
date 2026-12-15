@@ -55,9 +55,11 @@ use crate::rt::Rt;
 mod bytes;
 mod data;
 mod dict;
+mod enums;
 mod exprs;
 mod print;
 mod result;
+mod switch;
 
 /// Placeholder base for a call to a runtime import, resolved by
 /// [`Emitter::resolve_calls`] once the import list is known.
@@ -383,7 +385,8 @@ impl<'p> Emitter<'p> {
     // -- types -------------------------------------------------------------
 
     /// The wasm values a typhoon value of `ty` occupies: one for a scalar,
-    /// none for unit, and one per (recursive) member for a tuple.
+    /// none for unit, one per (recursive) member for a tuple, and the tag and
+    /// slots of a Tier 2 enum.
     pub(crate) fn flat(&self, ty: TypeId) -> Vec<ValType> {
         let mut out = Vec::new();
         self.flatten_into(ty, &mut out);
@@ -420,6 +423,7 @@ impl<'p> Emitter<'p> {
                 self.flatten_into(ok, out);
                 self.flatten_into(err, out);
             }
+            Type::Enum(id) => self.flatten_enum(id, out),
             Type::Unit | Type::Error => {}
         }
     }
@@ -801,6 +805,11 @@ impl<'p> Emitter<'p> {
             hir::Stmt::Group(block) => self.block(func, block),
             hir::Stmt::Panic(message) => self.emit_panic_stmt(func, message),
             hir::Stmt::ProcessExit(code) => self.emit_process_exit_stmt(func, code),
+            hir::Stmt::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => self.emit_switch(func, scrutinee, cases, default),
             hir::Stmt::Break => {
                 let target = self.loops.last().expect("`break` inside a loop").0;
                 self.br(target);

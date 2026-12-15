@@ -7,6 +7,7 @@ use crate::hir::{
     Block, Expr, ExprKind, FStringPart, FloatOp, FormatSpec, Function, IntOp, IterKind, MinMax,
     NumberKind, Program, Stmt, Variant,
 };
+use crate::types::{EnumId, VariantShape};
 
 /// Renders a whole program as indented text.
 ///
@@ -85,25 +86,12 @@ fn dump_stmt(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, 
             dump_block(out, program, func, body, depth + 1);
         }
         Stmt::ForRange { .. } => dump_for_range(out, program, func, stmt, depth),
-        Stmt::ForEach {
-            var,
-            iter,
-            over,
-            body,
-        } => {
-            let what = match over {
-                IterKind::List => "list",
-                IterKind::Str => "str",
-                IterKind::Bytes => "bytes",
-            };
-            let _ = writeln!(
-                out,
-                "{pad}for {} in {what} {}:",
-                func.slot_name(*var),
-                dump_expr(program, func, iter)
-            );
-            dump_block(out, program, func, body, depth + 1);
-        }
+        Stmt::ForEach { .. } => dump_for_each(out, program, func, stmt, depth),
+        Stmt::Switch {
+            scrutinee,
+            cases,
+            default,
+        } => dump_switch(out, program, func, scrutinee, cases, default, depth),
         Stmt::SetIndex {
             list: target,
             index: key,
@@ -189,6 +177,56 @@ fn dump_for_range(out: &mut String, program: &Program, func: &Function, stmt: &S
     dump_block(out, program, func, body, depth + 1);
 }
 
+/// Renders a `for ... in` loop over a list, a `str` or a `bytes`.
+///
+/// The caller guarantees `stmt` is [`Stmt::ForEach`].
+fn dump_for_each(out: &mut String, program: &Program, func: &Function, stmt: &Stmt, depth: usize) {
+    let Stmt::ForEach {
+        var,
+        iter,
+        over,
+        body,
+    } = stmt
+    else {
+        // Caller guarantees `stmt` is `Stmt::ForEach` (only invoked from
+        // `dump_stmt`'s `Stmt::ForEach` arm).
+        return;
+    };
+    let pad = "  ".repeat(depth);
+    let what = match over {
+        IterKind::List => "list",
+        IterKind::Str => "str",
+        IterKind::Bytes => "bytes",
+    };
+    let _ = writeln!(
+        out,
+        "{pad}for {} in {what} {}:",
+        func.slot_name(*var),
+        dump_expr(program, func, iter)
+    );
+    dump_block(out, program, func, body, depth + 1);
+}
+
+/// Renders a [`Stmt::Switch`]: one `case` per tag value, then `default`.
+fn dump_switch(
+    out: &mut String,
+    program: &Program,
+    func: &Function,
+    scrutinee: &Expr,
+    cases: &[(i64, Block)],
+    default: &Block,
+    depth: usize,
+) {
+    let pad = "  ".repeat(depth);
+    let _ = writeln!(out, "{pad}switch {}:", dump_expr(program, func, scrutinee));
+    for (value, block) in cases {
+        let _ = writeln!(out, "{pad}  case {value}:");
+        dump_block(out, program, func, block, depth + 2);
+    }
+    let _ = writeln!(out, "{pad}  default:");
+    dump_block(out, program, func, default, depth + 2);
+}
+
 /// Borrowed parts of an indexed assignment statement (`target[key] = value`).
 struct IndexedAssign<'a> {
     target: &'a Expr,
@@ -251,11 +289,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::FloatFence(v) => format!("fence({})", e(v)),
         ExprKind::IntAbs(v) | ExprKind::FloatAbs(v) => format!("abs({})", e(v)),
         ExprKind::IntMinMax { op, lhs, rhs } | ExprKind::FloatMinMax { op, lhs, rhs } => {
-            let name = match op {
-                MinMax::Min => "min",
-                MinMax::Max => "max",
-            };
-            format!("{name}({}, {})", e(lhs), e(rhs))
+            dump_min_max(program, func, *op, lhs, rhs)
         }
         ExprKind::Print { args, stderr } => dump_print(program, func, args, *stderr),
         ExprKind::FString(parts) => dump_fstring(program, func, parts),
@@ -279,10 +313,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             haystack,
             needle,
             negated,
-        } => {
-            let op = if *negated { "not in" } else { "in" };
-            format!("({} {op} {})", e(needle), e(haystack))
-        }
+        } => dump_in(program, func, needle, haystack, *negated),
         ExprKind::TupleNew(items) => format!("({})", list(items)),
         ExprKind::TupleGet { tuple, index } => format!("{}[{index}]", e(tuple)),
         ExprKind::New { class, fields, .. } => dump_new(program, func, *class, fields),
@@ -307,13 +338,20 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::StructEq { op, lhs, rhs } => {
             format!("({} {} {})", e(lhs), cmp_op_str(*op), e(rhs))
         }
-        ExprKind::DictNew { entries, .. } => {
-            let inner: Vec<String> = entries
-                .iter()
-                .map(|(k, v)| format!("{}: {}", e(k), e(v)))
-                .collect();
-            format!("{{{}}}", inner.join(", "))
-        }
+        ExprKind::EnumCtor {
+            enum_id,
+            variant_idx,
+            args,
+            ..
+        } => dump_enum_ctor(program, func, *enum_id, *variant_idx, args),
+        ExprKind::EnumTag(v) => format!("tag({})", e(v)),
+        ExprKind::EnumField {
+            value,
+            enum_id,
+            variant_idx,
+            field_idx,
+        } => dump_enum_field(program, func, value, *enum_id, *variant_idx, *field_idx),
+        ExprKind::DictNew { entries, .. } => dump_dict_new(program, func, entries),
         ExprKind::SetNew { items, .. } => {
             let inner: Vec<String> = items.iter().map(e).collect();
             format!("set({{{}}})", inner.join(", "))
@@ -330,10 +368,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             table,
             key,
             negated,
-        } => {
-            let op = if *negated { "not in" } else { "in" };
-            format!("({} {op} {})", e(key), e(table))
-        }
+        } => dump_in(program, func, key, table, *negated),
         ExprKind::HashLen(v) => format!("len({})", e(v)),
         ExprKind::HashKeys(v) => format!("keys({})", e(v)),
         ExprKind::DictValues(v) => format!("{}.values()", e(v)),
@@ -450,6 +485,87 @@ fn dump_new(
         .map(|(f, value)| format!("{}={}", f.name, dump_expr(program, func, value)))
         .collect();
     format!("{}({})", info.name, args.join(", "))
+}
+
+fn dump_min_max(program: &Program, func: &Function, op: MinMax, lhs: &Expr, rhs: &Expr) -> String {
+    let name = match op {
+        MinMax::Min => "min",
+        MinMax::Max => "max",
+    };
+    let e = |x: &Expr| dump_expr(program, func, x);
+    format!("{name}({}, {})", e(lhs), e(rhs))
+}
+
+/// `needle in haystack`, or `not in`.
+fn dump_in(
+    program: &Program,
+    func: &Function,
+    needle: &Expr,
+    haystack: &Expr,
+    negated: bool,
+) -> String {
+    let op = if negated { "not in" } else { "in" };
+    let e = |x: &Expr| dump_expr(program, func, x);
+    format!("({} {op} {})", e(needle), e(haystack))
+}
+
+fn dump_dict_new(program: &Program, func: &Function, entries: &[(Expr, Expr)]) -> String {
+    let e = |x: &Expr| dump_expr(program, func, x);
+    let inner: Vec<String> = entries
+        .iter()
+        .map(|(k, v)| format!("{}: {}", e(k), e(v)))
+        .collect();
+    format!("{{{}}}", inner.join(", "))
+}
+
+/// `E.V`, `E.V(args)` or `E.V(name=value, ...)`.
+fn dump_enum_ctor(
+    program: &Program,
+    func: &Function,
+    enum_id: EnumId,
+    variant: u32,
+    args: &[Expr],
+) -> String {
+    let info = program.types.enum_info(enum_id);
+    let Some(v) = info.variants.get(variant as usize) else {
+        return format!("{}.<variant {variant}>", info.name);
+    };
+    let e = |x: &Expr| dump_expr(program, func, x);
+    let args: Vec<String> = match &v.shape {
+        VariantShape::Unit => return format!("{}.{}", info.name, v.name),
+        VariantShape::Tuple(_) => args.iter().map(e).collect(),
+        VariantShape::Named(fields) => fields
+            .iter()
+            .zip(args)
+            .map(|(f, value)| format!("{}={}", f.name, e(value)))
+            .collect(),
+    };
+    format!("{}.{}({})", info.name, v.name, args.join(", "))
+}
+
+/// `value.V.field`: field `field` of the variant `V` that `value` holds.
+fn dump_enum_field(
+    program: &Program,
+    func: &Function,
+    value: &Expr,
+    enum_id: EnumId,
+    variant: u32,
+    field: u32,
+) -> String {
+    let info = program.types.enum_info(enum_id);
+    let Some(v) = info.variants.get(variant as usize) else {
+        return format!(
+            "{}.<variant {variant}>.{field}",
+            dump_expr(program, func, value)
+        );
+    };
+    let field = match &v.shape {
+        VariantShape::Named(fields) => fields
+            .get(field as usize)
+            .map_or_else(|| field.to_string(), |f| f.name.clone()),
+        VariantShape::Unit | VariantShape::Tuple(_) => field.to_string(),
+    };
+    format!("{}.{}.{field}", dump_expr(program, func, value), v.name)
 }
 
 fn dump_is_variant(

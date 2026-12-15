@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{Type, TypeId};
+use typhoon_sema::types::{Nominal, Type, TypeId};
 
 use super::{Emitter, Tbaa};
 
@@ -168,7 +168,8 @@ impl<'p> Emitter<'p> {
                 out
             }
             // `str(obj)` and `{obj}`: its `__repr__` (DESIGN §3.11).
-            Type::Struct(class) => self.class_repr(ty, class, value),
+            Type::Struct(class) => self.class_repr(ty, class.into(), value),
+            Type::Enum(id) => self.class_repr(ty, id.into(), value),
             _ => self.string_literal(""),
         }
     }
@@ -283,28 +284,32 @@ impl<'p> Emitter<'p> {
                 self.br(&end);
                 self.start_block(&end);
             }
-            // Whatever its `__repr__` returns, verbatim (DESIGN §3.11). Inside
-            // a container or `eprint` a capture is open: the method's own
-            // `print`s go to stdout, not into the capture buffer.
-            Type::Struct(class) => {
-                let user = ctx.in_capture() && self.program.protocols.repr_of(class).is_some();
-                if user {
-                    self.decls
-                        .insert("declare void @ty_repr_suspend() nounwind");
-                    self.emit("call void @ty_repr_suspend()");
-                }
-                let text = self.class_repr(ty, class, value);
-                if user {
-                    self.decls.insert("declare void @ty_repr_resume() nounwind");
-                    self.emit("call void @ty_repr_resume()");
-                }
-                self.decls
-                    .insert("declare void @ty_print_str(ptr, i64) nounwind");
-                let (bytes, len) = self.str_parts(&text);
-                self.emit(&format!("call void @ty_print_str(ptr {bytes}, i64 {len})"));
-            }
+            Type::Struct(class) => self.print_class(ty, class.into(), value, ctx),
+            Type::Enum(id) => self.print_class(ty, id.into(), value, ctx),
             _ => {}
         }
+    }
+
+    /// Writes a class instance or an enum value: whatever its `__repr__`
+    /// returns, verbatim (DESIGN §3.11). Inside a container or `eprint` a
+    /// capture is open: the method's own `print`s go to stdout, not into the
+    /// capture buffer.
+    fn print_class(&mut self, ty: TypeId, class: Nominal, value: &str, ctx: super::PrintContext) {
+        let user = ctx.in_capture() && self.program.protocols.repr_of(class).is_some();
+        if user {
+            self.decls
+                .insert("declare void @ty_repr_suspend() nounwind");
+            self.emit("call void @ty_repr_suspend()");
+        }
+        let text = self.class_repr(ty, class, value);
+        if user {
+            self.decls.insert("declare void @ty_repr_resume() nounwind");
+            self.emit("call void @ty_repr_resume()");
+        }
+        self.decls
+            .insert("declare void @ty_print_str(ptr, i64) nounwind");
+        let (bytes, len) = self.str_parts(&text);
+        self.emit(&format!("call void @ty_print_str(ptr {bytes}, i64 {len})"));
     }
 
     /// `[1, 2]`: an inline loop writing the elements with `, ` between them.

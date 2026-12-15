@@ -18,7 +18,7 @@ use typhoon_diag::Span;
 
 use std::collections::HashSet;
 
-use crate::types::{StructId, TypeId};
+use crate::types::{EnumId, StructId, TypeId};
 
 pub use crate::bytes_api::BytesMethod;
 pub use crate::ffi::{
@@ -269,6 +269,16 @@ pub enum Stmt {
     /// `std.process.exit(code)`: flushes stdout and exits with `code` in
     /// `0..=255`, panicking otherwise; never falls through (RFC-0010 §4.3).
     ProcessExit(Expr),
+    /// Runs the case whose value equals the `int` scrutinee, or `default`
+    /// (RFC-0008 §4.8 #1); no case falls into the next.
+    Switch {
+        /// The tested value, an `int` (an [`ExprKind::EnumTag`] for an enum).
+        scrutinee: Expr,
+        /// Distinct non-negative values (tags), each with its body.
+        cases: Vec<(i64, Block)>,
+        /// The body when no case matches.
+        default: Block,
+    },
     /// `break`.
     Break,
     /// `continue`.
@@ -730,6 +740,35 @@ pub enum ExprKind {
         lhs: Box<Expr>,
         /// Right operand.
         rhs: Box<Expr>,
+    },
+
+    // -- enum --------------------------------------------------------------
+    /// `E.V`, `E.V(...)`: a value of the variant `variant_idx` of the enum
+    /// (RFC-0008 §4.8 #1), represented per its frozen tier.
+    EnumCtor {
+        /// The enum.
+        enum_id: EnumId,
+        /// The variant, which is also its tag.
+        variant_idx: u32,
+        /// One value per payload field, in declaration order.
+        args: Vec<Expr>,
+        /// Indices into `args` in source evaluation order: named fields may
+        /// be written in any order, and evaluate as written (DESIGN §3.2).
+        eval_order: Vec<u32>,
+    },
+    /// The tag of an enum value, as an `int` in `0..N`.
+    EnumTag(Box<Expr>),
+    /// The payload field `field_idx` of the variant `variant_idx`, which
+    /// `value` must be.
+    EnumField {
+        /// The enum value.
+        value: Box<Expr>,
+        /// Its enum.
+        enum_id: EnumId,
+        /// The variant it holds.
+        variant_idx: u32,
+        /// The field, in declaration order.
+        field_idx: u32,
     },
 
     // -- dict and set ------------------------------------------------------

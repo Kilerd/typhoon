@@ -97,8 +97,25 @@ impl<'q, 'a> Qualify<'q, 'a> {
                     self.ty(&mut decl.ty);
                     self.expr(&mut decl.value);
                 }
-                // Rejected by `collect_items` until enums are checked.
-                ast::Item::Extern(_) | ast::Item::Enum(_) => {}
+                ast::Item::Enum(decl) => {
+                    self.generics(&mut decl.generics);
+                    for variant in &mut decl.variants {
+                        match &mut variant.payload {
+                            ast::VariantPayload::Unit => {}
+                            ast::VariantPayload::Tuple(types) => {
+                                for ty in types {
+                                    self.ty(ty);
+                                }
+                            }
+                            ast::VariantPayload::Named(fields) => {
+                                for field in fields {
+                                    self.ty(&mut field.ty);
+                                }
+                            }
+                        }
+                    }
+                }
+                ast::Item::Extern(_) => {}
             }
         }
     }

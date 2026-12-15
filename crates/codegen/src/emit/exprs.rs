@@ -326,32 +326,8 @@ impl<'p> Emitter<'p> {
                 "zeroinitializer".to_string()
             }
             hir::ExprKind::NoneRef => "null".to_string(),
-            hir::ExprKind::IsNone { value, negated } => {
-                let ty = value.ty;
-                let value = self.expr(func, value);
-                let pred = if *negated { "ne" } else { "eq" };
-                if self.types.is_tagged_optional(ty) {
-                    let llvm = self.llvm_ty(ty);
-                    let tag = self.fresh();
-                    self.emit(&format!("{tag} = extractvalue {llvm} {value}, 0"));
-                    return self.binop(&format!("icmp {pred}"), "i8", &tag, "0");
-                }
-                self.binop(&format!("icmp {pred}"), "ptr", &value, "null")
-            }
-            hir::ExprKind::OptionalSome(value) => {
-                let inner = value.ty;
-                let value = self.expr(func, value);
-                let value = self.widen(inner, &value);
-                let llvm = self.llvm_ty(expr.ty);
-                let tagged = self.fresh();
-                self.emit(&format!("{tagged} = insertvalue {llvm} poison, i8 1, 0"));
-                let out = self.fresh();
-                self.emit(&format!(
-                    "{out} = insertvalue {llvm} {tagged}, {} {value}, 1",
-                    self.store_ty(inner)
-                ));
-                out
-            }
+            hir::ExprKind::IsNone { value, negated } => self.is_none(func, value, *negated),
+            hir::ExprKind::OptionalSome(value) => self.optional_some(func, value, expr.ty),
             hir::ExprKind::OptionalValue(value) => {
                 let ty = value.ty;
                 let value = self.expr(func, value);
@@ -389,6 +365,21 @@ impl<'p> Emitter<'p> {
                 }
                 equal
             }
+
+            // -- enum -----------------------------------------------------
+            hir::ExprKind::EnumCtor {
+                enum_id,
+                variant_idx,
+                args,
+                eval_order,
+            } => self.enum_new(func, *enum_id, *variant_idx, args, eval_order),
+            hir::ExprKind::EnumTag(value) => self.enum_tag(func, value),
+            hir::ExprKind::EnumField {
+                value,
+                enum_id,
+                variant_idx,
+                field_idx,
+            } => self.enum_field(func, value, *enum_id, *variant_idx, *field_idx),
 
             // -- dict and set ------------------------------------------------
             hir::ExprKind::DictNew {
@@ -490,6 +481,36 @@ impl<'p> Emitter<'p> {
 
     /// Whether a `T | None` value (or a plain class reference) is present, as
     /// an `i1`: a non-null pointer, or a set tag.
+    /// `value is None`, or `is not` when `negated`.
+    fn is_none(&mut self, func: &'p hir::Function, value: &hir::Expr, negated: bool) -> String {
+        let ty = value.ty;
+        let value = self.expr(func, value);
+        let pred = if negated { "ne" } else { "eq" };
+        if self.types.is_tagged_optional(ty) {
+            let llvm = self.llvm_ty(ty);
+            let tag = self.fresh();
+            self.emit(&format!("{tag} = extractvalue {llvm} {value}, 0"));
+            return self.binop(&format!("icmp {pred}"), "i8", &tag, "0");
+        }
+        self.binop(&format!("icmp {pred}"), "ptr", &value, "null")
+    }
+
+    /// `value` as the tagged `T | None` `ty`, its tag set.
+    fn optional_some(&mut self, func: &'p hir::Function, value: &hir::Expr, ty: TypeId) -> String {
+        let inner = value.ty;
+        let value = self.expr(func, value);
+        let value = self.widen(inner, &value);
+        let llvm = self.llvm_ty(ty);
+        let tagged = self.fresh();
+        self.emit(&format!("{tagged} = insertvalue {llvm} poison, i8 1, 0"));
+        let out = self.fresh();
+        self.emit(&format!(
+            "{out} = insertvalue {llvm} {tagged}, {} {value}, 1",
+            self.store_ty(inner)
+        ));
+        out
+    }
+
     pub(super) fn optional_present(&mut self, ty: TypeId, value: &str) -> String {
         if self.types.is_tagged_optional(ty) {
             let llvm = self.llvm_ty(ty);
