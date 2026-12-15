@@ -534,6 +534,15 @@ named_pat_field   ::= IDENT '=' or_pattern
           |     ^^^^^ missing pattern: `Color.Blue`
           = help: add arms for the missing cases, or add a `_ => { ... }` arm
        ```
+   - **Checking limit (added during implementation)**: Usefulness is NP-complete in the number of columns, so `sema` counts the work of checking each `match` (every subproblem it visits plus the pattern rows it builds for them) against a fixed limit of 10,000,000 steps. A `match` that would pass the limit gets one error on its `match` keyword and is checked no further: past the limit nothing is guessed, so no arm is reported unreachable, no missing pattern is listed, and the `match` is not lowered. Other `match`es are checked as usual. Every `match` in this repository takes at most about a thousand steps, and a `match` of 50,000 arms or alternatives about a million:
+       ```text
+       error: this `match` is too complex to check
+         --> example.ty:9:5
+          |
+        9 |     match row {
+          |     ^^^^^ checking it would exceed the limit of 10000000 steps
+          = help: split it into smaller matches, or match on fewer fields at once
+       ```
 
 4. **Control-flow joins, definite initialization, and narrowing (`RFC-0003` & `RFC-0004`)**:
    - **Divergence**: A `match` has `Flow::Diverges` iff **every** arm body has `Flow::Diverges` (`return`, `break`, `continue`, or `panic(...)`).
@@ -668,7 +677,7 @@ named_pat_field   ::= IDENT '=' or_pattern
 
 1. **Compile time**:
    - Parsing `enum` and `match` is O(source size) with bounded lookahead and no backtracking.
-   - Maranget usefulness checks run in microseconds on typical pattern matrices (1–3 columns, 2–60 arms), and the `MAX_DECISION_NODES` fallback (§4.8 #2) prevents exponential codegen blowup on pathological multi-column tuple matches.
+   - Maranget usefulness checks run in microseconds on typical pattern matrices (1–3 columns, 2–60 arms); a `match` whose check would pass the step limit of §4.4 #3 is rejected rather than checked in exponential time, and the `MAX_DECISION_NODES` fallback (§4.8 #2) prevents exponential codegen blowup on pathological multi-column tuple matches.
    - Capping Tier 2 at 32 bytes prevents oversized SSA aggregates from inflating `clang -O2` `mem2reg` / SROA compile times or WebAssembly local frame sizes.
    - Programs without `enum` or `match` pay zero additional front-end or back-end work.
 
