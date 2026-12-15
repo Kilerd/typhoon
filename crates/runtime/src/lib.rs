@@ -55,6 +55,10 @@ pub use io::{
     TyIoError, ty_env_args, ty_fs_read_bytes, ty_fs_read_text, ty_io_error_message,
     ty_io_read_line, ty_io_read_stdin, ty_io_read_stdin_bytes, ty_print_io_error,
 };
+pub use list::{
+    LIST_CAP_OFFSET, LIST_DATA_OFFSET, LIST_LEN_OFFSET, TyList, ty_list_concat, ty_list_grow,
+    ty_list_insert_slot, ty_list_new,
+};
 pub use process::ty_process_exit;
 #[cfg(target_arch = "wasm32")]
 pub use process::ty_rt_exit_reason;
@@ -67,7 +71,18 @@ pub use stdout::{
     ty_eprint_begin, ty_eprint_end, ty_io_write, ty_io_write_err, ty_repr_begin, ty_repr_end,
     ty_repr_resume, ty_repr_suspend, ty_rt_flush_stdout,
 };
+#[cfg(test)]
+use str_build::str_size;
 pub use str_split::ty_str_split;
+use strings::{STR_CHAR_LEN_OFFSET, STR_HEADER, ascii_str_value};
+pub use strings::{
+    char_count, format_fixed, is_ascii_space, str_bytes, str_char_len, str_cmp, str_find_bytes,
+    str_find_chars, str_new, str_new_with_char_len, str_replace, str_strip, ty_print_str_repr,
+    ty_str_char_at, ty_str_cmp, ty_str_concat, ty_str_contains, ty_str_endswith, ty_str_eq,
+    ty_str_find, ty_str_from_bool, ty_str_from_float, ty_str_from_float_fixed, ty_str_from_int,
+    ty_str_hash, ty_str_join, ty_str_lower, ty_str_replace, ty_str_startswith, ty_str_strip,
+    ty_str_upper, utf8_seq_len, write_str_repr,
+};
 pub use time::{ty_time_ns, ty_time_secs};
 
 #[cfg(not(target_arch = "wasm32"))]

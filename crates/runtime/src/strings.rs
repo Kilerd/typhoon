@@ -1,3 +1,18 @@
+//! `str` values (DESIGN §4.1, §4.6): the header layout, UTF-8 counting,
+//! construction, comparison and search, the transforms that return a new
+//! string, and the container (`repr`) form and hash of a string.
+//!
+//! The header layout is part of the ABI, shared with both code generators;
+//! allocating and filling a string lives in `str_build`.
+
+use std::io::{self as stdio, Write};
+
+use crate::str_build::{str_alloc_mapped, str_concat_direct, str_from_valid_pieces, str_join_direct};
+use crate::{TyList, bytes, dict, format_float, itoa, out};
+// Only for the `STR_HEADER` doc link.
+#[cfg(doc)]
+use crate::ty_alloc_atomic;
+
 // ---------------------------------------------------------------------------
 // Strings
 // ---------------------------------------------------------------------------
@@ -15,10 +30,10 @@
 /// exactly what `len(s)` returns (DESIGN §4.1: `str` is an immutable UTF-8
 /// value with Python semantics); caching it keeps `len` O(1) while every
 /// internal operation still works on bytes.
-const STR_HEADER: usize = 16;
+pub(super) const STR_HEADER: usize = 16;
 
 /// Byte offset of the `char_len` field inside a string header.
-const STR_CHAR_LEN_OFFSET: usize = 8;
+pub(super) const STR_CHAR_LEN_OFFSET: usize = 8;
 
 /// The number of Unicode code points in well-formed UTF-8 `bytes`.
 ///
@@ -48,10 +63,6 @@ pub fn utf8_seq_len(lead: u8) -> usize {
         _ => 1,
     }
 }
-
-#[cfg(test)]
-use str_build::str_size;
-use str_build::{str_alloc_mapped, str_concat_direct, str_from_valid_pieces, str_join_direct};
 
 /// Copies `bytes` into a fresh GC-allocated string, counting its code points.
 pub fn str_new(bytes: &[u8]) -> *mut u8 {
@@ -148,7 +159,7 @@ static ASCII_STRS: [AsciiStr; 128] = {
 };
 
 /// The static one-byte `str` for the ASCII byte `byte` (which must be < 0x80).
-fn ascii_str_value(byte: u8) -> *const u8 {
+pub(super) fn ascii_str_value(byte: u8) -> *const u8 {
     debug_assert!(byte < 0x80);
     &raw const ASCII_STRS[byte as usize] as *const u8
 }

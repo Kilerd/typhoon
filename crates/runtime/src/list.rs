@@ -1,3 +1,9 @@
+//! `list<T>` values (DESIGN §4.1): the [`TyList`] header, whose layout both
+//! backends hard-code, and the entry points that allocate, grow, insert into
+//! and concatenate lists.
+
+use crate::{STR_CHAR_LEN_OFFSET, STR_HEADER, out_of_memory, ty_alloc, ty_alloc_atomic};
+
 // ---------------------------------------------------------------------------
 // Lists
 // ---------------------------------------------------------------------------
