@@ -7,7 +7,9 @@
 
 use std::io::{self as stdio, Write};
 
-use crate::str_build::{str_alloc_mapped, str_concat_direct, str_from_valid_pieces, str_join_direct};
+use crate::str_build::{
+    str_alloc_mapped, str_concat_direct, str_from_valid_pieces, str_join_direct,
+};
 use crate::{TyList, bytes, dict, format_float, itoa, out};
 // Only for the `STR_HEADER` doc link.
 #[cfg(doc)]
