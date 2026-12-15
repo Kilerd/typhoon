@@ -1,6 +1,8 @@
 # `@derive(Eq, Ord, Hash, Repr)` on enums of each tier (RFC-0008 4.6):
 # declaration order first, then the payload fields in order; equal values
-# hash equally; `sorted` orders through the derived `__lt__`.
+# hash equally; `sorted` orders through the derived `__lt__`. `Hash` folds the
+# tag first, then each field in order, so a variant hashes like the tuple of
+# its tag and its fields' hashes (4.6 #2).
 # milestone: M4
 # expect: True False True
 # expect: [Level.Low, Level.Low, Level.Mid, Level.High]
@@ -12,6 +14,8 @@
 # expect: True False True True
 # expect: [Chain.End, Chain.Link(1, Chain.Link(2, Chain.End)), Chain.Link(1, Chain.Link(3, Chain.End))]
 # expect: True True False
+# expect: True True True
+# expect: True True
 
 @derive(Eq, Ord, Hash, Repr)
 enum Level {
@@ -35,6 +39,12 @@ enum Key {
     Id(int)
     Tag(str, Level)
     Nothing
+}
+
+@derive(Eq, Hash)
+enum Pair {
+    Nil
+    Two(int, int)
 }
 
 @derive(Eq, Ord, Hash, Repr)
@@ -67,4 +77,8 @@ fn main() {
     print(a < b, b < a, a == a, hash(a) == hash(Chain.Link(1, Chain.Link(2, Chain.End))))
     print(sorted([b, Chain.End, a]))
     print(b > a, a >= a, Chain.End > a)
+
+    let p = Pair.Two(5, 9)
+    print(hash(p) != hash(Pair.Two(9, 5)), hash(p) == hash((1, 5, 9)), hash(Pair.Two(9, 5)) == hash((1, 9, 5)))
+    print(hash(Key.Id(7)) == hash((0, 7)), hash(Key.Tag("x", Level.Mid)) == hash((1, "x", hash(Level.Mid))))
 }

@@ -1,0 +1,27 @@
+# A `__lt__` written only in an inherent `impl` lets `sorted` order the enum
+# directly, but it does not implement `Ord`, so a `T: Ord` bound rejects the
+# enum (RFC-0008 4.6 #4).
+# milestone: M4
+# errors: 1
+# error: the type `Rank` does not implement the trait `Ord`
+
+@derive(Eq, Hash, Repr)
+enum Rank {
+    Two
+    Ace
+}
+
+impl Rank {
+    fn __lt__(self, other: Self) -> bool {
+        return self == Rank.Two and other == Rank.Ace
+    }
+}
+
+fn smallest<T: Ord>(xs: list<T>) -> T {
+    return sorted(xs)[0]
+}
+
+fn main() {
+    print(sorted([Rank.Ace, Rank.Two]))
+    print(smallest([Rank.Ace, Rank.Two]))
+}
