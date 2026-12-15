@@ -11,10 +11,10 @@ use common::wasm::{WasmInput, run_wasm_with_io};
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostics, SourceMap, render};
 use typhoon_driver::{
-    BuildOptions, DriverError, check_path, check_path_with_std_sources, compile_path_to_ir,
-    compile_path_to_ir_with_std_sources, compile_path_to_wasm,
-    compile_path_to_wasm_with_std_sources, compile_path_with_std_sources, compile_source,
-    compile_source_with_std_sources, compile_to_ir, compile_to_ir_with_std_sources, run_binary,
+    BuildOptions, DriverError, check_path, check_path_with_std_sources,
+    compile_path_to_ir_with_std_sources, compile_path_to_wasm_with_std_sources,
+    compile_path_with_std_sources, compile_source, compile_source_with_std_sources, compile_to_ir,
+    compile_to_ir_with_std_sources, run_binary,
 };
 use typhoon_std_sources::{STD_SOURCE_MODULES, StdSourceModule, StdSources, Targets};
 
@@ -1354,21 +1354,44 @@ fn main() {
 
 #[test]
 fn non_users_have_byte_identical_ir_and_wasm_under_populated_std_sources() {
-    let populated = StdSources(PORTABLE_STD);
+    let empty = StdSources(&[]);
+    let synthetic = StdSources(PORTABLE_STD);
+    let production = StdSources::production();
     let cases = [
         common::repo_root().join("examples/fib.ty"),
         common::repo_root().join("examples/prototype/main.ty"),
         common::repo_root().join("tests/run/std_io_write.ty"),
     ];
     for path in cases {
-        let ir_empty = compile_path_to_ir(&path).expect("empty IR");
-        let ir_pop = compile_path_to_ir_with_std_sources(&path, populated).expect("populated IR");
-        assert_eq!(ir_empty, ir_pop, "IR diff on {}", path.display());
+        let ir_empty = compile_path_to_ir_with_std_sources(&path, empty).expect("empty IR");
+        let ir_pop = compile_path_to_ir_with_std_sources(&path, synthetic).expect("populated IR");
+        let ir_prod =
+            compile_path_to_ir_with_std_sources(&path, production).expect("production IR");
+        assert_eq!(ir_empty, ir_pop, "synthetic IR diff on {}", path.display());
+        assert_eq!(
+            ir_empty,
+            ir_prod,
+            "production IR diff on {}",
+            path.display()
+        );
 
-        let wasm_empty = compile_path_to_wasm(&path).expect("empty wasm");
+        let wasm_empty = compile_path_to_wasm_with_std_sources(&path, empty).expect("empty wasm");
         let wasm_pop =
-            compile_path_to_wasm_with_std_sources(&path, populated).expect("populated wasm");
-        assert_eq!(wasm_empty, wasm_pop, "wasm diff on {}", path.display());
+            compile_path_to_wasm_with_std_sources(&path, synthetic).expect("populated wasm");
+        let wasm_prod =
+            compile_path_to_wasm_with_std_sources(&path, production).expect("production wasm");
+        assert_eq!(
+            wasm_empty,
+            wasm_pop,
+            "synthetic wasm diff on {}",
+            path.display()
+        );
+        assert_eq!(
+            wasm_empty,
+            wasm_prod,
+            "production wasm diff on {}",
+            path.display()
+        );
     }
 }
 

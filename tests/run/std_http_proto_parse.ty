@@ -5,12 +5,15 @@
 # expect: POST /submit  HTTP/1.1 False b"hello" 5
 # expect: HEAD /healthz  HTTP/1.0 False True False
 # expect: pipeline /one /two 40 40
+# expect: post_pipe True b"hello" GET /next
+# expect: rep_2000 5998 2000 True True
 # expect: incomplete True True True
 # expect: cap_8192 True 431 431 True
+# expect: cl_boundary True 413
 # expect: err_host 400 400 400
 # expect: err_cl 400 400 400 400 400 413
 # expect: err_te 501 400
-# expect: err_syntax 400 400 400 400 400 400 400 400 400
+# expect: err_syntax 400:bare LF in request header|400:bare CR in request header|400:invalid NUL byte in request header|400:invalid UTF-8 in request header|400:malformed request line|400:invalid header name|400:invalid header name|400:invalid header line|400:invalid header value
 # expect: err_reqline 400 400 400 400 400 505 505 505
 # expect: eq_repr True False ParseError(status=400, message="bad")
 
@@ -38,6 +41,14 @@ fn err_status(raw: bytes, max_hdr: int = proto.MAX_HEADER_BYTES, max_body: int =
         return res.status
     }
     return -1
+}
+
+fn err_pair(raw: bytes) -> str {
+    let res = proto.parse_request(raw)
+    if res is Err {
+        return f"{res.status}:{res.message}"
+    }
+    return "ok"
 }
 
 fn is_incomplete(raw: bytes, max_hdr: int = proto.MAX_HEADER_BYTES) -> bool {
@@ -103,6 +114,42 @@ fn main() {
     let p2 = must_parse(pipe[p1.consumed:])
     print("pipeline", p1.request.path, p2.request.path, p1.consumed, p2.consumed)
 
+    # Pipelined POST with body: consumed covers head_end + Content-Length and
+    # leaves the next request aligned at buf[consumed:].
+    let post_head = "POST /p HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n"
+    let post_pipe = (post_head + "helloGET /next HTTP/1.1\r\nHost: a\r\n\r\n").encode()
+    let pp1 = must_parse(post_pipe)
+    let pp2 = must_parse(post_pipe[pp1.consumed:])
+    print(
+        "post_pipe",
+        pp1.consumed == post_head.byte_len() + 5,
+        pp1.request.body,
+        pp2.request.method,
+        pp2.request.path,
+    )
+
+    # 2000 repeated headers merge linearly with ", " without quadratic copying.
+    let rep_buf = bytes()
+    rep_buf.extend("GET / HTTP/1.1\r\nHost: a\r\n")
+    let mut k = 0
+    while k < 2000 {
+        rep_buf.extend("x:1\r\n")
+        k += 1
+    }
+    rep_buf.extend("\r\n")
+    let rep_maybe = proto.parse_request(rep_buf, 16384).expect("rep ok")
+    if rep_maybe is None {
+        panic("expected complete repeated-header request")
+    }
+    let rep_x = must_hdr(rep_maybe.request, "x")
+    print(
+        "rep_2000",
+        len(rep_x),
+        len(rep_x.split(", ")),
+        rep_x.startswith("1, 1, 1"),
+        rep_x.endswith(", 1, 1"),
+    )
+
     # Incomplete header and incomplete body.
     print(
         "incomplete",
@@ -122,6 +169,12 @@ fn main() {
     let err_unterm_8192 = err_status(repeat_a(8192).encode())
     let inc_unterm_8191 = is_incomplete(repeat_a(8191).encode())
     print("cap_8192", ok_8192, err_8193, err_unterm_8192, inc_unterm_8191)
+
+    # Exact Content-Length == max_body_bytes boundary passes; max_body_bytes + 1 -> 413.
+    let cl_eq_raw = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello".encode()
+    let cl_eq_ok = proto.parse_request(cl_eq_raw, proto.MAX_HEADER_BYTES, 5).is_ok()
+    let cl_gt_err = err_status(cl_eq_raw, proto.MAX_HEADER_BYTES, 4)
+    print("cl_boundary", cl_eq_ok, cl_gt_err)
 
     # Host errors: missing, empty, duplicate.
     print(
@@ -149,20 +202,20 @@ fn main() {
         err_status("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n".encode()),
     )
 
-    # Framing / header syntax errors: bare LF, bare CR, NUL, invalid UTF-8,
-    # leading CRLF, obs-fold, space before colon, missing colon, CTL in value.
-    print(
-        "err_syntax",
-        err_status("GET / HTTP/1.1\nHost: a\r\n\r\n".encode()),
-        err_status("GET / HTTP/1.1\rHost: a\r\n\r\n".encode()),
-        err_status(b"GET / HTTP/1.1\r\nHost: a\x00b\r\n\r\n"),
-        err_status(b"GET / HTTP/1.1\r\nHost: \xff\r\n\r\n"),
-        err_status("\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n".encode()),
-        err_status("GET / HTTP/1.1\r\nHost: a\r\n folded: 1\r\n\r\n".encode()),
-        err_status("GET / HTTP/1.1\r\nHost : a\r\n\r\n".encode()),
-        err_status("GET / HTTP/1.1\r\nHost: a\r\nNoColon\r\n\r\n".encode()),
-        err_status(b"GET / HTTP/1.1\r\nHost: a\r\nX-Ctl: \x0b\r\n\r\n"),
-    )
+    # Framing / header syntax errors: assert both status and exact message so
+    # removing validate_head_bytes fails the test.
+    let syntax_errs = [
+        err_pair("GET / HTTP/1.1\nHost: a\r\n\r\n".encode()),
+        err_pair("GET / HTTP/1.1\rHost: a\r\n\r\n".encode()),
+        err_pair(b"GET / HTTP/1.1\r\nHost: a\x00b\r\n\r\n"),
+        err_pair(b"GET / HTTP/1.1\r\nHost: \xff\r\n\r\n"),
+        err_pair("\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n".encode()),
+        err_pair("GET / HTTP/1.1\r\nHost: a\r\n folded: 1\r\n\r\n".encode()),
+        err_pair("GET / HTTP/1.1\r\nHost : a\r\n\r\n".encode()),
+        err_pair("GET / HTTP/1.1\r\nHost: a\r\nNoColon\r\n\r\n".encode()),
+        err_pair(b"GET / HTTP/1.1\r\nHost: a\r\nX-Ctl: \x0b\r\n\r\n"),
+    ]
+    print("err_syntax", "|".join(syntax_errs))
 
     # Request line errors: 2 parts, 4 parts, bad method, absolute-form target,
     # bad version format, and HTTP/2.0, HTTP/1.2, HTTP/0.9 -> 505.
