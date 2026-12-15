@@ -1,0 +1,126 @@
+---
+source: crates/codegen-wasm/tests/match_wat.rs
+expression: wat
+---
+(module $typhoon
+  (type (;0;) (func (param i32) (result i32)))
+  (type (;1;) (func))
+  (type (;2;) (func (param i32 i32)))
+  (type (;3;) (func (param i32)))
+  (import "env" "memory" (memory (;0;) 0))
+  (import "env" "ty_rt_init" (func $ty_rt_init (;0;) (type 1)))
+  (import "env" "ty_rt_exit" (func $ty_rt_exit (;1;) (type 3)))
+  (import "env" "ty_alloc_atomic" (func $ty_alloc_atomic (;2;) (type 0)))
+  (import "env" "ty_print_str" (func $ty_print_str (;3;) (type 2)))
+  (import "env" "ty_print_end" (func $ty_print_end (;4;) (type 1)))
+  (global (;0;) (mut i32) i32.const 0)
+  (global (;1;) (mut i32) i32.const 0)
+  (export "_start" (func $_start))
+  (func $ty_user_turn (;5;) (type 0) (param i32) (result i32)
+    (local i32)
+    local.get 0
+    local.set 1
+    block ;; label = @1
+      block ;; label = @2
+        block ;; label = @3
+          block ;; label = @4
+            block ;; label = @5
+              local.get 1
+              i64.extend_i32_u
+              i32.wrap_i64
+              br_table 0 (;@5;) 1 (;@4;) 2 (;@3;) 3 (;@2;)
+            end
+            i32.const 1
+            return
+            br 3 (;@1;)
+          end
+          i32.const 2
+          return
+          br 2 (;@1;)
+        end
+        i32.const 3
+        return
+        br 1 (;@1;)
+      end
+      i32.const 0
+      return
+    end
+    unreachable
+  )
+  (func $ty_user_main (;6;) (type 1)
+    (local i32 i32 i32)
+    i32.const 0
+    call $ty_user_turn
+    local.set 0
+    block ;; label = @1
+      block ;; label = @2
+        block ;; label = @3
+          local.get 0
+          i64.extend_i32_u
+          i32.wrap_i64
+          br_table 1 (;@2;) 0 (;@3;) 1 (;@2;)
+        end
+        global.get 0
+        local.set 1
+        local.get 1
+        i32.const 16
+        i32.add
+        local.get 1
+        i64.load
+        i32.wrap_i64
+        call $ty_print_str
+        call $ty_print_end
+        br 1 (;@1;)
+      end
+      global.get 1
+      local.set 2
+      local.get 2
+      i32.const 16
+      i32.add
+      local.get 2
+      i64.load
+      i32.wrap_i64
+      call $ty_print_str
+      call $ty_print_end
+    end
+  )
+  (func $_start (;7;) (type 1)
+    call $ty_rt_init
+    i32.const 20
+    call $ty_alloc_atomic
+    global.set 0
+    global.get 0
+    i64.const 4
+    i64.store
+    global.get 0
+    i64.const 4
+    i64.store offset=8
+    global.get 0
+    i32.const 16
+    i32.add
+    i32.const 0
+    i32.const 4
+    memory.init 0
+    i32.const 21
+    call $ty_alloc_atomic
+    global.set 1
+    global.get 1
+    i64.const 5
+    i64.store
+    global.get 1
+    i64.const 5
+    i64.store offset=8
+    global.get 1
+    i32.const 16
+    i32.add
+    i32.const 0
+    i32.const 5
+    memory.init 1
+    call $ty_user_main
+    i32.const 0
+    call $ty_rt_exit
+    unreachable
+  )
+  (data (;0;) "east")
+  (data (;1;) "other")
+)
