@@ -13,7 +13,7 @@
 //! the arm-by-arm lowering:
 //! - [`MAX_DECISION_NODES`] bounds what the tree emits;
 //! - [`MAX_COST_RATIO`] bounds it against what testing the arms one by one
-//!   costs ([`arm_cost`]);
+//!   costs ([`linear_cost`]);
 //! - [`MAX_DECISION_DEPTH`] bounds how deep it nests, with the trees in
 //!   its arms;
 //! - [`MAX_DECISION_WORK`] bounds the rows and text building it copies;
@@ -42,11 +42,14 @@ use crate::types::{Type, TypeId, TypeTable};
 /// more is lowered arm by arm.
 const MAX_DECISION_NODES: usize = 4096;
 
-/// How many times the cost of testing its arms one by one ([`arm_cost`])
+/// How many times the cost of testing its arms one by one ([`linear_cost`])
 /// a tree may cost, counted as its nodes but for the jump-table entries.
 const MAX_COST_RATIO: usize = 8;
 
-/// The cost any tree may reach, whatever its arms cost one by one.
+/// The cost the tree of a `match` of more than one arm may reach, whatever
+/// its arms cost one by one. A `match` of one arm is not tested arm by arm,
+/// so its tree may cost only [`MAX_COST_RATIO`] times what storing that
+/// arm's bindings does.
 const MIN_COST_LIMIT: usize = 128;
 
 /// The most tests on one path through a tree, less those the trees nested
@@ -222,10 +225,9 @@ impl Tree {
         if arms.len() >= MAX_DECISION_NODES {
             return None;
         }
-        let linear = arms
-            .iter()
-            .map(|arm| arm_cost(types, &arm.pat, ty))
-            .fold(0, usize::saturating_add);
+        let linear = linear_cost(types, arms, ty);
+        // One arm is entered untested, so a tree could only add tests to it.
+        let least = if arms.len() > 1 { MIN_COST_LIMIT } else { 0 };
         let mut builder = Builder {
             types,
             occurrences: vec![ty],
@@ -235,7 +237,7 @@ impl Tree {
             leaves: vec![0; arms.len()],
             spent: Spent::default(),
             limits: Limits {
-                cost: linear.saturating_mul(MAX_COST_RATIO).max(MIN_COST_LIMIT),
+                cost: linear.saturating_mul(MAX_COST_RATIO).max(least),
                 room,
             },
         };
@@ -656,25 +658,55 @@ fn literal_words(bytes: usize) -> usize {
     bytes.div_ceil(8)
 }
 
-/// What testing an arm with the pattern `pat`, on a subject of type `ty`,
-/// costs arm by arm, counted as a tree's nodes are: its leaf, a test for
-/// each constructor whose type has others, a read for each field it names,
-/// and a store for each binding. A wildcard costs nothing, and the body is
-/// not counted.
-fn arm_cost(types: &TypeTable, pat: &Pat, ty: TypeId) -> usize {
-    1usize.saturating_add(pattern_cost(types, pat, ty))
+/// What the arms of a `match` on a subject of type `ty` cost lowered one by
+/// one ([`super::lower`]), counted as a tree's nodes are, and never more
+/// than that lowering emits:
+/// - each arm but the last: the `if` it is tested by, and a test for each
+///   constructor its pattern tests whose type has others;
+/// - every arm: a store for each binding.
+///
+/// The last arm is entered untested, and a `|` with an alternative that
+/// tests nothing is not tested. Fields are not counted: the lowering reads
+/// one where a test needs it, or once before the arms when several do.
+pub(super) fn linear_cost(types: &TypeTable, arms: &[ArmLowering], ty: TypeId) -> usize {
+    let last = arms.len().saturating_sub(1);
+    arms.iter()
+        .enumerate()
+        .map(|(index, arm)| {
+            let tests = if index == last {
+                0
+            } else {
+                pattern_tests(types, &arm.pat, ty)
+            };
+            let test = if tests > 0 {
+                tests.saturating_add(1)
+            } else {
+                0
+            };
+            test.saturating_add(pattern_binds(types, &arm.pat, ty))
+        })
+        .fold(0, usize::saturating_add)
 }
 
-fn pattern_cost(types: &TypeTable, pat: &Pat, ty: TypeId) -> usize {
+/// The tests the arm-by-arm lowering emits for `pat` on a value of type
+/// `ty`: one for each constructor whose type has others, and none for a `|`
+/// one of whose alternatives tests nothing.
+fn pattern_tests(types: &TypeTable, pat: &Pat, ty: TypeId) -> usize {
     match &pat.kind {
-        PatKind::Wild => 0,
-        PatKind::Bind(_) => 1,
-        PatKind::Or(alternatives) => alternatives
-            .iter()
-            .map(|alt| pattern_cost(types, alt, ty))
-            .fold(0, usize::saturating_add),
+        PatKind::Wild | PatKind::Bind(_) => 0,
+        PatKind::Or(alternatives) => {
+            let mut sum = 0usize;
+            for alt in alternatives {
+                let tests = pattern_tests(types, alt, ty);
+                if tests == 0 {
+                    return 0;
+                }
+                sum = sum.saturating_add(tests);
+            }
+            sum
+        }
         PatKind::Ctor(ctor, fields) => {
-            let test = if ctor_count(types, ty) == Some(1) {
+            let own = if ctor_count(types, ty) == Some(1) {
                 0
             } else {
                 1
@@ -682,16 +714,24 @@ fn pattern_cost(types: &TypeTable, pat: &Pat, ty: TypeId) -> usize {
             let field_types = ctor_fields(types, ctor, ty);
             fields
                 .iter()
-                .enumerate()
-                .filter(|(_, field)| !matches!(field.kind, PatKind::Wild))
-                .map(|(i, field)| {
-                    let inner = field_types
-                        .get(i)
-                        .map_or(0, |t| pattern_cost(types, field, t));
-                    inner.saturating_add(1)
-                })
-                .fold(test, usize::saturating_add)
+                .zip(field_types.iter())
+                .map(|(field, field_ty)| pattern_tests(types, field, field_ty))
+                .fold(own, usize::saturating_add)
         }
+    }
+}
+
+/// The bindings of `pat` the arm-by-arm lowering stores: all but those in a
+/// `|`, which binds nothing.
+fn pattern_binds(types: &TypeTable, pat: &Pat, ty: TypeId) -> usize {
+    match &pat.kind {
+        PatKind::Bind(_) => 1,
+        PatKind::Ctor(ctor, fields) => fields
+            .iter()
+            .zip(ctor_fields(types, ctor, ty).iter())
+            .map(|(field, field_ty)| pattern_binds(types, field, field_ty))
+            .fold(0, usize::saturating_add),
+        PatKind::Wild | PatKind::Or(_) => 0,
     }
 }
 

@@ -121,16 +121,17 @@ fn a_str_is_tested_by_a_flat_run_of_ifs_and_one_switch() {
     assert_eq!(indents(&dump, "if "), level, "{dump}");
 }
 
-/// A `match` on a tuple of `n` pairs of `bool`s, one arm per pair that is
-/// `(True, True)`, then `_`.
+/// A `match` on a tuple of a `bool` and `n` pairs of `bool`s: one arm per
+/// pair, for the first `bool` `True` and that pair `(True, True)`, then
+/// `_`.
 fn pairs_match(n: usize) -> String {
     let arms = join(n, "\n", |pair| {
         let columns = join(2 * n, ", ", |c| {
             if c / 2 == pair { "True" } else { "_" }.to_string()
         });
-        format!("        ({columns}) => {{ return {pair} }}")
+        format!("        (True, {columns}) => {{ return {pair} }}")
     });
-    let types = vec!["bool"; 2 * n].join(", ");
+    let types = vec!["bool"; 2 * n + 1].join(", ");
     format!(
         "fn f(t: tuple<{types}>) -> int {{\n    match t {{\n{arms}\n        _ => {{ return -1 }}\n    }}\n}}\n\nfn main() {{}}\n"
     )
@@ -139,10 +140,10 @@ fn pairs_match(n: usize) -> String {
 #[test]
 fn a_tree_that_costs_eight_times_its_arms_falls_back_to_arm_by_arm() {
     // `n` pairs: every pair the first arms leave untested is tested again
-    // on both paths, so the tree has `2^(n + 2) - 2 + 2 n` nodes, while
-    // the arms cost `5 n + 1` one by one (a leaf, and a read and a test
-    // per `True`). Five pairs take 136 nodes, within eight times 26; six
-    // take 266, past eight times 31.
+    // on both paths, so the tree has `2^(n + 2) + 2 n + 1` nodes, while
+    // the arms cost `4 n` one by one (an `if`, and a test per `True`; the
+    // last arm is entered untested). Five pairs take 139 nodes, past 128
+    // but within eight times 20; six take 269, past eight times 24.
     let tree = dump_program(&ok(&pairs_match(5)));
     assert!(lines_starting(&tree, "if ") > 30, "{tree}");
     assert!(tree.contains("match.field"), "{tree}");
@@ -152,6 +153,33 @@ fn a_tree_that_costs_eight_times_its_arms_falls_back_to_arm_by_arm() {
     assert_eq!(lines_starting(&linear, "if "), 6, "{linear}");
     assert!(!linear.contains("match.field"), "{linear}");
     assert!(!linear.contains("match.done"), "{linear}");
+}
+
+#[test]
+fn alternatives_the_arms_are_not_tested_for_one_by_one_buy_no_tree() {
+    // The last arm is entered untested arm by arm, and so is a `|` with a
+    // `_` among its alternatives: after `(100, 100)`, the 1,024 `(i, j)`
+    // alternatives cost nothing, so the arms cost an `if` and two tests,
+    // and their tree, of more than a thousand nodes, is not built.
+    let pairs = join(1_024, " | ", |k| format!("({}, {})", k / 32, k % 32));
+    let two = format!(
+        "fn f(t: tuple<int, int>) -> int {{\n    match t {{\n        (100, 100) => {{ return 1 }}\n        {pairs} | _ => {{ return 2 }}\n    }}\n}}\n\nfn main() {{}}\n"
+    );
+    let dump = dump_program(&ok(&two));
+    assert!(!dump.contains("match.tree"), "{dump}");
+    assert_eq!(lines_starting(&dump, "if "), 1, "{dump}");
+    // A `match` of one arm tests nothing arm by arm, so the 16 alternatives
+    // that cover a `tuple<bool, E>` get no tree.
+    let alternatives = join(16, " | ", |k| {
+        let first = if k < 8 { "True" } else { "False" };
+        format!("({first}, E.V{})", k % 8)
+    });
+    let union = format!(
+        "enum E {{ V0, V1, V2, V3, V4, V5, V6, V7 }}\n\nfn f(t: tuple<bool, E>) -> int {{\n    match t {{\n        {alternatives} => {{ return 2 }}\n    }}\n}}\n\nfn main() {{}}\n"
+    );
+    let dump = dump_program(&ok(&union));
+    assert!(!dump.contains("match.tree"), "{dump}");
+    assert_eq!(lines_starting(&dump, "if "), 0, "{dump}");
 }
 
 #[test]
