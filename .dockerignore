@@ -1,0 +1,14 @@
+# The Dockerfile copies Cargo.toml, Cargo.lock, crates/, examples/, web/ and
+# site/ one by one; everything else stays out of the build context. Build
+# output of a local checkout stays out too: the image builds its own.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!examples/
+!web/
+!site/
+**/target
+web/pkg
+web/examples
+**/.DS_Store
