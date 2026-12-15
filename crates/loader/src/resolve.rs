@@ -167,7 +167,7 @@ impl Loader<'_> {
         {
             let owner_file = format!("{}.ty", owner.join("/"));
             let owner = owner.join(".");
-            diag = diag.with_help(if self.declares_enum(&owner_file, ty) {
+            diag = diag.with_help(if self.declares_variant(&owner_file, ty, member) {
                 variant_import_help(&owner, ty, member)
             } else {
                 method_import_help(&owner, ty, member)
@@ -176,11 +176,12 @@ impl Loader<'_> {
         self.diags.push(diag);
     }
 
-    /// Whether the module file `rel` declares an enum named `name`, so that
-    /// `name.member` after it names a variant. The file is parsed on its own
-    /// here, on an error path only; its diagnostics are reported when it is
-    /// loaded.
-    fn declares_enum(&self, rel: &str, name: &str) -> bool {
+    /// Whether the module file `rel` declares an enum named `name` with a
+    /// variant named `member`, so that `name.member` names that variant
+    /// rather than a method or an associated function. The file is parsed on
+    /// its own here, on an error path only; its diagnostics are reported when
+    /// it is loaded.
+    fn declares_variant(&self, rel: &str, name: &str, member: &str) -> bool {
         let Ok(text) = self.provider.read_file(&self.root.join(rel)) else {
             return false;
         };
@@ -188,10 +189,10 @@ impl Loader<'_> {
         let file = sources.add(rel, text);
         let mut diags = Diagnostics::new();
         let module = typhoon_parser::parse_module(file, sources.text(file), &mut diags);
-        module
-            .items
-            .iter()
-            .any(|item| matches!(item, Item::Enum(decl) if decl.name.as_str() == name))
+        module.items.iter().any(|item| {
+            matches!(item, Item::Enum(decl) if decl.name.as_str() == name
+                    && decl.variants.iter().any(|v| v.name.as_str() == member))
+        })
     }
 
     /// The help for a file `rel` whose first directory or file name that is

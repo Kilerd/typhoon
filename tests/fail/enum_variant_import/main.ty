@@ -1,11 +1,15 @@
 # A variant is not an item of the module, so it cannot be imported on its
-# own (RFC-0008 4.3 #2).
+# own (RFC-0008 4.3 #2); an associated function of the enum is not a variant
+# and gets the method help instead.
 # milestone: M4
-# errors: 1
+# errors: 2
 # error: cannot find module or item `shapes.Shape.Circle`
 # error: variants cannot be imported individually; import the enum with `import shapes.Shape` and write `Shape.Circle`
+# error: cannot find module or item `shapes.Shape.unit`
+# error: methods and associated functions cannot be imported; write `import shapes.Shape` and call `Shape.unit(...)`
 
 import shapes
 import shapes.Shape.Circle
+import shapes.Shape.unit
 
 fn main() {}
