@@ -146,6 +146,12 @@ impl Parser<'_> {
                 self.report_case();
                 PatternKind::Error
             }
+            // Reported with the reserved-keyword note and read past, so the
+            // arm's `=>` is not reported missing as well.
+            TokenKind::Enum => {
+                self.expected("a pattern");
+                PatternKind::Error
+            }
             _ => {
                 self.expected("a pattern");
                 return Pattern::new(PatternKind::Error, span);
@@ -187,14 +193,12 @@ impl Parser<'_> {
     fn parse_mut_binding(&mut self) -> Pattern {
         let start = self.span();
         self.bump(); // `mut`
-        let TokenKind::Ident(name) = self.kind().clone() else {
-            self.expected("a name after `mut`");
+        // `expect_ident` reads a reported `enum` as the name it stands for.
+        let Some(name) = self.expect_ident("a name after `mut`") else {
             return Pattern::new(PatternKind::Error, start);
         };
-        let span = self.span();
-        let kind = self.binding_pattern(name, span, true);
-        self.bump();
-        Pattern::new(kind, start.merge(span))
+        let kind = self.binding_pattern(name.name, name.span, true);
+        Pattern::new(kind, start.merge(name.span))
     }
 
     /// `-5` or `-1.5` (rejected), at `-`.
@@ -310,7 +314,9 @@ impl Parser<'_> {
         self.bump(); // `(`
         let mut p = self.enter_expr_delim();
         if p.eat(&TokenKind::DotDot) {
-            p.expect(&TokenKind::RParen, "`)` after `..`");
+            if !p.expect(&TokenKind::RParen, "`)` after `..`") {
+                p.skip_rest_of_pattern_args();
+            }
             return VariantPatArgs::Named {
                 fields: Vec::new(),
                 rest: true,
@@ -340,11 +346,36 @@ impl Parser<'_> {
                 break;
             }
         }
-        p.expect(&TokenKind::RParen, "`)` to close the variant pattern");
+        if !p.expect(&TokenKind::RParen, "`)` to close the variant pattern") {
+            p.skip_rest_of_pattern_args();
+        }
         if named {
             VariantPatArgs::Named { fields, rest }
         } else {
             VariantPatArgs::Tuple(items)
+        }
+    }
+
+    /// After an error inside a variant pattern's `(...)`, skips to just past
+    /// its `)`, so the arm's `=>` is not reported missing as well. Stops
+    /// early at a token no pattern holds (`=>`, a brace, the end of the
+    /// file), so an unclosed `(` loses nothing after it.
+    fn skip_rest_of_pattern_args(&mut self) {
+        let mut depth = 0usize;
+        loop {
+            match self.kind() {
+                TokenKind::FatArrow | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof => {
+                    return;
+                }
+                TokenKind::RParen if depth == 0 => {
+                    self.bump();
+                    return;
+                }
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => depth -= 1,
+                _ => {}
+            }
+            self.bump();
         }
     }
 
@@ -381,9 +412,11 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether the current sub-pattern is `name=pattern`.
+    /// Whether the current sub-pattern is `name=pattern`; `enum=` counts, so
+    /// `expect_ident` reports the keyword once.
     fn at_named_pattern_field(&self) -> bool {
-        matches!(self.kind(), TokenKind::Ident(_)) && self.kind_at(1) == &TokenKind::Eq
+        matches!(self.kind(), TokenKind::Ident(_) | TokenKind::Enum)
+            && self.kind_at(1) == &TokenKind::Eq
     }
 
     /// Reports a float literal in a pattern, spanning `span`.

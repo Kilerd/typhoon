@@ -154,6 +154,18 @@ fn generic_pub_and_derived_enums() {
 }
 
 #[test]
+fn generic_parameters_may_have_bounds() {
+    let decl = only_enum("enum Boxed<T: Repr> {\n    Full(T)\n    Empty\n}\n");
+    let [param] = decl.generics.as_slice() else {
+        panic!("expected one generic parameter");
+    };
+    assert_eq!(param.name.as_str(), "T");
+    let bounds: Vec<String> = param.bounds.iter().map(|b| b.to_string()).collect();
+    assert_eq!(bounds, ["Repr"]);
+    assert_eq!(variants(&decl), ["Full(T)", "Empty"]);
+}
+
+#[test]
 fn an_enum_span_covers_its_attribute_and_body() {
     let src = "@derive(Eq)\nenum Color { Red }\n";
     let decl = only_enum(src);
@@ -307,6 +319,22 @@ fn enum_is_reported_once_where_a_name_is_expected() {
             "fn main() {\n    print(enum)\n}\n",
             "expected an expression, found `enum`",
         ),
+        (
+            "fn main() {\n    match x {\n        enum => {}\n    }\n}\n",
+            "expected a pattern, found `enum`",
+        ),
+        (
+            "fn main() {\n    match x {\n        mut enum => {}\n    }\n}\n",
+            "expected a name after `mut`, found `enum`",
+        ),
+        (
+            "enum E {\n    V(enum: int)\n}\n",
+            "expected a field name, found `enum`",
+        ),
+        (
+            "fn main() {\n    match x {\n        E.V(enum=1) => {}\n    }\n}\n",
+            "expected a field name, found `enum`",
+        ),
     ] {
         let (_, diags) = module_with_diags(src);
         let found: Vec<_> = diags.iter().collect();
@@ -347,6 +375,82 @@ fn match_and_case_are_no_longer_unsupported_keywords() {
             messages.iter().all(|m| !m.contains("is not supported yet")),
             "{src:?}: {messages:?}"
         );
+    }
+}
+
+#[test]
+fn brace_variant_help_fits_what_was_written() {
+    for (src, help, variant) in [
+        (
+            "enum E {\n    Empty {}\n}\n",
+            "write `Empty` without `{}`",
+            "Empty",
+        ),
+        (
+            "enum E {\n    Bin { op: Op, lhs: Expr }\n}\n",
+            "use parentheses for named fields: `Bin(op: Op, lhs: Expr)`",
+            "Bin(op: Op, lhs: Expr)",
+        ),
+        (
+            "enum E {\n    V { int }\n}\n",
+            "use parentheses for named fields: `V(field: T)`",
+            "V()",
+        ),
+    ] {
+        let (module, diags) = module_with_diags(src);
+        let found: Vec<_> = diags.iter().collect();
+        assert_eq!(found.len(), 1, "{src:?}: {found:?}");
+        assert_eq!(
+            found[0].message, "brace-style enum variants are not supported",
+            "{src:?}"
+        );
+        assert_eq!(found[0].help, [help], "{src:?}");
+        let Item::Enum(decl) = &module.items[0] else {
+            panic!("expected an enum");
+        };
+        assert_eq!(variants(decl), [variant], "{src:?}");
+    }
+}
+
+#[test]
+fn recovery_after_a_broken_item_resumes_at_enum() {
+    let (module, diags) = module_with_diags("enum 1 { A }\nenum E { B }\n");
+    let found: Vec<_> = diags.iter().collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let [Item::Enum(decl)] = module.items.as_slice() else {
+        panic!("expected only `enum E`, got {:?}", module.items);
+    };
+    assert_eq!(decl.name.name, "E");
+    assert_eq!(variants(decl), ["B"]);
+}
+
+#[test]
+fn layout_and_placement_errors_are_reported_once() {
+    for (src, needle) in [
+        (
+            "enum E\n{\n    A\n}\n",
+            "opening `{` must be on the same line as the header",
+        ),
+        (
+            "fn main() {\n    match x\n    {\n        _ => {}\n    }\n}\n",
+            "opening `{` must be on the same line as the header",
+        ),
+        (
+            "pub @derive(Eq)\nenum E { A }\n",
+            "attributes come before `pub`",
+        ),
+        (
+            "fn main() {\n    match x {\n        E.V(a=1, .., b=2) => {}\n    }\n}\n",
+            "expected `)` to close the variant pattern, found `b`",
+        ),
+        (
+            "fn main() {\n    match x {\n        E.V(a=1 b=2) => {}\n    }\n}\n",
+            "expected `)` to close the variant pattern, found `b`",
+        ),
+    ] {
+        let messages = messages(src);
+        assert_eq!(messages.len(), 1, "{src:?}: {messages:?}");
+        assert!(messages[0].contains(needle), "{src:?}: {messages:?}");
     }
 }
 

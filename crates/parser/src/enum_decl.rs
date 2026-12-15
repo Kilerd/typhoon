@@ -202,21 +202,27 @@ impl Parser<'_> {
         Some(VariantField { name, ty, span })
     }
 
-    /// Whether the current payload item is `name: T`, past a stray `pub`.
+    /// Whether the current payload item is `name: T`, past a stray `pub`;
+    /// `enum:` counts, so `expect_ident` reports the keyword once.
     fn at_named_field(&self) -> bool {
         let at = usize::from(self.at(&TokenKind::Pub));
-        matches!(self.kind_at(at), TokenKind::Ident(_)) && self.kind_at(at + 1) == &TokenKind::Colon
+        matches!(self.kind_at(at), TokenKind::Ident(_) | TokenKind::Enum)
+            && self.kind_at(at + 1) == &TokenKind::Colon
     }
 
     /// Reports a Rust-style `Name { field: T }` variant, at `{`, and reads
-    /// its fields as if they were written in parentheses.
+    /// its fields as if they were written in parentheses; `Name {}` reads as
+    /// the unit variant it stands for.
     fn reject_brace_variant(&mut self, name: &Ident) -> VariantPayload {
         let open = self.span();
         self.bump(); // `{`
         let mut fields = Vec::new();
-        {
+        let empty = {
             let mut p = self.enter_expr_delim();
-            while matches!(p.kind(), TokenKind::Ident(_)) && p.kind_at(1) == &TokenKind::Colon {
+            let empty = p.at(&TokenKind::RBrace);
+            while matches!(p.kind(), TokenKind::Ident(_) | TokenKind::Enum)
+                && p.kind_at(1) == &TokenKind::Colon
+            {
                 let Some(field) = p.parse_variant_field() else {
                     break;
                 };
@@ -225,23 +231,40 @@ impl Parser<'_> {
                     break;
                 }
             }
-        }
-        let written: Vec<String> = fields
-            .iter()
-            .map(|f| format!("{}: {}", f.name.name, written_type(&f.ty)))
-            .collect();
+            empty
+        };
+        let (label, help) = if empty {
+            (
+                "a unit variant takes no braces",
+                format!("write `{}` without `{{}}`", name.name),
+            )
+        } else {
+            let mut written: Vec<String> = fields
+                .iter()
+                .map(|f| format!("{}: {}", f.name.name, written_type(&f.ty)))
+                .collect();
+            if written.is_empty() {
+                written.push("field: T".to_string());
+            }
+            let help = format!(
+                "use parentheses for named fields: `{}({})`",
+                name.name,
+                written.join(", ")
+            );
+            ("named fields go in parentheses", help)
+        };
         self.report(
             Diagnostic::error("brace-style enum variants are not supported")
-                .with_label(open, "named fields go in parentheses")
-                .with_help(format!(
-                    "use parentheses for named fields: `{}({})`",
-                    name.name,
-                    written.join(", ")
-                )),
+                .with_label(open, label)
+                .with_help(help),
         );
         // Whatever the fields did not cover, up to the closing `}`.
         self.skip_remaining_braces();
-        VariantPayload::Named(fields)
+        if empty {
+            VariantPayload::Unit
+        } else {
+            VariantPayload::Named(fields)
+        }
     }
 
     /// Reports `pub` on a variant or a payload field (RFC-0008 §4.1 #3), at
