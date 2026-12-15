@@ -8,7 +8,7 @@
 //! unreachable arms; a 1 MiB `str` literal; 10,000 arms naming a variant
 //! that an enum of 10,000 does not have, or a field that a variant of 16
 //! long names does not have; the 10,000 fields of a variant written last
-//! first; and alternatives with `..` over long field names.
+//! first, and in order; and alternatives with `..` over long field names.
 //!
 //! This is an empirical bound on the shapes known to stress the checks,
 //! not a proof that no other shape exceeds it: the peak of the heap is at
@@ -232,16 +232,32 @@ fn ten_thousand_arms_that_name_a_field_the_variant_does_not_have() {
     assert_eq!(messages, [TOO_COMPLEX]);
 }
 
+/// The fields of the variant of [`every_field_of_a_wide_variant`].
+const WIDE_FIELDS: usize = 10_000;
+
+/// A variant of [`WIDE_FIELDS`] fields, and a `match` whose first arm
+/// writes every one of them, the `k`th written being `f{order(k)}`.
+fn every_field_of_a_wide_variant(order: impl Fn(usize) -> usize) -> String {
+    let fields = join(WIDE_FIELDS, ", ", |i| format!("f{i}: int"));
+    let written = join(WIDE_FIELDS, ", ", |k| format!("f{}=0", order(k)));
+    format!(
+        "enum E {{\n    V({fields})\n}}\n\nfn f(e: E) {{\n    match e {{\n        E.V({written}) => {{}}\n        _ => {{}}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn the_fields_of_a_wide_variant_written_in_order() {
+    // Each field is found right after the one before it, with no search,
+    // so the 10,000 of them are checked well within the limit.
+    let (messages, _) = check(&every_field_of_a_wide_variant(|k| k));
+    assert!(messages.is_empty(), "{:?}", distinct(&messages));
+}
+
 #[test]
 fn the_fields_of_a_wide_variant_written_last_first() {
     // Each field is looked for among all 10,000 from the start: the search
     // is paid for, and so many of them are more than the limit.
-    const FIELDS: usize = 10_000;
-    let fields = join(FIELDS, ", ", |i| format!("f{i}: int"));
-    let written = join(FIELDS, ", ", |i| format!("f{}=0", FIELDS - 1 - i));
-    let src = format!(
-        "enum E {{\n    V({fields})\n}}\n\nfn f(e: E) {{\n    match e {{\n        E.V({written}) => {{}}\n        _ => {{}}\n    }}\n}}\n"
-    );
+    let src = every_field_of_a_wide_variant(|k| WIDE_FIELDS - 1 - k);
     let (messages, _) = check(&src);
     assert_eq!(messages, [TOO_COMPLEX]);
 }
