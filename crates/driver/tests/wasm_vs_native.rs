@@ -15,7 +15,7 @@
 mod common;
 
 use common::wasm::{compile_and_run, is_available};
-use common::{Scratch, ensure_runtime_lib, unified_diff};
+use common::{Scratch, ensure_runtime_lib, run_native, unified_diff};
 use typhoon_driver::{BuildOptions, compile_source, run_binary};
 
 /// One differential case: a program, and what both backends must print.
@@ -26,23 +26,8 @@ struct Case {
     exit: i32,
 }
 
-/// Runs `source` natively: compile, link, execute.
-fn run_native(name: &str, source: &str) -> (i32, Vec<u8>) {
-    ensure_runtime_lib();
-    let scratch = Scratch::new("differential");
-    let opts = BuildOptions {
-        output: Some(scratch.join(name)),
-        ..BuildOptions::default()
-    };
-    let artifact = compile_source(&format!("{name}.ty"), source, &opts)
-        .unwrap_or_else(|err| panic!("{name} did not compile natively:\n{err}"));
-    let output = run_binary(artifact.binary(), &[], b"", None)
-        .unwrap_or_else(|err| panic!("{name} did not run natively: {err}"));
-    (output.status, output.stdout)
-}
-
 fn check(case: &Case) {
-    let (native_status, native_stdout) = run_native(case.name, case.source);
+    let (native_status, native_stdout) = run_native(case.name, case.source, 2);
     assert_eq!(
         native_stdout,
         case.expect.as_bytes(),

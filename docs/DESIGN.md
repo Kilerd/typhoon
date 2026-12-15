@@ -212,10 +212,11 @@ fn main() {
 
 - **显式声明**：局部变量用 `let`（不可变）或 `let mut`（可重新赋值）声明，类型由初值推断，也可以显式标注 `let x: T = v`。裸赋值 `x = v` 只更新已声明的变量；给没有声明过的名字赋值是编译错误（`cannot assign to undeclared variable`），拼错变量名因此不会静默声明一个新变量。函数体内的旧写法 `x: T = v` 报错并提示补上 `let`。
 - 类型在声明时**固定**，后续赋值必须是同一类型。
-- **块作用域**：函数体、`if` / `else if` / `else`、`while`、`for` 的每个 `{ ... }` 都是一个词法作用域，块内声明的变量在 `}` 之后不可见。独立的块语句 `{ ... }` 仍不支持（与字典 / 集合字面量冲突）。
+- **块作用域**：函数体、`if` / `else if` / `else`、`while`、`for` 与 `match` 每个分支的 `{ ... }` 都是一个词法作用域，块内声明的变量在 `}` 之后不可见。独立的块语句 `{ ... }` 仍不支持（与字典 / 集合字面量冲突）。
 - **遮蔽（shadowing）**：`let` 可以在同一块或内层块里遮蔽已有的局部变量、参数或顶层常量，类型与可变性都可以不同；初值在遮蔽之前求值，`let x = x + 1` 读的是旧的 `x`。常见用法：`let acc = acc` 冻结一个 `let mut`、`let n = len(s)` 这类变换类型的管道、`let hit = hit` 把已经收窄的 `T | None` 锁定为 `T`。
 - **绑定级不可变**：`let` 冻结的是变量的绑定槽位及其内联内容——标量、不可变的 `str`、`tuple` 的结构与 `T | None` 槽位。对默认的 GC 堆引用（`struct`、`list`、`bytes`、`dict`、`set`），`let` 只保证变量始终指向同一个对象，对象内容仍可原地修改（`p.x = 1`、`xs[0] = 2`、`b[0] = 65`、`xs.append(3)`、`b.append(66)`、`d[k] = v`、`p.translate(...)`），经 tuple 成员或字段取到的堆对象也一样。没有借用检查器的 GC 语言里，这是编译器能如实兑现的承诺；将来的内联 `@value struct` 会沿用同一条规则冻结其直接字段。
 - **延迟初始化与定值分析（definite assignment）**：带类型标注的 `let [mut] x: T` 可以省略初值。编译器保证变量在所有到达其读取点的路径上都已赋值，否则报 `use of possibly-uninitialized variable`——这替代了 Python 的 `UnboundLocalError` 运行时异常；对不可变的 `let` 还保证至多赋值一次：在某条路径可能已经赋过值之后再次赋值，或在循环里初始化循环外声明的不可变变量（循环可能执行多次），都是编译错误。分支汇合时，以 `return` / `break` / `continue` 结束的分支不参与汇合。
+- **`match` 分支（RFC-0008 §4.4 #2、#4）**：模式绑定（`x`、`mut x`）是只属于该分支的新局部变量，默认不可变，可以遮蔽外层变量，但不能遮蔽可见的顶层常量（`` pattern binding `LIMIT` shadows constant `LIMIT` ``，同名局部变量已经遮蔽了该常量时除外）。每个分支都从 `match` 之前的定值状态出发，因此各分支可以各自初始化同一个延迟声明的 `let x: T`；汇合规则与 `if` 相同：所有不发散的分支都赋过值才算已赋值，以 `return` / `break` / `continue` / `panic(...)` 结束的分支不参与汇合，全部分支都发散时整个 `match` 发散。外层变量的 `is None` / `is Ok` 收窄也按同样规则在分支之间求交；循环里分支绑定的同名变量被赋值，不会让外层已收窄的变量失效。
 - **元组解构**：声明新变量写 `let (a, mut b) = pair`——必须带括号，每个名字可以单独加 `mut`，可以整体标注 `: tuple<A, B>`，单元素写 `let (a,) = t`，可以跨行；同一模式里不能出现两次同一个名字。更新已有的 `let mut` 变量（或 `list` / `bytes` / `dict` 索引、`struct` 字段目标）仍用同时赋值 `a, b = b, a`，它从不声明新变量：右值先完整求值一次并存入临时值，再从左到右逐个处理目标（RFC-0009 §4.3 #3 依赖这一顺序）。
 - **复合赋值（RFC-0011）**：支持语句级的 `+=`、`-=`、`*=`、`/=`、`//=`、`%=`、`**=`、`&=`、`|=`、`^=`、`<<=`、`>>=`（不含逻辑复合运算符，也不能作为表达式或与元组解包混用）。变量目标遵循与普通赋值相同的 `let mut` / `mut` 参数 / `for mut` 与定值初始化规则；指向堆对象的不可变 `let` 绑定允许字段与索引复合赋值（`p.x += 1`、`xs[i] += 1`、`b[i] += 1`、`d[k] += 1`，其中 `bytes` 元素写回超出 `0..256` 时 panic）。目标子表达式按从左到右**精确求值一次**，再读取旧值、求值右操作数并写回。具体 `list<T>` 与 `bytes` 目标的 `+=` 在 v1 报错并提示改用 `.append` / `.extend` 或 `a = a + b`；带 trait 约束的泛型（`<T: Add>`）按分配并重新绑定语义执行。
 
@@ -422,7 +423,7 @@ fn main() {
 | 错误处理 | `Result<T, E>`、`Ok(x)` / `Err(e)`、后缀 `?`、`is Ok` / `is Err`（RFC-0004，取代 `try` / `except E as e` / `finally` / `raise`，这四个词仍是保留字） | M4（已提前实现） |
 | 模块 | `import a.b`（绑定 `b`）、`import a.b as x`、`import a.b.Item`（导入一个 `pub` 条目）；`from foo import bar` 写作 `import foo.bar`（RFC-0005） | M4（已提前实现） |
 | C FFI | `@link("...")` 与 `extern Name { fn ... }` 具名外部块，调用写作 `Name.f(...)`（RFC-0007，仅原生后端） | M4（已实现） |
-| `enum` 与模式匹配 | `enum E { A, B(int), C(x: int) }`、`match x { P => { ... } }`（RFC-0008）；`enum` 是保留字，`case` 保留并报 `` `case` is not used in `match` `` | B1（实现中：非泛型 `enum` 已实现，见 3.11 与 4.1；泛型 `enum` 与 `match` 语句暂报 `not supported yet`） |
+| `enum` 与模式匹配 | `enum E { A, B(int), C(x: int) }`、`match x { P => { ... } }`（RFC-0008）；`enum` 是保留字，`case` 保留并报 `` `case` is not used in `match` `` | B1（实现中：非泛型 `enum` 与 `match` 语句已实现，见 3.4、3.11 与 4.1；泛型 `enum` 暂报 `not supported yet`） |
 
 ```typhoon
 # M3
@@ -903,5 +904,5 @@ fn main() {
 4. ~~**运算符重载**~~ **已决定（2026-10-12）**：允许，dunder 方法、静态分派，见 3.11。反射运算符（`__radd__`）尚未决定。
 5. **`str` 的索引语义**（**部分决定，M3 + RFC-0009**）：**切片 `s[a:b]`**：偏移以**码点**为单位，与 `len(s)`、`s.find(sub)` 的单位一致（`s[s.find(x):]` 即字面意思）；沿用 Python 语义：负偏移从末尾数，越界偏移截断到 `[0, len]` 而不是报错，省略的界即开头 / 结尾，空区间得到空串；不支持步长（`s[a:b:c]` 报错）；`bytes[a:b]` 采用同样规则但按字节偏移，list 切片暂不支持。码点偏移天然落在 UTF-8 边界上，不会切开字符。代价：纯 ASCII 串（`byte_len == char_len`）是 O(b − a) 的拷贝，非 ASCII 串需要一次 O(n) 扫描；单个 ASCII 字符的切片取自 runtime 的静态表，整串切片返回原串，两者都不分配。**字节访问（RFC-0009 §4.5）**：`s.byte_len()` 返回 O(1) UTF-8 字节长度，`s.encode()` 返回拷贝的 `bytes`。**仍未决定**：`s[i]` 本身依旧报错并提示改用迭代、切片、`find` / `split` 或 `s.encode()[i]`。
 6. **debug 模式整数溢出 trap**：release 回绕已定；debug 下是否插入溢出检查并 panic（Rust 模型）？
-7. **`match` / `case`**：将随带数据的 `enum` 一并纳入，具体语法与语义（含与 `T | None` 的关系）由将来的 `enum` + `match` RFC 决定。
+7. ~~**`match` / `case`**~~ **已决定（2026-12-13，RFC-0008）**：语句级 `match x { P => { ... } }`，与带数据的 `enum` 一并纳入；编译期用 Maranget 有用性矩阵检查穷尽与可达（漏掉的情形和走不到的分支都是错误），`T | None` 与 `Result<T, E>` 保持内建，由 `match` 直接匹配（`None` / `v`、`Ok(p)` / `Err(p)`）；`case` 保留并报迁移诊断。守卫、`if let` 与表达式 `match` 留给后续 RFC。
 8. **Python 互操作**：是否永远不做？还是将来提供一个「用 CPython 作为外部进程/嵌入解释器」的桥接层，以便复用 numpy 之类的生态？目前立场是不做，但这是最容易被市场压力推翻的一条。

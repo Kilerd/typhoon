@@ -476,17 +476,25 @@ impl<'p> Emitter<'p> {
 
     /// Emits an expression and pops its value into fresh locals.
     /// `t[k]`: the values of member `index`, the index proved in range by
-    /// the checker.
+    /// the checker. A local that reads its members in place
+    /// ([`hir::Local::members_in_place`]) gives them from its own slots;
+    /// any other tuple is copied first.
     fn tuple_get(&mut self, func: &'p hir::Function, tuple: &hir::Expr, index: u32) {
         let members = self.layout.tuple_members(tuple.ty);
-        self.expr(func, tuple);
-        let spilled = self.spill(tuple.ty);
         let mut start = 0;
         for member in members.iter().take(index as usize) {
             start += self.flat(*member).len();
         }
         let width = self.flat(members[index as usize]).len();
-        let wanted: Vec<u32> = spilled[start..start + width].to_vec();
+        let wanted: Vec<u32> = match tuple.kind {
+            hir::ExprKind::Local(id) if func.locals[id.index()].members_in_place => {
+                self.slots[id.index()][start..start + width].to_vec()
+            }
+            _ => {
+                self.expr(func, tuple);
+                self.spill(tuple.ty)[start..start + width].to_vec()
+            }
+        };
         self.push_locals(&wanted);
     }
 

@@ -1,0 +1,229 @@
+# A 64-variant unit enum dispatched through `match` (RFC-0008 4.11 #1,
+# 4.8 #2): every variant reaches its own arm, an arm with a `|` of several
+# variants, and the catch-all at the end.
+# milestone: M4
+# expect: 2016 64
+# expect: K00 K31 K63 other
+
+enum Key {
+    K00
+    K01
+    K02
+    K03
+    K04
+    K05
+    K06
+    K07
+    K08
+    K09
+    K10
+    K11
+    K12
+    K13
+    K14
+    K15
+    K16
+    K17
+    K18
+    K19
+    K20
+    K21
+    K22
+    K23
+    K24
+    K25
+    K26
+    K27
+    K28
+    K29
+    K30
+    K31
+    K32
+    K33
+    K34
+    K35
+    K36
+    K37
+    K38
+    K39
+    K40
+    K41
+    K42
+    K43
+    K44
+    K45
+    K46
+    K47
+    K48
+    K49
+    K50
+    K51
+    K52
+    K53
+    K54
+    K55
+    K56
+    K57
+    K58
+    K59
+    K60
+    K61
+    K62
+    K63
+}
+
+fn code(k: Key) -> int {
+    match k {
+        Key.K00 => { return 0 }
+        Key.K01 => { return 1 }
+        Key.K02 => { return 2 }
+        Key.K03 => { return 3 }
+        Key.K04 => { return 4 }
+        Key.K05 => { return 5 }
+        Key.K06 => { return 6 }
+        Key.K07 => { return 7 }
+        Key.K08 => { return 8 }
+        Key.K09 => { return 9 }
+        Key.K10 => { return 10 }
+        Key.K11 => { return 11 }
+        Key.K12 => { return 12 }
+        Key.K13 => { return 13 }
+        Key.K14 => { return 14 }
+        Key.K15 => { return 15 }
+        Key.K16 => { return 16 }
+        Key.K17 => { return 17 }
+        Key.K18 => { return 18 }
+        Key.K19 => { return 19 }
+        Key.K20 => { return 20 }
+        Key.K21 => { return 21 }
+        Key.K22 => { return 22 }
+        Key.K23 => { return 23 }
+        Key.K24 => { return 24 }
+        Key.K25 => { return 25 }
+        Key.K26 => { return 26 }
+        Key.K27 => { return 27 }
+        Key.K28 => { return 28 }
+        Key.K29 => { return 29 }
+        Key.K30 => { return 30 }
+        Key.K31 => { return 31 }
+        Key.K32 => { return 32 }
+        Key.K33 => { return 33 }
+        Key.K34 => { return 34 }
+        Key.K35 => { return 35 }
+        Key.K36 => { return 36 }
+        Key.K37 => { return 37 }
+        Key.K38 => { return 38 }
+        Key.K39 => { return 39 }
+        Key.K40 => { return 40 }
+        Key.K41 => { return 41 }
+        Key.K42 => { return 42 }
+        Key.K43 => { return 43 }
+        Key.K44 => { return 44 }
+        Key.K45 => { return 45 }
+        Key.K46 => { return 46 }
+        Key.K47 => { return 47 }
+        Key.K48 => { return 48 }
+        Key.K49 => { return 49 }
+        Key.K50 => { return 50 }
+        Key.K51 => { return 51 }
+        Key.K52 => { return 52 }
+        Key.K53 => { return 53 }
+        Key.K54 => { return 54 }
+        Key.K55 => { return 55 }
+        Key.K56 => { return 56 }
+        Key.K57 => { return 57 }
+        Key.K58 => { return 58 }
+        Key.K59 => { return 59 }
+        Key.K60 => { return 60 }
+        Key.K61 => { return 61 }
+        Key.K62 => { return 62 }
+        Key.K63 => { return 63 }
+    }
+}
+
+fn name(k: Key) -> str {
+    match k {
+        Key.K00 => { return "K00" }
+        Key.K31 => { return "K31" }
+        Key.K63 => { return "K63" }
+        Key.K01 | Key.K02 | Key.K03 => { return "low" }
+        _ => { return "other" }
+    }
+}
+
+fn main() {
+    let keys = [
+        Key.K00,
+        Key.K01,
+        Key.K02,
+        Key.K03,
+        Key.K04,
+        Key.K05,
+        Key.K06,
+        Key.K07,
+        Key.K08,
+        Key.K09,
+        Key.K10,
+        Key.K11,
+        Key.K12,
+        Key.K13,
+        Key.K14,
+        Key.K15,
+        Key.K16,
+        Key.K17,
+        Key.K18,
+        Key.K19,
+        Key.K20,
+        Key.K21,
+        Key.K22,
+        Key.K23,
+        Key.K24,
+        Key.K25,
+        Key.K26,
+        Key.K27,
+        Key.K28,
+        Key.K29,
+        Key.K30,
+        Key.K31,
+        Key.K32,
+        Key.K33,
+        Key.K34,
+        Key.K35,
+        Key.K36,
+        Key.K37,
+        Key.K38,
+        Key.K39,
+        Key.K40,
+        Key.K41,
+        Key.K42,
+        Key.K43,
+        Key.K44,
+        Key.K45,
+        Key.K46,
+        Key.K47,
+        Key.K48,
+        Key.K49,
+        Key.K50,
+        Key.K51,
+        Key.K52,
+        Key.K53,
+        Key.K54,
+        Key.K55,
+        Key.K56,
+        Key.K57,
+        Key.K58,
+        Key.K59,
+        Key.K60,
+        Key.K61,
+        Key.K62,
+        Key.K63,
+    ]
+    let mut sum = 0
+    let mut seen = 0
+    for k in keys {
+        sum = sum + code(k)
+        seen = seen + 1
+    }
+    print(sum, seen)
+    print(name(Key.K00), name(Key.K31), name(Key.K63), name(Key.K40))
+}

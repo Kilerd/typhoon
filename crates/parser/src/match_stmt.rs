@@ -147,8 +147,9 @@ impl Parser<'_> {
                 PatternKind::Error
             }
             // Reported with the reserved-keyword note and read past, so the
-            // arm's `=>` is not reported missing as well.
-            TokenKind::Enum => {
+            // arm's `=>` is not reported missing as well; `..` (RFC-0008
+            // §4.1 #1: it only ends a list of named fields) likewise.
+            TokenKind::Enum | TokenKind::DotDot => {
                 self.expected("a pattern");
                 PatternKind::Error
             }

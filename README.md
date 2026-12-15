@@ -303,7 +303,7 @@ access and the `str` header reads. The runtime only handles the slow paths
 TBAA metadata so LLVM can keep a list's length and data pointer in registers
 across a loop that stores into its elements.
 
-Everything else (`match`, trait objects, `s[i]`, `from ... import`) is
+Everything else (trait objects, `s[i]`, `from ... import`) is
 rejected at compile time with a diagnostic; `try` / `except` / `finally` / `raise` stay
 reserved and point at `Result` and `?`.
 

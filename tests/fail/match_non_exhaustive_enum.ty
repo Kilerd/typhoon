@@ -1,0 +1,80 @@
+# A `match` on an enum must cover every variant (RFC-0008 4.4 #3): one
+# missing variant, two or three, more than three (the first three, then
+# `, and more`), an unconstrained tuple variant (`Shape.Line(_)`), an
+# unconstrained named variant (`Expr.Bin(..)`) and one constrained in a
+# field (`Expr.Bin(op=BinOp.Mul, ..)`).
+# milestone: M4
+# errors: 6
+# error: non-exhaustive match
+# error: add arms for the missing cases, or add a `_ => { ... }` arm
+# error: missing pattern: `Color.Blue`
+# error: missing patterns: `Color.Green`, `Color.Blue`
+# error: missing patterns: `Dir.North`, `Dir.East`, `Dir.South`, and more
+# error: missing pattern: `Shape.Line(_)`
+# error: missing pattern: `Expr.Bin(..)`
+# error: missing pattern: `Expr.Bin(op=BinOp.Mul, ..)`
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+enum Dir {
+    North
+    East
+    South
+    West
+    Up
+}
+
+enum Shape {
+    Dot
+    Line(int)
+}
+
+enum BinOp {
+    Add
+    Sub
+    Mul
+}
+
+enum Expr {
+    Int(int)
+    Bin(op: BinOp, lhs: Expr, rhs: Expr)
+}
+
+fn colors(c: Color) {
+    match c {
+        Color.Red => { print("r") }
+        Color.Green => { print("g") }
+    }
+    match c {
+        Color.Red => { print("r") }
+    }
+}
+
+fn dirs(d: Dir) {
+    match d {
+        Dir.Up => { print("up") }
+    }
+}
+
+fn shapes(s: Shape) {
+    match s {
+        Shape.Dot => { print("dot") }
+    }
+}
+
+fn exprs(e: Expr) {
+    match e {
+        Expr.Int(_) => { print("int") }
+    }
+    match e {
+        Expr.Int(_) => { print("int") }
+        Expr.Bin(op=BinOp.Add, ..) => { print("add") }
+        Expr.Bin(op=BinOp.Sub, ..) => { print("sub") }
+    }
+}
+
+fn main() {}

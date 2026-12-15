@@ -1,13 +1,15 @@
 # A `pub enum` used from another module (RFC-0008 4.3 #2): constructed
 # through the module alias (`shapes.Shape.Circle`) and through an imported
-# name, printed with its bare name (RFC-0005 4.3 #7), and given an `impl` of
-# a trait of this module (the orphan rule, RFC-0005 4.4).
+# name, matched through both with its payloads read (RFC-0008 4.4 #2),
+# printed with its bare name (RFC-0005 4.3 #7), and given an `impl` of a
+# trait of this module (the orphan rule, RFC-0005 4.4).
 # milestone: M4
 # expect: Shape.Circle(r=2) Shape.Empty Shape.Square(1)
 # expect: True False
 # expect: [Shape.Circle(r=2), Shape.Empty]
 # expect: Shape.Square(1) 2
 # expect: 1 0
+# expect: 12 1 0
 
 import shapes
 import shapes.Shape
@@ -29,6 +31,14 @@ fn twice(s: shapes.Shape) -> list<Shape> {
     return [s, s]
 }
 
+fn area(s: shapes.Shape) -> int {
+    match s {
+        shapes.Shape.Circle(r=r) => { return 3 * r * r }
+        Shape.Square(side) => { return side * side }
+        Shape.Empty => { return 0 }
+    }
+}
+
 fn main() {
     let a = shapes.Shape.Circle(r=2)
     let b = Shape.Empty
@@ -39,4 +49,5 @@ fn main() {
     let ys = twice(shapes.unit())
     print(ys[0], len(ys))
     print(a.size(), b.size())
+    print(area(a), area(shapes.unit()), area(b))
 }

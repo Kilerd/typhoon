@@ -28,7 +28,7 @@ use crate::symbols::symbol_safe;
 use crate::traits::{Builtin, SynthJob, SynthKind};
 use crate::types::{Nominal, StructId, Type, TypeId};
 
-mod build;
+pub(crate) mod build;
 mod enums;
 
 use build::{
@@ -476,6 +476,7 @@ impl Checker<'_> {
                 ty: p.ty,
                 span,
                 is_param: true,
+                members_in_place: false,
             })
             .collect();
         let params: Vec<hir::LocalId> = (0..locals.len() as u32).map(hir::LocalId).collect();
