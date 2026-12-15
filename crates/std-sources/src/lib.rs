@@ -142,6 +142,12 @@ pub fn item_file_conflict_texts(
 /// The production embedded standard library table (sorted by `path`, unique).
 pub const STD_SOURCE_MODULES: &[StdSourceModule] = &[
     StdSourceModule {
+        path: "std.http",
+        display_name: "<std>/http.ty",
+        source: include_str!("../std/http.ty"),
+        targets: Targets::NativeOnly,
+    },
+    StdSourceModule {
         path: "std.http.proto",
         display_name: "<std>/http/proto.ty",
         source: include_str!("../std/http/proto.ty"),

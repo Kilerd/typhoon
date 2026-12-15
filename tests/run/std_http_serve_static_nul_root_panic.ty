@@ -1,0 +1,11 @@
+# RFC-0014 §4.4.3, §4.7 #4: serve_static with NUL in root_dir panics.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: http: empty root_dir
+# wasm: error only available on the native target
+
+import std.http
+
+fn main() {
+    let _ = http.serve_static("web\x00dir", "/index.html")
+}

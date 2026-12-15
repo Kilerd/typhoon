@@ -1,0 +1,14 @@
+# RFC-0014 §4.1, §4.7 #4: importing both `std.http` and `std.http.proto` in the
+# same program works natively and is rejected on wasm for `std.http`.
+# milestone: M4
+# wasm: error `std.http` is only available on the native target
+# expect: 8192 application/wasm 200 ok
+
+import std.http
+import std.http.proto
+
+fn main() {
+    let cfg = http.ServerConfig.default()
+    let resp = proto.Response.text(200, "ok")
+    print(cfg.max_header_bytes, proto.mime_type("app.wasm"), resp.status, resp.body.decode().expect("utf-8"))
+}

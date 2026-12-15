@@ -673,3 +673,27 @@ fn main() -> Result<None, str> {
     assert!(run.ok, "diagnostics: {:?}", run.diagnostics);
     assert_eq!(&wasm_bytes(&run)[..4], b"\0asm");
 }
+
+#[test]
+fn playground_rejects_production_std_http() {
+    let source = "\
+import std.http
+
+fn main() {
+    let _ = http.ServerConfig.default()
+}
+";
+    let out = compile_playground(source);
+    assert!(!out.ok);
+    assert!(out.llvm_ir.is_none());
+    let diags = all_diagnostics(&out);
+    assert!(
+        diags.contains("`std.http` is only available on the native target"),
+        "got:\n{diags}"
+    );
+
+    let run = compile_wasm_playground(source);
+    assert!(!run.ok);
+    assert!(run.wasm.is_none());
+    assert_eq!(run.diagnostics, out.diagnostics);
+}

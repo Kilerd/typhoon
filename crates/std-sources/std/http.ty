@@ -1,0 +1,836 @@
+# Single-threaded non-blocking HTTP/1.1 server built on `std.net` (`Targets::NativeOnly`).
+
+import std.fs
+import std.http.proto
+import std.io
+import std.net
+import std.signal
+import std.time
+
+const STATE_READING: int = 0
+const STATE_WRITING: int = 1
+const STATE_DRAINING: int = 2
+
+const MAX_REQUESTS_PER_TICK: int = 16
+const MAX_DRAIN_CHUNKS_PER_TICK: int = 16
+const COALESCE_LIMIT: int = 4096
+const READ_CHUNK: int = 4096
+
+const MAX_HTTP_TIMESTAMP: int = 253402300799
+const NS_PER_MS: int = 1_000_000
+const NS_PER_SEC: int = 1_000_000_000
+
+pub trait Handler {
+    fn handle(self, req: proto.Request) -> proto.Response
+}
+
+pub struct ServerConfig {
+    max_header_bytes: int = 8192
+    max_body_bytes: int = 65536
+    request_timeout_ms: int = 10000
+    idle_timeout_ms: int = 30000
+    drain_timeout_ms: int = 1500
+    error_drain_ms: int = 200
+    accept_backoff_ms: int = 100
+    max_connections: int = 1024
+    access_log: bool = True
+}
+
+impl ServerConfig {
+    pub fn default() -> Self {
+        return ServerConfig()
+    }
+}
+
+fn validate_config(config: ServerConfig) {
+    if (
+        config.max_header_bytes <= 0
+        or config.max_body_bytes < 0
+        or config.request_timeout_ms <= 0
+        or config.idle_timeout_ms <= 0
+        or config.drain_timeout_ms < 0
+        or config.error_drain_ms < 0
+        or config.accept_backoff_ms <= 0
+        or config.max_connections <= 0
+    ) {
+        panic("http: invalid ServerConfig")
+    }
+}
+
+fn trim_ows(s: str) -> str {
+    let raw = s.encode()
+    let n = len(raw)
+    let mut start = 0
+    while start < n and (raw[start] == 0x20 or raw[start] == 0x09) {
+        start += 1
+    }
+    let mut end = n
+    while end > start and (raw[end - 1] == 0x20 or raw[end - 1] == 0x09) {
+        end -= 1
+    }
+    if start == 0 and end == n {
+        return s
+    }
+    return raw[start:end].decode().expect("http: valid UTF-8")
+}
+
+fn has_connection_close(headers: list<tuple<str, str>>) -> bool {
+    for pair in headers {
+        if pair[0].lower() == "connection" {
+            for raw_tok in pair[1].lower().split(",") {
+                if trim_ows(raw_tok) == "close" {
+                    return True
+                }
+            }
+        }
+    }
+    return False
+}
+
+# Precondition: called only immediately after `proto.parse_request` returned
+# `Ok(None)` without EOF, so the header block is already validated (unique
+# decimal Content-Length within limits, no Transfer-Encoding) and only body
+# bytes remain.
+fn compute_expected_request_len(buf: bytes) -> int {
+    let idx = buf.find("\r\n\r\n")
+    if idx == -1 {
+        return 0
+    }
+    let head_res = buf[:idx].decode()
+    if head_res is Err {
+        return 0
+    }
+    let lines = head_res.split("\r\n")
+    let mut i = 1
+    let n = len(lines)
+    while i < n {
+        let line = lines[i]
+        let colon = line.find(":")
+        if colon > 0 and line[:colon].lower() == "content-length" {
+            let parsed = int.parse(trim_ows(line[colon + 1:]))
+            if parsed is Ok {
+                return idx + 4 + parsed
+            }
+        }
+        i += 1
+    }
+    return 0
+}
+
+struct Conn {
+    stream: net.TcpStream
+    state: int
+    read_buf: bytes
+    expected_len: int
+    eof_seen: bool
+    head_buf: bytes
+    head_off: int
+    body_buf: bytes | None
+    body_off: int
+    body_len: int
+    keep_alive: bool
+    close_with_drain: bool
+    last_active_ns: int
+    req_start_ns: int
+    drain_deadline_ns: int
+    log_method: str
+    log_path: str
+    log_status: int
+    log_bytes: int
+}
+
+struct LoopState {
+    ln: net.TcpListener
+    poller: net.Poller
+    config: ServerConfig
+    conns: dict<int, Conn>
+    pending: set<int>
+    drain_scratch: bytes
+    next_token: int
+    draining_count: int
+    listening: bool
+    closing: bool
+    accept_resume_ns: int
+    shutdown_deadline_ns: int
+    sweep_ns: int
+    next_sweep_ns: int
+    next_drain_sweep_ns: int
+    request_timeout_ns: int
+    idle_timeout_ns: int
+    drain_timeout_ns: int
+    error_drain_ns: int
+    accept_backoff_ns: int
+    cached_date_sec: int
+    cached_date_str: str
+}
+
+impl LoopState {
+    fn new(ln: net.TcpListener, poller: net.Poller, config: ServerConfig) -> Self {
+        let now = time.monotonic_ns()
+        let request_timeout_ns = config.request_timeout_ms * NS_PER_MS
+        let idle_timeout_ns = config.idle_timeout_ms * NS_PER_MS
+        let sweep_ns = min(NS_PER_SEC, min(idle_timeout_ns, request_timeout_ns))
+        let conns: dict<int, Conn> = {}
+        let pending: set<int> = set()
+        return LoopState(
+            ln=ln,
+            poller=poller,
+            config=config,
+            conns=conns,
+            pending=pending,
+            drain_scratch=bytes(),
+            next_token=1,
+            draining_count=0,
+            listening=True,
+            closing=False,
+            accept_resume_ns=0,
+            shutdown_deadline_ns=0,
+            sweep_ns=sweep_ns,
+            next_sweep_ns=now + sweep_ns,
+            next_drain_sweep_ns=0,
+            request_timeout_ns=request_timeout_ns,
+            idle_timeout_ns=idle_timeout_ns,
+            drain_timeout_ns=config.drain_timeout_ms * NS_PER_MS,
+            error_drain_ns=config.error_drain_ms * NS_PER_MS,
+            accept_backoff_ns=config.accept_backoff_ms * NS_PER_MS,
+            cached_date_sec=-1,
+            cached_date_str="",
+        )
+    }
+
+    fn current_date(self) -> str {
+        let sec = time.time_ns() // NS_PER_SEC
+        if sec < 0 or sec > MAX_HTTP_TIMESTAMP {
+            return ""
+        }
+        if sec != self.cached_date_sec {
+            self.cached_date_sec = sec
+            self.cached_date_str = proto.format_http_date(sec)
+        }
+        return self.cached_date_str
+    }
+
+    fn close_conn(self, tok: int) {
+        if tok not in self.conns {
+            return
+        }
+        let conn = self.conns.pop(tok)
+        self.pending.discard(tok)
+        if conn.state == STATE_DRAINING {
+            self.draining_count -= 1
+        }
+        conn.stream.close()
+    }
+
+    fn pause_listener(self) {
+        if self.listening {
+            self.poller.unregister(0)
+            self.listening = False
+        }
+    }
+
+    fn emit_access_log(self, conn: Conn, now: int) {
+        if not self.config.access_log {
+            return
+        }
+        let mut elapsed_ns = now - conn.req_start_ns
+        if elapsed_ns < 0 {
+            elapsed_ns = 0
+        }
+        let dur_ms = float(elapsed_ns) / 1_000_000.0
+        eprint(f"{conn.log_method} {conn.log_path} {conn.log_status} {conn.log_bytes} {dur_ms:.1f}ms")
+    }
+
+    fn compute_wait_ms(self, now: int) -> int {
+        if len(self.pending) > 0 {
+            return 0
+        }
+        if len(self.conns) == 0 and self.listening and not self.closing {
+            return -1
+        }
+        let mut has_dl = False
+        let mut earliest = 0
+        if len(self.conns) > 0 {
+            earliest = self.next_sweep_ns
+            has_dl = True
+        }
+        if self.draining_count > 0 {
+            let drain_dl = self.next_drain_sweep_ns
+            if not has_dl or drain_dl < earliest {
+                earliest = drain_dl
+                has_dl = True
+            }
+        }
+        if (
+            not self.listening
+            and not self.closing
+            and len(self.conns) < self.config.max_connections
+        ) {
+            if not has_dl or self.accept_resume_ns < earliest {
+                earliest = self.accept_resume_ns
+                has_dl = True
+            }
+        }
+        if self.closing {
+            if not has_dl or self.shutdown_deadline_ns < earliest {
+                earliest = self.shutdown_deadline_ns
+                has_dl = True
+            }
+        }
+        if not has_dl or earliest <= now {
+            return 0
+        }
+        return (earliest - now + NS_PER_MS - 1) // NS_PER_MS
+    }
+
+    fn accept_ready(self) {
+        if not self.listening or self.closing {
+            return
+        }
+        let now = time.monotonic_ns()
+        while True {
+            if len(self.conns) >= self.config.max_connections {
+                self.pause_listener()
+                return
+            }
+            let acc = self.ln.accept()
+            if acc is Err {
+                if acc.would_block() {
+                    return
+                }
+                eprint("http accept paused:", acc.message())
+                self.accept_resume_ns = now + self.accept_backoff_ns
+                self.pause_listener()
+                return
+            }
+            let tok = self.next_token
+            self.next_token += 1
+            let reg = self.poller.register(acc, tok, True, False)
+            if reg is Err {
+                acc.close()
+                continue
+            }
+            self.conns[tok] = Conn(
+                stream=acc,
+                state=STATE_READING,
+                read_buf=bytes(),
+                expected_len=0,
+                eof_seen=False,
+                head_buf=bytes(),
+                head_off=0,
+                body_buf=None,
+                body_off=0,
+                body_len=0,
+                keep_alive=False,
+                close_with_drain=False,
+                last_active_ns=now,
+                req_start_ns=now,
+                drain_deadline_ns=0,
+                log_method="-",
+                log_path="-",
+                log_status=0,
+                log_bytes=0,
+            )
+            if len(self.conns) >= self.config.max_connections {
+                self.pause_listener()
+                return
+            }
+        }
+    }
+
+    fn enter_draining(self, tok: int, conn: Conn, now: int) {
+        let mod_res = self.poller.modify(tok, True, False)
+        if mod_res is Err {
+            self.close_conn(tok)
+            return
+        }
+        let shut_res = conn.stream.shutdown_write()
+        if shut_res is Err {
+            self.close_conn(tok)
+            return
+        }
+        if self.config.error_drain_ms == 0 {
+            self.close_conn(tok)
+            return
+        }
+        conn.state = STATE_DRAINING
+        conn.drain_deadline_ns = now + self.error_drain_ns
+        if self.draining_count == 0 or conn.drain_deadline_ns < self.next_drain_sweep_ns {
+            self.next_drain_sweep_ns = conn.drain_deadline_ns
+        }
+        self.draining_count += 1
+        self.pending.discard(tok)
+    }
+
+    fn drain_readable(self, tok: int, conn: Conn) {
+        let mut chunks = 0
+        while chunks < MAX_DRAIN_CHUNKS_PER_TICK {
+            self.drain_scratch.clear()
+            let n = conn.stream.read_into(self.drain_scratch, READ_CHUNK)
+            if n is Err {
+                if not n.would_block() {
+                    self.close_conn(tok)
+                }
+                return
+            }
+            if n == 0 {
+                self.close_conn(tok)
+                return
+            }
+            if time.monotonic_ns() >= conn.drain_deadline_ns {
+                self.close_conn(tok)
+                return
+            }
+            chunks += 1
+        }
+    }
+
+    fn flush_writing(self, tok: int, conn: Conn, from_reading: bool) -> bool {
+        while conn.head_off < len(conn.head_buf) {
+            let w = conn.stream.write_from(conn.head_buf, conn.head_off)
+            if w is Err {
+                if w.would_block() {
+                    conn.state = STATE_WRITING
+                    if from_reading {
+                        let m = self.poller.modify(tok, False, True)
+                        if m is Err {
+                            self.close_conn(tok)
+                        }
+                    }
+                    return False
+                }
+                self.close_conn(tok)
+                return False
+            }
+            if w == 0 {
+                self.close_conn(tok)
+                return False
+            }
+            conn.head_off += w
+            conn.last_active_ns = time.monotonic_ns()
+        }
+
+        let bbuf = conn.body_buf
+        if bbuf is not None {
+            while conn.body_off < conn.body_len {
+                if len(bbuf) != conn.body_len {
+                    self.close_conn(tok)
+                    return False
+                }
+                let w = conn.stream.write_from(bbuf, conn.body_off)
+                if w is Err {
+                    if w.would_block() {
+                        conn.state = STATE_WRITING
+                        if from_reading {
+                            let m = self.poller.modify(tok, False, True)
+                            if m is Err {
+                                self.close_conn(tok)
+                            }
+                        }
+                        return False
+                    }
+                    self.close_conn(tok)
+                    return False
+                }
+                if w == 0 {
+                    self.close_conn(tok)
+                    return False
+                }
+                conn.body_off += w
+                conn.last_active_ns = time.monotonic_ns()
+            }
+        }
+
+        let now = time.monotonic_ns()
+        conn.body_buf = None
+        conn.body_off = 0
+        conn.body_len = 0
+        self.emit_access_log(conn, now)
+
+        if conn.close_with_drain {
+            self.enter_draining(tok, conn, now)
+            return False
+        }
+        if not conn.keep_alive or (conn.eof_seen and len(conn.read_buf) == 0) or self.closing {
+            self.close_conn(tok)
+            return False
+        }
+        conn.head_buf.clear()
+        conn.head_off = 0
+        conn.state = STATE_READING
+        if not from_reading {
+            let m = self.poller.modify(tok, True, False)
+            if m is Err {
+                self.close_conn(tok)
+                return False
+            }
+            if len(conn.read_buf) > 0 {
+                conn.req_start_ns = now
+                self.pending.add(tok)
+            }
+        }
+        return True
+    }
+
+    fn start_error_response(self, tok: int, conn: Conn, status: int, message: str, from_reading: bool) {
+        let resp = proto.Response.text(status, message)
+        conn.head_buf.clear()
+        let send_body = proto.format_response_head(conn.head_buf, resp, "GET", False, self.current_date())
+        conn.head_off = 0
+        if send_body {
+            conn.head_buf.extend(resp.body)
+        }
+        conn.body_buf = None
+        conn.body_off = 0
+        conn.body_len = 0
+        conn.keep_alive = False
+        conn.close_with_drain = True
+        conn.log_method = "-"
+        conn.log_path = "-"
+        conn.log_status = status
+        if send_body {
+            conn.log_bytes = len(resp.body)
+        } else {
+            conn.log_bytes = 0
+        }
+        let _ = self.flush_writing(tok, conn, from_reading)
+    }
+
+    fn sweep_timeouts(self, now: int) {
+        let run_full = now >= self.next_sweep_ns
+        let run_drain = self.draining_count > 0 and now >= self.next_drain_sweep_ns
+        if not run_full and not run_drain {
+            return
+        }
+        if run_full {
+            self.next_sweep_ns = now + self.sweep_ns
+        }
+        for tok in self.conns {
+            if tok not in self.conns {
+                continue
+            }
+            let conn = self.conns[tok]
+            if conn.state == STATE_DRAINING {
+                if now >= conn.drain_deadline_ns {
+                    self.close_conn(tok)
+                }
+            } else if run_full {
+                if conn.state == STATE_READING and len(conn.read_buf) > 0 and now - conn.req_start_ns >= self.request_timeout_ns {
+                    self.pending.discard(tok)
+                    self.start_error_response(tok, conn, 408, "request timeout", True)
+                } else if now - conn.last_active_ns >= self.idle_timeout_ns {
+                    self.close_conn(tok)
+                }
+            }
+        }
+        if self.draining_count > 0 and (run_drain or run_full) {
+            self.next_drain_sweep_ns = now + self.error_drain_ns
+        }
+    }
+
+    fn maybe_resume_listener(self, now: int) {
+        if (
+            not self.listening
+            and not self.closing
+            and len(self.conns) < self.config.max_connections
+            and now >= self.accept_resume_ns
+        ) {
+            let reg = self.poller.register_listener(self.ln, 0)
+            if reg is Ok {
+                self.listening = True
+            } else {
+                eprint("http accept paused:", reg.message())
+                self.accept_resume_ns = now + self.accept_backoff_ns
+            }
+        }
+    }
+
+    fn begin_shutdown(self, now: int) {
+        self.closing = True
+        self.shutdown_deadline_ns = now + self.drain_timeout_ns
+        self.pause_listener()
+        self.ln.close()
+        for tok in self.conns {
+            if tok not in self.conns {
+                continue
+            }
+            let conn = self.conns[tok]
+            if conn.state == STATE_READING and len(conn.read_buf) == 0 {
+                let n = conn.stream.read_into(conn.read_buf, READ_CHUNK)
+                if n is Ok {
+                    if n > 0 {
+                        conn.req_start_ns = now
+                        conn.last_active_ns = now
+                        conn.keep_alive = False
+                        self.pending.add(tok)
+                    } else {
+                        self.close_conn(tok)
+                    }
+                } else {
+                    self.close_conn(tok)
+                }
+            }
+        }
+    }
+}
+
+fn parse_and_dispatch<H: Handler>(st: LoopState, tok: int, handler: H) {
+    if tok not in st.conns {
+        return
+    }
+    let conn = st.conns[tok]
+    if conn.state != STATE_READING {
+        return
+    }
+    let mut count = 0
+    while count < MAX_REQUESTS_PER_TICK {
+        if len(conn.read_buf) == 0 {
+            if conn.eof_seen {
+                st.close_conn(tok)
+            }
+            return
+        }
+        if conn.expected_len > 0 {
+            if len(conn.read_buf) < conn.expected_len {
+                if conn.eof_seen {
+                    st.close_conn(tok)
+                }
+                return
+            }
+            conn.expected_len = 0
+        }
+        let parsed = proto.parse_request(conn.read_buf, st.config.max_header_bytes, st.config.max_body_bytes)
+        if parsed is Err {
+            st.start_error_response(tok, conn, parsed.status, parsed.message, True)
+            return
+        }
+        let maybe = parsed
+        if maybe is None {
+            if conn.eof_seen {
+                st.close_conn(tok)
+            } else {
+                let want = compute_expected_request_len(conn.read_buf)
+                if want > len(conn.read_buf) {
+                    conn.expected_len = want
+                }
+            }
+            return
+        }
+        let req = maybe.request
+        let consumed = maybe.consumed
+        if consumed == len(conn.read_buf) {
+            conn.read_buf.clear()
+        } else {
+            conn.read_buf = conn.read_buf[consumed:]
+        }
+
+        let resp = handler.handle(req)
+        let handler_close = has_connection_close(resp.headers)
+        let keep = req.keep_alive and not st.closing and not handler_close and not (conn.eof_seen and len(conn.read_buf) == 0)
+        conn.head_buf.clear()
+        let send_body = proto.format_response_head(conn.head_buf, resp, req.method, keep, st.current_date())
+        conn.head_off = 0
+        conn.body_off = 0
+        if send_body and len(resp.body) <= COALESCE_LIMIT {
+            conn.head_buf.extend(resp.body)
+            conn.body_buf = None
+            conn.body_len = 0
+        } else if send_body {
+            conn.body_buf = resp.body
+            conn.body_len = len(resp.body)
+        } else {
+            conn.body_buf = None
+            conn.body_len = 0
+        }
+        conn.keep_alive = keep
+        conn.close_with_drain = not keep and len(conn.read_buf) > 0
+        conn.log_method = req.method
+        conn.log_path = req.path
+        conn.log_status = resp.status
+        if send_body {
+            conn.log_bytes = len(resp.body)
+        } else {
+            conn.log_bytes = 0
+        }
+
+        let done_sync = st.flush_writing(tok, conn, True)
+        if not done_sync {
+            return
+        }
+        count += 1
+        if len(conn.read_buf) > 0 {
+            conn.req_start_ns = time.monotonic_ns()
+            if count >= MAX_REQUESTS_PER_TICK {
+                st.pending.add(tok)
+                return
+            }
+        } else {
+            if conn.eof_seen {
+                st.close_conn(tok)
+            }
+            return
+        }
+    }
+}
+
+fn handle_readable<H: Handler>(st: LoopState, tok: int, handler: H) {
+    if tok not in st.conns {
+        return
+    }
+    let conn = st.conns[tok]
+    if conn.state == STATE_DRAINING {
+        st.drain_readable(tok, conn)
+        return
+    }
+    if conn.state != STATE_READING {
+        return
+    }
+    if tok in st.pending {
+        return
+    }
+    let now = time.monotonic_ns()
+    if len(conn.read_buf) == 0 {
+        conn.req_start_ns = now
+    }
+    let n = conn.stream.read_into(conn.read_buf, READ_CHUNK)
+    if n is Err {
+        if not n.would_block() {
+            st.close_conn(tok)
+        }
+        return
+    }
+    if n == 0 {
+        conn.eof_seen = True
+    } else {
+        conn.last_active_ns = now
+    }
+    parse_and_dispatch(st, tok, handler)
+}
+
+pub fn serve<H: Handler>(addr: str, handler: H) -> Result<None, io.IoError> {
+    return serve_with(addr, handler, ServerConfig.default())
+}
+
+pub fn serve_with<H: Handler>(addr: str, handler: H, config: ServerConfig) -> Result<None, io.IoError> {
+    validate_config(config)
+    let ln = net.listen(addr)?
+    let res = serve_listener(ln, handler, config)
+    if res is Err {
+        ln.close()
+        return Err(res)
+    }
+    return Ok(None)
+}
+
+pub fn serve_listener<H: Handler>(ln: net.TcpListener, handler: H, config: ServerConfig) -> Result<None, io.IoError> {
+    validate_config(config)
+    signal.catch_shutdown()
+    let poller = net.poller()?
+    let reg = poller.register_listener(ln, 0)
+    if reg is Err {
+        poller.close()
+        return Err(reg)
+    }
+
+    let st = LoopState.new(ln, poller, config)
+    while True {
+        let now_before = time.monotonic_ns()
+        if not st.closing and signal.shutdown_requested() {
+            st.begin_shutdown(now_before)
+        }
+        if st.closing and (len(st.conns) == 0 or now_before >= st.shutdown_deadline_ns) {
+            break
+        }
+
+        if len(st.pending) > 0 {
+            let batch = [t for t in st.pending]
+            st.pending = set()
+            for tok in batch {
+                parse_and_dispatch(st, tok, handler)
+            }
+            if st.closing and len(st.conns) == 0 {
+                break
+            }
+        }
+
+        let wait_ms = st.compute_wait_ms(time.monotonic_ns())
+        let events = st.poller.wait(wait_ms)
+        if events is Err {
+            for tok in st.conns {
+                st.close_conn(tok)
+            }
+            st.ln.close()
+            st.poller.close()
+            return Err(events)
+        }
+
+        if not st.closing and signal.shutdown_requested() {
+            st.begin_shutdown(time.monotonic_ns())
+        }
+
+        for ev in events {
+            let tok = ev.token()
+            if tok == 0 {
+                st.accept_ready()
+            } else if tok in st.conns {
+                if ev.is_readable() {
+                    handle_readable(st, tok, handler)
+                }
+                if tok in st.conns and ev.is_writable() {
+                    let conn = st.conns[tok]
+                    if conn.state == STATE_WRITING {
+                        let _ = st.flush_writing(tok, conn, False)
+                    }
+                }
+            }
+        }
+
+        let now_after = time.monotonic_ns()
+        if not st.closing and signal.shutdown_requested() {
+            st.begin_shutdown(now_after)
+        }
+        st.sweep_timeouts(now_after)
+        st.maybe_resume_listener(now_after)
+        if st.closing and (len(st.conns) == 0 or now_after >= st.shutdown_deadline_ns) {
+            break
+        }
+    }
+
+    for tok in st.conns {
+        st.close_conn(tok)
+    }
+    st.ln.close()
+    st.poller.close()
+    return Ok(None)
+}
+
+pub fn serve_static(root_dir: str, req_path: str) -> proto.Response {
+    if len(root_dir) == 0 {
+        panic("http: empty root_dir")
+    }
+    for b in root_dir.encode() {
+        if b == 0 {
+            panic("http: empty root_dir")
+        }
+    }
+    let mut root = root_dir
+    while len(root) > 1 and root.endswith("/") {
+        root = root[:len(root) - 1]
+    }
+    let rel = proto.resolve_static_path(req_path)
+    if rel is Err {
+        return proto.Response.text(rel.status, rel.message)
+    }
+    let mut full = f"{root}/{rel}"
+    if root == "/" {
+        full = f"/{rel}"
+    }
+    if not fs.is_file(full) {
+        return proto.Response.text(404, "not found")
+    }
+    let data = fs.read_bytes(full)
+    if data is Err {
+        return proto.Response.text(404, "not found")
+    }
+    return proto.Response.bytes(200, proto.mime_type(rel), data)
+}

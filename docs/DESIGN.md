@@ -682,6 +682,12 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 - `std.process`：`exit(code: int)`（只能作语句，发散；要求 `0 <= code <= 255`，越界 panic；退出前刷新待写 stdout，RFC-0010 §4.3）。
 - `std.signal`（**仅原生目标**，wasm 后端与 playground 编译期拒绝，RFC-0010 §4.5）：`catch_shutdown()`、`shutdown_requested() -> bool`（首次收到 `SIGTERM` 或 `SIGINT` 置位并写入内部管道，第二次收到按信号终止进程，含容器 PID 1 回落 `_exit(128 + n)`）。
 
+标准库源码模块（`crates/std-sources/std/`，按 RFC-0012 随编译器内嵌并按需加载，零 `extern`、零运行时 ABI 变更，RFC-0014）：
+
+- `std.json`（双后端与 playground 可用，`Targets::Both`）：RFC 8259 流式只写 JSON 编码器，提供 `quote(s: str) -> str` 与 `JsonWriter`（`new` / `begin_object` / `end_object` / `begin_array` / `end_array` / `key` / `null` / `bool` / `int` / `str` / `float` / `field_*` / `to_bytes` / `to_str` / `clear`）；`float()` 与 `field_float()` 先校验状态再判有限性，遇 `NaN`/`±inf` 返回 `Err("json: non-finite float")` 且不改动写入器状态（方案 F1）。
+- `std.http.proto`（双后端与 playground 可用，`Targets::Both`）：可移植 HTTP/1.1 协议与静态路径工具，提供 `MAX_HEADER_BYTES`、`DEFAULT_MAX_BODY_BYTES`、`Request`（含 `header(name)`）、`Response`（`empty` / `text` / `json` / `bytes` / `with_header`）、`@derive(Eq, Repr) ParseError`、`ParsedRequest`、`parse_request`、`format_response_head`、`format_response`、`format_http_date`（RFC 9110 IMF-fixdate）、`resolve_static_path`、`mime_type`、`reason_phrase`。
+- `std.http`（**仅原生目标**，`Targets::NativeOnly`，wasm 后端与 playground 编译期拒绝）：基于 `std.net` 的单线程非阻塞 HTTP/1.1 服务端，提供 `Handler` trait、`ServerConfig`（全字段默认值与 `default()`）、单态化 `serve<H: Handler>` / `serve_with` / `serve_listener` 与无状态 `serve_static`；内置 10 s 全请求超时（`408`）、30 s 空闲超时、`EMFILE` 退避、错误/关闭排空、`> 4 KiB` 响应体零拷贝写出（带 `body_len` 守卫）、`SIGTERM`/`SIGINT` 优雅退出与 stderr 访问日志。
+
 `print` 的输出格式（golden test 依赖它，必须稳定）：
 
 | 类型 | 输出 |
@@ -851,7 +857,7 @@ fn main() {
 | M3 泛型与推断 | 泛型单态化、`dict`/`set`、推导式、`T \| None`、比较链、名义 trait 与运算符重载 | k-nucleotide ≤ 1.5x |
 | M4 错误与模块 | `Result<T, E>` + `?`（RFC-0004，已实现）、模块与 `import`（RFC-0005，已实现）、第一批标准库 `std.env`/`std.io`/`std.fs`（RFC-0006，已实现）、C FFI（RFC-0007，已实现）、字符串运行时优化（已实现） | fasta / k-nucleotide ≤ 1.0x |
 | H1 运行时服务 | `bytes` 与可增长缓冲区（[RFC-0009](rfcs/0009-bytes-and-buffers.md)，已实现）、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件类型查询，[RFC-0010](rfcs/0010-standard-library-services.md)，已实现）、复合赋值 `+=`（[RFC-0011](rfcs/0011-compound-assignment.md)，已实现） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
-| H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载（[RFC-0012](rfcs/0012-source-std-modules.md)，已实现）、原生 TCP 与 `poll` 事件循环（`std.net`，[RFC-0013](rfcs/0013-std-net.md)，已实现）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.http`、`std.json`，[RFC-0014](rfcs/0014-std-json-http.md)） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
+| H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载（[RFC-0012](rfcs/0012-source-std-modules.md)，已实现）、原生 TCP 与 `poll` 事件循环（`std.net`，[RFC-0013](rfcs/0013-std-net.md)，已实现）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.json`、`std.http.proto`、`std.http`，[RFC-0014](rfcs/0014-std-json-http.md)，已实现） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
 | H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志）、distroless 镜像与 CI 构建、压测与浸泡测试 | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |
 | B1 自举前置 | 带数据的 `enum` + `match`、`std.process`、编译期反射（均需 RFC）；多模块 `sema` 结构试排（排不通时另提模块组织 RFC）；实测 `clang -O2` 编译约 3 万行程序的耗时与内存 | `enum` + `match`、`std.process` 与编译期反射均有 golden 覆盖；`sema` 模块结构试排有结论；`clang -O2` 编译约 3 万行程序的耗时与内存有实测数据 |
 | B2 前端移植 | 用 Typhoon 重写 `lexer`、`parser`、`ast`；规范化 token / AST dump 差分 | 全部 golden 源码的规范化 token 与 AST dump 与 Rust 版编译器一致 |
