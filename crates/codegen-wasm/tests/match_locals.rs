@@ -4,7 +4,9 @@
 //! the bound keeps a function with a thousand trees a valid module; a
 //! `match` the checker drops leaves no tree to look for; and a generic
 //! function checked and rolled back leaves no width behind for a later
-//! type.
+//! type. On the same programs, no `match` is counted as costing more arm
+//! by arm, which the bound of its tree is set from, than lowering it so
+//! emits.
 
 use std::path::{Path, PathBuf};
 
@@ -62,6 +64,37 @@ fn every_tree_of_the_golden_programs_takes_no_more_wasm_locals_than_counted() {
     eprintln!("{functions} functions with trees");
     // 62 when this was written: the check must not pass by finding none.
     assert!(functions >= 50, "only {functions} functions with trees");
+}
+
+#[test]
+fn no_match_of_the_golden_programs_costs_more_arm_by_arm_than_it_emits() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut matches = 0;
+    let (mut counted, mut emitted) = (0, 0);
+    for path in [root.join("tests/run"), root.join("examples")]
+        .iter()
+        .flat_map(|dir| programs(dir))
+    {
+        let mut sources = SourceMap::new();
+        let mut diags = Diagnostics::new();
+        let Ok(modules) =
+            typhoon_loader::load(&typhoon_loader::FsProvider, &path, &mut sources, &mut diags)
+        else {
+            continue;
+        };
+        if diags.has_errors() {
+            continue;
+        }
+        let (_, lowered) =
+            typhoon_sema::arm_by_arm(|| typhoon_sema::check_program(&modules, &mut diags));
+        let lowered = lowered.unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        matches += lowered.len();
+        counted += lowered.iter().map(|m| m.counted).sum::<usize>();
+        emitted += lowered.iter().map(|m| m.emitted).sum::<usize>();
+    }
+    eprintln!("{matches} matches: {counted} counted, {emitted} emitted");
+    // 79 when this was written: the check must not pass by finding none.
+    assert!(matches >= 70, "only {matches} matches");
 }
 
 #[test]

@@ -94,6 +94,8 @@ use crate::structs::{TypeDecl, TypeDef};
 use crate::types::{FieldInfo, Nominal, StructPath, Type, TypeId};
 
 pub use dump::dump_program;
+#[doc(hidden)]
+pub use matching::{ArmByArm, arm_by_arm};
 pub use symbols::mangle;
 pub(crate) use symbols::method_symbol;
 

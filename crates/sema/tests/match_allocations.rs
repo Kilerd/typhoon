@@ -114,6 +114,10 @@ const JOIN: &str = "joins one arm's state into the one kept: in proportion to th
 /// Finds the names the arm bodies of a `match` too complex to check might
 /// assign: in proportion to the source.
 const RECOVER: &str = "the names the unchecked arm bodies assign: in proportion to the source";
+/// Counts what lowering a `match` arm by arm emits, only while a test has
+/// every `match` lowered so (`src/matching/arm_by_arm.rs`): one entry per
+/// `match`, and one statement per arm.
+const COUNTING: &str = "a test's count of the arm-by-arm lowering: one entry per `match`";
 
 /// The functions outside `src/matching` that the checks of a `match` call
 /// for each arm or binding, by file under `src/`.
@@ -156,7 +160,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching.rs", "check_arm_patterns", 9, PER_ARM),
     ("matching.rs", "check_match", 7, PER_ARM),
     ("matching.rs", "declare_pattern_bindings", 1, PER_ARM),
-    ("matching.rs", "lower_match", 4, LOWERING),
+    ("matching.rs", "lower_match", 5, LOWERING),
     ("matching/analysis.rs", "alternatives", 1, PER_ARM),
     ("matching/analysis.rs", "alternatives_of_or", 2, PER_ARM),
     ("matching/analysis.rs", "binding_types", 3, PER_ARM),
@@ -168,6 +172,8 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/analysis.rs", "render_witness", 12, DIAGNOSTIC),
     ("matching/analysis.rs", "report_too_complex", 1, DIAGNOSTIC),
     ("matching/analysis.rs", "unreachable_arm", 1, DIAGNOSTIC),
+    ("matching/arm_by_arm.rs", "arm_by_arm", 3, COUNTING),
+    ("matching/arm_by_arm.rs", "lower_counted", 2, COUNTING),
     ("matching/lower.rs", "arm_binds", 3, LOWERING),
     ("matching/lower.rs", "balanced", 3, LOWERING),
     ("matching/lower.rs", "collect_binds", 3, LOWERING),

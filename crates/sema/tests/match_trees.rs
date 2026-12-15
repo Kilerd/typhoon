@@ -4,7 +4,9 @@
 //! fields it tests into `match.field` locals; the arm-by-arm lowering holds
 //! the subject in `match` and reads into `match.part` locals. Each program
 //! is also compiled to wasm, twice, to check that its trees take no more
-//! wasm locals than were counted for them.
+//! wasm locals than were counted for them, and checked again with every
+//! `match` lowered arm by arm, to check that none was counted as costing
+//! more that way than that lowering emits.
 
 #[path = "common/check.rs"]
 mod common;
@@ -20,11 +22,15 @@ use typhoon_sema::dump_program;
 use typhoon_sema::hir::Program;
 
 /// The program of `src`, whose trees each function took no more wasm locals
-/// for than were counted.
+/// for than were counted, and none of whose `match`es was counted as
+/// costing more arm by arm than lowering it so emits.
 #[track_caller]
 fn ok(src: &str) -> Program {
     let program = program::ok(src);
     if let Err(err) = typhoon_codegen_wasm::tree_locals(&program) {
+        panic!("{err}");
+    }
+    if let (_, Err(err)) = typhoon_sema::arm_by_arm(|| common::check(src)) {
         panic!("{err}");
     }
     program

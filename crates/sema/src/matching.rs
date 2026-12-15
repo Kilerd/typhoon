@@ -9,6 +9,7 @@
 //! `if` (RFC-0003 §4.4, RFC-0004 §4.3 #6).
 
 mod analysis;
+mod arm_by_arm;
 mod lower;
 mod patterns;
 mod tree;
@@ -17,6 +18,7 @@ mod usefulness;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
+pub use self::arm_by_arm::{ArmByArm, arm_by_arm};
 use self::lower::ArmLowering;
 use self::patterns::{ArmPattern, PatBinding};
 use self::tree::{MAX_DECISION_DEPTH, MAX_TREE_SLOTS, Room, Tree};
@@ -243,7 +245,14 @@ impl Checker<'_> {
             slots: MAX_TREE_SLOTS.saturating_sub(self.fn_state.tree_slots),
             depth: MAX_DECISION_DEPTH.saturating_sub(nested),
         };
-        let tree = Tree::build(&self.types, &arms, ty, room);
+        // A test may have every `match` lowered arm by arm, to count what
+        // that lowering emits.
+        let counting = arm_by_arm::recording();
+        let tree = if counting {
+            None
+        } else {
+            Tree::build(&self.types, &arms, ty, room)
+        };
         // The subject of a tree is `match.tree`, so that every local a tree
         // declares is known by its name (see `hir::Function::tree_slots`).
         let name = if tree.is_some() {
@@ -268,6 +277,7 @@ impl Checker<'_> {
                 self.fn_state.tree_depth = nested + tree.depth.saturating_sub(1);
                 stmts.extend(self.emit_tree(tree, at, arms));
             }
+            None if counting => stmts.extend(self.lower_counted(&at, arms)),
             None => stmts.extend(self.lower_arms_linear(&at, arms).stmts),
         }
         hir::Stmt::Group(hir::Block { stmts })

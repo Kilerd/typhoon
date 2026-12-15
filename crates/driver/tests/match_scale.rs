@@ -9,7 +9,9 @@
 //! the compiler's stack out, cost more than a little work per arm,
 //! alternative or column, or take wasm locals in proportion to its arms or
 //! to the members it reads, or more for its trees than were counted for
-//! them; a smaller program of the same shape is run on both.
+//! them; nor may a `match` be counted as costing more arm by arm than
+//! lowering it so emits. A smaller program of the same shape is run on
+//! both.
 
 mod common;
 
@@ -266,6 +268,7 @@ fn the_bindings_of_an_arm_no_earlier_arm_meets() {
     if let Err(err) = typhoon_driver::compile_to_ir("unmet", &source) {
         panic!("unmet did not compile to LLVM IR: {err}");
     }
+    arm_by_arm_counted("unmet", &source);
 }
 
 #[test]
@@ -328,10 +331,22 @@ fn compiles_to_wasm(name: &str, source: &str) {
 }
 
 /// Checks that the trees of each function of `source` take no more wasm
-/// locals than were counted for them.
+/// locals than were counted for them, and that no `match` of it was
+/// counted as costing more arm by arm than lowering it so emits.
 fn trees_counted(name: &str, source: &str) {
     if let Err(diagnostics) = typhoon_codegen_wasm::tree_locals_of(name, source) {
         panic!("{name}: {}", diagnostics.join("\n"));
+    }
+    arm_by_arm_counted(name, source);
+}
+
+/// Checks that no `match` of `source` was counted as costing more arm by
+/// arm than lowering it so emits.
+fn arm_by_arm_counted(name: &str, source: &str) {
+    match typhoon_sema::arm_by_arm(|| typhoon_driver::compile_to_ir(name, source)) {
+        (Err(err), _) => panic!("{name} did not compile to LLVM IR: {err}"),
+        (Ok(_), Err(err)) => panic!("{name}: {err}"),
+        (Ok(_), Ok(_)) => {}
     }
 }
 
