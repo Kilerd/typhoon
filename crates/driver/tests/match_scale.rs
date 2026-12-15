@@ -149,3 +149,62 @@ fn a_bar_in_each_of_thirty_columns() {
         .unwrap_or_default();
     assert!(err.contains("missing pattern: `Err(_)`"), "{err}");
 }
+
+/// A `match` on tuples of `width` `int`s whose first arm tests every
+/// member, so its test is one `and` of `width` comparisons.
+fn every_member(width: usize) -> String {
+    let tuple = |item: &dyn Fn(usize) -> String| format!("({})", join(width, ", ", item));
+    let ty = format!("tuple<{}>", join(width, ", ", |_| "int".to_string()));
+    let ones = tuple(&|_| "1".to_string());
+    let zeros = tuple(&|_| "0".to_string());
+    let last = tuple(&|i| if i + 1 == width { "0" } else { "1" }.to_string());
+    format!(
+        "fn kind(t: {ty}) -> str {{\n    match t {{\n        {ones} => {{ return \"ones\" }}\n        _ => {{ return \"other\" }}\n    }}\n}}\n\n\
+         fn main() {{\n    print(kind({ones}), kind({zeros}), kind({last}))\n}}\n"
+    )
+}
+
+#[test]
+fn an_arm_that_tests_every_member_of_a_wide_tuple() {
+    // Both backends read a tuple member by copying the whole tuple, so the
+    // code of reading every member grows with the square of the width: the
+    // LLVM IR is built for 1,000 members, and the programs run with 100,
+    // which stay within the locals a wasm function may have.
+    let source = every_member(1_000);
+    if let Err(err) = typhoon_driver::compile_to_ir("every_member", &source) {
+        panic!("every_member did not compile to LLVM IR: {err}");
+    }
+    both("every_member", &every_member(100), "ones other other\n");
+}
+
+#[test]
+fn the_missing_values_of_a_wide_tuple() {
+    // Only `(True, ..., True)` is matched: the missing values start
+    // `(False, _, ...)`, `(True, False, _, ...)` and so on, each found down
+    // a path through every column.
+    const WIDTH: usize = 3_000;
+    let ty = format!("tuple<{}>", join(WIDTH, ", ", |_| "bool".to_string()));
+    let trues = format!("({})", join(WIDTH, ", ", |_| "True".to_string()));
+    let source = format!(
+        "fn f(t: {ty}) {{\n    match t {{\n        {trues} => {{}}\n    }}\n}}\n\nfn main() {{}}\n"
+    );
+    let blanks = |n: usize| join(n, ", ", |_| "_".to_string());
+    let first = format!("`(False, {})`", blanks(WIDTH - 1));
+    let second = format!("`(True, False, {})`", blanks(WIDTH - 2));
+    let native = typhoon_driver::compile_to_ir("missing.ty", &source)
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    let wasm = typhoon_codegen_wasm::compile_to_wasm("missing.ty", &source)
+        .err()
+        .map(|diagnostics| diagnostics.join("\n"))
+        .unwrap_or_default();
+    for err in [native, wasm] {
+        assert!(err.contains("non-exhaustive match"), "{err}");
+        assert!(
+            err.contains(&format!("missing patterns: {first}, {second}, ")),
+            "{err}"
+        );
+        assert!(err.contains(", and more"), "{err}");
+    }
+}
