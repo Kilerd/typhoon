@@ -480,6 +480,12 @@ impl Checker<'_> {
             .collect();
         let params: Vec<hir::LocalId> = (0..locals.len() as u32).map(hir::LocalId).collect();
         let ty = job.ty;
+        // A helper is requested only once its operand type passed the
+        // `ensure_*` checks at the call site, which report a private dunder
+        // there; checking the helper's body again would report it twice. A
+        // derived method's body is the one place its fields are checked.
+        let exempt = self.modules.exempt;
+        self.modules.exempt = exempt || !matches!(job.kind, SynthKind::Derive(_));
         let stmts = match job.kind {
             SynthKind::Derive(builtin) if let Type::Enum(id) = self.types.get(ty) => {
                 self.derived_enum_body(builtin, id, ty, span)
@@ -520,6 +526,7 @@ impl Checker<'_> {
             SynthKind::KeyProbe => self.key_probe_body(ty, &mut locals, span),
             SynthKind::Sort => self.sort_body(ty, &mut locals, span),
         };
+        self.modules.exempt = exempt;
         hir::Function {
             name,
             symbol,
