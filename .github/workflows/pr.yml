@@ -124,6 +124,27 @@ jobs:
       - name: Check for conflict markers
         run: python3 .github/scripts/check_conflict_markers.py
 
+  # The website image (Dockerfile) builds from a clean checkout and passes the
+  # smoke test in .github/scripts/check_site_image.py: at most 40 MB, healthy
+  # within 1 s, stopped within 2 s with status 0. Nothing is pushed.
+  site-image:
+    name: site-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      GIT_SHA: ${{ github.event.pull_request.head.sha }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build --build-arg GIT_SHA="$GIT_SHA" --tag typhoon-site:ci .
+
+      - name: Smoke-test the image
+        run: python3 .github/scripts/check_site_image.py typhoon-site:ci --git-sha "$GIT_SHA"
+
   # Informational diff report for `typhoon_rt.wasm` against the base branch:
   # writes size, export table, and function-body diffs to $GITHUB_STEP_SUMMARY
   # for review reference without blocking PRs. `--self-test` still fails the
