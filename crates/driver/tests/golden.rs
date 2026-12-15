@@ -248,7 +248,7 @@ fn run_case(case: &Case) -> Result<(), Failed> {
         &case.directives.args,
         &stdin,
         Some(&cwd),
-        RunEnv::Clear(&case.directives.env),
+        RunEnv::Clear(&native_env(&case.directives.env)),
     )?;
     check_output(
         &case.name,
@@ -257,6 +257,23 @@ fn run_case(case: &Case) -> Result<(), Failed> {
         &output.stdout,
         &output.stderr,
     )
+}
+
+/// The GC pressure mode switch of the native runtime (DESIGN §5.1.1).
+const GC_STRESS: &str = "TYPHOON_GC_STRESS";
+
+/// The environment a native case runs in: its `# env:` variables, plus the
+/// harness's own [`GC_STRESS`] unless the case sets it, so the whole native
+/// suite can run under GC pressure. The wasm backend has no collector and
+/// never gets it.
+fn native_env(vars: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env = vars.to_vec();
+    if let Ok(value) = std::env::var(GC_STRESS)
+        && !env.iter().any(|(name, _)| name == GC_STRESS)
+    {
+        env.push((GC_STRESS.to_string(), value));
+    }
+    env
 }
 
 /// Runs one success case on the wasm backend: compile to a module, run it

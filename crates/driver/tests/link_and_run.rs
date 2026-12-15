@@ -9,7 +9,9 @@ mod common;
 
 use std::path::PathBuf;
 
-use typhoon_driver::{BuildOptions, DriverError, compile_source, link_ll, run_binary};
+use typhoon_driver::{
+    BuildOptions, DriverError, RunEnv, compile_source, link_ll, run_binary, run_binary_with_env,
+};
 
 use common::{Scratch, ensure_runtime_lib, fixture};
 
@@ -61,6 +63,46 @@ fn gc_allocation_links_and_runs() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.stdout, b"200\n");
+}
+
+/// `TYPHOON_GC_STRESS` (DESIGN §5.1.1) is read at startup: the strongest
+/// setting runs an allocating program correctly, and a malformed value stops
+/// the program before `main` instead of running it unstressed.
+#[test]
+fn gc_stress_mode_is_read_at_startup() {
+    ensure_runtime_lib();
+    let scratch = Scratch::new("gc-stress");
+    let source = "fn main() {\n    let xs: list<str> = []\n    for i in range(2000) {\n        \
+                  xs.append(f\"n{i}\")\n    }\n    print(len(xs), xs[0], xs[1999])\n}\n";
+    let opts = BuildOptions {
+        output: Some(scratch.join("stress")),
+        ..BuildOptions::default()
+    };
+    let artifact = compile_source("stress.ty", source, &opts).expect("compiles");
+    let run = |value: &str| {
+        let env = [("TYPHOON_GC_STRESS".to_string(), value.to_string())];
+        run_binary_with_env(artifact.binary(), &[], b"", None, RunEnv::Clear(&env)).unwrap()
+    };
+    for good in ["", "1", "1,poison", "16,poison"] {
+        let out = run(good);
+        assert_eq!(
+            out.status,
+            0,
+            "{good:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.stdout, b"2000 n0 n1999\n", "{good:?}");
+    }
+    for bad in ["0", "16,", "16,Poison", "x"] {
+        let out = run(bad);
+        assert_eq!(out.status, 101, "{bad:?}");
+        assert_eq!(out.stdout, b"", "{bad:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("TYPHOON_GC_STRESS must be"),
+            "{bad:?}: {stderr}"
+        );
+    }
 }
 
 #[test]

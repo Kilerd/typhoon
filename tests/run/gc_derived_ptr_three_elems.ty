@@ -1,0 +1,29 @@
+# Regression for a native -O2 miscompile under the conservative GC: in a loop
+# that allocates, Loop Strength Reduction rewrote the element address into a
+# pointer that walks past the list's data block, and the list header, the
+# only other reference to the block, was proved untouched by the calls and
+# dropped. The collector then reclaimed the block while the loop still read
+# it. List headers are not `noalias` for that reason (DESIGN 5.1.1).
+# Shape: a 3-element list, `names[i % 3]`. Without the GC pressure mode its
+# reclaimed 24-byte data block is not reused in time and the stale read still
+# returns the old pointers; the pressure mode poisons the block at once.
+# milestone: M4
+# env: TYPHOON_GC_STRESS=16,poison
+# expect: 893215782
+
+struct P {
+    s: str
+}
+
+fn main() {
+    let names = ["a", "bb", "ccc"]
+    let out: list<P> = []
+    for i in range(20000) {
+        out.append(P(s=names[i % 3]))
+    }
+    let mut total = 0
+    for p in out {
+        total = (total * 31 + len(p.s)) % 1000000007
+    }
+    print(total)
+}
