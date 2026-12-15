@@ -9,10 +9,13 @@
 //!
 //! What a pattern takes beyond its own source is paid for out of the
 //! budget of the `match`'s checks (RFC-0008 §4.4 #3): the wildcards of the
-//! fields a named pattern leaves out, before they are made, a search of a
-//! variant's fields, and each diagnostic, as soon as it is made. One
-//! diagnostic is at most as large as the declarations it quotes, so no
-//! more than one is held unpaid.
+//! fields a named pattern leaves out, before they are made; a search of a
+//! variant's fields, before it runs; and the diagnostics, after they are
+//! made, by the memory they take. Those made while a pattern is checked
+//! are paid for when the check of it, or of its next sub-pattern, returns,
+//! so the ones held unpaid at once belong to the patterns that enclose the
+//! one being checked, each at most as large as the declarations it quotes
+//! and the source it names.
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};

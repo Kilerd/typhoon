@@ -17,12 +17,12 @@
 //! function that no longer does.
 //!
 //! The functions that make diagnostics are not scanned: the checks pay
-//! for each diagnostic by its size as soon as it is made, wherever it is
-//! made (`diagnostic_words` in `src/matching/analysis.rs`), and one
-//! diagnostic is at most as large as the declarations it quotes. Nor are
-//! the arm bodies, which are checked as any block is. The scan finds the
-//! usual ways of allocating, not every way: `tests/match_heap.rs` measures
-//! the heap itself on the shapes known to stress the checks.
+//! for each diagnostic by its size once it is made, wherever it is made
+//! (`diagnostic_words` in `src/matching/analysis.rs`), and a diagnostic is
+//! at most as large as the declarations it quotes and the source it names.
+//! Nor are the arm bodies, which are checked as any block is. The scan
+//! finds the usual ways of allocating, not every way: `tests/match_heap.rs`
+//! measures the heap itself on the shapes known to stress the checks.
 
 use std::collections::BTreeMap;
 use std::fs;
