@@ -87,11 +87,12 @@ jobs:
 
       # The native golden cases again under the GC pressure mode of DESIGN
       # 5.1.1: a full collection before every 16th allocation, and every block
-      # poisoned once unreachable, so a live block the conservative collector
-      # cannot see fails at once instead of by chance (the harness passes
-      # TYPHOON_GC_STRESS on to every native case). `--workspace` keeps the
-      # dependency features of the Test step, so its build is reused; with
-      # `-p typhoon-driver`, macOS rebuilt some 40 dependencies first.
+      # poisoned once found unreachable, so a live block the conservative
+      # collector cannot see is likely to fail the case rather than pass by
+      # chance (the harness passes TYPHOON_GC_STRESS on to every native case
+      # that does not set it). `--workspace` keeps the dependency features of
+      # the Test step, so its build is reused; with `-p typhoon-driver`, macOS
+      # rebuilt some 40 dependencies first.
       - name: Golden under GC pressure
         env:
           TYPHOON_GC_STRESS: "16,poison"
