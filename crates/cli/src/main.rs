@@ -16,8 +16,11 @@
 //! `README.txt` saying how.
 //!
 //! Exit codes: `0` success, `1` compile or link error (diagnostics on stderr),
-//! `2` usage error (bad flags, or an input file that cannot be read).
+//! or, on Unix, a compilation that would cross the memory limit
+//! (DESIGN §6.4), `2` usage error (bad flags, or an input file that cannot be
+//! read).
 
+mod memory;
 mod run;
 
 use std::ffi::OsString;
@@ -26,7 +29,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use typhoon_driver::{BuildOptions, DriverError, Target, compile_path, compile_path_to_ir};
+use typhoon_driver::{
+    BuildOptions, DriverError, Target, compile_path_in_memory, compile_path_to_ir_with_provider,
+};
+
+use memory::{Limit, MeteredFs};
 
 /// Exit code for a compile/link failure, and fallback in `run` for a
 /// non-representable child exit status.
@@ -40,6 +47,9 @@ const EXIT_USAGE: u8 = 2;
     version,
     about = "The Typhoon compiler: Python-flavoured syntax, static types, native binaries",
     long_about = None,
+    after_help = "Environment:\n  \
+        TYPHOON_MEMORY_LIMIT  The most memory compiling may take, on Unix: a positive whole \
+        number of MiB, or `off` for no limit [default: grows with the size of the program]",
 )]
 struct Cli {
     #[command(subcommand)]
@@ -113,7 +123,10 @@ enum Cmd {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli.command) {
+    let result = Limit::from_env()
+        .map_err(Error::Usage)
+        .and_then(|limit| run(cli.command, limit));
+    match result {
         Ok(code) => code,
         Err(Error::Usage(message)) => {
             eprintln!("error: {message}");
@@ -140,12 +153,29 @@ impl From<DriverError> for Error {
     }
 }
 
-/// Checks that the entry file can be read, reporting an unreadable path as a
+/// Reads the entry file ahead of compiling, reporting an unreadable path as a
 /// usage error; the modules it imports are read while compiling.
-fn read_source(file: &Path) -> Result<(), Error> {
-    std::fs::read_to_string(file)
-        .map(drop)
+fn read_source(files: &MeteredFs, file: &Path) -> Result<(), Error> {
+    files
+        .read_entry(file)
         .map_err(|err| Error::Usage(format!("cannot read `{}`: {err}", file.display())))
+}
+
+/// Does the compiler's work in memory under `limit`, once the command line
+/// has been checked: reads `file`, then runs `compile`, which loads, checks
+/// and generates IR or wasm, reading the program through the file access it
+/// is handed. Lifts the limit as soon as that returns, whatever it returns:
+/// only then is anything written, a scratch directory made or `clang`
+/// started (DESIGN §6.4).
+fn in_memory<T>(
+    limit: Limit,
+    file: &Path,
+    compile: impl FnOnce(&MeteredFs) -> Result<T, DriverError>,
+) -> Result<T, Error> {
+    let files = limit.arm();
+    let done = read_source(&files, file).and_then(|()| compile(&files).map_err(Error::Driver));
+    files.lift();
+    done
 }
 
 /// Default output path for `build`: the source file's stem in the current
@@ -165,7 +195,8 @@ fn file_name(path: &Path) -> String {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
-fn run(cmd: Cmd) -> Result<ExitCode, Error> {
+/// Runs `cmd`, compiling under `limit`.
+fn run(cmd: Cmd, limit: Limit) -> Result<ExitCode, Error> {
     match cmd {
         Cmd::Build {
             file,
@@ -176,7 +207,6 @@ fn run(cmd: Cmd) -> Result<ExitCode, Error> {
             keep_temps,
         } => {
             let target: Target = target.parse().map_err(Error::Usage)?;
-            read_source(&file)?;
             let output = output.unwrap_or_else(|| default_output(&file, target));
             let opts = BuildOptions {
                 opt_level,
@@ -185,7 +215,10 @@ fn run(cmd: Cmd) -> Result<ExitCode, Error> {
                 output: Some(output.clone()),
                 target,
             };
-            let artifact = compile_path(&file, &opts)?;
+            let compiled = in_memory(limit, &file, |files| {
+                compile_path_in_memory(files, &file, &opts)
+            })?;
+            let artifact = compiled.write()?;
             if let Some(ir) = artifact.ir() {
                 let ir_path = output.with_extension("ll");
                 std::fs::write(&ir_path, ir).map_err(DriverError::Io)?;
@@ -211,12 +244,14 @@ fn run(cmd: Cmd) -> Result<ExitCode, Error> {
             opt_level,
             args,
         } => {
-            read_source(&file)?;
             let opts = BuildOptions {
                 opt_level,
                 ..BuildOptions::default()
             };
-            let artifact = compile_path(&file, &opts)?;
+            let compiled = in_memory(limit, &file, |files| {
+                compile_path_in_memory(files, &file, &opts)
+            })?;
+            let artifact = compiled.write()?;
             // Inherit stdio, leave Ctrl-C to the program, and report signal
             // death n as 128 + n (RFC-0010 §4.3 #5, §4.5 #8).
             let code = run::exec_compiled(artifact.binary(), &args).map_err(DriverError::Io)?;
@@ -224,8 +259,9 @@ fn run(cmd: Cmd) -> Result<ExitCode, Error> {
         }
 
         Cmd::EmitIr { file, output } => {
-            read_source(&file)?;
-            let ir = compile_path_to_ir(&file)?;
+            let ir = in_memory(limit, &file, |files| {
+                compile_path_to_ir_with_provider(files, &file)
+            })?;
             match output {
                 Some(path) => std::fs::write(&path, ir).map_err(DriverError::Io)?,
                 None => {
@@ -238,8 +274,9 @@ fn run(cmd: Cmd) -> Result<ExitCode, Error> {
         }
 
         Cmd::Check { file } => {
-            read_source(&file)?;
-            compile_path_to_ir(&file)?;
+            in_memory(limit, &file, |files| {
+                compile_path_to_ir_with_provider(files, &file)
+            })?;
             Ok(ExitCode::SUCCESS)
         }
     }

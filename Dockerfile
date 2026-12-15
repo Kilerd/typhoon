@@ -64,8 +64,8 @@ COPY examples examples
 COPY web web
 RUN bash web/build.sh \
  && mkdir -p /out/srv/web /out/srv/examples \
- && cp -R web/index.html web/main.js web/style.css web/worker.js web/worker_stream.js \
-          web/pkg web/examples /out/srv/web/ \
+ && cp -R web/index.html web/main.js web/compiler.js web/style.css web/worker.js \
+          web/worker_stream.js web/pkg web/examples /out/srv/web/ \
  && cp examples/*.ty /out/srv/examples/
 
 # What /api/version reports: the compiler's version and the commit being built

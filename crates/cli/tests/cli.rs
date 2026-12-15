@@ -363,6 +363,112 @@ fn every_subcommand_loads_the_modules_beside_the_entry_file() {
 }
 
 #[test]
+fn the_memory_limit_ends_before_the_executable_is_linked() {
+    ensure_runtime_lib();
+    // 24 MiB of C data in a program that compiles in a few MiB: the
+    // dependency check reads the whole executable back, past a limit of
+    // 8 MiB that the compilation itself fits in (DESIGN §6.4).
+    let root = temp_program(
+        "memory-link",
+        &[
+            (
+                "big.c",
+                "const char blob[24 << 20] = {1};\n\
+                 long byte_at(long i) { return blob[i]; }\n",
+            ),
+            (
+                "main.ty",
+                "@link(\"big.c\")\n\
+                 extern big {\n    fn byte_at(i: int) -> int\n}\n\n\
+                 fn main() {\n    print(big.byte_at(0))\n}\n",
+            ),
+        ],
+    );
+    let main = root.join("main.ty");
+    let executable = root.join("main");
+    let limited = |args: &[&Path]| {
+        Command::new(env!("CARGO_BIN_EXE_typhoon"))
+            .args(args)
+            .env("TYPHOON_MEMORY_LIMIT", "8")
+            .output()
+            .expect("failed to run the typhoon binary")
+    };
+
+    let out = limited(&[
+        Path::new("build"),
+        main.as_path(),
+        Path::new("-o"),
+        executable.as_path(),
+    ]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let size = std::fs::metadata(&executable)
+        .expect("the executable")
+        .len();
+    assert!(size > 24 << 20, "a {size}-byte executable");
+    let ran = Command::new(&executable).output().expect("run it");
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "1\n");
+
+    let out = limited(&[Path::new("run"), main.as_path()]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "1\n");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn hello_under_a_tiny_memory_limit_works_or_leaves_nothing() {
+    ensure_runtime_lib();
+    // Whatever the limit, `build` and `run` either work, or stop with the
+    // limit's error having written nothing and left no scratch directory
+    // (DESIGN §6.4). The executable that linking reads back is several MiB,
+    // more than the smallest of these limits.
+    let hello = repo_root().join("examples/hello.ty");
+    for mib in ["1", "2", "4", "6"] {
+        let root = temp_output(&format!("memory-hello-{mib}"));
+        let tmp = root.join("tmp");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&tmp).expect("create the temp directory");
+        let executable = root.join("hello");
+        let limited = |args: &[&Path]| {
+            Command::new(env!("CARGO_BIN_EXE_typhoon"))
+                .args(args)
+                .env("TYPHOON_MEMORY_LIMIT", mib)
+                .env("TMPDIR", &tmp)
+                .output()
+                .expect("failed to run the typhoon binary")
+        };
+        let over = format!(
+            "error: compiling this program would take more than {mib} MiB of memory\n\
+             help: set TYPHOON_MEMORY_LIMIT to a larger number of MiB, or to `off`, to allow more\n"
+        );
+
+        let out = limited(&[
+            Path::new("build"),
+            hello.as_path(),
+            Path::new("-o"),
+            executable.as_path(),
+        ]);
+        if code(&out) == 0 {
+            let ran = Command::new(&executable).output().expect("run it");
+            assert_eq!(String::from_utf8_lossy(&ran.stdout), "Hello, Typhoon!\n");
+        } else {
+            assert_eq!((code(&out), stderr(&out)), (1, over.clone()), "{mib} MiB");
+            assert!(!executable.exists(), "{mib} MiB: an executable was left");
+        }
+
+        let out = limited(&[Path::new("run"), hello.as_path()]);
+        if code(&out) == 0 {
+            assert_eq!(stdout(&out), "Hello, Typhoon!\n");
+        } else {
+            assert_eq!((code(&out), stderr(&out)), (1, over), "{mib} MiB");
+            assert_eq!(stdout(&out), "");
+        }
+        let left = std::fs::read_dir(&tmp).expect("read tmp").count();
+        assert_eq!(left, 0, "{mib} MiB: a scratch directory was left");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
 fn a_missing_module_is_a_compile_error() {
     let root = temp_program(
         "missing-module",

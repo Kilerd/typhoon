@@ -697,3 +697,31 @@ fn main() {
     assert!(run.wasm.is_none());
     assert_eq!(run.diagnostics, out.diagnostics);
 }
+
+#[test]
+fn memory_limit_outputs_carry_the_limit_error() {
+    let expected = "error: compiling this program would take more than 300 MiB of memory\n\
+                    help: the command-line compiler takes a higher limit from TYPHOON_MEMORY_LIMIT";
+
+    let out: PlaygroundOutput =
+        serde_json::from_str(&memory_limit_output(300 << 20)).expect("PlaygroundOutput JSON");
+    assert!(!out.ok);
+    assert_eq!(out.diagnostics, [expected]);
+    assert!(out.hir.is_none() && out.llvm_ir.is_none());
+
+    let run: WasmOutput =
+        serde_json::from_str(&memory_limit_wasm_output(300 << 20)).expect("WasmOutput JSON");
+    assert!(!run.ok);
+    assert_eq!(run.diagnostics, [expected]);
+    assert!(run.wasm.is_none());
+}
+
+#[test]
+fn entry_points_record_no_limit_hit_for_programs_that_fit() {
+    let source = "fn main() {\n    print(1)\n}\n";
+    let out: PlaygroundOutput = serde_json::from_str(&compile(source)).expect("JSON");
+    assert!(out.ok, "diagnostics: {}", all_diagnostics(&out));
+    let run: WasmOutput = serde_json::from_str(&compile_wasm(source)).expect("JSON");
+    assert!(run.ok, "diagnostics: {:?}", run.diagnostics);
+    assert_eq!(memory_limit_hit(), 0);
+}

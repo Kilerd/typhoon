@@ -164,7 +164,11 @@ def check_routes(port: int, git_sha: str, failures: list[str]) -> None:
     source = detail.get("source") if isinstance(detail, dict) else None
     expect(failures, isinstance(source, str) and "fn fib(" in source, "/api/examples/fib has its source")
 
-    for path, content_type in [("/", "text/html"), ("/pkg/typhoon_rt.wasm", "application/wasm")]:
+    for path, content_type in [
+        ("/", "text/html"),
+        ("/compiler.js", "text/javascript"),
+        ("/pkg/typhoon_rt.wasm", "application/wasm"),
+    ]:
         status, headers, body = request(port, "GET", path)
         got = headers.get("content-type", "")
         expect(failures, status == 200 and got.startswith(content_type), f"GET {path}: {status} {got}")

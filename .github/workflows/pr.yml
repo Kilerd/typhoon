@@ -85,6 +85,71 @@ jobs:
           print("Golden summary verified: 0 ignored.")
           ' "$log_file"
 
+      # The native golden cases again under the GC pressure mode of DESIGN
+      # 5.1.1: a full collection before every 16th allocation, and every block
+      # poisoned once found unreachable, so a live block the conservative
+      # collector cannot see is likely to fail the case rather than pass by
+      # chance (the harness passes TYPHOON_GC_STRESS on to every native case
+      # that does not set it). `--workspace` keeps the dependency features of
+      # the Test step, so its build is reused; with `-p typhoon-driver`, macOS
+      # rebuilt some 40 dependencies first.
+      - name: Golden under GC pressure
+        env:
+          TYPHOON_GC_STRESS: "16,poison"
+        run: cargo test --locked --workspace --test golden -- --skip wasm/
+
+  # The playground as Pages builds it (web/build.sh), then the memory limit of
+  # DESIGN 6.4 under Node: a program over the limit must come back from both
+  # entry points as the limit's error, with the compiler still working,
+  # rather than crash the tab.
+  playground:
+    name: playground
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: playground
+
+      # The wasm-bindgen CLI has to be the exact version of the wasm-bindgen
+      # crate in the lockfile, which is also what web/build.sh checks; the cache
+      # key is the one pages.yml uses.
+      - name: Resolve the wasm-bindgen version
+        id: wasm-bindgen-version
+        run: |
+          version="$(
+            awk '/^name = "wasm-bindgen"$/ { found = 1; next }
+                 found && /^version = / { gsub(/[",]/, "", $3); print $3; exit }' Cargo.lock
+          )"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "wasm-bindgen $version"
+
+      - name: Cache wasm-bindgen-cli
+        id: cache-wasm-bindgen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wasm-bindgen-version.outputs.version }}
+
+      - name: Install wasm-bindgen-cli
+        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
+        run: cargo install wasm-bindgen-cli --version ${{ steps.wasm-bindgen-version.outputs.version }} --locked
+
+      - name: Build the playground
+        run: bash web/build.sh
+
+      - name: Check the memory limit
+        run: node .github/scripts/check_playground_memory_limit.mjs web
+
   # Ratcheted size limits for every .rs file: files over a hard limit are
   # listed in ci/module_size_exceptions.txt and may only shrink (rules in
   # .github/scripts/check_module_size.py).
