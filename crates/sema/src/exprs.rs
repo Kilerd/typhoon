@@ -5,13 +5,18 @@
 //! "synthesize both operands, then demand that they agree"; the checking
 //! direction is only used to phrase the diagnostic.
 
+mod calls;
+mod compare;
+mod containers;
+mod fstring;
+mod ops;
+
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use crate::check::{Checker, a_type};
+use crate::check::Checker;
 use crate::hir;
-use crate::traits::Builtin;
-use crate::types::{StructId, Type, TypeId};
+use crate::types::{Type, TypeId};
 
 impl Checker<'_> {
     /// Type-checks one expression and lowers it.

@@ -1,7 +1,18 @@
+//! f-strings and their format specs.
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use super::is_scalar;
+use crate::check::{Checker, a_type};
+use crate::hir;
+use crate::traits::Builtin;
+use crate::types::TypeId;
+
 impl Checker<'_> {
     // -- f-strings --------------------------------------------------------
 
-    fn check_fstring(&mut self, parts: &[ast::FStringPart], span: Span) -> hir::Expr {
+    pub(super) fn check_fstring(&mut self, parts: &[ast::FStringPart], span: Span) -> hir::Expr {
         let mut out = Vec::with_capacity(parts.len());
         for part in parts {
             match part {

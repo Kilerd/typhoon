@@ -1,3 +1,15 @@
+//! Comparisons and their chains, identity tests (`is`), and membership
+//! tests (`in`).
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use super::is_effect_free;
+use crate::check::{Checker, a_type};
+use crate::hir;
+use crate::traits::Builtin;
+use crate::types::{Type, TypeId};
+
 impl Checker<'_> {
     pub(crate) fn check_compare(
         &mut self,

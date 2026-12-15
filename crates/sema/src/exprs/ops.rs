@@ -1,7 +1,16 @@
+//! Unary, binary, and boolean operators.
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use crate::check::{Checker, a_type};
+use crate::hir;
+use crate::types::{Type, TypeId};
+
 impl Checker<'_> {
     // -- operators --------------------------------------------------------
 
-    fn check_unary(
+    pub(super) fn check_unary(
         &mut self,
         op: ast::UnaryOp,
         op_span: Span,
@@ -94,7 +103,7 @@ impl Checker<'_> {
         hir::Expr { kind, ty, span }
     }
 
-    fn check_binary(
+    pub(super) fn check_binary(
         &mut self,
         op: ast::BinOp,
         op_span: Span,
@@ -287,7 +296,7 @@ impl Checker<'_> {
         );
     }
 
-    fn check_bool_op(
+    pub(super) fn check_bool_op(
         &mut self,
         op: ast::BoolOp,
         lhs: &ast::Expr,

@@ -1,3 +1,15 @@
+//! Method calls, calls of user functions, and the builtin functions of
+//! DESIGN §4.6.
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use super::{is_builtin, is_effect_free, is_scalar};
+use crate::check::{Checker, a_type};
+use crate::hir;
+use crate::traits::Builtin;
+use crate::types::{Type, TypeId};
+
 /// The result of matching the arguments of a call against a signature.
 struct CallArgs {
     args: Vec<hir::Expr>,
@@ -118,7 +130,7 @@ impl Checker<'_> {
 
     /// A call without type arguments of something that is not generic; every
     /// call with `<...>` goes through `check_generic_call` (DESIGN §3.9).
-    fn check_call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span) -> hir::Expr {
+    pub(super) fn check_call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span) -> hir::Expr {
         let name = match &callee.kind {
             ast::ExprKind::Name(name) => name,
             ast::ExprKind::Attribute { base, attr } => {

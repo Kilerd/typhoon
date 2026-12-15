@@ -1,9 +1,19 @@
+//! List and tuple literals checked against an expected type, field access,
+//! and indexing.
+
+use typhoon_ast as ast;
+use typhoon_diag::{Diagnostic, Span};
+
+use crate::check::{Checker, a_type};
+use crate::hir;
+use crate::types::{StructId, Type, TypeId};
+
 impl Checker<'_> {
     // -- literals with an expected type ------------------------------------
 
     /// `[a, b]`: the element type comes from the elements, or from the
     /// annotation when the literal is empty (DESIGN §4.4).
-    fn check_list_literal(
+    pub(super) fn check_list_literal(
         &mut self,
         items: &[ast::Expr],
         expected: Option<TypeId>,
@@ -88,7 +98,7 @@ impl Checker<'_> {
     }
 
     /// `(a, b)`: a value aggregate (DESIGN §4.2). M2 has no unit tuple.
-    fn check_tuple_literal(
+    pub(super) fn check_tuple_literal(
         &mut self,
         items: &[ast::Expr],
         expected: Option<TypeId>,
@@ -200,7 +210,7 @@ impl Checker<'_> {
         }
     }
 
-    fn check_attribute(&mut self, base: &ast::Expr, attr: &ast::Ident, span: Span) -> hir::Expr {
+    pub(super) fn check_attribute(&mut self, base: &ast::Expr, attr: &ast::Ident, span: Span) -> hir::Expr {
         if let Some(err) = self.extern_fn_as_value(base, attr, span) {
             return err;
         }
@@ -222,7 +232,7 @@ impl Checker<'_> {
 
     /// `xs[i]` and `t[k]`. `str` has no positional indexing in M2
     /// (DESIGN §9 item 5 is still open).
-    fn check_index(&mut self, base: &ast::Expr, index: &ast::Expr, span: Span) -> hir::Expr {
+    pub(super) fn check_index(&mut self, base: &ast::Expr, index: &ast::Expr, span: Span) -> hir::Expr {
         let value = self.check_expr(base);
         match self.types.get(value.ty) {
             Type::Error => {
