@@ -1,11 +1,11 @@
 //! The compiler's memory limit (DESIGN §6.4).
 //!
-//! The binary installs [`Capped`] as its global allocator, so every byte the
-//! compilation allocates is counted against one limit. By default the limit
-//! grows with the program: the loader reads every file through [`MeteredFs`],
-//! which raises the limit by [`CLI_BUDGET`]'s share of each file before
-//! reading it. `TYPHOON_MEMORY_LIMIT` replaces it with a fixed number of MiB,
-//! or removes it.
+//! On Unix the binary installs [`typhoon_memlimit::Capped`] as its global
+//! allocator, so every byte the compilation allocates is counted against one
+//! limit. By default the limit grows with the program: the loader reads every
+//! file through [`MeteredFs`], which raises the limit by [`CLI_BUDGET`]'s
+//! share of each file before reading it. `TYPHOON_MEMORY_LIMIT` replaces it
+//! with a fixed number of MiB, or removes it.
 //!
 //! The limit covers the compiler's work in memory only: reading the program,
 //! loading, checking, and generating the IR or the wasm module. As soon as
@@ -14,12 +14,14 @@
 //! compilation that has written nothing and started nothing, and reading the
 //! linked executable back for the dependency check is not counted.
 //!
-//! Crossing the limit ends the process from inside the allocator. On Unix it
-//! writes an error and a help line to stderr with `write(2)` from a stack
-//! buffer, then calls `_exit(1)`: nothing on that path allocates, unwinds or
-//! runs a destructor, so it works however deep in the compiler the
-//! allocation was. Elsewhere it falls back to `std`'s stderr handle and
-//! `process::exit`, which make no such promise.
+//! Crossing the limit ends the process from inside the allocator: it writes
+//! an error and a help line to stderr with `write(2)` from a stack buffer,
+//! then calls `_exit(1)`. Nothing on that path allocates, unwinds or runs a
+//! destructor, so it works however deep in the compiler the allocation was.
+//! Other platforms have no way out known to stay off the heap — `std`'s
+//! stderr handle and `process::exit` make no such promise — so there the
+//! binary installs no allocator and compiles without a limit;
+//! `TYPHOON_MEMORY_LIMIT` is still checked, but changes nothing.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -28,16 +30,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use typhoon_driver::{DirEntry, FsProvider, SourceProvider};
-use typhoon_memlimit::{Budget, CLI_BUDGET, Capped, MIB, Message};
+use typhoon_memlimit::{Budget, CLI_BUDGET, MIB};
+#[cfg(unix)]
+use typhoon_memlimit::{Capped, Message};
 
+#[cfg(unix)]
 use crate::EXIT_ERROR;
 
-// SAFETY: on Unix, `exceeded` neither unwinds nor allocates: it formats into
-// a stack buffer, writes with `write(2)` and ends the process with `_exit`.
-// Elsewhere it falls back to `std`'s unbuffered stderr and `process::exit`,
-// which do not unwind but are not documented to stay off the heap; it clears
-// the limit first, so that an allocation there is served instead of calling
-// it again.
+// SAFETY: `exceeded` neither unwinds nor touches the heap: it formats into a
+// stack buffer, writes it with `write(2)` and ends the process with `_exit`,
+// none of which allocates, frees or re-enters the allocator.
+#[cfg(unix)]
 #[global_allocator]
 static ALLOCATOR: Capped = unsafe { Capped::new(exceeded) };
 
@@ -45,6 +48,7 @@ static ALLOCATOR: Capped = unsafe { Capped::new(exceeded) };
 const LIMIT_ENV: &str = "TYPHOON_MEMORY_LIMIT";
 
 /// The line printed under the error.
+#[cfg(unix)]
 const HELP: &str =
     "help: set TYPHOON_MEMORY_LIMIT to a larger number of MiB, or to `off`, to allow more\n";
 
@@ -191,7 +195,8 @@ impl SourceProvider for MeteredFs {
     }
 }
 
-/// The bytes of source counted for each file, by the path it was read at.
+/// The bytes of source counted for each file, by the path it was read at,
+/// and their total.
 ///
 /// A file read twice — the loader reads one again to explain a bad import —
 /// counts once, at the larger of its sizes, since the first text may still be
@@ -199,6 +204,10 @@ impl SourceProvider for MeteredFs {
 #[derive(Debug, Default)]
 pub(crate) struct Ledger {
     files: HashMap<PathBuf, usize>,
+    /// What `files` counts in all, saturating at `usize::MAX`. A file's count
+    /// only ever grows, so the total is kept as it grows rather than summed
+    /// again.
+    total: usize,
 }
 
 impl Ledger {
@@ -206,7 +215,8 @@ impl Ledger {
     /// file, or what an earlier read counted if that is more, so that reading
     /// a large file cannot cross the limit on its own; afterwards, the length
     /// of the text read, or again only what an earlier read counted if the
-    /// read failed. `apply` hears the total for all files after each change.
+    /// read failed. `apply` hears the total for all files before and after
+    /// the read.
     pub(crate) fn read(
         &mut self,
         path: &Path,
@@ -215,32 +225,25 @@ impl Ledger {
         mut apply: impl FnMut(usize),
     ) -> io::Result<String> {
         let before = self.files.get(path).copied().unwrap_or(0);
-        apply(self.count(path, before.max(size)));
+        apply(self.total.saturating_add(size.saturating_sub(before)));
         let text = read();
-        let settled = match &text {
-            Ok(text) => before.max(text.len()),
-            Err(_) => before,
+        let grown = match &text {
+            Ok(text) => text.len().saturating_sub(before),
+            Err(_) => 0,
         };
-        apply(self.count(path, settled));
+        if grown > 0 {
+            self.files.insert(path.to_path_buf(), before + grown);
+            self.total = self.total.saturating_add(grown);
+        }
+        apply(self.total);
         text
-    }
-
-    /// Counts `bytes` for `path` in place of what it counted, and returns the
-    /// total, which saturates at `usize::MAX`.
-    fn count(&mut self, path: &Path, bytes: usize) -> usize {
-        self.files.insert(path.to_path_buf(), bytes);
-        self.files
-            .values()
-            .fold(0, |total: usize, &bytes| total.saturating_add(bytes))
     }
 }
 
 /// Reports the limit and ends the process. It runs inside the allocator, so
 /// it allocates nothing: the message is formatted into a stack buffer.
+#[cfg(unix)]
 fn exceeded(limit: usize) {
-    // Nothing below allocates on Unix; should the fallback elsewhere, the
-    // allocation must not come back here.
-    typhoon_memlimit::clear_limit();
     let message = Message::new(limit);
     write_stderr(message.as_str().as_bytes());
     write_stderr(b"\n");
@@ -264,27 +267,12 @@ fn write_stderr(mut bytes: &[u8]) {
     }
 }
 
-/// Writes all of `bytes` to `std`'s stderr handle: a fallback that, unlike
-/// the Unix path, may wait for the handle's lock.
-#[cfg(not(unix))]
-fn write_stderr(bytes: &[u8]) {
-    use std::io::Write;
-    let _ = io::stderr().write_all(bytes);
-}
-
 /// Ends the process with `code` without running destructors or flushing
 /// buffers, either of which could allocate.
 #[cfg(unix)]
 fn exit_now(code: u8) -> ! {
     // SAFETY: `_exit` is async-signal-safe and touches no Rust state.
     unsafe { libc::_exit(i32::from(code)) }
-}
-
-/// Ends the process with `code` through `std::process::exit`, which runs the
-/// platform's exit handlers and so may allocate, unlike the Unix path.
-#[cfg(not(unix))]
-fn exit_now(code: u8) -> ! {
-    std::process::exit(i32::from(code))
 }
 
 #[cfg(test)]

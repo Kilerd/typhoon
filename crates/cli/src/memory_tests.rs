@@ -1,7 +1,7 @@
 //! `TYPHOON_MEMORY_LIMIT`'s grammar, and how the bytes of source are counted.
 //!
-//! This test binary has the CLI's allocator installed, but never sets a
-//! limit, so it only counts.
+//! On Unix this test binary has the CLI's allocator installed; it never sets
+//! a limit, so the allocator only counts.
 
 use std::ffi::OsStr;
 use std::io;
@@ -142,4 +142,49 @@ fn a_file_that_shrinks_while_it_is_read_counts_what_was_read() {
     assert_eq!(read(&mut ledger, "main.ty", 1000, Ok("short")), [1000, 5]);
     // Shrunk since an earlier read: the earlier text may still be in memory.
     assert_eq!(read(&mut ledger, "main.ty", 2, Ok("sh")), [5, 5]);
+}
+
+#[test]
+fn a_size_too_large_to_count_saturates_and_a_failed_read_takes_it_back() {
+    let mut ledger = Ledger::default();
+    read(&mut ledger, "main.ty", 10, Ok("0123456789"));
+    // A size past what a `usize` holds comes in as `usize::MAX`.
+    assert_eq!(
+        read(&mut ledger, "huge.ty", usize::MAX, gone()),
+        [usize::MAX, 10]
+    );
+    // None of it stays: the next file counts from 10.
+    assert_eq!(read(&mut ledger, "a.ty", 3, Ok("abc")), [13, 13]);
+    // Read in the end, it counts the length read.
+    assert_eq!(
+        read(&mut ledger, "huge.ty", usize::MAX, Ok("big")),
+        [usize::MAX, 16]
+    );
+}
+
+#[test]
+fn the_total_counts_every_path_once_at_its_largest() {
+    let mut ledger = Ledger::default();
+    let mut total = 0;
+    for (path, text) in [
+        ("main.ty", "0123456789"),
+        ("a.ty", "abcd"),
+        ("b/c.ty", "cc"),
+        ("b/d.ty", "dddddd"),
+    ] {
+        total += text.len();
+        assert_eq!(
+            read(&mut ledger, path, text.len(), Ok(text)),
+            [total, total],
+            "{path}"
+        );
+    }
+    assert_eq!(total, 22);
+    // Read again, in another order and at other sizes: while a file is read
+    // only what it may have grown by counts ahead, and afterwards only what
+    // it did grow by stays.
+    assert_eq!(read(&mut ledger, "b/c.ty", 9, Ok("cc")), [29, 22]);
+    assert_eq!(read(&mut ledger, "main.ty", 1, Ok("0")), [22, 22]);
+    assert_eq!(read(&mut ledger, "a.ty", 5, Ok("abcde")), [23, 23]);
+    assert_eq!(read(&mut ledger, "b/d.ty", 6, gone()), [23, 23]);
 }

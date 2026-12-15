@@ -378,8 +378,9 @@ fn help_describes_the_limit() {
     assert_eq!(out.code, 0);
     assert!(
         out.stdout.contains(
-            "TYPHOON_MEMORY_LIMIT  The most memory compiling may take: a positive whole number \
-             of MiB, or `off` for no limit [default: grows with the size of the program]"
+            "TYPHOON_MEMORY_LIMIT  The most memory compiling may take, on Unix: a positive \
+             whole number of MiB, or `off` for no limit [default: grows with the size of the \
+             program]"
         ),
         "{}",
         out.stdout

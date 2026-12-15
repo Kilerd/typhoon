@@ -16,8 +16,9 @@
 //! `README.txt` saying how.
 //!
 //! Exit codes: `0` success, `1` compile or link error (diagnostics on stderr),
-//! or a compilation that would cross the memory limit (DESIGN §6.4), `2`
-//! usage error (bad flags, or an input file that cannot be read).
+//! or, on Unix, a compilation that would cross the memory limit
+//! (DESIGN §6.4), `2` usage error (bad flags, or an input file that cannot be
+//! read).
 
 mod memory;
 mod run;
@@ -47,8 +48,8 @@ const EXIT_USAGE: u8 = 2;
     about = "The Typhoon compiler: Python-flavoured syntax, static types, native binaries",
     long_about = None,
     after_help = "Environment:\n  \
-        TYPHOON_MEMORY_LIMIT  The most memory compiling may take: a positive whole number \
-        of MiB, or `off` for no limit [default: grows with the size of the program]",
+        TYPHOON_MEMORY_LIMIT  The most memory compiling may take, on Unix: a positive whole \
+        number of MiB, or `off` for no limit [default: grows with the size of the program]",
 )]
 struct Cli {
     #[command(subcommand)]
@@ -124,7 +125,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = Limit::from_env()
         .map_err(Error::Usage)
-        .and_then(|limit| run(cli.command, &limit.arm()));
+        .and_then(|limit| run(cli.command, limit));
     match result {
         Ok(code) => code,
         Err(Error::Usage(message)) => {
@@ -160,17 +161,19 @@ fn read_source(files: &MeteredFs, file: &Path) -> Result<(), Error> {
         .map_err(|err| Error::Usage(format!("cannot read `{}`: {err}", file.display())))
 }
 
-/// Does the compiler's work in memory under the limit — reads `file`, then
-/// runs `compile`, which loads, checks and generates IR or wasm — and lifts
-/// the limit as soon as that returns, whatever it returns: only then is
-/// anything written, a scratch directory made or `clang` started
-/// (DESIGN §6.4).
+/// Does the compiler's work in memory under `limit`, once the command line
+/// has been checked: reads `file`, then runs `compile`, which loads, checks
+/// and generates IR or wasm, reading the program through the file access it
+/// is handed. Lifts the limit as soon as that returns, whatever it returns:
+/// only then is anything written, a scratch directory made or `clang`
+/// started (DESIGN §6.4).
 fn in_memory<T>(
-    files: &MeteredFs,
+    limit: Limit,
     file: &Path,
-    compile: impl FnOnce() -> Result<T, DriverError>,
+    compile: impl FnOnce(&MeteredFs) -> Result<T, DriverError>,
 ) -> Result<T, Error> {
-    let done = read_source(files, file).and_then(|()| compile().map_err(Error::Driver));
+    let files = limit.arm();
+    let done = read_source(&files, file).and_then(|()| compile(&files).map_err(Error::Driver));
     files.lift();
     done
 }
@@ -192,8 +195,8 @@ fn file_name(path: &Path) -> String {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
-/// Runs `cmd`, reading the program through `files`.
-fn run(cmd: Cmd, files: &MeteredFs) -> Result<ExitCode, Error> {
+/// Runs `cmd`, compiling under `limit`.
+fn run(cmd: Cmd, limit: Limit) -> Result<ExitCode, Error> {
     match cmd {
         Cmd::Build {
             file,
@@ -212,7 +215,9 @@ fn run(cmd: Cmd, files: &MeteredFs) -> Result<ExitCode, Error> {
                 output: Some(output.clone()),
                 target,
             };
-            let compiled = in_memory(files, &file, || compile_path_in_memory(files, &file, &opts))?;
+            let compiled = in_memory(limit, &file, |files| {
+                compile_path_in_memory(files, &file, &opts)
+            })?;
             let artifact = compiled.write()?;
             if let Some(ir) = artifact.ir() {
                 let ir_path = output.with_extension("ll");
@@ -243,7 +248,9 @@ fn run(cmd: Cmd, files: &MeteredFs) -> Result<ExitCode, Error> {
                 opt_level,
                 ..BuildOptions::default()
             };
-            let compiled = in_memory(files, &file, || compile_path_in_memory(files, &file, &opts))?;
+            let compiled = in_memory(limit, &file, |files| {
+                compile_path_in_memory(files, &file, &opts)
+            })?;
             let artifact = compiled.write()?;
             // Inherit stdio, leave Ctrl-C to the program, and report signal
             // death n as 128 + n (RFC-0010 §4.3 #5, §4.5 #8).
@@ -252,7 +259,7 @@ fn run(cmd: Cmd, files: &MeteredFs) -> Result<ExitCode, Error> {
         }
 
         Cmd::EmitIr { file, output } => {
-            let ir = in_memory(files, &file, || {
+            let ir = in_memory(limit, &file, |files| {
                 compile_path_to_ir_with_provider(files, &file)
             })?;
             match output {
@@ -267,7 +274,7 @@ fn run(cmd: Cmd, files: &MeteredFs) -> Result<ExitCode, Error> {
         }
 
         Cmd::Check { file } => {
-            in_memory(files, &file, || {
+            in_memory(limit, &file, |files| {
                 compile_path_to_ir_with_provider(files, &file)
             })?;
             Ok(ExitCode::SUCCESS)
