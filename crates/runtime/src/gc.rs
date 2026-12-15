@@ -8,15 +8,22 @@
 //! and with `<N>,poison` every block is filled with [`POISON_BYTE`] once the
 //! collector finds it unreachable, so a read through a pointer the collector
 //! could not see returns garbage at once instead of stale data. The mode is
-//! off by default, when allocation pays one load and one branch for it.
+//! off by default. Switching it on swaps the allocation entry points rather
+//! than setting a flag, so the default path is what it always was: one
+//! indirect call into Boehm, with nothing to test first.
 
 use std::ffi::{c_int, c_void};
 #[cfg(not(test))]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 /// A Boehm finalizer: the unreachable block, then the client data.
 #[cfg(not(test))]
 type Finalizer = unsafe extern "C" fn(*mut c_void, *mut c_void);
+
+/// An allocation entry point: `GC_malloc`, `GC_malloc_atomic`, or the
+/// pressure mode's wrapper of one of them.
+#[cfg(not(test))]
+type AllocFn = unsafe extern "C" fn(usize) -> *mut c_void;
 
 unsafe extern "C" {
     fn GC_init();
@@ -103,7 +110,17 @@ impl Stress {
     }
 }
 
-/// [`Stress::every`] of the active pressure mode, 0 while it is off.
+/// The entry point [`malloc`] calls for scanned blocks: `GC_malloc` until
+/// [`configure_stress`] swaps in [`stressed_malloc`]. Only ever holds an
+/// [`AllocFn`].
+#[cfg(not(test))]
+static MALLOC: AtomicPtr<c_void> = AtomicPtr::new(GC_malloc as AllocFn as *mut c_void);
+/// [`MALLOC`] for blocks without pointers: `GC_malloc_atomic` or
+/// [`stressed_malloc_atomic`].
+#[cfg(not(test))]
+static MALLOC_ATOMIC: AtomicPtr<c_void> =
+    AtomicPtr::new(GC_malloc_atomic as AllocFn as *mut c_void);
+/// [`Stress::every`] of the active pressure mode.
 #[cfg(not(test))]
 static STRESS_EVERY: AtomicUsize = AtomicUsize::new(0);
 /// [`Stress::poison`] of the active pressure mode.
@@ -128,51 +145,60 @@ fn configure_stress() {
     };
     STRESS_POISON.store(stress.poison, Ordering::Relaxed);
     STRESS_EVERY.store(stress.every, Ordering::Relaxed);
+    let stressed: AllocFn = stressed_malloc;
+    MALLOC.store(stressed as *mut c_void, Ordering::Relaxed);
+    let stressed_atomic: AllocFn = stressed_malloc_atomic;
+    MALLOC_ATOMIC.store(stressed_atomic as *mut c_void, Ordering::Relaxed);
 }
 
-/// Allocates `size` bytes from Boehm GC (`GC_malloc_atomic` when `atomic`).
+/// Allocates `size` bytes from Boehm GC (`GC_malloc_atomic` when `atomic`),
+/// through the pressure mode when it is on.
 ///
 /// # Safety
 ///
 /// [`init`] must have run first on the program's thread.
 #[cfg(not(test))]
 pub(crate) unsafe fn malloc(size: usize, atomic: bool) -> *mut u8 {
-    if STRESS_EVERY.load(Ordering::Relaxed) != 0 {
-        // SAFETY: forwarded from this function's own contract (caller).
-        return unsafe { stressed_malloc(size, atomic) };
-    }
-    // SAFETY: forwarded from this function's own contract (caller).
-    unsafe { gc_malloc(size, atomic) }
+    let entry = if atomic { &MALLOC_ATOMIC } else { &MALLOC };
+    let alloc = entry.load(Ordering::Relaxed);
+    // SAFETY: `MALLOC` and `MALLOC_ATOMIC` only ever hold an `AllocFn`
+    // (their initialisers and `configure_stress`).
+    let alloc = unsafe { std::mem::transmute::<*mut c_void, AllocFn>(alloc) };
+    // SAFETY: Caller guarantees `init` ran first on this thread; every
+    // `AllocFn` accepts any `size` and returns null on failure.
+    unsafe { alloc(size) as *mut u8 }
 }
 
-/// The plain Boehm allocation behind [`malloc`].
+/// [`MALLOC`] under the pressure mode.
 ///
 /// # Safety
 ///
 /// [`init`] must have run first on the program's thread.
 #[cfg(not(test))]
-unsafe fn gc_malloc(size: usize, atomic: bool) -> *mut u8 {
-    // SAFETY: Caller guarantees `init` ran first on this thread; both GC
-    // allocators accept any `size` and return null on failure.
-    unsafe {
-        if atomic {
-            GC_malloc_atomic(size) as *mut u8
-        } else {
-            GC_malloc(size) as *mut u8
-        }
-    }
+unsafe extern "C" fn stressed_malloc(size: usize) -> *mut c_void {
+    // SAFETY: forwarded from this function's own contract (caller).
+    unsafe { stressed(size, GC_malloc) }
 }
 
-/// [`malloc`] under the pressure mode: a full collection first on every
+/// [`MALLOC_ATOMIC`] under the pressure mode.
+///
+/// # Safety
+///
+/// [`init`] must have run first on the program's thread.
+#[cfg(not(test))]
+unsafe extern "C" fn stressed_malloc_atomic(size: usize) -> *mut c_void {
+    // SAFETY: forwarded from this function's own contract (caller).
+    unsafe { stressed(size, GC_malloc_atomic) }
+}
+
+/// `alloc(size)` under the pressure mode: a full collection first on every
 /// `every`th call, then the block, poisoned once unreachable when asked.
 ///
 /// # Safety
 ///
 /// [`init`] must have run first on the program's thread.
 #[cfg(not(test))]
-#[cold]
-#[inline(never)]
-unsafe fn stressed_malloc(size: usize, atomic: bool) -> *mut u8 {
+unsafe fn stressed(size: usize, alloc: AllocFn) -> *mut c_void {
     let count = STRESS_COUNT.load(Ordering::Relaxed) + 1;
     if count >= STRESS_EVERY.load(Ordering::Relaxed) {
         STRESS_COUNT.store(0, Ordering::Relaxed);
@@ -183,14 +209,15 @@ unsafe fn stressed_malloc(size: usize, atomic: bool) -> *mut u8 {
     } else {
         STRESS_COUNT.store(count, Ordering::Relaxed);
     }
-    // SAFETY: forwarded from this function's own contract (caller).
-    let block = unsafe { gc_malloc(size, atomic) };
+    // SAFETY: forwarded from this function's own contract (caller); `alloc`
+    // accepts any `size` and returns null on failure.
+    let block = unsafe { alloc(size) };
     if !block.is_null() && STRESS_POISON.load(Ordering::Relaxed) {
         // SAFETY: `block` is the base of a block Boehm just returned, and
         // `gc.h` allows null for the old finalizer and client data outputs.
         unsafe {
             GC_register_finalizer_no_order(
-                block.cast(),
+                block,
                 Some(poison_block),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
