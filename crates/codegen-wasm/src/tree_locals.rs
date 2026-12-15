@@ -32,8 +32,8 @@ pub struct TreeLocals {
 /// # Errors
 ///
 /// A message naming each function whose trees took more; or if a module
-/// cannot be emitted or read back, or a tree holds a statement a tree does
-/// not emit.
+/// cannot be emitted or read back, a tree holds a statement a tree does
+/// not emit, or the subject of a tree is stored anywhere but at its head.
 pub fn tree_locals(program: &hir::Program) -> Result<Vec<TreeLocals>, String> {
     let mut bare = program.clone();
     let mut trees = Vec::with_capacity(bare.functions.len());
@@ -72,7 +72,9 @@ pub fn tree_locals(program: &hir::Program) -> Result<Vec<TreeLocals>, String> {
 }
 
 /// Takes the code of every tree out of `func` and empties the hidden locals
-/// they declare, returning how many trees it found.
+/// they declare, returning how many trees it found. A tree is known by the
+/// store into its subject at its head: one that is never stored, as in code
+/// after a `return` that the checker drops, left no code to take out.
 fn strip_trees(func: &mut hir::Function) -> Result<usize, String> {
     let body = std::mem::take(&mut func.body);
     let mut strip = Strip {
@@ -81,17 +83,6 @@ fn strip_trees(func: &mut hir::Function) -> Result<usize, String> {
     };
     let body = strip.block(body)?;
     let trees = strip.trees;
-    let subjects = func
-        .locals
-        .iter()
-        .filter(|local| local.name.starts_with("match.tree."))
-        .count();
-    if trees != subjects {
-        return Err(format!(
-            "`{}` declares {subjects} tree subjects, and {trees} trees were found",
-            func.name
-        ));
-    }
     func.body = body;
     for local in &mut func.locals {
         if is_tree_local(&local.name) {
@@ -127,6 +118,12 @@ impl Strip<'_> {
     fn stmt(&mut self, stmt: hir::Stmt) -> Result<hir::Stmt, String> {
         Ok(match stmt {
             hir::Stmt::Group(block) if self.is_tree(&block) => self.tree(block)?,
+            hir::Stmt::Assign { local, .. } if self.is_subject(local) => {
+                return Err(format!(
+                    "the subject of a tree, local {}, is stored outside the head of a tree",
+                    local.index()
+                ));
+            }
             hir::Stmt::Group(block) => hir::Stmt::Group(self.block(block)?),
             hir::Stmt::If { cond, then, else_ } => hir::Stmt::If {
                 cond,
@@ -193,6 +190,11 @@ impl Strip<'_> {
         let Some(hir::Stmt::Assign { local, .. }) = block.stmts.first() else {
             return false;
         };
+        self.is_subject(*local)
+    }
+
+    /// Whether `local` is the subject of a tree.
+    fn is_subject(&self, local: hir::LocalId) -> bool {
         self.locals
             .get(local.index())
             .is_some_and(|l| l.name.starts_with("match.tree."))

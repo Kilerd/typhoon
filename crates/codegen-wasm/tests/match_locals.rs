@@ -1,7 +1,8 @@
 //! The wasm locals of decision trees (RFC-0008 §4.8 #2): what the trees of
 //! each function take in the module is never more than the checker counted
 //! toward their bound, on every program under `tests/run` and `examples`;
-//! and the bound keeps a function with a thousand trees a valid module.
+//! the bound keeps a function with a thousand trees a valid module; and a
+//! `match` the checker drops leaves no tree to look for.
 
 use std::path::{Path, PathBuf};
 
@@ -77,4 +78,19 @@ fn a_thousand_trees_in_one_function_stay_a_valid_module() {
     let trees = typhoon_codegen_wasm::tree_locals_of("trees.ty", &src)
         .unwrap_or_else(|diagnostics| panic!("{}", diagnostics.join("\n")));
     assert!(trees.iter().all(|t| t.counted <= 8_192), "{trees:?}");
+}
+
+#[test]
+fn a_match_after_a_return_leaves_no_tree_to_look_for() {
+    // The checker checks the `match` after the `return`, declaring the
+    // subject of its tree, and then drops it: its function has a
+    // `match.tree` local and no tree.
+    let src = "fn f(n: int) -> int {\n    return n\n    match n {\n        1 => {}\n        _ => {}\n    }\n}\n\nfn main() {\n    print(f(1))\n}\n";
+    let trees = typhoon_codegen_wasm::tree_locals_of("dead.ty", src)
+        .unwrap_or_else(|diagnostics| panic!("{}", diagnostics.join("\n")));
+    let taken: Vec<(&str, usize)> = trees
+        .iter()
+        .map(|t| (t.function.as_str(), t.taken))
+        .collect();
+    assert_eq!(taken, [("f", 0)]);
 }
