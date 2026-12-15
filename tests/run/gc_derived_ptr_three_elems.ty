@@ -6,8 +6,8 @@
 # it. List headers are not `noalias` for that reason (DESIGN 5.1.1).
 # Shape: a 3-element list, `names[i % 3]`. Without poisoning, its reclaimed
 # 24-byte data block is not reused in time and the stale read still returns
-# the old pointers; with it, the block is filled with 0xDB by the next
-# allocation after a collection finds it unreachable.
+# the old pointers; with it, the block is filled with 0xDB before the
+# allocation whose collection found it unreachable returns.
 # milestone: M4
 # env: TYPHOON_GC_STRESS=16,poison
 # expect: 893215782
