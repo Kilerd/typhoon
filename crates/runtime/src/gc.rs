@@ -182,10 +182,12 @@ impl Pressure {
 
     /// Allocates `size` bytes from `gc` (`malloc_atomic` when `atomic`) under
     /// the pressure mode: a full collection first on every `every`th call.
-    /// With poisoning, the finalizers of blocks already found unreachable run
-    /// before the allocation, so a collector that only queues them (one built
-    /// to finalize on demand) poisons too, and the new block gets
-    /// [`poison_block`] as its finalizer.
+    /// With poisoning, the new block gets [`poison_block`] as its finalizer,
+    /// and the finalizers of blocks found unreachable run both before the
+    /// allocation and before it returns, as the allocation and the
+    /// registration can collect too; so every block a collection queues is
+    /// poisoned before the program runs on, even with a collector that only
+    /// queues finalizers (one built to finalize on demand).
     ///
     /// # Safety
     ///
@@ -211,12 +213,9 @@ impl Pressure {
             self.count.store(count, Ordering::Relaxed);
         }
         let poison = self.poison.load(Ordering::Relaxed);
-        // SAFETY: `gc` keeps Boehm's contracts (caller); the query only reads.
-        if poison && unsafe { (gc.should_invoke_finalizers)() } != 0 {
-            // SAFETY: as above; the pending finalizers are `poison_block`,
-            // which only writes into the unreachable blocks it was registered
-            // on.
-            unsafe { (gc.invoke_finalizers)() };
+        if poison {
+            // SAFETY: `gc` keeps Boehm's contracts (caller).
+            unsafe { run_pending_finalizers(gc) };
         }
         let malloc = if atomic { gc.malloc_atomic } else { gc.malloc };
         // SAFETY: `malloc` accepts any `size` and returns null on failure
@@ -225,8 +224,27 @@ impl Pressure {
         if poison && !block.is_null() {
             // SAFETY: `block` is the base of a new block `gc` accepts (caller).
             unsafe { register_poison(gc, block) }?;
+            // SAFETY: as above; `block` itself is still held here, so no
+            // collection can have queued it.
+            unsafe { run_pending_finalizers(gc) };
         }
         Ok(block)
+    }
+}
+
+/// Runs the finalizers of the blocks collections have found unreachable, if
+/// any are waiting.
+///
+/// # Safety
+///
+/// `gc` keeps Boehm's contracts, and every finalizer it can run is
+/// [`poison_block`], which only writes into the unreachable block it was
+/// registered on.
+unsafe fn run_pending_finalizers(gc: &Collector) {
+    // SAFETY: `gc` keeps Boehm's contracts (caller); the query only reads.
+    if unsafe { (gc.should_invoke_finalizers)() } != 0 {
+        // SAFETY: as above; the finalizers run are `poison_block` (caller).
+        unsafe { (gc.invoke_finalizers)() };
     }
 }
 
