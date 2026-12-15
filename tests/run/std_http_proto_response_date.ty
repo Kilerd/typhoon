@@ -1,0 +1,91 @@
+# RFC-0014 §4.3.3, §4.7 #3: std.http.proto response serialization, header
+# takeover, reason_phrase, and format_http_date.
+# milestone: M4
+# expect: True "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nX-First: 1\r\nX-Second: 2\r\nDate: Sun, 13 Dec 2026 00:00:00 GMT\r\nContent-Length: 9\r\nConnection: keep-alive\r\n\r\n{\"ok\":1}\n"
+# expect: "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nDate: Custom\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+# expect: False "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n"
+# expect: False "HTTP/1.1 204 No Content\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: keep-alive\r\n\r\n"
+# expect: False "HTTP/1.1 304 Not Modified\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"
+# expect: False "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+# expect: status_599 False "HTTP/1.1 599 \r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+# expect: True "HTTP/1.1 200 OK\r\nContent-Type: application/wasm\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\n" b"\x00asm"
+# expect: OK|Created|No Content|Moved Permanently|Found|Not Modified|Bad Request|Forbidden|Not Found|Method Not Allowed|Request Timeout|Content Too Large|Request Header Fields Too Large|Internal Server Error|Not Implemented|Service Unavailable|HTTP Version Not Supported|
+# expect: Thu, 01 Jan 1970 00:00:00 GMT
+# expect: Tue, 29 Feb 2000 00:00:00 GMT
+# expect: Sun, 13 Dec 2026 00:00:00 GMT
+# expect: Sun, 13 Dec 2026 14:12:05 GMT
+# expect: Mon, 01 Mar 2100 00:00:00 GMT
+# expect: Fri, 31 Dec 9999 23:59:59 GMT
+
+import std.http.proto
+
+fn main() {
+    # Caller-before-framework header order; caller TE, CL, Connection, Date dropped when date != "".
+    let resp1 = proto.Response.json(200, "{\"ok\":1}\n")
+        .with_header("Transfer-Encoding", "chunked")
+        .with_header("X-First", "1")
+        .with_header("content-length", "999")
+        .with_header("CONNECTION", "close")
+        .with_header("Date", "Old")
+        .with_header("X-Second", "2")
+    let out1 = bytes()
+    let send1 = proto.format_response_head(out1, resp1, "GET", True, proto.format_http_date(1797120000))
+    if send1 {
+        out1.extend(resp1.body)
+    }
+    print(send1, repr(out1.decode().expect("utf-8")))
+
+    # When date == "", caller Date header is preserved.
+    let resp2 = proto.Response.text(200, "hi").with_header("Date", "Custom")
+    let out2 = bytes()
+    proto.format_response(out2, resp2, "GET", False)
+    print(repr(out2.decode().expect("utf-8")))
+
+    # HEAD omits body while keeping Content-Length.
+    let out_head = bytes()
+    let send_head = proto.format_response_head(out_head, proto.Response.text(200, "hi"), "HEAD", True)
+    print(send_head, repr(out_head.decode().expect("utf-8")))
+
+    # 204 and 304 omit Content-Length and body even if resp.body is non-empty.
+    let out_204 = bytes()
+    let send_204 = proto.format_response_head(out_204, proto.Response.text(204, "ignored"), "GET", True)
+    print(send_204, repr(out_204.decode().expect("utf-8")))
+
+    let out_304 = bytes()
+    let send_304 = proto.format_response_head(out_304, proto.Response.text(304, "ignored"), "GET", False)
+    print(send_304, repr(out_304.decode().expect("utf-8")))
+
+    # 405 + Allow with Response.empty (empty body returns False, keeps Content-Length: 0).
+    let out_405 = bytes()
+    let r405 = proto.Response.empty(405).with_header("Allow", "GET, HEAD")
+    let send_405 = proto.format_response_head(out_405, r405, "POST", False)
+    print(send_405, repr(out_405.decode().expect("utf-8")))
+
+    # Upper valid status boundary 599 is accepted with empty reason phrase.
+    let out_599 = bytes()
+    let send_599 = proto.format_response_head(out_599, proto.Response.empty(599), "GET", False)
+    print("status_599", send_599, repr(out_599.decode().expect("utf-8")))
+
+    # Response.bytes preserves binary body without copy.
+    let raw_wasm = b"\x00asm"
+    let r_bin = proto.Response.bytes(200, "application/wasm", raw_wasm)
+    let out_bin = bytes()
+    let send_bin = proto.format_response_head(out_bin, r_bin, "GET", True)
+    print(send_bin, repr(out_bin.decode().expect("utf-8")), r_bin.body)
+
+    # All 17 reason_phrase entries plus an unmapped status code.
+    let codes = [200, 201, 204, 301, 302, 304, 400, 403, 404, 405, 408, 413, 431, 500, 501, 503, 505, 418]
+    let phrases: list<str> = []
+    for c in codes {
+        phrases.append(proto.reason_phrase(c))
+    }
+    print("|".join(phrases))
+
+    # format_http_date boundary and leap-year dates.
+    print(proto.format_http_date(0))
+    print(proto.format_http_date(951782400))
+    print(proto.format_http_date(1797120000))
+    print(proto.format_http_date(1797171125))
+    print(proto.format_http_date(4107542400))
+    print(proto.format_http_date(253402300799))
+}

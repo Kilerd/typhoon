@@ -3,6 +3,8 @@
 # milestone: M3
 # error: the standard library is not a module
 # error: cannot find module `std.os`
+# error: std.http.proto
+# error: std.json
 # errors: 2
 
 import std

@@ -140,4 +140,17 @@ pub fn item_file_conflict_texts(
 }
 
 /// The production embedded standard library table (sorted by `path`, unique).
-pub const STD_SOURCE_MODULES: &[StdSourceModule] = &[];
+pub const STD_SOURCE_MODULES: &[StdSourceModule] = &[
+    StdSourceModule {
+        path: "std.http.proto",
+        display_name: "<std>/http/proto.ty",
+        source: include_str!("../std/http/proto.ty"),
+        targets: Targets::Both,
+    },
+    StdSourceModule {
+        path: "std.json",
+        display_name: "<std>/json.ty",
+        source: include_str!("../std/json.ty"),
+        targets: Targets::Both,
+    },
+];

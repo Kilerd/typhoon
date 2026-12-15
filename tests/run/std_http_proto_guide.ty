@@ -1,0 +1,25 @@
+# RFC-0014 §3.3 portable std.http.proto guide example (native + wasm parity).
+# milestone: M4
+# expect: GET pkg/app.wasm application/wasm v=1 True
+# expect: "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nDate: Thu, 01 Jan 1970 00:00:00 GMT\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n"
+
+import std.http.proto
+
+fn main() {
+    let raw = "GET /pkg/app.wasm?v=1 HTTP/1.1\r\nHost: example.com\r\n\r\n".encode()
+    let parsed = proto.parse_request(raw)
+    if parsed is Ok {
+        let maybe = parsed
+        if maybe is not None {
+            let req = maybe.request
+            let rel = proto.resolve_static_path(req.path)
+            if rel is Ok {
+                print(req.method, rel, proto.mime_type(rel), req.query, req.keep_alive)
+            }
+        }
+    }
+    let out = bytes()
+    let date = proto.format_http_date(0)
+    proto.format_response(out, proto.Response.text(200, "ok"), "HEAD", True, date)
+    print(repr(out.decode().expect("utf-8")))
+}

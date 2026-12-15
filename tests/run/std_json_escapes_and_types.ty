@@ -1,0 +1,120 @@
+# RFC-0014 §4.2, §4.7 #3: std.json escapes, UTF-8, numbers, non-finite floats,
+# clear, and to_bytes non-aliasing.
+# milestone: M4
+# expect: "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\"\\"
+# expect: "café 台风 🚀 /<>&" True
+# expect: "" "plain ascii" "\"start" "end\"" "a\"b\\c"
+# expect: [-9223372036854775808,9223372036854775807,0,-42]
+# expect: [0.0,-0.0,1.0,1e+20,1e-05]
+# expect: Err("json: non-finite float") Err("json: non-finite float") Err("json: non-finite float")
+# expect: [1,2.5]
+# expect: Err("json: non-finite float") Err("json: non-finite float") {"a":1,"b":2.0,"a":3}
+# expect: {} [] [1,{"x":[]}]
+# expect: [10] [20] b"[20]" b"X20]"
+
+import std.json
+
+fn main() -> Result<None, str> {
+    # All control bytes 0x00..=0x1F plus quote and backslash.
+    let mut ctrl = ""
+    for i in range(0, 32) {
+        ctrl = ctrl + chr(i)
+    }
+    ctrl = ctrl + "\"\\"
+    print(json.quote(ctrl))
+
+    # UTF-8 passthrough, HTML/slash characters, and DEL (0x7F) unescaped.
+    print(json.quote("café 台风 🚀 /<>&"), json.quote(chr(0x7F)) == "\"" + chr(0x7F) + "\"")
+
+    # Fast path (no escapes) and edge positions for escapes.
+    print(
+        json.quote(""),
+        json.quote("plain ascii"),
+        json.quote("\"start"),
+        json.quote("end\""),
+        json.quote("a\"b\\c"),
+    )
+
+    # 64-bit int extremes.
+    let w = json.JsonWriter.new()
+    w.begin_array()
+    w.int(-9223372036854775807 - 1)
+    w.int(9223372036854775807)
+    w.int(0)
+    w.int(-42)
+    w.end_array()
+    print(w.to_str())
+
+    # Finite floats.
+    w.clear()
+    w.begin_array()
+    w.float(0.0)?
+    w.float(-0.0)?
+    w.float(1.0)?
+    w.float(1e20)?
+    w.float(1e-5)?
+    w.end_array()
+    print(w.to_str())
+
+    # Non-finite float() returns Err without mutating array state or emitting comma.
+    let nan = 0.0 / 0.0
+    let pinf = 1.0 / 0.0
+    let ninf = -1.0 / 0.0
+    w.clear()
+    w.begin_array()
+    w.int(1)
+    let e1 = w.float(nan)
+    let e2 = w.float(pinf)
+    let e3 = w.float(ninf)
+    w.float(2.5)?
+    w.end_array()
+    print(e1, e2, e3)
+    print(w.to_str())
+
+    # Non-finite field_float() leaves object valid (first key and subsequent key)
+    # and duplicate keys are permitted.
+    w.clear()
+    w.begin_object()
+    let f1 = w.field_float("bad_first", nan)
+    w.field_int("a", 1)
+    let f2 = w.field_float("bad_second", ninf)
+    w.field_float("b", 2.0)?
+    w.field_int("a", 3)
+    w.end_object()
+    print(f1, f2, w.to_str())
+
+    # Empty containers and nested reuse after clear().
+    w.clear()
+    w.begin_object()
+    w.end_object()
+    let empty_obj = w.to_str()
+    w.clear()
+    w.begin_array()
+    w.end_array()
+    let empty_arr = w.to_str()
+    w.clear()
+    w.begin_array()
+    w.int(1)
+    w.begin_object()
+    w.key("x")
+    w.begin_array()
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    print(empty_obj, empty_arr, w.to_str())
+
+    # clear() and to_bytes() non-aliasing.
+    w.clear()
+    w.begin_array()
+    w.int(10)
+    w.end_array()
+    let first = w.to_str()
+    w.clear()
+    w.begin_array()
+    w.int(20)
+    w.end_array()
+    let copy = w.to_bytes()
+    copy[0] = ord("X")
+    print(first, w.to_str(), w.to_bytes(), copy)
+    return Ok(None)
+}

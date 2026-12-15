@@ -1,0 +1,10 @@
+# RFC-0014 §4.3.3 #3: unix_sec above year 9999 in format_http_date panics.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: http: timestamp out of range
+
+import std.http.proto
+
+fn main() {
+    let _ = proto.format_http_date(253402300800)
+}

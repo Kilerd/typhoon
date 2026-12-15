@@ -1,0 +1,11 @@
+# RFC-0014 §4.3.3 #1: response status above 599 panics.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: http: invalid response status
+
+import std.http.proto
+
+fn main() {
+    let out = bytes()
+    proto.format_response(out, proto.Response.empty(600), "GET", True)
+}
