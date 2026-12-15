@@ -1,0 +1,38 @@
+# Regression for a native -O2 miscompile under the conservative GC: in a loop
+# that allocates, Loop Strength Reduction rewrote the element address into a
+# pointer that walks past the list's data block, and the list header, the
+# only other reference to the block, was proved untouched by the calls and
+# dropped. The collector then reclaimed the block while the loop still read
+# it. List headers are not `noalias` for that reason (DESIGN 5.1.1).
+# Shape: the indexing is in a method, `self.items[i % 7]`, and each element
+# is concatenated. It also checks the pressure mode: with `noalias` back,
+# this case fails under it only if the collector does not find a stale
+# pointer to the lost block in the stack of the mode's own allocation path,
+# which an earlier version of the mode left there.
+# milestone: M4
+# env: TYPHOON_GC_STRESS=16,poison
+# expect: 903155265
+
+struct Ring {
+    items: list<str>
+}
+
+impl Ring {
+    fn get(self, i: int) -> str {
+        return self.items[i % 7]
+    }
+}
+
+fn mix(h: int, s: str) -> int {
+    return (h * 131 + len(s) * 7 + ord(s[0:1])) % 1000000007
+}
+
+fn main() {
+    let ring = Ring(items=["do", "re", "mi", "fa", "sol", "la", "ti"])
+    let mut h = 0
+    for i in range(30000) {
+        let t = ring.get(i) + "~"
+        h = mix(h, t)
+    }
+    print(h)
+}
