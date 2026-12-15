@@ -1,0 +1,22 @@
+# RFC-0014 §4.4.1: non-positive ServerConfig limit panics before binding.
+# milestone: M4
+# exit: 101
+# stderr-exact: panic: http: invalid ServerConfig
+# wasm: error only available on the native target
+
+import std.http
+import std.http.proto
+
+struct Noop {}
+
+impl http.Handler for Noop {
+    fn handle(self, req: proto.Request) -> proto.Response {
+        let _ = req
+        return proto.Response.empty(200)
+    }
+}
+
+fn main() {
+    let cfg = http.ServerConfig(max_header_bytes=0)
+    let _ = http.serve_with("127.0.0.1:0", Noop(), cfg)
+}

@@ -1,0 +1,11 @@
+# RFC-0014 §4.7 #4: indirect `import std.http` via a helper module works natively
+# and is rejected on wasm.
+# milestone: M4
+# wasm: error `std.http` is only available on the native target
+# expect: 8192
+
+import helper
+
+fn main() {
+    print(helper.default_header_cap())
+}

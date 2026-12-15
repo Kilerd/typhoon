@@ -3,6 +3,7 @@
 # error: cannot find module `std.os`
 # error: std.env
 # error: std.fs
+# error: std.http
 # error: std.http.proto
 # error: std.io
 # error: std.json
