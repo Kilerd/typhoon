@@ -18,7 +18,7 @@ use typhoon_diag::Span;
 
 use self::lower::ArmLowering;
 use self::patterns::{ArmPattern, PatBinding};
-use self::usefulness::Usefulness;
+use self::usefulness::{Checked, TooComplex, Usefulness};
 use crate::bindings::{Assigned, Binding, BindingKind};
 use crate::check::{Checker, Flow};
 use crate::hir;
@@ -49,21 +49,35 @@ impl Checker<'_> {
         let mut patterns: Vec<ArmPattern> = Vec::with_capacity(arms.len());
         let mut lowered = Vec::with_capacity(arms.len());
         let mut exits = Vec::with_capacity(arms.len());
-        // A pattern that failed to check stands for anything, so once one
-        // has, the matrix is asked nothing more. An arm or alternative that
-        // no value reaches does not keep the `match` from being checked for
-        // exhaustiveness (RFC-0008 §4.4 #3).
+        // A pattern that failed to check stands for anything, and checks
+        // that ran out of work decide nothing, so after either the matrix is
+        // asked nothing more. An arm or alternative that no value reaches
+        // does not keep the `match` from being checked for exhaustiveness
+        // (RFC-0008 §4.4 #3).
         let mut failed = false;
+        let mut too_complex = false;
         let mut unreachable = false;
+        let mut catch_all = None;
         for arm in arms {
             let pattern = self.check_arm_pattern(&arm.pattern, ty);
             failed |= pattern.failed;
-            if !failed {
-                unreachable |= self.report_unreachable(&mut usefulness, &patterns, &pattern, ty);
+            let mut types = pattern.bindings.iter().map(|b| b.ty).collect();
+            if !failed && !too_complex {
+                let earlier = catch_all.map(|i: usize| &patterns[i]);
+                match self.analyze_arm(&mut usefulness, earlier, &pattern, ty) {
+                    Ok((reported, narrowed)) => {
+                        unreachable |= reported;
+                        types = narrowed;
+                    }
+                    Err(TooComplex) => {
+                        too_complex = true;
+                        self.report_too_complex(span);
+                    }
+                }
             }
-            let types = self.binding_types(&mut usefulness, &pattern, !failed, ty);
-            let id = usefulness.intern(&pattern.pat);
-            usefulness.add_arm(id);
+            if catch_all.is_none() && pattern.pat.is_catch_all() {
+                catch_all = Some(patterns.len());
+            }
             self.fn_state.assigned = entry.clone();
             self.fn_state.narrowed = entry_narrow.clone();
             let (locals, body, flow) = self.in_scope(|checker| {
@@ -83,13 +97,39 @@ impl Checker<'_> {
             });
             patterns.push(pattern);
         }
-        let missing =
-            !failed && !arms.is_empty() && self.report_non_exhaustive(&mut usefulness, ty, span);
+        let mut missing = false;
+        if !failed && !too_complex && !arms.is_empty() {
+            match self.report_non_exhaustive(&mut usefulness, ty, span) {
+                Ok(reported) => missing = reported,
+                Err(TooComplex) => {
+                    too_complex = true;
+                    self.report_too_complex(span);
+                }
+            }
+        }
         let flow = self.join_arms(exits, entry, entry_narrow);
-        if failed || unreachable || missing || arms.is_empty() {
+        if failed || too_complex || unreachable || missing || arms.is_empty() {
             return (None, flow);
         }
         (Some(self.lower_match(subject, lowered, span)), flow)
+    }
+
+    /// Asks the arms before `pattern`, which `usefulness` holds, whether it
+    /// is reachable and how its bindings narrow, reporting what is
+    /// unreachable, then adds it to them. `catch_all` is the first
+    /// catch-all of the earlier arms.
+    fn analyze_arm(
+        &mut self,
+        usefulness: &mut Usefulness,
+        catch_all: Option<&ArmPattern>,
+        pattern: &ArmPattern,
+        ty: TypeId,
+    ) -> Checked<(bool, Vec<TypeId>)> {
+        let reported = self.report_unreachable(usefulness, catch_all, pattern, ty)?;
+        let types = self.binding_types(usefulness, pattern, ty)?;
+        let id = usefulness.intern(&pattern.pat);
+        usefulness.add_arm(id)?;
+        Ok((reported, types))
     }
 
     /// Declares the bindings of one arm in the current scope, with their

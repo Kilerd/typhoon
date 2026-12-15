@@ -9,12 +9,19 @@
 //!
 //! Patterns are interned by shape, every catch-all as the one wildcard, and
 //! rows as lists that share their rests, so each sub-problem of a query is a
-//! small value. A sub-problem is solved once per `match`, and the search
+//! small value. A sub-problem is solved once per query, and the search
 //! keeps its own stack: a `|` in each of many columns, which splits every
 //! column into sub-problems that are all the same, costs one step per
 //! column, and neither a wide tuple nor a long `match` deepens the call
-//! stack.
+//! stack. A query only meets the arms that agree with it wherever both
+//! constrain a value ([`RowIndex`]).
+//!
+//! However it is done, deciding exhaustiveness can take time exponential
+//! in the number of columns. So the work spent on one `match` is counted,
+//! and past [`MAX_WORK`] the search gives up rather than guess (RFC-0008
+//! §4.4 #3).
 
+mod index;
 mod witnesses;
 
 use std::collections::{HashMap, HashSet};
@@ -24,6 +31,8 @@ use std::rc::Rc;
 use super::patterns::{Ctor, Pat, PatKind};
 use crate::hir;
 use crate::types::{Type, TypeId, TypeTable};
+
+pub(crate) use self::index::RowIndex;
 
 /// An interned pattern; patterns of the same shape share one.
 pub(crate) type PatId = usize;
@@ -37,6 +46,19 @@ const WILD: PatId = 0;
 /// The empty list.
 const NIL: ListId = 0;
 
+/// The most work the checks of one `match` may take: a unit per step of
+/// the search, per row a step looks at, and per row or field a step or an
+/// index builds.
+pub(crate) const MAX_WORK: usize = 10_000_000;
+
+/// The checks of a `match` would take more than [`MAX_WORK`]: what they
+/// were to decide is not known.
+#[derive(Debug)]
+pub(crate) struct TooComplex;
+
+/// What a check finds, unless it runs out of work.
+pub(crate) type Checked<T> = Result<T, TooComplex>;
+
 /// The shape of an interned pattern.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Shape {
@@ -45,16 +67,6 @@ enum Shape {
     Ctor(CtorId, ListId),
     /// Alternatives, none of them an `Or`.
     Or(Vec<PatId>),
-}
-
-/// What a pattern tests at its top.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Head {
-    /// Nothing: it matches anything.
-    Any,
-    Ctor(CtorId),
-    /// One of several alternatives.
-    Or,
 }
 
 /// A missing value found by [`Usefulness::witnesses`]: a constructor, or a
@@ -134,38 +146,6 @@ impl<T: Copy + Eq + Hash> Lists<T> {
     }
 }
 
-/// Rows of one column, indexed by the constructor at their top: a query
-/// that starts with a constructor only meets the rows that can cover it.
-#[derive(Default)]
-pub(crate) struct RowIndex {
-    by_ctor: HashMap<CtorId, Vec<ListId>>,
-    /// The rows that match anything at their top.
-    loose: Vec<ListId>,
-    all: Vec<ListId>,
-}
-
-impl RowIndex {
-    /// Adds `row`, whose top is `head`.
-    pub(crate) fn add(&mut self, head: Head, row: ListId) {
-        match head {
-            Head::Ctor(ctor) => self.by_ctor.entry(ctor).or_default().push(row),
-            Head::Any | Head::Or => self.loose.push(row),
-        }
-        self.all.push(row);
-    }
-
-    /// The rows that can match a value whose top `head` tests for.
-    pub(crate) fn candidates(&self, head: Head) -> Vec<ListId> {
-        match head {
-            Head::Ctor(ctor) => {
-                let named = self.by_ctor.get(&ctor).map_or(&[][..], Vec::as_slice);
-                named.iter().chain(&self.loose).copied().collect()
-            }
-            Head::Any | Head::Or => self.all.clone(),
-        }
-    }
-}
-
 /// One sub-problem: whether some value of the column types `tys` matches
 /// `query` and no row of `rows`.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -210,6 +190,19 @@ enum Visit {
     Leave(bool),
 }
 
+/// Counts of what the search did, which the tests bound.
+#[derive(Default)]
+pub(crate) struct Stats {
+    /// The sub-problems the search took a step on.
+    pub(crate) steps: usize,
+    /// The most rows one specialization took.
+    pub(crate) widest: usize,
+    /// The frames the search for missing values opened.
+    pub(crate) frames: usize,
+    /// The most rows the remembered answers held at once.
+    pub(crate) peak_held: usize,
+}
+
 /// The usefulness algorithm over the arms of one `match`.
 pub(crate) struct Usefulness {
     shapes: Vec<Shape>,
@@ -220,12 +213,19 @@ pub(crate) struct Usefulness {
     cols: Lists<TypeId>,
     /// `wilds[n]` is the row of `n` wildcards.
     wilds: Vec<ListId>,
-    /// The answer to each sub-problem the search split.
+    /// The positions in a value: a field of a constructor at a position.
+    positions: HashMap<(index::PosId, CtorId, usize), index::PosId>,
+    /// The position each position is a field at; the value's own is its
+    /// own.
+    parents: Vec<index::PosId>,
+    /// The answer to each sub-problem the current query split.
     solved: HashMap<Problem, bool>,
+    /// How many rows the answers in `solved` hold.
+    held: usize,
     /// The arms so far, as rows of the subject's column.
     arms: RowIndex,
-    /// How many sub-problems the search has taken a step on.
-    pub(crate) steps: usize,
+    work: usize,
+    pub(crate) stats: Stats,
 }
 
 impl Usefulness {
@@ -238,9 +238,13 @@ impl Usefulness {
             rows: Lists::new(),
             cols: Lists::new(),
             wilds: vec![NIL],
+            positions: HashMap::new(),
+            parents: vec![0],
             solved: HashMap::new(),
+            held: 0,
             arms: RowIndex::default(),
-            steps: 0,
+            work: 0,
+            stats: Stats::default(),
         };
         usefulness.shape(Shape::Wild);
         usefulness
@@ -268,17 +272,8 @@ impl Usefulness {
         self.shape(Shape::Ctor(ctor, fields))
     }
 
-    /// What `pat` tests at its top.
-    pub(crate) fn head(&self, pat: PatId) -> Head {
-        match &self.shapes[pat] {
-            Shape::Wild => Head::Any,
-            Shape::Ctor(ctor, _) => Head::Ctor(*ctor),
-            Shape::Or(_) => Head::Or,
-        }
-    }
-
     /// The alternatives of `pat`, or `pat` itself when it is no `Or`.
-    pub(crate) fn alternatives(&self, pat: PatId) -> Vec<PatId> {
+    fn alternatives(&self, pat: PatId) -> Vec<PatId> {
         match &self.shapes[pat] {
             Shape::Or(alternatives) => alternatives.clone(),
             Shape::Wild | Shape::Ctor(..) => vec![pat],
@@ -286,38 +281,79 @@ impl Usefulness {
     }
 
     /// The row of the subject's column holding `pat`.
-    pub(crate) fn row(&mut self, pat: PatId) -> ListId {
+    fn row(&mut self, pat: PatId) -> ListId {
         self.rows.cons(pat, NIL)
     }
 
     /// Adds the arm `pat` after the arms so far.
-    pub(crate) fn add_arm(&mut self, pat: PatId) {
-        for alternative in self.alternatives(pat) {
-            let row = self.row(alternative);
-            let head = self.head(alternative);
-            self.arms.add(head, row);
-        }
+    pub(crate) fn add_arm(&mut self, pat: PatId) -> Checked<()> {
+        let mut arms = std::mem::take(&mut self.arms);
+        let added = self
+            .alternatives(pat)
+            .into_iter()
+            .try_for_each(|alternative| self.index_row(&mut arms, alternative));
+        self.arms = arms;
+        added
     }
 
     /// Whether some value of the subject type `ty` matches `query` and none
-    /// of the arms so far, nor any of the rows `extra`.
+    /// of the arms so far, nor any of the rows of `extra`.
     pub(crate) fn useful(
         &mut self,
         types: &TypeTable,
         query: PatId,
         ty: TypeId,
-        extra: &[ListId],
-    ) -> bool {
+        extra: &mut [RowIndex],
+    ) -> Checked<bool> {
+        let mut arms = std::mem::take(&mut self.arms);
+        let found = self.useful_against(types, query, ty, &mut arms, extra);
+        self.arms = arms;
+        self.forget();
+        found
+    }
+
+    fn useful_against(
+        &mut self,
+        types: &TypeTable,
+        query: PatId,
+        ty: TypeId,
+        arms: &mut RowIndex,
+        extra: &mut [RowIndex],
+    ) -> Checked<bool> {
         let tys = self.cols.cons(ty, NIL);
         for alternative in self.alternatives(query) {
-            let mut rows = self.arms.candidates(self.head(alternative));
-            rows.extend_from_slice(extra);
+            let mut rows = self.candidates(arms, alternative)?;
+            for index in extra.iter_mut() {
+                rows.extend(self.candidates(index, alternative)?);
+            }
             let query = self.row(alternative);
-            if self.solve(types, Problem::new(rows, query, tys)) {
-                return true;
+            if self.solve(types, Problem::new(rows, query, tys))? {
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
+    }
+
+    /// Counts `amount` of work; past [`MAX_WORK`], the checks give up.
+    fn charge(&mut self, amount: usize) -> Checked<()> {
+        self.work = self.work.saturating_add(amount);
+        if self.work > MAX_WORK {
+            return Err(TooComplex);
+        }
+        Ok(())
+    }
+
+    /// Drops the answers of the query just made: a later query asks about
+    /// other rows, and a large matrix is not kept for it.
+    fn forget(&mut self) {
+        self.solved = HashMap::new();
+        self.held = 0;
+    }
+
+    fn remember(&mut self, problem: Problem, found: bool) {
+        self.held += problem.rows.len();
+        self.stats.peak_held = self.stats.peak_held.max(self.held);
+        self.solved.insert(problem, found);
     }
 
     fn shape(&mut self, shape: Shape) -> PatId {
@@ -355,7 +391,7 @@ impl Usefulness {
 
     /// Whether `root` holds: each sub-problem it splits into is searched in
     /// turn on an explicit stack, and its answer remembered.
-    fn solve(&mut self, types: &TypeTable, root: Problem) -> bool {
+    fn solve(&mut self, types: &TypeTable, root: Problem) -> Checked<bool> {
         let mut stack: Vec<(Problem, Vec<Problem>)> = Vec::new();
         let mut visit = Visit::Enter(root);
         loop {
@@ -363,8 +399,9 @@ impl Usefulness {
                 Visit::Enter(problem) => match self.solved.get(&problem) {
                     Some(&known) => Visit::Leave(known),
                     None => {
-                        self.steps += 1;
-                        match self.step(types, &problem) {
+                        self.stats.steps += 1;
+                        self.charge(1 + problem.rows.len())?;
+                        match self.step(types, &problem)? {
                             Step::Solved(found) => Visit::Leave(found),
                             Step::Split(mut parts) => {
                                 parts.reverse();
@@ -381,13 +418,13 @@ impl Usefulness {
                 },
                 Visit::Leave(found) => {
                     let Some((_, parts)) = stack.last_mut() else {
-                        return found;
+                        return Ok(found);
                     };
                     match parts.pop().filter(|_| !found) {
                         Some(next) => Visit::Enter(next),
                         None => {
                             if let Some((problem, _)) = stack.pop() {
-                                self.solved.insert(problem, found);
+                                self.remember(problem, found);
                             }
                             Visit::Leave(found)
                         }
@@ -400,49 +437,52 @@ impl Usefulness {
     /// One step of the search: the first column of `problem` decided, or
     /// split into the sub-problems that decide it. A row of wildcards
     /// matches every value, so nothing gets past it.
-    fn step(&mut self, types: &TypeTable, problem: &Problem) -> Step {
+    fn step(&mut self, types: &TypeTable, problem: &Problem) -> Checked<Step> {
         let Some((head, rest)) = self.rows.split(problem.query) else {
-            return Step::Solved(problem.rows.is_empty());
+            return Ok(Step::Solved(problem.rows.is_empty()));
         };
         if problem.rows.is_empty() {
-            return Step::Solved(true);
+            return Ok(Step::Solved(true));
         }
         let wild = self.wild_prefix(self.rows.len(problem.query), NIL);
         if problem.rows.binary_search(&wild).is_ok() {
-            return Step::Solved(false);
+            return Ok(Step::Solved(false));
         }
         let Some((ty, tys)) = self.cols.split(problem.tys) else {
-            return Step::Solved(false);
+            return Ok(Step::Solved(false));
         };
         let parts = match self.shapes[head].clone() {
-            Shape::Or(alternatives) => alternatives
-                .into_iter()
-                .map(|alternative| Problem {
-                    query: self.rows.cons(alternative, rest),
-                    ..problem.clone()
-                })
-                .collect(),
+            Shape::Or(alternatives) => {
+                self.charge(alternatives.len())?;
+                alternatives
+                    .into_iter()
+                    .map(|alternative| Problem {
+                        query: self.rows.cons(alternative, rest),
+                        ..problem.clone()
+                    })
+                    .collect()
+            }
             Shape::Ctor(ctor, fields) => {
                 let fields = self.rows.items(fields);
                 let query = self.rows.prepend(&fields, rest);
-                self.specialize(types, &problem.rows, &[ctor], (ty, tys))
+                self.specialize(types, &problem.rows, &[ctor], (ty, tys))?
                     .into_iter()
                     .map(|part| Problem::new(part.rows, query, part.tys))
                     .collect()
             }
-            Shape::Wild => match self.complete_heads(types, &problem.rows, ty) {
+            Shape::Wild => match self.complete_heads(types, &problem.rows, ty)? {
                 Some(ctors) => self
-                    .specialize(types, &problem.rows, &ctors, (ty, tys))
+                    .specialize(types, &problem.rows, &ctors, (ty, tys))?
                     .into_iter()
                     .map(|part| {
                         let query = self.wild_prefix(part.arity, rest);
                         Problem::new(part.rows, query, part.tys)
                     })
                     .collect(),
-                None => vec![Problem::new(self.default_rows(&problem.rows), rest, tys)],
+                None => vec![Problem::new(self.default_rows(&problem.rows)?, rest, tys)],
             },
         };
-        Step::Split(parts)
+        Ok(Step::Split(parts))
     }
 
     /// The rows of the values each of `ctors` builds in the first column, of
@@ -453,36 +493,40 @@ impl Usefulness {
         rows: &[ListId],
         ctors: &[CtorId],
         col: (TypeId, ListId),
-    ) -> Vec<Specialized> {
-        let mut out: Vec<Specialized> = ctors
-            .iter()
-            .map(|&ctor| {
-                let field_tys = ctor_fields(types, &self.ctors[ctor], col.0);
-                Specialized {
-                    rows: Vec::new(),
-                    tys: self.cols.prepend(&field_tys, col.1),
-                    arity: field_tys.len(),
-                }
-            })
-            .collect();
+    ) -> Checked<Vec<Specialized>> {
+        self.stats.widest = self.stats.widest.max(rows.len());
+        let mut out: Vec<Specialized> = Vec::with_capacity(ctors.len());
+        for &ctor in ctors {
+            let field_tys = ctor_fields(types, &self.ctors[ctor], col.0);
+            self.charge(1 + field_tys.len())?;
+            out.push(Specialized {
+                rows: Vec::new(),
+                tys: self.cols.prepend(&field_tys, col.1),
+                arity: field_tys.len(),
+            });
+        }
         let index: HashMap<CtorId, usize> =
             ctors.iter().enumerate().map(|(i, &c)| (c, i)).collect();
         for &row in rows {
             let Some((head, rest)) = self.rows.split(row) else {
                 continue;
             };
-            for alternative in self.alternatives(head) {
+            let alternatives = self.alternatives(head);
+            self.charge(alternatives.len())?;
+            for alternative in alternatives {
                 match self.shapes[alternative] {
                     Shape::Ctor(named, fields) => {
                         let Some(&i) = index.get(&named) else {
                             continue;
                         };
                         let fields = self.rows.items(fields);
+                        self.charge(1 + fields.len())?;
                         let row = self.rows.prepend(&fields, rest);
                         out[i].rows.push(row);
                     }
                     Shape::Wild => {
                         for part in &mut out {
+                            self.charge(1 + part.arity)?;
                             let row = self.wild_prefix(part.arity, rest);
                             part.rows.push(row);
                         }
@@ -492,7 +536,7 @@ impl Usefulness {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// The constructors of `ty` in domain order when the first column of
@@ -502,37 +546,36 @@ impl Usefulness {
         types: &TypeTable,
         rows: &[ListId],
         ty: TypeId,
-    ) -> Option<Vec<CtorId>> {
+    ) -> Checked<Option<Vec<CtorId>>> {
         let Domain::Finite(all) = domain(types, ty) else {
-            return None;
+            return Ok(None);
         };
-        let named = self.head_ctors(rows);
+        self.charge(all.len())?;
+        let named = self.head_ctors(rows)?;
         let all: Vec<CtorId> = all.iter().map(|c| self.ctor(c)).collect();
-        (!named.is_empty() && all.iter().all(|c| named.contains(c))).then_some(all)
+        Ok((!named.is_empty() && all.iter().all(|c| named.contains(c))).then_some(all))
     }
 
     /// The constructors at the head of `rows`.
-    fn head_ctors(&self, rows: &[ListId]) -> HashSet<CtorId> {
+    fn head_ctors(&mut self, rows: &[ListId]) -> Checked<HashSet<CtorId>> {
         let mut out = HashSet::new();
         for &row in rows {
             let Some((head, _)) = self.rows.split(row) else {
                 continue;
             };
-            let alternatives = match &self.shapes[head] {
-                Shape::Or(alternatives) => alternatives.as_slice(),
-                Shape::Wild | Shape::Ctor(..) => std::slice::from_ref(&head),
-            };
-            for &alternative in alternatives {
+            let alternatives = self.alternatives(head);
+            self.charge(alternatives.len())?;
+            for alternative in alternatives {
                 if let Shape::Ctor(ctor, _) = self.shapes[alternative] {
                     out.insert(ctor);
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// The rows whose first column matches anything, without it.
-    fn default_rows(&self, rows: &[ListId]) -> Vec<ListId> {
+    fn default_rows(&mut self, rows: &[ListId]) -> Checked<Vec<ListId>> {
         let mut out = Vec::new();
         for &row in rows {
             let Some((head, rest)) = self.rows.split(row) else {
@@ -541,13 +584,17 @@ impl Usefulness {
             let any = match &self.shapes[head] {
                 Shape::Wild => true,
                 Shape::Ctor(..) => false,
-                Shape::Or(alternatives) => alternatives.contains(&WILD),
+                Shape::Or(alternatives) => {
+                    let (any, count) = (alternatives.contains(&WILD), alternatives.len());
+                    self.charge(count)?;
+                    any
+                }
             };
             if any {
                 out.push(rest);
             }
         }
-        out
+        Ok(out)
     }
 }
 

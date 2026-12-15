@@ -8,7 +8,7 @@ use std::rc::Rc;
 use typhoon_diag::{Diagnostic, Span};
 
 use super::patterns::{ArmPattern, Ctor, Pat, PatKind};
-use super::usefulness::{ListId, PatId, RowIndex, Usefulness, Witness, ctor_fields};
+use super::usefulness::{Checked, MAX_WORK, PatId, RowIndex, Usefulness, Witness, ctor_fields};
 use crate::check::Checker;
 use crate::types::{TypeId, TypeTable, VariantShape};
 
@@ -17,33 +17,34 @@ const LISTED_WITNESSES: usize = 3;
 
 impl Checker<'_> {
     /// Reports `arm` when no value reaches it past the arms `usefulness`
-    /// holds, which are `earlier`, or else each `|` alternative in it that
-    /// no value reaches; whether anything was reported.
+    /// holds, the first catch-all among them being `catch_all`, or else
+    /// each `|` alternative in it that no value reaches; whether anything
+    /// was reported.
     pub(crate) fn report_unreachable(
         &mut self,
         usefulness: &mut Usefulness,
-        earlier: &[ArmPattern],
+        catch_all: Option<&ArmPattern>,
         arm: &ArmPattern,
         ty: TypeId,
-    ) -> bool {
+    ) -> Checked<bool> {
         let id = usefulness.intern(&arm.pat);
-        if !usefulness.useful(&self.types, id, ty, &[]) {
-            let diag = self.unreachable_arm(earlier, arm, ty);
+        if !usefulness.useful(&self.types, id, ty, &mut [])? {
+            let diag = self.unreachable_arm(catch_all, arm, ty);
             self.error(diag);
-            return true;
+            return Ok(true);
         }
         if !has_or(&arm.pat) {
-            return false;
+            return Ok(false);
         }
         let mut walk = AlternativeWalk {
             usefulness,
             types: &self.types,
             ty,
             path: Vec::new(),
-            outer: Vec::new(),
+            levels: Vec::new(),
             unreachable: Vec::new(),
         };
-        walk.visit(&arm.pat);
+        walk.visit(&arm.pat)?;
         let reported = walk.unreachable;
         for &span in &reported {
             self.error(Diagnostic::error("unreachable pattern in `|`").with_label(
@@ -51,18 +52,24 @@ impl Checker<'_> {
                 "this pattern is already covered by an earlier pattern",
             ));
         }
-        !reported.is_empty()
+        Ok(!reported.is_empty())
     }
 
-    /// The diagnostic of `arm`, which no value reaches past `earlier`: when
-    /// an earlier arm is a catch-all, it is labelled, and a catch-all
-    /// binding named like a variant of the subject's enum gets a hint.
-    fn unreachable_arm(&self, earlier: &[ArmPattern], arm: &ArmPattern, ty: TypeId) -> Diagnostic {
+    /// The diagnostic of `arm`, which no value reaches past the earlier
+    /// arms: when one of them is a catch-all, the first, `catch_all`, is
+    /// labelled, and a catch-all binding named like a variant of the
+    /// subject's enum gets a hint.
+    fn unreachable_arm(
+        &self,
+        catch_all: Option<&ArmPattern>,
+        arm: &ArmPattern,
+        ty: TypeId,
+    ) -> Diagnostic {
         let mut diag = Diagnostic::error("unreachable match arm").with_label(
             arm.pat.span,
             "this pattern is already covered by earlier arms",
         );
-        let Some(catch_all) = earlier.iter().find(|a| a.pat.is_catch_all()) else {
+        let Some(catch_all) = catch_all else {
             return diag;
         };
         diag = diag.with_secondary(
@@ -90,30 +97,25 @@ impl Checker<'_> {
     /// The type of each binding of `arm`: the `T` of a binding at a
     /// `T | None` position where `None` cannot reach the arm past the arms
     /// `usefulness` holds, its position's type otherwise (RFC-0008 §4.4 #2).
-    /// Only when `analyzed`: no pattern so far failed to check.
     pub(crate) fn binding_types(
         &self,
         usefulness: &mut Usefulness,
         arm: &ArmPattern,
-        analyzed: bool,
         ty: TypeId,
-    ) -> Vec<TypeId> {
+    ) -> Checked<Vec<TypeId>> {
         (0..arm.bindings.len())
             .map(|binding| {
                 let declared = arm.bindings[binding].ty;
                 let Some(inner) = self.types.as_optional(declared) else {
-                    return declared;
+                    return Ok(declared);
                 };
-                if !analyzed {
-                    return declared;
-                }
                 let none = Pat::ctor(Ctor::None, Vec::new(), arm.pat.span);
                 let query = usefulness.intern(&replace_binding(&arm.pat, binding, &none));
-                if usefulness.useful(&self.types, query, ty, &[]) {
+                Ok(if usefulness.useful(&self.types, query, ty, &mut [])? {
                     declared
                 } else {
                     inner
-                }
+                })
             })
             .collect()
     }
@@ -126,12 +128,12 @@ impl Checker<'_> {
         usefulness: &mut Usefulness,
         ty: TypeId,
         at: Span,
-    ) -> bool {
+    ) -> Checked<bool> {
         let wild = usefulness.intern(&Pat::wild(at));
-        if !usefulness.useful(&self.types, wild, ty, &[]) {
-            return false;
+        if !usefulness.useful(&self.types, wild, ty, &mut [])? {
+            return Ok(false);
         }
-        let found = usefulness.witnesses(&self.types, ty, LISTED_WITNESSES + 1);
+        let found = usefulness.witnesses(&self.types, ty, LISTED_WITNESSES + 1)?;
         let shown: Vec<String> = found
             .iter()
             .take(LISTED_WITNESSES)
@@ -149,7 +151,21 @@ impl Checker<'_> {
                 .with_label(at, label)
                 .with_help("add arms for the missing cases, or add a `_ => { ... }` arm"),
         );
-        true
+        Ok(true)
+    }
+
+    /// Reports a `match` whose checks would take more than [`MAX_WORK`]:
+    /// whether it is exhaustive, and whether its later arms are reachable,
+    /// is not known, so nothing is guessed (RFC-0008 §4.4 #3).
+    pub(crate) fn report_too_complex(&mut self, at: Span) {
+        self.error(
+            Diagnostic::error("this `match` is too complex to check")
+                .with_label(
+                    at,
+                    format!("checking it would exceed the limit of {MAX_WORK} steps"),
+                )
+                .with_help("split it into smaller matches, or match on fewer fields at once"),
+        );
     }
 
     /// A missing value of type `ty` as a pattern reads.
@@ -224,16 +240,16 @@ struct AlternativeWalk<'a> {
     /// with its fields and the index of the field the walk is in. A `|` on
     /// the way stands for the alternative the walk is in.
     path: Vec<(Ctor, Rc<[PatId]>, usize)>,
-    /// The arm's pattern narrowed to each alternative before the ones the
-    /// walk is in, as rows.
-    outer: Vec<ListId>,
+    /// For each `|` the walk is in, outermost first: the arm's pattern
+    /// narrowed to each of its alternatives before the walk's.
+    levels: Vec<RowIndex>,
     unreachable: Vec<Span>,
 }
 
 impl AlternativeWalk<'_> {
-    fn visit(&mut self, pat: &Pat) {
+    fn visit(&mut self, pat: &Pat) -> Checked<()> {
         match &pat.kind {
-            PatKind::Or(alternatives) => self.visit_or(alternatives),
+            PatKind::Or(alternatives) => self.visit_or(alternatives)?,
             PatKind::Ctor(ctor, fields) => {
                 let ids: Rc<[PatId]> = fields.iter().map(|f| self.usefulness.intern(f)).collect();
                 for (index, field) in fields.iter().enumerate() {
@@ -241,35 +257,36 @@ impl AlternativeWalk<'_> {
                         continue;
                     }
                     self.path.push((ctor.clone(), Rc::clone(&ids), index));
-                    self.visit(field);
+                    self.visit(field)?;
                     self.path.pop();
                 }
             }
             PatKind::Wild | PatKind::Bind(_) => {}
         }
+        Ok(())
     }
 
-    /// The alternatives of one `|`: each against the earlier ones that can
-    /// match what it does, then the `|`s inside it.
-    fn visit_or(&mut self, alternatives: &[Pat]) {
-        let mark = self.outer.len();
-        let mut before = RowIndex::default();
+    /// The alternatives of one `|`: each against the earlier ones, here and
+    /// in the `|`s around it, then the `|`s inside it.
+    fn visit_or(&mut self, alternatives: &[Pat]) -> Checked<()> {
+        self.levels.push(RowIndex::default());
         for alternative in alternatives {
             let id = self.usefulness.intern(alternative);
-            let head = self.usefulness.head(id);
             let query = self.wrap(id);
-            let mut rows = self.outer[..mark].to_vec();
-            rows.extend(before.candidates(head));
-            if self.usefulness.useful(self.types, query, self.ty, &rows) {
-                self.visit(alternative);
+            if self
+                .usefulness
+                .useful(self.types, query, self.ty, &mut self.levels)?
+            {
+                self.visit(alternative)?;
             } else {
                 self.unreachable.push(alternative.span);
             }
-            let row = self.usefulness.row(query);
-            before.add(head, row);
-            self.outer.push(row);
+            if let Some(level) = self.levels.last_mut() {
+                self.usefulness.index_row(level, query)?;
+            }
         }
-        self.outer.truncate(mark);
+        self.levels.pop();
+        Ok(())
     }
 
     /// The arm's pattern with `pat` where the walk is.

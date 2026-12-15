@@ -5,7 +5,8 @@
 //! the witnesses it finds rather than every way of covering the rest.
 
 use super::{
-    CtorId, Domain, ListId, NIL, Problem, Specialized, Usefulness, Witness, ctor_fields, domain,
+    Checked, CtorId, Domain, ListId, NIL, Problem, Specialized, Usefulness, Witness, ctor_fields,
+    domain,
 };
 use crate::matching::patterns::Ctor;
 use crate::types::{TypeId, TypeTable};
@@ -59,13 +60,12 @@ impl Usefulness {
         types: &TypeTable,
         ty: TypeId,
         limit: usize,
-    ) -> Vec<Witness> {
+    ) -> Checked<Vec<Witness>> {
         let tys = self.cols.cons(ty, NIL);
         let rows = self.arms.all.clone();
-        self.search(types, rows, tys, limit)
-            .into_iter()
-            .filter_map(|mut row| row.pop())
-            .collect()
+        let found = self.search(types, rows, tys, limit);
+        self.forget();
+        Ok(found?.into_iter().filter_map(|mut row| row.pop()).collect())
     }
 
     /// Up to `limit` witness rows of `rows` over the columns `tys`, each
@@ -76,15 +76,15 @@ impl Usefulness {
         rows: Vec<ListId>,
         tys: ListId,
         limit: usize,
-    ) -> Vec<Vec<Witness>> {
-        let mut stack = match self.open(types, rows, tys, limit) {
-            Opened::Found(found) => return found,
+    ) -> Checked<Vec<Vec<Witness>>> {
+        let mut stack = match self.open(types, rows, tys, limit)? {
+            Opened::Found(found) => return Ok(found),
             Opened::Frame(frame) => vec![frame],
         };
         let mut found: Option<Vec<Vec<Witness>>> = None;
         loop {
             let Some(frame) = stack.last_mut() else {
-                return found.unwrap_or_default();
+                return Ok(found.unwrap_or_default());
             };
             if let Some(below) = found.take() {
                 self.absorb(frame, below);
@@ -108,33 +108,49 @@ impl Usefulness {
                         emit_missing(frame, &head);
                         continue;
                     }
+                    // The values that start with `head` are needed only up
+                    // to what the frame still lacks; a later missing head
+                    // reuses them and needs fewer.
                     frame.waiting = Some(Waiting::Rest(head));
-                    (self.default_rows(&frame.rows), frame.rest, frame.limit)
+                    let rows = self.default_rows(&frame.rows)?;
+                    (rows, frame.rest, frame.limit - frame.out.len())
                 }
             };
-            match self.open(types, next.0, next.1, next.2) {
+            match self.open(types, next.0, next.1, next.2)? {
                 Opened::Found(below) => found = Some(below),
                 Opened::Frame(above) => stack.push(above),
             }
         }
     }
 
-    /// Starts the search of `rows` over the columns `tys`.
-    fn open(&mut self, types: &TypeTable, rows: Vec<ListId>, tys: ListId, limit: usize) -> Opened {
+    /// Starts the search of `rows` over the columns `tys`. Equal rows are
+    /// kept once: alternatives that leave the same rest would otherwise
+    /// double the rows at every column.
+    fn open(
+        &mut self,
+        types: &TypeTable,
+        mut rows: Vec<ListId>,
+        tys: ListId,
+        limit: usize,
+    ) -> Checked<Opened> {
+        rows.sort_unstable();
+        rows.dedup();
+        self.charge(1 + rows.len())?;
         let Some((ty, rest)) = self.cols.split(tys) else {
-            return Opened::Found(if rows.is_empty() {
+            return Ok(Opened::Found(if rows.is_empty() {
                 vec![Vec::new()]
             } else {
                 Vec::new()
-            });
+            }));
         };
         let query = self.wild_prefix(self.cols.len(tys), NIL);
-        if !self.solve(types, Problem::new(rows.clone(), query, tys)) {
-            return Opened::Found(Vec::new());
+        if !self.solve(types, Problem::new(rows.clone(), query, tys))? {
+            return Ok(Opened::Found(Vec::new()));
         }
-        let mut tasks = self.tasks(types, &rows, (ty, rest));
+        let mut tasks = self.tasks(types, &rows, (ty, rest))?;
         tasks.reverse();
-        Opened::Frame(Frame {
+        self.stats.frames += 1;
+        Ok(Opened::Frame(Frame {
             rows,
             rest,
             tasks,
@@ -142,25 +158,31 @@ impl Usefulness {
             out: Vec::new(),
             limit,
             defaults: None,
-        })
+        }))
     }
 
     /// The tasks of the first column of `rows`, of type `col.0` before the
     /// columns `col.1`, in the order witnesses are listed: the domain's for
     /// a finite domain; else the literals the rows name, by value, then the
     /// values they do not.
-    fn tasks(&mut self, types: &TypeTable, rows: &[ListId], col: (TypeId, ListId)) -> Vec<Task> {
-        let named = self.head_ctors(rows);
-        match domain(types, col.0) {
+    fn tasks(
+        &mut self,
+        types: &TypeTable,
+        rows: &[ListId],
+        col: (TypeId, ListId),
+    ) -> Checked<Vec<Task>> {
+        let named = self.head_ctors(rows)?;
+        Ok(match domain(types, col.0) {
             Domain::Finite(_) if named.is_empty() => vec![Task::Missing(Witness::Wild)],
             Domain::Finite(all) => {
+                self.charge(all.len())?;
                 let ids: Vec<CtorId> = all.iter().map(|ctor| self.ctor(ctor)).collect();
                 let covered: Vec<CtorId> = ids
                     .iter()
                     .copied()
                     .filter(|id| named.contains(id))
                     .collect();
-                let mut below = self.specialize(types, rows, &covered, col).into_iter();
+                let mut below = self.specialize(types, rows, &covered, col)?.into_iter();
                 let mut tasks = Vec::with_capacity(ids.len());
                 for (ctor, id) in all.into_iter().zip(ids) {
                     let part = if named.contains(&id) {
@@ -181,7 +203,7 @@ impl Usefulness {
             Domain::Infinite => {
                 let mut covered: Vec<CtorId> = named.into_iter().collect();
                 covered.sort_by_key(|&id| literal_key(&self.ctors[id]));
-                let below = self.specialize(types, rows, &covered, col);
+                let below = self.specialize(types, rows, &covered, col)?;
                 covered
                     .into_iter()
                     .zip(below)
@@ -189,7 +211,7 @@ impl Usefulness {
                     .chain([Task::Missing(Witness::Wild)])
                     .collect()
             }
-        }
+        })
     }
 
     /// Takes the witness rows `below`, found for the task `frame` waits on.
