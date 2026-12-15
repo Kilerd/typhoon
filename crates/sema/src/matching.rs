@@ -22,7 +22,7 @@ use crate::bindings::{Assigned, Binding, BindingKind};
 use crate::check::{Checker, Flow};
 use crate::hir;
 use crate::narrow::{self, Narrowed};
-use crate::protocols::build::local;
+use crate::protocols::build::{expr, local};
 use crate::types::TypeId;
 
 /// What one arm leaves behind when it falls through.
@@ -134,15 +134,21 @@ impl Checker<'_> {
     }
 
     /// The statement a checked `match` lowers to: the subject stored in a
-    /// hidden local, then the arms.
+    /// hidden local, then the arms. A `None` subject has one value, so it
+    /// only runs for its effects.
     fn lower_match(&mut self, subject: hir::Expr, arms: Vec<ArmLowering>, span: Span) -> hir::Stmt {
         let ty = subject.ty;
-        let id = self.declare_hidden("match", ty, span);
-        let at = local(id, ty, span);
-        let mut stmts = vec![hir::Stmt::Assign {
-            local: id,
-            value: subject,
-        }];
+        let (mut stmts, at) = if ty == TypeId::UNIT {
+            let at = expr(hir::ExprKind::Unit, ty, span);
+            (vec![hir::Stmt::Expr(subject)], at)
+        } else {
+            let id = self.declare_hidden("match", ty, span);
+            let assign = hir::Stmt::Assign {
+                local: id,
+                value: subject,
+            };
+            (vec![assign], local(id, ty, span))
+        };
         stmts.extend(self.lower_arms_linear(&at, arms).stmts);
         hir::Stmt::Group(hir::Block { stmts })
     }
