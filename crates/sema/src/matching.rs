@@ -11,6 +11,7 @@
 mod analysis;
 mod lower;
 mod patterns;
+mod tree;
 mod usefulness;
 
 use typhoon_ast as ast;
@@ -18,6 +19,7 @@ use typhoon_diag::Span;
 
 use self::lower::ArmLowering;
 use self::patterns::{ArmPattern, PatBinding};
+use self::tree::Tree;
 use crate::bindings::{Assigned, Binding, BindingKind};
 use crate::check::{Checker, Flow};
 use crate::hir;
@@ -138,18 +140,26 @@ impl Checker<'_> {
     /// only runs for its effects.
     fn lower_match(&mut self, subject: hir::Expr, arms: Vec<ArmLowering>, span: Span) -> hir::Stmt {
         let ty = subject.ty;
-        let (mut stmts, at) = if ty == TypeId::UNIT {
-            let at = expr(hir::ExprKind::Unit, ty, span);
-            (vec![hir::Stmt::Expr(subject)], at)
+        let (mut stmts, id) = if ty == TypeId::UNIT {
+            (vec![hir::Stmt::Expr(subject)], None)
         } else {
             let id = self.declare_hidden("match", ty, span);
             let assign = hir::Stmt::Assign {
                 local: id,
                 value: subject,
             };
-            (vec![assign], local(id, ty, span))
+            (vec![assign], Some(id))
         };
-        stmts.extend(self.lower_arms_linear(&at, arms).stmts);
+        match Tree::build(self, &arms, ty) {
+            Some(tree) => stmts.extend(self.emit_tree(tree, id, arms, span)),
+            None => {
+                let at = match id {
+                    Some(id) => local(id, ty, span),
+                    None => expr(hir::ExprKind::Unit, ty, span),
+                };
+                stmts.extend(self.lower_arms_linear(&at, arms).stmts);
+            }
+        }
         hir::Stmt::Group(hir::Block { stmts })
     }
 }

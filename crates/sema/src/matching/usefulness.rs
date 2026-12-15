@@ -12,7 +12,7 @@ use super::patterns::{Ctor, Pat, PatKind};
 use crate::types::{Type, TypeId, TypeTable};
 
 /// The wildcard that specialization fills new columns with.
-static WILD: Pat = Pat {
+pub(crate) static WILD: Pat = Pat {
     kind: PatKind::Wild,
     span: Span {
         file: FileId::DUMMY,
@@ -211,6 +211,15 @@ impl Matrix<'_> {
         };
         let heads = head_ctors(&expand_or_heads(rows));
         (!heads.is_empty() && all.iter().all(|c| heads.contains(c))).then_some(all)
+    }
+
+    /// Whether `heads` name every constructor of `ty`, which then has
+    /// finitely many.
+    pub(crate) fn covers(&self, heads: &[Ctor], ty: TypeId) -> bool {
+        match self.domain(ty) {
+            Domain::Finite(all) => all.iter().all(|c| heads.contains(c)),
+            Domain::Infinite => false,
+        }
     }
 
     /// The constructors of `ty` (RFC-0008 §4.4 #3).
