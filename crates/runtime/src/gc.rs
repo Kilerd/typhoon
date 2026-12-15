@@ -5,26 +5,42 @@
 //!
 //! The GC pressure mode of DESIGN §5.1.1 lives here too: with
 //! `TYPHOON_GC_STRESS=<N>` every `N`th allocation runs a full collection first,
-//! and with `<N>,poison` every block is filled with [`POISON_BYTE`] once the
-//! collector finds it unreachable, so a read through a pointer the collector
-//! could not see returns garbage at once instead of stale data. The mode is
-//! off by default. Switching it on swaps the allocation entry points rather
-//! than setting a flag, so the default path is what it always was: one
-//! indirect call into Boehm, with nothing to test first.
+//! and with `<N>,poison` every block gets a finalizer that fills it with
+//! [`POISON_BYTE`] once a collection has found it unreachable, so a read
+//! through a pointer the collector could not see is likely to return garbage
+//! rather than stale data. The mode is off by default. Switching it on swaps
+//! the allocation entry points rather than setting a flag, so the default path
+//! is what it always was: one indirect call into Boehm, with nothing to test
+//! first.
 
 use std::ffi::{c_int, c_void};
 #[cfg(not(test))]
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// A Boehm finalizer: the unreachable block, then the client data.
-#[cfg(not(test))]
+/// A Boehm finalizer (`GC_finalization_proc`): the block, then the client data.
 type Finalizer = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
 /// An allocation entry point: `GC_malloc`, `GC_malloc_atomic`, or the
 /// pressure mode's wrapper of one of them.
-#[cfg(not(test))]
 type AllocFn = unsafe extern "C" fn(usize) -> *mut c_void;
 
+/// `GC_register_finalizer_no_order`: the block, its finalizer and client data,
+/// then where to store the finalizer and client data it replaces.
+type RegisterFn = unsafe extern "C" fn(
+    *mut c_void,
+    Option<Finalizer>,
+    *mut c_void,
+    *mut Option<Finalizer>,
+    *mut *mut c_void,
+);
+
+// SAFETY: every declaration matches its prototype in Boehm's `gc.h` under the
+// C ABI: `size_t` is `usize`, `int` is `c_int`, a `void *` Boehm writes
+// through or hands back is `*mut c_void` and one it only reads `*const
+// c_void`, a `GC_finalization_proc` is the nullable `Option<Finalizer>`, and
+// the two outputs of `GC_register_finalizer_no_order` are pointers Boehm
+// writes through only when they are not null.
 unsafe extern "C" {
     fn GC_init();
     fn GC_set_all_interior_pointers(enable: c_int);
@@ -36,7 +52,13 @@ unsafe extern "C" {
     #[cfg_attr(test, allow(dead_code))]
     fn GC_malloc_atomic(n: usize) -> *mut c_void;
     #[cfg(not(test))]
+    fn GC_is_disabled() -> c_int;
+    #[cfg(not(test))]
     fn GC_gcollect();
+    #[cfg(not(test))]
+    fn GC_should_invoke_finalizers() -> c_int;
+    #[cfg(not(test))]
+    fn GC_invoke_finalizers() -> c_int;
     #[cfg(not(test))]
     fn GC_size(obj: *const c_void) -> usize;
     #[cfg(not(test))]
@@ -85,21 +107,20 @@ pub(crate) unsafe fn init() -> bool {
 
 /// The byte a poisoned block is filled with: as a length it is negative, and
 /// as a pointer it is far outside any heap.
-#[cfg(not(test))]
 const POISON_BYTE: u8 = 0xDB;
 
 /// The GC pressure mode `TYPHOON_GC_STRESS` selects (DESIGN §5.1.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stress {
+struct Stress {
     /// A full collection runs before every `every`th allocation.
-    pub(crate) every: usize,
-    /// Every block is filled with [`POISON_BYTE`] once it is unreachable.
-    pub(crate) poison: bool,
+    every: usize,
+    /// Every block gets [`poison_block`] as its finalizer.
+    poison: bool,
 }
 
 impl Stress {
     /// Parses `<N>` or `<N>,poison` with `N` at least 1; `None` otherwise.
-    pub(crate) fn parse(value: &str) -> Option<Self> {
+    fn parse(value: &str) -> Option<Self> {
         let (every, poison) = match value.split_once(',') {
             None => (value, false),
             Some((every, "poison")) => (every, true),
@@ -109,6 +130,169 @@ impl Stress {
         Some(Self { every, poison })
     }
 }
+
+/// The Boehm functions the pressure mode calls, as pointers so the unit tests
+/// can hand it recorders instead ([`BOEHM`] in a real program).
+struct Collector {
+    /// `GC_malloc`.
+    malloc: AllocFn,
+    /// `GC_malloc_atomic`.
+    malloc_atomic: AllocFn,
+    /// `GC_gcollect`.
+    gcollect: unsafe extern "C" fn(),
+    /// `GC_should_invoke_finalizers`.
+    should_invoke_finalizers: unsafe extern "C" fn() -> c_int,
+    /// `GC_invoke_finalizers`.
+    invoke_finalizers: unsafe extern "C" fn() -> c_int,
+    /// `GC_register_finalizer_no_order`.
+    register_finalizer: RegisterFn,
+    /// `GC_size`.
+    size: unsafe extern "C" fn(*const c_void) -> usize,
+}
+
+/// The state of the pressure mode: its [`Stress`] and the allocations since
+/// the last forced collection.
+struct Pressure {
+    every: AtomicUsize,
+    poison: AtomicBool,
+    count: AtomicUsize,
+}
+
+/// Boehm could not register the poison finalizer of a block (it ran out of
+/// memory for the record), so the block would never be poisoned.
+#[derive(Debug, PartialEq, Eq)]
+struct Unregistered;
+
+impl Pressure {
+    /// A pressure mode that has not been configured.
+    const fn new() -> Self {
+        Self {
+            every: AtomicUsize::new(0),
+            poison: AtomicBool::new(false),
+            count: AtomicUsize::new(0),
+        }
+    }
+
+    /// Sets the mode to `stress`, the count to zero.
+    fn configure(&self, stress: Stress) {
+        self.every.store(stress.every, Ordering::Relaxed);
+        self.poison.store(stress.poison, Ordering::Relaxed);
+        self.count.store(0, Ordering::Relaxed);
+    }
+
+    /// Allocates `size` bytes from `gc` (`malloc_atomic` when `atomic`) under
+    /// the pressure mode: a full collection first on every `every`th call.
+    /// With poisoning, the finalizers of blocks already found unreachable run
+    /// before the allocation, so a collector that only queues them (one built
+    /// to finalize on demand) poisons too, and the new block gets
+    /// [`poison_block`] as its finalizer.
+    ///
+    /// # Safety
+    ///
+    /// `gc` holds Boehm's functions, or stand-ins that keep their contracts:
+    /// the allocators accept any `size` and return null or the base of a new
+    /// block of at least `size` bytes that `register_finalizer` accepts, and
+    /// the finalizers they run are the ones registered. For Boehm, [`init`]
+    /// has run on the program's thread.
+    unsafe fn alloc(
+        &self,
+        gc: &'static Collector,
+        size: usize,
+        atomic: bool,
+    ) -> Result<*mut c_void, Unregistered> {
+        let count = self.count.load(Ordering::Relaxed) + 1;
+        if count >= self.every.load(Ordering::Relaxed) {
+            self.count.store(0, Ordering::Relaxed);
+            // SAFETY: `gc` keeps Boehm's contracts (caller); any allocation
+            // may collect here anyway, so forcing it frees nothing an
+            // ordinary collection here would keep.
+            unsafe { (gc.gcollect)() };
+        } else {
+            self.count.store(count, Ordering::Relaxed);
+        }
+        let poison = self.poison.load(Ordering::Relaxed);
+        // SAFETY: `gc` keeps Boehm's contracts (caller); the query only reads.
+        if poison && unsafe { (gc.should_invoke_finalizers)() } != 0 {
+            // SAFETY: as above; the pending finalizers are `poison_block`,
+            // which only writes into the unreachable blocks it was registered
+            // on.
+            unsafe { (gc.invoke_finalizers)() };
+        }
+        let malloc = if atomic { gc.malloc_atomic } else { gc.malloc };
+        // SAFETY: `malloc` accepts any `size` and returns null on failure
+        // (caller).
+        let block = unsafe { malloc(size) };
+        if poison && !block.is_null() {
+            // SAFETY: `block` is the base of a new block `gc` accepts (caller).
+            unsafe { register_poison(gc, block) }?;
+        }
+        Ok(block)
+    }
+}
+
+/// Registers [`poison_block`] as the finalizer of `block`, with `gc` as its
+/// client data so the finalizer can ask `gc.size` how long the block is.
+///
+/// Boehm returns nothing. When it cannot allocate the record it leaves both
+/// outputs as they were, and on success it sets the replaced finalizer to
+/// null, as `block` is new and had none; so that output starts out non-null.
+///
+/// # Safety
+///
+/// `block` is the base of a new block that `gc.register_finalizer` accepts.
+unsafe fn register_poison(gc: &'static Collector, block: *mut c_void) -> Result<(), Unregistered> {
+    let mut replaced: Option<Finalizer> = Some(poison_block);
+    let data = std::ptr::from_ref(gc).cast_mut().cast::<c_void>();
+    // SAFETY: `block` is a block base (caller), `replaced` is a valid output,
+    // and the client data output may be null (`gc.h`).
+    unsafe {
+        (gc.register_finalizer)(
+            block,
+            Some(poison_block),
+            data,
+            &mut replaced,
+            std::ptr::null_mut(),
+        )
+    };
+    match replaced {
+        None => Ok(()),
+        Some(_) => Err(Unregistered),
+    }
+}
+
+/// The pressure mode's finalizer: fills `block` with [`POISON_BYTE`].
+///
+/// # Safety
+///
+/// Only Boehm, or a test standing in for it, calls it: `block` is the base of
+/// a block [`register_poison`] registered, `data` the [`Collector`] it was
+/// registered with, and a collection has found `block` unreachable.
+unsafe extern "C" fn poison_block(block: *mut c_void, data: *mut c_void) {
+    // SAFETY: `data` is the `&'static Collector` `register_poison` passed.
+    let gc = unsafe { &*data.cast::<Collector>() };
+    // SAFETY: Boehm keeps a block allocated until its finalizer has returned,
+    // so during the call all `gc.size(block)` bytes are still the block's and
+    // writable; and nothing the collector can see points into it, so the
+    // program reaches it only through a pointer the collector missed, which
+    // is what the poison is for.
+    unsafe { std::ptr::write_bytes(block.cast::<u8>(), POISON_BYTE, (gc.size)(block)) }
+}
+
+/// Boehm's own functions, for the pressure mode.
+#[cfg(not(test))]
+static BOEHM: Collector = Collector {
+    malloc: GC_malloc,
+    malloc_atomic: GC_malloc_atomic,
+    gcollect: GC_gcollect,
+    should_invoke_finalizers: GC_should_invoke_finalizers,
+    invoke_finalizers: GC_invoke_finalizers,
+    register_finalizer: GC_register_finalizer_no_order,
+    size: GC_size,
+};
+
+/// The pressure mode of the program, configured by [`configure_stress`].
+#[cfg(not(test))]
+static PRESSURE: Pressure = Pressure::new();
 
 /// The entry point [`malloc`] calls for scanned blocks: `GC_malloc` until
 /// [`configure_stress`] swaps in [`stressed_malloc`]. Only ever holds an
@@ -120,35 +304,35 @@ static MALLOC: AtomicPtr<c_void> = AtomicPtr::new(GC_malloc as AllocFn as *mut c
 #[cfg(not(test))]
 static MALLOC_ATOMIC: AtomicPtr<c_void> =
     AtomicPtr::new(GC_malloc_atomic as AllocFn as *mut c_void);
-/// [`Stress::every`] of the active pressure mode.
-#[cfg(not(test))]
-static STRESS_EVERY: AtomicUsize = AtomicUsize::new(0);
-/// [`Stress::poison`] of the active pressure mode.
-#[cfg(not(test))]
-static STRESS_POISON: AtomicBool = AtomicBool::new(false);
-/// Allocations since the last forced collection.
-#[cfg(not(test))]
-static STRESS_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Turns the pressure mode on when `TYPHOON_GC_STRESS` asks for it. Unset or
-/// empty leaves it off; a value [`Stress::parse`] rejects is a panic rather
-/// than a run that silently goes unstressed.
+/// empty leaves it off. A value [`Stress::parse`] rejects, or a collector
+/// that is disabled (`GC_DONT_GC`) so the forced collections would do
+/// nothing, is a panic rather than a run that silently goes unstressed.
 #[cfg(not(test))]
 fn configure_stress() {
     let Some(value) = std::env::var_os("TYPHOON_GC_STRESS").filter(|v| !v.is_empty()) else {
         return;
     };
     let Some(stress) = value.to_str().and_then(Stress::parse) else {
-        let msg = b"TYPHOON_GC_STRESS must be <N> or <N>,poison with N at least 1";
-        // SAFETY: `msg` is a static literal of `msg.len()` readable bytes.
-        unsafe { crate::ty_panic(msg.as_ptr(), msg.len()) }
+        fail(b"TYPHOON_GC_STRESS must be <N> or <N>,poison with N at least 1");
     };
-    STRESS_POISON.store(stress.poison, Ordering::Relaxed);
-    STRESS_EVERY.store(stress.every, Ordering::Relaxed);
+    // SAFETY: `GC_init` has run (`init`, the only caller).
+    if unsafe { GC_is_disabled() } != 0 {
+        fail(b"TYPHOON_GC_STRESS needs the collector, which is disabled (GC_DONT_GC)");
+    }
+    PRESSURE.configure(stress);
     let stressed: AllocFn = stressed_malloc;
     MALLOC.store(stressed as *mut c_void, Ordering::Relaxed);
     let stressed_atomic: AllocFn = stressed_malloc_atomic;
     MALLOC_ATOMIC.store(stressed_atomic as *mut c_void, Ordering::Relaxed);
+}
+
+/// Ends the program with `panic: <msg>` and exit status 101.
+#[cfg(not(test))]
+fn fail(msg: &[u8]) -> ! {
+    // SAFETY: `msg` is a slice: `msg.len()` readable bytes at `msg.as_ptr()`.
+    unsafe { crate::ty_panic(msg.as_ptr(), msg.len()) }
 }
 
 /// Allocates `size` bytes from Boehm GC (`GC_malloc_atomic` when `atomic`),
@@ -177,7 +361,7 @@ pub(crate) unsafe fn malloc(size: usize, atomic: bool) -> *mut u8 {
 #[cfg(not(test))]
 unsafe extern "C" fn stressed_malloc(size: usize) -> *mut c_void {
     // SAFETY: forwarded from this function's own contract (caller).
-    unsafe { stressed(size, GC_malloc) }
+    unsafe { stressed(size, false) }
 }
 
 /// [`MALLOC_ATOMIC`] under the pressure mode.
@@ -188,58 +372,22 @@ unsafe extern "C" fn stressed_malloc(size: usize) -> *mut c_void {
 #[cfg(not(test))]
 unsafe extern "C" fn stressed_malloc_atomic(size: usize) -> *mut c_void {
     // SAFETY: forwarded from this function's own contract (caller).
-    unsafe { stressed(size, GC_malloc_atomic) }
+    unsafe { stressed(size, true) }
 }
 
-/// `alloc(size)` under the pressure mode: a full collection first on every
-/// `every`th call, then the block, poisoned once unreachable when asked.
+/// [`Pressure::alloc`] on Boehm; a poison finalizer that could not be
+/// registered ends the program rather than leave a block unpoisoned.
 ///
 /// # Safety
 ///
 /// [`init`] must have run first on the program's thread.
 #[cfg(not(test))]
-unsafe fn stressed(size: usize, alloc: AllocFn) -> *mut c_void {
-    let count = STRESS_COUNT.load(Ordering::Relaxed) + 1;
-    if count >= STRESS_EVERY.load(Ordering::Relaxed) {
-        STRESS_COUNT.store(0, Ordering::Relaxed);
-        // SAFETY: `init` ran on this, the program's only thread (caller), and
-        // any allocation may already collect at this point; forcing it frees
-        // nothing an ordinary collection here would keep.
-        unsafe { GC_gcollect() };
-    } else {
-        STRESS_COUNT.store(count, Ordering::Relaxed);
+unsafe fn stressed(size: usize, atomic: bool) -> *mut c_void {
+    // SAFETY: `BOEHM` holds Boehm's own functions, and `init` ran (caller).
+    match unsafe { PRESSURE.alloc(&BOEHM, size, atomic) } {
+        Ok(block) => block,
+        Err(Unregistered) => fail(b"TYPHOON_GC_STRESS could not register a poison finalizer"),
     }
-    // SAFETY: forwarded from this function's own contract (caller); `alloc`
-    // accepts any `size` and returns null on failure.
-    let block = unsafe { alloc(size) };
-    if !block.is_null() && STRESS_POISON.load(Ordering::Relaxed) {
-        // SAFETY: `block` is the base of a block Boehm just returned, and
-        // `gc.h` allows null for the old finalizer and client data outputs.
-        unsafe {
-            GC_register_finalizer_no_order(
-                block,
-                Some(poison_block),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-    }
-    block
-}
-
-/// The pressure mode's finalizer: fills a block the collector found
-/// unreachable with [`POISON_BYTE`].
-///
-/// # Safety
-///
-/// Only Boehm calls it, with the base of a block it is about to reclaim.
-#[cfg(not(test))]
-unsafe extern "C" fn poison_block(obj: *mut c_void, _client_data: *mut c_void) {
-    // SAFETY: `obj` is the base of a GC block (Boehm's finalizer contract,
-    // caller) that spans `GC_size(obj)` bytes and that nothing reachable
-    // points into any more, so overwriting it breaks no live value.
-    unsafe { std::ptr::write_bytes(obj.cast::<u8>(), POISON_BYTE, GC_size(obj)) }
 }
 
 /// Reads Boehm's current `all_interior_pointers` flag (for unit tests).

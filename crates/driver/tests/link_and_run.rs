@@ -10,7 +10,8 @@ mod common;
 use std::path::PathBuf;
 
 use typhoon_driver::{
-    BuildOptions, DriverError, RunEnv, compile_source, link_ll, run_binary, run_binary_with_env,
+    BuildOptions, DriverError, RunEnv, RunOutput, compile_source, link_ll, run_binary,
+    run_binary_with_env,
 };
 
 use common::{Scratch, ensure_runtime_lib, fixture};
@@ -65,13 +66,10 @@ fn gc_allocation_links_and_runs() {
     assert_eq!(out.stdout, b"200\n");
 }
 
-/// `TYPHOON_GC_STRESS` (DESIGN §5.1.1) is read at startup: the strongest
-/// setting runs an allocating program correctly, and a malformed value stops
-/// the program before `main` instead of running it unstressed.
-#[test]
-fn gc_stress_mode_is_read_at_startup() {
+/// A program that allocates 2000 strings, built into `scratch`, and a way to
+/// run it in an environment of exactly the given variables.
+fn stress_program(scratch: &Scratch) -> impl Fn(&[(&str, &str)]) -> RunOutput {
     ensure_runtime_lib();
-    let scratch = Scratch::new("gc-stress");
     let source = "fn main() {\n    let xs: list<str> = []\n    for i in range(2000) {\n        \
                   xs.append(f\"n{i}\")\n    }\n    print(len(xs), xs[0], xs[1999])\n}\n";
     let opts = BuildOptions {
@@ -79,29 +77,61 @@ fn gc_stress_mode_is_read_at_startup() {
         ..BuildOptions::default()
     };
     let artifact = compile_source("stress.ty", source, &opts).expect("compiles");
-    let run = |value: &str| {
-        let env = [("TYPHOON_GC_STRESS".to_string(), value.to_string())];
+    move |vars| {
+        let env: Vec<_> = vars
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
         run_binary_with_env(artifact.binary(), &[], b"", None, RunEnv::Clear(&env)).unwrap()
-    };
+    }
+}
+
+/// Asserts that `out` is the stress program's normal output.
+fn assert_ran(out: &RunOutput, label: &str) {
+    assert_eq!(
+        out.status,
+        0,
+        "{label}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"2000 n0 n1999\n", "{label}");
+}
+
+/// Asserts that `out` is a panic before `main` whose message has `message`.
+fn assert_refused(out: &RunOutput, message: &str, label: &str) {
+    assert_eq!(out.status, 101, "{label}");
+    assert_eq!(out.stdout, b"", "{label}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(message), "{label}: {stderr}");
+}
+
+/// `TYPHOON_GC_STRESS` (DESIGN §5.1.1) is read at startup: the strongest
+/// setting runs an allocating program correctly, and a malformed value stops
+/// the program before `main` instead of running it unstressed.
+#[test]
+fn gc_stress_mode_is_read_at_startup() {
+    let scratch = Scratch::new("gc-stress");
+    let run = stress_program(&scratch);
     for good in ["", "1", "1,poison", "16,poison"] {
-        let out = run(good);
-        assert_eq!(
-            out.status,
-            0,
-            "{good:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(out.stdout, b"2000 n0 n1999\n", "{good:?}");
+        assert_ran(&run(&[("TYPHOON_GC_STRESS", good)]), good);
     }
     for bad in ["0", "16,", "16,Poison", "x"] {
-        let out = run(bad);
-        assert_eq!(out.status, 101, "{bad:?}");
-        assert_eq!(out.stdout, b"", "{bad:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("TYPHOON_GC_STRESS must be"),
-            "{bad:?}: {stderr}"
-        );
+        let out = run(&[("TYPHOON_GC_STRESS", bad)]);
+        assert_refused(&out, "TYPHOON_GC_STRESS must be", bad);
+    }
+}
+
+/// With the collector disabled (`GC_DONT_GC`) the forced collections would do
+/// nothing, so the pressure mode refuses to run instead of passing silently;
+/// without the pressure mode the program runs as before.
+#[test]
+fn gc_stress_mode_refuses_a_disabled_collector() {
+    let scratch = Scratch::new("gc-stress-disabled");
+    let run = stress_program(&scratch);
+    assert_ran(&run(&[("GC_DONT_GC", "1")]), "GC_DONT_GC alone");
+    for stress in ["16", "1,poison"] {
+        let out = run(&[("GC_DONT_GC", "1"), ("TYPHOON_GC_STRESS", stress)]);
+        assert_refused(&out, "which is disabled (GC_DONT_GC)", stress);
     }
 }
 
