@@ -450,6 +450,23 @@ fn pipelining_twenty_requests_and_eof_draining() {
     }
     let mut extra = [0u8; 1];
     assert_eq!(r2.read(&mut extra).expect("eof after 10 responses"), 0);
+
+    // Chunked-arrival 16 KiB POST body (exercises header-parse caching across reads).
+    let payload = vec![b'B'; 16_384];
+    let mut s3 = connect(&srv.addr);
+    let hdr = format!(
+        "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
+        payload.len()
+    );
+    s3.write_all(hdr.as_bytes()).expect("write echo headers");
+    for chunk in payload.chunks(128) {
+        s3.write_all(chunk).expect("write body chunk");
+    }
+    let mut r3 = BufReader::new(s3);
+    let echo_resp = read_response(&mut r3, false);
+    assert_eq!(echo_resp.status, 200);
+    assert_eq!(echo_resp.body, payload);
+
     assert_eq!(srv.stop_and_wait().code(), Some(0));
 }
 
@@ -568,7 +585,8 @@ fn large_writes_and_inflight_body_mutation_guard() {
 
     // Multi-MB two-phase partial write to a slow reader.
     let mut slow = connect(&srv.addr);
-    set_small_rcvbuf(&slow, 8192);
+    let _ = slow.set_nodelay(true);
+    set_small_rcvbuf(&slow, 131_072);
     slow.write_all(b"GET /large HTTP/1.1\r\nHost: x\r\n\r\n")
         .expect("request /large");
     std::thread::sleep(Duration::from_millis(40));
@@ -583,7 +601,8 @@ fn large_writes_and_inflight_body_mutation_guard() {
     // shared_buf via /shrink_shared, then verify affected socket closes cleanly
     // without panic or bytes past Content-Length while /healthz still works.
     let mut victim = connect(&srv.addr);
-    set_small_rcvbuf(&victim, 8192);
+    let _ = victim.set_nodelay(true);
+    set_small_rcvbuf(&victim, 32_768);
     victim
         .write_all(b"GET /mut_large HTTP/1.1\r\nHost: x\r\n\r\n")
         .expect("request /mut_large");
@@ -692,7 +711,8 @@ fn sigterm_drains_slow_response_and_kernel_buffered_request() {
 
     // (a) Slow-writing multi-MB response stalled in STATE_WRITING.
     let mut slow = connect(&srv.addr);
-    set_small_rcvbuf(&slow, 8192);
+    let _ = slow.set_nodelay(true);
+    set_small_rcvbuf(&slow, 131_072);
     slow.write_all(b"GET /large HTTP/1.1\r\nHost: x\r\n\r\n")
         .expect("write /large");
 

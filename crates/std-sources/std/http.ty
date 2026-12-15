@@ -87,10 +87,37 @@ fn has_connection_close(headers: list<tuple<str, str>>) -> bool {
     return False
 }
 
+fn compute_expected_request_len(buf: bytes) -> int {
+    let idx = buf.find("\r\n\r\n")
+    if idx == -1 {
+        return 0
+    }
+    let head_res = buf[:idx].decode()
+    if head_res is Err {
+        return 0
+    }
+    let lines = head_res.split("\r\n")
+    let mut i = 1
+    let n = len(lines)
+    while i < n {
+        let line = lines[i]
+        let colon = line.find(":")
+        if colon > 0 and line[:colon].lower() == "content-length" {
+            let parsed = int.parse(trim_ows(line[colon + 1:]))
+            if parsed is Ok {
+                return idx + 4 + parsed
+            }
+        }
+        i += 1
+    }
+    return 0
+}
+
 struct Conn {
     stream: net.TcpStream
     state: int
     read_buf: bytes
+    expected_len: int
     eof_seen: bool
     head_buf: bytes
     head_off: int
@@ -283,6 +310,7 @@ impl LoopState {
                 stream=acc,
                 state=STATE_READING,
                 read_buf=bytes(),
+                expected_len=0,
                 eof_seen=False,
                 head_buf=bytes(),
                 head_off=0,
@@ -558,6 +586,15 @@ fn parse_and_dispatch<H: Handler>(st: LoopState, tok: int, handler: H) {
             }
             return
         }
+        if conn.expected_len > 0 {
+            if len(conn.read_buf) < conn.expected_len {
+                if conn.eof_seen {
+                    st.close_conn(tok)
+                }
+                return
+            }
+            conn.expected_len = 0
+        }
         let parsed = proto.parse_request(conn.read_buf, st.config.max_header_bytes, st.config.max_body_bytes)
         if parsed is Err {
             st.start_error_response(tok, conn, parsed.status, parsed.message, True)
@@ -567,6 +604,11 @@ fn parse_and_dispatch<H: Handler>(st: LoopState, tok: int, handler: H) {
         if maybe is None {
             if conn.eof_seen {
                 st.close_conn(tok)
+            } else {
+                let want = compute_expected_request_len(conn.read_buf)
+                if want > len(conn.read_buf) {
+                    conn.expected_len = want
+                }
             }
             return
         }
