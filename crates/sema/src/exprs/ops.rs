@@ -141,104 +141,9 @@ impl Checker<'_> {
         }
 
         let ty = lhs.ty;
-        let int_op = |op: ast::BinOp| -> Option<hir::IntOp> {
-            Some(match op {
-                ast::BinOp::Add => hir::IntOp::Add,
-                ast::BinOp::Sub => hir::IntOp::Sub,
-                ast::BinOp::Mul => hir::IntOp::Mul,
-                ast::BinOp::FloorDiv => hir::IntOp::FloorDiv,
-                ast::BinOp::Mod => hir::IntOp::Mod,
-                ast::BinOp::Pow => hir::IntOp::Pow,
-                ast::BinOp::BitAnd => hir::IntOp::BitAnd,
-                ast::BinOp::BitOr => hir::IntOp::BitOr,
-                ast::BinOp::BitXor => hir::IntOp::BitXor,
-                ast::BinOp::Shl => hir::IntOp::Shl,
-                ast::BinOp::Shr => hir::IntOp::Shr,
-                ast::BinOp::Div => return None,
-            })
-        };
-
         match ty {
-            TypeId::INT => {
-                if op == ast::BinOp::Div {
-                    return hir::Expr {
-                        kind: hir::ExprKind::IntDiv {
-                            lhs: Box::new(lhs),
-                            rhs: Box::new(rhs),
-                        },
-                        ty: TypeId::FLOAT,
-                        span,
-                    };
-                }
-                // `x ** 2` is a multiplication, not a runtime call.
-                if op == ast::BinOp::Pow && matches!(rhs.kind, hir::ExprKind::Int(2)) {
-                    return hir::Expr {
-                        kind: hir::ExprKind::IntSquare(Box::new(lhs)),
-                        ty: TypeId::INT,
-                        span,
-                    };
-                }
-                let op = int_op(op).expect("Div handled above");
-                hir::Expr {
-                    kind: hir::ExprKind::IntBin {
-                        op,
-                        lhs: Box::new(lhs),
-                        rhs: Box::new(rhs),
-                    },
-                    ty: TypeId::INT,
-                    span,
-                }
-            }
-            TypeId::FLOAT => {
-                let float_op = match op {
-                    ast::BinOp::Add => hir::FloatOp::Add,
-                    ast::BinOp::Sub => hir::FloatOp::Sub,
-                    ast::BinOp::Mul => hir::FloatOp::Mul,
-                    ast::BinOp::Div => hir::FloatOp::Div,
-                    ast::BinOp::FloorDiv => hir::FloatOp::FloorDiv,
-                    ast::BinOp::Mod => hir::FloatOp::Mod,
-                    ast::BinOp::Pow => {
-                        // DESIGN §4.3: `x ** 0.5` is a square root and
-                        // `x ** 2.0` a multiplication when the exponent is a
-                        // literal or named constant (`hir::ExprKind::Float`).
-                        if let hir::ExprKind::Float(v) = rhs.kind
-                            && let Some(special) = crate::consts::special_float_pow_exp(v)
-                        {
-                            let kind = match special {
-                                crate::consts::FloatPowSpecial::Sqrt => {
-                                    hir::ExprKind::FloatSqrt(Box::new(lhs))
-                                }
-                                crate::consts::FloatPowSpecial::Square => {
-                                    hir::ExprKind::FloatSquare(Box::new(lhs))
-                                }
-                            };
-                            return hir::Expr {
-                                kind,
-                                ty: TypeId::FLOAT,
-                                span,
-                            };
-                        }
-                        hir::FloatOp::Pow
-                    }
-                    ast::BinOp::BitAnd
-                    | ast::BinOp::BitOr
-                    | ast::BinOp::BitXor
-                    | ast::BinOp::Shl
-                    | ast::BinOp::Shr => {
-                        self.bitwise_on_non_int(op, op_span, ty);
-                        return self.error_expr(span);
-                    }
-                };
-                hir::Expr {
-                    kind: hir::ExprKind::FloatBin {
-                        op: float_op,
-                        lhs: Box::new(lhs),
-                        rhs: Box::new(rhs),
-                    },
-                    ty: TypeId::FLOAT,
-                    span,
-                }
-            }
+            TypeId::INT => Self::int_binary(op, lhs, rhs, span),
+            TypeId::FLOAT => self.float_binary(op, op_span, ty, lhs, rhs, span),
             TypeId::STR if op == ast::BinOp::Add => hir::Expr {
                 kind: hir::ExprKind::StrConcat {
                     lhs: Box::new(lhs),
@@ -281,6 +186,116 @@ impl Checker<'_> {
                 }
                 self.error_expr(span)
             }
+        }
+    }
+
+    /// An arithmetic or bitwise operator on two `int`s. `/` gives a `float`.
+    fn int_binary(op: ast::BinOp, lhs: hir::Expr, rhs: hir::Expr, span: Span) -> hir::Expr {
+        let int_op = |op: ast::BinOp| -> Option<hir::IntOp> {
+            Some(match op {
+                ast::BinOp::Add => hir::IntOp::Add,
+                ast::BinOp::Sub => hir::IntOp::Sub,
+                ast::BinOp::Mul => hir::IntOp::Mul,
+                ast::BinOp::FloorDiv => hir::IntOp::FloorDiv,
+                ast::BinOp::Mod => hir::IntOp::Mod,
+                ast::BinOp::Pow => hir::IntOp::Pow,
+                ast::BinOp::BitAnd => hir::IntOp::BitAnd,
+                ast::BinOp::BitOr => hir::IntOp::BitOr,
+                ast::BinOp::BitXor => hir::IntOp::BitXor,
+                ast::BinOp::Shl => hir::IntOp::Shl,
+                ast::BinOp::Shr => hir::IntOp::Shr,
+                ast::BinOp::Div => return None,
+            })
+        };
+
+        if op == ast::BinOp::Div {
+            return hir::Expr {
+                kind: hir::ExprKind::IntDiv {
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                ty: TypeId::FLOAT,
+                span,
+            };
+        }
+        // `x ** 2` is a multiplication, not a runtime call.
+        if op == ast::BinOp::Pow && matches!(rhs.kind, hir::ExprKind::Int(2)) {
+            return hir::Expr {
+                kind: hir::ExprKind::IntSquare(Box::new(lhs)),
+                ty: TypeId::INT,
+                span,
+            };
+        }
+        let op = int_op(op).expect("Div handled above");
+        hir::Expr {
+            kind: hir::ExprKind::IntBin {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            ty: TypeId::INT,
+            span,
+        }
+    }
+
+    /// An arithmetic operator on two `float`s, whose type is `ty`. Bitwise
+    /// operators are an error.
+    fn float_binary(
+        &mut self,
+        op: ast::BinOp,
+        op_span: Span,
+        ty: TypeId,
+        lhs: hir::Expr,
+        rhs: hir::Expr,
+        span: Span,
+    ) -> hir::Expr {
+        let float_op = match op {
+            ast::BinOp::Add => hir::FloatOp::Add,
+            ast::BinOp::Sub => hir::FloatOp::Sub,
+            ast::BinOp::Mul => hir::FloatOp::Mul,
+            ast::BinOp::Div => hir::FloatOp::Div,
+            ast::BinOp::FloorDiv => hir::FloatOp::FloorDiv,
+            ast::BinOp::Mod => hir::FloatOp::Mod,
+            ast::BinOp::Pow => {
+                // DESIGN §4.3: `x ** 0.5` is a square root and
+                // `x ** 2.0` a multiplication when the exponent is a
+                // literal or named constant (`hir::ExprKind::Float`).
+                if let hir::ExprKind::Float(v) = rhs.kind
+                    && let Some(special) = crate::consts::special_float_pow_exp(v)
+                {
+                    let kind = match special {
+                        crate::consts::FloatPowSpecial::Sqrt => {
+                            hir::ExprKind::FloatSqrt(Box::new(lhs))
+                        }
+                        crate::consts::FloatPowSpecial::Square => {
+                            hir::ExprKind::FloatSquare(Box::new(lhs))
+                        }
+                    };
+                    return hir::Expr {
+                        kind,
+                        ty: TypeId::FLOAT,
+                        span,
+                    };
+                }
+                hir::FloatOp::Pow
+            }
+            ast::BinOp::BitAnd
+            | ast::BinOp::BitOr
+            | ast::BinOp::BitXor
+            | ast::BinOp::Shl
+            | ast::BinOp::Shr => {
+                self.bitwise_on_non_int(op, op_span, ty);
+                return self.error_expr(span);
+            }
+        };
+        hir::Expr {
+            kind: hir::ExprKind::FloatBin {
+                op: float_op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            ty: TypeId::FLOAT,
+            span,
         }
     }
 

@@ -78,6 +78,20 @@ impl Checker<'_> {
             return self.report_operand_mismatch(&lhs, &rhs, false, span);
         }
 
+        self.lower_compare(entry, op, ordered, lhs, rhs, span)
+    }
+
+    /// Lowers a comparison whose operands have the same type, or reports that
+    /// the type lacks it. `ordered` is false for `==` and `!=`.
+    fn lower_compare(
+        &mut self,
+        entry: &ast::CompareTail,
+        op: hir::CmpOp,
+        ordered: bool,
+        lhs: hir::Expr,
+        rhs: hir::Expr,
+        span: Span,
+    ) -> hir::Expr {
         let kind = match self.types.get(lhs.ty) {
             crate::types::Type::Int => hir::ExprKind::IntCmp {
                 op,
@@ -111,26 +125,7 @@ impl Checker<'_> {
             | crate::types::Type::Result(..)
                 if !ordered =>
             {
-                if !self.ensure_eq(lhs.ty, entry.op_span) {
-                    if self.derive_failed_in(lhs.ty, &[Builtin::Eq]) {
-                        return self.error_expr(span);
-                    }
-                    let name = self.types.name(lhs.ty);
-                    self.error(
-                        Diagnostic::error(format!("`{name}` values cannot be compared"))
-                            .with_label(entry.op_span, "no `==` for this type")
-                            .with_help(
-                                "a struct element needs `__eq__(self, other: S) -> bool` \
-                                 (derive or implement `Eq`), see DESIGN.md section 3.11",
-                            ),
-                    );
-                    return self.error_expr(span);
-                }
-                hir::ExprKind::StructEq {
-                    op,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                }
+                return self.check_struct_eq(entry, op, lhs, rhs, span);
             }
             // `T | None` compares as `None == None`, else the payloads.
             crate::types::Type::Optional(_)
@@ -142,6 +137,62 @@ impl Checker<'_> {
                     rhs: Box::new(rhs),
                 }
             }
+            other => return self.compare_rejected(entry, &lhs, other, span),
+        };
+        hir::Expr {
+            kind,
+            ty: TypeId::BOOL,
+            span,
+        }
+    }
+
+    /// `==` or `!=` on two lists, tuples or results, defined when the values
+    /// they hold have `==` (DESIGN §3.11).
+    fn check_struct_eq(
+        &mut self,
+        entry: &ast::CompareTail,
+        op: hir::CmpOp,
+        lhs: hir::Expr,
+        rhs: hir::Expr,
+        span: Span,
+    ) -> hir::Expr {
+        if !self.ensure_eq(lhs.ty, entry.op_span) {
+            if self.derive_failed_in(lhs.ty, &[Builtin::Eq]) {
+                return self.error_expr(span);
+            }
+            let name = self.types.name(lhs.ty);
+            self.error(
+                Diagnostic::error(format!("`{name}` values cannot be compared"))
+                    .with_label(entry.op_span, "no `==` for this type")
+                    .with_help(
+                        "a struct element needs `__eq__(self, other: S) -> bool` \
+                         (derive or implement `Eq`), see DESIGN.md section 3.11",
+                    ),
+            );
+            return self.error_expr(span);
+        }
+        hir::Expr {
+            kind: hir::ExprKind::StructEq {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            ty: TypeId::BOOL,
+            span,
+        }
+    }
+
+    /// The error for a comparison the operands' type does not have: dicts and
+    /// sets, struct instances and `T | None` values here, any other type
+    /// through `compare_unsupported`.
+    fn compare_rejected(
+        &mut self,
+        entry: &ast::CompareTail,
+        lhs: &hir::Expr,
+        other: Type,
+        span: Span,
+    ) -> hir::Expr {
+        match other {
             crate::types::Type::Dict(..) | crate::types::Type::Set(_) => {
                 let name = self.types.name(lhs.ty);
                 self.error(
@@ -152,7 +203,7 @@ impl Checker<'_> {
                     .with_label(entry.op_span, "no comparison for dicts and sets yet")
                     .with_help("compare `len(...)` and the keys explicitly"),
                 );
-                return self.error_expr(span);
+                self.error_expr(span)
             }
             crate::types::Type::Struct(_) | crate::types::Type::Optional(_) => {
                 let name = self.types.name(lhs.ty);
@@ -168,14 +219,9 @@ impl Checker<'_> {
                     )
                     .with_note("see DESIGN.md section 3.11"),
                 );
-                return self.error_expr(span);
+                self.error_expr(span)
             }
-            other => return self.compare_unsupported(entry, lhs.ty, other, span),
-        };
-        hir::Expr {
-            kind,
-            ty: TypeId::BOOL,
-            span,
+            other => self.compare_unsupported(entry, lhs.ty, other, span),
         }
     }
 
