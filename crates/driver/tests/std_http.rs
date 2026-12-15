@@ -566,13 +566,15 @@ fn protocol_errors_431_without_rst_413_501_and_traversal() {
     assert_eq!(r100.status, 200);
     assert_eq!(r100.body, b"ok");
 
-    let mut req101 =
-        String::from("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 65536\r\n");
+    let mut req101 = String::from("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 65536\r\n");
     for i in 0..99 {
         req101.push_str(&format!("X-{i}: 1\r\n"));
     }
     req101.push_str("\r\n");
-    assert!(req101.len() < 8192, "test must trigger field cap, not byte cap");
+    assert!(
+        req101.len() < 8192,
+        "test must trigger field cap, not byte cap"
+    );
     let t0 = Instant::now();
     let r101 = send_one(&srv.addr, &req101, false);
     assert_eq!(r101.status, 431);
