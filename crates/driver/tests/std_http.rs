@@ -13,15 +13,16 @@ mod common;
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::os::fd::AsRawFd;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::Scratch;
-use common::proc::{KillOnDrop, compile_native};
+use common::proc::{
+    KillOnDrop, compile_native, recv_line, set_rcvbuf, spawn_line_reader,
+    spawn_with_default_signals,
+};
 
 const HARD_TIMEOUT: Duration = Duration::from_secs(5);
 const LARGE_LEN: usize = 4 * 1024 * 1024;
@@ -159,30 +160,6 @@ impl RunningServer {
     }
 }
 
-fn spawn_line_reader<R: Read + Send + 'static>(stream: R) -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stream);
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if tx.send(line).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    rx
-}
-
-fn recv_line(rx: &mpsc::Receiver<String>, timeout: Duration, label: &str) -> String {
-    rx.recv_timeout(timeout)
-        .unwrap_or_else(|e| panic!("timed out waiting for `{label}`: {e}"))
-}
-
 fn start_server(bin: &Path, envs: &[(&str, &str)], nofile_limit: Option<u64>) -> RunningServer {
     let mut cmd = Command::new(bin);
     cmd.stdin(Stdio::null())
@@ -191,26 +168,7 @@ fn start_server(bin: &Path, envs: &[(&str, &str)], nofile_limit: Option<u64>) ->
     for &(k, v) in envs {
         cmd.env(k, v);
     }
-    // SAFETY: `pre_exec` invokes only async-signal-safe `libc::signal`,
-    // `libc::getrlimit`, and `libc::setrlimit`.
-    unsafe {
-        cmd.pre_exec(move || {
-            libc::signal(libc::SIGINT, libc::SIG_DFL);
-            libc::signal(libc::SIGTERM, libc::SIG_DFL);
-            if let Some(limit) = nofile_limit {
-                let mut rl = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) == 0 {
-                    rl.rlim_cur = rl.rlim_cur.min(limit as libc::rlim_t);
-                    let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &rl);
-                }
-            }
-            Ok(())
-        });
-    }
-    let mut child = KillOnDrop::new(cmd.spawn().expect("spawn http test server"));
+    let mut child = spawn_with_default_signals(&mut cmd, nofile_limit);
     let out_rx = spawn_line_reader(child.child.stdout.take().expect("piped stdout"));
     let err_rx = spawn_line_reader(child.child.stderr.take().expect("piped stderr"));
     let addr = recv_line(&out_rx, HARD_TIMEOUT, "local_addr")
@@ -232,19 +190,15 @@ fn connect(addr: &str) -> TcpStream {
     s
 }
 
-fn set_small_rcvbuf(s: &TcpStream, size: libc::c_int) {
-    let fd = s.as_raw_fd();
-    // SAFETY: `fd` is a valid open socket descriptor and `&size` points to `c_int`.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_RCVBUF,
-            (&raw const size).cast::<libc::c_void>(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    assert_eq!(rc, 0, "setsockopt SO_RCVBUF failed");
+fn spawn_trickler(mut writer: TcpStream, byte: u8, count: usize, interval: Duration) {
+    std::thread::spawn(move || {
+        for _ in 0..count {
+            std::thread::sleep(interval);
+            if writer.write_all(&[byte]).is_err() {
+                break;
+            }
+        }
+    });
 }
 
 struct RawResp {
@@ -450,8 +404,18 @@ fn pipelining_twenty_requests_and_eof_draining() {
     }
     let mut extra = [0u8; 1];
     assert_eq!(r2.read(&mut extra).expect("eof after 10 responses"), 0);
+    assert_eq!(srv.stop_and_wait().code(), Some(0));
+}
 
-    // Chunked-arrival 16 KiB POST body (exercises header-parse caching across reads).
+#[test]
+fn pipelining_flood_and_expected_len_reset() {
+    let scratch = Scratch::new("http-flood-reset");
+    let bin = compile_native("http_srv", TEST_SERVER_SRC, scratch.path());
+    let mut srv = start_server(&bin, &[], None);
+
+    // Chunked-arrival 16 KiB POST body (exercises expected_len cache + reset):
+    // pause after first chunk so server caches expected_len, then send a follow-up
+    // GET on the same connection to prove expected_len is cleared back to 0.
     let payload = vec![b'B'; 16_384];
     let mut s3 = connect(&srv.addr);
     let hdr = format!(
@@ -459,13 +423,70 @@ fn pipelining_twenty_requests_and_eof_draining() {
         payload.len()
     );
     s3.write_all(hdr.as_bytes()).expect("write echo headers");
-    for chunk in payload.chunks(128) {
+    s3.write_all(&payload[..128]).expect("write first chunk");
+    std::thread::sleep(Duration::from_millis(20));
+    for chunk in payload[128..].chunks(128) {
         s3.write_all(chunk).expect("write body chunk");
     }
     let mut r3 = BufReader::new(s3);
     let echo_resp = read_response(&mut r3, false);
     assert_eq!(echo_resp.status, 200);
     assert_eq!(echo_resp.body, payload);
+    r3.get_mut()
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+        .expect("write follow-up GET after slow POST");
+    let follow_resp = read_response(&mut r3, false);
+    assert_eq!(follow_resp.status, 200);
+    assert_eq!(follow_resp.body, b"ok");
+    drop(r3);
+
+    // Slow-body POST followed immediately by a pipelined GET in the final write.
+    let pipe_body = vec![b'C'; 8192];
+    let mut s4 = connect(&srv.addr);
+    let hdr4 = format!(
+        "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
+        pipe_body.len()
+    );
+    s4.write_all(hdr4.as_bytes()).expect("write pipe POST head");
+    s4.write_all(&pipe_body[..1024])
+        .expect("write partial POST body");
+    std::thread::sleep(Duration::from_millis(20));
+    let mut tail = pipe_body[1024..].to_vec();
+    tail.extend_from_slice(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n");
+    s4.write_all(&tail)
+        .expect("write remaining body + pipelined GET");
+    let mut r4 = BufReader::new(s4);
+    let r4_post = read_response(&mut r4, false);
+    assert_eq!(r4_post.status, 200);
+    assert_eq!(r4_post.body, pipe_body);
+    let r4_get = read_response(&mut r4, false);
+    assert_eq!(r4_get.status, 200);
+    assert_eq!(r4_get.body, b"ok");
+    drop(r4);
+
+    // Pipelining flood: 1000 pipelined requests on one socket must all succeed
+    // without stalling another client (exercises bounded read_buf & pending cap).
+    let flood_sock = connect(&srv.addr);
+    let mut flood_writer = flood_sock.try_clone().expect("clone flood socket");
+    let flood_thread = std::thread::spawn(move || {
+        let req = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n";
+        let mut chunk = Vec::with_capacity(req.len() * 100);
+        for _ in 0..100 {
+            chunk.extend_from_slice(req);
+        }
+        for _ in 0..10 {
+            flood_writer.write_all(&chunk).expect("write flood chunk");
+        }
+    });
+    let mut r_flood = BufReader::new(flood_sock);
+    for i in 0..1000 {
+        let resp = read_response(&mut r_flood, false);
+        assert_eq!(resp.status, 200, "flood response {i}");
+        assert_eq!(resp.body, b"ok");
+    }
+    flood_thread.join().expect("flood writer thread");
+    let after_flood = send_one(&srv.addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", false);
+    assert_eq!(after_flood.status, 200);
 
     assert_eq!(srv.stop_and_wait().code(), Some(0));
 }
@@ -578,25 +599,54 @@ fn slow_clients_slowloris_408_and_idle_timeout_isolation() {
     );
 
     let mut silent = connect(&srv.addr);
+
+    // True slow-header trickler: keeps sending 1 byte every 60 ms (< 200 ms)
+    // to prove 408 measures from the first byte of the request, not last byte.
     let mut slow_hdr = connect(&srv.addr);
+    let hdr_start = Instant::now();
     slow_hdr
-        .write_all(b"GET /healthz HTTP/1.1\r\nHo")
-        .expect("partial header");
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nX-Slow: ")
+        .expect("initial slow header");
+    spawn_trickler(
+        slow_hdr.try_clone().expect("clone slow_hdr"),
+        b'a',
+        12,
+        Duration::from_millis(60),
+    );
+
+    // True slow-body trickler: complete headers + 1 byte every 60 ms (< 200 ms).
     let mut slow_body = connect(&srv.addr);
+    let body_start = Instant::now();
     slow_body
-        .write_all(b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nabc")
-        .expect("partial body");
+        .write_all(b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\na")
+        .expect("initial slow body");
+    spawn_trickler(
+        slow_body.try_clone().expect("clone slow_body"),
+        b'b',
+        12,
+        Duration::from_millis(60),
+    );
 
     // Fast client must remain unaffected while all three slow sockets are open.
     let fast = send_one(&srv.addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", false);
     assert_eq!(fast.status, 200);
     assert_eq!(fast.body, b"ok");
 
-    // Slow header and slow body both receive 408 Request Timeout.
+    // Slow header and slow body both receive 408 well before trickling finishes.
     let mut r_hdr = BufReader::new(slow_hdr);
     assert_eq!(read_response(&mut r_hdr, false).status, 408);
+    assert!(
+        hdr_start.elapsed() < Duration::from_millis(700),
+        "slow-header 408 took too long: {:?}",
+        hdr_start.elapsed()
+    );
     let mut r_body = BufReader::new(slow_body);
     assert_eq!(read_response(&mut r_body, false).status, 408);
+    assert!(
+        body_start.elapsed() < Duration::from_millis(700),
+        "slow-body 408 took too long: {:?}",
+        body_start.elapsed()
+    );
 
     // Silent socket is closed on idle timeout.
     let mut b = [0u8; 1];
@@ -615,7 +665,7 @@ fn large_writes_and_inflight_body_mutation_guard() {
     // Multi-MB two-phase partial write to a slow reader.
     let mut slow = connect(&srv.addr);
     let _ = slow.set_nodelay(true);
-    set_small_rcvbuf(&slow, 131_072);
+    set_rcvbuf(&slow, 131_072);
     slow.write_all(b"GET /large HTTP/1.1\r\nHost: x\r\n\r\n")
         .expect("request /large");
     std::thread::sleep(Duration::from_millis(40));
@@ -631,7 +681,7 @@ fn large_writes_and_inflight_body_mutation_guard() {
     // without panic or bytes past Content-Length while /healthz still works.
     let mut victim = connect(&srv.addr);
     let _ = victim.set_nodelay(true);
-    set_small_rcvbuf(&victim, 32_768);
+    set_rcvbuf(&victim, 32_768);
     victim
         .write_all(b"GET /mut_large HTTP/1.1\r\nHost: x\r\n\r\n")
         .expect("request /mut_large");
@@ -741,7 +791,7 @@ fn sigterm_drains_slow_response_and_kernel_buffered_request() {
     // (a) Slow-writing multi-MB response stalled in STATE_WRITING.
     let mut slow = connect(&srv.addr);
     let _ = slow.set_nodelay(true);
-    set_small_rcvbuf(&slow, 131_072);
+    set_rcvbuf(&slow, 131_072);
     slow.write_all(b"GET /large HTTP/1.1\r\nHost: x\r\n\r\n")
         .expect("write /large");
 

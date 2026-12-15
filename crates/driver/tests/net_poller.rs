@@ -8,41 +8,23 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::Scratch;
-use common::proc::{KillOnDrop, compile_native};
+use common::proc::{
+    KillOnDrop, compile_native, recv_line as recv_line_within, set_rcvbuf, spawn_line_reader,
+    spawn_with_default_signals,
+};
 
 const HARD_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn spawn_line_reader<R: Read + Send + 'static>(stream: R) -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stream);
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if tx.send(line).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    rx
-}
-
 fn recv_line(rx: &mpsc::Receiver<String>, label: &str) -> String {
-    rx.recv_timeout(HARD_TIMEOUT)
-        .unwrap_or_else(|e| panic!("timed out waiting for `{label}`: {e}"))
+    recv_line_within(rx, HARD_TIMEOUT, label)
 }
 
 fn spawn_poller_child(bin: &Path, nofile_limit: Option<u64>) -> KillOnDrop {
@@ -50,27 +32,7 @@ fn spawn_poller_child(bin: &Path, nofile_limit: Option<u64>) -> KillOnDrop {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: `pre_exec` calls only async-signal-safe `libc::signal`,
-    // `libc::getrlimit`, and `libc::setrlimit`.
-    unsafe {
-        cmd.pre_exec(move || {
-            libc::signal(libc::SIGINT, libc::SIG_DFL);
-            libc::signal(libc::SIGTERM, libc::SIG_DFL);
-            if let Some(limit) = nofile_limit {
-                let mut rl = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) == 0 {
-                    let target = limit as libc::rlim_t;
-                    rl.rlim_cur = rl.rlim_cur.min(target);
-                    let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &rl);
-                }
-            }
-            Ok(())
-        });
-    }
-    KillOnDrop::new(cmd.spawn().expect("spawn poller test binary"))
+    spawn_with_default_signals(&mut cmd, nofile_limit)
 }
 
 // -- 1. Slow client isolation + idle timeout --------------------------------
@@ -308,18 +270,7 @@ fn chunked_reads_and_multi_mb_partial_writes_roundtrip() {
         .expect("set write timeout");
     // Cap receive buffer so the 4 MiB echo is guaranteed to fill kernel buffers
     // and exercise non-blocking partial writes (`write_from` + `would_block` + POLLOUT).
-    let rcvbuf: libc::c_int = 32 * 1024;
-    // SAFETY: `conn` is an open TCP socket and `rcvbuf` is a valid `c_int`.
-    let _ = unsafe {
-        use std::os::fd::AsRawFd;
-        libc::setsockopt(
-            conn.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_RCVBUF,
-            (&raw const rcvbuf).cast(),
-            size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
+    set_rcvbuf(&conn, 32 * 1024);
 
     // Send 4 MiB + FIN so the server finishes chunked reading, then wait briefly
     // so the server fills kernel buffers and triggers partial writes / would_block.
@@ -670,15 +621,7 @@ fn sigterm_before_wait_wakes_via_self_pipe_without_lost_wakeup() {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: `pre_exec` invokes only async-signal-safe `libc::signal`.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::signal(libc::SIGINT, libc::SIG_DFL);
-            libc::signal(libc::SIGTERM, libc::SIG_DFL);
-            Ok(())
-        });
-    }
-    let mut child = KillOnDrop::new(cmd.spawn().expect("spawn pre_sigterm binary"));
+    let mut child = spawn_with_default_signals(&mut cmd, None);
     let pid = child.child.id() as libc::pid_t;
     let mut stdin = child.child.stdin.take().expect("piped stdin");
     let out_rx = spawn_line_reader(child.child.stdout.take().expect("piped stdout"));

@@ -2,8 +2,16 @@
 //! `std_services` and `std_services_fs_signal` integration tests
 //! (RFC-0010 §4.20 #2).
 
+use std::io::{BufRead, BufReader, Read};
+#[cfg(unix)]
+use std::net::TcpStream;
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use typhoon_driver::{BuildOptions, compile_source, wasm};
@@ -132,6 +140,75 @@ impl KillOnDrop {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// Spawns a background thread forwarding lines from `stream` over an mpsc channel.
+pub fn spawn_line_reader<R: Read + Send + 'static>(stream: R) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+/// Receives one line from `rx` within `timeout`, panicking with `label` on timeout.
+pub fn recv_line(rx: &mpsc::Receiver<String>, timeout: Duration, label: &str) -> String {
+    rx.recv_timeout(timeout)
+        .unwrap_or_else(|e| panic!("timed out waiting for `{label}`: {e}"))
+}
+
+/// Spawns `cmd` after resetting `SIGINT`/`SIGTERM` to `SIG_DFL` and optionally
+/// lowering `RLIMIT_NOFILE`, returning a [`KillOnDrop`] guard.
+#[cfg(unix)]
+pub fn spawn_with_default_signals(cmd: &mut Command, nofile_limit: Option<u64>) -> KillOnDrop {
+    // SAFETY: `pre_exec` calls only async-signal-safe `libc::signal`,
+    // `libc::getrlimit`, and `libc::setrlimit`.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            if let Some(limit) = nofile_limit {
+                let mut rl = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) == 0 {
+                    rl.rlim_cur = rl.rlim_cur.min(limit as libc::rlim_t);
+                    let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &rl);
+                }
+            }
+            Ok(())
+        });
+    }
+    KillOnDrop::new(cmd.spawn().expect("spawn test child"))
+}
+
+/// Sets `SO_RCVBUF` on an open TCP socket to control loopback backpressure in tests.
+#[cfg(unix)]
+pub fn set_rcvbuf(stream: &TcpStream, size: libc::c_int) {
+    let fd = stream.as_raw_fd();
+    // SAFETY: `fd` is a valid open socket descriptor and `&size` points to `c_int`.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_RCVBUF,
+            (&raw const size).cast::<libc::c_void>(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(rc, 0, "setsockopt SO_RCVBUF failed");
 }
 
 #[cfg(unix)]
