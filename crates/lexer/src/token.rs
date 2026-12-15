@@ -72,6 +72,8 @@ pub enum TokenKind {
     Fn,
     /// `struct` (RFC-0001)
     Struct,
+    /// `enum` (RFC-0008)
+    Enum,
     /// `impl` (RFC-0001)
     Impl,
     /// `trait` (M3, DESIGN 3.11)
@@ -136,9 +138,10 @@ pub enum TokenKind {
     Finally,
     /// `raise` (reserved, M4)
     Raise,
-    /// `match` (reserved, open question)
+    /// `match` (RFC-0008)
     Match,
-    /// `case` (reserved, open question)
+    /// `case` (reserved; the parser explains that `match` arms do not use it,
+    /// RFC-0008)
     Case,
     /// `as` (RFC-0005: `import path as name`)
     As,
@@ -190,6 +193,8 @@ pub enum TokenKind {
     Comma,
     /// `.`
     Dot,
+    /// `..`, the rest of a named-variant pattern (RFC-0008)
+    DotDot,
     /// `(`
     LParen,
     /// `)`
@@ -204,6 +209,8 @@ pub enum TokenKind {
     RBrace,
     /// `->`
     Arrow,
+    /// `=>`, between a `match` pattern and its body (RFC-0008)
+    FatArrow,
     /// `|`
     Pipe,
     /// `&`
@@ -260,6 +267,7 @@ impl TokenKind {
         let kind = match text {
             "fn" => TokenKind::Fn,
             "struct" => TokenKind::Struct,
+            "enum" => TokenKind::Enum,
             "impl" => TokenKind::Impl,
             "trait" => TokenKind::Trait,
             "let" => TokenKind::Let,
@@ -325,6 +333,7 @@ impl TokenKind {
             TokenKind::Colon => ":",
             TokenKind::Comma => ",",
             TokenKind::Dot => ".",
+            TokenKind::DotDot => "..",
             TokenKind::LParen => "(",
             TokenKind::RParen => ")",
             TokenKind::LBracket => "[",
@@ -332,6 +341,7 @@ impl TokenKind {
             TokenKind::LBrace => "{",
             TokenKind::RBrace => "}",
             TokenKind::Arrow => "->",
+            TokenKind::FatArrow => "=>",
             TokenKind::Pipe => "|",
             TokenKind::Amp => "&",
             TokenKind::Caret => "^",
@@ -363,6 +373,7 @@ impl TokenKind {
         let text = match self {
             TokenKind::Fn => "fn",
             TokenKind::Struct => "struct",
+            TokenKind::Enum => "enum",
             TokenKind::Impl => "impl",
             TokenKind::Trait => "trait",
             TokenKind::Let => "let",
@@ -409,6 +420,7 @@ impl TokenKind {
             self,
             TokenKind::Fn
                 | TokenKind::Struct
+                | TokenKind::Enum
                 | TokenKind::Impl
                 | TokenKind::Trait
                 | TokenKind::Let

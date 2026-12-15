@@ -1,0 +1,61 @@
+//! `enum` declarations (RFC-0008 §4.1).
+
+use typhoon_diag::Span;
+
+use super::{GenericParam, Ident, TypeExpr};
+
+/// An `enum` declaration (RFC-0008): a closed set of variants, each a unit,
+/// a positional tuple or a set of named fields. Its behavior lives in
+/// separate `impl` blocks, as for a `struct`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumDecl {
+    /// Whether it was declared `pub`, which exposes the type, every variant
+    /// and every payload field (RFC-0008 §4.3 #2).
+    pub is_pub: bool,
+    /// The traits of the `@derive(...)` line above the enum, in source
+    /// order; empty when there is none.
+    pub derives: Vec<Ident>,
+    /// The enum name.
+    pub name: Ident,
+    /// Generic parameters, empty for a non-generic enum.
+    pub generics: Vec<GenericParam>,
+    /// Variants, in declaration order; their index is their tag.
+    pub variants: Vec<VariantDecl>,
+    /// Span from the `@derive` attribute (or `pub` / `enum` when there is
+    /// none) to the closing `}`.
+    pub span: Span,
+}
+
+/// One variant of an [`EnumDecl`]: `Red`, `Lit(int)` or
+/// `Bin(op: BinOp, lhs: Expr)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariantDecl {
+    /// The variant name.
+    pub name: Ident,
+    /// What the variant carries.
+    pub payload: VariantPayload,
+    /// Span from the name to the closing `)` of its payload, if any.
+    pub span: Span,
+}
+
+/// The payload of a [`VariantDecl`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum VariantPayload {
+    /// No payload: `Red`.
+    Unit,
+    /// Positional fields: `Lit(int)`, `Pair(int, str)`.
+    Tuple(Vec<TypeExpr>),
+    /// Named fields: `Bin(op: BinOp, lhs: Expr)`.
+    Named(Vec<VariantField>),
+}
+
+/// One named field of a variant, `op: BinOp`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariantField {
+    /// The field name.
+    pub name: Ident,
+    /// The declared type; fields are always annotated.
+    pub ty: TypeExpr,
+    /// Span from the name to the end of the type.
+    pub span: Span,
+}

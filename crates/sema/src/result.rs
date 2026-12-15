@@ -57,6 +57,8 @@ impl Checker<'_> {
                 ast::Item::Extern(decl) => {
                     self.reserved_name(decl.name.as_str(), decl.name.span);
                 }
+                // Rejected by `collect_items` until enums are checked.
+                ast::Item::Enum(_) => {}
             }
         }
     }

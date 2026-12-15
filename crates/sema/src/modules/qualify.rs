@@ -97,7 +97,8 @@ impl<'q, 'a> Qualify<'q, 'a> {
                     self.ty(&mut decl.ty);
                     self.expr(&mut decl.value);
                 }
-                ast::Item::Extern(_) => {}
+                // Rejected by `collect_items` until enums are checked.
+                ast::Item::Extern(_) | ast::Item::Enum(_) => {}
             }
         }
     }
@@ -278,6 +279,8 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 self.block(body);
             }
             ast::StmtKind::Return(None) | ast::StmtKind::Break | ast::StmtKind::Continue => {}
+            // Rejected by `check_stmt` until `match` is checked.
+            ast::StmtKind::Match { .. } => {}
         }
     }
 

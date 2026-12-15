@@ -176,7 +176,8 @@ impl Modules {
                     ast::Item::Trait(d) => (ItemKind::Trait, d.is_pub),
                     ast::Item::Const(d) => (ItemKind::Const, d.is_pub),
                     ast::Item::Extern(d) => (ItemKind::Extern, d.is_pub),
-                    ast::Item::Impl(_) => continue,
+                    // Rejected by `collect_items` until enums are checked.
+                    ast::Item::Impl(_) | ast::Item::Enum(_) => continue,
                 };
                 let name = item.name();
                 items.entry(name.name.clone()).or_insert(ItemInfo {

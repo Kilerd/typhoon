@@ -8,7 +8,13 @@ use crate::token::TokenKind;
 impl Scanner<'_> {
     /// Consumes `=` if present, returning `with_eq` when matched and `plain` otherwise.
     fn pick_eq(&mut self, with_eq: TokenKind, plain: TokenKind) -> TokenKind {
-        if self.eat('=') { with_eq } else { plain }
+        self.pick('=', with_eq, plain)
+    }
+
+    /// Consumes `next` if present, returning `matched` when it was and `plain`
+    /// otherwise.
+    fn pick(&mut self, next: char, matched: TokenKind, plain: TokenKind) -> TokenKind {
+        if self.eat(next) { matched } else { plain }
     }
 
     /// `!=` after its `!` (at `start`); a lone `!` is reported and yields
@@ -34,10 +40,8 @@ impl Scanner<'_> {
             '-' => {
                 if self.eat('=') {
                     TokenKind::MinusEq
-                } else if self.eat('>') {
-                    TokenKind::Arrow
                 } else {
-                    TokenKind::Minus
+                    self.pick('>', TokenKind::Arrow, TokenKind::Minus)
                 }
             }
             '*' => {
@@ -55,7 +59,13 @@ impl Scanner<'_> {
                 }
             }
             '%' => self.pick_eq(TokenKind::PercentEq, TokenKind::Percent),
-            '=' => self.pick_eq(TokenKind::EqEq, TokenKind::Eq),
+            '=' => {
+                if self.eat('=') {
+                    TokenKind::EqEq
+                } else {
+                    self.pick('>', TokenKind::FatArrow, TokenKind::Eq)
+                }
+            }
             '!' => {
                 let Some(kind) = self.scan_bang(start) else {
                     return;
@@ -82,7 +92,8 @@ impl Scanner<'_> {
             }
             ':' => TokenKind::Colon,
             ',' => TokenKind::Comma,
-            '.' => TokenKind::Dot,
+            // A `.` before a digit was already scanned as a float.
+            '.' => self.pick('.', TokenKind::DotDot, TokenKind::Dot),
             ';' => TokenKind::Semi,
             '@' => TokenKind::At,
             '?' => TokenKind::Question,

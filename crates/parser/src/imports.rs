@@ -74,7 +74,13 @@ impl Parser<'_> {
             self.sync_to_newline();
             return None;
         }
-        let Some(path) = self.parse_import_path() else {
+        let errors = self.diag_count();
+        // A path that needed recovery, `import enum` (RFC-0008 §4.1 #1), is
+        // not followed.
+        let Some(path) = self
+            .parse_import_path()
+            .filter(|_| self.diag_count() == errors)
+        else {
             self.sync_to_newline();
             return None;
         };
@@ -187,8 +193,8 @@ impl Parser<'_> {
         Some(typhoon_ast::Ident::new(name, span))
     }
 
-    /// `pub fn`, `pub struct`, `pub trait` or `pub const` at the top level,
-    /// at `pub`; reports `pub` where no visibility applies.
+    /// `pub fn`, `pub struct`, `pub enum`, `pub trait` or `pub const` at the
+    /// top level, at `pub`; reports `pub` where no visibility applies.
     pub(crate) fn parse_pub_item(&mut self) -> Option<Item> {
         let start = self.span();
         self.bump(); // `pub`
@@ -203,6 +209,11 @@ impl Parser<'_> {
                 let mut decl = self.parse_struct_decl(Vec::new(), Some(start))?;
                 decl.is_pub = true;
                 Some(Item::Struct(decl))
+            }
+            TokenKind::Enum => {
+                let mut decl = self.parse_enum_decl(Vec::new(), Some(start))?;
+                decl.is_pub = true;
+                Some(Item::Enum(decl))
             }
             TokenKind::Trait => {
                 let mut decl = self.parse_trait_decl()?;
@@ -241,6 +252,10 @@ impl Parser<'_> {
                         decl.is_pub = true;
                         Some(Item::Struct(decl))
                     }
+                    Some(Item::Enum(mut decl)) => {
+                        decl.is_pub = true;
+                        Some(Item::Enum(decl))
+                    }
                     Some(Item::Extern(mut decl)) => {
                         decl.is_pub = true;
                         Some(Item::Extern(decl))
@@ -249,7 +264,7 @@ impl Parser<'_> {
                 }
             }
             _ => {
-                self.expected("`fn`, `struct`, `trait` or `const` after `pub`");
+                self.expected("`fn`, `struct`, `enum`, `trait` or `const` after `pub`");
                 self.sync_to_item();
                 None
             }

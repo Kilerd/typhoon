@@ -421,6 +421,14 @@ impl<'a> Checker<'a> {
                 }
                 (Some(hir::Stmt::Continue), Flow::Diverges)
             }
+            // RFC-0008: parsed, but not checked yet.
+            ast::StmtKind::Match { span, .. } => {
+                self.error(
+                    Diagnostic::error("`match` is not supported yet")
+                        .with_label(*span, "not supported yet"),
+                );
+                (None, Flow::Falls)
+            }
         }
     }
 

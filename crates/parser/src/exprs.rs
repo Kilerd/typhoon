@@ -594,6 +594,13 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Expr::new(ExprKind::Error, span)
             }
+            TokenKind::Match | TokenKind::Case => self.reject_keyword_expr(),
+            // RFC-0008 §4.1 #1: reported with its note, then skipped.
+            TokenKind::Enum => {
+                self.expected("an expression");
+                self.bump();
+                Expr::new(ExprKind::Error, span)
+            }
             _ => {
                 self.expected("an expression");
                 Expr::new(ExprKind::Error, span)

@@ -345,6 +345,11 @@ impl<'a> Checker<'a> {
                         self.collect_methods(def, &mut decls);
                     }
                 }
+                // RFC-0008: parsed, but not checked yet.
+                ast::Item::Enum(decl) => self.error(
+                    Diagnostic::error("`enum` declarations are not supported yet")
+                        .with_label(decl.name.span, "not supported yet"),
+                ),
                 ast::Item::Impl(_)
                 | ast::Item::Const(_)
                 | ast::Item::Trait(_)

@@ -121,7 +121,7 @@ fn rejected_import_forms() {
 #[test]
 fn pub_marks_top_level_items() {
     let module = module(
-        "pub fn f() {}\npub const N: int = 1\n@derive(Repr)\npub struct P {\n    x: int\n}\npub trait T {\n    fn m(self)\n}\nfn g() {}\nstruct Q {}\n",
+        "pub fn f() {}\npub const N: int = 1\n@derive(Repr)\npub struct P {\n    x: int\n}\npub trait T {\n    fn m(self)\n}\nfn g() {}\nstruct Q {}\n@derive(Eq)\npub enum E { A }\nenum F { B }\n",
     );
     let flags: Vec<(String, bool)> = module
         .items
@@ -131,6 +131,7 @@ fn pub_marks_top_level_items() {
                 Item::Fn(d) => d.is_pub,
                 Item::Const(d) => d.is_pub,
                 Item::Struct(d) => d.is_pub,
+                Item::Enum(d) => d.is_pub,
                 Item::Trait(d) => d.is_pub,
                 Item::Extern(d) => d.is_pub,
                 Item::Impl(_) => false,
@@ -147,10 +148,16 @@ fn pub_marks_top_level_items() {
             ("T".to_string(), true),
             ("g".to_string(), false),
             ("Q".to_string(), false),
+            ("E".to_string(), true),
+            ("F".to_string(), false),
         ]
     );
     let Item::Struct(decl) = &module.items[2] else {
         panic!("a struct")
+    };
+    assert_eq!(decl.derives.len(), 1, "the attribute precedes `pub`");
+    let Item::Enum(decl) = &module.items[6] else {
+        panic!("an enum")
     };
     assert_eq!(decl.derives.len(), 1, "the attribute precedes `pub`");
 }
@@ -213,7 +220,7 @@ fn misplaced_pub_gets_a_dedicated_diagnostic() {
 fn pub_before_something_that_is_not_an_item() {
     let message = only_message("pub x = 1\n\nfn main() {}\n");
     assert!(
-        message.contains("`fn`, `struct`, `trait` or `const` after `pub`"),
+        message.contains("`fn`, `struct`, `enum`, `trait` or `const` after `pub`"),
         "{message}"
     );
 }
