@@ -7,6 +7,7 @@
 # expect: False "HTTP/1.1 204 No Content\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: keep-alive\r\n\r\n"
 # expect: False "HTTP/1.1 304 Not Modified\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"
 # expect: False "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+# expect: status_599 False "HTTP/1.1 599 \r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 # expect: True "HTTP/1.1 200 OK\r\nContent-Type: application/wasm\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\n" b"\x00asm"
 # expect: OK|Created|No Content|Moved Permanently|Found|Not Modified|Bad Request|Forbidden|Not Found|Method Not Allowed|Request Timeout|Content Too Large|Request Header Fields Too Large|Internal Server Error|Not Implemented|Service Unavailable|HTTP Version Not Supported|
 # expect: Thu, 01 Jan 1970 00:00:00 GMT
@@ -59,6 +60,11 @@ fn main() {
     let r405 = proto.Response.empty(405).with_header("Allow", "GET, HEAD")
     let send_405 = proto.format_response_head(out_405, r405, "POST", False)
     print(send_405, repr(out_405.decode().expect("utf-8")))
+
+    # Upper valid status boundary 599 is accepted with empty reason phrase.
+    let out_599 = bytes()
+    let send_599 = proto.format_response_head(out_599, proto.Response.empty(599), "GET", False)
+    print("status_599", send_599, repr(out_599.decode().expect("utf-8")))
 
     # Response.bytes preserves binary body without copy.
     let raw_wasm = b"\x00asm"

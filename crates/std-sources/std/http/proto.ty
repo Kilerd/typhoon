@@ -212,7 +212,7 @@ fn validate_head_bytes(buf: bytes, idx: int) -> Result<None, ParseError> {
 }
 
 fn parse_headers(lines: list<str>) -> Result<dict<str, str>, ParseError> {
-    let headers: dict<str, str> = {}
+    let grouped: dict<str, list<str>> = {}
     let mut i = 1
     let n = len(lines)
     while i < n {
@@ -231,15 +231,24 @@ fn parse_headers(lines: list<str>) -> Result<dict<str, str>, ParseError> {
             return Err(parse_err(400, "invalid header value"))
         }
         let val = trim_ows(raw_val)
-        if name in headers {
+        if name in grouped {
             if name == "host" or name == "content-length" {
                 return Err(parse_err(400, f"duplicate {name} header"))
             }
-            headers[name] = f"{headers[name]}, {val}"
+            grouped[name].append(val)
         } else {
-            headers[name] = val
+            grouped[name] = [val]
         }
         i += 1
+    }
+    let headers: dict<str, str> = {}
+    for name in grouped {
+        let vals = grouped[name]
+        if len(vals) == 1 {
+            headers[name] = vals[0]
+        } else {
+            headers[name] = ", ".join(vals)
+        }
     }
     return Ok(headers)
 }
