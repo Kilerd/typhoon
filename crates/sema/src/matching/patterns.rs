@@ -6,15 +6,24 @@
 //! its bindings are still bound, with the error type, so that the arm body
 //! adds no diagnostic of its own. The arm is marked failed, and a `match`
 //! with a failed arm skips the exhaustiveness and reachability checks.
+//!
+//! What a pattern takes beyond its own source is paid for out of the
+//! budget of the `match`'s checks (RFC-0008 §4.4 #3): the wildcards of the
+//! fields a named pattern leaves out, before they are made, a search of a
+//! variant's fields, and each diagnostic, as soon as it is made. One
+//! diagnostic is at most as large as the declarations it quotes, so no
+//! more than one is held unpaid.
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
+use super::analysis::diagnostic_words;
+use super::usefulness::{Checked, Usefulness, words_of};
 use crate::check::Checker;
 use crate::exprs::describe_fields;
 use crate::hir;
 use crate::modules::UNRESOLVED;
-use crate::types::{EnumId, Nominal, Type, TypeId, VariantShape};
+use crate::types::{EnumId, FieldInfo, Nominal, Type, TypeId, VariantShape};
 
 /// A checked pattern.
 #[derive(Debug, Clone)]
@@ -100,8 +109,14 @@ pub(crate) struct ArmPattern {
 }
 
 /// The state of checking one arm's pattern.
-#[derive(Default)]
-struct PatCx {
+struct PatCx<'u> {
+    /// The checks of the `match`, out of whose budget the pattern pays.
+    usefulness: &'u mut Usefulness,
+    /// Whether the budget had room for everything paid so far; once it has
+    /// run out, nothing more is checked.
+    status: Checked<()>,
+    /// How many of the checker's diagnostics are paid for.
+    paid: usize,
     bindings: Vec<PatBinding>,
     failed: bool,
     /// Inside a `|` pattern, where bindings are rejected.
@@ -110,19 +125,58 @@ struct PatCx {
     or_reported: bool,
 }
 
+impl PatCx<'_> {
+    /// Counts `amount` of work; whether the budget had room for it.
+    fn charge(&mut self, amount: usize) -> bool {
+        if self.status.is_ok() {
+            self.status = self.usefulness.charge(amount);
+        }
+        self.status.is_ok()
+    }
+}
+
 impl Checker<'_> {
-    /// Checks the pattern of one arm against the subject type `ty`.
-    pub(crate) fn check_arm_pattern(&mut self, pattern: &ast::Pattern, ty: TypeId) -> ArmPattern {
-        let mut cx = PatCx::default();
+    /// Checks the pattern of one arm against the subject type `ty`, paying
+    /// out of the budget of `usefulness`, the checks of its `match`.
+    pub(crate) fn check_arm_pattern(
+        &mut self,
+        pattern: &ast::Pattern,
+        ty: TypeId,
+        usefulness: &mut Usefulness,
+    ) -> Checked<ArmPattern> {
+        let mut cx = PatCx {
+            usefulness,
+            status: Ok(()),
+            paid: self.diags.len(),
+            bindings: Vec::new(),
+            failed: false,
+            in_or: false,
+            or_reported: false,
+        };
         let pat = self.check_pattern(&mut cx, pattern, ty);
-        ArmPattern {
+        cx.status?;
+        Ok(ArmPattern {
             pat,
             bindings: cx.bindings,
             failed: cx.failed || ty == TypeId::ERROR,
-        }
+        })
     }
 
+    /// Checks `pattern` against `ty`, then pays for the diagnostics checking
+    /// it made. Once the budget has run out, a pattern is a wildcard.
     fn check_pattern(&mut self, cx: &mut PatCx, pattern: &ast::Pattern, ty: TypeId) -> Pat {
+        if cx.status.is_err() {
+            return Pat::wild(pattern.span);
+        }
+        let pat = self.pattern_of(cx, pattern, ty);
+        let made = self.diags.as_slice().get(cx.paid..).unwrap_or_default();
+        let words = made.iter().map(diagnostic_words).sum();
+        cx.paid = self.diags.len();
+        cx.charge(words);
+        pat
+    }
+
+    fn pattern_of(&mut self, cx: &mut PatCx, pattern: &ast::Pattern, ty: TypeId) -> Pat {
         let span = pattern.span;
         match &pattern.kind {
             ast::PatternKind::Wildcard => Pat::wild(span),
@@ -433,15 +487,13 @@ impl Checker<'_> {
         args: &ast::VariantPatArgs,
         span: Span,
     ) -> Option<Vec<Pat>> {
-        let shape = self.types.enum_info(id).variants[tag as usize]
-            .shape
-            .clone();
         let path = self.variant_path(id, variant);
-        let diag = match (&shape, args) {
+        let diag = match (self.variant_shape(id, tag), args) {
             (VariantShape::Unit, ast::VariantPatArgs::Unit) => return Some(Vec::new()),
             (VariantShape::Tuple(types), ast::VariantPatArgs::Tuple(items)) => {
                 if types.len() == items.len() {
-                    return Some(self.check_patterns(cx, items, types));
+                    let types = types.clone();
+                    return Some(self.check_patterns(cx, items, &types));
                 }
                 Diagnostic::error(format!(
                     "`{path}` has {} field{}, but this pattern has {}",
@@ -452,15 +504,13 @@ impl Checker<'_> {
                 .with_label(span, format!("expected {} sub-pattern(s)", types.len()))
             }
             (
-                VariantShape::Named(fields),
+                VariantShape::Named(_),
                 ast::VariantPatArgs::Named {
                     fields: written,
                     rest,
                 },
             ) => {
-                let fields: Vec<(String, TypeId)> =
-                    fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
-                return self.named_fields(cx, &path, &fields, written, *rest, span);
+                return self.named_fields(cx, (id, tag), &path, (written, *rest), span);
             }
             (
                 VariantShape::Unit,
@@ -500,29 +550,39 @@ impl Checker<'_> {
         None
     }
 
-    /// `V(name=p, ...)` and `V(name=p, ..)` against the named `fields`.
+    /// `V(name=p, ...)` and `V(name=p, ..)`, of the named variant `tag` of
+    /// `id`, shown as `path`. The fields the pattern leaves out become
+    /// wildcards, paid for before they are made; the names of those it
+    /// misses are listed only when that is an error, without `..`.
     fn named_fields(
         &mut self,
         cx: &mut PatCx,
+        (id, tag): (EnumId, u32),
         path: &str,
-        fields: &[(String, TypeId)],
-        written: &[(ast::Ident, ast::Pattern)],
-        rest: bool,
+        (written, rest): (&[(ast::Ident, ast::Pattern)], bool),
         span: Span,
     ) -> Option<Vec<Pat>> {
-        let mut slots: Vec<Option<Pat>> = vec![None; fields.len()];
+        let count = self.named_shape(id, tag).len();
+        let slot = words_of::<Option<Pat>>() + words_of::<Pat>();
+        if !cx.charge(count.saturating_mul(slot)) {
+            return None;
+        }
+        let mut slots: Vec<Option<Pat>> = vec![None; count];
         let mut ok = true;
+        let mut next = 0;
         for (name, pattern) in written {
-            let index = fields.iter().position(|f| f.0 == name.name);
-            let diag = match index {
-                Some(index) if slots[index].is_none() => {
-                    slots[index] = Some(self.check_pattern(cx, pattern, fields[index].1));
+            let diag = match self.field_index(cx, (id, tag), name.as_str(), next) {
+                Some((index, ty)) if slots[index].is_none() => {
+                    next = index + 1;
+                    slots[index] = Some(self.check_pattern(cx, pattern, ty));
                     continue;
                 }
                 Some(_) => Diagnostic::error(format!("field `{}` specified twice", name.as_str()))
                     .with_label(name.span, "already matched"),
+                None if cx.status.is_err() => return None,
                 None => {
-                    let known = describe_fields(fields.iter().map(|f| f.0.as_str()));
+                    let fields = self.named_shape(id, tag).iter();
+                    let known = describe_fields(fields.map(|f| f.name.as_str()));
                     Diagnostic::error(format!("`{path}` has no field `{}`", name.as_str()))
                         .with_label(name.span, "unknown field")
                         .with_help(format!("`{path}` has {known}"))
@@ -532,23 +592,26 @@ impl Checker<'_> {
             self.check_pattern(cx, pattern, TypeId::ERROR);
             ok = false;
         }
-        let missing: Vec<String> = fields
-            .iter()
-            .zip(&slots)
-            .filter(|(_, slot)| slot.is_none())
-            .map(|(f, _)| format!("`{}`", f.0))
-            .collect();
-        if ok && !rest && !missing.is_empty() {
-            self.error(
-                Diagnostic::error(format!(
-                    "pattern for `{path}` is missing field{}: {}",
-                    if missing.len() == 1 { "" } else { "s" },
-                    missing.join(", ")
-                ))
-                .with_label(span, "these fields are not matched")
-                .with_help("list the remaining fields or add `, ..` to ignore them"),
-            );
-            ok = false;
+        if ok && !rest {
+            let missing: Vec<String> = self
+                .named_shape(id, tag)
+                .iter()
+                .zip(&slots)
+                .filter(|(_, slot)| slot.is_none())
+                .map(|(f, _)| format!("`{}`", f.name))
+                .collect();
+            if !missing.is_empty() {
+                self.error(
+                    Diagnostic::error(format!(
+                        "pattern for `{path}` is missing field{}: {}",
+                        if missing.len() == 1 { "" } else { "s" },
+                        missing.join(", ")
+                    ))
+                    .with_label(span, "these fields are not matched")
+                    .with_help("list the remaining fields or add `, ..` to ignore them"),
+                );
+                ok = false;
+            }
         }
         ok.then(|| {
             slots
@@ -556,6 +619,43 @@ impl Checker<'_> {
                 .map(|slot| slot.unwrap_or_else(|| Pat::wild(span)))
                 .collect()
         })
+    }
+
+    /// The position and type of the field `name` of the named variant
+    /// `tag` of `id`. The field at `next` is tried first, as fields are
+    /// mostly written in order; a search of them all is paid for.
+    fn field_index(
+        &self,
+        cx: &mut PatCx,
+        (id, tag): (EnumId, u32),
+        name: &str,
+        next: usize,
+    ) -> Option<(usize, TypeId)> {
+        let fields = self.named_shape(id, tag);
+        if let Some(field) = fields.get(next).filter(|f| f.name == name) {
+            return Some((next, field.ty));
+        }
+        if !cx.charge(fields.len()) {
+            return None;
+        }
+        fields
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.name == name)
+            .map(|(index, f)| (index, f.ty))
+    }
+
+    /// The payload shape of variant `tag` of `id`.
+    fn variant_shape(&self, id: EnumId, tag: u32) -> &VariantShape {
+        &self.types.enum_info(id).variants[tag as usize].shape
+    }
+
+    /// The fields of variant `tag` of `id`, when it is a named variant.
+    fn named_shape(&self, id: EnumId, tag: u32) -> &[FieldInfo] {
+        match self.variant_shape(id, tag) {
+            VariantShape::Named(fields) => fields,
+            VariantShape::Unit | VariantShape::Tuple(_) => &[],
+        }
     }
 
     /// Checks `items` against the field types `types`, pairwise.

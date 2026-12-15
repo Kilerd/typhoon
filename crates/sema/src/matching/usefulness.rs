@@ -36,6 +36,7 @@ use self::budget::{Budget, Paid, PaidMap};
 pub(crate) use self::budget::{Checked, MAX_WORK};
 #[cfg(test)]
 use self::budget::{TooComplex, Usage};
+pub(super) use self::budget::{text_words, words_of};
 pub(crate) use self::index::RowIndex;
 
 /// An interned pattern; patterns of the same shape share one.
@@ -389,6 +390,12 @@ impl Usefulness {
         self.budget.usage()
     }
 
+    /// Counts `amount` of work done for the checks of the `match` outside
+    /// the search: the fields a pattern leaves out, and the diagnostics.
+    pub(super) fn charge(&mut self, amount: usize) -> Checked<()> {
+        self.budget.charge(amount)
+    }
+
     /// The constructor `id` stands for.
     pub(crate) fn ctor_of(&self, id: CtorId) -> Option<&Ctor> {
         self.ctors.get(id)
@@ -596,9 +603,15 @@ impl Usefulness {
         Ok(id)
     }
 
+    /// The id of `ctor`, copied into the two tables of constructors the
+    /// first time it is met: a `str` literal's text is paid for, for each
+    /// copy, before it is copied.
     fn ctor(&mut self, ctor: &Ctor) -> Checked<CtorId> {
         if let Some(&id) = self.ctor_ids.get(ctor) {
             return Ok(id);
+        }
+        if let Ctor::Str(text) = ctor {
+            self.budget.charge(2 * text_words(text.len()))?;
         }
         self.ctors.add(&mut self.budget, ctor.clone())?;
         let id = self.ctors.len() - 1;

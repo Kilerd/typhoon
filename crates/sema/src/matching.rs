@@ -26,11 +26,41 @@ use crate::narrow::{self, Narrowed};
 use crate::protocols::build::{expr, local};
 use crate::types::TypeId;
 
-/// What one arm leaves behind when it falls through.
-struct ArmExit {
+/// What the arms checked so far agree on, joined one arm at a time, as
+/// each is checked: only one state is kept, however many arms there are.
+struct ArmJoin {
+    /// Whether any of them falls through.
     flow: Flow,
     assigned: Assigned,
     narrowed: Narrowed,
+    /// How many arms were joined.
+    arms: usize,
+}
+
+impl ArmJoin {
+    fn new() -> ArmJoin {
+        ArmJoin {
+            flow: Flow::Diverges,
+            assigned: Assigned::default(),
+            narrowed: Narrowed::new(),
+            arms: 0,
+        }
+    }
+
+    /// Joins the state an arm left with `flow`, of which only the locals
+    /// before the `match`, the first `visible`, are kept: those an arm
+    /// declares are gone after it.
+    fn add(&mut self, flow: Flow, mut assigned: Assigned, mut narrowed: Narrowed, visible: usize) {
+        assigned.truncate(visible);
+        narrowed.retain(|id, _| id.index() < visible);
+        self.assigned = Assigned::join(self.flow, &self.assigned, flow, &assigned);
+        let joined = std::mem::take(&mut self.narrowed);
+        self.narrowed = narrow::join(self.flow, joined, flow, narrowed);
+        if !flow.diverges() {
+            self.flow = Flow::Falls;
+        }
+        self.arms += 1;
+    }
 }
 
 /// The patterns of the arms of a `match`, checked before their bodies.
@@ -52,11 +82,11 @@ impl Checker<'_> {
     /// The patterns are checked first, and the matrix asked about them;
     /// the arm bodies only once that is done. When the checks run out of
     /// work, the `match` gets that one error and nothing else: what the
-    /// matrix found before is dropped, and neither the patterns after nor
-    /// any arm body is checked (RFC-0008 §4.4 #3). The code after it is
-    /// checked as after an error: as if the `match` did not fall through
-    /// and its arms assigned every local, so that nothing they might have
-    /// done is reported again.
+    /// patterns and the matrix found before is dropped, and neither the
+    /// patterns after nor any arm body is checked (RFC-0008 §4.4 #3). The
+    /// code after it is checked as after an error: as if the `match` did not
+    /// fall through, and as if its arms assigned each local they might
+    /// assign, so that nothing they might have done is reported again.
     pub(crate) fn check_match(
         &mut self,
         subject: &ast::Expr,
@@ -65,9 +95,11 @@ impl Checker<'_> {
     ) -> (Option<hir::Stmt>, Flow) {
         let subject = self.check_expr(subject);
         let ty = subject.ty;
+        let mark = self.diags.len();
         let Ok(checked) = self.check_arm_patterns(arms, ty, span) else {
+            self.diags.truncate(mark);
             self.report_too_complex(span);
-            self.fn_state.assigned.assume_assigned();
+            self.assume_arms_ran(arms);
             return (None, Flow::Diverges);
         };
         let rejected = checked.failed || !checked.found.is_empty() || arms.is_empty();
@@ -76,8 +108,9 @@ impl Checker<'_> {
         }
         let entry = self.fn_state.assigned.clone();
         let entry_narrow = self.fn_state.narrowed.clone();
+        let visible = self.fn_state.locals.len();
         let mut lowered = Vec::with_capacity(arms.len());
-        let mut exits = Vec::with_capacity(arms.len());
+        let mut join = ArmJoin::new();
         let parts = checked.patterns.into_iter().zip(checked.types);
         for (arm, (pattern, types)) in arms.iter().zip(parts) {
             self.fn_state.assigned = entry.clone();
@@ -87,18 +120,16 @@ impl Checker<'_> {
                 let (body, flow) = checker.check_block(&arm.body);
                 (locals, body, flow)
             });
-            exits.push(ArmExit {
-                flow,
-                assigned: std::mem::take(&mut self.fn_state.assigned),
-                narrowed: std::mem::take(&mut self.fn_state.narrowed),
-            });
+            let assigned = std::mem::take(&mut self.fn_state.assigned);
+            let narrowed = std::mem::take(&mut self.fn_state.narrowed);
+            join.add(flow, assigned, narrowed, visible);
             lowered.push(ArmLowering {
                 pat: pattern.pat,
                 locals,
                 body,
             });
         }
-        let flow = self.join_arms(exits, entry, entry_narrow);
+        let flow = self.join_arms(join, entry, entry_narrow);
         if rejected {
             return (None, flow);
         }
@@ -127,7 +158,7 @@ impl Checker<'_> {
         };
         let mut catch_all = None;
         for arm in arms {
-            let pattern = self.check_arm_pattern(&arm.pattern, ty);
+            let pattern = self.check_arm_pattern(&arm.pattern, ty, &mut usefulness)?;
             checked.failed |= pattern.failed;
             let types = if checked.failed {
                 pattern.bindings.iter().map(|b| b.ty).collect()
@@ -179,29 +210,19 @@ impl Checker<'_> {
             .collect()
     }
 
-    /// The state after a `match` whose arms left `exits`: what every arm that
-    /// falls through agrees on (RFC-0008 §4.4 #4). The `match` diverges when
-    /// every arm does, and then, as after an `if` whose branches all diverge,
-    /// nothing counts as assigned or narrowed.
-    fn join_arms(&mut self, exits: Vec<ArmExit>, entry: Assigned, entry_narrow: Narrowed) -> Flow {
-        if exits.is_empty() {
+    /// The state after a `match` whose arms were joined into `join`: what
+    /// every arm that falls through agrees on (RFC-0008 §4.4 #4). The
+    /// `match` diverges when every arm does, and then, as after an `if`
+    /// whose branches all diverge, nothing counts as assigned or narrowed.
+    fn join_arms(&mut self, join: ArmJoin, entry: Assigned, entry_narrow: Narrowed) -> Flow {
+        if join.arms == 0 {
             self.fn_state.assigned = entry;
             self.fn_state.narrowed = entry_narrow;
             return Flow::Falls;
         }
-        let mut flow = Flow::Diverges;
-        let mut assigned = Assigned::default();
-        let mut narrowed = Narrowed::new();
-        for exit in exits {
-            assigned = Assigned::join(flow, &assigned, exit.flow, &exit.assigned);
-            narrowed = narrow::join(flow, narrowed, exit.flow, exit.narrowed);
-            if !exit.flow.diverges() {
-                flow = Flow::Falls;
-            }
-        }
-        self.fn_state.assigned = assigned;
-        self.fn_state.narrowed = narrowed;
-        flow
+        self.fn_state.assigned = join.assigned;
+        self.fn_state.narrowed = join.narrowed;
+        join.flow
     }
 
     /// The statement a checked `match` lowers to: the subject stored in a

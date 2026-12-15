@@ -134,8 +134,13 @@ impl Budget {
 }
 
 /// The words one value of `T` takes, at least one.
-fn words_of<T>() -> usize {
+pub(in crate::matching) fn words_of<T>() -> usize {
     size_of::<T>().div_ceil(size_of::<usize>()).max(1)
+}
+
+/// The words `bytes` bytes of text take.
+pub(in crate::matching) fn text_words(bytes: usize) -> usize {
+    bytes.div_ceil(size_of::<usize>())
 }
 
 /// The words of the table a map allocates for room for `room` entries of

@@ -158,11 +158,21 @@ impl Assigned {
         self.declare(id, true);
     }
 
-    /// The state after code that was rejected without being checked: every
-    /// local declared so far counts as assigned, so no later read of one is
+    /// Forgets every local from the `len`th on: past the scope that
+    /// declared them, nothing reads them.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.definite.truncate(len);
+        self.maybe.truncate(len);
+    }
+
+    /// Counts `id` as assigned on every path, but not as assigned on some:
+    /// after code that was rejected without being checked and might have
+    /// assigned it, neither a read of it nor a later assignment is
     /// reported for what that code might have done.
-    pub(crate) fn assume_assigned(&mut self) {
-        self.definite.fill(true);
+    pub(crate) fn assume_assigned(&mut self, id: hir::LocalId) {
+        if let Some(definite) = self.definite.get_mut(id.index()) {
+            *definite = true;
+        }
     }
 
     /// The state where the two branches of an `if` meet. A branch that

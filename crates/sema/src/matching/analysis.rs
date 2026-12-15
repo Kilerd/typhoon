@@ -3,15 +3,32 @@
 //! of a binding at a `T | None` position, and the missing patterns of a
 //! non-exhaustive `match`.
 
-use typhoon_diag::{Diagnostic, Span};
+use typhoon_diag::{Diagnostic, Label, Span};
 
 use super::patterns::{ArmPattern, Ctor, Pat, PatKind};
-use super::usefulness::{Checked, MAX_WORK, PatId, RowIndex, Usefulness, Witness, ctor_fields};
+use super::usefulness::{
+    Checked, MAX_WORK, PatId, RowIndex, Usefulness, Witness, ctor_fields, text_words, words_of,
+};
 use crate::check::Checker;
 use crate::types::{TypeId, TypeTable, VariantShape};
 
 /// How many missing patterns a diagnostic lists before `, and more`.
 const LISTED_WITNESSES: usize = 3;
+
+/// The words `diag` takes: those of its text, and those of it and each of
+/// its labels and footers, as allocated, which may be more than they hold.
+/// The checks of a `match` pay for each diagnostic they make, so that the
+/// many arms of one cannot repeat a long name in as many diagnostics as
+/// they like.
+pub(super) fn diagnostic_words(diag: &Diagnostic) -> usize {
+    let labels = diag.labels.iter().map(|l| &l.message);
+    let footers = diag.code.iter().chain(&diag.notes).chain(&diag.help);
+    let text: usize = labels.chain(footers).map(|text| text.capacity()).sum();
+    words_of::<Diagnostic>()
+        + diag.labels.capacity() * words_of::<Label>()
+        + (diag.notes.capacity() + diag.help.capacity()) * words_of::<String>()
+        + text_words(diag.message.capacity() + text)
+}
 
 impl Checker<'_> {
     /// Finds, into `found`, `arm`, interned as `id`, when no value reaches
@@ -27,7 +44,9 @@ impl Checker<'_> {
         found: &mut Vec<Diagnostic>,
     ) -> Checked<()> {
         if !usefulness.useful(&self.types, id, ty, &mut [])? {
-            found.push(self.unreachable_arm(catch_all, arm, ty));
+            let diag = self.unreachable_arm(catch_all, arm, ty);
+            usefulness.charge(diagnostic_words(&diag))?;
+            found.push(diag);
             return Ok(());
         }
         if !has_or(&arm.pat) {
@@ -137,11 +156,11 @@ impl Checker<'_> {
             }
             _ => format!("missing patterns: {}", shown.join(", ")),
         };
-        Ok(Some(
-            Diagnostic::error("non-exhaustive match")
-                .with_label(at, label)
-                .with_help("add arms for the missing cases, or add a `_ => { ... }` arm"),
-        ))
+        let diag = Diagnostic::error("non-exhaustive match")
+            .with_label(at, label)
+            .with_help("add arms for the missing cases, or add a `_ => { ... }` arm");
+        usefulness.charge(diagnostic_words(&diag))?;
+        Ok(Some(diag))
     }
 
     /// Reports a `match` whose checks would take more than [`MAX_WORK`]:
@@ -303,10 +322,12 @@ impl ArmWalk<'_> {
             {
                 self.alternatives(alternative, item, found)?;
             } else {
-                found.push(Diagnostic::error("unreachable pattern in `|`").with_label(
+                let diag = Diagnostic::error("unreachable pattern in `|`").with_label(
                     alternative.span,
                     "this pattern is already covered by an earlier pattern",
-                ));
+                );
+                self.usefulness.charge(diagnostic_words(&diag))?;
+                found.push(diag);
             }
             if let Some(level) = self.levels.last_mut() {
                 self.usefulness.index_row(level, query)?;
