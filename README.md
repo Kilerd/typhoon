@@ -102,6 +102,27 @@ always returns `None`, `std.fs.exists()` / `is_file()` / `is_dir()` return
 `False`, and `std.fs.read_*` / `write_*` / `list_dir()` return a deterministic
 `Err` (`not supported on this host`).
 
+### Website server
+
+[`site/server.ty`](site/server.ty) serves the playground with Typhoon itself:
+the files `web/build.sh` builds, `/healthz`, and read-only JSON APIs over the
+examples (`/api/examples`, `/api/examples/<name>`, `/api/version`), on the
+single-threaded event loop of `std.http`. The page asks `/api/examples` for its
+examples and falls back to the static `examples/index.json`, so the same build
+also works on a static host. After `cargo build --release --workspace` and
+`web/build.sh`:
+
+```sh
+target/release/typhoon run site/server.ty     # http://localhost:8080/
+```
+
+The [`Dockerfile`](Dockerfile) packages it as a distroless image:
+
+```sh
+docker build --build-arg GIT_SHA="$(git rev-parse HEAD)" -t typhoon-site .
+docker run --rm -p 8080:8080 typhoon-site
+```
+
 ## WebAssembly target
 
 Besides native binaries, `typhoon build --target wasm main.ty` emits
