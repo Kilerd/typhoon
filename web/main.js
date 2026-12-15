@@ -615,16 +615,47 @@ els.run.addEventListener("click", runNow);
 
 // ----------------------------------------------------------------- startup
 
-async function loadExamples() {
+// The examples come from the website server's API (site/server.ty) when it
+// serves the page, and otherwise from the static copies web/build.sh writes to
+// ./examples/, which is all a static host such as GitHub Pages has. Both lists
+// have the same fields; `source(example)` fetches one example's text, or
+// resolves to null when it cannot.
+async function loadApiExamples() {
+  const response = await fetch("./api/examples");
+  if (!response.ok) throw new Error(`api/examples: ${response.status}`);
+  const examples = await response.json();
+  if (!Array.isArray(examples)) throw new Error("api/examples: not a list");
+  const source = async (example) => {
+    const detail = await fetch(`./api/examples/${encodeURIComponent(example.name)}`);
+    return detail.ok ? ((await detail.json()).source ?? null) : null;
+  };
+  return { examples, source };
+}
+
+async function loadStaticExamples() {
   const response = await fetch("./examples/index.json");
   if (!response.ok) throw new Error(`examples/index.json: ${response.status}`);
-  return await response.json();
+  const source = async (example) => {
+    const file = await fetch(`./examples/${example.file}`);
+    return file.ok ? await file.text() : null;
+  };
+  return { examples: await response.json(), source };
+}
+
+async function loadExamples() {
+  try {
+    return await loadApiExamples();
+  } catch (err) {
+    console.info("no example API here; falling back to examples/index.json", err);
+    return await loadStaticExamples();
+  }
 }
 
 async function setupExamples() {
   let examples;
+  let source;
   try {
-    examples = await loadExamples();
+    ({ examples, source } = await loadExamples());
   } catch (err) {
     console.warn("no examples/index.json; run web/build.sh to generate it", err);
     els.examples.innerHTML = "";
@@ -645,9 +676,10 @@ async function setupExamples() {
   }
 
   const load = async (file) => {
-    const response = await fetch(`./examples/${file}`);
-    if (!response.ok) return;
-    editor.setValue(await response.text());
+    const example = examples.find((e) => e.file === file);
+    const text = example ? await source(example) : null;
+    if (text === null) return;
+    editor.setValue(text);
     const selected = els.examples.selectedOptions[0];
     els.description.textContent = selected ? selected.dataset.description : "";
     compileNow();
