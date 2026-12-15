@@ -101,7 +101,8 @@ LABEL org.opencontainers.image.source="https://github.com/Kilerd/typhoon" \
 COPY --from=build /out/rootfs/ /
 COPY --from=build /out/srv /srv
 WORKDIR /srv
-USER nonroot:nonroot
+# nonroot in the distroless image, numeric so that runtimes can check it.
+USER 65532:65532
 # The default port; a PORT environment variable overrides it.
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/typhoon-site"]
