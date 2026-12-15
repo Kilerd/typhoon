@@ -137,35 +137,7 @@ impl Checker<'_> {
                     rhs: Box::new(rhs),
                 }
             }
-            crate::types::Type::Dict(..) | crate::types::Type::Set(_) => {
-                let name = self.types.name(lhs.ty);
-                self.error(
-                    Diagnostic::error(format!(
-                        "`{name}` values cannot be compared with `{}`",
-                        entry.op.as_str()
-                    ))
-                    .with_label(entry.op_span, "no comparison for dicts and sets yet")
-                    .with_help("compare `len(...)` and the keys explicitly"),
-                );
-                return self.error_expr(span);
-            }
-            crate::types::Type::Struct(_) | crate::types::Type::Optional(_) => {
-                let name = self.types.name(lhs.ty);
-                self.error(
-                    Diagnostic::error(format!(
-                        "`{name}` values cannot be compared with `{}`",
-                        entry.op.as_str()
-                    ))
-                    .with_label(entry.op_span, "no equality for struct instances")
-                    .with_help(
-                        "derive or implement `Eq` for the struct, or use `is` to compare \
-                         identity",
-                    )
-                    .with_note("see DESIGN.md section 3.11"),
-                );
-                return self.error_expr(span);
-            }
-            other => return self.compare_unsupported(entry, lhs.ty, other, span),
+            other => return self.compare_rejected(entry, &lhs, other, span),
         };
         hir::Expr {
             kind,
@@ -207,6 +179,49 @@ impl Checker<'_> {
             },
             ty: TypeId::BOOL,
             span,
+        }
+    }
+
+    /// The error for a comparison the operands' type does not have: dicts and
+    /// sets, struct instances and `T | None` values here, any other type
+    /// through `compare_unsupported`.
+    fn compare_rejected(
+        &mut self,
+        entry: &ast::CompareTail,
+        lhs: &hir::Expr,
+        other: Type,
+        span: Span,
+    ) -> hir::Expr {
+        match other {
+            crate::types::Type::Dict(..) | crate::types::Type::Set(_) => {
+                let name = self.types.name(lhs.ty);
+                self.error(
+                    Diagnostic::error(format!(
+                        "`{name}` values cannot be compared with `{}`",
+                        entry.op.as_str()
+                    ))
+                    .with_label(entry.op_span, "no comparison for dicts and sets yet")
+                    .with_help("compare `len(...)` and the keys explicitly"),
+                );
+                self.error_expr(span)
+            }
+            crate::types::Type::Struct(_) | crate::types::Type::Optional(_) => {
+                let name = self.types.name(lhs.ty);
+                self.error(
+                    Diagnostic::error(format!(
+                        "`{name}` values cannot be compared with `{}`",
+                        entry.op.as_str()
+                    ))
+                    .with_label(entry.op_span, "no equality for struct instances")
+                    .with_help(
+                        "derive or implement `Eq` for the struct, or use `is` to compare \
+                         identity",
+                    )
+                    .with_note("see DESIGN.md section 3.11"),
+                );
+                self.error_expr(span)
+            }
+            other => self.compare_unsupported(entry, lhs.ty, other, span),
         }
     }
 
