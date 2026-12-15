@@ -386,31 +386,37 @@ impl Checker<'_> {
     }
 
     /// The enum the type path of a variant pattern names: `E`, `mod.E`
-    /// (which the qualify pass made a key) or `Self`.
+    /// (which the qualify pass made a key) or `Self`. A type parameter, and
+    /// `Self` among them, comes before an item of its name (RFC-0005 §4.3
+    /// #3): it names an enum only when it stands for one.
     fn pattern_enum(&mut self, type_path: &ast::Path) -> Option<EnumId> {
         let name = type_path.as_ident()?;
         let text = name.as_str();
         if text == UNRESOLVED {
             return None;
         }
-        if text == "Self" {
-            let found = self.type_param("Self").map(|t| self.types.get(t));
-            if let Some(Type::Enum(id)) = found {
-                return Some(id);
-            }
-        } else {
-            let key = self.key_of(name);
-            if let Some(id) = self.enum_by_key(&key) {
-                return Some(id);
-            }
-            if self.poisoned.contains(&key) {
-                return None;
+        let param = self.type_param(text);
+        match param.map(|t| self.types.get(t)) {
+            Some(Type::Enum(id)) => return Some(id),
+            Some(_) => {}
+            None => {
+                let key = self.key_of(name);
+                if let Some(id) = self.enum_by_key(&key) {
+                    return Some(id);
+                }
+                if self.poisoned.contains(&key) {
+                    return None;
+                }
             }
         }
         let shown = type_path.text();
+        let label = match param {
+            Some(_) if text != "Self" => "a type parameter, not an enum",
+            Some(_) | None => "not an enum",
+        };
         self.error(
             Diagnostic::error(format!("cannot find enum `{shown}`"))
-                .with_label(type_path.span(), "not an enum")
+                .with_label(type_path.span(), label)
                 .with_help("a variant pattern is written `Enum.Variant`"),
         );
         None
@@ -456,11 +462,12 @@ impl Checker<'_> {
                     fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
                 return self.named_fields(cx, &path, &fields, written, *rest, span);
             }
-            (VariantShape::Unit, _) => {
-                Diagnostic::error(format!("unit variant `{path}` has no payload"))
-                    .with_label(span, "this variant carries nothing")
-                    .with_help(format!("write `{path}` without `(...)`"))
-            }
+            (
+                VariantShape::Unit,
+                ast::VariantPatArgs::Tuple(_) | ast::VariantPatArgs::Named { .. },
+            ) => Diagnostic::error(format!("unit variant `{path}` has no payload"))
+                .with_label(span, "this variant carries nothing")
+                .with_help(format!("write `{path}` without `(...)`")),
             (VariantShape::Tuple(_), ast::VariantPatArgs::Named { fields, .. })
                 if fields.is_empty() =>
             {
@@ -481,14 +488,11 @@ impl Checker<'_> {
             .with_help(format!(
                 "write `field=pattern` for each field, or `{path}(..)` to ignore them"
             )),
-            (_, ast::VariantPatArgs::Unit) => {
-                let fill = match shape {
-                    VariantShape::Named(_) => "..",
-                    _ => "_",
-                };
-                Diagnostic::error(format!("variant `{path}` carries a payload"))
-                    .with_label(span, "this pattern does not match its payload")
-                    .with_help(format!("write `{path}({fill})` to ignore it"))
+            (VariantShape::Tuple(types), ast::VariantPatArgs::Unit) => {
+                payload_ignored(&path, &vec!["_"; types.len()].join(", "), span)
+            }
+            (VariantShape::Named(_), ast::VariantPatArgs::Unit) => {
+                payload_ignored(&path, "..", span)
             }
         };
         self.error(diag);
@@ -621,6 +625,14 @@ impl Checker<'_> {
     pub(crate) fn enum_display(&self, id: EnumId) -> String {
         self.types.nominal_name(Nominal::Enum(id))
     }
+}
+
+/// The diagnostic of a variant pattern without the payload its variant
+/// carries; `fill` ignores that payload.
+fn payload_ignored(path: &str, fill: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!("variant `{path}` carries a payload"))
+        .with_label(span, "this pattern does not match its payload")
+        .with_help(format!("write `{path}({fill})` to ignore it"))
 }
 
 /// `pat`, or the present state of a `T | None` holding it.
