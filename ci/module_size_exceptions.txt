@@ -7,4 +7,3 @@
 # last line is gone.
 #
 # <path> <prod_loc> <total_loc>
-crates/sema/src/exprs.rs 2275 2275
