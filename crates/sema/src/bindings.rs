@@ -238,6 +238,7 @@ impl Checker<'_> {
             ty,
             span,
             is_param,
+            members_in_place: false,
         };
         let id = self.push_local(local, binding, assigned);
         self.fn_state.scope.bind(name, id);
@@ -254,6 +255,7 @@ impl Checker<'_> {
             ty,
             span,
             is_param: false,
+            members_in_place: false,
         };
         self.push_local(local, Binding::HIDDEN, true)
     }

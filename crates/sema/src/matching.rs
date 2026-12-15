@@ -213,7 +213,7 @@ impl Checker<'_> {
             let at = expr(hir::ExprKind::Unit, ty, span);
             (vec![hir::Stmt::Expr(subject)], at)
         } else {
-            let id = self.declare_hidden("match", ty, span);
+            let id = self.declare_match_local("match", ty, span);
             let assign = hir::Stmt::Assign {
                 local: id,
                 value: subject,
@@ -222,5 +222,17 @@ impl Checker<'_> {
         };
         stmts.extend(self.lower_arms_linear(&at, arms).stmts);
         hir::Stmt::Group(hir::Block { stmts })
+    }
+
+    /// Declares a hidden local that the arms read the subject, or a part of
+    /// it, from: a member of a tuple it holds is read where it is held, so
+    /// an arm that tests every member of a wide tuple does not copy the
+    /// tuple for each.
+    fn declare_match_local(&mut self, prefix: &str, ty: TypeId, span: Span) -> hir::LocalId {
+        let id = self.declare_hidden(prefix, ty, span);
+        if let Some(local) = self.fn_state.locals.get_mut(id.index()) {
+            local.members_in_place = true;
+        }
+        id
     }
 }

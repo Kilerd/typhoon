@@ -342,7 +342,7 @@ impl Checker<'_> {
                 let ty = parts.ty(field);
                 let read = self.ctor_field(&ctor, parts.value(at), index, ty);
                 parts.parts[field].value = if plan[field].value {
-                    let id = self.declare_hidden("match.part", ty, span);
+                    let id = self.declare_match_local("match.part", ty, span);
                     stmts.push(hir::Stmt::Assign {
                         local: id,
                         value: read,

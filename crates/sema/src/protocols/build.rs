@@ -85,6 +85,7 @@ pub(super) fn push_local(
         ty,
         span,
         is_param: false,
+        members_in_place: false,
     });
     hir::LocalId(locals.len() as u32 - 1)
 }

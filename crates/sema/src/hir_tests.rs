@@ -9,6 +9,7 @@ fn slot_names_are_distinct_and_keep_the_first_name() {
         ty: TypeId::INT,
         span,
         is_param: false,
+        members_in_place: false,
     };
     // A comprehension `i` (hidden `i.1`), then two `for i` loops and a
     // shadowing `x`.
