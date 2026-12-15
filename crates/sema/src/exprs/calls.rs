@@ -280,7 +280,7 @@ impl Checker<'_> {
         let mut next_positional = 0usize;
 
         for arg in args {
-            match &arg.name {
+            let idx = match &arg.name {
                 None => {
                     if next_positional >= params.len() {
                         self.error(
@@ -300,15 +300,7 @@ impl Checker<'_> {
                     }
                     let idx = next_positional;
                     next_positional += 1;
-                    let want = params[idx].1;
-                    let value = self.check_expr_hint(&arg.value, Some(want));
-                    if !self.assignable(want, value.ty) {
-                        self.mismatch(value.span, want, value.ty);
-                        ok = false;
-                        continue;
-                    }
-                    slots[idx] = Some(self.coerce(value, want));
-                    eval_order.push(idx as u32);
+                    idx
                 }
                 Some(name) => {
                     let Some(idx) = params.iter().position(|p| p.0 == name.as_str()) else {
@@ -336,17 +328,18 @@ impl Checker<'_> {
                         ok = false;
                         continue;
                     }
-                    let want = params[idx].1;
-                    let value = self.check_expr_hint(&arg.value, Some(want));
-                    if !self.assignable(want, value.ty) {
-                        self.mismatch(value.span, want, value.ty);
-                        ok = false;
-                        continue;
-                    }
-                    slots[idx] = Some(self.coerce(value, want));
-                    eval_order.push(idx as u32);
+                    idx
                 }
+            };
+            let want = params[idx].1;
+            let value = self.check_expr_hint(&arg.value, Some(want));
+            if !self.assignable(want, value.ty) {
+                self.mismatch(value.span, want, value.ty);
+                ok = false;
+                continue;
             }
+            slots[idx] = Some(self.coerce(value, want));
+            eval_order.push(idx as u32);
         }
 
         ok = self.fill_default_args(fn_name, callee_span, params, &mut slots, span, ok);
