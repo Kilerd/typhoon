@@ -250,11 +250,7 @@ impl Analyzer<'_> {
                 self.visit_expr(iter);
                 self.visit_block(body);
             }
-            hir::Stmt::SetIndex { list, index, value } => {
-                self.visit_expr(list);
-                self.visit_expr(index);
-                self.visit_expr(value);
-            }
+            hir::Stmt::SetIndex { list, index, value } => self.visit_triple(list, index, value),
             hir::Stmt::SetByte {
                 bytes,
                 index,
@@ -265,12 +261,27 @@ impl Analyzer<'_> {
                 self.visit_str_key_expr(key);
                 self.visit_expr(value);
             }
-            hir::Stmt::SetField { obj, value, .. } => {
-                self.visit_expr(obj);
-                self.visit_expr(value);
-            }
+            hir::Stmt::SetField { obj, value, .. } => self.visit_pair(obj, value),
             hir::Stmt::Group(block) => self.visit_block(block),
+            hir::Stmt::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => self.visit_switch(scrutinee, cases, default),
         }
+    }
+
+    fn visit_switch(
+        &mut self,
+        scrutinee: &hir::Expr,
+        cases: &[(i64, hir::Block)],
+        default: &hir::Block,
+    ) {
+        self.visit_expr(scrutinee);
+        for (_, block) in cases {
+            self.visit_block(block);
+        }
+        self.visit_block(default);
     }
 
     fn visit_str_key_expr(&mut self, key: &hir::Expr) {
@@ -293,6 +304,11 @@ impl Analyzer<'_> {
         self.visit_expr(a);
         self.visit_expr(b);
         self.visit_expr(c);
+    }
+
+    fn visit_recv_args(&mut self, recv: &hir::Expr, args: &[hir::Expr]) {
+        self.visit_expr(recv);
+        self.visit_exprs(args);
     }
 
     fn visit_exprs(&mut self, exprs: &[hir::Expr]) {
@@ -342,6 +358,7 @@ impl Analyzer<'_> {
             K::GetField { obj: a, .. } | K::IsNone { value: a, .. } => self.visit_expr(a),
             K::OptionalSome(a) | K::OptionalValue(a) | K::HashLen(a) => self.visit_expr(a),
             K::HashKeys(a) | K::DictValues(a) | K::DictItems(a) => self.visit_expr(a),
+            K::EnumTag(a) | K::EnumField { value: a, .. } => self.visit_expr(a),
             K::ResultCtor { value: a, .. } | K::IsVariant { value: a, .. } => self.visit_expr(a),
             K::ResultPayload { value: a, .. } | K::Propagate { value: a, .. } => self.visit_expr(a),
             K::Bytes(b) => self.visit_bytes_expr(b),
@@ -367,13 +384,11 @@ impl Analyzer<'_> {
             | K::TupleNew(args)
             | K::New { fields: args, .. }
             | K::SetNew { items: args, .. }
+            | K::EnumCtor { args, .. }
             | K::StdCall { args, .. } => self.visit_exprs(args),
             K::ExternCall(call) => self.visit_exprs(&call.args),
             K::FString(parts) => self.visit_fstring(parts),
-            K::StrMethod { recv, args, .. } => {
-                self.visit_expr(recv);
-                self.visit_exprs(args);
-            }
+            K::StrMethod { recv, args, .. } => self.visit_recv_args(recv, args),
             K::ListInsert { list, index, value } => self.visit_triple(list, index, value),
             K::TableProbe { table, hash, after } => self.visit_triple(table, hash, after),
             K::StrSlice {
@@ -416,10 +431,7 @@ impl Analyzer<'_> {
             | B::Concat { lhs: a, rhs: b }
             | B::Eq { lhs: a, rhs: b, .. } => self.visit_pair(a, b),
             B::Slice { bytes, start, stop } => self.visit_triple(bytes, start, stop),
-            B::Method { recv, args, .. } => {
-                self.visit_expr(recv);
-                self.visit_exprs(args);
-            }
+            B::Method { recv, args, .. } => self.visit_recv_args(recv, args),
         }
     }
 }

@@ -11,6 +11,8 @@ mod containers;
 mod fstring;
 mod ops;
 
+pub(crate) use containers::describe_fields;
+
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
@@ -41,62 +43,72 @@ impl Checker<'_> {
         {
             return lowered;
         }
+        if let Some(call) = self.check_struct_call(expr, expected) {
+            return call;
+        }
+        if let Some(checked) = self.check_against_hint(expr, expected) {
+            return checked;
+        }
+        self.synthesize_expr(expr)
+    }
+
+    /// Checks the expressions that take the expected type: container
+    /// literals and comprehensions, generic calls, `Result` constructors, `?`,
+    /// empty constructors and `None` as a `C | None`. `None` when `expr`
+    /// synthesizes its type instead.
+    fn check_against_hint(
+        &mut self,
+        expr: &ast::Expr,
+        expected: Option<TypeId>,
+    ) -> Option<hir::Expr> {
         let span = expr.span;
         // A container literal checked against `T | None` is checked against `T`
         // and widened by the caller.
         let literal_hint = expected.map(|ty| self.types.as_optional(ty).unwrap_or(ty));
-        if let Some(call) = self.check_struct_call(expr, expected) {
-            return call;
-        }
-        match &expr.kind {
-            ast::ExprKind::List(items) => {
-                return self.check_list_literal(items, literal_hint, span);
-            }
-            ast::ExprKind::Tuple(items) => {
-                return self.check_tuple_literal(items, literal_hint, span);
-            }
+        let checked = match &expr.kind {
+            ast::ExprKind::List(items) => self.check_list_literal(items, literal_hint, span),
+            ast::ExprKind::Tuple(items) => self.check_tuple_literal(items, literal_hint, span),
             ast::ExprKind::ListComp { elem, clauses } => {
-                return self.check_list_comp(elem, clauses, literal_hint, span);
+                self.check_list_comp(elem, clauses, literal_hint, span)
             }
             ast::ExprKind::SetComp { elem, clauses } => {
-                return self.check_set_comp(elem, clauses, literal_hint, span);
+                self.check_set_comp(elem, clauses, literal_hint, span)
             }
             ast::ExprKind::DictComp {
                 key,
                 value,
                 clauses,
-            } => return self.check_dict_comp(key, value, clauses, literal_hint, span),
+            } => self.check_dict_comp(key, value, clauses, literal_hint, span),
             // DESIGN §3.9, §4.4: a generic call infers from the expected type too.
             ast::ExprKind::Call {
                 callee,
                 type_args,
                 args,
             } if self.is_generic_call(callee, type_args.is_some()) => {
-                return self.check_generic_call(callee, type_args.as_deref(), args, expected, span);
+                self.check_generic_call(callee, type_args.as_deref(), args, expected, span)
             }
-            ast::ExprKind::Dict(entries) => {
-                return self.check_dict_literal(entries, literal_hint, span);
-            }
-            ast::ExprKind::Set(items) => return self.check_set_literal(items, literal_hint, span),
+            ast::ExprKind::Dict(entries) => self.check_dict_literal(entries, literal_hint, span),
+            ast::ExprKind::Set(items) => self.check_set_literal(items, literal_hint, span),
             // RFC-0004: a constructor is checked against the expected
             // `Result`, and `?` passes the expected payload type on.
             ast::ExprKind::ResultCtor { variant, value } => {
-                return self.check_result_ctor(*variant, value, expected, span);
+                self.check_result_ctor(*variant, value, expected, span)
             }
-            ast::ExprKind::Propagate(operand) => {
-                return self.check_propagate(operand, expected, span);
-            }
+            ast::ExprKind::Propagate(operand) => self.check_propagate(operand, expected, span),
             ast::ExprKind::Call { args, .. } if self.empty_ctor_name(expr).is_some() => {
                 let name = self.empty_ctor_name(expr).unwrap_or("set").to_string();
-                return self.check_empty_ctor(&name, args, literal_hint, span);
+                self.check_empty_ctor(&name, args, literal_hint, span)
             }
-            ast::ExprKind::None => {
-                if let Some(none) = self.none_optional(expected, span) {
-                    return none;
-                }
-            }
-            _ => {}
-        }
+            ast::ExprKind::None => return self.none_optional(expected, span),
+            _ => return None,
+        };
+        Some(checked)
+    }
+
+    /// Synthesizes the type of an expression that does not take the expected
+    /// type.
+    fn synthesize_expr(&mut self, expr: &ast::Expr) -> hir::Expr {
+        let span = expr.span;
         match &expr.kind {
             // The parser already reported whatever produced this node.
             ast::ExprKind::Error => self.error_expr(span),
@@ -137,7 +149,7 @@ impl Checker<'_> {
             ast::ExprKind::Slice { base, start, stop } => {
                 self.check_slice(base, start.as_deref(), stop.as_deref(), span)
             }
-            // Handled above, with the expected type.
+            // Handled by `check_expr_hint`, with the expected type.
             ast::ExprKind::AssocCall(_)
             | ast::ExprKind::List(_)
             | ast::ExprKind::Tuple(_)

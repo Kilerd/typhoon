@@ -326,32 +326,8 @@ impl<'p> Emitter<'p> {
                 "zeroinitializer".to_string()
             }
             hir::ExprKind::NoneRef => "null".to_string(),
-            hir::ExprKind::IsNone { value, negated } => {
-                let ty = value.ty;
-                let value = self.expr(func, value);
-                let pred = if *negated { "ne" } else { "eq" };
-                if self.types.is_tagged_optional(ty) {
-                    let llvm = self.llvm_ty(ty);
-                    let tag = self.fresh();
-                    self.emit(&format!("{tag} = extractvalue {llvm} {value}, 0"));
-                    return self.binop(&format!("icmp {pred}"), "i8", &tag, "0");
-                }
-                self.binop(&format!("icmp {pred}"), "ptr", &value, "null")
-            }
-            hir::ExprKind::OptionalSome(value) => {
-                let inner = value.ty;
-                let value = self.expr(func, value);
-                let value = self.widen(inner, &value);
-                let llvm = self.llvm_ty(expr.ty);
-                let tagged = self.fresh();
-                self.emit(&format!("{tagged} = insertvalue {llvm} poison, i8 1, 0"));
-                let out = self.fresh();
-                self.emit(&format!(
-                    "{out} = insertvalue {llvm} {tagged}, {} {value}, 1",
-                    self.store_ty(inner)
-                ));
-                out
-            }
+            hir::ExprKind::IsNone { value, negated } => self.is_none(func, value, *negated),
+            hir::ExprKind::OptionalSome(value) => self.optional_some(func, value, expr.ty),
             hir::ExprKind::OptionalValue(value) => {
                 let ty = value.ty;
                 let value = self.expr(func, value);
@@ -364,7 +340,7 @@ impl<'p> Emitter<'p> {
             hir::ExprKind::ListWithCapacity { elem, cap } => {
                 let cap = self.expr(func, cap);
                 self.decls
-                    .insert("declare noalias ptr @ty_list_new(i64, i8, i64) nounwind");
+                    .insert("declare ptr @ty_list_new(i64, i8, i64) nounwind");
                 let out = self.fresh();
                 self.emit(&format!(
                     "{out} = call ptr @ty_list_new(i64 {}, i8 {}, i64 {cap})",
@@ -389,6 +365,21 @@ impl<'p> Emitter<'p> {
                 }
                 equal
             }
+
+            // -- enum -----------------------------------------------------
+            hir::ExprKind::EnumCtor {
+                enum_id,
+                variant_idx,
+                args,
+                eval_order,
+            } => self.enum_new(func, *enum_id, *variant_idx, args, eval_order),
+            hir::ExprKind::EnumTag(value) => self.enum_tag(func, value),
+            hir::ExprKind::EnumField {
+                value,
+                enum_id,
+                variant_idx,
+                field_idx,
+            } => self.enum_field(func, value, *enum_id, *variant_idx, *field_idx),
 
             // -- dict and set ------------------------------------------------
             hir::ExprKind::DictNew {
@@ -490,6 +481,36 @@ impl<'p> Emitter<'p> {
 
     /// Whether a `T | None` value (or a plain class reference) is present, as
     /// an `i1`: a non-null pointer, or a set tag.
+    /// `value is None`, or `is not` when `negated`.
+    fn is_none(&mut self, func: &'p hir::Function, value: &hir::Expr, negated: bool) -> String {
+        let ty = value.ty;
+        let value = self.expr(func, value);
+        let pred = if negated { "ne" } else { "eq" };
+        if self.types.is_tagged_optional(ty) {
+            let llvm = self.llvm_ty(ty);
+            let tag = self.fresh();
+            self.emit(&format!("{tag} = extractvalue {llvm} {value}, 0"));
+            return self.binop(&format!("icmp {pred}"), "i8", &tag, "0");
+        }
+        self.binop(&format!("icmp {pred}"), "ptr", &value, "null")
+    }
+
+    /// `value` as the tagged `T | None` `ty`, its tag set.
+    fn optional_some(&mut self, func: &'p hir::Function, value: &hir::Expr, ty: TypeId) -> String {
+        let inner = value.ty;
+        let value = self.expr(func, value);
+        let value = self.widen(inner, &value);
+        let llvm = self.llvm_ty(ty);
+        let tagged = self.fresh();
+        self.emit(&format!("{tagged} = insertvalue {llvm} poison, i8 1, 0"));
+        let out = self.fresh();
+        self.emit(&format!(
+            "{out} = insertvalue {llvm} {tagged}, {} {value}, 1",
+            self.store_ty(inner)
+        ));
+        out
+    }
+
     pub(super) fn optional_present(&mut self, ty: TypeId, value: &str) -> String {
         if self.types.is_tagged_optional(ty) {
             let llvm = self.llvm_ty(ty);
@@ -792,164 +813,6 @@ impl<'p> Emitter<'p> {
                 arguments.join(", ")
             ));
             out
-        }
-    }
-
-    /// `print(a, b)` / `eprint(a, b)`: every argument is evaluated first, then
-    /// written with a single space between them and a newline at the end
-    /// (DESIGN section 4.6, RFC-0010 §4.2 #2, §4.12 #4).
-    pub(super) fn print(&mut self, func: &'p hir::Function, args: &[hir::Expr], stderr: bool) {
-        let values: Vec<(TypeId, String)> = args
-            .iter()
-            .map(|arg| (arg.ty, self.expr(func, arg)))
-            .collect();
-        if stderr {
-            self.decls
-                .insert("declare void @ty_eprint_begin() nounwind");
-            self.emit("call void @ty_eprint_begin()");
-        }
-        for (index, (ty, value)) in values.iter().enumerate() {
-            if index > 0 {
-                self.decls.insert("declare void @ty_print_sep() nounwind");
-                self.emit("call void @ty_print_sep()");
-            }
-            // A container holding class instances is rendered first, so that
-            // what their `__repr__`s print comes before it (DESIGN §3.11).
-            if self.types.prints_with_user_code(*ty) {
-                let text = self.capture_repr(*ty, value);
-                self.print_value(TypeId::STR, &text, false);
-                continue;
-            }
-            self.print_value_in(*ty, value, super::PrintContext::top_level(stderr));
-        }
-        if stderr {
-            self.decls.insert("declare void @ty_eprint_end() nounwind");
-            self.emit("call void @ty_eprint_end()");
-        } else {
-            self.decls.insert("declare void @ty_print_end() nounwind");
-            self.emit("call void @ty_print_end()");
-        }
-    }
-
-    /// What `print` writes for `value` inside a container, captured into a
-    /// fresh `str`: `repr(x)` (DESIGN §3.11).
-    fn capture_repr(&mut self, ty: TypeId, value: &str) -> String {
-        self.capture_begin();
-        self.print_value(ty, value, true);
-        self.capture_end()
-    }
-
-    /// Starts redirecting what `print` writes into a capture buffer.
-    pub(super) fn capture_begin(&mut self) {
-        self.decls.insert("declare void @ty_repr_begin() nounwind");
-        self.decls
-            .insert("declare noalias ptr @ty_repr_end() nounwind");
-        self.emit("call void @ty_repr_begin()");
-    }
-
-    /// Ends the capture [`Emitter::capture_begin`] started, returning its text
-    /// as a fresh `str`.
-    pub(super) fn capture_end(&mut self) -> String {
-        let out = self.fresh();
-        self.emit(&format!("{out} = call ptr @ty_repr_end()"));
-        out
-    }
-
-    pub(super) fn concat(&mut self, lhs: &str, rhs: &str) -> String {
-        self.decls
-            .insert("declare noalias ptr @ty_str_concat(ptr nocapture readonly, ptr nocapture readonly) nounwind");
-        let out = self.fresh();
-        self.emit(&format!(
-            "{out} = call ptr @ty_str_concat(ptr {lhs}, ptr {rhs})"
-        ));
-        out
-    }
-
-    /// An f-string: every hole is converted to a `str` and the pieces are
-    /// concatenated left to right (DESIGN section 3.7).
-    fn fstring(&mut self, func: &'p hir::Function, parts: &[hir::FStringPart]) -> String {
-        let mut result: Option<String> = None;
-        for part in parts {
-            let piece = match part {
-                hir::FStringPart::Literal(text) => self.string_literal(text),
-                hir::FStringPart::Value { expr, spec } => {
-                    let ty = expr.ty;
-                    let value = self.expr(func, expr);
-                    self.format_value(ty, &value, *spec)
-                }
-            };
-            result = Some(match result {
-                Some(left) => self.concat(&left, &piece),
-                None => piece,
-            });
-        }
-        result.unwrap_or_else(|| self.string_literal(""))
-    }
-
-    pub(super) fn format_value(
-        &mut self,
-        ty: TypeId,
-        value: &str,
-        spec: hir::FormatSpec,
-    ) -> String {
-        if let hir::FormatSpec::Fixed(precision) = spec {
-            self.decls
-                .insert("declare noalias ptr @ty_str_from_float_fixed(double, i64) nounwind");
-            let out = self.fresh();
-            self.emit(&format!(
-                "{out} = call ptr @ty_str_from_float_fixed(double {value}, i64 {precision})"
-            ));
-            return out;
-        }
-        match self.types.get(ty) {
-            Type::Optional(inner) => {
-                // `"None"`, or the payload formatted, chosen through a slot.
-                let slot = self.scratch("ptr", 8);
-                let none = self.string_literal("None");
-                self.emit(&format!("store ptr {none}, ptr {slot}, align 8"));
-                let present = self.optional_present(ty, value);
-                let some = self.fresh_label("fmt.some");
-                let end = self.fresh_label("fmt.end");
-                self.cond_br(&present, &some, &end);
-                self.start_block(&some);
-                let payload = self.optional_payload(ty, value);
-                let text = self.format_value(inner, &payload, spec);
-                self.emit(&format!("store ptr {text}, ptr {slot}, align 8"));
-                self.br(&end);
-                self.start_block(&end);
-                let out = self.fresh();
-                self.emit(&format!("{out} = load ptr, ptr {slot}, align 8"));
-                out
-            }
-            Type::Str => value.to_string(),
-            Type::Int => {
-                self.decls
-                    .insert("declare noalias ptr @ty_str_from_int(i64) nounwind");
-                let out = self.fresh();
-                self.emit(&format!("{out} = call ptr @ty_str_from_int(i64 {value})"));
-                out
-            }
-            Type::Float => {
-                self.decls
-                    .insert("declare noalias ptr @ty_str_from_float(double) nounwind");
-                let out = self.fresh();
-                self.emit(&format!(
-                    "{out} = call ptr @ty_str_from_float(double {value})"
-                ));
-                out
-            }
-            Type::Bool => {
-                self.decls
-                    .insert("declare noalias ptr @ty_str_from_bool(i8) nounwind");
-                let byte = self.fresh();
-                self.emit(&format!("{byte} = zext i1 {value} to i8"));
-                let out = self.fresh();
-                self.emit(&format!("{out} = call ptr @ty_str_from_bool(i8 {byte})"));
-                out
-            }
-            // `str(obj)` and `{obj}`: its `__repr__` (DESIGN §3.11).
-            Type::Struct(class) => self.class_repr(ty, class, value),
-            _ => self.string_literal(""),
         }
     }
 }

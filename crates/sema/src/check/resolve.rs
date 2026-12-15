@@ -147,7 +147,7 @@ impl Checker<'_> {
                 }
                 self.types.opaque_ty(kind)
             }
-            _ if !args.is_empty() && self.classes.contains_key(&self.key_of(name)) => {
+            _ if !args.is_empty() && self.nominal_by_key(&self.key_of(name)).is_some() => {
                 arity_error(self, "no type arguments; it is not generic");
                 TypeId::ERROR
             }
@@ -161,8 +161,8 @@ impl Checker<'_> {
                 );
                 TypeId::ERROR
             }
-            _ => match self.classes.get(&self.key_of(name)) {
-                Some(entry) => entry.ty,
+            _ => match self.nominal_by_key(&self.key_of(name)) {
+                Some(class) => self.types.nominal_ty(class),
                 None => {
                     if self.poisoned.contains(&self.key_of(name)) {
                         return TypeId::ERROR;

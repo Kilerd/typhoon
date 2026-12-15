@@ -354,8 +354,9 @@ impl Checker<'_> {
         info.bindings.insert(text.to_string(), binding);
     }
 
-    /// Whether `key` names a type item (struct, trait, or opaque stdlib type),
-    /// which cannot be bound to a reserved built-in type name (RFC-0009 §4.14 #2).
+    /// Whether `key` names a type item (struct, enum, trait, or opaque stdlib
+    /// type), which cannot be bound to a reserved built-in type name (RFC-0009
+    /// §4.14 #2).
     fn is_type_item_key(&self, key: &str) -> bool {
         let (target, bare) = self.modules.split_key(key);
         matches!(
@@ -364,7 +365,7 @@ impl Checker<'_> {
                 .items
                 .get(bare)
                 .map(|item| item.kind),
-            Some(ItemKind::Struct | ItemKind::Trait | ItemKind::Type)
+            Some(ItemKind::Struct | ItemKind::Enum | ItemKind::Trait | ItemKind::Type)
         )
     }
 }

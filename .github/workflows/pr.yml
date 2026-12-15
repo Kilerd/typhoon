@@ -85,6 +85,19 @@ jobs:
           print("Golden summary verified: 0 ignored.")
           ' "$log_file"
 
+      # The native golden cases again under the GC pressure mode of DESIGN
+      # 5.1.1: a full collection before every 16th allocation, and every block
+      # poisoned once found unreachable, so a live block the conservative
+      # collector cannot see is likely to fail the case rather than pass by
+      # chance (the harness passes TYPHOON_GC_STRESS on to every native case
+      # that does not set it). `--workspace` keeps the dependency features of
+      # the Test step, so its build is reused; with `-p typhoon-driver`, macOS
+      # rebuilt some 40 dependencies first.
+      - name: Golden under GC pressure
+        env:
+          TYPHOON_GC_STRESS: "16,poison"
+        run: cargo test --locked --workspace --test golden -- --skip wasm/
+
   # Ratcheted size limits for every .rs file: files over a hard limit are
   # listed in ci/module_size_exceptions.txt and may only shrink (rules in
   # .github/scripts/check_module_size.py).
@@ -123,6 +136,27 @@ jobs:
 
       - name: Check for conflict markers
         run: python3 .github/scripts/check_conflict_markers.py
+
+  # The website image (Dockerfile) builds from a clean checkout and passes the
+  # smoke test in .github/scripts/check_site_image.py: at most 40 MB unpacked,
+  # healthy within 1 s, stopped within 2 s with status 0. Nothing is pushed.
+  site-image:
+    name: site-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      GIT_SHA: ${{ github.event.pull_request.head.sha }}
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Build the image
+        run: docker build --build-arg GIT_SHA="$GIT_SHA" --tag typhoon-site:ci .
+
+      - name: Smoke-test the image
+        run: python3 .github/scripts/check_site_image.py typhoon-site:ci --git-sha "$GIT_SHA"
 
   # Informational diff report for `typhoon_rt.wasm` against the base branch:
   # writes size, export table, and function-body diffs to $GITHUB_STEP_SUMMARY

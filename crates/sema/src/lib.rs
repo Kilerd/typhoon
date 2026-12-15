@@ -61,10 +61,12 @@ mod comp;
 mod consts;
 mod dump;
 mod dunder;
+mod enums;
 mod exprs;
 mod ffi;
 mod generics;
 pub mod hir;
+mod matching;
 mod modules;
 mod must_use;
 mod narrow;
@@ -79,6 +81,8 @@ mod symbols;
 mod traits;
 pub mod types;
 
+use std::rc::Rc;
+
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 use typhoon_std_sources::StdSources;
@@ -86,8 +90,8 @@ use typhoon_std_sources::StdSources;
 use crate::bindings::Binding;
 use crate::check::{Checker, ConstEntry, ConstValue, FnSig, FnState, ParamSig, StructEntry};
 use crate::modules::{ImportMode, ModuleId, Modules, Qualify, UNRESOLVED};
-use crate::structs::StructDef;
-use crate::types::{FieldInfo, StructId, StructPath, Type, TypeId};
+use crate::structs::{TypeDecl, TypeDef};
+use crate::types::{FieldInfo, Nominal, StructPath, Type, TypeId};
 
 pub use dump::dump_program;
 pub use symbols::mangle;
@@ -195,10 +199,11 @@ fn check_modules(
     let whole_file = Span::new(entry_file, 0, 0);
 
     // Trait names first, so that `impl Trait for S` and `@derive(...)`
-    // resolve; then every struct gathers its `impl` blocks (RFC-0001).
+    // resolve; then every struct and enum gathers its `impl` blocks
+    // (RFC-0001, RFC-0008 §4.2 #4).
     checker.register_traits(module);
     checker.check_reserved_names(module);
-    let structs = checker.lower_structs(module);
+    let structs = checker.lower_types(module);
 
     let fn_decls = checker.collect_items(module, &structs);
     // Trait conformance of every struct, and the derived `Eq` / `Ord` /
@@ -292,22 +297,28 @@ fn take_sorted_native_only_uses(checker: &mut Checker<'_>) -> Vec<hir::NativeOnl
 }
 
 impl<'a> Checker<'a> {
-    /// First pass: collect structs, constants and function signatures, so
-    /// that every declaration may refer to every other one in any order.
+    /// First pass: collect structs, enums, constants and function
+    /// signatures, so that every declaration may refer to every other one in
+    /// any order.
     ///
-    /// The order matters: struct *names* come first so that fields and
-    /// signatures may mention structs declared later (and the struct itself,
+    /// The order matters: struct and enum *names* come first so that fields
+    /// and signatures may mention types declared later (and the type itself,
     /// which is what makes `Node | None` trees possible); constants next,
-    /// because a field default may use one; then field types; then the
-    /// signatures of free functions, then of the methods and associated
-    /// functions of every struct, in the order their bodies are checked.
+    /// because a field default may use one; then field and payload types;
+    /// then the signatures of free functions, then of the methods and
+    /// associated functions of every struct and enum, in the order their
+    /// bodies are checked. Last, every enum's layout is frozen (RFC-0008
+    /// §4.2 #3).
     fn collect_items<'m>(
         &mut self,
         module: &'m ast::Module,
-        structs: &'m [StructDef],
+        structs: &'m [TypeDef],
     ) -> Vec<&'m ast::FnDecl> {
         for def in structs {
-            self.collect_struct_name(def);
+            match &def.decl {
+                TypeDecl::Struct(decl) => self.collect_struct_name(decl, def),
+                TypeDecl::Enum(decl) => self.collect_enum_name(decl),
+            }
         }
         for item in &module.items {
             if let ast::Item::Extern(decl) = item {
@@ -325,7 +336,10 @@ impl<'a> Checker<'a> {
         }
         self.validate_generic_classes();
         for def in structs {
-            self.collect_struct_fields(&def.decl);
+            match &def.decl {
+                TypeDecl::Struct(decl) => self.collect_struct_fields(decl),
+                TypeDecl::Enum(decl) => self.collect_enum_variants(decl),
+            }
         }
 
         // `structs` holds the struct items in module order, so the functions
@@ -340,33 +354,29 @@ impl<'a> Checker<'a> {
                         decls.push(decl);
                     }
                 }
-                ast::Item::Struct(_) => {
+                ast::Item::Struct(_) | ast::Item::Enum(_) => {
                     if let Some(def) = defs.next() {
                         self.collect_methods(def, &mut decls);
                     }
                 }
-                // RFC-0008: parsed, but not checked yet.
-                ast::Item::Enum(decl) => self.error(
-                    Diagnostic::error("`enum` declarations are not supported yet")
-                        .with_label(decl.name.span, "not supported yet"),
-                ),
                 ast::Item::Impl(_)
                 | ast::Item::Const(_)
                 | ast::Item::Trait(_)
                 | ast::Item::Extern(_) => {}
             }
         }
+        self.types.freeze_layouts();
         decls
     }
 
     /// Records the signatures of the methods and associated functions of a
-    /// non-generic struct; a generic one's are instantiated on first use.
-    fn collect_methods<'m>(&mut self, def: &'m StructDef, decls: &mut Vec<&'m ast::FnDecl>) {
-        if !def.decl.generics.is_empty() {
+    /// non-generic struct or enum; a generic one's are instantiated on first
+    /// use.
+    fn collect_methods<'m>(&mut self, def: &'m TypeDef, decls: &mut Vec<&'m ast::FnDecl>) {
+        if !def.decl.generics().is_empty() {
             return;
         }
-        let key = self.decl_key(&def.decl.name);
-        let Some(class) = self.classes.get(&key).map(|c| c.id) else {
+        let Some(class) = self.nominal_by_key(&self.decl_key(def.decl.name())) else {
             return;
         };
         for method in &def.methods {
@@ -377,10 +387,9 @@ impl<'a> Checker<'a> {
     }
 
     /// Registers a struct name, before any field type is resolved.
-    fn collect_struct_name(&mut self, def: &StructDef) {
-        let decl = &def.decl;
+    fn collect_struct_name(&mut self, decl: &Rc<ast::StructDecl>, def: &TypeDef) {
         if !decl.generics.is_empty() {
-            self.collect_generic_class(def);
+            self.collect_generic_class(decl, &def.methods);
             return;
         }
         // A repeated struct name is reported too: `duplicate_name` knows the
@@ -500,7 +509,7 @@ impl<'a> Checker<'a> {
     /// checked. `class` is `Some` for a function of an `impl` block: a method
     /// when its first parameter is the untyped `self` receiver (DESIGN §3.8),
     /// an associated function otherwise (RFC-0001).
-    fn collect_fn(&mut self, decl: &ast::FnDecl, id: hir::FuncId, class: Option<StructId>) -> bool {
+    fn collect_fn(&mut self, decl: &ast::FnDecl, id: hir::FuncId, class: Option<Nominal>) -> bool {
         // Generic free functions never get here; a method takes the type
         // parameters of its struct, never its own (DESIGN §3.9).
         if !decl.generics.is_empty() {
@@ -514,7 +523,7 @@ impl<'a> Checker<'a> {
         };
 
         // `Self` names the struct inside its `impl` blocks (DESIGN §3.11).
-        let self_ty = class.map(|class| self.types.class_ty(class));
+        let self_ty = class.map(|class| self.types.nominal_ty(class));
         if let Some(ty) = self_ty {
             self.generics.env.push(("Self".to_string(), ty));
         }
@@ -523,7 +532,7 @@ impl<'a> Checker<'a> {
         for param in &decl.params {
             let ty = match (&param.ty, param.is_self, class) {
                 // `self` is never annotated; its type is the enclosing struct.
-                (None, true, Some(class)) => self.types.class_ty(class),
+                (None, true, Some(class)) => self.types.nominal_ty(class),
                 (Some(ty), _, _) => self.resolve_type(ty),
                 // The parser already reported the missing annotation.
                 _ => TypeId::ERROR,
@@ -614,6 +623,7 @@ impl<'a> Checker<'a> {
             .map(|id| self.sigs[id.index()].name_span)
             .or_else(|| self.consts.get(name).map(|c| c.span))
             .or_else(|| self.classes.get(name).map(|c| c.name_span))
+            .or_else(|| self.enums.by_key.get(name).map(|e| e.name_span))
             .or_else(|| self.ffi.block_span(name))
             .or_else(|| self.generics.name_span(name))
             .or_else(|| self.trait_name_span(name))

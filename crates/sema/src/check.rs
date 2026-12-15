@@ -18,7 +18,7 @@ use crate::bindings::{Assigned, Binding, BindingKind, Scopes};
 pub(crate) use crate::consts::ConstValue;
 use crate::hir;
 use crate::narrow::{self, Narrowed};
-use crate::types::{StructId, Type, TypeId, TypeTable};
+use crate::types::{Nominal, StructId, Type, TypeId, TypeTable};
 
 /// `a `float`` / `an `int``: the article a type name needs in a sentence.
 pub(crate) fn a_type(name: &str) -> String {
@@ -81,10 +81,12 @@ pub(crate) struct Checker<'a> {
     pub(crate) consts: HashMap<String, ConstEntry>,
     /// Every struct by name (DESIGN §3.8).
     pub(crate) classes: HashMap<String, StructEntry>,
-    /// `(struct, name)` to the function a method or associated function was
+    /// Every enum by name (RFC-0008).
+    pub(crate) enums: crate::enums::Enums,
+    /// `(type, name)` to the function a method or associated function was
     /// lowered into; a method is an ordinary function whose first parameter
     /// is `self`.
-    pub(crate) methods: HashMap<(StructId, String), hir::FuncId>,
+    pub(crate) methods: HashMap<(Nominal, String), hir::FuncId>,
     /// Names whose declaration was rejected. Reading one is silent: the
     /// diagnostic that killed the declaration is the only one worth having.
     pub(crate) poisoned: std::collections::HashSet<String>,
@@ -178,6 +180,7 @@ impl<'a> Checker<'a> {
             fn_index: HashMap::new(),
             consts: HashMap::new(),
             classes: HashMap::new(),
+            enums: crate::enums::Enums::default(),
             methods: HashMap::new(),
             poisoned: HashSet::new(),
             fn_state: FnState::new(String::new(), TypeId::UNIT),
@@ -421,14 +424,11 @@ impl<'a> Checker<'a> {
                 }
                 (Some(hir::Stmt::Continue), Flow::Diverges)
             }
-            // RFC-0008: parsed, but not checked yet.
-            ast::StmtKind::Match { span, .. } => {
-                self.error(
-                    Diagnostic::error("`match` is not supported yet")
-                        .with_label(*span, "not supported yet"),
-                );
-                (None, Flow::Falls)
-            }
+            ast::StmtKind::Match {
+                subject,
+                arms,
+                span,
+            } => self.check_match(subject, arms, *span),
         }
     }
 

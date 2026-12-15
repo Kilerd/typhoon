@@ -1,0 +1,170 @@
+# A `match` too complex to check is checked no further, its arm bodies
+# included, and the code after it as after an error (RFC-0008 4.4 #3):
+# nothing is reported for what its arms might have done, and everything
+# else is. `pick` ends in such a `match` whose arms all return, and gets
+# no missing return. In `later`, the arms of one assign `n` and `x`: `n`
+# is read without a possibly-uninitialized error, and `x`, which one arm
+# sets to `None`, is no longer known not to be `None`. `m`, which no arm
+# assigns, is still reported. Each `match` gets its one error.
+# milestone: M4
+# errors: 3
+# error: this `match` is too complex to check
+# error: checking it would exceed the limit of 10000000 steps
+# error: split it into smaller matches, or match on fewer fields at once
+# error: use of possibly-uninitialized variable `m`
+
+enum Key {
+    K0
+    K1
+    K2
+    K3
+    K4
+    K5
+    K6
+    K7
+    K8
+    K9
+    K10
+    K11
+    K12
+    K13
+    K14
+    K15
+    K16
+    K17
+    K18
+    K19
+    K20
+    K21
+    K22
+    K23
+    K24
+    K25
+    K26
+    K27
+    K28
+    K29
+    K30
+    K31
+    K32
+    K33
+    K34
+    K35
+    K36
+    K37
+    K38
+    K39
+}
+
+enum Row {
+    V(x0: bool, x1: bool, x2: bool, x3: bool, x4: bool, x5: bool, x6: bool, x7: bool, x8: bool, x9: bool, x10: bool, x11: bool, x12: bool, x13: bool, x14: bool, x15: bool, x16: bool, x17: bool, x18: bool, x19: bool, k: Key, z: bool)
+}
+
+fn pick(r: Row) -> int {
+    match r {
+        Row.V(x0=False, k=Key.K0, ..) => { return 1 }
+        Row.V(x0=True, k=Key.K1, ..) => { return 1 }
+        Row.V(x1=False, k=Key.K2, ..) => { return 1 }
+        Row.V(x1=True, k=Key.K3, ..) => { return 1 }
+        Row.V(x2=False, k=Key.K4, ..) => { return 1 }
+        Row.V(x2=True, k=Key.K5, ..) => { return 1 }
+        Row.V(x3=False, k=Key.K6, ..) => { return 1 }
+        Row.V(x3=True, k=Key.K7, ..) => { return 1 }
+        Row.V(x4=False, k=Key.K8, ..) => { return 1 }
+        Row.V(x4=True, k=Key.K9, ..) => { return 1 }
+        Row.V(x5=False, k=Key.K10, ..) => { return 1 }
+        Row.V(x5=True, k=Key.K11, ..) => { return 1 }
+        Row.V(x6=False, k=Key.K12, ..) => { return 1 }
+        Row.V(x6=True, k=Key.K13, ..) => { return 1 }
+        Row.V(x7=False, k=Key.K14, ..) => { return 1 }
+        Row.V(x7=True, k=Key.K15, ..) => { return 1 }
+        Row.V(x8=False, k=Key.K16, ..) => { return 1 }
+        Row.V(x8=True, k=Key.K17, ..) => { return 1 }
+        Row.V(x9=False, k=Key.K18, ..) => { return 1 }
+        Row.V(x9=True, k=Key.K19, ..) => { return 1 }
+        Row.V(x10=False, k=Key.K20, ..) => { return 1 }
+        Row.V(x10=True, k=Key.K21, ..) => { return 1 }
+        Row.V(x11=False, k=Key.K22, ..) => { return 1 }
+        Row.V(x11=True, k=Key.K23, ..) => { return 1 }
+        Row.V(x12=False, k=Key.K24, ..) => { return 1 }
+        Row.V(x12=True, k=Key.K25, ..) => { return 1 }
+        Row.V(x13=False, k=Key.K26, ..) => { return 1 }
+        Row.V(x13=True, k=Key.K27, ..) => { return 1 }
+        Row.V(x14=False, k=Key.K28, ..) => { return 1 }
+        Row.V(x14=True, k=Key.K29, ..) => { return 1 }
+        Row.V(x15=False, k=Key.K30, ..) => { return 1 }
+        Row.V(x15=True, k=Key.K31, ..) => { return 1 }
+        Row.V(x16=False, k=Key.K32, ..) => { return 1 }
+        Row.V(x16=True, k=Key.K33, ..) => { return 1 }
+        Row.V(x17=False, k=Key.K34, ..) => { return 1 }
+        Row.V(x17=True, k=Key.K35, ..) => { return 1 }
+        Row.V(x18=False, k=Key.K36, ..) => { return 1 }
+        Row.V(x18=True, k=Key.K37, ..) => { return 1 }
+        Row.V(x19=False, k=Key.K38, ..) => { return 1 }
+        Row.V(x19=True, k=Key.K39, ..) => { return 1 }
+        Row.V(z=False, ..) => { return 1 }
+        Row.V(z=True, ..) => { return 1 }
+        Row.V(..) => { return 1 }
+    }
+}
+
+fn later(r: Row, v: int | None) -> int {
+    let n: int
+    let m: int
+    let mut x = v
+    if x is None {
+        return 0
+    }
+    match r {
+        Row.V(x0=False, k=Key.K0, ..) => { n = 1 }
+        Row.V(x0=True, k=Key.K1, ..) => { n = 1 }
+        Row.V(x1=False, k=Key.K2, ..) => { n = 1 }
+        Row.V(x1=True, k=Key.K3, ..) => { n = 1 }
+        Row.V(x2=False, k=Key.K4, ..) => { n = 1 }
+        Row.V(x2=True, k=Key.K5, ..) => { n = 1 }
+        Row.V(x3=False, k=Key.K6, ..) => { n = 1 }
+        Row.V(x3=True, k=Key.K7, ..) => { n = 1 }
+        Row.V(x4=False, k=Key.K8, ..) => { n = 1 }
+        Row.V(x4=True, k=Key.K9, ..) => { n = 1 }
+        Row.V(x5=False, k=Key.K10, ..) => { n = 1 }
+        Row.V(x5=True, k=Key.K11, ..) => { n = 1 }
+        Row.V(x6=False, k=Key.K12, ..) => { n = 1 }
+        Row.V(x6=True, k=Key.K13, ..) => { n = 1 }
+        Row.V(x7=False, k=Key.K14, ..) => { n = 1 }
+        Row.V(x7=True, k=Key.K15, ..) => { n = 1 }
+        Row.V(x8=False, k=Key.K16, ..) => { n = 1 }
+        Row.V(x8=True, k=Key.K17, ..) => { n = 1 }
+        Row.V(x9=False, k=Key.K18, ..) => { n = 1 }
+        Row.V(x9=True, k=Key.K19, ..) => { n = 1 }
+        Row.V(x10=False, k=Key.K20, ..) => { n = 1 }
+        Row.V(x10=True, k=Key.K21, ..) => { n = 1 }
+        Row.V(x11=False, k=Key.K22, ..) => { n = 1 }
+        Row.V(x11=True, k=Key.K23, ..) => { n = 1 }
+        Row.V(x12=False, k=Key.K24, ..) => { n = 1 }
+        Row.V(x12=True, k=Key.K25, ..) => { n = 1 }
+        Row.V(x13=False, k=Key.K26, ..) => { n = 1 }
+        Row.V(x13=True, k=Key.K27, ..) => { n = 1 }
+        Row.V(x14=False, k=Key.K28, ..) => { n = 1 }
+        Row.V(x14=True, k=Key.K29, ..) => { n = 1 }
+        Row.V(x15=False, k=Key.K30, ..) => { n = 1 }
+        Row.V(x15=True, k=Key.K31, ..) => { n = 1 }
+        Row.V(x16=False, k=Key.K32, ..) => { n = 1 }
+        Row.V(x16=True, k=Key.K33, ..) => { n = 1 }
+        Row.V(x17=False, k=Key.K34, ..) => { n = 1 }
+        Row.V(x17=True, k=Key.K35, ..) => { n = 1 }
+        Row.V(x18=False, k=Key.K36, ..) => { n = 1 }
+        Row.V(x18=True, k=Key.K37, ..) => { n = 1 }
+        Row.V(x19=False, k=Key.K38, ..) => { n = 1 }
+        Row.V(x19=True, k=Key.K39, ..) => { n = 1 }
+        Row.V(z=False, ..) => { n = 1 }
+        Row.V(z=True, ..) => { n = 1 }
+        Row.V(..) => { x = None }
+    }
+    match x {
+        None => { return n }
+        _ => {}
+    }
+    return n + m
+}
+
+fn main() {}

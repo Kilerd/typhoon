@@ -456,6 +456,14 @@ fn reserved_but_unimplemented_keywords() {
         "fn main() {\n    try {\n        print(1)\n    }\n}\n",
         "`try` is not supported yet",
     );
+    // RFC-0008 §4.11 #2: `match` is a statement now, and `case` has a
+    // migration diagnostic of its own.
+    let messages = messages("fn main() {\n    match x {\n        _ => {}\n    }\n}\n");
+    assert!(messages.is_empty(), "{messages:?}");
+    one_error(
+        "fn main() {\n    case x\n}\n",
+        "`case` is not used in `match`",
+    );
 }
 
 #[test]

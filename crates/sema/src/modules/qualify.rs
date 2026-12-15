@@ -97,8 +97,25 @@ impl<'q, 'a> Qualify<'q, 'a> {
                     self.ty(&mut decl.ty);
                     self.expr(&mut decl.value);
                 }
-                // Rejected by `collect_items` until enums are checked.
-                ast::Item::Extern(_) | ast::Item::Enum(_) => {}
+                ast::Item::Enum(decl) => {
+                    self.generics(&mut decl.generics);
+                    for variant in &mut decl.variants {
+                        match &mut variant.payload {
+                            ast::VariantPayload::Unit => {}
+                            ast::VariantPayload::Tuple(types) => {
+                                for ty in types {
+                                    self.ty(ty);
+                                }
+                            }
+                            ast::VariantPayload::Named(fields) => {
+                                for field in fields {
+                                    self.ty(&mut field.ty);
+                                }
+                            }
+                        }
+                    }
+                }
+                ast::Item::Extern(_) => {}
             }
         }
     }
@@ -279,8 +296,53 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 self.block(body);
             }
             ast::StmtKind::Return(None) | ast::StmtKind::Break | ast::StmtKind::Continue => {}
-            // Rejected by `check_stmt` until `match` is checked.
-            ast::StmtKind::Match { .. } => {}
+            ast::StmtKind::Match { subject, arms, .. } => {
+                self.expr(subject);
+                for arm in arms {
+                    let saved_locals = self.locals.clone();
+                    self.pattern(&mut arm.pattern);
+                    self.block(&mut arm.body);
+                    self.locals = saved_locals;
+                }
+            }
+        }
+    }
+
+    /// Rewrites the `mod.Enum` of a variant pattern into its key, and
+    /// declares the names a pattern binds (RFC-0008 §4.4 #2).
+    fn pattern(&mut self, pattern: &mut ast::Pattern) {
+        match &mut pattern.kind {
+            ast::PatternKind::Binding { name, .. } => self.declare(name),
+            ast::PatternKind::Result { inner, .. } => self.pattern(inner),
+            ast::PatternKind::Tuple(items) | ast::PatternKind::Or(items) => {
+                for item in items {
+                    self.pattern(item);
+                }
+            }
+            ast::PatternKind::Variant {
+                type_path, args, ..
+            } => {
+                self.path(type_path);
+                match args {
+                    ast::VariantPatArgs::Unit => {}
+                    ast::VariantPatArgs::Tuple(items) => {
+                        for item in items {
+                            self.pattern(item);
+                        }
+                    }
+                    ast::VariantPatArgs::Named { fields, .. } => {
+                        for (_, item) in fields {
+                            self.pattern(item);
+                        }
+                    }
+                }
+            }
+            ast::PatternKind::Wildcard
+            | ast::PatternKind::Int(_)
+            | ast::PatternKind::Bool(_)
+            | ast::PatternKind::Str(_)
+            | ast::PatternKind::None
+            | ast::PatternKind::Error => {}
         }
     }
 

@@ -1,0 +1,13 @@
+# `sorted` in another module needs a visible `__lt__`: one written in the
+# enum's inherent `impl` without `pub` is a private method (RFC-0008 4.6 #4,
+# RFC-0005 4.4).
+# milestone: M4
+# errors: 1
+# error: method `__lt__` of `cards.Rank` is private
+# error: mark it `pub`
+
+import cards
+
+fn main() {
+    print(sorted([cards.Rank.Ace, cards.Rank.Two]))
+}

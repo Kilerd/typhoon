@@ -1,0 +1,24 @@
+# An associated function call is not a variant, even when it returns the
+# enum: `is` against its result compares two enum values, which have no
+# identity (RFC-0008 4.2 #1, 4.5 #3).
+# milestone: M4
+# errors: 1
+# error: `is` cannot compare enum values
+# error: use `==` or `match` instead
+
+@derive(Eq)
+enum Color {
+    Red
+    Green
+}
+
+impl Color {
+    fn first() -> Self {
+        return Color.Red
+    }
+}
+
+fn main() {
+    let a = Color.Green
+    print(a is Color.first())
+}

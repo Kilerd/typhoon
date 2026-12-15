@@ -1,0 +1,456 @@
+//! Enum types (RFC-0008 §4.2, §4.7): the variants of every enum, and the
+//! layout tier each one is frozen into before any function body is checked.
+//!
+//! The tier is computed once, from canonical 64-bit sizes, so both backends
+//! read the same [`EnumLayout`] and never classify an enum themselves.
+
+use super::{FieldInfo, Nominal, StructPath, Type, TypeId, TypeTable};
+
+/// A handle to one enum inside a [`TypeTable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EnumId(pub u32);
+
+impl EnumId {
+    /// The raw index.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl From<EnumId> for Nominal {
+    fn from(id: EnumId) -> Self {
+        Nominal::Enum(id)
+    }
+}
+
+/// What one variant carries (RFC-0008 §4.10 #1).
+#[derive(Debug, Clone)]
+pub enum VariantShape {
+    /// No payload: `Red`.
+    Unit,
+    /// Positional fields: `Lit(int)`.
+    Tuple(Vec<TypeId>),
+    /// Named fields, in declaration order: `Bin(op: BinOp, lhs: Expr)`.
+    Named(Vec<FieldInfo>),
+}
+
+impl VariantShape {
+    /// The payload field types, in declaration order.
+    pub fn field_types(&self) -> Vec<TypeId> {
+        match self {
+            VariantShape::Unit => Vec::new(),
+            VariantShape::Tuple(types) => types.clone(),
+            VariantShape::Named(fields) => fields.iter().map(|f| f.ty).collect(),
+        }
+    }
+}
+
+/// One variant of an enum; its index in [`EnumInfo::variants`] is its tag.
+#[derive(Debug, Clone)]
+pub struct VariantInfo {
+    /// The variant name as written.
+    pub name: String,
+    /// What it carries.
+    pub shape: VariantShape,
+}
+
+/// How the values of one enum are represented (RFC-0008 §4.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnumLayout {
+    /// Tier 1: every variant is a unit variant, and a value is its `i32`
+    /// tag.
+    Unit,
+    /// Tier 2: an inline aggregate of the `i32` tag and typed slots.
+    Inline(InlineLayout),
+    /// Tier 3: a pointer to a heap object `{ i32 tag, fields... }` sized to
+    /// its own variant; unit variants are shared read-only singletons.
+    Heap,
+}
+
+/// The storage class of one slot of a Tier 2 enum (RFC-0008 §4.7 #3), in
+/// the canonical order of the slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SlotClass {
+    /// `bool` and the tag of a `T | None` or a `Result`.
+    I8,
+    /// A Tier 1 enum, and the tag of a nested enum.
+    I32,
+    /// A heap reference, or a `c_ptr`.
+    Ptr,
+    /// `int`.
+    I64,
+    /// `float`.
+    F64,
+}
+
+impl SlotClass {
+    /// Size and alignment in bytes with 64-bit pointers.
+    fn canonical_size(self) -> u64 {
+        match self {
+            SlotClass::I8 => 1,
+            SlotClass::I32 => 4,
+            SlotClass::Ptr | SlotClass::I64 | SlotClass::F64 => 8,
+        }
+    }
+}
+
+/// The slots of a Tier 2 enum. A value is the aggregate of the `i32` tag
+/// followed by [`InlineLayout::slots`]; the slots a variant does not use
+/// are zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineLayout {
+    /// The slots after the tag, sorted by class.
+    pub slots: Vec<SlotClass>,
+    /// For each variant, for each of its payload fields, where each leaf
+    /// of the field ([`TypeTable::leaves`]) is stored: an index into
+    /// [`InlineLayout::slots`].
+    pub fields: Vec<Vec<Vec<u32>>>,
+}
+
+/// The canonical inline size up to which an enum is Tier 2.
+const MAX_INLINE_BYTES: u64 = 32;
+
+/// The layout and variants of one enum.
+#[derive(Debug, Clone)]
+pub struct EnumInfo {
+    /// The enum name as run-time text spells it: always bare (RFC-0005
+    /// §4.3 #7).
+    pub name: String,
+    /// Where the enum is declared.
+    pub path: StructPath,
+    /// The variants, in declaration order.
+    pub variants: Vec<VariantInfo>,
+    /// Whether the enum contains itself by value, directly or through other
+    /// enums (RFC-0008 §4.2 #3).
+    pub is_recursive: bool,
+    /// The tier, frozen by [`TypeTable::freeze_layouts`]; `Heap` until then.
+    pub layout: EnumLayout,
+}
+
+impl TypeTable {
+    /// Registers an enum with no variants yet, returning its id and the
+    /// [`TypeId`] of its values.
+    pub fn declare_enum(&mut self, path: StructPath) -> (EnumId, TypeId) {
+        let id = EnumId(self.enums.len() as u32);
+        self.enums.push(EnumInfo {
+            name: path.base.clone(),
+            path,
+            variants: Vec::new(),
+            is_recursive: false,
+            layout: EnumLayout::Heap,
+        });
+        let ty = self.intern(Type::Enum(id));
+        (id, ty)
+    }
+
+    /// Fills in the variants of an enum declared by
+    /// [`TypeTable::declare_enum`].
+    pub fn set_variants(&mut self, id: EnumId, variants: Vec<VariantInfo>) {
+        self.enums[id.index()].variants = variants;
+    }
+
+    /// The enum behind `id`.
+    pub fn enum_info(&self, id: EnumId) -> &EnumInfo {
+        &self.enums[id.index()]
+    }
+
+    /// Every declared enum, in declaration order.
+    pub fn enums(&self) -> &[EnumInfo] {
+        &self.enums
+    }
+
+    /// The enum a value of `ty` is, whether or not it may be `None`.
+    pub fn enum_of(&self, ty: TypeId) -> Option<EnumId> {
+        match self.get(ty) {
+            Type::Enum(id) => Some(id),
+            Type::Optional(inner) => match self.get(inner) {
+                Type::Enum(id) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The type of the values of the enum `id`.
+    pub fn enum_ty(&mut self, id: EnumId) -> TypeId {
+        self.intern(Type::Enum(id))
+    }
+
+    /// The tag of the variant `name` of the enum `id`.
+    pub fn variant_index(&self, id: EnumId, name: &str) -> Option<u32> {
+        self.enum_info(id)
+            .variants
+            .iter()
+            .position(|v| v.name == name)
+            .map(|i| i as u32)
+    }
+
+    /// Classifies every enum and computes what depends on the tiers: the
+    /// `has_pointers` of every struct registered so far. Runs once, when
+    /// item collection ends (RFC-0008 §4.2 #3); afterwards both are
+    /// computed as soon as a type is complete.
+    pub fn freeze_layouts(&mut self) {
+        for scc in self.containment_sccs() {
+            let cyclic = scc.len() > 1 || scc.iter().any(|id| self.contains_by_value(*id, *id));
+            for id in scc {
+                let layout = if cyclic {
+                    EnumLayout::Heap
+                } else {
+                    self.classify(id)
+                };
+                let info = &mut self.enums[id.index()];
+                info.is_recursive = cyclic;
+                info.layout = layout;
+            }
+        }
+        self.frozen = true;
+        for index in 0..self.classes.len() {
+            self.update_has_pointers(index);
+        }
+    }
+
+    /// The canonical slots of a value of `ty` inside a Tier 2 enum, in the
+    /// order the backends flatten the value: a tuple member by member, a
+    /// tagged `T | None` or a `Result` its `i8` tag first, a Tier 2 enum
+    /// its `i32` tag and then its slots. A unit payload has none.
+    pub fn leaves(&self, ty: TypeId) -> Vec<SlotClass> {
+        let mut out = Vec::new();
+        self.push_leaves(ty, &mut out);
+        out
+    }
+
+    fn push_leaves(&self, ty: TypeId, out: &mut Vec<SlotClass>) {
+        match self.get(ty) {
+            Type::Error | Type::Unit => {}
+            Type::Int => out.push(SlotClass::I64),
+            Type::Float => out.push(SlotClass::F64),
+            Type::Bool => out.push(SlotClass::I8),
+            Type::Str
+            | Type::Bytes
+            | Type::List(_)
+            | Type::Struct(_)
+            | Type::Dict(..)
+            | Type::Set(_)
+            | Type::Opaque(_)
+            | Type::CPtr => out.push(SlotClass::Ptr),
+            Type::Tuple(id) => {
+                for member in self.tuple_members(id) {
+                    self.push_leaves(*member, out);
+                }
+            }
+            Type::Optional(inner) if self.is_reference(inner) => out.push(SlotClass::Ptr),
+            Type::Optional(inner) => {
+                out.push(SlotClass::I8);
+                self.push_leaves(inner, out);
+            }
+            Type::Result(ok, err) => {
+                out.push(SlotClass::I8);
+                self.push_leaves(ok, out);
+                self.push_leaves(err, out);
+            }
+            Type::Enum(id) => match &self.enum_info(id).layout {
+                EnumLayout::Unit => out.push(SlotClass::I32),
+                EnumLayout::Inline(inline) => {
+                    out.push(SlotClass::I32);
+                    out.extend(inline.slots.iter().copied());
+                }
+                EnumLayout::Heap => out.push(SlotClass::Ptr),
+            },
+        }
+    }
+
+    /// The tier of the non-recursive enum `id`, whose by-value parts are
+    /// classified already.
+    fn classify(&self, id: EnumId) -> EnumLayout {
+        let variants = &self.enum_info(id).variants;
+        if variants
+            .iter()
+            .all(|v| matches!(v.shape, VariantShape::Unit))
+        {
+            return EnumLayout::Unit;
+        }
+        // Each class gets as many slots as the variant needing most of them;
+        // within a variant, the leaves of its fields take the slots of their
+        // class in order.
+        let mut counts = [0u32; 5];
+        let mut per_variant: Vec<Vec<Vec<(SlotClass, u32)>>> = Vec::with_capacity(variants.len());
+        for variant in variants {
+            let mut used = [0u32; 5];
+            let fields = variant
+                .shape
+                .field_types()
+                .into_iter()
+                .map(|ty| {
+                    self.leaves(ty)
+                        .into_iter()
+                        .map(|class| {
+                            let n = &mut used[class as usize];
+                            *n += 1;
+                            (class, *n - 1)
+                        })
+                        .collect()
+                })
+                .collect();
+            for (count, n) in counts.iter_mut().zip(used) {
+                *count = (*count).max(n);
+            }
+            per_variant.push(fields);
+        }
+        let classes = [
+            SlotClass::I8,
+            SlotClass::I32,
+            SlotClass::Ptr,
+            SlotClass::I64,
+            SlotClass::F64,
+        ];
+        let mut first = [0u32; 5];
+        let mut slots = Vec::new();
+        for class in classes {
+            first[class as usize] = slots.len() as u32;
+            slots.extend((0..counts[class as usize]).map(|_| class));
+        }
+        if canonical_size(&slots) > MAX_INLINE_BYTES {
+            return EnumLayout::Heap;
+        }
+        let fields = per_variant
+            .into_iter()
+            .map(|fields| {
+                fields
+                    .into_iter()
+                    .map(|leaves: Vec<(SlotClass, u32)>| {
+                        leaves
+                            .into_iter()
+                            .map(|(class, n)| first[class as usize] + n)
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+        EnumLayout::Inline(InlineLayout { slots, fields })
+    }
+
+    /// Whether a payload field of `from` holds `to` by value: directly, or
+    /// inside a tuple, a `T | None` or a `Result`, but not behind a heap
+    /// reference (RFC-0008 §4.2 #3).
+    fn contains_by_value(&self, from: EnumId, to: EnumId) -> bool {
+        self.contained(from).contains(&to)
+    }
+
+    /// The enums a payload field of `id` holds by value.
+    fn contained(&self, id: EnumId) -> Vec<EnumId> {
+        let mut out = Vec::new();
+        for variant in &self.enum_info(id).variants {
+            for ty in variant.shape.field_types() {
+                self.push_contained(ty, &mut out);
+            }
+        }
+        out
+    }
+
+    fn push_contained(&self, ty: TypeId, out: &mut Vec<EnumId>) {
+        match self.get(ty) {
+            Type::Enum(id) => {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            Type::Tuple(tuple) => {
+                for member in self.tuple_members(tuple) {
+                    self.push_contained(*member, out);
+                }
+            }
+            Type::Optional(inner) => self.push_contained(inner, out),
+            Type::Result(ok, err) => {
+                self.push_contained(ok, out);
+                self.push_contained(err, out);
+            }
+            Type::Error
+            | Type::Unit
+            | Type::Int
+            | Type::Float
+            | Type::Bool
+            | Type::Str
+            | Type::Bytes
+            | Type::List(_)
+            | Type::Struct(_)
+            | Type::Dict(..)
+            | Type::Set(_)
+            | Type::Opaque(_)
+            | Type::CPtr => {}
+        }
+    }
+
+    /// The strongly connected components of the value-containment graph of
+    /// every enum, by Tarjan's algorithm: each component comes after every
+    /// component it contains by value.
+    fn containment_sccs(&self) -> Vec<Vec<EnumId>> {
+        let n = self.enums.len();
+        let edges: Vec<Vec<EnumId>> = (0..n).map(|i| self.contained(EnumId(i as u32))).collect();
+        let mut index = vec![u32::MAX; n];
+        let mut low = vec![0u32; n];
+        let mut on_stack = vec![false; n];
+        let mut stack: Vec<usize> = Vec::new();
+        let mut sccs = Vec::new();
+        let mut next = 0u32;
+        // An explicit call stack of (node, next edge to visit).
+        let mut calls: Vec<(usize, usize)> = Vec::new();
+        for root in 0..n {
+            if index[root] != u32::MAX {
+                continue;
+            }
+            calls.push((root, 0));
+            index[root] = next;
+            low[root] = next;
+            next += 1;
+            stack.push(root);
+            on_stack[root] = true;
+            while let Some(&(node, edge)) = calls.last() {
+                if let Some(to) = edges[node].get(edge).map(|e| e.index()) {
+                    if let Some(top) = calls.last_mut() {
+                        top.1 += 1;
+                    }
+                    if index[to] == u32::MAX {
+                        index[to] = next;
+                        low[to] = next;
+                        next += 1;
+                        stack.push(to);
+                        on_stack[to] = true;
+                        calls.push((to, 0));
+                    } else if on_stack[to] {
+                        low[node] = low[node].min(index[to]);
+                    }
+                    continue;
+                }
+                calls.pop();
+                if let Some(&(parent, _)) = calls.last() {
+                    low[parent] = low[parent].min(low[node]);
+                }
+                if low[node] == index[node] {
+                    let mut scc = Vec::new();
+                    while let Some(member) = stack.pop() {
+                        on_stack[member] = false;
+                        scc.push(EnumId(member as u32));
+                        if member == node {
+                            break;
+                        }
+                    }
+                    sccs.push(scc);
+                }
+            }
+        }
+        sccs
+    }
+}
+
+/// The canonical byte size of the aggregate of the `i32` tag and `slots`:
+/// C layout with 64-bit pointers, rounded up to the largest alignment.
+fn canonical_size(slots: &[SlotClass]) -> u64 {
+    let mut size = SlotClass::I32.canonical_size();
+    let mut align = size;
+    for slot in slots {
+        let n = slot.canonical_size();
+        align = align.max(n);
+        size = size.div_ceil(n) * n + n;
+    }
+    size.div_ceil(align) * align
+}

@@ -1,8 +1,8 @@
 //! No private types in public interfaces (RFC-0005 §4.4 #4).
 //!
 //! A syntactic check on the written signatures of a module's `pub` items:
-//! every struct or trait they name must be `pub` too, or other modules could
-//! not name the types they are handed.
+//! every struct, enum or trait they name must be `pub` too, or other modules
+//! could not name the types they are handed.
 
 use typhoon_ast as ast;
 use typhoon_diag::Diagnostic;
@@ -11,13 +11,15 @@ use super::{ItemKind, ModuleId};
 use crate::check::Checker;
 
 impl Checker<'_> {
-    /// Reports every private struct or trait of `module` named in the
+    /// Reports every private struct, enum or trait of `module` named in the
     /// interface of one of its `pub` items.
     pub(crate) fn check_interfaces(&mut self, module: ModuleId, items: &[ast::Item]) {
         let public_struct = |name: &str| {
-            items
-                .iter()
-                .any(|i| matches!(i, ast::Item::Struct(d) if d.is_pub && d.name.as_str() == name))
+            items.iter().any(|i| match i {
+                ast::Item::Struct(d) => d.is_pub && d.name.as_str() == name,
+                ast::Item::Enum(d) => d.is_pub && d.name.as_str() == name,
+                _ => false,
+            })
         };
         for item in items {
             match item {
@@ -30,6 +32,27 @@ impl Checker<'_> {
                     self.check_bounds(module, &decl.generics, owner, &scope);
                     for field in &decl.fields {
                         self.check_type(module, &field.ty, owner, &scope);
+                    }
+                }
+                // RFC-0008 §4.3 #2: every payload field of a `pub enum`.
+                ast::Item::Enum(decl) if decl.is_pub => {
+                    let scope = type_params(&decl.generics);
+                    let owner = decl.name.as_str();
+                    self.check_bounds(module, &decl.generics, owner, &scope);
+                    for variant in &decl.variants {
+                        match &variant.payload {
+                            ast::VariantPayload::Unit => {}
+                            ast::VariantPayload::Tuple(types) => {
+                                for ty in types {
+                                    self.check_type(module, ty, owner, &scope);
+                                }
+                            }
+                            ast::VariantPayload::Named(fields) => {
+                                for field in fields {
+                                    self.check_type(module, &field.ty, owner, &scope);
+                                }
+                            }
+                        }
                     }
                 }
                 ast::Item::Impl(decl)
@@ -111,7 +134,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Reports `name` when it is a private struct or trait of `module`.
+    /// Reports `name` when it is a private struct, enum or trait of `module`.
     fn check_named(&mut self, module: ModuleId, name: &ast::Ident, owner: &str, scope: &[&str]) {
         let text = name.as_str();
         if scope.contains(&text) {
@@ -120,7 +143,12 @@ impl Checker<'_> {
         let Some(item) = self.modules.get(module).items.get(text).copied() else {
             return;
         };
-        if item.is_pub || !matches!(item.kind, ItemKind::Struct | ItemKind::Trait) {
+        if item.is_pub
+            || !matches!(
+                item.kind,
+                ItemKind::Struct | ItemKind::Enum | ItemKind::Trait
+            )
+        {
             return;
         }
         let noun = item.kind.noun();

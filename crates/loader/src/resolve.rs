@@ -1,7 +1,7 @@
 //! What an import path names (RFC-0005 §4.2 #2–#4).
 
-use typhoon_ast::{Ident, Path};
-use typhoon_diag::Diagnostic;
+use typhoon_ast::{Ident, Item, Path};
+use typhoon_diag::{Diagnostic, Diagnostics, SourceMap};
 use typhoon_std_sources::{StdSourceModule, invalid_import_segment_reason};
 
 use crate::graph::{LoadMode, Loader};
@@ -165,10 +165,34 @@ impl Loader<'_> {
             && !owner.is_empty()
             && self.has_file(&format!("{}.ty", owner.join("/")))
         {
+            let owner_file = format!("{}.ty", owner.join("/"));
             let owner = owner.join(".");
-            diag = diag.with_help(method_import_help(&owner, ty, member));
+            diag = diag.with_help(if self.declares_variant(&owner_file, ty, member) {
+                variant_import_help(&owner, ty, member)
+            } else {
+                method_import_help(&owner, ty, member)
+            });
         }
         self.diags.push(diag);
+    }
+
+    /// Whether the module file `rel` declares an enum named `name` with a
+    /// variant named `member`, so that `name.member` names that variant
+    /// rather than a method or an associated function. The file is parsed on
+    /// its own here, on an error path only; its diagnostics are reported when
+    /// it is loaded.
+    fn declares_variant(&self, rel: &str, name: &str, member: &str) -> bool {
+        let Ok(text) = self.provider.read_file(&self.root.join(rel)) else {
+            return false;
+        };
+        let mut sources = SourceMap::new();
+        let file = sources.add(rel, text);
+        let mut diags = Diagnostics::new();
+        let module = typhoon_parser::parse_module(file, sources.text(file), &mut diags);
+        module.items.iter().any(|item| {
+            matches!(item, Item::Enum(decl) if decl.name.as_str() == name
+                    && decl.variants.iter().any(|v| v.name.as_str() == member))
+        })
     }
 
     /// The help for a file `rel` whose first directory or file name that is
@@ -212,6 +236,15 @@ impl Loader<'_> {
             segments.join(".")
         ))
     }
+}
+
+/// Formats the help line for importing an enum variant directly (RFC-0008
+/// §4.3 #2).
+fn variant_import_help(owner: &str, ty: &str, variant: &str) -> String {
+    format!(
+        "variants cannot be imported individually; import the enum with \
+         `import {owner}.{ty}` and write `{ty}.{variant}`"
+    )
 }
 
 /// Formats the help line for importing a method or associated function directly.

@@ -26,17 +26,19 @@ impl Checker<'_> {
         true
     }
 
-    /// Reports every item-level declaration named `Result`: a struct, a
-    /// trait, a function or method, a constant, a type parameter or a
-    /// parameter. Locals are reported where they are declared.
+    /// Reports every item-level declaration named `Result`: a struct, an
+    /// enum, a trait, a function or method, a constant, a type parameter or
+    /// a parameter. Locals are reported where they are declared.
     pub(crate) fn check_reserved_names(&mut self, module: &ast::Module) {
         for item in &module.items {
             match item {
                 ast::Item::Fn(decl) => self.reserved_in_fn(decl),
-                ast::Item::Struct(decl) => {
-                    self.reserved_name(decl.name.as_str(), decl.name.span);
-                    self.check_reserved_bytes_type(decl.name.as_str(), decl.name.span);
-                    self.reserved_in_generics(&decl.generics);
+                // Enums obey the built-in name restrictions too (RFC-0008 §4.2 #1).
+                ast::Item::Struct(ast::StructDecl { name, generics, .. })
+                | ast::Item::Enum(ast::EnumDecl { name, generics, .. }) => {
+                    self.reserved_name(name.as_str(), name.span);
+                    self.check_reserved_bytes_type(name.as_str(), name.span);
+                    self.reserved_in_generics(generics);
                 }
                 ast::Item::Impl(decl) => {
                     self.reserved_in_generics(&decl.generics);
@@ -57,8 +59,6 @@ impl Checker<'_> {
                 ast::Item::Extern(decl) => {
                     self.reserved_name(decl.name.as_str(), decl.name.span);
                 }
-                // Rejected by `collect_items` until enums are checked.
-                ast::Item::Enum(_) => {}
             }
         }
     }
@@ -352,6 +352,9 @@ impl Checker<'_> {
         op_span: Span,
         span: Span,
     ) -> Option<hir::Expr> {
+        if let Some(rejected) = self.reject_is_variant(left, right, op_span, span) {
+            return Some(rejected);
+        }
         let variant = [left, right].iter().find_map(|e| match &e.kind {
             ast::ExprKind::ResultCtor { variant, .. } => Some(*variant),
             _ => None,

@@ -1,0 +1,13 @@
+# A `pub enum` exposes its variants and their payload types, so a payload
+# type must be `pub` too (RFC-0008 4.3 #2); a private enum stays in its
+# module.
+# milestone: M4
+# errors: 2
+# error: private struct `Secret` in the public interface of `Leaky`
+# error: enum `Private` is private to module `shapes`
+
+import shapes
+
+fn main() {
+    let p = shapes.Private.A
+}

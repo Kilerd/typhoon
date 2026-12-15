@@ -158,10 +158,8 @@ impl<'p> Emitter<'p> {
         key: &str,
     ) -> (String, String) {
         let protocols = &self.program.protocols;
-        let (Some(hash_fn), Some(probe_fn)) = (
-            protocols.hash.get(&class).copied(),
-            protocols.key_probe.get(&class).copied(),
-        ) else {
+        let (Some(hash_fn), Some(probe_fn)) = (protocols.hash_of(class), protocols.probe_of(class))
+        else {
             panic!("sema registers the probe of every key class");
         };
         let probe = self.program.function(probe_fn);
@@ -182,7 +180,7 @@ impl<'p> Emitter<'p> {
         let found = self.fresh_label("key.found");
         self.cond_br(&missing, &fail, &found);
         self.start_block(&fail);
-        let text = match self.program.protocols.repr.get(&class).copied() {
+        let text = match self.program.protocols.repr_of(class) {
             Some(repr) => self.call_protocol(repr, &[(key_ty, key)]),
             None => {
                 let name = format!("<{} object>", self.types.class(class).name);
@@ -472,9 +470,9 @@ impl<'p> Emitter<'p> {
     /// `keys()`, `values()` or `items()`: a fresh list from the runtime.
     pub(super) fn table_list(&mut self, table: &str, name: &'static str) -> String {
         self.decls.insert(match name {
-            "ty_dict_keys" => "declare noalias ptr @ty_dict_keys(ptr) nounwind",
-            "ty_dict_values" => "declare noalias ptr @ty_dict_values(ptr) nounwind",
-            _ => "declare noalias ptr @ty_dict_items(ptr) nounwind",
+            "ty_dict_keys" => "declare ptr @ty_dict_keys(ptr) nounwind",
+            "ty_dict_values" => "declare ptr @ty_dict_values(ptr) nounwind",
+            _ => "declare ptr @ty_dict_items(ptr) nounwind",
         });
         let out = self.fresh();
         self.emit(&format!("{out} = call ptr @{name}(ptr {table})"));
@@ -493,7 +491,7 @@ impl<'p> Emitter<'p> {
             .key_desc(elem)
             .expect("sema sorts other element types itself");
         self.decls
-            .insert("declare noalias ptr @ty_list_sorted(ptr, i64) nounwind");
+            .insert("declare ptr @ty_list_sorted(ptr, i64) nounwind");
         let out = self.fresh();
         self.emit(&format!(
             "{out} = call ptr @ty_list_sorted(ptr {value}, i64 {desc})"

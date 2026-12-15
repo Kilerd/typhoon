@@ -5,7 +5,7 @@
 //! expression leaves none (see the module comment of [`super`]).
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{Type, TypeId};
+use typhoon_sema::types::TypeId;
 use wasm_encoder::{BlockType, Instruction, ValType};
 
 use super::{Emitter, USER_CALL_BASE};
@@ -297,18 +297,7 @@ impl<'p> Emitter<'p> {
                     self.expr(func, item);
                 }
             }
-            hir::ExprKind::TupleGet { tuple, index } => {
-                let members = self.layout.tuple_members(tuple.ty);
-                self.expr(func, tuple);
-                let spilled = self.spill(tuple.ty);
-                let mut start = 0;
-                for member in members.iter().take(*index as usize) {
-                    start += self.flat(*member).len();
-                }
-                let width = self.flat(members[*index as usize]).len();
-                let wanted: Vec<u32> = spilled[start..start + width].to_vec();
-                self.push_locals(&wanted);
-            }
+            hir::ExprKind::TupleGet { tuple, index } => self.tuple_get(func, tuple, *index),
 
             // -- class ----------------------------------------------------
             hir::ExprKind::New {
@@ -325,21 +314,7 @@ impl<'p> Emitter<'p> {
             }
             // A clear tag and a zeroed payload, or the null pointer.
             hir::ExprKind::NoneRef => self.push_zero(expr.ty),
-            hir::ExprKind::IsNone { value, negated } => {
-                let ty = value.ty;
-                self.expr(func, value);
-                if self.types.is_tagged_optional(ty) {
-                    // Keep the tag, drop the payload above it.
-                    let spilled = self.spill(ty);
-                    self.ins(Instruction::LocalGet(spilled[0]));
-                }
-                if *negated {
-                    self.ins(Instruction::I32Const(0));
-                    self.ins(Instruction::I32Ne);
-                } else {
-                    self.ins(Instruction::I32Eqz);
-                }
-            }
+            hir::ExprKind::IsNone { value, negated } => self.is_none(func, value, *negated),
             hir::ExprKind::OptionalSome(value) => {
                 self.ins(Instruction::I32Const(1));
                 self.expr(func, value);
@@ -380,6 +355,21 @@ impl<'p> Emitter<'p> {
                     self.ins(Instruction::I32Eqz);
                 }
             }
+
+            // -- enum -----------------------------------------------------
+            hir::ExprKind::EnumCtor {
+                enum_id,
+                variant_idx,
+                args,
+                eval_order,
+            } => self.enum_new(func, *enum_id, *variant_idx, args, eval_order),
+            hir::ExprKind::EnumTag(value) => self.enum_tag(func, value),
+            hir::ExprKind::EnumField {
+                value,
+                enum_id,
+                variant_idx,
+                field_idx,
+            } => self.enum_field(func, value, *enum_id, *variant_idx, *field_idx),
 
             // -- dict and set ------------------------------------------------
             hir::ExprKind::DictNew {
@@ -485,6 +475,46 @@ impl<'p> Emitter<'p> {
     }
 
     /// Emits an expression and pops its value into fresh locals.
+    /// `t[k]`: the values of member `index`, the index proved in range by
+    /// the checker. A local that reads its members in place
+    /// ([`hir::Local::members_in_place`]) gives them from its own slots;
+    /// any other tuple is copied first.
+    fn tuple_get(&mut self, func: &'p hir::Function, tuple: &hir::Expr, index: u32) {
+        let members = self.layout.tuple_members(tuple.ty);
+        let mut start = 0;
+        for member in members.iter().take(index as usize) {
+            start += self.flat(*member).len();
+        }
+        let width = self.flat(members[index as usize]).len();
+        let wanted: Vec<u32> = match tuple.kind {
+            hir::ExprKind::Local(id) if func.locals[id.index()].members_in_place => {
+                self.slots[id.index()][start..start + width].to_vec()
+            }
+            _ => {
+                self.expr(func, tuple);
+                self.spill(tuple.ty)[start..start + width].to_vec()
+            }
+        };
+        self.push_locals(&wanted);
+    }
+
+    /// `value is None`, or `is not` when `negated`.
+    fn is_none(&mut self, func: &'p hir::Function, value: &hir::Expr, negated: bool) {
+        let ty = value.ty;
+        self.expr(func, value);
+        if self.types.is_tagged_optional(ty) {
+            // Keep the tag, drop the payload above it.
+            let spilled = self.spill(ty);
+            self.ins(Instruction::LocalGet(spilled[0]));
+        }
+        if negated {
+            self.ins(Instruction::I32Const(0));
+            self.ins(Instruction::I32Ne);
+        } else {
+            self.ins(Instruction::I32Eqz);
+        }
+    }
+
     pub(crate) fn spill_expr(&mut self, func: &'p hir::Function, expr: &hir::Expr) -> Vec<u32> {
         self.expr(func, expr);
         self.spill(expr.ty)
@@ -803,109 +833,6 @@ impl<'p> Emitter<'p> {
             }
         }
         self.ins(Instruction::Call(USER_CALL_BASE + callee.index() as u32));
-    }
-
-    // -- output -----------------------------------------------------------------
-
-    /// `print(a, b)` / `eprint(a, b)`: every argument is evaluated first, then
-    /// written with a single space between them and a newline at the end
-    /// (DESIGN §4.6, RFC-0010 §4.2 #2, §4.12 #4).
-    fn print(&mut self, func: &'p hir::Function, args: &[hir::Expr], stderr: bool) {
-        let values: Vec<(TypeId, Vec<u32>)> = args
-            .iter()
-            .map(|arg| (arg.ty, self.spill_expr(func, arg)))
-            .collect();
-        if stderr {
-            self.call_rt(Rt::EprintBegin);
-        }
-        for (index, (ty, slots)) in values.iter().enumerate() {
-            if index > 0 {
-                self.call_rt(Rt::PrintSep);
-            }
-            // A container holding class instances is rendered first, so that
-            // what their `__repr__`s print comes before it (DESIGN §3.11).
-            if self.types.prints_with_user_code(*ty) {
-                self.capture_repr(*ty, slots);
-                let text = self.scratch(ValType::I32);
-                self.ins(Instruction::LocalSet(text));
-                self.print_value(TypeId::STR, &[text], false);
-                continue;
-            }
-            self.print_value_in(*ty, slots, crate::PrintContext::top_level(stderr));
-        }
-        self.call_rt(if stderr { Rt::EprintEnd } else { Rt::PrintEnd });
-    }
-
-    /// Pushes what `print` writes for the spilled `value` inside a container,
-    /// captured into a fresh `str`: `repr(x)` (DESIGN §3.11).
-    fn capture_repr(&mut self, ty: TypeId, value: &[u32]) {
-        self.call_rt(Rt::ReprBegin);
-        self.print_value(ty, value, true);
-        self.call_rt(Rt::ReprEnd);
-    }
-
-    /// An f-string: every hole is converted to a `str` and the pieces are
-    /// concatenated left to right (DESIGN §3.7).
-    fn fstring(&mut self, func: &'p hir::Function, parts: &[hir::FStringPart]) {
-        let mut started = false;
-        for part in parts {
-            match part {
-                hir::FStringPart::Literal(text) => {
-                    self.push_string(text);
-                }
-                hir::FStringPart::Value { expr, spec } => {
-                    let ty = expr.ty;
-                    self.expr(func, expr);
-                    self.format_value(ty, *spec);
-                }
-            }
-            if started {
-                self.call_rt(Rt::StrConcat);
-            }
-            started = true;
-        }
-        if !started {
-            self.push_string("");
-        }
-    }
-
-    /// Converts the scalar on top of the stack to a `str`, the way `print` and
-    /// f-strings render it.
-    pub(crate) fn format_value(&mut self, ty: TypeId, spec: hir::FormatSpec) {
-        if let hir::FormatSpec::Fixed(precision) = spec {
-            self.ins(Instruction::I64Const(i64::from(precision)));
-            self.call_rt(Rt::StrFromFloatFixed);
-            return;
-        }
-        match self.types.get(ty) {
-            // `"None"`, or the payload formatted.
-            Type::Optional(inner) => {
-                let value = self.spill(ty);
-                let payload = usize::from(self.types.is_tagged_optional(ty));
-                let inner_value = value[payload..].to_vec();
-                self.optional_present(ty, &value);
-                self.open_if(BlockType::Result(ValType::I32));
-                self.push_locals(&inner_value);
-                self.format_value(inner, spec);
-                self.else_();
-                self.push_string("None");
-                self.end();
-            }
-            Type::Str => {}
-            Type::Int => self.call_rt(Rt::StrFromInt),
-            Type::Float => self.call_rt(Rt::StrFromFloat),
-            Type::Bool => self.call_rt(Rt::StrFromBool),
-            // `str(obj)` and `{obj}`: its `__repr__` (DESIGN §3.11).
-            Type::Struct(class) => self.class_repr(class),
-            // Not reachable: sema only lets a `str`, `int`, `float` or `bool`
-
-            // into a hole. Mirror the native backend, which renders anything
-            // else as the empty string.
-            _ => {
-                self.drop_value(ty);
-                self.push_string("");
-            }
-        }
     }
 }
 

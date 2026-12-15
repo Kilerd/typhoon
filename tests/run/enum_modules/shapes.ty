@@ -1,0 +1,10 @@
+@derive(Eq, Repr)
+pub enum Shape {
+    Circle(r: int)
+    Square(int)
+    Empty
+}
+
+pub fn unit() -> Shape {
+    return Shape.Square(1)
+}

@@ -8,7 +8,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use super::{FnTemplate, StructTemplate, is_builtin_type, unknown_env};
 use crate::check::{Checker, ConstValue};
-use crate::structs::StructDef;
+use crate::structs::Method;
 use crate::types::{FieldInfo, TypeId};
 
 impl Checker<'_> {
@@ -16,8 +16,7 @@ impl Checker<'_> {
 
     /// Registers a generic struct (DESIGN §3.9); called with the other struct
     /// names, before any type is resolved.
-    pub(crate) fn collect_generic_class(&mut self, def: &StructDef) {
-        let decl = &def.decl;
+    pub(crate) fn collect_generic_class(&mut self, decl: &Rc<ast::StructDecl>, methods: &[Method]) {
         let name = &self.decl_key(&decl.name);
         if self.duplicate_name(name, decl.name.span) {
             self.poisoned.insert(name.to_string());
@@ -29,7 +28,7 @@ impl Checker<'_> {
             name.to_string(),
             StructTemplate {
                 decl: Rc::clone(decl),
-                methods: def.methods.clone(),
+                methods: methods.to_vec(),
                 poisoned: !ok,
                 instances: HashMap::new(),
             },
