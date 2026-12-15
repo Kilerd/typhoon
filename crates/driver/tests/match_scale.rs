@@ -1,6 +1,6 @@
 //! `match` at sizes no hand-written case reaches (RFC-0008 §4.4 #3, §4.8
 //! #2): thousands of arms, a `|` of ten thousand alternatives, a tuple of
-//! more than a thousand members, and a `|` in each of thirty columns. Each
+//! thousands of members, and a `|` in each of thirty columns. Each
 //! program is compiled for both backends, and none may run the compiler's
 //! stack out or cost more than a little work per arm, alternative or
 //! column; a smaller program of the same shape is run on both.
@@ -114,8 +114,8 @@ fn ten_thousand_alternatives() {
 }
 
 #[test]
-fn a_tuple_of_fifteen_hundred_members() {
-    compiles("fifteen_hundred_members", &wide_tuple(1_500));
+fn a_tuple_of_three_thousand_members() {
+    compiles("three_thousand_members", &wide_tuple(3_000));
     both(
         "two_hundred_members",
         &wide_tuple(200),
