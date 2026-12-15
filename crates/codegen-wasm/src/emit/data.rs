@@ -490,34 +490,52 @@ impl<'p> Emitter<'p> {
         fields: &[hir::Expr],
         eval_order: &[u32],
     ) {
-        // Written order first, then the constant defaults (DESIGN §3.2).
-        let mut values: Vec<Option<Vec<u32>>> = vec![None; fields.len()];
-        for index in eval_order {
-            let index = *index as usize;
-            values[index] = Some(self.spill_expr(func, &fields[index]));
-        }
-        for (index, value) in values.iter_mut().enumerate() {
-            if value.is_none() {
-                let field = &fields[index];
-                self.expr(func, field);
-                *value = Some(self.spill(field.ty));
-            }
-        }
-
+        let values = self.eval_in_order(func, fields, eval_order);
         let size = self.layout.class_size(class);
-        let atomic = !self.types.class(class).has_pointers;
-        self.ins(Instruction::I32Const(size as i32));
-        self.call_rt(if atomic { Rt::AllocAtomic } else { Rt::Alloc });
-        let obj = self.scratch(ValType::I32);
-        self.ins(Instruction::LocalSet(obj));
+        let obj = self.alloc_object(size, !self.types.class(class).has_pointers);
 
         let types = self.layout.class_fields(class);
         let offsets = self.layout.class_offsets(class);
         for (index, value) in values.iter().enumerate() {
-            let value = value.clone().expect("filled above");
-            self.store_value(obj, types[index], offsets[index], &value);
+            self.store_value(obj, types[index], offsets[index], value);
         }
         self.ins(Instruction::LocalGet(obj));
+    }
+
+    /// Evaluates `values`, the arguments of a constructor, in `eval_order`
+    /// first and then the rest in order: the written arguments before the
+    /// constant defaults (DESIGN §3.2). The spilled values come back in field
+    /// order.
+    pub(crate) fn eval_in_order(
+        &mut self,
+        func: &'p hir::Function,
+        values: &[hir::Expr],
+        eval_order: &[u32],
+    ) -> Vec<Vec<u32>> {
+        let mut done: Vec<Option<Vec<u32>>> = vec![None; values.len()];
+        for index in eval_order {
+            let index = *index as usize;
+            if let (Some(value), Some(slot)) = (values.get(index), done.get_mut(index)) {
+                *slot = Some(self.spill_expr(func, value));
+            }
+        }
+        done.into_iter()
+            .zip(values)
+            .map(|(done, value)| match done {
+                Some(spilled) => spilled,
+                None => self.spill_expr(func, value),
+            })
+            .collect()
+    }
+
+    /// A local holding a fresh heap object of `size` bytes, in an unscanned
+    /// block when `atomic` (DESIGN §5.1).
+    pub(crate) fn alloc_object(&mut self, size: u32, atomic: bool) -> u32 {
+        self.ins(Instruction::I32Const(size as i32));
+        self.call_rt(if atomic { Rt::AllocAtomic } else { Rt::Alloc });
+        let obj = self.scratch(ValType::I32);
+        self.ins(Instruction::LocalSet(obj));
+        obj
     }
 
     /// `obj.field = value`.

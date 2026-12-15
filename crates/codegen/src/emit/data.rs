@@ -460,21 +460,7 @@ impl<'p> Emitter<'p> {
         fields: &[hir::Expr],
         eval_order: &[u32],
     ) -> String {
-        // Written order first, then the constant defaults (DESIGN §3.2).
-        let mut values: Vec<Option<String>> = vec![None; fields.len()];
-        for index in eval_order {
-            let index = *index as usize;
-            values[index] = Some(self.expr(func, &fields[index]));
-        }
-        for (index, value) in values.iter_mut().enumerate() {
-            if value.is_none() {
-                *value = Some(self.expr(func, &fields[index]));
-            }
-        }
-        let values: Vec<String> = values
-            .into_iter()
-            .map(|v| v.expect("filled above"))
-            .collect();
+        let values = self.eval_in_order(func, fields, eval_order);
         let types: Vec<TypeId> = self
             .types
             .class(class)
@@ -483,7 +469,42 @@ impl<'p> Emitter<'p> {
             .map(|f| f.ty)
             .collect();
         let size = self.struct_size(&types).max(1);
-        let atomic = !self.types.class(class).has_pointers;
+        let obj = self.alloc_object(size, !self.types.class(class).has_pointers);
+        for (index, value) in values.iter().enumerate() {
+            let slot = self.field_slot(&obj, class, index as u32);
+            self.store_slot(&slot, types[index], value, Tbaa::ClassField);
+        }
+        obj
+    }
+
+    /// Evaluates `values`, the arguments of a constructor, in `eval_order`
+    /// first and then the rest in order: the written arguments before the
+    /// constant defaults (DESIGN §3.2). The operands come back in field order.
+    pub(super) fn eval_in_order(
+        &mut self,
+        func: &'p hir::Function,
+        values: &[hir::Expr],
+        eval_order: &[u32],
+    ) -> Vec<String> {
+        let mut done: Vec<Option<String>> = vec![None; values.len()];
+        for index in eval_order {
+            let index = *index as usize;
+            if let (Some(value), Some(slot)) = (values.get(index), done.get_mut(index)) {
+                *slot = Some(self.expr(func, value));
+            }
+        }
+        done.into_iter()
+            .zip(values)
+            .map(|(done, value)| match done {
+                Some(operand) => operand,
+                None => self.expr(func, value),
+            })
+            .collect()
+    }
+
+    /// A fresh heap object of `size` bytes, in an unscanned block when
+    /// `atomic` (DESIGN §5.1).
+    pub(super) fn alloc_object(&mut self, size: u64, atomic: bool) -> String {
         let name = if atomic {
             "ty_alloc_atomic"
         } else {
@@ -496,10 +517,6 @@ impl<'p> Emitter<'p> {
         });
         let obj = self.fresh();
         self.emit(&format!("{obj} = call ptr @{name}(i64 {size})"));
-        for (index, value) in values.iter().enumerate() {
-            let slot = self.field_slot(&obj, class, index as u32);
-            self.store_slot(&slot, types[index], value, Tbaa::ClassField);
-        }
         obj
     }
 
