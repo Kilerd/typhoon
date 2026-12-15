@@ -503,4 +503,33 @@ impl Checker<'_> {
         let func = self.synth_fn(kind, lhs.ty, span);
         Some(self.call_fn(func, vec![lhs, rhs], vec![0, 1], span))
     }
+
+    /// Reports a binary or comparison operand type mismatch, attaching
+    /// `float(x)` or `encode()`/`decode()` help when applicable.
+    pub(crate) fn report_operand_mismatch(
+        &mut self,
+        lhs: &hir::Expr,
+        rhs: &hir::Expr,
+        numeric_note: bool,
+        span: Span,
+    ) -> hir::Expr {
+        let (l, r) = (self.types.name(lhs.ty), self.types.name(rhs.ty));
+        let mut diag = Diagnostic::error(format!("mismatched types: expected `{l}`, found `{r}`"))
+            .with_label(rhs.span, format!("expected `{l}`, found `{r}`"))
+            .with_secondary(lhs.span, format!("this is {}", a_type(&l)));
+        if (lhs.ty == TypeId::FLOAT && rhs.ty == TypeId::INT)
+            || (lhs.ty == TypeId::INT && rhs.ty == TypeId::FLOAT)
+        {
+            diag = diag.with_help("use `float(x)` to convert an `int` to a `float`");
+            if numeric_note {
+                diag = diag.with_note(
+                    "there are no implicit numeric conversions, see DESIGN.md section 4.3",
+                );
+            }
+        } else if let Some(help) = self.bytes_str_mismatch_help(lhs.ty, rhs.ty) {
+            diag = diag.with_help(help);
+        }
+        self.error(diag);
+        self.error_expr(span)
+    }
 }

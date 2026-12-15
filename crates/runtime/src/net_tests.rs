@@ -334,6 +334,14 @@ fn retry_eintr_and_poll_connect_paths() {
         ),
         Err(NetErrKind::TimedOut)
     );
+
+    // Overflowing timeout falls back to `c_int::MAX` without panicking.
+    let huge = super::sys::MonotonicDeadline::after_ms(i64::MAX);
+    assert_eq!(huge.remaining_poll_ms(), Some(libc::c_int::MAX));
+    let zero = super::sys::MonotonicDeadline::after_ms(0);
+    assert_eq!(zero.remaining_poll_ms(), None);
+    let short = super::sys::MonotonicDeadline::after_ms(500);
+    assert!(matches!(short.remaining_poll_ms(), Some(1..=500)));
 }
 
 #[cfg(unix)]

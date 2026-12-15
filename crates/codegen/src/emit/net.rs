@@ -5,6 +5,7 @@ use typhoon_sema::hir;
 use typhoon_sema::types::TypeId;
 
 use super::Emitter;
+use super::result::PtrCallSpec;
 
 const DECL_NET_LISTEN: &str = "declare ptr @ty_net_listen(ptr nocapture readonly, ptr) nounwind";
 const DECL_NET_CONNECT: &str =
@@ -42,8 +43,9 @@ impl<'p> Emitter<'p> {
         ty: TypeId,
     ) -> String {
         use hir::NetFn as N;
-        let ptr_call =
-            |this: &mut Self, decl, sym| this.std_ptr_call(func, args, ty, decl, sym, true);
+        let ptr_call = |this: &mut Self, decl, sym| {
+            this.std_ptr_call(func, args, PtrCallSpec::fallible(decl, sym, ty))
+        };
         match net_fn {
             N::Listen => ptr_call(self, DECL_NET_LISTEN, "ty_net_listen"),
             N::Connect => self.emit_net_ptr_i64_out(

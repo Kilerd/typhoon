@@ -3,14 +3,14 @@
 
 #[cfg(unix)]
 use std::ffi::c_int;
-#[cfg(unix)]
-use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use crate::blocking::{NFds, PollFd, poll};
 use crate::io::{TyIoError, succeed};
 use crate::{TyList, out_of_memory, ty_alloc, ty_alloc_atomic, ty_list_grow, ty_list_new};
 
+#[cfg(unix)]
+use super::sys::MonotonicDeadline;
 use super::sys::{NetErrKind, net_error};
 use super::{TyTcpListener, TyTcpStream};
 
@@ -276,22 +276,10 @@ unsafe fn poll_with_timeout(fds: *mut PollFd, nfds: NFds, timeout_ms: i64) -> Re
             Err(crate::errno::get())
         };
     }
-    let deadline = Instant::now().checked_add(Duration::from_millis(timeout_ms as u64));
+    let deadline = MonotonicDeadline::after_ms(timeout_ms);
     loop {
-        let wait_ms = match deadline {
-            Some(dl) => {
-                let now = Instant::now();
-                if now >= dl {
-                    return Ok(0);
-                }
-                let ms = dl.duration_since(now).as_millis();
-                if ms == 0 {
-                    1
-                } else {
-                    ms.min(c_int::MAX as u128) as c_int
-                }
-            }
-            None => c_int::MAX,
+        let Some(wait_ms) = deadline.remaining_poll_ms() else {
+            return Ok(0);
         };
         // SAFETY: Caller guarantees `fds` has room for `nfds` entries.
         let rc = unsafe { poll(fds, nfds, wait_ms) };
@@ -300,11 +288,6 @@ unsafe fn poll_with_timeout(fds: *mut PollFd, nfds: NFds, timeout_ms: i64) -> Re
         }
         if rc > 0 {
             return Ok(rc);
-        }
-        if let Some(dl) = deadline
-            && Instant::now() >= dl
-        {
-            return Ok(0);
         }
     }
 }

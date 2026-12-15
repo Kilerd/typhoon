@@ -382,23 +382,14 @@ impl Checker<'_> {
                 aug,
             );
         }
-        if container.ty == TypeId::BYTES {
-            let idx = self.check_expr(index);
-            let idx = self.expect_ty(idx, TypeId::INT);
-            return self.lower_indexed_aug_assign(
-                IndexedAugTarget {
-                    target_span,
-                    container,
-                    index: idx,
-                    index_ty: TypeId::INT,
-                    index_span: index.span,
-                    elem_ty: TypeId::INT,
-                    slot: IndexedSlot::Bytes,
-                },
-                aug,
-            );
-        }
-        if let Some(elem_ty) = self.types.as_list(container.ty) {
+        let indexed = if container.ty == TypeId::BYTES {
+            Some((TypeId::INT, IndexedSlot::Bytes))
+        } else {
+            self.types
+                .as_list(container.ty)
+                .map(|elem_ty| (elem_ty, IndexedSlot::List))
+        };
+        if let Some((elem_ty, slot)) = indexed {
             let idx = self.check_expr(index);
             let idx = self.expect_ty(idx, TypeId::INT);
             return self.lower_indexed_aug_assign(
@@ -409,7 +400,7 @@ impl Checker<'_> {
                     index_ty: TypeId::INT,
                     index_span: index.span,
                     elem_ty,
-                    slot: IndexedSlot::List,
+                    slot,
                 },
                 aug,
             );
