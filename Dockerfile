@@ -5,12 +5,13 @@
 #     docker build --build-arg GIT_SHA="$(git rev-parse HEAD)" -t typhoon-site .
 #     docker run --rm -p 8080:8080 typhoon-site
 #
-# The final image is distroless (glibc only, no shell) and runs as an unprivileged
-# user. It holds the server binary, the one shared library the binary needs
-# beyond glibc (libgcc_s; Boehm GC is linked statically), the built playground
-# under /srv/web and the example sources under /srv/examples. The server reads
-# them into memory at start-up and never writes, so a read-only root file
-# system is enough.
+# The final image is distroless (glibc only, no shell) and runs as the
+# unprivileged user nonroot (uid 65532). It holds the server binary, the one
+# shared library the binary needs beyond glibc (libgcc_s; Boehm GC is linked
+# statically), the built playground under /srv/web and the example sources
+# under /srv/examples. The server reads them into memory at start-up and never
+# writes, so a read-only root file system with no writable mount is enough. It
+# listens on $PORT when that is set (as Dokku does), else on 8080.
 #
 # Only the paths the build needs are copied in; .dockerignore keeps the rest of
 # the checkout out of the build context.
@@ -92,9 +93,15 @@ RUN mkdir -p /out/rootfs/usr/local/bin \
 
 # -------------------------------------------------------------------- runtime
 FROM ${RUNTIME_IMAGE}
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.source="https://github.com/Kilerd/typhoon" \
+      org.opencontainers.image.description="The Typhoon playground, served by a server written in Typhoon" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.revision="${GIT_SHA}"
 COPY --from=build /out/rootfs/ /
 COPY --from=build /out/srv /srv
 WORKDIR /srv
 USER nonroot:nonroot
+# The default port; a PORT environment variable overrides it.
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/typhoon-site"]
