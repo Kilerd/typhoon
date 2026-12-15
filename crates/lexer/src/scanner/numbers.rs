@@ -189,55 +189,12 @@ impl Scanner<'_> {
         }
 
         if matches!(self.peek(), Some('e' | 'E')) {
-            let exp_start = self.pos;
-            let mut look = self.pos + 1;
-            let sign = match self.byte_at(look) {
-                Some(b'+') => {
-                    look += 1;
-                    Some('+')
-                }
-                Some(b'-') => {
-                    look += 1;
-                    Some('-')
-                }
-                _ => None,
-            };
-            let has_digits = matches!(self.byte_at(look), Some(b) if b.is_ascii_digit());
-            self.pos = look;
-            is_float = true;
-            if has_digits {
-                norm.push('e');
-                if let Some(sign) = sign {
-                    norm.push(sign);
-                }
-                self.take_digits(&mut norm);
-            } else {
-                had_error = true;
-                let span = self.span(exp_start, self.pos);
-                self.error(
-                    Diagnostic::error("expected at least one digit in the exponent")
-                        .with_label(span, "this exponent has no digits")
-                        .with_help("write `1e10` or `1e-3`"),
-                );
-            }
+            self.scan_exponent(&mut norm, &mut is_float, &mut had_error);
         }
 
         // A literal may not be glued to an identifier: `123abc`.
         if matches!(self.peek(), Some(c) if is_ident_continue(c)) {
-            let suffix_start = self.pos;
-            while matches!(self.peek(), Some(c) if is_ident_continue(c)) {
-                self.bump();
-            }
-            if !had_error {
-                let span = self.span(suffix_start, self.pos);
-                let suffix = &self.src[suffix_start..self.pos];
-                let message = format!("invalid suffix `{suffix}` on a numeric literal");
-                self.error(
-                    Diagnostic::error(message)
-                        .with_label(span, "invalid suffix")
-                        .with_help("typhoon has no literal suffixes; separate them with a space"),
-                );
-            }
+            self.reject_suffix(had_error);
         }
 
         let end = self.pos;
@@ -255,5 +212,62 @@ impl Scanner<'_> {
             }
         };
         self.emit(kind, start, end);
+    }
+
+    /// Scans the exponent of a decimal literal into `norm`; the cursor is on
+    /// the `e` or `E`. Marks the literal as a float, and as having an error
+    /// when the exponent has no digits.
+    fn scan_exponent(&mut self, norm: &mut String, is_float: &mut bool, had_error: &mut bool) {
+        let exp_start = self.pos;
+        let mut look = self.pos + 1;
+        let sign = match self.byte_at(look) {
+            Some(b'+') => {
+                look += 1;
+                Some('+')
+            }
+            Some(b'-') => {
+                look += 1;
+                Some('-')
+            }
+            _ => None,
+        };
+        let has_digits = matches!(self.byte_at(look), Some(b) if b.is_ascii_digit());
+        self.pos = look;
+        *is_float = true;
+        if has_digits {
+            norm.push('e');
+            if let Some(sign) = sign {
+                norm.push(sign);
+            }
+            self.take_digits(norm);
+        } else {
+            *had_error = true;
+            let span = self.span(exp_start, self.pos);
+            self.error(
+                Diagnostic::error("expected at least one digit in the exponent")
+                    .with_label(span, "this exponent has no digits")
+                    .with_help("write `1e10` or `1e-3`"),
+            );
+        }
+    }
+
+    /// Consumes the identifier characters glued to a numeric literal (the
+    /// cursor is on the first one) and reports them, unless the literal
+    /// already has an error.
+    fn reject_suffix(&mut self, had_error: bool) {
+        let suffix_start = self.pos;
+        while matches!(self.peek(), Some(c) if is_ident_continue(c)) {
+            self.bump();
+        }
+        if !had_error {
+            let span = self.span(suffix_start, self.pos);
+            let suffix = &self.src[suffix_start..self.pos];
+            let message = format!("invalid suffix `{suffix}` on a numeric literal");
+            self.error(
+                Diagnostic::error(message)
+                    .with_label(span, "invalid suffix")
+                    .with_help("typhoon has no literal suffixes; separate them with a space"),
+            );
+        }
     }
 }
