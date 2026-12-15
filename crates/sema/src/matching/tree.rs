@@ -32,7 +32,7 @@ use typhoon_diag::{FileId, Span};
 
 use super::lower::ArmLowering;
 use super::patterns::{Ctor, Pat, PatKind};
-use super::usefulness::{ctor_count, ctor_fields, text_words};
+use super::usefulness::{ctor_count, ctor_fields};
 use crate::types::{Type, TypeId, TypeTable};
 
 /// The most nodes the tree of one `match` may have: its tests and leaves,
@@ -311,7 +311,7 @@ impl<'t> Builder<'t> {
         let mut texts: HashMap<&str, u32> = HashMap::with_capacity(found.len());
         self.literals.reserve(found.len());
         for (pat, text) in found {
-            self.add_work(2 * text_words(text.len()))?;
+            self.add_work(2 * literal_words(text.len()))?;
             let next = u32::try_from(texts.len()).ok()?;
             let number = *texts.entry(text).or_insert(next);
             self.literals.insert(std::ptr::from_ref(pat), number);
@@ -541,7 +541,7 @@ impl<'t> Builder<'t> {
     ) -> Option<Case> {
         // The case and the test it emits each copy the text of a `str`.
         if let Ctor::Str(text) = ctor {
-            self.add_work(2 * text_words(text.len()))?;
+            self.add_work(2 * literal_words(text.len()))?;
         }
         let parent = self.occurrences[at];
         let field_types = ctor_fields(self.types, ctor, parent);
@@ -649,6 +649,13 @@ fn test_locals(ty: TypeId) -> usize {
     }
 }
 
+/// The words of `bytes` bytes of `str` literal text: 8 bytes each, on a
+/// host of any word size, so that whether a tree is built does not depend
+/// on the host the compiler runs on (the playground's is 32-bit).
+fn literal_words(bytes: usize) -> usize {
+    bytes.div_ceil(8)
+}
+
 /// What testing an arm with the pattern `pat`, on a subject of type `ty`,
 /// costs arm by arm, counted as a tree's nodes are: its leaf, a test for
 /// each constructor whose type has others, a read for each field it names,
@@ -687,3 +694,6 @@ fn pattern_cost(types: &TypeTable, pat: &Pat, ty: TypeId) -> usize {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
