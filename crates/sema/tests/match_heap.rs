@@ -8,8 +8,9 @@
 //! unreachable arms; a 1 MiB `str` literal; 10,000 arms naming a variant
 //! that an enum of 10,000 does not have, or a field that a variant of 16
 //! long names does not have; the 10,000 fields of a variant written last
-//! first, and in order; alternatives with `..` over long field names; and a
-//! tuple that holds two of a tuple, thirty-one deep.
+//! first, and in order; alternatives with `..` over long field names; a
+//! tuple that holds two of a tuple, thirty-one deep; and a tuple of 100,000
+//! members that 2,000 `match`es read.
 //!
 //! This is an empirical bound on the shapes known to stress the checks,
 //! not a proof that no other shape exceeds it: the peak of the heap is at
@@ -230,6 +231,27 @@ fn a_tuple_of_two_of_the_last_thirty_one_deep() {
     );
     let (messages, _) = check(&src);
     assert!(messages.is_empty(), "{:?}", distinct(&messages));
+}
+
+#[test]
+fn a_wide_tuple_read_by_many_matches() {
+    // Each `match` would read `w`, a tuple of 100,000 `int`s, into a local
+    // of its tree, which is too wide for one: every `match` is lowered arm
+    // by arm. The wasm slots of its type are counted once for the program,
+    // and only up to one past the bound of a function's trees. Counting
+    // every member again for each tree took a list of 0.8 MB each time.
+    const MEMBERS: usize = 100_000;
+    const MATCHES: usize = 2_000;
+    let ints = join(MEMBERS, ", ", |_| "int".to_string());
+    let one = "    match p {\n        (0, w) => {}\n        _ => {}\n    }";
+    let src = format!(
+        "fn f(p: tuple<int, tuple<{ints}>>) {{\n{}\n}}\n",
+        join(MATCHES, "\n", |_| one.to_string())
+    );
+    let (messages, heap) = check(&src);
+    assert!(messages.is_empty(), "{:?}", distinct(&messages));
+    let bound = ALLOCATED_PER_SOURCE_BYTE * src.len() + 2 * PAID + FIXED;
+    assert!(heap.allocated <= bound, "{heap:?}, past {bound}");
 }
 
 #[test]

@@ -222,8 +222,8 @@ struct Builder<'t> {
     /// read from, its constructor, and its index.
     fields: HashMap<(Occ, Ctor, usize), Occ>,
     /// The wasm value slots of each type measured so far, as
-    /// [`TypeTable::leaf_count`] caps them.
-    widths: HashMap<TypeId, usize>,
+    /// [`TypeTable::leaf_count`] caps them, kept for the whole program.
+    widths: &'t mut HashMap<TypeId, usize>,
     leaves: Vec<usize>,
     spent: Spent,
     limits: Limits,
@@ -232,9 +232,11 @@ struct Builder<'t> {
 impl Tree {
     /// The tree of `arms` on a subject of type `ty`, which may take what
     /// `room` leaves, or `None` when it would pass one of the bounds of
-    /// building it.
+    /// building it. `widths` keeps the slots of the types measured, for the
+    /// trees of the whole program.
     pub(crate) fn build(
         types: &TypeTable,
+        widths: &mut HashMap<TypeId, usize>,
         arms: &[ArmLowering],
         ty: TypeId,
         room: Room,
@@ -251,7 +253,7 @@ impl Tree {
             types,
             occurrences: vec![ty],
             fields: HashMap::new(),
-            widths: HashMap::new(),
+            widths,
             leaves: vec![0; arms.len()],
             spent: Spent::default(),
             limits: Limits {
@@ -319,7 +321,7 @@ impl<'t> Builder<'t> {
     /// [`MAX_TREE_SLOTS`] for any more: a type that holds another twice,
     /// nested, has far more slots than the program has types.
     fn width(&mut self, ty: TypeId) -> usize {
-        self.types.leaf_count(ty, MAX_TREE_SLOTS, &mut self.widths)
+        self.types.leaf_count(ty, MAX_TREE_SLOTS, self.widths)
     }
 
     /// The slots the wasm backend copies a value of `ty` into to test it or

@@ -130,6 +130,15 @@ pub struct EnumInfo {
     pub layout: EnumLayout,
 }
 
+/// A type being measured by [`TypeTable::leaf_count`]: the types whose
+/// leaves follow its own, the next of them to add, and its leaves so far.
+struct LeafFrame<'t> {
+    ty: TypeId,
+    parts: Cow<'t, [TypeId]>,
+    next: usize,
+    sum: usize,
+}
+
 impl TypeTable {
     /// Registers an enum with no variants yet, returning its id and the
     /// [`TypeId`] of its values.
@@ -233,9 +242,11 @@ impl TypeTable {
     /// How many [`TypeTable::leaves`] a value of `ty` has, or `cap + 1` for
     /// any more, without listing them. `counts` keeps the count of each
     /// type measured with the same `cap`, so a type that holds another many
-    /// times measures it once; and the walk keeps its own stack, so a type
-    /// nested deep does not deepen the call stack. A type is built from the
-    /// types it holds, so the walk ends.
+    /// times measures it once. Each type being measured keeps the sum of its
+    /// parts so far and the next one to add, and stops at `cap + 1`; the
+    /// walk keeps its own stack, so a type nested deep does not deepen the
+    /// call stack. A type is built from the types it holds, so the walk
+    /// ends.
     pub(crate) fn leaf_count(
         &self,
         ty: TypeId,
@@ -243,25 +254,46 @@ impl TypeTable {
         counts: &mut HashMap<TypeId, usize>,
     ) -> usize {
         let most = cap.saturating_add(1);
-        let mut stack = vec![(ty, false)];
-        while let Some((at, ready)) = stack.pop() {
-            if counts.contains_key(&at) {
+        if let Some(&count) = counts.get(&ty) {
+            return count;
+        }
+        let mut stack = vec![self.leaf_frame(ty)];
+        while let Some(top) = stack.last_mut() {
+            let part = if top.sum < most {
+                top.parts.get(top.next).copied()
+            } else {
+                None
+            };
+            if let Some(part) = part {
+                top.next += 1;
+                match counts.get(&part) {
+                    Some(&count) => top.sum = top.sum.saturating_add(count),
+                    None => stack.push(self.leaf_frame(part)),
+                }
                 continue;
             }
-            let (own, parts) = self.leaf_parts(at);
-            if ready {
-                // Each part was counted before this entry came back.
-                let count = parts
-                    .iter()
-                    .map(|part| counts.get(part).copied().unwrap_or(most))
-                    .fold(own.len(), usize::saturating_add);
-                counts.insert(at, count.min(most));
-            } else {
-                stack.push((at, true));
-                stack.extend(parts.iter().map(|&part| (part, false)));
+            let Some(done) = stack.pop() else {
+                break;
+            };
+            let count = done.sum.min(most);
+            counts.insert(done.ty, count);
+            if let Some(parent) = stack.last_mut() {
+                parent.sum = parent.sum.saturating_add(count);
             }
         }
         counts.get(&ty).copied().unwrap_or(most)
+    }
+
+    /// A type to measure in [`TypeTable::leaf_count`], with its own leaves
+    /// counted and none of its parts yet.
+    fn leaf_frame(&self, ty: TypeId) -> LeafFrame<'_> {
+        let (own, parts) = self.leaf_parts(ty);
+        LeafFrame {
+            ty,
+            parts,
+            next: 0,
+            sum: own.len(),
+        }
     }
 
     /// The leaves of `ty` itself, and the types whose leaves follow them, in

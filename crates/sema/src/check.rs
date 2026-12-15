@@ -100,6 +100,10 @@ pub(crate) struct Checker<'a> {
     /// expression that re-reads its value (DESIGN §3.6: a middle operand is
     /// evaluated exactly once).
     pub(crate) chain_operands: HashMap<*const ast::Expr, Option<hir::Expr>>,
+    /// The wasm value slots of each type a decision tree has measured, as
+    /// [`TypeTable::leaf_count`] caps them, so that a type is measured once
+    /// for the whole program (RFC-0008 §4.8 #2).
+    pub(crate) tree_widths: HashMap<TypeId, usize>,
     /// Greater than zero while a constant expression is checked that a
     /// short-circuit means is never evaluated (DESIGN §3.6).
     pub(crate) const_unreached: u32,
@@ -195,6 +199,7 @@ impl<'a> Checker<'a> {
             fn_state: FnState::new(String::new(), TypeId::UNIT),
             generics: crate::generics::Generics::default(),
             chain_operands: HashMap::new(),
+            tree_widths: HashMap::new(),
             const_unreached: 0,
             traits: crate::traits::Traits::default(),
             modules: crate::modules::Modules::default(),
