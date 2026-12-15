@@ -1,7 +1,8 @@
 //! A decision tree as HIR (RFC-0008 §4.8 #2).
 //!
 //! Each case stores the fields the tree below it reads into hidden locals,
-//! then runs that tree. An arm that one leaf reaches runs inline there. An
+//! then runs that tree. A field several paths read is stored into the same
+//! local on each. An arm that one leaf reaches runs inline there. An
 //! arm that several leaves reach (through `|`, or patterns that overlap) is
 //! not emitted on each of them: each stores the arm's bindings and the
 //! arm's index in the hidden `match.arm`, and one `Stmt::Switch` after the
@@ -29,6 +30,8 @@ struct Emission {
     /// The value of each occurrence, once the case that reads it has
     /// stored it.
     values: Vec<Option<hir::Expr>>,
+    /// The hidden local of each occurrence a case reads, once declared.
+    locals: Vec<Option<hir::LocalId>>,
     /// The bodies of the arms one leaf reaches, taken where they are
     /// emitted.
     inline: Vec<Option<hir::Block>>,
@@ -63,11 +66,13 @@ impl Checker<'_> {
         let span = subject.span;
         let mut values = vec![None; tree.occurrences.len()];
         values[0] = Some(subject);
+        let locals = vec![None; tree.occurrences.len()];
         let shared = tree.leaves.iter().any(|&n| n > 1);
         let chosen = shared.then(|| self.declare_hidden("match.arm", TypeId::INT, span));
         let mut em = Emission {
             types: tree.occurrences,
             values,
+            locals,
             inline: Vec::with_capacity(arms.len()),
             bindings: Vec::with_capacity(arms.len()),
             chosen,
@@ -153,7 +158,14 @@ impl Checker<'_> {
             let mut stmts: Vec<hir::Stmt> = Vec::new();
             for (field, occ) in case.fields {
                 let ty = em.types[occ];
-                let hidden = self.declare_match_local("match.field", ty, em.span);
+                let hidden = match em.locals[occ] {
+                    Some(hidden) => hidden,
+                    None => {
+                        let hidden = self.declare_match_local("match.field", ty, em.span);
+                        em.locals[occ] = Some(hidden);
+                        hidden
+                    }
+                };
                 stmts.push(hir::Stmt::Assign {
                     local: hidden,
                     value: self.ctor_field(&case.ctor, &value, field, ty),

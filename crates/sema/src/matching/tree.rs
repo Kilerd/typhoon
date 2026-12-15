@@ -5,40 +5,69 @@
 //! The tree is built over *occurrences*, the parts of the subject a test or
 //! a binding reads: the subject itself, and the fields of a constructor a
 //! test has established, which the emitted code stores into hidden locals
-//! at the start of that case ([`emit`]).
+//! at the start of that case ([`emit`]). The same field of the same
+//! constructor of the same occurrence is one occurrence on every path that
+//! reads it, held by one local.
 //!
-//! Building is bounded three ways, and a tree that would pass any bound is
-//! dropped for the arm-by-arm lowering: [`MAX_DECISION_NODES`] bounds what
-//! the tree emits, [`MAX_DECISION_DEPTH`] how deep it nests, and
-//! [`MAX_DECISION_WORK`] the rows building it copies. Building has no side
-//! effect, so dropping a tree costs only the work done on it.
+//! Building is bounded, and a tree that would pass any bound is dropped for
+//! the arm-by-arm lowering:
+//! - [`MAX_DECISION_NODES`] bounds what the tree emits;
+//! - [`MAX_COST_RATIO`] bounds it against what testing the arms one by one
+//!   costs ([`arm_cost`]);
+//! - [`MAX_DECISION_DEPTH`] bounds how deep it nests, with the trees in
+//!   its arms;
+//! - [`MAX_DECISION_WORK`] bounds the rows and text building it copies;
+//! - [`MAX_TREE_SLOTS`] bounds the wasm locals the trees of one function
+//!   take.
+//!
+//! Building has no side effect, so dropping a tree costs only the work done
+//! on it.
 
 mod emit;
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use typhoon_diag::{FileId, Span};
 
 use super::lower::ArmLowering;
 use super::patterns::{Ctor, Pat, PatKind};
 use super::usefulness::{ctor_count, ctor_fields};
-use crate::types::{TypeId, TypeTable};
+use crate::types::{Type, TypeId, TypeTable};
 
 /// The most nodes the tree of one `match` may have: its tests and leaves,
 /// the statements its cases and leaves emit to read a field or store a
 /// binding, the comparisons of a `str` test, and the entries of an enum
 /// test's jump table that no case takes. A `match` whose tree would have
 /// more is lowered arm by arm.
-pub(crate) const MAX_DECISION_NODES: usize = 4096;
+const MAX_DECISION_NODES: usize = 4096;
 
-/// The most tests on one path through a tree. Each nests the code below it
-/// one level deeper, and the arm-by-arm lowering nests no deeper than the
-/// patterns, so a deeper tree is not built.
-const MAX_DECISION_DEPTH: usize = 32;
+/// How many times the cost of testing its arms one by one ([`arm_cost`])
+/// a tree may cost, counted as its nodes but for the jump-table entries.
+const MAX_COST_RATIO: usize = 8;
 
-/// The most pattern slots building one tree may copy into the rows of the
-/// matrices below its root.
+/// The cost any tree may reach, whatever its arms cost one by one.
+const MIN_COST_LIMIT: usize = 128;
+
+/// The most tests on one path through a tree, less the levels by which the
+/// trees nested in its arms already nest deeper than the arm-by-arm
+/// lowering. Each test nests the code below it one level deeper, and the
+/// arm-by-arm lowering nests no deeper than the patterns, so a deeper tree
+/// is not built.
+pub(crate) const MAX_DECISION_DEPTH: usize = 32;
+
+/// The most work building one tree may take: one unit for each pattern
+/// slot copied into the rows of the matrices below its root, and for each
+/// word (8 bytes) of `str` literal text hashed to find its case or copied
+/// into the tree and its code.
 const MAX_DECISION_WORK: usize = 1 << 20;
+
+/// The most wasm value slots the trees of one function may take, counted
+/// as wasm lays a value out (one per scalar, a tuple member by member):
+/// the hidden local of each field they read, and the copy the wasm backend
+/// makes of a value each time it tests or reads a part of one that is not
+/// a tuple or a scalar. Past it, a `match` is lowered arm by arm.
+pub(crate) const MAX_TREE_SLOTS: usize = 8192;
 
 /// The pattern of a field that no pattern names.
 static WILD: Pat = Pat {
@@ -61,6 +90,18 @@ pub(crate) struct Tree {
     occurrences: Vec<TypeId>,
     /// The number of leaves that reach each arm.
     leaves: Vec<usize>,
+    /// The wasm value slots the tree takes, toward [`MAX_TREE_SLOTS`].
+    pub(crate) slots: usize,
+    /// The most tests on one path through it.
+    pub(crate) depth: usize,
+}
+
+/// What one tree may take of what the trees of its function have left.
+pub(crate) struct Room {
+    /// The wasm value slots, toward [`MAX_TREE_SLOTS`].
+    pub(crate) slots: usize,
+    /// The tests on one path, toward [`MAX_DECISION_DEPTH`].
+    pub(crate) depth: usize,
 }
 
 enum Node {
@@ -109,29 +150,68 @@ struct Split<'p> {
     default: Vec<Row<'p>>,
 }
 
+/// What building one tree has spent, each against its limit.
+#[derive(Default)]
+struct Spent {
+    nodes: usize,
+    /// The jump-table entries among `nodes`, which test nothing.
+    holes: usize,
+    work: usize,
+    slots: usize,
+    /// The most tests on one path so far.
+    depth: usize,
+}
+
+/// The limits of one tree that depend on its `match` and its function.
+struct Limits {
+    /// The most `nodes - holes` may reach.
+    cost: usize,
+    room: Room,
+}
+
 /// Builds one tree.
 struct Builder<'t> {
     types: &'t TypeTable,
     occurrences: Vec<TypeId>,
+    /// The occurrence of each field read so far, by the occurrence it is
+    /// read from, its constructor, and its index.
+    fields: HashMap<(Occ, Ctor, usize), Occ>,
+    /// The wasm value slots of each type measured so far.
+    widths: HashMap<TypeId, usize>,
     leaves: Vec<usize>,
-    nodes: usize,
-    work: usize,
+    spent: Spent,
+    limits: Limits,
 }
 
 impl Tree {
-    /// The tree of `arms` on a subject of type `ty`, or `None` when it would
-    /// pass one of the bounds of building it.
-    pub(crate) fn build(types: &TypeTable, arms: &[ArmLowering], ty: TypeId) -> Option<Tree> {
+    /// The tree of `arms` on a subject of type `ty`, which may take what
+    /// `room` leaves, or `None` when it would pass one of the bounds of
+    /// building it.
+    pub(crate) fn build(
+        types: &TypeTable,
+        arms: &[ArmLowering],
+        ty: TypeId,
+        room: Room,
+    ) -> Option<Tree> {
         // Every arm of a checked `match` is reachable, so each takes a leaf.
         if arms.len() >= MAX_DECISION_NODES {
             return None;
         }
+        let linear = arms
+            .iter()
+            .map(|arm| arm_cost(types, &arm.pat, ty))
+            .fold(0, usize::saturating_add);
         let mut builder = Builder {
             types,
             occurrences: vec![ty],
+            fields: HashMap::new(),
+            widths: HashMap::new(),
             leaves: vec![0; arms.len()],
-            nodes: 0,
-            work: 0,
+            spent: Spent::default(),
+            limits: Limits {
+                cost: linear.saturating_mul(MAX_COST_RATIO).max(MIN_COST_LIMIT),
+                room,
+            },
         };
         let rows = arms
             .iter()
@@ -147,22 +227,40 @@ impl Tree {
             root,
             occurrences: builder.occurrences,
             leaves: builder.leaves,
+            slots: builder.spent.slots,
+            depth: builder.spent.depth,
         })
     }
 }
 
 impl<'t> Builder<'t> {
-    /// Counts `count` more nodes; `None` past [`MAX_DECISION_NODES`].
-    fn add_nodes(&mut self, count: usize) -> Option<()> {
-        self.nodes = self.nodes.saturating_add(count);
-        (self.nodes <= MAX_DECISION_NODES).then_some(())
+    /// Whether `nodes` more nodes, `holes` of them jump-table entries, stay
+    /// within [`MAX_DECISION_NODES`] and the cost limit.
+    fn fits(&self, nodes: usize, holes: usize) -> bool {
+        let total = self.spent.nodes.saturating_add(nodes);
+        let tests = total.saturating_sub(self.spent.holes.saturating_add(holes));
+        total <= MAX_DECISION_NODES && tests <= self.limits.cost
     }
 
-    /// Counts `slots` more pattern slots copied; `None` past
-    /// [`MAX_DECISION_WORK`].
-    fn add_work(&mut self, slots: usize) -> Option<()> {
-        self.work = self.work.saturating_add(slots);
-        (self.work <= MAX_DECISION_WORK).then_some(())
+    /// Counts `count` more nodes, `holes` of them jump-table entries;
+    /// `None` past [`MAX_DECISION_NODES`] or the cost limit.
+    fn add_nodes(&mut self, count: usize, holes: usize) -> Option<()> {
+        let fits = self.fits(count, holes);
+        self.spent.nodes = self.spent.nodes.saturating_add(count);
+        self.spent.holes = self.spent.holes.saturating_add(holes);
+        fits.then_some(())
+    }
+
+    /// Counts `units` more work; `None` past [`MAX_DECISION_WORK`].
+    fn add_work(&mut self, units: usize) -> Option<()> {
+        self.spent.work = self.spent.work.saturating_add(units);
+        (self.spent.work <= MAX_DECISION_WORK).then_some(())
+    }
+
+    /// Counts `count` more wasm value slots; `None` past the tree's limit.
+    fn add_slots(&mut self, count: usize) -> Option<()> {
+        self.spent.slots = self.spent.slots.saturating_add(count);
+        (self.spent.slots <= self.limits.room.slots).then_some(())
     }
 
     /// `row` copied, which is paid for.
@@ -171,31 +269,66 @@ impl<'t> Builder<'t> {
         Some(row.clone())
     }
 
+    /// The wasm value slots of a value of `ty`.
+    fn width(&mut self, ty: TypeId) -> usize {
+        let types = self.types;
+        *self
+            .widths
+            .entry(ty)
+            .or_insert_with(|| types.leaves(ty).len())
+    }
+
+    /// The slots the wasm backend copies a value of `ty` into to test it or
+    /// read a part of it: none for a scalar, which it tests where it is,
+    /// and for a tuple, whose members it reads where they are held.
+    fn copied(&mut self, ty: TypeId) -> usize {
+        match self.types.get(ty) {
+            Type::Int | Type::Bool | Type::Str | Type::Float | Type::Unit | Type::Tuple(_) => 0,
+            Type::Enum(_)
+            | Type::Optional(_)
+            | Type::Result(..)
+            | Type::Error
+            | Type::Bytes
+            | Type::List(_)
+            | Type::Struct(_)
+            | Type::Dict(..)
+            | Type::Set(_)
+            | Type::Opaque(_)
+            | Type::CPtr => self.width(ty),
+        }
+    }
+
     /// The tree for `rows`, whose columns are the occurrences `occs`, under
     /// `depth` tests.
     fn node<'p>(&mut self, occs: &[Occ], rows: Vec<Row<'p>>, depth: usize) -> Option<Node> {
-        self.add_nodes(1)?;
+        self.add_nodes(1, 0)?;
         // The `match` is exhaustive, so some row is left: the first one
         // whose patterns all match anything is chosen.
         let first = rows.first()?;
         let Some(col) = first.pats.iter().position(|p| !p.is_catch_all()) else {
             return self.leaf(first, occs);
         };
-        if depth >= MAX_DECISION_DEPTH {
+        if depth >= self.limits.room.depth {
             return None;
         }
+        self.spent.depth = self.spent.depth.max(depth + 1);
         let rows = self.expand_or(rows, col)?;
         let at = occs[col];
         let ty = self.occurrences[at];
         let split = self.split(&rows, col, at)?;
         let complete = ctor_count(self.types, ty) == Some(split.cases.len());
+        let (compares, holes) = test_size(ty, &split.cases);
         // Each case and the default take a node at least.
-        let extra = test_size(ty, &split.cases);
-        let least = split.cases.len() + usize::from(!complete) + extra;
-        if self.nodes.saturating_add(least) > MAX_DECISION_NODES {
+        let least = split.cases.len() + usize::from(!complete);
+        if !self.fits(least + compares + holes, holes) {
             return None;
         }
-        self.add_nodes(extra)?;
+        self.add_nodes(compares + holes, holes)?;
+        // A type of one constructor is not tested.
+        if !complete || split.cases.len() > 1 {
+            let copied = self.copied(ty);
+            self.add_slots(copied)?;
+        }
         let rest: Vec<Occ> = occs.iter().copied().filter(|&o| o != at).collect();
         let mut cases = Vec::with_capacity(split.cases.len());
         for (ctor, rows) in split.cases {
@@ -217,8 +350,16 @@ impl<'t> Builder<'t> {
                 binds.push((binding, occ));
             }
         }
-        // A leaf stores each binding of its arm.
-        self.add_nodes(binds.len())?;
+        // A leaf stores each binding of its arm, taking the `T` out of a
+        // `T | None` it was narrowed from.
+        self.add_nodes(binds.len(), 0)?;
+        for &(_, occ) in &binds {
+            let ty = self.occurrences[occ];
+            if self.types.is_tagged_optional(ty) {
+                let copied = self.copied(ty);
+                self.add_slots(copied)?;
+            }
+        }
         self.leaves[row.arm] += 1;
         Some(Node::Leaf {
             arm: row.arm,
@@ -261,14 +402,16 @@ impl<'t> Builder<'t> {
         let mut cases: Vec<(&'p Ctor, Vec<Specialized<'p>>)> = Vec::new();
         for row in rows {
             let head: &'p Pat = row.pats[col];
-            if let PatKind::Ctor(ctor, _) = &head.kind
-                && !index.contains_key(ctor)
-            {
-                index.insert(ctor, cases.len());
-                cases.push((ctor, Vec::new()));
+            if let PatKind::Ctor(ctor, _) = &head.kind {
+                // Finding the case of a `str` hashes its text.
+                self.add_work(text_words(ctor))?;
+                if let Entry::Vacant(slot) = index.entry(ctor) {
+                    slot.insert(cases.len());
+                    cases.push((ctor, Vec::new()));
+                }
             }
         }
-        if self.nodes.saturating_add(cases.len()) > MAX_DECISION_NODES {
+        if !self.fits(cases.len(), 0) {
             return None;
         }
         let mut default = Vec::new();
@@ -277,6 +420,7 @@ impl<'t> Builder<'t> {
             let head = rest.pats.remove(col);
             match &head.kind {
                 PatKind::Ctor(ctor, fields) => {
+                    self.add_work(text_words(ctor))?;
                     let case = index.get(ctor).and_then(|&i| cases.get_mut(i))?;
                     case.1.push((Some(fields.as_slice()), rest));
                 }
@@ -298,7 +442,7 @@ impl<'t> Builder<'t> {
     }
 
     /// The case of `ctor` at the occurrence `at`, with the `rows` that can
-    /// match a value it built; the fields they test or bind become new
+    /// match a value it built; the fields they test or bind become
     /// occurrences, before the rest of the columns, `rest`.
     fn case<'p>(
         &mut self,
@@ -308,7 +452,10 @@ impl<'t> Builder<'t> {
         rest: &[Occ],
         depth: usize,
     ) -> Option<Case> {
-        let field_types = ctor_fields(self.types, ctor, self.occurrences[at]);
+        // The case and the test it emits each copy the text of a `str`.
+        self.add_work(2 * text_words(ctor))?;
+        let parent = self.occurrences[at];
+        let field_types = ctor_fields(self.types, ctor, parent);
         let mut named = vec![false; field_types.len()];
         for fields in rows.iter().filter_map(|(fields, _)| *fields) {
             self.add_work(fields.len())?;
@@ -322,23 +469,28 @@ impl<'t> Builder<'t> {
             .filter_map(|i| field_types.get(i).map(|ty| (i, ty)))
             .filter(|&(i, ty)| named[i] && ty != TypeId::UNIT)
             .collect();
-        self.add_nodes(read.len())?;
-        let fields: Vec<(usize, Occ)> = read
-            .iter()
-            .map(|&(i, ty)| {
-                self.occurrences.push(ty);
-                (i, self.occurrences.len() - 1)
-            })
-            .collect();
+        self.add_nodes(read.len(), 0)?;
+        // Each read evaluates the occurrence it reads from.
+        let copied = self.copied(parent);
+        self.add_slots(copied.saturating_mul(read.len()))?;
+        let mut fields = Vec::with_capacity(read.len());
+        for &(i, ty) in &read {
+            fields.push((i, self.field(at, ctor, i, ty)?));
+        }
         let mut sub_occs: Vec<Occ> = fields.iter().map(|&(_, occ)| occ).collect();
         sub_occs.extend_from_slice(rest);
         let mut sub_rows = Vec::with_capacity(rows.len());
-        for (fields, row) in rows {
-            self.add_work(read.len())?;
-            let mut pats: Vec<&'p Pat> = read
-                .iter()
-                .map(|&(i, _)| fields.and_then(|f| f.get(i)).unwrap_or(&WILD))
-                .collect();
+        for (named_fields, row) in rows {
+            if read.is_empty() {
+                sub_rows.push(row);
+                continue;
+            }
+            self.add_work(read.len() + row.pats.len())?;
+            let mut pats: Vec<&'p Pat> = Vec::with_capacity(read.len() + row.pats.len());
+            pats.extend(
+                read.iter()
+                    .map(|&(i, _)| named_fields.and_then(|f| f.get(i)).unwrap_or(&WILD)),
+            );
             pats.extend_from_slice(&row.pats);
             sub_rows.push(Row { pats, ..row });
         }
@@ -349,15 +501,32 @@ impl<'t> Builder<'t> {
             then,
         })
     }
+
+    /// The occurrence of field `index`, of type `ty`, of the value `ctor`
+    /// built at `at`: the one an earlier path read it into, or a new one,
+    /// whose hidden local takes its slots.
+    fn field(&mut self, at: Occ, ctor: &Ctor, index: usize, ty: TypeId) -> Option<Occ> {
+        let next = self.occurrences.len();
+        match self.fields.entry((at, ctor.clone(), index)) {
+            Entry::Occupied(slot) => return Some(*slot.get()),
+            Entry::Vacant(slot) => {
+                slot.insert(next);
+            }
+        }
+        self.occurrences.push(ty);
+        let width = self.width(ty);
+        self.add_slots(width)?;
+        Some(next)
+    }
 }
 
-/// What a test of an occurrence of type `ty` emits besides its `cases`: a
-/// `str` test compares the occurrence with each literal, and the jump table
-/// of an enum test has an entry for every tag up to the largest a case
-/// tests, which the default takes unless a case does.
-fn test_size(ty: TypeId, cases: &[(&Ctor, Vec<Specialized<'_>>)]) -> usize {
+/// What a test of an occurrence of type `ty` emits besides its `cases`:
+/// the comparisons of a `str` test, one per literal, and the entries of an
+/// enum test's jump table that no case takes, one for every tag up to the
+/// largest a case tests.
+fn test_size(ty: TypeId, cases: &[(&Ctor, Vec<Specialized<'_>>)]) -> (usize, usize) {
     if ty == TypeId::STR {
-        return cases.len();
+        return (cases.len(), 0);
     }
     let entries = cases
         .iter()
@@ -373,5 +542,58 @@ fn test_size(ty: TypeId, cases: &[(&Ctor, Vec<Specialized<'_>>)]) -> usize {
         })
         .max()
         .unwrap_or(0);
-    entries.saturating_sub(cases.len())
+    (0, entries.saturating_sub(cases.len()))
+}
+
+/// The words of text a `str` literal constructor holds; none for any other.
+fn text_words(ctor: &Ctor) -> usize {
+    match ctor {
+        Ctor::Str(text) => text.len().div_ceil(8),
+        Ctor::Variant(_)
+        | Ctor::Int(_)
+        | Ctor::Bool(_)
+        | Ctor::None
+        | Ctor::Present
+        | Ctor::Result(_)
+        | Ctor::Tuple => 0,
+    }
+}
+
+/// What testing an arm with the pattern `pat`, on a subject of type `ty`,
+/// costs arm by arm, counted as a tree's nodes are: its leaf, a test for
+/// each constructor whose type has others, a read for each field it names,
+/// and a store for each binding. A wildcard costs nothing, and the body is
+/// not counted.
+fn arm_cost(types: &TypeTable, pat: &Pat, ty: TypeId) -> usize {
+    1usize.saturating_add(pattern_cost(types, pat, ty))
+}
+
+fn pattern_cost(types: &TypeTable, pat: &Pat, ty: TypeId) -> usize {
+    match &pat.kind {
+        PatKind::Wild => 0,
+        PatKind::Bind(_) => 1,
+        PatKind::Or(alternatives) => alternatives
+            .iter()
+            .map(|alt| pattern_cost(types, alt, ty))
+            .fold(0, usize::saturating_add),
+        PatKind::Ctor(ctor, fields) => {
+            let test = if ctor_count(types, ty) == Some(1) {
+                0
+            } else {
+                1
+            };
+            let field_types = ctor_fields(types, ctor, ty);
+            fields
+                .iter()
+                .enumerate()
+                .filter(|(_, field)| !matches!(field.kind, PatKind::Wild))
+                .map(|(i, field)| {
+                    let inner = field_types
+                        .get(i)
+                        .map_or(0, |t| pattern_cost(types, field, t));
+                    inner.saturating_add(1)
+                })
+                .fold(test, usize::saturating_add)
+        }
+    }
 }

@@ -19,7 +19,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use self::lower::ArmLowering;
 use self::patterns::{ArmPattern, PatBinding};
-use self::tree::Tree;
+use self::tree::{MAX_DECISION_DEPTH, MAX_TREE_SLOTS, Room, Tree};
 use self::usefulness::{Checked, Usefulness};
 use crate::bindings::{Assigned, Binding, BindingKind};
 use crate::check::{Checker, Flow};
@@ -111,6 +111,8 @@ impl Checker<'_> {
         let entry = self.fn_state.assigned.clone();
         let entry_narrow = self.fn_state.narrowed.clone();
         let visible = self.fn_state.locals.len();
+        // The depth of the trees nested in these arms, from zero.
+        let outer_depth = std::mem::take(&mut self.fn_state.tree_depth);
         let mut lowered = Vec::with_capacity(arms.len());
         let mut join = ArmJoin::new();
         let parts = checked.patterns.into_iter().zip(checked.types);
@@ -133,10 +135,9 @@ impl Checker<'_> {
             });
         }
         let flow = self.join_arms(join, entry, entry_narrow);
-        if rejected {
-            return (None, flow);
-        }
-        (Some(self.lower_match(subject, lowered, span)), flow)
+        let stmt = (!rejected).then(|| self.lower_match(subject, lowered, span));
+        self.fn_state.tree_depth = self.fn_state.tree_depth.max(outer_depth);
+        (stmt, flow)
     }
 
     /// Checks the pattern of each of `arms` against the subject type `ty`,
@@ -245,8 +246,20 @@ impl Checker<'_> {
             };
             (vec![assign], local(id, ty, span))
         };
-        match Tree::build(&self.types, &arms, ty) {
-            Some(tree) => stmts.extend(self.emit_tree(tree, at, arms)),
+        // The trees in the arms nest the code in them that much deeper
+        // already, and a tree of `d` tests on a path nests its arms `d - 1`
+        // levels deeper than the arm-by-arm lowering.
+        let nested = self.fn_state.tree_depth;
+        let room = Room {
+            slots: MAX_TREE_SLOTS.saturating_sub(self.fn_state.tree_slots),
+            depth: MAX_DECISION_DEPTH.saturating_sub(nested),
+        };
+        match Tree::build(&self.types, &arms, ty, room) {
+            Some(tree) => {
+                self.fn_state.tree_slots += tree.slots;
+                self.fn_state.tree_depth = nested + tree.depth.saturating_sub(1);
+                stmts.extend(self.emit_tree(tree, at, arms));
+            }
             None => stmts.extend(self.lower_arms_linear(&at, arms).stmts),
         }
         hir::Stmt::Group(hir::Block { stmts })

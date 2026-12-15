@@ -136,6 +136,13 @@ pub(crate) struct FnState {
     /// `T | None` ones that are not `None` (DESIGN §3.8), `Result` ones whose
     /// variant is known (RFC-0004 §4.3).
     pub(crate) narrowed: Narrowed,
+    /// The wasm value slots the decision trees of this function take
+    /// (RFC-0008 §4.8 #2).
+    pub(crate) tree_slots: usize,
+    /// How many levels deeper than the arm-by-arm lowering the decision
+    /// trees lowered so far nest the code in their arms, along the deepest
+    /// chain of `match`es nested in arms (RFC-0008 §4.8 #2).
+    pub(crate) tree_depth: usize,
 }
 
 impl FnState {
@@ -152,6 +159,8 @@ impl FnState {
             is_main: false,
             loop_depth: 0,
             narrowed: Narrowed::new(),
+            tree_slots: 0,
+            tree_depth: 0,
         }
     }
 }
