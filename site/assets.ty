@@ -17,12 +17,18 @@ pub struct Asset {
 
 # Every file under `root`, keyed by its path relative to `root`
 # (`index.html`, `pkg/loader.js`): the key `proto.resolve_static_path` makes of
-# a request path. Names that start with `.` are skipped, as that function
-# rejects them anyway.
+# a request path. What `skipped` names is left out.
 pub fn load(root: str) -> Result<dict<str, Asset>, str> {
     let files: dict<str, Asset> = {}
     load_dir(root, "", files, 0)?
     return Ok(files)
+}
+
+# Names that start with `.` (`proto.resolve_static_path` rejects them anyway),
+# and the shell scripts and source maps that sit next to the build output in a
+# checkout's web/ (web/build.sh itself, for one) when the server runs from it.
+fn skipped(name: str) -> bool {
+    return name.startswith(".") or name.endswith(".sh") or name.endswith(".map")
 }
 
 fn load_dir(root: str, rel: str, files: dict<str, Asset>, depth: int) -> Result<None, str> {
@@ -38,7 +44,7 @@ fn load_dir(root: str, rel: str, files: dict<str, Asset>, depth: int) -> Result<
         return Err(names.message())
     }
     for name in names {
-        if name.startswith(".") {
+        if skipped(name) {
             continue
         }
         let mut key = name
