@@ -11,6 +11,7 @@
 mod analysis;
 mod lower;
 mod patterns;
+mod tree;
 mod usefulness;
 
 use typhoon_ast as ast;
@@ -18,6 +19,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use self::lower::ArmLowering;
 use self::patterns::{ArmPattern, PatBinding};
+use self::tree::Tree;
 use self::usefulness::{Checked, Usefulness};
 use crate::bindings::{Assigned, Binding, BindingKind};
 use crate::check::{Checker, Flow};
@@ -127,6 +129,7 @@ impl Checker<'_> {
                 pat: pattern.pat,
                 locals,
                 body,
+                falls: !flow.diverges(),
             });
         }
         let flow = self.join_arms(join, entry, entry_narrow);
@@ -226,8 +229,9 @@ impl Checker<'_> {
     }
 
     /// The statement a checked `match` lowers to: the subject stored in a
-    /// hidden local, then the arms. A `None` subject has one value, so it
-    /// only runs for its effects.
+    /// hidden local, then its decision tree, or the arms one after another
+    /// when no tree within the bounds of [`tree`] fits them. A `None`
+    /// subject has one value, so it only runs for its effects.
     fn lower_match(&mut self, subject: hir::Expr, arms: Vec<ArmLowering>, span: Span) -> hir::Stmt {
         let ty = subject.ty;
         let (mut stmts, at) = if ty == TypeId::UNIT {
@@ -241,7 +245,10 @@ impl Checker<'_> {
             };
             (vec![assign], local(id, ty, span))
         };
-        stmts.extend(self.lower_arms_linear(&at, arms).stmts);
+        match Tree::build(&self.types, &arms, ty) {
+            Some(tree) => stmts.extend(self.emit_tree(tree, at, arms)),
+            None => stmts.extend(self.lower_arms_linear(&at, arms).stmts),
+        }
         hir::Stmt::Group(hir::Block { stmts })
     }
 

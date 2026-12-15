@@ -84,6 +84,10 @@ const PATTERN: &str = "checks one arm's pattern once: in proportion to the patte
 /// Lowers a `match` that was checked: one test and the bindings per arm,
 /// a hidden local per part read more than once.
 const LOWERING: &str = "lowers a checked `match`: in proportion to its patterns";
+/// Builds or emits the decision tree of a checked `match`: at most
+/// `MAX_DECISION_NODES` nodes emitted, and `MAX_DECISION_WORK` pattern
+/// slots copied while building it (`src/matching/tree.rs`).
+const TREE: &str = "the decision tree: within its limits on nodes and on work";
 /// Keeps a value per arm, per binding or per `|` level of one arm, or
 /// clones the state before the `match` for each arm, as each branch of an
 /// `if` does.
@@ -149,7 +153,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching.rs", "check_arm_patterns", 9, PER_ARM),
     ("matching.rs", "check_match", 7, PER_ARM),
     ("matching.rs", "declare_pattern_bindings", 1, PER_ARM),
-    ("matching.rs", "lower_match", 3, LOWERING),
+    ("matching.rs", "lower_match", 4, LOWERING),
     ("matching/analysis.rs", "alternatives", 1, PER_ARM),
     ("matching/analysis.rs", "alternatives_of_or", 2, PER_ARM),
     ("matching/analysis.rs", "binding_types", 3, PER_ARM),
@@ -194,6 +198,21 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/patterns.rs", "variant_fields", 12, PATTERN),
     ("matching/patterns.rs", "variant_pattern", 1, PATTERN),
     ("matching/patterns.rs", "wrap_present", 1, PATTERN),
+    ("matching/tree.rs", "build", 5, TREE),
+    ("matching/tree.rs", "case", 10, TREE),
+    ("matching/tree.rs", "copy", 1, TREE),
+    ("matching/tree.rs", "expand_or", 4, TREE),
+    ("matching/tree.rs", "leaf", 2, TREE),
+    ("matching/tree.rs", "node", 6, TREE),
+    ("matching/tree.rs", "split", 10, TREE),
+    ("matching/tree/emit.rs", "dispatch", 5, TREE),
+    ("matching/tree/emit.rs", "dispatch_if", 1, TREE),
+    ("matching/tree/emit.rs", "dispatch_str", 7, TREE),
+    ("matching/tree/emit.rs", "emit_leaf", 3, TREE),
+    ("matching/tree/emit.rs", "emit_test", 6, TREE),
+    ("matching/tree/emit.rs", "emit_tree", 14, TREE),
+    ("matching/tree/emit.rs", "switch_value", 1, TREE),
+    ("matching/tree/emit.rs", "value", 1, TREE),
     ("matching/usefulness.rs", "ctor", 2, FIRST_MET),
     ("matching/usefulness/budget.rs", "add", 1, BUDGET),
     ("matching/usefulness/budget.rs", "copy", 1, BUDGET),
