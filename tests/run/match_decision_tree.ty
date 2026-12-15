@@ -1,9 +1,10 @@
 # Decision trees (RFC-0008 4.8 #2): a three-column `match` whose columns
 # are tested on several paths, arms several paths reach (through `|` or
 # patterns that overlap) running their body once with the bindings of the
-# path taken, shared arms that `return` or `break` out of a loop, and a
-# `match` just past `MAX_DECISION_NODES`, lowered arm by arm, next to one
-# just under it.
+# path taken, shared arms that `return` or `break` out of a loop, and the
+# widest `match` of one shape whose tree fits `MAX_DECISION_NODES` (2,064
+# nodes) next to the same shape one column pair wider (4,114 nodes),
+# lowered arm by arm.
 # milestone: M4
 # expect: ends red:RG red:RB ends mid-green mid-green ends rest rest
 # expect: red:GR red:GG cool mid-green mid-green mid-green rest rest cool
@@ -11,8 +12,8 @@
 # expect: tally 2 2 3 BB;GB;
 # expect: 3 4 -1
 # expect: 2 0 3
+# expect: -1 7 3 8 -1
 # expect: -1 7 3 9 -1
-# expect: -1 7 3 10 -1
 
 enum Color {
     Red
@@ -105,7 +106,22 @@ fn on(cols: list<int>, c: int) -> bool {
     return False
 }
 
-fn under_budget(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
+fn under_budget(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
+    match t {
+        (True, True, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => { return 0 }
+        (_, _, True, True, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => { return 1 }
+        (_, _, _, _, True, True, _, _, _, _, _, _, _, _, _, _, _, _) => { return 2 }
+        (_, _, _, _, _, _, True, True, _, _, _, _, _, _, _, _, _, _) => { return 3 }
+        (_, _, _, _, _, _, _, _, True, True, _, _, _, _, _, _, _, _) => { return 4 }
+        (_, _, _, _, _, _, _, _, _, _, True, True, _, _, _, _, _, _) => { return 5 }
+        (_, _, _, _, _, _, _, _, _, _, _, _, True, True, _, _, _, _) => { return 6 }
+        (_, _, _, _, _, _, _, _, _, _, _, _, _, _, True, True, _, _) => { return 7 }
+        (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, True, True) => { return 8 }
+        _ => { return -1 }
+    }
+}
+
+fn over_budget(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
     match t {
         (True, True, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => { return 0 }
         (_, _, True, True, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => { return 1 }
@@ -121,21 +137,27 @@ fn under_budget(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, b
     }
 }
 
-fn over_budget(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
-    match t {
-        (True, True, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => { return 0 }
-        (_, _, True, True, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => { return 1 }
-        (_, _, _, _, True, True, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => { return 2 }
-        (_, _, _, _, _, _, True, True, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => { return 3 }
-        (_, _, _, _, _, _, _, _, True, True, _, _, _, _, _, _, _, _, _, _, _, _) => { return 4 }
-        (_, _, _, _, _, _, _, _, _, _, True, True, _, _, _, _, _, _, _, _, _, _) => { return 5 }
-        (_, _, _, _, _, _, _, _, _, _, _, _, True, True, _, _, _, _, _, _, _, _) => { return 6 }
-        (_, _, _, _, _, _, _, _, _, _, _, _, _, _, True, True, _, _, _, _, _, _) => { return 7 }
-        (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, True, True, _, _, _, _) => { return 8 }
-        (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, True, True, _, _) => { return 9 }
-        (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, True, True) => { return 10 }
-        _ => { return -1 }
-    }
+fn nine(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool> {
+    return (
+        on(cols, 0),
+        on(cols, 1),
+        on(cols, 2),
+        on(cols, 3),
+        on(cols, 4),
+        on(cols, 5),
+        on(cols, 6),
+        on(cols, 7),
+        on(cols, 8),
+        on(cols, 9),
+        on(cols, 10),
+        on(cols, 11),
+        on(cols, 12),
+        on(cols, 13),
+        on(cols, 14),
+        on(cols, 15),
+        on(cols, 16),
+        on(cols, 17),
+    )
 }
 
 fn ten(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool> {
@@ -163,33 +185,6 @@ fn ten(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool,
     )
 }
 
-fn eleven(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool> {
-    return (
-        on(cols, 0),
-        on(cols, 1),
-        on(cols, 2),
-        on(cols, 3),
-        on(cols, 4),
-        on(cols, 5),
-        on(cols, 6),
-        on(cols, 7),
-        on(cols, 8),
-        on(cols, 9),
-        on(cols, 10),
-        on(cols, 11),
-        on(cols, 12),
-        on(cols, 13),
-        on(cols, 14),
-        on(cols, 15),
-        on(cols, 16),
-        on(cols, 17),
-        on(cols, 18),
-        on(cols, 19),
-        on(cols, 20),
-        on(cols, 21),
-    )
-}
-
 fn main() {
     print(row(Color.Red))
     print(row(Color.Green))
@@ -209,17 +204,17 @@ fn main() {
         until_blue([(r, r), (g, g), (g, r)]),
     )
     print(
-        under_budget(ten([])),
-        under_budget(ten([14, 15])),
-        under_budget(ten([6, 7, 18, 19])),
-        under_budget(ten([18, 19])),
-        under_budget(ten([0, 3, 4])),
+        under_budget(nine([])),
+        under_budget(nine([14, 15])),
+        under_budget(nine([6, 7, 16, 17])),
+        under_budget(nine([16, 17])),
+        under_budget(nine([0, 3, 4])),
     )
     print(
-        over_budget(eleven([])),
-        over_budget(eleven([14, 15])),
-        over_budget(eleven([6, 7, 18, 19])),
-        over_budget(eleven([20, 21])),
-        over_budget(eleven([0, 3, 4])),
+        over_budget(ten([])),
+        over_budget(ten([14, 15])),
+        over_budget(ten([6, 7, 18, 19])),
+        over_budget(ten([18, 19])),
+        over_budget(ten([0, 3, 4])),
     )
 }
