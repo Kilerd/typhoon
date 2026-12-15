@@ -349,6 +349,31 @@ impl Checker<'_> {
             }
         }
 
+        ok = self.fill_default_args(fn_name, callee_span, params, &mut slots, span, ok);
+        if !ok {
+            return None;
+        }
+        Some(CallArgs {
+            args: slots
+                .into_iter()
+                .map(|s| s.expect("filled above"))
+                .collect(),
+            eval_order,
+        })
+    }
+
+    /// Fills every slot no argument was matched to with its parameter's default,
+    /// then reports the parameters without one, unless an argument error was
+    /// already reported (`ok` is false). Returns whether the call is still `ok`.
+    fn fill_default_args(
+        &mut self,
+        fn_name: &str,
+        callee_span: Span,
+        params: &[(String, TypeId, Span, Option<crate::check::ConstValue>)],
+        slots: &mut [Option<hir::Expr>],
+        span: Span,
+        mut ok: bool,
+    ) -> bool {
         let mut missing = Vec::new();
         for (idx, slot) in slots.iter_mut().enumerate() {
             if slot.is_some() {
@@ -378,16 +403,7 @@ impl Checker<'_> {
             );
             ok = false;
         }
-        if !ok {
-            return None;
-        }
-        Some(CallArgs {
-            args: slots
-                .into_iter()
-                .map(|s| s.expect("filled above"))
-                .collect(),
-            eval_order,
-        })
+        ok
     }
 
     // -- builtins ---------------------------------------------------------
