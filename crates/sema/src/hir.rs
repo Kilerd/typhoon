@@ -28,6 +28,12 @@ pub use crate::ffi::{
 pub use crate::stdlib::{NetFn, StdFn};
 pub use typhoon_ast::Variant;
 
+mod bytes;
+mod kinds;
+
+pub use bytes::BytesExpr;
+pub use kinds::{NumberKind, PropagateKind, StrMethod};
+
 /// Index of a function in [`Program::functions`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FuncId(pub u32);
@@ -949,131 +955,6 @@ pub enum ExprKind {
     },
     /// A call to a C function declared in an `extern` block (RFC-0007 §4.2, §4.12).
     ExternCall(ExternCall),
-}
-
-/// Expressions introduced by RFC-0009 (`bytes`, `ord`/`chr`, and `float` bit
-/// conversion), grouped under [`ExprKind::Bytes`] so dispatchers stay flat and
-/// backends match every variant exhaustively.
-#[derive(Debug, Clone)]
-pub enum BytesExpr {
-    /// A `bytes` literal (or `bytes()` when empty, RFC-0009 §4.1–§4.2).
-    Literal(Vec<u8>),
-    /// `b[i]` on `bytes`, yielding an `int` in `0..=255`.
-    Get {
-        /// The `bytes` value.
-        bytes: Box<Expr>,
-        /// The byte index; negative counts from the end.
-        index: Box<Expr>,
-    },
-    /// `len(b)` on `bytes`, read from the header.
-    Len(Box<Expr>),
-    /// `b[start:stop]` on `bytes`, returning a fresh copy.
-    Slice {
-        /// The `bytes` value.
-        bytes: Box<Expr>,
-        /// First byte offset.
-        start: Box<Expr>,
-        /// Exclusive end byte offset.
-        stop: Box<Expr>,
-    },
-    /// `a + c` on `bytes`, returning a fresh copy.
-    Concat {
-        /// Left operand.
-        lhs: Box<Expr>,
-        /// Right operand.
-        rhs: Box<Expr>,
-    },
-    /// `==` / `!=` on `bytes`, via `ty_bytes_eq`.
-    Eq {
-        /// `Eq` or `Ne`.
-        op: CmpOp,
-        /// Left operand.
-        lhs: Box<Expr>,
-        /// Right operand.
-        rhs: Box<Expr>,
-    },
-    /// One of the `bytes` methods of RFC-0009 §4.4 #1.
-    Method {
-        /// Which method.
-        op: BytesMethod,
-        /// The `bytes` receiver.
-        recv: Box<Expr>,
-        /// Checked positional arguments.
-        args: Vec<Expr>,
-    },
-    /// `ord(s)` for a non-literal `str` argument (RFC-0009 §4.6 #1).
-    Ord(Box<Expr>),
-    /// `chr(n)` (RFC-0009 §4.6 #2).
-    Chr(Box<Expr>),
-    /// `x.to_bits()` on `float`, normalizing NaN to `0x7FF8000000000000` (RFC-0009 §4.7 #1).
-    FloatToBits(Box<Expr>),
-    /// `float.from_bits(n)` (RFC-0009 §4.7 #2).
-    FloatFromBits(Box<Expr>),
-}
-
-/// What a [`ExprKind::Propagate`] unwraps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PropagateKind {
-    /// A `Result<T, E>` in a function returning `Result<U, E>`.
-    Result,
-    /// A `T | None` in a function returning `U | None`.
-    Optional,
-}
-
-/// The number type of an [`ExprKind::ParseNumber`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NumberKind {
-    /// `int.parse`.
-    Int,
-    /// `float.parse`.
-    Float,
-}
-
-/// The `str` methods of DESIGN §4.6. `str` is immutable, so each one returns a
-/// fresh value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StrMethod {
-    /// `s.upper()`, ASCII-only case mapping.
-    Upper,
-    /// `s.lower()`, ASCII-only case mapping.
-    Lower,
-    /// `s.strip()`, ASCII whitespace on both ends.
-    Strip,
-    /// `s.split(sep)` into a `list<str>`; an empty separator panics.
-    Split,
-    /// `sep.join(parts)`.
-    Join,
-    /// `s.startswith(prefix)`.
-    StartsWith,
-    /// `s.endswith(suffix)`.
-    EndsWith,
-    /// `s.find(sub)`, a code-point index or `-1`.
-    Find,
-    /// `s.replace(old, new)`.
-    Replace,
-    /// `s.encode() -> bytes` (RFC-0009 §4.5 #1).
-    Encode,
-    /// `s.byte_len() -> int` (RFC-0009 §4.5 #4).
-    ByteLen,
-}
-
-impl StrMethod {
-    /// The name as written in source.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            StrMethod::Upper => "upper",
-            StrMethod::Lower => "lower",
-            StrMethod::Strip => "strip",
-            StrMethod::Split => "split",
-            StrMethod::Join => "join",
-            StrMethod::StartsWith => "startswith",
-            StrMethod::EndsWith => "endswith",
-            StrMethod::Find => "find",
-            StrMethod::Replace => "replace",
-            StrMethod::Encode => "encode",
-            StrMethod::ByteLen => "byte_len",
-        }
-    }
 }
 
 #[cfg(test)]
