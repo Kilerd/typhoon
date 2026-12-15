@@ -27,6 +27,10 @@
 
 #![warn(missing_docs)]
 
+mod memory;
+
+pub use memory::{memory_limit_hit, memory_limit_output, memory_limit_wasm_output};
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
@@ -223,10 +227,18 @@ fn millis(started: Instant) -> f64 {
 /// A string rather than a structured value keeps the JS side free of
 /// generated glue for every field, and the payload (LLVM IR, dumps) is text
 /// anyway.
+///
+/// The compilation runs under the memory limit of DESIGN §6.4; crossing it
+/// traps the module, and [`memory_limit_output`] is what the page shows then.
 #[wasm_bindgen]
 pub fn compile(source: &str) -> String {
-    let output = compile_playground(source);
-    serde_json::to_string(&output).unwrap_or_else(|err| {
+    let _limit = memory::Armed::for_source(source);
+    playground_json(&compile_playground(source))
+}
+
+/// [`PlaygroundOutput`] as the JSON string [`compile`] returns.
+fn playground_json(output: &PlaygroundOutput) -> String {
+    serde_json::to_string(output).unwrap_or_else(|err| {
         // `PlaygroundOutput` is plain strings and floats, so this cannot
         // happen; report it as a diagnostic rather than panicking.
         format!(
@@ -351,11 +363,17 @@ pub fn compile_wasm_playground_with_std_sources(
 /// string.
 ///
 /// The counterpart of [`compile`]: a string rather than a structured value, so
-/// that the JS side needs no generated glue per field.
+/// that the JS side needs no generated glue per field. The memory limit is
+/// the same, and [`memory_limit_wasm_output`] is shown for crossing it.
 #[wasm_bindgen]
 pub fn compile_wasm(source: &str) -> String {
-    let output = compile_wasm_playground(source);
-    serde_json::to_string(&output).unwrap_or_else(|err| {
+    let _limit = memory::Armed::for_source(source);
+    wasm_json(&compile_wasm_playground(source))
+}
+
+/// [`WasmOutput`] as the JSON string [`compile_wasm`] returns.
+fn wasm_json(output: &WasmOutput) -> String {
+    serde_json::to_string(output).unwrap_or_else(|err| {
         // `WasmOutput` is plain strings and a float, so this cannot happen;
         // report it as a diagnostic rather than panicking.
         format!(

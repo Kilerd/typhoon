@@ -1360,6 +1360,7 @@ dependencies = [
  "clap",
  "libc",
  "typhoon-driver",
+ "typhoon-memlimit",
 ]
 
 [[package]]
@@ -1441,6 +1442,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "typhoon-memlimit"
+version = "0.1.0"
+
+[[package]]
 name = "typhoon-parser"
 version = "0.1.0"
 dependencies = [
@@ -1464,6 +1469,7 @@ dependencies = [
  "typhoon-diag",
  "typhoon-lexer",
  "typhoon-loader",
+ "typhoon-memlimit",
  "typhoon-sema",
  "typhoon-std-sources",
  "wasm-bindgen",

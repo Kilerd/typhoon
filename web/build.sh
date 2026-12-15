@@ -65,11 +65,15 @@ if [ ! -f "$wasm_in" ]; then
   exit 1
 fi
 
+# `--experimental-reset-state-function` generates `__wbg_reset_state`, which
+# web/compiler.js calls to replace the instance after a compilation traps, as
+# one over the memory limit does (DESIGN 6.4).
 echo "==> wasm-bindgen --target web --out-dir web/pkg"
 rm -rf "$web_dir/pkg"
 wasm-bindgen "$wasm_in" \
   --target web \
   --no-typescript \
+  --experimental-reset-state-function \
   --out-dir "$web_dir/pkg"
 
 # ----------------------------------------------------------------- runtime

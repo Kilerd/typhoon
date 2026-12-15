@@ -768,8 +768,9 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 | `codegen-wasm` | typed HIR → WebAssembly 二进制（`wasm-encoder` 直出），与 `codegen` 语义对齐；用于浏览器执行与 `typhoon build --target wasm`；同样有 HIR 入口 `emit_program` 与经 `load_single_source` 包装的 `compile_to_wasm`，并在编译期拒绝原生专用 C 调用、虚拟 `std` 与源码 `std` 模块（RFC-0007、RFC-0010、RFC-0012） |
 | `runtime` | Rust `staticlib`，`extern "C"` 导出 `ty_alloc`、str/list/dict 操作、`ty_print_*`、`ty_panic` 以及标准库 I/O 入口（`io.rs`，RFC-0006） |
 | `driver` | 串起整条管线：`compile_path` 与 `compile_source` 均经 `loader`（文件系统或 `load_single_source`）加载并检查整个程序，再调用 `clang` 链接或打包 wasm |
-| `cli` | `typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>`、`typhoon check <file>`，`<file>` 是入口文件 |
-| `playground` | 浏览器里的单文件编译（经 `typhoon-loader::load_single_source` + `MemoryProvider`，RFC-0012 §4.7），放行虚拟与可移植源码 `std.*` 导入，拒绝原生专用使用与非 `std` `import` |
+| `cli` | `typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>`、`typhoon check <file>`，`<file>` 是入口文件；装 `memlimit` 的分配器，编译受内存上限约束（6.4） |
+| `playground` | 浏览器里的单文件编译（经 `typhoon-loader::load_single_source` + `MemoryProvider`，RFC-0012 §4.7），放行虚拟与可移植源码 `std.*` 导入，拒绝原生专用使用与非 `std` `import`；编成 wasm 时同样受内存上限约束（6.4） |
+| `memlimit` | 零依赖 crate：计数的全局分配器 `Capped`（包住系统分配器，统计存活字节，超限时调用钩子后拒绝分配）、上限公式 `Budget` 与 CLI / playground 两套实测常数、不分配内存的报错文本 `Message`（6.4） |
 
 **手写 lexer/parser 而不是用 parser generator**：无分号换行终止、表达式 `{}` 与块 `{}` 的上下文区分、泛型 `<>` 推测与 `>>` 拆分、以及精准的错误恢复与诊断只有手写才能完全掌控。这也意味着放弃早期基于 nom 的解析实现。
 
@@ -839,6 +840,45 @@ typed AST
 ```
 
 `typhoon emit-ir` 在 `.ll` 这一步停下，用于调试与 golden test。
+
+### 6.4 编译期内存上限
+
+编译器并非对每种输入都线性：二十几个泛型函数、每层把参数复制成二元 tuple 往下传，源码只有 1 KB 多，类型却逐层翻倍，编译要几 GB 乃至更多。我们不逐个特性证明线性，而是在会编译任意输入的两个入口——`typhoon` 命令与 playground——给整次编译的堆设一个总上限，超了就干净地报错退出。库调用方（driver 及其测试、其他直接用编译器 crate 的程序）不装这个分配器，不受约束。
+
+**上限的定义**：上限 = 底数 + k × 源码字节，计的是**存活堆字节**，即编译器向分配器请求、尚未释放的字节数（不含系统分配器自身的开销）；增长中的 `realloc` 可能搬家，搬移期间新旧两块都计入。计数按线程记账：每个线程从共享计数里一次预支 64 KiB 额度，大多数分配与释放只改线程本地的额度，不碰原子操作；上限比的是共享计数，它最多比真实存活字节多出每线程 128 KiB。
+
+| 入口 | 底数 | k | 源码字节 |
+|---|---|---|---|
+| CLI（`build` / `run` / `emit-ir` / `check`） | 256 MiB | 1024（每字节源码 1 KiB） | 入口文件加它导入的全部用户模块：loader 每读一个文件，先按文件大小抬高上限再读 |
+| playground（`compile` / `compile_wasm` 各自一次） | 64 MiB | 1024 | 编辑器里的那一个文件 |
+
+内嵌的源码 `std` 模块不计入源码字节，由底数覆盖：它们固定、与用户程序的大小无关，全部导入也只要约 2.7 MiB；计入反而会让程序靠多导入 `std` 换来额外额度。
+
+**常数的依据**（实测存活堆峰值，计法同上）：仓库全部语料 727 个程序（`tests/run`、`tests/fail`、`examples`、`bench` 的单文件与多文件入口）在 CLI 的 `check`、wasm 编译与原生 `build -O0` 中峰值不超过 8.2 MiB，大头是 `build` 为依赖检查读回的可执行文件（约 6.4 MiB）；playground 的两个入口不超过 2.7 MiB。生成的大程序（成组的 struct / impl / 函数、扁平 if 链、长列表字面量、长字符串拼接、大量函数调用，0.4–8.7 MB）每字节源码在 CLI 中 50–155 字节，在 playground 中 58–166 字节。上限对语料的余量是 31 倍（CLI）与 24 倍（playground），对生成的大程序至少 6.4 倍。CLI 的底数比实测宽得多，是为链接了大型 C 静态库（`@link`）的程序留出读回可执行文件的空间。
+
+**超限时**：
+
+- CLI 往 stderr 写两行，退出码 1：
+
+  ```text
+  error: compiling this program would take more than N MiB of memory
+  help: set TYPHOON_MEMORY_LIMIT to a larger number of MiB, or to `off`, to allow more
+  ```
+
+  N 是上限向下取整到 MiB。报错在分配器里完成：文本格式化进栈上的固定缓冲区，用 `write(2)` 写出，然后 `_exit(1)`；整条路径不分配、不 panic、不跑析构，所以无论在编译器多深处超限都能报出来。`build` 在链接之前就停下，不留下可执行文件。
+- playground 编成的 wasm 里没有进程可退，又是 `panic = "abort"`：分配器记下上限并让这次分配失败，`std` 中止，实例 trap 回页面。`web/compiler.js` 从 trap 后的实例读出上限（`memory_limit_hit`），用 `__wbg_reset_state`（`web/build.sh` 给 wasm-bindgen 加 `--experimental-reset-state-function` 生成）换上同一编译模块的新实例，涨到上限的线性内存随旧实例一起释放，再显示与 CLI 同一行 error（help 换成指向 CLI 的一句）。其他 trap 是编译器 bug，照旧报 crashed，同样换新实例。
+
+**怎么调**：`TYPHOON_MEMORY_LIMIT=<MiB>`（正整数）换成固定上限，不再随源码增长；`TYPHOON_MEMORY_LIMIT=off` 取消上限；空值等于未设置；其他值是用法错误（退出码 2）。`typhoon --help` 列出这个变量。playground 不可调。
+
+**范围**：只约束编译器自己的进程。`clang` 是子进程，不计；编出来的程序运行时用 Boehm GC（5.1），不经过这个分配器，运行时性能不受影响。按线程记账之后，前端耗时的变化在噪声以内（直接每次分配做一次原子加减时，`typhoon check` 慢 5–13%），整次编译的耗时也在噪声以内（`bench/compile_time.py`）。
+
+**局限**：
+
+1. 报错没有源码位置：分配器不知道是哪段代码让内存涨上去的。
+2. 只限内存，不限时间：内存线性而时间超线性的输入（例如一个函数里几万个局部变量）照样慢。
+3. 库调用方不受保护，只有 `typhoon` 命令与 playground 装了这个分配器。
+4. 计的是请求的字节：进程常驻内存另含系统分配器的簿记与二进制本身，实测为上限的 0.89–1.14 倍。
+5. playground 里浏览器先于上限拒绝增长 wasm 内存时，按 crashed 处理。
 
 ---
 

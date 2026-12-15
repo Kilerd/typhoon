@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use typhoon_diag::{Diagnostics, SourceMap, render};
-use typhoon_loader::FsProvider;
+use typhoon_loader::{FsProvider, SourceProvider};
 use typhoon_sema::hir;
 use typhoon_std_sources::StdSources;
 
@@ -40,16 +40,18 @@ pub(crate) fn check_source_with_sources(
     finish_check(program, &diags, sources)
 }
 
-/// Loads and type-checks the program whose entry file is `entry`, keeping the
-/// [`SourceMap`] so link-time and wasm-rejection diagnostics carry source labels.
+/// Loads, through `provider`, and type-checks the program whose entry file is
+/// `entry`, keeping the [`SourceMap`] so link-time and wasm-rejection
+/// diagnostics carry source labels.
 fn check_path_with_sources(
+    provider: &dyn SourceProvider,
     entry: &Path,
     std_sources: StdSources,
 ) -> Result<(hir::Program, SourceMap), DriverError> {
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
     let modules = typhoon_loader::load_with_std_sources(
-        &FsProvider,
+        provider,
         entry,
         std_sources,
         &mut sources,
@@ -98,7 +100,7 @@ pub fn check_path_with_std_sources(
     entry: &Path,
     std_sources: StdSources,
 ) -> Result<hir::Program, DriverError> {
-    check_path_with_sources(entry, std_sources).map(|(program, _)| program)
+    check_path_with_sources(&FsProvider, entry, std_sources).map(|(program, _)| program)
 }
 
 /// Compiles the program whose entry file is `entry` to LLVM IR.
@@ -108,6 +110,21 @@ pub fn check_path_with_std_sources(
 /// As [`check_path`].
 pub fn compile_path_to_ir(entry: &Path) -> Result<String, DriverError> {
     compile_path_to_ir_with_std_sources(entry, StdSources::production())
+}
+
+/// Like [`compile_path_to_ir`], reading the program's files through
+/// `provider` rather than straight from the file system; the CLI meters them
+/// this way for its memory limit (DESIGN §6.4).
+///
+/// # Errors
+///
+/// As [`compile_path_to_ir`].
+pub fn compile_path_to_ir_with_provider(
+    provider: &dyn SourceProvider,
+    entry: &Path,
+) -> Result<String, DriverError> {
+    let (program, _) = check_path_with_sources(provider, entry, StdSources::production())?;
+    Ok(typhoon_codegen::emit_program(&program))
 }
 
 /// Like [`compile_path_to_ir`], with an explicit [`StdSources`] table for
@@ -148,7 +165,17 @@ pub fn compile_path_to_wasm_with_std_sources(
     entry: &Path,
     std_sources: StdSources,
 ) -> Result<Vec<u8>, DriverError> {
-    let (program, sources) = check_path_with_sources(entry, std_sources)?;
+    compile_path_to_wasm_from(&FsProvider, entry, std_sources)
+}
+
+/// Compiles the program whose entry file is `entry`, read through `provider`,
+/// to a wasm module.
+fn compile_path_to_wasm_from(
+    provider: &dyn SourceProvider,
+    entry: &Path,
+    std_sources: StdSources,
+) -> Result<Vec<u8>, DriverError> {
+    let (program, sources) = check_path_with_sources(provider, entry, std_sources)?;
     let entry_display = entry.display().to_string();
     let ctx = typhoon_codegen_wasm::NativeOnlyContext::Cli {
         entry: &entry_display,
@@ -171,6 +198,21 @@ pub fn compile_path(entry: &Path, opts: &BuildOptions) -> Result<Artifact, Drive
     compile_path_with_std_sources(entry, opts, StdSources::production())
 }
 
+/// Like [`compile_path`], reading the program's files through `provider`
+/// rather than straight from the file system; the CLI meters them this way
+/// for its memory limit (DESIGN §6.4).
+///
+/// # Errors
+///
+/// As [`compile_path`].
+pub fn compile_path_with_provider(
+    provider: &dyn SourceProvider,
+    entry: &Path,
+    opts: &BuildOptions,
+) -> Result<Artifact, DriverError> {
+    compile_path_from(provider, entry, opts, StdSources::production())
+}
+
 /// Like [`compile_path`], with an explicit [`StdSources`] table for integration
 /// tests (RFC-0012 §4.9 #1).
 ///
@@ -183,15 +225,26 @@ pub fn compile_path_with_std_sources(
     opts: &BuildOptions,
     std_sources: StdSources,
 ) -> Result<Artifact, DriverError> {
+    compile_path_from(&FsProvider, entry, opts, std_sources)
+}
+
+/// Compiles the program whose entry file is `entry`, read through `provider`,
+/// as [`compile_path`] describes.
+fn compile_path_from(
+    provider: &dyn SourceProvider,
+    entry: &Path,
+    opts: &BuildOptions,
+    std_sources: StdSources,
+) -> Result<Artifact, DriverError> {
     let name = entry.to_string_lossy();
     match opts.target {
         Target::Wasm => {
-            let module = compile_path_to_wasm_with_std_sources(entry, std_sources)?;
+            let module = compile_path_to_wasm_from(provider, entry, std_sources)?;
             crate::package_wasm(&name, &module, opts)
         }
         Target::Native => {
             let start = Instant::now();
-            let (program, sources) = check_path_with_sources(entry, std_sources)?;
+            let (program, sources) = check_path_with_sources(provider, entry, std_sources)?;
             let links = crate::link::resolve_active_links(&program, &sources)?;
             let ir = typhoon_codegen::emit_program(&program);
             crate::build_native(&name, ir, &links, start.elapsed(), opts)

@@ -354,6 +354,11 @@ compiled as an entry file on its own; its own `main` then runs.
 Exit codes: `0` success, `1` compile or link error (diagnostics on stderr),
 `2` usage error — including an input file that cannot be read.
 
+A compilation that would take more memory than a limit that grows with the
+size of the program stops with
+`error: compiling this program would take more than N MiB of memory` and exit
+code `1`; `TYPHOON_MEMORY_LIMIT` changes the limit (`docs/DESIGN.md` §6.4).
+
 ## Environment variables
 
 The driver locates its external pieces automatically; every lookup can be
@@ -364,6 +369,7 @@ overridden.
 | `TYPHOON_CLANG` | The `clang` used to optimise and link | `clang` from `PATH` |
 | `TYPHOON_RUNTIME_LIB` | Path of `libtyphoon_runtime.a` | Searched next to the running executable and one directory up (covers `target/debug/` and `target/debug/deps/`) |
 | `TYPHOON_GC_LIB_DIR` | Directory holding Boehm GC (`libgc`) | `brew --prefix bdw-gc`/lib, then the usual system library directories |
+| `TYPHOON_MEMORY_LIMIT` | The most memory one compilation may take: a number of MiB, or `off` | 256 MiB plus 1 KiB per byte of the program's source (`docs/DESIGN.md` §6.4) |
 | `TYPHOON_MILESTONE` | Milestone the golden harness enforces | The `CURRENT_MILESTONE` constant in `crates/driver/tests/golden.rs` |
 | `TYPHOON_LLVM_AS` | `llvm-as` used by the codegen tests to verify the emitted IR | `llvm-as` if present, otherwise `clang -c -x ir` |
 
@@ -418,6 +424,7 @@ cargo test -p typhoon-driver --test golden -- --ignored   # run the future cases
 | `crates/runtime` | `staticlib` runtime: `ty_alloc`, `ty_print_*`, `ty_panic`, `ty_int_parse` / `ty_float_parse`, `ty_main_error` |
 | `crates/driver` | Compile → link → run pipeline, plus the golden test harness |
 | `crates/cli` | The `typhoon` binary |
+| `crates/memlimit` | The counting global allocator behind the compiler's memory limit, shared by the CLI and the playground |
 | `examples/` | Runnable, tested example programs; `examples/prototype/` is the multi-module showcase |
 | `docs/DESIGN.md` | The authoritative design document |
 
