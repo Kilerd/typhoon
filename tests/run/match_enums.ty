@@ -1,0 +1,173 @@
+# `match` on enums of each tier (RFC-0008 4.4 #2): unit, tuple and named
+# variants, `Self.Variant` inside `impl`, patterns nested three levels deep,
+# partial named patterns `V(a=p, ..)` and `V(..)` with fields in any order,
+# and binding-free `|` at the top and nested, whose arm body runs once even
+# when several alternatives match.
+# milestone: M4
+# expect: East South West North
+# expect: True False
+# expect: op op zero num 7 axis name z
+# expect: pair from zero | pair 4 5
+# expect: one north leaf | one leaf west | one many vertical 3 | one many
+# expect: two leaves | two
+# expect: 10 3
+# expect: op Token.Plus
+# expect: op Token.Pair(a=1, b=1)
+# expect: op Token.Pair(a=2, b=1)
+# expect: 3
+# expect: Light.Green Light.Red
+
+enum Dir {
+    North
+    East
+    South
+    West
+}
+
+@derive(Repr)
+enum Token {
+    Plus
+    Minus
+    Num(int)
+    Name(str)
+    Pair(a: int, b: int)
+}
+
+enum Inner {
+    Leaf(Dir)
+    Many(count: int, dir: Dir)
+}
+
+enum Wrap {
+    One(Inner)
+    Two(Inner, Inner)
+}
+
+enum Tree {
+    Leaf(int)
+    Node(left: Tree, right: Tree)
+}
+
+@derive(Repr)
+enum Light {
+    Red
+    Amber
+    Green
+}
+
+impl Light {
+    fn next(self) -> Self {
+        match self {
+            Self.Red => { return Self.Green }
+            Self.Green => { return Self.Amber }
+            Self.Amber => { return Self.Red }
+        }
+    }
+}
+
+fn turn(d: Dir) -> Dir {
+    match d {
+        Dir.North => { return Dir.East }
+        Dir.East => { return Dir.South }
+        Dir.South => { return Dir.West }
+        Dir.West => { return Dir.North }
+    }
+}
+
+fn dir_name(d: Dir) -> str {
+    let name: str
+    match d {
+        Dir.North => { name = "North" }
+        Dir.East => { name = "East" }
+        Dir.South => { name = "South" }
+        Dir.West => { name = "West" }
+    }
+    return name
+}
+
+fn is_vertical(d: Dir) -> bool {
+    match d {
+        Dir.North | Dir.South => { return True }
+        Dir.East | Dir.West => { return False }
+    }
+}
+
+fn token_text(t: Token) -> str {
+    match t {
+        Token.Plus | Token.Minus => { return "op" }
+        Token.Num(0) => { return "zero" }
+        Token.Num(n) => { return f"num {n}" }
+        Token.Name("x" | "y") => { return "axis" }
+        Token.Name(s) => { return f"name {s}" }
+        Token.Pair(a=0, ..) => { return "pair from zero" }
+        Token.Pair(b=b, a=a) => { return f"pair {a} {b}" }
+    }
+}
+
+fn depth3(w: Wrap) -> str {
+    match w {
+        Wrap.One(Inner.Leaf(Dir.North)) => { return "one north leaf" }
+        Wrap.One(Inner.Leaf(d)) => { return f"one leaf {dir_name(d).lower()}" }
+        Wrap.One(Inner.Many(dir=Dir.North | Dir.South, count=c)) => {
+            return f"one many vertical {c}"
+        }
+        Wrap.One(Inner.Many(..)) => { return "one many" }
+        Wrap.Two(Inner.Leaf(_), Inner.Leaf(_)) => { return "two leaves" }
+        Wrap.Two(_, _) => { return "two" }
+    }
+}
+
+fn sum(t: Tree) -> int {
+    match t {
+        Tree.Leaf(n) => { return n }
+        Tree.Node(left=l, right=r) => { return sum(l) + sum(r) }
+    }
+}
+
+fn leaves(t: Tree) -> int {
+    match t {
+        Tree.Node(left=Tree.Leaf(_), right=Tree.Leaf(_)) => { return 2 }
+        Tree.Node(left=l, right=r) => { return leaves(l) + leaves(r) }
+        Tree.Leaf(_) => { return 1 }
+    }
+}
+
+fn count_ops(ts: list<Token>) -> int {
+    let mut n = 0
+    for t in ts {
+        match t {
+            Token.Plus | Token.Minus | Token.Pair(a=1, ..) | Token.Pair(b=1, ..) => {
+                n = n + 1
+                print(f"op {repr(t)}")
+            }
+            _ => {}
+        }
+    }
+    return n
+}
+
+fn main() {
+    print(dir_name(turn(Dir.North)), dir_name(turn(Dir.East)), dir_name(turn(Dir.South)), dir_name(turn(Dir.West)))
+    print(is_vertical(Dir.South), is_vertical(Dir.West))
+    print(
+        token_text(Token.Plus),
+        token_text(Token.Minus),
+        token_text(Token.Num(0)),
+        token_text(Token.Num(7)),
+        token_text(Token.Name("y")),
+        token_text(Token.Name("z")),
+    )
+    print(f"{token_text(Token.Pair(a=0, b=9))} | {token_text(Token.Pair(a=4, b=5))}")
+    print(
+        f"{depth3(Wrap.One(Inner.Leaf(Dir.North)))} | {depth3(Wrap.One(Inner.Leaf(Dir.West)))} | "
+            + f"{depth3(Wrap.One(Inner.Many(count=3, dir=Dir.South)))} | "
+            + f"{depth3(Wrap.One(Inner.Many(count=4, dir=Dir.East)))}",
+    )
+    let pair = Wrap.Two(Inner.Leaf(Dir.East), Inner.Leaf(Dir.West))
+    let mixed = Wrap.Two(Inner.Leaf(Dir.East), Inner.Many(count=1, dir=Dir.West))
+    print(f"{depth3(pair)} | {depth3(mixed)}")
+    let tree = Tree.Node(left=Tree.Node(left=Tree.Leaf(1), right=Tree.Leaf(2)), right=Tree.Leaf(7))
+    print(sum(tree), leaves(tree))
+    print(count_ops([Token.Plus, Token.Num(1), Token.Pair(a=1, b=1), Token.Pair(a=2, b=1), Token.Pair(a=3, b=3)]))
+    print(Light.Red.next(), Light.Amber.next())
+}

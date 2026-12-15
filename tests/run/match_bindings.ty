@@ -1,0 +1,60 @@
+# Wildcards and bindings in `match` (RFC-0008 4.4 #2): `_` any number of
+# times, block-scoped immutable and `mut` bindings that shadow outer
+# locals only inside their arm, a binding of a struct or a list subject,
+# and a binding named after a constant that a local `let` already shadows
+# (allowed: the binding shadows the local).
+# milestone: M4
+# expect: 3
+# expect: outer
+# expect: count 11 x outer
+# expect: box 4
+# expect: [1, 2]
+# expect: limit 7
+# expect: any
+
+const LIMIT: int = 10
+
+struct Box {
+    n: int
+}
+
+enum Pair {
+    Both(int, int)
+}
+
+fn main() {
+    let x = "outer"
+    match (1, 2, 3) {
+        (_, _, x) => { print(x) }
+    }
+    print(x)
+
+    let mut count = 1
+    match Pair.Both(5, 6) {
+        Pair.Both(mut x, y) => {
+            x = x + y
+            count = count + x - 1
+        }
+    }
+    print("count", count, "x", x)
+
+    let b = Box(n=4)
+    match b {
+        found => { print("box", found.n) }
+    }
+    match [1, 2] {
+        _ => {}
+    }
+    match [1, 2] {
+        items => { print(items) }
+    }
+
+    let LIMIT = 7
+    match LIMIT {
+        LIMIT => { print("limit", LIMIT) }
+    }
+
+    match 3.5 {
+        _ => { print("any") }
+    }
+}
