@@ -332,6 +332,24 @@ impl Scanner<'_> {
             }
         }
 
+        self.finish_fstring_hole(parts, open, expr_start, expr_end, spec_start, close)
+    }
+
+    /// Pushes the [`RawFStringPart::Expr`] of the hole `open..self.pos`, whose
+    /// closing `}` (at `close`) has just been consumed, or reports its
+    /// expression as empty. The expression starts at `expr_start` and ends at
+    /// `expr_end`, or at `close` when there is no `:spec` (which starts at
+    /// `spec_start`). Returns `true`, as [`Scanner::scan_fstring_hole`] does
+    /// for a closed hole: the enclosing f-string goes on either way.
+    fn finish_fstring_hole(
+        &mut self,
+        parts: &mut Vec<RawFStringPart>,
+        open: usize,
+        expr_start: usize,
+        expr_end: Option<usize>,
+        spec_start: Option<usize>,
+        close: usize,
+    ) -> bool {
         let raw_end = expr_end.unwrap_or(close);
         let raw = &self.src[expr_start..raw_end];
         if raw.trim().is_empty() {
