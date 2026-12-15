@@ -293,9 +293,8 @@ impl<'p> Emitter<'p> {
         let bytes = self.expr(func, bytes);
         let start = self.expr(func, start);
         let stop = self.expr(func, stop);
-        self.decls.insert(
-            "declare ptr @ty_bytes_slice(ptr nocapture readonly, i64, i64) nounwind",
-        );
+        self.decls
+            .insert("declare ptr @ty_bytes_slice(ptr nocapture readonly, i64, i64) nounwind");
         let out = self.fresh();
         self.emit(&format!(
             "{out} = call ptr @ty_bytes_slice(ptr {bytes}, i64 {start}, i64 {stop})"
