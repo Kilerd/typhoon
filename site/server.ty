@@ -21,6 +21,10 @@
 #     /api/examples/<name>      the same fields plus "source"
 #     /<path>                   a file of WEB_DIR (/ is index.html)
 #
+# No route takes a request body, so a request with one (a `Content-Length`
+# above 0) is answered 413 as soon as its head is read, before any of the body
+# is buffered.
+#
 # A 200 carries `Cache-Control: no-cache`: file names do not change between
 # releases, so nothing may be reused without asking again, and a cache in front
 # of the server has to be told explicitly what to keep.
@@ -209,7 +213,9 @@ fn main() {
     if addr is Ok {
         eprint(f"server: {len(site.files)} files, {len(site.example_details)} examples, listening on {addr}")
     }
-    let served = http.serve_listener(ln, site, http.ServerConfig.default())
+    # The default would buffer up to 64 KiB of body per connection for routes
+    # that never read one.
+    let served = http.serve_listener(ln, site, http.ServerConfig(max_body_bytes=0))
     if served is Err {
         eprint(f"server: {served.message()}")
         process.exit(1)
