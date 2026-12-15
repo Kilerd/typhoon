@@ -31,7 +31,7 @@ Design options are compared in §6; the questions left for review are in §7.
 - **Statements cannot produce values.** `if` and `match` are statements (`RFC-0003` §3.3, `RFC-0008` §6.3), so a conditional value needs a deferred `let x: T` and one assignment per branch, and every function result needs `return`. `RFC-0008` §3.1 shows the pattern for `Shape.area`; `RFC-0008` §4.12 already anticipates expression `match`.
 - **The cost of changing grows.** Milestone `B2` (`docs/DESIGN.md` §8) rewrites the lexer, parser, and AST in Typhoon, and later milestones port the rest of the compiler. Changing statement syntax after that point means migrating the self-hosted compiler, porting the newline handling twice, rebuilding the token and AST dump baselines of `B2`, and making every later syntax change in two compilers. The Rust implementation uses `match` as an expression throughout; a port without `if` and `match` expressions needs a temporary and per-branch assignments at each of those sites.
 
-This RFC adopts Rust's rule: a `;` turns an expression into a statement, and an expression without `;` at the end of a block is the block's value.
+This RFC adopts a strict subset of Rust's rules: a `;` turns an expression into a statement, and an expression without `;` at the end of a block is the block's value.
 
 | Goal | What this RFC does |
 |---|---|
@@ -206,7 +206,7 @@ Expected output:
 7 hello typhoon
 ```
 
-Six layout rules keep reading the line break (§4.4): the value of `return` starts on the same line as `return`; `struct` fields, `enum` variants, and `match` arms are still separated by a line break (or a `,` for fields and variants); the `{` of a block header stays on the header's line; `?`, a call's `(`, and an index's `[` stay on the line of the expression they apply to (a `.` may start a line, as above); `@derive(...)` / `@link(...)` stand on lines of their own; and a tuple written without parentheses (`return a, b;`) does not continue on the next line after a `,`—a multi-line tuple is written in parentheses.
+Six layout rules keep reading the line break (§4.4): the value of `return` starts on the same line as `return`; `struct` fields, `enum` variants, and `match` arms are still separated by a line break (or a `,` for fields and variants); the `{` of a block header stays on the header's line; `?`, a call's `(`, and an index's `[` stay on the line of the expression they apply to (a `.` may start a line, as above); `@derive(...)` / `@link(...)` stand on lines of their own; and a tuple written without parentheses (`return a, b;`) does not continue on the next line after a `,`—a multi-line tuple is written in parentheses. These rules keep today's layout with one exception: a comparison chain written across lines, such as `a <` followed by `b > (c)` on the next line, reads as a generic call once line breaks are whitespace; the migration tool reports it, and the fix adds parentheses, `(a) < b > (c)` (§4.4 #5, §4.13 #1).
 
 ### 3.4 `match` as a value (second step)
 
