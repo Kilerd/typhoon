@@ -2,12 +2,13 @@
 
 - **RFC Number**: 0015
 - **Title**: Semicolon-Terminated Statements and Block Values
-- **Status**: Draft
+- **Status**: Accepted
 - **Start Date**: 2026-12-15
+- **Decision Date**: 2026-12-15
 - **Depends on**: RFC-0002 (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0008 (Accepted, [#72](https://github.com/Kilerd/typhoon/pull/72)), RFC-0011 (Accepted, [#78](https://github.com/Kilerd/typhoon/pull/78))
 - **Supersedes**: `RFC-0002` §4.1 #3 and #5, §4.2 #1 and #3, §4.3 #1–#2, and §6.6c; adopts `RFC-0002` §6.1 Option D, which that RFC rejected (§4.1 lists every affected decision)
 - **Related**: RFC-0001 (Struct Replaces Class, Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0005 (Modules and Imports, Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60)), RFC-0007 (C Foreign Function Interface, Accepted, [#70](https://github.com/Kilerd/typhoon/pull/70)), RFC-0010 (Standard Library Services, Accepted, [#75](https://github.com/Kilerd/typhoon/pull/75))
-- **Implementation Order**: Technically, only PR 5 (`match` expressions, §4.7) depends on other work: `RFC-0008` part 3b (decision-tree lowering of `match`). As scheduled (§7 question 6), PR 1 may land at any time; PRs 2–3 (the repository switch, §4.13) land after `RFC-0008` part 3a ([#116](https://github.com/Kilerd/typhoon/pull/116)), part 3b, and the other open compiler PRs, to avoid conflicts; PR 4 and PR 5 follow; everything lands before milestone `B2` (front-end port) of `docs/DESIGN.md` §8 starts.
+- **Implementation Order**: Technically, only PR 5 (`match` expressions, §4.7) depends on other work: `RFC-0008` part 3b (decision-tree lowering of `match`). As decided (§8, question 6), PR 1 may land at any time; PRs 2–3 (the repository switch, §4.13) land as soon as `RFC-0008` part 3a ([#116](https://github.com/Kilerd/typhoon/pull/116)) and part 3b have merged, and other open PRs do not hold them up: each adds its own `;` with the rewriter (§4.13 #5); PR 4 and PR 5 follow; everything lands before milestone `B2` (front-end port) of `docs/DESIGN.md` §8 starts.
 - **Tracking**: [#119](https://github.com/Kilerd/typhoon/pull/119)
 
 ## 1. Summary
@@ -333,7 +334,7 @@ Until the second step, `let n = match c { ... };` keeps reporting `` `match` is 
 | `RFC-0008` §6.3 Option C1 and §4.12: statement-only `match`, expression form "later" | **Kept in step 1; superseded in step 2** (§4.7). |
 | `RFC-0011` §4.1: compound assignment is a statement | **Kept**, with `;` (§4.3). |
 
-The historical RFC texts are not edited by this RFC; §4.13 #6 lists the notes added on acceptance.
+The historical RFC texts are not edited by this RFC; §4.13 #6 lists the notes PR 3 adds.
 
 ### 4.2 Lexical changes
 
@@ -694,9 +695,9 @@ Each PR keeps the promises below. The manifest of §4.13 #1, built at the PR's b
 
 4. **Reviewing PR 2**: The diff (about 8,573 insertions in `.ty` files and about 3,200 in embedded sources) is not reviewed line by line. The evidence is: re-running the rewriter on the base reproduces commit (a) exactly, and `--check` is clean on the head; the hand migrations of commit (b) match the locked list and are reviewed individually; and the manifest comparison and CI show only the snapshot changes listed in §7.
 
-5. **Branches in flight**: Between PR 2 and PR 3, `--check` fails any branch that adds old-syntax sources until its author runs `cargo run -p typhoon-migrate -- semicolons` and lists any hand items. PR 3 lands after `RFC-0008` parts 3a and 3b and the other open compiler PRs have merged and `--check` passes on `master`. A branch still open after PR 3 first merges PR 3's parent commit, runs the rewriter there, reviews the items it reports, commits, and then merges `master`, where strict parsing and the manifest comparison check it.
+5. **Branches in flight**: Between PR 2 and PR 3, `--check` fails any branch that adds old-syntax sources until its author runs `cargo run -p typhoon-migrate -- semicolons` and lists any hand items. PRs 2 and 3 land as soon as `RFC-0008` parts 3a and 3b have merged and `--check` passes on `master`; other open PRs do not hold them up and add their own `;` with the rewriter. A branch still open after PR 3 first merges PR 3's parent commit, runs the rewriter there, reviews the items it reports, commits, and then merges `master`, where strict parsing and the manifest comparison check it.
 
-6. **Documents**: Historical RFCs keep their text and examples, as before (`RFC-0002`'s examples predate `let`). On acceptance, `RFC-0002` gets a note under its header naming the sections superseded by this RFC (§4.1), the README index marks `RFC-0002` as partly superseded, and notes are added to `RFC-0003` §3.3, `RFC-0004` §4.6 #2, `RFC-0010` §4.3 #1, and `RFC-0008` §6.3 / §4.12. Other documents follow §4.16.
+6. **Documents**: Historical RFCs keep their text and examples, as before (`RFC-0002`'s examples predate `let`). PR 3, which switches the syntax, adds a note under `RFC-0002`'s header naming the sections superseded by this RFC (§4.1), marks `RFC-0002` as partly superseded in the README index, and adds notes to `RFC-0003` §3.3, `RFC-0004` §4.6 #2, `RFC-0010` §4.3 #1, and `RFC-0008` §6.3 / §4.12. Other documents follow §4.16.
 
 7. **Corpus size** (at `ed88d4d`): 780 `.ty` files (26,688 lines), of which 761 change: 2,369 `let`, 3,349 expression statements, 1,245 `return`, 989 assignments, 75 `break` / `continue`, 280 `import`, 159 `const`, and 108 bodiless signatures (8,573 insertions; one statement in `tests/fail/semicolon_rejected.ty` already has its `;`). Only 63 of these statements span lines; 28 sit in single-line blocks (25 of them `{ return x }`). Embedded sources: about 76 Rust files, about 735 complete programs (2,488 statements) and 384 function-body fragments (699 statements). Documentation: 27 insertions in 5 `README.md` blocks and 85 in 13 `docs/DESIGN.md` blocks. In the `.ty` files, 15 lines start with `(`, `[`, or `?`; only one of them is a postfix `(` (`tests/run/brace_syntax.ty:100`, #1), and the others are right operands, comprehension or list elements, or `tests/fail` cases.
 
@@ -801,7 +802,7 @@ Other languages: Swift 5.9 makes `if` and `switch` expressions with single-expre
 
 ### 6.7 Scheduling (Question 6)
 
-- **Option F1 (Recommended): Write the RFC now; land PR 1 at any time; land PRs 2–3 after `RFC-0008` parts 3a and 3b and the other open compiler PRs; then PR 4 and PR 5; finish before milestone `B2` starts.** The wait before PR 2 is a scheduling choice to avoid conflicts, not a technical dependency (only PR 5 needs part 3b). *Strengths*: Avoids rebasing the `match` work over a repository-wide diff; the self-hosted front end is written once, in the new syntax. *Trade-offs*: The open `RFC-0008` work adds about 310 single-line arm blocks (mostly `Pat => { return x }`) in the old syntax, which the rewriter then migrates.
+- **Option F1 (Recommended): Write the RFC now; land PR 1 at any time; land PRs 2–3 as soon as `RFC-0008` parts 3a and 3b have merged, without waiting for other open PRs, which add their own `;` with the rewriter; then PR 4 and PR 5; finish before milestone `B2` starts.** The wait before PR 2 is a scheduling choice to avoid conflicts with the `match` work, not a technical dependency (only PR 5 needs part 3b). *Strengths*: Avoids rebasing the `match` work over a repository-wide diff; the self-hosted front end is written once, in the new syntax. *Trade-offs*: The open `RFC-0008` work adds about 310 single-line arm blocks (mostly `Pat => { return x }`) in the old syntax, which the rewriter then migrates.
 - **Option F2: Implement immediately**, before the `match` PRs land. *Strengths*: Earliest switch. *Trade-offs*: Every open branch conflicts with PR 2 and must run the rewriter.
 - **Option F3: After self-hosting.** *Strengths*: No interference with the current roadmap. *Trade-offs*: The self-hosted lexer, parser, and every ported module are migrated afterwards, the newline handling is ported and then removed, the `B2` dump baselines are rebuilt, and every later syntax change is made in two compilers (§2).
 
@@ -827,7 +828,7 @@ Other languages: Swift 5.9 makes `if` and `switch` expressions with single-expre
 
 ## 7. Unresolved questions
 
-The following questions are open for review (trade-offs in §6):
+All questions below were resolved on 2026-12-15 (see §8; trade-offs in §6):
 
 1. **Staging (§6.2)**: **A1 (Recommended)** `;` plus block values and `if` expressions (in whole-statement positions) first, `match` expressions second (after `RFC-0008` part 3b); nested `if` / `match` expressions, bare block expressions, and `loop` values later vs. **A2** everything at once after all of `RFC-0008` lands?
 2. **Transition (§6.3)**: **B1 (Recommended)** one switch, with the repository migrated by the tool and no period that accepts both forms vs. **B2** accept both forms for a period (two termination rules in the parser)?
@@ -859,7 +860,7 @@ The following questions are open for review (trade-offs in §6):
 
 | Field | Value |
 |---|---|
-| **Date** | TBD |
-| **Status** | Draft |
-| **Outcome** | Pending review |
-| **Decision rationale** | Pending review of the unresolved questions in §7. |
+| **Date** | 2026-12-15 |
+| **Status** | Accepted |
+| **Outcome** | Accepted with the recommended option for all six questions: (1) two steps—`;`, block values, and `if` expressions in whole-statement positions first, `match` expressions second, after `RFC-0008` part 3b (§6.2 Option A1); (2) one switch, with the repository migrated by the tool and no period that accepts both forms (§6.3 Option B1); (3) `;` where the table of §4.3 #2 requires it, with fields and variants keeping line breaks or commas (§6.4 Option C1); (4) no bare block expressions (§6.5 Option D1); (5) existing final `return x;` statements left as they are, with new code and documentation using tails (§6.6 Option E1); (6) the RFC now and PR 1 at any time; the repository switch (PRs 2–3) as soon as `RFC-0008` parts 3a and 3b have merged, with other open PRs not waiting but adding their own `;` with the rewriter; then PRs 4 and 5, all before milestone `B2` starts (§6.7 Option F1). |
+| **Decision rationale** | Approved with the recommended options for all six questions, with the repository switch set to follow `RFC-0008` parts 3a and 3b directly. The points listed under *Implementation requirements* and *To verify during implementation* in §7 remain open: the implementation PRs report them, and a result that contradicts this RFC reopens the corresponding detail. |
