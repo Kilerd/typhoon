@@ -255,9 +255,14 @@ unsafe fn run_pending_finalizers(gc: &Collector) {
 /// outputs as they were, and on success it sets the replaced finalizer to
 /// null, as `block` is new and had none; so that output starts out non-null.
 ///
+/// Never inlined, so that output, a local whose address escapes, lives in
+/// this short frame and not in the frame of [`Pressure::alloc`], which is
+/// live across the collections before it (see [`clear_stack`]).
+///
 /// # Safety
 ///
 /// `block` is the base of a new block that `gc.register_finalizer` accepts.
+#[inline(never)]
 unsafe fn register_poison(gc: &'static Collector, block: *mut c_void) -> Result<(), Unregistered> {
     let mut replaced: Option<Finalizer> = Some(poison_block);
     let data = std::ptr::from_ref(gc).cast_mut().cast::<c_void>();
@@ -371,35 +376,71 @@ pub(crate) unsafe fn malloc(size: usize, atomic: bool) -> *mut u8 {
     unsafe { alloc(size) as *mut u8 }
 }
 
-/// [`MALLOC`] under the pressure mode.
+/// [`MALLOC`] under the pressure mode: [`clear_stack`], then [`stressed`].
 ///
 /// # Safety
 ///
 /// [`init`] must have run first on the program's thread.
 #[cfg(not(test))]
 unsafe extern "C" fn stressed_malloc(size: usize) -> *mut c_void {
+    clear_stack();
     // SAFETY: forwarded from this function's own contract (caller).
     unsafe { stressed(size, false) }
 }
 
-/// [`MALLOC_ATOMIC`] under the pressure mode.
+/// [`MALLOC_ATOMIC`] under the pressure mode: [`clear_stack`], then
+/// [`stressed`].
 ///
 /// # Safety
 ///
 /// [`init`] must have run first on the program's thread.
 #[cfg(not(test))]
 unsafe extern "C" fn stressed_malloc_atomic(size: usize) -> *mut c_void {
+    clear_stack();
     // SAFETY: forwarded from this function's own contract (caller).
     unsafe { stressed(size, true) }
+}
+
+/// Words of stack [`clear_stack`] zeroes: room for the frame of [`stressed`]
+/// and those of Boehm down to where it scans the stack.
+#[cfg(not(test))]
+const CLEARED_STACK_WORDS: usize = 2048;
+
+/// Zeroes the [`CLEARED_STACK_WORDS`] words of stack below the caller's frame.
+///
+/// Boehm scans every frame that is live during a collection, including the
+/// slots a frame has not written yet. Such a slot still holds whatever an
+/// earlier, deeper call left there, which can be a pointer into a block the
+/// program has lost the base of, the very bug the pressure mode hunts: the
+/// collector then keeps the block, so it is neither poisoned nor reused and
+/// the bug goes unseen. Which slots stay unwritten depends on how the
+/// compiler lays out each frame, so instead of relying on a layout, the
+/// entry points clear the stack that [`stressed`] and the collections under
+/// it are about to use. The entry points themselves keep no locals of their
+/// own across the call.
+#[cfg(not(test))]
+#[inline(never)]
+fn clear_stack() {
+    let mut words = std::mem::MaybeUninit::<[usize; CLEARED_STACK_WORDS]>::uninit();
+    let base = words.as_mut_ptr().cast::<usize>();
+    for i in 0..CLEARED_STACK_WORDS {
+        // SAFETY: `base.add(i)` is inside `words`, which is valid for
+        // writes; the write is volatile so it is not dropped as dead.
+        unsafe { base.add(i).write_volatile(0) };
+    }
 }
 
 /// [`Pressure::alloc`] on Boehm; a poison finalizer that could not be
 /// registered ends the program rather than leave a block unpoisoned.
 ///
+/// Never inlined, so that its frame, and Boehm's below it whenever it
+/// collects, is laid out on the stack [`clear_stack`] has just zeroed.
+///
 /// # Safety
 ///
 /// [`init`] must have run first on the program's thread.
 #[cfg(not(test))]
+#[inline(never)]
 unsafe fn stressed(size: usize, atomic: bool) -> *mut c_void {
     // SAFETY: `BOEHM` holds Boehm's own functions, and `init` ran (caller).
     match unsafe { PRESSURE.alloc(&BOEHM, size, atomic) } {
