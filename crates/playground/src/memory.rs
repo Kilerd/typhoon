@@ -1,16 +1,22 @@
 //! The memory limit of a playground compilation (DESIGN §6.4).
 //!
-//! In the browser the module installs [`Capped`] as its global allocator, and
-//! each of [`compile`](crate::compile) and [`compile_wasm`](crate::compile_wasm)
-//! limits its own heap to [`PLAYGROUND_BUDGET`] for the program in the editor.
-//! A compilation that would cross the limit cannot be stopped from inside: wasm
-//! has no process to exit and the module is built with `panic = "abort"`. So
-//! the allocator records the limit and fails the allocation, `std` aborts, and
-//! the module traps back into the page. The page then reads the limit with
-//! [`memory_limit_hit`] from the trapped instance, replaces it with a fresh
-//! one (`__wbg_reset_state`, which also gives the grown memory back), and shows
+//! In the browser the module installs [`Capped`](typhoon_memlimit::Capped) as
+//! its global allocator, and each of [`compile`](crate::compile) and
+//! [`compile_wasm`](crate::compile_wasm) limits its own heap to
+//! [`PLAYGROUND_BUDGET`] for the program in the editor: 64 MiB plus 1 KiB per
+//! byte of it, at most 1 GiB. A compilation that would cross the limit cannot
+//! be stopped from inside: wasm has no process to exit and the module is
+//! built with `panic = "abort"`. So the allocator records the limit and fails
+//! the allocation, `std` aborts, and the module traps back into the page. The
+//! page then reads the limit with [`memory_limit_hit`] from the trapped
+//! instance, replaces it with a fresh one (`__wbg_reset_state`), and shows
 //! [`memory_limit_output`] or [`memory_limit_wasm_output`] from there; see
-//! `web/compiler.js`.
+//! `web/compiler.js`. The old instance's memory, grown to the limit, is the
+//! host's to reclaim once nothing refers to it, not necessarily at once.
+//!
+//! The limit counts this module's heap only: the strings the page keeps in
+//! JavaScript, the source it passes in and the result it parses, are not in
+//! it.
 //!
 //! Native builds of this crate, its unit tests among them, keep the system
 //! allocator: [`Armed`] then only sets a limit nobody reads.
@@ -22,16 +28,18 @@ use wasm_bindgen::prelude::*;
 
 use crate::{PlaygroundOutput, Timings, WasmOutput, playground_json, wasm_json};
 
+// SAFETY: `record_hit` only stores a number into an atomic: it neither
+// unwinds nor allocates.
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
-static ALLOCATOR: typhoon_memlimit::Capped = typhoon_memlimit::Capped::new(record_hit);
+static ALLOCATOR: typhoon_memlimit::Capped = unsafe { typhoon_memlimit::Capped::new(record_hit) };
 
 /// The limit the current compilation crossed, in bytes; 0 while it has not.
 static HIT: AtomicUsize = AtomicUsize::new(0);
 
 /// Remembers the limit a compilation crossed, for [`memory_limit_hit`]. Runs
 /// inside the allocator, so it only stores a number.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg(target_arch = "wasm32")]
 fn record_hit(limit: usize) {
     HIT.store(limit, Ordering::Relaxed);
 }
@@ -41,7 +49,7 @@ pub(crate) struct Armed(());
 
 impl Armed {
     /// Limits the heap to [`PLAYGROUND_BUDGET`] for `source`, which is already
-    /// in memory and counted.
+    /// in memory and counted: its length is its size in UTF-8 bytes.
     pub(crate) fn for_source(source: &str) -> Armed {
         HIT.store(0, Ordering::Relaxed);
         typhoon_memlimit::set_limit(PLAYGROUND_BUDGET.limit_for(source.len()));

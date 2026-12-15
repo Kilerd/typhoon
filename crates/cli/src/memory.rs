@@ -21,8 +21,10 @@ use typhoon_memlimit::{Budget, CLI_BUDGET, Capped, MIB, Message};
 
 use crate::EXIT_ERROR;
 
+// SAFETY: on Unix, `exceeded` neither unwinds nor allocates: it formats into
+// a stack buffer, writes with `write(2)` and ends the process with `_exit`.
 #[global_allocator]
-static ALLOCATOR: Capped = Capped::new(exceeded);
+static ALLOCATOR: Capped = unsafe { Capped::new(exceeded) };
 
 /// The environment variable that replaces the default limit.
 const LIMIT_ENV: &str = "TYPHOON_MEMORY_LIMIT";
