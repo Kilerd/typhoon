@@ -8,7 +8,10 @@
 // and heap are wherever the trap left them, and its memory has grown to the
 // limit and can never shrink — so after any trap the instance is replaced by a
 // fresh one of the same compiled module, with the `__wbg_reset_state` that
-// web/build.sh asks wasm-bindgen to generate. If the limit is what trapped,
+// web/build.sh asks wasm-bindgen to generate. The old memory is the host's to
+// reclaim once nothing refers to it, not necessarily at once; the strings on
+// this side, the source and the parsed result, are not in the limit at all.
+// If the limit is what trapped,
 // the caller gets the limit's error in the shape the entry point returns; any
 // other trap is a compiler bug, and is rethrown for the page to report.
 
