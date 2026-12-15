@@ -7,7 +7,9 @@
 //   the new one has no limit recorded, and the compiler keeps working;
 // - any other trap is rethrown rather than taken for the limit;
 // - past 960 KiB of source the limit stops at 1 GiB, where on wasm32 the
-//   sum without a cap would wrap to "no limit" from 4032 KiB.
+//   sum without a cap would wrap to "no limit" from 4032 KiB;
+// - a `match` too complex to check gets the checker's own error, not the
+//   limit's: its step limit comes first (RFC-0008 4.4 #3).
 //
 // It loads the same files the page does — web/pkg/typhoon_playground.js and
 // web/compiler.js — so the trap, the reset and the error are the page's own.
@@ -90,6 +92,19 @@ function assertOverLimit(entry, run, source) {
   return { mib, ms };
 }
 
+const repeatedArm = await readFile(
+  new URL("../../tests/fail/match_too_complex_repeated_arm.ty", import.meta.url),
+  "utf8",
+);
+const TOO_COMPLEX =
+  "error: this `match` is too complex to check\n" +
+  "  --> playground.ty:50:5\n" +
+  "   |\n" +
+  "50 |     match r {\n" +
+  "   |     ^^^^^ checking it would exceed the limit of 10000000 steps\n" +
+  "   |\n" +
+  "   = help: split it into smaller matches, or match on fewer fields at once";
+
 // Twenty-two levels need gigabytes, far past the limit for a few KB.
 const results = [];
 const limits = [];
@@ -98,6 +113,11 @@ for (const [entry, run] of [
   ["compileWasm", compiler.compileWasm],
 ]) {
   assertCompiles(entry, run);
+  const resetsBefore = resets;
+  const tooComplex = run(repeatedArm);
+  assert.equal(tooComplex.ok, false, `${entry}: match_too_complex_repeated_arm.ty`);
+  assert.deepEqual(tooComplex.diagnostics, [TOO_COMPLEX], entry);
+  assert.equal(resets, resetsBefore, `${entry}: the too-complex match did not trap`);
   for (const bytes of [0, 3000, 20000]) {
     const { mib, ms } = assertOverLimit(entry, run, padding(bytes) + doubling(22));
     limits.push(mib);
