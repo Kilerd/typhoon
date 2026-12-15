@@ -89,11 +89,13 @@ jobs:
       # 5.1.1: a full collection before every 16th allocation, and every block
       # poisoned once unreachable, so a live block the conservative collector
       # cannot see fails at once instead of by chance (the harness passes
-      # TYPHOON_GC_STRESS on to every native case).
+      # TYPHOON_GC_STRESS on to every native case). `--workspace` keeps the
+      # dependency features of the Test step, so its build is reused; with
+      # `-p typhoon-driver`, macOS rebuilt some 40 dependencies first.
       - name: Golden under GC pressure
         env:
           TYPHOON_GC_STRESS: "16,poison"
-        run: cargo test --locked -p typhoon-driver --test golden -- --skip wasm/
+        run: cargo test --locked --workspace --test golden -- --skip wasm/
 
   # Ratcheted size limits for every .rs file: files over a hard limit are
   # listed in ci/module_size_exceptions.txt and may only shrink (rules in
