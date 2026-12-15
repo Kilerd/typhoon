@@ -9,7 +9,7 @@
 
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 
-use crate::token::{RawFStringPart, Token, TokenKind};
+use crate::token::{Token, TokenKind};
 
 /// Returns `true` if `c` can start an identifier.
 fn is_ident_start(c: char) -> bool {
@@ -262,7 +262,9 @@ impl<'a> Scanner<'a> {
 }
 
 mod bytes;
+mod numbers;
 mod operators;
+mod strings;
 
 #[cfg(test)]
 mod tests;

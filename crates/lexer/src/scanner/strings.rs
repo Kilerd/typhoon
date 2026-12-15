@@ -1,8 +1,15 @@
+//! String and f-string literal scanning, escapes included.
+
+use typhoon_diag::Diagnostic;
+
+use super::Scanner;
+use crate::token::{RawFStringPart, TokenKind};
+
 impl Scanner<'_> {
     // ---------------------------------------------------------------- strings
 
     /// Scans a `"..."` or `'...'` string literal.
-    fn scan_string(&mut self) {
+    pub(super) fn scan_string(&mut self) {
         let start = self.pos;
         let quote = self.bump().expect("caller checked the quote");
         let mut value = String::new();
@@ -34,7 +41,7 @@ impl Scanner<'_> {
 
     /// Reports an unterminated string or f-string; `open` is the offset of the
     /// opening quote (of the `f` prefix's quote, not of the `f`).
-    fn unterminated(&mut self, open: usize, quote: char, what: &str) {
+    pub(super) fn unterminated(&mut self, open: usize, quote: char, what: &str) {
         let span = self.span(open, open + quote.len_utf8());
         self.error(
             Diagnostic::error(format!("unterminated {what}"))
@@ -169,7 +176,7 @@ impl Scanner<'_> {
     // -------------------------------------------------------------- f-strings
 
     /// Scans an `f"..."` / `f'...'` literal into [`RawFStringPart`]s.
-    fn scan_fstring(&mut self) {
+    pub(super) fn scan_fstring(&mut self) {
         let start = self.pos;
         self.bump(); // `f`
         let open = self.pos;
@@ -361,7 +368,7 @@ impl Scanner<'_> {
     /// Skips over a string literal of the *other* quote kind inside an
     /// f-string hole. Returns `false` if it ran into the end of the line, in
     /// which case the caller's loop reports the unterminated hole.
-    fn skip_nested_string(&mut self, quote: char) -> bool {
+    pub(super) fn skip_nested_string(&mut self, quote: char) -> bool {
         self.bump(); // opening quote
         loop {
             if self.at_eof() || self.at_line_break() {

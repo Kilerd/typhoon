@@ -1,8 +1,16 @@
+//! Number literal scanning: decimal ints and floats, and `0x` / `0b` / `0o`
+//! ints.
+
+use typhoon_diag::{Diagnostic, Span};
+
+use super::{Scanner, ends_an_operand, is_ident_continue, is_ident_start, quoted};
+use crate::token::{Token, TokenKind};
+
 impl Scanner<'_> {
     // ---------------------------------------------------------------- numbers
 
     /// Scans a number literal: `Int` or `Float`.
-    fn scan_number(&mut self) {
+    pub(super) fn scan_number(&mut self) {
         let start = self.pos;
         if self.peek() == Some('0') {
             let radix = match self.peek_nth(1) {
@@ -116,7 +124,7 @@ impl Scanner<'_> {
 
     /// Consumes decimal digits and `_` separators, pushing the digits into
     /// `out`. Returns how many digits were pushed.
-    fn take_digits(&mut self, out: &mut String) -> usize {
+    pub(super) fn take_digits(&mut self, out: &mut String) -> usize {
         let mut count = 0;
         while let Some(c) = self.peek() {
             if c == '_' {
