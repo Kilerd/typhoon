@@ -56,6 +56,7 @@ mod bytes;
 mod data;
 mod dict;
 mod exprs;
+mod print;
 mod result;
 
 /// Placeholder base for a call to a runtime import, resolved by
