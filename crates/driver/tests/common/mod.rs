@@ -94,6 +94,23 @@ impl Drop for Scratch {
     }
 }
 
+/// Runs `source` natively, built with `clang -O<opt_level>`: compile, link,
+/// execute; its exit status and stdout.
+pub fn run_native(name: &str, source: &str, opt_level: u8) -> (i32, Vec<u8>) {
+    ensure_runtime_lib();
+    let scratch = Scratch::new("native");
+    let opts = typhoon_driver::BuildOptions {
+        output: Some(scratch.join(name)),
+        opt_level,
+        ..typhoon_driver::BuildOptions::default()
+    };
+    let artifact = typhoon_driver::compile_source(&format!("{name}.ty"), source, &opts)
+        .unwrap_or_else(|err| panic!("{name} did not compile natively:\n{err}"));
+    let output = typhoon_driver::run_binary(artifact.binary(), &[], b"", None)
+        .unwrap_or_else(|err| panic!("{name} did not run natively: {err}"));
+    (output.status, output.stdout)
+}
+
 /// Renders a minimal unified diff between two blocks of text.
 ///
 /// Common leading and trailing lines are collapsed; the differing middle is

@@ -2,24 +2,11 @@
 //! alternatives are judged, how a mistake in a pattern keeps to one
 //! diagnostic, and the shape of the lowered statement.
 
-use typhoon_diag::{Diagnostics, SourceMap, render_all};
-use typhoon_sema::check_module;
+mod common;
+
+use common::check;
 use typhoon_sema::dump_program;
 use typhoon_sema::hir::Program;
-
-/// Type-checks `src`, returning the program or the rendered diagnostics.
-fn check(src: &str) -> Result<Program, String> {
-    let mut sources = SourceMap::new();
-    let file = sources.add("main.ty", src);
-    let mut diags = Diagnostics::new();
-    let module = typhoon_parser::parse_module(file, src, &mut diags);
-    assert!(
-        !diags.has_errors(),
-        "the test program must parse:\n{}",
-        render_all(&diags, &sources, false)
-    );
-    check_module(&module, file, &mut diags).ok_or_else(|| render_all(&diags, &sources, false))
-}
 
 #[track_caller]
 fn ok(src: &str) -> Program {
@@ -140,4 +127,32 @@ fn every_arm_body_is_lowered_once() {
     let dump = dump_program(&program);
     assert_eq!(dump.matches("\"small\"").count(), 1, "{dump}");
     assert_eq!(dump.matches("\"other\"").count(), 1, "{dump}");
+}
+
+#[test]
+fn an_unreachable_arm_does_not_hide_a_missing_one() {
+    rejects(
+        "fn f(b: bool) {\n    match b {\n        True | True => {}\n    }\n}\n\nfn main() {}\n",
+        2,
+        &["unreachable pattern in `|`", "missing pattern: `False`"],
+    );
+    rejects(
+        concat!(
+            "fn f(b: bool) {\n    match b {\n        True => {}\n        True => {}\n    }\n}\n\n",
+            "fn main() {}\n",
+        ),
+        2,
+        &["unreachable match arm", "missing pattern: `False`"],
+    );
+}
+
+#[test]
+fn a_match_whose_arms_all_diverge_leaves_nothing_assigned() {
+    // As after an `if` whose branches all diverge, whatever follows is
+    // unreachable and assigns `x` for the first time.
+    ok(concat!(
+        "fn f(n: int) -> int {\n    let x: int\n    match n {\n",
+        "        _ => {\n            x = 1\n            return x\n        }\n    }\n",
+        "    x = 2\n    return x\n}\n\nfn main() {}\n",
+    ));
 }

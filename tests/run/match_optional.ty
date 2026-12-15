@@ -2,8 +2,9 @@
 # patterns on optional enums of each tier and optional scalars; a binding
 # narrowed to `T` once earlier arms cover `None`, at the top and nested in
 # a tuple and a `Result`, and one that stays `T | None` while `None` can
-# still reach it; and matching a local narrowed by `if x is not None` or
-# `if r is Ok`, which matches its narrowed type.
+# still reach it, at the top and inside `Ok`, run with both states; and
+# matching a local narrowed by `if x is not None` or `if r is Ok`, which
+# matches its narrowed type.
 # milestone: M4
 # expect: none red green-or-blue
 # expect: none dot square 4
@@ -14,6 +15,7 @@
 # expect: narrowed Blue | narrowed absent
 # expect: ok zero | ok 9 | not ok
 # expect: 5 5
+# expect: absent present 4 | ok absent ok 2 bad
 
 enum Color {
     Red
@@ -116,6 +118,29 @@ fn parsed(r: Result<int, str>) -> str {
     return "not ok"
 }
 
+fn either(x: int | None) -> str {
+    match x {
+        v => {
+            if v is None {
+                return "absent"
+            }
+            return f"present {v}"
+        }
+    }
+}
+
+fn payload(r: Result<int | None, str>) -> str {
+    match r {
+        Ok(v) => {
+            if v is None {
+                return "ok absent"
+            }
+            return f"ok {v}"
+        }
+        Err(e) => { return e }
+    }
+}
+
 fn main() {
     print(color(None), color(Color.Red), color(Color.Blue))
     print(shape(None), shape(Shape.Dot), shape(Shape.Square(4)))
@@ -130,4 +155,5 @@ fn main() {
         None => { print("never") }
         k => { print(k, k * 1) }
     }
+    print(either(None), either(4), "|", payload(Ok(None)), payload(Ok(2)), payload(Err("bad")))
 }

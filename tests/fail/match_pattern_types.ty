@@ -4,7 +4,7 @@
 # `if x is not None`); a variant pattern must name a variant and match its
 # payload shape.
 # milestone: M4
-# errors: 13
+# errors: 14
 # error: mismatched types: expected `int`, found `str`
 # error: mismatched types: expected `Color`, found `None`
 # error: mismatched types: expected `Pair`, found `Color`
@@ -12,6 +12,8 @@
 # error: mismatched types: expected `str`, found `Ok(...)`
 # error: `Pair.Both` has 2 fields, but this pattern has 1
 # error: unit variant `Color.Red` has no payload
+# error: variant `Pair.Both` carries a payload
+# error: write `Pair.Both(_, _)` to ignore it
 # error: named variant `Expr.Bin` requires named field patterns
 # error: tuple variant `Pair.Both` takes positional patterns only
 # error: `..` cannot be used in a pattern for tuple variant `Expr.Int`
@@ -65,6 +67,10 @@ fn shapes(c: Color, p: Pair, e: Expr) {
     }
     match c {
         Color.Red() => {}
+        _ => {}
+    }
+    match p {
+        Pair.Both => {}
         _ => {}
     }
     match e {

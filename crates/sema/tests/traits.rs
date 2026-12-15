@@ -2,24 +2,12 @@
 //! checker lowers them to, and what the definition-time check of a bounded
 //! item leaves behind (nothing).
 
-use typhoon_diag::{Diagnostics, SourceMap, render_all};
+mod common;
+
+use common::check;
+use typhoon_sema::dump_program;
 use typhoon_sema::hir::{ExprKind, Program, Stmt};
 use typhoon_sema::types::{StructId, Type};
-use typhoon_sema::{check_module, dump_program};
-
-/// Type-checks `src`, returning the program or the rendered diagnostics.
-fn check(src: &str) -> Result<Program, String> {
-    let mut sources = SourceMap::new();
-    let file = sources.add("main.ty", src);
-    let mut diags = Diagnostics::new();
-    let module = typhoon_parser::parse_module(file, src, &mut diags);
-    assert!(
-        !diags.has_errors(),
-        "the test program must parse:\n{}",
-        render_all(&diags, &sources, false)
-    );
-    check_module(&module, file, &mut diags).ok_or_else(|| render_all(&diags, &sources, false))
-}
 
 #[track_caller]
 fn ok(src: &str) -> Program {

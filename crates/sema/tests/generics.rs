@@ -2,23 +2,10 @@
 //! produces, how type arguments are inferred, and the diagnostics of generic
 //! code, including the instantiation stack.
 
-use typhoon_diag::{Diagnostics, SourceMap, render_all};
-use typhoon_sema::hir::Program;
-use typhoon_sema::{check_module, dump_program};
+mod common;
 
-/// Type-checks `src`, returning the program or the rendered diagnostics.
-fn check(src: &str) -> Result<Program, String> {
-    let mut sources = SourceMap::new();
-    let file = sources.add("main.ty", src);
-    let mut diags = Diagnostics::new();
-    let module = typhoon_parser::parse_module(file, src, &mut diags);
-    assert!(
-        !diags.has_errors(),
-        "the test program must parse:\n{}",
-        render_all(&diags, &sources, false)
-    );
-    check_module(&module, file, &mut diags).ok_or_else(|| render_all(&diags, &sources, false))
-}
+use common::check;
+use typhoon_sema::dump_program;
 
 /// Type-checks `src`, which must succeed, and dumps its IR.
 #[track_caller]

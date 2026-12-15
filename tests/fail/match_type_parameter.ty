@@ -1,0 +1,28 @@
+# The type path of a variant pattern is a type position (RFC-0008 4.1): a
+# type parameter comes before a module item of its name (RFC-0005 4.3 #3),
+# so inside `fn f<E>`, `E.A` names the parameter, which is no enum here,
+# and not the enum `E` of the module.
+# milestone: M4
+# errors: 1
+# error: cannot find enum `E`
+# error: a type parameter, not an enum
+
+enum E {
+    A
+    B
+}
+
+fn make() -> E {
+    return E.A
+}
+
+fn f<E>(x: E) -> int {
+    match make() {
+        E.A => { return 1 }
+        _ => { return 0 }
+    }
+}
+
+fn main() {
+    print(f(1))
+}
