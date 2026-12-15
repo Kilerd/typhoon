@@ -10,7 +10,7 @@ use super::{Builtin, Mark, TraitId};
 use crate::check::{Checker, FnSig, ParamSig};
 use crate::generics::bind;
 use crate::hir;
-use crate::types::{StructId, Type, TypeId};
+use crate::types::{Nominal, StructId, Type, TypeId};
 
 impl Checker<'_> {
     /// Checks every trait default, every generic item with a bound, and every
@@ -192,7 +192,10 @@ impl Checker<'_> {
                 .collect();
             for decl in decls {
                 let method = decl.name.name.clone();
-                if self.methods.contains_key(&(class, method.clone())) {
+                if self
+                    .methods
+                    .contains_key(&(Nominal::Struct(class), method.clone()))
+                {
                     continue;
                 }
                 let (params, ret) = self.trait_method_sig(&decl, ty);
@@ -220,7 +223,7 @@ impl Checker<'_> {
                     self_ty: Some(ty),
                     has_receiver: true,
                 });
-                self.methods.insert((class, method), id);
+                self.methods.insert((Nominal::Struct(class), method), id);
             }
         }
         ty
@@ -245,28 +248,35 @@ impl Checker<'_> {
         self.types = mark.types;
         self.sigs.truncate(sigs);
         self.methods
-            .retain(|(class, _), func| class.index() < classes && func.index() < sigs);
+            .retain(|(class, _), func| kept(*class, classes) && func.index() < sigs);
         self.classes.retain(|_, entry| entry.id.index() < classes);
         self.generics.restore(mark.generics, sigs, classes);
         let traits = &mut self.traits;
         traits
             .eq_fns
-            .retain(|class, func| class.index() < classes && func.index() < sigs);
+            .retain(|class, func| kept(*class, classes) && func.index() < sigs);
         traits
             .repr_fns
-            .retain(|class, func| class.index() < classes && func.index() < sigs);
+            .retain(|class, func| kept(*class, classes) && func.index() < sigs);
         traits
             .hash_fns
-            .retain(|class, func| class.index() < classes && func.index() < sigs);
+            .retain(|class, func| kept(*class, classes) && func.index() < sigs);
         traits
             .key_probes
-            .retain(|class, func| class.index() < classes && func.index() < sigs);
+            .retain(|class, func| kept(*class, classes) && func.index() < sigs);
         traits.synth.retain(|_, func| func.index() < sigs);
         traits.pending = mark.synth_pending;
         traits
             .derive_failed
-            .retain(|(class, _)| class.index() < classes);
+            .retain(|(class, _)| kept(*class, classes));
         traits.opaque.retain(|class, _| class.index() < classes);
         traits.conformance = mark.conformance;
+    }
+}
+
+/// Whether `class` existed when a mark recorded `classes` structs.
+fn kept(class: Nominal, classes: usize) -> bool {
+    match class {
+        Nominal::Struct(id) => id.index() < classes,
     }
 }

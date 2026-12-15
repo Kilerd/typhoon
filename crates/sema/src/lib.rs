@@ -87,7 +87,7 @@ use crate::bindings::Binding;
 use crate::check::{Checker, ConstEntry, ConstValue, FnSig, FnState, ParamSig, StructEntry};
 use crate::modules::{ImportMode, ModuleId, Modules, Qualify, UNRESOLVED};
 use crate::structs::StructDef;
-use crate::types::{FieldInfo, StructId, StructPath, Type, TypeId};
+use crate::types::{FieldInfo, Nominal, StructPath, Type, TypeId};
 
 pub use dump::dump_program;
 pub use symbols::mangle;
@@ -366,7 +366,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let key = self.decl_key(&def.decl.name);
-        let Some(class) = self.classes.get(&key).map(|c| c.id) else {
+        let Some(class) = self.classes.get(&key).map(|c| Nominal::Struct(c.id)) else {
             return;
         };
         for method in &def.methods {
@@ -500,7 +500,7 @@ impl<'a> Checker<'a> {
     /// checked. `class` is `Some` for a function of an `impl` block: a method
     /// when its first parameter is the untyped `self` receiver (DESIGN §3.8),
     /// an associated function otherwise (RFC-0001).
-    fn collect_fn(&mut self, decl: &ast::FnDecl, id: hir::FuncId, class: Option<StructId>) -> bool {
+    fn collect_fn(&mut self, decl: &ast::FnDecl, id: hir::FuncId, class: Option<Nominal>) -> bool {
         // Generic free functions never get here; a method takes the type
         // parameters of its struct, never its own (DESIGN §3.9).
         if !decl.generics.is_empty() {
@@ -514,7 +514,7 @@ impl<'a> Checker<'a> {
         };
 
         // `Self` names the struct inside its `impl` blocks (DESIGN §3.11).
-        let self_ty = class.map(|class| self.types.class_ty(class));
+        let self_ty = class.map(|class| self.types.nominal_ty(class));
         if let Some(ty) = self_ty {
             self.generics.env.push(("Self".to_string(), ty));
         }
@@ -523,7 +523,7 @@ impl<'a> Checker<'a> {
         for param in &decl.params {
             let ty = match (&param.ty, param.is_self, class) {
                 // `self` is never annotated; its type is the enclosing struct.
-                (None, true, Some(class)) => self.types.class_ty(class),
+                (None, true, Some(class)) => self.types.nominal_ty(class),
                 (Some(ty), _, _) => self.resolve_type(ty),
                 // The parser already reported the missing annotation.
                 _ => TypeId::ERROR,

@@ -16,7 +16,7 @@
 
 use typhoon_diag::Span;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::types::{StructId, TypeId};
 
@@ -30,9 +30,11 @@ pub use typhoon_ast::Variant;
 
 mod bytes;
 mod kinds;
+mod protocols;
 
 pub use bytes::BytesExpr;
 pub use kinds::{NumberKind, PropagateKind, StrMethod};
+pub use protocols::Protocols;
 
 /// Index of a function in [`Program::functions`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -82,36 +84,6 @@ impl Program {
     pub fn function(&self, id: FuncId) -> &Function {
         &self.functions[id.index()]
     }
-}
-
-/// The protocol methods codegen calls on its own (DESIGN §3.11).
-///
-/// A class instance compared or printed directly is lowered to an ordinary
-/// [`ExprKind::Call`] of its dunder method. Inside a `list`, a tuple or a
-/// `T | None`, though, codegen walks the structure itself — the element loop
-/// of `xs == ys`, `v in xs`, `print(xs)` — and reaches the class there; these
-/// tables tell it which function to call for one element. Every method listed
-/// has the canonical signature: `__eq__(self, other: C) -> bool`,
-/// `__repr__(self) -> str` and `__hash__(self) -> int`.
-///
-/// A class used as a `dict` key or a `set` element has an entry in both
-/// [`Protocols::hash`] and [`Protocols::key_probe`]: every table operation on
-/// such a key calls `__hash__`, then the probe function, then one
-/// `ty_dict_probe_*` runtime call (see `crates/runtime/src/dict.rs`).
-#[derive(Debug, Clone, Default)]
-pub struct Protocols {
-    /// `__eq__` per class.
-    pub eq: HashMap<StructId, FuncId>,
-    /// `__repr__` per class.
-    pub repr: HashMap<StructId, FuncId>,
-    /// `__hash__` per class used as a dict key or a set element.
-    pub hash: HashMap<StructId, FuncId>,
-    /// The probe function per key class, a synthesized
-    /// `(table: set<C>, key: C, hash: int) -> int` that walks the candidates
-    /// of [`ExprKind::TableProbe`] and confirms them with `__eq__`. It returns
-    /// the index position of the entry holding a key equal to `key`, or -1.
-    /// `table` may be any `dict<C, V>` as well: both are the same table.
-    pub key_probe: HashMap<StructId, FuncId>,
 }
 
 /// One user function.

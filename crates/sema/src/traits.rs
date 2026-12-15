@@ -34,7 +34,7 @@ use crate::check::Checker;
 use crate::generics::{Frame, GenericsMark};
 use crate::hir;
 use crate::structs::StructDef;
-use crate::types::{StructId, Type, TypeId, TypeTable};
+use crate::types::{Nominal, StructId, Type, TypeId, TypeTable};
 
 mod builtin;
 mod definitions;
@@ -106,11 +106,11 @@ pub(crate) struct Traits {
     by_name: HashMap<String, TraitId>,
     /// The traits each non-generic struct implements, with the span its
     /// conformance is reported at.
-    declared: HashMap<StructId, Vec<(TraitId, Span)>>,
+    declared: HashMap<Nominal, Vec<(TraitId, Span)>>,
     /// The traits each generic struct template implements, by template name.
     template_declared: HashMap<String, Vec<(TraitId, Span)>>,
     /// The builtin traits each non-generic struct derives (`@derive`).
-    derived: HashMap<StructId, Vec<Builtin>>,
+    derived: HashMap<Nominal, Vec<Builtin>>,
     /// The builtin traits each generic struct template derives.
     template_derived: HashMap<String, Vec<Builtin>>,
     /// The pseudo-classes standing for type parameters during a
@@ -120,24 +120,24 @@ pub(crate) struct Traits {
     /// the name span of its copies in classes.
     defaults_by_span: HashMap<Span, (TraitId, usize)>,
     /// The `__eq__` / `__repr__` codegen calls inside containers.
-    pub(crate) eq_fns: HashMap<StructId, hir::FuncId>,
-    pub(crate) repr_fns: HashMap<StructId, hir::FuncId>,
+    pub(crate) eq_fns: HashMap<Nominal, hir::FuncId>,
+    pub(crate) repr_fns: HashMap<Nominal, hir::FuncId>,
     /// The `__hash__` and the probe function of every class used as a key,
     /// filled in once checking is done ([`Checker::register_class_keys`]).
-    pub(crate) hash_fns: HashMap<StructId, hir::FuncId>,
-    pub(crate) key_probes: HashMap<StructId, hir::FuncId>,
+    pub(crate) hash_fns: HashMap<Nominal, hir::FuncId>,
+    pub(crate) key_probes: HashMap<Nominal, hir::FuncId>,
     /// Synthesized helpers, memoized per kind and operand type.
     pub(crate) synth: HashMap<(SynthKind, TypeId), hir::FuncId>,
     /// Synthesized functions whose bodies are still to be built.
     pub(crate) pending: VecDeque<SynthJob>,
     /// Classes a trait could not be derived for; the error was reported.
-    pub(crate) derive_failed: HashSet<(StructId, Builtin)>,
+    pub(crate) derive_failed: HashSet<(Nominal, Builtin)>,
     /// Generic class instances whose conformance is still to be checked, with
     /// the instantiation stack that created them.
     conformance: VecDeque<(StructId, Vec<Frame>)>,
     /// The `(class, trait)` pairs [`Checker::satisfies`] is deciding, so that
     /// a self-referential class does not recurse forever.
-    satisfying: HashSet<(StructId, Builtin)>,
+    satisfying: HashSet<(Nominal, Builtin)>,
 }
 
 /// The state [`Checker::check_definitions`] rolls back to. The queues are
@@ -347,7 +347,7 @@ impl Checker<'_> {
                 .insert(name.clone(), def.derived.clone());
             self.traits.template_declared.insert(name, list);
         } else if let Some(entry) = self.classes.get(&name) {
-            let id = entry.id;
+            let id = Nominal::Struct(entry.id);
             self.traits.derived.insert(id, def.derived.clone());
             self.traits.declared.insert(id, list);
         }
@@ -409,29 +409,32 @@ impl Checker<'_> {
             .is_some_and(|(t, m)| self.traits.list[t.0].methods[*m].poisoned)
     }
 
+    /// The generic struct `class` is an instance of, if it is one.
+    fn template_of(&self, class: Nominal) -> Option<&str> {
+        match class {
+            Nominal::Struct(id) => self.generics.origins.get(&id).map(|(t, _)| t.as_str()),
+        }
+    }
+
     /// The traits `class` implements: its own list, or its template's.
-    fn declared_of(&self, class: StructId) -> Vec<(TraitId, Span)> {
+    fn declared_of(&self, class: Nominal) -> Vec<(TraitId, Span)> {
         if let Some(list) = self.traits.declared.get(&class) {
             return list.clone();
         }
-        self.generics
-            .origins
-            .get(&class)
-            .and_then(|(template, _)| self.traits.template_declared.get(template))
+        self.template_of(class)
+            .and_then(|template| self.traits.template_declared.get(template))
             .cloned()
             .unwrap_or_default()
     }
 
     /// Whether `class`, or the template it is an instance of, derives
     /// `builtin` with `@derive(...)`.
-    fn derives(&self, class: StructId, builtin: Builtin) -> bool {
+    fn derives(&self, class: Nominal, builtin: Builtin) -> bool {
         if let Some(list) = self.traits.derived.get(&class) {
             return list.contains(&builtin);
         }
-        self.generics
-            .origins
-            .get(&class)
-            .and_then(|(template, _)| self.traits.template_derived.get(template))
+        self.template_of(class)
+            .and_then(|template| self.traits.template_derived.get(template))
             .is_some_and(|list| list.contains(&builtin))
     }
 
@@ -467,6 +470,7 @@ impl Checker<'_> {
             else {
                 continue;
             };
+            let class = Nominal::Struct(class);
             let list = self.declared_of(class);
             self.check_class_conformance(class, &list);
         }
@@ -484,6 +488,7 @@ impl Checker<'_> {
     pub(crate) fn run_conformance_queue(&mut self) {
         while let Some((class, stack)) = self.traits.conformance.pop_front() {
             let saved = std::mem::replace(&mut self.generics.stack, stack);
+            let class = Nominal::Struct(class);
             let list = self.declared_of(class);
             self.check_class_conformance(class, &list);
             self.generics.stack = saved;
@@ -497,8 +502,8 @@ impl Checker<'_> {
 
     /// Checks that `class` has every method of every trait in `list`,
     /// deriving the methods of the builtin traits it derives.
-    fn check_class_conformance(&mut self, class: StructId, list: &[(TraitId, Span)]) {
-        let generic = self.generics.origins.contains_key(&class);
+    fn check_class_conformance(&mut self, class: Nominal, list: &[(TraitId, Span)]) {
+        let generic = self.template_of(class).is_some();
         // A method name belongs to one trait only (RFC-0001 §4.5.3), so no
         // trait finds its methods through another and the order of `list`
         // (the `@derive` line, then the `impl` blocks) does not matter.
@@ -523,9 +528,11 @@ impl Checker<'_> {
                 let found = match self.methods.get(&(class, name.clone())).copied() {
                     Some(func) => Some(func),
                     // A generic instance instantiates it now.
-                    None if generic => {
-                        self.instantiate_method(class, &ast::Ident::new(name.clone(), span))
-                    }
+                    None if generic => match class {
+                        Nominal::Struct(id) => {
+                            self.instantiate_method(id, &ast::Ident::new(name.clone(), span))
+                        }
+                    },
                     None => None,
                 };
                 match (found, builtin) {
@@ -575,12 +582,12 @@ impl Checker<'_> {
     /// Compares the signature of a class's method with the trait's.
     fn compare_with_trait(
         &mut self,
-        class: StructId,
+        class: Nominal,
         id: TraitId,
         decl: &ast::FnDecl,
         func: hir::FuncId,
     ) {
-        let class_ty = self.types.class_ty(class);
+        let class_ty = self.types.nominal_ty(class);
         let (want, want_ret) = self.trait_method_sig(decl, class_ty);
         let sig = &self.sigs[func.index()];
         let got: Vec<TypeId> = sig.params.iter().skip(1).map(|p| p.ty).collect();
@@ -596,7 +603,7 @@ impl Checker<'_> {
             return;
         }
         let name = decl.name.as_str();
-        let class_name = self.types.class(class).name.clone();
+        let class_name = self.types.nominal_bare_name(class).to_string();
         let trait_name = self.traits.list[id.0].name.clone();
         let want_params: Vec<(String, String)> = decl
             .params
@@ -626,11 +633,11 @@ impl Checker<'_> {
     }
 
     /// Reports a required method a class does not define.
-    fn missing_method(&mut self, class: StructId, id: TraitId, decl: &ast::FnDecl, span: Span) {
-        let class_ty = self.types.class_ty(class);
+    fn missing_method(&mut self, class: Nominal, id: TraitId, decl: &ast::FnDecl, span: Span) {
+        let class_ty = self.types.nominal_ty(class);
         let (want, want_ret) = self.trait_method_sig(decl, class_ty);
         let name = decl.name.as_str();
-        let class_name = self.types.class(class).name.clone();
+        let class_name = self.types.nominal_bare_name(class).to_string();
         let trait_name = self.traits.list[id.0].name.clone();
         let params: Vec<(String, String)> = decl
             .params
@@ -656,9 +663,11 @@ impl Checker<'_> {
 
     /// Checks that every field of `class` implements `builtin`, which a
     /// field-wise derivation needs.
-    fn derive_fields_ok(&mut self, class: StructId, builtin: Builtin, span: Span) -> bool {
-        let fields = self.types.class(class).fields.clone();
-        let class_name = self.types.class(class).name.clone();
+    fn derive_fields_ok(&mut self, class: Nominal, builtin: Builtin, span: Span) -> bool {
+        let fields = match class {
+            Nominal::Struct(id) => self.types.class(id).fields.clone(),
+        };
+        let class_name = self.types.nominal_bare_name(class).to_string();
         let trait_name = builtin.name();
         let mut ok = true;
         for field in fields {
@@ -704,6 +713,7 @@ impl Checker<'_> {
         if !self.template_derives(template, name.as_str()) {
             return None;
         }
+        let class = Nominal::Struct(class);
         let (_, span) = self
             .traits
             .template_declared
@@ -737,9 +747,11 @@ impl Checker<'_> {
     /// second error (DESIGN §3.11).
     pub(crate) fn derive_failed_in(&self, ty: TypeId, builtins: &[Builtin]) -> bool {
         match self.types.get(ty) {
-            Type::Struct(class) => builtins
-                .iter()
-                .any(|b| self.traits.derive_failed.contains(&(class, *b))),
+            Type::Struct(class) => builtins.iter().any(|b| {
+                self.traits
+                    .derive_failed
+                    .contains(&(Nominal::Struct(class), *b))
+            }),
             Type::List(elem) | Type::Set(elem) | Type::Optional(elem) => {
                 self.derive_failed_in(elem, builtins)
             }
@@ -886,6 +898,7 @@ impl Checker<'_> {
                 if let Some(bounds) = self.traits.opaque.get(&class) {
                     return bounds.contains(&id);
                 }
+                let class = Nominal::Struct(class);
                 if !self.declared_of(class).iter().any(|(t, _)| *t == id) {
                     return false;
                 }
@@ -905,8 +918,8 @@ impl Checker<'_> {
 
     /// Whether `class` is an instance of a generic struct that derives
     /// `builtin`, so that the method is derived on first use.
-    fn derived_lazily(&self, class: StructId, builtin: Builtin) -> bool {
-        let Some((template, _)) = self.generics.origins.get(&class) else {
+    fn derived_lazily(&self, class: Nominal, builtin: Builtin) -> bool {
+        let Some(template) = self.template_of(class) else {
             return false;
         };
         builtin.derivable()
@@ -920,20 +933,16 @@ impl Checker<'_> {
 
     /// Whether every field of `class` implements `builtin`, silently. A cycle
     /// through the class itself (`next: Node<T> | None`) counts as implemented.
-    fn fields_satisfy(&mut self, class: StructId, builtin: Builtin) -> bool {
+    fn fields_satisfy(&mut self, class: Nominal, builtin: Builtin) -> bool {
         if self.traits.derive_failed.contains(&(class, builtin)) {
             return false;
         }
         if !self.traits.satisfying.insert((class, builtin)) {
             return true;
         }
-        let fields: Vec<TypeId> = self
-            .types
-            .class(class)
-            .fields
-            .iter()
-            .map(|f| f.ty)
-            .collect();
+        let fields: Vec<TypeId> = match class {
+            Nominal::Struct(id) => self.types.class(id).fields.iter().map(|f| f.ty).collect(),
+        };
         let ok = fields
             .into_iter()
             .all(|ty| self.satisfies(ty, builtin.id()));

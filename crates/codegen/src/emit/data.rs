@@ -704,7 +704,7 @@ impl<'p> Emitter<'p> {
             Type::Result(..) => self.results_equal(ty, lhs, rhs),
             // A class instance inside a container: the same instance, or its
             // `__eq__` says so — CPython's identity shortcut (DESIGN §3.11).
-            Type::Struct(class) => match self.program.protocols.eq.get(&class).copied() {
+            Type::Struct(class) => match self.program.protocols.eq_of(class) {
                 Some(func) => self.same_or_eq(func, ty, lhs, rhs),
                 None => "false".to_string(),
             },
@@ -751,8 +751,8 @@ impl<'p> Emitter<'p> {
 
     /// The `str` a class instance's `__repr__` returns (DESIGN §3.11).
     pub(super) fn class_repr(&mut self, ty: TypeId, class: StructId, value: &str) -> String {
-        match self.program.protocols.repr.get(&class) {
-            Some(func) => self.call_protocol(*func, &[(ty, value)]),
+        match self.program.protocols.repr_of(class) {
+            Some(func) => self.call_protocol(func, &[(ty, value)]),
             None => self.string_literal(""),
         }
     }
@@ -1017,7 +1017,7 @@ impl<'p> Emitter<'p> {
             // a container or `eprint` a capture is open: the method's own
             // `print`s go to stdout, not into the capture buffer.
             Type::Struct(class) => {
-                let user = ctx.in_capture() && self.program.protocols.repr.contains_key(&class);
+                let user = ctx.in_capture() && self.program.protocols.repr_of(class).is_some();
                 if user {
                     self.decls
                         .insert("declare void @ty_repr_suspend() nounwind");

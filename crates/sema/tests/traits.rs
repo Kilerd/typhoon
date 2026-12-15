@@ -2,10 +2,8 @@
 //! checker lowers them to, and what the definition-time check of a bounded
 //! item leaves behind (nothing).
 
-use std::collections::HashMap;
-
 use typhoon_diag::{Diagnostics, SourceMap, render_all};
-use typhoon_sema::hir::{ExprKind, FuncId, Program, Stmt};
+use typhoon_sema::hir::{ExprKind, Program, Stmt};
 use typhoon_sema::types::{StructId, Type};
 use typhoon_sema::{check_module, dump_program};
 
@@ -128,15 +126,13 @@ fn containers_of_classes_register_their_protocols() {
         .iter()
         .position(|c| c.name == "Point")
         .expect("Point is declared");
+    let point = StructId(point as u32);
     let eq = program
         .protocols
-        .eq
-        .iter()
-        .find(|(class, _)| class.index() == point)
-        .map(|(_, func)| *func)
+        .eq_of(point)
         .expect("`==` on a list<Point> needs Point.__eq__");
     assert_eq!(program.function(eq).name, "Point.__eq__");
-    assert!(program.protocols.repr.keys().any(|c| c.index() == point));
+    assert!(program.protocols.repr_of(point).is_some());
 }
 
 #[test]
@@ -265,15 +261,16 @@ fn class_keys_register_their_hash_and_probe() {
         .iter()
         .position(|c| c.name == "Point")
         .expect("Point is declared");
-    let of_point = |table: &HashMap<StructId, FuncId>| {
-        table
-            .iter()
-            .find(|(class, _)| class.index() == point)
-            .map(|(_, func)| *func)
-    };
-    let hash = of_point(&program.protocols.hash).expect("a key class has its `__hash__`");
+    let point = StructId(point as u32);
+    let hash = program
+        .protocols
+        .hash_of(point)
+        .expect("a key class has its `__hash__`");
     assert_eq!(program.function(hash).name, "Point.__hash__");
-    let probe = of_point(&program.protocols.key_probe).expect("and its probe function");
+    let probe = program
+        .protocols
+        .probe_of(point)
+        .expect("and its probe function");
     let probe = program.function(probe);
     assert_eq!(probe.name, "probe<Point>");
     assert_eq!(probe.params.len(), 3);

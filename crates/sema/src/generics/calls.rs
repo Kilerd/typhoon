@@ -9,7 +9,7 @@ use typhoon_diag::{Diagnostic, Span};
 use super::{FnTemplate, Site, Slot, bind, count};
 use crate::check::{Checker, ConstValue};
 use crate::hir;
-use crate::types::{StructId, Type, TypeId};
+use crate::types::{Nominal, StructId, Type, TypeId};
 
 impl Checker<'_> {
     // -- calls ------------------------------------------------------------------
@@ -323,7 +323,7 @@ impl Checker<'_> {
             }
         };
         let id = self.instantiate_fn(index, Vec::new(), name.span)?;
-        self.methods.insert(key, id);
+        self.methods.insert((Nominal::Struct(class), key.1), id);
         Some(id)
     }
 

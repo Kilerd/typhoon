@@ -17,7 +17,7 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::{Checker, a_type};
 use crate::hir;
 use crate::traits::{Builtin, SynthKind};
-use crate::types::{StructId, Type, TypeId};
+use crate::types::{Nominal, StructId, Type, TypeId};
 
 impl Checker<'_> {
     /// The parameter type of a dunder used as a binary operator, which must
@@ -76,7 +76,10 @@ impl Checker<'_> {
     /// Reports an operator a class has no dunder for.
     fn no_dunder(&mut self, class: StructId, op: &str, builtin: Option<Builtin>, op_span: Span) {
         if let Some(b) = builtin
-            && self.traits.derive_failed.contains(&(class, b))
+            && self
+                .traits
+                .derive_failed
+                .contains(&(Nominal::Struct(class), b))
         {
             return;
         }
@@ -106,7 +109,8 @@ impl Checker<'_> {
             return self.error_expr(span);
         };
         let builtin = Builtin::of_binop(op);
-        let func = builtin.and_then(|b| self.class_method(class, b.method(), op_span));
+        let func =
+            builtin.and_then(|b| self.class_method(Nominal::Struct(class), b.method(), op_span));
         let Some(func) = func else {
             self.check_expr(rhs);
             self.no_dunder(class, op.as_str(), builtin, op_span);
@@ -131,7 +135,8 @@ impl Checker<'_> {
             return self.error_expr(span);
         };
         let builtin = (op == ast::UnaryOp::Neg).then_some(Builtin::Neg);
-        let func = builtin.and_then(|b| self.class_method(class, b.method(), op_span));
+        let func =
+            builtin.and_then(|b| self.class_method(Nominal::Struct(class), b.method(), op_span));
         let Some(func) = func else {
             self.no_dunder(class, op.as_str(), builtin, op_span);
             return self.error_expr(span);
@@ -201,7 +206,7 @@ impl Checker<'_> {
             hir::CmpOp::Eq | hir::CmpOp::Ne | hir::CmpOp::Lt | hir::CmpOp::Ge => {
                 let equality = matches!(op, hir::CmpOp::Eq | hir::CmpOp::Ne);
                 let method = if equality { "__eq__" } else { "__lt__" };
-                let Some(func) = self.class_method(class, method, op_span) else {
+                let Some(func) = self.class_method(Nominal::Struct(class), method, op_span) else {
                     self.check_expr(rhs);
                     self.cannot_compare(lhs.ty, ast_op, op_span);
                     return self.error_expr(span);
@@ -248,7 +253,7 @@ impl Checker<'_> {
         span: Span,
     ) -> hir::Expr {
         let func = match self.types.get(rhs.ty) {
-            Type::Struct(class) => self.class_method(class, "__lt__", op_span),
+            Type::Struct(class) => self.class_method(Nominal::Struct(class), "__lt__", op_span),
             _ => None,
         };
         let Some(func) = func else {

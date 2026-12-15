@@ -8,7 +8,7 @@ use super::{is_builtin, is_effect_free, is_scalar};
 use crate::check::{Checker, a_type};
 use crate::hir;
 use crate::traits::Builtin;
-use crate::types::{Type, TypeId};
+use crate::types::{Nominal, Type, TypeId};
 
 /// The result of matching the arguments of a call against a signature.
 struct CallArgs {
@@ -44,7 +44,7 @@ impl Checker<'_> {
             }
             Type::Struct(class) => match self
                 .methods
-                .get(&(class, name.name.clone()))
+                .get(&(Nominal::Struct(class), name.name.clone()))
                 .copied()
                 // The methods of a generic class are instantiated on first call.
                 .or_else(|| self.instantiate_method(class, name))

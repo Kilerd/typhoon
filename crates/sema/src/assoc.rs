@@ -15,7 +15,7 @@ use crate::check::{Checker, ConstValue};
 use crate::generics::{Site, Slot};
 use crate::hir;
 use crate::structs::Method;
-use crate::types::{StructId, Type, TypeId};
+use crate::types::{Nominal, StructId, Type, TypeId};
 
 /// What the type named in front of an associated call stands for.
 enum Target {
@@ -255,7 +255,7 @@ impl Checker<'_> {
     ) -> hir::Expr {
         let func = self
             .methods
-            .get(&(class, method.name.clone()))
+            .get(&(Nominal::Struct(class), method.name.clone()))
             .copied()
             // The functions of a generic struct are instantiated on first call.
             .or_else(|| self.instantiate_method(class, method));

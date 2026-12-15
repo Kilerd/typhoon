@@ -154,6 +154,21 @@ impl StructId {
     }
 }
 
+/// A type declared by name with members of its own (DESIGN §3.8). Its
+/// methods, the traits it implements and the protocol functions codegen
+/// calls on it are filed under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Nominal {
+    /// A struct, or an instance of a generic struct.
+    Struct(StructId),
+}
+
+impl From<StructId> for Nominal {
+    fn from(class: StructId) -> Self {
+        Nominal::Struct(class)
+    }
+}
+
 impl TypeId {
     /// The error type; always interned first.
     pub const ERROR: TypeId = TypeId(0);
@@ -720,6 +735,50 @@ impl TypeTable {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// The nominal type `ty` is, if it is one.
+    pub fn nominal_of(&self, ty: TypeId) -> Option<Nominal> {
+        match self.get(ty) {
+            Type::Struct(id) => Some(Nominal::Struct(id)),
+            _ => None,
+        }
+    }
+
+    /// The type of the values of `nominal`.
+    pub fn nominal_ty(&mut self, nominal: Nominal) -> TypeId {
+        match nominal {
+            Nominal::Struct(id) => self.class_ty(id),
+        }
+    }
+
+    /// The diagnostic name of `nominal`, as [`TypeTable::struct_name`].
+    pub fn nominal_name(&self, nominal: Nominal) -> String {
+        self.render_struct(self.nominal_path(nominal), Spelling::Display)
+    }
+
+    /// The name of `nominal` as the entry module reads it, as
+    /// [`TypeTable::qualified_struct_name`].
+    pub fn qualified_nominal_name(&self, nominal: Nominal) -> String {
+        self.render_struct(self.nominal_path(nominal), Spelling::Qualified)
+    }
+
+    /// The symbol name of `nominal`, as [`TypeTable::struct_symbol`].
+    pub fn nominal_symbol(&self, nominal: Nominal) -> String {
+        self.render_struct(self.nominal_path(nominal), Spelling::Symbol)
+    }
+
+    /// The bare name of `nominal`, as run-time text spells it.
+    pub fn nominal_bare_name(&self, nominal: Nominal) -> &str {
+        match nominal {
+            Nominal::Struct(id) => &self.class(id).name,
+        }
+    }
+
+    fn nominal_path(&self, nominal: Nominal) -> &StructPath {
+        match nominal {
+            Nominal::Struct(id) => &self.class(id).path,
         }
     }
 

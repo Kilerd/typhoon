@@ -26,7 +26,7 @@ use crate::check::{Checker, FnSig, ParamSig, a_type};
 use crate::hir;
 use crate::symbols::symbol_safe;
 use crate::traits::{Builtin, SynthJob, SynthKind};
-use crate::types::{StructId, Type, TypeId};
+use crate::types::{Nominal, StructId, Type, TypeId};
 
 mod build;
 
@@ -42,17 +42,19 @@ impl Checker<'_> {
     /// class is an instance of a generic class.
     pub(crate) fn class_method(
         &mut self,
-        class: StructId,
+        class: Nominal,
         name: &str,
         at: Span,
     ) -> Option<hir::FuncId> {
         if let Some(func) = self.methods.get(&(class, name.to_string())) {
             return Some(*func);
         }
-        if self.generics.origins.contains_key(&class) {
-            return self.instantiate_method(class, &typhoon_ast::Ident::new(name, at));
+        match class {
+            Nominal::Struct(id) if self.generics.origins.contains_key(&id) => {
+                self.instantiate_method(id, &typhoon_ast::Ident::new(name, at))
+            }
+            Nominal::Struct(_) => None,
         }
-        None
     }
 
     /// The dunder of the builtin trait `builtin` on `class`, when it has the
@@ -60,7 +62,7 @@ impl Checker<'_> {
     /// `(self) -> int` for `Hash`, `(self) -> str` for `Repr`.
     pub(crate) fn proto_method(
         &mut self,
-        class: StructId,
+        class: Nominal,
         builtin: Builtin,
         at: Span,
     ) -> Option<hir::FuncId> {
@@ -69,7 +71,7 @@ impl Checker<'_> {
         }
         let func = self.class_method(class, builtin.method(), at)?;
         self.check_member(func, at);
-        let class_ty = self.types.class_ty(class);
+        let class_ty = self.types.nominal_ty(class);
         let want_ret = match builtin {
             Builtin::Eq | Builtin::Ord => TypeId::BOOL,
             Builtin::Hash => TypeId::INT,
@@ -104,9 +106,10 @@ impl Checker<'_> {
             Type::Result(ok, err) => [ok, err]
                 .into_iter()
                 .all(|p| p == TypeId::UNIT || self.ensure_eq(p, at)),
-            Type::Struct(class) => match self.proto_method(class, Builtin::Eq, at) {
+            Type::Struct(class) => match self.proto_method(Nominal::Struct(class), Builtin::Eq, at)
+            {
                 Some(func) => {
-                    self.traits.eq_fns.insert(class, func);
+                    self.traits.eq_fns.insert(Nominal::Struct(class), func);
                     true
                 }
                 None => false,
@@ -130,13 +133,15 @@ impl Checker<'_> {
             Type::Result(ok, err) => [ok, err]
                 .into_iter()
                 .all(|p| p == TypeId::UNIT || self.ensure_repr(p, at)),
-            Type::Struct(class) => match self.proto_method(class, Builtin::Repr, at) {
-                Some(func) => {
-                    self.traits.repr_fns.insert(class, func);
-                    true
+            Type::Struct(class) => {
+                match self.proto_method(Nominal::Struct(class), Builtin::Repr, at) {
+                    Some(func) => {
+                        self.traits.repr_fns.insert(Nominal::Struct(class), func);
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
+            }
         }
     }
 
@@ -152,7 +157,9 @@ impl Checker<'_> {
                     .all(|m| self.ensure_ord(m, at) && self.ensure_eq(m, at))
             }
             Type::Struct(class) => {
-                self.proto_method(class, Builtin::Ord, at).is_some() && self.ensure_eq(ty, at)
+                self.proto_method(Nominal::Struct(class), Builtin::Ord, at)
+                    .is_some()
+                    && self.ensure_eq(ty, at)
             }
             Type::Unit
             | Type::Bytes
@@ -174,7 +181,9 @@ impl Checker<'_> {
         match self.types.get(ty) {
             Type::Error | Type::Int | Type::Bool | Type::Str => true,
             Type::Tuple(_) => self.types.is_hashable(ty),
-            Type::Struct(class) => self.proto_method(class, Builtin::Hash, at).is_some(),
+            Type::Struct(class) => self
+                .proto_method(Nominal::Struct(class), Builtin::Hash, at)
+                .is_some(),
             Type::Unit
             | Type::Float
             | Type::Bytes
@@ -223,7 +232,7 @@ impl Checker<'_> {
             Type::Str => hir::ExprKind::StrCmp { op, lhs, rhs },
             Type::Bytes => hir::ExprKind::Bytes(Box::new(hir::BytesExpr::Eq { op, lhs, rhs })),
             Type::Struct(class) => {
-                return match self.proto_method(class, Builtin::Eq, span) {
+                return match self.proto_method(Nominal::Struct(class), Builtin::Eq, span) {
                     Some(func) => self.call_fn(func, vec![*lhs, *rhs], vec![0, 1], span),
                     None => boolean(false, span),
                 };
@@ -258,7 +267,7 @@ impl Checker<'_> {
             Type::Bool => hir::ExprKind::BoolCmp { op, lhs, rhs },
             Type::Str => hir::ExprKind::StrCmp { op, lhs, rhs },
             Type::Struct(class) => {
-                return match self.proto_method(class, Builtin::Ord, span) {
+                return match self.proto_method(Nominal::Struct(class), Builtin::Ord, span) {
                     Some(func) => self.ordered_call(func, op, *lhs, *rhs, span),
                     None => boolean(false, span),
                 };
@@ -298,10 +307,12 @@ impl Checker<'_> {
         match self.types.get(value.ty) {
             Type::Int => value,
             Type::Bool | Type::Str => expr(hir::ExprKind::Hash(Box::new(value)), TypeId::INT, span),
-            Type::Struct(class) => match self.proto_method(class, Builtin::Hash, span) {
-                Some(func) => self.call_fn(func, vec![value], vec![0], span),
-                None => int(0, span),
-            },
+            Type::Struct(class) => {
+                match self.proto_method(Nominal::Struct(class), Builtin::Hash, span) {
+                    Some(func) => self.call_fn(func, vec![value], vec![0], span),
+                    None => int(0, span),
+                }
+            }
             Type::Tuple(_) => {
                 let func = self.synth_fn(SynthKind::TupleHash, value.ty, span);
                 self.call_fn(func, vec![value], vec![0], span)
@@ -317,10 +328,12 @@ impl Checker<'_> {
             Type::Int | Type::Float | Type::Bool => {
                 expr(hir::ExprKind::StrFrom(Box::new(value)), TypeId::STR, span)
             }
-            Type::Struct(class) => match self.proto_method(class, Builtin::Repr, span) {
-                Some(func) => self.call_fn(func, vec![value], vec![0], span),
-                None => expr(hir::ExprKind::Str(String::new()), TypeId::STR, span),
-            },
+            Type::Struct(class) => {
+                match self.proto_method(Nominal::Struct(class), Builtin::Repr, span) {
+                    Some(func) => self.call_fn(func, vec![value], vec![0], span),
+                    None => expr(hir::ExprKind::Str(String::new()), TypeId::STR, span),
+                }
+            }
             _ => expr(hir::ExprKind::Repr(Box::new(value)), TypeId::STR, span),
         }
     }
@@ -331,12 +344,12 @@ impl Checker<'_> {
     /// when the queue is drained.
     pub(crate) fn register_derived(
         &mut self,
-        class: StructId,
+        class: Nominal,
         builtin: Builtin,
         span: Span,
     ) -> hir::FuncId {
-        let class_ty = self.types.class_ty(class);
-        let class_name = self.types.qualified_struct_name(class);
+        let class_ty = self.types.nominal_ty(class);
+        let class_name = self.types.qualified_nominal_name(class);
         let method = builtin.method();
         let mut params = vec![ParamSig {
             name: "self".to_string(),
@@ -361,7 +374,7 @@ impl Checker<'_> {
         self.sigs.push(FnSig {
             name: format!("{class_name}.{method}"),
             symbol: symbol_safe(&crate::method_symbol(
-                &self.types.struct_symbol(class),
+                &self.types.nominal_symbol(class),
                 method,
             )),
             params,
@@ -788,22 +801,23 @@ impl Checker<'_> {
             })
             .collect();
         for class in classes {
-            if self.traits.key_probes.contains_key(&class) || self.is_opaque(class) {
+            let key = Nominal::Struct(class);
+            if self.traits.key_probes.contains_key(&key) || self.is_opaque(class) {
                 continue;
             }
-            let hash = self.proto_method(class, Builtin::Hash, span);
-            let eq = self.proto_method(class, Builtin::Eq, span);
+            let hash = self.proto_method(key, Builtin::Hash, span);
+            let eq = self.proto_method(key, Builtin::Eq, span);
             let (Some(hash), Some(_)) = (hash, eq) else {
                 // Reported where the table type was written.
                 continue;
             };
-            self.traits.hash_fns.insert(class, hash);
+            self.traits.hash_fns.insert(key, hash);
             // The `key not found` panic shows the key through its `__repr__`:
             // a written one — on a generic class, instantiated now if nothing
             // called it yet — or a derived one whose fields allow it.
             let class_ty = self.types.class_ty(class);
             let repr = Builtin::Repr.method();
-            let written = self.methods.contains_key(&(class, repr.to_string()))
+            let written = self.methods.contains_key(&(key, repr.to_string()))
                 || self
                     .generics
                     .origins
@@ -811,12 +825,12 @@ impl Checker<'_> {
                     .and_then(|(template, _)| self.generics.classes.get(template))
                     .is_some_and(|t| t.methods.iter().any(|m| m.decl.name.as_str() == repr));
             if (written || self.satisfies(class_ty, Builtin::Repr.id()))
-                && self.class_method(class, repr, span).is_some()
+                && self.class_method(key, repr, span).is_some()
             {
                 self.ensure_repr(class_ty, span);
             }
             let probe = self.synth_fn(SynthKind::KeyProbe, class_ty, span);
-            self.traits.key_probes.insert(class, probe);
+            self.traits.key_probes.insert(key, probe);
         }
     }
 

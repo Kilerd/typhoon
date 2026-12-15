@@ -6,7 +6,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::{Checker, a_type};
 use crate::hir;
-use crate::types::{StructId, Type, TypeId};
+use crate::types::{Nominal, StructId, Type, TypeId};
 
 impl Checker<'_> {
     // -- literals with an expected type ------------------------------------
@@ -167,7 +167,9 @@ impl Checker<'_> {
                         name.as_str()
                     ))
                     .with_label(name.span, "unknown field");
-                    if self.methods.contains_key(&(class, name.name.clone()))
+                    if self
+                        .methods
+                        .contains_key(&(Nominal::Struct(class), name.name.clone()))
                         || self.is_generic_method(class, name.as_str())
                     {
                         diag = diag.with_help(format!("`{}` is a method; call it", name.as_str()));

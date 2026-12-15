@@ -117,10 +117,8 @@ impl<'p> Emitter<'p> {
     /// probe function, whose position is -1 when the key is absent.
     fn class_probe(&mut self, class: StructId, table: u32, key: &[u32]) -> (u32, u32) {
         let protocols = &self.program.protocols;
-        let (Some(hash_fn), Some(probe_fn)) = (
-            protocols.hash.get(&class).copied(),
-            protocols.key_probe.get(&class).copied(),
-        ) else {
+        let (Some(hash_fn), Some(probe_fn)) = (protocols.hash_of(class), protocols.probe_of(class))
+        else {
             panic!("sema registers the probe of every key class");
         };
         self.ins(Instruction::LocalGet(key[0]));
@@ -142,7 +140,7 @@ impl<'p> Emitter<'p> {
         self.ins(Instruction::LocalGet(slot));
         self.ins(Instruction::I32Eqz);
         self.open_if(BlockType::Empty);
-        match self.program.protocols.repr.get(&class).copied() {
+        match self.program.protocols.repr_of(class) {
             Some(repr) => {
                 self.ins(Instruction::LocalGet(key[0]));
                 self.call_protocol(repr);
