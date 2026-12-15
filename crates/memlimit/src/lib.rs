@@ -4,8 +4,8 @@
 //! each pass on a tuple of two copies of their argument fit in a kilobyte of
 //! source, yet type-check into gigabytes. Rather than prove every phase
 //! linear, the two programs that compile whatever they are handed — the
-//! `typhoon` command and the playground — put one limit on the heap of the
-//! compilation, and give up cleanly when it would be crossed.
+//! `typhoon` command, on Unix, and the playground — put one limit on the heap
+//! of the compilation, and give up cleanly when it would be crossed.
 //!
 //! [`Capped`] is the global allocator they install. It forwards to the system
 //! allocator, keeps a count of the bytes that are live, and refuses an
@@ -38,9 +38,11 @@ pub const MIB: usize = 1 << 20;
 /// The limit of the `typhoon` command, against the bytes of the entry file
 /// and every module it imports (DESIGN §6.4).
 ///
-/// Measured: no program in the repository peaks above 4 MiB while it is
-/// loaded, checked and turned into IR or wasm, and generated programs of
-/// 0.4–8.7 MB peak at 50–155 bytes per byte of source.
+/// Measured on x86_64 Linux: no program in the repository peaks above 4 MiB
+/// while it is loaded, checked and turned into IR or wasm, except the three
+/// `tests/fail/match_too_complex*.ty`, which run `match` checking into its
+/// step limit and peak at 25 MiB; generated programs of 0.4–8.7 MB peak at
+/// 86–169 bytes per byte of source.
 ///
 /// It has no cap of its own: `TYPHOON_MEMORY_LIMIT` sets a fixed limit where
 /// memory is short. `isize::MAX` bytes, the most one allocation may ask for,
@@ -54,8 +56,10 @@ pub const CLI_BUDGET: Budget = Budget {
 /// The limit of one playground compilation, against the bytes of the
 /// program in the editor (DESIGN §6.4).
 ///
-/// Measured: no program in the repository peaks above 2.7 MiB, and generated
-/// programs of 0.4–8.7 MB peak at 58–166 bytes per byte of source.
+/// Measured on wasm32: no program in the repository peaks above 2.1 MiB,
+/// except the same three `match_too_complex` tests, at 13 MiB; generated
+/// programs of 0.4–8.7 MB peak at 59–196 bytes per byte of source, so from
+/// about 5 MB an ordinary program may reach the cap.
 ///
 /// The cap, 1 GiB, is reached at 960 KiB of source. It is a quarter of the
 /// 4 GiB a wasm32 memory can address, which leaves room for what the count
@@ -76,9 +80,9 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 /// The most [`LIVE`] may reach; `usize::MAX` while no limit is set.
 static LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-/// Counts the times the limit was lowered. Credit counted while it had an
-/// older value is given back to [`LIVE`] before the next allocation, which
-/// is then counted against the new limit.
+/// Counts the times the limit was lowered. A thread's credit from before is
+/// given back to [`LIVE`] at its next allocation, and it spends none again
+/// until an allocation has been counted within the new limit.
 static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether a thread keeps credit already: only the first one to allocate
@@ -94,17 +98,22 @@ const CHUNK: usize = 64 * 1024;
 ///
 /// The first thread to allocate — in the CLI and the playground, the main
 /// thread, which allocates before it starts any other — keeps credit: bytes
-/// counted in [`LIVE`] ahead of its allocations, or kept from what it freed,
-/// so that most of its allocations and frees touch nothing shared. Every
-/// other thread counts each allocation and free in [`LIVE`] at once, so a
-/// thread that ends leaves nothing counted behind.
+/// counted in [`LIVE`] ahead of its allocations, or kept from what it freed.
+/// Most of its frees then touch nothing shared, and most of its allocations
+/// only load [`EPOCH`], with no read-modify-write of [`LIVE`]. Every other
+/// thread counts each allocation and free in [`LIVE`] at once, so a thread
+/// that ends leaves nothing counted behind.
 struct Local {
     /// Whether this thread keeps credit; [`Role::Unknown`] until it first
     /// allocates.
     role: Cell<Role>,
     /// Bytes counted in [`LIVE`] that no block of this thread's uses yet.
     credit: Cell<usize>,
-    /// The [`EPOCH`] the credit was counted in.
+    /// The [`EPOCH`] in which this thread last counted an allocation within
+    /// the limit. While it is still the epoch, [`LIVE`] is within the limit,
+    /// so the credit, which [`LIVE`] includes, may be spent without a check.
+    /// Epoch 0 has no limit, so a thread that has counted nothing yet starts
+    /// in it.
     epoch: Cell<usize>,
 }
 
@@ -140,19 +149,15 @@ impl Local {
             let claimed = CLAIMED
                 .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok();
-            if claimed {
-                self.epoch.set(EPOCH.load(Ordering::Acquire));
-                self.role.set(Role::Keeper);
-            } else {
-                self.role.set(Role::Other);
-            }
+            let role = if claimed { Role::Keeper } else { Role::Other };
+            self.role.set(role);
         }
         self.role.get()
     }
 
     /// The credit this thread may spend without looking further: none
-    /// unless it keeps credit, and none counted before the limit was last
-    /// lowered.
+    /// unless it keeps credit, and none once the limit has been lowered,
+    /// until an allocation is counted within the new one.
     #[inline]
     fn spendable(&self) -> usize {
         // Relaxed is enough: a thread that sees the new epoch only goes on
@@ -233,8 +238,9 @@ pub fn live() -> usize {
 /// The count is of the sizes asked for, so it is the same on every platform
 /// and does not include what the system allocator adds around each block.
 /// The first thread to allocate keeps it up to 128 KiB ahead, so that most of
-/// its allocations cost a thread-local add rather than an atomic one; the
-/// limit applies to the shared count, those bytes included.
+/// its allocations cost a thread-local add and a relaxed atomic load rather
+/// than an atomic add; the limit applies to the shared count, those bytes
+/// included.
 #[derive(Debug)]
 pub struct Capped {
     on_exceed: fn(limit: usize),
@@ -294,10 +300,11 @@ fn reserve_slow(local: &Local, bytes: usize) -> Result<(), Refused> {
     }
     let epoch = EPOCH.load(Ordering::Acquire);
     if local.epoch.get() != epoch {
-        // Counted under a higher limit: give it back, and count this
-        // allocation against the limit there is now.
+        // The limit was lowered, maybe below what is live, so the credit —
+        // counted ahead, or kept from frees since — cannot be spent: give it
+        // all back, and count this allocation against the limit there is
+        // now.
         LIVE.fetch_sub(local.credit.replace(0), Ordering::Relaxed);
-        local.epoch.set(epoch);
     }
     let have = local.credit.get();
     if let Some(left) = have.checked_sub(bytes) {
@@ -306,6 +313,10 @@ fn reserve_slow(local: &Local, bytes: usize) -> Result<(), Refused> {
     }
     let ahead = commit(bytes - have, CHUNK)?;
     local.credit.set(ahead);
+    // Only now is [`LIVE`] known to be within the limit. Had `commit` refused,
+    // the epoch would still be the old one, and the next allocation would give
+    // back whatever was freed in between and check again.
+    local.epoch.set(epoch);
     Ok(())
 }
 
@@ -411,8 +422,9 @@ unsafe impl GlobalAlloc for Capped {
         if growing && !self.reserve(new_size) {
             return ptr::null_mut();
         }
-        // SAFETY: as for `dealloc`, and the caller upholds `realloc`'s
-        // contract for `new_size`.
+        // SAFETY: the caller guarantees `block` came from this allocator
+        // with `layout`, every block this allocator hands out is `System`'s,
+        // and the caller upholds `realloc`'s contract for `new_size`.
         let moved = unsafe { System.realloc(block, layout, new_size) };
         match (growing, moved.is_null()) {
             // Grown: the old size is no longer live.
