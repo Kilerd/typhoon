@@ -533,6 +533,35 @@ fn protocol_errors_431_without_rst_413_501_and_traversal() {
     let r431 = read_response(&mut reader, false);
     assert_eq!(r431.status, 431);
     assert!(r431.head.contains("Connection: close\r\n"));
+
+    // Exactly 100 header fields passes; 101 header fields with Content-Length: 65536
+    // and no body sent must return 431 immediately (not wait for body or 408).
+    let mut req100 = String::from("GET /healthz HTTP/1.1\r\nHost: x\r\n");
+    for i in 0..99 {
+        req100.push_str(&format!("X-{i}: 1\r\n"));
+    }
+    req100.push_str("\r\n");
+    let r100 = send_one(&srv.addr, &req100, false);
+    assert_eq!(r100.status, 200);
+    assert_eq!(r100.body, b"ok");
+
+    let mut req101 =
+        String::from("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 65536\r\n");
+    for i in 0..99 {
+        req101.push_str(&format!("X-{i}: 1\r\n"));
+    }
+    req101.push_str("\r\n");
+    assert!(req101.len() < 8192, "test must trigger field cap, not byte cap");
+    let t0 = Instant::now();
+    let r101 = send_one(&srv.addr, &req101, false);
+    assert_eq!(r101.status, 431);
+    assert!(r101.head.contains("Connection: close\r\n"));
+    assert!(
+        t0.elapsed() < Duration::from_secs(1),
+        "expected immediate 431 without waiting for body, took {:?}",
+        t0.elapsed()
+    );
+
     assert_eq!(srv.stop_and_wait().code(), Some(0));
 }
 
