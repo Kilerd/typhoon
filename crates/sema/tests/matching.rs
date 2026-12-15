@@ -2,6 +2,7 @@
 //! alternatives are judged, how a mistake in a pattern keeps to one
 //! diagnostic, and the shape of the lowered statement.
 
+#[path = "common/check.rs"]
 mod common;
 
 use common::check;

@@ -2,6 +2,7 @@
 //! produces, how type arguments are inferred, and the diagnostics of generic
 //! code, including the instantiation stack.
 
+#[path = "common/check.rs"]
 mod common;
 
 use common::check;

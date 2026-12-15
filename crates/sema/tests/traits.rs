@@ -2,6 +2,7 @@
 //! checker lowers them to, and what the definition-time check of a bounded
 //! item leaves behind (nothing).
 
+#[path = "common/check.rs"]
 mod common;
 
 use common::check;
