@@ -619,15 +619,22 @@ els.run.addEventListener("click", runNow);
 // serves the page, and otherwise from the static copies web/build.sh writes to
 // ./examples/, which is all a static host such as GitHub Pages has. Both lists
 // have the same fields; `source(example)` fetches one example's text, or
-// resolves to null when it cannot.
+// resolves to null when it cannot. A list that is not a list fails, and an
+// entry without a `name` and a `file` is left out.
+function exampleList(data, what) {
+  if (!Array.isArray(data)) throw new Error(`${what}: not a list`);
+  return data.filter((e) => typeof e?.name === "string" && typeof e?.file === "string");
+}
+
 async function loadApiExamples() {
   const response = await fetch("./api/examples");
   if (!response.ok) throw new Error(`api/examples: ${response.status}`);
-  const examples = await response.json();
-  if (!Array.isArray(examples)) throw new Error("api/examples: not a list");
+  const examples = exampleList(await response.json(), "api/examples");
   const source = async (example) => {
     const detail = await fetch(`./api/examples/${encodeURIComponent(example.name)}`);
-    return detail.ok ? ((await detail.json()).source ?? null) : null;
+    if (!detail.ok) return null;
+    const data = await detail.json();
+    return typeof data?.source === "string" ? data.source : null;
   };
   return { examples, source };
 }
@@ -635,11 +642,12 @@ async function loadApiExamples() {
 async function loadStaticExamples() {
   const response = await fetch("./examples/index.json");
   if (!response.ok) throw new Error(`examples/index.json: ${response.status}`);
+  const examples = exampleList(await response.json(), "examples/index.json");
   const source = async (example) => {
     const file = await fetch(`./examples/${example.file}`);
     return file.ok ? await file.text() : null;
   };
-  return { examples: await response.json(), source };
+  return { examples, source };
 }
 
 async function loadExamples() {
@@ -670,14 +678,21 @@ async function setupExamples() {
   for (const example of examples) {
     const option = document.createElement("option");
     option.value = example.file;
-    option.textContent = `${example.name} — ${example.milestone}`;
+    option.textContent = `${example.name} — ${example.milestone ?? "?"}`;
     option.dataset.description = example.description ?? "";
     els.examples.appendChild(option);
   }
 
+  // An example that fails to load (a network error, a response that is not
+  // JSON) leaves the editor as it is; the playground keeps working.
   const load = async (file) => {
     const example = examples.find((e) => e.file === file);
-    const text = example ? await source(example) : null;
+    let text = null;
+    try {
+      text = example ? await source(example) : null;
+    } catch (err) {
+      console.warn(`could not load the example ${file}`, err);
+    }
     if (text === null) return;
     editor.setValue(text);
     const selected = els.examples.selectedOptions[0];
