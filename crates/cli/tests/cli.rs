@@ -575,7 +575,9 @@ struct KillPgrpOnDrop {
 
 #[cfg(unix)]
 impl KillPgrpOnDrop {
-    /// Collects exit status (if exited) and stderr for failure diagnostics.
+    /// Collects exit status (if already exited), tears down the process group
+    /// so no surviving grandchild holds `stderr` open, and reads `stderr` for
+    /// failure diagnostics.
     fn diagnose(&mut self) -> String {
         use std::io::Read;
         let status = match self.child.try_wait() {
@@ -586,10 +588,19 @@ impl KillPgrpOnDrop {
             Ok(None) => "still running".to_string(),
             Err(err) => format!("try_wait error: {err}"),
         };
+        let pgid = -(self.child.id() as libc::pid_t);
+        // SAFETY: `pgid` is the negative PID of the process group created via
+        // `setpgid(0, 0)`. Killing the group before reading `stderr` ensures
+        // no surviving grandchild can keep the pipe write end open.
+        unsafe {
+            let _ = libc::kill(pgid, libc::SIGKILL);
+        }
+        if !self.reaped {
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
         let mut err_buf = String::new();
-        if let Some(mut stderr) = self.child.stderr.take()
-            && self.reaped
-        {
+        if let Some(mut stderr) = self.child.stderr.take() {
             let _ = stderr.read_to_string(&mut err_buf);
         }
         format!("status={status}, stderr={err_buf:?}")

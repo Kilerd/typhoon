@@ -374,14 +374,14 @@ where
 /// avoiding `std::time::Instant` / `u128` division in the native runtime.
 #[cfg(unix)]
 #[derive(Clone, Copy)]
-pub(crate) struct MonotonicDeadline(Option<i64>);
+pub(super) struct MonotonicDeadline(Option<i64>);
 
 #[cfg(unix)]
 impl MonotonicDeadline {
     /// Creates a deadline `timeout_ms` milliseconds from now (`None` when
     /// converting or adding `timeout_ms` overflows `i64` nanoseconds).
     #[inline]
-    pub(crate) fn after_ms(timeout_ms: i64) -> Self {
+    pub(super) fn after_ms(timeout_ms: i64) -> Self {
         let deadline = timeout_ms
             .checked_mul(1_000_000)
             .and_then(|ns| crate::time::ty_time_ns(1).checked_add(ns));
@@ -391,7 +391,7 @@ impl MonotonicDeadline {
     /// Remaining wait time in milliseconds clamped to `1..=c_int::MAX`, or
     /// `None` once the deadline has elapsed.
     #[inline]
-    pub(crate) fn remaining_poll_ms(self) -> Option<c_int> {
+    pub(super) fn remaining_poll_ms(self) -> Option<c_int> {
         let Some(dl) = self.0 else {
             return Some(c_int::MAX);
         };

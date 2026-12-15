@@ -900,14 +900,17 @@ impl<'p> Emitter<'p> {
     /// (RFC-0010 §4.2 #2).
     pub(crate) fn print_value_in(&mut self, ty: TypeId, value: &[u32], ctx: crate::PrintContext) {
         match self.types.get(ty) {
-            Type::Int | Type::Float | Type::Bool => {
-                let rt = match self.types.get(ty) {
-                    Type::Int => Rt::PrintInt,
-                    Type::Float => Rt::PrintFloat,
-                    _ => Rt::PrintBool,
-                };
+            Type::Int => {
                 self.ins(Instruction::LocalGet(value[0]));
-                self.call_rt(rt);
+                self.call_rt(Rt::PrintInt);
+            }
+            Type::Float => {
+                self.ins(Instruction::LocalGet(value[0]));
+                self.call_rt(Rt::PrintFloat);
+            }
+            Type::Bool => {
+                self.ins(Instruction::LocalGet(value[0]));
+                self.call_rt(Rt::PrintBool);
             }
             Type::Str if ctx.is_quoted() => {
                 self.ins(Instruction::LocalGet(value[0]));

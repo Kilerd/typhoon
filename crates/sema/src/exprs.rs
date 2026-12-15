@@ -2014,21 +2014,14 @@ impl Checker<'_> {
         }
     }
 
-    pub(crate) fn one_arg(&mut self, op: &str, args: &[ast::Arg], sp: Span) -> Option<hir::Expr> {
-        if args.len() != 1 {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
-                Diagnostic::error(format!(
-                    "`{op}` takes 1 argument but {} were supplied",
-                    args.len()
-                ))
-                .with_label(sp, "wrong number of arguments"),
-            );
-            return None;
-        }
-        Some(self.check_expr(&args[0].value))
+    pub(crate) fn one_arg(
+        &mut self,
+        builtin: &str,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> Option<hir::Expr> {
+        let arg = self.one_arg_ast(builtin, args, span)?;
+        Some(self.check_expr(arg))
     }
 
     // -- f-strings --------------------------------------------------------

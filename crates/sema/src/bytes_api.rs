@@ -214,20 +214,10 @@ impl Checker<'_> {
     /// A literal argument written directly in the source is evaluated here,
     /// before constant folding; any other argument is checked at run time.
     pub(crate) fn check_ord(&mut self, args: &[ast::Arg], span: Span) -> hir::Expr {
-        if args.len() != 1 {
-            for arg in args {
-                self.check_expr(&arg.value);
-            }
-            self.error(
-                Diagnostic::error(format!(
-                    "`ord` takes 1 argument but {} were supplied",
-                    args.len()
-                ))
-                .with_label(span, "wrong number of arguments"),
-            );
+        let Some(arg) = self.one_arg_ast("ord", args, span) else {
             return self.error_expr(span);
-        }
-        if let ast::ExprKind::Str(text) = &args[0].value.kind {
+        };
+        if let ast::ExprKind::Str(text) = &arg.kind {
             let mut chars = text.chars();
             if let (Some(ch), None) = (chars.next(), chars.next()) {
                 return hir::Expr {
@@ -241,14 +231,11 @@ impl Checker<'_> {
                 Diagnostic::error(format!(
                     "ord() expected a character, but string of length {count} found"
                 ))
-                .with_label(
-                    args[0].value.span,
-                    format!("string has length {count}, expected 1"),
-                ),
+                .with_label(arg.span, format!("string has length {count}, expected 1")),
             );
             return self.error_expr(span);
         }
-        let value = self.check_expr(&args[0].value);
+        let value = self.check_expr(arg);
         if value.ty == TypeId::ERROR {
             return self.error_expr(span);
         }
@@ -430,9 +417,7 @@ impl Checker<'_> {
         match builtin {
             "bytes" => self.check_bytes_ctor(args, span),
             "ord" => self.check_ord(args, span),
-            "chr" => self.check_chr(args, span),
-            // Caller (`check_builtin_call`) only dispatches `"bytes" | "ord" | "chr"`.
-            _ => self.error_expr(span),
+            _ => self.check_chr(args, span),
         }
     }
 }

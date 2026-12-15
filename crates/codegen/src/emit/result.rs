@@ -562,12 +562,12 @@ impl<'p> Emitter<'p> {
             .iter()
             .map(|arg| format!("ptr {}", self.expr(func, arg)))
             .collect();
-        let slot = match spec.ret {
-            PtrCallReturn::Fallible(_) => {
+        let fallible = match spec.ret {
+            PtrCallReturn::Fallible(ty) => {
                 let slot = self.scratch("ptr", 8);
                 self.emit(&format!("store ptr null, ptr {slot}, align 8"));
                 operands.push(format!("ptr {slot}"));
-                Some(slot)
+                Some((ty, slot))
             }
             PtrCallReturn::Direct => None,
         };
@@ -577,11 +577,9 @@ impl<'p> Emitter<'p> {
             spec.symbol,
             operands.join(", ")
         ));
-        match (spec.ret, slot) {
-            (PtrCallReturn::Fallible(ty), Some(slot)) => {
-                self.fallible_result(ty, "ptr", &slot, result)
-            }
-            _ => result,
+        match fallible {
+            Some((ty, slot)) => self.fallible_result(ty, "ptr", &slot, result),
+            None => result,
         }
     }
 
