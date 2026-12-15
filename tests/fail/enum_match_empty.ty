@@ -1,0 +1,12 @@
+# An `enum` needs a variant and a `match` needs an arm (RFC-0008 4.2 #1,
+# 4.4 #1).
+# milestone: M4
+# errors: 2
+# error: an `enum` must declare at least one variant
+# error: `match` must have at least one arm
+
+enum Empty {}
+
+fn main() {
+    match 1 {}
+}

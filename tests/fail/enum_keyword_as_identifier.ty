@@ -1,0 +1,31 @@
+# `enum` is a keyword since RFC-0008 (4.1 #1): every place that wants a name
+# reports it once, with a note, and parsing goes on.
+# milestone: M4
+# errors: 7
+# error: expected a module name after `import`, found `enum`
+# error: expected a function name, found `enum`
+# error: expected a parameter name, found `enum`
+# error: expected a struct name, found `enum`
+# error: expected a field name, found `enum`
+# error: expected a variable name, found `enum`
+# error: expected an expression, found `enum`
+# error: `enum` is a reserved keyword since RFC-0008; rename the identifier
+
+import enum
+
+fn enum() {}
+
+fn take(enum: int) -> int {
+    return 1
+}
+
+struct enum {}
+
+struct Holder {
+    enum: int
+}
+
+fn main() {
+    let enum = 1
+    print(enum)
+}

@@ -1,0 +1,13 @@
+# `enum` is a top-level declaration and `@derive` applies to a `struct` or an
+# `enum` (RFC-0008 4.1 #3).
+# milestone: M4
+# errors: 2
+# error: `@derive(...)` can only be applied to a `struct` or `enum`
+# error: nested `enum` declarations are not supported
+
+@derive(Eq)
+fn helper() {}
+
+fn main() {
+    enum Local { A }
+}
