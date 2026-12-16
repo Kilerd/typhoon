@@ -26,6 +26,9 @@ mod locked;
 mod manifest;
 mod rust_lits;
 mod rust_roles;
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
 mod semicolons;
 mod sinks;
 mod units;

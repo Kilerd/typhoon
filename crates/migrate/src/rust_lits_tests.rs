@@ -79,7 +79,8 @@ fn comments_chars_lifetimes_and_byte_strings_are_skipped() {
     let src = "// \"no\"\n/* \"no\" /* \"no\" */ */ let c = '\"'; let d = '\\''; \
                fn f<'a>(x: &'a str) {} let b = b\"no\\xff\"; let r#type = 1; let s = \"yes\";";
     assert_eq!(values(src), ["yes"]);
-    let names: Vec<&Tok> = lex(src).tokens.iter().map(|t| &t.tok).collect();
+    let lexed = lex(src);
+    let names: Vec<&Tok> = lexed.tokens.iter().map(|t| &t.tok).collect();
     assert!(names.contains(&&Tok::Ident("type".to_string())));
 }
 

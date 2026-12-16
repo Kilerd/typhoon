@@ -1,10 +1,6 @@
-#[path = "../../../tests/support/scratch.rs"]
-mod scratch;
-
-use scratch::Scratch;
-
 use super::{Options, Report, run};
 use crate::locked::{Entry, Kind, LockedList, fingerprint};
+use crate::scratch::Scratch;
 
 /// A scratch repository.
 struct Repo(Scratch);
@@ -249,4 +245,41 @@ fn a_source_with_a_lone_carriage_return_before_its_semicolon_is_left_alone() {
     let report = repo.run(false, Vec::new());
     assert!(report.edited.is_empty(), "{report:?}");
     assert_eq!(repo.read("a.ty"), src);
+}
+
+#[test]
+fn statements_in_bindings_and_tables_must_be_migrated() {
+    // `crates/parser/tests/stmts.rs:47-52, 296-319, 437-452`.
+    let repo = Repo::new("tables");
+    let path = "crates/parser/tests/stmts.rs";
+    repo.write(
+        path,
+        r#"fn a() {
+    for (body, expected) in [("p.x = 1.0", "Attribute")] {
+        let stmt = only(body);
+    }
+}
+
+fn b() {
+    let body = "let mut x: int = 1\n    x = 2";
+    let dump = stmts_dump(body);
+}
+
+fn c() {
+    let cases = [("x += 1", BinOp::Add)];
+    for (src, op) in cases {
+        let stmt = only(src);
+    }
+}
+"#,
+    );
+    let report = repo.run(true, Vec::new());
+    assert_eq!(report.edited, [(path.to_string(), 4)]);
+    assert!(!report.is_clean());
+    repo.run(false, Vec::new());
+    let text = repo.read(path);
+    assert!(text.contains(r#"("p.x = 1.0;", "Attribute")"#), "{text}");
+    assert!(text.contains(r#""let mut x: int = 1;\n    x = 2;""#), "{text}");
+    assert!(text.contains(r#"("x += 1;", BinOp::Add)"#), "{text}");
+    assert!(repo.run(true, Vec::new()).is_clean());
 }

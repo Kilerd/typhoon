@@ -1,11 +1,7 @@
-#[path = "../../../tests/support/scratch.rs"]
-mod scratch;
-
 use std::collections::BTreeMap;
 
-use scratch::Scratch;
-
 use super::{FORMAT, Manifest, directives, entries, normalized_ast, strip_spans};
+use crate::scratch::Scratch;
 
 #[test]
 fn spans_are_left_out_of_the_ast_dump() {
