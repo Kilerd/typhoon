@@ -25,6 +25,7 @@ use std::fmt::Write as _;
 use typhoon_diag::Span;
 
 use crate::nodes::*;
+use crate::ops::Variant;
 
 /// Pretty-prints a whole module.
 pub fn dump(module: &Module) -> String {
@@ -366,215 +367,282 @@ impl Dumper {
     }
 
     fn expr(&mut self, label: &str, expr: &Expr) {
+        let span = expr.span;
         match &expr.kind {
-            ExprKind::Int(v) => self.line(label, &format!("Int {v}"), expr.span),
-            ExprKind::Float(v) => self.line(label, &format!("Float {v:?}"), expr.span),
-            ExprKind::Str(v) => self.line(label, &format!("Str {v:?}"), expr.span),
-            ExprKind::Bytes(v) => self.line(label, &format!("Bytes {v:?}"), expr.span),
+            ExprKind::Int(v) => self.line(label, &format!("Int {v}"), span),
+            ExprKind::Float(v) => self.line(label, &format!("Float {v:?}"), span),
+            ExprKind::Str(v) => self.line(label, &format!("Str {v:?}"), span),
+            ExprKind::Bytes(v) => self.line(label, &format!("Bytes {v:?}"), span),
             ExprKind::Bool(v) => {
-                self.line(
-                    label,
-                    if *v { "Bool True" } else { "Bool False" },
-                    expr.span,
-                );
+                self.line(label, if *v { "Bool True" } else { "Bool False" }, span);
             }
-            ExprKind::None => self.line(label, "None", expr.span),
-            ExprKind::Name(name) => self.line(label, &format!("Name `{}`", name.name), expr.span),
-            ExprKind::FString(parts) => {
-                self.line(label, "FString", expr.span);
-                self.nested(|d| {
-                    for part in parts {
-                        match part {
-                            FStringPart::Literal { value, span } => {
-                                d.line("literal", &format!("{value:?}"), *span);
-                            }
-                            FStringPart::Expr {
-                                expr,
-                                spec,
-                                spec_span,
-                                span,
-                            } => {
-                                d.line("hole", "Hole", *span);
-                                d.nested(|d| {
-                                    d.expr("", expr);
-                                    if let Some(spec) = spec {
-                                        d.line(
-                                            "spec",
-                                            &format!("{spec:?}"),
-                                            spec_span.unwrap_or(Span::dummy()),
-                                        );
-                                    }
-                                });
-                            }
-                        }
-                    }
-                });
-            }
-            ExprKind::Attribute { base, attr } => {
-                self.line(label, &format!("Attribute `{}`", attr.name), expr.span);
-                self.nested(|d| d.expr("base", base));
-            }
+            ExprKind::None => self.line(label, "None", span),
+            ExprKind::Name(name) => self.line(label, &format!("Name `{}`", name.name), span),
+            ExprKind::FString(parts) => self.fstring(label, parts, span),
+            ExprKind::Attribute { base, attr } => self.attribute(label, base, attr, span),
             ExprKind::Call {
                 callee,
                 type_args,
                 args,
-            } => {
-                self.line(label, "Call", expr.span);
-                self.nested(|d| {
-                    d.expr("callee", callee);
-                    if let Some(type_args) = type_args {
-                        for ty in type_args {
-                            d.ty("typearg", ty);
-                        }
-                    }
-                    d.args(args);
-                });
-            }
-            ExprKind::AssocCall(call) => self.assoc_call(label, call, expr.span),
-            ExprKind::Index { base, index } => {
-                self.line(label, "Index", expr.span);
-                self.nested(|d| {
-                    d.expr("base", base);
-                    d.expr("index", index);
-                });
-            }
+            } => self.call(label, callee, type_args.as_deref(), args, span),
+            ExprKind::AssocCall(call) => self.assoc_call(label, call, span),
+            ExprKind::Index { base, index } => self.index(label, base, index, span),
             ExprKind::Slice { base, start, stop } => {
-                self.line(label, "Slice", expr.span);
-                self.nested(|d| {
-                    d.expr("base", base);
-                    if let Some(start) = start {
-                        d.expr("start", start);
-                    }
-                    if let Some(stop) = stop {
-                        d.expr("stop", stop);
-                    }
-                });
+                self.slice(label, base, start.as_deref(), stop.as_deref(), span);
             }
             ExprKind::Unary {
                 op,
                 op_span,
                 expr: operand,
-            } => {
-                self.line(label, &format!("Unary {op}"), expr.span);
-                self.nested(|d| {
-                    d.line("op", "Op", *op_span);
-                    d.expr("", operand);
-                });
-            }
+            } => self.unary(label, &format!("Unary {op}"), *op_span, operand, span),
             ExprKind::Binary {
                 op,
                 op_span,
                 lhs,
                 rhs,
-            } => {
-                self.line(label, &format!("Binary {op}"), expr.span);
-                self.nested(|d| {
-                    d.line("op", "Op", *op_span);
-                    d.expr("lhs", lhs);
-                    d.expr("rhs", rhs);
-                });
-            }
+            } => self.binary(label, &format!("Binary {op}"), *op_span, lhs, rhs, span),
             ExprKind::BoolOp {
                 op,
                 op_span,
                 lhs,
                 rhs,
-            } => {
-                self.line(label, &format!("BoolOp {op}"), expr.span);
-                self.nested(|d| {
-                    d.line("op", "Op", *op_span);
-                    d.expr("lhs", lhs);
-                    d.expr("rhs", rhs);
-                });
-            }
-            ExprKind::Compare { left, tail } => {
-                self.line(label, "Compare", expr.span);
-                self.nested(|d| {
-                    d.expr("left", left);
-                    for t in tail {
-                        d.line("cmp", &format!("`{}`", t.op), t.op_span);
-                        d.nested(|d| d.expr("", &t.rhs));
-                    }
-                });
-            }
-            ExprKind::List(items) => {
-                self.line(label, "List", expr.span);
-                self.nested(|d| {
-                    for item in items {
-                        d.expr("", item);
-                    }
-                });
-            }
+            } => self.binary(label, &format!("BoolOp {op}"), *op_span, lhs, rhs, span),
+            ExprKind::Compare { left, tail } => self.compare(label, left, tail, span),
+            ExprKind::List(items) => self.items(label, "List", items, span),
             ExprKind::ListComp { elem, clauses } => {
-                self.line(label, "ListComp", expr.span);
-                self.nested(|d| {
-                    d.expr("elem", elem);
-                    d.comp_clauses(clauses);
-                });
+                self.comprehension(label, "ListComp", elem, clauses, span);
             }
             ExprKind::DictComp {
                 key,
                 value,
                 clauses,
-            } => {
-                self.line(label, "DictComp", expr.span);
-                self.nested(|d| {
-                    d.expr("key", key);
-                    d.expr("value", value);
-                    d.comp_clauses(clauses);
-                });
-            }
+            } => self.dict_comp(label, key, value, clauses, span),
             ExprKind::SetComp { elem, clauses } => {
-                self.line(label, "SetComp", expr.span);
-                self.nested(|d| {
-                    d.expr("elem", elem);
-                    d.comp_clauses(clauses);
-                });
+                self.comprehension(label, "SetComp", elem, clauses, span);
             }
-            ExprKind::Set(items) => {
-                self.line(label, "Set", expr.span);
-                self.nested(|d| {
-                    for item in items {
-                        d.expr("", item);
-                    }
-                });
-            }
-            ExprKind::Tuple(items) => {
-                self.line(label, "Tuple", expr.span);
-                self.nested(|d| {
-                    for item in items {
-                        d.expr("", item);
-                    }
-                });
-            }
-            ExprKind::Dict(entries) => {
-                self.line(label, "Dict", expr.span);
-                self.nested(|d| {
-                    for (k, v) in entries {
-                        d.expr("key", k);
-                        d.expr("value", v);
-                    }
-                });
-            }
+            ExprKind::Set(items) => self.items(label, "Set", items, span),
+            ExprKind::Tuple(items) => self.items(label, "Tuple", items, span),
+            ExprKind::Dict(entries) => self.dict(label, entries, span),
             ExprKind::ResultCtor { variant, value } => {
-                self.line(label, &format!("ResultCtor {variant}"), expr.span);
-                self.nested(|d| d.expr("", value));
+                self.result_ctor(label, *variant, value, span);
             }
-            ExprKind::Propagate(value) => {
-                self.line(label, "Propagate", expr.span);
-                self.nested(|d| d.expr("", value));
-            }
+            ExprKind::Propagate(value) => self.propagate(label, value, span),
             ExprKind::IsVariant {
                 value,
                 variant,
                 negated,
-            } => {
-                let op = if *negated { "is not" } else { "is" };
-                self.line(label, &format!("IsVariant `{op}` {variant}"), expr.span);
-                self.nested(|d| d.expr("", value));
-            }
-            ExprKind::Error => self.line(label, "Error", expr.span),
+            } => self.is_variant(label, value, *variant, *negated, span),
+            ExprKind::Error => self.line(label, "Error", span),
         }
+    }
+
+    /// `f"...{expr:spec}..."`: the literal runs and the holes, in order.
+    fn fstring(&mut self, label: &str, parts: &[FStringPart], span: Span) {
+        self.line(label, "FString", span);
+        self.nested(|d| {
+            for part in parts {
+                match part {
+                    FStringPart::Literal { value, span } => {
+                        d.line("literal", &format!("{value:?}"), *span);
+                    }
+                    FStringPart::Expr {
+                        expr,
+                        spec,
+                        spec_span,
+                        span,
+                    } => {
+                        d.line("hole", "Hole", *span);
+                        d.nested(|d| {
+                            d.expr("", expr);
+                            if let Some(spec) = spec {
+                                d.line(
+                                    "spec",
+                                    &format!("{spec:?}"),
+                                    spec_span.unwrap_or(Span::dummy()),
+                                );
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    /// `base.attr`.
+    fn attribute(&mut self, label: &str, base: &Expr, attr: &Ident, span: Span) {
+        self.line(label, &format!("Attribute `{}`", attr.name), span);
+        self.nested(|d| d.expr("base", base));
+    }
+
+    /// `callee(args)` or `callee<T, ...>(args)`.
+    fn call(
+        &mut self,
+        label: &str,
+        callee: &Expr,
+        type_args: Option<&[TypeExpr]>,
+        args: &[Arg],
+        span: Span,
+    ) {
+        self.line(label, "Call", span);
+        self.nested(|d| {
+            d.expr("callee", callee);
+            if let Some(type_args) = type_args {
+                for ty in type_args {
+                    d.ty("typearg", ty);
+                }
+            }
+            d.args(args);
+        });
+    }
+
+    /// `base[index]`.
+    fn index(&mut self, label: &str, base: &Expr, index: &Expr, span: Span) {
+        self.line(label, "Index", span);
+        self.nested(|d| {
+            d.expr("base", base);
+            d.expr("index", index);
+        });
+    }
+
+    /// `base[start:stop]`, either bound optional.
+    fn slice(
+        &mut self,
+        label: &str,
+        base: &Expr,
+        start: Option<&Expr>,
+        stop: Option<&Expr>,
+        span: Span,
+    ) {
+        self.line(label, "Slice", span);
+        self.nested(|d| {
+            d.expr("base", base);
+            if let Some(start) = start {
+                d.expr("start", start);
+            }
+            if let Some(stop) = stop {
+                d.expr("stop", stop);
+            }
+        });
+    }
+
+    /// `-x`, `not x`, ...: `header` names the node and the operator.
+    fn unary(&mut self, label: &str, header: &str, op_span: Span, operand: &Expr, span: Span) {
+        self.line(label, header, span);
+        self.nested(|d| {
+            d.line("op", "Op", op_span);
+            d.expr("", operand);
+        });
+    }
+
+    /// `lhs + rhs`, `lhs and rhs`, ...: `header` names the node and the
+    /// operator.
+    fn binary(
+        &mut self,
+        label: &str,
+        header: &str,
+        op_span: Span,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) {
+        self.line(label, header, span);
+        self.nested(|d| {
+            d.line("op", "Op", op_span);
+            d.expr("lhs", lhs);
+            d.expr("rhs", rhs);
+        });
+    }
+
+    /// `left < a <= b ...`: a chain of comparisons.
+    fn compare(&mut self, label: &str, left: &Expr, tail: &[CompareTail], span: Span) {
+        self.line(label, "Compare", span);
+        self.nested(|d| {
+            d.expr("left", left);
+            for t in tail {
+                d.line("cmp", &format!("`{}`", t.op), t.op_span);
+                d.nested(|d| d.expr("", &t.rhs));
+            }
+        });
+    }
+
+    /// A list, set or tuple display: `kind` names the node.
+    fn items(&mut self, label: &str, kind: &str, items: &[Expr], span: Span) {
+        self.line(label, kind, span);
+        self.nested(|d| {
+            for item in items {
+                d.expr("", item);
+            }
+        });
+    }
+
+    /// `{k: v, ...}`.
+    fn dict(&mut self, label: &str, entries: &[(Expr, Expr)], span: Span) {
+        self.line(label, "Dict", span);
+        self.nested(|d| {
+            for (k, v) in entries {
+                d.expr("key", k);
+                d.expr("value", v);
+            }
+        });
+    }
+
+    /// A list or set comprehension: `kind` names the node.
+    fn comprehension(
+        &mut self,
+        label: &str,
+        kind: &str,
+        elem: &Expr,
+        clauses: &[CompClause],
+        span: Span,
+    ) {
+        self.line(label, kind, span);
+        self.nested(|d| {
+            d.expr("elem", elem);
+            d.comp_clauses(clauses);
+        });
+    }
+
+    /// `{k: v for ...}`.
+    fn dict_comp(
+        &mut self,
+        label: &str,
+        key: &Expr,
+        value: &Expr,
+        clauses: &[CompClause],
+        span: Span,
+    ) {
+        self.line(label, "DictComp", span);
+        self.nested(|d| {
+            d.expr("key", key);
+            d.expr("value", value);
+            d.comp_clauses(clauses);
+        });
+    }
+
+    /// `Ok(value)` or `Err(value)`.
+    fn result_ctor(&mut self, label: &str, variant: Variant, value: &Expr, span: Span) {
+        self.line(label, &format!("ResultCtor {variant}"), span);
+        self.nested(|d| d.expr("", value));
+    }
+
+    /// `value?`.
+    fn propagate(&mut self, label: &str, value: &Expr, span: Span) {
+        self.line(label, "Propagate", span);
+        self.nested(|d| d.expr("", value));
+    }
+
+    /// `value is Ok` or `value is not Err`.
+    fn is_variant(
+        &mut self,
+        label: &str,
+        value: &Expr,
+        variant: Variant,
+        negated: bool,
+        span: Span,
+    ) {
+        let op = if negated { "is not" } else { "is" };
+        self.line(label, &format!("IsVariant `{op}` {variant}"), span);
+        self.nested(|d| d.expr("", value));
     }
 
     /// `Name<T, ...>.f(args)`.
