@@ -1,0 +1,1034 @@
+# The locked list of RFC-0015 §4.13 #1: every source the rewriter does not
+# handle, each with a kind and a reason. `typhoon-migrate semicolons --check`
+# accepts a source that does not parse, a format template, a program split
+# over several literals, or a hand item only when an entry here covers it,
+# and fails on an entry that covers nothing. An entry without `line` covers
+# the whole file; one with `line` covers the source or hand item starting on
+# that line. PR 2 migrates these by hand (§4.13 #2), and PR 3 checks each
+# once more and removes this list with the rewriter.
+#
+# Kinds: `syntax-error` (deliberate syntax errors), `format-template` (a
+# `format!` template that fills in part of a program at run time),
+# `concatenated` (a program assembled from `concat!` pieces), `embedded` (a
+# program in a file the rewriter does not read), and `hand` (a place §4.4 #5
+# changes).
+
+# Hand migrations (§4.4 #5).
+
+[[source]]
+path = "crates/parser/tests/stmts.rs"
+line = 220
+kind = "hand"
+reason = "asserts that `(a<b>` followed by `(c))` on the next line is a generic call; PR 3 rewrites the assertion (§7)"
+
+[[source]]
+path = "tests/run/brace_syntax.ty"
+line = 100
+kind = "hand"
+reason = "the generic call `(id<int>` continues with `(42))` on the next line, which only brackets allow; join the two lines"
+
+# Programs in files the rewriter does not read.
+
+[[source]]
+path = "web/main.js"
+kind = "embedded"
+reason = "the playground's fallback program, a JavaScript template literal"
+
+[[source]]
+path = ".github/scripts/check_playground_memory_limit.mjs"
+kind = "embedded"
+reason = "programs built in JavaScript strings by the playground memory-limit check"
+
+[[source]]
+path = "Dockerfile"
+kind = "embedded"
+reason = "the `site/build_info.ty` the image build writes with `printf`"
+
+# Deliberate syntax errors.
+
+[[source]]
+path = "crates/codegen-wasm/tests/result_wat.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/lexer/tests/kitchen_sink.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/parser/tests/common/mod.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/parser/tests/items.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/parser/tests/results.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/parser/tests/stmts.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/parser/tests/types.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/sema/src/dump.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/sema/tests/bindings.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/sema/tests/generics.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+kind = "syntax-error"
+reason = "tests that parse deliberately invalid programs"
+
+[[source]]
+path = "tests/fail/allman_brace.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/aug_assign_syntax_expr_pos.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/aug_assign_syntax_paren_tuple.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/aug_assign_syntax_targets.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/aug_assign_syntax_trailing_comma.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/aug_assign_syntax_tuple.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/bytes_literal_non_ascii.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/bytes_literal_unicode_escape.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/class_retired.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/colon_block_rejected.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/comprehension_mut_var.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/const_in_function.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/const_keyword_missing.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/def_keyword.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/enum_keyword_as_identifier.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/enum_match_empty.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/enum_placement.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/enum_variant_syntax.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/ffi_attr_errors.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/ffi_syntax_errors.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/from_import.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/import_forms.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/let_destructuring_forms.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/let_keyword_missing.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/let_top_level.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/match_case_keyword.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/match_layout.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/match_pattern_syntax.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/match_statement_only.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/misplaced_pub.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/modules_syntax/main.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/mut_self.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/positional_after_keyword.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/result_bare_ok.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/result_ctor_arity.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/result_ok_is_keyword.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/result_question_line_start.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/result_question_newline.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/result_variant_test_chained.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/retired_elif.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/retired_pass.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/semicolon_after_field.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/slice_step.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/standalone_block.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/struct_method_in_body.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/struct_trait_list.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/trait_required_mut_param.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/unclosed_brace.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/unsupported_raise.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+[[source]]
+path = "tests/fail/unsupported_try.ty"
+kind = "syntax-error"
+reason = "a `tests/fail` case with deliberate syntax errors"
+
+# Format templates and concatenated programs.
+
+[[source]]
+path = "crates/cli/tests/match_determinism.rs"
+line = 47
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/cli/tests/memory_limit.rs"
+line = 58
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 17
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 45
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 73
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 104
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/codegen-wasm/tests/match_locals.rs"
+line = 123
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/codegen-wasm/tests/match_wat.rs"
+line = 81
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/codegen-wasm/tests/result_wat.rs"
+line = 29
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/codegen-wasm/tests/result_wat.rs"
+line = 46
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/codegen-wasm/tests/result_wat.rs"
+line = 101
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/driver/tests/ffi.rs"
+line = 67
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 64
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 76
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 97
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 142
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 150
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 169
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 183
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 212
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 241
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 283
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 320
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 419
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 451
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 530
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/source_std.rs"
+line = 1408
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/source_std.rs"
+line = 1477
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/source_std.rs"
+line = 1480
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/driver/tests/source_std.rs"
+line = 1522
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/lexer/tests/api.rs"
+line = 303
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 42
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 166
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 187
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 595
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 606
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/parser/tests/types.rs"
+line = 10
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/parser/tests/types.rs"
+line = 23
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/src/assoc.rs"
+line = 101
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/src/assoc.rs"
+line = 166
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/src/assoc.rs"
+line = 174
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/src/dump.rs"
+line = 411
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/src/enums/construct.rs"
+line = 115
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/src/ffi.rs"
+line = 714
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/src/ffi.rs"
+line = 721
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/src/ffi.rs"
+line = 828
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/src/ffi.rs"
+line = 859
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/src/ffi.rs"
+line = 866
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/src/traits.rs"
+line = 158
+kind = "format-template"
+reason = "a diagnostic help text that shows code"
+
+[[source]]
+path = "crates/sema/tests/aug_assign.rs"
+line = 126
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/aug_assign.rs"
+line = 152
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/bindings.rs"
+line = 228
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/bindings.rs"
+line = 234
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/bindings.rs"
+line = 445
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/bindings.rs"
+line = 454
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/bindings.rs"
+line = 462
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/bindings.rs"
+line = 471
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1338
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 49
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 64
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 92
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 106
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 121
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/generics.rs"
+line = 154
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/generics.rs"
+line = 159
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/generics.rs"
+line = 396
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 59
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 125
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 135
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 150
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 165
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 180
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 193
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 203
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 217
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 230
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 248
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 264
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 277
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 292
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 327
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 73
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 80
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 97
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 120
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 144
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 174
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 186
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 202
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 222
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 240
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 327
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 361
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 392
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 428
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 445
+kind = "format-template"
+reason = "a format template that fills in part of a program at run time"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 49
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 70
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 76
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 90
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 100
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 112
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 122
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 140
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 153
+kind = "concatenated"
+reason = "a program assembled from `concat!` pieces"

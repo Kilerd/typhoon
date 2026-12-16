@@ -1,0 +1,27 @@
+# The comparison exceptions of RFC-0015 §4.12: every difference between the
+# manifests of this PR's base and head, each with a reason. `typhoon-migrate
+# compare` fails on a difference that is not listed here and on an entry
+# here that matches no difference. Each PR replaces this list with its own
+# until PR 5 has landed. An entry without `artifact` covers the whole entry.
+#
+# This PR (part 1, §4.12 #1): the parser accepts `;` at statement ends.
+
+[[difference]]
+entry = "fail/semicolon_rejected"
+change = "removed"
+reason = "a `;` that ends a statement is accepted now; the program moved to `tests/run/semicolon_accepted.ty`"
+
+[[difference]]
+entry = "run/semicolon_accepted"
+change = "added"
+reason = "the program of `tests/fail/semicolon_rejected.ty`, which now compiles and runs"
+
+[[difference]]
+entry = "fail/semicolon_after_field"
+change = "added"
+reason = "a `;` after a `struct` field is still rejected with today's message"
+
+[[difference]]
+entry = "run/semicolon_terminators"
+change = "added"
+reason = "every statement and bodiless declaration ending with `;` compiles and runs"
