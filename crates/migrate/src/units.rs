@@ -25,18 +25,17 @@ const FRAGMENT_HELPERS: &[&str] = &[
     "wrap_in_main",
 ];
 
-/// Macros whose first argument is a format template, never source as is.
-const FORMAT_MACROS: &[&str] = &[
-    "eprint",
-    "eprintln",
-    "format",
-    "format_args",
-    "panic",
-    "print",
-    "println",
-    "todo",
-    "unreachable",
-];
+/// The argument of a formatting macro that is its template, never source as
+/// is: `format!("...")`, `writeln!(out, "...")`, `assert_eq!(a, b, "...")`.
+fn template_arg(name: &str) -> Option<usize> {
+    match name {
+        "eprint" | "eprintln" | "format" | "format_args" | "panic" | "print" | "println"
+        | "todo" | "unreachable" => Some(0),
+        "assert" | "debug_assert" | "write" | "writeln" => Some(1),
+        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(2),
+        _ => None,
+    }
+}
 
 /// The kinds of file that hold Typhoon sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -159,9 +158,11 @@ fn compose(outer: &[usize], base: usize, inner: &[usize]) -> Vec<usize> {
 /// `ends` maps the literal's bytes to the file.
 fn literal_unit(src: &str, lit: &RustStr, ends: Vec<usize>) -> Option<Unit> {
     let origin = match &lit.context {
-        Context::Call(name) if FRAGMENT_HELPERS.contains(&name.as_str()) => Origin::Fragment,
-        Context::Macro(name) if name == "concat" => Origin::Concatenated,
-        Context::Macro(name) if FORMAT_MACROS.contains(&name.as_str()) => Origin::FormatTemplate,
+        Context::Call { name, arg: 0 } if FRAGMENT_HELPERS.contains(&name.as_str()) => {
+            Origin::Fragment
+        }
+        Context::Macro { name, .. } if name == "concat" => Origin::Concatenated,
+        Context::Macro { name, arg } if template_arg(name) == Some(*arg) => Origin::FormatTemplate,
         _ => Origin::RustString,
     };
     if matches!(origin, Origin::FormatTemplate | Origin::Concatenated)

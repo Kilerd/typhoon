@@ -43,20 +43,32 @@ fn comments_chars_lifetimes_and_byte_strings_are_skipped() {
 }
 
 #[test]
-fn the_context_names_the_call_or_macro_a_literal_opens() {
-    let src = "ok_main(\n    \"a\",\n); t.stmts(\"b\"); format!(\"c\"); x(1, \"d\"); [\"e\"]";
+fn the_context_names_the_call_or_macro_and_the_argument() {
+    let src = "ok_main(\n    \"a\",\n); t.stmts(\"b\"); format!(\"c\"); \
+               writeln!(out, \"d {}\", f(1, \"e\")); [\"f\"]; concat!(\"g\", \"h\")";
     let contexts: Vec<Context> = string_literals(src)
         .into_iter()
         .map(|l| l.context)
         .collect();
+    let call = |name: &str, arg| Context::Call {
+        name: name.to_string(),
+        arg,
+    };
+    let mac = |name: &str, arg| Context::Macro {
+        name: name.to_string(),
+        arg,
+    };
     assert_eq!(
         contexts,
         [
-            Context::Call("ok_main".to_string()),
-            Context::Call("stmts".to_string()),
-            Context::Macro("format".to_string()),
+            call("ok_main", 0),
+            call("stmts", 0),
+            mac("format", 0),
+            mac("writeln", 1),
+            call("f", 1),
             Context::Other,
-            Context::Other,
+            mac("concat", 0),
+            mac("concat", 1),
         ]
     );
 }

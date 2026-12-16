@@ -67,12 +67,20 @@ fn doc_code_blocks_are_scanned_for_literals() {
 
 #[test]
 fn format_templates_are_kept_only_when_they_look_like_programs() {
-    let src = "format!(\"fn main() {{\\n    {}\\n}}\\n\"); format!(\"{} items\"); concat!(\"fn f() {\\n\")";
+    let src = "format!(\"fn main() {{\\n    {}\\n}}\\n\"); format!(\"{} items\"); \
+               writeln!(out, \"fn {}({}) -> {}\", a, b, c); concat!(\"x\", \"fn f() {\\n\")";
     let origins: Vec<Origin> = units(FileKind::Rust, src)
         .into_iter()
         .map(|u| u.origin)
         .collect();
-    assert_eq!(origins, [Origin::FormatTemplate, Origin::Concatenated]);
+    assert_eq!(
+        origins,
+        [
+            Origin::FormatTemplate,
+            Origin::FormatTemplate,
+            Origin::Concatenated
+        ]
+    );
 }
 
 #[test]

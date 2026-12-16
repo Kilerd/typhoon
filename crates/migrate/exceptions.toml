@@ -8,8 +8,8 @@
 # once more and removes this list with the rewriter.
 #
 # Kinds: `syntax-error` (deliberate syntax errors), `format-template` (a
-# `format!` template that fills in part of a program at run time),
-# `concatenated` (a program assembled from `concat!` pieces), `embedded` (a
+# formatting macro's template that fills in part of a program at run time),
+# `concatenated` (a program assembled from several literals), `embedded` (a
 # program in a file the rewriter does not read), and `hand` (a place §4.4 #5
 # changes).
 
@@ -47,109 +47,74 @@ reason = "the `site/build_info.ty` the image build writes with `printf`"
 # Deliberate syntax errors.
 
 [[source]]
-path = "crates/codegen-wasm/tests/result_wat.rs"
-kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
-
-[[source]]
-path = "crates/codegen/tests/result_ir.rs"
-kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
-
-[[source]]
 path = "crates/lexer/tests/kitchen_sink.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
-
-[[source]]
-path = "crates/parser/tests/common/mod.rs"
-kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/parser/tests/enums.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/parser/tests/errors.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/parser/tests/items.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/parser/tests/results.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/parser/tests/semicolons.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/parser/tests/types.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
-
-[[source]]
-path = "crates/sema/src/dump.rs"
-kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
-
-[[source]]
-path = "crates/sema/tests/enums.rs"
-kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
-kind = "syntax-error"
-reason = "tests that parse deliberately invalid programs"
+reason = "tests of deliberately invalid programs"
 
 [[source]]
 path = "tests/fail/allman_brace.ty"
@@ -401,7 +366,7 @@ path = "tests/fail/unsupported_try.ty"
 kind = "syntax-error"
 reason = "a `tests/fail` case with deliberate syntax errors"
 
-# Format templates and concatenated programs.
+# Format templates and programs assembled from several literals.
 
 [[source]]
 path = "crates/cli/tests/match_determinism.rs"
@@ -419,25 +384,61 @@ reason = "a format template that fills in part of a program at run time"
 path = "crates/codegen/tests/result_ir.rs"
 line = 17
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 18
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 19
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 20
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 21
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/codegen/tests/result_ir.rs"
 line = 45
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 47
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 48
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/codegen/tests/result_ir.rs"
 line = 73
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/codegen/tests/result_ir.rs"
 line = 104
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/codegen-wasm/tests/match_locals.rs"
@@ -455,19 +456,43 @@ reason = "a format template that fills in part of a program at run time"
 path = "crates/codegen-wasm/tests/result_wat.rs"
 line = 29
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/codegen-wasm/tests/result_wat.rs"
+line = 30
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/codegen-wasm/tests/result_wat.rs"
+line = 31
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/codegen-wasm/tests/result_wat.rs"
 line = 46
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/codegen-wasm/tests/result_wat.rs"
+line = 48
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/codegen-wasm/tests/result_wat.rs"
+line = 50
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/codegen-wasm/tests/result_wat.rs"
 line = 101
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
@@ -590,6 +615,12 @@ kind = "format-template"
 reason = "a format template that fills in part of a program at run time"
 
 [[source]]
+path = "crates/parser/tests/common/mod.rs"
+line = 272
+kind = "concatenated"
+reason = "the `fn main() {` that `wrap_in_main` puts before a statement fragment"
+
+[[source]]
 path = "crates/parser/tests/enums.rs"
 line = 42
 kind = "format-template"
@@ -651,9 +682,15 @@ reason = "a diagnostic help text that shows code"
 
 [[source]]
 path = "crates/sema/src/dump.rs"
+line = 44
+kind = "format-template"
+reason = "a line of the HIR dump, which is not Typhoon source"
+
+[[source]]
+path = "crates/sema/src/dump.rs"
 line = 411
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+reason = "a line of the HIR dump, which is not Typhoon source"
 
 [[source]]
 path = "crates/sema/src/enums/construct.rs"
@@ -755,31 +792,85 @@ reason = "a format template that fills in part of a program at run time"
 path = "crates/sema/tests/enums.rs"
 line = 49
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 50
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/enums.rs"
 line = 64
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 65
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 67
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/enums.rs"
 line = 92
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 93
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 94
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/enums.rs"
 line = 106
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 108
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/enums.rs"
 line = 121
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 122
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 123
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 124
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
@@ -899,13 +990,43 @@ reason = "a format template that fills in part of a program at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 80
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 81
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 83
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 97
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 98
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 99
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 104
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
@@ -983,52 +1104,154 @@ reason = "a format template that fills in part of a program at run time"
 path = "crates/sema/tests/matching.rs"
 line = 49
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 50
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 51
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 53
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 55
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 57
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 70
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 71
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 76
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 77
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 90
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 91
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 92
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 100
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 101
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 102
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 112
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 114
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 115
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 122
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 123
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 124
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 140
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 141
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 153
 kind = "concatenated"
-reason = "a program assembled from `concat!` pieces"
+reason = "a piece of a program assembled with `concat!`"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 155
+kind = "concatenated"
+reason = "a piece of a program assembled with `concat!`"

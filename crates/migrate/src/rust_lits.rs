@@ -16,85 +16,139 @@ pub(crate) struct RustStr {
     pub(crate) ends: Vec<usize>,
     /// The source offset of the literal's first byte (its prefix or quote).
     pub(crate) start: usize,
-    /// What the literal is the first argument of.
+    /// The call or macro whose arguments the literal is among.
     pub(crate) context: Context,
 }
 
-/// The call or macro whose argument list a literal opens, as in
-/// `ok_main("...")` or `format!("...")`.
+/// The call or macro whose argument list holds a literal, as in
+/// `ok_main("...")`, `format!("...")`, or `writeln!(out, "...")`, with the
+/// literal's argument index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Context {
-    /// `name("...")`, including a method call `.name("...")`.
-    Call(String),
-    /// `name!("...")`.
-    Macro(String),
+    /// `name(...)`, including a method call `.name(...)`.
+    Call { name: String, arg: usize },
+    /// `name!(...)`.
+    Macro { name: String, arg: usize },
     /// Anything else.
     Other,
 }
 
 /// Every string literal of `src`, in source order.
 pub(crate) fn string_literals(src: &str) -> Vec<RustStr> {
-    let bytes = src.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        i = match bytes[i] {
-            b'/' if bytes.get(i + 1) == Some(&b'/') => line_end(bytes, i),
-            b'/' if bytes.get(i + 1) == Some(&b'*') => block_comment_end(bytes, i),
-            b'\'' => char_or_lifetime_end(bytes, i),
-            b'"' => {
-                let (value, ends, next) = cooked(src, i + 1);
-                out.push(literal(src, i, value, ends));
-                next
-            }
-            b if b.is_ascii_alphanumeric() || b == b'_' => {
-                let end = ident_end(bytes, i);
-                prefixed(src, i, end, &mut out)
-            }
-            _ => i + 1,
-        };
-    }
-    out
-}
-
-/// Handles the identifier or number `src[start..end]`, which may be the
-/// prefix of a literal (`r"..."`, `b"..."`, `br#"..."#`, `b'x'`) or of a raw
-/// identifier (`r#type`). Returns where scanning continues.
-fn prefixed(src: &str, start: usize, end: usize, out: &mut Vec<RustStr>) -> usize {
-    let bytes = src.as_bytes();
-    match (&src[start..end], bytes.get(end)) {
-        ("r", Some(b'"' | b'#')) => match raw(src, end) {
-            Some((value, ends, next)) => {
-                out.push(literal(src, start, value, ends));
-                next
-            }
-            // A raw identifier such as `r#type`.
-            None => end + 1,
-        },
-        ("br" | "cr", Some(b'"' | b'#')) => raw(src, end).map_or(end + 1, |(_, _, next)| next),
-        ("b" | "c", Some(b'"')) => cooked(src, end + 1).2,
-        ("b", Some(b'\'')) => char_or_lifetime_end(bytes, end),
-        _ => end,
-    }
-}
-
-fn literal(src: &str, start: usize, value: String, ends: Vec<usize>) -> RustStr {
-    RustStr {
-        value,
-        ends,
-        start,
-        context: context_before(src, start),
-    }
-}
-
-/// The call or macro that `src[..start]` opens, if the literal at `start` is
-/// its first argument.
-fn context_before(src: &str, start: usize) -> Context {
-    let before = src[..start].trim_end();
-    let Some(before) = before.strip_suffix('(') else {
-        return Context::Other;
+    let mut scanner = Scanner {
+        src,
+        out: Vec::new(),
+        frames: Vec::new(),
     };
-    let before = before.trim_end();
+    scanner.run();
+    scanner.out
+}
+
+/// An open bracket: for a `(`, the call or macro it opens (its name and
+/// whether it is a macro), and the commas seen at its level so far.
+struct Frame {
+    callee: Option<(String, bool)>,
+    commas: usize,
+}
+
+struct Scanner<'a> {
+    src: &'a str,
+    out: Vec<RustStr>,
+    frames: Vec<Frame>,
+}
+
+impl Scanner<'_> {
+    fn run(&mut self) {
+        let bytes = self.src.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            i = match bytes[i] {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => line_end(bytes, i),
+                b'/' if bytes.get(i + 1) == Some(&b'*') => block_comment_end(bytes, i),
+                b'\'' => char_or_lifetime_end(bytes, i),
+                b'"' => {
+                    let (value, ends, next) = cooked(self.src, i + 1);
+                    self.push(i, value, ends);
+                    next
+                }
+                b'(' | b'[' | b'{' => {
+                    let callee = (bytes[i] == b'(').then(|| callee_before(self.src, i));
+                    self.frames.push(Frame {
+                        callee: callee.flatten(),
+                        commas: 0,
+                    });
+                    i + 1
+                }
+                b')' | b']' | b'}' => {
+                    self.frames.pop();
+                    i + 1
+                }
+                b',' => {
+                    if let Some(frame) = self.frames.last_mut() {
+                        frame.commas += 1;
+                    }
+                    i + 1
+                }
+                b if b.is_ascii_alphanumeric() || b == b'_' => {
+                    let end = ident_end(bytes, i);
+                    self.prefixed(i, end)
+                }
+                _ => i + 1,
+            };
+        }
+    }
+
+    /// Handles the identifier or number `src[start..end]`, which may be the
+    /// prefix of a literal (`r"..."`, `b"..."`, `br#"..."#`, `b'x'`) or of a
+    /// raw identifier (`r#type`). Returns where scanning continues.
+    fn prefixed(&mut self, start: usize, end: usize) -> usize {
+        let bytes = self.src.as_bytes();
+        match (&self.src[start..end], bytes.get(end)) {
+            ("r", Some(b'"' | b'#')) => match raw(self.src, end) {
+                Some((value, ends, next)) => {
+                    self.push(start, value, ends);
+                    next
+                }
+                // A raw identifier such as `r#type`.
+                None => end + 1,
+            },
+            ("br" | "cr", Some(b'"' | b'#')) => {
+                raw(self.src, end).map_or(end + 1, |(_, _, next)| next)
+            }
+            ("b" | "c", Some(b'"')) => cooked(self.src, end + 1).2,
+            ("b", Some(b'\'')) => char_or_lifetime_end(bytes, end),
+            _ => end,
+        }
+    }
+
+    fn push(&mut self, start: usize, value: String, ends: Vec<usize>) {
+        let context = match self.frames.last() {
+            Some(Frame {
+                callee: Some((name, is_macro)),
+                commas,
+            }) => {
+                let (name, arg) = (name.clone(), *commas);
+                if *is_macro {
+                    Context::Macro { name, arg }
+                } else {
+                    Context::Call { name, arg }
+                }
+            }
+            _ => Context::Other,
+        };
+        self.out.push(RustStr {
+            value,
+            ends,
+            start,
+            context,
+        });
+    }
+}
+
+/// The name of the call or macro that the `(` at `open` starts, and
+/// whether it is a macro: `f(`, `x.f(`, `f!(`.
+fn callee_before(src: &str, open: usize) -> Option<(String, bool)> {
+    let before = src[..open].trim_end();
     let (before, is_macro) = match before.strip_suffix('!') {
         Some(rest) => (rest, true),
         None => (before, false),
@@ -105,14 +159,8 @@ fn context_before(src: &str, start: usize) -> Context {
         .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_'))
         .map_or(0, |(i, c)| i + c.len_utf8());
     let name = &before[name_start..];
-    if name.is_empty() {
-        return Context::Other;
-    }
-    if is_macro {
-        Context::Macro(name.to_string())
-    } else {
-        Context::Call(name.to_string())
-    }
+    let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    is_name.then(|| (name.to_string(), is_macro))
 }
 
 fn line_end(bytes: &[u8], from: usize) -> usize {
