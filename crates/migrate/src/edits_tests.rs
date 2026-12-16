@@ -1,6 +1,6 @@
 use typhoon_diag::{Diagnostics, FileId};
 
-use super::scan;
+use super::{Cursor, MAX_DEPTH, MAX_UNITS, scan};
 
 /// The text of `src` with a `;` at every insert, and the hand items as
 /// `(line, what)`.
@@ -158,6 +158,49 @@ fn generic_speculation_starts_at_each_candidate_name() {
                let u = (a) <\n        b > (c)\n}\n";
     let (_, hand) = migrate(src);
     assert_eq!(hand, [(2, CHAIN), (4, CHAIN)]);
+}
+
+/// `let t = a <` and, on the next line, `n` names, `>`, and `(d)`: a bare
+/// tuple to the old parser and a generic call to the strict one.
+fn long_chain(n: usize) -> String {
+    let names: Vec<String> = (0..n).map(|i| format!("b{i}")).collect();
+    format!(
+        "fn main() {{\n    let t = a <\n        {} > (d)\n}}\n",
+        names.join(", ")
+    )
+}
+
+const TOO_LONG: &str = "a comparison chain split across lines is too long to judge";
+
+#[test]
+fn a_long_type_list_is_read_to_its_end() {
+    // 256 names put the `(` at the 513th unit after the `<`.
+    let (_, hand) = migrate(&long_chain(256));
+    assert_eq!(hand, [(2, CHAIN)]);
+}
+
+#[test]
+fn speculation_past_its_limit_is_reported_to_be_checked() {
+    // `n` names, their `,`, the `>`, and the `(` are 2n + 1 units.
+    let n = (MAX_UNITS - 1) / 2;
+    let (_, hand) = migrate(&long_chain(n));
+    assert_eq!(hand, [(2, CHAIN)]);
+    let (_, hand) = migrate(&long_chain(n + 1));
+    assert_eq!(hand, [(2, TOO_LONG)]);
+}
+
+#[test]
+fn nesting_past_its_limit_is_reported_to_be_checked() {
+    // What follows the `<` of `a <`: `n` nested lists, the outer `>`, and
+    // `(d)`.
+    let speculate = |n: usize| {
+        let text = format!("{}c{} (d)", "c<".repeat(n), ">".repeat(n + 1));
+        let tokens = typhoon_lexer::tokenize(FileId(0), &text, &mut Diagnostics::new());
+        let mut cursor = Cursor::new(&tokens, 0);
+        (cursor.type_args_call(false), cursor.over)
+    };
+    assert_eq!(speculate(MAX_DEPTH), (true, false));
+    assert_eq!(speculate(MAX_DEPTH + 1), (false, true));
 }
 
 #[test]

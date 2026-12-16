@@ -325,7 +325,8 @@ impl Scanner<'_> {
     /// before the `<`, not in parentheses, and then types, a `>`, and a `(`
     /// on the `>`'s line. The old parser read a comparison only because a
     /// line break stopped its speculation. The fix parenthesizes the left
-    /// operand.
+    /// operand. A list too long or too deeply nested to read is reported
+    /// to be checked by hand.
     fn comparison(&mut self, span: Span, tail: &CompareTail) {
         if tail.op != CmpOp::Lt {
             return;
@@ -341,10 +342,14 @@ impl Scanner<'_> {
             return;
         }
         let mut cursor = Cursor::new(&self.tokens, lt + 1);
-        if cursor.type_args_call(self.bare_position(lt)) {
-            let what = "a comparison chain split across lines becomes a generic call";
-            self.hand(tail.op_span.start as usize, what, span);
-        }
+        let what = if cursor.type_args_call(self.bare_position(lt)) {
+            "a comparison chain split across lines becomes a generic call"
+        } else if cursor.over {
+            "a comparison chain split across lines is too long to judge"
+        } else {
+            return;
+        };
+        self.hand(tail.op_span.start as usize, what, span);
     }
 
     /// Reports the token at `at` in the construct at `span`.
@@ -430,24 +435,50 @@ enum Unit {
     Other,
 }
 
-/// The tokens after a `<`, with line breaks recorded on the token after
-/// them rather than kept, as the strict parser lexes them.
-struct Cursor {
+/// The tokens after a `<`, read as speculation needs them, with line
+/// breaks recorded on the token after them rather than kept, as the strict
+/// parser lexes them.
+struct Cursor<'a> {
+    tokens: &'a [Token],
+    /// The next token to read.
+    next: usize,
     units: Vec<(Unit, bool)>,
     at: usize,
+    /// How many type-argument lists are open.
+    depth: usize,
+    /// Whether speculation went past `MAX_UNITS` or `MAX_DEPTH`, and so
+    /// judged nothing.
+    over: bool,
 }
 
-/// How far speculation looks; a type-argument list is never this long.
-const MAX_UNITS: usize = 512;
+/// How many units speculation reads, and how deeply type arguments may
+/// nest, before the place is reported to be checked by hand. No list in
+/// the repository comes near either.
+const MAX_UNITS: usize = 4096;
+const MAX_DEPTH: usize = 128;
 
-impl Cursor {
-    fn new(tokens: &[Token], from: usize) -> Cursor {
-        let mut units = Vec::new();
+impl<'a> Cursor<'a> {
+    fn new(tokens: &'a [Token], from: usize) -> Cursor<'a> {
+        Cursor {
+            tokens,
+            next: from,
+            units: Vec::new(),
+            at: 0,
+            depth: 0,
+            over: false,
+        }
+    }
+
+    /// The unit at `index`, reading tokens until it is there.
+    fn unit(&mut self, index: usize) -> Option<(Unit, bool)> {
         let mut line_break = false;
-        for token in tokens.iter().skip(from) {
-            if units.len() >= MAX_UNITS {
-                break;
+        while self.units.len() <= index {
+            if self.units.len() >= MAX_UNITS {
+                self.over = true;
+                return None;
             }
+            let token = self.tokens.get(self.next)?;
+            self.next += 1;
             let split: &[Unit] = match token.kind {
                 TokenKind::Newline => {
                     line_break = true;
@@ -467,15 +498,15 @@ impl Cursor {
                 _ => &[Unit::Other],
             };
             for (i, unit) in split.iter().enumerate() {
-                units.push((*unit, i == 0 && line_break));
+                self.units.push((*unit, i == 0 && line_break));
             }
             line_break = false;
         }
-        Cursor { units, at: 0 }
+        self.units.get(index).copied()
     }
 
-    fn peek(&self) -> Option<Unit> {
-        self.units.get(self.at).map(|u| u.0)
+    fn peek(&mut self) -> Option<Unit> {
+        self.unit(self.at).map(|u| u.0)
     }
 
     fn eat(&mut self, unit: Unit) -> bool {
@@ -486,8 +517,8 @@ impl Cursor {
         found
     }
 
-    fn line_break(&self) -> bool {
-        self.units.get(self.at).is_some_and(|u| u.1)
+    fn line_break(&mut self) -> bool {
+        self.unit(self.at).is_some_and(|u| u.1)
     }
 
     /// `T, U>` followed by a `(` on the `>`'s line: the strict reading of
@@ -536,14 +567,26 @@ impl Cursor {
         if !self.eat(Unit::Name) {
             return false;
         }
-        while self.units.get(self.at).map(|u| u.0) == Some(Unit::Dot)
-            && self.units.get(self.at + 1).map(|u| u.0) == Some(Unit::Name)
+        while self.unit(self.at).map(|u| u.0) == Some(Unit::Dot)
+            && self.unit(self.at + 1).map(|u| u.0) == Some(Unit::Name)
         {
             self.at += 2;
         }
         if !self.eat(Unit::Lt) {
             return true;
         }
+        if self.depth >= MAX_DEPTH {
+            self.over = true;
+            return false;
+        }
+        self.depth += 1;
+        let closed = self.args();
+        self.depth -= 1;
+        closed
+    }
+
+    /// The types and `>` of a type-argument list after its `<`.
+    fn args(&mut self) -> bool {
         loop {
             if !self.ty() {
                 return false;
