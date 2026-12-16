@@ -28,8 +28,10 @@ pub(crate) enum Kind {
     Concatenated,
     /// A piece of a program assembled at run time.
     Piece,
-    /// A Rust string that looks like a program but is test data.
-    Data,
+    /// A Rust string that looks like a program but reaches no sink the
+    /// rewriter knows: test data, or a program whose way to the compiler
+    /// it does not follow, migrated by hand.
+    Untraced,
     /// A program in a file the rewriter does not read, such as JavaScript.
     Embedded,
     /// A place §4.4 #5 changes, migrated by hand.
@@ -44,7 +46,7 @@ impl Kind {
             Kind::FormatTemplate => "format-template",
             Kind::Concatenated => "concatenated",
             Kind::Piece => "piece",
-            Kind::Data => "data",
+            Kind::Untraced => "untraced",
             Kind::Embedded => "embedded",
             Kind::Hand => "hand",
         }

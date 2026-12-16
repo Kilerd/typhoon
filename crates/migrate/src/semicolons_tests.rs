@@ -205,7 +205,7 @@ fn an_entry_that_covers_nothing_is_stale() {
         entry("a.ty", None, Kind::SyntaxError, None),
         entry("gone.ty", None, Kind::SyntaxError, None),
         embedded,
-        entry("notes.txt", Some(1), Kind::Data, Some("fn main() {}\n")),
+        entry("notes.txt", Some(1), Kind::Untraced, Some("fn main() {}\n")),
     ];
     let report = repo.run(true, locked.clone());
     let stale: Vec<usize> = report.stale.iter().map(|(i, _)| *i).collect();

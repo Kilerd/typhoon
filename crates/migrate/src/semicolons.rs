@@ -286,11 +286,11 @@ fn inspect(unit: &Unit, file_text: &str) -> Found {
             "a string used both as a program and as a piece of one, or as two kinds of source",
         ),
         Origin::Unknown if needs_semicolon(own) => report(
-            Kind::Data,
+            Kind::Untraced,
             "a string that parses as a module is not passed to a known source helper",
         ),
         Origin::Unknown if parses(own).is_none() && units::looks_like_typhoon(own) => report(
-            Kind::Data,
+            Kind::Untraced,
             "a string that looks like a program is not passed to a known source helper",
         ),
         Origin::Source | Origin::Named => return rewrite(unit, file_text),
