@@ -40,6 +40,7 @@ pub(crate) fn scan(module: &Module, text: &str) -> Scan {
         text,
         tokens: typhoon_lexer::tokenize(FileId(0), text, &mut diags),
         scan: Scan::default(),
+        stmt: None,
     };
     scanner.module(module);
     let mut scan = scanner.scan;
@@ -54,6 +55,8 @@ struct Scanner<'a> {
     text: &'a str,
     tokens: Vec<Token>,
     scan: Scan,
+    /// The innermost statement being scanned.
+    stmt: Option<Span>,
 }
 
 impl Scanner<'_> {
@@ -117,6 +120,12 @@ impl Scanner<'_> {
     }
 
     fn stmt(&mut self, stmt: &Stmt) {
+        let outer = self.stmt.replace(stmt.span);
+        self.stmt_parts(stmt);
+        self.stmt = outer;
+    }
+
+    fn stmt_parts(&mut self, stmt: &Stmt) {
         match &stmt.kind {
             StmtKind::Expr(expr) => {
                 self.terminate(stmt.span.end);
@@ -342,14 +351,29 @@ impl Scanner<'_> {
             return;
         }
         let mut cursor = Cursor::new(&self.tokens, lt + 1);
-        let what = if cursor.type_args_call(self.bare_position(lt)) {
-            "a comparison chain split across lines becomes a generic call"
+        let (what, end) = if cursor.type_args_call(self.bare_position(lt)) {
+            let what = "a comparison chain split across lines becomes a generic call";
+            (what, cursor.call_end())
         } else if cursor.over {
-            "a comparison chain split across lines is too long to judge"
+            (
+                "a comparison chain split across lines is too long to judge",
+                None,
+            )
         } else {
             return;
         };
-        self.hand(tail.op_span.start as usize, what, span);
+        // The construct runs to the end of the call the strict parser
+        // reads, past any `,` of a bare tuple, or else over the statement.
+        let construct = match (end, self.stmt) {
+            (Some(end), _) => Span { end, ..span },
+            (None, Some(stmt)) => Span {
+                start: stmt.start.min(span.start),
+                end: stmt.end.max(span.end),
+                ..span
+            },
+            (None, None) => span,
+        };
+        self.hand(tail.op_span.start as usize, what, construct);
     }
 
     /// Reports the token at `at` in the construct at `span`.
@@ -442,7 +466,8 @@ struct Cursor<'a> {
     tokens: &'a [Token],
     /// The next token to read.
     next: usize,
-    units: Vec<(Unit, bool)>,
+    /// Each unit, whether a line break comes before it, and its token.
+    units: Vec<(Unit, bool, usize)>,
     at: usize,
     /// How many type-argument lists are open.
     depth: usize,
@@ -470,14 +495,15 @@ impl<'a> Cursor<'a> {
     }
 
     /// The unit at `index`, reading tokens until it is there.
-    fn unit(&mut self, index: usize) -> Option<(Unit, bool)> {
+    fn unit(&mut self, index: usize) -> Option<(Unit, bool, usize)> {
         let mut line_break = false;
         while self.units.len() <= index {
             if self.units.len() >= MAX_UNITS {
                 self.over = true;
                 return None;
             }
-            let token = self.tokens.get(self.next)?;
+            let at = self.next;
+            let token = self.tokens.get(at)?;
             self.next += 1;
             let split: &[Unit] = match token.kind {
                 TokenKind::Newline => {
@@ -498,11 +524,26 @@ impl<'a> Cursor<'a> {
                 _ => &[Unit::Other],
             };
             for (i, unit) in split.iter().enumerate() {
-                self.units.push((*unit, i == 0 && line_break));
+                self.units.push((*unit, i == 0 && line_break, at));
             }
             line_break = false;
         }
         self.units.get(index).copied()
+    }
+
+    /// The end of the `)` that closes the call's `(` at the cursor.
+    fn call_end(&mut self) -> Option<u32> {
+        let (_, _, open) = self.unit(self.at)?;
+        let mut depth = 0usize;
+        for token in self.tokens.get(open..)? {
+            match token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen if depth <= 1 => return Some(token.span.end),
+                TokenKind::RParen => depth -= 1,
+                _ => {}
+            }
+        }
+        None
     }
 
     fn peek(&mut self) -> Option<Unit> {

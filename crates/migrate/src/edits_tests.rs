@@ -189,6 +189,28 @@ fn speculation_past_its_limit_is_reported_to_be_checked() {
     assert_eq!(hand, [(2, TOO_LONG)]);
 }
 
+/// The construct of each hand item of `src`.
+fn constructs(src: &str) -> Vec<String> {
+    let mut diags = Diagnostics::new();
+    let module = typhoon_parser::parse_module(FileId(0), src, &mut diags);
+    scan(&module, src)
+        .hand
+        .into_iter()
+        .map(|item| item.text)
+        .collect()
+}
+
+#[test]
+fn a_hand_item_of_a_generic_call_covers_the_whole_call() {
+    // Past the `,` of the bare tuple the old parser reads, to the `)`.
+    let src = "fn main() {\n    let t = a <\n        b, c > (d)\n}\n";
+    assert_eq!(constructs(src), ["a <\n        b, c > (d)"]);
+    // A list too long to judge covers its whole statement.
+    let long = long_chain((MAX_UNITS - 1) / 2 + 1);
+    let statement = long.lines().skip(1).take(2).collect::<Vec<_>>().join("\n");
+    assert_eq!(constructs(&long), [statement.trim_start()]);
+}
+
 #[test]
 fn nesting_past_its_limit_is_reported_to_be_checked() {
     // What follows the `<` of `a <`: `n` nested lists, the outer `>`, and
