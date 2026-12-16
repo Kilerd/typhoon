@@ -26,7 +26,7 @@
 path = "crates/parser/tests/stmts.rs"
 line = 220
 kind = "hand"
-source = "f8e7850faa9605a7"
+source = "87e26a506adbcebe"
 reason = "asserts that `(a<b>` followed by `(c))` on the next line is a generic call; PR 3 rewrites the assertion (§7)"
 
 [[source]]
