@@ -87,10 +87,18 @@ const CALLS: &[Sink] = &[
     // The playground's entry points take the source first.
     module("compile", 0, "crates/playground/src/"),
     module("compile_playground", 0, "crates/playground/src/"),
-    module("compile_playground_with_std_sources", 0, "crates/playground/src/"),
+    module(
+        "compile_playground_with_std_sources",
+        0,
+        "crates/playground/src/",
+    ),
     module("compile_wasm", 0, "crates/playground/src/"),
     module("compile_wasm_playground", 0, "crates/playground/src/"),
-    module("compile_wasm_playground_with_std_sources", 0, "crates/playground/src/"),
+    module(
+        "compile_wasm_playground_with_std_sources",
+        0,
+        "crates/playground/src/",
+    ),
     // Test helpers.
     module("check", 0, SEMA),
     module("err", 0, SEMA),

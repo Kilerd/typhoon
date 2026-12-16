@@ -68,10 +68,12 @@ impl Manifest {
             path: path.to_path_buf(),
             source,
         })?;
-        manifest.validate().map_err(|(what, problem)| Error::Manifest {
-            what: format!("{}: {what}", path.display()),
-            problem,
-        })?;
+        manifest
+            .validate()
+            .map_err(|(what, problem)| Error::Manifest {
+                what: format!("{}: {what}", path.display()),
+                problem,
+            })?;
         Ok(manifest)
     }
 
@@ -140,7 +142,10 @@ fn check_entry(artifacts: &BTreeMap<String, String>) -> Result<(), String> {
     let Some(directives) = get("directives") else {
         return Err("has no directives".to_string());
     };
-    if !artifacts.iter().any(|(k, v)| k.starts_with("ast ") && !v.is_empty()) {
+    if !artifacts
+        .iter()
+        .any(|(k, v)| k.starts_with("ast ") && !v.is_empty())
+    {
         return Err("has no module".to_string());
     }
     let expect = get("expect").unwrap_or_default();
@@ -416,7 +421,12 @@ fn artifacts(entry: &Entry) -> Result<BTreeMap<String, String>, Error> {
     } else {
         typhoon_driver::compile_to_ir(&file_name, &source)
     };
-    record(&mut out, &entry.name, "native", native.map(String::into_bytes))?;
+    record(
+        &mut out,
+        &entry.name,
+        "native",
+        native.map(String::into_bytes),
+    )?;
     if entry.expect != Expect::Fail {
         let wasm = if entry.dir {
             typhoon_driver::compile_path_to_wasm(&entry.path)

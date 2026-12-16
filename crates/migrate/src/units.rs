@@ -135,7 +135,8 @@ fn rust_sources(path: &str, src: &str) -> Sources {
             }
         }
     }
-    out.units.sort_by_key(|unit| (unit.line, unit.ends.first().copied()));
+    out.units
+        .sort_by_key(|unit| (unit.line, unit.ends.first().copied()));
     out.notes.sort_by_key(|note| note.line);
     out
 }
@@ -161,7 +162,10 @@ fn code_sources(path: &str, src: &str, code: &str, ends: &[usize], out: &mut Sou
             line: line(call.start),
             kind,
             what,
-            text: code.get(call.start..call.end).unwrap_or_default().to_string(),
+            text: code
+                .get(call.start..call.end)
+                .unwrap_or_default()
+                .to_string(),
         });
     }
     out.notes.extend(bad_strings(code, &lexed, line));

@@ -18,8 +18,6 @@ pub(crate) struct RustStr {
     pub(crate) ends: Vec<usize>,
     /// The source offset of the literal's first byte (its prefix or quote).
     pub(crate) start: usize,
-    /// The source offset just past the literal.
-    pub(crate) end: usize,
 }
 
 /// What a token is.
@@ -99,7 +97,13 @@ impl Lexer<'_> {
                 b if b.is_ascii_whitespace() => i + 1,
                 b if b.is_ascii() => self.token(i, i + 1, Tok::Punct(b)),
                 // A non-ASCII character outside a literal or comment.
-                _ => i + self.src.get(i..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8),
+                _ => {
+                    i + self
+                        .src
+                        .get(i..)
+                        .and_then(|s| s.chars().next())
+                        .map_or(1, char::len_utf8)
+                }
             };
         }
     }
@@ -168,12 +172,7 @@ impl Lexer<'_> {
 
     fn string(&mut self, start: usize, end: usize, value: String, ends: Vec<usize>) {
         let index = self.out.strs.len();
-        self.out.strs.push(RustStr {
-            value,
-            ends,
-            start,
-            end,
-        });
+        self.out.strs.push(RustStr { value, ends, start });
         self.token(start, end, Tok::Str(index));
     }
 }
@@ -214,7 +213,9 @@ fn char_or_lifetime_end(bytes: &[u8], quote: usize) -> usize {
     if bytes.get(i) == Some(&b'\\') {
         // The escaped character itself may be a `'`, as in `'\''`.
         let from = (i + 2).min(bytes.len());
-        let close = bytes.get(from..).and_then(|r| r.iter().position(|&b| b == b'\''));
+        let close = bytes
+            .get(from..)
+            .and_then(|r| r.iter().position(|&b| b == b'\''));
         return close.map_or(bytes.len(), |n| from + n + 1);
     }
     // One character, possibly several UTF-8 bytes, then the closing `'`.
@@ -232,7 +233,10 @@ fn char_or_lifetime_end(bytes: &[u8], quote: usize) -> usize {
 fn ident_end(bytes: &[u8], from: usize) -> usize {
     bytes
         .get(from..)
-        .and_then(|rest| rest.iter().position(|&b| !(b.is_ascii_alphanumeric() || b == b'_')))
+        .and_then(|rest| {
+            rest.iter()
+                .position(|&b| !(b.is_ascii_alphanumeric() || b == b'_'))
+        })
         .map_or(bytes.len(), |n| from + n)
 }
 
@@ -270,12 +274,15 @@ fn cooked(src: &str, from: usize) -> Result<Decoded, Invalid> {
                     i = next;
                 }
                 Err(next) => {
-                    invalid.get_or_insert(i);
+                    invalid = invalid.or(Some(i));
                     i = next;
                 }
             },
             _ => {
-                let c = src.get(i..).and_then(|s| s.chars().next()).unwrap_or('\u{FFFD}');
+                let c = src
+                    .get(i..)
+                    .and_then(|s| s.chars().next())
+                    .unwrap_or('\u{FFFD}');
                 let next = i + c.len_utf8();
                 push(&mut value, &mut ends, c, next);
                 i = next;
@@ -313,7 +320,9 @@ fn escape(src: &str, at: usize) -> Result<(Option<char>, usize), usize> {
         b'"' => simple('"'),
         b'\'' => simple('\''),
         b'x' => {
-            let digits = bytes.get(at + 2..at + 4).filter(|d| d.iter().all(u8::is_ascii_hexdigit));
+            let digits = bytes
+                .get(at + 2..at + 4)
+                .filter(|d| d.iter().all(u8::is_ascii_hexdigit));
             let value = digits
                 .and_then(|d| std::str::from_utf8(d).ok())
                 .and_then(|d| u8::from_str_radix(d, 16).ok())
@@ -343,11 +352,17 @@ fn unicode_escape(src: &str, at: usize) -> Option<(Option<char>, usize)> {
     if bytes.get(body + len) != Some(&b'}') || bytes.get(body) == Some(&b'_') {
         return None;
     }
-    let digits: String = src.get(body..body + len)?.chars().filter(|&c| c != '_').collect();
+    let digits: String = src
+        .get(body..body + len)?
+        .chars()
+        .filter(|&c| c != '_')
+        .collect();
     if digits.is_empty() || digits.len() > 6 {
         return None;
     }
-    let c = u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32)?;
+    let c = u32::from_str_radix(&digits, 16)
+        .ok()
+        .and_then(char::from_u32)?;
     Some((Some(c), body + len + 1))
 }
 
@@ -366,7 +381,11 @@ fn continuation_end(bytes: &[u8], from: usize) -> usize {
 /// no `"` follows the `#`s, as for the raw identifier `r#type`.
 fn raw(src: &str, from: usize) -> Option<Decoded> {
     let bytes = src.as_bytes();
-    let hashes = bytes.get(from..)?.iter().take_while(|&&b| b == b'#').count();
+    let hashes = bytes
+        .get(from..)?
+        .iter()
+        .take_while(|&&b| b == b'#')
+        .count();
     let quote = from + hashes;
     if bytes.get(quote) != Some(&b'"') {
         return None;
@@ -412,7 +431,8 @@ pub(crate) fn doc_comments(src: &str) -> Vec<DocText> {
                     ends: Vec::new(),
                 });
                 let line_end = offset + line.len();
-                doc.text.push_str(src.get(body..line_end).unwrap_or_default());
+                doc.text
+                    .push_str(src.get(body..line_end).unwrap_or_default());
                 doc.ends.extend((body..line_end).map(|n| n + 1));
                 if !line.ends_with('\n') {
                     doc.text.push('\n');

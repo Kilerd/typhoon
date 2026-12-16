@@ -97,16 +97,33 @@ fn every_difference_must_be_listed_and_every_exception_used() {
 fn an_exception_allows_only_the_difference_it_names() {
     let base = manifest(&[("run/a", &[("native ir", "x"), ("hir", "h")])]);
     let head = manifest(&[
-        ("run/a", &[("native ir", "y"), ("hir", "h"), ("wasm sha256", "w")]),
+        (
+            "run/a",
+            &[("native ir", "y"), ("hir", "h"), ("wasm sha256", "w")],
+        ),
         ("run/new", &[("hir", "n")]),
     ]);
     let diffs = || differences(&base, &head);
     // An exception without an artifact allows neither a changed nor an
     // added artifact of its entry.
     let outcome = judge(diffs(), &[exception("run/a", None, Change::Changed)]);
-    assert_eq!(outcome.differences.iter().filter(|(_, e)| e.is_some()).count(), 0);
+    assert_eq!(
+        outcome
+            .differences
+            .iter()
+            .filter(|(_, e)| e.is_some())
+            .count(),
+        0
+    );
     let outcome = judge(diffs(), &[exception("run/a", None, Change::Added)]);
-    assert_eq!(outcome.differences.iter().filter(|(_, e)| e.is_some()).count(), 0);
+    assert_eq!(
+        outcome
+            .differences
+            .iter()
+            .filter(|(_, e)| e.is_some())
+            .count(),
+        0
+    );
     // An exception for a whole entry allows that entry only.
     let listed = [
         exception("run/new", None, Change::Added),
@@ -121,6 +138,14 @@ fn an_exception_needs_a_reason_and_a_whole_entry_a_direction() {
     let mut no_reason = exception("run/new", None, Change::Added);
     no_reason.reason = " ".to_string();
     assert!(no_reason.problem().is_some());
-    assert!(exception("run/a", None, Change::Changed).problem().is_some());
-    assert!(exception("run/a", Some("hir"), Change::Changed).problem().is_none());
+    assert!(
+        exception("run/a", None, Change::Changed)
+            .problem()
+            .is_some()
+    );
+    assert!(
+        exception("run/a", Some("hir"), Change::Changed)
+            .problem()
+            .is_none()
+    );
 }

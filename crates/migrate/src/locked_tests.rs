@@ -32,10 +32,16 @@ fn an_entry_covers_only_its_kind_line_and_source() {
         )],
     };
     let path = "crates/parser/tests/stmts.rs";
-    assert_eq!(list.covering(&found(path, 220, Kind::Hand, &source)), Some(0));
+    assert_eq!(
+        list.covering(&found(path, 220, Kind::Hand, &source)),
+        Some(0)
+    );
     // The same line with another kind, or another source on it, is new.
     let other = fingerprint("only(\"y\")");
-    assert_eq!(list.covering(&found(path, 220, Kind::SyntaxError, &source)), None);
+    assert_eq!(
+        list.covering(&found(path, 220, Kind::SyntaxError, &source)),
+        None
+    );
     assert_eq!(list.covering(&found(path, 220, Kind::Hand, &other)), None);
     assert_eq!(list.covering(&found(path, 221, Kind::Hand, &source)), None);
 }
@@ -57,7 +63,12 @@ fn only_a_ty_files_syntax_error_covers_the_whole_file() {
         None
     );
     for bad in [
-        entry("crates/parser/tests/stmts.rs", None, Kind::SyntaxError, None),
+        entry(
+            "crates/parser/tests/stmts.rs",
+            None,
+            Kind::SyntaxError,
+            None,
+        ),
         entry("tests/run/x.ty", None, Kind::Hand, None),
         entry("tests/run/x.ty", Some(3), Kind::Hand, None),
     ] {

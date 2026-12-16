@@ -120,7 +120,10 @@ fn u() {
     let report = repo.run(false, Vec::new());
     assert_eq!(problems(&report), [(path, 8, Kind::FormatTemplate)]);
     let text = repo.read(path);
-    assert!(text.contains(r#"let src = "import geo.shapes as sh;\n";"#), "{text}");
+    assert!(
+        text.contains(r#"let src = "import geo.shapes as sh;\n";"#),
+        "{text}"
+    );
     assert!(text.contains(r#"assert_eq!(&src[span..], "import geo.shapes as sh");"#));
     assert!(text.contains(r#"}}", "import foo");"#), "{text}");
 }

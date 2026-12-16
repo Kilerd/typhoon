@@ -172,7 +172,11 @@ fn a_manifest_without_what_its_entries_need_is_invalid() {
             entry(m, "run/ffi").insert("wasm sha256".to_string(), HASH.to_string());
         }),
         ("a new entry with nothing but its error", |m| {
-            let error = [("expect", "run"), ("directives", ""), ("wasm diagnostics", "e")];
+            let error = [
+                ("expect", "run"),
+                ("directives", ""),
+                ("wasm diagnostics", "e"),
+            ];
             m.entries.insert("run/new".to_string(), artifacts(&error));
         }),
         ("an error that is no diagnostic", |m| {

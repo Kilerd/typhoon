@@ -156,7 +156,12 @@ impl LockedList {
 
     /// The first entry that is not well formed, with what is wrong with it.
     pub(crate) fn validate(&self) -> Result<(), (usize, &'static str)> {
-        match self.entries.iter().enumerate().find_map(|(i, e)| Some((i, e.problem()?))) {
+        match self
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(i, e)| Some((i, e.problem()?)))
+        {
             Some(bad) => Err(bad),
             None => Ok(()),
         }

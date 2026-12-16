@@ -163,7 +163,8 @@ fn generic_speculation_starts_at_each_candidate_name() {
 #[test]
 fn a_comma_that_ends_a_line_in_a_bare_tuple_stops_speculation() {
     // Inside brackets both parsers read `a<b, c>(d)`, so nothing changes.
-    let src = "fn main() {\n    let t = a < b,\n        c > (d)\n    print(a < b,\n        c > (d))\n}\n";
+    let src =
+        "fn main() {\n    let t = a < b,\n        c > (d)\n    print(a < b,\n        c > (d))\n}\n";
     let (_, hand) = migrate(src);
     assert!(hand.is_empty(), "{hand:?}");
 }

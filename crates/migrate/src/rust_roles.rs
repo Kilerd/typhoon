@@ -82,7 +82,10 @@ pub(crate) fn roles(path: &str, lexed: &Lexed) -> Roles {
             index[i] = at;
         }
     }
-    out.strs = index.iter().map(|&at| tree.walk(at, at, Walk::default())).collect();
+    out.strs = index
+        .iter()
+        .map(|&at| tree.walk(at, at, Walk::default()))
+        .collect();
     for at in 0..lexed.tokens.len() {
         let Some((name, open)) = tree.macro_at(at) else {
             continue;
@@ -452,8 +455,7 @@ impl<'a> Tree<'a> {
 
     /// Whether `a..=b` is all of `first..=last` but for leading `&`, `mut`.
     fn direct(&self, first: usize, last: usize, a: usize, b: usize) -> bool {
-        b == last
-            && (first..a).all(|at| self.is_punct(at, b'&') || self.ident(at) == Some("mut"))
+        b == last && (first..a).all(|at| self.is_punct(at, b'&') || self.ident(at) == Some("mut"))
     }
 
     /// Whether a segment of `open` other than the `k`th holds a string that
@@ -665,7 +667,10 @@ impl<'a> Tree<'a> {
             })
         };
         token.tok == Tok::Punct(b'=')
-            && !glued(at.checked_sub(1).and_then(|i| self.lexed.tokens.get(i)), true)
+            && !glued(
+                at.checked_sub(1).and_then(|i| self.lexed.tokens.get(i)),
+                true,
+            )
             && !glued(self.lexed.tokens.get(at + 1), false)
     }
 
@@ -718,8 +723,16 @@ impl<'a> Tree<'a> {
             return None;
         };
         let (first, last) = *self.segments(at).get(k)?;
-        let first = if self.ident(first) == Some("mut") { first + 1 } else { first };
-        (first == last).then(|| self.ident(first)).flatten()
+        let first = if self.ident(first) == Some("mut") {
+            first + 1
+        } else {
+            first
+        };
+        if first == last {
+            self.ident(first)
+        } else {
+            None
+        }
     }
 
     /// The role of the binding `name`, used in the tokens `scope`.

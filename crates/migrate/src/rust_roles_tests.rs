@@ -21,7 +21,11 @@ fn role(found: &[(String, Role)], value: &str) -> Role {
 /// The source text of each call that holds a program.
 fn program_calls(path: &str, src: &str) -> Vec<String> {
     let found = roles(path, &lex(src));
-    found.calls.iter().map(|c| src[c.start..c.end].to_string()).collect()
+    found
+        .calls
+        .iter()
+        .map(|c| src[c.start..c.end].to_string())
+        .collect()
 }
 
 #[test]
@@ -67,7 +71,10 @@ fn a_concat_call_is_a_program_whatever_its_brackets() {
              \"        _ => {{ return y }}\\n    }}\\n}}\\n\",\n    {close});\n}}\n"
         );
         let found = roles_of(path, &src);
-        assert_eq!(role(&found, "        _ => { return y }\n    }\n}\n"), Role::InCall);
+        assert_eq!(
+            role(&found, "        _ => { return y }\n    }\n}\n"),
+            Role::InCall
+        );
         let calls = program_calls(path, &src);
         assert_eq!(calls.len(), 1, "{src}");
         assert!(calls[0].starts_with(&format!("concat!{open}")), "{calls:?}");
@@ -86,7 +93,10 @@ fn a_template_is_a_program_where_its_result_goes() {
                let src = format!(\"fn f() {{\\n{lets}\\n}}\\n\");\n    let (messages, _) = check(&src);\n}\n";
     let path = "crates/sema/tests/check.rs";
     let found = roles_of(path, src);
-    assert_eq!(role(&found, "struct Point {\n    x: float\n}\n"), Role::Piece);
+    assert_eq!(
+        role(&found, "struct Point {\n    x: float\n}\n"),
+        Role::Piece
+    );
     assert_eq!(role(&found, "    let v{} = (v{i}, v{i})"), Role::InCall);
     assert_eq!(role(&found, "\n"), Role::Data);
     let calls = program_calls(path, src);
