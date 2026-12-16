@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 use source::join;
 use typhoon_sema::dump_program;
-use typhoon_sema::hir::Program;
+use typhoon_sema::hir::{Function, Program};
 
 /// The program of `src`, whose trees each function took no more wasm locals
 /// for than were counted, and none of whose `match`es was counted as
@@ -437,24 +437,114 @@ fn the_switches_and_indexes_of_a_tree_count_toward_its_wasm_locals() {
     // Each `match` tests four `int`s for `0 | 1`, then a `str`: 15 `int`
     // switches, then on each of the 16 paths a `str` test, with its index
     // and switch, and the first arm, which all 16 paths reach, with its
-    // index and switch. With the 5 fields, a tree takes 54 wasm locals:
-    // 151 trees take 8,154 of the 8,192 of a function, and the 152nd is
-    // lowered arm by arm.
+    // index and switch. With the 5 fields, a tree takes 54 wasm locals. It
+    // costs 100 nodes, so 40 trees take 4,000 of the 4,096 nodes of a
+    // function, and the 41st is lowered arm by arm.
     let one = "    match p {\n        (0 | 1, 0 | 1, 0 | 1, 0 | 1, \"x\") => { n = n + 1 }\n        _ => {}\n    }";
     let src = format!(
         "fn f(p: tuple<int, int, int, int, str>) -> int {{\n    let mut n = 0\n{}\n    return n\n}}\n\nfn main() {{}}\n",
-        join(152, "\n", |_| one.to_string())
+        join(41, "\n", |_| one.to_string())
     );
     let program = ok(&src);
-    let f = program
+    let (f, trees) = trees_in(&program, "f");
+    assert_eq!((trees, f.tree_slots), (40, 40 * 54));
+}
+
+/// The function `name` of `program`, and how many trees were built in it:
+/// one `match.tree` local each.
+fn trees_in<'p>(program: &'p Program, name: &str) -> (&'p Function, usize) {
+    let function = program
         .functions
         .iter()
-        .find(|f| f.name == "f")
-        .unwrap_or_else(|| panic!("no `f`"));
-    let trees = f
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("no `{name}`"));
+    let trees = function
         .locals
         .iter()
         .filter(|local| local.name.starts_with("match.tree."))
         .count();
-    assert_eq!((trees, f.tree_slots), (151, 151 * 54));
+    (function, trees)
+}
+
+/// A `match` of `k` on `literals` literals from `0`, whose arms return,
+/// then `_`: a switch of `literals + 2` nodes, the test, a leaf for each
+/// literal and one for the default.
+fn switch_of(literals: usize) -> String {
+    let arms = join(literals, "\n", |i| {
+        format!("        {i} => {{ return {i} }}")
+    });
+    format!("    match k {{\n{arms}\n        _ => {{}}\n    }}\n")
+}
+
+/// A function `name` of `count` switches of 64 nodes, then `last`.
+fn switches(name: &str, count: usize, last: &str) -> String {
+    format!(
+        "fn {name}(k: int) -> int {{\n{}{last}    return -1\n}}\n\n",
+        switch_of(62).repeat(count)
+    )
+}
+
+#[test]
+fn the_trees_of_one_function_share_a_node_budget() {
+    // 64 switches take the 4,096 nodes the trees of `f` may cost together,
+    // so the 65th `match` is lowered arm by arm, with an `if` for each of
+    // its literals. `g` starts again from none.
+    let src = format!(
+        "{}{}fn main() {{}}\n",
+        switches("f", 64, &switch_of(62)),
+        switches("g", 64, "")
+    );
+    let program = ok(&src);
+    assert_eq!(
+        (trees_in(&program, "f").1, trees_in(&program, "g").1),
+        (64, 64)
+    );
+    let dump = dump_program(&program);
+    assert_eq!(dump.matches("switch ").count(), 128);
+    assert_eq!(lines_starting(&dump, "if "), 62);
+}
+
+#[test]
+fn the_trees_nested_in_the_arms_of_a_match_count_before_it() {
+    // The `match` in the arm of `f`'s last is checked, and its tree built,
+    // first: after 63 switches, it takes the last 64 of the 4,096 nodes,
+    // so the `match` that holds it, whose tree would cost 3, is lowered arm
+    // by arm, with one `if`. After 62 switches, both fit.
+    let nested = format!(
+        "    match k {{\n        100 => {{\n{}            return 100\n        }}\n        _ => {{}}\n    }}\n",
+        switch_of(62)
+    );
+    let src = format!(
+        "{}{}fn main() {{}}\n",
+        switches("f", 63, &nested),
+        switches("g", 62, &nested)
+    );
+    let program = ok(&src);
+    assert_eq!(
+        (trees_in(&program, "f").1, trees_in(&program, "g").1),
+        (64, 64)
+    );
+    let dump = dump_program(&program);
+    assert_eq!(lines_starting(&dump, "if "), 1, "{dump}");
+}
+
+#[test]
+fn a_function_is_charged_only_the_nodes_of_the_trees_built() {
+    // A test of the last of 4,000 tags costs 3 nodes: the 3,999 entries of
+    // its table that the default takes count toward the tree's own budget
+    // only. With 63 switches of 64 nodes after it, 61 of the 4,096 are left.
+    // A switch of 62 nodes does not fit, and its `match`, lowered arm by
+    // arm, is charged nothing, so a switch of 61 after it fits exactly.
+    let variants = join(4_000, "\n", |i| format!("    V{i}"));
+    let src = format!(
+        "enum E {{\n{variants}\n}}\n\nfn f(e: E, k: int) -> int {{\n    match e {{\n        E.V3999 => {{ return 1 }}\n        _ => {{}}\n    }}\n{}{}{}    return -1\n}}\n\nfn main() {{}}\n",
+        switch_of(62).repeat(63),
+        switch_of(60),
+        switch_of(59)
+    );
+    let program = ok(&src);
+    assert_eq!(trees_in(&program, "f").1, 65);
+    // Only the switch of 62 nodes is tested arm by arm.
+    let dump = dump_program(&program);
+    assert_eq!(lines_starting(&dump, "if "), 60);
 }

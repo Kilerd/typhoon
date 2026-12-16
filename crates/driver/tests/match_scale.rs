@@ -4,8 +4,8 @@
 //! arms that each test a value inside a constructor, a payload of
 //! thousands of fields that no arm names, and hundreds of bindings asked
 //! about against hundreds of wide arms; wide values tested or read on the
-//! many paths of a decision tree, and `match`es nested in the arms of
-//! others. Each program is compiled for both backends, and none may run
+//! many paths of a decision tree, `match`es nested in the arms of others,
+//! and a thousand `match`es in one function. Each program is compiled for both backends, and none may run
 //! the compiler's stack out, cost more than a little work per arm,
 //! alternative or column, or take wasm locals in proportion to its arms or
 //! to the members it reads, or more for its trees than were counted for
@@ -531,4 +531,25 @@ fn matches_nested_sixty_deep_in_their_first_arms() {
         repeat(31, "bool")
     );
     both("nested_matches", &source, "1 0\n");
+}
+
+#[test]
+fn a_thousand_matches_of_two_arms_in_one_function() {
+    // `(100, 100, _, _)`, then 64 `(i, j, _, _)` and `_` in one arm: arm by
+    // arm only the first arm is tested, while each tree tests the 64 pairs.
+    // The trees of a function share 4,096 nodes, so most of the 1,024
+    // `match`es are tested arm by arm.
+    let source = |copies: usize| {
+        let pairs = join(64, " | ", |k| format!("({}, {}, _, _)", k / 8, k % 8));
+        let one = format!(
+            "    match t {{\n        (100, 100, _, _) => {{ r = r + 7 }}\n        {pairs} | _ => {{ r = r + 1 }}\n    }}\n"
+        );
+        format!(
+            "fn f(t: tuple<int, int, int, int>) -> int {{\n    let mut r = 0\n{}    return r\n}}\n\n\
+             fn main() {{\n    print(f((0, 1, 2, 3)), f((100, 100, 3, 3)))\n}}\n",
+            one.repeat(copies)
+        )
+    };
+    compiles_to_wasm("many_matches", &source(1_024));
+    both("few_matches", &source(4), "4 28\n");
 }

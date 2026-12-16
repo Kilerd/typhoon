@@ -18,7 +18,9 @@
 //!   its arms;
 //! - [`MAX_DECISION_WORK`] bounds the rows and text building it copies;
 //! - [`MAX_TREE_SLOTS`] bounds the wasm locals the trees of one function
-//!   take.
+//!   take;
+//! - [`MAX_FUNCTION_TREE_NODES`] bounds the nodes the trees of one function
+//!   cost together.
 //!
 //! Building has no side effect, so dropping a tree costs only the work done
 //! on it.
@@ -83,6 +85,17 @@ const MAX_DECISION_WORK: usize = 1 << 20;
 /// tests build. Past it, a `match` is lowered arm by arm.
 pub(crate) const MAX_TREE_SLOTS: usize = 8192;
 
+/// The most nodes the trees of one function may cost together, counted as
+/// the cost limit counts a tree: every node but the jump-table entries no
+/// case takes, which add to a table and open no block. Each tree is within
+/// its own bounds, but a wasm engine compiles a function in memory that
+/// grows with its locals times its blocks, so many trees in one function
+/// would take far more than the arm-by-arm code of the same `match`es.
+/// It is what one tree may have, so the first tree of a function always
+/// fits; past what the trees before it left, a `match` is lowered arm by
+/// arm.
+pub(crate) const MAX_FUNCTION_TREE_NODES: usize = MAX_DECISION_NODES;
+
 /// The pattern of a field that no pattern names.
 static WILD: Pat = Pat {
     kind: PatKind::Wild,
@@ -106,6 +119,8 @@ pub(crate) struct Tree {
     leaves: Vec<usize>,
     /// The wasm value slots the tree takes, toward [`MAX_TREE_SLOTS`].
     pub(crate) slots: usize,
+    /// The nodes it costs, toward [`MAX_FUNCTION_TREE_NODES`].
+    pub(crate) nodes: usize,
     /// The most tests on one path through it.
     pub(crate) depth: usize,
 }
@@ -114,6 +129,8 @@ pub(crate) struct Tree {
 pub(crate) struct Room {
     /// The wasm value slots, toward [`MAX_TREE_SLOTS`].
     pub(crate) slots: usize,
+    /// The nodes, toward [`MAX_FUNCTION_TREE_NODES`].
+    pub(crate) nodes: usize,
     /// The tests on one path, toward [`MAX_DECISION_DEPTH`].
     pub(crate) depth: usize,
 }
@@ -257,6 +274,7 @@ impl Tree {
             occurrences: builder.occurrences,
             leaves: builder.leaves,
             slots: builder.spent.slots,
+            nodes: builder.spent.nodes.saturating_sub(builder.spent.holes),
             depth: builder.spent.depth,
         })
     }
@@ -264,15 +282,16 @@ impl Tree {
 
 impl<'t> Builder<'t> {
     /// Whether `nodes` more nodes, `holes` of them jump-table entries, stay
-    /// within [`MAX_DECISION_NODES`] and the cost limit.
+    /// within [`MAX_DECISION_NODES`], the cost limit, and what the trees
+    /// before this one left of [`MAX_FUNCTION_TREE_NODES`].
     fn fits(&self, nodes: usize, holes: usize) -> bool {
         let total = self.spent.nodes.saturating_add(nodes);
         let tests = total.saturating_sub(self.spent.holes.saturating_add(holes));
-        total <= MAX_DECISION_NODES && tests <= self.limits.cost
+        total <= MAX_DECISION_NODES && tests <= self.limits.cost && tests <= self.limits.room.nodes
     }
 
     /// Counts `count` more nodes, `holes` of them jump-table entries;
-    /// `None` past [`MAX_DECISION_NODES`] or the cost limit.
+    /// `None` past [`MAX_DECISION_NODES`], the cost limit, or the room left.
     fn add_nodes(&mut self, count: usize, holes: usize) -> Option<()> {
         let fits = self.fits(count, holes);
         self.spent.nodes = self.spent.nodes.saturating_add(count);
