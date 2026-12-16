@@ -116,8 +116,9 @@ fn no_match_of_the_golden_programs_costs_more_arm_by_arm_than_it_emits() {
 fn a_thousand_trees_in_one_function_stay_a_valid_module() {
     // Each `match` takes 54 wasm locals as a tree (four `int` columns of
     // `0 | 1` and a `str`): 1,024 of them would take 55,296, past the
-    // 50,000 a wasm function may declare, so past the first 151 they are
-    // lowered arm by arm.
+    // 50,000 a wasm function may declare. Each costs 100 nodes, so past the
+    // first 40, which take 4,000 of the 4,096 the trees of a function may
+    // cost, they are lowered arm by arm.
     let one = "    match p {\n        (0 | 1, 0 | 1, 0 | 1, 0 | 1, \"x\") => { n = n + 1 }\n        _ => {}\n    }\n";
     let src = format!(
         "fn f(p: tuple<int, int, int, int, str>) -> int {{\n    let mut n = 0\n{}    return n\n}}\n\nfn main() {{\n    print(f((0, 1, 0, 1, \"x\")))\n}}\n",

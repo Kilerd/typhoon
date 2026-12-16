@@ -21,7 +21,7 @@ use typhoon_diag::{Diagnostic, Span};
 pub use self::arm_by_arm::{ArmByArm, arm_by_arm};
 use self::lower::ArmLowering;
 use self::patterns::{ArmPattern, PatBinding};
-use self::tree::{MAX_DECISION_DEPTH, MAX_TREE_SLOTS, Room, Tree};
+use self::tree::{MAX_DECISION_DEPTH, MAX_FUNCTION_TREE_NODES, MAX_TREE_SLOTS, Room, Tree};
 use self::usefulness::{Checked, Usefulness};
 use crate::bindings::{Assigned, Binding, BindingKind};
 use crate::check::{Checker, Flow};
@@ -243,6 +243,7 @@ impl Checker<'_> {
         let nested = self.fn_state.tree_depth;
         let room = Room {
             slots: MAX_TREE_SLOTS.saturating_sub(self.fn_state.tree_slots),
+            nodes: MAX_FUNCTION_TREE_NODES.saturating_sub(self.fn_state.tree_nodes),
             depth: MAX_DECISION_DEPTH.saturating_sub(nested),
         };
         // A test may have every `match` lowered arm by arm, to count what
@@ -274,6 +275,7 @@ impl Checker<'_> {
         match tree {
             Some(tree) => {
                 self.fn_state.tree_slots = self.fn_state.tree_slots.saturating_add(tree.slots);
+                self.fn_state.tree_nodes = self.fn_state.tree_nodes.saturating_add(tree.nodes);
                 self.fn_state.tree_depth = nested + tree.depth.saturating_sub(1);
                 stmts.extend(self.emit_tree(tree, at, arms));
             }
