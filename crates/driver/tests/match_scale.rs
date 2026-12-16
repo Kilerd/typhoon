@@ -537,8 +537,8 @@ fn matches_nested_sixty_deep_in_their_first_arms() {
 fn a_thousand_matches_of_two_arms_in_one_function() {
     // `(100, 100, _, _)`, then 64 `(i, j, _, _)` and `_` in one arm: arm by
     // arm only the first arm is tested, while each tree tests the 64 pairs.
-    // The trees of a function share 4,096 nodes, so most of the 1,024
-    // `match`es are tested arm by arm.
+    // The trees of a function share 4,096 nodes past what their arms cost
+    // one by one, so most of the 1,024 `match`es are tested arm by arm.
     let source = |copies: usize| {
         let pairs = join(64, " | ", |k| format!("({}, {}, _, _)", k / 8, k % 8));
         let one = format!(
