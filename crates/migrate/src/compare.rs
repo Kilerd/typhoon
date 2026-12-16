@@ -45,22 +45,34 @@ pub(crate) struct Difference {
     pub(crate) detail: String,
 }
 
-/// One listed exception: the differences it allows, and why.
+/// One listed exception: the difference it allows, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Exception {
     pub(crate) entry: String,
-    /// The artifact; every artifact of the entry when absent.
+    /// The artifact; absent for a whole entry that was added or removed.
     pub(crate) artifact: Option<String>,
     pub(crate) change: Change,
     pub(crate) reason: String,
 }
 
 impl Exception {
+    /// Whether the exception allows `diff`: the same entry, change, and
+    /// artifact, so that an exception for a whole entry never allows a
+    /// change to one of its artifacts.
     fn allows(&self, diff: &Difference) -> bool {
-        self.entry == diff.entry
-            && self.change == diff.change
-            && (self.artifact.is_none() || self.artifact == diff.artifact)
+        self.entry == diff.entry && self.change == diff.change && self.artifact == diff.artifact
+    }
+
+    /// What is wrong with the exception, if anything.
+    fn problem(&self) -> Option<&'static str> {
+        if self.reason.trim().is_empty() {
+            Some("has no reason")
+        } else if self.artifact.is_none() && self.change == Change::Changed {
+            Some("a whole entry is only `added` or `removed`; name the changed artifact")
+        } else {
+            None
+        }
     }
 }
 
@@ -81,6 +93,14 @@ pub(crate) fn read_exceptions(path: &Path) -> Result<Vec<Exception>, Error> {
         path: path.to_path_buf(),
         source: Box::new(source),
     })?;
+    for (index, exception) in file.difference.iter().enumerate() {
+        if let Some(problem) = exception.problem() {
+            return Err(Error::Manifest {
+                what: format!("{}: difference {}", path.display(), index + 1),
+                problem: problem.to_string(),
+            });
+        }
+    }
     Ok(file.difference)
 }
 

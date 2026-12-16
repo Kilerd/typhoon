@@ -21,7 +21,14 @@ use typhoon_driver::{DriverError, FsProvider};
 use crate::error::Error;
 
 /// The version of the manifest layout.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
+
+/// The directories of golden cases, which every commit has.
+const GOLDEN_DIRS: &[(&str, &str, Expect)] = &[
+    ("tests/run", "run", Expect::Run),
+    ("examples", "examples", Expect::Run),
+    ("tests/fail", "fail", Expect::Fail),
+];
 
 /// The golden directives an entry records (`crates/driver/tests/golden`).
 const DIRECTIVES: &[&str] = &[
@@ -51,15 +58,46 @@ pub(crate) struct Manifest {
 }
 
 impl Manifest {
+    /// Reads the manifest at `path` and checks that it is complete.
     pub(crate) fn read(path: &Path) -> Result<Manifest, Error> {
         let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
             path: path.to_path_buf(),
             source,
         })?;
-        serde_json::from_str(&text).map_err(|source| Error::Json {
+        let manifest: Manifest = serde_json::from_str(&text).map_err(|source| Error::Json {
             path: path.to_path_buf(),
             source,
-        })
+        })?;
+        manifest.validate().map_err(|(what, problem)| Error::Manifest {
+            what: format!("{}: {what}", path.display()),
+            problem,
+        })?;
+        Ok(manifest)
+    }
+
+    /// Checks that the manifest is complete: its format, both runtimes'
+    /// hashes, and for each entry its modules and every artifact its
+    /// expected outcome produces on each target, and nothing else. Returns
+    /// where the first problem is, and what it is.
+    pub(crate) fn validate(&self) -> Result<(), (String, String)> {
+        if self.format != FORMAT {
+            let problem = format!("is {}, but this tool writes {FORMAT}", self.format);
+            return Err(("format".to_string(), problem));
+        }
+        let mut names = [
+            typhoon_driver::wasm::RUNTIME_WASM_NAME,
+            typhoon_driver::toolchain::RUNTIME_LIB_NAME,
+        ];
+        names.sort_unstable();
+        let keys: Vec<&str> = self.runtimes.keys().map(String::as_str).collect();
+        if keys != names || !self.runtimes.values().all(|v| is_sha256(v)) {
+            let problem = format!("must be the SHA-256 of {} and {}", names[0], names[1]);
+            return Err(("runtimes".to_string(), problem));
+        }
+        for (name, artifacts) in &self.entries {
+            check_entry(artifacts).map_err(|problem| (name.clone(), problem))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn write(&self, path: &Path) -> Result<(), Error> {
@@ -72,6 +110,81 @@ impl Manifest {
             source,
         })
     }
+}
+
+/// The artifacts an entry may have besides its `ast <module>` dumps.
+const ARTIFACTS: &[&str] = &[
+    "directives",
+    "expect",
+    "hir",
+    "native diagnostics",
+    "native ir",
+    "wasm diagnostics",
+    "wasm sha256",
+];
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// What an entry lacks, or holds that its expected outcome never produces.
+fn check_entry(artifacts: &BTreeMap<String, String>) -> Result<(), String> {
+    let get = |key: &str| artifacts.get(key).map(String::as_str);
+    let filled = |key: &str| get(key).is_some_and(|v| !v.is_empty());
+    if let Some(key) = artifacts
+        .keys()
+        .find(|k| !(ARTIFACTS.contains(&k.as_str()) || k.starts_with("ast ")))
+    {
+        return Err(format!("has an unknown artifact `{key}`"));
+    }
+    let Some(directives) = get("directives") else {
+        return Err("has no directives".to_string());
+    };
+    if !artifacts.iter().any(|(k, v)| k.starts_with("ast ") && !v.is_empty()) {
+        return Err("has no module".to_string());
+    }
+    let expect = get("expect").unwrap_or_default();
+    let wasm = match expect {
+        "run" if wasm_error(directives) => Some("wasm diagnostics"),
+        "run" => Some("wasm sha256"),
+        // A program that is only built may compile natively alone.
+        "build" if filled("wasm diagnostics") => Some("wasm diagnostics"),
+        "build" => Some("wasm sha256"),
+        "fail" => None,
+        _ => return Err("has no expected outcome".to_string()),
+    };
+    let mut need = if expect == "fail" {
+        vec!["native diagnostics"]
+    } else {
+        vec!["native ir", "hir"]
+    };
+    need.extend(wasm);
+    if let Some(key) = need.iter().find(|key| !filled(key)) {
+        return Err(format!("is expected to `{expect}` but lacks `{key}`"));
+    }
+    let unexpected = |key: &&&str| !need.contains(key) && get(key).is_some();
+    let mut outcomes = ARTIFACTS
+        .iter()
+        .filter(|key| key.starts_with("native") || key.starts_with("wasm"));
+    if let Some(key) = outcomes.find(unexpected) {
+        return Err(format!("is expected to `{expect}` but has `{key}`"));
+    }
+    if get("wasm sha256").is_some_and(|v| !is_sha256(v)) {
+        return Err("has a `wasm sha256` that is no SHA-256".to_string());
+    }
+    Ok(())
+}
+
+/// Whether the directives hold `# wasm: error <substring>`: the case
+/// compiles natively only, and its wasm compile reports diagnostics.
+fn wasm_error(directives: &str) -> bool {
+    directives.lines().any(|line| {
+        let payload = line.split_once(':').map_or("", |(_, rest)| rest).trim();
+        directive_key(line) == Some("wasm")
+            && payload
+                .split_once(char::is_whitespace)
+                .is_some_and(|(form, rest)| form == "error" && !rest.trim().is_empty())
+    })
 }
 
 /// What an entry is expected to do.
@@ -118,6 +231,9 @@ pub(crate) fn build(root: &Path) -> Result<Manifest, Error> {
         let artifacts = artifacts(&entry)?;
         manifest.entries.insert(entry.name, artifacts);
     }
+    manifest
+        .validate()
+        .map_err(|(what, problem)| Error::Manifest { what, problem })?;
     Ok(manifest)
 }
 
@@ -156,13 +272,24 @@ fn sha256(bytes: &[u8]) -> String {
 /// Every entry, in a fixed order.
 fn entries(root: &Path) -> Result<Vec<Entry>, Error> {
     let mut out = Vec::new();
-    golden_dir(root, "tests/run", "run", Expect::Run, &mut out)?;
-    golden_dir(root, "examples", "examples", Expect::Run, &mut out)?;
-    golden_dir(root, "tests/fail", "fail", Expect::Fail, &mut out)?;
-    for (path, dir) in listing(root, "bench")? {
+    for &(dir, prefix, expect) in GOLDEN_DIRS {
+        if !root.join(dir).is_dir() {
+            return Err(Error::Manifest {
+                what: dir.to_string(),
+                problem: "the directory of golden cases is missing".to_string(),
+            });
+        }
+        golden_dir(root, dir, prefix, expect, &mut out)?;
+    }
+    let bench = if root.join("bench").is_dir() {
+        listing(root, "bench")?
+    } else {
+        Vec::new()
+    };
+    for (path, dir) in bench {
         if dir && root.join(&path).join("main.ty").is_file() {
             out.push(Entry {
-                name: name_of("bench", &path),
+                name: name_of("bench", &path, true),
                 path: path.join("main.ty"),
                 dir: true,
                 expect: Expect::Build,
@@ -176,6 +303,14 @@ fn entries(root: &Path) -> Result<Vec<Entry>, Error> {
             path: site,
             dir: true,
             expect: Expect::Build,
+        });
+    }
+    let mut names: Vec<&str> = out.iter().map(|e| e.name.as_str()).collect();
+    names.sort_unstable();
+    if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
+        return Err(Error::Manifest {
+            what: pair[0].to_string(),
+            problem: "two programs have this name".to_string(),
         });
     }
     Ok(out)
@@ -201,7 +336,7 @@ fn golden_dir(
         };
         if is_case {
             out.push(Entry {
-                name: name_of(prefix, &path),
+                name: name_of(prefix, &path, is_dir),
                 path: file,
                 dir: is_dir,
                 expect,
@@ -212,27 +347,35 @@ fn golden_dir(
 }
 
 /// The sorted entries of `root/dir`, relative to `root`, each with whether
-/// it is a directory. A missing directory has none.
+/// it is a directory (following symbolic links, as the harness does).
 fn listing(root: &Path, dir: &str) -> Result<Vec<(PathBuf, bool)>, Error> {
-    let Ok(read) = std::fs::read_dir(root.join(dir)) else {
-        return Ok(Vec::new());
+    let io = |source| Error::Io {
+        path: root.join(dir),
+        source,
     };
     let mut out = Vec::new();
-    for item in read {
-        let item = item.map_err(|source| Error::Io {
-            path: root.join(dir),
+    for item in std::fs::read_dir(root.join(dir)).map_err(io)? {
+        let item = item.map_err(io)?;
+        let meta = std::fs::metadata(item.path()).map_err(|source| Error::Io {
+            path: item.path(),
             source,
         })?;
-        let is_dir = item.file_type().is_ok_and(|t| t.is_dir());
-        out.push((Path::new(dir).join(item.file_name()), is_dir));
+        out.push((Path::new(dir).join(item.file_name()), meta.is_dir()));
     }
     out.sort();
     Ok(out)
 }
 
-fn name_of(prefix: &str, path: &Path) -> String {
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-    format!("{prefix}/{}", stem.unwrap_or_default())
+/// The name of a case, as the golden harness names it: a directory by its
+/// whole name, a file by its name without the extension.
+fn name_of(prefix: &str, path: &Path, is_dir: bool) -> String {
+    let name = if is_dir {
+        path.file_name()
+    } else {
+        path.file_stem()
+    };
+    let name = name.map(|n| n.to_string_lossy().into_owned());
+    format!("{prefix}/{}", name.unwrap_or_default())
 }
 
 /// The artifacts of one entry.
@@ -265,7 +408,7 @@ fn artifacts(entry: &Entry) -> Result<BTreeMap<String, String>, Error> {
         let dump = normalized_ast(sources.text(module.file));
         out.insert(format!("ast {}", module.path), dump);
     }
-    if let Some(hir) = hir(entry, &modules, &mut diags) {
+    if let Some(hir) = hir(entry, &modules, &mut diags)? {
         out.insert("hir".to_string(), hir);
     }
     let native = if entry.dir {
@@ -273,32 +416,34 @@ fn artifacts(entry: &Entry) -> Result<BTreeMap<String, String>, Error> {
     } else {
         typhoon_driver::compile_to_ir(&file_name, &source)
     };
-    record(&mut out, "native", native.map(|ir| ir.into_bytes()), false);
+    record(&mut out, &entry.name, "native", native.map(String::into_bytes))?;
     if entry.expect != Expect::Fail {
         let wasm = if entry.dir {
             typhoon_driver::compile_path_to_wasm(&entry.path)
         } else {
             typhoon_driver::wasm::compile_to_wasm(&file_name, &source)
         };
-        record(&mut out, "wasm", wasm, true);
+        record(&mut out, &entry.name, "wasm", wasm)?;
     }
     Ok(out)
 }
 
-/// The directive lines of `source`, in order.
+/// The directive lines of `source`, in order and exactly as written: the
+/// harness keeps the blanks that end the payload of `# arg:`, `# env:`,
+/// `# stdin:`, `# stdin-file:`, and `# stderr-exact:`.
 fn directives(source: &str) -> String {
     let lines: Vec<&str> = source
         .lines()
-        .map(str::trim)
-        .filter(|line| {
-            let Some(rest) = line.strip_prefix('#') else {
-                return false;
-            };
-            let key = rest.trim_start().split(':').next().unwrap_or_default();
-            rest.contains(':') && DIRECTIVES.contains(&key)
-        })
+        .filter(|line| directive_key(line).is_some_and(|key| DIRECTIVES.contains(&key)))
         .collect();
     lines.join("\n")
+}
+
+/// The key of a `# key: payload` line.
+fn directive_key(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix('#')?.trim_start();
+    let (key, _) = rest.split_once(':')?;
+    Some(key)
 }
 
 /// The AST dump of `text` with every span left out, or a marker when it
@@ -332,42 +477,55 @@ pub(crate) fn strip_spans(dump: &str) -> String {
 }
 
 /// The HIR dump of an entry that passes `sema`, checked as the native
-/// compile path checks it.
+/// compile path checks it. Any failure but diagnostics is an error.
 fn hir(
     entry: &Entry,
     modules: &[typhoon_ast::ParsedModule],
     diags: &mut Diagnostics,
-) -> Option<String> {
+) -> Result<Option<String>, Error> {
     let program = if entry.dir {
-        typhoon_driver::check_path(&entry.path).ok()?
+        match typhoon_driver::check_path(&entry.path) {
+            Ok(program) => program,
+            Err(DriverError::Compile(_)) => return Ok(None),
+            Err(other) => return Err(failed(&entry.name, "hir", &other)),
+        }
     } else {
         if diags.has_errors() {
-            return None;
+            return Ok(None);
         }
-        let program = typhoon_sema::check_program_single_file(modules, diags)?;
-        if diags.has_errors() {
-            return None;
+        let program = typhoon_sema::check_program_single_file(modules, diags);
+        match program {
+            Some(program) if !diags.has_errors() => program,
+            _ => return Ok(None),
         }
-        program
     };
-    Some(typhoon_sema::dump_program(&program))
+    Ok(Some(typhoon_sema::dump_program(&program)))
 }
 
-/// Records the outcome of compiling for `target`: the IR text (or, for a
-/// binary module, its SHA-256), or the rendered diagnostics.
+fn failed(name: &str, target: &str, err: &DriverError) -> Error {
+    Error::Manifest {
+        what: format!("{name} ({target})"),
+        problem: format!("the compiler failed without diagnostics: {err}"),
+    }
+}
+
+/// Records the outcome of compiling for `target`: the LLVM IR text or the
+/// SHA-256 of the wasm module, or the rendered diagnostics. Any failure but
+/// diagnostics is an error.
 fn record(
     out: &mut BTreeMap<String, String>,
+    name: &str,
     target: &str,
     outcome: Result<Vec<u8>, DriverError>,
-    binary: bool,
-) {
+) -> Result<(), Error> {
     let (kind, value) = match outcome {
-        Ok(bytes) if binary => ("sha256", sha256(&bytes)),
+        Ok(bytes) if target == "wasm" => ("sha256", sha256(&bytes)),
         Ok(bytes) => ("ir", String::from_utf8_lossy(&bytes).into_owned()),
         Err(DriverError::Compile(diagnostics)) => ("diagnostics", diagnostics.join("\n")),
-        Err(other) => ("error", other.to_string()),
+        Err(other) => return Err(failed(name, target, &other)),
     };
     out.insert(format!("{target} {kind}"), value);
+    Ok(())
 }
 
 #[cfg(test)]

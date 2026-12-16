@@ -28,6 +28,10 @@ pub(crate) enum Error {
         entry: usize,
         problem: &'static str,
     },
+    /// A manifest lacks what its entries need, or a program could not be
+    /// measured.
+    #[error("{what}: {problem}")]
+    Manifest { what: String, problem: String },
     /// The rewritten file does not parse, or would be rewritten again.
     #[error("{}:{line}: the rewritten source {problem}", path.display())]
     Rewrite {

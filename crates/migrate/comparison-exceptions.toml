@@ -2,7 +2,8 @@
 # manifests of this PR's base and head, each with a reason. `typhoon-migrate
 # compare` fails on a difference that is not listed here and on an entry
 # here that matches no difference. Each PR replaces this list with its own
-# until PR 5 has landed. An entry without `artifact` covers the whole entry.
+# until PR 5 has landed. An entry without `artifact` covers only a whole entry
+# that was added or removed; any other difference names its artifact.
 #
 # This PR (part 1, §4.12 #1): the parser accepts `;` at statement ends.
 
