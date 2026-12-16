@@ -5,12 +5,13 @@
 //! The entries are those of the golden harness (`crates/driver/tests/
 //! golden.rs`: the single-file and `dir/main.ty` cases of `tests/run`,
 //! `examples`, and `tests/fail`), the `bench/*/main.ty` programs, and the
-//! website (`site/server.ty`). Each entry records only the artifacts its
+//! website (`site/server.ty`), all of which must be there. Each entry
+//! records the modules the loader returns for it and only the artifacts its
 //! expected outcome produces. The tool uses only interfaces that exist at
 //! every commit it measures: the loader and parser, the AST dump,
 //! `typhoon_sema::dump_program`, and the driver's two code generators.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,10 @@ use typhoon_driver::{DriverError, FsProvider};
 use crate::error::Error;
 
 /// The version of the manifest layout.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
+
+/// The AST dump of a module that does not parse.
+const NO_PARSE: &str = "<does not parse>";
 
 /// The directories of golden cases, which every commit has.
 const GOLDEN_DIRS: &[(&str, &str, Expect)] = &[
@@ -78,7 +82,8 @@ impl Manifest {
     }
 
     /// Checks that the manifest is complete: its format, both runtimes'
-    /// hashes, and for each entry its modules and every artifact its
+    /// hashes, and for each entry the outcome its group expects, an AST
+    /// dump of exactly the modules it lists, and every artifact its
     /// expected outcome produces on each target, and nothing else. Returns
     /// where the first problem is, and what it is.
     pub(crate) fn validate(&self) -> Result<(), (String, String)> {
@@ -97,7 +102,7 @@ impl Manifest {
             return Err(("runtimes".to_string(), problem));
         }
         for (name, artifacts) in &self.entries {
-            check_entry(artifacts).map_err(|problem| (name.clone(), problem))?;
+            check_entry(name, artifacts).map_err(|problem| (name.clone(), problem))?;
         }
         Ok(())
     }
@@ -114,11 +119,15 @@ impl Manifest {
     }
 }
 
-/// The artifacts an entry may have besides its `ast <module>` dumps.
+/// The artifacts an entry may have besides its `ast <module>` dumps:
+/// `modules` lists the modules the loader returns, one name per line in
+/// sorted order, and `entry module` names the one it was asked to load.
 const ARTIFACTS: &[&str] = &[
     "directives",
+    "entry module",
     "expect",
     "hir",
+    "modules",
     "native diagnostics",
     "native ir",
     "wasm diagnostics",
@@ -129,8 +138,9 @@ fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// What an entry lacks, or holds that its expected outcome never produces.
-fn check_entry(artifacts: &BTreeMap<String, String>) -> Result<(), String> {
+/// What the entry `name` lacks, or holds that its expected outcome never
+/// produces.
+fn check_entry(name: &str, artifacts: &BTreeMap<String, String>) -> Result<(), String> {
     let get = |key: &str| artifacts.get(key).map(String::as_str);
     let filled = |key: &str| get(key).is_some_and(|v| !v.is_empty());
     if let Some(key) = artifacts
@@ -142,13 +152,17 @@ fn check_entry(artifacts: &BTreeMap<String, String>) -> Result<(), String> {
     let Some(directives) = get("directives") else {
         return Err("has no directives".to_string());
     };
-    if !artifacts
-        .iter()
-        .any(|(k, v)| k.starts_with("ast ") && !v.is_empty())
-    {
-        return Err("has no module".to_string());
-    }
     let expect = get("expect").unwrap_or_default();
+    let Some(wanted) = expected_of(name) else {
+        return Err("is in no group of entries".to_string());
+    };
+    if expect != wanted.as_str() {
+        return Err(format!(
+            "is expected to `{expect}`, but its group's entries are expected to `{}`",
+            wanted.as_str()
+        ));
+    }
+    check_modules(artifacts, wanted == Expect::Fail)?;
     let wasm = match expect {
         "run" if wasm_error(directives) => Some("wasm diagnostics"),
         "run" => Some("wasm sha256"),
@@ -178,6 +192,52 @@ fn check_entry(artifacts: &BTreeMap<String, String>) -> Result<(), String> {
         return Err("has a `wasm sha256` that is no SHA-256".to_string());
     }
     Ok(())
+}
+
+/// The outcome the entry `name` must be expected to have, by its group:
+/// the golden directory it comes from, `bench`, or `site`.
+fn expected_of(name: &str) -> Option<Expect> {
+    let (group, _) = name.split_once('/')?;
+    let golden = GOLDEN_DIRS.iter().find(|&&(_, prefix, _)| prefix == group);
+    golden
+        .map(|&(_, _, expect)| expect)
+        .or_else(|| ["bench", "site"].contains(&group).then_some(Expect::Build))
+}
+
+/// What is wrong with an entry's modules: it must have an AST dump of
+/// exactly the modules it lists, the entry module among them, and no dump
+/// may be empty or, unless the entry is expected to fail, say that its
+/// module does not parse.
+fn check_modules(artifacts: &BTreeMap<String, String>, fail: bool) -> Result<(), String> {
+    let listed: BTreeSet<&str> = artifacts
+        .get("modules")
+        .map(|m| m.lines().collect())
+        .unwrap_or_default();
+    if listed.is_empty() {
+        return Err("lists no module".to_string());
+    }
+    let entry = artifacts.get("entry module").map_or("", String::as_str);
+    if !listed.contains(entry) {
+        return Err(format!("has an entry module `{entry}` it does not list"));
+    }
+    let dumped: BTreeSet<&str> = artifacts
+        .keys()
+        .filter_map(|k| k.strip_prefix("ast "))
+        .collect();
+    if let Some(module) = listed.difference(&dumped).next() {
+        return Err(format!("lacks `ast {module}`"));
+    }
+    if let Some(module) = dumped.difference(&listed).next() {
+        return Err(format!("has `ast {module}`, a module it does not list"));
+    }
+    let bad = |dump: &str| dump.is_empty() || (!fail && dump == NO_PARSE);
+    match artifacts
+        .iter()
+        .find(|(k, v)| k.starts_with("ast ") && bad(v))
+    {
+        Some((key, _)) => Err(format!("has no AST in `{key}`")),
+        None => Ok(()),
+    }
 }
 
 /// Whether the directives hold `# wasm: error <substring>`: the case
@@ -278,21 +338,13 @@ fn sha256(bytes: &[u8]) -> String {
 fn entries(root: &Path) -> Result<Vec<Entry>, Error> {
     let mut out = Vec::new();
     for &(dir, prefix, expect) in GOLDEN_DIRS {
-        if !root.join(dir).is_dir() {
-            return Err(Error::Manifest {
-                what: dir.to_string(),
-                problem: "the directory of golden cases is missing".to_string(),
-            });
-        }
+        require_dir(root, dir, "the directory of golden cases is missing")?;
         golden_dir(root, dir, prefix, expect, &mut out)?;
     }
-    let bench = if root.join("bench").is_dir() {
-        listing(root, "bench")?
-    } else {
-        Vec::new()
-    };
-    for (path, dir) in bench {
-        if dir && root.join(&path).join("main.ty").is_file() {
+    require_dir(root, "bench", "the directory of benchmarks is missing")?;
+    let before = out.len();
+    for (path, dir) in listing(root, "bench")? {
+        if dir && is_file(&root.join(&path).join("main.ty"))? {
             out.push(Entry {
                 name: name_of("bench", &path, true),
                 path: path.join("main.ty"),
@@ -301,15 +353,25 @@ fn entries(root: &Path) -> Result<Vec<Entry>, Error> {
             });
         }
     }
-    let site = PathBuf::from("site/server.ty");
-    if root.join(&site).is_file() {
-        out.push(Entry {
-            name: "site/server".to_string(),
-            path: site,
-            dir: true,
-            expect: Expect::Build,
+    if out.len() == before {
+        return Err(Error::Manifest {
+            what: "bench".to_string(),
+            problem: "no benchmark has a `main.ty`".to_string(),
         });
     }
+    let site = PathBuf::from("site/server.ty");
+    if !is_file(&root.join(&site))? {
+        return Err(Error::Manifest {
+            what: site.display().to_string(),
+            problem: "the website's program is missing".to_string(),
+        });
+    }
+    out.push(Entry {
+        name: "site/server".to_string(),
+        path: site,
+        dir: true,
+        expect: Expect::Build,
+    });
     let mut names: Vec<&str> = out.iter().map(|e| e.name.as_str()).collect();
     names.sort_unstable();
     if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
@@ -332,10 +394,9 @@ fn golden_dir(
 ) -> Result<(), Error> {
     for (path, is_dir) in listing(root, dir)? {
         let (file, is_case) = if is_dir {
-            (
-                path.join("main.ty"),
-                root.join(&path).join("main.ty").is_file(),
-            )
+            let file = path.join("main.ty");
+            let is_case = is_file(&root.join(&file))?;
+            (file, is_case)
         } else {
             (path.clone(), path.extension().is_some_and(|e| e == "ty"))
         };
@@ -349,6 +410,35 @@ fn golden_dir(
         }
     }
     Ok(())
+}
+
+/// The metadata of `path`, following symbolic links as the harness does,
+/// or `None` when nothing is there. Any other error reading it is one.
+fn probe(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Whether `path` is a file; an error reading it, but its absence, is one.
+fn is_file(path: &Path) -> Result<bool, Error> {
+    Ok(probe(path)?.is_some_and(|meta| meta.is_file()))
+}
+
+/// Fails with `problem` unless `root/dir` is a directory.
+fn require_dir(root: &Path, dir: &str, problem: &str) -> Result<(), Error> {
+    if probe(&root.join(dir))?.is_some_and(|meta| meta.is_dir()) {
+        return Ok(());
+    }
+    Err(Error::Manifest {
+        what: dir.to_string(),
+        problem: problem.to_string(),
+    })
 }
 
 /// The sorted entries of `root/dir`, relative to `root`, each with whether
@@ -413,6 +503,12 @@ fn artifacts(entry: &Entry) -> Result<BTreeMap<String, String>, Error> {
         let dump = normalized_ast(sources.text(module.file));
         out.insert(format!("ast {}", module.path), dump);
     }
+    let names: BTreeSet<&str> = modules.iter().map(|m| m.path.as_str()).collect();
+    let names: Vec<&str> = names.into_iter().collect();
+    out.insert("modules".to_string(), names.join("\n"));
+    let entry_module = modules.iter().find(|m| m.is_entry);
+    let entry_module = entry_module.map(|m| m.path.clone()).unwrap_or_default();
+    out.insert("entry module".to_string(), entry_module);
     if let Some(hir) = hir(entry, &modules, &mut diags)? {
         out.insert("hir".to_string(), hir);
     }
@@ -462,7 +558,7 @@ fn normalized_ast(text: &str) -> String {
     let mut diags = Diagnostics::new();
     let module = typhoon_parser::parse_module(FileId(0), text, &mut diags);
     if diags.has_errors() {
-        return "<does not parse>".to_string();
+        return NO_PARSE.to_string();
     }
     strip_spans(&typhoon_ast::dump(&module))
 }

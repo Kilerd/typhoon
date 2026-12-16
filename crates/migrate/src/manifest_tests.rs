@@ -38,12 +38,15 @@ fn golden_directives_are_recorded_as_written() {
     assert_eq!(directives("# stdin:   b  \n"), "# stdin:   b  ");
 }
 
-/// A scratch repository with the three directories of golden cases.
+/// A scratch repository with the three directories of golden cases, one
+/// benchmark, and the website.
 fn golden_tree(name: &str) -> Scratch {
     let dir = Scratch::new(&format!("manifest-{name}"));
     for sub in ["tests/run", "tests/fail", "examples"] {
         std::fs::create_dir_all(dir.join(sub)).expect("create a directory");
     }
+    write(&dir, "bench/fib/main.ty");
+    write(&dir, "site/server.ty");
     dir
 }
 
@@ -55,15 +58,27 @@ fn write(dir: &Scratch, rel: &str) {
     std::fs::write(path, "fn main() {}\n").expect("write a case");
 }
 
+fn names(dir: &Scratch) -> Vec<String> {
+    let found = entries(dir.path()).expect("the cases are listed");
+    found.into_iter().map(|e| e.name).collect()
+}
+
 #[test]
 fn cases_are_named_as_the_golden_harness_names_them() {
     let dir = golden_tree("names");
     write(&dir, "tests/run/a.one/main.ty");
     write(&dir, "tests/run/a.two/main.ty");
     write(&dir, "tests/run/b.ty");
-    let found = entries(dir.path()).expect("the cases are listed");
-    let names: Vec<&str> = found.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, ["run/a.one", "run/a.two", "run/b"]);
+    assert_eq!(
+        names(&dir),
+        [
+            "run/a.one",
+            "run/a.two",
+            "run/b",
+            "bench/fib",
+            "site/server"
+        ]
+    );
 }
 
 #[test]
@@ -78,6 +93,56 @@ fn two_cases_of_one_name_or_a_missing_directory_fail() {
     assert!(entries(dir.path()).is_err());
 }
 
+#[test]
+fn the_benchmarks_and_the_website_must_be_there() {
+    // A directory without a `main.ty` is no case, as the harness has it.
+    let dir = golden_tree("optional");
+    std::fs::create_dir_all(dir.join("tests/run/notes")).expect("create a directory");
+    std::fs::create_dir_all(dir.join("bench/data")).expect("create a directory");
+    assert_eq!(names(&dir), ["bench/fib", "site/server"]);
+
+    let dir = golden_tree("no-site");
+    std::fs::remove_file(dir.join("site/server.ty")).expect("remove a file");
+    assert!(entries(dir.path()).is_err());
+
+    let dir = golden_tree("no-bench");
+    std::fs::remove_dir_all(dir.join("bench")).expect("remove a directory");
+    assert!(entries(dir.path()).is_err());
+
+    let dir = golden_tree("no-benchmark");
+    std::fs::remove_file(dir.join("bench/fib/main.ty")).expect("remove a file");
+    assert!(entries(dir.path()).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_case_that_cannot_be_read_fails_the_listing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // A `main.ty` that is a loop of symbolic links is an error, not a
+    // missing file.
+    let dir = golden_tree("loop");
+    std::fs::create_dir_all(dir.join("tests/run/case")).expect("create a directory");
+    std::os::unix::fs::symlink("main.ty", dir.join("tests/run/case/main.ty"))
+        .expect("create a link");
+    assert!(entries(dir.path()).is_err());
+
+    // A case directory that may not be entered (`tests/run/modules_imports`
+    // with mode 0): its `main.ty` cannot be probed. A user whose privileges
+    // ignore the mode reads it, and has nothing to check.
+    let dir = golden_tree("closed");
+    write(&dir, "tests/run/modules_imports/main.ty");
+    let closed = dir.join("tests/run/modules_imports");
+    let mode = |m| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(m));
+    mode(0o000).expect("close the directory");
+    let privileged = std::fs::read_dir(&closed).is_ok();
+    let listed = entries(dir.path());
+    mode(0o755).expect("open the directory");
+    if !privileged {
+        assert!(listed.is_err(), "{:?}", listed.map(|e| e.len()));
+    }
+}
+
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn artifacts(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -87,6 +152,28 @@ fn artifacts(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The artifacts of a `run` entry of the one module `main`.
+const RUN: [(&str, &str); 8] = [
+    ("expect", "run"),
+    ("directives", ""),
+    ("entry module", "main"),
+    ("modules", "main"),
+    ("ast main", "Module"),
+    ("hir", "h"),
+    ("native ir", "ir"),
+    ("wasm sha256", HASH),
+];
+
+/// The artifacts of a `fail` entry whose one module does not parse.
+const FAIL: [(&str, &str); 6] = [
+    ("expect", "fail"),
+    ("directives", "# error: x"),
+    ("entry module", "main"),
+    ("modules", "main"),
+    ("ast main", "<does not parse>"),
+    ("native diagnostics", "error: x"),
+];
+
 /// A complete manifest of one `run` entry, one native-only `run` entry,
 /// one `fail` entry, and one `build` entry that compiles natively only.
 fn complete() -> Manifest {
@@ -94,37 +181,18 @@ fn complete() -> Manifest {
         typhoon_driver::wasm::RUNTIME_WASM_NAME,
         typhoon_driver::toolchain::RUNTIME_LIB_NAME,
     ];
-    let module = ("ast main", "Module");
-    let run = [
-        ("expect", "run"),
-        ("directives", ""),
-        module,
-        ("hir", "h"),
-        ("native ir", "ir"),
-        ("wasm sha256", HASH),
-    ];
-    let native_only = [
-        ("expect", "run"),
+    let mut native_only = artifacts(&RUN);
+    native_only.remove("wasm sha256");
+    native_only.extend(artifacts(&[
         ("directives", "# wasm: error unsupported"),
-        module,
-        ("hir", "h"),
-        ("native ir", "ir"),
         ("wasm diagnostics", "error: unsupported"),
-    ];
-    let fail = [
-        ("expect", "fail"),
-        ("directives", "# error: x"),
-        ("ast main", "<does not parse>"),
-        ("native diagnostics", "error: x"),
-    ];
-    let build = [
+    ]));
+    let mut build = artifacts(&RUN);
+    build.remove("wasm sha256");
+    build.extend(artifacts(&[
         ("expect", "build"),
-        ("directives", ""),
-        module,
-        ("hir", "h"),
-        ("native ir", "ir"),
         ("wasm diagnostics", "error: no sockets"),
-    ];
+    ]));
     Manifest {
         format: FORMAT,
         runtimes: runtimes
@@ -132,10 +200,10 @@ fn complete() -> Manifest {
             .map(|n| (n.to_string(), HASH.to_string()))
             .collect(),
         entries: [
-            ("run/a", artifacts(&run)),
-            ("run/ffi", artifacts(&native_only)),
-            ("fail/b", artifacts(&fail)),
-            ("site/server", artifacts(&build)),
+            ("run/a", artifacts(&RUN)),
+            ("run/ffi", native_only),
+            ("fail/b", artifacts(&FAIL)),
+            ("site/server", build),
         ]
         .into_iter()
         .map(|(name, a)| (name.to_string(), a))
@@ -158,7 +226,7 @@ type Break = fn(&mut Manifest);
 
 #[test]
 fn a_manifest_without_what_its_entries_need_is_invalid() {
-    let broken: [(&str, Break); 7] = [
+    let broken: [(&str, Break); 14] = [
         ("an older format", |m| m.format = FORMAT - 1),
         ("a runtime missing", |m| m.runtimes.clear()),
         ("a run entry without its HIR", |m| {
@@ -181,6 +249,27 @@ fn a_manifest_without_what_its_entries_need_is_invalid() {
         ("an error that is no diagnostic", |m| {
             entry(m, "run/a").insert("native error".to_string(), "clang".to_string());
         }),
+        ("a build entry expected to run", |m| {
+            entry(m, "site/server").insert("expect".to_string(), "run".to_string());
+        }),
+        ("an entry of no group", |m| {
+            m.entries.insert("misc/a".to_string(), artifacts(&RUN));
+        }),
+        ("a dump of a module it does not list", |m| {
+            entry(m, "run/a").insert("ast geo".to_string(), "Module".to_string());
+        }),
+        ("an entry module it does not list", |m| {
+            entry(m, "run/a").insert("entry module".to_string(), "geo".to_string());
+        }),
+        ("no modules", |m| {
+            entry(m, "fail/b").remove("modules");
+        }),
+        ("a run entry whose module does not parse", |m| {
+            entry(m, "run/a").insert("ast main".to_string(), "<does not parse>".to_string());
+        }),
+        ("an empty dump", |m| {
+            entry(m, "fail/b").insert("ast main".to_string(), String::new());
+        }),
     ];
     for (what, breaks) in broken {
         let mut manifest = complete();
@@ -200,4 +289,49 @@ fn reading_a_manifest_checks_it() {
     assert!(Manifest::read(&path).is_err());
     complete().write(&path).expect("write the manifest");
     assert_eq!(Manifest::read(&path).ok(), Some(complete()));
+}
+
+/// Whether `manifest`, written and read back, is accepted.
+fn reads(manifest: &Manifest, name: &str) -> bool {
+    let dir = Scratch::new(&format!("manifest-{name}"));
+    let path = dir.path().join("m.json");
+    manifest.write(&path).expect("write the manifest");
+    Manifest::read(&path).is_ok()
+}
+
+#[test]
+fn a_run_entry_with_the_artifacts_of_a_failure_is_rejected_on_read() {
+    // The head of this change, with `run/semicolon_accepted` claiming to
+    // fail, its module unparsed and only native diagnostics: an added
+    // entry is compared as a whole, so only reading it can catch this.
+    let mut manifest = complete();
+    let mut add = |name: &str, set: &[(&str, &str)]| {
+        manifest.entries.insert(name.to_string(), artifacts(set));
+    };
+    add("run/semicolon_terminators", &RUN);
+    add("fail/semicolon_after_field", &FAIL);
+    add("run/semicolon_accepted", &RUN);
+    assert!(reads(&manifest, "accepted-ok"));
+    entry(&mut manifest, "run/semicolon_accepted").clear();
+    entry(&mut manifest, "run/semicolon_accepted").extend(artifacts(&FAIL));
+    assert!(!reads(&manifest, "accepted-fails"));
+}
+
+#[test]
+fn a_module_left_out_of_both_sides_is_rejected_on_read() {
+    // `tests/run/modules_imports/main.ty:8-11` imports `geo.shapes`; a
+    // manifest that dumps `main` alone would compare clean against another
+    // that does the same.
+    let mut manifest = complete();
+    let mut imports = artifacts(&RUN);
+    imports.extend(artifacts(&[
+        ("modules", "geo.shapes\nmain"),
+        ("ast geo.shapes", "Module"),
+    ]));
+    manifest
+        .entries
+        .insert("run/modules_imports".to_string(), imports);
+    assert!(reads(&manifest, "imports-ok"));
+    entry(&mut manifest, "run/modules_imports").remove("ast geo.shapes");
+    assert!(!reads(&manifest, "imports-lost"));
 }
