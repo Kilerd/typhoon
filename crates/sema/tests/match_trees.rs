@@ -438,18 +438,16 @@ fn the_switches_and_indexes_of_a_tree_count_toward_its_wasm_locals() {
     // switches, then on each of the 16 paths a `str` test, with its index
     // and switch, and the first arm, which all 16 paths reach, with its
     // index and switch. With the 5 fields, a tree takes 54 wasm locals. It
-    // costs 100 nodes, and its arms 10 one by one (an `if`, and a test for
-    // each alternative and for the `str`), so each tree is charged 90: 45
-    // take 4,050 of the 4,096 nodes of a function, and the 46th is lowered
-    // arm by arm.
+    // costs 100 nodes, so 40 trees take 4,000 of the 4,096 nodes of a
+    // function, and the 41st is lowered arm by arm.
     let one = "    match p {\n        (0 | 1, 0 | 1, 0 | 1, 0 | 1, \"x\") => { n = n + 1 }\n        _ => {}\n    }";
     let src = format!(
         "fn f(p: tuple<int, int, int, int, str>) -> int {{\n    let mut n = 0\n{}\n    return n\n}}\n\nfn main() {{}}\n",
-        join(46, "\n", |_| one.to_string())
+        join(41, "\n", |_| one.to_string())
     );
     let program = ok(&src);
     let (f, trees) = trees_in(&program, "f");
-    assert_eq!((trees, f.tree_slots), (45, 45 * 54));
+    assert_eq!((trees, f.tree_slots), (40, 40 * 54));
 }
 
 /// The function `name` of `program`, and how many trees were built in it:
@@ -470,8 +468,7 @@ fn trees_in<'p>(program: &'p Program, name: &str) -> (&'p Function, usize) {
 
 /// A `match` of `k` on `literals` literals from `0`, whose arms return,
 /// then `_`: a switch of `literals + 2` nodes, the test, a leaf for each
-/// literal and one for the default, while its arms cost `2 * literals` one
-/// by one (an `if` and a test each). It is charged nothing.
+/// literal and one for the default.
 fn switch_of(literals: usize) -> String {
     let arms = join(literals, "\n", |i| {
         format!("        {i} => {{ return {i} }}")
@@ -479,93 +476,75 @@ fn switch_of(literals: usize) -> String {
     format!("    match k {{\n{arms}\n        _ => {{}}\n    }}\n")
 }
 
-/// A `match` of `k` whose first arm returns for `0`, and whose second,
-/// `1 | ... | alternatives | _`, does nothing: arm by arm, one `if` with
-/// one test, which cost 2, and as a tree, a switch of `alternatives + 3`
-/// nodes. It is charged `alternatives + 1`.
-fn spread(alternatives: usize) -> String {
-    let rest = join(alternatives, " | ", |i| (i + 1).to_string());
-    format!("    match k {{\n        0 => {{ return 0 }}\n        {rest} | _ => {{}}\n    }}\n")
-}
-
-/// A function `name` of `count` [`spread`]s charged 64 nodes each, then
-/// `last`.
-fn spreads(name: &str, count: usize, last: &str) -> String {
+/// A function `name` of `count` switches of 64 nodes, then `last`.
+fn switches(name: &str, count: usize, last: &str) -> String {
     format!(
         "fn {name}(k: int) -> int {{\n{}{last}    return -1\n}}\n\n",
-        spread(63).repeat(count)
+        switch_of(62).repeat(count)
     )
 }
 
 #[test]
-fn the_trees_of_one_function_share_a_node_budget_past_their_arms() {
-    // 64 trees charged 64 nodes take the 4,096 the trees of `f` may cost
-    // past their arms, so the 65th `match` is lowered arm by arm, with one
-    // `if`. `g` starts again from none. The 100 switches of `h` cost 6,400
-    // nodes, but less than their arms, so none is charged and all are
-    // trees.
+fn the_trees_of_one_function_share_a_node_budget() {
+    // 64 switches take the 4,096 nodes the trees of `f` may cost together,
+    // so the 65th `match` is lowered arm by arm, with an `if` for each of
+    // its literals. `g` starts again from none.
     let src = format!(
-        "{}{}fn h(k: int) -> int {{\n{}    return -1\n}}\n\nfn main() {{}}\n",
-        spreads("f", 64, &spread(63)),
-        spreads("g", 64, ""),
-        switch_of(62).repeat(100)
+        "{}{}fn main() {{}}\n",
+        switches("f", 64, &switch_of(62)),
+        switches("g", 64, "")
     );
     let program = ok(&src);
-    let trees: Vec<usize> = ["f", "g", "h"]
-        .iter()
-        .map(|name| trees_in(&program, name).1)
-        .collect();
-    assert_eq!(trees, [64, 64, 100]);
-    assert_eq!(lines_starting(&dump_program(&program), "if "), 1);
+    assert_eq!(
+        (trees_in(&program, "f").1, trees_in(&program, "g").1),
+        (64, 64)
+    );
+    let dump = dump_program(&program);
+    assert_eq!(dump.matches("switch ").count(), 128);
+    assert_eq!(lines_starting(&dump, "if "), 62);
 }
 
 #[test]
 fn the_trees_nested_in_the_arms_of_a_match_count_before_it() {
-    // The `match` in the arm of a function's last is checked, and its tree
-    // built and charged, first. The tree of the `match` that holds it costs
-    // 3 nodes and its arms 2, so it is charged 1.
-    // - `f`: after 63 trees, the nested one takes the last 64 nodes, and
-    //   the `match` that holds it is lowered arm by arm, with one `if`.
-    // - `g`: after 62, both fit.
-    // - `h`: after 63, the nested switch is charged nothing, so the
-    //   `match` that holds it fits.
-    let nested = |inner: &str| {
-        format!(
-            "    match k {{\n        100 => {{\n{inner}            return 100\n        }}\n        _ => {{}}\n    }}\n"
-        )
-    };
+    // The `match` in the arm of `f`'s last is checked, and its tree built,
+    // first: after 63 switches, it takes the last 64 of the 4,096 nodes,
+    // so the `match` that holds it, whose tree would cost 3, is lowered arm
+    // by arm, with one `if`. After 62 switches, both fit.
+    let nested = format!(
+        "    match k {{\n        100 => {{\n{}            return 100\n        }}\n        _ => {{}}\n    }}\n",
+        switch_of(62)
+    );
     let src = format!(
-        "{}{}{}fn main() {{}}\n",
-        spreads("f", 63, &nested(&spread(63))),
-        spreads("g", 62, &nested(&spread(63))),
-        spreads("h", 63, &nested(&switch_of(62)))
+        "{}{}fn main() {{}}\n",
+        switches("f", 63, &nested),
+        switches("g", 62, &nested)
     );
     let program = ok(&src);
-    let trees: Vec<usize> = ["f", "g", "h"]
-        .iter()
-        .map(|name| trees_in(&program, name).1)
-        .collect();
-    assert_eq!(trees, [64, 64, 65]);
-    assert_eq!(lines_starting(&dump_program(&program), "if "), 1);
+    assert_eq!(
+        (trees_in(&program, "f").1, trees_in(&program, "g").1),
+        (64, 64)
+    );
+    let dump = dump_program(&program);
+    assert_eq!(lines_starting(&dump, "if "), 1, "{dump}");
 }
 
 #[test]
 fn a_function_is_charged_only_the_nodes_of_the_trees_built() {
-    // A test of the last of 4,000 tags costs 3 nodes, and its arms 2: the
-    // 3,999 entries of its table that the default takes count toward the
-    // tree's own budget only, so it is charged 1. With 63 trees charged 64
-    // after it, 63 of the 4,096 are left. A tree charged 64 does not fit,
-    // and its `match`, lowered arm by arm, is charged nothing, so a tree
-    // charged 63 after it fits exactly.
+    // A test of the last of 4,000 tags costs 3 nodes: the 3,999 entries of
+    // its table that the default takes count toward the tree's own budget
+    // only. With 63 switches of 64 nodes after it, 61 of the 4,096 are left.
+    // A switch of 62 nodes does not fit, and its `match`, lowered arm by
+    // arm, is charged nothing, so a switch of 61 after it fits exactly.
     let variants = join(4_000, "\n", |i| format!("    V{i}"));
     let src = format!(
         "enum E {{\n{variants}\n}}\n\nfn f(e: E, k: int) -> int {{\n    match e {{\n        E.V3999 => {{ return 1 }}\n        _ => {{}}\n    }}\n{}{}{}    return -1\n}}\n\nfn main() {{}}\n",
-        spread(63).repeat(63),
-        spread(63),
-        spread(62)
+        switch_of(62).repeat(63),
+        switch_of(60),
+        switch_of(59)
     );
     let program = ok(&src);
     assert_eq!(trees_in(&program, "f").1, 65);
-    // Only the `match` that did not fit is tested arm by arm.
-    assert_eq!(lines_starting(&dump_program(&program), "if "), 1);
+    // Only the switch of 62 nodes is tested arm by arm.
+    let dump = dump_program(&program);
+    assert_eq!(lines_starting(&dump, "if "), 60);
 }

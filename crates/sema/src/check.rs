@@ -139,8 +139,8 @@ pub(crate) struct FnState {
     /// The wasm locals the decision trees of this function take
     /// (RFC-0008 §4.8 #2).
     pub(crate) tree_slots: usize,
-    /// The nodes the decision trees of this function cost past what the
-    /// arms of their `match`es cost one by one (RFC-0008 §4.8 #2).
+    /// The nodes the decision trees of this function cost (RFC-0008 §4.8
+    /// #2).
     pub(crate) tree_nodes: usize,
     /// How many tests the decision trees lowered so far add to a path, past
     /// the first of each, along the deepest chain of `match`es nested in

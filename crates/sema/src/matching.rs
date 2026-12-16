@@ -275,7 +275,7 @@ impl Checker<'_> {
         match tree {
             Some(tree) => {
                 self.fn_state.tree_slots = self.fn_state.tree_slots.saturating_add(tree.slots);
-                self.fn_state.tree_nodes = self.fn_state.tree_nodes.saturating_add(tree.excess);
+                self.fn_state.tree_nodes = self.fn_state.tree_nodes.saturating_add(tree.nodes);
                 self.fn_state.tree_depth = nested + tree.depth.saturating_sub(1);
                 stmts.extend(self.emit_tree(tree, at, arms));
             }
