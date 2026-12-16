@@ -3,7 +3,7 @@
 //! bodiless signature, in every Typhoon source of the given files and
 //! directories, and reports what it cannot migrate.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use typhoon_diag::{Diagnostics, FileId};
 
@@ -139,11 +139,13 @@ fn collect(
     Ok(())
 }
 
-/// `path` relative to `root`, with `/` separators.
+/// `path` relative to `root`, with `/` separators and without `.`
+/// components, as the locked list spells it.
 fn relative(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let parts: Vec<String> = rel
         .components()
+        .filter(|c| *c != Component::CurDir)
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
     parts.join("/")

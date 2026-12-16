@@ -124,9 +124,15 @@ fn a_source_that_does_not_parse_must_be_locked() {
         entry("tests/fail/broken.ty", None, Kind::SyntaxError),
         entry("src/t.rs", Some(1), Kind::SyntaxError),
     ];
-    let report = run(&repo.options(true, locked)).expect("the check succeeds");
+    let report = run(&repo.options(true, locked.clone())).expect("the check succeeds");
     assert!(report.is_clean(), "{report:?}");
     assert_eq!(repo.read("tests/fail/broken.ty"), broken);
+
+    // A path given as `./tests` still matches the list.
+    let mut opts = repo.options(true, locked);
+    opts.paths = vec![repo.0.join("./tests"), repo.0.join("src")];
+    let report = run(&opts).expect("the check succeeds");
+    assert!(report.is_clean(), "{report:?}");
 }
 
 #[test]
