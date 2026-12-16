@@ -153,9 +153,12 @@ fn entry<'a>(m: &'a mut Manifest, name: &str) -> &'a mut BTreeMap<String, String
     m.entries.entry(name.to_string()).or_default()
 }
 
+/// A change that leaves a manifest incomplete.
+type Break = fn(&mut Manifest);
+
 #[test]
 fn a_manifest_without_what_its_entries_need_is_invalid() {
-    let broken: [(&str, fn(&mut Manifest)); 7] = [
+    let broken: [(&str, Break); 7] = [
         ("an older format", |m| m.format = FORMAT - 1),
         ("a runtime missing", |m| m.runtimes.clear()),
         ("a run entry without its HIR", |m| {
