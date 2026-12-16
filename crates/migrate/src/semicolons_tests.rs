@@ -286,3 +286,26 @@ fn c() {
     assert!(text.contains(r#"("x += 1;", BinOp::Add)"#), "{text}");
     assert!(repo.run(true, Vec::new()).is_clean());
 }
+
+#[test]
+fn a_file_name_or_a_directory_beside_a_program_is_no_piece_of_it() {
+    // `crates/sema/tests/modules.rs:51-55`: a file table passed to a helper
+    // that takes one source; `crates/cli/tests/memory_limit.rs:187-189`: a
+    // scratch directory passed beside a `.ty` file name.
+    let repo = Repo::new("paths");
+    let path = "crates/sema/tests/modules.rs";
+    repo.write(
+        path,
+        r#"fn t() {
+    ok(&[(
+        "geo/shapes.ty",
+        "pub fn f() {\n    g()\n}\n",
+    )]);
+    let dir = Scratch::new("memory-check");
+    write(&dir, "main.ty", "fn main() {\n    f()\n}\n");
+}
+"#,
+    );
+    let report = repo.run(true, Vec::new());
+    assert_eq!(problems(&report), [(path, 4, Kind::Piece)]);
+}

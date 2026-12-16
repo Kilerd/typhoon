@@ -253,13 +253,14 @@ fn needs_semicolon(text: &str) -> bool {
 
 /// Whether a string that is built into a program may hold part of one: it
 /// looks like a program, or it parses (as a module, or as statements other
-/// than one bare word) and then needs a `;`.
+/// than one bare word or path, such as `geo/shapes.ty` or a scratch
+/// directory's `memory-check`) and then needs a `;`.
 fn holds_program(text: &str) -> bool {
     let (prefix, suffix) = Wrapper::Main.parts();
     let word = text
         .trim()
         .chars()
-        .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '/'));
     units::looks_like_typhoon(text)
         || needs_semicolon(text)
         || (!word && needs_semicolon(&format!("{prefix}{text}{suffix}")))
