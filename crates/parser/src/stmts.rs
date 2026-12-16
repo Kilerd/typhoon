@@ -73,9 +73,9 @@ impl Parser<'_> {
                 self.bump();
                 if matches!(
                     self.kind(),
-                    TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+                    TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
                 ) {
-                    self.expect_stmt_end("`pass`");
+                    self.expect_terminator("`pass`");
                 } else {
                     self.sync_to_newline();
                 }
@@ -84,7 +84,7 @@ impl Parser<'_> {
             TokenKind::Break => {
                 self.bump();
                 let span = self.span_from(start);
-                self.expect_stmt_end("`break`");
+                self.expect_terminator("`break`");
                 Some(Stmt {
                     kind: StmtKind::Break,
                     span,
@@ -93,7 +93,7 @@ impl Parser<'_> {
             TokenKind::Continue => {
                 self.bump();
                 let span = self.span_from(start);
-                self.expect_stmt_end("`continue`");
+                self.expect_terminator("`continue`");
                 Some(Stmt {
                     kind: StmtKind::Continue,
                     span,
@@ -173,20 +173,21 @@ impl Parser<'_> {
         }
     }
 
-    /// `return` or `return value`, at `return`.
+    /// `return` or `return value`, at `return`. A `;` right after `return`
+    /// ends it without a value (RFC-0015 §4.13 #2.1).
     fn parse_return(&mut self) -> Option<Stmt> {
         let start = self.span();
         self.bump();
         let value = if matches!(
             self.kind(),
-            TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+            TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
         ) {
             None
         } else {
             Some(self.parse_expr_or_bare_tuple())
         };
         let span = self.span_from(start);
-        self.expect_stmt_end("`return`");
+        self.expect_terminator("`return`");
         Some(Stmt {
             kind: StmtKind::Return(value),
             span,
@@ -238,7 +239,7 @@ impl Parser<'_> {
                 );
                 self.sync_to_newline();
             }
-            _ => self.expect_stmt_end("a `let` declaration"),
+            _ => self.expect_terminator("a `let` declaration"),
         }
         Some(Stmt {
             kind: StmtKind::Let { pattern, ty, value },
@@ -444,10 +445,14 @@ impl Parser<'_> {
         let start = first.span;
         let mut items = vec![first];
         while self.eat(&TokenKind::Comma) {
-            // A trailing comma ends the list: `a, = t`, `x = 1,`.
+            // A trailing comma ends the list: `a, = t`, `x = 1,`, `return a,;`.
             if matches!(
                 self.kind(),
-                TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof | TokenKind::Eq
+                TokenKind::Newline
+                    | TokenKind::Semi
+                    | TokenKind::RBrace
+                    | TokenKind::Eof
+                    | TokenKind::Eq
             ) || aug_assign_op(self.kind()).is_some()
             {
                 break;
@@ -476,7 +481,7 @@ impl Parser<'_> {
                     None
                 };
                 let span = self.span_from(start);
-                self.expect_stmt_end("a variable declaration");
+                self.expect_terminator("a variable declaration");
                 match expr.kind {
                     // RFC-0003 §4.6 #2: `x: T = v` is the declaration form
                     // `let` replaced. Keep it as a `let mut`, so that the
@@ -524,7 +529,7 @@ impl Parser<'_> {
                 self.skip_newlines();
                 let value = self.parse_expr_or_bare_tuple();
                 let span = self.span_from(start);
-                self.expect_stmt_end("an assignment");
+                self.expect_terminator("an assignment");
                 if !expr.is_assign_target() {
                     self.report(
                         Diagnostic::error("invalid assignment target")
@@ -546,7 +551,7 @@ impl Parser<'_> {
                 Some(op) => self.parse_aug_assign(start, expr, op),
                 None => {
                     let span = self.span_from(start);
-                    self.expect_stmt_end("an expression statement");
+                    self.expect_terminator("an expression statement");
                     Some(Stmt {
                         kind: StmtKind::Expr(expr),
                         span,
@@ -571,12 +576,12 @@ impl Parser<'_> {
                     .with_help("update each target on its own line"),
             );
             let _ = self.parse_expr_or_bare_tuple();
-            self.expect_stmt_end("an assignment");
+            self.expect_terminator("an assignment");
             return None;
         }
         let value = self.parse_expr();
         let span = self.span_from(start);
-        self.expect_stmt_end("an assignment");
+        self.expect_terminator("an assignment");
         if !target.is_aug_assign_target() && !matches!(target.kind, ExprKind::Error) {
             self.report(
                 Diagnostic::error("invalid assignment target")
@@ -674,7 +679,7 @@ impl Parser<'_> {
             break;
         }
         if opened {
-            self.expect_stmt_end("the `if` statement");
+            self.expect_terminator("the `if` statement");
         }
         Some(Stmt {
             kind: StmtKind::If {
@@ -693,7 +698,7 @@ impl Parser<'_> {
         let cond = self.parse_header_expr("condition");
         let (body, opened) = self.parse_body_checked("the `while` condition", false);
         if opened {
-            self.expect_stmt_end("the `while` statement");
+            self.expect_terminator("the `while` statement");
         }
         let span = start.merge(body.span);
         Some(Stmt {
@@ -718,7 +723,7 @@ impl Parser<'_> {
         let iter = self.parse_header_expr("iterable");
         let (body, opened) = self.parse_body_checked("the `for` header", false);
         if opened {
-            self.expect_stmt_end("the `for` statement");
+            self.expect_terminator("the `for` statement");
         }
         let span = start.merge(body.span);
         Some(Stmt {

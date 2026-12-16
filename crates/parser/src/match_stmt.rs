@@ -31,7 +31,7 @@ impl Parser<'_> {
                     .with_help("add an arm such as `_ => { ... }`"),
             );
         }
-        self.expect_stmt_end("the `match` statement");
+        self.expect_terminator("the `match` statement");
         Some(Stmt {
             kind: StmtKind::Match {
                 subject,
