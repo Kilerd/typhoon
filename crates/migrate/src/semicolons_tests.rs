@@ -232,17 +232,30 @@ fn an_entry_that_covers_nothing_is_stale() {
 
 #[test]
 fn a_hand_entry_still_covers_its_item_after_the_rewrite() {
-    // PR 2 runs the rewriter, which ends the item's line with a `;`, and
-    // then migrates the item by hand.
+    // PR 2 runs the rewriter, which ends the item's line with a `;`, or
+    // puts one before the item on its line, and then migrates the item by
+    // hand.
     let repo = Repo::new("hand-rewrite");
-    let src = "fn main() {\n    let r = (id<int>\n(42))\n    print(r)\n}\n";
+    let src = "fn main() {\n    let r = (id<int>\n(42))\n    \
+               if r < 0 { r = 0 } else { s = a <\n        b > (c) }\n    print(r)\n}\n";
     repo.write("a.ty", src);
     let report = repo.run(true, Vec::new());
-    let mut hand = entry("a.ty", Some(3), Kind::Hand, None);
-    hand.source = Some(report.problems[0].source.clone());
-    repo.run(false, vec![hand.clone()]);
-    assert_ne!(repo.read("a.ty"), src);
-    let report = repo.run(true, vec![hand]);
+    assert_eq!(
+        problems(&report),
+        [("a.ty", 3, Kind::Hand), ("a.ty", 4, Kind::Hand)]
+    );
+    let locked: Vec<_> = report
+        .problems
+        .iter()
+        .map(|p| {
+            let mut hand = entry("a.ty", Some(p.line), Kind::Hand, None);
+            hand.source = Some(p.source.clone());
+            hand
+        })
+        .collect();
+    repo.run(false, locked.clone());
+    assert!(repo.read("a.ty").contains("{ r = 0; }"));
+    let report = repo.run(true, locked);
     assert!(report.is_clean(), "{report:?}");
 }
 
