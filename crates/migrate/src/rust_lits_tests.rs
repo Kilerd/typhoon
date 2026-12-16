@@ -117,3 +117,10 @@ fn doc_comment_runs_lose_their_markers() {
     let c = &docs[1];
     assert!(src[..c.ends[0]].ends_with("/// c"));
 }
+
+#[test]
+fn doc_comment_markers_in_strings_and_block_comments_are_no_docs() {
+    let src = "fn t() {\n    let expected = r\"\n/// ```typhoon\n/// fn main() { print(1) }\n\
+               /// ```\n\";\n    /* \n/// x\n */\n    let s = \"\n//! y\n\"; /// z\n}\n";
+    assert!(doc_comments(src).is_empty(), "{:?}", doc_comments(src));
+}

@@ -64,6 +64,8 @@ pub(crate) struct Lexed {
     pub(crate) tokens: Vec<Token>,
     pub(crate) strs: Vec<RustStr>,
     pub(crate) bad: Vec<BadStr>,
+    /// The source offset of each `///` or `//!` doc comment.
+    pub(crate) docs: Vec<usize>,
 }
 
 /// Lexes `src`.
@@ -87,7 +89,7 @@ impl Lexer<'_> {
         let mut i = 0;
         while let Some(&b) = bytes.get(i) {
             i = match b {
-                b'/' if bytes.get(i + 1) == Some(&b'/') => line_end(bytes, i),
+                b'/' if bytes.get(i + 1) == Some(&b'/') => self.line_comment(i),
                 b'/' if bytes.get(i + 1) == Some(&b'*') => block_comment_end(bytes, i),
                 b'\'' => self.token(i, char_or_lifetime_end(bytes, i), Tok::Other),
                 b'"' => self.cooked(i, i + 1),
@@ -106,6 +108,15 @@ impl Lexer<'_> {
                 }
             };
         }
+    }
+
+    /// A line comment at `start`, which may be a doc comment.
+    fn line_comment(&mut self, start: usize) -> usize {
+        let text = self.src.get(start..).unwrap_or_default();
+        if (text.starts_with("///") && !text.starts_with("////")) || text.starts_with("//!") {
+            self.out.docs.push(start);
+        }
+        line_end(self.src.as_bytes(), start)
     }
 
     fn token(&mut self, start: usize, end: usize, tok: Tok) -> usize {
@@ -409,39 +420,44 @@ pub(crate) struct DocText {
     pub(crate) ends: Vec<usize>,
 }
 
-/// Every run of consecutive doc comment lines in `src`.
+/// Every run of consecutive doc comment lines in `src`: the line doc
+/// comments the lexer finds, each alone on its line, and never text inside
+/// a string or a block comment.
 pub(crate) fn doc_comments(src: &str) -> Vec<DocText> {
     let mut out = Vec::new();
     let mut current: Option<DocText> = None;
-    let mut offset = 0;
-    for line in src.split_inclusive('\n') {
-        let indent = line.len() - line.trim_start().len();
-        let rest = &line[indent..];
-        let marker = ["///", "//!"]
-            .into_iter()
-            .find(|m| rest.starts_with(m) && !rest.starts_with("////"));
-        match marker {
-            Some(marker) => {
-                let mut body = offset + indent + marker.len();
-                if src.as_bytes().get(body) == Some(&b' ') {
-                    body += 1;
-                }
-                let doc = current.get_or_insert_with(|| DocText {
-                    text: String::new(),
-                    ends: Vec::new(),
-                });
-                let line_end = offset + line.len();
-                doc.text
-                    .push_str(src.get(body..line_end).unwrap_or_default());
-                doc.ends.extend((body..line_end).map(|n| n + 1));
-                if !line.ends_with('\n') {
-                    doc.text.push('\n');
-                    doc.ends.push(line_end);
-                }
-            }
-            None => out.extend(current.take()),
+    let mut last_end = 0;
+    for start in lex(src).docs {
+        let line_start = src
+            .get(..start)
+            .and_then(|t| t.rfind('\n'))
+            .map_or(0, |n| n + 1);
+        let blank = |from: usize| {
+            src.get(from..start)
+                .is_some_and(|t| t.bytes().all(|b| b == b' ' || b == b'\t'))
+        };
+        if !blank(last_end) {
+            out.extend(current.take());
         }
-        offset += line.len();
+        let end = line_end(src.as_bytes(), start);
+        last_end = end;
+        if !blank(line_start) {
+            continue;
+        }
+        let mut body = start + 3;
+        if src.as_bytes().get(body) == Some(&b' ') {
+            body += 1;
+        }
+        let doc = current.get_or_insert_with(|| DocText {
+            text: String::new(),
+            ends: Vec::new(),
+        });
+        doc.text.push_str(src.get(body..end).unwrap_or_default());
+        doc.ends.extend((body..end).map(|n| n + 1));
+        if !src.get(..end).is_some_and(|t| t.ends_with('\n')) {
+            doc.text.push('\n');
+            doc.ends.push(end);
+        }
     }
     out.extend(current);
     out

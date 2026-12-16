@@ -357,6 +357,22 @@ fn check_one(name: &str, path: &str, text: &str) -> (Vec<(usize, Kind)>, bool) {
 }
 
 #[test]
+fn a_doc_fence_inside_a_raw_string_is_left_alone() {
+    let text = r#"fn t() {
+    let expected = r"
+/// ```typhoon
+/// fn main() { print(1) }
+/// ```
+";
+    assert_eq!(render(), expected);
+}
+"#;
+    let (found, unchanged) = check_one("raw-doc", "crates/cli/src/x.rs", text);
+    assert!(found.is_empty(), "{found:?}");
+    assert!(unchanged);
+}
+
+#[test]
 fn a_value_also_put_into_a_program_by_replace_is_reported_not_rewritten() {
     let text = r##"fn t() {
     let s = "x = 1";
