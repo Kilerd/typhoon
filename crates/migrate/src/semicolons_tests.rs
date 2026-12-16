@@ -189,7 +189,7 @@ fn an_entry_covers_only_the_source_it_names() {
         path,
         Some(2),
         Kind::Hand,
-        Some("only(\"r = (id<int>\\n(42))\")"),
+        Some("a generic call's `(` starts a line\n0\nid<int>\n(42)"),
     )];
     assert!(repo.run(true, locked.clone()).is_clean());
 
@@ -244,6 +244,56 @@ fn a_hand_entry_still_covers_its_item_after_the_rewrite() {
     assert_ne!(repo.read("a.ty"), src);
     let report = repo.run(true, vec![hand]);
     assert!(report.is_clean(), "{report:?}");
+}
+
+#[test]
+fn a_hand_entry_names_the_construct_not_only_its_line() {
+    // `tests/run/brace_syntax.ty` calls its `clamp_zero` instead of the
+    // generic `id<int>`, and the next line is still `(42))`.
+    let repo = Repo::new("hand-construct");
+    let src = "fn clamp_zero(x: int) -> int {\n    if x < 0 { return 0 }\n    return x\n}\n\n\
+               fn main() {\n    let call_res = (id<int>\n(42))\n    print(call_res)\n}\n";
+    repo.write("a.ty", src);
+    let report = repo.run(true, Vec::new());
+    assert_eq!(problems(&report), [("a.ty", 8, Kind::Hand)]);
+    let mut hand = entry("a.ty", Some(8), Kind::Hand, None);
+    hand.source = Some(report.problems[0].source.clone());
+    let report = repo.run(true, vec![hand.clone()]);
+    assert_eq!(report.problems[0].locked, Some(0));
+    assert!(report.stale.is_empty());
+
+    repo.write("a.ty", &src.replace("id<int>", "clamp_zero"));
+    let report = repo.run(true, vec![hand]);
+    let found: Vec<(usize, &str, Option<usize>)> = report
+        .problems
+        .iter()
+        .map(|p| (p.line, p.what.as_str(), p.locked))
+        .collect();
+    assert_eq!(found, [(8, "a call's `(` starts a line", None)]);
+    assert_eq!(report.stale.len(), 1);
+}
+
+#[test]
+fn each_entry_covers_one_source_so_a_repeated_one_needs_as_many() {
+    let repo = Repo::new("repeated");
+    let path = "crates/parser/tests/x.rs";
+    let call = "module_with_diags(\"import a, b\\n\");";
+    repo.write(path, &format!("fn t() {{\n    {call} {call}\n}}\n"));
+    let report = repo.run(true, Vec::new());
+    let found = [(path, 2, Kind::SyntaxError), (path, 2, Kind::SyntaxError)];
+    assert_eq!(problems(&report), found);
+    let mut one = entry(path, Some(2), Kind::SyntaxError, None);
+    one.source = Some(report.problems[0].source.clone());
+
+    let report = repo.run(true, vec![one.clone()]);
+    let locked: Vec<Option<usize>> = report.problems.iter().map(|p| p.locked).collect();
+    assert_eq!(locked, [Some(0), None]);
+    assert!(report.stale.is_empty());
+    assert!(repo.run(true, vec![one.clone(), one.clone()]).is_clean());
+    // A third entry for the same source covers nothing.
+    let report = repo.run(true, vec![one.clone(), one.clone(), one]);
+    let stale: Vec<usize> = report.stale.iter().map(|(i, _)| *i).collect();
+    assert_eq!(stale, [2]);
 }
 
 #[test]

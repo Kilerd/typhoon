@@ -170,9 +170,12 @@ impl LockedList {
         }
     }
 
-    /// The index of the entry that covers `found`.
-    pub(crate) fn covering(&self, found: &Found<'_>) -> Option<usize> {
-        self.entries.iter().position(|e| e.covers(found))
+    /// The index of the first entry not yet `taken` that covers `found`.
+    pub(crate) fn covering(&self, found: &Found<'_>, taken: &[bool]) -> Option<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .position(|(i, e)| !taken.get(i).copied().unwrap_or(false) && e.covers(found))
     }
 }
 

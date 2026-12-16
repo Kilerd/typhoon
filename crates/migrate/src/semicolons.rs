@@ -80,6 +80,8 @@ pub(crate) fn run(opts: &Options) -> Result<Report, Error> {
     files.sort();
     files.dedup();
     let mut report = Report::default();
+    // Each entry covers one source, the first it names in file order.
+    let mut taken = vec![false; opts.locked.entries.len()];
     for (path, kind) in &files {
         let rel = relative(&opts.root, path);
         let found = migrate_file(path, &rel, *kind, opts.check)?;
@@ -88,12 +90,16 @@ pub(crate) fn run(opts: &Options) -> Result<Report, Error> {
         }
         for finding in found.findings {
             let source = locked::fingerprint(&finding.text);
-            let locked = opts.locked.covering(&Covered {
+            let named = Covered {
                 path: &rel,
                 line: finding.line,
                 kind: finding.kind,
                 source: &source,
-            });
+            };
+            let locked = opts.locked.covering(&named, &taken);
+            if let Some(slot) = locked.and_then(|i| taken.get_mut(i)) {
+                *slot = true;
+            }
             report.problems.push(Problem {
                 path: rel.clone(),
                 line: finding.line,
@@ -288,16 +294,14 @@ fn rewrite(unit: &Unit, file_text: &str) -> Found {
         let at = unit
             .file_offset(item.at + 1)
             .map_or(0, |end| end.saturating_sub(1));
-        let line = units::line_of(file_text, at);
-        // The item is its line without any `;`, so that the `;` the
-        // rewriter adds to it leaves its entry in force until it is
-        // migrated by hand.
-        let text = file_text.lines().nth(line - 1).unwrap_or_default();
+        // The item is named by what it is, its column, and its construct,
+        // none of which counts a `;`, so that the `;` the rewriter adds
+        // leaves its entry in force until it is migrated by hand.
         found.findings.push(Finding {
-            line,
+            line: units::line_of(file_text, at),
             kind: Kind::Hand,
             what: item.what,
-            text: text.trim().replace(';', ""),
+            text: format!("{}\n{}\n{}", item.what, item.column, item.text),
         });
     }
     found

@@ -6,7 +6,7 @@ use typhoon_ast::{
     Arg, Block, CmpOp, CompClause, CompareTail, Expr, ExprKind, FnDecl, Item, Module, Stmt,
     StmtKind,
 };
-use typhoon_diag::{Diagnostics, FileId};
+use typhoon_diag::{Diagnostics, FileId, Span};
 use typhoon_lexer::{Token, TokenKind};
 
 /// A place the rewriter cannot migrate by adding `;` (§4.4 #5).
@@ -16,6 +16,12 @@ pub(crate) struct HandItem {
     pub(crate) at: usize,
     /// What the place is.
     pub(crate) what: &'static str,
+    /// The column of the token on its line, not counting any `;` before
+    /// it.
+    pub(crate) column: usize,
+    /// The source of the construct, without its `;`: the only tokens the
+    /// rewriter adds.
+    pub(crate) text: String,
 }
 
 /// The result of scanning one source.
@@ -203,7 +209,7 @@ impl Scanner<'_> {
             ExprKind::Compare { left, tail } => {
                 self.expr(left);
                 for t in tail {
-                    self.comparison(t);
+                    self.comparison(expr.span, t);
                     self.expr(&t.rhs);
                 }
             }
@@ -274,7 +280,7 @@ impl Scanner<'_> {
         };
         if self.starts_line(index) {
             let at = self.tokens[index].span.start as usize;
-            self.scan.hand.push(HandItem { at, what });
+            self.hand(at, what, expr.span);
         }
     }
 
@@ -320,7 +326,7 @@ impl Scanner<'_> {
     /// on the `>`'s line. The old parser read a comparison only because a
     /// line break stopped its speculation. The fix parenthesizes the left
     /// operand.
-    fn comparison(&mut self, tail: &CompareTail) {
+    fn comparison(&mut self, span: Span, tail: &CompareTail) {
         if tail.op != CmpOp::Lt {
             return;
         }
@@ -336,11 +342,44 @@ impl Scanner<'_> {
         }
         let mut cursor = Cursor::new(&self.tokens, lt + 1);
         if cursor.type_args_call(self.bare_position(lt)) {
-            self.scan.hand.push(HandItem {
-                at: tail.op_span.start as usize,
-                what: "a comparison chain split across lines becomes a generic call",
-            });
+            let what = "a comparison chain split across lines becomes a generic call";
+            self.hand(tail.op_span.start as usize, what, span);
         }
+    }
+
+    /// Reports the token at `at` in the construct at `span`.
+    fn hand(&mut self, at: usize, what: &'static str, span: Span) {
+        let line = self
+            .text
+            .get(..at)
+            .and_then(|t| t.rfind('\n'))
+            .map_or(0, |n| n + 1);
+        let column = self.without_semis(line, at).chars().count();
+        let text = self.without_semis(span.start as usize, span.end as usize);
+        self.scan.hand.push(HandItem {
+            at,
+            what,
+            column,
+            text,
+        });
+    }
+
+    /// The source of `start..end` without its `;` tokens.
+    fn without_semis(&self, start: usize, end: usize) -> String {
+        let mut out = String::new();
+        let mut from = start;
+        for token in &self.tokens {
+            let (a, b) = (token.span.start as usize, token.span.end as usize);
+            if a >= end {
+                break;
+            }
+            if token.kind == TokenKind::Semi && a >= from && b <= end {
+                out.push_str(self.text.get(from..a).unwrap_or_default());
+                from = b;
+            }
+        }
+        out.push_str(self.text.get(from..end).unwrap_or_default());
+        out
     }
 
     /// Whether token `index` is outside brackets, or directly in a block,
