@@ -6,8 +6,9 @@
 //!
 //! An entry names a file and, but for a `.ty` file with a deliberate syntax
 //! error, the line and the fingerprint of the source it covers, which the
-//! rewriter prints with each report. A program in a file the rewriter does
-//! not read is named by an anchor, a text the file must hold exactly once.
+//! rewriter prints with each report; a hand item's source is its line
+//! without any `;`. A program in a file the rewriter does not read is named
+//! by an anchor, a text the file must hold exactly once.
 
 use std::path::Path;
 

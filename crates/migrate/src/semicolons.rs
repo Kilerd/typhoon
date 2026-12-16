@@ -323,12 +323,15 @@ fn rewrite(unit: &Unit, file_text: &str) -> Found {
             .file_offset(item.at + 1)
             .map_or(0, |end| end.saturating_sub(1));
         let line = units::line_of(file_text, at);
-        let text = file_text.lines().nth(line - 1).unwrap_or_default().trim();
+        // The item is its line without any `;`, so that the `;` the
+        // rewriter adds to it leaves its entry in force until it is
+        // migrated by hand.
+        let text = file_text.lines().nth(line - 1).unwrap_or_default();
         found.findings.push(Finding {
             line,
             kind: Kind::Hand,
             what: item.what,
-            text: text.to_string(),
+            text: text.trim().replace(';', ""),
         });
     }
     found
