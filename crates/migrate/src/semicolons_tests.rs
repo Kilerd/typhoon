@@ -279,7 +279,10 @@ fn c() {
     repo.run(false, Vec::new());
     let text = repo.read(path);
     assert!(text.contains(r#"("p.x = 1.0;", "Attribute")"#), "{text}");
-    assert!(text.contains(r#""let mut x: int = 1;\n    x = 2;""#), "{text}");
+    assert!(
+        text.contains(r#""let mut x: int = 1;\n    x = 2;""#),
+        "{text}"
+    );
     assert!(text.contains(r#"("x += 1;", BinOp::Add)"#), "{text}");
     assert!(repo.run(true, Vec::new()).is_clean());
 }
