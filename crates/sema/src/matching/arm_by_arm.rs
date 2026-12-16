@@ -44,22 +44,17 @@ impl Drop for Restore {
 
 /// Runs `check`, which type-checks programs on this thread, with every
 /// `match` lowered arm by arm; and the `match`es it lowered, in the order
-/// lowered, or a message naming those counted as costing more than they
-/// emitted.
+/// lowered, or the first of them counted as costing more than it emitted.
 #[doc(hidden)]
-pub fn arm_by_arm<R>(check: impl FnOnce() -> R) -> (R, Result<Vec<ArmByArm>, String>) {
+pub fn arm_by_arm<R>(check: impl FnOnce() -> R) -> (R, Result<Vec<ArmByArm>, ArmByArm>) {
     let restore = Restore(LOWERED.replace(Some(Vec::new())));
     let result = check();
     let lowered = LOWERED.replace(None).unwrap_or_default();
     drop(restore);
-    let over: Vec<&ArmByArm> = lowered.iter().filter(|m| m.counted > m.emitted).collect();
-    if over.is_empty() {
-        return (result, Ok(lowered));
+    match lowered.iter().find(|m| m.counted > m.emitted) {
+        Some(&over) => (result, Err(over)),
+        None => (result, Ok(lowered)),
     }
-    let message = format!(
-        "`match`es counted as costing more arm by arm than lowering them so emits: {over:?}"
-    );
-    (result, Err(message))
 }
 
 /// Whether [`arm_by_arm`] is running on this thread.

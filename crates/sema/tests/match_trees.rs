@@ -30,8 +30,10 @@ fn ok(src: &str) -> Program {
     if let Err(err) = typhoon_codegen_wasm::tree_locals(&program) {
         panic!("{err}");
     }
-    if let (_, Err(err)) = typhoon_sema::arm_by_arm(|| common::check(src)) {
-        panic!("{err}");
+    match typhoon_sema::arm_by_arm(|| common::check(src)) {
+        (Err(err), _) => panic!("checked arm by arm, the program did not check:\n{err}"),
+        (Ok(_), Err(over)) => panic!("counted as costing more arm by arm than it emits: {over:?}"),
+        (Ok(_), Ok(_)) => {}
     }
     program
 }

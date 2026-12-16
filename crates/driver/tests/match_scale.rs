@@ -345,7 +345,9 @@ fn trees_counted(name: &str, source: &str) {
 fn arm_by_arm_counted(name: &str, source: &str) {
     match typhoon_sema::arm_by_arm(|| typhoon_driver::compile_to_ir(name, source)) {
         (Err(err), _) => panic!("{name} did not compile to LLVM IR: {err}"),
-        (Ok(_), Err(err)) => panic!("{name}: {err}"),
+        (Ok(_), Err(over)) => {
+            panic!("{name}: counted as costing more arm by arm than it emits: {over:?}")
+        }
         (Ok(_), Ok(_)) => {}
     }
 }

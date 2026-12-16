@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use typhoon_codegen_wasm::TreeLocals;
-use typhoon_diag::{Diagnostics, SourceMap};
+use typhoon_diag::{Diagnostics, SourceMap, render_all};
 
 /// The programs under `dir`: each `.ty` file, and the `main.ty` of each
 /// directory.
@@ -66,34 +66,49 @@ fn every_tree_of_the_golden_programs_takes_no_more_wasm_locals_than_counted() {
     assert!(functions >= 50, "only {functions} functions with trees");
 }
 
+/// Whether `path` loads and checks, every `match` of it counted as costing
+/// no more arm by arm than lowering it so emits: the `match`es, or what
+/// went wrong.
+fn arm_by_arm_counted(path: &Path) -> Result<Vec<typhoon_sema::ArmByArm>, String> {
+    let mut sources = SourceMap::new();
+    let mut diags = Diagnostics::new();
+    let loaded = typhoon_loader::load(&typhoon_loader::FsProvider, path, &mut sources, &mut diags);
+    let modules = loaded.map_err(|err| format!("does not load: {err}"))?;
+    if diags.has_errors() {
+        return Err(render_all(&diags, &sources, false));
+    }
+    let (program, lowered) =
+        typhoon_sema::arm_by_arm(|| typhoon_sema::check_program(&modules, &mut diags));
+    if program.is_none() || diags.has_errors() {
+        return Err(render_all(&diags, &sources, false));
+    }
+    lowered.map_err(|over| format!("counted as costing more arm by arm than it emits: {over:?}"))
+}
+
 #[test]
 fn no_match_of_the_golden_programs_costs_more_arm_by_arm_than_it_emits() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut matches = 0;
     let (mut counted, mut emitted) = (0, 0);
+    let mut wrong = Vec::new();
     for path in [root.join("tests/run"), root.join("examples")]
         .iter()
         .flat_map(|dir| programs(dir))
     {
-        let mut sources = SourceMap::new();
-        let mut diags = Diagnostics::new();
-        let Ok(modules) =
-            typhoon_loader::load(&typhoon_loader::FsProvider, &path, &mut sources, &mut diags)
-        else {
-            continue;
-        };
-        if diags.has_errors() {
-            continue;
+        // Every one of them checks: one that does not is reported.
+        match arm_by_arm_counted(&path) {
+            Ok(lowered) => {
+                matches += lowered.len();
+                counted += lowered.iter().map(|m| m.counted).sum::<usize>();
+                emitted += lowered.iter().map(|m| m.emitted).sum::<usize>();
+            }
+            Err(err) => wrong.push(format!("{}: {err}", path.display())),
         }
-        let (_, lowered) =
-            typhoon_sema::arm_by_arm(|| typhoon_sema::check_program(&modules, &mut diags));
-        let lowered = lowered.unwrap_or_else(|err| panic!("{}: {err}", path.display()));
-        matches += lowered.len();
-        counted += lowered.iter().map(|m| m.counted).sum::<usize>();
-        emitted += lowered.iter().map(|m| m.emitted).sum::<usize>();
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     eprintln!("{matches} matches: {counted} counted, {emitted} emitted");
-    // 79 when this was written: the check must not pass by finding none.
+    // 79 when this was written: every program is checked, and this keeps
+    // the check from passing by finding none.
     assert!(matches >= 70, "only {matches} matches");
 }
 

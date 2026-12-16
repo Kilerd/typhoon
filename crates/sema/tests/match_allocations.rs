@@ -172,7 +172,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/analysis.rs", "render_witness", 12, DIAGNOSTIC),
     ("matching/analysis.rs", "report_too_complex", 1, DIAGNOSTIC),
     ("matching/analysis.rs", "unreachable_arm", 1, DIAGNOSTIC),
-    ("matching/arm_by_arm.rs", "arm_by_arm", 3, COUNTING),
+    ("matching/arm_by_arm.rs", "arm_by_arm", 1, COUNTING),
     ("matching/arm_by_arm.rs", "lower_counted", 2, COUNTING),
     ("matching/lower.rs", "arm_binds", 3, LOWERING),
     ("matching/lower.rs", "balanced", 3, LOWERING),
