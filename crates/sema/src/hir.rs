@@ -106,6 +106,12 @@ pub struct Function {
     pub body: Block,
     /// Span of the declaration.
     pub span: Span,
+    /// The wasm locals the decision trees of its `match`es take, as the
+    /// checker counted them toward its bound (RFC-0008 §4.8 #2). A tree's
+    /// subject is the hidden `match.tree`, the other locals it declares are
+    /// `match.field`, `match.case` and `match.arm`, and each arm body in
+    /// it is one [`Stmt::Group`]: the rest is its own code.
+    pub tree_slots: usize,
 }
 
 impl Function {
@@ -278,9 +284,11 @@ pub enum Stmt {
     /// Runs the case whose value equals the `int` scrutinee, or `default`
     /// (RFC-0008 §4.8 #1); no case falls into the next.
     Switch {
-        /// The tested value, an `int` (an [`ExprKind::EnumTag`] for an enum).
+        /// The tested value, an `int`: an [`ExprKind::EnumTag`], or any
+        /// `int` a `match` tests for literals or its arm index.
         scrutinee: Expr,
-        /// Distinct non-negative values (tags), each with its body.
+        /// Distinct values, each with its body; tags of an enum are in
+        /// `0..N`.
         cases: Vec<(i64, Block)>,
         /// The body when no case matches.
         default: Block,

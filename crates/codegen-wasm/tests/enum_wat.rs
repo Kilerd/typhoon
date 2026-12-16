@@ -10,20 +10,10 @@
 //!   (`ty_alloc_atomic` when it holds no pointer), and `E | None` the null
 //!   pointer.
 
-/// Compiles `src` to WAT, panicking with the rendered diagnostics on failure.
-#[track_caller]
-fn wat(src: &str) -> String {
-    let module = typhoon_codegen_wasm::compile_to_wasm("main.ty", src)
-        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
-    wasmprinter::print_bytes(&module).expect("the module prints")
-}
+#[path = "common/wat.rs"]
+mod common;
 
-#[track_caller]
-fn assert_contains(wat: &str, needles: &[&str]) {
-    for needle in needles {
-        assert!(wat.contains(needle), "missing `{needle}` in:\n{wat}");
-    }
-}
+use common::{assert_contains, wat};
 
 #[test]
 fn tier_1_is_an_i32_tag() {

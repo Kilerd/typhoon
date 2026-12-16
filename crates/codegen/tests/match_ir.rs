@@ -1,0 +1,67 @@
+//! LLVM IR snapshots pinning how a `match` lowers (RFC-0008 §4.8 #2,
+//! §4.11 #3): a test on an enum is one `switch` on its tag, a test on an
+//! `int` one `switch i64` on its literals, and an arm several paths reach
+//! runs from one `switch` on the arm the decision tree chose.
+
+#[path = "common/ir.rs"]
+mod common;
+
+use common::{assert_contains, ir};
+
+#[test]
+fn an_enum_match_is_one_switch_on_the_tag() {
+    let ir = ir("\
+enum Dir {
+    North
+    East
+    South
+    West
+}
+
+fn turn(d: Dir) -> Dir {
+    match d {
+        Dir.North => { return Dir.East }
+        Dir.East => { return Dir.South }
+        Dir.South => { return Dir.West }
+        Dir.West => { return Dir.North }
+    }
+}
+
+fn main() {
+    match turn(Dir.North) {
+        Dir.East => { print(\"east\") }
+        _ => { print(\"other\") }
+    }
+}
+");
+    assert_contains(&ir, &["define internal i32 @ty_user_turn(", "switch i64"]);
+    insta::assert_snapshot!(ir);
+}
+
+#[test]
+fn an_int_match_is_a_switch_on_its_literals() {
+    let ir = ir("\
+fn dense(n: int) -> str {
+    match n {
+        0 => { return \"zero\" }
+        1 | 2 | 3 => { return \"small\" }
+        _ => { return \"other\" }
+    }
+}
+
+fn sparse(n: int) -> str {
+    match n {
+        1 => { return \"one\" }
+        100 => { return \"hundred\" }
+        10000 => { return \"ten-thousand\" }
+        _ => { return \"other\" }
+    }
+}
+
+fn main() {
+    print(dense(2), sparse(100))
+}
+");
+    assert_contains(&ir, &["switch i64", "i64 10000, label"]);
+    insta::assert_snapshot!(ir);
+}

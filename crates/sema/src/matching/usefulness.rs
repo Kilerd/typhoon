@@ -898,6 +898,11 @@ pub(crate) fn ctor_fields<'t>(types: &'t TypeTable, ctor: &Ctor, ty: TypeId) -> 
     }
 }
 
+/// How many constructors `ty` has, when finitely many (RFC-0008 §4.4 #3).
+pub(crate) fn ctor_count(types: &TypeTable, ty: TypeId) -> Option<usize> {
+    domain(types, ty).map(Domain::len)
+}
+
 /// The constructors of `ty` (RFC-0008 §4.4 #3): `None` when there are
 /// infinitely many (`int`, `str`), or none a pattern names (`float`, a
 /// struct, a list), so that only a wildcard covers every value.

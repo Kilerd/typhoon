@@ -21,6 +21,7 @@ fn slot_names_are_distinct_and_keep_the_first_name() {
         locals: ["x", "i.1", "i", "i", "x"].map(local).to_vec(),
         body: Block::default(),
         span,
+        tree_slots: 0,
     };
     let names = func.slot_names();
     assert_eq!(names, ["x", "i.1", "i", "i-3", "x-4"]);

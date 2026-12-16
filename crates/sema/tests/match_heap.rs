@@ -8,7 +8,9 @@
 //! unreachable arms; a 1 MiB `str` literal; 10,000 arms naming a variant
 //! that an enum of 10,000 does not have, or a field that a variant of 16
 //! long names does not have; the 10,000 fields of a variant written last
-//! first, and in order; and alternatives with `..` over long field names.
+//! first, and in order; alternatives with `..` over long field names; a
+//! tuple that holds two of a tuple, thirty-one deep; and a tuple of 100,000
+//! members that 2,000 `match`es read.
 //!
 //! This is an empirical bound on the shapes known to stress the checks,
 //! not a proof that no other shape exceeds it: the peak of the heap is at
@@ -18,8 +20,11 @@
 
 #[path = "../src/matching/usefulness/tests/heap.rs"]
 mod heap;
+#[path = "common/source.rs"]
+mod source;
 
 use heap::Heap;
+use source::join;
 use typhoon_diag::{Diagnostics, FileId};
 
 /// The heap a byte of source may take, in bytes: its tokens, its syntax
@@ -75,11 +80,6 @@ fn check(src: &str) -> (Vec<String>, Heap) {
     );
     assert_eq!(checked, messages.is_empty(), "{:?}", distinct(&messages));
     (messages, heap)
-}
-
-/// `n` items made by `item`, separated by `sep`.
-fn join(n: usize, sep: &str, item: impl Fn(usize) -> String) -> String {
-    (0..n).map(item).collect::<Vec<_>>().join(sep)
 }
 
 /// The messages `messages` is made of, once each, in order.
@@ -204,6 +204,54 @@ fn a_one_mebibyte_str_literal() {
     );
     let (messages, _) = check(&src);
     assert!(messages.is_empty(), "{:?}", distinct(&messages));
+}
+
+#[test]
+fn a_one_mebibyte_str_literal_past_many_forks() {
+    // Nine columns of `0 | 1` before it: a decision tree would test it on
+    // each of 512 paths, with a copy of it on each.
+    let text = "x".repeat(1 << 20);
+    let forks = ["0 | 1"; 9].join(", ");
+    let ints = ["int"; 9].join(", ");
+    let src = format!(
+        "fn f(p: tuple<{ints}, str>) {{\n    match p {{\n        ({forks}, \"{text}\") => {{}}\n        _ => {{}}\n    }}\n}}\n"
+    );
+    let (messages, _) = check(&src);
+    assert!(messages.is_empty(), "{:?}", distinct(&messages));
+}
+
+#[test]
+fn a_tuple_of_two_of_the_last_thirty_one_deep() {
+    // `v31` holds 2^31 `int`s in 32 tuple types: the wasm slots of the
+    // field `x` are counted a type at a time, up to the bound of a
+    // function's trees, not listed one by one.
+    let lets = join(31, "\n", |i| format!("    let v{} = (v{i}, v{i})", i + 1));
+    let src = format!(
+        "fn f() {{\n    let v0 = 0\n{lets}\n    match v31 {{\n        (x, _) => {{}}\n    }}\n}}\n"
+    );
+    let (messages, _) = check(&src);
+    assert!(messages.is_empty(), "{:?}", distinct(&messages));
+}
+
+#[test]
+fn a_wide_tuple_read_by_many_matches() {
+    // Each `match` would read `w`, a tuple of 100,000 `int`s, into a local
+    // of its tree, which is too wide for one: every `match` is lowered arm
+    // by arm. Each tree counts the wasm slots of its type only up to one
+    // past the bound of a function's trees. Counting every member, with a
+    // list of them all, took 0.8 MB for each tree.
+    const MEMBERS: usize = 100_000;
+    const MATCHES: usize = 2_000;
+    let ints = join(MEMBERS, ", ", |_| "int".to_string());
+    let one = "    match p {\n        (0, w) => {}\n        _ => {}\n    }";
+    let src = format!(
+        "fn f(p: tuple<int, tuple<{ints}>>) {{\n{}\n}}\n",
+        join(MATCHES, "\n", |_| one.to_string())
+    );
+    let (messages, heap) = check(&src);
+    assert!(messages.is_empty(), "{:?}", distinct(&messages));
+    let bound = ALLOCATED_PER_SOURCE_BYTE * src.len() + 2 * PAID + FIXED;
+    assert!(heap.allocated <= bound, "{heap:?}, past {bound}");
 }
 
 #[test]

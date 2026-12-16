@@ -4,6 +4,9 @@
 //! The tier is computed once, from canonical 64-bit sizes, so both backends
 //! read the same [`EnumLayout`] and never classify an enum themselves.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use super::{FieldInfo, Nominal, StructPath, Type, TypeId, TypeTable};
 
 /// A handle to one enum inside a [`TypeTable`].
@@ -127,6 +130,15 @@ pub struct EnumInfo {
     pub layout: EnumLayout,
 }
 
+/// A type being measured by [`TypeTable::leaf_count`]: the types whose
+/// leaves follow its own, the next of them to add, and its leaves so far.
+struct LeafFrame<'t> {
+    ty: TypeId,
+    parts: Cow<'t, [TypeId]>,
+    next: usize,
+    sum: usize,
+}
+
 impl TypeTable {
     /// Registers an enum with no variants yet, returning its id and the
     /// [`TypeId`] of its values.
@@ -220,11 +232,79 @@ impl TypeTable {
     }
 
     fn push_leaves(&self, ty: TypeId, out: &mut Vec<SlotClass>) {
+        let (own, parts) = self.leaf_parts(ty);
+        out.extend_from_slice(&own);
+        for part in parts.iter() {
+            self.push_leaves(*part, out);
+        }
+    }
+
+    /// How many [`TypeTable::leaves`] a value of `ty` has, or `cap + 1` for
+    /// any more, without listing them. `counts` keeps the count of each
+    /// type measured with the same `cap`, so a type that holds another many
+    /// times measures it once. Each type being measured keeps the sum of its
+    /// parts so far and the next one to add, and stops at `cap + 1`; the
+    /// walk keeps its own stack, so a type nested deep does not deepen the
+    /// call stack. A type is built from the types it holds, so the walk
+    /// ends.
+    pub(crate) fn leaf_count(
+        &self,
+        ty: TypeId,
+        cap: usize,
+        counts: &mut HashMap<TypeId, usize>,
+    ) -> usize {
+        let most = cap.saturating_add(1);
+        if let Some(&count) = counts.get(&ty) {
+            return count;
+        }
+        let mut stack = vec![self.leaf_frame(ty)];
+        while let Some(top) = stack.last_mut() {
+            let part = if top.sum < most {
+                top.parts.get(top.next).copied()
+            } else {
+                None
+            };
+            if let Some(part) = part {
+                top.next += 1;
+                match counts.get(&part) {
+                    Some(&count) => top.sum = top.sum.saturating_add(count),
+                    None => stack.push(self.leaf_frame(part)),
+                }
+                continue;
+            }
+            let Some(done) = stack.pop() else {
+                break;
+            };
+            let count = done.sum.min(most);
+            counts.insert(done.ty, count);
+            if let Some(parent) = stack.last_mut() {
+                parent.sum = parent.sum.saturating_add(count);
+            }
+        }
+        counts.get(&ty).copied().unwrap_or(most)
+    }
+
+    /// A type to measure in [`TypeTable::leaf_count`], with its own leaves
+    /// counted and none of its parts yet.
+    fn leaf_frame(&self, ty: TypeId) -> LeafFrame<'_> {
+        let (own, parts) = self.leaf_parts(ty);
+        LeafFrame {
+            ty,
+            parts,
+            next: 0,
+            sum: own.len(),
+        }
+    }
+
+    /// The leaves of `ty` itself, and the types whose leaves follow them, in
+    /// order.
+    fn leaf_parts(&self, ty: TypeId) -> (Cow<'_, [SlotClass]>, Cow<'_, [TypeId]>) {
+        let none: Cow<'_, [TypeId]> = Cow::Borrowed(&[]);
         match self.get(ty) {
-            Type::Error | Type::Unit => {}
-            Type::Int => out.push(SlotClass::I64),
-            Type::Float => out.push(SlotClass::F64),
-            Type::Bool => out.push(SlotClass::I8),
+            Type::Error | Type::Unit => (Cow::Borrowed(&[]), none),
+            Type::Int => (Cow::Borrowed(&[SlotClass::I64]), none),
+            Type::Float => (Cow::Borrowed(&[SlotClass::F64]), none),
+            Type::Bool => (Cow::Borrowed(&[SlotClass::I8]), none),
             Type::Str
             | Type::Bytes
             | Type::List(_)
@@ -232,29 +312,22 @@ impl TypeTable {
             | Type::Dict(..)
             | Type::Set(_)
             | Type::Opaque(_)
-            | Type::CPtr => out.push(SlotClass::Ptr),
-            Type::Tuple(id) => {
-                for member in self.tuple_members(id) {
-                    self.push_leaves(*member, out);
-                }
+            | Type::CPtr => (Cow::Borrowed(&[SlotClass::Ptr]), none),
+            Type::Tuple(id) => (Cow::Borrowed(&[]), Cow::Borrowed(self.tuple_members(id))),
+            Type::Optional(inner) if self.is_reference(inner) => {
+                (Cow::Borrowed(&[SlotClass::Ptr]), none)
             }
-            Type::Optional(inner) if self.is_reference(inner) => out.push(SlotClass::Ptr),
-            Type::Optional(inner) => {
-                out.push(SlotClass::I8);
-                self.push_leaves(inner, out);
-            }
-            Type::Result(ok, err) => {
-                out.push(SlotClass::I8);
-                self.push_leaves(ok, out);
-                self.push_leaves(err, out);
-            }
+            Type::Optional(inner) => (Cow::Borrowed(&[SlotClass::I8]), Cow::Owned(vec![inner])),
+            Type::Result(ok, err) => (Cow::Borrowed(&[SlotClass::I8]), Cow::Owned(vec![ok, err])),
             Type::Enum(id) => match &self.enum_info(id).layout {
-                EnumLayout::Unit => out.push(SlotClass::I32),
+                EnumLayout::Unit => (Cow::Borrowed(&[SlotClass::I32]), none),
                 EnumLayout::Inline(inline) => {
-                    out.push(SlotClass::I32);
-                    out.extend(inline.slots.iter().copied());
+                    let mut own = Vec::with_capacity(1 + inline.slots.len());
+                    own.push(SlotClass::I32);
+                    own.extend(inline.slots.iter().copied());
+                    (Cow::Owned(own), none)
                 }
-                EnumLayout::Heap => out.push(SlotClass::Ptr),
+                EnumLayout::Heap => (Cow::Borrowed(&[SlotClass::Ptr]), none),
             },
         }
     }

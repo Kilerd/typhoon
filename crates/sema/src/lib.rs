@@ -94,6 +94,8 @@ use crate::structs::{TypeDecl, TypeDef};
 use crate::types::{FieldInfo, Nominal, StructPath, Type, TypeId};
 
 pub use dump::dump_program;
+#[doc(hidden)]
+pub use matching::{ArmByArm, arm_by_arm};
 pub use symbols::mangle;
 pub(crate) use symbols::method_symbol;
 
@@ -676,6 +678,7 @@ impl<'a> Checker<'a> {
                 locals: Vec::new(),
                 body: hir::Block::default(),
                 span: decl.span,
+                tree_slots: 0,
             };
         }
         let self_ty = self.sigs[id.index()].self_ty;
@@ -729,6 +732,7 @@ impl<'a> Checker<'a> {
             locals: std::mem::take(&mut self.fn_state.locals),
             body,
             span: decl.span,
+            tree_slots: self.fn_state.tree_slots,
         }
     }
 

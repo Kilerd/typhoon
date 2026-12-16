@@ -1,0 +1,66 @@
+# `int` switches (RFC-0008 4.8 #2): case values close together, which the
+# wasm backend dispatches through one `br_table` indexed by the offset
+# from the smallest case after a bounds check on that offset, at both ends
+# of `int` too, and case values far apart, tested one by one. Values
+# below, between and above the cases take the default.
+# milestone: M4
+# expect: - a b - c - d e - - -
+# expect: - k k+1 - k+3 -
+# expect: min min+1 - -
+# expect: max-1 max - -
+# expect: one hundred - ten-thousand - -
+
+fn dense(n: int) -> str {
+    match n {
+        -3 => { return "a" }
+        -2 => { return "b" }
+        0 => { return "c" }
+        2 => { return "d" }
+        3 => { return "e" }
+        _ => { return "-" }
+    }
+}
+
+fn offset(n: int) -> str {
+    match n {
+        1000 => { return "k" }
+        1001 => { return "k+1" }
+        1003 => { return "k+3" }
+        _ => { return "-" }
+    }
+}
+
+fn lowest(n: int) -> str {
+    match n {
+        -9223372036854775808 => { return "min" }
+        -9223372036854775807 => { return "min+1" }
+        _ => { return "-" }
+    }
+}
+
+fn highest(n: int) -> str {
+    match n {
+        9223372036854775806 => { return "max-1" }
+        9223372036854775807 => { return "max" }
+        _ => { return "-" }
+    }
+}
+
+fn sparse(n: int) -> str {
+    match n {
+        1 => { return "one" }
+        100 => { return "hundred" }
+        10000 => { return "ten-thousand" }
+        _ => { return "-" }
+    }
+}
+
+fn main() {
+    let min = -9223372036854775807 - 1
+    let max = 9223372036854775807
+    print(dense(-4), dense(-3), dense(-2), dense(-1), dense(0), dense(1), dense(2), dense(3), dense(4), dense(min), dense(max))
+    print(offset(999), offset(1000), offset(1001), offset(1002), offset(1003), offset(1004))
+    print(lowest(min), lowest(min + 1), lowest(0), lowest(max))
+    print(highest(max - 1), highest(max), highest(0), highest(min))
+    print(sparse(1), sparse(100), sparse(50), sparse(10000), sparse(-1), sparse(min))
+}

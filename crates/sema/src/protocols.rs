@@ -536,6 +536,7 @@ impl Checker<'_> {
             locals,
             body: hir::Block { stmts },
             span,
+            tree_slots: 0,
         }
     }
 

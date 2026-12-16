@@ -1,5 +1,6 @@
-//! [`hir::Stmt::Switch`]: one LLVM `switch` on an `int` — the tag of an enum
-//! (RFC-0008 §4.6 #2) — with a block per case.
+//! [`hir::Stmt::Switch`]: one LLVM `switch` on an `int` — the tag of an enum,
+//! an `int` a `match` tests for literals, or its arm index (RFC-0008 §4.8
+//! #2) — with a block per case; LLVM picks a jump table or a search.
 
 use typhoon_sema::hir;
 

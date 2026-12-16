@@ -1491,6 +1491,7 @@ dependencies = [
  "insta",
  "libm",
  "typhoon-ast",
+ "typhoon-codegen-wasm",
  "typhoon-diag",
  "typhoon-loader",
  "typhoon-parser",

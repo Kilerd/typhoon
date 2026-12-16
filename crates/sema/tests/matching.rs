@@ -4,15 +4,13 @@
 
 #[path = "common/check.rs"]
 mod common;
+#[path = "common/program.rs"]
+mod program;
 
 use common::check;
+use program::ok;
 use typhoon_sema::dump_program;
 use typhoon_sema::hir::Program;
-
-#[track_caller]
-fn ok(src: &str) -> Program {
-    check(src).unwrap_or_else(|err| panic!("expected the program to check:\n{err}"))
-}
 
 /// Asserts that `src` is rejected with exactly `count` errors, mentioning
 /// every `wanted` substring.

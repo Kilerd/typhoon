@@ -26,14 +26,18 @@ pub(crate) struct ArmLowering {
     /// The local of each binding, in binding order.
     pub(crate) locals: Vec<hir::LocalId>,
     pub(crate) body: hir::Block,
+    /// Whether the body may fall through to the code after the `match`.
+    pub(crate) falls: bool,
 }
 
 impl Checker<'_> {
     /// The statements of a `match` whose subject was stored in the local
     /// `subject`: the parts of it read more than once, then the arms tested
     /// in order (the `match` is exhaustive, so the last one needs no test).
-    /// The arm that matches sets a hidden flag that skips the tests of the
-    /// arms after it.
+    /// An arm that matches and falls through sets a hidden flag that skips
+    /// the tests of the arms after it; when no arm before another falls
+    /// through, reaching that arm's test means none of them matched, so it
+    /// needs no flag.
     pub(crate) fn lower_arms_linear(
         &mut self,
         subject: &hir::Expr,
@@ -43,7 +47,9 @@ impl Checker<'_> {
         let last = arms.len().saturating_sub(1);
         let mut parts = self.count_parts(subject, &arms);
         let mut stmts = self.hoist_parts(&mut parts);
-        let done = (last > 0).then(|| self.declare_hidden("match.done", TypeId::BOOL, span));
+        let falls = arms.iter().take(last).any(|arm| arm.falls);
+        let done = falls.then(|| self.declare_hidden("match.done", TypeId::BOOL, span));
+        let mut fell = false;
         if let Some(done) = done {
             stmts.push(hir::Stmt::Assign {
                 local: done,
@@ -59,6 +65,7 @@ impl Checker<'_> {
             let mut body = Vec::new();
             if let Some(done) = done
                 && index != last
+                && arm.falls
             {
                 body.push(hir::Stmt::Assign {
                     local: done,
@@ -68,8 +75,9 @@ impl Checker<'_> {
             body.extend(self.arm_binds(&arm, &mut parts));
             body.extend(arm.body.stmts);
             let skip = done
-                .filter(|_| index > 0)
+                .filter(|_| fell)
                 .map(|done| not(local(done, TypeId::BOOL, span)));
+            fell |= arm.falls;
             let cond = match (skip, test) {
                 (Some(skip), Some(test)) => Some(and(skip, test)),
                 (skip, test) => skip.or(test),
@@ -105,7 +113,7 @@ impl Checker<'_> {
     /// The value a binding stores into `local`: `value` itself, or its `T`
     /// when `value` is a `T | None` the binding was narrowed from
     /// (RFC-0008 §4.4 #2).
-    fn binding_value(&self, local: hir::LocalId, value: hir::Expr) -> hir::Expr {
+    pub(super) fn binding_value(&self, local: hir::LocalId, value: hir::Expr) -> hir::Expr {
         if self.fn_state.locals[local.index()].ty == value.ty {
             return value;
         }
@@ -167,7 +175,7 @@ impl Checker<'_> {
 
     /// The test that `at` was built by `ctor`, beyond what its type already
     /// says; `None` when the type has no other constructor.
-    fn ctor_test(&self, ctor: &Ctor, at: &hir::Expr) -> Option<hir::Expr> {
+    pub(super) fn ctor_test(&self, ctor: &Ctor, at: &hir::Expr) -> Option<hir::Expr> {
         let span = at.span;
         let boxed = || Box::new(at.clone());
         let kind = match ctor {
@@ -212,7 +220,13 @@ impl Checker<'_> {
     }
 
     /// Field `index`, of type `ty`, of the value `at`, which `ctor` built.
-    fn ctor_field(&self, ctor: &Ctor, at: &hir::Expr, index: usize, ty: TypeId) -> hir::Expr {
+    pub(super) fn ctor_field(
+        &self,
+        ctor: &Ctor,
+        at: &hir::Expr,
+        index: usize,
+        ty: TypeId,
+    ) -> hir::Expr {
         let span = at.span;
         let value = Box::new(at.clone());
         let kind = match ctor {
