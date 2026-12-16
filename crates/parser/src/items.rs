@@ -257,7 +257,7 @@ impl Parser<'_> {
         self.skip_newlines();
         let value = self.parse_expr();
         let span = self.span_from(start);
-        self.expect_stmt_end("a constant declaration");
+        self.expect_terminator("a constant declaration");
         Some(ConstDecl {
             is_pub: false,
             name,
@@ -516,7 +516,7 @@ impl Parser<'_> {
                 TokenKind::Pass => {
                     p.report_retired_pass();
                     p.bump();
-                    p.expect_stmt_end("`pass`");
+                    p.expect_terminator("`pass`");
                 }
                 // `enum: T` is reported by the field parser (RFC-0008 §4.1 #1).
                 TokenKind::Ident(_) | TokenKind::Enum
@@ -725,7 +725,7 @@ impl Parser<'_> {
                 TokenKind::Pass => {
                     p.report_retired_pass();
                     p.bump();
-                    p.expect_stmt_end("`pass`");
+                    p.expect_terminator("`pass`");
                 }
                 TokenKind::Ident(_) if matches!(p.kind_at(1), TokenKind::Colon) => {
                     let span = p.span();
@@ -826,7 +826,7 @@ impl Parser<'_> {
                     TokenKind::Pass => {
                         p.report_retired_pass();
                         p.bump();
-                        p.expect_stmt_end("`pass`");
+                        p.expect_terminator("`pass`");
                     }
                     _ => {
                         let span = p.span();
@@ -893,7 +893,7 @@ impl Parser<'_> {
             });
         }
         let span = self.span_from(start);
-        self.expect_stmt_end("a required method signature");
+        self.expect_terminator("a required method signature");
         // RFC-0003 §4.3 #2: `mut` only matters to a body.
         for param in params.iter().filter(|p| p.mutable) {
             self.report(

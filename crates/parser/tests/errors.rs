@@ -194,11 +194,13 @@ fn compound_assignment_rejects_tuple_unpacking_and_invalid_targets() {
 }
 
 #[test]
-fn semicolons_are_rejected() {
+fn semicolons_are_rejected_outside_statement_ends() {
+    // A `;` may end a statement (RFC-0015 §4.13 #2.1), but not a field.
     one_error(
-        "fn main() {\n    x = 1;\n}\n",
+        "struct P {\n    x: int;\n}\n",
         "semicolons are not used in typhoon",
     );
+    assert!(messages("fn main() {\n    x = 1;\n}\n").is_empty());
 }
 
 #[test]
@@ -683,7 +685,7 @@ fn rendered_top_level_statement_snapshot() {
 #[test]
 fn rendered_two_errors_snapshot() {
     insta::assert_snapshot!(rendered_errors(
-        "fn a() {\n    x = \n}\n\nfn b() {\n    y = 1;\n}\n"
+        "fn a() {\n    x = \n}\n\nstruct B {\n    y: int;\n}\n"
     ));
 }
 

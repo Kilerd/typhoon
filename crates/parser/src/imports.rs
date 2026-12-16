@@ -103,7 +103,7 @@ impl Parser<'_> {
             );
             self.sync_to_newline();
         } else {
-            self.expect_stmt_end("an `import` declaration");
+            self.expect_terminator("an `import` declaration");
         }
         Some(ImportDecl {
             path,

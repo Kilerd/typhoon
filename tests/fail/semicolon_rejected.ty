@@ -1,8 +1,0 @@
-# Semicolons are not used in Typhoon.
-# milestone: M1
-# error: semicolons are not used in typhoon
-
-fn main() {
-    let x = 1;
-    print(x)
-}
