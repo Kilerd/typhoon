@@ -1,17 +1,24 @@
 # The locked list of RFC-0015 §4.13 #1: every source the rewriter does not
 # handle, each with a kind and a reason. `typhoon-migrate semicolons --check`
-# accepts a source that does not parse, a format template, a program split
-# over several literals, or a hand item only when an entry here covers it,
-# and fails on an entry that covers nothing. An entry without `line` covers
-# the whole file; one with `line` covers the source or hand item starting on
-# that line. PR 2 migrates these by hand (§4.13 #2), and PR 3 checks each
-# once more and removes this list with the rewriter.
+# accepts a source it reports only when an entry of the same kind covers
+# exactly that source, and fails on an entry that covers nothing. PR 2
+# migrates these by hand (§4.13 #2), and PR 3 checks each once more and
+# removes this list with the rewriter.
+#
+# An entry names the file and, but for a `.ty` file with deliberate syntax
+# errors, the line and the `source` fingerprint the rewriter prints with
+# its report, so that it covers that source and no other. A program in a
+# file the rewriter does not read is named by an `anchor`, a text the file
+# must hold exactly once.
 #
 # Kinds: `syntax-error` (deliberate syntax errors), `format-template` (a
-# formatting macro's template that fills in part of a program at run time),
-# `concatenated` (a program assembled from several literals), `embedded` (a
-# program in a file the rewriter does not read), and `hand` (a place §4.4 #5
-# changes).
+# formatting macro's template that holds a program), `concatenated` (a
+# program assembled with `concat!`), `piece` (part of a program assembled at
+# run time, or a string used both as a program and as part of one),
+# `untraced` (a string that looks like a program but reaches no sink the
+# rewriter knows: test data, or a program it does not follow, which PR 2
+# migrates by hand), `embedded` (a program in a file the rewriter does not
+# read), and `hand` (a place §4.4 #5 changes).
 
 # Hand migrations (§4.4 #5).
 
@@ -19,12 +26,14 @@
 path = "crates/parser/tests/stmts.rs"
 line = 220
 kind = "hand"
+source = "f8e7850faa9605a7"
 reason = "asserts that `(a<b>` followed by `(c))` on the next line is a generic call; PR 3 rewrites the assertion (§7)"
 
 [[source]]
 path = "tests/run/brace_syntax.ty"
 line = 100
 kind = "hand"
+source = "aee6af43bfd0f279"
 reason = "the generic call `(id<int>` continues with `(42))` on the next line, which only brackets allow; join the two lines"
 
 # Programs in files the rewriter does not read.
@@ -32,89 +41,1628 @@ reason = "the generic call `(id<int>` continues with `(42))` on the next line, w
 [[source]]
 path = "web/main.js"
 kind = "embedded"
+anchor = "const FALLBACK_SOURCE = `fn fib(n: int) -> int {"
 reason = "the playground's fallback program, a JavaScript template literal"
 
 [[source]]
 path = ".github/scripts/check_playground_memory_limit.mjs"
 kind = "embedded"
-reason = "programs built in JavaScript strings by the playground memory-limit check"
+anchor = 'let src = "fn f0<T>(x: T) -> int {\n    return 0\n}\n";'
+reason = "the first function of the program the playground memory-limit check builds"
+
+[[source]]
+path = ".github/scripts/check_playground_memory_limit.mjs"
+kind = "embedded"
+anchor = 'src += `\nfn f${level}<T>(x: T) -> int {\n    return f${level - 1}((x, x))\n}\n`;'
+reason = "the functions the playground memory-limit check adds to its program"
+
+[[source]]
+path = ".github/scripts/check_playground_memory_limit.mjs"
+kind = "embedded"
+anchor = 'return `${src}\nfn main() {\n    print(f${levels}(1))\n}\n`;'
+reason = "the `main` the playground memory-limit check ends its program with"
+
+[[source]]
+path = ".github/scripts/check_playground_memory_limit.mjs"
+kind = "embedded"
+anchor = "const HELLO = 'fn main() {\\n    print(\"hello\")\\n}\\n';"
+reason = "the hello program of the playground memory-limit check"
 
 [[source]]
 path = "Dockerfile"
 kind = "embedded"
-reason = "the `site/build_info.ty` the image build writes with `printf`"
+anchor = '"pub const COMPILER_VERSION: str = \"$version\"" \'
+reason = "the first constant of the `site/build_info.ty` the image build writes with `printf`"
+
+[[source]]
+path = "Dockerfile"
+kind = "embedded"
+anchor = '"pub const GIT_SHA: str = \"$GIT_SHA\"" \'
+reason = "the second constant of the `site/build_info.ty` the image build writes with `printf`"
 
 # Deliberate syntax errors.
 
 [[source]]
-path = "crates/lexer/tests/kitchen_sink.rs"
+path = "crates/codegen-wasm/tests/entry.rs"
+line = 22
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "adcbfb2f46051ce2"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/codegen/tests/entry.rs"
+line = 23
+kind = "syntax-error"
+source = "adcbfb2f46051ce2"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/driver/tests/source_std.rs"
+line = 238
+kind = "syntax-error"
+source = "6771fa2264c29cf0"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
+line = 196
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "ebebecfe405980e7"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 202
+kind = "syntax-error"
+source = "ebebecfe405980e7"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 212
+kind = "syntax-error"
+source = "e3c5f553bfca2cb0"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 221
+kind = "syntax-error"
+source = "8eb151bb10843908"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 230
+kind = "syntax-error"
+source = "2b98b33ce904319e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 242
+kind = "syntax-error"
+source = "75728e1ed7e6ceb9"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 246
+kind = "syntax-error"
+source = "20aa5d68d6851f80"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 254
+kind = "syntax-error"
+source = "6fe7892bdc2743ac"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 261
+kind = "syntax-error"
+source = "fd87e22a95185608"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 271
+kind = "syntax-error"
+source = "7b78f0ab02405483"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 287
+kind = "syntax-error"
+source = "3fd70af12d9994f2"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 292
+kind = "syntax-error"
+source = "39f703122ebe069e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 299
+kind = "syntax-error"
+source = "3d1f20ed625dc53e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 311
+kind = "syntax-error"
+source = "80b0b5c4e6d3bc09"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 318
+kind = "syntax-error"
+source = "345f3043a0a6e00f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 325
+kind = "syntax-error"
+source = "273ad71819286811"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/bindings.rs"
+line = 336
+kind = "syntax-error"
+source = "cebf5fe22bb776f0"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/enums.rs"
+line = 301
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "3b54d34465fd9d06"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 305
+kind = "syntax-error"
+source = "5db14420d3dee4ec"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 308
+kind = "syntax-error"
+source = "0a2cfa3fa69f622c"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 309
+kind = "syntax-error"
+source = "0fb71c5d45865294"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 311
+kind = "syntax-error"
+source = "2bc26ca9a4208e1f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 315
+kind = "syntax-error"
+source = "6e343ac03bc73c3a"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 319
+kind = "syntax-error"
+source = "feb5f4be92342f90"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 323
+kind = "syntax-error"
+source = "d821317b576da0d0"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 327
+kind = "syntax-error"
+source = "9e5b9cb9c9f0ef0e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 331
+kind = "syntax-error"
+source = "33a1a9ca2406700e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 335
+kind = "syntax-error"
+source = "366a63e8266b9864"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 354
+kind = "syntax-error"
+source = "52edbb8fa59f1d37"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 370
+kind = "syntax-error"
+source = "7e8bee5a1c5b27dd"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 371
+kind = "syntax-error"
+source = "87648bff70af74f2"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 385
+kind = "syntax-error"
+source = "594152f189730ede"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 390
+kind = "syntax-error"
+source = "6233c3ca8eedb2ee"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 395
+kind = "syntax-error"
+source = "fbe8732dc3f3f67f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 417
+kind = "syntax-error"
+source = "93540698dec9b5a0"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 431
+kind = "syntax-error"
+source = "c3842f68ddf54b02"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 435
+kind = "syntax-error"
+source = "b90ad8f53e09b445"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 439
+kind = "syntax-error"
+source = "adcbbe67fc906fb8"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 443
+kind = "syntax-error"
+source = "1dfadb37b334eae5"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 447
+kind = "syntax-error"
+source = "cdb6c7bdf5ae9448"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 452
+kind = "syntax-error"
+source = "6d87322041360082"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 456
+kind = "syntax-error"
+source = "933f661ab20734dd"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 460
+kind = "syntax-error"
+source = "2cb5030b59469c04"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/errors.rs"
+line = 35
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "adcbfb2f46051ce2"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 36
+kind = "syntax-error"
+source = "adcbfb2f46051ce2"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 44
+kind = "syntax-error"
+source = "0153b9e628129591"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 45
+kind = "syntax-error"
+source = "dd2562c6e4581135"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 46
+kind = "syntax-error"
+source = "eb8069b848fd49ef"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 47
+kind = "syntax-error"
+source = "96348f342c8bcc6c"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 48
+kind = "syntax-error"
+source = "cdf3b33d4cab3881"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 49
+kind = "syntax-error"
+source = "5a6372e263880ef0"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 50
+kind = "syntax-error"
+source = "6ab7063bba61972a"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 51
+kind = "syntax-error"
+source = "7556e77e6827a798"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 65
+kind = "syntax-error"
+source = "8735e5da692e3c3d"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 72
+kind = "syntax-error"
+source = "a28275a73aa6dba8"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 76
+kind = "syntax-error"
+source = "7bb2921e4ca71353"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 80
+kind = "syntax-error"
+source = "18576afed685fa55"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 93
+kind = "syntax-error"
+source = "5aad2a9e47fde856"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 101
+kind = "syntax-error"
+source = "8de9bb99b6c0893e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 108
+kind = "syntax-error"
+source = "a69493fa28308b75"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 118
+kind = "syntax-error"
+source = "eadfc59a6a9f2f38"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 122
+kind = "syntax-error"
+source = "0513bcd81fa8554c"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 126
+kind = "syntax-error"
+source = "32412d7b6cbb9c24"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 134
+kind = "syntax-error"
+source = "6fab839e9cdb8212"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 138
+kind = "syntax-error"
+source = "567023734ffe4848"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 142
+kind = "syntax-error"
+source = "58639f5bb2a3f3d3"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 146
+kind = "syntax-error"
+source = "32b2ac4d95221eca"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 150
+kind = "syntax-error"
+source = "afc45fee08769a18"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 154
+kind = "syntax-error"
+source = "ebdbd26d4a0a5085"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 191
+kind = "syntax-error"
+source = "400feb1ed88416fd"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 192
+kind = "syntax-error"
+source = "a10cdfd2f99f9365"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 193
+kind = "syntax-error"
+source = "7fa61f49411e5930"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 200
+kind = "syntax-error"
+source = "391f8811032b1413"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 208
+kind = "syntax-error"
+source = "d445df6ecfa5d63b"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 210
+kind = "syntax-error"
+source = "401ab8c05a0811a0"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 217
+kind = "syntax-error"
+source = "913345fff1cd67c4"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 219
+kind = "syntax-error"
+source = "5bab0a6405949307"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 226
+kind = "syntax-error"
+source = "cc42155088fca573"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 227
+kind = "syntax-error"
+source = "9e26bf369911c45c"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 228
+kind = "syntax-error"
+source = "cc42155088fca573"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 238
+kind = "syntax-error"
+source = "e5f1ac23b8834fcb"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 246
+kind = "syntax-error"
+source = "000ae6d42ccf1e53"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 257
+kind = "syntax-error"
+source = "4eef4a80160fbad5"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 266
+kind = "syntax-error"
+source = "bc65d80e84e7556f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 275
+kind = "syntax-error"
+source = "6a7cfb86fb26e6d9"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 284
+kind = "syntax-error"
+source = "66c15c5dc4684a5c"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 291
+kind = "syntax-error"
+source = "2474aa1bddeaced0"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 292
+kind = "syntax-error"
+source = "5fa0a3922c1378c7"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 299
+kind = "syntax-error"
+source = "969f536dfa6a989e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 303
+kind = "syntax-error"
+source = "6518a10f3f57ea6b"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 318
+kind = "syntax-error"
+source = "6908744aafada1f6"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 328
+kind = "syntax-error"
+source = "ce2ccd2018f0b2ae"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 335
+kind = "syntax-error"
+source = "474a2b6ca038f176"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 352
+kind = "syntax-error"
+source = "a3f9a57e2d0192b3"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 369
+kind = "syntax-error"
+source = "8c100173f5a8f0d8"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 376
+kind = "syntax-error"
+source = "4a3c2448863c60fb"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 377
+kind = "syntax-error"
+source = "04b3f8465407dcad"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 379
+kind = "syntax-error"
+source = "a648e4d8e95ecb91"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 383
+kind = "syntax-error"
+source = "4e6d52e1dceb3357"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 387
+kind = "syntax-error"
+source = "f8ad6668b19884bf"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 390
+kind = "syntax-error"
+source = "17f6c9eeaaa33191"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 392
+kind = "syntax-error"
+source = "20e9ce14c3bd206a"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 399
+kind = "syntax-error"
+source = "a648e4d8e95ecb91"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 410
+kind = "syntax-error"
+source = "99debe974360d2db"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 414
+kind = "syntax-error"
+source = "7fb6e100ab374e13"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 417
+kind = "syntax-error"
+source = "976b86afcf6d0529"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 418
+kind = "syntax-error"
+source = "a4a92372b4bdc964"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 424
+kind = "syntax-error"
+source = "ee50ad4f99f21da4"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 428
+kind = "syntax-error"
+source = "7039e28a6858b885"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 435
+kind = "syntax-error"
+source = "fc82933463f845e3"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 441
+kind = "syntax-error"
+source = "421e6f5fed474ac8"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 442
+kind = "syntax-error"
+source = "4fd4597ade0d9b2a"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 443
+kind = "syntax-error"
+source = "d61998dbab319479"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 444
+kind = "syntax-error"
+source = "c97e227d8c3df13e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 454
+kind = "syntax-error"
+source = "4995bf5d0e54008f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 458
+kind = "syntax-error"
+source = "ed66c9297d2a55c9"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 466
+kind = "syntax-error"
+source = "7e8bee5a1c5b27dd"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 474
+kind = "syntax-error"
+source = "2b85001cee03e5aa"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 482
+kind = "syntax-error"
+source = "bc9e04da36abb819"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 483
+kind = "syntax-error"
+source = "140a948d4012c3cb"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 484
+kind = "syntax-error"
+source = "3be96e70075bb893"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 485
+kind = "syntax-error"
+source = "f1ae2a75ed1f9972"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 486
+kind = "syntax-error"
+source = "efffe8e575988801"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 487
+kind = "syntax-error"
+source = "b0ac811fb28da89c"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 488
+kind = "syntax-error"
+source = "a15b289c6f7cd092"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 489
+kind = "syntax-error"
+source = "2934d088b222b4d7"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 490
+kind = "syntax-error"
+source = "18c94427fecb71c6"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 491
+kind = "syntax-error"
+source = "ecf5de1a2ecc66a1"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 492
+kind = "syntax-error"
+source = "50ba8ca508423580"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 493
+kind = "syntax-error"
+source = "00b9eee91bc0b1a7"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 494
+kind = "syntax-error"
+source = "81ea1b7c7ae0de8f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 495
+kind = "syntax-error"
+source = "d971ccca3cfca6e8"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 496
+kind = "syntax-error"
+source = "00e8335ad86cf930"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 497
+kind = "syntax-error"
+source = "2ce9165625d03a96"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 498
+kind = "syntax-error"
+source = "a12871fee210fb86"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 617
+kind = "syntax-error"
+source = "00b9eee91bc0b1a7"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 645
+kind = "syntax-error"
+source = "0120ab742d73f02c"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 660
+kind = "syntax-error"
+source = "adcbfb2f46051ce2"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 666
+kind = "syntax-error"
+source = "6ed71b8a5aaafda4"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 672
+kind = "syntax-error"
+source = "0153b9e628129591"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 677
+kind = "syntax-error"
+source = "7a1340b2fece8f1e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 682
+kind = "syntax-error"
+source = "cc42155088fca573"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 688
+kind = "syntax-error"
+source = "194444418d5386fe"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 694
+kind = "syntax-error"
+source = "54cf5a0455555921"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 705
+kind = "syntax-error"
+source = "549438ae132d84e6"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 715
+kind = "syntax-error"
+source = "047ff1c18df52561"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/errors.rs"
+line = 726
+kind = "syntax-error"
+source = "f620577f2ef6d5a3"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/items.rs"
+line = 157
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "9d5c3beb72dc3257"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
+line = 71
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "61bad96c2c7d7aab"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 81
+kind = "syntax-error"
+source = "e920b1ea23870297"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 91
+kind = "syntax-error"
+source = "d58cc4af3313081c"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 97
+kind = "syntax-error"
+source = "2864cd730b62f076"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 101
+kind = "syntax-error"
+source = "0753840fcc0df57b"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 105
+kind = "syntax-error"
+source = "7c6f4ffd36791f3d"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 108
+kind = "syntax-error"
+source = "93b71dbfe7ab1961"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 114
+kind = "syntax-error"
+source = "8c08d8690dbc7d7f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 117
+kind = "syntax-error"
+source = "1c2e3ccd4e17e55e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 178
+kind = "syntax-error"
+source = "e08aefc020eced10"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 180
+kind = "syntax-error"
+source = "fb8ee4ce8a869de3"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 184
+kind = "syntax-error"
+source = "17efcbd3d4687c20"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 188
+kind = "syntax-error"
+source = "d63dabf06268147e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 192
+kind = "syntax-error"
+source = "00f0a7b388e1c3e7"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 195
+kind = "syntax-error"
+source = "a2a96e0f8bf44213"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 197
+kind = "syntax-error"
+source = "188c0086424e0a72"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 205
+kind = "syntax-error"
+source = "e08aefc020eced10"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 209
+kind = "syntax-error"
+source = "d63dabf06268147e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 213
+kind = "syntax-error"
+source = "62a77f189ddd7c0c"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 215
+kind = "syntax-error"
+source = "d63dabf06268147e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 221
+kind = "syntax-error"
+source = "757d915c086fb8f6"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 287
+kind = "syntax-error"
+source = "40f33f67b8a047a0"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 333
+kind = "syntax-error"
+source = "f2293a0951f67bc1"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/modules.rs"
+line = 336
+kind = "syntax-error"
+source = "41bfbddbc9d02967"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/results.rs"
+line = 132
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "07087f8380cae15a"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/results.rs"
+line = 133
+kind = "syntax-error"
+source = "c5e55de0f588e96f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/results.rs"
+line = 134
+kind = "syntax-error"
+source = "4df3d35a864558e1"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/results.rs"
+line = 135
+kind = "syntax-error"
+source = "1b6a4f3040a2d9cf"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/results.rs"
+line = 149
+kind = "syntax-error"
+source = "867e6e41e3726b79"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/results.rs"
+line = 161
+kind = "syntax-error"
+source = "47f134d05f3d9140"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/results.rs"
+line = 177
+kind = "syntax-error"
+source = "a23c9e9010aa8940"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/results.rs"
+line = 178
+kind = "syntax-error"
+source = "2a9fe797aa6bedeb"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/results.rs"
+line = 205
+kind = "syntax-error"
+source = "4995bf5d0e54008f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/results.rs"
+line = 208
+kind = "syntax-error"
+source = "b00e00b1a00aa9c6"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/semicolons.rs"
+line = 163
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "c6bcb611d570746e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 167
+kind = "syntax-error"
+source = "9743521cdecfb445"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 171
+kind = "syntax-error"
+source = "17b46f9d2b71db6e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 179
+kind = "syntax-error"
+source = "a4a673c2d421ea59"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 180
+kind = "syntax-error"
+source = "5c761803f0089319"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 181
+kind = "syntax-error"
+source = "09168b2ea331bdeb"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 182
+kind = "syntax-error"
+source = "5f4787af1afb3f61"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 189
+kind = "syntax-error"
+source = "4d879cbf43132c1f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 190
+kind = "syntax-error"
+source = "eb3ed47081b089c5"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 191
+kind = "syntax-error"
+source = "745a68bf2aa603b6"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 192
+kind = "syntax-error"
+source = "8089a9dfce255b39"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 193
+kind = "syntax-error"
+source = "7657bb2ac55dcd58"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 194
+kind = "syntax-error"
+source = "5a0f8ec838567cf2"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 195
+kind = "syntax-error"
+source = "e8c87a372e50a04b"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 196
+kind = "syntax-error"
+source = "3d6d5698db3e2b68"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 197
+kind = "syntax-error"
+source = "8f87b3cd73a4972f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 198
+kind = "syntax-error"
+source = "71d0f69e6a6786f0"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 199
+kind = "syntax-error"
+source = "ec431f81599f806a"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 200
+kind = "syntax-error"
+source = "7037240a09b47016"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 209
+kind = "syntax-error"
+source = "e6e67acbdadc5eab"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 216
+kind = "syntax-error"
+source = "be6496724d4f1d2e"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
+line = 399
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "721377e6101c38c7"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/types.rs"
+line = 115
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "6c917f2131d88b6f"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/types.rs"
+line = 124
+kind = "syntax-error"
+source = "2b171d3d3a62e2bf"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/types.rs"
+line = 133
+kind = "syntax-error"
+source = "f641fa6bfdbdfd45"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/parser/tests/types.rs"
+line = 139
+kind = "syntax-error"
+source = "51b3bc0ccad60ce7"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
+line = 32
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "087cb8d3fc73bd46"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
-path = "crates/sema/tests/bindings.rs"
+path = "crates/playground/src/lib_tests.rs"
+line = 102
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "0f1e18bb4143dc4b"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
-path = "crates/sema/tests/check.rs"
+path = "crates/playground/src/lib_tests.rs"
+line = 103
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "690caf0f48517580"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
-path = "crates/sema/tests/generics.rs"
+path = "crates/playground/src/lib_tests.rs"
+line = 104
 kind = "syntax-error"
-reason = "tests of deliberately invalid programs"
+source = "12de05ea67d23c61"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 105
+kind = "syntax-error"
+source = "c97e227d8c3df13e"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 106
+kind = "syntax-error"
+source = "9ac8abab834d5733"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 107
+kind = "syntax-error"
+source = "a7f42dd291aa2aae"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 108
+kind = "syntax-error"
+source = "54e8d26e3dd2035c"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 109
+kind = "syntax-error"
+source = "049c18e07dad6007"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 111
+kind = "syntax-error"
+source = "f620577f2ef6d5a3"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 112
+kind = "syntax-error"
+source = "12617fbde3100aa4"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 248
+kind = "syntax-error"
+source = "690caf0f48517580"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 249
+kind = "syntax-error"
+source = "0153b9e628129591"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 250
+kind = "syntax-error"
+source = "9ac8abab834d5733"
+reason = "a deliberately invalid program, a test input"
+
+[[source]]
+path = "crates/playground/src/lib_tests.rs"
+line = 252
+kind = "syntax-error"
+source = "12617fbde3100aa4"
+reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "tests/fail/allman_brace.ty"
@@ -366,892 +1914,2390 @@ path = "tests/fail/unsupported_try.ty"
 kind = "syntax-error"
 reason = "a `tests/fail` case with deliberate syntax errors"
 
-# Format templates and programs assembled from several literals.
+# Format templates that hold a program.
 
 [[source]]
 path = "crates/cli/tests/match_determinism.rs"
-line = 47
+line = 46
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "404374f3f61c9513"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/cli/tests/memory_limit.rs"
+line = 46
+kind = "format-template"
+source = "e4bfc1a796428598"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/cli/tests/memory_limit.rs"
 line = 58
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "5e9f0aa8c8371ff3"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/codegen/tests/result_ir.rs"
-line = 17
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen/tests/result_ir.rs"
-line = 18
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen/tests/result_ir.rs"
-line = 19
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen/tests/result_ir.rs"
-line = 20
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen/tests/result_ir.rs"
-line = 21
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen/tests/result_ir.rs"
-line = 45
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen/tests/result_ir.rs"
-line = 47
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen/tests/result_ir.rs"
-line = 48
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen/tests/result_ir.rs"
-line = 73
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen/tests/result_ir.rs"
-line = 104
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/codegen-wasm/src/emit/tests.rs"
+line = 57
+kind = "format-template"
+source = "11055fa74bced1d8"
+reason = "a panic message in the closure that reads the program to compile; the rewriter reports it as part of that program, which it is not"
 
 [[source]]
 path = "crates/codegen-wasm/tests/match_locals.rs"
-line = 123
+line = 122
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "de67c66c1b8ab6d7"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/codegen-wasm/tests/match_locals.rs"
+line = 163
+kind = "format-template"
+source = "529a0610e7a0e59e"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/codegen-wasm/tests/match_wat.rs"
-line = 81
+line = 78
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "0025060aeda51a37"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/codegen-wasm/tests/result_wat.rs"
-line = 29
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/codegen-wasm/tests/match_wat.rs"
+line = 80
+kind = "format-template"
+source = "87639e6ff8ef1b6c"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/codegen-wasm/tests/result_wat.rs"
-line = 30
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/codegen-wasm/tests/std_io_wat.rs"
+line = 65
+kind = "format-template"
+source = "c6d69d41a4576ba3"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/codegen-wasm/tests/result_wat.rs"
-line = 31
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen-wasm/tests/result_wat.rs"
-line = 46
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen-wasm/tests/result_wat.rs"
-line = 48
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen-wasm/tests/result_wat.rs"
-line = 50
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/codegen-wasm/tests/result_wat.rs"
-line = 101
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/codegen/tests/std_io_ir.rs"
+line = 71
+kind = "format-template"
+source = "c6d69d41a4576ba3"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
-line = 67
+line = 66
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "51ee5f7fa980ac50"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 64
+line = 63
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "cb239db240875dd6"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 76
+line = 75
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "ecad088775fc99d8"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 97
+line = 96
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "47c22eebd86e1f84"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 142
+line = 136
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "12f0ce7ec2a0f99c"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 150
+line = 141
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "576a122d9f8f3d2f"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 169
+line = 149
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "5c284771cf8b1b41"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 183
+line = 164
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "dc09109bed835cd3"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 212
+line = 168
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "0b2d818379cc8c0a"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 241
+line = 177
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "5897905e7b2a0a03"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 283
+line = 181
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "11af9b77fcca11ac"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 320
+line = 182
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "00dce0b99990386f"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 419
+line = 209
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "cd68d9fa5a68d072"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 451
+line = 210
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "6c6d6d16341eca21"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 530
+line = 211
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "0c0f54579d777645"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 234
+kind = "format-template"
+source = "23698b8535a61a6d"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 235
+kind = "format-template"
+source = "1f0e182a332bd69f"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 240
+kind = "format-template"
+source = "7e88ac8ab9372f28"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 256
+kind = "format-template"
+source = "32e5ef611d42bd72"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 280
+kind = "format-template"
+source = "c47765a4ef1d67f2"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 281
+kind = "format-template"
+source = "ed1529629cf55994"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 282
+kind = "format-template"
+source = "2bc9fe501c1e1e19"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 319
+kind = "format-template"
+source = "ac72c381cf0f177b"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 418
+kind = "format-template"
+source = "2730ce1fc032cb03"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 447
+kind = "format-template"
+source = "c692946532be1f3c"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 450
+kind = "format-template"
+source = "611d0760c32fddb2"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 523
+kind = "format-template"
+source = "adc4b684221a4adb"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 528
+kind = "format-template"
+source = "d7e1b372b17300b5"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 529
+kind = "format-template"
+source = "085507f786d4738e"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1408
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "f85f8ed70828f060"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1477
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "ee72074feb7413ff"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1480
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "4221edd210692c0a"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1522
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "0d30eaa31582ba39"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/driver/tests/std_io.rs"
+line = 81
+kind = "format-template"
+source = "ab5063a9040c4b23"
+reason = "a scratch directory's name; the rewriter follows the directory to the program written in it and reports the template, which holds no program"
 
 [[source]]
 path = "crates/lexer/tests/api.rs"
-line = 303
+line = 302
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
-
-[[source]]
-path = "crates/parser/tests/common/mod.rs"
-line = 272
-kind = "concatenated"
-reason = "the `fn main() {` that `wrap_in_main` puts before a statement fragment"
+source = "9f43da2bf22cdfd4"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/parser/tests/enums.rs"
 line = 42
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "3f8f3e43972a23b1"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/parser/tests/enums.rs"
+line = 55
+kind = "format-template"
+source = "99e8f78c7b880311"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/parser/tests/errors.rs"
 line = 166
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "9822322eb5887b52"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/parser/tests/errors.rs"
 line = 187
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "9822322eb5887b52"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/parser/tests/errors.rs"
-line = 595
+line = 594
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "b4971fd23d7bf7a7"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/parser/tests/errors.rs"
-line = 606
+line = 605
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "7322ece850d35d83"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/parser/tests/types.rs"
 line = 10
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "db6ef8e03849c9e4"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/parser/tests/types.rs"
 line = 23
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "50f51bfa44981789"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/src/assoc.rs"
 line = 101
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+source = "70bce2423f62ce94"
+reason = "a diagnostic text that shows code"
 
 [[source]]
 path = "crates/sema/src/assoc.rs"
 line = 166
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+source = "3d88ca6e634387b2"
+reason = "a diagnostic text that shows code"
 
 [[source]]
 path = "crates/sema/src/assoc.rs"
 line = 174
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+source = "ec2dc7d3b975601a"
+reason = "a diagnostic text that shows code"
 
 [[source]]
 path = "crates/sema/src/dump.rs"
-line = 44
+line = 42
 kind = "format-template"
-reason = "a line of the HIR dump, which is not Typhoon source"
+source = "1de4f2ed2226eb8d"
+reason = "a dump text that shows code"
 
 [[source]]
 path = "crates/sema/src/dump.rs"
 line = 411
 kind = "format-template"
-reason = "a line of the HIR dump, which is not Typhoon source"
+source = "0b908e4f666968db"
+reason = "a dump text that shows code"
 
 [[source]]
 path = "crates/sema/src/enums/construct.rs"
 line = 115
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+source = "70bce2423f62ce94"
+reason = "a diagnostic text that shows code"
 
 [[source]]
 path = "crates/sema/src/ffi.rs"
-line = 714
+line = 713
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+source = "5c08f00946349686"
+reason = "a diagnostic text that shows code"
 
 [[source]]
 path = "crates/sema/src/ffi.rs"
 line = 721
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+source = "a763ccfa216433ba"
+reason = "a diagnostic text that shows code"
 
 [[source]]
 path = "crates/sema/src/ffi.rs"
 line = 828
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+source = "c8f196024d5ad91f"
+reason = "a diagnostic text that shows code"
 
 [[source]]
 path = "crates/sema/src/ffi.rs"
-line = 859
+line = 858
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+source = "5c08f00946349686"
+reason = "a diagnostic text that shows code"
 
 [[source]]
 path = "crates/sema/src/ffi.rs"
 line = 866
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+source = "a763ccfa216433ba"
+reason = "a diagnostic text that shows code"
 
 [[source]]
 path = "crates/sema/src/traits.rs"
 line = 158
 kind = "format-template"
-reason = "a diagnostic help text that shows code"
+source = "fb9e400429f2d614"
+reason = "a diagnostic text that shows code"
 
 [[source]]
 path = "crates/sema/tests/aug_assign.rs"
-line = 126
+line = 125
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "561738f1602d7fae"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/aug_assign.rs"
 line = 152
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "5066b6507fee733e"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 228
+line = 227
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "4b023a06ff3f3d0b"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 234
+line = 233
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "0158670f31f61f8c"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 445
+line = 444
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "1268e675956eb2bf"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 454
+line = 453
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "2382ecd77c85acb6"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 462
+line = 461
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "5af7df9abe86a21d"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 471
+line = 470
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "560367ccc7aa0e50"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1338
+line = 359
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "521f1cc70bad5f78"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 49
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 363
+kind = "format-template"
+source = "18bb2dedb6668eef"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 50
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 367
+kind = "format-template"
+source = "b42f12d2124aeb2e"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 64
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 371
+kind = "format-template"
+source = "cfd7960803559dfa"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 65
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 375
+kind = "format-template"
+source = "4d1e87530dfd6757"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 67
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 378
+kind = "format-template"
+source = "a6202ac860057ccd"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 92
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 1054
+kind = "format-template"
+source = "7077cd1eeb1f0136"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 93
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 1117
+kind = "format-template"
+source = "e0568da3bf841256"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 94
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 1134
+kind = "format-template"
+source = "95289edffdbe9a8f"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 106
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 1148
+kind = "format-template"
+source = "45a88164987419eb"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 108
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 1160
+kind = "format-template"
+source = "2fa4775b8a8529c2"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 121
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 1177
+kind = "format-template"
+source = "75af5bbf1ff0302f"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 122
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 1183
+kind = "format-template"
+source = "5270269edd21cf15"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 123
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 1191
+kind = "format-template"
+source = "ffd917e77628b206"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/enums.rs"
-line = 124
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/check.rs"
+line = 1198
+kind = "format-template"
+source = "4d0e4a089567559d"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1200
+kind = "format-template"
+source = "2d83051f3843efa4"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1208
+kind = "format-template"
+source = "b6578a32a93d2c38"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1212
+kind = "format-template"
+source = "a6b50e6cc2bb4c75"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1216
+kind = "format-template"
+source = "2bb5e9fa04031327"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1220
+kind = "format-template"
+source = "fd4772909f2a0774"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1227
+kind = "format-template"
+source = "2158158a849a88af"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1229
+kind = "format-template"
+source = "e77a60e4b4df301a"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1237
+kind = "format-template"
+source = "30978764d34a5324"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1242
+kind = "format-template"
+source = "d2eac79611c1fc0f"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1246
+kind = "format-template"
+source = "019ee3594426e4b0"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1282
+kind = "format-template"
+source = "916263d6ce168384"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1284
+kind = "format-template"
+source = "443cb5e4738462a5"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1288
+kind = "format-template"
+source = "ba4d978002ce1978"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1292
+kind = "format-template"
+source = "1b1652cfa8cecacb"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1296
+kind = "format-template"
+source = "69741495eedbadfb"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1310
+kind = "format-template"
+source = "3ddddc747fa2401e"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1326
+kind = "format-template"
+source = "81ea262b964899d3"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1337
+kind = "format-template"
+source = "7802250efe441329"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1346
+kind = "format-template"
+source = "6b100687683014a9"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1349
+kind = "format-template"
+source = "5d87426a240c188b"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1359
+kind = "format-template"
+source = "1fd29d8fa24b1047"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1368
+kind = "format-template"
+source = "7b2fc2b227c4dee8"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1372
+kind = "format-template"
+source = "9cec0a018ec9fc1f"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1378
+kind = "format-template"
+source = "f6e7552b2af0e57b"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1384
+kind = "format-template"
+source = "3093a89e0708a43e"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1387
+kind = "format-template"
+source = "60ede028f33337b7"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1397
+kind = "format-template"
+source = "d9774a80af469b21"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1458
+kind = "format-template"
+source = "5d87426a240c188b"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1463
+kind = "format-template"
+source = "2181908d9dc3294d"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1493
+kind = "format-template"
+source = "edf5685d81ac4f80"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1509
+kind = "format-template"
+source = "be78da476a605551"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1553
+kind = "format-template"
+source = "5d6102a4e05bdeee"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1558
+kind = "format-template"
+source = "03f1430f145f442a"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1574
+kind = "format-template"
+source = "0140ff4695ea806b"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
-line = 154
+line = 66
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "e04a019df08be7c3"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/generics.rs"
+line = 70
+kind = "format-template"
+source = "c708d7081d048ed8"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/generics.rs"
+line = 139
+kind = "format-template"
+source = "dcb8188a8fb3f6b4"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/generics.rs"
+line = 153
+kind = "format-template"
+source = "d2a66c9f2e5fc092"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 159
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "91b68b01e27b61f3"
+reason = "a function's name searched for in a dump, not a program"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
-line = 396
+line = 328
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "d533d69b3d5b18af"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/generics.rs"
+line = 395
+kind = "format-template"
+source = "b14bd2d42084161b"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
 line = 59
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "c7549f3d35669c36"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 125
+line = 115
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "f5e54cef88c7521a"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 135
+line = 123
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "6a7a649ad049fe3f"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 150
+line = 124
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "94bb77dac0da1899"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 165
+line = 134
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "48e148dcdd5fac29"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 180
+line = 149
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "5c61e1017c30a4eb"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 193
+line = 162
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "dd9e60826f42802e"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 203
+line = 163
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "d8251ab9cc090601"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 217
+line = 164
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "98283a5a34055a29"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 230
+line = 179
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "2a2f529cbaac8d5c"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 248
+line = 190
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "d0f23ac337414d00"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 264
+line = 192
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "a4ffddaa35501ddc"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
-line = 277
-kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
-
-[[source]]
-path = "crates/sema/tests/match_heap.rs"
-line = 292
-kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
-
-[[source]]
-path = "crates/sema/tests/match_heap.rs"
-line = 327
-kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 73
-kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 80
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 81
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 83
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 97
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 98
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 99
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 104
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 120
-kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 144
-kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 174
-kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 186
-kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
 line = 202
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "cd3fe469b32d5eb8"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 216
+kind = "format-template"
+source = "bbe4ba10ea479edc"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 228
+kind = "format-template"
+source = "c29e38acc6d21c25"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 229
+kind = "format-template"
+source = "450786c3db871415"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 247
+kind = "format-template"
+source = "73cbbc90480aedf8"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 261
+kind = "format-template"
+source = "27fdcd9b0d452395"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 263
+kind = "format-template"
+source = "d529b6d04e9cdfe8"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 274
+kind = "format-template"
+source = "ef6666dc578d2e14"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 276
+kind = "format-template"
+source = "d904d7919a4efc7d"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 289
+kind = "format-template"
+source = "dd9e60826f42802e"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 290
+kind = "format-template"
+source = "688e689acd83039d"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 291
+kind = "format-template"
+source = "2dd37b6bf829d7b2"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 323
+kind = "format-template"
+source = "a4add2c4c9f7c629"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 325
+kind = "format-template"
+source = "fe8ccfd7bb51eeb0"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 326
+kind = "format-template"
+source = "2584d8517d40199f"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
-line = 222
+line = 72
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "d1d02007b52b683a"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
-line = 240
+line = 119
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "1a8242f89399faba"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
-line = 327
+line = 143
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "e1149d89fca156c7"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
-line = 361
+line = 172
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "2f7f4cd27185f219"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
-line = 392
+line = 173
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "12238f8305765d51"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
-line = 428
+line = 185
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "db5500945fc7ac37"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
-line = 445
+line = 200
 kind = "format-template"
-reason = "a format template that fills in part of a program at run time"
+source = "272e421c02f4a26b"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 49
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/match_trees.rs"
+line = 201
+kind = "format-template"
+source = "546015aab3415796"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
+path = "crates/sema/tests/match_trees.rs"
+line = 220
+kind = "format-template"
+source = "27fdcd9b0d452395"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 221
+kind = "format-template"
+source = "5b694c19ea92f554"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 237
+kind = "format-template"
+source = "862b77c7409e04c3"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 238
+kind = "format-template"
+source = "64be9a3c96b39dc7"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 239
+kind = "format-template"
+source = "8428d350f82fc237"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 326
+kind = "format-template"
+source = "6707cf612c38cfb6"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 346
+kind = "format-template"
+source = "85593904077779f7"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 355
+kind = "format-template"
+source = "38ec996b3a485b27"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 359
+kind = "format-template"
+source = "89a851a43aa7fa08"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 360
+kind = "format-template"
+source = "190bb6830391fc14"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 391
+kind = "format-template"
+source = "a73d43745602c7e3"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 427
+kind = "format-template"
+source = "efdd17063496dad3"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 444
+kind = "format-template"
+source = "5049299e2fa030e1"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/traits.rs"
 line = 50
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+kind = "format-template"
+source = "cd5f68ff40400a0e"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 51
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/traits.rs"
+line = 109
+kind = "format-template"
+source = "5559d98cedc778ef"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 53
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/traits.rs"
+line = 129
+kind = "format-template"
+source = "3b88b5ba4a25629e"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 55
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/traits.rs"
+line = 244
+kind = "format-template"
+source = "e4fabb57bd01b9f3"
+reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 57
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+path = "crates/sema/tests/traits.rs"
+line = 279
+kind = "format-template"
+source = "cc165fd4e0ec6a32"
+reason = "a format template that builds a program, or part of one, at run time"
+
+# Programs assembled with `concat!`.
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 70
+path = "crates/codegen-wasm/tests/result_wat.rs"
+line = 28
 kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+source = "98ff9f6300be4281"
+reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 71
+path = "crates/codegen-wasm/tests/result_wat.rs"
+line = 45
 kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+source = "d827f314b8b5096d"
+reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 76
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
-line = 77
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
-line = 90
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
-line = 91
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
-line = 92
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
+path = "crates/codegen-wasm/tests/result_wat.rs"
 line = 100
 kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+source = "dc37db3aecdc3337"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 16
+kind = "concatenated"
+source = "a3645d59f4b1e6f4"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 44
+kind = "concatenated"
+source = "d05de161f9bab303"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 72
+kind = "concatenated"
+source = "fcc050680c8c7bc2"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/codegen/tests/result_ir.rs"
+line = 103
+kind = "concatenated"
+source = "dc37db3aecdc3337"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 48
+kind = "concatenated"
+source = "7cc5a7b2aede5c28"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 63
+kind = "concatenated"
+source = "9927460cb03ddfd0"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 91
+kind = "concatenated"
+source = "a23e427f1dff614b"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 105
+kind = "concatenated"
+source = "6b5b58e44409cb5d"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/enums.rs"
+line = 120
+kind = "concatenated"
+source = "955c6ed83fc2a3fe"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 79
+kind = "concatenated"
+source = "ed8abd78d2c502b8"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 96
+kind = "concatenated"
+source = "d0e341ce62cec629"
+reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
+line = 48
+kind = "concatenated"
+source = "485666efdd3763ee"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 69
+kind = "concatenated"
+source = "e378e49fe2805275"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 75
+kind = "concatenated"
+source = "673e8abfb2b001df"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 89
+kind = "concatenated"
+source = "091ddcc095c40ca6"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 99
+kind = "concatenated"
+source = "b768bdf16304dd27"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 111
+kind = "concatenated"
+source = "556197a8fb6a7391"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 121
+kind = "concatenated"
+source = "7156e8fba469a43d"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 139
+kind = "concatenated"
+source = "b118cb142908718f"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+[[source]]
+path = "crates/sema/tests/matching.rs"
+line = 152
+kind = "concatenated"
+source = "b6bb31814ed4c481"
+reason = "a program assembled with `concat!`; migrate its pieces together"
+
+# Pieces of programs assembled at run time.
+
+[[source]]
+path = "crates/cli/tests/memory_limit.rs"
+line = 214
+kind = "piece"
+source = "5d8c6b10713b9ed6"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen-wasm/tests/match_locals.rs"
+line = 121
+kind = "piece"
+source = "9baf1d40d9126a14"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen-wasm/tests/modules_wat.rs"
+line = 9
+kind = "piece"
+source = "b1d64142510a8a22"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen-wasm/tests/modules_wat.rs"
+line = 19
+kind = "piece"
+source = "5b22f7cc5e73988a"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen-wasm/tests/std_io_wat.rs"
+line = 45
+kind = "piece"
+source = "0873bab6b8b02365"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen-wasm/tests/std_io_wat.rs"
+line = 49
+kind = "piece"
+source = "8dd401296bc5d4b3"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen-wasm/tests/std_io_wat.rs"
+line = 50
+kind = "piece"
+source = "725480287865e56e"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen/tests/modules_ir.rs"
+line = 9
+kind = "piece"
+source = "b1d64142510a8a22"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen/tests/modules_ir.rs"
+line = 19
+kind = "piece"
+source = "5b22f7cc5e73988a"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen/tests/std_io_ir.rs"
+line = 52
+kind = "piece"
+source = "0873bab6b8b02365"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen/tests/std_io_ir.rs"
+line = 56
+kind = "piece"
+source = "8dd401296bc5d4b3"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/codegen/tests/std_io_ir.rs"
+line = 57
+kind = "piece"
+source = "725480287865e56e"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 137
+kind = "piece"
+source = "6c477943bf3febf6"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 257
+kind = "piece"
+source = "90ca87f69584079e"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 267
+kind = "piece"
+source = "95fd59a30211ad9b"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 444
+kind = "piece"
+source = "4fc40c1d92804e1c"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/driver/tests/match_scale.rs"
+line = 524
+kind = "piece"
+source = "486d9affb60dbb00"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/driver/tests/source_std.rs"
+line = 1519
+kind = "piece"
+source = "78ea897ed652a3e1"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/driver/tests/source_std.rs"
+line = 1520
+kind = "piece"
+source = "017f5e37c914d1ef"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/loader/src/lib.rs"
+line = 20
+kind = "piece"
+source = "1d08bd2f2d638a7c"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/loader/src/lib.rs"
+line = 21
+kind = "piece"
+source = "ad4b3c3eb2e43050"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/loader/tests/load.rs"
+line = 25
+kind = "piece"
+source = "536e506bb90914c2"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/loader/tests/load.rs"
+line = 291
+kind = "piece"
+source = "367b8b0beb55d50d"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/parser/tests/semicolons.rs"
+line = 12
+kind = "piece"
+source = "ea680abd3f043096"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/bindings.rs"
+line = 225
+kind = "piece"
+source = "7e30f14fd9927fcd"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/bindings.rs"
+line = 439
+kind = "piece"
+source = "0003e2db876fc500"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 357
+kind = "piece"
+source = "7e15a503f7a18371"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1080
+kind = "piece"
+source = "65682e3ee3810783"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1102
+kind = "piece"
+source = "51d84420d16b52c1"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1347
+kind = "piece"
+source = "c00a5f69d1719d16"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1347
+kind = "piece"
+source = "9c50ec534510ecaf"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1347
+kind = "piece"
+source = "bb9f3cf2830b3e17"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1444
+kind = "piece"
+source = "44bacaec898de952"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1446
+kind = "piece"
+source = "b36d6b8ca3540091"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1447
+kind = "piece"
+source = "04e13b1e291f461b"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1448
+kind = "piece"
+source = "3402e0d5a4dce888"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1449
+kind = "piece"
+source = "32646f0625527401"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1450
+kind = "piece"
+source = "8344d911f075a374"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1451
+kind = "piece"
+source = "9a55952eab0f6153"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1452
+kind = "piece"
+source = "58d77ce8b87b1fa5"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1453
+kind = "piece"
+source = "06960289ec50bad8"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1454
+kind = "piece"
+source = "ea036c7ff41f9cb2"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1455
+kind = "piece"
+source = "c2e70fd732b47c56"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1476
+kind = "piece"
+source = "a686a7aafb4448df"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1480
+kind = "piece"
+source = "438eeef679e027a8"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1484
+kind = "piece"
+source = "9b12f65cb48f2066"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1488
+kind = "piece"
+source = "ceeff380c7dd1b7b"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1536
+kind = "piece"
+source = "2636abab75c7c785"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1539
+kind = "piece"
+source = "4ccc9a7b21c50127"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1540
+kind = "piece"
+source = "109c3a47e9737135"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1542
+kind = "piece"
+source = "437d621f5d5dd34d"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1544
+kind = "piece"
+source = "cbf806f43b878869"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1546
+kind = "piece"
+source = "ef2af7aff738d1db"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1548
+kind = "piece"
+source = "e6c65fdd07b8122c"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1550
+kind = "piece"
+source = "c42480bc1aecc832"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/generics.rs"
+line = 43
+kind = "piece"
+source = "332cb546ff40ff93"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/generics.rs"
+line = 45
+kind = "piece"
+source = "8dea8934b1ed1638"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 118
+kind = "piece"
+source = "95fd59a30211ad9b"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/match_heap.rs"
+line = 214
+kind = "piece"
+source = "4fc40c1d92804e1c"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/match_trees.rs"
+line = 443
+kind = "piece"
+source = "5626aa32787fcb27"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 48
+kind = "piece"
+source = "2b9772119dc12acb"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 53
+kind = "piece"
+source = "e847cb3494b041d5"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 74
+kind = "piece"
+source = "cde07bc66ee74606"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 77
+kind = "piece"
+source = "bb876bb310ac7a2c"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 95
+kind = "piece"
+source = "35645ef671cc9fe9"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 98
+kind = "piece"
+source = "5a316523942ad84e"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 111
+kind = "piece"
+source = "7105975cede6d651"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 117
+kind = "piece"
+source = "6e4e17e6e4ba30bf"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 135
+kind = "piece"
+source = "83c3225be745b12b"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 139
+kind = "piece"
+source = "94e611976584ade2"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 154
+kind = "piece"
+source = "5936fe1990718ef6"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 159
+kind = "piece"
+source = "244916a4f3d3b948"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 163
+kind = "piece"
+source = "22999a9a13f0029b"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 178
+kind = "piece"
+source = "d7a4c9c7237128af"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 182
+kind = "piece"
+source = "9ab8555a42ba30d4"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 192
+kind = "piece"
+source = "8e78cb79f8d7810e"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 193
+kind = "piece"
+source = "fe9173ab98cdb46c"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 225
+kind = "piece"
+source = "901da0492eb0bf4e"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 228
+kind = "piece"
+source = "f9f6797abaa7bd9f"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 238
+kind = "piece"
+source = "2a877f5b0e892887"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 240
+kind = "piece"
+source = "5359dfd04070a450"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 245
+kind = "piece"
+source = "6ec271ec96d19026"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 247
+kind = "piece"
+source = "5359dfd04070a450"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 260
+kind = "piece"
+source = "b7fdaa210f62e78e"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 265
+kind = "piece"
+source = "b2d4737be88051ce"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/modules.rs"
+line = 284
+kind = "piece"
+source = "dfb1c933e57f882c"
+reason = "a file of a program held in memory, passed in a file table; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/traits.rs"
+line = 40
+kind = "piece"
+source = "4f54e9f46c03bd6b"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+[[source]]
+path = "crates/sema/tests/traits.rs"
+line = 152
+kind = "piece"
+source = "0fb865f2822a060f"
+reason = "a piece of a program assembled at run time; migrate it with the program"
+
+# Strings that look like programs but reach no sink the rewriter knows.
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 315
+kind = "untraced"
+source = "82e617bfd8c902d5"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 346
+kind = "untraced"
+source = "5d10517794d20fb1"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 370
+kind = "untraced"
+source = "909134baa3cbcbf7"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 391
+kind = "untraced"
+source = "a1c1bc2dcbc11e6a"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 414
+kind = "untraced"
+source = "903a310ae4e47815"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 436
+kind = "untraced"
+source = "53b576ea636e7843"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 448
+kind = "untraced"
+source = "d4248610d5ae7d52"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 462
+kind = "untraced"
+source = "263a8480a4f985b1"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 475
+kind = "untraced"
+source = "388e247afa06bf53"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 486
+kind = "untraced"
+source = "25a542cef165134b"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 498
+kind = "untraced"
+source = "f2520c71174597fb"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 511
+kind = "untraced"
+source = "3a61047bd0e6fd71"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 527
+kind = "untraced"
+source = "fd0777f222142f7a"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 545
+kind = "untraced"
+source = "5fa09fc9c0a7e56d"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 557
+kind = "untraced"
+source = "eb39c7006e49e0bd"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 572
+kind = "untraced"
+source = "187f952e9f348739"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 589
+kind = "untraced"
+source = "f4802ff7b8b0f451"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 606
+kind = "untraced"
+source = "2a610026868575e6"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 622
+kind = "untraced"
+source = "e9e819d5ac6f88b3"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 633
+kind = "untraced"
+source = "332a73d866985d8a"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 648
+kind = "untraced"
+source = "d9a2c4db30ca08d7"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 661
+kind = "untraced"
+source = "c0700f1c4d477ce0"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 671
+kind = "untraced"
+source = "5dcd7705b21c3564"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/codegen/tests/ir.rs"
+line = 696
+kind = "untraced"
+source = "3fa2b93a11707130"
+reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/ffi.rs"
 line = 101
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+kind = "untraced"
+source = "a4b79eb9b00f4aa9"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 102
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
-line = 112
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
-line = 114
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
+path = "crates/driver/tests/ffi.rs"
 line = 115
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+kind = "untraced"
+source = "be942b7ca14c8309"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 122
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
-line = 123
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
-line = 124
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
+path = "crates/driver/tests/ffi.rs"
 line = 140
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+kind = "untraced"
+source = "c990d1186cc75862"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
-path = "crates/sema/tests/matching.rs"
-line = 141
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
-line = 153
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
-
-[[source]]
-path = "crates/sema/tests/matching.rs"
+path = "crates/driver/tests/ffi.rs"
 line = 155
-kind = "concatenated"
-reason = "a piece of a program assembled with `concat!`"
+kind = "untraced"
+source = "de359aa3d4902672"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/ffi.rs"
+line = 172
+kind = "untraced"
+source = "f9c3ecfb30cfb1ff"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/ffi.rs"
+line = 191
+kind = "untraced"
+source = "946a1a535c3b63ae"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/ffi.rs"
+line = 220
+kind = "untraced"
+source = "b5fa7231ecbba8ae"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/ffi.rs"
+line = 245
+kind = "untraced"
+source = "eb8744f6678da918"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/ffi.rs"
+line = 285
+kind = "untraced"
+source = "09414526b83657b2"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/ffi.rs"
+line = 328
+kind = "untraced"
+source = "4e9e62475759889b"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/ffi.rs"
+line = 360
+kind = "untraced"
+source = "df569c7feedcdc18"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/ffi.rs"
+line = 413
+kind = "untraced"
+source = "2c92dea56a19eaca"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/golden.rs"
+line = 478
+kind = "untraced"
+source = "9ec5f729eaa971e9"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/net.rs"
+line = 640
+kind = "untraced"
+source = "f5f8efa72e9b385f"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/net.rs"
+line = 657
+kind = "untraced"
+source = "f2f41a7c7faa522c"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/net.rs"
+line = 678
+kind = "untraced"
+source = "4b319bf4b88f00db"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/net.rs"
+line = 710
+kind = "untraced"
+source = "4e50f89ee02bea82"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/std_services_fs_signal.rs"
+line = 837
+kind = "untraced"
+source = "b49b313537663b9d"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/driver/tests/std_services_fs_signal.rs"
+line = 881
+kind = "untraced"
+source = "e6eafc6ec75ff786"
+reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
+
+[[source]]
+path = "crates/lexer/tests/api.rs"
+line = 12
+kind = "untraced"
+source = "29b3352f5ebf841d"
+reason = "the lexer tests' sample input, checked token by token; test data"
+
+[[source]]
+path = "crates/parser/tests/common/mod.rs"
+line = 272
+kind = "untraced"
+source = "00b9eee91bc0b1a7"
+reason = "the head of the `main` a helper wraps statements in; it ends no statement"
+
+[[source]]
+path = "crates/sema/tests/bindings.rs"
+line = 49
+kind = "untraced"
+source = "00b9eee91bc0b1a7"
+reason = "the head of the `main` a helper wraps statements in; it ends no statement"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 50
+kind = "untraced"
+source = "00b9eee91bc0b1a7"
+reason = "the head of the `main` a helper wraps statements in; it ends no statement"
