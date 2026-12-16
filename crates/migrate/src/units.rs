@@ -3,39 +3,15 @@
 //! literals of a Rust file, in its code and in the code blocks of its doc
 //! comments. Each source keeps a map from its bytes back to the file, so
 //! that an edit to the source becomes an edit to the file.
+//!
+//! A Rust string is a source only where `crate::rust_roles` finds that it
+//! reaches a known sink; other strings that may hold a program, and the
+//! format and `concat!` calls that hold one, are reported instead.
 
-use crate::rust_lits::{self, Context, RustStr};
-
-/// What a statement fragment is wrapped in to parse it as a module.
-const FRAGMENT_PREFIX: &str = "fn main() {\n";
-const FRAGMENT_SUFFIX: &str = "\n}\n";
-
-/// The test helpers that wrap their first argument, a string of statements,
-/// in `fn main() { ... }` (`crates/parser/tests`, `crates/sema/tests`).
-const FRAGMENT_HELPERS: &[&str] = &[
-    "in_main",
-    "match_arms",
-    "ok_main",
-    "only",
-    "rejects_main",
-    "stmts",
-    "stmts_dump",
-    "with_max",
-    "with_stack",
-    "wrap_in_main",
-];
-
-/// The argument of a formatting macro that is its template, never source as
-/// is: `format!("...")`, `writeln!(out, "...")`, `assert_eq!(a, b, "...")`.
-fn template_arg(name: &str) -> Option<usize> {
-    match name {
-        "eprint" | "eprintln" | "format" | "format_args" | "panic" | "print" | "println"
-        | "todo" | "unreachable" => Some(0),
-        "assert" | "debug_assert" | "write" | "writeln" => Some(1),
-        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(2),
-        _ => None,
-    }
-}
+use crate::locked::Kind;
+use crate::rust_lits::{self, Lexed, RustStr};
+use crate::rust_roles::{self, Role};
+use crate::sinks::{Shape, Wrapper};
 
 /// The kinds of file that hold Typhoon sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,28 +24,30 @@ pub(crate) enum FileKind {
     Rust,
 }
 
-/// How a source is treated when it does not parse, or needs edits.
+/// How a source is treated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
-    /// A `.ty` file or a `typhoon` code block: it must parse.
+    /// A `.ty` file, a `typhoon` code block, or a Rust string passed to a
+    /// known sink: rewritten, and it must parse.
     Source,
-    /// A Rust string passed to a fragment helper: it must parse.
-    Fragment,
-    /// Any other Rust string: rewritten when it parses as a module, and
-    /// reported when it does not but looks like a Typhoon program.
-    RustString,
-    /// A Rust format template that looks like a Typhoon program: never
-    /// rewritten, always reported.
-    FormatTemplate,
-    /// A piece of `concat!(...)` that looks like a Typhoon program: never
-    /// rewritten, always reported.
-    Concatenated,
+    /// A Rust string beside a `.ty` file name: rewritten when it parses,
+    /// reported when it does not but looks like a program.
+    Named,
+    /// A Rust string built into a program at run time: reported when it
+    /// looks like part of a program, never rewritten.
+    Piece,
+    /// A Rust string used both as a program and as a piece of one, or as
+    /// two kinds of source: reported when it looks like part of a program.
+    Shared,
+    /// A Rust string used in a way the tool does not know: reported when it
+    /// parses as a module that needs a `;`, or looks like a program.
+    Unknown,
 }
 
 /// One Typhoon source inside a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unit {
-    /// The module to parse: the source, or a fragment wrapped in `fn main`.
+    /// The module to parse: the source, or a fragment in its wrapper.
     pub(crate) text: String,
     /// Where the source starts in `text`.
     pub(crate) offset: usize,
@@ -78,7 +56,6 @@ pub(crate) struct Unit {
     pub(crate) ends: Vec<usize>,
     /// The 1-based line of the file on which the source starts.
     pub(crate) line: usize,
-    /// How the source is treated.
     pub(crate) origin: Origin,
 }
 
@@ -90,101 +67,159 @@ impl Unit {
         let index = at.checked_sub(self.offset + 1)?;
         self.ends.get(index).copied()
     }
-}
 
-/// Every Typhoon source of a file of kind `kind` whose text is `src`.
-pub(crate) fn units(kind: FileKind, src: &str) -> Vec<Unit> {
-    match kind {
-        FileKind::Typhoon => vec![Unit {
-            text: src.to_string(),
-            offset: 0,
-            ends: (1..=src.len()).collect(),
-            line: 1,
-            origin: Origin::Source,
-        }],
-        FileKind::Markdown => fences(src)
-            .into_iter()
-            .filter(|fence| fence.info == "typhoon")
-            .map(|fence| block_unit(src, &fence, &identity(src.len())))
-            .collect(),
-        FileKind::Rust => rust_units(src),
+    /// The source without its wrapper.
+    pub(crate) fn own(&self) -> &str {
+        let end = self.offset + self.ends.len();
+        self.text.get(self.offset..end).unwrap_or_default()
     }
 }
 
-fn identity(len: usize) -> Vec<usize> {
-    (1..=len).collect()
+/// A place reported as it is, without parsing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Note {
+    pub(crate) line: usize,
+    pub(crate) kind: Kind,
+    pub(crate) what: &'static str,
+    /// The text the place is identified by.
+    pub(crate) text: String,
 }
 
-/// The sources of a Rust file: its string literals, and those of the Rust
-/// code blocks of its doc comments, and its doc comments' `typhoon` blocks.
-fn rust_units(src: &str) -> Vec<Unit> {
-    let mut out: Vec<Unit> = rust_lits::string_literals(src)
-        .into_iter()
-        .filter_map(|lit| {
-            let ends = lit.ends.clone();
-            literal_unit(src, &lit, ends)
-        })
-        .collect();
+/// The sources of a file and the places reported without parsing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Sources {
+    pub(crate) units: Vec<Unit>,
+    pub(crate) notes: Vec<Note>,
+}
+
+/// Every Typhoon source of the file `path` (relative to the repository
+/// root), of kind `kind`, whose text is `src`.
+pub(crate) fn sources(kind: FileKind, path: &str, src: &str) -> Sources {
+    match kind {
+        FileKind::Typhoon => Sources {
+            units: vec![Unit {
+                text: src.to_string(),
+                offset: 0,
+                ends: (1..=src.len()).collect(),
+                line: 1,
+                origin: Origin::Source,
+            }],
+            notes: Vec::new(),
+        },
+        FileKind::Markdown => Sources {
+            units: fences(src)
+                .into_iter()
+                .filter(|fence| fence.info == "typhoon")
+                .map(|fence| block_unit(src, &fence, &(1..=src.len()).collect::<Vec<_>>()))
+                .collect(),
+            notes: Vec::new(),
+        },
+        FileKind::Rust => rust_sources(path, src),
+    }
+}
+
+/// The sources of a Rust file: its string literals, those of the Rust code
+/// blocks of its doc comments, and its doc comments' `typhoon` blocks.
+fn rust_sources(path: &str, src: &str) -> Sources {
+    let mut out = Sources::default();
+    let identity: Vec<usize> = (1..=src.len()).collect();
+    code_sources(path, src, src, &identity, &mut out);
     for doc in rust_lits::doc_comments(src) {
         for fence in fences(&doc.text) {
             if fence.info == "typhoon" {
-                out.push(block_unit(src, &fence, &doc.ends));
+                out.units.push(block_unit(src, &fence, &doc.ends));
             } else if is_rust_fence(&fence.info) {
                 let code = doc.text.get(fence.start..fence.end).unwrap_or_default();
-                for lit in rust_lits::string_literals(code) {
-                    let ends = compose(&doc.ends, fence.start, &lit.ends);
-                    out.extend(literal_unit(src, &lit, ends));
-                }
+                let ends = doc.ends.get(fence.start..fence.end).unwrap_or_default();
+                code_sources(path, src, code, ends, &mut out);
             }
         }
     }
-    out.sort_by_key(|unit| (unit.line, unit.ends.first().copied()));
+    out.units.sort_by_key(|unit| (unit.line, unit.ends.first().copied()));
+    out.notes.sort_by_key(|note| note.line);
     out
 }
 
-/// Maps the end offsets `inner`, relative to `outer_text[base..]`, through
-/// `outer`, the end offsets of `outer_text` in the file.
-fn compose(outer: &[usize], base: usize, inner: &[usize]) -> Vec<usize> {
-    inner
+/// The sources of the Rust code `code`, whose bytes map to the file `src`
+/// through `ends`.
+fn code_sources(path: &str, src: &str, code: &str, ends: &[usize], out: &mut Sources) {
+    let lexed = rust_lits::lex(code);
+    let roles = rust_roles::roles(path, &lexed);
+    let line = |at: usize| line_of(src, file_start(ends, at));
+    for (lit, role) in lexed.strs.iter().zip(&roles.strs) {
+        if let Some(unit) = literal_unit(lit, *role, ends, line(lit.start)) {
+            out.units.push(unit);
+        }
+    }
+    for call in &roles.calls {
+        let (kind, what) = if call.concat {
+            (Kind::Concatenated, "a `concat!` call holds a program")
+        } else {
+            (Kind::FormatTemplate, "a format template holds a program")
+        };
+        out.notes.push(Note {
+            line: line(call.start),
+            kind,
+            what,
+            text: code.get(call.start..call.end).unwrap_or_default().to_string(),
+        });
+    }
+    out.notes.extend(bad_strings(code, &lexed, line));
+}
+
+/// The string literals of `lexed` whose escapes are invalid.
+fn bad_strings(code: &str, lexed: &Lexed, line: impl Fn(usize) -> usize) -> Vec<Note> {
+    lexed
+        .bad
         .iter()
-        .map(|&end| {
-            let at = (base + end).checked_sub(1);
-            at.and_then(|at| outer.get(at)).copied().unwrap_or(0)
+        .map(|bad| Note {
+            line: line(bad.escape),
+            kind: Kind::SyntaxError,
+            what: "a string literal has an invalid escape",
+            text: code.get(bad.start..bad.end).unwrap_or_default().to_string(),
         })
         .collect()
 }
 
-/// The source a Rust string literal holds, or `None` when it is not one.
-/// `ends` maps the literal's bytes to the file.
-fn literal_unit(src: &str, lit: &RustStr, ends: Vec<usize>) -> Option<Unit> {
-    let origin = match &lit.context {
-        Context::Call { name, arg: 0 } if FRAGMENT_HELPERS.contains(&name.as_str()) => {
-            Origin::Fragment
-        }
-        Context::Macro { name, .. } if name == "concat" => Origin::Concatenated,
-        Context::Macro { name, arg } if template_arg(name) == Some(*arg) => Origin::FormatTemplate,
-        _ => Origin::RustString,
+/// The file offset of the byte at `at` in a text that maps to the file
+/// through `ends`.
+fn file_start(ends: &[usize], at: usize) -> usize {
+    ends.get(at).map_or(0, |end| end.saturating_sub(1))
+}
+
+/// The source a Rust string literal with `role` holds, or `None` when the
+/// rewriter has nothing to do with it. `ends` maps the code to the file.
+fn literal_unit(lit: &RustStr, role: Role, ends: &[usize], line: usize) -> Option<Unit> {
+    let (origin, wrapper) = match role {
+        Role::Source(Shape::Module) => (Origin::Source, None),
+        Role::Source(Shape::Wrapped(wrapper)) => (Origin::Source, Some(wrapper)),
+        Role::Named => (Origin::Named, None),
+        Role::Piece => (Origin::Piece, None),
+        Role::Conflict => (Origin::Shared, None),
+        Role::Unknown => (Origin::Unknown, None),
+        Role::InCall | Role::Data => return None,
     };
-    if matches!(origin, Origin::FormatTemplate | Origin::Concatenated)
-        && !looks_like_typhoon(&lit.value)
-    {
-        return None;
-    }
-    let first = ends.first().map_or(lit.start, |end| end.saturating_sub(1));
-    let line = line_of(src, first);
-    let (text, offset) = if origin == Origin::Fragment {
-        let text = format!("{FRAGMENT_PREFIX}{}{FRAGMENT_SUFFIX}", lit.value);
-        (text, FRAGMENT_PREFIX.len())
-    } else {
-        (lit.value.clone(), 0)
-    };
+    let lit_ends = compose(ends, &lit.ends);
+    let (prefix, suffix) = wrapper.map_or(("", ""), Wrapper::parts);
     Some(Unit {
-        text,
-        offset,
-        ends,
+        text: format!("{prefix}{}{suffix}", lit.value),
+        offset: prefix.len(),
+        ends: lit_ends,
         line,
         origin,
     })
+}
+
+/// Maps the end offsets `inner`, relative to a text whose bytes map to the
+/// file through `outer`, to file offsets.
+fn compose(outer: &[usize], inner: &[usize]) -> Vec<usize> {
+    inner
+        .iter()
+        .map(|&end| {
+            let at = end.checked_sub(1);
+            at.and_then(|at| outer.get(at)).copied().unwrap_or(0)
+        })
+        .collect()
 }
 
 /// Whether `text`, which does not parse, is still meant as a Typhoon
@@ -201,7 +236,7 @@ pub(crate) fn looks_like_typhoon(text: &str) -> bool {
     })
 }
 
-fn line_of(src: &str, offset: usize) -> usize {
+pub(crate) fn line_of(src: &str, offset: usize) -> usize {
     let end = offset.min(src.len());
     src.as_bytes()[..end]
         .iter()

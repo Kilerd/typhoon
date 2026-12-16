@@ -146,3 +146,50 @@ fn a_comparison_chain_split_after_its_lt_is_a_hand_item() {
         )]
     );
 }
+
+const CHAIN: &str = "a comparison chain split across lines becomes a generic call";
+
+#[test]
+fn generic_speculation_starts_at_each_candidate_name() {
+    // The second `<` of `0 < a < b > (c)` follows `a`; a bare tuple's `,`
+    // inside the brackets is a type list's; `(a)` cannot take type
+    // arguments, as `crates/parser/src/exprs.rs` rules.
+    let src = "fn main() {\n    let r = 0 < a <\n        b > (c)\n    let t = a <\n        b, c > (d)\n    \
+               let u = (a) <\n        b > (c)\n}\n";
+    let (_, hand) = migrate(src);
+    assert_eq!(hand, [(2, CHAIN), (4, CHAIN)]);
+}
+
+#[test]
+fn a_comma_that_ends_a_line_in_a_bare_tuple_stops_speculation() {
+    // Inside brackets both parsers read `a<b, c>(d)`, so nothing changes.
+    let src = "fn main() {\n    let t = a < b,\n        c > (d)\n    print(a < b,\n        c > (d))\n}\n";
+    let (_, hand) = migrate(src);
+    assert!(hand.is_empty(), "{hand:?}");
+}
+
+#[test]
+fn a_semicolon_after_blanks_the_lexer_skips_is_found() {
+    // A lone carriage return is a blank to the lexer; a line ending in
+    // `\r\n` gets its `;` before the `\r`.
+    let src = "fn main() {\r\n    return\r;\r\n    x = 1\r\n}\r\n";
+    assert_eq!(
+        migrate(src).0,
+        "fn main() {\r\n    return\r;\r\n    x = 1;\r\n}\r\n"
+    );
+}
+
+#[test]
+fn a_postfix_is_found_past_any_type_arguments_and_in_defaults() {
+    let src = "fn f(x: int = g\n    (1)) {}\n\nfn main() {\n    let x = (id<int,>\n        (42))\n    \
+               let y = (id<list<int>>\n        (42))\n}\n";
+    let (_, hand) = migrate(src);
+    assert_eq!(
+        hand,
+        [
+            (2, "a call's `(` starts a line"),
+            (6, "a generic call's `(` starts a line"),
+            (8, "a generic call's `(` starts a line"),
+        ]
+    );
+}

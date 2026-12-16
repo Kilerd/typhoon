@@ -2,7 +2,10 @@
 //! end of every simple statement, `import`, `const`, and bodiless signature
 //! that has no `;` yet, and the places it reports for hand migration.
 
-use typhoon_ast::{Arg, Block, CompClause, Expr, ExprKind, Item, Module, Stmt, StmtKind, TypeExpr};
+use typhoon_ast::{
+    Arg, Block, CmpOp, CompClause, CompareTail, Expr, ExprKind, FnDecl, Item, Module, Stmt,
+    StmtKind,
+};
 use typhoon_diag::{Diagnostics, FileId};
 use typhoon_lexer::{Token, TokenKind};
 
@@ -59,13 +62,14 @@ impl Scanner<'_> {
 
     fn item(&mut self, item: &Item) {
         match item {
-            Item::Fn(decl) => self.block(&decl.body),
-            Item::Impl(decl) => decl.methods.iter().for_each(|m| self.block(&m.body)),
+            Item::Fn(decl) => self.function(decl),
+            Item::Impl(decl) => decl.methods.iter().for_each(|m| self.function(m)),
             Item::Trait(decl) => {
                 for method in &decl.methods {
                     if method.has_body {
-                        self.block(&method.decl.body);
+                        self.function(&method.decl);
                     } else {
+                        self.defaults(&method.decl);
                         self.terminate(method.decl.span.end);
                     }
                 }
@@ -83,6 +87,20 @@ impl Scanner<'_> {
                 }
             }
             Item::Enum(_) => {}
+        }
+    }
+
+    fn function(&mut self, decl: &FnDecl) {
+        self.defaults(decl);
+        self.block(&decl.body);
+    }
+
+    /// The default values of a function's parameters.
+    fn defaults(&mut self, decl: &FnDecl) {
+        for param in &decl.params {
+            if let Some(default) = &param.default {
+                self.expr(default);
+            }
         }
     }
 
@@ -140,12 +158,13 @@ impl Scanner<'_> {
         }
     }
 
-    /// Records a `;` at `end` unless one already follows on the same line.
+    /// Records a `;` at `end` unless the next token is one: only blanks,
+    /// which the lexer skips (a lone carriage return among them), may stand
+    /// between a statement and its `;`.
     fn terminate(&mut self, end: u32) {
-        let end = end as usize;
-        let rest = self.text.get(end..).unwrap_or_default();
-        if !rest.trim_start_matches([' ', '\t']).starts_with(';') {
-            self.scan.inserts.push(end);
+        let next = self.tokens.partition_point(|t| t.span.start < end);
+        if self.tokens.get(next).map(|t| &t.kind) != Some(&TokenKind::Semi) {
+            self.scan.inserts.push(end as usize);
         }
     }
 
@@ -157,52 +176,36 @@ impl Scanner<'_> {
                 args,
             } => {
                 self.expr(callee);
-                let after = type_args
-                    .as_deref()
-                    .and_then(<[TypeExpr]>::last)
-                    .map_or(callee.span.end, |ty| ty.span.end);
                 let what = if type_args.is_some() {
                     "a generic call's `(` starts a line"
                 } else {
                     "a call's `(` starts a line"
                 };
-                self.postfix(after, TokenKind::LParen, what);
+                self.postfix(expr, Bracket::Paren, what);
                 self.args(args);
             }
             ExprKind::AssocCall(call) => {
-                self.postfix(
-                    call.method.span.end,
-                    TokenKind::LParen,
-                    "a call's `(` starts a line",
-                );
+                self.postfix(expr, Bracket::Paren, "a call's `(` starts a line");
                 self.args(&call.args);
             }
             ExprKind::Index { base, index } => {
                 self.expr(base);
-                self.postfix(
-                    base.span.end,
-                    TokenKind::LBracket,
-                    "an index's `[` starts a line",
-                );
+                self.postfix(expr, Bracket::Square, "an index's `[` starts a line");
                 self.expr(index);
             }
             ExprKind::Slice { base, start, stop } => {
                 self.expr(base);
-                self.postfix(
-                    base.span.end,
-                    TokenKind::LBracket,
-                    "an index's `[` starts a line",
-                );
+                self.postfix(expr, Bracket::Square, "an index's `[` starts a line");
                 for bound in [start, stop].into_iter().flatten() {
                     self.expr(bound);
                 }
             }
             ExprKind::Compare { left, tail } => {
                 self.expr(left);
-                for pair in tail.windows(2) {
-                    self.comparison_chain(left, &pair[0], &pair[1]);
+                for t in tail {
+                    self.comparison(t);
+                    self.expr(&t.rhs);
                 }
-                tail.iter().for_each(|t| self.expr(&t.rhs));
             }
             _ => self.children(expr),
         }
@@ -261,11 +264,12 @@ impl Scanner<'_> {
         }
     }
 
-    /// Reports the `open` token of a call or index whose operand ends at
-    /// `after` when it starts a line: inside brackets the old parser read it
-    /// as a postfix, which §4.4 #5 no longer does.
-    fn postfix(&mut self, after: u32, open: TokenKind, what: &'static str) {
-        let Some(index) = self.next_token(after as usize, &open) else {
+    /// Reports the `(` or `[` that opens the arguments or index of `expr`,
+    /// which ends with the matching `)` or `]`, when it starts a line: inside
+    /// brackets the old parser read it as a postfix, which §4.4 #5 no longer
+    /// does.
+    fn postfix(&mut self, expr: &Expr, bracket: Bracket, what: &'static str) {
+        let Some(index) = self.matching_open(expr.span.end, bracket) else {
             return;
         };
         if self.starts_line(index) {
@@ -274,18 +278,24 @@ impl Scanner<'_> {
         }
     }
 
-    /// The index of the first `open` token at or after `at`, past only the
-    /// tokens that can sit between an operand and its postfix: the `)` of a
-    /// parenthesized operand, the `>` of type arguments, and line breaks.
-    fn next_token(&self, at: usize, open: &TokenKind) -> Option<usize> {
-        let first = self
-            .tokens
-            .partition_point(|t| (t.span.start as usize) < at);
-        for (index, token) in self.tokens.iter().enumerate().skip(first) {
-            match &token.kind {
-                kind if kind == open => return Some(index),
-                TokenKind::RParen | TokenKind::Gt | TokenKind::GtGt | TokenKind::Newline => {}
-                _ => return None,
+    /// The index of the open bracket matching the close bracket that ends
+    /// at `end`.
+    fn matching_open(&self, end: u32, bracket: Bracket) -> Option<usize> {
+        let (open, close) = bracket.kinds();
+        let last = self.tokens.partition_point(|t| t.span.end < end);
+        if self.tokens.get(last).map(|t| &t.kind) != Some(&close) {
+            return None;
+        }
+        let mut depth = 0usize;
+        for index in (0..=last).rev() {
+            let kind = &self.tokens[index].kind;
+            if *kind == close {
+                depth += 1;
+            } else if *kind == open {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(index);
+                }
             }
         }
         None
@@ -304,33 +314,208 @@ impl Scanner<'_> {
             .is_some_and(|between| between.contains('\n'))
     }
 
-    /// Reports `a <` ... `b > (c)` where a line break between `<` and `>` is
-    /// all that kept the old parser from reading the generic call
-    /// `a<b>(c)`, which the strict parser reads (§4.4 #5).
-    fn comparison_chain(
-        &mut self,
-        left: &Expr,
-        lt: &typhoon_ast::CompareTail,
-        gt: &typhoon_ast::CompareTail,
-    ) {
-        use typhoon_ast::CmpOp;
-        if lt.op != CmpOp::Lt || gt.op != CmpOp::Gt {
+    /// Reports the `<` of a comparison where the strict parser reads type
+    /// arguments and a generic call instead (§4.4 #5): a name or attribute
+    /// before the `<`, not in parentheses, and then types, a `>`, and a `(`
+    /// on the `>`'s line. The old parser read a comparison only because a
+    /// line break stopped its speculation. The fix parenthesizes the left
+    /// operand.
+    fn comparison(&mut self, tail: &CompareTail) {
+        if tail.op != CmpOp::Lt {
             return;
         }
-        let callee = matches!(left.kind, ExprKind::Name(_) | ExprKind::Attribute { .. });
-        let type_like = matches!(lt.rhs.kind, ExprKind::Name(_) | ExprKind::Attribute { .. });
-        let lt_start = lt.op_span.start as usize;
-        let gt_start = gt.op_span.start as usize;
-        let broken = self
-            .text
-            .get(lt_start..gt_start)
-            .is_some_and(|s| s.contains('\n'));
-        let paren = self.next_token(gt.op_span.end as usize, &TokenKind::LParen);
-        if callee && type_like && broken && paren.is_some_and(|index| !self.starts_line(index)) {
+        let lt = self
+            .tokens
+            .partition_point(|t| t.span.start < tail.op_span.start);
+        let before = self.tokens[..lt]
+            .iter()
+            .rev()
+            .find(|t| t.kind != TokenKind::Newline);
+        if !before.is_some_and(|t| matches!(t.kind, TokenKind::Ident(_))) {
+            return;
+        }
+        let mut cursor = Cursor::new(&self.tokens, lt + 1);
+        if cursor.type_args_call(self.bare_position(lt)) {
             self.scan.hand.push(HandItem {
-                at: lt_start,
+                at: tail.op_span.start as usize,
                 what: "a comparison chain split across lines becomes a generic call",
             });
+        }
+    }
+
+    /// Whether token `index` is outside brackets, or directly in a block,
+    /// where a `,` that ends a line ends a bare tuple (§4.4 #7).
+    fn bare_position(&self, index: usize) -> bool {
+        let mut depth = 0usize;
+        for token in self.tokens[..index].iter().rev() {
+            match token.kind {
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth += 1,
+                TokenKind::LParen | TokenKind::LBracket if depth == 0 => return false,
+                TokenKind::LBrace if depth == 0 => return true,
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth -= 1,
+                _ => {}
+            }
+        }
+        true
+    }
+}
+
+/// The brackets of a call or an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bracket {
+    Paren,
+    Square,
+}
+
+impl Bracket {
+    fn kinds(self) -> (TokenKind, TokenKind) {
+        match self {
+            Bracket::Paren => (TokenKind::LParen, TokenKind::RParen),
+            Bracket::Square => (TokenKind::LBracket, TokenKind::RBracket),
+        }
+    }
+}
+
+/// A token as generic-argument speculation sees it, once the lexer splits
+/// `>>`, `>=`, and `>>=` (DESIGN 3.9 point 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Name,
+    NoneType,
+    Dot,
+    Lt,
+    Gt,
+    Comma,
+    Pipe,
+    LParen,
+    Other,
+}
+
+/// The tokens after a `<`, with line breaks recorded on the token after
+/// them rather than kept, as the strict parser lexes them.
+struct Cursor {
+    units: Vec<(Unit, bool)>,
+    at: usize,
+}
+
+/// How far speculation looks; a type-argument list is never this long.
+const MAX_UNITS: usize = 512;
+
+impl Cursor {
+    fn new(tokens: &[Token], from: usize) -> Cursor {
+        let mut units = Vec::new();
+        let mut line_break = false;
+        for token in tokens.iter().skip(from) {
+            if units.len() >= MAX_UNITS {
+                break;
+            }
+            let split: &[Unit] = match token.kind {
+                TokenKind::Newline => {
+                    line_break = true;
+                    continue;
+                }
+                TokenKind::Ident(_) => &[Unit::Name],
+                TokenKind::None => &[Unit::NoneType],
+                TokenKind::Dot => &[Unit::Dot],
+                TokenKind::Lt => &[Unit::Lt],
+                TokenKind::Gt => &[Unit::Gt],
+                TokenKind::GtGt => &[Unit::Gt, Unit::Gt],
+                TokenKind::GtEq => &[Unit::Gt, Unit::Other],
+                TokenKind::GtGtEq => &[Unit::Gt, Unit::Gt, Unit::Other],
+                TokenKind::Comma => &[Unit::Comma],
+                TokenKind::Pipe => &[Unit::Pipe],
+                TokenKind::LParen => &[Unit::LParen],
+                _ => &[Unit::Other],
+            };
+            for (i, unit) in split.iter().enumerate() {
+                units.push((*unit, i == 0 && line_break));
+            }
+            line_break = false;
+        }
+        Cursor { units, at: 0 }
+    }
+
+    fn peek(&self) -> Option<Unit> {
+        self.units.get(self.at).map(|u| u.0)
+    }
+
+    fn eat(&mut self, unit: Unit) -> bool {
+        let found = self.peek() == Some(unit);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn line_break(&self) -> bool {
+        self.units.get(self.at).is_some_and(|u| u.1)
+    }
+
+    /// `T, U>` followed by a `(` on the `>`'s line: the strict reading of
+    /// `try_type_args` (`crates/parser/src/exprs.rs`), where a line break
+    /// is a blank except after a `,` in a bare-tuple position.
+    fn type_args_call(&mut self, bare: bool) -> bool {
+        loop {
+            if !self.ty() {
+                return false;
+            }
+            if self.eat(Unit::Comma) {
+                if bare && self.line_break() {
+                    return false;
+                }
+                if self.eat(Unit::Gt) {
+                    break;
+                }
+                continue;
+            }
+            if self.eat(Unit::Gt) {
+                break;
+            }
+            return false;
+        }
+        self.peek() == Some(Unit::LParen) && !self.line_break()
+    }
+
+    /// A type: atoms joined by `|` (`crates/parser/src/types.rs`).
+    fn ty(&mut self) -> bool {
+        if !self.atom() {
+            return false;
+        }
+        while self.eat(Unit::Pipe) {
+            if !self.atom() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `None`, or a dotted name with optional type arguments.
+    fn atom(&mut self) -> bool {
+        if self.eat(Unit::NoneType) {
+            return true;
+        }
+        if !self.eat(Unit::Name) {
+            return false;
+        }
+        while self.units.get(self.at).map(|u| u.0) == Some(Unit::Dot)
+            && self.units.get(self.at + 1).map(|u| u.0) == Some(Unit::Name)
+        {
+            self.at += 2;
+        }
+        if !self.eat(Unit::Lt) {
+            return true;
+        }
+        loop {
+            if !self.ty() {
+                return false;
+            }
+            if self.eat(Unit::Comma) {
+                if self.eat(Unit::Gt) {
+                    return true;
+                }
+                continue;
+            }
+            return self.eat(Unit::Gt);
         }
     }
 }

@@ -25,7 +25,9 @@ mod error;
 mod locked;
 mod manifest;
 mod rust_lits;
+mod rust_roles;
 mod semicolons;
+mod sinks;
 mod units;
 
 use std::io::Write as _;
@@ -131,13 +133,18 @@ fn run_semicolons(
         total += count;
     }
     for problem in &report.problems {
-        let status = match problem.locked.and_then(|i| opts.locked.entries.get(i)) {
-            Some(entry) => format!("locked ({:?})", entry.kind),
-            None => "not on the locked list".to_string(),
+        let status = if problem.locked.is_some() {
+            "locked"
+        } else {
+            "not on the locked list"
         };
         println!(
-            "{}:{}: {} [{status}]",
-            problem.path, problem.line, problem.what
+            "{}:{}: {} [{} {}] [{status}]",
+            problem.path,
+            problem.line,
+            problem.what,
+            problem.kind.as_str(),
+            problem.source
         );
     }
     for (index, why) in &report.stale {

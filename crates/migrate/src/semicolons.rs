@@ -9,7 +9,8 @@ use typhoon_diag::{Diagnostics, FileId};
 
 use crate::edits;
 use crate::error::Error;
-use crate::locked::LockedList;
+use crate::locked::{self, Found as Covered, Kind, LockedList};
+use crate::sinks::Wrapper;
 use crate::units::{self, FileKind, Origin, Unit};
 
 /// Directories the walk never enters. `crates/migrate` holds the tool's own
@@ -40,6 +41,9 @@ pub(crate) struct Problem {
     /// The line the source or the hand item starts on.
     pub(crate) line: usize,
     pub(crate) what: String,
+    pub(crate) kind: Kind,
+    /// The fingerprint of the source, by which an entry names it.
+    pub(crate) source: String,
     /// The locked-list entry that covers it.
     pub(crate) locked: Option<usize>,
 }
@@ -80,21 +84,29 @@ pub(crate) fn run(opts: &Options) -> Result<Report, Error> {
     let mut report = Report::default();
     for (path, kind) in &files {
         let rel = relative(&opts.root, path);
-        let found = migrate_file(path, *kind, opts.check)?;
+        let found = migrate_file(path, &rel, *kind, opts.check)?;
         if found.inserted > 0 {
             report.edited.push((rel.clone(), found.inserted));
         }
-        for (line, what) in found.problems {
-            let locked = opts.locked.covering(&rel, line);
+        for finding in found.findings {
+            let source = locked::fingerprint(&finding.text);
+            let locked = opts.locked.covering(&Covered {
+                path: &rel,
+                line: finding.line,
+                kind: finding.kind,
+                source: &source,
+            });
             report.problems.push(Problem {
                 path: rel.clone(),
-                line,
-                what,
+                line: finding.line,
+                what: finding.what.to_string(),
+                kind: finding.kind,
+                source,
                 locked,
             });
         }
     }
-    report.stale = stale_entries(opts, &files, &report.problems);
+    report.stale = stale_entries(opts, &files, &report.problems)?;
     Ok(report)
 }
 
@@ -151,33 +163,53 @@ fn relative(root: &Path, path: &Path) -> String {
     parts.join("/")
 }
 
+/// A place in a file that the rewriter reports, and the text that
+/// identifies it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Finding {
+    line: usize,
+    kind: Kind,
+    what: &'static str,
+    text: String,
+}
+
 /// What one file needs.
 struct FileResult {
     inserted: usize,
-    problems: Vec<(usize, String)>,
+    findings: Vec<Finding>,
 }
 
-/// Migrates one file, writing it unless `check`.
-fn migrate_file(path: &Path, kind: FileKind, check: bool) -> Result<FileResult, Error> {
+/// Migrates one file, `rel` from the root, writing it unless `check`.
+fn migrate_file(path: &Path, rel: &str, kind: FileKind, check: bool) -> Result<FileResult, Error> {
     let io = |source| Error::Io {
         path: path.to_path_buf(),
         source,
     };
     let text = std::fs::read_to_string(path).map_err(io)?;
-    let before = units::units(kind, &text);
+    let before = units::sources(kind, rel, &text);
     let mut inserts = Vec::new();
-    let mut problems = Vec::new();
-    for unit in &before {
+    let mut findings: Vec<Finding> = before
+        .notes
+        .iter()
+        .map(|note| Finding {
+            line: note.line,
+            kind: note.kind,
+            what: note.what,
+            text: note.text.clone(),
+        })
+        .collect();
+    for unit in &before.units {
         let found = inspect(unit, &text);
         inserts.extend(found.inserts);
-        problems.extend(found.problems);
+        findings.extend(found.findings);
     }
+    findings.sort_by_key(|f| f.line);
     inserts.sort_unstable();
     inserts.dedup();
     if inserts.is_empty() {
         return Ok(FileResult {
             inserted: 0,
-            problems,
+            findings,
         });
     }
     let mut new_text = text.clone();
@@ -185,26 +217,27 @@ fn migrate_file(path: &Path, kind: FileKind, check: bool) -> Result<FileResult, 
         if !new_text.is_char_boundary(at) {
             return Err(Error::Rewrite {
                 path: path.to_path_buf(),
-                line: 1,
+                line: units::line_of(&text, at),
                 problem: "has a statement end inside a character",
             });
         }
         new_text.insert(at, ';');
     }
-    verify(path, kind, &before, &new_text)?;
+    verify(path, (rel, kind), &before.units, &new_text)?;
     if !check {
         std::fs::write(path, &new_text).map_err(io)?;
     }
     Ok(FileResult {
         inserted: inserts.len(),
-        problems,
+        findings,
     })
 }
 
-/// What one source needs: file offsets of `;`, and problems by line.
+/// What one source needs: file offsets of `;`, and what it reports.
+#[derive(Default)]
 struct Found {
     inserts: Vec<usize>,
-    problems: Vec<(usize, String)>,
+    findings: Vec<Finding>,
 }
 
 fn parses(text: &str) -> Option<typhoon_ast::Module> {
@@ -213,30 +246,70 @@ fn parses(text: &str) -> Option<typhoon_ast::Module> {
     (!diags.has_errors()).then_some(module)
 }
 
+/// Whether `text` parses and then needs a `;`.
+fn needs_semicolon(text: &str) -> bool {
+    parses(text).is_some_and(|module| !edits::scan(&module, text).inserts.is_empty())
+}
+
+/// Whether a string that is built into a program may hold part of one: it
+/// looks like a program, or it parses (as a module, or as statements other
+/// than one bare word) and then needs a `;`.
+fn holds_program(text: &str) -> bool {
+    let (prefix, suffix) = Wrapper::Main.parts();
+    let word = text
+        .trim()
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+    units::looks_like_typhoon(text)
+        || needs_semicolon(text)
+        || (!word && needs_semicolon(&format!("{prefix}{text}{suffix}")))
+}
+
 fn inspect(unit: &Unit, file_text: &str) -> Found {
-    let mut found = Found {
-        inserts: Vec::new(),
-        problems: Vec::new(),
+    let mut found = Found::default();
+    let mut report = |kind, what| {
+        found.findings.push(Finding {
+            line: unit.line,
+            kind,
+            what,
+            text: unit.own().to_string(),
+        });
     };
-    let problem = |what: &str| (unit.line, what.to_string());
+    let own = unit.own();
     match unit.origin {
-        Origin::FormatTemplate => {
-            found
-                .problems
-                .push(problem("a format template holds a program"));
-            return found;
+        Origin::Piece if holds_program(own) => {
+            report(Kind::Piece, "a piece of a program built at run time");
         }
-        Origin::Concatenated => {
-            found
-                .problems
-                .push(problem("a program is split over several literals"));
-            return found;
-        }
-        _ => {}
+        Origin::Shared if holds_program(own) => report(
+            Kind::Piece,
+            "a string used both as a program and as a piece of one, or as two kinds of source",
+        ),
+        Origin::Unknown if needs_semicolon(own) => report(
+            Kind::Data,
+            "a string that parses as a module is not passed to a known source helper",
+        ),
+        Origin::Unknown if parses(own).is_none() && units::looks_like_typhoon(own) => report(
+            Kind::Data,
+            "a string that looks like a program is not passed to a known source helper",
+        ),
+        Origin::Source | Origin::Named => return rewrite(unit, file_text),
+        Origin::Piece | Origin::Shared | Origin::Unknown => {}
     }
+    found
+}
+
+/// The edits of a source that must parse, or of a named string when it
+/// parses.
+fn rewrite(unit: &Unit, file_text: &str) -> Found {
+    let mut found = Found::default();
     let Some(module) = parses(&unit.text) else {
-        if unit.origin != Origin::RustString || units::looks_like_typhoon(&unit.text) {
-            found.problems.push(problem("the source does not parse"));
+        if unit.origin == Origin::Source || units::looks_like_typhoon(unit.own()) {
+            found.findings.push(Finding {
+                line: unit.line,
+                kind: Kind::SyntaxError,
+                what: "the source does not parse",
+                text: unit.own().to_string(),
+            });
         }
         return found;
     };
@@ -248,20 +321,28 @@ fn inspect(unit: &Unit, file_text: &str) -> Found {
         let at = unit
             .file_offset(item.at + 1)
             .map_or(0, |end| end.saturating_sub(1));
-        let line = file_text.as_bytes()[..at.min(file_text.len())]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count()
-            + 1;
-        found.problems.push((line, item.what.to_string()));
+        let line = units::line_of(file_text, at);
+        let text = file_text.lines().nth(line - 1).unwrap_or_default().trim();
+        found.findings.push(Finding {
+            line,
+            kind: Kind::Hand,
+            what: item.what,
+            text: text.to_string(),
+        });
     }
     found
 }
 
-/// Checks that every source that parsed before the edits still parses and
-/// needs no further `;`, so that a second run changes nothing.
-fn verify(path: &Path, kind: FileKind, before: &[Unit], new_text: &str) -> Result<(), Error> {
-    let after = units::units(kind, new_text);
+/// Checks that every source of `path` (`rel` from the root, of `kind`)
+/// that parsed before the edits keeps its role, still parses, and needs no
+/// further `;`, so that a second run changes nothing.
+fn verify(
+    path: &Path,
+    (rel, kind): (&str, FileKind),
+    before: &[Unit],
+    new_text: &str,
+) -> Result<(), Error> {
+    let after = units::sources(kind, rel, new_text).units;
     let fail = |line, problem| Error::Rewrite {
         path: path.to_path_buf(),
         line,
@@ -271,10 +352,10 @@ fn verify(path: &Path, kind: FileKind, before: &[Unit], new_text: &str) -> Resul
         return Err(fail(1, "holds a different number of sources"));
     }
     for (old, new) in before.iter().zip(&after) {
-        if matches!(old.origin, Origin::FormatTemplate | Origin::Concatenated) {
-            continue;
+        if old.origin != new.origin {
+            return Err(fail(new.line, "is used differently"));
         }
-        if parses(&old.text).is_none() {
+        if !matches!(old.origin, Origin::Source | Origin::Named) || parses(&old.text).is_none() {
             continue;
         }
         let Some(module) = parses(&new.text) else {
@@ -288,22 +369,38 @@ fn verify(path: &Path, kind: FileKind, before: &[Unit], new_text: &str) -> Resul
 }
 
 /// The locked-list entries that cover nothing: a file that no longer
-/// exists, or a file the run read in which the entry covers no problem.
+/// exists, an embedded program whose anchor is gone, an entry that covers
+/// no problem of a file the run read, and, when the whole repository is
+/// read, an entry for a file the rewriter does not read.
 fn stale_entries(
     opts: &Options,
     files: &[(PathBuf, FileKind)],
     problems: &[Problem],
-) -> Vec<(usize, &'static str)> {
+) -> Result<Vec<(usize, &'static str)>, Error> {
     let read: Vec<String> = files.iter().map(|(p, _)| relative(&opts.root, p)).collect();
     let mut stale = Vec::new();
     for (index, entry) in opts.locked.entries.iter().enumerate() {
-        if !opts.root.join(&entry.path).exists() {
+        let file = opts.root.join(&entry.path);
+        if !file.is_file() {
             stale.push((index, "the file no longer exists"));
-        } else if read.contains(&entry.path) && !problems.iter().any(|p| p.locked == Some(index)) {
-            stale.push((index, "the entry covers no source the rewriter reports"));
+        } else if entry.kind == Kind::Embedded {
+            let text = std::fs::read_to_string(&file).map_err(|source| Error::Io {
+                path: file.clone(),
+                source,
+            })?;
+            let anchor = entry.anchor.as_deref().unwrap_or_default();
+            if anchor.is_empty() || text.matches(anchor).count() != 1 {
+                stale.push((index, "the file does not hold the anchor exactly once"));
+            }
+        } else if read.contains(&entry.path) {
+            if !problems.iter().any(|p| p.locked == Some(index)) {
+                stale.push((index, "the entry covers no source the rewriter reports"));
+            }
+        } else if opts.paths.is_empty() {
+            stale.push((index, "the rewriter does not read the file"));
         }
     }
-    stale
+    Ok(stale)
 }
 
 #[cfg(test)]

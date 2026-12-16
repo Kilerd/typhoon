@@ -21,6 +21,13 @@ pub(crate) enum Error {
         path: PathBuf,
         source: serde_json::Error,
     },
+    /// An entry of the locked list is not well formed.
+    #[error("{}: entry {}: {problem}", path.display(), entry + 1)]
+    Locked {
+        path: PathBuf,
+        entry: usize,
+        problem: &'static str,
+    },
     /// The rewritten file does not parse, or would be rewritten again.
     #[error("{}:{line}: the rewritten source {problem}", path.display())]
     Rewrite {

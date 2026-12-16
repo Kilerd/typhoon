@@ -1,18 +1,17 @@
-use std::path::{Path, PathBuf};
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
 
-use super::{Options, run};
-use crate::locked::{Entry, Kind, LockedList};
+use scratch::Scratch;
 
-/// A scratch repository, removed when dropped.
-struct Repo(PathBuf);
+use super::{Options, Report, run};
+use crate::locked::{Entry, Kind, LockedList, fingerprint};
+
+/// A scratch repository.
+struct Repo(Scratch);
 
 impl Repo {
     fn new(name: &str) -> Repo {
-        let dir =
-            std::env::temp_dir().join(format!("typhoon-migrate-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create the scratch repository");
-        Repo(dir)
+        Repo(Scratch::new(&format!("migrate-{name}")))
     }
 
     fn write(&self, rel: &str, text: &str) {
@@ -29,27 +28,36 @@ impl Repo {
 
     fn options(&self, check: bool, entries: Vec<Entry>) -> Options {
         Options {
-            root: self.0.clone(),
+            root: self.0.path().to_path_buf(),
             paths: Vec::new(),
             check,
             locked: LockedList { entries },
         }
     }
-}
 
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+    fn run(&self, check: bool, entries: Vec<Entry>) -> Report {
+        run(&self.options(check, entries)).expect("the run succeeds")
     }
 }
 
-fn entry(path: &str, line: Option<usize>, kind: Kind) -> Entry {
+fn entry(path: &str, line: Option<usize>, kind: Kind, source: Option<&str>) -> Entry {
     Entry {
         path: path.to_string(),
         line,
         kind,
+        source: source.map(fingerprint),
+        anchor: None,
         reason: "test".to_string(),
     }
+}
+
+/// The problems of `report` as `(path, line, kind)`.
+fn problems(report: &Report) -> Vec<(&str, usize, Kind)> {
+    report
+        .problems
+        .iter()
+        .map(|p| (p.path.as_str(), p.line, p.kind))
+        .collect()
 }
 
 const PROGRAM: &str = "fn main() {\n    let x = 1\n    print(x)\n}\n";
@@ -59,25 +67,26 @@ const MIGRATED: &str = "fn main() {\n    let x = 1;\n    print(x);\n}\n";
 fn every_kind_of_source_is_migrated_once() {
     let repo = Repo::new("kinds");
     repo.write("a.ty", PROGRAM);
-    repo.write(
-        "src/t.rs",
-        "fn t() {\n    ok_main(\"let x = 1\\nprint(x)\");\n    check(r#\"fn main() {\n    f()\n}\"#);\n}\n",
-    );
+    let rust = "fn t() {\n    ok_main(\"let x = 1\\nprint(x)\");\n    check(r#\"fn main() {\n    f()\n}\"#);\n}\n";
+    repo.write("crates/sema/tests/t.rs", rust);
     repo.write("README.md", "```typhoon\nfn main() {\n    f()\n}\n```\n");
     repo.write("other.md", "```typhoon\nfn main() {\n    f()\n}\n```\n");
     repo.write("target/x.ty", PROGRAM);
 
-    let report = run(&repo.options(false, Vec::new())).expect("the run succeeds");
+    let report = repo.run(false, Vec::new());
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     let edited: Vec<(&str, usize)> = report
         .edited
         .iter()
         .map(|(p, n)| (p.as_str(), *n))
         .collect();
-    assert_eq!(edited, [("README.md", 1), ("a.ty", 2), ("src/t.rs", 3)]);
+    assert_eq!(
+        edited,
+        [("README.md", 1), ("a.ty", 2), ("crates/sema/tests/t.rs", 3)]
+    );
     assert_eq!(repo.read("a.ty"), MIGRATED);
     assert_eq!(
-        repo.read("src/t.rs"),
+        repo.read("crates/sema/tests/t.rs"),
         "fn t() {\n    ok_main(\"let x = 1;\\nprint(x);\");\n    check(r#\"fn main() {\n    f();\n}\"#);\n}\n"
     );
     assert_eq!(
@@ -86,16 +95,41 @@ fn every_kind_of_source_is_migrated_once() {
     );
     // Neither another Markdown file nor `target` is read.
     assert_eq!(repo.read("target/x.ty"), PROGRAM);
+    assert!(repo.run(true, Vec::new()).is_clean());
+}
 
-    let again = run(&repo.options(true, Vec::new())).expect("the check succeeds");
-    assert!(again.is_clean(), "{again:?}");
+#[test]
+fn expected_text_and_interpolated_values_are_left_alone() {
+    // `crates/parser/tests/modules.rs:58-66`, and a value formatted into a
+    // program: only the source passed to `module` changes.
+    let repo = Repo::new("data");
+    let path = "crates/parser/tests/modules.rs";
+    repo.write(
+        path,
+        r#"fn t() {
+    let src = "import geo.shapes as sh\n";
+    let m = module(src);
+    assert_eq!(&src[span..], "import geo.shapes as sh");
+}
+
+fn u() {
+    let s = format!("fn main() {{ print(\"{}\") }}", "import foo");
+}
+"#,
+    );
+    let report = repo.run(false, Vec::new());
+    assert_eq!(problems(&report), [(path, 8, Kind::FormatTemplate)]);
+    let text = repo.read(path);
+    assert!(text.contains(r#"let src = "import geo.shapes as sh;\n";"#), "{text}");
+    assert!(text.contains(r#"assert_eq!(&src[span..], "import geo.shapes as sh");"#));
+    assert!(text.contains(r#"}}", "import foo");"#), "{text}");
 }
 
 #[test]
 fn check_changes_nothing_and_fails_when_an_edit_is_due() {
     let repo = Repo::new("check");
     repo.write("a.ty", PROGRAM);
-    let report = run(&repo.options(true, Vec::new())).expect("the check succeeds");
+    let report = repo.run(true, Vec::new());
     assert_eq!(report.edited, [("a.ty".to_string(), 2)]);
     assert!(!report.is_clean());
     assert_eq!(repo.read("a.ty"), PROGRAM);
@@ -103,51 +137,86 @@ fn check_changes_nothing_and_fails_when_an_edit_is_due() {
 
 #[test]
 fn a_source_that_does_not_parse_must_be_locked() {
+    // A module helper's source is reported although it declares nothing.
     let repo = Repo::new("locked");
     let broken = "fn main() {\n    x = \n}\n";
     repo.write("tests/fail/broken.ty", broken);
-    repo.write(
-        "src/t.rs",
-        "fn t() { has_error(\"fn a() {} fn b() {}\", \"x\"); }\n",
-    );
+    let rust = "crates/parser/tests/t.rs";
+    repo.write(rust, "fn t() { module_with_diags(\"import a, b\\n\"); }\n");
 
-    let report = run(&repo.options(true, Vec::new())).expect("the check succeeds");
-    let lines: Vec<(&str, usize)> = report
-        .problems
-        .iter()
-        .map(|p| (p.path.as_str(), p.line))
-        .collect();
-    assert_eq!(lines, [("src/t.rs", 1), ("tests/fail/broken.ty", 1)]);
+    let report = repo.run(true, Vec::new());
+    assert_eq!(
+        problems(&report),
+        [
+            (rust, 1, Kind::SyntaxError),
+            ("tests/fail/broken.ty", 1, Kind::SyntaxError)
+        ]
+    );
     assert!(!report.is_clean());
 
     let locked = vec![
-        entry("tests/fail/broken.ty", None, Kind::SyntaxError),
-        entry("src/t.rs", Some(1), Kind::SyntaxError),
+        entry("tests/fail/broken.ty", None, Kind::SyntaxError, None),
+        entry(rust, Some(1), Kind::SyntaxError, Some("import a, b\n")),
     ];
-    let report = run(&repo.options(true, locked.clone())).expect("the check succeeds");
+    let report = repo.run(true, locked.clone());
     assert!(report.is_clean(), "{report:?}");
     assert_eq!(repo.read("tests/fail/broken.ty"), broken);
 
     // A path given as `./tests` still matches the list.
     let mut opts = repo.options(true, locked);
-    opts.paths = vec![repo.0.join("./tests"), repo.0.join("src")];
+    opts.paths = vec![repo.0.join("./tests"), repo.0.join("crates")];
     let report = run(&opts).expect("the check succeeds");
     assert!(report.is_clean(), "{report:?}");
+}
+
+#[test]
+fn an_entry_covers_only_the_source_it_names() {
+    let repo = Repo::new("identity");
+    let path = "crates/parser/tests/stmts.rs";
+    let hand = "fn t() {\n    only(\"r = (id<int>\\n(42));\");\n}\n";
+    repo.write(path, hand);
+    let report = repo.run(true, Vec::new());
+    assert_eq!(problems(&report), [(path, 2, Kind::Hand)]);
+    let locked = vec![entry(
+        path,
+        Some(2),
+        Kind::Hand,
+        Some("only(\"r = (id<int>\\n(42));\");"),
+    )];
+    assert!(repo.run(true, locked.clone()).is_clean());
+
+    // The same line now holds a program that does not parse: the hand
+    // entry does not cover it, and covers nothing any more.
+    repo.write(path, "fn t() {\n    only(\"r = (\");\n}\n");
+    let report = repo.run(true, locked);
+    assert_eq!(problems(&report), [(path, 2, Kind::SyntaxError)]);
+    assert_eq!(report.problems[0].locked, None);
+    assert_eq!(report.stale.len(), 1);
 }
 
 #[test]
 fn an_entry_that_covers_nothing_is_stale() {
     let repo = Repo::new("stale");
     repo.write("a.ty", MIGRATED);
+    repo.write("web/main.js", "const FALLBACK_SOURCE = `fn main() {}`;\n");
+    repo.write("notes.txt", "fn main() {}\n");
+    let mut embedded = entry("web/main.js", None, Kind::Embedded, None);
+    embedded.anchor = Some("const FALLBACK_SOURCE = `fn main() {".to_string());
     let locked = vec![
-        entry("a.ty", None, Kind::SyntaxError),
-        entry("gone.ty", None, Kind::SyntaxError),
-        entry("web/main.js", None, Kind::Embedded),
+        entry("a.ty", None, Kind::SyntaxError, None),
+        entry("gone.ty", None, Kind::SyntaxError, None),
+        embedded,
+        entry("notes.txt", Some(1), Kind::Data, Some("fn main() {}\n")),
     ];
-    repo.write("web/main.js", "const fallback = `fn main() {}`;\n");
-    let report = run(&repo.options(true, locked)).expect("the check succeeds");
+    let report = repo.run(true, locked.clone());
     let stale: Vec<usize> = report.stale.iter().map(|(i, _)| *i).collect();
-    assert_eq!(stale, [0, 1]);
+    assert_eq!(stale, [0, 1, 3]);
+
+    // The embedded program is gone although the file stays.
+    repo.write("web/main.js", "const OTHER = 1;\n");
+    let report = repo.run(true, locked);
+    let stale: Vec<usize> = report.stale.iter().map(|(i, _)| *i).collect();
+    assert_eq!(stale, [0, 1, 2, 3]);
 }
 
 #[test]
@@ -157,12 +226,24 @@ fn a_hand_item_is_reported_with_its_line() {
         "a.ty",
         "fn main() {\n    let r = (id<int>\n(42))\n    print(r)\n}\n",
     );
-    let report = run(&repo.options(false, Vec::new())).expect("the run succeeds");
-    let found: Vec<(usize, &str)> = report
+    let report = repo.run(false, Vec::new());
+    let found: Vec<(usize, &str, Kind)> = report
         .problems
         .iter()
-        .map(|p| (p.line, p.what.as_str()))
+        .map(|p| (p.line, p.what.as_str(), p.kind))
         .collect();
-    assert_eq!(found, [(3, "a generic call's `(` starts a line")]);
-    assert!(Path::new(&repo.0.join("a.ty")).is_file());
+    assert_eq!(
+        found,
+        [(3, "a generic call's `(` starts a line", Kind::Hand)]
+    );
+}
+
+#[test]
+fn a_source_with_a_lone_carriage_return_before_its_semicolon_is_left_alone() {
+    let repo = Repo::new("cr");
+    let src = "fn main() {\n    return\r;\n}\n";
+    repo.write("a.ty", src);
+    let report = repo.run(false, Vec::new());
+    assert!(report.edited.is_empty(), "{report:?}");
+    assert_eq!(repo.read("a.ty"), src);
 }
