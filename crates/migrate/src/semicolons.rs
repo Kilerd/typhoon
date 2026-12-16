@@ -256,20 +256,24 @@ fn inspect(unit: &Unit, file_text: &str) -> Found {
     };
     let own = unit.own();
     match unit.origin {
-        Origin::Piece if probe::may_hold_program(own) => {
+        Origin::Piece if probe::may_hold_program(own) || probe::is_word_statement(own) => {
             report(Kind::Piece, "a piece of a program built at run time");
         }
-        // A shared string is read in the shape of its one known use as
-        // source, if it has one, as well as on its own.
-        Origin::Shared if probe::needs_edit(&unit.text) || probe::may_hold_program(own) => {
-            report(Kind::Piece, "a string used as a program and in another way")
-        }
+        // Reported whatever it holds, a bad input or a single word too.
+        Origin::Indirect { shaped } if shaped && probe::parses(&unit.text).is_none() => report(
+            Kind::SyntaxError,
+            "a source that does not parse reaches a source helper the rewriter does not rewrite for",
+        ),
+        Origin::Indirect { .. } => report(
+            Kind::Indirect,
+            "a source reaches a source helper the rewriter does not rewrite for",
+        ),
         Origin::Unknown if probe::may_hold_program(own) => report(
             Kind::Untraced,
             "a string that may hold a program reaches no known source helper",
         ),
         Origin::Source => return rewrite(unit, file_text),
-        Origin::Piece | Origin::Shared | Origin::Unknown => {}
+        Origin::Piece | Origin::Unknown => {}
     }
     found
 }

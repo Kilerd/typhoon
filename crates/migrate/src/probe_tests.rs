@@ -1,4 +1,5 @@
-use super::{code_like, is_word, may_hold_program};
+use super::{code_like, is_word, may_hold_program, needs_edit, parses, template_like};
+use crate::edits;
 
 #[test]
 fn words_and_paths_hold_no_statement() {
@@ -43,4 +44,26 @@ fn a_template_is_code_when_it_parses_in_any_shape() {
     ] {
         assert!(!code_like(text), "{text}");
     }
+}
+
+#[test]
+fn a_hand_item_alone_needs_an_edit() {
+    let text = "fn main() {\n    let r = (id<int>\n(42));\n}\n";
+    let module = parses(text).expect("the text parses");
+    let scan = edits::scan(&module, text);
+    assert!(scan.inserts.is_empty(), "{:?}", scan.inserts);
+    assert_eq!(scan.hand.len(), 1);
+    assert!(needs_edit(text));
+}
+
+#[test]
+fn a_template_that_declares_a_function_reads_as_code_with_its_holes_left_out() {
+    // `crates/cli/tests/memory_limit.rs:49`: `{vis}fn f{level}<T>`.
+    let text = "\nxfn fx<T>(x: T) -> int {\n    return fx((x, x))\n}\n";
+    let bare = "\nfn f<T>(x: T) -> int {\n    return f((x, x))\n}\n";
+    assert!(!code_like(text));
+    assert!(template_like(text, bare));
+    // A `return` line counts whether or not the template parses.
+    assert!(template_like("x", "    return (\n"));
+    assert!(!template_like("cannot read x: x", "cannot read : "));
 }

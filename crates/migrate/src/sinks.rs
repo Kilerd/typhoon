@@ -1,15 +1,17 @@
 //! The functions and macros of the repository that take Typhoon source, by
 //! argument, and those whose string arguments are never source (RFC-0015
-//! §4.13 #1). A string reaches the rewriter only through one of these
-//! sinks; every other string that may hold a program is reported.
+//! §4.13 #1).
 //!
-//! A sink applies under a path prefix, and only to a call that surely names
-//! it: never a method, a path only through the crates or modules that
-//! export it, and a bare name only when the file's own definition of it is
-//! one the table lists, or when the file imports it from where it is
-//! defined. Test helpers such as `ok`, `module`, or `messages` mean
-//! different things in different crates, and some files define a helper of
-//! the same name that takes something else.
+//! A sink is matched two ways. To rewrite a literal written as its
+//! argument, the call must surely name it: by its one-segment path through
+//! a crate or module that exports it, by the file's own definition when the
+//! table lists that file, or by a name the file imports from there; never a
+//! method, a longer path, or a name the file neither defines nor imports.
+//! To report a string that may reach a sink, any call that may name it
+//! counts, a shared helper called by its bare name included. Test helpers
+//! such as `ok`, `module`, or `messages` mean different things in different
+//! crates, and some files define a helper of the same name that takes
+//! something else.
 
 /// How a sink reads its source argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,8 +407,21 @@ pub(crate) enum Callee<'a> {
     Bare,
     /// `value.name(...)`.
     Method,
-    /// `path::name(...)`, by the segment before the name.
+    /// `path::name(...)`, through one segment.
     Path(&'a str),
+    /// `a::path::name(...)`, by the segment before the name.
+    Nested(&'a str),
+}
+
+/// A name a `use` item imports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Import {
+    /// The name the file calls it by.
+    pub(crate) name: String,
+    /// The name it has where it is defined, before any `as`.
+    pub(crate) original: String,
+    /// The first segment of the item's path.
+    pub(crate) root: String,
 }
 
 /// What a file defines and imports, to tell which function a bare name
@@ -415,9 +430,8 @@ pub(crate) enum Callee<'a> {
 pub(crate) struct Names {
     /// The functions and macros the file defines.
     pub(crate) defined: Vec<String>,
-    /// The names the file imports, with the first segment of the path it
-    /// imports each from.
-    pub(crate) imported: Vec<(String, String)>,
+    /// The names the file imports one by one, never through a glob.
+    pub(crate) imported: Vec<Import>,
 }
 
 /// A call to `name` at argument `arg` in the file `path`.
@@ -430,54 +444,66 @@ pub(crate) struct Call<'a> {
     pub(crate) names: &'a Names,
 }
 
-/// How the function a call names reads the string at its argument, if it
-/// takes source there.
+/// How the function a call may name reads the string at its argument, if
+/// it may take source there.
 pub(crate) fn call(call: &Call<'_>) -> Option<Shape> {
-    find(CALLS, call)
+    find(CALLS, call, false)
 }
 
-/// How the macro a call names reads its argument, if it takes source there.
+/// How the macro a call may name reads its argument, if it may take source
+/// there.
 pub(crate) fn macro_call(call: &Call<'_>) -> Option<Shape> {
-    find(MACROS, call)
+    find(MACROS, call, false)
+}
+
+/// How the function or macro a call surely names reads the string at its
+/// argument, if it takes source there: the only calls whose literal
+/// arguments are rewritten.
+pub(crate) fn confirmed(call: &Call<'_>, is_macro: bool) -> Option<Shape> {
+    find(if is_macro { MACROS } else { CALLS }, call, true)
 }
 
 /// Whether the function a call names takes a table of `(file name,
 /// source)` pairs at the argument.
 pub(crate) fn table(call: &Call<'_>) -> bool {
-    find(TABLES, call).is_some()
+    find(TABLES, call, false).is_some()
 }
 
-/// Whether the call is `std::fs::write` or `fs::write`, whose second
+/// Whether the call may be `std::fs::write` or `fs::write`, whose second
 /// argument is the content of the file its first names.
 pub(crate) fn writes_file(call: &Call<'_>) -> bool {
-    call.name == "write" && call.callee == Callee::Path("fs")
+    call.name == "write" && matches!(call.callee, Callee::Path("fs") | Callee::Nested("fs"))
 }
 
-fn find(sinks: &[Sink], call: &Call<'_>) -> Option<Shape> {
+fn find(sinks: &[Sink], call: &Call<'_>, sure: bool) -> Option<Shape> {
     sinks
         .iter()
         .find(|s| {
             s.name == call.name
                 && s.arg == call.arg
                 && call.path.starts_with(s.under)
-                && names(s, call)
+                && names(s, call, sure)
         })
         .map(|s| s.shape)
 }
 
 /// Whether the call names the sink's definition: a path the sink allows,
 /// the file's own definition when it is one of the sink's, or a name the
-/// file imports from a path the sink allows or, from a glob, from a shared
-/// definition.
-fn names(sink: &Sink, call: &Call<'_>) -> bool {
+/// file imports from a path the sink allows. Unless `sure`, a longer path
+/// counts by its last segment, and a name the file neither defines nor
+/// imports counts when the definition is shared.
+fn names(sink: &Sink, call: &Call<'_>, sure: bool) -> bool {
     let defined = |name: &str| call.names.defined.iter().any(|d| d == name);
     match call.callee {
         Callee::Method => false,
         Callee::Path(segment) => sink.via.contains(&segment),
+        Callee::Nested(segment) => !sure && sink.via.contains(&segment),
         Callee::Bare if defined(call.name) => sink.defs.contains(&call.path),
-        Callee::Bare => match call.names.imported.iter().find(|(n, _)| n == call.name) {
-            Some((_, root)) => sink.via.contains(&root.as_str()),
-            None => sink.shared(),
+        Callee::Bare => match call.names.imported.iter().find(|i| i.name == call.name) {
+            Some(import) => {
+                sink.via.contains(&import.root.as_str()) && (!sure || import.original == sink.name)
+            }
+            None => !sure && sink.shared(),
         },
     }
 }
@@ -492,7 +518,7 @@ pub(crate) fn field(ty: &str, field: &str) -> bool {
 pub(crate) fn data_call(call: &Call<'_>) -> bool {
     match call.callee {
         Callee::Method => DATA_METHODS.contains(&call.name),
-        Callee::Bare | Callee::Path(_) => DATA_CALLS
+        Callee::Bare | Callee::Path(_) | Callee::Nested(_) => DATA_CALLS
             .iter()
             .any(|&(n, under)| n == call.name && call.path.starts_with(under)),
     }

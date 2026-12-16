@@ -1,18 +1,18 @@
 //! What each string literal of a Rust source is to the rewriter (RFC-0015
 //! §4.13 #1), found from where its value goes.
 //!
-//! A literal is source only when it surely reaches a known sink
-//! (`crate::sinks`) as is: as the argument itself, as the content written
-//! to a `.ty` file or paired with a `.ty` name in a file table, or through
-//! a `let`, `const`, or `static` binding or a table a `for` loop
-//! destructures whose every use is that sink. A binding that is also used
-//! another way is a conflict, and one declared again in its scope unknown. A
-//! literal that is formatted, concatenated, or otherwise built into a
-//! program is a piece of it, and a format template or `concat!` call that
+//! Writing and reporting are kept apart. A literal is source, and
+//! rewritten, only when it is written as a whole argument of a call that
+//! surely names a sink (`crate::sinks`). Every other literal is followed as
+//! far as the walk can, through bindings, tables and indexes, closures,
+//! file writes, and calls that may name a sink, only to report it: one
+//! that may reach a sink that way is indirect, one built into a program at
+//! run time a piece of it, and a format template or `concat!` call that
 //! holds a program, or whose result goes where the walk cannot follow, is
-//! reported as a whole; none of them is ever rewritten. Assertion operands,
-//! lexer inputs, and looked-up strings are data. Anything else is unknown,
-//! and the caller reports it when it may hold a program.
+//! reported as a whole. A name declared again counts the uses of every
+//! declaration, so no use is lost. Assertion operands, lexer inputs, and
+//! looked-up strings are data. Anything else is unknown, and the caller
+//! reports it when it may hold a program.
 
 mod bindings;
 mod flow;
@@ -27,22 +27,23 @@ use tree::Tree;
 /// What a string literal is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
-    /// Source passed to a known sink: rewritten, and it must parse.
+    /// Source written as an argument of a call that surely names a sink:
+    /// rewritten, and it must parse.
     Source(Shape),
     /// A piece of a program built at run time: never rewritten, reported
-    /// when it looks like part of a program.
+    /// when it may be part of a program.
     Piece,
     /// The template or an argument of a format or `concat!` call that holds
     /// a program: never rewritten; the call is reported.
     InCall,
-    /// Source in one place and used another way, or source of another
-    /// shape, in another: reported, read in the shape of its one known use
-    /// as source, if any.
-    Conflict(Option<Shape>),
+    /// Source that may reach a sink another way, or be used another way as
+    /// well: never rewritten, always reported, and read in the shape of its
+    /// one known use as source, if any.
+    Indirect(Option<Shape>),
     /// Never source: an assertion's operand, a lexer's input, a string that
     /// is only looked up.
     Data,
-    /// Used in a way the tool does not know: reported when it looks like a
+    /// Used in a way the tool does not know: reported when it may hold a
     /// program.
     Unknown,
 }
@@ -52,7 +53,7 @@ impl Role {
     fn in_program(self) -> bool {
         matches!(
             self,
-            Role::Source(_) | Role::Piece | Role::InCall | Role::Conflict(_)
+            Role::Source(_) | Role::Piece | Role::InCall | Role::Indirect(_)
         )
     }
 }
@@ -72,6 +73,9 @@ pub(crate) struct ProgramCall {
     /// The text of the call: the template with each placeholder an
     /// identifier, or the strings `concat!` joins.
     pub(crate) text: String,
+    /// The template with each placeholder left out, or again the strings
+    /// `concat!` joins: `{vis}fn` and `f{level}` read as code only so.
+    pub(crate) bare: String,
 }
 
 /// The roles of a Rust source's literals.
@@ -96,14 +100,21 @@ pub(crate) fn roles(path: &str, lexed: &Lexed) -> Roles {
     }
     out.strs = index
         .iter()
-        .map(|&at| tree.walk(at, at, Walk::default()))
+        .map(|&at| {
+            let role = tree.walk(at, at, Walk::default());
+            match (tree.sink_argument(at), role) {
+                (Some(shape), _) => Role::Source(shape),
+                (None, Role::Source(shape)) => Role::Indirect(Some(shape)),
+                (None, role) => role,
+            }
+        })
         .collect();
     for at in 0..lexed.tokens.len() {
         let Some((name, open)) = tree.macro_at(at) else {
             continue;
         };
         let concat = name == "concat";
-        let Some(text) = tree.call_text(open, concat) else {
+        let Some((text, bare)) = tree.call_text(open, concat) else {
             continue;
         };
         let end = tree.close[open];
@@ -119,6 +130,7 @@ pub(crate) fn roles(path: &str, lexed: &Lexed) -> Roles {
                 concat,
                 holds,
                 text,
+                bare,
             });
         }
     }
@@ -192,8 +204,8 @@ struct Walk {
 }
 
 /// A variable's uses, as the walk reads them: its name, the tokens of its
-/// scope, how often it may be declared there, and the walk's state.
-type Uses = (String, (usize, usize), usize, bool, bool, Vec<Step>);
+/// scope, and the walk's state.
+type Uses = (String, (usize, usize), bool, bool, Vec<Step>);
 
 impl Walk {
     fn deeper(&self) -> Walk {
@@ -233,12 +245,12 @@ fn is_name(word: &str) -> bool {
 }
 
 /// The role of a binding from the roles of its uses: source only when
-/// every use is source of one shape, and a conflict when any use is source
+/// every use is source of one shape, and indirect when any use is source
 /// and another is not.
 fn combine(uses: &[Role]) -> Role {
     let mut shapes: Vec<Shape> = Vec::new();
     for role in uses {
-        if let Role::Source(shape) | Role::Conflict(Some(shape)) = role
+        if let Role::Source(shape) | Role::Indirect(Some(shape)) = role
             && !shapes.contains(shape)
         {
             shapes.push(*shape);
@@ -252,8 +264,8 @@ fn combine(uses: &[Role]) -> Role {
     {
         return Role::Source(shape);
     }
-    if sources > 0 || uses.iter().any(|r| matches!(r, Role::Conflict(_))) {
-        return Role::Conflict(one);
+    if sources > 0 || uses.iter().any(|r| matches!(r, Role::Indirect(_))) {
+        return Role::Indirect(one);
     }
     if uses.iter().any(|r| matches!(r, Role::Piece | Role::InCall)) {
         Role::Piece

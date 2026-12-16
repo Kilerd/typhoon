@@ -4,9 +4,10 @@
 //! comments. Each source keeps a map from its bytes back to the file, so
 //! that an edit to the source becomes an edit to the file.
 //!
-//! A Rust string is a source only where `crate::rust_roles` finds that it
-//! reaches a known sink; other strings that may hold a program, and the
-//! format and `concat!` calls that hold one, are reported instead.
+//! A Rust string is a source only where `crate::rust_roles` finds it
+//! written as an argument of a call that surely names a sink; other strings
+//! that may hold a program, the format and `concat!` calls that hold one,
+//! and the `typhoon` blocks of doc comments are reported instead.
 
 use crate::locked::Kind;
 use crate::probe;
@@ -28,16 +29,17 @@ pub(crate) enum FileKind {
 /// How a source is treated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
-    /// A `.ty` file, a `typhoon` code block, or a Rust string passed to a
-    /// known sink: rewritten, and it must parse.
+    /// A `.ty` file, a `typhoon` code block of a Markdown file, or a Rust
+    /// string written as an argument of a call that surely names a sink:
+    /// rewritten, and it must parse.
     Source,
     /// A Rust string built into a program at run time: reported when it
-    /// looks like part of a program, never rewritten.
+    /// may be part of a program, never rewritten.
     Piece,
-    /// A Rust string used as a program and in another way: reported when it
-    /// may hold part of a program, read in the shape of its one known use as
-    /// source, if any.
-    Shared,
+    /// A Rust string that may reach a sink another way, or a `typhoon`
+    /// block of a doc comment: always reported, never rewritten. It is in
+    /// the shape of its one known use as source when `shaped`.
+    Indirect { shaped: bool },
     /// A Rust string used in a way the tool does not know: reported when it
     /// may hold a program.
     Unknown,
@@ -126,7 +128,9 @@ fn rust_sources(path: &str, src: &str) -> Sources {
     for doc in rust_lits::doc_comments(src) {
         for fence in fences(&doc.text) {
             if fence.info == "typhoon" {
-                out.units.push(block_unit(src, &fence, &doc.ends));
+                let mut unit = block_unit(src, &fence, &doc.ends);
+                unit.origin = Origin::Indirect { shaped: true };
+                out.units.push(unit);
             } else if is_rust_fence(&fence.info) {
                 let code = doc.text.get(fence.start..fence.end).unwrap_or_default();
                 let ends = doc.ends.get(fence.start..fence.end).unwrap_or_default();
@@ -154,7 +158,7 @@ fn code_sources(path: &str, src: &str, code: &str, ends: &[usize], out: &mut Sou
     for call in roles
         .calls
         .iter()
-        .filter(|call| call.holds || probe::code_like(&call.text))
+        .filter(|call| call.holds || probe::template_like(&call.text, &call.bare))
     {
         let (kind, what) = if call.concat {
             (Kind::Concatenated, "a `concat!` call holds a program")
@@ -201,8 +205,11 @@ fn literal_unit(lit: &RustStr, role: Role, ends: &[usize], line: usize) -> Optio
         Role::Source(Shape::Module) => (Origin::Source, None),
         Role::Source(Shape::Wrapped(wrapper)) => (Origin::Source, Some(wrapper)),
         Role::Piece => (Origin::Piece, None),
-        Role::Conflict(Some(Shape::Wrapped(wrapper))) => (Origin::Shared, Some(wrapper)),
-        Role::Conflict(_) => (Origin::Shared, None),
+        Role::Indirect(Some(Shape::Module)) => (Origin::Indirect { shaped: true }, None),
+        Role::Indirect(Some(Shape::Wrapped(wrapper))) => {
+            (Origin::Indirect { shaped: true }, Some(wrapper))
+        }
+        Role::Indirect(None) => (Origin::Indirect { shaped: false }, None),
         Role::Unknown => (Origin::Unknown, None),
         Role::InCall | Role::Data => return None,
     };

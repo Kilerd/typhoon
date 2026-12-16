@@ -62,7 +62,8 @@ fn doc_code_blocks_are_read_as_rust() {
                //! ```text\n//! \"no\"\n//! ```\n";
     let found = sources(FileKind::Rust, "crates/sema/src/lib.rs", src).units;
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].origin, Origin::Source);
+    // Bound to a name, it is reported, not rewritten.
+    assert_eq!(found[0].origin, Origin::Indirect { shaped: true });
     assert_eq!(found[0].text, "fn main() {\n    print(1)\n}\n");
     assert_eq!(found[0].line, 2);
     let at = found[0].text.rfind(')').map(|i| i + 1);

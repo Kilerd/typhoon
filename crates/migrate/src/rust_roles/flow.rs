@@ -58,6 +58,30 @@ impl Tree<'_> {
         }
     }
 
+    /// How the sink reads the literal at `at`, if the literal is a whole
+    /// argument, perhaps after `&`, of a function or macro call that surely
+    /// names the sink: the only literals the rewriter rewrites.
+    pub(super) fn sink_argument(&self, at: usize) -> Option<Shape> {
+        let open = self.parent[at]?;
+        let (k, first, last) = self.segment(open, at)?;
+        if last != at || !(first..at).all(|t| self.is_punct(t, b'&')) {
+            return None;
+        }
+        let (name, name_at, is_macro) = match self.group(open) {
+            Group::Call(name) => (name, open.checked_sub(1)?, false),
+            Group::Macro(name) => (name, open.checked_sub(2)?, true),
+            _ => return None,
+        };
+        let call = Call {
+            path: self.path,
+            name: &name,
+            arg: k,
+            callee: self.callee(name_at),
+            names: &self.names,
+        };
+        sinks::confirmed(&call, is_macro)
+    }
+
     /// What the call whose arguments open at `open` does with its `k`th.
     fn taken(&self, open: usize, name: &str, k: usize) -> Taken {
         let call = Call {

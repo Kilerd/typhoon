@@ -127,3 +127,22 @@ fn a_fingerprint_is_sixteen_hex_digits_of_the_text() {
     assert!(fp.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_ne!(fp, fingerprint("import a;\n"));
 }
+
+#[test]
+fn only_one_entry_may_name_an_embedded_program() {
+    let mut embedded = entry("web/main.js", None, Kind::Embedded, None);
+    embedded.anchor = Some("const FALLBACK_SOURCE = `fn main() {".to_string());
+    let mut other = embedded.clone();
+    other.anchor = Some("let src = `fn f() {".to_string());
+    let list = LockedList {
+        entries: vec![embedded.clone(), other],
+    };
+    assert!(list.validate().is_ok());
+    let list = LockedList {
+        entries: vec![embedded.clone(), embedded],
+    };
+    assert_eq!(
+        list.validate(),
+        Err((1, "another entry names the same embedded program"))
+    );
+}

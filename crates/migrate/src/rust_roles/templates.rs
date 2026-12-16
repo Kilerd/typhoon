@@ -35,14 +35,16 @@ impl<'a> Tree<'a> {
         single.filter_map(|&(at, _)| self.str_value(at)).collect()
     }
 
-    /// The text of the format or `concat!` call at `open`: its template
-    /// with each placeholder an identifier, or the strings it joins.
-    pub(super) fn call_text(&self, open: usize, concat: bool) -> Option<String> {
+    /// The text of the format or `concat!` call at `open`, as two readings:
+    /// its template with each placeholder an identifier, and with each
+    /// placeholder left out; or twice the strings it joins.
+    pub(super) fn call_text(&self, open: usize, concat: bool) -> Option<(String, String)> {
         if concat {
-            return Some(self.string_args(open).concat());
+            let text = self.string_args(open).concat();
+            return Some((text.clone(), text));
         }
-        let at = self.template(open)?;
-        Some(template_code(self.str_value(at).unwrap_or_default()))
+        let template = self.str_value(self.template(open)?).unwrap_or_default();
+        Some((template_code(template, "x"), template_code(template, "")))
     }
 
     /// Whether the format or `concat!` call at `open` holds a program: its
@@ -119,9 +121,9 @@ pub(crate) fn template_text(template: &str) -> String {
     out
 }
 
-/// A format template as code: each placeholder the identifier `x`, its
-/// braces unescaped.
-pub(crate) fn template_code(template: &str) -> String {
+/// A format template as code: each placeholder `with`, its braces
+/// unescaped.
+pub(crate) fn template_code(template: &str, with: &str) -> String {
     let mut out = String::new();
     let mut chars = template.chars().peekable();
     while let Some(c) = chars.next() {
@@ -140,7 +142,7 @@ pub(crate) fn template_code(template: &str) -> String {
                         break;
                     }
                 }
-                out.push('x');
+                out.push_str(with);
             }
             other => out.push(other),
         }

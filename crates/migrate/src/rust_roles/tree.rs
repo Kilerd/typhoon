@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::rust_lits::{Lexed, Tok};
-use crate::sinks::{Callee, Names};
+use crate::sinks::{Callee, Import, Names};
 
 use super::{INSPECTING, KEYWORDS, Role, TRANSPARENT, Uses, is_name};
 
@@ -102,9 +102,9 @@ impl<'a> Tree<'a> {
         names
     }
 
-    /// The names the `use` item at `at` imports, each with the first
-    /// segment of the item's path.
-    fn imports(&self, at: usize) -> Vec<(String, String)> {
+    /// The names the `use` item at `at` imports one by one, each with the
+    /// first segment of the item's path; a glob imports none.
+    fn imports(&self, at: usize) -> Vec<Import> {
         let mut first = at + 1;
         while self.is_punct(first, b':') {
             first += 1;
@@ -112,20 +112,30 @@ impl<'a> Tree<'a> {
         let Some(root) = self.ident(first) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let mut out: Vec<Import> = Vec::new();
         let mut i = first + 1;
         while i < self.lexed.tokens.len() && !self.is_punct(i, b';') {
             let segment = self.is_punct(i + 1, b':') && self.is_punct(i + 2, b':');
-            if let Some(name) = self.ident(i).filter(|n| !segment && *n != "as") {
-                out.push((name.to_string(), root.to_string()));
+            let renamed = i >= 1 && self.ident(i - 1) == Some("as");
+            match self.ident(i) {
+                Some(name) if renamed => {
+                    if let Some(last) = out.last_mut() {
+                        last.name = name.to_string();
+                    }
+                }
+                Some(name) if !segment && name != "as" => out.push(Import {
+                    name: name.to_string(),
+                    original: name.to_string(),
+                    root: root.to_string(),
+                }),
+                _ => {}
             }
             i += 1;
         }
         out
     }
 
-    /// How the call whose arguments open at `open` names its function, or
-    /// the macro call whose name is at `name`.
+    /// How the call whose name is at `name` names its function or macro.
     pub(super) fn callee(&self, name: usize) -> Callee<'a> {
         let Some(before) = name.checked_sub(1) else {
             return Callee::Bare;
@@ -136,7 +146,8 @@ impl<'a> Tree<'a> {
         let qualified =
             before >= 2 && self.is_punct(before, b':') && self.is_punct(before - 1, b':');
         match qualified.then(|| self.ident(before - 2)).flatten() {
-            Some(segment) => Callee::Path(segment),
+            Some(segment) if self.path_start(name) == before - 2 => Callee::Path(segment),
+            Some(segment) => Callee::Nested(segment),
             None => Callee::Bare,
         }
     }

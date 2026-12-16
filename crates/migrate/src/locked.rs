@@ -6,9 +6,9 @@
 //!
 //! An entry names a file and, but for a `.ty` file with a deliberate syntax
 //! error, the line and the fingerprint of the source it covers, which the
-//! rewriter prints with each report; a hand item's source is its line
-//! without any `;`. A program in a file the rewriter does not read is named
-//! by an anchor, a text the file must hold exactly once.
+//! rewriter prints with each report; each entry covers one report. A
+//! program in a file the rewriter does not read is named by an anchor, a
+//! text the file must hold exactly once, and only one entry may name it.
 
 use std::path::Path;
 
@@ -29,6 +29,11 @@ pub(crate) enum Kind {
     Concatenated,
     /// A piece of a program assembled at run time.
     Piece,
+    /// A Rust string that may reach a sink, but other than as an argument
+    /// of a call that surely names it: through a binding, a table, an
+    /// index, a closure, a file, or a call the rewriter cannot confirm.
+    /// Migrated by hand.
+    Indirect,
     /// A Rust string that looks like a program but reaches no sink the
     /// rewriter knows: test data, or a program whose way to the compiler
     /// it does not follow, migrated by hand.
@@ -47,6 +52,7 @@ impl Kind {
             Kind::FormatTemplate => "format-template",
             Kind::Concatenated => "concatenated",
             Kind::Piece => "piece",
+            Kind::Indirect => "indirect",
             Kind::Untraced => "untraced",
             Kind::Embedded => "embedded",
             Kind::Hand => "hand",
@@ -159,12 +165,18 @@ impl LockedList {
 
     /// The first entry that is not well formed, with what is wrong with it.
     pub(crate) fn validate(&self) -> Result<(), (usize, &'static str)> {
-        match self
-            .entries
-            .iter()
-            .enumerate()
-            .find_map(|(i, e)| Some((i, e.problem()?)))
-        {
+        let named_before = |i: usize, e: &Entry| {
+            self.entries.iter().take(i).any(|other| {
+                other.path == e.path && other.anchor.is_some() && other.anchor == e.anchor
+            })
+        };
+        let problem = |(i, e): (usize, &Entry)| {
+            if let Some(problem) = e.problem() {
+                return Some((i, problem));
+            }
+            named_before(i, e).then_some((i, "another entry names the same embedded program"))
+        };
+        match self.entries.iter().enumerate().find_map(problem) {
             Some(bad) => Err(bad),
             None => Ok(()),
         }

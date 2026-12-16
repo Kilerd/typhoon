@@ -90,6 +90,27 @@ pub(crate) fn code_like(text: &str) -> bool {
     .any(|candidate| parses(candidate).is_some())
 }
 
+/// Whether the text of a format template or `concat!` call whose result
+/// goes where the walk cannot follow reads as code, with each placeholder
+/// an identifier (`text`) or left out (`bare`), or has a line that begins a
+/// function or a `return`, whether or not it parses.
+pub(crate) fn template_like(text: &str, bare: &str) -> bool {
+    code_like(text) || code_like(bare) || declares_code(bare)
+}
+
+/// Whether a line of `text` begins a function or a `return`.
+fn declares_code(text: &str) -> bool {
+    text.lines().map(str::trim_start).any(|line| {
+        let line = line.strip_prefix("pub ").unwrap_or(line);
+        line.starts_with("fn ") || line == "return" || line.starts_with("return ")
+    })
+}
+
+/// Whether `text` is a statement of one word, such as `return`.
+pub(crate) fn is_word_statement(text: &str) -> bool {
+    ["break", "continue", "return"].contains(&text.trim())
+}
+
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod tests;

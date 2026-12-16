@@ -5,6 +5,8 @@ use crate::sinks::{Shape, Wrapper};
 
 const MODULE: Role = Role::Source(Shape::Module);
 const STATEMENTS: Role = Role::Source(Shape::Wrapped(Wrapper::Main));
+const INDIRECT_MODULE: Role = Role::Indirect(Some(Shape::Module));
+const INDIRECT_STATEMENTS: Role = Role::Indirect(Some(Shape::Wrapped(Wrapper::Main)));
 
 /// The role of each literal of `src`, a file at `path`, by its value.
 fn roles_of(path: &str, src: &str) -> Vec<(String, Role)> {
@@ -36,24 +38,20 @@ fn an_assertions_expected_text_is_data() {
     let src = "fn t() {\n    let src = \"import geo.shapes as sh\\n\";\n    \
                let m = module(src);\n    assert_eq!(&src[span..], \"import geo.shapes as sh\");\n}\n";
     let found = roles_of("crates/parser/tests/modules.rs", src);
-    // Compared as well as parsed, the source is a conflict: reported, never
-    // rewritten.
-    assert_eq!(
-        role(&found, "import geo.shapes as sh\n"),
-        Role::Conflict(Some(Shape::Module))
-    );
+    // Bound, and compared as well as parsed: reported, never rewritten.
+    assert_eq!(role(&found, "import geo.shapes as sh\n"), INDIRECT_MODULE);
     assert_eq!(role(&found, "import geo.shapes as sh"), Role::Data);
 }
 
 #[test]
-fn a_file_table_is_source_and_its_expected_labels_data() {
+fn a_file_table_is_indirect_and_its_expected_labels_data() {
     // `crates/loader/tests/load.rs:215-226`.
     let src = "fn load_files(files: &[(&str, &str)]) {}\nfn t() {\n    let (_, diags) = load_files(&[\n        (\"main.ty\", \"import a\\n\\nfn main() {}\\n\"),\n        \
                (\"a.ty\", \"import b\\n\"),\n    ]);\n    \
                assert_eq!(labels, [(\"import a\", true), (\"import b\", false)]);\n}\n";
     let found = roles_of("crates/loader/tests/load.rs", src);
-    assert_eq!(role(&found, "import a\n\nfn main() {}\n"), MODULE);
-    assert_eq!(role(&found, "import b\n"), MODULE);
+    assert_eq!(role(&found, "import a\n\nfn main() {}\n"), INDIRECT_MODULE);
+    assert_eq!(role(&found, "import b\n"), INDIRECT_MODULE);
     assert_eq!(role(&found, "import a"), Role::Data);
     assert_eq!(role(&found, "import b"), Role::Data);
 }
@@ -111,7 +109,7 @@ fn a_template_is_a_program_where_its_result_goes() {
 }
 
 #[test]
-fn statements_reach_a_helper_through_bindings_and_tables() {
+fn statements_that_reach_a_helper_through_bindings_and_tables_are_indirect() {
     // `crates/parser/tests/stmts.rs:47-52, 296-319, 437-452`,
     // `crates/parser/tests/bindings.rs:83-84`.
     let src = "fn only(body: &str) {}\n\
@@ -122,22 +120,25 @@ fn statements_reach_a_helper_through_bindings_and_tables() {
                let stmt = only(src);\n    }\n}\n\
                fn d() {\n    for (src, want) in [(\"let mut n: int\", \"mut n\")] {\n        only(src);\n    }\n}\n";
     let found = roles_of("crates/parser/tests/stmts.rs", src);
-    assert_eq!(role(&found, "p.x = 1.0"), STATEMENTS);
+    assert_eq!(role(&found, "p.x = 1.0"), INDIRECT_STATEMENTS);
     assert_eq!(role(&found, "Attribute"), Role::Data);
-    assert_eq!(role(&found, "let mut x: int = 1\n    x = 2"), STATEMENTS);
-    assert_eq!(role(&found, "x += 1"), STATEMENTS);
-    assert_eq!(role(&found, "let mut n: int"), STATEMENTS);
+    assert_eq!(
+        role(&found, "let mut x: int = 1\n    x = 2"),
+        INDIRECT_STATEMENTS
+    );
+    assert_eq!(role(&found, "x += 1"), INDIRECT_STATEMENTS);
+    assert_eq!(role(&found, "let mut n: int"), INDIRECT_STATEMENTS);
 }
 
 #[test]
-fn a_loop_over_literals_feeds_a_sema_helper() {
+fn only_a_literal_written_as_the_argument_is_source() {
     // `crates/sema/tests/check.rs:506-517`.
     let src = "fn rejects_main(body: &str, wanted: &[&str]) {}\n\
                fn t() {\n    for source in [\n        \"let x = 1 + 1.0\",\n    ] {\n        \
                rejects_main(source, [\"mismatched types\"].as_slice());\n    }\n    \
                let rendered = rejects_main(\n        \"let x = 1.0 + 1\",\n        [\"expected\"].as_slice(),\n    );\n}\n";
     let found = roles_of("crates/sema/tests/check.rs", src);
-    assert_eq!(role(&found, "let x = 1 + 1.0"), STATEMENTS);
+    assert_eq!(role(&found, "let x = 1 + 1.0"), INDIRECT_STATEMENTS);
     assert_eq!(role(&found, "let x = 1.0 + 1"), STATEMENTS);
 }
 
@@ -146,27 +147,51 @@ fn a_helper_means_what_its_crate_defines() {
     let src = "fn t() {\n    messages(\"fn main() {\\n    f()\\n}\\n\");\n}\n";
     let lexer = roles_of("crates/lexer/tests/layout.rs", src);
     assert_eq!(lexer[0].1, Role::Data);
+    // Called by its bare name with no import, a shared helper is only
+    // reported; imported, it is rewritten.
     let parser = roles_of("crates/parser/tests/errors.rs", src);
+    assert_eq!(parser[0].1, INDIRECT_MODULE);
+    let imported = format!("use common::{{messages, module}};\n{src}");
+    let parser = roles_of("crates/parser/tests/errors.rs", &imported);
     assert_eq!(parser[0].1, MODULE);
 }
 
 #[test]
-fn a_string_used_as_a_program_and_as_a_piece_is_shared() {
-    let src = "const P: &str = \"struct P {}\\n\";\nfn t() {\n    ok(P);\n    \
-               ok(&format!(\"{P}fn main() {{}}\"));\n}\n";
-    let found = roles_of("crates/sema/tests/check.rs", src);
-    assert_eq!(
-        role(&found, "struct P {}\n"),
-        Role::Conflict(Some(Shape::Module))
-    );
+fn only_a_call_that_surely_names_a_sink_rewrites_its_literal() {
+    let path = "crates/parser/tests/stmts.rs";
+    let src = "use common::module;\nuse common::stype as messages;\nfn t() {\n    \
+               module(\"import a\");\n    common::module(\"import b\");\n    \
+               x::common::module(\"import c\");\n    other::only(\"x = 1\");\n    \
+               p.module(\"import d\");\n    messages(\"y = 2\");\n    \
+               std::fs::write(Path::new(\"main.ty\").with_extension(\"txt\"), \"import e\");\n    \
+               other::fs::write(\"main.ty\", \"import f\");\n}\n";
+    let found = roles_of(path, src);
+    assert_eq!(role(&found, "import a"), MODULE);
+    assert_eq!(role(&found, "import b"), MODULE);
+    for value in [
+        "import c", "x = 1", "import d", "y = 2", "import e", "import f",
+    ] {
+        assert!(
+            !matches!(role(&found, value), Role::Source(_)),
+            "{value}: {found:?}"
+        );
+    }
 }
 
 #[test]
-fn a_string_written_to_a_ty_file_is_its_source_and_others_unknown() {
+fn a_string_used_as_a_program_and_as_a_piece_is_indirect() {
+    let src = "const P: &str = \"struct P {}\\n\";\nfn t() {\n    ok(P);\n    \
+               ok(&format!(\"{P}fn main() {{}}\"));\n}\n";
+    let found = roles_of("crates/sema/tests/check.rs", src);
+    assert_eq!(role(&found, "struct P {}\n"), INDIRECT_MODULE);
+}
+
+#[test]
+fn a_string_written_to_a_ty_file_is_indirect_and_others_unknown() {
     let src = "fn t() {\n    std::fs::write(dir.join(\"main.ty\"), \"fn main() {}\\n\").expect(\"write\");\n    \
                let s = \"import a\\n\";\n    frobnicate(s);\n}\n";
     let found = roles_of("crates/cli/tests/x.rs", src);
-    assert_eq!(role(&found, "fn main() {}\n"), MODULE);
+    assert_eq!(role(&found, "fn main() {}\n"), INDIRECT_MODULE);
     assert_eq!(role(&found, "import a\n"), Role::Unknown);
     assert_eq!(role(&found, "write"), Role::Data);
 }

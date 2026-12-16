@@ -231,7 +231,7 @@ impl<'a> Tree<'a> {
 
     /// The role of the binding `name`, used in the tokens `scope`.
     pub(super) fn binding(&mut self, name: &str, scope: (usize, usize), w: Walk) -> Role {
-        self.uses(name, scope, w, 0)
+        self.uses(name, scope, w)
     }
 
     /// The role of the value assigned or appended to the variable at
@@ -255,18 +255,17 @@ impl<'a> Tree<'a> {
         let scope = root.map_or((0, self.lexed.tokens.len()), |open| {
             (open + 1, self.close[open])
         });
-        self.uses(name, scope, w, 1)
+        self.uses(name, scope, w)
     }
 
-    /// The role of the variable `name` from its uses in the tokens `scope`,
-    /// where it may be declared `declared` times: when it is declared again,
-    /// which use reads which value is not known.
-    fn uses(&mut self, name: &str, (from, to): (usize, usize), w: Walk, declared: usize) -> Role {
+    /// The role of the variable `name` from its uses in the tokens `scope`.
+    /// A name declared again there counts every use of each declaration:
+    /// which use reads which value is not followed, so none is lost.
+    fn uses(&mut self, name: &str, (from, to): (usize, usize), w: Walk) -> Role {
         let to = to.min(self.lexed.tokens.len());
         let key = (
             name.to_string(),
             (from, to),
-            declared,
             w.embedded,
             w.returned,
             w.path.clone(),
@@ -276,26 +275,13 @@ impl<'a> Tree<'a> {
         }
         // A use that reaches the variable again adds nothing it knows.
         self.uses.insert(key.clone(), Role::Unknown);
-        let role = self.read_uses(name, (from, to), w, declared);
+        let role = self.read_uses(name, (from, to), w);
         self.uses.insert(key, role);
         role
     }
 
-    fn read_uses(
-        &mut self,
-        name: &str,
-        (from, to): (usize, usize),
-        w: Walk,
-        declared: usize,
-    ) -> Role {
+    fn read_uses(&mut self, name: &str, (from, to): (usize, usize), w: Walk) -> Role {
         let named = |tree: &Self, at: usize| tree.ident(at) == Some(name);
-        if (from..to)
-            .filter(|&at| named(self, at) && self.declares(at))
-            .count()
-            > declared
-        {
-            return Role::Unknown;
-        }
         let mut uses = Vec::new();
         for at in from..to {
             if named(self, at) && !self.declares(at) && self.assigns(at + 1).is_none() {
