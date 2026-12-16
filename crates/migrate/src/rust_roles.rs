@@ -1,15 +1,18 @@
 //! What each string literal of a Rust source is to the rewriter (RFC-0015
 //! §4.13 #1), found from where its value goes.
 //!
-//! A literal is source only when it reaches a known sink (`crate::sinks`)
-//! as is: as the argument itself, through a `let`, `const`, or `static`
-//! binding, through a table that a `for` loop destructures, or beside a
-//! `.ty` file name, as in `("main.ty", "...")`. A literal that is formatted,
-//! concatenated, or otherwise built into a program is a piece of it, and a
-//! format template or `concat!` call that holds a program is reported as a
-//! whole; neither is ever rewritten. Assertion operands, lexer inputs, and
-//! looked-up strings are data. Anything else is unknown, and the caller
-//! reports it when it looks like a program.
+//! A literal is source only when it surely reaches a known sink
+//! (`crate::sinks`) as is: as the argument itself, as the content written
+//! to a `.ty` file or paired with a `.ty` name in a file table, or through
+//! a `let`, `const`, or `static` binding or a table a `for` loop
+//! destructures whose every use is that sink. A binding that is also used
+//! another way is a conflict, and one declared again in its scope unknown. A
+//! literal that is formatted, concatenated, or otherwise built into a
+//! program is a piece of it, and a format template or `concat!` call that
+//! holds a program, or whose result goes where the walk cannot follow, is
+//! reported as a whole; none of them is ever rewritten. Assertion operands,
+//! lexer inputs, and looked-up strings are data. Anything else is unknown,
+//! and the caller reports it when it may hold a program.
 
 mod bindings;
 mod flow;
@@ -26,18 +29,16 @@ use tree::Tree;
 pub(crate) enum Role {
     /// Source passed to a known sink: rewritten, and it must parse.
     Source(Shape),
-    /// A string beside a `.ty` file name: rewritten when it parses as a
-    /// module, reported when it does not but looks like a program.
-    Named,
     /// A piece of a program built at run time: never rewritten, reported
     /// when it looks like part of a program.
     Piece,
     /// The template or an argument of a format or `concat!` call that holds
     /// a program: never rewritten; the call is reported.
     InCall,
-    /// Source in one place and a piece, or source of another shape, in
-    /// another: reported.
-    Conflict,
+    /// Source in one place and used another way, or source of another
+    /// shape, in another: reported, read in the shape of its one known use
+    /// as source, if any.
+    Conflict(Option<Shape>),
     /// Never source: an assertion's operand, a lexer's input, a string that
     /// is only looked up.
     Data,
@@ -51,12 +52,12 @@ impl Role {
     fn in_program(self) -> bool {
         matches!(
             self,
-            Role::Source(_) | Role::Named | Role::Piece | Role::InCall | Role::Conflict
+            Role::Source(_) | Role::Piece | Role::InCall | Role::Conflict(_)
         )
     }
 }
 
-/// A format template or `concat!` call that holds a program.
+/// A format template or `concat!` call that holds a program, or may.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProgramCall {
     /// The source range of the call, from the macro's name to its closing
@@ -64,6 +65,13 @@ pub(crate) struct ProgramCall {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) concat: bool,
+    /// Whether the call surely holds a program: its result reaches one, or
+    /// its text looks like one. Otherwise its result goes where the walk
+    /// cannot follow, and the caller judges its text.
+    pub(crate) holds: bool,
+    /// The text of the call: the template with each placeholder an
+    /// identifier, or the strings `concat!` joins.
+    pub(crate) text: String,
 }
 
 /// The roles of a Rust source's literals.
@@ -71,7 +79,7 @@ pub(crate) struct ProgramCall {
 pub(crate) struct Roles {
     /// The role of each literal of [`Lexed::strs`].
     pub(crate) strs: Vec<Role>,
-    /// The calls that hold a program, in source order.
+    /// The calls that hold a program or may, in source order.
     pub(crate) calls: Vec<ProgramCall>,
 }
 
@@ -95,15 +103,22 @@ pub(crate) fn roles(path: &str, lexed: &Lexed) -> Roles {
             continue;
         };
         let concat = name == "concat";
-        if (concat || tree.template(open).is_some()) && tree.holds_program(open) {
+        let Some(text) = tree.call_text(open, concat) else {
+            continue;
+        };
+        let end = tree.close[open];
+        let holds = tree.holds_program(open);
+        if holds || tree.walk(at, end, Walk::default()) == Role::Unknown {
             out.calls.push(ProgramCall {
                 start: lexed.tokens[at].start,
                 end: lexed
                     .tokens
-                    .get(tree.close[open])
+                    .get(end)
                     .or(lexed.tokens.last())
                     .map_or(0, |t| t.end),
                 concat,
+                holds,
+                text,
             });
         }
     }
@@ -170,28 +185,34 @@ struct Walk {
     path: Vec<Step>,
     /// Whether the literal is only part of the value.
     embedded: bool,
-    /// Whether a sibling names a `.ty` file.
-    named: bool,
+    /// Whether the value is what a closure returns, not the value at the
+    /// tokens walked.
+    returned: bool,
     depth: usize,
 }
+
+/// A variable's uses, as the walk reads them: its name, the tokens of its
+/// scope, how often it may be declared there, and the walk's state.
+type Uses = (String, (usize, usize), usize, bool, bool, Vec<Step>);
 
 impl Walk {
     fn deeper(&self) -> Walk {
         Walk {
             path: self.path.clone(),
             embedded: false,
-            named: false,
+            returned: false,
             depth: self.depth + 1,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Step {
     /// An element of an array or `vec!`.
     Elem,
-    /// An element of a tuple.
-    Tuple(usize),
+    /// An element of a tuple, and whether it is a pair whose first element
+    /// names a `.ty` file.
+    Tuple(usize, bool),
     /// A field of a struct literal.
     Field,
 }
@@ -211,40 +232,32 @@ fn is_name(word: &str) -> bool {
     !KEYWORDS.contains(&word) && word.starts_with(|c: char| c.is_alphabetic() || c == '_')
 }
 
-/// Settles a role at the end of a walk: an unknown use of a string beside a
-/// `.ty` file name is that file's source.
-fn finish(w: &Walk, role: Role) -> Role {
-    match role {
-        Role::Unknown if w.named && !w.embedded => Role::Named,
-        Role::Unknown | Role::Piece if w.named && w.embedded => Role::Piece,
-        other => other,
-    }
-}
-
-/// The role of a binding from the roles of its uses.
+/// The role of a binding from the roles of its uses: source only when
+/// every use is source of one shape, and a conflict when any use is source
+/// and another is not.
 fn combine(uses: &[Role]) -> Role {
-    let mut shapes: Vec<Shape> = uses
-        .iter()
-        .filter_map(|r| match r {
-            Role::Source(shape) => Some(*shape),
-            _ => None,
-        })
-        .collect();
-    shapes.dedup();
-    let has = |role: Role| uses.contains(&role);
-    let piece = has(Role::Piece) || has(Role::InCall);
-    let mixed = piece && (!shapes.is_empty() || has(Role::Named));
-    if has(Role::Conflict) || shapes.len() > 1 || mixed {
-        return Role::Conflict;
+    let mut shapes: Vec<Shape> = Vec::new();
+    for role in uses {
+        if let Role::Source(shape) | Role::Conflict(Some(shape)) = role
+            && !shapes.contains(shape)
+        {
+            shapes.push(*shape);
+        }
     }
-    if let Some(&shape) = shapes.first() {
+    let one = shapes.first().copied().filter(|_| shapes.len() == 1);
+    let sources = uses.iter().filter(|r| matches!(r, Role::Source(_))).count();
+    if sources > 0
+        && sources == uses.len()
+        && let Some(shape) = one
+    {
         return Role::Source(shape);
     }
-    if has(Role::Named) {
-        Role::Named
-    } else if piece {
+    if sources > 0 || uses.iter().any(|r| matches!(r, Role::Conflict(_))) {
+        return Role::Conflict(one);
+    }
+    if uses.iter().any(|r| matches!(r, Role::Piece | Role::InCall)) {
         Role::Piece
-    } else if uses.is_empty() || has(Role::Unknown) {
+    } else if uses.is_empty() || uses.contains(&Role::Unknown) {
         Role::Unknown
     } else {
         Role::Data

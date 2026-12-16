@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 
 use crate::rust_lits::{Lexed, Tok};
+use crate::sinks::{Callee, Names};
 
-use super::{INSPECTING, KEYWORDS, TRANSPARENT, is_name};
+use super::{INSPECTING, KEYWORDS, Role, TRANSPARENT, Uses, is_name};
 
 /// What a bracket opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +43,10 @@ pub(super) struct Tree<'a> {
     /// Whether each format or `concat!` call holds a program, by its open
     /// bracket.
     pub(super) holds: HashMap<usize, bool>,
+    /// What the file defines and imports.
+    pub(super) names: Names,
+    /// The role of each variable's uses the walk has read.
+    pub(super) uses: HashMap<Uses, Role>,
 }
 
 impl<'a> Tree<'a> {
@@ -67,12 +72,72 @@ impl<'a> Tree<'a> {
                 _ => parent[i] = stack.last().copied(),
             }
         }
-        Tree {
+        let mut tree = Tree {
             path,
             lexed,
             parent,
             close,
             holds: HashMap::new(),
+            names: Names::default(),
+            uses: HashMap::new(),
+        };
+        tree.names = tree.file_names();
+        tree
+    }
+
+    /// The functions and macros the file defines, and the names its `use`
+    /// items import with the first segment of their paths.
+    fn file_names(&self) -> Names {
+        let mut names = Names::default();
+        for at in 0..self.lexed.tokens.len() {
+            match self.ident(at) {
+                Some("fn") => names.defined.extend(self.ident(at + 1).map(str::to_string)),
+                Some("macro_rules") if self.is_punct(at + 1, b'!') => {
+                    names.defined.extend(self.ident(at + 2).map(str::to_string));
+                }
+                Some("use") => names.imported.extend(self.imports(at)),
+                _ => {}
+            }
+        }
+        names
+    }
+
+    /// The names the `use` item at `at` imports, each with the first
+    /// segment of the item's path.
+    fn imports(&self, at: usize) -> Vec<(String, String)> {
+        let mut first = at + 1;
+        while self.is_punct(first, b':') {
+            first += 1;
+        }
+        let Some(root) = self.ident(first) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut i = first + 1;
+        while i < self.lexed.tokens.len() && !self.is_punct(i, b';') {
+            let segment = self.is_punct(i + 1, b':') && self.is_punct(i + 2, b':');
+            if let Some(name) = self.ident(i).filter(|n| !segment && *n != "as") {
+                out.push((name.to_string(), root.to_string()));
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// How the call whose arguments open at `open` names its function, or
+    /// the macro call whose name is at `name`.
+    pub(super) fn callee(&self, name: usize) -> Callee<'a> {
+        let Some(before) = name.checked_sub(1) else {
+            return Callee::Bare;
+        };
+        if self.is_punct(before, b'.') {
+            return Callee::Method;
+        }
+        let qualified =
+            before >= 2 && self.is_punct(before, b':') && self.is_punct(before - 1, b':');
+        match qualified.then(|| self.ident(before - 2)).flatten() {
+            Some(segment) => Callee::Path(segment),
+            None => Callee::Bare,
         }
     }
 
@@ -116,20 +181,22 @@ impl<'a> Tree<'a> {
     }
 
     /// Extends the occurrence ending at `b` over the method calls, fields,
-    /// indexes, and `?` that follow it.
-    pub(super) fn postfix(&self, b: usize) -> (usize, Postfix) {
+    /// indexes, and `?` that follow it; with how many indexes it takes.
+    pub(super) fn postfix(&self, b: usize) -> (usize, Postfix, usize) {
         let mut end = b;
         let mut kind = Postfix::Plain;
+        let mut indexes = 0;
         loop {
             let dot = end + 1;
             if self.is_punct(dot, b'?') {
                 end = dot;
                 kind = Postfix::Opaque;
             } else if matches!(self.tok(dot), Some(Tok::Open(b'['))) {
-                return (self.close[dot], Postfix::Inspected);
+                end = self.close[dot];
+                indexes += 1;
             } else if self.is_punct(dot, b'.') && !self.is_punct(dot + 1, b'.') {
                 let Some(method) = self.ident(dot + 1) else {
-                    return (end, kind);
+                    return (end, kind, indexes);
                 };
                 if !matches!(self.tok(dot + 2), Some(Tok::Open(b'('))) {
                     end = dot + 1;
@@ -138,13 +205,13 @@ impl<'a> Tree<'a> {
                 }
                 end = self.close[dot + 2];
                 if INSPECTING.contains(&method) && kind == Postfix::Plain {
-                    return (end, Postfix::Inspected);
+                    return (end, Postfix::Inspected, indexes);
                 }
                 if !TRANSPARENT.contains(&method) {
                     kind = Postfix::Opaque;
                 }
             } else {
-                return (end, kind);
+                return (end, kind, indexes);
             }
         }
     }
@@ -247,15 +314,11 @@ impl<'a> Tree<'a> {
         b == last && (first..a).all(|at| self.is_punct(at, b'&') || self.ident(at) == Some("mut"))
     }
 
-    /// Whether a segment of `open` other than the `k`th holds a string that
-    /// names a `.ty` file.
-    pub(super) fn names_ty_file(&self, open: usize, k: usize) -> bool {
-        self.segments(open)
-            .into_iter()
-            .enumerate()
-            .filter(|&(i, _)| i != k)
-            .any(|(_, (first, last))| {
-                (first..=last).any(|at| self.str_value(at).is_some_and(|v| v.ends_with(".ty")))
-            })
+    /// Whether the `k`th segment of `open` holds a string that names a
+    /// `.ty` file.
+    pub(super) fn names_ty(&self, open: usize, k: usize) -> bool {
+        self.segments(open).get(k).is_some_and(|&(first, last)| {
+            (first..=last).any(|at| self.str_value(at).is_some_and(|v| v.ends_with(".ty")))
+        })
     }
 }

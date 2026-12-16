@@ -36,7 +36,7 @@ fn fences_report_their_info_and_content() {
 
 #[test]
 fn a_fragment_is_wrapped_and_mapped_into_its_literal() {
-    let src = "fn t() {\n    ok_main(\"x = 1\\nprint(x)\");\n}\n";
+    let src = "fn t() {\n    ok_main(\"x = 1\\nprint(x)\");\n}\nfn ok_main(body: &str) {}\n";
     let found = sources(FileKind::Rust, "crates/sema/tests/check.rs", src).units;
     assert_eq!(found.len(), 1);
     let unit = &found[0];

@@ -9,6 +9,7 @@
 //! format and `concat!` calls that hold one, are reported instead.
 
 use crate::locked::Kind;
+use crate::probe;
 use crate::rust_lits::{self, Lexed, RustStr};
 use crate::rust_roles::{self, Role};
 use crate::sinks::{Shape, Wrapper};
@@ -30,17 +31,15 @@ pub(crate) enum Origin {
     /// A `.ty` file, a `typhoon` code block, or a Rust string passed to a
     /// known sink: rewritten, and it must parse.
     Source,
-    /// A Rust string beside a `.ty` file name: rewritten when it parses,
-    /// reported when it does not but looks like a program.
-    Named,
     /// A Rust string built into a program at run time: reported when it
     /// looks like part of a program, never rewritten.
     Piece,
-    /// A Rust string used both as a program and as a piece of one, or as
-    /// two kinds of source: reported when it looks like part of a program.
+    /// A Rust string used as a program and in another way: reported when it
+    /// may hold part of a program, read in the shape of its one known use as
+    /// source, if any.
     Shared,
     /// A Rust string used in a way the tool does not know: reported when it
-    /// parses as a module that needs a `;`, or looks like a program.
+    /// may hold a program.
     Unknown,
 }
 
@@ -152,7 +151,11 @@ fn code_sources(path: &str, src: &str, code: &str, ends: &[usize], out: &mut Sou
             out.units.push(unit);
         }
     }
-    for call in &roles.calls {
+    for call in roles
+        .calls
+        .iter()
+        .filter(|call| call.holds || probe::code_like(&call.text))
+    {
         let (kind, what) = if call.concat {
             (Kind::Concatenated, "a `concat!` call holds a program")
         } else {
@@ -197,9 +200,9 @@ fn literal_unit(lit: &RustStr, role: Role, ends: &[usize], line: usize) -> Optio
     let (origin, wrapper) = match role {
         Role::Source(Shape::Module) => (Origin::Source, None),
         Role::Source(Shape::Wrapped(wrapper)) => (Origin::Source, Some(wrapper)),
-        Role::Named => (Origin::Named, None),
         Role::Piece => (Origin::Piece, None),
-        Role::Conflict => (Origin::Shared, None),
+        Role::Conflict(Some(Shape::Wrapped(wrapper))) => (Origin::Shared, Some(wrapper)),
+        Role::Conflict(_) => (Origin::Shared, None),
         Role::Unknown => (Origin::Unknown, None),
         Role::InCall | Role::Data => return None,
     };

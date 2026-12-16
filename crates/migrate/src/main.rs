@@ -24,6 +24,7 @@ mod edits;
 mod error;
 mod locked;
 mod manifest;
+mod probe;
 mod rust_lits;
 mod rust_roles;
 #[cfg(test)]

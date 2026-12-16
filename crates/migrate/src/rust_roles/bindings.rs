@@ -1,11 +1,12 @@
 //! The statements a value is part of: `let`, `const`, and `static`
-//! bindings and the tables of `for` loops, and the uses of a binding.
+//! bindings, assignments, the tables of `for` loops, and the last
+//! expression of a closure's body; and the uses of a variable.
 
 use crate::rust_lits::Tok;
 
 use super::templates::placeholders;
 use super::tree::{Group, Tree};
-use super::{Role, Step, Walk, combine, finish};
+use super::{Role, Step, Walk, combine};
 
 impl<'a> Tree<'a> {
     /// The role of a value in a statement of the block at `block`, or of
@@ -24,17 +25,60 @@ impl<'a> Tree<'a> {
             }
         }
         let scope_end = block.map_or(self.lexed.tokens.len(), |open| self.close[open]);
-        let outer = w.clone();
-        let role = match self.ident(s) {
+        match self.ident(s) {
             Some("let") => self.binding_statement((s, end), (a, b), (end + 1, scope_end), w),
             Some("const" | "static") => {
                 let scope_start = block.map_or(0, |open| open + 1);
                 self.binding_statement((s, end), (a, b), (scope_start, scope_end), w)
             }
             Some("for") => self.for_table(s, a, b, w),
-            _ => Role::Unknown,
+            Some(_) if self.assigns(s + 1).is_some() => self.assignment((s, end), (a, b), w),
+            _ => self.tail(block, (s, end), (a, b), w),
+        }
+    }
+
+    /// `NAME = VALUE` or `NAME += VALUE`, where the value is `VALUE`.
+    fn assignment(
+        &mut self,
+        (s, end): (usize, usize),
+        (a, b): (usize, usize),
+        mut w: Walk,
+    ) -> Role {
+        let compound = self.assigns(s + 1) == Some(true);
+        let eq = s + 1 + usize::from(compound);
+        if a <= eq {
+            return Role::Unknown;
+        }
+        w.embedded |= compound || !self.direct(eq + 1, end, a, b);
+        self.assigned(s, w)
+    }
+
+    /// The value at `a..=b` as the last expression of the block at
+    /// `block`: when the block is a closure's body, what the closure
+    /// returns.
+    fn tail(
+        &mut self,
+        block: Option<usize>,
+        (s, end): (usize, usize),
+        (a, b): (usize, usize),
+        mut w: Walk,
+    ) -> Role {
+        let Some(open) = block.filter(|&open| end + 1 == self.close[open]) else {
+            return Role::Unknown;
         };
-        finish(&outer, role)
+        let Some(bar) = open.checked_sub(1).filter(|&at| self.is_punct(at, b'|')) else {
+            return Role::Unknown;
+        };
+        let floor = self.parent[bar].map_or(0, |p| p + 1);
+        let Some(mut start) = (floor..bar).rev().find(|&at| self.is_punct(at, b'|')) else {
+            return Role::Unknown;
+        };
+        if start > floor && self.ident(start - 1) == Some("move") {
+            start -= 1;
+        }
+        w.embedded |= !self.direct(s, end, a, b);
+        w.returned = true;
+        self.walk(start, self.close[open], w)
     }
 
     /// The statement around `a..=b`: from after the `;` or block before it
@@ -169,7 +213,7 @@ impl<'a> Tree<'a> {
         if !matches!(self.tok(at), Some(Tok::Open(b'('))) || self.next(at) != to {
             return None;
         }
-        let Some(Step::Tuple(k)) = path.pop() else {
+        let Some(Step::Tuple(k, _)) = path.pop() else {
             return None;
         };
         let (first, last) = *self.segments(at).get(k)?;
@@ -186,12 +230,87 @@ impl<'a> Tree<'a> {
     }
 
     /// The role of the binding `name`, used in the tokens `scope`.
-    pub(super) fn binding(&mut self, name: &str, (from, to): (usize, usize), w: Walk) -> Role {
+    pub(super) fn binding(&mut self, name: &str, scope: (usize, usize), w: Walk) -> Role {
+        self.uses(name, scope, w, 0)
+    }
+
+    /// The role of the value assigned or appended to the variable at
+    /// `target`: that of its uses anywhere in the body of the function
+    /// around it, or the outermost block, where it is declared once.
+    pub(super) fn assigned(&mut self, target: usize, w: Walk) -> Role {
+        let Some(name) = self.ident(target) else {
+            return Role::Unknown;
+        };
+        let mut root = None;
+        let mut around = self.parent[target];
+        while let Some(open) = around {
+            if self.group(open) == Group::Block {
+                root = Some(open);
+                if self.is_fn_body(open) {
+                    break;
+                }
+            }
+            around = self.parent[open];
+        }
+        let scope = root.map_or((0, self.lexed.tokens.len()), |open| {
+            (open + 1, self.close[open])
+        });
+        self.uses(name, scope, w, 1)
+    }
+
+    /// The role of the variable `name` from its uses in the tokens `scope`,
+    /// where it may be declared `declared` times: when it is declared again,
+    /// which use reads which value is not known.
+    fn uses(&mut self, name: &str, (from, to): (usize, usize), w: Walk, declared: usize) -> Role {
+        let to = to.min(self.lexed.tokens.len());
+        let key = (
+            name.to_string(),
+            (from, to),
+            declared,
+            w.embedded,
+            w.returned,
+            w.path.clone(),
+        );
+        if let Some(&known) = self.uses.get(&key) {
+            return known;
+        }
+        // A use that reaches the variable again adds nothing it knows.
+        self.uses.insert(key.clone(), Role::Unknown);
+        let role = self.read_uses(name, (from, to), w, declared);
+        self.uses.insert(key, role);
+        role
+    }
+
+    fn read_uses(
+        &mut self,
+        name: &str,
+        (from, to): (usize, usize),
+        w: Walk,
+        declared: usize,
+    ) -> Role {
+        let named = |tree: &Self, at: usize| tree.ident(at) == Some(name);
+        if (from..to)
+            .filter(|&at| named(self, at) && self.declares(at))
+            .count()
+            > declared
+        {
+            return Role::Unknown;
+        }
         let mut uses = Vec::new();
-        for at in from..to.min(self.lexed.tokens.len()) {
-            if self.ident(at) == Some(name) && self.is_use(at) {
-                uses.push(self.walk(at, at, w.deeper()));
-                continue;
+        for at in from..to {
+            if named(self, at) && !self.declares(at) && self.assigns(at + 1).is_none() {
+                if self.is_use(at) {
+                    let mut use_w = w.deeper();
+                    use_w.returned = w.returned;
+                    uses.push(self.walk(at, at, use_w));
+                    continue;
+                }
+                if w.returned && self.calls(at) {
+                    // A call of the closure: its value is what it returns.
+                    let end = self.close[at + 1];
+                    uses.push(self.walk(at, end, w.deeper()));
+                    continue;
+                }
             }
             let captures = self
                 .str_value(at)
@@ -214,7 +333,54 @@ impl<'a> Tree<'a> {
                 Role::Unknown
             };
         }
-        finish(&w, used)
+        used
+    }
+
+    /// Whether the block at `open` is the body of a `fn`: its signature,
+    /// which holds no `;` or block, comes before it.
+    fn is_fn_body(&self, open: usize) -> bool {
+        let mut at = open;
+        while let Some(before) = at.checked_sub(1) {
+            match self.tok(before) {
+                Some(Tok::Ident(word)) if word == "fn" => return true,
+                Some(Tok::Close(b')' | b']')) => at = self.close[before],
+                Some(Tok::Punct(b';') | Tok::Open(_) | Tok::Close(_)) | None => return false,
+                Some(_) => at = before,
+            }
+        }
+        false
+    }
+
+    /// Whether the identifier at `at` is declared by `let` or `let mut`.
+    fn declares(&self, at: usize) -> bool {
+        let before = |back: usize| at.checked_sub(back).and_then(|i| self.ident(i));
+        before(1) == Some("let") || (before(1) == Some("mut") && before(2) == Some("let"))
+    }
+
+    /// Whether the identifier at `at` is called, as in `name(...)`.
+    fn calls(&self, at: usize) -> bool {
+        let after_path = at
+            .checked_sub(1)
+            .is_some_and(|i| self.is_punct(i, b'.') || self.is_punct(i, b':'));
+        !after_path && matches!(self.tok(at + 1), Some(Tok::Open(b'(')))
+    }
+
+    /// Whether the tokens at `at` assign: `Some(false)` for a lone `=`,
+    /// `Some(true)` for a compound assignment such as `+=`.
+    pub(super) fn assigns(&self, at: usize) -> Option<bool> {
+        if self.is_assign(at) {
+            return Some(false);
+        }
+        let op = self.lexed.tokens.get(at)?;
+        let eq = self.lexed.tokens.get(at + 1)?;
+        let after = self.lexed.tokens.get(at + 2);
+        let compound = matches!(
+            op.tok,
+            Tok::Punct(b'+' | b'-' | b'*' | b'/' | b'%' | b'|' | b'&' | b'^')
+        ) && eq.tok == Tok::Punct(b'=')
+            && op.end == eq.start
+            && !after.is_some_and(|t| t.start == eq.end && matches!(t.tok, Tok::Punct(_)));
+        compound.then_some(true)
     }
 
     /// Whether the identifier at `at` reads a variable.

@@ -5,12 +5,10 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use typhoon_diag::{Diagnostics, FileId};
-
 use crate::edits;
 use crate::error::Error;
 use crate::locked::{self, Found as Covered, Kind, LockedList};
-use crate::sinks::Wrapper;
+use crate::probe;
 use crate::units::{self, FileKind, Origin, Unit};
 
 /// Directories the walk never enters. `crates/migrate` holds the tool's own
@@ -240,32 +238,6 @@ struct Found {
     findings: Vec<Finding>,
 }
 
-fn parses(text: &str) -> Option<typhoon_ast::Module> {
-    let mut diags = Diagnostics::new();
-    let module = typhoon_parser::parse_module(FileId(0), text, &mut diags);
-    (!diags.has_errors()).then_some(module)
-}
-
-/// Whether `text` parses and then needs a `;`.
-fn needs_semicolon(text: &str) -> bool {
-    parses(text).is_some_and(|module| !edits::scan(&module, text).inserts.is_empty())
-}
-
-/// Whether a string that is built into a program may hold part of one: it
-/// looks like a program, or it parses (as a module, or as statements other
-/// than one bare word or path, such as `geo/shapes.ty` or a scratch
-/// directory's `memory-check`) and then needs a `;`.
-fn holds_program(text: &str) -> bool {
-    let (prefix, suffix) = Wrapper::Main.parts();
-    let word = text
-        .trim()
-        .chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '/'));
-    units::looks_like_typhoon(text)
-        || needs_semicolon(text)
-        || (!word && needs_semicolon(&format!("{prefix}{text}{suffix}")))
-}
-
 fn inspect(unit: &Unit, file_text: &str) -> Found {
     let mut found = Found::default();
     let mut report = |kind, what| {
@@ -278,40 +250,34 @@ fn inspect(unit: &Unit, file_text: &str) -> Found {
     };
     let own = unit.own();
     match unit.origin {
-        Origin::Piece if holds_program(own) => {
+        Origin::Piece if probe::may_hold_program(own) => {
             report(Kind::Piece, "a piece of a program built at run time");
         }
-        Origin::Shared if holds_program(own) => report(
-            Kind::Piece,
-            "a string used both as a program and as a piece of one, or as two kinds of source",
-        ),
-        Origin::Unknown if needs_semicolon(own) => report(
+        // A shared string is read in the shape of its one known use as
+        // source, if it has one, as well as on its own.
+        Origin::Shared if probe::needs_edit(&unit.text) || probe::may_hold_program(own) => {
+            report(Kind::Piece, "a string used as a program and in another way")
+        }
+        Origin::Unknown if probe::may_hold_program(own) => report(
             Kind::Untraced,
-            "a string that parses as a module is not passed to a known source helper",
+            "a string that may hold a program reaches no known source helper",
         ),
-        Origin::Unknown if parses(own).is_none() && units::looks_like_typhoon(own) => report(
-            Kind::Untraced,
-            "a string that looks like a program is not passed to a known source helper",
-        ),
-        Origin::Source | Origin::Named => return rewrite(unit, file_text),
+        Origin::Source => return rewrite(unit, file_text),
         Origin::Piece | Origin::Shared | Origin::Unknown => {}
     }
     found
 }
 
-/// The edits of a source that must parse, or of a named string when it
-/// parses.
+/// The edits of a source, which must parse.
 fn rewrite(unit: &Unit, file_text: &str) -> Found {
     let mut found = Found::default();
-    let Some(module) = parses(&unit.text) else {
-        if unit.origin == Origin::Source || units::looks_like_typhoon(unit.own()) {
-            found.findings.push(Finding {
-                line: unit.line,
-                kind: Kind::SyntaxError,
-                what: "the source does not parse",
-                text: unit.own().to_string(),
-            });
-        }
+    let Some(module) = probe::parses(&unit.text) else {
+        found.findings.push(Finding {
+            line: unit.line,
+            kind: Kind::SyntaxError,
+            what: "the source does not parse",
+            text: unit.own().to_string(),
+        });
         return found;
     };
     let scan = edits::scan(&module, &unit.text);
@@ -359,10 +325,10 @@ fn verify(
         if old.origin != new.origin {
             return Err(fail(new.line, "is used differently"));
         }
-        if !matches!(old.origin, Origin::Source | Origin::Named) || parses(&old.text).is_none() {
+        if old.origin != Origin::Source || probe::parses(&old.text).is_none() {
             continue;
         }
-        let Some(module) = parses(&new.text) else {
+        let Some(module) = probe::parses(&new.text) else {
             return Err(fail(new.line, "does not parse"));
         };
         if !edits::scan(&module, &new.text).inserts.is_empty() {

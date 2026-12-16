@@ -63,8 +63,9 @@ const MIGRATED: &str = "fn main() {\n    let x = 1;\n    print(x);\n}\n";
 fn every_kind_of_source_is_migrated_once() {
     let repo = Repo::new("kinds");
     repo.write("a.ty", PROGRAM);
-    let rust = "fn t() {\n    ok_main(\"let x = 1\\nprint(x)\");\n    check(r#\"fn main() {\n    f()\n}\"#);\n}\n";
-    repo.write("crates/sema/tests/t.rs", rust);
+    let rust = "fn ok_main(body: &str) {}\nfn t() {\n    ok_main(\"let x = 1\\nprint(x)\");\n    \
+                check(r#\"fn main() {\n    f()\n}\"#);\n}\n";
+    repo.write("crates/sema/tests/check.rs", rust);
     repo.write("README.md", "```typhoon\nfn main() {\n    f()\n}\n```\n");
     repo.write("other.md", "```typhoon\nfn main() {\n    f()\n}\n```\n");
     repo.write("target/x.ty", PROGRAM);
@@ -78,12 +79,17 @@ fn every_kind_of_source_is_migrated_once() {
         .collect();
     assert_eq!(
         edited,
-        [("README.md", 1), ("a.ty", 2), ("crates/sema/tests/t.rs", 3)]
+        [
+            ("README.md", 1),
+            ("a.ty", 2),
+            ("crates/sema/tests/check.rs", 3)
+        ]
     );
     assert_eq!(repo.read("a.ty"), MIGRATED);
     assert_eq!(
-        repo.read("crates/sema/tests/t.rs"),
-        "fn t() {\n    ok_main(\"let x = 1;\\nprint(x);\");\n    check(r#\"fn main() {\n    f();\n}\"#);\n}\n"
+        repo.read("crates/sema/tests/check.rs"),
+        "fn ok_main(body: &str) {}\nfn t() {\n    ok_main(\"let x = 1;\\nprint(x);\");\n    \
+         check(r#\"fn main() {\n    f();\n}\"#);\n}\n"
     );
     assert_eq!(
         repo.read("README.md"),
@@ -97,7 +103,7 @@ fn every_kind_of_source_is_migrated_once() {
 #[test]
 fn expected_text_and_interpolated_values_are_left_alone() {
     // `crates/parser/tests/modules.rs:58-66`, and a value formatted into a
-    // program: only the source passed to `module` changes.
+    // program: a source that is also compared is reported, not changed.
     let repo = Repo::new("data");
     let path = "crates/parser/tests/modules.rs";
     repo.write(
@@ -114,10 +120,13 @@ fn u() {
 "#,
     );
     let report = repo.run(false, Vec::new());
-    assert_eq!(problems(&report), [(path, 8, Kind::FormatTemplate)]);
+    assert_eq!(
+        problems(&report),
+        [(path, 2, Kind::Piece), (path, 8, Kind::FormatTemplate)]
+    );
     let text = repo.read(path);
     assert!(
-        text.contains(r#"let src = "import geo.shapes as sh;\n";"#),
+        text.contains(r#"let src = "import geo.shapes as sh\n";"#),
         "{text}"
     );
     assert!(text.contains(r#"assert_eq!(&src[span..], "import geo.shapes as sh");"#));
@@ -172,7 +181,7 @@ fn a_source_that_does_not_parse_must_be_locked() {
 fn an_entry_covers_only_the_source_it_names() {
     let repo = Repo::new("identity");
     let path = "crates/parser/tests/stmts.rs";
-    let hand = "fn t() {\n    only(\"r = (id<int>\\n(42));\");\n}\n";
+    let hand = "fn t() {\n    only(\"r = (id<int>\\n(42));\");\n}\nfn only(body: &str) {}\n";
     repo.write(path, hand);
     let report = repo.run(true, Vec::new());
     assert_eq!(problems(&report), [(path, 2, Kind::Hand)]);
@@ -186,7 +195,10 @@ fn an_entry_covers_only_the_source_it_names() {
 
     // The same line now holds a program that does not parse: the hand
     // entry does not cover it, and covers nothing any more.
-    repo.write(path, "fn t() {\n    only(\"r = (\");\n}\n");
+    repo.write(
+        path,
+        "fn t() {\n    only(\"r = (\");\n}\nfn only(body: &str) {}\n",
+    );
     let report = repo.run(true, locked);
     assert_eq!(problems(&report), [(path, 2, Kind::SyntaxError)]);
     assert_eq!(report.problems[0].locked, None);
@@ -287,6 +299,8 @@ fn c() {
         let stmt = only(src);
     }
 }
+
+fn only(body: &str) {}
 "#,
     );
     let report = repo.run(true, Vec::new());
@@ -322,6 +336,206 @@ fn a_file_name_or_a_directory_beside_a_program_is_no_piece_of_it() {
 }
 "#,
     );
+    // The local `write` helper is not a known sink: its program is
+    // reported, not rewritten.
     let report = repo.run(true, Vec::new());
-    assert_eq!(problems(&report), [(path, 4, Kind::Piece)]);
+    assert_eq!(
+        problems(&report),
+        [(path, 4, Kind::Piece), (path, 7, Kind::Untraced)]
+    );
+}
+
+/// Runs `--check` on one Rust file at `path` and returns the problems, and
+/// whether a rewrite would leave the file as it is.
+fn check_one(name: &str, path: &str, text: &str) -> (Vec<(usize, Kind)>, bool) {
+    let repo = Repo::new(name);
+    repo.write(path, text);
+    let report = repo.run(true, Vec::new());
+    let found = report.problems.iter().map(|p| (p.line, p.kind)).collect();
+    repo.run(false, Vec::new());
+    (found, repo.read(path) == text)
+}
+
+#[test]
+fn a_value_also_put_into_a_program_by_replace_is_reported_not_rewritten() {
+    let text = r##"fn t() {
+    let s = "x = 1";
+    only(s);
+    let p = r#"fn main() { print("TAG"); }"#.replace("TAG", s);
+    module(&p);
+}
+fn only(body: &str) {}
+"##;
+    let (found, unchanged) = check_one("replace", "crates/parser/tests/stmts.rs", text);
+    assert!(found.contains(&(2, Kind::Piece)), "{found:?}");
+    assert!(unchanged);
+}
+
+#[test]
+fn a_binding_declared_again_is_reported_and_the_new_one_migrated() {
+    let text = "fn t() {\n    let s = \"x = 1\";\n    assert_eq!(s, \"x = 1\");\n    \
+                let s = \"f()\";\n    only(s);\n}\nfn only(body: &str) {}\n";
+    let path = "crates/parser/tests/stmts.rs";
+    let (found, _) = check_one("shadow", path, text);
+    assert_eq!(found, [(2, Kind::Untraced)]);
+    let repo = Repo::new("shadow-rewrite");
+    repo.write(path, text);
+    repo.run(false, Vec::new());
+    let rewritten = repo.read(path);
+    assert!(rewritten.contains("let s = \"x = 1\";\n    assert_eq!(s, \"x = 1\");"));
+    assert!(rewritten.contains("let s = \"f();\";"), "{rewritten}");
+}
+
+#[test]
+fn a_call_through_another_path_or_another_file_operation_is_no_sink() {
+    let text = "fn t() {\n    other::only(\"x = 1\");\n    \
+                std::fs::rename(\"main.ty\", \"import foo\");\n}\nfn only(body: &str) {}\n";
+    let (found, unchanged) = check_one("paths", "crates/parser/tests/stmts.rs", text);
+    assert_eq!(found, [(2, Kind::Untraced), (3, Kind::Untraced)]);
+    assert!(unchanged);
+}
+
+#[test]
+fn the_content_of_a_ty_file_must_parse_or_be_locked() {
+    let text = "fn t() {\n    std::fs::write(\"main.ty\", \"import a, b\\n\").unwrap();\n}\n";
+    let (found, unchanged) = check_one("written", "crates/cli/tests/x.rs", text);
+    assert_eq!(found, [(2, Kind::SyntaxError)]);
+    assert!(unchanged);
+}
+
+#[test]
+fn an_element_of_a_table_taken_by_index_is_followed() {
+    let path = "crates/parser/tests/modules.rs";
+    let repo = Repo::new("index");
+    repo.write(
+        path,
+        "fn t() {\n    let cases = [\"fn main() { print(1) }\"];\n    module(cases[0]);\n}\n",
+    );
+    let report = repo.run(true, Vec::new());
+    assert_eq!(report.edited, [(path.to_string(), 1)]);
+    // A string sliced into a source is a part of it: reported.
+    let sliced = "fn t() {\n    let src = \"fn main() {\\n    f()\\n}\\nrest\";\n    \
+                  module(&src[..20]);\n}\n";
+    let (found, unchanged) = check_one("slice", path, sliced);
+    assert_eq!(found, [(2, Kind::Piece)]);
+    assert!(unchanged);
+}
+
+#[test]
+fn a_word_used_as_statements_and_in_a_template_is_reported() {
+    let text = "fn t() {\n    let body = \"return\";\n    only(body);\n    \
+                module(&format!(\"fn f() {{ {body} }}\"));\n}\nfn only(body: &str) {}\n";
+    let (found, unchanged) = check_one("word", "crates/parser/tests/stmts.rs", text);
+    assert_eq!(found, [(2, Kind::Piece), (4, Kind::FormatTemplate)]);
+    assert!(unchanged);
+}
+
+#[test]
+fn a_hand_item_in_a_program_written_to_a_path_in_a_variable_is_reported() {
+    let text = "fn t() {\n    let p = dir.join(\"main.ty\");\n    \
+                std::fs::write(&p, \"fn main() { print((id<int>\\n(42))); }\").unwrap();\n}\n";
+    let (found, unchanged) = check_one("hand-path", "crates/cli/tests/x.rs", text);
+    assert_eq!(found, [(3, Kind::Untraced)]);
+    assert!(unchanged);
+}
+
+/// `crates/sema/tests/match_heap.rs:176-183`: an inner template in a
+/// closure builds the arms of an outer one.
+const INNER_TEMPLATE: &str = r#"fn t() {
+    let arms = join(30_000, "\n", |i| {
+        format!("        ({i}, _) => {{ let t = 0 }}")
+    });
+    let src = format!(
+        "fn f(p: tuple<int, int>) {{\n    match p {{\n{arms}\n        _ => {{}}\n    }}\n}}\n"
+    );
+    let (messages, _) = check(&src);
+}
+fn check(src: &str) {}
+"#;
+
+#[test]
+fn templates_that_build_statements_in_closures_are_reported() {
+    let path = "crates/sema/tests/match_heap.rs";
+    let (found, unchanged) = check_one("closure", path, INNER_TEMPLATE);
+    assert_eq!(
+        found,
+        [(3, Kind::FormatTemplate), (5, Kind::FormatTemplate)]
+    );
+    assert!(unchanged);
+    // `crates/sema/tests/traits.rs:190-197`: a template put into a program
+    // by `replace`.
+    let replaced = "fn u(ok_src: &str, call: &str) {\n    let src = ok_src.replace(\n        \
+                    \"    print(o(1, 2)\",\n        &format!(\"    print({call})\\n    print(o(1, 2)\"),\n    \
+                    );\n    rejects(&src, &[]);\n}\nfn rejects(src: &str, wanted: &[&str]) {}\n";
+    let (found, _) = check_one("replace-template", "crates/sema/tests/traits.rs", replaced);
+    assert_eq!(found, [(4, Kind::FormatTemplate)]);
+}
+
+#[test]
+fn changing_only_an_inner_template_unlocks_it() {
+    let path = "crates/sema/tests/match_heap.rs";
+    let repo = Repo::new("inner-lock");
+    repo.write(path, INNER_TEMPLATE);
+    let report = repo.run(true, Vec::new());
+    let locked: Vec<Entry> = report
+        .problems
+        .iter()
+        .map(|p| {
+            let mut e = entry(path, Some(p.line), p.kind, None);
+            e.source = Some(p.source.clone());
+            e
+        })
+        .collect();
+    assert_eq!(locked.len(), 2);
+    assert!(
+        repo.run(true, locked.clone())
+            .problems
+            .iter()
+            .all(|p| p.locked.is_some())
+    );
+    repo.write(path, &INNER_TEMPLATE.replace("let t = 0", "let t = 1"));
+    let report = repo.run(true, locked);
+    let off: Vec<usize> = report
+        .problems
+        .iter()
+        .filter(|p| p.locked.is_none())
+        .map(|p| p.line)
+        .collect();
+    assert_eq!(off, [3]);
+    assert_eq!(report.stale.len(), 1);
+}
+
+#[test]
+fn a_closure_called_through_its_binding_and_an_assigned_variable_are_followed() {
+    // `crates/driver/tests/match_scale.rs:383-401, 523-530`.
+    let text = r#"fn t() {
+    let source = |count: usize| {
+        let rest = "        _ => { return -1 }";
+        inside("int", count, &|k| format!("({k}, _)"), rest)
+    };
+    compiles_to_wasm("arms", &source(15_000));
+}
+fn u() {
+    let mut body = "return 1".to_string();
+    for _ in 0..3 {
+        body = format!("match t {{\n(x) => {{\n{body}\n}}\n_ => {{ return 0 }}\n}}");
+    }
+    let source = format!("fn f(t: int) -> int {{\n{body}\n}}\n");
+    compiles("nested", &source);
+}
+fn compiles(name: &str, source: &str) {}
+fn compiles_to_wasm(name: &str, source: &str) {}
+"#;
+    let (found, unchanged) = check_one("closures", "crates/driver/tests/match_scale.rs", text);
+    assert_eq!(
+        found,
+        [
+            (3, Kind::Piece),
+            (4, Kind::FormatTemplate),
+            (9, Kind::Piece),
+            (11, Kind::FormatTemplate),
+            (13, Kind::FormatTemplate),
+        ]
+    );
+    assert!(unchanged);
 }

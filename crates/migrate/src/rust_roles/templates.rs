@@ -35,6 +35,16 @@ impl<'a> Tree<'a> {
         single.filter_map(|&(at, _)| self.str_value(at)).collect()
     }
 
+    /// The text of the format or `concat!` call at `open`: its template
+    /// with each placeholder an identifier, or the strings it joins.
+    pub(super) fn call_text(&self, open: usize, concat: bool) -> Option<String> {
+        if concat {
+            return Some(self.string_args(open).concat());
+        }
+        let at = self.template(open)?;
+        Some(template_code(self.str_value(at).unwrap_or_default()))
+    }
+
     /// Whether the format or `concat!` call at `open` holds a program: its
     /// result reaches a program, or its text looks like one.
     pub(super) fn holds_program(&mut self, open: usize) -> bool {
@@ -102,6 +112,35 @@ pub(crate) fn template_text(template: &str) -> String {
                     }
                 }
                 out.push('\n');
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// A format template as code: each placeholder the identifier `x`, its
+/// braces unescaped.
+pub(crate) fn template_code(template: &str) -> String {
+    let mut out = String::new();
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                out.push('{');
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+                out.push('}');
+            }
+            '{' => {
+                for skipped in chars.by_ref() {
+                    if skipped == '}' {
+                        break;
+                    }
+                }
+                out.push('x');
             }
             other => out.push(other),
         }

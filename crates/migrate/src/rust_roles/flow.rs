@@ -1,10 +1,27 @@
 //! The walk from an occurrence of a value out to where it is used: through
 //! the calls, macros, tuples, arrays, and struct literals around it.
 
-use crate::sinks::{self, Shape};
+use crate::sinks::{self, Call, Callee, Shape};
 
 use super::tree::{Group, Postfix, Tree};
-use super::{MAX_DEPTH, Role, Step, TRANSPARENT, Walk, carried, finish};
+use super::{MAX_DEPTH, Role, Step, TRANSPARENT, Walk, carried};
+
+/// Methods that append their argument to the string they are called on.
+const APPENDING: &[&str] = &["extend", "insert_str", "push", "push_str"];
+
+/// What a call does with the argument the walk came through.
+enum Taken {
+    /// Source of this shape.
+    Source(Shape),
+    /// A table of `(file name, source)` pairs.
+    Table,
+    /// The content of a `.ty` file.
+    File,
+    /// Never source.
+    Data,
+    /// Nothing the tool knows.
+    Unknown,
+}
 
 impl Tree<'_> {
     /// The role of the value at tokens `a..=b`.
@@ -12,7 +29,15 @@ impl Tree<'_> {
         if w.depth > MAX_DEPTH {
             return Role::Unknown;
         }
-        let (b, postfix) = self.postfix(b);
+        let (b, postfix, indexes) = self.postfix(b);
+        for _ in 0..indexes {
+            // An element of a table, or a part of a string.
+            if w.path.last() == Some(&Step::Elem) {
+                w.path.pop();
+            } else {
+                w.embedded = true;
+            }
+        }
         match postfix {
             Postfix::Inspected => return Role::Data,
             Postfix::Opaque => w.embedded = true,
@@ -33,6 +58,28 @@ impl Tree<'_> {
         }
     }
 
+    /// What the call whose arguments open at `open` does with its `k`th.
+    fn taken(&self, open: usize, name: &str, k: usize) -> Taken {
+        let call = Call {
+            path: self.path,
+            name,
+            arg: k,
+            callee: self.callee(open.saturating_sub(1)),
+            names: &self.names,
+        };
+        if let Some(shape) = sinks::call(&call) {
+            Taken::Source(shape)
+        } else if sinks::table(&call) {
+            Taken::Table
+        } else if sinks::writes_file(&call) && k == 1 && self.names_ty(open, 0) {
+            Taken::File
+        } else if sinks::data_call(&call) {
+            Taken::Data
+        } else {
+            Taken::Unknown
+        }
+    }
+
     pub(super) fn call_arg(
         &mut self,
         open: usize,
@@ -46,19 +93,33 @@ impl Tree<'_> {
         };
         let direct = self.direct(first, last, a, b);
         w.embedded |= !direct;
-        if let Some(shape) = sinks::call(self.path, name, k) {
-            return if !w.embedded && w.path.is_empty() {
-                Role::Source(shape)
-            } else {
-                finish(&w, Role::Piece)
-            };
+        // A closure's result is never passed as it is.
+        let taken = if w.returned {
+            Taken::Unknown
+        } else {
+            self.taken(open, name, k)
+        };
+        let whole = !w.embedded && w.path.is_empty();
+        let file = [Step::Tuple(1, true), Step::Elem];
+        match taken {
+            Taken::Source(shape) if whole => return Role::Source(shape),
+            Taken::File if whole => return Role::Source(Shape::Module),
+            Taken::Table if !w.embedded && w.path == file => return Role::Source(Shape::Module),
+            Taken::Source(_) | Taken::File | Taken::Table => return Role::Piece,
+            Taken::Data if whole => return Role::Data,
+            Taken::Data | Taken::Unknown => {}
         }
-        if !w.embedded && w.path.is_empty() && sinks::data_call(self.path, name) {
-            return Role::Data;
-        }
-        w.named |= self.names_ty_file(open, k);
         let callee = self.path_start(open.saturating_sub(1));
         let end = self.close[open];
+        if APPENDING.contains(&name)
+            && self.callee(open.saturating_sub(1)) == Callee::Method
+            && let Some(receiver) = self.receiver(open)
+        {
+            // The value becomes part of the string the method is called on.
+            let mut out = w.deeper();
+            out.embedded = true;
+            return self.assigned(receiver, out);
+        }
         if TRANSPARENT.contains(&name) && direct {
             return self.walk(callee, end, w);
         }
@@ -66,7 +127,15 @@ impl Tree<'_> {
         let mut out = w.deeper();
         out.embedded = true;
         let result = self.walk(callee, end, out);
-        finish(&w, carried(result))
+        carried(result)
+    }
+
+    /// The variable a method whose arguments open at `open` is called on,
+    /// as in `src.push_str(...)`.
+    fn receiver(&self, open: usize) -> Option<usize> {
+        let at = open.checked_sub(3)?;
+        let plain = at == 0 || !(self.is_punct(at - 1, b'.') || self.is_punct(at - 1, b':'));
+        (self.ident(at).is_some() && plain).then_some(at)
     }
 
     pub(super) fn macro_arg(
@@ -98,17 +167,24 @@ impl Tree<'_> {
                 Role::Data
             };
         }
-        if let Some(shape) = sinks::macro_call(self.path, name, k) {
+        let call = Call {
+            path: self.path,
+            name,
+            arg: k,
+            callee: self.callee(start),
+            names: &self.names,
+        };
+        if let Some(shape) = sinks::macro_call(&call).filter(|_| !w.returned) {
             return if !w.embedded && w.path.is_empty() {
                 Role::Source(shape)
             } else {
-                finish(&w, Role::Piece)
+                Role::Piece
             };
         }
         let mut out = w.deeper();
         out.embedded = true;
         let result = self.walk(start, end, out);
-        finish(&w, carried(result))
+        carried(result)
     }
 
     pub(super) fn element(
@@ -125,8 +201,8 @@ impl Tree<'_> {
         w.embedded |= !self.direct(first, last, a, b);
         match group {
             Group::Tuple => {
-                w.path.push(Step::Tuple(k));
-                w.named |= self.names_ty_file(open, k);
+                let pair = k == 1 && self.segments(open).len() == 2 && self.names_ty(open, 0);
+                w.path.push(Step::Tuple(k, pair));
             }
             Group::Array => w.path.push(Step::Elem),
             _ => {}
@@ -135,17 +211,21 @@ impl Tree<'_> {
     }
 
     pub(super) fn field(&mut self, open: usize, ty: &str, a: usize, b: usize, mut w: Walk) -> Role {
-        let Some((k, first, last)) = self.segment(open, a) else {
+        let Some((first, last)) = self.segment(open, a).map(|(_, first, last)| (first, last))
+        else {
             return Role::Unknown;
         };
         let named_field = self.ident(first).filter(|_| self.is_punct(first + 1, b':'));
         let value = first + 2;
         let direct = named_field.is_some() && a >= value && self.direct(value, last, a, b);
         w.embedded |= !direct;
-        if !w.embedded && w.path.is_empty() && named_field.is_some_and(|f| sinks::field(ty, f)) {
+        if !w.embedded
+            && !w.returned
+            && w.path.is_empty()
+            && named_field.is_some_and(|f| sinks::field(ty, f))
+        {
             return Role::Source(Shape::Module);
         }
-        w.named |= self.names_ty_file(open, k);
         w.path.push(Step::Field);
         let start = self.path_start(open.saturating_sub(1));
         self.walk(start, self.close[open], w)
