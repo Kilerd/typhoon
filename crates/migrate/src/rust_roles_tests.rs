@@ -1,4 +1,5 @@
-use super::{Role, placeholders, roles, template_text};
+use super::templates::{placeholders, template_text};
+use super::{Role, roles};
 use crate::rust_lits::lex;
 use crate::sinks::{Shape, Wrapper};
 
