@@ -1,0 +1,18 @@
+# A deferred local assigned in only one arm of a `match` expression is not
+# initialized afterwards (RFC-0015 §4.7 #3, RFC-0003 §4.4).
+# milestone: M4
+# errors: 1
+# error: possibly-uninitialized
+
+fn main() {
+    let n = 1;
+    let d: int;
+    let v = match n {
+        1 => {
+            d = 1;
+            2
+        }
+        _ => { 3 }
+    };
+    print(v, d);
+}

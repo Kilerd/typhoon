@@ -1,0 +1,19 @@
+# Without an annotation, a `match` whose every arm exits has no type to
+# give its variable (RFC-0015 §4.5 #3, §4.10 #8).
+# milestone: M4
+# errors: 1
+# error: cannot infer the type of this `match`: every branch exits
+# error: no arm of this `match` produces a value
+# error: help: use a `match` statement, or annotate the type
+
+fn first(n: int) -> int {
+    let x = match n {
+        0 => { return 1; }
+        _ => { return 2; }
+    };
+    x
+}
+
+fn main() {
+    print(first(0));
+}

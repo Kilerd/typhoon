@@ -26,7 +26,6 @@
 mod enum_decl;
 mod exprs;
 mod extern_block;
-mod if_positions;
 mod imports;
 mod items;
 mod match_stmt;
@@ -34,6 +33,7 @@ mod parser;
 mod results;
 mod stmts;
 mod types;
+mod value_positions;
 
 use typhoon_ast::{Expr, Module};
 use typhoon_diag::{Diagnostics, FileId, Span};

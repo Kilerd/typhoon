@@ -1,0 +1,14 @@
+# A `match` statement that an operator continues suggests binding its value
+# first (RFC-0015 §4.3 #4, §4.10 #13).
+# milestone: M4
+# errors: 1
+# error: a `match` statement cannot be continued with `*`
+# error: the `match` statement ended at the `}` before this
+# error: help: to use its value, bind it first: `let v = match ... { ... };`
+
+fn main() {
+    let n = 1;
+    match n {
+        _ => { 1 }
+    } * 3;
+}

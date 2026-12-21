@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use crate::block_values::{Context, IfParts};
+use crate::block_values::{Branching, Context};
 use crate::check::{Checker, Flow, a_type};
 use crate::hir;
 use crate::narrow::NarrowState;
@@ -325,8 +325,8 @@ impl Checker<'_> {
     // -- `let` ------------------------------------------------------------
 
     /// `let [mut] x [: T] [= value]` or `let (a, mut b) [: T] = value`
-    /// (RFC-0003 §4.1–§4.4). Its flow is that of an `if` initializer
-    /// (RFC-0015 §4.6 #4).
+    /// (RFC-0003 §4.1–§4.4). Its flow is that of an `if` or `match`
+    /// initializer (RFC-0015 §4.6 #4, §4.7 #3).
     pub(crate) fn check_let(
         &mut self,
         pattern: &ast::LetPattern,
@@ -334,29 +334,30 @@ impl Checker<'_> {
         value: Option<&ast::Expr>,
         span: Span,
     ) -> (Option<hir::Stmt>, Flow) {
-        let if_value = value.and_then(IfParts::of_expr);
-        match (pattern, if_value) {
+        let branching = value.and_then(Branching::of_expr);
+        match (pattern, branching) {
             (ast::LetPattern::Single(elem), None) => {
                 (self.check_let_single(elem, ty, value), Flow::Falls)
             }
             (ast::LetPattern::Single(elem), Some(parts)) => {
-                self.check_let_single_if(elem, ty, parts)
+                self.check_let_single_branching(elem, ty, parts)
             }
             (ast::LetPattern::Tuple(elems), None) => {
                 (self.check_let_tuple(elems, ty, value, span), Flow::Falls)
             }
             (ast::LetPattern::Tuple(elems), Some(parts)) => {
-                self.check_let_tuple_if(elems, ty, parts, span)
+                self.check_let_tuple_branching(elems, ty, parts, span)
             }
         }
     }
 
-    /// `let x [: T] = if ...;`, after the check that `T` is not `None`.
-    fn check_let_single_if(
+    /// `let x [: T] = if ...;` or `= match ...;`, after the check that `T`
+    /// is not `None`.
+    fn check_let_single_branching(
         &mut self,
         elem: &ast::LetElem,
         ty: Option<&ast::TypeExpr>,
-        parts: IfParts<'_>,
+        parts: Branching<'_>,
     ) -> (Option<hir::Stmt>, Flow) {
         let declared = ty.map(|ty| (ty.span, self.resolve_type(ty)));
         if let Some((ty_span, TypeId::UNIT)) = declared {
@@ -365,10 +366,10 @@ impl Checker<'_> {
                 ty: TypeId::ERROR,
                 returns: false,
             };
-            let flow = self.check_if_value(parts, unknown).outcome.flow();
+            let flow = self.check_branching(parts, unknown).outcome.flow();
             return (None, flow);
         }
-        self.check_let_if(elem, declared.map(|(_, ty)| ty), parts)
+        self.check_let_branching(elem, declared.map(|(_, ty)| ty), parts)
     }
 
     /// Reports `let name: None` and binds `name`.
@@ -620,15 +621,15 @@ impl Checker<'_> {
 
     /// `name = value` (RFC-0003 §4.2 #4, §4.4 #3): `name` must be a local in
     /// scope that its binding lets this assignment write. Its flow is that
-    /// of an `if` value (RFC-0015 §4.6 #4).
+    /// of an `if` or `match` value (RFC-0015 §4.6 #4, §4.7 #3).
     pub(crate) fn check_name_assign(
         &mut self,
         target_span: Span,
         name: &ast::Ident,
         value: &ast::Expr,
     ) -> (Option<hir::Stmt>, Flow) {
-        match IfParts::of_expr(value) {
-            Some(parts) => self.check_name_assign_if(target_span, name, parts),
+        match Branching::of_expr(value) {
+            Some(parts) => self.check_name_assign_branching(target_span, name, parts),
             None => (
                 self.check_name_assign_value(target_span, name, value),
                 Flow::Falls,

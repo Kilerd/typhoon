@@ -1,8 +1,8 @@
-//! `match` statements (RFC-0008 §4.4): the subject is an ordinary
-//! expression evaluated once; each arm's pattern is checked against its
-//! type, each arm body runs in a scope of its own with the pattern's
-//! bindings, and the usefulness matrix makes every arm reachable and the
-//! whole `match` exhaustive.
+//! `match` statements and expressions (RFC-0008 §4.4, RFC-0015 §4.7): the
+//! subject is an ordinary expression evaluated once; each arm's pattern is
+//! checked against its type, each arm body runs in a scope of its own with
+//! the pattern's bindings, and the usefulness matrix makes every arm
+//! reachable and the whole `match` exhaustive.
 //!
 //! Every arm starts from the state before the `match`; the states of the
 //! arms that fall through are joined afterwards, as for the branches of an
@@ -20,11 +20,13 @@ use typhoon_diag::{Diagnostic, Span};
 
 pub use self::arm_by_arm::{ArmByArm, arm_by_arm};
 use self::lower::ArmLowering;
-use self::patterns::{ArmPattern, PatBinding};
+use self::patterns::{ArmPattern, Pat, PatBinding};
 use self::tree::{MAX_DECISION_DEPTH, MAX_FUNCTION_TREE_NODES, MAX_TREE_SLOTS, Room, Tree};
 use self::usefulness::{Checked, Usefulness};
 use crate::bindings::{Assigned, Binding, BindingKind};
-use crate::block_values::Discarded;
+use crate::block_values::{
+    self, Branch, Construct, Context, Discarded, Outcome, Sink, Tail, into_stmt,
+};
 use crate::check::{Checker, Flow};
 use crate::hir;
 use crate::narrow::{self, Narrowed};
@@ -81,66 +83,223 @@ struct ArmPatterns {
     failed: bool,
 }
 
+/// The parts of a `match`, from a statement or an expression.
+#[derive(Clone, Copy)]
+pub(crate) struct MatchParts<'a> {
+    pub(crate) subject: &'a ast::Expr,
+    pub(crate) arms: &'a [ast::MatchArm],
+    /// The `match` keyword, where exhaustiveness errors point.
+    pub(crate) keyword: Span,
+    /// From `match` to its closing `}`.
+    pub(crate) span: Span,
+}
+
+impl<'a> MatchParts<'a> {
+    /// The parts of `stmt` when it is a `match` statement.
+    pub(crate) fn of(stmt: &'a ast::Stmt) -> Option<MatchParts<'a>> {
+        let ast::StmtKind::Match {
+            subject,
+            arms,
+            span,
+        } = &stmt.kind
+        else {
+            return None;
+        };
+        Some(MatchParts {
+            subject,
+            arms,
+            keyword: *span,
+            span: stmt.span,
+        })
+    }
+
+    /// The parts of `expr` when it is a `match` expression.
+    pub(crate) fn of_expr(expr: &'a ast::Expr) -> Option<MatchParts<'a>> {
+        let ast::ExprKind::Match {
+            subject,
+            arms,
+            span,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        Some(MatchParts {
+            subject,
+            arms,
+            keyword: *span,
+            span: expr.span,
+        })
+    }
+}
+
+/// A checked `match` whose arms store their own values: its decision tree
+/// is built once the store is known (RFC-0015 §4.7 #4).
+pub(crate) struct MatchTail {
+    subject: hir::Expr,
+    arms: Vec<ArmValue>,
+    /// The `match` keyword.
+    keyword: Span,
+    /// From `match` to its closing `}`, where the value is written.
+    pub(crate) span: Span,
+    /// How many tests the trees in the statements of its arms add to a
+    /// path, as [`check::FnState::tree_depth`](crate::check::FnState)
+    /// counts them.
+    nested: usize,
+}
+
+/// One arm of a checked `match`, whose value is not stored yet.
+struct ArmValue {
+    pat: Pat,
+    /// The local of each binding, in binding order.
+    locals: Vec<hir::LocalId>,
+    body: block_values::Checked,
+}
+
 impl Checker<'_> {
-    /// `match subject { arms }`; `span` is the `match` keyword.
+    /// `match subject { arms }` as a statement: its arms are in discard
+    /// context (RFC-0015 §4.7 #2).
+    pub(crate) fn check_match(&mut self, parts: MatchParts<'_>) -> (Option<hir::Stmt>, Flow) {
+        let checked = self.check_match_value(parts, Context::Discard(Discarded::MatchArm));
+        let flow = checked.outcome.flow();
+        let block = self.store(checked, Sink::Discard);
+        (into_stmt(block), flow)
+    }
+
+    /// `match subject { arms }`, whose arm bodies are checked in `ctx`
+    /// (RFC-0015 §4.7 #3): its value has the target's type in a target
+    /// context, and that of its first arm with a value in the no-target
+    /// one. It diverges when every arm does.
     ///
     /// The patterns are checked first, and the matrix asked about them;
     /// the arm bodies only once that is done. When the checks run out of
     /// work, the `match` gets that one error and nothing else: what the
     /// patterns and the matrix found before is dropped, and neither the
     /// patterns after nor any arm body is checked (RFC-0008 §4.4 #3). The
-    /// code after it is checked as after an error: as if the `match` did not
-    /// fall through, and as if its arms assigned each local they might
+    /// code after it is checked as after an error: as if a statement did
+    /// not fall through, and as if its arms assigned each local they might
     /// assign, so that nothing they might have done is reported again.
-    pub(crate) fn check_match(
+    pub(crate) fn check_match_value(
         &mut self,
-        subject: &ast::Expr,
-        arms: &[ast::MatchArm],
-        span: Span,
-    ) -> (Option<hir::Stmt>, Flow) {
-        let subject = self.check_expr(subject);
-        let ty = subject.ty;
+        parts: MatchParts<'_>,
+        ctx: Context,
+    ) -> block_values::Checked {
+        let subject = self.check_expr(parts.subject);
         let mark = self.diags.len();
-        let Ok(checked) = self.check_arm_patterns(arms, ty, span) else {
+        let Ok(checked) = self.check_arm_patterns(parts.arms, subject.ty, parts.keyword) else {
             self.diags.truncate(mark);
-            self.report_too_complex(span);
-            self.assume_arms_ran(arms);
-            return (None, Flow::Diverges);
+            self.report_too_complex(parts.keyword);
+            self.assume_arms_ran(parts.arms);
+            let outcome = match ctx {
+                Context::Discard(_) => Outcome::Diverges,
+                _ => Outcome::reported(parts.span),
+            };
+            return block_values::Checked::bare(outcome);
         };
-        let rejected = checked.failed || !checked.found.is_empty() || arms.is_empty();
+        let rejected = checked.failed || !checked.found.is_empty() || parts.arms.is_empty();
         for diag in checked.found {
             self.error(diag);
         }
+        // The depth of the trees nested in these arms, from zero.
+        let outer_depth = std::mem::take(&mut self.fn_state.tree_depth);
+        let patterns = checked.patterns.into_iter().zip(checked.types);
+        let (arms, branches, flow) = self.check_arm_bodies(parts.arms, patterns, ctx);
+        let nested = std::mem::replace(&mut self.fn_state.tree_depth, outer_depth);
+        let ty = self.judge_branches(Construct::Match, ctx, branches);
+        if rejected {
+            self.fn_state.tree_depth = nested.max(outer_depth);
+            return block_values::Checked::bare(match flow {
+                Flow::Diverges => Outcome::Diverges,
+                Flow::Falls => Outcome::reported(parts.span),
+            });
+        }
+        let tail = MatchTail {
+            subject,
+            arms,
+            keyword: parts.keyword,
+            span: parts.span,
+            nested,
+        };
+        match (flow, ctx) {
+            (Flow::Falls, Context::Target { .. } | Context::NoTarget) => {
+                block_values::Checked::bare(Outcome::Value(Tail::Match(Box::new(tail)), ty))
+            }
+            // A statement, or arms that all exit: nothing is stored, and
+            // the tree is built now.
+            _ => {
+                let stmt = self.store_match(tail, Sink::Discard);
+                let outcome = match flow {
+                    Flow::Diverges => Outcome::Diverges,
+                    Flow::Falls => {
+                        let unit = expr(hir::ExprKind::Unit, TypeId::UNIT, parts.span);
+                        Outcome::Value(Tail::Expr(unit), TypeId::UNIT)
+                    }
+                };
+                block_values::Checked {
+                    block: hir::Block { stmts: vec![stmt] },
+                    outcome,
+                }
+            }
+        }
+    }
+
+    /// Checks the body of each of `arms`, whose checked patterns are
+    /// `patterns`, in `ctx`: every arm starts from the state before the
+    /// `match`, and the states of those that fall through are joined after
+    /// it, whose flow is returned with the arms and what their diagnostics
+    /// need.
+    fn check_arm_bodies(
+        &mut self,
+        arms: &[ast::MatchArm],
+        patterns: impl Iterator<Item = (ArmPattern, Vec<TypeId>)>,
+        ctx: Context,
+    ) -> (Vec<ArmValue>, Vec<Branch>, Flow) {
         let entry = self.fn_state.assigned.clone();
         let entry_narrow = self.fn_state.narrowed.clone();
         let visible = self.fn_state.locals.len();
-        // The depth of the trees nested in these arms, from zero.
-        let outer_depth = std::mem::take(&mut self.fn_state.tree_depth);
-        let mut lowered = Vec::with_capacity(arms.len());
+        let mut values = Vec::with_capacity(arms.len());
+        let mut branches = Vec::with_capacity(arms.len());
         let mut join = ArmJoin::new();
-        let parts = checked.patterns.into_iter().zip(checked.types);
-        for (arm, (pattern, types)) in arms.iter().zip(parts) {
+        for (arm, (pattern, types)) in arms.iter().zip(patterns) {
             self.fn_state.assigned = entry.clone();
             self.fn_state.narrowed = entry_narrow.clone();
-            let (locals, body, flow) = self.in_scope(|checker| {
+            let (locals, mut body) = self.in_scope(|checker| {
                 let locals = checker.declare_pattern_bindings(&pattern.bindings, &types);
-                let (body, flow) = checker.check_block(&arm.body, Discarded::MatchArm);
-                (locals, body, flow)
+                (locals, checker.check_block_in(&arm.body, ctx))
             });
+            branches.push(Branch::of("match arm", &arm.body, &mut body));
             let assigned = std::mem::take(&mut self.fn_state.assigned);
             let narrowed = std::mem::take(&mut self.fn_state.narrowed);
-            join.add(flow, assigned, narrowed, visible);
-            lowered.push(ArmLowering {
+            join.add(body.outcome.flow(), assigned, narrowed, visible);
+            values.push(ArmValue {
                 pat: pattern.pat,
                 locals,
                 body,
-                falls: !flow.diverges(),
             });
         }
         let flow = self.join_arms(join, entry, entry_narrow);
-        let stmt = (!rejected).then(|| self.lower_match(subject, lowered, span));
+        (values, branches, flow)
+    }
+
+    /// The statement `tail` lowers to once each arm stores its value by
+    /// `sink`: the trees in the arms first, then that of the `match`.
+    pub(crate) fn store_match(&mut self, tail: MatchTail, sink: Sink) -> hir::Stmt {
+        let outer_depth = std::mem::replace(&mut self.fn_state.tree_depth, tail.nested);
+        let arms = tail
+            .arms
+            .into_iter()
+            .map(|arm| {
+                let falls = !arm.body.outcome.flow().diverges();
+                ArmLowering {
+                    pat: arm.pat,
+                    locals: arm.locals,
+                    body: self.store(arm.body, sink),
+                    falls,
+                }
+            })
+            .collect();
+        let stmt = self.lower_match(tail.subject, arms, tail.keyword);
         self.fn_state.tree_depth = self.fn_state.tree_depth.max(outer_depth);
-        (stmt, flow)
+        stmt
     }
 
     /// Checks the pattern of each of `arms` against the subject type `ty`,

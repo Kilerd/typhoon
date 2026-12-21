@@ -301,7 +301,8 @@ pub(crate) fn contains(expr: &ast::Expr, pred: &dyn Fn(&ast::Expr) -> bool) -> b
         | K::Propagate(e)
         | K::ResultCtor { value: e, .. }
         | K::IsVariant { value: e, .. }
-        | K::If { cond: e, .. } => contains(e, pred),
+        | K::If { cond: e, .. }
+        | K::Match { subject: e, .. } => contains(e, pred),
         K::Call { callee, args, .. } => contains(callee, pred) || any_arg(args),
         K::AssocCall(call) => any_arg(&call.args),
         K::Index { base, index } => contains(base, pred) || contains(index, pred),

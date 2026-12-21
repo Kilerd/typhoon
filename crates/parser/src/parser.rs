@@ -574,8 +574,17 @@ impl<'a> Parser<'a> {
             return;
         }
         let span = self.span();
-        let is_if = *keyword == TokenKind::If;
-        let article = if is_if { "an" } else { "a" };
+        let (article, help) = match keyword {
+            TokenKind::If => (
+                "an",
+                Some("to use its value, bind it first: `let v = if ... { ... } else { ... };`"),
+            ),
+            TokenKind::Match => (
+                "a",
+                Some("to use its value, bind it first: `let v = match ... { ... };`"),
+            ),
+            _ => ("a", None),
+        };
         let keyword = keyword.describe();
         let mut diag = Diagnostic::error(format!(
             "{article} {keyword} statement cannot be continued with {}",
@@ -585,10 +594,8 @@ impl<'a> Parser<'a> {
             span,
             format!("the {keyword} statement ended at the `}}` before this"),
         );
-        if is_if {
-            diag = diag.with_help(
-                "to use its value, bind it first: `let v = if ... { ... } else { ... };`",
-            );
+        if let Some(help) = help {
+            diag = diag.with_help(help);
         }
         self.report(diag);
         self.skip_stmt();

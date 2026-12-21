@@ -1,5 +1,5 @@
-//! Dumping of `enum` declarations, `match` statements and patterns
-//! (RFC-0008).
+//! Dumping of `enum` declarations, `match` statements and expressions, and
+//! patterns (RFC-0008, RFC-0015 §4.7).
 
 use typhoon_diag::Span;
 
@@ -48,14 +48,16 @@ impl Dumper {
         }
     }
 
-    pub(super) fn match_stmt(
+    /// A `match` statement or expression, whose node `kind` names; `parts`
+    /// are its keyword, subject, and arms.
+    pub(super) fn match_node(
         &mut self,
+        label: &str,
+        kind: &str,
         span: Span,
-        keyword: Span,
-        subject: &Expr,
-        arms: &[MatchArm],
+        (keyword, subject, arms): (Span, &Expr, &[MatchArm]),
     ) {
-        self.line("", "Match", span);
+        self.line(label, kind, span);
         self.nested(|d| {
             d.line("keyword", "`match`", keyword);
             d.expr("subject", subject);

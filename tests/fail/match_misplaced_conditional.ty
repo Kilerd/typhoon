@@ -1,0 +1,29 @@
+# A `match` that would run only on some paths or once per element, on the
+# right of `and` or `or` or inside a comprehension, suggests a `match`
+# statement around the whole expression instead of binding it first
+# (RFC-0015 §4.10 #14). Its diverging arms do not make the statement
+# diverge.
+# milestone: M4
+# errors: 6
+# error: a `match` expression cannot be used here
+# error: help: use a `match` statement around the whole expression
+# error: help: bind it first: `let v = match ... { ... };`
+
+fn p(b: bool) -> bool {
+    b
+}
+
+fn main() -> Result<None, str> {
+    let c = True;
+    c and p(match c {
+        True => { return Ok(None); }
+        False => { return Err("no"); }
+    });
+    let o = c or (match c { _ => { True } });
+    let l = [match x { _ => { x } } for x in [1, -1]];
+    let s = {x for x in [1] if (match c { _ => { True } })};
+    let d = {x: match c { _ => { x } } for x in [1]};
+    let e = [x for x in (match c { _ => { [1] } })];
+    print(o, l, s, d, e);
+    Ok(None)
+}

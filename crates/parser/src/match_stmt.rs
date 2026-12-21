@@ -1,4 +1,5 @@
-//! `match` statements and patterns (RFC-0008 §4.1).
+//! `match` statements and expressions, and patterns (RFC-0008 §4.1,
+//! RFC-0015 §4.7).
 
 use typhoon_ast::{
     Expr, ExprKind, Ident, MatchArm, Path, Pattern, PatternKind, Stmt, StmtKind, Variant,
@@ -10,9 +11,39 @@ use typhoon_lexer::TokenKind;
 use crate::parser::Parser;
 
 impl Parser<'_> {
-    /// `match subject { arms }`, at `match`. The subject is a control-flow
-    /// header (RFC-0002 §4.4), so `match { ... }` reports the missing subject.
+    /// A `match` statement, at `match`.
     pub(crate) fn parse_match(&mut self) -> Option<Stmt> {
+        let parts = self.parse_match_parts()?;
+        self.end_block_stmt(&TokenKind::Match);
+        let kind = StmtKind::Match {
+            subject: parts.subject,
+            arms: parts.arms,
+            span: parts.keyword,
+        };
+        Some(Stmt::new(kind, parts.span))
+    }
+
+    /// A `match` in expression position, at `match` (RFC-0015 §4.7 #2).
+    /// Where it may stand is checked once the statement around it is parsed
+    /// ([`Parser::check_value_positions`]).
+    pub(crate) fn parse_match_expr(&mut self) -> Expr {
+        let start = self.span();
+        let Some(parts) = self.parse_match_parts() else {
+            return Expr::new(ExprKind::Error, start.merge(self.prev_span()));
+        };
+        let kind = ExprKind::Match {
+            subject: Box::new(parts.subject),
+            arms: parts.arms,
+            span: parts.keyword,
+        };
+        Expr::new(kind, parts.span)
+    }
+
+    /// `match subject { arms }`, at `match`, through its `}`; `None` when
+    /// the `{` is missing, which is reported. The subject is a control-flow
+    /// header (RFC-0002 §4.4), so `match { ... }` reports the missing
+    /// subject.
+    fn parse_match_parts(&mut self) -> Option<MatchParts> {
         let start = self.span();
         self.bump(); // `match`
         let subject = self.parse_header_expr("match subject");
@@ -31,13 +62,12 @@ impl Parser<'_> {
                     .with_help("add an arm such as `_ => { ... }`"),
             );
         }
-        self.end_block_stmt(&TokenKind::Match);
-        let kind = StmtKind::Match {
+        Some(MatchParts {
             subject,
             arms,
-            span: start,
-        };
-        Some(Stmt::new(kind, start.merge(end)))
+            keyword: start,
+            span: start.merge(end),
+        })
     }
 
     /// The arms of a `match`, after its `{`, through the closing `}`, whose
@@ -439,33 +469,14 @@ impl Parser<'_> {
         self.report_case();
         self.recover_from_stray_header();
     }
+}
 
-    /// `match` or `case` where an expression was expected, at the keyword:
-    /// reported, then skipped through the `{ ... }` that follows it.
-    pub(crate) fn reject_keyword_expr(&mut self) -> Expr {
-        let span = self.span();
-        if self.at(&TokenKind::Case) {
-            self.report_case();
-            self.bump();
-            return Expr::new(ExprKind::Error, span);
-        }
-        self.report(
-            Diagnostic::error("`match` is a statement and cannot be used as an expression")
-                .with_label(span, "`match` used as a value")
-                .with_help(
-                    "declare `let x: T` before the `match` and assign it in each arm; `match` \
-                     expressions are not supported yet",
-                ),
-        );
-        self.bump(); // `match`
-        while !matches!(
-            self.kind(),
-            TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
-        ) && !self.line_start()
-        {
-            self.bump();
-        }
-        self.skip_block();
-        Expr::new(ExprKind::Error, span.merge(self.prev_span()))
-    }
+/// The parts of a `match`, from `match` through its last arm.
+struct MatchParts {
+    subject: Expr,
+    arms: Vec<MatchArm>,
+    /// The `match` keyword.
+    keyword: Span,
+    /// From `match` to the closing `}`.
+    span: Span,
 }

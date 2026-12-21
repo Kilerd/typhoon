@@ -1,0 +1,49 @@
+# The error rows of the table in RFC-0015 §4.5 #7 that step 2 adds: in a
+# function returning `int | None`, a final `match` with an arm that ends in
+# a value and an arm without one reports the arm (§4.10 #7), and a
+# `None`-typed call is not a `None` result (§4.10 #17). In a function
+# returning `None`, the value of an arm of a final `match` is not used.
+# milestone: M4
+# errors: 4
+# error: this match arm has no value
+# error: the branch can reach its end without a value
+# error: help: end the branch with `None`
+# error: `log(...)` returns no value, so it cannot be the value of this block
+# error: the value of this match arm is not used
+
+enum Color {
+    Red
+    Green
+}
+
+fn log() {}
+
+fn empty_arm(v: Color) -> int | None {
+    match v {
+        Color.Red => { 1 }
+        Color.Green => {}
+    }
+}
+
+fn logged_arm(v: Color) -> int | None {
+    match v {
+        Color.Red => {
+            log();
+        }
+        Color.Green => { 1 }
+    }
+}
+
+fn log_tail(v: Color) -> int | None {
+    match v {
+        _ => { log() }
+    }
+}
+
+fn unit_int(v: Color) {
+    match v {
+        _ => { 1 }
+    }
+}
+
+fn main() {}

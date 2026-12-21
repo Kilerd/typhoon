@@ -15,9 +15,10 @@ use typhoon_diag::{Diagnostic, Diagnostics, Span};
 use typhoon_std_sources::StdSources;
 
 use crate::bindings::{Assigned, Binding, BindingKind, Scopes};
-use crate::block_values::{Discarded, IfParts};
+use crate::block_values::{Branching, Discarded};
 pub(crate) use crate::consts::ConstValue;
 use crate::hir;
+use crate::matching::MatchParts;
 use crate::narrow::{self, Narrowed};
 use crate::types::{Nominal, StructId, Type, TypeId, TypeTable};
 
@@ -143,9 +144,6 @@ pub(crate) struct FnState {
     /// The nodes the decision trees of this function cost (RFC-0008 §4.8
     /// #2).
     pub(crate) tree_nodes: usize,
-    /// How many tails of this function a discard context reported as
-    /// unused (RFC-0015 §4.10 #4).
-    pub(crate) unused_tails: usize,
     /// How many tests the decision trees lowered so far add to a path, past
     /// the first of each, along the deepest chain of `match`es nested in
     /// arms (RFC-0008 §4.8 #2).
@@ -169,7 +167,6 @@ impl FnState {
             tree_slots: 0,
             tree_nodes: 0,
             tree_depth: 0,
-            unused_tails: 0,
         }
     }
 }
@@ -422,7 +419,12 @@ impl<'a> Checker<'a> {
                 subject,
                 arms,
                 span,
-            } => self.check_match(subject, arms, *span),
+            } => self.check_match(MatchParts {
+                subject,
+                arms,
+                keyword: *span,
+                span: stmt.span,
+            }),
         }
     }
 
@@ -589,8 +591,8 @@ impl<'a> Checker<'a> {
     }
 
     fn check_return(&mut self, span: Span, value: Option<&ast::Expr>) -> Option<hir::Stmt> {
-        if let Some(parts) = value.and_then(IfParts::of_expr) {
-            return self.check_return_if(parts);
+        if let Some(parts) = value.and_then(Branching::of_expr) {
+            return self.check_return_branching(parts);
         }
         match (value, self.fn_state.ret_ty) {
             (None, TypeId::UNIT) => Some(hir::Stmt::Return(None)),

@@ -308,15 +308,19 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 self.block(body);
             }
             ast::StmtKind::Return(None) | ast::StmtKind::Break | ast::StmtKind::Continue => {}
-            ast::StmtKind::Match { subject, arms, .. } => {
-                self.expr(subject);
-                for arm in arms {
-                    let saved_locals = self.locals.clone();
-                    self.pattern(&mut arm.pattern);
-                    self.block(&mut arm.body);
-                    self.locals = saved_locals;
-                }
-            }
+            ast::StmtKind::Match { subject, arms, .. } => self.match_parts(subject, arms),
+        }
+    }
+
+    /// The subject and the arms of a `match`; each arm body sees the names
+    /// its pattern binds.
+    fn match_parts(&mut self, subject: &mut ast::Expr, arms: &mut [ast::MatchArm]) {
+        self.expr(subject);
+        for arm in arms {
+            let saved_locals = self.locals.clone();
+            self.pattern(&mut arm.pattern);
+            self.block(&mut arm.body);
+            self.locals = saved_locals;
         }
     }
 
@@ -426,7 +430,8 @@ impl<'q, 'a> Qualify<'q, 'a> {
             | ast::ExprKind::ListComp { .. }
             | ast::ExprKind::SetComp { .. }
             | ast::ExprKind::DictComp { .. }
-            | ast::ExprKind::If { .. } => self.qualify_composite(expr),
+            | ast::ExprKind::If { .. }
+            | ast::ExprKind::Match { .. } => self.qualify_composite(expr),
             ast::ExprKind::Int(_)
             | ast::ExprKind::Float(_)
             | ast::ExprKind::Str(_)
@@ -437,8 +442,8 @@ impl<'q, 'a> Qualify<'q, 'a> {
         }
     }
 
-    /// Qualifies dict literals, comprehension expressions, and `if`
-    /// expressions.
+    /// Qualifies dict literals, comprehension expressions, and `if` and
+    /// `match` expressions.
     fn qualify_composite(&mut self, expr: &mut ast::Expr) {
         match &mut expr.kind {
             ast::ExprKind::Dict(pairs) => {
@@ -467,6 +472,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 elifs,
                 else_,
             } => self.if_chain(cond, then, elifs, else_.as_deref_mut()),
+            ast::ExprKind::Match { subject, arms, .. } => self.match_parts(subject, arms),
             _ => {}
         }
     }

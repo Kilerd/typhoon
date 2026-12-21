@@ -1,6 +1,6 @@
 //! Block tails, open ends, and `if` expressions in the parser (RFC-0015
-//! §4.5 #1, §4.6 #1, §4.8 #1), with the diagnostics of §4.10 #9, #10, #13,
-//! #14, and #15.
+//! §4.5 #1, §4.6 #1, §4.8 #1), with the diagnostics of §4.10 #10, #13, #14,
+//! and #15. `match` expressions are in `match_values.rs`.
 
 mod common;
 
@@ -77,12 +77,8 @@ fn a_value_tail_in_a_nested_else_if_branch_counts() {
 }
 
 #[test]
-fn loops_and_match_statements_never_open_the_end() {
-    for stmt in [
-        "while c {\n    1\n}",
-        "for x in xs {\n    x\n}",
-        "match x {\n    _ => { 1 }\n}",
-    ] {
+fn loops_never_open_the_end() {
+    for stmt in ["while c {\n    1\n}", "for x in xs {\n    x\n}"] {
         let block = main_body(stmt);
         assert!(block.tail.is_none(), "{stmt}");
         assert!(!block.open_end, "{stmt}");
@@ -266,21 +262,6 @@ fn a_continued_if_statement_suggests_binding_its_value() {
     );
     let found = diags(&wrap_in_main("while c {} * 3;"));
     assert!(found[0].help.is_empty(), "{:?}", found[0].help);
-}
-
-#[test]
-fn a_match_expression_names_the_workaround() {
-    let found = diags(&wrap_in_main("let n = match x {\n    _ => { 1 }\n};"));
-    assert_eq!(
-        found[0].message,
-        "`match` is a statement and cannot be used as an expression"
-    );
-    assert_eq!(
-        found[0].help,
-        [
-            "declare `let x: T` before the `match` and assign it in each arm; `match` expressions are not supported yet"
-        ]
-    );
 }
 
 #[test]
