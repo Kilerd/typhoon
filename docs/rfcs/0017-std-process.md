@@ -17,7 +17,7 @@ This RFC adds synchronous subprocess execution to virtual module `std.process`, 
 1. **Synchronous `Command` API in virtual module `std.process`**: Adds free function `process.command(program: str) -> Command` and three opaque types (`Command`, `Output`, `ExitStatus`) to the existing virtual module `std.process` (keeping `process.exit` unchanged and avoiding hybrid virtual/source modules prohibited by `RFC-0012` §4.2 #3). `Command` exposes chainable builder methods (`arg`, `args`, `stdin`, `env`, `env_clear`) and two synchronous execution methods: `output()` (captures `stdout`/`stderr`, feeds optional `stdin`) and `status()` (inherits `stdout`/`stderr`, manages `SIGINT` during wait). No `Child` handle or raw pipe descriptors are exposed in v1 (§4.1–§4.2).
 2. **Direct `libc` POSIX implementation (`posix_spawnp`, internal `poll(2)`, `waitpid`)**: Implemented directly on `libc` (no Rust `std::process::Command`, no `fork` + `exec`) to avoid pulling `std::process` into every native staticlib binary and to stay safe alongside Boehm GC threads. Restores `SIGPIPE` to `SIG_DFL` in children (`RFC-0010` §4.4 #4), clears child signal masks (`RFC-0010` §4.5 #8), flushes stdout before spawning, keeps child pipe ends blocking with `FD_CLOEXEC`, multiplexes `stdin`/`stdout`/`stderr` through runtime-internal `poll(2)` to prevent pipe deadlocks, ignores `EPIPE` on `stdin` writes, and guarantees `kill(SIGKILL)` + `waitpid` reaping on every error path (§4.3–§4.6).
 3. **Reuse of `std.io.IoError` plus inline `IoError.not_found()`**: Reuses `IoErrKind` (`1..=6`) with zero new error kinds and adds portable `IoError.not_found(self) -> bool` (`Targets::Both`), lowered inline as `TyIoError.kind == 1` on both LLVM and WebAssembly (mirroring `RFC-0013`'s `would_block()`) with zero new runtime exports (§4.7).
-4. **Driver filesystem and environment primitives (independent PR B)**: Adds `fs.create_dir_all`, `fs.remove_file`, `fs.remove_dir_all`, `fs.make_temp_dir`, and `env.current_exe`—the exact primitives `driver` and `cli` lack today. Enforces strict security invariants: `remove_dir_all` never follows symlinks (`openat(O_NOFOLLOW | O_DIRECTORY)` + `unlinkat`) and rejects root/`.`/`..` paths before touching disk; `make_temp_dir` rejects `/` / `..` / NUL in `prefix` and atomically creates a `0700` directory via `mkdtemp` (§4.8).
+4. **Driver filesystem and environment primitives (independent PR B)**: Adds six primitives—`fs.create_dir_all`, `fs.remove_file`, `fs.remove_dir_all`, `fs.make_temp_dir`, `fs.canonicalize`, and `env.current_exe`—the exact set `driver` and `cli` lack today (including `RFC-0007` §4.4 #2 `@link` symlink deduplication). Enforces strict security invariants: `remove_dir_all` strips trailing `'/'` before any syscall, operates through a parent directory descriptor (`fstatat(AT_SYMLINK_NOFOLLOW)` + `openat(O_NOFOLLOW | O_DIRECTORY)` + `unlinkat`) so neither the final component nor any descendant follows symlinks, and rejects root/`.`/`..` paths before touching disk; `make_temp_dir` rejects `/` / `..` / NUL in `prefix` and atomically creates a `0700` directory via `mkdtemp` (§4.8).
 5. **Native-only boundary and zero wasm overhead**: `process.exit` and `IoError.not_found()` remain `Targets::Both`; every new function and opaque type in `std.process`, `std.fs`, and `std.env` is `Targets::NativeOnly` (compile-time error on wasm/playground, including type annotations and opaque method calls in mixed-target modules). `typhoon_rt.wasm` adds **+0 B** with unchanged exports and function bodies, `loader.js` has zero changes, and unaffected programs emit byte-identical LLVM IR and user wasm (§4.9–§4.10).
 
 Design options are compared in §6, five open questions plus one prerequisite confirmation for maintainer review are listed in §7, and the decision record placeholder is in §8.
@@ -40,9 +40,9 @@ Several operations sometimes assumed to require subprocesses do **not** exist in
 - `typhoon run` does not forward `SIGTERM` (`RFC-0010` §4.5 #8).
 - Setting `cwd`, clearing environments, and injecting per-child variables appear only in the Rust test harness (`crates/driver/src/lib.rs:680-729`), which stays in Rust under an external-compiler mode (`docs/DESIGN.md` §8, `B4`). However, `env` and `env_clear` are already promised by `RFC-0010` §4.18 #5 and are trivial to include in `posix_spawnp`'s `envp` construction.
 
-**Why `stdin` IR piping must be retained**: An earlier alternative considered writing LLVM IR to a temporary `.ll` file and passing its path to `clang` to avoid feeding `stdin`. However, `crates/codegen` emits LLVM IR without a `source_filename` header (`crates/driver/src/lib.rs:530-531`). When `clang` reads a `.ll` file on disk, LLVM uses the input path as the module identifier and can emit an `STT_FILE` symbol containing that temporary directory path. Because scratch directories have unique per-run names, that path risks breaking `B5`'s requirement that Linux `stage2` and `stage3` compiler binaries are byte-identical (`docs/DESIGN.md` §8). Piping IR over `stdin` (`-x ir - -x none`) eliminates transient paths from the input and adds only one writable descriptor to the runtime's internal `poll(2)` loop (verified empirically in §7).
+**Why `stdin` IR piping must be retained**: An earlier alternative considered writing LLVM IR to a temporary `.ll` file and passing its path to `clang` to avoid feeding `stdin`. However, `crates/codegen/src` emits LLVM IR without a `source_filename` header (and without a target triple, `crates/driver/src/lib.rs:530-531`). When `clang` reads a `.ll` file on disk, LLVM uses the input path as the module identifier and can emit an `STT_FILE` symbol containing that temporary directory path. Because scratch directories have unique per-run names, that path risks breaking `B5`'s requirement that Linux `stage2` and `stage3` compiler binaries are byte-identical (`docs/DESIGN.md` §8). Piping IR over `stdin` (`-x ir - -x none`) eliminates transient paths from the input and adds only one writable descriptor to the runtime's internal `poll(2)` loop (to be verified empirically in §7).
 
-**Missing driver filesystem and environment primitives**: `std.fs` currently provides only reading, writing, listing, and file-kind predicates (`RFC-0006`, `RFC-0010`), and `std.env` provides only `args()` and `get()`. `RFC-0010` §4.19 explicitly deferred directory creation and file/directory deletion to the subprocess RFC. Auditing `crates/driver` identifies five required primitives:
+**Missing driver filesystem and environment primitives**: `std.fs` currently provides only reading, writing, listing, and file-kind predicates (`RFC-0006`, `RFC-0010`), and `std.env` provides only `args()` and `get()`. `RFC-0010` §4.19 explicitly deferred directory creation and file/directory deletion to the subprocess RFC. Auditing `crates/driver` identifies six required primitives:
 
 | Needed primitive | Rust driver location | Why needed |
 |---|---|---|
@@ -50,16 +50,17 @@ Several operations sometimes assumed to require subprocesses do **not** exist in
 | `fs.remove_file` | `deps.rs:188, 195` | Remove built binary when dynamic-dependency check fails |
 | `fs.remove_dir_all` | `temp.rs:28, 47` | Clean up scratch directories on exit |
 | `fs.make_temp_dir` | `temp.rs:20-31` | Create a unique scratch directory for `typhoon run` (replaces `temp_dir() + pid + counter` with atomic `mkdtemp`) |
+| `fs.canonicalize` | `link.rs:100-107` | Deduplicate `@link` inputs across symlinks (`RFC-0007` §4.4 #2, `crates/driver/tests/ffi.rs:388`) |
 | `env.current_exe` | `toolchain.rs:49` | Locate `libtyphoon_runtime.a` next to the running compiler binary |
 
-(`std::fs::canonicalize` appears once in `crates/driver/src/link.rs:101` solely for `@link` path deduplication and is not required in v1; see §4.13.)
+For passing `@link` file paths to `clang` without dereferencing symlinks (preserving `#include "x.h"` resolution relative to the symlink's directory and preventing leading `-` from being parsed as a flag, `crates/driver/src/link.rs:106-123`), the self-hosted driver can pass the un-dereferenced relative path with a `"./"` prefix whenever it does not start with `'/'`, avoiding any need for `env.current_dir()` in v1 while using `fs.canonicalize` strictly as the deduplication key.
 
 | Goal | Design consequence |
 |---|---|
 | Python-like readability | Concise `process.command("clang").args([...]).stdin(ir).output()?`, `st.success()`, `st.exit_code()`, `err.not_found()`. |
 | Rust-like strong typing | Opaque `Command`, `Output`, `ExitStatus` handles; fallible OS operations return `Result<T, io.IoError>`; pre-spawn validation rejects malformed NUL/env inputs cleanly. |
 | `struct`, not `class` | Fits cleanly in the virtual `std` table as opaque types with methods (matching `std.net`), with no inheritance and no GC finalizers. |
-| Compiled, single binary, fast builds | Thin `libc` wrappers (`posix_spawnp`, `poll`, `waitpid`, `mkdir`, `unlink`, `openat`, `unlinkat`, `mkdtemp`); zero new crates, zero new dynamic libraries. |
+| Compiled, single binary, fast builds | Thin `libc` wrappers (`posix_spawnp`, `poll`, `waitpid`, `mkdir`, `unlink`, `openat`, `unlinkat`, `mkdtemp`, `realpath`); zero new crates, zero new dynamic libraries. |
 | Performance close to Go | Zero-copy `str` retention for `stdin(ir)`; `poll(2)` avoids spawning helper OS threads for pipe draining; inline `IoError.not_found()` compiles to two instructions. |
 | Native/wasm parity | `Targets::NativeOnly` compile-time rejection on wasm/playground for new items; `process.exit` and `IoError.not_found()` stay `Targets::Both`; `typhoon_rt.wasm` +0 B. |
 
@@ -71,7 +72,6 @@ All examples use `RFC-0001`–`RFC-0015` syntax (`;` statement terminators, `#` 
 
 ```typhoon
 import std.env;
-import std.io;
 import std.process;
 
 fn link_ir(ir: str, runtime_lib: str, gc_lib: str, out_path: str) -> Result<None, str> {
@@ -143,27 +143,54 @@ fn find_self_exe() -> str | None {
 
 ```typhoon
 import std.fs;
-import std.io;
 import std.process;
 
-fn run_in_scratch(program_args: list<str>, compiled_bin_bytes: bytes) -> Result<None, io.IoError> {
-    let scratch = fs.make_temp_dir("typhoon-run-")?;
+fn compile_and_run(
+    ir: str,
+    runtime_lib: str,
+    gc_lib: str,
+    program_args: list<str>,
+) -> Result<None, str> {
+    let scratch_res = fs.make_temp_dir("typhoon-run-");
+    if scratch_res is Err {
+        return Err(scratch_res.message());
+    }
+    let scratch = scratch_res;
     let bin_dir = scratch + "/bin";
-    fs.create_dir_all(bin_dir)?;
+    let mk_res = fs.create_dir_all(bin_dir);
+    if mk_res is Err {
+        let _ = fs.remove_dir_all(scratch);
+        return Err(mk_res.message());
+    }
 
     let bin_path = bin_dir + "/app";
-    fs.write_bytes(bin_path, compiled_bin_bytes)?;
-    # (In the real driver, `clang -o bin_path` writes the executable directly.)
+    let link_out = process.command("clang")
+        .args(["-O2", "-Wno-override-module", "-x", "ir", "-", "-x", "none"])
+        .args([runtime_lib, gc_lib, "-o", bin_path])
+        .stdin(ir)
+        .output();
+    if link_out is Err {
+        let _ = fs.remove_dir_all(scratch);
+        if link_out.not_found() {
+            return Err("cannot run `clang`: executable not found");
+        }
+        return Err(link_out.message());
+    }
+    if not link_out.status().success() {
+        let _ = fs.remove_dir_all(scratch);
+        return Err(link_out.stderr().decode_lossy() + link_out.stdout().decode_lossy());
+    }
 
     let status = process.command(bin_path).args(program_args).status();
     let _ = fs.remove_dir_all(scratch);
-
-    let st = status?;
-    process.exit(st.exit_code());
+    if status is Err {
+        return Err(status.message());
+    }
+    process.exit(status.exit_code());
 }
 ```
 
-`status()` inherits the parent's `stdin`, `stdout`, and `stderr`, guards `SIGINT` while waiting so Ctrl-C terminates the child rather than the wrapper, and returns an `ExitStatus` whose `exit_code()` maps normal exits to `0..=255` and signal deaths to `128 + sig`—ready to pass directly to `process.exit(...)`. Because Typhoon has no `Drop` destructors, the caller explicitly cleans up `scratch` before propagating `status?` or calling `process.exit`.
+`clang -o bin_path` writes a real executable with execute permissions (`fs.write_bytes` creates `0o666` files without execute bits, so it is never used for binaries). `status()` inherits the parent's `stdin`, `stdout`, and `stderr`, guards `SIGINT` while waiting so Ctrl-C terminates the child rather than the wrapper, and returns an `ExitStatus` whose `exit_code()` maps normal exits to `0..=255` and signal deaths to `128 + sig`—ready to pass directly to `process.exit(...)`. Because Typhoon has no `Drop` destructors, the caller explicitly cleans up `scratch` on every early error path as well as before `process.exit`.
 
 ### 3.4 Isolated child environments, signal inspection, and `Command` reuse
 
@@ -202,7 +229,7 @@ None 15 143
 
 ### 4.1 Module layout, items, and signatures
 
-1. **Virtual module placement (`std.process`)**: All new subprocess items live in the existing virtual module `std.process` (`crates/sema/src/stdlib.rs:238, 390-395`), matching `RFC-0010` §4.1 #3 ("`std.process` holds only `exit` in this RFC, and a later RFC adds subprocesses to it"). A source-written `crates/std-sources/std/process.ty` is disallowed by `RFC-0012` §4.2 #3 ("No hybrid modules"), and `std.process.exit` cannot move out of the virtual table because its divergence depends on `StdFn::ProcessExit` (`crates/sema/src/stdlib.rs:523-532, 583-590`, `RFC-0010` §4.3 #1). Virtual modules export only free functions and opaque types (`StdItemKind`, `stdlib.rs:213-218`), so `Command`, `Output`, and `ExitStatus` follow the exact opaque-type pattern established by `std.net` (`RFC-0013` §4.1–§4.2).
+1. **Virtual module placement (`std.process`)**: All new subprocess items live in the existing virtual module `std.process` (`crates/sema/src/stdlib.rs:239, 390-395`), matching `RFC-0010` §4.1 #3 ("`std.process` holds only `exit` in this RFC, and a later RFC adds subprocesses to it"). A source-written `crates/std-sources/std/process.ty` is disallowed by `RFC-0012` §4.2 #3 ("No hybrid modules"), and `std.process.exit` cannot move out of the virtual table because its divergence depends on `StdFn::ProcessExit` (`crates/sema/src/stdlib.rs:523-532, 583-590`, `RFC-0010` §4.3 #1). Virtual modules export only free functions and opaque types (`StdItemKind`, `stdlib.rs:213-218`), so `Command`, `Output`, and `ExitStatus` follow the exact opaque-type pattern established by `std.net` (`RFC-0013` §4.1–§4.2).
 2. **Complete item table**:
 
 | Module | Item | Kind / Signature | Targets | PR |
@@ -216,6 +243,7 @@ None 15 143
 | `std.fs` | `remove_file` | `fn remove_file(path: str) -> Result<None, io.IoError>` | `NativeOnly` | B |
 | `std.fs` | `remove_dir_all` | `fn remove_dir_all(path: str) -> Result<None, io.IoError>` | `NativeOnly` | B |
 | `std.fs` | `make_temp_dir` | `fn make_temp_dir(prefix: str) -> Result<str, io.IoError>` | `NativeOnly` | B |
+| `std.fs` | `canonicalize` | `fn canonicalize(path: str) -> Result<str, io.IoError>` | `NativeOnly` | B |
 | `std.env` | `current_exe` | `fn current_exe() -> Result<str, io.IoError>` | `NativeOnly` | B |
 
 3. **Complete method table**:
@@ -245,14 +273,14 @@ None 15 143
    - No user `impl` blocks or trait implementations; uses the null-pointer niche in `T | None`.
    - No GC finalizers: `Command`, `Output`, and `ExitStatus` hold only GC-managed data and integers—never live OS file descriptors or child PIDs—so no `close()` method is needed.
 5. **No keyword arguments**: Built-in standard functions and opaque methods accept positional arguments only (`crates/sema/src/stdlib.rs`, `RFC-0006` §4.7 #6).
-6. **Must-use**: `output()`, `status()`, `create_dir_all()`, `remove_file()`, `remove_dir_all()`, `make_temp_dir()`, and `current_exe()` return `Result<..., io.IoError>`, so discarding them as an expression statement reports ``unused `Result` value`` (`RFC-0004` §4.5 #2). `Command` builder methods return `Command` (not `Result`), so statement calls such as `cmd.arg("-O2");` are valid under `RFC-0015` §4.9 #1 (`crates/sema/src/must_use.rs:47`).
+6. **Must-use**: `output()`, `status()`, `create_dir_all()`, `remove_file()`, `remove_dir_all()`, `make_temp_dir()`, `canonicalize()`, and `current_exe()` return `Result<..., io.IoError>`, so discarding them as an expression statement reports ``unused `Result` value`` (`RFC-0004` §4.5 #2). `Command` builder methods return `Command` (not `Result`), so statement calls such as `cmd.arg("-O2");` are valid under `RFC-0015` §4.9 #1 (`crates/sema/src/must_use.rs:52, 180-186`).
 
 ### 4.2 `Command`, `Output`, and `ExitStatus` semantics
 
-1. **In-place mutation + `Self` return convention**: Unlike collection mutators (`bytes.append`, `bytes.extend`, `bytes.clear`, `list.append`), streaming writers (`JsonWriter.*` in `crates/std-sources/std/json.ty`), and lifecycle mutators (`Poller.unregister`, `*.close` in `crates/sema/src/stdlib/net.rs`)—all of which return `None`—`Command`'s five configuration methods (`arg`, `args`, `stdin`, `env`, `env_clear`) mutate `self` in place and **return `self` (`Command`)**. Because `RFC-0015` §4.9 #1 permits any non-`Result` call statement ending in `;` to discard its result, returning `Command` supports both fluent one-liners (`process.command("brew").args(["--prefix", "bdw-gc"]).output()?`) and multi-line conditional configuration (`cmd.args(...); cmd.stdin(ir);`) at zero allocation cost (the runtime returns the same `TyCommand*` pointer). Returning `None` is compared in §6.6.
+1. **In-place mutation + `Self` return convention**: Unlike collection mutators (`bytes.append`, `bytes.extend`, `bytes.clear`, `list.append`), streaming writers (`JsonWriter.*` in `crates/std-sources/std/json.ty`), and lifecycle mutators (`Poller.unregister`, `*.close` in `crates/sema/src/stdlib/net.rs`)—all of which return `None`—`Command`'s five configuration methods (`arg`, `args`, `stdin`, `env`, `env_clear`) mutate `self` in place and **return `self` (`Command`)**. Because `RFC-0015` §4.9 #1 permits any non-`Result` call statement ending in `;` to discard its result, returning `Command` supports both fluent one-liners (`process.command("brew").args(["--prefix", "bdw-gc"]).output()?`) and multi-line conditional configuration (`cmd.args(...); cmd.stdin(ir);`) at zero allocation cost (the runtime returns the same `TyCommand*` pointer). Note that because configuration methods mutate `self` in place, `let b = a.arg("x");` aliases and mutates `a` (§5 #7, §6.6). Returning `None` is compared in §6.6.
 2. **Value snapshots (no aliasing with mutable buffers/lists)**:
    - `process.command(program: str)` stores `program` (immutable `str`) with empty argument list, `stdin = None`, `inherit_env = true`, and empty env overrides. `process.command` never fails or panics; invalid `program` values are diagnosed at `output()` / `status()` (§4.3 #1).
-   - `arg(self, value: bytes | str) -> Command` reuses `Checker::check_bytes_or_str_arg` (`crates/sema/src/stdlib.rs:533`, matching `io.write` and `TcpStream.write`). It appends one raw byte-string argument to `self`. If `value` is a `bytes`, its current bytes are copied immediately so later mutations to `value` do not alter `cmd`; if `value` is a `str`, its immutable UTF-8 bytes may be retained or copied identically.
+   - `arg(self, value: bytes | str) -> Command` reuses `Checker::check_bytes_or_str_arg` (`crates/sema/src/builtin_args.rs:120`, called from `crates/sema/src/stdlib.rs:533, 697`, matching `io.write` and `TcpStream.write`). It appends one raw byte-string argument to `self`. If `value` is a `bytes`, its current bytes are copied immediately so later mutations to `value` do not alter `cmd`; if `value` is a `str`, its immutable UTF-8 bytes may be retained or copied identically.
    - `args(self, items: list<str>) -> Command` iterates `items` at call time and appends each element in order; later mutations to `items` do not affect `cmd`. (Because Typhoon has no `list<bytes | str>` type, `args` accepts `list<str>`, matching `env.args() -> list<str>` and string-literal lists; callers passing raw byte arguments call `cmd.arg(b)` in a loop.)
    - **Non-UTF-8 argument boundary**: Allowing `bytes | str` in `Command.arg` ensures `std.process` itself can pass arbitrary non-NUL raw bytes to a child process on Unix. However, `std.env.args()` decodes parent command-line arguments lossily with U+FFFD (`RFC-0006` §4.2 #3, `crates/runtime/src/io.rs:309-319`). Consequently, a self-hosted `typhoon run -- ARGS` using `env.args()` will replace invalid UTF-8 bytes with U+FFFD rather than forwarding raw bytes (unlike Rust's `crates/cli/tests/cli.rs:528` test). Adding `env.args_bytes() -> list<bytes>` later is purely additive and plugs directly into `Command.arg(bytes | str)` (§7 prerequisite confirmation).
    - `stdin(self, data: bytes | str) -> Command` reuses `Checker::check_bytes_or_str_arg`. It sets (or replaces) `self`'s configured `stdin` payload with a snapshot of `data`'s bytes at call time: for `bytes`, the bytes are copied immediately so later mutations to the buffer cannot affect `cmd`; for `str`, the immutable `str` reference may be retained directly (zero copy for multi-megabyte LLVM IR). Passing an empty value (`""` or `b""`) sets `stdin` to a configured empty payload (distinct from unset in `status()`, see #5).
@@ -272,7 +300,7 @@ None 15 143
    - `st.code() -> int | None`: `WEXITSTATUS(raw)` (`0..=255`) when `WIFEXITED(raw)` is true; `None` otherwise.
    - `st.signal() -> int | None`: `WTERMSIG(raw)` (`>= 1`) when `WIFSIGNALED(raw)` is true; `None` otherwise.
    - `st.success() -> bool`: `True` iff `WIFEXITED(raw) && WEXITSTATUS(raw) == 0`.
-   - `st.exit_code() -> int`: shell-style exit status guaranteed to lie in `0..=255` (matching `crates/cli/src/run.rs:58-71` and `crates/driver/src/lib.rs:748-760`):
+   - `st.exit_code() -> int`: shell-style exit status guaranteed to lie in `0..=255` (matching `crates/cli/src/run.rs:58-71`, which clamps to `u8` with fallback `1`; note that the test-harness helper `crates/driver/src/lib.rs:748-760` returns `i32` with fallback `-1`):
      - If `WIFEXITED(raw)`: `WEXITSTATUS(raw)`.
      - If `WIFSIGNALED(raw)`: `128 + sig` when `1 <= sig <= 127`; otherwise `1` (defensive clamp so passing `st.exit_code()` directly to `process.exit(...)` can never trigger `RFC-0010` §4.3 #3's range panic).
      - Fallback (unreachable for normal `waitpid(..., 0)` termination): `1`.
@@ -286,11 +314,12 @@ None 15 143
 2. **Constructing `argv` and `envp`**:
    - `argv[0]` is `program` (NUL-terminated), followed by each configured argument (NUL-terminated), followed by `NULL`.
    - `envp`:
+     - Because `libc 0.2.189` does not export `environ` on Unix, the runtime accesses the current process environment via `unsafe extern "C" { static environ: *const *const c_char; }` on Linux and `unsafe extern "C" { fn _NSGetEnviron() -> *mut *const *const c_char; }` on macOS.
      - If `inherit_env == true` and `env` overrides are empty: pass the process's existing `environ` pointer directly (zero allocations and zero copying; Typhoon programs are single-threaded and never call `setenv`/`putenv`, `RFC-0010` §4.18 #5).
      - Otherwise: build a fresh `Vec<CString>` starting from either empty (`inherit_env == false`) or a copy of current `environ` entries (`inherit_env == true`), applying overrides in insertion order (replacing any existing entry whose key prefix before the first `'='` matches byte-for-byte, or appending `NAME=VALUE\0`), followed by `NULL`.
 3. **`PATH` resolution contract**:
    - **Rule**: If `program` contains `'/'`, the runtime executes `program` directly with no `PATH` lookup. If `program` does **not** contain `'/'`, the runtime searches the **parent process's `PATH`**—ignoring any `PATH` override set by `cmd.env("PATH", ...)` and ignoring `cmd.env_clear()`. The child still receives its own configured `envp` (including any overridden or cleared `PATH`). Callers that want to run a binary outside the parent's `PATH` pass a path containing `'/'` (such as `./tool` or `/opt/bin/clang`).
-   - **Platform nuances and cross-OS safeguard**: POSIX.1-2008 specifies that `posix_spawnp` searches the caller's `PATH` (`getenv("PATH")`), not `envp`'s `PATH` (falling back to the OS default path—`/bin:/usr/bin` on Linux glibc/musl, `/usr/bin:/bin` on macOS Darwin—when parent `PATH` is unset, and treating empty `PATH` segments as `.`). Both modern Linux glibc (`sysdeps/unix/sysv/linux/spawni.c`) and macOS Darwin `posix_spawnp` follow this rule. However, because `posix_spawnp` implementations across Unix libc versions have historically differed on `envp` `PATH` overrides, empty `PATH` handling, and `EACCES`-vs-`ENOENT` tie-breaking across multiple `PATH` entries:
+   - **Platform nuances and cross-OS safeguard**: POSIX.1-2008 specifies that `posix_spawnp` searches the caller's `PATH` (`getenv("PATH")`), not `envp`'s `PATH` (falling back to the OS default path—`/bin:/usr/bin` on Linux glibc, `/usr/local/bin:/bin:/usr/bin` on musl, and `/usr/bin:/bin` on macOS Darwin—when parent `PATH` is unset, and treating empty `PATH` segments as `.`). Both modern Linux glibc (`sysdeps/unix/sysv/linux/spawni.c`) and macOS Darwin `posix_spawnp` follow this rule. However, because `posix_spawnp` implementations across Unix libc versions have historically differed on `envp` `PATH` overrides, empty `PATH` handling, macOS `ENOEXEC` fallback to `/bin/sh`, and non-searchable `PATH` directories (`EACCES` on glibc vs. `ENOENT` on macOS, §4.11 #3):
      - When `program` contains `'/'`, call `libc::posix_spawn` directly.
      - When `program` does not contain `'/'`, call `libc::posix_spawnp`. PR A includes a cross-OS integration test on Linux and macOS CI explicitly verifying that `cmd.env("PATH", ...)` and `cmd.env_clear()` do **not** redirect lookup away from parent `PATH`, and verifying `EACCES` vs `ENOENT` behavior (§4.11, §7). If any supported target libc is observed consulting `envp`'s `PATH`, the runtime resolves bare names against parent `getenv("PATH")` and calls `libc::posix_spawn` directly so the normative rule holds identically on every OS.
 4. **Direct `libc::posix_spawnp` (no `fork` + `exec`, no `std::process::Command`)**:
@@ -312,6 +341,7 @@ None 15 143
      - If `prev.sa_sigaction` is any installed handler (in particular, `std.signal.catch_shutdown()`'s `shutdown_handler` in `crates/runtime/src/signal.rs:47`): install nothing. The parent's handler remains active (first Ctrl-C records shutdown requested; second ends the parent per `RFC-0010` §4.5 #3), while `exec` automatically resets the child's `SIGINT` (and `SIGTERM`) to `SIG_DFL`.
    - When `status()` installed `noop_sigint`, an RAII drop guard unconditionally restores `prev` via `sigaction(SIGINT, &prev, null)` before `status()` returns—whether spawning failed, `stdin` piping failed, or `waitpid` succeeded or failed.
 3. **`output()` does not alter `SIGINT`**: A program calling `output()` (such as a compiler invoking `clang`) wants Ctrl-C to interrupt the parent normally (`RFC-0010` §4.5 #8: "Compilation itself can still be interrupted as before"). `output()` therefore leaves the parent's `SIGINT` disposition untouched.
+4. **Known limitation — inherited `SIGCHLD = SIG_IGN`**: If the parent process was started with `SIGCHLD` set to `SIG_IGN` (causing the kernel to auto-reap terminated children), `waitpid` fails with `ECHILD`, which `output()` / `status()` report as `Err(IoError)` (`Other`). This matches Rust's `std::process::Command` and is documented as a known Unix limitation (§5 #8).
 
 ### 4.5 File descriptor hygiene and pre-spawn stdout flush
 
@@ -340,7 +370,7 @@ None 15 143
      - Write `&stdin_bytes[off..]` clamped to `crate::blocking::MAX_WRITE_CHUNK` (handles macOS `c_int::MAX - 1` write limit).
      - `n > 0`: advance `off += n`; if `off == stdin_bytes.len()`, close `stdin_fd` and remove it from the active set so the child sees EOF.
      - `EINTR` or `EAGAIN`/`EWOULDBLOCK`: continue looping.
-     - **`EPIPE`**: **not an error.** The child closed stdin or exited without reading all input (matching `crates/driver/src/lib.rs:571-577, 736-744`). Close `stdin_fd`, remove it from the active set, and keep draining `stdout_fd` and `stderr_fd` so the child's exit status and diagnostics are returned intact.
+     - **`EPIPE`**: **not an error.** The child closed stdin or exited without reading all input. Close `stdin_fd`, remove it from the active set, and keep draining `stdout_fd` and `stderr_fd` so the child's exit status and diagnostics are returned intact as `Ok(Output)`. *(Intentional simplification relative to `crates/driver/src/lib.rs:571-577`: the Rust driver returns `Err(BrokenPipe)` if `clang` exited with status `0` after closing `stdin` early, whereas `Command.output()` treats `EPIPE` on `stdin` uniformly as a normal early close, matching `crates/driver/src/lib.rs:736-744` and Unix tools such as `head` or `true` that legitimately exit `0` without consuming all input.)*
      - Any other write error: jump to error cleanup (#4).
    - **Readable `stdout_fd` / `stderr_fd`** (`revents & (POLLIN | POLLHUP | POLLERR) != 0`):
      - Read into a 64 KiB buffer (`crate::io::IO_CHUNK_SIZE`). Always call `read(2)` on `POLLHUP`—never close solely on `POLLHUP`, because Linux and macOS can report `POLLHUP` while unread bytes remain in the kernel pipe buffer!
@@ -370,13 +400,14 @@ None 15 143
 | `fs.remove_file` | `remove` | `path` | `remove build/out: not found` |
 | `fs.remove_dir_all` | `remove_dir` | `path` | `remove_dir /tmp/missing: not found` |
 | `fs.make_temp_dir` | `make_temp_dir` | `prefix` (or resolved base dir on `mkdtemp` failure) | `make_temp_dir ../bad: other error` |
+| `fs.canonicalize` | `canonicalize` | `path` | `canonicalize missing.c: not found` |
 | `env.current_exe` | `current_exe` | `executable` | `current_exe executable: invalid UTF-8` |
 
 3. **`errno` classification**: Uses `IoErrKind::from_errno` (`crates/runtime/src/io.rs:141-143`):
    - `ENOENT`, `ENOTDIR` → `NotFound` (`1`, `"not found"`)
    - `EACCES`, `EPERM` → `PermissionDenied` (`2`, `"permission denied"`) *(with macOS `unlink`-on-directory normalized to `IsADirectory`, §4.8 #2)*
    - `EISDIR` → `IsADirectory` (`3`, `"is a directory"`)
-   - UTF-8 validation failures (`make_temp_dir`, `current_exe`) → `InvalidUtf8` (`4`, `"invalid UTF-8"`)
+   - UTF-8 validation failures (`make_temp_dir`, `canonicalize`, `current_exe`) → `InvalidUtf8` (`4`, `"invalid UTF-8"`)
    - Everything else (`ENOMEM`, `EMFILE`, `ENFILE`, `E2BIG`, `ENOEXEC`, `ETXTBSY`, `ENAMETOOLONG`, `ENOTEMPTY`, invalid NUL/env/prefix/root inputs) → `Other` (`6`, `"other error"`)
 4. **`std.io.IoError.not_found(self) -> bool` (`Targets::Both`, PR B)**:
    - Exact counterpart to `RFC-0013`'s `IoError.would_block(self) -> bool`.
@@ -391,44 +422,56 @@ None 15 143
 Every `std.fs` function below flushes pending stdout via `ty_rt_flush_stdout()` before touching the filesystem (`RFC-0010` §4.2 #8), rejects empty or NUL-containing paths via `is_valid_fs_path` (`crates/runtime/src/fs.rs:29`) with `IoErrKind::NotFound`, and calls `libc` directly under `#[cfg(unix)]` (matching `fs.rs:237-238, 324-325` to minimize staticlib size).
 
 1. **`std.fs.create_dir_all(path: str) -> Result<None, io.IoError>`**:
-   - Normalizes repeated and trailing `'/'` characters; `"/"` and `"."` succeed immediately.
-   - Walks path prefixes iteratively (no recursion), calling `libc::mkdir(prefix, 0o777)` (masked by process `umask`) for each component.
-   - **Idempotent and race-tolerant**: If `mkdir` returns `EEXIST`, calls `libc::stat(prefix, &mut st)` (following symlinks, so an existing symlink to a directory succeeds, matching Rust `std::fs::create_dir_all`). If `S_ISDIR(st.st_mode)`, continues; if non-directory (regular file, FIFO, or broken symlink), returns `Err(io_error_with_verb("create_dir", IoErrKind::Other, path))`.
-   - If a parent component is a regular file, `mkdir` fails with `ENOTDIR` → `IoErrKind::NotFound`.
-   - Retries `EINTR` if encountered.
+   - Uses the Rust `std::fs::create_dir_all` algorithm (top-down fallback rather than shortest-prefix `mkdir`):
+     1. Strip trailing `'/'` characters (preserving `"/"` if all slashes). If the normalized path is `"/"` or `"."`, return `Ok(None)` immediately.
+     2. Attempt `libc::mkdir(p, 0o777)` (masked by process `umask`, retrying `EINTR`). If it returns `0`, return `Ok(None)`.
+     3. If `mkdir` fails with `ENOENT`: split off the last path component to obtain `parent` (if `parent` is empty or unchanged, return `Err(NotFound)`), create `parent` first (iteratively using an explicit stack of missing suffixes so arbitrarily deep paths do not risk C-stack overflow), and retry `libc::mkdir(p, 0o777)`.
+     4. If `mkdir` fails with **any** error (not just `EEXIST`—also covering `EACCES`, `EROFS`, `EPERM`, or `EISDIR` that NFS/autofs/read-only ancestor mounts may return for an already-existing directory): call `libc::stat(p, &mut st)` (following symlinks). If `stat` succeeds and `S_ISDIR(st.st_mode)`, return `Ok(None)`.
+     5. Otherwise return the original `mkdir` `errno` mapped via `IoErrKind::from_errno` (verb `"create_dir"`, subject `path`):
+        - Creating `file.txt/sub` where `file.txt` is a regular file fails with `ENOTDIR` → `IoErrKind::NotFound` (`not_found() == True`).
+        - Creating `file.txt` where `file.txt` already exists as a regular file fails with `EEXIST`, `stat` sees non-directory → `IoErrKind::Other` (`not_found() == False`).
 2. **`std.fs.remove_file(path: str) -> Result<None, io.IoError>`**:
    - Calls `libc::unlink(c_path)` directly (does **not** follow symlinks: removes a symlink itself without affecting its target).
    - **Linux/macOS directory-error normalization**: Removing a directory with `unlink(2)` returns `EISDIR` on Linux (`IoErrKind::IsADirectory`) but `EPERM` on macOS (`IoErrKind::PermissionDenied`). When `unlink` fails with `EPERM` on macOS, the runtime checks `libc::lstat(c_path, &mut st)`: if `S_ISDIR(st.st_mode)`, it maps the error to `IoErrKind::IsADirectory` (`remove <path>: is a directory`) so both OSes report the exact same kind and message.
 3. **`std.fs.remove_dir_all(path: str) -> Result<None, io.IoError>`**:
-   - **Security invariant — never follows symlinks**: Neither the top-level `path` nor any descendant entry is ever dereferenced through a symlink.
-   - **Root and dot-component guard**: Before opening or deleting anything, inspect the raw path bytes:
-     - If `path` consists solely of `'/'` characters (`"/"`, `"///"`), return `Err(io_error_with_verb("remove_dir", IoErrKind::Other, path))` immediately.
-     - Strip trailing `'/'` characters; if the final path component is `"."` or `".."` (including bare `"."` or `".."`), return `Err(io_error_with_verb("remove_dir", IoErrKind::Other, path))` immediately. (POSIX forbids `rmdir(".")`/`rmdir("..")` anyway; rejecting up front prevents deleting children before failing.)
-   - **Top-level dispatch (`lstat`)**:
-     - Call `libc::lstat(c_path, &mut st)`. On error, return `Err(io_error_with_verb("remove_dir", IoErrKind::from_errno(errno), path))` (so missing paths yield `NotFound`, matching Rust `std::fs::remove_dir_all`; callers wanting idempotent cleanup check `err.not_found()`).
-     - If `S_ISLNK(st.st_mode)`: call `libc::unlink(c_path)` and return `Ok(None)` (or mapped error). **Never** descend into a symlinked directory!
-     - If not `S_ISDIR(st.st_mode)` (e.g., a regular file or FIFO): return `Err(io_error_with_verb("remove_dir", IoErrKind::Other, path))` (explicitly `Other` rather than `NotFound`, so `err.not_found()` is `True` only when the path does not exist).
-   - **TOCTOU-safe recursive removal (`openat` + `O_NOFOLLOW | O_DIRECTORY` + `unlinkat`)**:
-     - Open the top-level directory with `libc::open(c_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` (if swapped to a symlink after `lstat`, `ELOOP` / `ENOTDIR` aborts safely without following it).
-     - Recursively drain each opened directory fd (`dirfd`):
-       - Wrap `dirfd` with `libc::fdopendir(dirfd)` (transfers ownership of `dirfd`; `closedir` closes it on every exit path).
-       - Iterate entries via `libc::readdir` (resetting `errno = 0` before each call, skipping `"."` and `".."`).
-       - For each entry name, call `libc::fstatat(dirfd, name, &mut child_st, libc::AT_SYMLINK_NOFOLLOW)`:
-         - If `S_ISDIR(child_st.st_mode)`: open the subdirectory with `libc::openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`, recursively drain it, then call `libc::unlinkat(dirfd, name, libc::AT_REMOVEDIR)`.
-         - For every other type—regular files, **symlinks (including symlinks to directories)**, FIFOs, sockets: call `libc::unlinkat(dirfd, name, 0)`.
-       - Close the `DIR*` with `libc::closedir`.
-     - Finally call `libc::rmdir(c_path)`.
-     - Using `openat(O_NOFOLLOW | O_DIRECTORY)` + `unlinkat` avoids both `PATH_MAX` limits and CVE-2022-21658-style TOCTOU symlink-swap races. On pathologically deep directory trees where open fds exceed `RLIMIT_NOFILE`, `openat` returns `EMFILE` cleanly as `Err(IoError)` (`Other`) without panicking.
+   - **Security invariant and scope**: Neither the **final path component** nor any **descendant** entry is ever dereferenced through a symlink (intermediate directory components in `parent` are resolved normally by POSIX, matching Rust `std::fs::remove_dir_all`).
+   - **Path normalization and root/dot guard (pure helper)**: Before any syscall, strip all trailing `'/'` characters from `path` to produce `p`. **All** subsequent syscalls operate on `p` (never raw `path`, preventing POSIX trailing-slash symlink dereference on `"link/"` or `"rootlink/"`!):
+     - If `p` is empty (meaning `path` consisted solely of `'/'` characters such as `"/"` or `"///"`), return `Err(io_error_with_verb("remove_dir", IoErrKind::Other, path))` immediately.
+     - Split `p` at the last `'/'` into `(parent, base)`: if `'/'` is absent, `parent = "."` and `base = p`; if the last `'/'` is at index `0`, `parent = "/"` and `base = &p[1..]`; otherwise `parent = &p[..idx]` and `base = &p[idx + 1..]`.
+     - If `base` is `"."` or `".."` (covering `"."`, `".."`, `"sub/."`, `"sub/.."`), return `Err(io_error_with_verb("remove_dir", IoErrKind::Other, path))` immediately. (This normalization + guard lives in a pure function unit-tested directly without touching disk, §4.11 #1.)
+   - **Parent-descriptor top-level dispatch (TOCTOU-free)**:
+     - Open `parent` with `libc::open(c_parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC)` → `pfd` (closed on every exit path).
+     - Inspect `base` via `libc::fstatat(pfd, c_base, &mut st, libc::AT_SYMLINK_NOFOLLOW)`:
+       - On error: return `Err(io_error_with_verb("remove_dir", IoErrKind::from_errno(errno), path))` (so missing paths yield `NotFound`, matching Rust `std::fs::remove_dir_all`; callers wanting idempotent cleanup check `err.not_found()`).
+       - If `S_ISLNK(st.st_mode)`: call `libc::unlinkat(pfd, c_base, 0)` and return `Ok(None)` (or mapped error). **Never** descend into a symlinked directory—even when the caller passed `"link/"` or `"link//"`!
+       - If not `S_ISDIR(st.st_mode)` (e.g., regular file or FIFO): return `Err(io_error_with_verb("remove_dir", IoErrKind::Other, path))` (explicitly `Other` rather than `NotFound`, so `err.not_found()` is `True` only when the path does not exist).
+   - **Iterative, TOCTOU-safe tree removal (`openat` + `O_NOFOLLOW | O_DIRECTORY` + `unlinkat`)**:
+     - Open the target directory via `libc::openat(pfd, c_base, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` → `root_fd` (if swapped to a symlink after `fstatat`, `ELOOP` / `ENOTDIR` aborts safely without following it).
+     - Drain the directory tree using an **explicit heap-allocated directory stack** (`Vec<DirFrame>`) instead of C-stack recursion so deep directory trees on systems with large `RLIMIT_NOFILE` (e.g., `1_048_576` in Linux containers) never cause a stack overflow; if `openat` hits `EMFILE`, return `Err(IoError)` (`Other`) cleanly without panicking.
+     - For each frame `(dirfd, dirp)`:
+       - Wrap `dirfd` with `libc::fdopendir(dirfd)`; if `fdopendir` returns `NULL`, explicitly `libc::close(dirfd)` before returning `Err` (since `fdopendir` takes ownership only on success).
+       - Iterate entries via `libc::readdir` (resetting `errno = 0` before each call, skipping `"."` and `".."`):
+         - Call `libc::fstatat(dirfd, name, &mut child_st, libc::AT_SYMLINK_NOFOLLOW)`:
+           - If `S_ISDIR(child_st.st_mode)`: push child `openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` onto the stack; when popped and drained, remove it with `libc::unlinkat(dirfd, name, libc::AT_REMOVEDIR)`.
+           - For every other type—regular files, **symlinks (including symlinks to directories)**, FIFOs, sockets: call `libc::unlinkat(dirfd, name, 0)`.
+       - **macOS `readdir` + `unlinkat` retry**: On macOS (APFS/HFS+), unlinking entries while iterating a `DIR*` can cause `readdir` to skip entries, making the subsequent `unlinkat(..., AT_REMOVEDIR)` fail with `ENOTEMPTY`. Whenever `unlinkat(..., AT_REMOVEDIR)` fails with `ENOTEMPTY` after removing at least one entry in that pass, call `libc::rewinddir(dirp)` and rescan until empty or a pass makes no progress.
+       - Close each finished frame with `libc::closedir(dirp)` (also closing all open stack frames on error paths).
+     - Finally remove the empty top-level directory via `libc::unlinkat(pfd, c_base, libc::AT_REMOVEDIR)` (eliminating the path-based `rmdir(path)` TOCTOU race as well) and close `pfd`.
 4. **`std.fs.make_temp_dir(prefix: str) -> Result<str, io.IoError>`**:
    - **Strict `prefix` validation**: `prefix` may be empty (`""`), and MUST NOT contain `'/'`, `'\0'`, or the substring `".."`. Any violating `prefix` is rejected before touching the filesystem with `Err(io_error_with_verb("make_temp_dir", IoErrKind::Other, prefix_bytes))`.
    - **Base directory selection**: Read `libc::getenv(c"TMPDIR")`.
      - If unset or empty, use `b"/tmp"`.
-     - Otherwise, validate the `TMPDIR` bytes as UTF-8 **before** calling `mkdtemp`; if invalid UTF-8, return `Err(io_error_with_verb("make_temp_dir", IoErrKind::InvalidUtf8, prefix_bytes))` without creating any directory on disk.
-     - Trim trailing `'/'` characters from the base directory (preserving `"/"` if `TMPDIR` is all slashes).
-   - **Atomic creation (`0700`)**: Construct NUL-terminated template `<base>/<prefix>XXXXXX\0` and call `libc::mkdtemp(template.as_mut_ptr())`. `mkdtemp(3)` atomically generates a unique name and creates the directory with mode **`0700`** (owner-only permissions, eliminating symlink-squatting races in shared `/tmp`).
+     - Otherwise, validate the `TMPDIR` bytes as UTF-8 **before** calling `mkdtemp`; if invalid UTF-8, return `Err(io_error_with_verb("make_temp_dir", IoErrKind::InvalidUtf8, prefix_bytes))` without creating any directory on disk. (If `TMPDIR` is set to a relative path, `make_temp_dir` creates the directory under that relative path and returns a relative path without canonicalizing.)
+     - Trim trailing `'/'` characters from the base directory (preserving `b"/"` if `TMPDIR` consists solely of `'/'`).
+   - **Atomic creation (`0700`)**: Construct NUL-terminated template: if `base == b"/"`, use `"/<prefix>XXXXXX\0"` (avoiding a double leading slash `"//"`), otherwise `"<base>/<prefix>XXXXXX\0"`. Call `libc::mkdtemp(template.as_mut_ptr())`. `mkdtemp(3)` atomically generates a unique name and creates the directory with mode **`0700`** (owner-only permissions, eliminating symlink-squatting races in shared `/tmp`).
    - On failure (`NULL`), return `Err(io_error_with_verb("make_temp_dir", IoErrKind::from_errno(errno), base_bytes))`. On success, return the resulting path as `Ok(str)`.
-5. **`std.env.current_exe() -> Result<str, io.IoError>`**:
-   - **Linux**: Calls `libc::readlink(c"/proc/self/exe", buf, cap)` in a doubling loop (starting at 256 bytes, capped at 64 KiB; if `n == cap` still fills the cap, return `Other`).
+5. **`std.fs.canonicalize(path: str) -> Result<str, io.IoError>`**:
+   - Flushes stdout (`ty_rt_flush_stdout()`) and rejects empty or NUL-containing paths via `is_valid_fs_path` with `IoErrKind::NotFound` (verb `"canonicalize"`).
+   - Calls `libc::realpath(c_path.as_ptr().cast(), std::ptr::null_mut())`. On `NULL`, returns `Err(io_error_with_verb("canonicalize", IoErrKind::from_errno(errno), path))`.
+   - Copies the returned NUL-terminated bytes, unconditionally frees the `malloc`'d buffer via `libc::free`, and validates UTF-8 via `crate::str_build::str_from_utf8` (non-UTF-8 returns `IoErrKind::InvalidUtf8`).
+   - Satisfies `RFC-0007` §4.4 #2 `@link` symlink deduplication in the self-hosted `driver` (§2).
+6. **`std.env.current_exe() -> Result<str, io.IoError>`**:
+   - **Linux**: Calls `libc::readlink(c"/proc/self/exe", buf, cap)` in a doubling loop (starting at 256 bytes, capped at 64 KiB; if `n == cap` still fills the cap, return `Other`). Note: if the running executable was unlinked after launch, Linux returns the path suffixed with `" (deleted)"` (matching kernel behavior and Rust `std::env::current_exe`).
    - **macOS**: Declares `extern "C" { fn _NSGetExecutablePath(buf: *mut c_char, bufsize: *mut u32) -> c_int; }` (from `libSystem`, already linked in every macOS binary). Calls with a 1024-byte buffer; if it returns `-1`, resizes to the updated `bufsize` and retries once. Strips the trailing NUL, then resolves relative segments and symlinks via `libc::realpath(raw_ptr, null)` (freeing the `malloc`'d result with `libc::free`) so macOS returns an absolute, symlink-resolved path matching Linux's `/proc/self/exe`. If `realpath` fails (for instance, if the binary was unlinked after launch), falls back to the raw `_NSGetExecutablePath` bytes.
    - **UTF-8 validation**: Validates the path bytes with `crate::str_build::str_from_utf8`; non-UTF-8 executable paths return `Err(io_error_with_verb("current_exe", IoErrKind::InvalidUtf8, b"executable"))`. OS errors map via `IoErrKind::from_errno` with subject `b"executable"`.
 
@@ -441,9 +484,9 @@ Every `std.fs` function below flushes pending stdout via `ty_rt_flush_stdout()` 
    - Today, `crates/sema/src/modules/qualify.rs:565-574` records `NativeOnlyUse` for item imports (`import std.process.Command;`) and free-function calls (`process.command(...)`), while `std.net` relies on `import std.net;` itself being native-only to catch unused helper functions like `fn f(s: net.TcpStream)`.
    - Because `import std.process;` is **not** native-only, a dead helper function `fn helper(c: process.Command) { c.arg("x"); }` (never calling `process.command`) would slip past `qualify.rs` unless type references and opaque method calls are also tracked!
    - **Normative rule**: PR A extends native-only tracking in two places:
-     1. In `crates/sema/src/modules/qualify.rs` (`resolve` for qualified type paths `alias.Type`), whenever a type path resolves to a virtual `StdItem` with `targets == Targets::NativeOnly` (such as `process.Command`, `process.Output`, `process.ExitStatus`), record a `NativeOnlyUse` (`kind: StdVirtual`, `source: item.module`, `form: ItemImport` or a new `NativeOnlyForm::TypeRef` labeled `native-only standard library type`).
-     2. In `crates/sema/src/stdlib.rs` (`check_opaque_method`), whenever `kind` is a native-only opaque type (`Command`, `Output`, `ExitStatus`, and symmetrically `std.net`'s four types), record a `NativeOnlyUse` (`kind: StdVirtual`, `source: "std.process"`, `form: Call`).
-   - Every reference to a native-only item—module import (if all-native), item import, type annotation, free-function call, or opaque method call, including inside uninstantiated generics and unreachable functions—is therefore rejected at compile time on WebAssembly and in the playground.
+     1. In `crates/sema/src/modules/qualify.rs` (`fn ty` / `resolve` for qualified type paths `alias.Type`), whenever a type path resolves to a virtual `StdItem` with `targets == Targets::NativeOnly` (such as `process.Command`, `process.Output`, `process.ExitStatus`), record a `NativeOnlyUse` (`kind: StdVirtual`, `source: item.module.to_string()`, `form: NativeOnlyForm::TypeRef`). Importantly, this check runs unconditionally for **all** type annotations—**not** gated on `in_fn_body`—so function parameter/return signatures, struct fields, and generic type arguments are all captured. Update the exhaustive label `match` in `crates/codegen-wasm/src/lib.rs:157-170` with `(StdVirtual | StdSource, NativeOnlyForm::TypeRef) => "native-only standard library type"`.
+     2. In `crates/sema/src/stdlib.rs` (`check_opaque_method`), whenever `kind` is a native-only opaque type (`Command`, `Output`, `ExitStatus`, and symmetrically `std.net`'s four types), record a `NativeOnlyUse` (`kind: StdVirtual`, `source: func.module().to_string()`, `form: NativeOnlyForm::Call`), using the opaque type's canonical owning module (`"std.process"` or `"std.net"`).
+   - Every reference to a native-only item—module import (if all-native), item import, type annotation, free-function call, or opaque method call, including inside uninstantiated generics, struct fields, and unreachable functions—is therefore rejected at compile time on WebAssembly and in the playground.
 3. **Diagnostic help text (`crates/codegen-wasm/src/lib.rs:107-146`)**:
    - Add dedicated arms to `native_only_help` so mixed-target modules never emit the misleading generic message `` `std.fs` cannot run on WebAssembly``:
      - `"std.process"` CLI: ``subprocesses cannot be started in a WebAssembly program; build a native binary with `typhoon build <entry>` ``
@@ -454,7 +497,7 @@ Every `std.fs` function below flushes pending stdout via `ty_rt_flush_stdout()` 
      - `"std.env"` Playground: ``the playground runs WebAssembly; use the command-line compiler for native `std.env` operations``
 4. **Wasm lowering (`crates/codegen-wasm/src/emit/result.rs`)**:
    - `StdFn::IoErrorNotFound` lowers inline (`i64.load offset=0`, `i64.const 1`, `i64.eq`).
-   - All new native-only `StdFn` variants (`Process(_)`, `FsCreateDirAll`, `FsRemoveFile`, `FsRemoveDirAll`, `FsMakeTempDir`, `EnvCurrentExe`) route to `self.record_native_only_std_error(std_fn, ty)` (matching `Signal*` and `Net(_)` at `crates/codegen-wasm/src/emit/result.rs:431-435`).
+   - All new native-only `StdFn` variants (`Process(_)`, `FsCreateDirAll`, `FsRemoveFile`, `FsRemoveDirAll`, `FsMakeTempDir`, `FsCanonicalize`, `EnvCurrentExe`) route to `self.record_native_only_std_error(std_fn, ty)` (matching `Signal*` and `Net(_)` at `crates/codegen-wasm/src/emit/result.rs:431-435`).
    - `crates/codegen-wasm/src/layout.rs` already treats every `Type::Opaque(_)` as an `i32` pointer, requiring zero layout changes.
 
 ### 4.10 Runtime ABI, zero-diff invariant, and binary size costs
@@ -478,20 +521,20 @@ Every `std.fs` function below flushes pending stdout via `ty_rt_flush_stdout()` 
 | `ty_process_output_status` | `(o: ptr) -> ptr` | A | Returns `(*o).status`. |
 | `ty_process_output_stdout` | `(o: ptr) -> ptr` | A | Returns fresh `bytes` copy of captured `stdout`. |
 | `ty_process_output_stderr` | `(o: ptr) -> ptr` | A | Returns fresh `bytes` copy of captured `stderr`. |
-| `ty_process_status_code` | `(st: ptr, out_has: ptr) -> i64` | A | Or packs `{ i8 tag, i64 val }` for `int \| None`. |
-| `ty_process_status_signal` | `(st: ptr, out_has: ptr) -> i64` | A | Same `int \| None` lowering for terminating signal. |
+| `ty_process_status_code` | `(st: ptr) -> i64` | A | Returns `WEXITSTATUS(raw)` (`0..=255`) if `WIFEXITED`, or `-1` for `None`; LLVM codegen packs `{ i8, i64 }` directly in registers from `icmp sge %v, 0`. |
+| `ty_process_status_signal` | `(st: ptr) -> i64` | A | Returns `WTERMSIG(raw)` (`>= 1`) if `WIFSIGNALED`, or `-1` for `None`; LLVM codegen packs `{ i8, i64 }` directly in registers from `icmp sge %v, 0`. |
 | `ty_process_status_success` | `(st: ptr) -> i8` | A | `1` iff `WIFEXITED && WEXITSTATUS == 0`. |
 | `ty_process_status_exit_code` | `(st: ptr) -> i64` | A | Normal code or `128 + sig` (clamped to `0..=255`). |
-| `ty_fs_create_dir_all` | `(path: ptr) -> ptr` | B | Flushes stdout; iterative `mkdir`; returns `null` or `TyIoError*`. |
+| `ty_fs_create_dir_all` | `(path: ptr) -> ptr` | B | Flushes stdout; top-down `mkdir` + parent fallback + `stat(S_ISDIR)` (§4.8 #1); returns `null` or `TyIoError*`. |
 | `ty_fs_remove_file` | `(path: ptr) -> ptr` | B | Flushes stdout; `unlink` (macOS `EPERM` dir → `IsADirectory`); returns `null` or `TyIoError*`. |
-| `ty_fs_remove_dir_all` | `(path: ptr) -> ptr` | B | Flushes stdout; root/dot guard, `lstat`, `openat(O_NOFOLLOW)` + `unlinkat`; returns `null` or `TyIoError*`. |
+| `ty_fs_remove_dir_all` | `(path: ptr) -> ptr` | B | Flushes stdout; strip trailing `/`, root/dot guard, parent-fd `fstatat` + `openat(O_NOFOLLOW)` + heap-stack `unlinkat`; returns `null` or `TyIoError*`. |
 | `ty_fs_make_temp_dir` | `(prefix: ptr, out: ptr) -> ptr` | B | Flushes stdout; prefix + `$TMPDIR` validation, `mkdtemp` `0700`; `*out = str`. |
+| `ty_fs_canonicalize` | `(path: ptr, out: ptr) -> ptr` | B | Flushes stdout; `realpath` + `free` + UTF-8 check; `*out = str`. |
 | `ty_env_current_exe` | `(out: ptr) -> ptr` | B | `/proc/self/exe` or `_NSGetExecutablePath` + `realpath`; `*out = str`. |
 
-   *(Implementation note: `ty_process_status_code` / `ty_process_status_signal` may use a `c_int` sentinel `< 0` for `None` and non-negative `i64` for `Some` so LLVM codegen packs `{ i8, i64 }` directly in registers without an extra `alloca` slot.)*
 3. **Zero-diff invariant**:
    - Programs not calling any new item emit **byte-identical LLVM IR** and **byte-identical user `.wasm`** (lazy runtime `declare`s, unchanged entry points, zero new `codegen-wasm/src/rt.rs` variants).
-   - **`typhoon_rt.wasm`**: Adds **+0 B** with **unchanged export table and unchanged function bodies**. Putting new native runtime code in dedicated `#[cfg(not(target_arch = "wasm32"))]` modules (`process_spawn.rs`, `fs_native.rs`, `env_native.rs`) prevents line-number shifts in shared wasm-compiled files (`io.rs`, `fs.rs`, `env.rs`, `process.rs`), preserving full byte-for-byte identity of `typhoon_rt.wasm`.
+   - **`typhoon_rt.wasm`**: Adds **+0 B** with **unchanged export table and unchanged function bodies**. To preserve full byte-for-byte identity without shifting Rust panic `Location` line numbers inside wasm-compiled modules (`RFC-0013` §7 #3), all new native runtime code lives in dedicated `#[cfg(not(target_arch = "wasm32"))]` modules (`process_spawn.rs`, `fs_native.rs`, `env_native.rs`) whose `mod` declarations are appended at the **end** of `crates/runtime/src/lib.rs` after `mod net;`, and the `const _: () = assert!(offset_of!(TyIoError, kind) == 0);` check remains inside native-only code (never moved into wasm-compiled `io.rs`).
    - **`loader.js` & playground**: Zero changes to `loader.js` or host imports; playground only gains updated compile-time help messages via `native_only_help` (§4.9 #3).
    - **Single binary & size**: Zero new crates and zero new dynamic libraries (`deps::check_binary_deps` and `bench/compile_time.py --check` unchanged). Because `libtyphoon_runtime.a` is linked without `--gc-sections` (`RFC-0010` §4.17 #6), native binary size may increase modestly (estimated +10–25 KB across PR A + PR B, measured and reported in §7).
 
@@ -501,67 +544,73 @@ All new golden cases use `RFC-0015` `;` terminators and carry the active `CURREN
 
 1. **Golden tests (`tests/run/`, `tests/fail/`)**:
    - **`tests/run/` (PR A, `# wasm: error only available on the native target`)**: basic `output()` capturing stdout + stderr; `stdin` piped into `/bin/sh` (`read line; printf ...`); empty `stdin` vs unset `stdin` immediate EOF; `env_clear()` + `env(...)` override & last-write-wins; `Command` reuse across two `output()` calls; `Command.arg(b"...")` with `bytes`; `ExitStatus` normal exit (`0`, `42`) and signal death (`kill -TERM $$` → `code() is None`, `signal() == 15`, `exit_code() == 143`, `success() == False`); missing binary returning `Err` (`run /no/such/bin: not found`); invalid inputs (empty program, NUL in program/arg/env, `=` in env name) returning `Err`; dead helper function referencing `process.Command` or calling `c.arg(...)` still rejected on wasm (§4.9 #2).
-   - **`tests/run/` (PR B, `# wasm: error only available on the native target`)**: `create_dir_all` (nested + idempotent + file conflict); `remove_file` (file + missing `not_found()` + directory `is a directory`); `remove_dir_all` (nested tree + missing `not_found()` + root `/` rejected + `.`/`..` rejected); `make_temp_dir` (valid prefix + invalid `/` and `..` prefix rejected); `env.current_exe()` returning a path where `fs.is_file(exe)` is `True`.
+   - **`tests/run/` (PR B, `# wasm: error only available on the native target`)**: `create_dir_all` (nested + idempotent + existing regular file `file.txt` returning `Other` with `not_found() == False` + non-directory parent `file.txt/sub` returning `NotFound` with `not_found() == True`); `remove_file` (file + missing `not_found()` + directory `is a directory`); `remove_dir_all` (nested tree + missing `not_found()` + fixture-scoped `sub/.` and `sub/..` rejected — **never** calling `remove_dir_all("/")`, `"."`, or `".."` in golden tests!); `make_temp_dir` (valid prefix + invalid `/` and `..` prefix rejected); `fs.canonicalize` (resolves relative path and `./sub/../file` to canonical path, missing path returns `not_found()`); `env.current_exe()` returning a path where `fs.is_file(exe)` is `True`.
    - **`tests/run/` (PR B, portable native + `wasmtime`)**: `IoError.not_found()` returning `True` on `fs.read_text("missing.txt")` and `False` on `fs.read_text(".")` (`is a directory`) on both native and `wasmtime`.
-   - **`tests/fail/`**: Constructing `Command`/`Output`/`ExitStatus`; comparing `ExitStatus == ExitStatus`; `impl process.Command`; unused `Result` on `output()`, `status()`, `create_dir_all`, `remove_file`, `remove_dir_all`, `make_temp_dir`, `current_exe`; wrong argument type on `Command.arg(1)` / `Command.stdin(1)`.
-2. **Driver integration tests (`crates/driver/tests/process.rs`, `fs_native.rs`)**:
+   - **`tests/fail/`**: Constructing `Command`/`Output`/`ExitStatus`; comparing `ExitStatus == ExitStatus`; `impl process.Command`; unused `Result` on `output()`, `status()`, `create_dir_all`, `remove_file`, `remove_dir_all`, `make_temp_dir`, `canonicalize`, `current_exe`; wrong argument type on `Command.arg(1)` / `Command.stdin(1)`.
+2. **Runtime unit tests & driver integration tests (`crates/runtime`, `crates/driver/tests/process.rs`, `fs_native.rs`)**:
+   - **Pure-function unit tests for dangerous `remove_dir_all` paths (`crates/runtime`)**: Test the pure path normalization and guard helper against `"/"`, `"///"`, `"."`, `".."`, `"./"`, `"../"`, `"a/."`, `"a/.."`, `""`, and NUL paths with **zero filesystem I/O**, eliminating any risk that a regression wipes host or sibling test directories.
    - **Deadlock stress test**: Simultaneously pipe ≥ 1 MiB into `stdin` while the child writes ≥ 1 MiB to `stdout` and ≥ 1 MiB to `stderr` (exceeding OS pipe buffers by >16×), verifying byte-exact output and no hang under a strict timeout.
    - **`SIGPIPE` restoration**: Child writes to a closed pipe (e.g., `/bin/sh` pipeline) and dies by `SIGPIPE` (`signal() == 13`) rather than ignoring it.
-   - **FD hygiene**: Parent opens an extra file/pipe (without leaking), spawns a child that probes that fd number (or lists `/dev/fd` / `/proc/self/fd`), verifying only `0`, `1`, `2` are inherited.
+   - **FD hygiene**: Parent opens a specific runtime descriptor (e.g. a `std.net.TcpListener` or runtime pipe whose fd number `N` is known), spawns a child that probes that exact fd number `N` (e.g. `fcntl(N, F_GETFD)` / `sh -c "exec >&N"` failing with `EBADF`), verifying the runtime descriptor is not inherited—without assuming no external harness/jobserver fds exist above `2`.
    - **Pre-spawn stdout flush**: Parent prints without flushing, then runs `status()` child that prints; verify parent output appears first in captured stdout.
    - **`EPIPE` on `stdin`**: Child exits immediately without reading 1 MiB of `stdin`, writing a diagnostic to `stderr`; verify `output()` returns `Ok(Output)` with the diagnostic intact (not `Err`).
    - **`status()` `SIGINT` handling**: Test `status()` under `SIG_DFL` (child receives `SIGINT` and parent returns `signal() == SIGINT`), `SIG_IGN` (child inherits ignored `SIGINT`), and after `signal.catch_shutdown()` (parent records shutdown requested while child resets to `SIG_DFL`).
    - **`PATH` lookup vs child `env("PATH", ...)`**: Verify on both Linux and macOS that overriding `PATH` via `cmd.env("PATH", "/nonexistent")` or `cmd.env_clear()` passes the child `PATH` to the child while still resolving the bare program name using the parent's `PATH`.
-   - **Symlink safety in `remove_dir_all`**: Create a target directory containing a sentinel file, place a symlink to that target both *as* the top-level argument and *inside* a directory tree passed to `remove_dir_all`; assert the symlink is removed while the target directory and sentinel file remain completely untouched!
-   - **`make_temp_dir` permissions**: Assert the created directory has POSIX mode `0700` (`st_mode & 0o777 == 0o700`), lives under `$TMPDIR` when set, and falls back to `/tmp` when unset.
+   - **Symlink safety in `remove_dir_all` and `canonicalize`**: Create a target directory containing a sentinel file, place a symlink `link` to that target both *as* the top-level argument (`"link"`, `"link/"`, and `"link//"`) and *inside* a directory tree passed to `remove_dir_all`; assert the symlink is removed while the target directory and sentinel file remain completely untouched! Also test `fs.canonicalize` resolving symlinks so symlink and target produce identical canonical strings.
+   - **`make_temp_dir` permissions**: Assert the created directory has POSIX mode `0700` (`st_mode & 0o777 == 0o700`), lives under `$TMPDIR` when set, handles `$TMPDIR="/"` without double slashes, and falls back to `/tmp` when unset.
    - **GC stress**: Run the native golden and process tests under `TYPHOON_GC_STRESS=16,poison`.
 3. **Linux vs. macOS differences** (verified on both CI OSes):
 
 | Area | Linux | macOS | Normalization |
 |---|---|---|---|
 | `posix_spawnp` exec failure | Direct return code on glibc ≥ 2.24 / musl ≥ 1.1.24 (§7) | Kernel `__posix_spawn`, always direct return code | Map `rc != 0` directly via `IoErrKind::from_errno(rc)`. |
+| `posix_spawnp` `ENOEXEC` & non-searchable `PATH` dir | `ENOEXEC` → `Other`; non-searchable (`000`) dir in `PATH` → `EACCES` (`PermissionDenied`, glibc) | Bare-name `ENOEXEC` falls back to `/bin/sh`; non-searchable dir in `PATH` → `ENOENT` (`NotFound`) | Documented OS difference; verified in §7 #3. |
 | `CLOEXEC` pipe creation | Atomic `pipe2(O_CLOEXEC)` + `fcntl(O_NONBLOCK)` on parent end | `pipe` + `fcntl(FD_CLOEXEC)` both ends + `fcntl(O_NONBLOCK)` on parent end | Dedicated `create_process_pipe` helper (§4.5 #3). |
 | `poll` `POLLHUP` on pipe EOF | May set `POLLIN \| POLLHUP` with unread bytes | May set `POLLHUP` alone with unread bytes | Always `read()` until `0`; never close on `POLLHUP` alone (§4.6 #2). |
 | `write(2)` max chunk | `isize::MAX` | `c_int::MAX - 1` (`EINVAL` above `INT_MAX`) | Reuse `crate::blocking::MAX_WRITE_CHUNK`. |
 | `unlink` on directory | `EISDIR` (`IsADirectory`) | `EPERM` (`PermissionDenied`) | On macOS `EPERM`, check `lstat(S_ISDIR)` → `IsADirectory` (§4.8 #2). |
-| `current_exe` | `readlink("/proc/self/exe")` | `_NSGetExecutablePath` + `realpath` | Both return absolute symlink-resolved UTF-8 `str` (§4.8 #5). |
+| `remove_dir_all` `readdir` + `unlinkat` | Stable single pass | Unlinking during iteration can skip entries → `ENOTEMPTY` | Retry with `rewinddir` while progress is made (§4.8 #3). |
+| `current_exe` | `readlink("/proc/self/exe")` (may carry `" (deleted)"` if unlinked) | `_NSGetExecutablePath` + `realpath` | Both return absolute symlink-resolved UTF-8 `str` (§4.8 #6). |
 
 ### 4.12 Implementation plan
 
-Estimated total size: **~1.5–1.9k non-test Rust lines**, split into two **independent, parallelizable PRs** once this RFC is accepted:
+Estimated total size: **~1.5–2.0k non-test Rust lines**, split into two **independent, parallelizable PRs** once this RFC is accepted:
 
 1. **PR A — `std.process` subprocess execution (M-small, ~1.1–1.4k non-test lines)**:
-   - `crates/sema`: add `OpaqueKind::{Command, Output, ExitStatus}`, `crates/sema/src/stdlib/process.rs` (`ProcessFn`, signatures, opaque method lookup), `STD_ITEMS` rows (`Targets::NativeOnly`), and mixed-target native-only type-reference/method tracking in `qualify.rs` and `stdlib.rs` (§4.9 #2).
-   - `crates/codegen` & `crates/codegen-wasm`: LLVM lowering for `StdFn::Process(_)`; wasm native-only rejection arms and `"std.process"` `native_only_help` messages.
-   - `crates/runtime`: native-only `process_spawn.rs` (`posix_spawnp`, `create_process_pipe`, `poll` loop, `SIGINT` guard, `waitpid`, error reaping).
+   - `crates/sema`: add `OpaqueKind::{Command, Output, ExitStatus}`, `crates/sema/src/stdlib/process.rs` (`ProcessFn`, signatures, opaque method lookup), `STD_ITEMS` rows (`Targets::NativeOnly`), and mixed-target native-only type-reference/method tracking in `qualify.rs` (unconditional `fn ty`, not `in_fn_body`) and `stdlib.rs` (§4.9 #2).
+   - `crates/codegen` & `crates/codegen-wasm`: LLVM lowering for `StdFn::Process(_)`; wasm native-only rejection arms, `NativeOnlyForm::TypeRef` label, and `"std.process"` `native_only_help` messages.
+   - `crates/runtime`: native-only `process_spawn.rs` appended after `mod net;` in `lib.rs` (`posix_spawnp`, `create_process_pipe`, `poll` loop, `SIGINT` guard, `waitpid`, error reaping).
    - Tests & docs: golden cases (`tests/run/`, `tests/fail/`), `crates/driver/tests/process.rs`, runtime unit tests, and `docs/DESIGN.md` updates.
-2. **PR B — Driver filesystem/environment primitives + `IoError.not_found()` (S, ~350–500 non-test lines)**:
-   - `crates/sema`: add `StdFn::{IoErrorNotFound, FsCreateDirAll, FsRemoveFile, FsRemoveDirAll, FsMakeTempDir, EnvCurrentExe}` and `STD_ITEMS` rows (`Targets::NativeOnly`).
-   - `crates/codegen` & `crates/codegen-wasm`: inline `IoError.not_found()` (`kind == 1`) on both backends; LLVM lowering for the 5 native-only functions; wasm native-only rejection arms and `"std.fs"` / `"std.env"` `native_only_help` messages.
-   - `crates/runtime`: native-only `fs_native.rs` (`create_dir_all`, `remove_file`, `remove_dir_all`, `make_temp_dir`) and `env_native.rs` (`current_exe`).
-   - Tests & docs: golden cases (including portable `IoError.not_found()`), `crates/driver/tests/fs_native.rs`, runtime unit tests, and `docs/DESIGN.md` updates.
+2. **PR B — Driver filesystem/environment primitives + `IoError.not_found()` (S, ~400–550 non-test lines)**:
+   - `crates/sema`: add `StdFn::{IoErrorNotFound, FsCreateDirAll, FsRemoveFile, FsRemoveDirAll, FsMakeTempDir, FsCanonicalize, EnvCurrentExe}` and `STD_ITEMS` rows (`Targets::NativeOnly`).
+   - `crates/codegen` & `crates/codegen-wasm`: inline `IoError.not_found()` (`kind == 1`) on both backends; LLVM lowering for the 6 native-only functions; wasm native-only rejection arms and `"std.fs"` / `"std.env"` `native_only_help` messages.
+   - `crates/runtime`: native-only `fs_native.rs` (`create_dir_all`, `remove_file`, `remove_dir_all`, `make_temp_dir`, `canonicalize`) and `env_native.rs` (`current_exe`), appended after `mod net;` in `lib.rs`.
+   - Tests & docs: golden cases (including portable `IoError.not_found()`), pure-function unit tests for dangerous `remove_dir_all` paths, `crates/driver/tests/fs_native.rs`, and `docs/DESIGN.md` updates.
 
 ### 4.13 Relationships to other RFCs, non-goals, and future possibilities
 
-- **Relationships**: Fulfills the promises left in `RFC-0010` §4.1 #3 (`std.process` subprocesses), §4.4 #4 (`SIGPIPE` restoration), §4.5 #8 (`typhoon run` `SIGINT` / empty mask / `128 + n`), §4.18 #5 (explicit child env), and §4.19 (directory creation and file/directory removal). Respects `RFC-0012` §4.2 #3 (no hybrid modules) and mirrors `RFC-0013`'s virtual opaque types, inline `IoError` predicate, and +0 B `typhoon_rt.wasm` invariant.
+- **Relationships**: Fulfills the promises left in `RFC-0010` §4.1 #3 (`std.process` subprocesses), §4.4 #4 (`SIGPIPE` restoration), §4.5 #8 (`typhoon run` `SIGINT` / empty mask / `128 + n`), §4.18 #5 (explicit child env), and §4.19 (directory creation and file/directory removal); preserves `RFC-0007` §4.4 #2 `@link` symlink deduplication via `fs.canonicalize`. Respects `RFC-0012` §4.2 #3 (no hybrid modules) and mirrors `RFC-0013`'s virtual opaque types, inline `IoError` predicate, and +0 B `typhoon_rt.wasm` invariant.
 - **Explicit non-goals (out of scope for this RFC)**:
   - Automatic scratch-directory cleanup (`Drop`): Typhoon has no destructors; the self-hosted `driver` in `B4` cleans up scratch directories explicitly on exit paths (§3.3).
   - Compilation memory cap (`crates/cli/src/memory.rs`): Rust's `Capped` global allocator does not carry over to Boehm GC; self-hosted memory capping belongs to `B4`.
-  - Streaming child I/O (`spawn()` / `Child`), process groups, PTYs, `Command.cwd`, `fs.canonicalize`, `env.vars()`, and Windows support.
+  - Streaming child I/O (`spawn()` / `Child`), process groups, PTYs, `Command.cwd`, `env.current_dir()`, `env.vars()`, and Windows support.
 - **Future additive extensions**:
-  - `Command.cwd(path: str) -> Command` once `posix_spawn_file_actions_addchdir_np` (glibc ≥ 2.29, macOS ≥ 10.15) is declared and minimum OS floors are established.
+  - `Command.cwd(path: str) -> Command` once `posix_spawn_file_actions_addchdir_np` (glibc ≥ 2.29, macOS ≥ 10.15) is declared on Apple targets and minimum OS floors are established.
   - `Command.spawn() -> Result<Child, io.IoError>` with streaming pipes for long-lived subprocesses or shell-style pipelines.
   - `env.args_bytes() -> list<bytes>` for raw non-UTF-8 argument forwarding into `Command.arg(bytes | str)`.
   - `IoError.kind() -> IoErrorKind` once virtual-module/source-module enum exports are designed (`RFC-0008` §4.5 #4); `not_found()` and `would_block()` remain valid convenience predicates.
-  - `fs.canonicalize(path: str)` and `env.vars() -> dict<str, str>`.
+  - `env.current_dir() -> Result<str, io.IoError>` and `env.vars() -> dict<str, str>`.
 
 ## 5. Drawbacks
 
-1. **No streaming child I/O or `cwd` in v1**: Callers needing incremental stdout streaming, interactive child stdin, or a different working directory wait for additive follow-ups (`spawn() -> Child`, `Command.cwd`). (`posix_spawn_file_actions_addchdir_np` is absent from `libc 0.2.189` and raises the Linux floor to glibc ≥ 2.29 / macOS ≥ 10.15.)
+1. **No streaming child I/O or `cwd` in v1**: Callers needing incremental stdout streaming, interactive child stdin, or a different working directory wait for additive follow-ups (`spawn() -> Child`, `Command.cwd`). (`posix_spawn_file_actions_addchdir_np` is absent on Apple targets in `libc 0.2.189`—though present on Linux—and raises the OS floor to glibc ≥ 2.29 / macOS ≥ 10.15.)
 2. **Opaque `ExitStatus` instead of pattern-matchable `enum`**: Callers inspect `st.code()`, `st.signal()`, `st.success()`, and `st.exit_code()` rather than `match st { Exited(c) => ..., Signaled(s) => ... }`.
-3. **Mixed target availability inside `std.process`, `std.fs`, and `std.env`**: Users must distinguish portable items (`process.exit`, `fs.read_text`, `env.get`) from native-only items (`process.command`, `fs.create_dir_all`, `env.current_exe`), although the compiler diagnoses every misuse at compile time.
+3. **Mixed target availability inside `std.process`, `std.fs`, and `std.env`**: Users must distinguish portable items (`process.exit`, `fs.read_text`, `env.get`) from native-only items (`process.command`, `fs.create_dir_all`, `fs.canonicalize`, `env.current_exe`), although the compiler diagnoses every misuse at compile time.
 4. **Native staticlib binary size**: Without `--gc-sections`, adding `posix_spawnp` + `poll` + directory-tree removal links roughly 10–25 KB of additional code into every native binary until dead-code stripping is enabled.
 5. **Non-UTF-8 `typhoon run -- ARGS` pass-through gap**: Until `env.args_bytes()` exists, a self-hosted `typhoon run` reads arguments via `env.args()` (which replaces invalid UTF-8 bytes with U+FFFD), unlike the current Rust CLI's raw `OsString` pass-through.
+6. **`status()` `system(3)`-style `SIGINT` loop behavior**: Because `status()` catches `SIGINT` with a no-op handler while waiting (§4.4 #2), a program that calls `status()` inside a loop will see Ctrl-C terminate only the current child while the loop continues to the next iteration unless the caller inspects `st.signal()` (e.g., `if st.signal() == 2 { break; }`) and exits.
+7. **In-place aliasing on `Command` chaining**: Because `Command` configuration methods mutate `self` in place and return `self`, `let derived = base.arg("x");` mutates `base` as well (callers needing distinct variants construct separate `Command` instances).
+8. **Inherited `SIGCHLD = SIG_IGN`**: If a parent spawns a Typhoon program with `SIGCHLD` ignored, `waitpid` fails with `ECHILD` (matching Rust `std::process::Command`, §4.4 #4).
 
 ## 6. Alternatives
 
@@ -599,15 +648,15 @@ Estimated total size: **~1.5–1.9k non-test Rust lines**, split into two **inde
 
 ### 6.4 Driver filesystem and environment primitives scope and targets (Question 4)
 
-- **Option F1 (Recommended): Include `fs.create_dir_all`, `fs.remove_file`, `fs.remove_dir_all`, `fs.make_temp_dir`, and `env.current_exe` in RFC-0017 as an independent PR B, all marked `Targets::NativeOnly`.**
-  - *Strengths*: Fulfills `RFC-0010` §4.19 in one cohesive `B1` RFC; keeps PR A and PR B decoupled and parallelizable; `typhoon_rt.wasm` +0 B and zero `loader.js` / `wasmtime` / playground changes (size S, ~350–500 lines).
-  - *Trade-offs*: `std.fs` and `std.env` become mixed-target modules (existing items `Both`, 5 new items `NativeOnly`).
-- **Option F2: Mark the 5 primitives `Targets::Both` and implement wasm host imports in `loader.js`, `wasmtime` harness, and playground.**
+- **Option F1 (Recommended): Include six primitives—`fs.create_dir_all`, `fs.remove_file`, `fs.remove_dir_all`, `fs.make_temp_dir`, `fs.canonicalize`, and `env.current_exe`—in RFC-0017 as an independent PR B, all marked `Targets::NativeOnly`.**
+  - *Strengths*: Fulfills `RFC-0010` §4.19 and preserves `RFC-0007` §4.4 #2 `@link` symlink deduplication in one cohesive `B1` RFC; keeps PR A and PR B decoupled and parallelizable; `typhoon_rt.wasm` +0 B and zero `loader.js` / `wasmtime` / playground changes (size S, ~400–550 lines).
+  - *Trade-offs*: `std.fs` and `std.env` become mixed-target modules (existing items `Both`, 6 new items `NativeOnly`).
+- **Option F2: Mark the 6 primitives `Targets::Both` and implement wasm host imports in `loader.js`, `wasmtime` harness, and playground.**
   - *Strengths*: Keeps every item in `std.fs` and `std.env` uniform across native and Node.js wasm.
-  - *Trade-offs*: Requires 4–5 new wasm host imports, `typhoon_rt.wasm` growth, Node.js `loader.js` + `wasmtime` + playground changes (scaling PR B from S to M) even though no wasm consumer needs `make_temp_dir` or `current_exe` (meaningless on wasm).
-- **Option F3: Split the 5 driver primitives into a separate RFC-0018.**
+  - *Trade-offs*: Requires 5–6 new wasm host imports, `typhoon_rt.wasm` growth, Node.js `loader.js` + `wasmtime` + playground changes (scaling PR B from S to M) even though no wasm consumer needs `make_temp_dir`, `canonicalize`, or `current_exe` (meaningless on wasm).
+- **Option F3: Split the 6 driver primitives into a separate RFC-0018.**
   - *Strengths*: Narrower RFC-0017 title.
-  - *Trade-offs*: Adds another RFC review round in `B1` for five small primitives already assigned to the subprocess RFC by `RFC-0010` §4.19.
+  - *Trade-offs*: Adds another RFC review round in `B1` for six small primitives already assigned to the subprocess RFC by `RFC-0010` §4.19.
 
 ### 6.5 Detecting "program not found" (Question 5)
 
@@ -626,11 +675,11 @@ Estimated total size: **~1.5–1.9k non-test Rust lines**, split into two **inde
 
 ### 6.6 Supporting fixed choices
 
-- **`Command` builder methods return `Command` (`Self`) vs. `None`**: Returning `Self` enables chained one-liners (`process.command(bin).args(rest).status()?`) while still allowing statement calls (`cmd.arg("-O2");`) under `RFC-0015` §4.9 #1 at zero allocation cost. Returning `None` (like `bytes`/`JsonWriter`/`std.net`) would force temporary `let cmd = ...;` bindings on every simple invocation.
+- **`Command` builder methods return `Command` (`Self`) vs. `None`**: Returning `Self` enables chained one-liners (`process.command(bin).args(rest).status()?`) while still allowing statement calls (`cmd.arg("-O2");`) under `RFC-0015` §4.9 #1 at zero allocation cost (with the aliasing trade-off noted in §5 #7: `let b = a.arg("x");` mutates `a`). Returning `None` (like `bytes`/`JsonWriter`/`std.net`) would avoid aliasing confusion but force temporary `let cmd = ...;` bindings on every simple invocation.
 - **`Command.arg(value: bytes | str)` vs. `str`-only**: Reuses existing `check_bytes_or_str_arg` (`io.write`, `TcpStream.write`) with negligible complexity and avoids breaking changes when `env.args_bytes()` is added later.
 - **Direct `libc::posix_spawnp` + internal `poll(2)` vs. Rust `std::process::Command`**: Keeps native staticlib binaries small (avoiding unstripped `std::process`), gives exact control over `POSIX_SPAWN_SETSIGDEF`/`SETSIGMASK` and single-thread `poll(2)` without spawning helper OS threads for stdin feeding, and matches `fs.rs`'s direct `libc` precedent.
 - **`fs.make_temp_dir(prefix)` via `mkdtemp` (`0700`) vs. exposing `os.pid()` + manual `create_dir_all`**: One atomic, race-free POSIX primitive replaces `temp_dir() + pid + atomic_counter + remove_dir_all + create_dir_all` (`crates/driver/src/temp.rs:20-31`) and enforces `0700` permissions by construction.
-- **`fs.remove_dir_all` via `openat(O_NOFOLLOW | O_DIRECTORY)` + `unlinkat` vs. path-based `lstat` + `opendir`**: Eliminates TOCTOU symlink-swap races and `PATH_MAX` failures with comparable code size.
+- **`fs.remove_dir_all` via trailing-slash stripping + parent-fd `fstatat`/`openat(O_NOFOLLOW | O_DIRECTORY)`/`unlinkat` + explicit heap stack vs. path-based `lstat` + `opendir`**: Eliminates trailing-slash symlink dereference, top-level and nested TOCTOU symlink-swap races, `PATH_MAX` failures, and C-stack recursion overflows.
 
 ## 7. Unresolved questions
 
@@ -639,7 +688,7 @@ The five design decisions and one prerequisite confirmation below are open for m
 1. **v1 subprocess API scope (§6.1)**: **Option A (Recommended)** synchronous `Command` with `arg`, `args`, `stdin`, `env`, `env_clear`, `output`, `status` (no `cwd`, no `Child`) vs. **Option A-min** (strictly `B4`'s 5 methods, omitting `env`/`env_clear`) vs. **Option B** (streaming `spawn() -> Child` + pipe handles)?
 2. **Module placement and `ExitStatus` representation (§6.2)**: **Option M1 (Recommended)** virtual module `std.process` + 3 opaque types (`Command`, `Output`, `ExitStatus`) + `code()`/`signal()`/`success()`/`exit_code()` vs. **Option M2** (amend `RFC-0012` §4.2 #3 for hybrid modules or add a new module exporting `enum ExitStatus`)?
 3. **WebAssembly semantics (§6.3)**: **Option W1 (Recommended)** `Targets::NativeOnly` compile-time rejection (`typhoon_rt.wasm` +0 B, zero `loader.js` changes) vs. **Option W2** (`Targets::Both` returning runtime `Err(not supported on this host)`)?
-4. **Driver filesystem and environment primitives (§6.4)**: **Option F1 (Recommended)** include `fs.create_dir_all`, `fs.remove_file`, `fs.remove_dir_all`, `fs.make_temp_dir`, `env.current_exe` in this RFC as parallel PR B marked `Targets::NativeOnly` vs. **Option F2** (mark `Targets::Both` with 4–5 wasm host imports) vs. **Option F3** (defer to a separate RFC)?
+4. **Driver filesystem and environment primitives (§6.4)**: **Option F1 (Recommended)** include all 6 primitives (`fs.create_dir_all`, `fs.remove_file`, `fs.remove_dir_all`, `fs.make_temp_dir`, `fs.canonicalize`, `env.current_exe`) in this RFC as parallel PR B marked `Targets::NativeOnly` vs. **Option F2** (mark `Targets::Both` with 5–6 wasm host imports) vs. **Option F3** (defer to a separate RFC)?
 5. **Detecting "program not found" (§6.5)**: **Option E1 (Recommended)** reuse `std.io.IoError` (`run <prog>: not found`) + portable inline `IoError.not_found() -> bool` vs. **Option E2** (message suffix comparison) vs. **Option E3** (wait for `IoError.kind()`) vs. **Option E4** (separate `ProcessError` type)?
 
 **Prerequisite confirmation**:
@@ -649,8 +698,8 @@ The five design decisions and one prerequisite confirmation below are open for m
 
 1. **Temporary `.ll` vs. `stdin` IR feeding for `B5` determinism**: On Linux CI, compile the same generated LLVM IR via (a) `clang -x ir - -x none` over `stdin` and (b) two distinct scratch `<tmp-dir>/out.ll` paths, and inspect `STT_FILE` symbols / byte-identity (`cmp`) to confirm whether temporary `.ll` files embed path-dependent symbols in ELF outputs.
 2. **Linux CI glibc version**: Record the glibc version in Linux CI and build environments to confirm glibc ≥ 2.24 (guaranteeing `posix_spawnp` returns `ENOENT`/`ENOTDIR`/`EACCES` synchronously rather than spawning a child exiting `127`).
-3. **Cross-OS `posix_spawnp` `PATH` lookup**: Verify on both Linux and macOS CI that `cmd.env("PATH", ...)` and `cmd.env_clear()` do not alter program lookup (parent `PATH` is searched; child receives its own `PATH`), and document unset-`PATH` behavior on both OSes.
-4. **Linux vs. macOS edge cases**: Confirm (a) `poll(2)` trailing-byte reads when `POLLHUP` is set, (b) `unlink(2)` on a directory normalized to `IsADirectory` on both OSes, (c) `status()` `SIGINT` handling under `SIG_DFL`, `SIG_IGN`, and `signal.catch_shutdown()`, and (d) `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` + `unlinkat` behavior on both OSes.
+3. **Cross-OS `posix_spawnp` `PATH` and `ENOEXEC` behavior**: Verify on both Linux and macOS CI that (a) `cmd.env("PATH", ...)` and `cmd.env_clear()` do not alter program lookup (parent `PATH` is searched; child receives its own `PATH`), (b) unset-`PATH` behavior on both OSes, (c) macOS bare-name `ENOEXEC` fallback to `/bin/sh` vs. Linux `Other`, and (d) non-searchable (`000`) `PATH` directories returning `EACCES` (`PermissionDenied`) on glibc vs. `ENOENT` (`NotFound`) on macOS.
+4. **Linux vs. macOS edge cases**: Confirm (a) `poll(2)` trailing-byte reads when `POLLHUP` is set, (b) `unlink(2)` on a directory normalized to `IsADirectory` on both OSes, (c) `status()` `SIGINT` handling under `SIG_DFL`, `SIG_IGN`, and `signal.catch_shutdown()`, and (d) `remove_dir_all` trailing-slash symlink safety (`"link/"`, `"link//"`) plus `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` + `unlinkat` + macOS `rewinddir` retry on both OSes.
 5. **Zero-diff, binary size, and compile-time checks**: Report before/after sizes of `libtyphoon_runtime.a`, a native hello-world binary, and `typhoon_rt.wasm` (**+0 B**, unchanged export table and function bodies); confirm `bench/compile_time.py --check`, `deps::check_binary_deps`, `0 ignored` golden summary, and byte-identical IR/WAT snapshots for unaffected programs.
 
 ## 8. Decision record
