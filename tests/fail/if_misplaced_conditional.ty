@@ -1,0 +1,26 @@
+# An `if` that would run only on some paths or once per element, on the
+# right of `and` or `or` or inside a comprehension, suggests an `if`
+# statement around the whole expression instead of binding it first
+# (RFC-0015 §4.10 #14). Its diverging branches do not make the statement
+# diverge.
+# milestone: M4
+# errors: 6
+# error: an `if` expression cannot be used here
+# error: help: use an `if` statement around the whole expression
+# error: help: bind it first: `let v = if ... { ... } else { ... };`
+
+fn p(b: bool) -> bool {
+    b
+}
+
+fn main() -> Result<None, str> {
+    let c = True;
+    c and p(if c { return Ok(None); } else { return Err("no"); });
+    let o = c or (if c { True } else { False });
+    let l = [if x > 0 { x } else { 0 } for x in [1, -1]];
+    let s = {x for x in [1] if (if c { True } else { False })};
+    let d = {x: if c { x } else { 0 } for x in [1]};
+    let e = [x for x in (if c { [1] } else { [2] })];
+    print(o, l, s, d, e);
+    Ok(None)
+}

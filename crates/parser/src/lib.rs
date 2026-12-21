@@ -26,6 +26,7 @@
 mod enum_decl;
 mod exprs;
 mod extern_block;
+mod if_positions;
 mod imports;
 mod items;
 mod match_stmt;

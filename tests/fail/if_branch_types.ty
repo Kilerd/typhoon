@@ -1,0 +1,19 @@
+# Without an expected type, every branch with a value must have the type of
+# the first one; with one, each branch must be assignable to it (RFC-0015
+# §4.6 #3, §4.10 #6). A `None` branch suggests an annotation.
+# milestone: M4
+# errors: 4
+# error: `if` and `else` have incompatible types
+# error: expected `int`, found `str`
+# error: this branch is `int`
+# error: help: annotate the type, e.g. `let x: int | None = if ...`
+# error: mismatched types: expected `int`, found `str`
+
+fn main() {
+    let c = True;
+    let a = if c { 1 } else { "one" };
+    let b = if c { None } else { 2 };
+    let d: int = if c { 1 } else { "two" };
+    let e = if c { 1 } else if not c { 2 } else { 3.0 };
+    print(a, b, d, e);
+}

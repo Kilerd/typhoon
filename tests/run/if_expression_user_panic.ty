@@ -1,0 +1,26 @@
+# A user function named `panic` is an ordinary call, known by what the
+# callee resolves to: as a tail, it is a value of its return type and does
+# not diverge (RFC-0015 §4.5 #2).
+# milestone: M4
+# expect: logged: too big
+# expect: 0
+# expect: 4
+
+fn panic(msg: str) -> int {
+    print("logged:", msg);
+    0
+}
+
+fn clamp(n: int) -> int {
+    if n > 10 {
+        panic("too big")
+    } else {
+        n
+    }
+}
+
+fn main() {
+    print(clamp(11));
+    let n = if False { panic("never") } else { 4 };
+    print(n);
+}

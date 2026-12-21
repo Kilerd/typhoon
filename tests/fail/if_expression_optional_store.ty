@@ -1,0 +1,11 @@
+# Storing a value of an `if` expression into a `T | None` local does not
+# narrow it, whichever branch ran (RFC-0015 §4.6 #5).
+# milestone: M4
+# errors: 1
+# error: `int | None` may be `None` here
+
+fn main() {
+    let c = True;
+    let x: int | None = if c { 1 } else { 2 };
+    print(x + 1);
+}

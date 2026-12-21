@@ -1,0 +1,120 @@
+# A loop forgets the narrowing of a local that its body may assign, also
+# inside the branches of an `if` expression: in a `let` initializer, an
+# assignment value, a `return` operand, and a nested tail (RFC-0015 §4.6
+# #6). A branch that first shadows the local with `let` assigns only the
+# shadow, so the narrowing is kept.
+# milestone: M4
+# expect: 1 None None
+# expect: -1 None
+# expect: 2 after
+# expect: 1 None
+# expect: 5 6 7
+# expect: 8
+
+fn in_let() {
+    let mut x: int | None = 1;
+    if x is None {
+        return;
+    }
+    let mut i = 0;
+    let mut seen: list<str> = [];
+    while i < 2 {
+        seen.append(f"{x}");
+        let _step = if i == 0 {
+            x = None;
+            1
+        } else {
+            2
+        };
+        i += 1;
+    }
+    print(seen[0], seen[1], x);
+}
+
+fn in_assignment() {
+    let mut x: int | None = 1;
+    if x is not None {
+        let mut out = 0;
+        for i in range(2) {
+            out = if x is None {
+                -1
+            } else {
+                let v = x;
+                x = None;
+                v
+            };
+        }
+        print(out, x);
+    }
+}
+
+fn in_return(limit: int) -> int | None {
+    let mut x: int | None = 2;
+    if x is None {
+        return None;
+    }
+    let mut i = 0;
+    while i < limit {
+        if i == 5 {
+            return if True {
+                x = None;
+                x
+            } else {
+                None
+            };
+        }
+        i += 1;
+    }
+    print(x, "after");
+    x
+}
+
+fn in_nested_tail() {
+    let mut x: int | None = 1;
+    if x is None {
+        return;
+    }
+    let mut last = 0;
+    for i in range(2) {
+        last = if i == 0 {
+            if True {
+                x = None;
+                1
+            } else {
+                2
+            }
+        } else {
+            3
+        };
+    }
+    print(last - 2, x);
+}
+
+fn shadowed() {
+    let x: int | None = 5;
+    if x is not None {
+        let mut i = 0;
+        let mut out: list<int> = [];
+        while i < 2 {
+            let y = if i == 0 {
+                let mut x = 0;
+                x = 1;
+                x
+            } else {
+                2
+            };
+            out.append(x + y);
+            i += 1;
+        }
+        print(x, out[0], out[1]);
+        print(x + 3);
+    }
+}
+
+fn main() {
+    in_let();
+    in_assignment();
+    let _ = in_return(1);
+    in_nested_tail();
+    shadowed();
+}

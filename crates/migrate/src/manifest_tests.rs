@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{FORMAT, Manifest, directives, entries, normalized_ast, strip_spans};
+use super::{FORMAT, Manifest, directives, entries, normalized_ast, strip_open_ends, strip_spans};
 use crate::scratch::Scratch;
 
 #[test]
@@ -9,6 +9,23 @@ fn spans_are_left_out_of_the_ast_dump() {
     assert_eq!(
         strip_spans(dump),
         "Module\n  FnDecl `main`\n    Str \"a @1..2\""
+    );
+}
+
+#[test]
+fn open_ends_are_left_out_of_the_ast_dump() {
+    let dump = "Module\n  FnDecl `f`\n    body Block (open end)\n      If\n        then Block";
+    assert_eq!(
+        strip_open_ends(dump),
+        "Module\n  FnDecl `f`\n    body Block\n      If\n        then Block"
+    );
+    // A string that merely ends in the mark is not a block.
+    assert_eq!(strip_open_ends("Str \"(open end)\""), "Str \"(open end)\"");
+    // RFC-0015 §4.11 #1: a block ending in an `if` statement dumps as it did
+    // before blocks had values, with or without the optional `;`.
+    assert_eq!(
+        normalized_ast("fn f(c: bool) {\n    if c {}\n}\n"),
+        normalized_ast("fn f(c: bool) {\n    if c {};\n}\n")
     );
 }
 

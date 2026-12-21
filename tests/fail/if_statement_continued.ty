@@ -1,0 +1,11 @@
+# An `if` statement that an operator continues suggests binding its value
+# first (RFC-0015 §4.3 #4, §4.10 #13).
+# milestone: M4
+# errors: 1
+# error: an `if` statement cannot be continued with `*`
+# error: help: to use its value, bind it first: `let v = if ... { ... } else { ... };`
+
+fn main() {
+    let c = True;
+    if c { 1 } else { 2 } * 3;
+}

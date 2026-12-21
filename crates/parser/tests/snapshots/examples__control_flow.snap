@@ -7,7 +7,7 @@ Module @0..861
     param `n` @220..226
       type Named `int` @223..226
     ret Named `str` @231..234
-    body Block @235..372
+    body Block (open end) @235..372
       If @241..370
         cond Compare @244..249
           left Name `n` @244..245

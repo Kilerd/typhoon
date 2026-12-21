@@ -18,7 +18,7 @@ Module @0..868
         value Dict @275..277
       For `w` @283..423
         iter Name `words` @292..297
-        body Block @298..423
+        body Block (open end) @298..423
           If @308..417
             cond Compare @311..322
               left Name `w` @311..312

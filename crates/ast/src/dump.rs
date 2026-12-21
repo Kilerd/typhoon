@@ -253,11 +253,21 @@ impl Dumper {
         });
     }
 
+    /// A block; the empty fields of RFC-0015 (no tail, not open-ended) are
+    /// left out, so a block without them dumps as it did before.
     fn block(&mut self, label: &str, block: &Block) {
-        self.line(label, "Block", block.span);
+        let header = if block.open_end {
+            "Block (open end)"
+        } else {
+            "Block"
+        };
+        self.line(label, header, block.span);
         self.nested(|d| {
             for stmt in &block.stmts {
                 d.stmt(stmt);
+            }
+            if let Some(tail) = &block.tail {
+                d.expr("tail", tail);
             }
         });
     }
@@ -310,7 +320,7 @@ impl Dumper {
                 then,
                 elifs,
                 else_,
-            } => self.if_stmt(stmt.span, cond, then, elifs, else_.as_ref()),
+            } => self.if_chain("", "If", stmt.span, (cond, then, elifs, else_.as_ref())),
             StmtKind::While { cond, body } => {
                 self.line("", "While", stmt.span);
                 self.nested(|d| {
@@ -341,15 +351,10 @@ impl Dumper {
         }
     }
 
-    fn if_stmt(
-        &mut self,
-        span: Span,
-        cond: &Expr,
-        then: &Block,
-        elifs: &[ElifBranch],
-        else_: Option<&Block>,
-    ) {
-        self.line("", "If", span);
+    /// An `if` statement or expression, whose node `kind` names.
+    fn if_chain(&mut self, label: &str, kind: &str, span: Span, parts: IfParts<'_>) {
+        let (cond, then, elifs, else_) = parts;
+        self.line(label, kind, span);
         self.nested(|d| {
             d.expr("cond", cond);
             d.block("then", then);
@@ -432,6 +437,12 @@ impl Dumper {
                 variant,
                 negated,
             } => self.is_variant(label, value, *variant, *negated, span),
+            ExprKind::If {
+                cond,
+                then,
+                elifs,
+                else_,
+            } => self.if_chain(label, "IfExpr", span, (cond, then, elifs, else_.as_deref())),
             ExprKind::Error => self.line(label, "Error", span),
         }
     }
@@ -707,6 +718,9 @@ impl Dumper {
         }
     }
 }
+
+/// The condition, the branch, the `else if` arms, and the `else` of an `if`.
+type IfParts<'a> = (&'a Expr, &'a Block, &'a [ElifBranch], Option<&'a Block>);
 
 /// `mut `x`` or `(`a`, mut `b`)`: the names a `let` binds, as written.
 fn let_pattern(pattern: &LetPattern) -> String {

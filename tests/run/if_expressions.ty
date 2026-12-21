@@ -1,0 +1,93 @@
+# An `if` is a value as the whole initializer of a `let`, the value
+# assigned to a name, the operand of `return`, and a block's tail, with
+# `else if` chains, nested `if` tails, parentheses around the whole `if`,
+# and tuple patterns (RFC-0015 §4.6 #1). A deferred local assigned in both
+# branches of an `if` expression is initialized afterwards (§4.6 #5).
+# milestone: M4
+# expect: small big
+# expect: 2 2.5
+# expect: 1 -1
+# expect: 10 20
+# expect: neg zero pos
+# expect: many
+# expect: odd
+# expect: 7
+# expect: seven
+# expect: 1 5
+# expect: None 7
+# expect: [1, 2]
+
+fn sign(n: int) -> str {
+    if n < 0 {
+        "neg"
+    } else if n == 0 {
+        "zero"
+    } else {
+        "pos"
+    }
+}
+
+fn count_word(n: int) -> str {
+    return if n == 0 {
+        "none"
+    } else if n == 1 {
+        "one"
+    } else {
+        "many"
+    };
+}
+
+fn parity(n: int) -> str {
+    (if n % 2 == 0 { "even" } else { "odd" })
+}
+
+fn nested(a: bool, b: bool) -> int {
+    if a {
+        if b { 1 } else { 2 }
+    } else {
+        let base = 3;
+        if b { base + 4 } else { base + 5 }
+    }
+}
+
+fn main() {
+    let c = True;
+    let small = if c { "small" } else { "large" };
+    let big: str = if not c { "small" } else { "big" };
+    print(small, big);
+
+    let n = ((if c { 2 } else { 3 }));
+    let f: float = if c { 2.5 } else { 1.0 };
+    print(n, f);
+
+    let (a, b) = if c { (1, -1) } else { (-1, 1) };
+    print(a, b);
+    let (mut x, y): tuple<int, int> = if c { (10, 20) } else { (0, 0) };
+    print(x, y);
+
+    print(sign(-5), sign(0), sign(5));
+    print(count_word(9));
+    print(parity(3));
+    x = if c { 7 } else { 8 };
+    print(x);
+
+    let mut word = "none";
+    (word) = if x == 2 { "two" } else if x == 7 { "seven" } else { "other" };
+    print(word);
+
+    let deferred: int;
+    let picked = if c {
+        deferred = 1;
+        5
+    } else {
+        deferred = 2;
+        6
+    };
+    print(deferred, picked);
+
+    let maybe: int | None = if c { None } else { 1 };
+    print(maybe, nested(False, True));
+
+    let xs: list<int> = if c { [1, 2] } else { [] };
+    print(xs);
+}

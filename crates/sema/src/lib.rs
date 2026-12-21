@@ -52,6 +52,7 @@
 mod assoc;
 mod aug_assign;
 mod bindings;
+mod block_values;
 mod builtin_args;
 mod bytes_api;
 mod chain;
@@ -702,24 +703,9 @@ impl<'a> Checker<'a> {
             .map(|(name, ty, span, binding)| self.declare_local(name, *ty, *span, *binding, true))
             .collect();
 
-        let (body, flow) = self.check_block(&decl.body);
-        if self.fn_state.ret_ty != TypeId::UNIT
-            && self.fn_state.ret_ty != TypeId::ERROR
-            && flow != check::Flow::Diverges
-        {
-            let ret_name = self.types.name(self.fn_state.ret_ty);
-            let fn_name = self.fn_state.fn_name.clone();
-            self.error(
-                Diagnostic::error(format!(
-                    "missing return in function `{fn_name}` returning `{ret_name}`"
-                ))
-                .with_label(
-                    decl.name.span,
-                    "this function can reach its end without returning a value",
-                )
-                .with_help(format!("add a `return <{ret_name}>` on every path")),
-            );
-        }
+        // RFC-0015 §4.5 #6: the body's value is the function's result.
+        let checked = self.check_block_in(&decl.body, self.body_context());
+        let body = self.finish_body(&decl.name, checked);
         if self_ty.is_some() {
             self.generics.env.pop();
         }

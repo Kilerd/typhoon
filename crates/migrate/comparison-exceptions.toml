@@ -5,356 +5,152 @@
 # until PR 5 has landed. An entry without `artifact` covers only a whole entry
 # that was added or removed; any other difference names its artifact.
 #
-# This PR (part 3, §4.12 #3): `;` is required and line breaks are
-# whitespace. Every AST, HIR, LLVM IR, user `.wasm`, and runtime artifact of
-# every existing entry is byte-identical. Diagnostics change only in the
-# three ways §4.12 #3 allows: the layout and termination diagnostics of the
-# deliberate syntax-error cases of `tests/fail`, which this PR migrates to
-# `;` by hand; the help texts that §4.10 changes; and the PR 1 field case.
-# The new test cases of §4.14 #4 are added entries.
-
-[[difference]]
-entry = "fail/aug_assign_syntax_expr_pos"
-artifact = "directives"
-change = "changed"
-reason = "the expected text follows the new message, ``expected `;` after an assignment`` (§4.10 #1)"
-
-[[difference]]
-entry = "fail/aug_assign_syntax_expr_pos"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: `expected end of line after an assignment` became ``expected `;` after an assignment`` (§4.10 #1), the second report at the `+=` that ``expected `)` `` already names is gone (one error per mistake, §4.4 #1), and quoted source lines gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/aug_assign_syntax_paren_tuple"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/aug_assign_syntax_targets"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/aug_assign_syntax_trailing_comma"
-artifact = "directives"
-change = "changed"
-reason = "the expected text follows the new message, ``expected `;` after an assignment`` (§4.10 #1)"
-
-[[difference]]
-entry = "fail/aug_assign_syntax_trailing_comma"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: `expected end of line after an assignment` became ``expected `;` after an assignment`` (§4.10 #1), and the quoted source line gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/aug_assign_syntax_tuple"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
+# This PR (part 4, §4.12 #4): block values and `if` expressions. Every AST
+# (with `open_end` left out, §4.11 #1), HIR, LLVM IR, user `.wasm`, and
+# runtime artifact of every existing entry is byte-identical. Diagnostics
+# change only where §4.10 updates a help text: #9 for a `match` used as a
+# value and #13 for a continued `if` statement. No existing case has a
+# statement whose diagnostic §4.9 #4 replaces. The new test cases of §4.14 #4
+# are added entries.
 
 [[difference]]
 entry = "fail/block_statement_continued"
-change = "added"
-reason = "new case: a block statement followed by an operator (§4.3 #4, §4.10 #13)"
-
-[[difference]]
-entry = "fail/bytes_literal_non_ascii"
 artifact = "native diagnostics"
 change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/bytes_literal_unicode_escape"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/comprehension_mut_var"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/const_in_function"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/const_keyword_missing"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/enum_keyword_as_identifier"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/ffi_syntax_errors"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/from_import"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/import_forms"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/let_destructuring_forms"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/let_keyword_missing"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/let_top_level"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/match_case_keyword"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/match_layout"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
+reason = "the `if` statement continued with `.` gains the help ``to use its value, bind it first: `let v = if ... { ... } else { ... };` `` (§4.10 #13)"
 
 [[difference]]
 entry = "fail/match_statement_only"
 artifact = "native diagnostics"
 change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
+reason = "the help of a `match` used as a value adds ``; `match` expressions are not supported yet`` (§4.10 #9)"
 
 [[difference]]
-entry = "fail/misplaced_pub"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/modules_syntax"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/positional_after_keyword"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/result_bare_ok"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/result_ctor_arity"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/result_no_implicit_wrap"
-artifact = "directives"
-change = "changed"
-reason = "the expected help texts gained `;` (§4.10)"
-
-[[difference]]
-entry = "fail/result_no_implicit_wrap"
-artifact = "native diagnostics"
-change = "changed"
-reason = "help texts that show statement code gained `;` (§4.10, §4.12 #3)"
-
-[[difference]]
-entry = "fail/result_ok_is_keyword"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/result_panic_misuse"
-artifact = "native diagnostics"
-change = "changed"
-reason = "the `panic(...)` help no longer speaks of lines: ``call it as a statement, e.g. `if bad { panic(\"...\"); }` `` (§4.10, §4.12 #3)"
-
-[[difference]]
-entry = "fail/result_propagate_error_type"
-artifact = "directives"
-change = "changed"
-reason = "the expected help text gained `;` (§4.10)"
-
-[[difference]]
-entry = "fail/result_propagate_error_type"
-artifact = "native diagnostics"
-change = "changed"
-reason = "help texts that show statement code gained `;` (§4.10, §4.12 #3)"
-
-[[difference]]
-entry = "fail/result_propagate_needs_result"
-artifact = "directives"
-change = "changed"
-reason = "the expected help texts gained `;` (§4.10)"
-
-[[difference]]
-entry = "fail/result_propagate_needs_result"
-artifact = "native diagnostics"
-change = "changed"
-reason = "help texts that show statement code gained `;` (§4.10, §4.12 #3)"
-
-[[difference]]
-entry = "fail/result_question_line_start"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/result_question_plain_name"
-artifact = "native diagnostics"
-change = "changed"
-reason = "the `value is not used` help no longer explains line continuation (§4.9 #1, §4.10 #16, §4.12 #3)"
-
-[[difference]]
-entry = "fail/result_variant_test_chained"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/retired_pass"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/return_value_next_line"
+entry = "fail/block_expression"
 change = "added"
-reason = "new case: a `return` value on the next line (§4.4 #2, §4.10 #12)"
+reason = "new case: braces with a statement in expression position (§4.8 #1, §4.10 #10)"
 
 [[difference]]
-entry = "fail/semicolon_after_field"
-artifact = "directives"
-change = "changed"
-reason = "the expected text follows the §4.10 #2 message for a `;` after a field"
-
-[[difference]]
-entry = "fail/semicolon_after_field"
-artifact = "native diagnostics"
-change = "changed"
-reason = "the PR 1 field case: `semicolons are not used in typhoon` became ``expected `,` or a line break between fields, found `;` `` (§4.10 #2, §4.12 #3)"
-
-[[difference]]
-entry = "fail/semicolon_missing"
+entry = "fail/block_tail_bare_tuple"
 change = "added"
-reason = "new case: missing `;` and its recovery (§4.4 #1, §4.10 #1)"
+reason = "new case: a bare tuple as a block's tail (§4.5 #1, §4.10 #15)"
 
 [[difference]]
-entry = "fail/semicolon_unnecessary"
+entry = "fail/block_value_semicolon"
 change = "added"
-reason = "new case: a `;` that ends no statement, and one between fields, variants, or arms (§4.10 #2)"
+reason = "new case: a `;` that removes a function's value, replacing the statement's own diagnostic (§4.5 #6, §4.9 #4, §4.10 #3)"
 
 [[difference]]
-entry = "fail/slice_step"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/statement_line_break"
+entry = "fail/block_value_unused"
 change = "added"
-reason = "new case: a call's `(`, an index's `[`, and a bare tuple stay on their line (§4.4 #5, #7, §4.10 #1)"
+reason = "new case: tails whose value a discard context drops (§4.5 #3, §4.10 #4)"
 
 [[difference]]
-entry = "fail/trait_required_mut_param"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/unclosed_brace"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: the quoted line gained `;`, so the `}` expected at the end of input moved one column (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/unsupported_raise"
-artifact = "native diagnostics"
-change = "changed"
-reason = "a deliberate syntax-error case migrated by hand: quoted source lines in the rendered diagnostics gained `;` (§4.12 #3, layout and termination diagnostics)"
-
-[[difference]]
-entry = "fail/unused_value_bare_set"
-artifact = "native diagnostics"
-change = "changed"
-reason = "the `value is not used` help no longer explains line continuation (§4.9 #1, §4.10 #16, §4.12 #3)"
-
-[[difference]]
-entry = "fail/unused_value_help"
+entry = "fail/block_values_table"
 change = "added"
-reason = "new case: the three forms of the `value is not used` help (§4.10 #16)"
+reason = "new case: the step-1 error rows of the table in §4.5 #7"
 
 [[difference]]
-entry = "fail/unused_value_leading_bracket"
-artifact = "native diagnostics"
-change = "changed"
-reason = "the `value is not used` help no longer explains line continuation (§4.9 #1, §4.10 #16, §4.12 #3)"
-
-[[difference]]
-entry = "fail/unused_value_leading_minus"
-artifact = "directives"
-change = "changed"
-reason = "the expected help follows the new `value is not used` help (§4.10 #16)"
-
-[[difference]]
-entry = "fail/unused_value_leading_minus"
-artifact = "native diagnostics"
-change = "changed"
-reason = "the `value is not used` help no longer explains line continuation (§4.9 #1, §4.10 #16, §4.12 #3)"
-
-[[difference]]
-entry = "fail/unused_value_leading_paren"
-artifact = "native diagnostics"
-change = "changed"
-reason = "the `value is not used` help no longer explains line continuation (§4.9 #1, §4.10 #16, §4.12 #3)"
-
-[[difference]]
-entry = "fail/unused_value_return_newline"
-artifact = "native diagnostics"
-change = "changed"
-reason = "the `value is not used` help no longer explains line continuation (§4.9 #1, §4.10 #16, §4.12 #3)"
-
-[[difference]]
-entry = "run/semicolon_layout"
+entry = "fail/if_branch_types"
 change = "added"
-reason = "new case: several statements per line, leading operators and `.` chains, `else` on its own line, a comparison chain whose `(` starts a line, and bare tuples ended by `;` (§4.14 #4)"
+reason = "new case: `if` branches of different types (§4.6 #3, §4.10 #6)"
 
 [[difference]]
-entry = "run/unused_value_fixed"
+entry = "fail/if_branch_without_value"
 change = "added"
-reason = "new case: the fixes that the `value is not used` help suggests (§4.10 #16)"
+reason = "new case: an `if` branch without a value (§4.5 #4, §4.10 #7)"
+
+[[difference]]
+entry = "fail/if_every_branch_exits"
+change = "added"
+reason = "new case: an `if` without a type to infer (§4.10 #8)"
+
+[[difference]]
+entry = "fail/if_expression_deferred_one_branch"
+change = "added"
+reason = "new case: a deferred local assigned in one branch of an `if` expression (§4.6 #5)"
+
+[[difference]]
+entry = "fail/if_expression_immutable_in_loop"
+change = "added"
+reason = "new case: an immutable deferred local assigned by an `if` expression in a loop (§4.6 #6)"
+
+[[difference]]
+entry = "fail/if_expression_optional_store"
+change = "added"
+reason = "new case: a store into a `T | None` local does not narrow it (§4.6 #5)"
+
+[[difference]]
+entry = "fail/if_misplaced"
+change = "added"
+reason = "new case: an `if` expression in each rejected position (§4.6 #1, §4.10 #14)"
+
+[[difference]]
+entry = "fail/if_misplaced_conditional"
+change = "added"
+reason = "new case: an `if` expression evaluated only conditionally (§4.10 #14)"
+
+[[difference]]
+entry = "fail/if_statement_continued"
+change = "added"
+reason = "new case: the help of a continued `if` statement (§4.10 #13)"
+
+[[difference]]
+entry = "fail/if_without_else"
+change = "added"
+reason = "new case: an `if` used as a value without `else` (§4.6 #2, §4.10 #5)"
+
+[[difference]]
+entry = "fail/none_tail"
+change = "added"
+reason = "new case: a `None`-typed tail where `T | None` is expected (§4.5 #5, §4.10 #17)"
+
+[[difference]]
+entry = "fail/template_tail_result"
+change = "added"
+reason = "new case: a template's tail instantiated with a `Result` (§4.9 #3)"
+
+[[difference]]
+entry = "run/block_tails"
+change = "added"
+reason = "new case: tails of functions, methods, `trait` default bodies, and `main` (§4.5 #6, §4.14 #4)"
+
+[[difference]]
+entry = "run/block_values_table"
+change = "added"
+reason = "new case: the valid rows of the table in §4.5 #7"
+
+[[difference]]
+entry = "run/if_expression_diverging"
+change = "added"
+reason = "new case: `if` branches that diverge (§4.5 #2, §4.6 #4)"
+
+[[difference]]
+entry = "run/if_expression_loops"
+change = "added"
+reason = "new case: `if` expressions in loops and the narrowing they keep (§4.6 #6)"
+
+[[difference]]
+entry = "run/if_expression_user_panic"
+change = "added"
+reason = "new case: a user function named `panic` as an ordinary tail (§4.5 #2)"
+
+[[difference]]
+entry = "run/if_expressions"
+change = "added"
+reason = "new case: `if` expressions in every position of §4.6 #1"
+
+[[difference]]
+entry = "run/none_tail_fixed"
+change = "added"
+reason = "new case: the fixes the help of §4.10 #17 suggests"
+
+[[difference]]
+entry = "run/return_if"
+change = "added"
+reason = "new case: `return if ...;`, also in functions returning `None` (§4.6 #4, §4.11 #2)"
+
+[[difference]]
+entry = "run/template_tail_unused"
+change = "added"
+reason = "new case: an uninstantiated template without a tail (§4.9 #4)"

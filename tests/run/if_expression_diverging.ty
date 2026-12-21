@@ -1,0 +1,69 @@
+# A branch that leaves through `return`, `break`, `continue`, `panic`, or
+# `std.process.exit` reached through a module alias diverges, so the other
+# branches alone give the `if` its type (RFC-0015 §4.5 #2, §4.6 #4).
+# milestone: M4
+# expect: 9
+# expect: 12
+# expect: 2
+# expect: kept 1
+# expect: exiting
+# exit: 3
+
+import std.process as proc;
+
+fn odd_sum(limit: int) -> int {
+    let mut i = 0;
+    let mut sum = 0;
+    while True {
+        i += 1;
+        let step = if i > limit {
+            break;
+        } else if i % 2 == 0 {
+            continue;
+        } else {
+            i
+        };
+        sum += step;
+    }
+    sum
+}
+
+fn even_sum(xs: list<int>) -> int {
+    let mut sum = 0;
+    for x in xs {
+        sum = if x % 2 == 1 { continue; } else { sum + x };
+    }
+    sum
+}
+
+fn second(xs: list<int>) -> int {
+    let value = if len(xs) < 2 {
+        return -1;
+    } else {
+        xs[1]
+    };
+    value
+}
+
+fn checked(n: int) -> int {
+    if n >= 0 {
+        n
+    } else {
+        panic("negative")
+    }
+}
+
+fn main() {
+    print(odd_sum(5));
+    print(even_sum([1, 2, 3, 4, 6]));
+    print(second([1, 2, 3]));
+    let kept: int = if True { checked(1) } else { panic("unreachable") };
+    print("kept", kept);
+    let code: int = if kept > 5 {
+        0
+    } else {
+        print("exiting");
+        proc.exit(3)
+    };
+    print("never", code);
+}

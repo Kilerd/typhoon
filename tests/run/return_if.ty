@@ -1,0 +1,59 @@
+# `return if ...;` returns from each branch: every branch may produce the
+# value, or one may leave the function first (RFC-0015 §4.6 #4). In a
+# function that returns `None`, written or omitted, the branches are in
+# discard context and the paths that fall through return afterwards
+# (§4.11 #2).
+# milestone: M4
+# expect: 1 0
+# expect: found 2
+# expect: -1
+# expect: logged a
+# expect: logged b
+# expect: after
+
+fn bit(c: bool) -> int {
+    return if c { 1 } else { 0 };
+}
+
+fn index_of(xs: list<int>, target: int) -> int {
+    let mut i = 0;
+    while i < len(xs) {
+        if xs[i] == target {
+            return if True {
+                print("found", i);
+                i
+            } else {
+                return -2;
+            };
+        }
+        i += 1;
+    }
+    return if len(xs) > 0 { -1 } else { return -3; };
+}
+
+fn log_written(c: bool) -> None {
+    return if c {
+        print("logged a")
+    } else {
+        print("logged b")
+    };
+}
+
+fn log_omitted(c: bool) {
+    return if c {
+        print("never");
+    } else if not c {
+        print("logged b");
+    } else {
+        return;
+    };
+}
+
+fn main() {
+    print(bit(True), bit(False));
+    let _ = index_of([5, 6, 7], 7);
+    print(index_of([1], 9));
+    log_written(True);
+    log_omitted(False);
+    print("after");
+}

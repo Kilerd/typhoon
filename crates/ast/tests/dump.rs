@@ -180,10 +180,7 @@ fn dumps_a_full_module() {
             },
         ],
         ret: None,
-        body: Block {
-            stmts: vec![],
-            span: sp(130, 134),
-        },
+        body: Block::new(vec![], sp(130, 134)),
         span: sp(97, 134),
     };
     items.push(Item::Struct(StructDecl {
@@ -218,8 +215,8 @@ fn dumps_a_full_module() {
 
     // fn main() {}: every statement kind
     let stmts = vec![
-        Stmt {
-            kind: StmtKind::Let {
+        Stmt::new(
+            StmtKind::Let {
                 pattern: LetPattern::Single(LetElem {
                     name: ident("x", 150),
                     mutable: true,
@@ -227,10 +224,10 @@ fn dumps_a_full_module() {
                 ty: Some(named_ty("int", 153, vec![])),
                 value: Some(int(1, 159)),
             },
-            span: sp(142, 160),
-        },
-        Stmt {
-            kind: StmtKind::Let {
+            sp(142, 160),
+        ),
+        Stmt::new(
+            StmtKind::Let {
                 pattern: LetPattern::Tuple(vec![LetElem {
                     name: ident("y", 161),
                     mutable: false,
@@ -238,17 +235,17 @@ fn dumps_a_full_module() {
                 ty: None,
                 value: Some(Expr::new(ExprKind::Tuple(vec![int(4, 163)]), sp(163, 164))),
             },
-            span: sp(161, 164),
-        },
-        Stmt {
-            kind: StmtKind::Assign {
+            sp(161, 164),
+        ),
+        Stmt::new(
+            StmtKind::Assign {
                 target: name("x", 165),
                 value: int(2, 169),
             },
-            span: sp(165, 170),
-        },
-        Stmt {
-            kind: StmtKind::If {
+            sp(165, 170),
+        ),
+        Stmt::new(
+            StmtKind::If {
                 cond: Expr::new(
                     ExprKind::Compare {
                         left: Box::new(name("x", 175)),
@@ -260,36 +257,24 @@ fn dumps_a_full_module() {
                     },
                     sp(175, 180),
                 ),
-                then: Block {
-                    stmts: vec![Stmt {
-                        kind: StmtKind::Break,
-                        span: sp(185, 190),
-                    }],
-                    span: sp(185, 190),
-                },
+                then: Block::new(vec![Stmt::new(StmtKind::Break, sp(185, 190))], sp(185, 190)),
                 elifs: vec![ElifBranch {
                     cond: Expr::new(ExprKind::Bool(true), sp(200, 204)),
-                    body: Block {
-                        stmts: vec![Stmt {
-                            kind: StmtKind::Continue,
-                            span: sp(210, 218),
-                        }],
-                        span: sp(210, 218),
-                    },
+                    body: Block::new(
+                        vec![Stmt::new(StmtKind::Continue, sp(210, 218))],
+                        sp(210, 218),
+                    ),
                     span: sp(195, 218),
                 }],
-                else_: Some(Block {
-                    stmts: vec![Stmt {
-                        kind: StmtKind::Return(None),
-                        span: sp(230, 236),
-                    }],
-                    span: sp(230, 236),
-                }),
+                else_: Some(Block::new(
+                    vec![Stmt::new(StmtKind::Return(None), sp(230, 236))],
+                    sp(230, 236),
+                )),
             },
-            span: sp(172, 236),
-        },
-        Stmt {
-            kind: StmtKind::While {
+            sp(172, 236),
+        ),
+        Stmt::new(
+            StmtKind::While {
                 cond: Expr::new(
                     ExprKind::BoolOp {
                         op: BoolOp::And,
@@ -306,15 +291,12 @@ fn dumps_a_full_module() {
                     },
                     sp(243, 261),
                 ),
-                body: Block {
-                    stmts: vec![],
-                    span: sp(270, 274),
-                },
+                body: Block::new(vec![], sp(270, 274)),
             },
-            span: sp(237, 274),
-        },
-        Stmt {
-            kind: StmtKind::For {
+            sp(237, 274),
+        ),
+        Stmt::new(
+            StmtKind::For {
                 var: ident("i", 280),
                 mutable: false,
                 iter: Expr::new(
@@ -336,9 +318,9 @@ fn dumps_a_full_module() {
                     },
                     sp(285, 306),
                 ),
-                body: Block {
-                    stmts: vec![Stmt {
-                        kind: StmtKind::Expr(Expr::new(
+                body: Block::new(
+                    vec![Stmt::new(
+                        StmtKind::Expr(Expr::new(
                             ExprKind::FString(vec![
                                 FStringPart::Literal {
                                     value: "x=".into(),
@@ -353,15 +335,15 @@ fn dumps_a_full_module() {
                             ]),
                             sp(313, 325),
                         )),
-                        span: sp(313, 325),
-                    }],
-                    span: sp(313, 325),
-                },
+                        sp(313, 325),
+                    )],
+                    sp(313, 325),
+                ),
             },
-            span: sp(276, 325),
-        },
-        Stmt {
-            kind: StmtKind::Return(Some(Expr::new(
+            sp(276, 325),
+        ),
+        Stmt::new(
+            StmtKind::Return(Some(Expr::new(
                 ExprKind::Dict(vec![(
                     Expr::new(ExprKind::Str("k".into()), sp(340, 343)),
                     Expr::new(
@@ -380,21 +362,21 @@ fn dumps_a_full_module() {
                 )]),
                 sp(339, 359),
             ))),
-            span: sp(332, 359),
-        },
-        Stmt {
-            kind: StmtKind::Expr(Expr::new(
+            sp(332, 359),
+        ),
+        Stmt::new(
+            StmtKind::Expr(Expr::new(
                 ExprKind::Tuple(vec![
                     Expr::new(ExprKind::List(vec![int(1, 366)]), sp(365, 368)),
                     Expr::new(ExprKind::Set(vec![int(2, 371)]), sp(370, 373)),
                 ]),
                 sp(364, 374),
             )),
-            span: sp(364, 374),
-        },
+            sp(364, 374),
+        ),
         // Stack<int>.empty(1)
-        Stmt {
-            kind: StmtKind::Expr(Expr::new(
+        Stmt::new(
+            StmtKind::Expr(Expr::new(
                 ExprKind::AssocCall(Box::new(AssocCall {
                     target: ident("Stack", 375).into(),
                     type_args: vec![named_ty("int", 381, vec![])],
@@ -407,8 +389,8 @@ fn dumps_a_full_module() {
                 })),
                 sp(375, 394),
             )),
-            span: sp(375, 394),
-        },
+            sp(375, 394),
+        ),
     ];
     items.push(Item::Fn(FnDecl {
         is_pub: false,
@@ -416,10 +398,7 @@ fn dumps_a_full_module() {
         generics: vec![],
         params: vec![],
         ret: Some(TypeExpr::new(TypeExprKind::None, sp(147, 151))),
-        body: Block {
-            stmts,
-            span: sp(150, 394),
-        },
+        body: Block::new(stmts, sp(150, 394)),
         span: sp(140, 394),
     }));
 
@@ -435,21 +414,18 @@ fn dumps_a_full_module() {
 
 #[test]
 fn dumps_a_statement_on_its_own() {
-    let stmt = Stmt {
-        kind: StmtKind::Break,
-        span: sp(4, 9),
-    };
+    let stmt = Stmt::new(StmtKind::Break, sp(4, 9));
     assert_eq!(dump_stmt(&stmt), "Break @4..9");
 
-    let aug = Stmt {
-        kind: StmtKind::AugAssign {
+    let aug = Stmt::new(
+        StmtKind::AugAssign {
             target: name("x", 0),
             op: BinOp::Add,
             op_span: sp(2, 4),
             value: int(1, 5),
         },
-        span: sp(0, 6),
-    };
+        sp(0, 6),
+    );
     assert_eq!(
         dump_stmt(&aug),
         "AugAssign += @0..6\n  op Op @2..4\n  target Name `x` @0..1\n  value Int 1 @5..6"

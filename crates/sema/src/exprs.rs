@@ -112,6 +112,9 @@ impl Checker<'_> {
         match &expr.kind {
             // The parser already reported whatever produced this node.
             ast::ExprKind::Error => self.error_expr(span),
+            // Only an error leads here: the positions where an `if` is a
+            // value check it themselves (RFC-0015 §4.6 #1).
+            ast::ExprKind::If { .. } => self.check_misplaced_if(expr),
             ast::ExprKind::Int(v) => self.lit(hir::ExprKind::Int(*v), TypeId::INT, span),
             ast::ExprKind::Float(v) => self.lit(hir::ExprKind::Float(*v), TypeId::FLOAT, span),
             ast::ExprKind::Bool(v) => self.lit(hir::ExprKind::Bool(*v), TypeId::BOOL, span),

@@ -552,15 +552,29 @@ fn directive_key(line: &str) -> Option<&str> {
     Some(key)
 }
 
-/// The AST dump of `text` with every span left out, or a marker when it
-/// does not parse.
+/// The AST dump of `text` with every span and every block's open-end mark
+/// left out (RFC-0015 §4.11 #1), or a marker when it does not parse.
 fn normalized_ast(text: &str) -> String {
     let mut diags = Diagnostics::new();
     let module = typhoon_parser::parse_module(FileId(0), text, &mut diags);
     if diags.has_errors() {
         return NO_PARSE.to_string();
     }
-    strip_spans(&typhoon_ast::dump(&module))
+    strip_open_ends(&strip_spans(&typhoon_ast::dump(&module)))
+}
+
+/// Removes the mark of an open-ended block from each line of an AST dump
+/// without spans, so that a block ending in an `if` statement dumps as it
+/// did before blocks had values (RFC-0015 §4.11 #1).
+pub(crate) fn strip_open_ends(dump: &str) -> String {
+    let lines: Vec<&str> = dump
+        .lines()
+        .map(|line| match line.strip_suffix(" (open end)") {
+            Some(block) if block.ends_with("Block") => block,
+            _ => line,
+        })
+        .collect();
+    lines.join("\n")
 }
 
 /// Removes the ` @start..end` that ends each line of an AST dump.

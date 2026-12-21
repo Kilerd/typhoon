@@ -20,7 +20,7 @@ use crate::hir;
 use crate::types::{Type, TypeId};
 
 /// The message of the must-use diagnostic.
-const UNUSED_RESULT: &str = "unused `Result` value";
+pub(crate) const UNUSED_RESULT: &str = "unused `Result` value";
 
 /// The must-use rule's view of generic code.
 #[derive(Default)]
@@ -28,70 +28,114 @@ pub(crate) struct MustUse {
     /// Statements of template bodies whose type the definition-time pass
     /// could not determine; every instance judges them with its own types.
     recheck: HashSet<Span>,
-    /// Statements already reported: a body checked more than once (a
-    /// template, a trait default) reports each statement once.
-    reported: HashSet<Span>,
+    /// Statements and tails already reported: a body checked more than once
+    /// (a template, a trait default) reports each one once.
+    pub(crate) reported: HashSet<Span>,
     /// Set during the definition-time pass over template bodies.
-    in_pass: bool,
+    pub(crate) in_pass: bool,
+    /// Statements `e;` whose `` unused `Result` value `` the definition-time
+    /// pass replaced with the "remove this `;`" fix of the block around them
+    /// (RFC-0015 §4.9 #4), which the instances do not report again.
+    pub(crate) replaced: HashSet<Span>,
+    /// The diagnostics, by message and span, that the definition-time pass
+    /// keeps besides `` unused `Result` value ``: the replacing ones.
+    pub(crate) kept: HashSet<(String, Option<Span>)>,
+}
+
+/// A checked expression statement.
+pub(crate) struct ExprStmt {
+    /// What it lowers to.
+    pub(crate) stmt: Option<hir::Stmt>,
+    pub(crate) flow: Flow,
+    /// The type of its expression.
+    pub(crate) ty: TypeId,
+    /// What it reports for a value that may not be dropped, not yet
+    /// reported.
+    pub(crate) unused: Option<Diagnostic>,
 }
 
 impl Checker<'_> {
     /// An expression statement: `panic(msg)`, or a call (possibly behind
     /// `?`) whose value is discarded, which must not be a `Result`.
     pub(crate) fn check_expr_stmt(&mut self, expr: &ast::Expr) -> (Option<hir::Stmt>, Flow) {
-        if matches!(expr.kind, ast::ExprKind::Error) {
-            return (None, Flow::Falls);
-        }
-        if let Some(args) = self.builtin_panic_args(expr) {
-            return self.check_panic(args, expr.span);
-        }
-        if let Some(args) = self.std_process_exit_args(expr) {
-            return self.check_process_exit(args, expr.span);
-        }
-        let value = self.check_expr(expr);
-        if discardable(expr) {
-            self.check_must_use(&value);
-        } else if value.ty != TypeId::ERROR {
-            let mut diag = Diagnostic::error("value is not used")
-                .with_label(expr.span, "this expression's value is discarded")
-                .with_help("only a call, or `?` applied to a call, can stand alone as a statement");
-            if let Some(keep) = keep_unused_help(expr, value.ty) {
-                diag = diag.with_help(keep);
-            }
+        let checked = self.check_expr_stmt_parts(expr);
+        if let Some(diag) = checked.unused {
             self.error(diag);
         }
-        (Some(hir::Stmt::Expr(value)), Flow::Falls)
+        (checked.stmt, checked.flow)
     }
 
-    /// Reports a discarded `Result` (RFC-0004 §4.5 #2). Only the top level
-    /// counts: a `Result<T, E> | None` or a tuple holding a `Result` is not
-    /// flagged.
-    fn check_must_use(&mut self, value: &hir::Expr) {
+    /// [`Checker::check_expr_stmt`], with its `value is not used` or
+    /// `` unused `Result` value `` returned instead of reported: the last
+    /// statement of a block may get a diagnostic that replaces it
+    /// (RFC-0015 §4.9 #4).
+    pub(crate) fn check_expr_stmt_parts(&mut self, expr: &ast::Expr) -> ExprStmt {
+        let diverging = if let Some(args) = self.builtin_panic_args(expr) {
+            Some(self.check_panic(args, expr.span))
+        } else {
+            self.std_process_exit_args(expr)
+                .map(|args| self.check_process_exit(args, expr.span))
+        };
+        let (stmt, flow) = match diverging {
+            _ if matches!(expr.kind, ast::ExprKind::Error) => (None, Flow::Falls),
+            Some(diverging) => diverging,
+            None => {
+                let value = self.check_expr(expr);
+                let unused = if discardable(expr) {
+                    self.must_use_diag(&value)
+                } else {
+                    unused_value_diag(expr, value.ty)
+                };
+                let ty = value.ty;
+                let stmt = Some(hir::Stmt::Expr(value));
+                return ExprStmt {
+                    stmt,
+                    flow: Flow::Falls,
+                    ty,
+                    unused,
+                };
+            }
+        };
+        ExprStmt {
+            stmt,
+            flow,
+            ty: TypeId::ERROR,
+            unused: None,
+        }
+    }
+
+    /// The diagnostic of a discarded `Result` (RFC-0004 §4.5 #2), which is
+    /// counted as reported. Only the top level counts: a
+    /// `Result<T, E> | None` or a tuple holding a `Result` is not flagged.
+    fn must_use_diag(&mut self, value: &hir::Expr) -> Option<Diagnostic> {
         let span = value.span;
         if value.ty == TypeId::ERROR {
             if self.generics.must_use.in_pass {
                 self.generics.must_use.recheck.insert(span);
             }
-            return;
+            return None;
         }
         if self.types.as_result(value.ty).is_none()
             || !self.judges_must_use(span)
             || !self.generics.must_use.reported.insert(span)
         {
-            return;
+            return None;
         }
+        Some(self.unused_result_diag(value))
+    }
+
+    /// `` unused `Result` value `` for `value`.
+    pub(crate) fn unused_result_diag(&self, value: &hir::Expr) -> Diagnostic {
         let name = self.types.name(value.ty);
-        self.error(
-            Diagnostic::error(UNUSED_RESULT)
-                .with_label(
-                    span,
-                    format!("this `{name}` may hold an error that would be silently dropped"),
-                )
-                .with_help(
-                    "propagate it with `?`, handle it with `if r is Err { ... }`, assert it \
-                     with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
-                ),
-        );
+        Diagnostic::error(UNUSED_RESULT)
+            .with_label(
+                value.span,
+                format!("this `{name}` may hold an error that would be silently dropped"),
+            )
+            .with_help(
+                "propagate it with `?`, handle it with `if r is Err { ... }`, assert it \
+                 with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            )
     }
 
     /// Whether the body being checked judges the statement at `span`: it is
@@ -163,9 +207,12 @@ impl Checker<'_> {
         check(self);
         self.generics.must_use.in_pass = false;
         self.rollback(mark);
+        let replacing = &self.generics.must_use.kept;
         let kept: Vec<Diagnostic> = self.diags.as_slice()[before..]
             .iter()
-            .filter(|d| d.message == UNUSED_RESULT)
+            .filter(|d| {
+                d.message == UNUSED_RESULT || replacing.contains(&(d.message.clone(), d.span()))
+            })
             .cloned()
             .collect();
         self.diags.truncate(before);
@@ -176,8 +223,23 @@ impl Checker<'_> {
     }
 }
 
+/// `value is not used` for an expression statement `expr` of type `ty`
+/// that may not stand alone (RFC-0002 §4.3 #3, RFC-0015 §4.10 #16).
+fn unused_value_diag(expr: &ast::Expr, ty: TypeId) -> Option<Diagnostic> {
+    if ty == TypeId::ERROR {
+        return None;
+    }
+    let mut diag = Diagnostic::error("value is not used")
+        .with_label(expr.span, "this expression's value is discarded")
+        .with_help("only a call, or `?` applied to a call, can stand alone as a statement");
+    if let Some(keep) = keep_unused_help(expr, ty) {
+        diag = diag.with_help(keep);
+    }
+    Some(diag)
+}
+
 /// Whether an expression may stand as a statement: a call, or `?` on one.
-fn discardable(expr: &ast::Expr) -> bool {
+pub(crate) fn discardable(expr: &ast::Expr) -> bool {
     match &expr.kind {
         ast::ExprKind::Call { .. } | ast::ExprKind::AssocCall(_) => true,
         ast::ExprKind::Propagate(inner) => discardable(inner),
@@ -206,8 +268,9 @@ fn keep_unused_help(expr: &ast::Expr, ty: TypeId) -> Option<&'static str> {
     }
 }
 
-/// Whether `expr` or an expression inside it satisfies `pred`.
-fn contains(expr: &ast::Expr, pred: &dyn Fn(&ast::Expr) -> bool) -> bool {
+/// Whether `expr` or an expression inside it satisfies `pred`. The blocks
+/// of an `if` are not looked into.
+pub(crate) fn contains(expr: &ast::Expr, pred: &dyn Fn(&ast::Expr) -> bool) -> bool {
     use ast::ExprKind as K;
     let any = |items: &[ast::Expr]| items.iter().any(|e| contains(e, pred));
     let any_arg = |args: &[ast::Arg]| args.iter().any(|a| contains(&a.value, pred));
@@ -237,7 +300,8 @@ fn contains(expr: &ast::Expr, pred: &dyn Fn(&ast::Expr) -> bool) -> bool {
         | K::Unary { expr: e, .. }
         | K::Propagate(e)
         | K::ResultCtor { value: e, .. }
-        | K::IsVariant { value: e, .. } => contains(e, pred),
+        | K::IsVariant { value: e, .. }
+        | K::If { cond: e, .. } => contains(e, pred),
         K::Call { callee, args, .. } => contains(callee, pred) || any_arg(args),
         K::AssocCall(call) => any_arg(&call.args),
         K::Index { base, index } => contains(base, pred) || contains(index, pred),

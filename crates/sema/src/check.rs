@@ -15,6 +15,7 @@ use typhoon_diag::{Diagnostic, Diagnostics, Span};
 use typhoon_std_sources::StdSources;
 
 use crate::bindings::{Assigned, Binding, BindingKind, Scopes};
+use crate::block_values::{Discarded, IfParts};
 pub(crate) use crate::consts::ConstValue;
 use crate::hir;
 use crate::narrow::{self, Narrowed};
@@ -142,6 +143,9 @@ pub(crate) struct FnState {
     /// The nodes the decision trees of this function cost (RFC-0008 §4.8
     /// #2).
     pub(crate) tree_nodes: usize,
+    /// How many tails of this function a discard context reported as
+    /// unused (RFC-0015 §4.10 #4).
+    pub(crate) unused_tails: usize,
     /// How many tests the decision trees lowered so far add to a path, past
     /// the first of each, along the deepest chain of `match`es nested in
     /// arms (RFC-0008 §4.8 #2).
@@ -165,6 +169,7 @@ impl FnState {
             tree_slots: 0,
             tree_nodes: 0,
             tree_depth: 0,
+            unused_tails: 0,
         }
     }
 }
@@ -361,33 +366,10 @@ impl<'a> Checker<'a> {
 
     // -- statements -------------------------------------------------------
 
-    /// Checks a block, which is a scope of its own (RFC-0003 §4.2).
-    pub(crate) fn check_block(&mut self, block: &ast::Block) -> (hir::Block, Flow) {
-        self.in_scope(|checker| {
-            let mut out = hir::Block::default();
-            let mut flow = Flow::Falls;
-            for stmt in &block.stmts {
-                let (lowered, stmt_flow) = checker.check_stmt(stmt);
-                // Statements after a `return` are dead but still type-checked.
-                if let Some(lowered) = lowered
-                    && flow == Flow::Falls
-                {
-                    out.stmts.push(lowered);
-                }
-                if stmt_flow.diverges() {
-                    flow = Flow::Diverges;
-                }
-            }
-            (out, flow)
-        })
-    }
-
-    fn check_stmt(&mut self, stmt: &ast::Stmt) -> (Option<hir::Stmt>, Flow) {
+    pub(crate) fn check_stmt(&mut self, stmt: &ast::Stmt) -> (Option<hir::Stmt>, Flow) {
         match &stmt.kind {
             ast::StmtKind::Expr(expr) => self.check_expr_stmt(expr),
-            ast::StmtKind::Assign { target, value } => {
-                (self.check_assign(target, value), Flow::Falls)
-            }
+            ast::StmtKind::Assign { target, value } => self.check_assign(target, value),
             ast::StmtKind::AugAssign {
                 target,
                 op,
@@ -397,10 +379,9 @@ impl<'a> Checker<'a> {
                 self.check_aug_assign(target, *op, *op_span, value, stmt.span),
                 Flow::Falls,
             ),
-            ast::StmtKind::Let { pattern, ty, value } => (
-                self.check_let(pattern, ty.as_ref(), value.as_ref(), stmt.span),
-                Flow::Falls,
-            ),
+            ast::StmtKind::Let { pattern, ty, value } => {
+                self.check_let(pattern, ty.as_ref(), value.as_ref(), stmt.span)
+            }
             ast::StmtKind::Return(value) => {
                 (self.check_return(stmt.span, value.as_ref()), Flow::Diverges)
             }
@@ -445,9 +426,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_assign(&mut self, target: &ast::Expr, value: &ast::Expr) -> Option<hir::Stmt> {
-        match &target.kind {
-            ast::ExprKind::Name(name) => self.check_name_assign(target.span, name, value),
+    fn check_assign(&mut self, target: &ast::Expr, value: &ast::Expr) -> (Option<hir::Stmt>, Flow) {
+        let stmt = match &target.kind {
+            ast::ExprKind::Name(name) => return self.check_name_assign(target.span, name, value),
             ast::ExprKind::Attribute { base, attr } => self.check_field_assign(base, attr, value),
             ast::ExprKind::Index { base, index } => self.check_index_assign(base, index, value),
             ast::ExprKind::Tuple(items) => self.check_unpack_assign(items, value, target.span),
@@ -456,7 +437,8 @@ impl<'a> Checker<'a> {
                 self.check_expr(value);
                 None
             }
-        }
+        };
+        (stmt, Flow::Falls)
     }
 
     /// `obj.field = value` (DESIGN §3.8).
@@ -529,7 +511,7 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Option<hir::Stmt> {
         let value = self.check_expr(value);
-        let Some(members) = self.tuple_members(&value, value.ty, targets.len(), span) else {
+        let Some(members) = self.tuple_members(value.span, value.ty, targets.len(), span) else {
             // The unknown names are bound anyway, so that reading them
             // afterwards adds no diagnostic of its own.
             for target in targets {
@@ -607,6 +589,9 @@ impl<'a> Checker<'a> {
     }
 
     fn check_return(&mut self, span: Span, value: Option<&ast::Expr>) -> Option<hir::Stmt> {
+        if let Some(parts) = value.and_then(IfParts::of_expr) {
+            return self.check_return_if(parts);
+        }
         match (value, self.fn_state.ret_ty) {
             (None, TypeId::UNIT) => Some(hir::Stmt::Return(None)),
             (None, ret) => {
@@ -646,26 +631,36 @@ impl<'a> Checker<'a> {
             }
             (Some(expr), ret) => {
                 let value = self.check_expr_hint(expr, Some(ret));
-                if !self.assignable(ret, value.ty) {
-                    match self.wrap_help(ret, value.ty, expr) {
-                        Some(help) => {
-                            let (e, f) = (self.types.name(ret), self.types.name(value.ty));
-                            self.error(
-                                Diagnostic::error(format!(
-                                    "mismatched types: expected `{e}`, found `{f}`"
-                                ))
-                                .with_label(value.span, format!("expected `{e}`, found `{f}`"))
-                                .with_help(help),
-                            );
-                        }
-                        None => self.mismatch(value.span, ret, value.ty),
-                    }
-                    return None;
-                }
-                let value = self.coerce(value, ret);
+                let value = self.returned_value(expr, value, ret)?;
                 Some(hir::Stmt::Return(Some(value)))
             }
         }
+    }
+
+    /// `value`, checked from `expr`, as the result of a function returning
+    /// `ret`, coerced to it; a mismatch is reported as for `return`, with a
+    /// help that wraps the value when that would fit (RFC-0004 §4.2 #4).
+    pub(crate) fn returned_value(
+        &mut self,
+        expr: &ast::Expr,
+        value: hir::Expr,
+        ret: TypeId,
+    ) -> Option<hir::Expr> {
+        if self.assignable(ret, value.ty) {
+            return Some(self.coerce(value, ret));
+        }
+        match self.wrap_help(ret, value.ty, expr) {
+            Some(help) => {
+                let (e, f) = (self.types.name(ret), self.types.name(value.ty));
+                self.error(
+                    Diagnostic::error(format!("mismatched types: expected `{e}`, found `{f}`"))
+                        .with_label(value.span, format!("expected `{e}`, found `{f}`"))
+                        .with_help(help),
+                );
+            }
+            None => self.mismatch(value.span, ret, value.ty),
+        }
+        None
     }
 
     fn check_if(
@@ -681,7 +676,7 @@ impl<'a> Checker<'a> {
         let entry_narrow = self.fn_state.narrowed.clone();
 
         self.apply_narrowing(narrow, true);
-        let (then_block, then_flow) = self.check_block(then);
+        let (then_block, then_flow) = self.check_block(then, Discarded::If);
         let then_assigned = std::mem::replace(&mut self.fn_state.assigned, entry);
         let then_narrow = std::mem::replace(&mut self.fn_state.narrowed, entry_narrow.clone());
         self.apply_narrowing(narrow, false);
@@ -697,7 +692,7 @@ impl<'a> Checker<'a> {
             }
             None => match else_ {
                 Some(body) => {
-                    let (block, flow) = self.check_block(body);
+                    let (block, flow) = self.check_block(body, Discarded::If);
                     (Some(block), flow)
                 }
                 None => (None, Flow::Falls),
@@ -740,7 +735,7 @@ impl<'a> Checker<'a> {
         self.apply_narrowing(narrow, true);
         self.forget_narrowing_assigned_in(body, None);
         self.fn_state.loop_depth += 1;
-        let (body, _) = self.check_block(body);
+        let (body, _) = self.check_block(body, Discarded::While);
         self.fn_state.loop_depth -= 1;
         // The body may run zero times, so nothing it assigns is definite; and
         // it can assign only what it declares or what is `mut`, which is not
@@ -841,7 +836,7 @@ impl<'a> Checker<'a> {
             let name = var.name;
             let id = checker.declare_local(name.as_str(), elem, name.span, binding, true);
             checker.fn_state.loop_depth += 1;
-            let (body, _) = checker.check_block(body);
+            let (body, _) = checker.check_block(body, Discarded::For);
             checker.fn_state.loop_depth -= 1;
             (id, body)
         });
@@ -859,7 +854,7 @@ impl<'a> Checker<'a> {
         self.in_scope(|checker| {
             checker.bind_poisoned(var);
             checker.fn_state.loop_depth += 1;
-            let _ = checker.check_block(body);
+            let _ = checker.check_block(body, Discarded::For);
             checker.fn_state.loop_depth -= 1;
         });
         None

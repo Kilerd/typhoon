@@ -24,6 +24,7 @@ use self::patterns::{ArmPattern, PatBinding};
 use self::tree::{MAX_DECISION_DEPTH, MAX_FUNCTION_TREE_NODES, MAX_TREE_SLOTS, Room, Tree};
 use self::usefulness::{Checked, Usefulness};
 use crate::bindings::{Assigned, Binding, BindingKind};
+use crate::block_values::Discarded;
 use crate::check::{Checker, Flow};
 use crate::hir;
 use crate::narrow::{self, Narrowed};
@@ -123,7 +124,7 @@ impl Checker<'_> {
             self.fn_state.narrowed = entry_narrow.clone();
             let (locals, body, flow) = self.in_scope(|checker| {
                 let locals = checker.declare_pattern_bindings(&pattern.bindings, &types);
-                let (body, flow) = checker.check_block(&arm.body);
+                let (body, flow) = checker.check_block(&arm.body, Discarded::MatchArm);
                 (locals, body, flow)
             });
             let assigned = std::mem::take(&mut self.fn_state.assigned);

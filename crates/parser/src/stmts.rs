@@ -15,13 +15,7 @@ impl Parser<'_> {
     /// should not check what follows the block.
     pub(crate) fn parse_body_checked(&mut self, header: &str, top_level: bool) -> (Block, bool) {
         if !self.expect_lbrace(header, top_level) {
-            return (
-                Block {
-                    stmts: Vec::new(),
-                    span: self.prev_span(),
-                },
-                false,
-            );
+            return (Block::new(Vec::new(), self.prev_span()), false);
         }
         let lbrace_span = self.prev_span();
         (self.parse_block(lbrace_span), true)
@@ -32,18 +26,19 @@ impl Parser<'_> {
     fn parse_block(&mut self, lbrace_span: Span) -> Block {
         if !self.enter() {
             self.skip_remaining_braces();
-            return Block {
-                stmts: Vec::new(),
-                span: lbrace_span.merge(self.prev_span()),
-            };
+            return Block::new(Vec::new(), lbrace_span.merge(self.prev_span()));
         }
         let block = self.parse_block_inner(lbrace_span);
         self.leave();
         block
     }
 
+    /// The statements and the tail of a block, through its `}` (RFC-0015
+    /// §4.5 #1): an expression with no `;` before the `}` is the tail, and
+    /// an `if` statement with none is the block's open end.
     fn parse_block_inner(&mut self, lbrace_span: Span) -> Block {
         let mut stmts = Vec::new();
+        let mut tail = None;
         loop {
             match self.kind() {
                 TokenKind::RBrace | TokenKind::Eof => break,
@@ -55,16 +50,31 @@ impl Parser<'_> {
                 _ => {}
             }
             let before = self.pos();
-            if let Some(stmt) = self.parse_stmt() {
+            if let Some(mut stmt) = self.parse_stmt() {
+                stmt.semi = self.semi_after(stmt.span);
+                self.check_if_positions(&stmt);
                 stmts.push(stmt);
+            }
+            if let Some(expr) = self.pending_tail.take() {
+                self.check_value_ifs(&expr);
+                tail = Some(Box::new(expr));
             }
             if self.pos() == before {
                 self.bump();
             }
         }
+        let open_end = tail.is_none()
+            && stmts
+                .last()
+                .is_some_and(|s: &Stmt| matches!(s.kind, StmtKind::If { .. }) && s.semi.is_none());
         self.expect(&TokenKind::RBrace, "`}`");
         let span = lbrace_span.merge(self.prev_span());
-        Block { stmts, span }
+        Block {
+            stmts,
+            tail,
+            open_end,
+            span,
+        }
     }
 
     /// Parses one statement. Returns `None` when the input only produced an
@@ -76,24 +86,8 @@ impl Parser<'_> {
                 self.reject_retired_pass();
                 None
             }
-            TokenKind::Break => {
-                self.bump();
-                let span = self.span_from(start);
-                self.expect_terminator("`break`");
-                Some(Stmt {
-                    kind: StmtKind::Break,
-                    span,
-                })
-            }
-            TokenKind::Continue => {
-                self.bump();
-                let span = self.span_from(start);
-                self.expect_terminator("`continue`");
-                Some(Stmt {
-                    kind: StmtKind::Continue,
-                    span,
-                })
-            }
+            TokenKind::Break => self.parse_jump(StmtKind::Break, "`break`"),
+            TokenKind::Continue => self.parse_jump(StmtKind::Continue, "`continue`"),
             TokenKind::Return => self.parse_return(),
             TokenKind::Let => self.parse_let(),
             TokenKind::Const => self.reject_nested_const(),
@@ -106,18 +100,7 @@ impl Parser<'_> {
                 self.recover_from_stray_header();
                 None
             }
-            TokenKind::Else => {
-                let span = self.span();
-                self.report(
-                    Diagnostic::error("`else` without a matching `if`")
-                        .with_label(span, "no `if` block precedes this `else`")
-                        .with_help(
-                            "an `else` must directly follow the body of an `if` or `else if`",
-                        ),
-                );
-                self.recover_from_stray_header();
-                None
-            }
+            TokenKind::Else => self.reject_stray_else(),
             TokenKind::Fn => self.reject_nested_decl("functions", "a `fn`", "function"),
             TokenKind::Struct => self.reject_nested_decl("structs", "a `struct`", "struct"),
             TokenKind::Enum => {
@@ -134,16 +117,7 @@ impl Parser<'_> {
             {
                 self.reject_retired_class()
             }
-            TokenKind::Import => {
-                let span = self.span();
-                self.report(
-                    Diagnostic::error("imports are only allowed at the top of a module")
-                        .with_label(span, "an `import` inside a function")
-                        .with_help("move the `import` to the top of the file"),
-                );
-                self.skip_stmt();
-                None
-            }
+            TokenKind::Import => self.reject_nested_import(),
             TokenKind::From => {
                 self.reject_from();
                 None
@@ -166,6 +140,46 @@ impl Parser<'_> {
                 self.parse_stmt_after_expr(start, expr)
             }
         }
+    }
+
+    /// `break;` or `continue;`, at the keyword; `what` names it.
+    fn parse_jump(&mut self, kind: StmtKind, what: &str) -> Option<Stmt> {
+        let start = self.span();
+        self.bump();
+        let span = self.span_from(start);
+        self.expect_terminator(what);
+        Some(Stmt::new(kind, span))
+    }
+
+    /// Reports an `else` that follows no `if` and skips it with its block.
+    fn reject_stray_else(&mut self) -> Option<Stmt> {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("`else` without a matching `if`")
+                .with_label(span, "no `if` block precedes this `else`")
+                .with_help("an `else` must directly follow the body of an `if` or `else if`"),
+        );
+        self.recover_from_stray_header();
+        None
+    }
+
+    /// Reports an `import` inside a function body and skips it.
+    fn reject_nested_import(&mut self) -> Option<Stmt> {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("imports are only allowed at the top of a module")
+                .with_label(span, "an `import` inside a function")
+                .with_help("move the `import` to the top of the file"),
+        );
+        self.skip_stmt();
+        None
+    }
+
+    /// The span of the `;` just consumed when it ends the statement that
+    /// covers `span`.
+    fn semi_after(&self, span: Span) -> Option<Span> {
+        let semi = self.prev_span();
+        (self.prev_kind() == Some(&TokenKind::Semi) && semi.start >= span.end).then_some(semi)
     }
 
     /// `return;` or `return value;`, at `return`. The value starts on the
@@ -195,10 +209,7 @@ impl Parser<'_> {
         } else {
             self.expect_terminator("`return`");
         }
-        Some(Stmt {
-            kind: StmtKind::Return(value),
-            span,
-        })
+        Some(Stmt::new(StmtKind::Return(value), span))
     }
 
     /// Reports the retired `pass` keyword, at `pass`, and skips it with an
@@ -259,10 +270,7 @@ impl Parser<'_> {
             }
             _ => self.expect_terminator("a `let` declaration"),
         }
-        Some(Stmt {
-            kind: StmtKind::Let { pattern, ty, value },
-            span,
-        })
+        Some(Stmt::new(StmtKind::Let { pattern, ty, value }, span))
     }
 
     /// The names after `let`: `[mut] x` or a parenthesized tuple pattern.
@@ -481,61 +489,11 @@ impl Parser<'_> {
     }
 
     /// After an expression at statement position: assignment, a legacy
-    /// annotated declaration or a plain expression statement.
+    /// annotated declaration, a plain expression statement, or the block's
+    /// tail.
     fn parse_stmt_after_expr(&mut self, start: Span, expr: Expr) -> Option<Stmt> {
         match self.kind() {
-            TokenKind::Colon => {
-                self.bump();
-                let ty = self.parse_type();
-                let value = if self.eat(&TokenKind::Eq) {
-                    Some(self.parse_expr_or_bare_tuple())
-                } else {
-                    None
-                };
-                let span = self.span_from(start);
-                self.expect_terminator("a variable declaration");
-                match expr.kind {
-                    // RFC-0003 §4.6 #2: `x: T = v` is the declaration form
-                    // `let` replaced. Keep it as a `let mut`, so that the
-                    // lines after it add no diagnostic of their own.
-                    ExprKind::Name(name) => {
-                        let text = name.as_str();
-                        let value_text = if value.is_some() { " = ..." } else { "" };
-                        self.report(
-                            Diagnostic::error(format!(
-                                "expected `let` to declare local variable `{text}`"
-                            ))
-                            .with_label(name.span, "a declaration without `let`")
-                            .with_help(format!(
-                                "write `let {text}: T{value_text}` or `let mut {text}: T{value_text}`"
-                            )),
-                        );
-                        Some(Stmt {
-                            kind: StmtKind::Let {
-                                pattern: LetPattern::Single(LetElem {
-                                    name,
-                                    mutable: true,
-                                }),
-                                ty: Some(ty),
-                                value,
-                            },
-                            span,
-                        })
-                    }
-                    kind => {
-                        self.report(
-                            Diagnostic::error("invalid annotation target").with_label(
-                                expr.span,
-                                "only a simple variable name can be annotated",
-                            ),
-                        );
-                        Some(Stmt {
-                            kind: StmtKind::Expr(Expr::new(kind, expr.span)),
-                            span,
-                        })
-                    }
-                }
-            }
+            TokenKind::Colon => self.parse_legacy_annotation(start, expr),
             TokenKind::Eq => {
                 self.bump();
                 let value = self.parse_expr_or_bare_tuple();
@@ -550,26 +508,88 @@ impl Parser<'_> {
                             ),
                     );
                 }
-                Some(Stmt {
-                    kind: StmtKind::Assign {
-                        target: expr,
-                        value,
-                    },
-                    span,
-                })
+                let kind = StmtKind::Assign {
+                    target: expr,
+                    value,
+                };
+                Some(Stmt::new(kind, span))
+            }
+            // RFC-0015 §4.5 #1: with no `;` before the `}`, the expression
+            // is the block's tail, which the block takes from `pending_tail`.
+            TokenKind::RBrace => {
+                self.reject_bare_tuple_tail(&expr);
+                self.pending_tail = Some(expr);
+                None
             }
             kind => match aug_assign_op(kind) {
                 Some(op) => self.parse_aug_assign(start, expr, op),
                 None => {
                     let span = self.span_from(start);
                     self.expect_terminator("an expression statement");
-                    Some(Stmt {
-                        kind: StmtKind::Expr(expr),
-                        span,
-                    })
+                    Some(Stmt::new(StmtKind::Expr(expr), span))
                 }
             },
         }
+    }
+
+    /// `x: T = v` or `x: T`, at the `:` after `x`: the declaration form
+    /// `let` replaced (RFC-0003 §4.6 #2), reported and kept as a `let mut`,
+    /// so that the lines after it add no diagnostic of their own.
+    fn parse_legacy_annotation(&mut self, start: Span, expr: Expr) -> Option<Stmt> {
+        self.bump(); // `:`
+        let ty = self.parse_type();
+        let value = if self.eat(&TokenKind::Eq) {
+            Some(self.parse_expr_or_bare_tuple())
+        } else {
+            None
+        };
+        let span = self.span_from(start);
+        self.expect_terminator("a variable declaration");
+        let ExprKind::Name(name) = expr.kind else {
+            self.report(
+                Diagnostic::error("invalid annotation target")
+                    .with_label(expr.span, "only a simple variable name can be annotated"),
+            );
+            return Some(Stmt::new(StmtKind::Expr(expr), span));
+        };
+        let text = name.as_str();
+        let value_text = if value.is_some() { " = ..." } else { "" };
+        self.report(
+            Diagnostic::error(format!("expected `let` to declare local variable `{text}`"))
+                .with_label(name.span, "a declaration without `let`")
+                .with_help(format!(
+                    "write `let {text}: T{value_text}` or `let mut {text}: T{value_text}`"
+                )),
+        );
+        let pattern = LetPattern::Single(LetElem {
+            name,
+            mutable: true,
+        });
+        let ty = Some(ty);
+        Some(Stmt::new(StmtKind::Let { pattern, ty, value }, span))
+    }
+
+    /// Reports a tuple without parentheses as a block's tail, which would
+    /// read as a `set` between braces (RFC-0015 §4.5 #1, §4.10 #15).
+    fn reject_bare_tuple_tail(&mut self, expr: &Expr) {
+        let ExprKind::Tuple(items) = &expr.kind else {
+            return;
+        };
+        // Parentheses would start the tuple before its first item.
+        let Some(first) = items
+            .first()
+            .filter(|first| first.span.start == expr.span.start)
+        else {
+            return;
+        };
+        let comma = self
+            .consumed_token_after(first.span.end, &TokenKind::Comma)
+            .unwrap_or(expr.span);
+        self.report(
+            Diagnostic::error("a tuple at the end of a block must be in parentheses")
+                .with_label(comma, "this `,` makes the last expression a tuple")
+                .with_help("write `(a, b)`"),
+        );
     }
 
     /// Parses a compound assignment statement `target op= value` (RFC-0011 §4.1–§4.2).
@@ -599,15 +619,13 @@ impl Parser<'_> {
                     .with_help("assign to a variable, an attribute (`p.x`) or an index (`xs[0]`)"),
             );
         }
-        Some(Stmt {
-            kind: StmtKind::AugAssign {
-                target,
-                op,
-                op_span,
-                value,
-            },
-            span,
-        })
+        let kind = StmtKind::AugAssign {
+            target,
+            op,
+            op_span,
+            value,
+        };
+        Some(Stmt::new(kind, span))
     }
 
     /// Parses the condition or iterable expression of a control-flow header.
@@ -637,6 +655,36 @@ impl Parser<'_> {
     }
 
     fn parse_if(&mut self) -> Option<Stmt> {
+        let chain = self.parse_if_chain();
+        if chain.opened {
+            self.end_block_stmt(&TokenKind::If);
+        }
+        let kind = StmtKind::If {
+            cond: chain.cond,
+            then: chain.then,
+            elifs: chain.elifs,
+            else_: chain.else_,
+        };
+        Some(Stmt::new(kind, chain.span))
+    }
+
+    /// An `if` in expression position, at `if` (RFC-0015 §4.6 #1). Where
+    /// it may stand is checked once the statement around it is parsed
+    /// ([`Parser::check_if_positions`]).
+    pub(crate) fn parse_if_expr(&mut self) -> Expr {
+        let chain = self.parse_if_chain();
+        let kind = ExprKind::If {
+            cond: Box::new(chain.cond),
+            then: Box::new(chain.then),
+            elifs: chain.elifs,
+            else_: chain.else_.map(Box::new),
+        };
+        Expr::new(kind, chain.span)
+    }
+
+    /// `if c { ... } else if d { ... } else { ... }`, at `if`, through its
+    /// last block.
+    fn parse_if_chain(&mut self) -> IfChain {
         let start = self.span();
         self.bump(); // `if`
         let cond = self.parse_header_expr("condition");
@@ -646,57 +694,45 @@ impl Parser<'_> {
         let mut end = then.span;
         loop {
             // `else` may start the line after the `}` (RFC-0015 §4.3 #3).
-            if self.at(&TokenKind::Else) {
-                let branch_start = self.span();
-                self.bump(); // `else`
-                if self.eat(&TokenKind::If) {
-                    let cond = self.parse_header_expr("condition");
-                    let (body, branch_opened) =
-                        self.parse_body_checked("the `else if` condition", false);
+            let header = match self.kind() {
+                TokenKind::Else if matches!(self.kind_at(1), TokenKind::If) => {
+                    "the `else if` condition"
+                }
+                TokenKind::Else => {
+                    self.bump(); // `else`
+                    let (body, branch_opened) = self.parse_body_checked("`else`", false);
                     opened = branch_opened;
                     end = body.span;
-                    elifs.push(ElifBranch {
-                        cond,
-                        body,
-                        span: branch_start.merge(end),
-                    });
-                    continue;
+                    else_ = Some(body);
+                    break;
                 }
-                let (body, branch_opened) = self.parse_body_checked("`else`", false);
-                opened = branch_opened;
-                end = body.span;
-                else_ = Some(body);
-                break;
-            }
-            if self.at(&TokenKind::Elif) {
-                let branch_start = self.span();
-                self.report_retired_elif();
-                self.bump(); // `elif`
-                let cond = self.parse_header_expr("condition");
-                let (body, branch_opened) = self.parse_body_checked("the `elif` condition", false);
-                opened = branch_opened;
-                end = body.span;
-                elifs.push(ElifBranch {
-                    cond,
-                    body,
-                    span: branch_start.merge(end),
-                });
-                continue;
-            }
-            break;
-        }
-        if opened {
-            self.end_block_stmt(&TokenKind::If);
-        }
-        Some(Stmt {
-            kind: StmtKind::If {
+                TokenKind::Elif => {
+                    self.report_retired_elif();
+                    "the `elif` condition"
+                }
+                _ => break,
+            };
+            let branch_start = self.span();
+            self.eat(&TokenKind::Else);
+            self.bump(); // `if`, or the retired `elif`
+            let cond = self.parse_header_expr("condition");
+            let (body, branch_opened) = self.parse_body_checked(header, false);
+            opened = branch_opened;
+            end = body.span;
+            elifs.push(ElifBranch {
                 cond,
-                then,
-                elifs,
-                else_,
-            },
+                body,
+                span: branch_start.merge(end),
+            });
+        }
+        IfChain {
+            cond,
+            then,
+            elifs,
+            else_,
             span: start.merge(end),
-        })
+            opened,
+        }
     }
 
     fn parse_while(&mut self) -> Option<Stmt> {
@@ -708,10 +744,7 @@ impl Parser<'_> {
             self.end_block_stmt(&TokenKind::While);
         }
         let span = start.merge(body.span);
-        Some(Stmt {
-            kind: StmtKind::While { cond, body },
-            span,
-        })
+        Some(Stmt::new(StmtKind::While { cond, body }, span))
     }
 
     fn parse_for(&mut self) -> Option<Stmt> {
@@ -732,15 +765,13 @@ impl Parser<'_> {
             self.end_block_stmt(&TokenKind::For);
         }
         let span = start.merge(body.span);
-        Some(Stmt {
-            kind: StmtKind::For {
-                var,
-                mutable,
-                iter,
-                body,
-            },
-            span,
-        })
+        let kind = StmtKind::For {
+            var,
+            mutable,
+            iter,
+            body,
+        };
+        Some(Stmt::new(kind, span))
     }
 
     /// Reports an `extern` block written inside a function body.
@@ -788,6 +819,18 @@ impl Parser<'_> {
         self.report(diag);
         self.recover_from_stray_header();
     }
+}
+
+/// The parts of an `if` chain, from `if` through its last block.
+struct IfChain {
+    cond: Expr,
+    then: Block,
+    elifs: Vec<ElifBranch>,
+    else_: Option<Block>,
+    /// From `if` to the end of the last block.
+    span: Span,
+    /// Whether the last block was opened, so that its `}` ends the chain.
+    opened: bool,
 }
 
 /// Maps a compound assignment operator token to its underlying binary operator

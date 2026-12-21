@@ -1,0 +1,14 @@
+# `{` in expression position is a `dict` or `set` literal: braces whose
+# contents show a statement report a block expression and are skipped
+# (RFC-0015 §4.8 #1, §4.10 #10).
+# milestone: M4
+# errors: 3
+# error: block expressions are not supported
+# error: this `{` starts a `dict` or `set` literal
+# error: help: move the statements before this expression, or use `if c { a } else { b }` for a conditional value
+
+fn main() {
+    let x = { let y = 1; y };
+    let z = [{ return; }];
+    print({ f(); 1 }, x, z);
+}

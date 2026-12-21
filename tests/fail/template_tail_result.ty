@@ -1,0 +1,17 @@
+# The tail of a template function without a return type is dropped; its
+# instances with a `Result` type argument report it as an unused `Result`,
+# once for the tail (RFC-0015 §4.9 #3).
+# milestone: M4
+# errors: 1
+# error: unused `Result` value
+
+fn drop_last<T>(xs: list<T>) {
+    xs.pop()
+}
+
+fn main() {
+    let rs: list<Result<int, str>> = [Ok(1)];
+    drop_last(rs);
+    let ss: list<Result<str, str>> = [Ok("a")];
+    drop_last(ss);
+}

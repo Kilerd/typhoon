@@ -246,7 +246,29 @@ impl<'q, 'a> Qualify<'q, 'a> {
         for stmt in &mut block.stmts {
             self.stmt(stmt);
         }
+        if let Some(tail) = &mut block.tail {
+            self.expr(tail);
+        }
         self.locals = saved_locals;
+    }
+
+    /// The condition and branches of an `if` statement or expression.
+    fn if_chain(
+        &mut self,
+        cond: &mut ast::Expr,
+        then: &mut ast::Block,
+        elifs: &mut [ast::ElifBranch],
+        else_: Option<&mut ast::Block>,
+    ) {
+        self.expr(cond);
+        self.block(then);
+        for elif in elifs {
+            self.expr(&mut elif.cond);
+            self.block(&mut elif.body);
+        }
+        if let Some(block) = else_ {
+            self.block(block);
+        }
     }
 
     fn stmt(&mut self, stmt: &mut ast::Stmt) {
@@ -273,17 +295,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 then,
                 elifs,
                 else_,
-            } => {
-                self.expr(cond);
-                self.block(then);
-                for elif in elifs {
-                    self.expr(&mut elif.cond);
-                    self.block(&mut elif.body);
-                }
-                if let Some(block) = else_ {
-                    self.block(block);
-                }
-            }
+            } => self.if_chain(cond, then, elifs, else_.as_mut()),
             ast::StmtKind::While { cond, body } => {
                 self.expr(cond);
                 self.block(body);
@@ -413,7 +425,8 @@ impl<'q, 'a> Qualify<'q, 'a> {
             ast::ExprKind::Dict(_)
             | ast::ExprKind::ListComp { .. }
             | ast::ExprKind::SetComp { .. }
-            | ast::ExprKind::DictComp { .. } => self.qualify_composite(expr),
+            | ast::ExprKind::DictComp { .. }
+            | ast::ExprKind::If { .. } => self.qualify_composite(expr),
             ast::ExprKind::Int(_)
             | ast::ExprKind::Float(_)
             | ast::ExprKind::Str(_)
@@ -424,7 +437,8 @@ impl<'q, 'a> Qualify<'q, 'a> {
         }
     }
 
-    /// Qualifies dict literals and comprehension expressions.
+    /// Qualifies dict literals, comprehension expressions, and `if`
+    /// expressions.
     fn qualify_composite(&mut self, expr: &mut ast::Expr) {
         match &mut expr.kind {
             ast::ExprKind::Dict(pairs) => {
@@ -447,6 +461,12 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 self.expr(key);
                 self.expr(value);
             }
+            ast::ExprKind::If {
+                cond,
+                then,
+                elifs,
+                else_,
+            } => self.if_chain(cond, then, elifs, else_.as_deref_mut()),
             _ => {}
         }
     }

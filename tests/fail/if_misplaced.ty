@@ -1,0 +1,56 @@
+# An `if` is a value only as a whole `let` initializer, the value assigned
+# to a name, a `return` operand, or a block's tail (RFC-0015 §4.6 #1,
+# §4.10 #14): in an operand, an argument, a receiver, an element, an
+# f-string hole, a `?` operand, a header, a compound assignment, an
+# assignment to a field, an index, or a tuple, a declaration's expression,
+# and a statement of its own in parentheses, it is reported, and the rest of
+# the statement is still parsed.
+# milestone: M4
+# errors: 24
+# error: an `if` expression cannot be used here
+# error: an `if` can be a value only as a whole `let` initializer, the value assigned to a variable, a `return` value, or the last expression of a block
+# error: help: bind it first: `let v = if ... { ... } else { ... };`
+
+const K: int = if True { 1 } else { 2 };
+
+struct Point {
+    x: int = if True { 1 } else { 2 }
+}
+
+fn f(n: int = if True { 1 } else { 2 }) -> int {
+    n
+}
+
+fn g(r: Result<int, str>, c: bool) -> Result<int, str> {
+    let v = (if c { r } else { r })?;
+    return Ok(v);
+}
+
+fn main() {
+    let c = True;
+    let mut x = 1;
+    let mut xs = [1];
+    let p = Point(x=1);
+    let a = 1 + if c { 1 } else { 2 };
+    let b = -if c { 1 } else { 2 };
+    let n = not if c { True } else { False };
+    print(f(if c { 1 } else { 2 }));
+    let r = Ok(if c { 1 } else { 2 });
+    let s = (if c { "a" } else { "b" }).upper();
+    xs.append(if c { 1 } else { 2 });
+    let l = [if c { 1 } else { 2 }];
+    let d = {"k": if c { 1 } else { 2 }};
+    let t = (1, if c { 1 } else { 2 });
+    let m = f"{if c { 1 } else { 2 }}";
+    if (if c { True } else { False }) {}
+    while (if c { False } else { False }) {}
+    for i in (if c { [1] } else { [2] }) {}
+    match (if c { 1 } else { 2 }) {
+        _ => {}
+    }
+    x += if c { 1 } else { 2 };
+    p.x = if c { 1 } else { 2 };
+    xs[0] = if c { 1 } else { 2 };
+    a, b = if c { (1, 2) } else { (3, 4) };
+    (if c { 1 } else { 2 });
+}

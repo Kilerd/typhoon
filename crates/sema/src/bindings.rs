@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
+use crate::block_values::{Context, IfParts};
 use crate::check::{Checker, Flow, a_type};
 use crate::hir;
 use crate::narrow::NarrowState;
@@ -140,7 +141,7 @@ impl Assigned {
     }
 
     /// Whether `id` was assigned on some path reaching here.
-    fn is_maybe(&self, id: hir::LocalId) -> bool {
+    pub(crate) fn is_maybe(&self, id: hir::LocalId) -> bool {
         self.maybe.get(id.index()).copied().unwrap_or(false)
     }
 
@@ -154,7 +155,7 @@ impl Assigned {
     }
 
     /// Records that `id` was assigned on this path.
-    fn set(&mut self, id: hir::LocalId) {
+    pub(crate) fn set(&mut self, id: hir::LocalId) {
         self.declare(id, true);
     }
 
@@ -210,7 +211,7 @@ impl Checker<'_> {
     }
 
     /// The binding of a `let` here.
-    fn let_binding(&self, mutable: bool) -> Binding {
+    pub(crate) fn let_binding(&self, mutable: bool) -> Binding {
         Binding {
             kind: BindingKind::Let,
             mutable,
@@ -324,18 +325,62 @@ impl Checker<'_> {
     // -- `let` ------------------------------------------------------------
 
     /// `let [mut] x [: T] [= value]` or `let (a, mut b) [: T] = value`
-    /// (RFC-0003 §4.1–§4.4).
+    /// (RFC-0003 §4.1–§4.4). Its flow is that of an `if` initializer
+    /// (RFC-0015 §4.6 #4).
     pub(crate) fn check_let(
         &mut self,
         pattern: &ast::LetPattern,
         ty: Option<&ast::TypeExpr>,
         value: Option<&ast::Expr>,
         span: Span,
-    ) -> Option<hir::Stmt> {
-        match pattern {
-            ast::LetPattern::Single(elem) => self.check_let_single(elem, ty, value),
-            ast::LetPattern::Tuple(elems) => self.check_let_tuple(elems, ty, value, span),
+    ) -> (Option<hir::Stmt>, Flow) {
+        let if_value = value.and_then(IfParts::of_expr);
+        match (pattern, if_value) {
+            (ast::LetPattern::Single(elem), None) => {
+                (self.check_let_single(elem, ty, value), Flow::Falls)
+            }
+            (ast::LetPattern::Single(elem), Some(parts)) => {
+                self.check_let_single_if(elem, ty, parts)
+            }
+            (ast::LetPattern::Tuple(elems), None) => {
+                (self.check_let_tuple(elems, ty, value, span), Flow::Falls)
+            }
+            (ast::LetPattern::Tuple(elems), Some(parts)) => {
+                self.check_let_tuple_if(elems, ty, parts, span)
+            }
         }
+    }
+
+    /// `let x [: T] = if ...;`, after the check that `T` is not `None`.
+    fn check_let_single_if(
+        &mut self,
+        elem: &ast::LetElem,
+        ty: Option<&ast::TypeExpr>,
+        parts: IfParts<'_>,
+    ) -> (Option<hir::Stmt>, Flow) {
+        let declared = ty.map(|ty| (ty.span, self.resolve_type(ty)));
+        if let Some((ty_span, TypeId::UNIT)) = declared {
+            self.reject_none_declaration(&elem.name, ty_span);
+            let unknown = Context::Target {
+                ty: TypeId::ERROR,
+                returns: false,
+            };
+            let flow = self.check_if_value(parts, unknown).outcome.flow();
+            return (None, flow);
+        }
+        self.check_let_if(elem, declared.map(|(_, ty)| ty), parts)
+    }
+
+    /// Reports `let name: None` and binds `name`.
+    fn reject_none_declaration(&mut self, name: &ast::Ident, ty_span: Span) {
+        self.error(
+            Diagnostic::error(format!(
+                "cannot declare `{}` with type `None`",
+                name.as_str()
+            ))
+            .with_label(ty_span, "`None` is not a value type"),
+        );
+        self.bind_poisoned(name);
     }
 
     fn check_let_single(
@@ -347,17 +392,10 @@ impl Checker<'_> {
         let name = &elem.name;
         let declared = ty.map(|ty| (ty.span, self.resolve_type(ty)));
         if let Some((ty_span, TypeId::UNIT)) = declared {
-            self.error(
-                Diagnostic::error(format!(
-                    "cannot declare `{}` with type `None`",
-                    name.as_str()
-                ))
-                .with_label(ty_span, "`None` is not a value type"),
-            );
             if let Some(value) = value {
                 self.check_expr(value);
             }
-            self.bind_poisoned(name);
+            self.reject_none_declaration(name, ty_span);
             return None;
         }
         let declared = declared.map(|(_, ty)| ty);
@@ -451,13 +489,27 @@ impl Checker<'_> {
             (Some(first), Some(last)) => first.name.span.merge(last.name.span),
             _ => span,
         };
-        let Some(members) = self.tuple_members(&value, tuple_ty, elems.len(), targets) else {
+        let Some(members) = self.tuple_members(value.span, tuple_ty, elems.len(), targets) else {
             poison(self);
             return None;
         };
         let value = self.coerce(value, tuple_ty);
         let temp = self.declare_temp(tuple_ty, span);
         let mut stmts = vec![hir::Stmt::Assign { local: temp, value }];
+        stmts.extend(self.bind_let_members(elems, temp, tuple_ty, &members));
+        Some(hir::Stmt::Group(hir::Block { stmts }))
+    }
+
+    /// Binds each name of a tuple pattern to a fresh local holding its
+    /// member of the tuple in `temp`, of type `tuple_ty` with `members`.
+    pub(crate) fn bind_let_members(
+        &mut self,
+        elems: &[ast::LetElem],
+        temp: hir::LocalId,
+        tuple_ty: TypeId,
+        members: &[TypeId],
+    ) -> Vec<hir::Stmt> {
+        let mut stmts = Vec::with_capacity(elems.len());
         for (index, elem) in elems.iter().enumerate() {
             let member = hir::Expr {
                 kind: hir::ExprKind::TupleGet {
@@ -480,11 +532,11 @@ impl Checker<'_> {
                 value: member,
             });
         }
-        Some(hir::Stmt::Group(hir::Block { stmts }))
+        stmts
     }
 
     /// Reports a name a tuple pattern binds twice, as in `let (x, x) = t`.
-    fn distinct_let_names(&mut self, elems: &[ast::LetElem]) -> bool {
+    pub(crate) fn distinct_let_names(&mut self, elems: &[ast::LetElem]) -> bool {
         for (index, elem) in elems.iter().enumerate() {
             let name = elem.name.as_str();
             if let Some(first) = elems[..index].iter().find(|e| e.name.as_str() == name) {
@@ -503,7 +555,7 @@ impl Checker<'_> {
 
     /// Whether the annotation of a tuple pattern of `count` names is a
     /// `tuple<...>` of `count` members, reporting it when it is not.
-    fn is_tuple_of(&mut self, declared: TypeId, count: usize, span: Span) -> bool {
+    pub(crate) fn is_tuple_of(&mut self, declared: TypeId, count: usize, span: Span) -> bool {
         if declared == TypeId::ERROR {
             return false;
         }
@@ -526,12 +578,12 @@ impl Checker<'_> {
         false
     }
 
-    /// The member types of `ty`, the type of `value`, when it is a tuple of
-    /// exactly `count` members; reports why it cannot be unpacked otherwise.
-    /// `span` covers the targets.
+    /// The member types of `ty`, the type of the value at `value`, when it
+    /// is a tuple of exactly `count` members; reports why it cannot be
+    /// unpacked otherwise. `span` covers the targets.
     pub(crate) fn tuple_members(
         &mut self,
-        value: &hir::Expr,
+        value: Span,
         ty: TypeId,
         count: usize,
         span: Span,
@@ -543,7 +595,7 @@ impl Checker<'_> {
             let found = self.types.name(ty);
             self.error(
                 Diagnostic::error(format!("cannot unpack {}", a_type(&found)))
-                    .with_label(value.span, format!("this is {}", a_type(&found)))
+                    .with_label(value, format!("this is {}", a_type(&found)))
                     .with_help("only a tuple can be unpacked"),
             );
             return None;
@@ -557,7 +609,7 @@ impl Checker<'_> {
                     members.len()
                 ))
                 .with_label(span, format!("{count} target(s) here"))
-                .with_secondary(value.span, format!("this is `{}`", self.types.name(ty))),
+                .with_secondary(value, format!("this is `{}`", self.types.name(ty))),
             );
             return None;
         }
@@ -567,8 +619,24 @@ impl Checker<'_> {
     // -- assignment to a name ---------------------------------------------
 
     /// `name = value` (RFC-0003 §4.2 #4, §4.4 #3): `name` must be a local in
-    /// scope that its binding lets this assignment write.
+    /// scope that its binding lets this assignment write. Its flow is that
+    /// of an `if` value (RFC-0015 §4.6 #4).
     pub(crate) fn check_name_assign(
+        &mut self,
+        target_span: Span,
+        name: &ast::Ident,
+        value: &ast::Expr,
+    ) -> (Option<hir::Stmt>, Flow) {
+        match IfParts::of_expr(value) {
+            Some(parts) => self.check_name_assign_if(target_span, name, parts),
+            None => (
+                self.check_name_assign_value(target_span, name, value),
+                Flow::Falls,
+            ),
+        }
+    }
+
+    fn check_name_assign_value(
         &mut self,
         target_span: Span,
         name: &ast::Ident,

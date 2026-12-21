@@ -306,14 +306,18 @@ fn a_missing_semicolon_before_a_closing_brace_explains_which_statements_need_one
         );
         assert_eq!(diag.help, help, "for {body:?}");
     }
-    // An expression statement is not in that list: it becomes a block's
-    // value in a later step.
-    let diag = only_diag(&wrap_in_main("f()"));
+    // An expression is not in that list: before `}`, it is the block's
+    // value (RFC-0015 §4.5 #1).
+    let (module, diags) = module_with_diags(&wrap_in_main("f()"));
+    assert!(diags.is_empty(), "{diags:?}");
+    let [Item::Fn(decl)] = module.items.as_slice() else {
+        panic!("expected one function, got {:?}", module.items);
+    };
+    assert!(decl.body.stmts.is_empty());
     assert_eq!(
-        diag.message,
-        "expected `;` after an expression statement, found `}`"
+        decl.body.tail.as_deref().map(sexpr),
+        Some("(call f)".to_string())
     );
-    assert!(diag.help.is_empty());
     // On the same line, the label is on the `}` itself.
     let src = "fn main() { x = 1 }\n";
     let diag = only_diag(src);

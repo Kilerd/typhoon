@@ -1,0 +1,130 @@
+# The error rows of the table in RFC-0015 §4.5 #7, step 1: in a function
+# returning `int | None`, a body without a value reports `missing return`
+# (with the "remove this `;`" label only for a value that could be
+# returned), a `None`-typed call is not a `None` result, and an `if` tail
+# needs an `else` and a value in each branch; a value-producing match arm is
+# unused in step 1. In a function returning `None`, a value cannot be
+# returned and a `Result` is unused.
+# milestone: M4
+# errors: 20
+# error: missing return in function `empty` returning `int | None`
+# error: missing return in function `logged` returning `int | None`
+# error: missing return in function `in_while` returning `int | None`
+# error: missing return in function `in_for` returning `int | None`
+# error: missing return in function `popped` returning `int | None`
+# error: help: remove this `;` to return the value
+# error: `return` with no value in function `bare_return` returning `int | None`
+# error: `log(...)` returns no value, so it cannot be the value of this block
+# error: missing return in function `if_returns` returning `int | None`
+# error: missing return in function `if_logs` returning `int | None`
+# error: an `if` used as a value must have an `else` branch
+# error: this `else` branch has no value
+# error: this `if` branch has no value
+# error: help: end the branch with `None`
+# error: the value of this match arm is not used
+# error: missing return in function `match_empty` returning `int | None`
+# error: cannot return a value from function `unit_int`, which returns no value
+# error: cannot return a value from function `unit_pop`, which returns no value
+# error: help: add `;` to discard the result
+# error: unused `Result` value
+
+enum Color {
+    Red
+    Green
+}
+
+fn log() {}
+
+fn empty() -> int | None {}
+
+fn logged() -> int | None {
+    log();
+}
+
+fn in_while(c: bool) -> int | None {
+    while c {
+        return 1;
+    }
+}
+
+fn in_for(xs: list<int>) -> int | None {
+    for i in xs {
+        return i;
+    }
+}
+
+fn popped(xs: list<int>) -> int | None {
+    xs.pop();
+}
+
+fn bare_return() -> int | None {
+    return;
+}
+
+fn log_tail() -> int | None {
+    log()
+}
+
+fn if_returns(c: bool) -> int | None {
+    if c {
+        return 1;
+    }
+}
+
+fn if_logs(c: bool) -> int | None {
+    if c {
+        log();
+    } else {
+        log();
+    }
+}
+
+fn if_int(c: bool) -> int | None {
+    if c { 1 }
+}
+
+fn if_none(c: bool) -> int | None {
+    if c { None }
+}
+
+fn empty_else(c: bool) -> int | None {
+    if c { 1 } else {}
+}
+
+fn log_branch(c: bool) -> int | None {
+    if c { log(); } else { 1 }
+}
+
+fn log_value(c: bool) -> int | None {
+    if c { log() } else { None }
+}
+
+fn return_log_value(c: bool) -> int | None {
+    return if c { log() } else { None };
+}
+
+fn match_value(v: Color) -> int | None {
+    match v {
+        _ => { 1 }
+    }
+}
+
+fn match_empty(v: Color) -> int | None {
+    match v {
+        _ => {}
+    }
+}
+
+fn unit_int() {
+    1
+}
+
+fn unit_pop(xs: list<int>) {
+    xs.pop()
+}
+
+fn unit_parse(s: str) {
+    int.parse(s)
+}
+
+fn main() {}

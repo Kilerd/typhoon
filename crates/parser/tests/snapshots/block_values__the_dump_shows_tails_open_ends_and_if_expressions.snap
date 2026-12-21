@@ -1,0 +1,29 @@
+---
+source: crates/parser/tests/block_values.rs
+expression: "typhoon_ast::dump(&module(src))"
+---
+Module @0..146
+  FnDecl `f` @0..109
+    param `c` @5..12
+      type Named `bool` @8..12
+    ret Named `int` @17..20
+    body Block (open end) @21..109
+      Let `x` @27..56
+        value IfExpr @35..56
+          cond Name `c` @38..39
+          then Block @40..45
+            tail Int 1 @42..43
+          else Block @51..56
+            tail Int 2 @53..54
+      If @62..107
+        cond Name `c` @65..66
+        then Block @67..84
+          tail Name `x` @77..78
+        else Block @90..107
+          tail Int 2 @100..101
+  FnDecl `g` @111..134
+    ret Named `int` @121..124
+    body Block @125..134
+      tail Int 1 @131..132
+  FnDecl `h` @136..145
+    body Block @143..145
