@@ -7,7 +7,7 @@
 - **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60)), RFC-0008 (Accepted, [#72](https://github.com/Kilerd/typhoon/pull/72)), RFC-0012 (Accepted, [#82](https://github.com/Kilerd/typhoon/pull/82)), RFC-0015 (Accepted, [#119](https://github.com/Kilerd/typhoon/pull/119))
 - **Related**: RFC-0009 (Bytes and Growable Buffers, Accepted, [#74](https://github.com/Kilerd/typhoon/pull/74)), RFC-0014 (Source-Written Standard Libraries: `std.json` and `std.http`, Accepted, [#85](https://github.com/Kilerd/typhoon/pull/85))
 - **Implementation Order**: PR 1 (`ast`/`parser`) and PR 2 (`sema` core for scalars, containers, `T | None`, `Result`, tuples, and structs) follow `RFC-0015` PR 3 (the semicolon-only switch); PR 3 (`enum` reflection and end-to-end dual-backend tests) follows `RFC-0008` part 4 (generic `enum`). Scheduled in milestone `B1` (`docs/DESIGN.md` §8), before generic `std.json` `encode<T>` / `decode<T>` (which are separate follow-up library work).
-- **Tracking**: TBD
+- **Tracking**: [#129](https://github.com/Kilerd/typhoon/pull/129)
 
 ## 1. Summary
 
