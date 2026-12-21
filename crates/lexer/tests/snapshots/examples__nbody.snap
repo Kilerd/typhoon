@@ -2,33 +2,26 @@
 source: crates/lexer/tests/examples.rs
 expression: dump_tokens(&tokens)
 ---
-Struct @207..213
+Struct @207..213 line_start
 Ident `Body` @214..218
 LBrace @219..220
-Newline @220..221
-Ident `x` @225..226
+Ident `x` @225..226 line_start
 Colon @226..227
 Ident `float` @228..233
-Newline @233..234
-Ident `y` @238..239
+Ident `y` @238..239 line_start
 Colon @239..240
 Ident `float` @241..246
-Newline @246..247
-Ident `vx` @251..253
+Ident `vx` @251..253 line_start
 Colon @253..254
 Ident `float` @255..260
-Newline @260..261
-Ident `vy` @265..267
+Ident `vy` @265..267 line_start
 Colon @267..268
 Ident `float` @269..274
-Newline @274..275
-Ident `mass` @279..283
+Ident `mass` @279..283 line_start
 Colon @283..284
 Ident `float` @285..290
-Newline @290..291
-RBrace @291..292
-Newline @292..293
-Fn @294..296
+RBrace @291..292 line_start
+Fn @294..296 line_start
 Ident `energy` @297..303
 LParen @303..304
 Ident `a` @304..305
@@ -42,8 +35,7 @@ RParen @320..321
 Arrow @322..324
 Ident `float` @325..330
 LBrace @331..332
-Newline @332..333
-Let @337..340
+Let @337..340 line_start
 Ident `dx` @341..343
 Eq @344..345
 Ident `a` @346..347
@@ -54,8 +46,7 @@ Ident `b` @352..353
 Dot @353..354
 Ident `x` @354..355
 Semi @355..356
-Newline @356..357
-Let @361..364
+Let @361..364 line_start
 Ident `dy` @365..367
 Eq @368..369
 Ident `a` @370..371
@@ -66,8 +57,7 @@ Ident `b` @376..377
 Dot @377..378
 Ident `y` @378..379
 Semi @379..380
-Newline @380..381
-Let @385..388
+Let @385..388 line_start
 Ident `ke` @389..391
 Eq @392..393
 Float 0.5 @394..397
@@ -118,8 +108,7 @@ Dot @477..478
 Ident `vy` @478..480
 RParen @480..481
 Semi @481..482
-Newline @482..483
-Return @487..493
+Return @487..493 line_start
 Ident `ke` @494..496
 Minus @497..498
 Ident `a` @499..500
@@ -144,10 +133,8 @@ StarStar @538..540
 Float 0.5 @541..544
 RParen @544..545
 Semi @545..546
-Newline @546..547
-RBrace @547..548
-Newline @548..549
-Fn @550..552
+RBrace @547..548 line_start
+Fn @550..552 line_start
 Ident `advance` @553..560
 LParen @560..561
 Ident `a` @561..562
@@ -163,8 +150,7 @@ Colon @581..582
 Ident `float` @583..588
 RParen @588..589
 LBrace @590..591
-Newline @591..592
-Let @596..599
+Let @596..599 line_start
 Ident `dx` @600..602
 Eq @603..604
 Ident `a` @605..606
@@ -175,8 +161,7 @@ Ident `b` @611..612
 Dot @612..613
 Ident `x` @613..614
 Semi @614..615
-Newline @615..616
-Let @620..623
+Let @620..623 line_start
 Ident `dy` @624..626
 Eq @627..628
 Ident `a` @629..630
@@ -187,8 +172,7 @@ Ident `b` @635..636
 Dot @636..637
 Ident `y` @637..638
 Semi @638..639
-Newline @639..640
-Let @644..647
+Let @644..647 line_start
 Ident `d2` @648..650
 Eq @651..652
 Ident `dx` @653..655
@@ -199,8 +183,7 @@ Ident `dy` @663..665
 Star @666..667
 Ident `dy` @668..670
 Semi @670..671
-Newline @671..672
-Let @676..679
+Let @676..679 line_start
 Ident `mag` @680..683
 Eq @684..685
 Ident `dt` @686..688
@@ -215,8 +198,7 @@ Float 0.5 @704..707
 RParen @707..708
 RParen @708..709
 Semi @709..710
-Newline @710..711
-Ident `a` @715..716
+Ident `a` @715..716 line_start
 Dot @716..717
 Ident `vx` @717..719
 Eq @720..721
@@ -232,8 +214,7 @@ Ident `mass` @736..740
 Star @741..742
 Ident `mag` @743..746
 Semi @746..747
-Newline @747..748
-Ident `a` @752..753
+Ident `a` @752..753 line_start
 Dot @753..754
 Ident `vy` @754..756
 Eq @757..758
@@ -249,8 +230,7 @@ Ident `mass` @773..777
 Star @778..779
 Ident `mag` @780..783
 Semi @783..784
-Newline @784..785
-Ident `b` @789..790
+Ident `b` @789..790 line_start
 Dot @790..791
 Ident `vx` @791..793
 Eq @794..795
@@ -266,8 +246,7 @@ Ident `mass` @810..814
 Star @815..816
 Ident `mag` @817..820
 Semi @820..821
-Newline @821..822
-Ident `b` @826..827
+Ident `b` @826..827 line_start
 Dot @827..828
 Ident `vy` @828..830
 Eq @831..832
@@ -283,8 +262,7 @@ Ident `mass` @847..851
 Star @852..853
 Ident `mag` @854..857
 Semi @857..858
-Newline @858..859
-Ident `a` @863..864
+Ident `a` @863..864 line_start
 Dot @864..865
 Ident `x` @865..866
 Eq @867..868
@@ -298,8 +276,7 @@ Ident `a` @880..881
 Dot @881..882
 Ident `vx` @882..884
 Semi @884..885
-Newline @885..886
-Ident `a` @890..891
+Ident `a` @890..891 line_start
 Dot @891..892
 Ident `y` @892..893
 Eq @894..895
@@ -313,8 +290,7 @@ Ident `a` @907..908
 Dot @908..909
 Ident `vy` @909..911
 Semi @911..912
-Newline @912..913
-Ident `b` @917..918
+Ident `b` @917..918 line_start
 Dot @918..919
 Ident `x` @919..920
 Eq @921..922
@@ -328,8 +304,7 @@ Ident `b` @934..935
 Dot @935..936
 Ident `vx` @936..938
 Semi @938..939
-Newline @939..940
-Ident `b` @944..945
+Ident `b` @944..945 line_start
 Dot @945..946
 Ident `y` @946..947
 Eq @948..949
@@ -343,16 +318,13 @@ Ident `b` @961..962
 Dot @962..963
 Ident `vy` @963..965
 Semi @965..966
-Newline @966..967
-RBrace @967..968
-Newline @968..969
-Fn @970..972
+RBrace @967..968 line_start
+Fn @970..972 line_start
 Ident `main` @973..977
 LParen @977..978
 RParen @978..979
 LBrace @980..981
-Newline @981..982
-Let @986..989
+Let @986..989 line_start
 Ident `sun` @990..993
 Eq @994..995
 Ident `Body` @996..1000
@@ -378,8 +350,7 @@ Eq @1035..1036
 Float 1.0 @1036..1039
 RParen @1039..1040
 Semi @1040..1041
-Newline @1041..1042
-Let @1046..1049
+Let @1046..1049 line_start
 Ident `planet` @1050..1056
 Eq @1057..1058
 Ident `Body` @1059..1063
@@ -405,15 +376,13 @@ Eq @1098..1099
 Float 0.001 @1099..1104
 RParen @1104..1105
 Semi @1105..1106
-Newline @1106..1107
-Ident `print` @1111..1116
+Ident `print` @1111..1116 line_start
 LParen @1116..1117
 FString @1117..1145
     Expr "energy(sun, planet)" @1120..1139 spec ".6f" @1140..1143 full @1119..1144
 RParen @1145..1146
 Semi @1146..1147
-Newline @1147..1148
-For @1152..1155
+For @1152..1155 line_start
 Ident `step` @1156..1160
 In @1161..1163
 Ident `range` @1164..1169
@@ -421,8 +390,7 @@ LParen @1169..1170
 Int 1000 @1170..1174
 RParen @1174..1175
 LBrace @1176..1177
-Newline @1177..1178
-Ident `advance` @1186..1193
+Ident `advance` @1186..1193 line_start
 LParen @1193..1194
 Ident `sun` @1194..1197
 Comma @1197..1198
@@ -431,17 +399,14 @@ Comma @1205..1206
 Float 0.001 @1207..1212
 RParen @1212..1213
 Semi @1213..1214
-Newline @1214..1215
-RBrace @1219..1220
-Newline @1220..1221
-Ident `print` @1225..1230
+RBrace @1219..1220 line_start
+Ident `print` @1225..1230 line_start
 LParen @1230..1231
 FString @1231..1259
     Expr "energy(sun, planet)" @1234..1253 spec ".6f" @1254..1257 full @1233..1258
 RParen @1259..1260
 Semi @1260..1261
-Newline @1261..1262
-Ident `print` @1266..1271
+Ident `print` @1266..1271 line_start
 LParen @1271..1272
 FString @1272..1304
     Expr "planet.x" @1275..1283 spec ".6f" @1284..1287 full @1274..1288
@@ -449,7 +414,5 @@ FString @1272..1304
     Expr "planet.y" @1290..1298 spec ".6f" @1299..1302 full @1289..1303
 RParen @1304..1305
 Semi @1305..1306
-Newline @1306..1307
-RBrace @1307..1308
-Newline @1308..1309
-Eof @1309..1309
+RBrace @1307..1308 line_start
+Eof @1309..1309 line_start

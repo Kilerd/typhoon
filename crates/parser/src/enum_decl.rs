@@ -47,43 +47,44 @@ impl Parser<'_> {
                     .with_secondary(decl.name.span, "enum declared here"),
             );
         }
-        self.expect_stmt_end("the enum body");
+        self.end_decl();
         decl.span = start.merge(end);
         Some(decl)
     }
 
     /// The `{ ... }` of an `enum`, after its `{`: variants separated by
-    /// newlines, commas or both. Returns the span of the closing `}`.
+    /// line breaks, commas or both. Returns the span of the closing `}`.
     fn parse_enum_body(&mut self, variants: &mut Vec<VariantDecl>) -> Span {
-        let mut p = self.enter_block_delim();
         loop {
-            p.skip_newlines();
-            if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
+            if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
                 break;
             }
-            let before = p.pos();
-            p.parse_variant_group(variants);
-            if p.pos() == before {
-                p.bump();
+            let before = self.pos();
+            self.parse_variant_group(variants);
+            if self.pos() == before {
+                self.bump();
             }
         }
-        p.expect(&TokenKind::RBrace, "`}` to close the enum body");
-        p.prev_span()
+        self.expect(&TokenKind::RBrace, "`}` to close the enum body");
+        self.prev_span()
     }
 
-    /// `variant (',' NEWLINE* variant)* ','?`, through the end of its line.
+    /// `variant (',' variant)* ','?`, through the end of its line; a `,`
+    /// may also end the line.
     fn parse_variant_group(&mut self, variants: &mut Vec<VariantDecl>) {
         loop {
             let Some(variant) = self.parse_variant() else {
-                self.sync_to_newline();
+                self.skip_stmt_rest();
                 return;
             };
             variants.push(variant);
             if !self.eat(&TokenKind::Comma) {
-                self.expect_stmt_end("a variant declaration");
+                self.expect_line_break(
+                    "a variant declaration",
+                    "`,` or a line break between variants",
+                );
                 return;
             }
-            self.skip_newlines();
             if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
                 return;
             }
@@ -96,7 +97,9 @@ impl Parser<'_> {
             self.reject_pub_variant();
         }
         let name = self.expect_ident("a variant name")?;
+        // A `(` or `{` on the next line starts no payload (RFC-0015 §4.4 #3).
         let payload = match self.kind() {
+            _ if self.line_start() => VariantPayload::Unit,
             TokenKind::LParen => self.parse_variant_payload(&name),
             TokenKind::LBrace => self.reject_brace_variant(&name),
             _ => VariantPayload::Unit,
@@ -114,36 +117,35 @@ impl Parser<'_> {
     fn parse_variant_payload(&mut self, name: &Ident) -> VariantPayload {
         let open = self.span();
         self.bump(); // `(`
-        let mut p = self.enter_expr_delim();
-        if p.eat(&TokenKind::RParen) {
-            let parens = open.merge(p.prev_span());
-            p.report(
+        if self.eat(&TokenKind::RParen) {
+            let parens = open.merge(self.prev_span());
+            self.report(
                 Diagnostic::error("unit variants do not take parentheses")
                     .with_label(parens, "remove `()`")
                     .with_help(format!("write `{}` without `()`", name.name)),
             );
             return VariantPayload::Unit;
         }
-        let named = p.at_named_field();
+        let named = self.at_named_field();
         let mut types = Vec::new();
         let mut fields = Vec::new();
         loop {
             if matches!(
-                p.kind(),
+                self.kind(),
                 TokenKind::RParen | TokenKind::RBrace | TokenKind::Eof
             ) {
                 break;
             }
-            let before = p.pos();
-            p.parse_payload_item(named, &mut types, &mut fields);
-            if p.pos() == before {
-                p.bump();
+            let before = self.pos();
+            self.parse_payload_item(named, &mut types, &mut fields);
+            if self.pos() == before {
+                self.bump();
             }
-            if !p.eat(&TokenKind::Comma) {
+            if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
-        p.expect(&TokenKind::RParen, "`)` to close the variant payload");
+        self.expect(&TokenKind::RParen, "`)` to close the variant payload");
         if named {
             VariantPayload::Named(fields)
         } else {
@@ -217,22 +219,18 @@ impl Parser<'_> {
         let open = self.span();
         self.bump(); // `{`
         let mut fields = Vec::new();
-        let empty = {
-            let mut p = self.enter_expr_delim();
-            let empty = p.at(&TokenKind::RBrace);
-            while matches!(p.kind(), TokenKind::Ident(_) | TokenKind::Enum)
-                && p.kind_at(1) == &TokenKind::Colon
-            {
-                let Some(field) = p.parse_variant_field() else {
-                    break;
-                };
-                fields.push(field);
-                if !p.eat(&TokenKind::Comma) {
-                    break;
-                }
+        let empty = self.at(&TokenKind::RBrace);
+        while matches!(self.kind(), TokenKind::Ident(_) | TokenKind::Enum)
+            && self.kind_at(1) == &TokenKind::Colon
+        {
+            let Some(field) = self.parse_variant_field() else {
+                break;
+            };
+            fields.push(field);
+            if !self.eat(&TokenKind::Comma) {
+                break;
             }
-            empty
-        };
+        }
         let (label, help) = if empty {
             (
                 "a unit variant takes no braces",

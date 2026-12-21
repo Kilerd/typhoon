@@ -11,10 +11,10 @@ struct Counter {
 
 impl Counter {
     fn bump(mut self) {
-        self.n = self.n + 1
+        self.n = self.n + 1;
     }
 }
 
 fn main() {
-    Counter(n=1).bump()
+    Counter(n=1).bump();
 }

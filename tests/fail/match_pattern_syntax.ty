@@ -10,7 +10,7 @@
 # error: cannot mix positional and named fields in a variant
 
 fn main() {
-    let x = 1
+    let x = 1;
     match x {
         mut _ => {}
         Self => {}

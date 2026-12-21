@@ -52,13 +52,13 @@ impl Checker<'_> {
         if discardable(expr) {
             self.check_must_use(&value);
         } else if value.ty != TypeId::ERROR {
-            self.error(
-                Diagnostic::error("value is not used")
-                    .with_label(expr.span, "this expression's value is discarded")
-                    .with_help(
-                        "to continue a multi-line expression, put the operator at the end of the previous line or wrap the expression in parentheses",
-                    ),
-            );
+            let mut diag = Diagnostic::error("value is not used")
+                .with_label(expr.span, "this expression's value is discarded")
+                .with_help("only a call, or `?` applied to a call, can stand alone as a statement");
+            if let Some(keep) = keep_unused_help(expr, value.ty) {
+                diag = diag.with_help(keep);
+            }
+            self.error(diag);
         }
         (Some(hir::Stmt::Expr(value)), Flow::Falls)
     }
@@ -182,6 +182,90 @@ fn discardable(expr: &ast::Expr) -> bool {
         ast::ExprKind::Call { .. } | ast::ExprKind::AssocCall(_) => true,
         ast::ExprKind::Propagate(inner) => discardable(inner),
         _ => false,
+    }
+}
+
+/// How to keep, or whether to drop, an expression statement of type `ty`
+/// that may not stand alone (RFC-0015 §4.9 #1, §4.10 #16): a `None`-typed
+/// value cannot be bound, even to `_`, and removing a `?` would drop its
+/// error check.
+fn keep_unused_help(expr: &ast::Expr, ty: TypeId) -> Option<&'static str> {
+    if ty != TypeId::UNIT {
+        Some("write `let _ = ...;` to evaluate it and discard the value")
+    } else if contains(expr, &|e| matches!(e.kind, ast::ExprKind::Propagate(_))) {
+        Some("check it explicitly, e.g. `if r is Err { ... }`")
+    } else if contains(expr, &|e| {
+        matches!(
+            e.kind,
+            ast::ExprKind::Call { .. } | ast::ExprKind::AssocCall(_)
+        )
+    }) {
+        None
+    } else {
+        Some("remove it")
+    }
+}
+
+/// Whether `expr` or an expression inside it satisfies `pred`.
+fn contains(expr: &ast::Expr, pred: &dyn Fn(&ast::Expr) -> bool) -> bool {
+    use ast::ExprKind as K;
+    let any = |items: &[ast::Expr]| items.iter().any(|e| contains(e, pred));
+    let any_arg = |args: &[ast::Arg]| args.iter().any(|a| contains(&a.value, pred));
+    let any_clause = |clauses: &[ast::CompClause]| {
+        clauses.iter().any(|c| match c {
+            ast::CompClause::For { iter: e, .. } | ast::CompClause::If { cond: e, .. } => {
+                contains(e, pred)
+            }
+        })
+    };
+    if pred(expr) {
+        return true;
+    }
+    match &expr.kind {
+        K::Int(_)
+        | K::Float(_)
+        | K::Str(_)
+        | K::Bytes(_)
+        | K::Bool(_)
+        | K::None
+        | K::Name(_)
+        | K::Error => false,
+        K::FString(parts) => parts.iter().any(
+            |part| matches!(part, ast::FStringPart::Expr { expr, .. } if contains(expr, pred)),
+        ),
+        K::Attribute { base: e, .. }
+        | K::Unary { expr: e, .. }
+        | K::Propagate(e)
+        | K::ResultCtor { value: e, .. }
+        | K::IsVariant { value: e, .. } => contains(e, pred),
+        K::Call { callee, args, .. } => contains(callee, pred) || any_arg(args),
+        K::AssocCall(call) => any_arg(&call.args),
+        K::Index { base, index } => contains(base, pred) || contains(index, pred),
+        K::Slice { base, start, stop } => {
+            contains(base, pred)
+                || [start, stop]
+                    .into_iter()
+                    .flatten()
+                    .any(|e| contains(e, pred))
+        }
+        K::Binary { lhs, rhs, .. } | K::BoolOp { lhs, rhs, .. } => {
+            contains(lhs, pred) || contains(rhs, pred)
+        }
+        K::Compare { left, tail } => {
+            contains(left, pred) || tail.iter().any(|t| contains(&t.rhs, pred))
+        }
+        K::List(items) | K::Set(items) | K::Tuple(items) => any(items),
+        K::Dict(entries) => entries
+            .iter()
+            .any(|(k, v)| contains(k, pred) || contains(v, pred)),
+        K::ListComp { elem, clauses } | K::SetComp { elem, clauses } => {
+            contains(elem, pred) || any_clause(clauses)
+        }
+        K::DictComp {
+            key,
+            value,
+            clauses,
+        } => contains(key, pred) || contains(value, pred) || any_clause(clauses),
     }
 }
 

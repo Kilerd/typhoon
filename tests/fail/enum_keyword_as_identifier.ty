@@ -11,12 +11,12 @@
 # error: expected an expression, found `enum`
 # error: `enum` is a reserved keyword since RFC-0008; rename the identifier
 
-import enum
+import enum;
 
 fn enum() {}
 
 fn take(enum: int) -> int {
-    return 1
+    return 1;
 }
 
 struct enum {}
@@ -26,6 +26,6 @@ struct Holder {
 }
 
 fn main() {
-    let enum = 1
-    print(enum)
+    let enum = 1;
+    print(enum);
 }

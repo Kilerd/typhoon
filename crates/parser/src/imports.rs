@@ -71,7 +71,7 @@ impl Parser<'_> {
                     .with_label(span, "a path cannot start with `.`")
                     .with_help("write the path from the root, the directory of the entry file"),
             );
-            self.sync_to_newline();
+            self.skip_stmt_rest();
             return None;
         }
         let errors = self.diag_count();
@@ -81,12 +81,12 @@ impl Parser<'_> {
             .parse_import_path()
             .filter(|_| self.diag_count() == errors)
         else {
-            self.sync_to_newline();
+            self.skip_stmt_rest();
             return None;
         };
         let alias = if self.eat(&TokenKind::As) {
             let Some(alias) = self.expect_ident("a name after `as`") else {
-                self.sync_to_newline();
+                self.skip_stmt_rest();
                 return None;
             };
             Some(alias)
@@ -101,7 +101,7 @@ impl Parser<'_> {
                     .with_label(comma, "a second path starts here")
                     .with_help("write one `import` per line"),
             );
-            self.sync_to_newline();
+            self.skip_stmt_rest();
         } else {
             self.expect_terminator("an `import` declaration");
         }
@@ -161,8 +161,9 @@ impl Parser<'_> {
         };
         while !matches!(
             self.kind(),
-            TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
-        ) {
+            TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
+        ) && !self.line_start()
+        {
             self.bump();
         }
         let span = start.merge(self.prev_span());
@@ -180,7 +181,7 @@ impl Parser<'_> {
                 .with_label(span, "typhoon has one import form, `import path [as name]`")
                 .with_help(help),
         );
-        self.eat(&TokenKind::Newline);
+        self.eat(&TokenKind::Semi);
     }
 
     /// An identifier, or `None` without a diagnostic.

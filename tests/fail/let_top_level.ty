@@ -5,9 +5,9 @@
 # error: top-level `let` declarations are not allowed
 # error: declare a compile-time constant with `const NAME: T = ...`
 
-let counter = 0
-let mut total = 0
+let counter = 0;
+let mut total = 0;
 
 fn main() {
-    print(1)
+    print(1);
 }

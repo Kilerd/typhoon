@@ -15,7 +15,7 @@ struct P {
 
 @derive(Eq)
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
 @foo
@@ -27,7 +27,7 @@ struct Q {
 @link("a.c", "b.c")
 @link()
 extern bad_args {
-    fn f()
+    fn f();
 }
 
 fn main() {}

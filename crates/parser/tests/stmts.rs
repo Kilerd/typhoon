@@ -209,19 +209,22 @@ fn multiline_expressions_and_continuation_boundaries() {
     let two = stmts("x = f;\n(u, v) = pair;");
     assert_eq!(two.len(), 2);
 
-    // `a<b>\n(c)` at expr_delim_depth == 0 parses as a comparison chain,
-    // while inside `(...)` (expr_delim_depth > 0) it parses as a generic call.
-    let cmp_stmt = only("r = a<b>\n(c);");
-    let StmtKind::Assign { value, .. } = cmp_stmt.kind else {
-        panic!("expected assignment");
-    };
-    assert_eq!(sexpr(&value), "(cmp a < b > c)");
-
-    let call_stmt = only("r = (a<b>\n(c));");
-    let StmtKind::Assign { value, .. } = call_stmt.kind else {
-        panic!("expected assignment");
-    };
-    assert_eq!(sexpr(&value), "(call a<b> c)");
+    // A call's `(` must be on the line of the `>` (RFC-0015 §4.4 #5), so
+    // `a<b>` followed by `(c)` on the next line is a comparison chain, inside
+    // parentheses too.
+    for src in ["r = a<b>\n(c);", "r = (a<b>\n(c));"] {
+        let StmtKind::Assign { value, .. } = only(src).kind else {
+            panic!("expected an assignment for {src:?}");
+        };
+        assert_eq!(sexpr(&value), "(cmp a < b > c)", "for {src:?}");
+    }
+    // With the `(` on the line of the `>`, the type arguments may span lines.
+    for src in ["r = a<b>(c);", "r = a<\nb>(c);", "r = (a<\n    b\n>(c));"] {
+        let StmtKind::Assign { value, .. } = only(src).kind else {
+            panic!("expected an assignment for {src:?}");
+        };
+        assert_eq!(sexpr(&value), "(call a<b> c)", "for {src:?}");
+    }
 }
 
 #[test]

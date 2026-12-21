@@ -5,6 +5,6 @@
 # error: help: to test a result, write `r is Ok`
 
 fn main() {
-    let r: Result<int, str> = Ok
-    print(r)
+    let r: Result<int, str> = Ok;
+    print(r);
 }

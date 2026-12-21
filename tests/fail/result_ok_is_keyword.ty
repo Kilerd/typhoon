@@ -4,5 +4,5 @@
 # error: expected
 
 fn main() {
-    let Ok = 1
+    let Ok = 1;
 }

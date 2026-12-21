@@ -8,5 +8,5 @@ struct Point(Eq) {
 }
 
 fn main() {
-    print(Point(x=1).x)
+    print(Point(x=1).x);
 }

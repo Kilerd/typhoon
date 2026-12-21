@@ -1,0 +1,21 @@
+# The fixes that the `value is not used` help suggests compile (RFC-0015
+# §4.10 #16, `tests/fail/unused_value_help.ty`): `let _ = ...;` evaluates
+# and discards a value, and an explicit check replaces a `None`-typed `?`.
+# milestone: M4
+# expect: checked
+# expect: done
+
+fn check(r: Result<None, str>) -> Result<None, str> {
+    if r is Err {
+        return Err(r);
+    }
+    print("checked");
+    return Ok(None);
+}
+
+fn main() {
+    let n = 1;
+    let _ = n + 1;
+    let _ = check(Ok(None));
+    print("done");
+}

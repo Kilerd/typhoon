@@ -1,0 +1,34 @@
+# A `;` that ends no statement is rejected, and one between fields, variants,
+# or match arms names their separator (RFC-0015 §4.3 #1, §4.10 #2). One `;`
+# after a block statement is accepted.
+# milestone: M4
+# errors: 6
+# error: unnecessary `;`
+# error: this `;` does not end a statement
+# error: help: remove it
+# error: expected `,` or a line break between fields, found `;`
+# error: expected `,` or a line break between variants, found `;`
+# error: expected a line break between match arms, found `;`
+
+struct Point {
+    x: int;
+    y: int
+}
+
+enum Shape {
+    Dot;
+    Line
+}
+
+fn helper() {};
+
+fn main() {
+    ;
+    let x = 1;;
+    if x > 0 {
+        print(x);
+    };
+    match x {
+        _ => {};
+    }
+}

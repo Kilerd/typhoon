@@ -1,7 +1,7 @@
-# Leading `-` starts a new statement and is caught by the unused-value check.
+# A `-` after a statement's `;` starts a statement of its own, which is unused.
 # milestone: M1
 # error: value is not used
-# error: put the operator at the end of the previous line
+# error: help: only a call, or `?` applied to a call, can stand alone as a statement
 
 fn main() {
     let a = 10;

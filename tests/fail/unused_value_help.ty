@@ -1,0 +1,21 @@
+# `value is not used` says which expressions may stand alone and how to keep
+# one: bind a value to `_`, check a `None`-typed `?` explicitly, or remove a
+# `None`-typed read (RFC-0015 §4.9 #1, §4.10 #16).
+# milestone: M4
+# errors: 3
+# error: help: only a call, or `?` applied to a call, can stand alone as a statement
+# error: help: write `let _ = ...;` to evaluate it and discard the value
+# error: help: check it explicitly, e.g. `if r is Err { ... }`
+# error: help: remove it
+
+fn check(r: Result<None, str>) -> Result<None, str> {
+    r?;
+    return Ok(None);
+}
+
+fn main() {
+    let n = 1;
+    n + 1;
+    None;
+    let _ = check(Ok(None));
+}

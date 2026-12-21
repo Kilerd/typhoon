@@ -236,7 +236,7 @@ fn main() {
 #[test]
 fn single_file_import_and_syntax_error_reports_only_syntax_error() {
     let src = "\
-import helper
+import helper;
 
 def main() {}
 ";

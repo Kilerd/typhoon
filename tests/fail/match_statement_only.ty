@@ -12,5 +12,5 @@ match 1 {
 }
 
 fn main() {
-    let n = match 1 { _ => { 1 } }
+    let n = match 1 { _ => { 1 } };
 }

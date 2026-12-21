@@ -13,14 +13,15 @@ impl Parser<'_> {
         self.bump(); // `link`
         if !self.at(&TokenKind::LParen) {
             self.expected("`(` after `@link`");
-            self.sync_to_newline();
+            self.skip_stmt_rest();
             return None;
         }
         self.bump(); // `(`
         let value = self.parse_link_attr_arg();
         let attr_span = at.merge(self.prev_span());
         match self.kind() {
-            TokenKind::Newline | TokenKind::Eof => {}
+            _ if self.line_start() => {}
+            TokenKind::Eof => {}
             TokenKind::Extern | TokenKind::Pub => {
                 let span = self.span();
                 self.report(
@@ -30,7 +31,7 @@ impl Parser<'_> {
             }
             _ => {
                 self.expected("end of line after `@link(...)`");
-                self.sync_to_newline();
+                self.skip_stmt_rest();
             }
         }
         value.map(|value| LinkAttr {
@@ -42,25 +43,24 @@ impl Parser<'_> {
     /// Parses the parenthesized string literal argument of `@link("...")`,
     /// after `(` has been consumed, through the closing `)`.
     fn parse_link_attr_arg(&mut self) -> Option<String> {
-        let mut p = self.enter_expr_delim();
-        let value = match p.kind().clone() {
+        let value = match self.kind().clone() {
             TokenKind::Str(text) => {
-                p.bump();
+                self.bump();
                 Some(text)
             }
             TokenKind::FString(_) => {
-                let span = p.span();
-                p.report(
+                let span = self.span();
+                self.report(
                     Diagnostic::error("`@link(...)` requires a plain string literal")
                         .with_label(span, "f-strings cannot be used in `@link`")
                         .with_help("write a plain string literal, e.g. `@link(\"helper.c\")`"),
                 );
-                p.bump();
+                self.bump();
                 None
             }
             TokenKind::RParen => {
-                let span = p.error_span();
-                p.report(
+                let span = self.error_span();
+                self.report(
                     Diagnostic::error("`@link(...)` requires one string argument")
                         .with_label(span, "expected a string literal")
                         .with_help(concat!(
@@ -71,31 +71,31 @@ impl Parser<'_> {
                 None
             }
             _ => {
-                p.expected("a string literal");
-                p.bump();
+                self.expected("a string literal");
+                self.bump();
                 None
             }
         };
-        if p.eat(&TokenKind::Comma) && !p.at(&TokenKind::RParen) {
-            let extra = p.span();
-            p.report(
+        if self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RParen) {
+            let extra = self.span();
+            self.report(
                 Diagnostic::error("`@link(...)` takes exactly one string literal")
                     .with_label(extra, "unexpected second argument")
                     .with_help("put each input on its own `@link(\"...\")` line"),
             );
             while !matches!(
-                p.kind(),
+                self.kind(),
                 TokenKind::RParen | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
             ) {
-                p.bump();
+                self.bump();
             }
         }
-        if !p.expect(&TokenKind::RParen, "`)`") {
+        if !self.expect(&TokenKind::RParen, "`)`") {
             while !matches!(
-                p.kind(),
+                self.kind(),
                 TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
             ) {
-                p.bump();
+                self.bump();
             }
         }
         value
@@ -142,7 +142,7 @@ impl Parser<'_> {
         }
         let mut fns = Vec::new();
         let end = self.parse_extern_body(&mut fns);
-        self.expect_stmt_end("the extern block");
+        self.end_decl();
         Some(ExternDecl {
             is_pub: false,
             keyword_span,
@@ -155,48 +155,46 @@ impl Parser<'_> {
 
     /// Parses the `{ ... }` body of an `extern` block, after its `{`.
     fn parse_extern_body(&mut self, fns: &mut Vec<ExternFn>) -> Span {
-        let mut p = self.enter_block_delim();
         loop {
-            p.skip_newlines();
-            if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
+            if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
                 break;
             }
-            let before = p.pos();
-            match p.kind() {
-                TokenKind::Pub if matches!(p.kind_at(1), TokenKind::Fn) => {
-                    let span = p.span();
-                    p.report(
+            let before = self.pos();
+            match self.kind() {
+                TokenKind::Pub if matches!(self.kind_at(1), TokenKind::Fn) => {
+                    let span = self.span();
+                    self.report(
                         Diagnostic::error(
                             "functions in an `extern` block take the visibility of their block",
                         )
                         .with_label(span, "remove this `pub`")
                         .with_help("write `pub extern ...` to expose the whole block"),
                     );
-                    p.bump(); // `pub`
-                    if let Some(func) = p.parse_extern_fn() {
+                    self.bump(); // `pub`
+                    if let Some(func) = self.parse_extern_fn() {
                         fns.push(func);
                     }
                 }
                 TokenKind::Fn => {
-                    if let Some(func) = p.parse_extern_fn() {
+                    if let Some(func) = self.parse_extern_fn() {
                         fns.push(func);
                     }
                 }
                 _ => {
-                    let span = p.span();
-                    p.report(
+                    let span = self.span();
+                    self.report(
                         Diagnostic::error("an `extern` block contains only `fn` signatures")
                             .with_label(span, "expected a `fn` signature"),
                     );
-                    p.recover_from_stray_header();
+                    self.recover_from_stray_header();
                 }
             }
-            if p.pos() == before {
-                p.bump();
+            if self.pos() == before {
+                self.bump();
             }
         }
-        p.expect(&TokenKind::RBrace, "`}` to close the extern block");
-        p.prev_span()
+        self.expect(&TokenKind::RBrace, "`}` to close the extern block");
+        self.prev_span()
     }
 
     /// Parses one `fn name(x: T, ...) [-> R]` signature inside an `extern` block.
@@ -204,7 +202,7 @@ impl Parser<'_> {
         let start = self.span();
         self.bump(); // `fn`
         let Some(name) = self.expect_ident("a C function name") else {
-            self.recover_from_stray_header();
+            self.recover_from_broken_header();
             return None;
         };
         if self.at(&TokenKind::Lt) {
@@ -217,21 +215,13 @@ impl Parser<'_> {
         }
         let params = self.parse_extern_params();
         let ret = if self.eat(&TokenKind::Arrow) {
-            self.skip_newlines();
             Some(self.parse_type())
         } else {
             None
         };
-        let has_body = self.at(&TokenKind::LBrace)
-            || self.at(&TokenKind::Colon)
-            || (self.at(&TokenKind::Newline) && matches!(self.kind_at(1), TokenKind::LBrace));
+        let has_body = self.at(&TokenKind::LBrace) || self.at(&TokenKind::Colon);
         if has_body {
-            let body_span = if self.at(&TokenKind::Newline) {
-                self.bump();
-                self.span()
-            } else {
-                self.span()
-            };
+            let body_span = self.span();
             self.report(
                 Diagnostic::error("a function in an `extern` block has no body")
                     .with_label(body_span, "unexpected function body")
@@ -239,10 +229,10 @@ impl Parser<'_> {
             );
             if self.at(&TokenKind::LBrace) {
                 self.skip_block();
+                self.eat(&TokenKind::Semi);
             } else {
-                self.sync_to_newline();
+                self.skip_stmt_rest();
             }
-            self.expect_terminator("an extern function signature");
             return Some(ExternFn {
                 name,
                 params,
@@ -266,10 +256,9 @@ impl Parser<'_> {
         if !self.expect(&TokenKind::LParen, "`(` after the function name") {
             return params;
         }
-        let mut p = self.enter_expr_delim();
         loop {
             if matches!(
-                p.kind(),
+                self.kind(),
                 TokenKind::RParen
                     | TokenKind::LBrace
                     | TokenKind::RBrace
@@ -278,18 +267,18 @@ impl Parser<'_> {
             ) {
                 break;
             }
-            let before = p.pos();
-            if let Some(param) = p.parse_extern_param() {
+            let before = self.pos();
+            if let Some(param) = self.parse_extern_param() {
                 params.push(param);
             }
-            if p.pos() == before {
-                p.bump();
+            if self.pos() == before {
+                self.bump();
             }
-            if !p.eat(&TokenKind::Comma) {
+            if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
-        p.expect(&TokenKind::RParen, "`)`");
+        self.expect(&TokenKind::RParen, "`)`");
         params
     }
 

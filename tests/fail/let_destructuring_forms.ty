@@ -7,9 +7,9 @@
 # error: expected `:` or `=` in `let` declaration
 
 fn main() {
-    let pair = (1, 2)
-    let a, b = pair
-    let mut (c, d) = pair
-    let (e) = 1
-    let f
+    let pair = (1, 2);
+    let a, b = pair;
+    let mut (c, d) = pair;
+    let (e) = 1;
+    let f;
 }

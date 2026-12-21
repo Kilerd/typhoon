@@ -46,7 +46,10 @@ fn describe_is_diagnostic_friendly() {
     assert_eq!(TokenKind::Float(1.5).describe(), "`1.5`");
     assert_eq!(TokenKind::Str("hi".into()).describe(), "string literal");
     assert_eq!(TokenKind::FString(vec![]).describe(), "f-string");
-    assert_eq!(TokenKind::Newline.describe(), "end of line");
+    assert_eq!(
+        TokenKind::IntMinMagnitude.describe(),
+        "`9223372036854775808`"
+    );
     assert_eq!(TokenKind::Eof.describe(), "end of file");
     assert_eq!(TokenKind::GtGt.to_string(), "`>>`");
 }
@@ -55,5 +58,6 @@ fn describe_is_diagnostic_friendly() {
 fn fixed_text_is_none_for_variable_tokens() {
     assert_eq!(TokenKind::Ident("x".into()).fixed_text(), None);
     assert_eq!(TokenKind::Int(1).fixed_text(), None);
-    assert_eq!(TokenKind::Newline.fixed_text(), None);
+    assert_eq!(TokenKind::IntMinMagnitude.fixed_text(), None);
+    assert_eq!(TokenKind::Eof.fixed_text(), None);
 }

@@ -8,10 +8,8 @@ error: expected an expression, found `}`
 3 | }
   | ^ expected an expression
 
-error: semicolons are not used in typhoon
+error: expected `,` or a line break between fields, found `;`
  --> test.ty:6:11
   |
 6 |     y: int;
-  |           ^ remove this `;`
-  |
-  = help: write each statement on its own line
+  |           ^ expected `,` or a line break between fields

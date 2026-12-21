@@ -492,12 +492,11 @@ fn an_unterminated_nested_string_inside_a_hole_is_an_error() {
 fn dump_renders_parts_on_continuation_lines() {
     assert_eq!(
         dump(r#"f"i={i} {x:.2f}""#),
-        "FString @0..16\n    \
+        "FString @0..16 line_start\n    \
          Literal \"i=\" @2..4\n    \
          Expr \"i\" @5..6 full @4..7\n    \
          Literal \" \" @7..8\n    \
          Expr \"x\" @9..10 spec \".2f\" @11..14 full @8..15\n\
-         Newline @16..16\n\
          Eof @16..16"
     );
 }

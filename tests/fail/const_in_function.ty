@@ -5,6 +5,6 @@
 # error: use `let` for an immutable local variable
 
 fn main() {
-    const LIMIT: int = 3
-    print(1)
+    const LIMIT: int = 3;
+    print(1);
 }

@@ -219,21 +219,20 @@ fn unterminated_string_at_end_of_line() {
     // Recovery stops the string at the line break and the next line is normal.
     let src = "x = \"oops\ny = 2\n";
     let (tokens, _) = lex(src);
-    let kinds: Vec<_> = tokens.into_iter().map(|t| t.kind).collect();
+    let kinds: Vec<_> = tokens.iter().map(|t| t.kind.clone()).collect();
     assert_eq!(
         kinds,
         vec![
             K::Ident("x".into()),
             K::Eq,
             K::Str("oops".into()),
-            K::Newline,
             K::Ident("y".into()),
             K::Eq,
             K::Int(2),
-            K::Newline,
             K::Eof,
         ]
     );
+    assert!(tokens[3].line_start, "`y` starts the next line");
 }
 
 #[test]
@@ -251,13 +250,7 @@ fn unterminated_string_at_end_of_file() {
     let kinds: Vec<_> = tokens.into_iter().map(|t| t.kind).collect();
     assert_eq!(
         kinds,
-        vec![
-            K::Ident("x".into()),
-            K::Eq,
-            K::Str("oops".into()),
-            K::Newline,
-            K::Eof
-        ]
+        vec![K::Ident("x".into()), K::Eq, K::Str("oops".into()), K::Eof]
     );
 }
 

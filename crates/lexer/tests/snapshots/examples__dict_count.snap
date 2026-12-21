@@ -2,7 +2,7 @@
 source: crates/lexer/tests/examples.rs
 expression: dump_tokens(&tokens)
 ---
-Fn @189..191
+Fn @189..191 line_start
 Ident `count_words` @192..203
 LParen @203..204
 Ident `words` @204..209
@@ -20,8 +20,7 @@ Comma @233..234
 Ident `int` @235..238
 Gt @238..239
 LBrace @240..241
-Newline @241..242
-Let @246..249
+Let @246..249 line_start
 Ident `counts` @250..256
 Colon @256..257
 Ident `dict` @258..262
@@ -34,20 +33,17 @@ Eq @273..274
 LBrace @275..276
 RBrace @276..277
 Semi @277..278
-Newline @278..279
-For @283..286
+For @283..286 line_start
 Ident `w` @287..288
 In @289..291
 Ident `words` @292..297
 LBrace @298..299
-Newline @299..300
-If @308..310
+If @308..310 line_start
 Ident `w` @311..312
 In @313..315
 Ident `counts` @316..322
 LBrace @323..324
-Newline @324..325
-Ident `counts` @337..343
+Ident `counts` @337..343 line_start
 LBracket @343..344
 Ident `w` @344..345
 RBracket @345..346
@@ -59,36 +55,28 @@ RBracket @357..358
 Plus @359..360
 Int 1 @361..362
 Semi @362..363
-Newline @363..364
-RBrace @372..373
+RBrace @372..373 line_start
 Else @374..378
 LBrace @379..380
-Newline @380..381
-Ident `counts` @393..399
+Ident `counts` @393..399 line_start
 LBracket @399..400
 Ident `w` @400..401
 RBracket @401..402
 Eq @403..404
 Int 1 @405..406
 Semi @406..407
-Newline @407..408
-RBrace @416..417
-Newline @417..418
-RBrace @422..423
-Newline @423..424
-Return @428..434
+RBrace @416..417 line_start
+RBrace @422..423 line_start
+Return @428..434 line_start
 Ident `counts` @435..441
 Semi @441..442
-Newline @442..443
-RBrace @443..444
-Newline @444..445
-Fn @446..448
+RBrace @443..444 line_start
+Fn @446..448 line_start
 Ident `main` @449..453
 LParen @453..454
 RParen @454..455
 LBrace @456..457
-Newline @457..458
-Let @462..465
+Let @462..465 line_start
 Ident `words` @466..471
 Colon @471..472
 Ident `list` @473..477
@@ -110,8 +98,7 @@ Comma @528..529
 Str "typhoon" @530..539
 RBracket @539..540
 Semi @540..541
-Newline @541..542
-Let @546..549
+Let @546..549 line_start
 Ident `counts` @550..556
 Eq @557..558
 Ident `count_words` @559..570
@@ -119,8 +106,7 @@ LParen @570..571
 Ident `words` @571..576
 RParen @576..577
 Semi @577..578
-Newline @578..579
-For @584..587
+For @584..587 line_start
 Ident `key` @588..591
 In @592..594
 Ident `sorted` @595..601
@@ -132,8 +118,7 @@ LParen @613..614
 RParen @614..615
 RParen @615..616
 LBrace @617..618
-Newline @618..619
-Ident `print` @627..632
+Ident `print` @627..632 line_start
 LParen @632..633
 FString @633..656
     Expr "key" @636..639 full @635..640
@@ -141,10 +126,8 @@ FString @633..656
     Expr "counts[key]" @643..654 full @642..655
 RParen @656..657
 Semi @657..658
-Newline @658..659
-RBrace @663..664
-Newline @664..665
-Ident `print` @670..675
+RBrace @663..664 line_start
+Ident `print` @670..675 line_start
 LParen @675..676
 Ident `len` @676..679
 LParen @679..680
@@ -152,15 +135,13 @@ Ident `counts` @680..686
 RParen @686..687
 RParen @687..688
 Semi @688..689
-Newline @689..690
-Let @695..698
+Let @695..698 line_start
 Mut @699..702
 Ident `total` @703..708
 Eq @709..710
 Int 0 @711..712
 Semi @712..713
-Newline @713..714
-For @718..721
+For @718..721 line_start
 Ident `key` @722..725
 In @726..728
 Ident `counts` @729..735
@@ -169,8 +150,7 @@ Ident `keys` @736..740
 LParen @740..741
 RParen @741..742
 LBrace @743..744
-Newline @744..745
-Ident `total` @753..758
+Ident `total` @753..758 line_start
 Eq @759..760
 Ident `total` @761..766
 Plus @767..768
@@ -179,16 +159,13 @@ LBracket @775..776
 Ident `key` @776..779
 RBracket @779..780
 Semi @780..781
-Newline @781..782
-RBrace @786..787
-Newline @787..788
-Ident `print` @792..797
+RBrace @786..787 line_start
+Ident `print` @792..797 line_start
 LParen @797..798
 Ident `total` @798..803
 RParen @803..804
 Semi @804..805
-Newline @805..806
-Let @811..814
+Let @811..814 line_start
 Ident `empty` @815..820
 Colon @820..821
 Ident `dict` @822..826
@@ -201,8 +178,7 @@ Eq @837..838
 LBrace @839..840
 RBrace @840..841
 Semi @841..842
-Newline @842..843
-Ident `print` @847..852
+Ident `print` @847..852 line_start
 LParen @852..853
 Ident `len` @853..856
 LParen @856..857
@@ -210,7 +186,5 @@ Ident `empty` @857..862
 RParen @862..863
 RParen @863..864
 Semi @864..865
-Newline @865..866
-RBrace @866..867
-Newline @867..868
-Eof @868..868
+RBrace @866..867 line_start
+Eof @868..868 line_start

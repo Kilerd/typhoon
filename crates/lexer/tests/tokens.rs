@@ -564,10 +564,7 @@ fn comment_after_code() {
 
 #[test]
 fn comment_without_trailing_newline() {
-    assert_eq!(
-        kinds("x # done"),
-        vec![K::Ident("x".into()), K::Newline, K::Eof]
-    );
+    assert_eq!(kinds("x # done"), vec![K::Ident("x".into()), K::Eof]);
 }
 
 #[test]
@@ -654,4 +651,36 @@ fn int_min_only_folds_after_a_prefix_minus() {
             tokens.iter().map(|t| t.kind.clone()).collect::<Vec<_>>()
         );
     }
+}
+
+/// After a `}`, only the parser can tell a sign from subtraction: the lexer
+/// keeps the `-` and marks the literal, with no diagnostic (RFC-0015 §4.2 #5).
+#[test]
+fn int_min_after_a_closing_brace_is_left_to_the_parser() {
+    for src in [
+        "if c {} -9223372036854775808",
+        "if c {}\n-9223372036854775808",
+        "{1} - 0x8000000000000000",
+    ] {
+        let kinds = content_kinds(src);
+        assert_eq!(
+            kinds[kinds.len() - 2..],
+            [K::Minus, K::IntMinMagnitude],
+            "{src}"
+        );
+    }
+    let tokens = lex_ok("}\n-9223372036854775808");
+    assert!(tokens[1].line_start, "the `-` keeps its own mark");
+    assert!(!tokens[2].line_start);
+    assert_eq!((tokens[2].span.start, tokens[2].span.end), (3, 22));
+}
+
+/// A folded literal takes the line-start mark of its `-`.
+#[test]
+fn a_folded_int_min_starts_the_line_of_its_sign() {
+    let tokens = lex_ok("x;\n-9223372036854775808");
+    let folded = &tokens[2];
+    assert_eq!(folded.kind, K::Int(i64::MIN));
+    assert!(folded.line_start);
+    assert_eq!((folded.span.start, folded.span.end), (3, 23));
 }

@@ -69,11 +69,11 @@ impl<'a> Parser<'a> {
         )
     }
 
-    /// `operand?`, with the current token on the `?`. Inside brackets the
-    /// parser skips newlines, so a `?` that starts a new line is reported
-    /// there (RFC-0004 §4.1 #4); the node is still built.
+    /// `operand?`, with the current token on the `?`. A `?` that starts a
+    /// line is reported (RFC-0004 §4.1 #4, RFC-0015 §4.4 #5); the node is
+    /// still built.
     pub(crate) fn parse_propagate(&mut self, operand: Expr) -> Expr {
-        let on_new_line = self.skipped_newline();
+        let on_new_line = self.line_start();
         let span = self.span();
         self.bump();
         if on_new_line {
@@ -89,15 +89,17 @@ impl<'a> Parser<'a> {
         let span = self.span();
         self.bump();
         self.report_question_on_new_line(span);
-        if matches!(
-            self.kind(),
-            TokenKind::Newline
-                | TokenKind::Eof
-                | TokenKind::RBrace
-                | TokenKind::RParen
-                | TokenKind::RBracket
-                | TokenKind::Comma
-        ) {
+        if self.line_start()
+            || matches!(
+                self.kind(),
+                TokenKind::Semi
+                    | TokenKind::Eof
+                    | TokenKind::RBrace
+                    | TokenKind::RParen
+                    | TokenKind::RBracket
+                    | TokenKind::Comma
+            )
+        {
             return Expr::new(ExprKind::Error, span);
         }
         self.parse_primary()

@@ -2,69 +2,54 @@
 source: crates/lexer/tests/kitchen_sink.rs
 expression: report(src)
 ---
-Fn @0..2
+Fn @0..2 line_start
 Ident `main` @3..7
 LParen @7..8
 RParen @8..9
 LBrace @10..11
-Newline @11..12
-Ident `a` @16..17
+Ident `a` @16..17 line_start
 Eq @18..19
 Int 0 @20..22
-Newline @22..23
-Ident `b` @27..28
+Ident `b` @27..28 line_start
 Eq @29..30
 Float 0.5 @31..33
-Newline @33..34
-Ident `c` @38..39
+Ident `c` @38..39 line_start
 Eq @40..41
 Float 1.0 @42..44
-Newline @44..45
-Ident `d` @49..50
+Ident `d` @49..50 line_start
 Eq @51..52
 Float 1.0 @53..55
-Newline @55..56
-Ident `e` @60..61
+Ident `e` @60..61 line_start
 Eq @62..63
 Int 123 @64..70
-Newline @70..71
-Ident `f` @75..76
+Ident `f` @75..76 line_start
 Eq @77..78
 Int 0 @79..98
-Newline @98..99
-Ident `g` @103..104
+Ident `g` @103..104 line_start
 Eq @105..106
 Str "bad q escape" @107..122
-Newline @122..123
-Ident `h` @127..128
+Ident `h` @127..128 line_start
 Eq @129..130
 Str "unterminated" @131..144
-Newline @144..145
-Ident `i` @149..150
+Ident `i` @149..150 line_start
 Eq @151..152
 FString @153..158
-Newline @158..159
-Ident `j` @163..164
+Ident `j` @163..164 line_start
 Eq @165..166
 FString @167..182
     Literal "lone } brace" @169..181
-Newline @182..183
-Ident `k` @187..188
+Ident `k` @187..188 line_start
 Eq @189..190
 Ident `a` @191..192
 Ident `b` @195..196
-Newline @196..197
-Ident `l` @198..199
+Ident `l` @198..199 line_start
 Eq @200..201
 Int 1 @202..203
-Newline @203..204
-Ident `m` @212..213
+Ident `m` @212..213 line_start
 Eq @214..215
 Int 2 @216..217
-Newline @217..218
-RBrace @218..219
-Newline @219..220
-Eof @220..220
+RBrace @218..219 line_start
+Eof @220..220 line_start
 
 --- diagnostics ---
 error: missing digits after the `0x` base prefix

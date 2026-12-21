@@ -2,7 +2,7 @@
 source: crates/lexer/tests/examples.rs
 expression: dump_tokens(&tokens)
 ---
-Fn @186..188
+Fn @186..188 line_start
 Ident `sum_all` @189..196
 LParen @196..197
 Ident `xs` @197..199
@@ -15,42 +15,34 @@ RParen @210..211
 Arrow @212..214
 Ident `int` @215..218
 LBrace @219..220
-Newline @220..221
-Let @225..228
+Let @225..228 line_start
 Mut @229..232
 Ident `total` @233..238
 Eq @239..240
 Int 0 @241..242
 Semi @242..243
-Newline @243..244
-For @248..251
+For @248..251 line_start
 Ident `x` @252..253
 In @254..256
 Ident `xs` @257..259
 LBrace @260..261
-Newline @261..262
-Ident `total` @270..275
+Ident `total` @270..275 line_start
 Eq @276..277
 Ident `total` @278..283
 Plus @284..285
 Ident `x` @286..287
 Semi @287..288
-Newline @288..289
-RBrace @293..294
-Newline @294..295
-Return @299..305
+RBrace @293..294 line_start
+Return @299..305 line_start
 Ident `total` @306..311
 Semi @311..312
-Newline @312..313
-RBrace @313..314
-Newline @314..315
-Fn @316..318
+RBrace @313..314 line_start
+Fn @316..318 line_start
 Ident `main` @319..323
 LParen @323..324
 RParen @324..325
 LBrace @326..327
-Newline @327..328
-Let @332..335
+Let @332..335 line_start
 Ident `xs` @336..338
 Colon @338..339
 Ident `list` @340..344
@@ -64,16 +56,14 @@ Comma @355..356
 Int 20 @357..359
 RBracket @359..360
 Semi @360..361
-Newline @361..362
-Ident `xs` @366..368
+Ident `xs` @366..368 line_start
 Dot @368..369
 Ident `append` @369..375
 LParen @375..376
 Int 30 @376..378
 RParen @378..379
 Semi @379..380
-Newline @380..381
-Ident `print` @385..390
+Ident `print` @385..390 line_start
 LParen @390..391
 Ident `len` @391..394
 LParen @394..395
@@ -81,8 +71,7 @@ Ident `xs` @395..397
 RParen @397..398
 RParen @398..399
 Semi @399..400
-Newline @400..401
-Ident `print` @405..410
+Ident `print` @405..410 line_start
 LParen @410..411
 Ident `xs` @411..413
 LBracket @413..414
@@ -90,8 +79,7 @@ Int 0 @414..415
 RBracket @415..416
 RParen @416..417
 Semi @417..418
-Newline @418..419
-Ident `print` @423..428
+Ident `print` @423..428 line_start
 LParen @428..429
 Ident `xs` @429..431
 LBracket @431..432
@@ -99,22 +87,18 @@ Int 2 @432..433
 RBracket @433..434
 RParen @434..435
 Semi @435..436
-Newline @436..437
-For @442..445
+For @442..445 line_start
 Ident `x` @446..447
 In @448..450
 Ident `xs` @451..453
 LBrace @454..455
-Newline @455..456
-Ident `print` @464..469
+Ident `print` @464..469 line_start
 LParen @469..470
 Ident `x` @470..471
 RParen @471..472
 Semi @472..473
-Newline @473..474
-RBrace @478..479
-Newline @479..480
-Ident `print` @484..489
+RBrace @478..479 line_start
+Ident `print` @484..489 line_start
 LParen @489..490
 Ident `sum_all` @490..497
 LParen @497..498
@@ -122,8 +106,7 @@ Ident `xs` @498..500
 RParen @500..501
 RParen @501..502
 Semi @502..503
-Newline @503..504
-Let @584..587
+Let @584..587 line_start
 Ident `squares` @588..595
 Colon @595..596
 Ident `list` @597..601
@@ -134,8 +117,7 @@ Eq @607..608
 LBracket @609..610
 RBracket @610..611
 Semi @611..612
-Newline @612..613
-For @617..620
+For @617..620 line_start
 Ident `i` @621..622
 In @623..625
 Ident `range` @626..631
@@ -145,8 +127,7 @@ Comma @633..634
 Int 4 @635..636
 RParen @636..637
 LBrace @638..639
-Newline @639..640
-Ident `squares` @648..655
+Ident `squares` @648..655 line_start
 Dot @655..656
 Ident `append` @656..662
 LParen @662..663
@@ -155,10 +136,8 @@ Star @665..666
 Ident `i` @667..668
 RParen @668..669
 Semi @669..670
-Newline @670..671
-RBrace @675..676
-Newline @676..677
-Ident `print` @681..686
+RBrace @675..676 line_start
+Ident `print` @681..686 line_start
 LParen @686..687
 Ident `sum_all` @687..694
 LParen @694..695
@@ -166,7 +145,5 @@ Ident `squares` @695..702
 RParen @702..703
 RParen @703..704
 Semi @704..705
-Newline @705..706
-RBrace @706..707
-Newline @707..708
-Eof @708..708
+RBrace @706..707 line_start
+Eof @708..708 line_start

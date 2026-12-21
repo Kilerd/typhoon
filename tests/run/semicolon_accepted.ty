@@ -1,4 +1,4 @@
-# A `;` may end a statement (RFC-0015 §4.13 #2.1). This program was
+# A `;` ends a statement (RFC-0015 §4.3). This program was
 # `tests/fail/semicolon_rejected.ty` while `;` was rejected (§4.12 #1).
 # milestone: M4
 # expect: 1

@@ -1,6 +1,4 @@
-//! The parser state machine: token access, delimiter depth, error reporting and recovery.
-
-use std::ops::{Deref, DerefMut};
+//! The parser state machine: token access, error reporting and recovery.
 
 use typhoon_ast::Ident;
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
@@ -12,7 +10,6 @@ use typhoon_lexer::{Token, TokenKind};
 pub(crate) struct Checkpoint {
     pos: usize,
     patches: usize,
-    expr_delim_depth: u32,
     diag_count: usize,
     silence: u32,
     depth_exceeded: bool,
@@ -25,34 +22,6 @@ impl Checkpoint {
     }
 }
 
-/// RAII guard that adjusts [`Parser::expr_delim_depth`] and restores the
-/// previous depth on drop, preventing leaks across early returns and error
-/// recovery paths.
-pub(crate) struct ExprDelimGuard<'p, 'a> {
-    parser: &'p mut Parser<'a>,
-    saved_depth: u32,
-}
-
-impl<'a> Deref for ExprDelimGuard<'_, 'a> {
-    type Target = Parser<'a>;
-
-    fn deref(&self) -> &Self::Target {
-        self.parser
-    }
-}
-
-impl DerefMut for ExprDelimGuard<'_, '_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.parser
-    }
-}
-
-impl Drop for ExprDelimGuard<'_, '_> {
-    fn drop(&mut self) {
-        self.parser.expr_delim_depth = self.saved_depth;
-    }
-}
-
 /// The recursive-descent parser.
 pub(crate) struct Parser<'a> {
     pub(crate) file: FileId,
@@ -61,10 +30,12 @@ pub(crate) struct Parser<'a> {
     /// Tokens replaced by [`Parser::patch`] (used when splitting `>>`), so that
     /// a rewind can restore them.
     patches: Vec<(usize, Token)>,
-    /// Nesting depth of expression delimiters (`(...)`, `[...]`, and expression
-    /// `{...}`). While non-zero, interior `Newline` tokens are skipped via
-    /// [`Parser::effective_pos`].
-    expr_delim_depth: u32,
+    /// Whether the expression being parsed is an element of a tuple written
+    /// without parentheses, outside any bracket (RFC-0015 §4.4 #7): there a
+    /// `,` that ends a line ends the tuple, and generic-argument speculation
+    /// does not cross it either. Set by [`Parser::in_bare_tuple`], cleared by
+    /// [`Parser::in_brackets`].
+    bare_tuple: bool,
     /// While non-zero, diagnostics are dropped (speculative parsing).
     silence: u32,
     /// Current nesting depth of expressions and blocks.
@@ -85,7 +56,7 @@ impl<'a> Parser<'a> {
             tokens,
             pos: 0,
             patches: Vec::new(),
-            expr_delim_depth: 0,
+            bare_tuple: false,
             silence: 0,
             depth: 0,
             depth_exceeded: false,
@@ -93,26 +64,29 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Enters an expression delimiter (`(...)`, `[...]`, or expression `{...}`),
-    /// incrementing `expr_delim_depth` until the returned guard is dropped.
-    pub(crate) fn enter_expr_delim(&mut self) -> ExprDelimGuard<'_, 'a> {
-        let saved_depth = self.expr_delim_depth;
-        self.expr_delim_depth += 1;
-        ExprDelimGuard {
-            parser: self,
-            saved_depth,
-        }
+    /// Runs `f` on the elements of a tuple written without parentheses
+    /// (`return a, b;`, `a, b = t;`), see [`Parser::bare_tuple`].
+    pub(crate) fn in_bare_tuple<T>(&mut self, f: impl FnOnce(&mut Parser<'a>) -> T) -> T {
+        let saved = std::mem::replace(&mut self.bare_tuple, true);
+        let result = f(self);
+        self.bare_tuple = saved;
+        result
     }
 
-    /// Enters a statement or declaration block `{ ... }`, resetting
-    /// `expr_delim_depth` to `0` until the returned guard is dropped.
-    pub(crate) fn enter_block_delim(&mut self) -> ExprDelimGuard<'_, 'a> {
-        let saved_depth = self.expr_delim_depth;
-        self.expr_delim_depth = 0;
-        ExprDelimGuard {
-            parser: self,
-            saved_depth,
-        }
+    /// Runs `f` inside an expression bracket (`(...)`, `[...]`, or a `dict`
+    /// or `set` literal), where a tuple without parentheses cannot continue.
+    pub(crate) fn in_brackets<T>(&mut self, f: impl FnOnce(&mut Parser<'a>) -> T) -> T {
+        let saved = std::mem::replace(&mut self.bare_tuple, false);
+        let result = f(self);
+        self.bare_tuple = saved;
+        result
+    }
+
+    /// Whether a `,` followed by a token that starts a line ends the current
+    /// expression: inside a tuple written without parentheses, outside any
+    /// bracket (RFC-0015 §4.4 #7). Checked at the token after the `,`.
+    pub(crate) fn comma_ended_line(&self) -> bool {
+        self.bare_tuple && self.line_start()
     }
 
     /// Enters one level of expression or block nesting.
@@ -165,54 +139,42 @@ impl<'a> Parser<'a> {
 
     // ---- token access -------------------------------------------------
 
-    /// Resolves the logical current token index, skipping `Newline` tokens when
-    /// inside expression delimiters (`expr_delim_depth > 0`).
-    fn effective_pos(&self) -> usize {
-        let mut idx = self.pos;
-        if self.expr_delim_depth > 0 {
-            let last = self.tokens.len().saturating_sub(1);
-            while idx < last && matches!(self.tokens[idx].kind, TokenKind::Newline) {
-                idx += 1;
-            }
-        }
-        idx
-    }
-
-    /// The logical index of the current token, used by progress guards.
+    /// The index of the current token, used by progress guards.
     pub(crate) fn pos(&self) -> usize {
-        self.effective_pos()
-    }
-
-    /// Whether newlines were skipped to reach the current token, i.e. it
-    /// starts a new line inside expression delimiters.
-    pub(crate) fn skipped_newline(&self) -> bool {
-        self.effective_pos() != self.pos
+        self.pos
     }
 
     pub(crate) fn kind(&self) -> &TokenKind {
-        &self.tokens[self.effective_pos()].kind
+        &self.tokens[self.pos].kind
     }
 
     pub(crate) fn kind_at(&self, n: usize) -> &TokenKind {
         let last = self.tokens.len().saturating_sub(1);
-        if self.expr_delim_depth == 0 {
-            let i = (self.pos + n).min(last);
-            return &self.tokens[i].kind;
-        }
-        let mut idx = self.effective_pos();
-        let mut remaining = n;
-        while remaining > 0 && idx < last {
-            idx += 1;
-            while idx < last && matches!(self.tokens[idx].kind, TokenKind::Newline) {
-                idx += 1;
-            }
-            remaining -= 1;
-        }
-        &self.tokens[idx].kind
+        &self.tokens[(self.pos + n).min(last)].kind
     }
 
     pub(crate) fn span(&self) -> Span {
-        self.tokens[self.effective_pos()].span
+        self.tokens[self.pos].span
+    }
+
+    /// Whether the current token starts a line (RFC-0015 §4.2 #2). Only the
+    /// layout rules of RFC-0015 §4.4 and error recovery read it.
+    pub(crate) fn line_start(&self) -> bool {
+        self.tokens[self.pos].line_start
+    }
+
+    /// Whether the token `n` places after the current one starts a line.
+    pub(crate) fn line_start_at(&self, n: usize) -> bool {
+        let last = self.tokens.len().saturating_sub(1);
+        self.tokens[(self.pos + n).min(last)].line_start
+    }
+
+    /// The kind of the last consumed token, if any.
+    pub(crate) fn prev_kind(&self) -> Option<&TokenKind> {
+        self.pos
+            .checked_sub(1)
+            .and_then(|i| self.tokens.get(i))
+            .map(|t| &t.kind)
     }
 
     /// The span of the last consumed token (the current one at the start of
@@ -240,18 +202,10 @@ impl<'a> Parser<'a> {
 
     /// Consumes and returns the current token. At `Eof` the position does not
     /// advance, which guarantees termination of every recovery loop.
-    ///
-    /// Advances `self.pos` to `effective_pos() + 1` without skipping trailing
-    /// `Newline` tokens after the consumed token, so a `Newline` immediately
-    /// following `)` / `]` / `}` remains intact once `expr_delim_depth` returns
-    /// to `0`.
     pub(crate) fn bump(&mut self) -> Token {
-        let idx = self.effective_pos();
-        let token = self.tokens[idx].clone();
-        if idx + 1 < self.tokens.len() {
-            self.pos = idx + 1;
-        } else {
-            self.pos = idx;
+        let token = self.tokens[self.pos].clone();
+        if self.pos + 1 < self.tokens.len() {
+            self.pos += 1;
         }
         token
     }
@@ -311,11 +265,10 @@ impl<'a> Parser<'a> {
     /// Replaces the current logical token, remembering the old one so that
     /// [`Parser::rewind`] can restore it. Used to split `>>` into two `>`.
     pub(crate) fn patch(&mut self, kind: TokenKind, span: Span) {
-        let idx = self.effective_pos();
+        let idx = self.pos;
         let old = self.tokens[idx].clone();
         self.patches.push((idx, old));
         self.tokens[idx] = Token::new(kind, span);
-        self.pos = idx;
     }
 
     // ---- speculation --------------------------------------------------
@@ -324,7 +277,6 @@ impl<'a> Parser<'a> {
         Checkpoint {
             pos: self.pos,
             patches: self.patches.len(),
-            expr_delim_depth: self.expr_delim_depth,
             diag_count: self.diags.len(),
             silence: self.silence,
             depth_exceeded: self.depth_exceeded,
@@ -337,7 +289,6 @@ impl<'a> Parser<'a> {
             self.tokens[index] = token;
         }
         self.pos = cp.pos;
-        self.expr_delim_depth = cp.expr_delim_depth;
         self.diags.truncate(cp.diag_count);
         self.silence = cp.silence;
         self.depth_exceeded = cp.depth_exceeded;
@@ -390,17 +341,10 @@ impl<'a> Parser<'a> {
         );
     }
 
-    /// The span to point a diagnostic at for the current token.
-    ///
-    /// Layout tokens (`Newline`, `Eof`) are collapsed to an empty span at their
-    /// start, so that "expected ..., found end of line" renders a single caret
-    /// at the end of the line instead of underlining the line break itself.
+    /// The span to point a diagnostic at for the current token. `Eof` has
+    /// an empty span already.
     pub(crate) fn error_span(&self) -> Span {
-        let span = self.span();
-        match self.kind() {
-            TokenKind::Newline | TokenKind::Eof => span.shrink_to_start(),
-            _ => span,
-        }
+        self.span()
     }
 
     /// Reports `expected <what>, found <token>` at the current logical token
@@ -423,7 +367,7 @@ impl<'a> Parser<'a> {
     /// `expected <what>, found <token>` at `span`. A keyword that used to be
     /// an identifier gets a note saying so (RFC-0008 §4.1 #1).
     fn expected_diag(&self, what: &str, span: Span) -> Diagnostic {
-        let found = &self.tokens[self.effective_pos()].kind;
+        let found = self.kind();
         let diag = Diagnostic::error(format!("expected {what}, found {}", found.describe()))
             .with_label(span, format!("expected {what}"));
         if *found == TokenKind::Enum {
@@ -433,24 +377,23 @@ impl<'a> Parser<'a> {
         diag
     }
 
-    /// Expects `{` on the same logical line as a block header, with dedicated
-    /// recovery for Allman-style `\n{` and old colon-and-indentation `:` headers.
+    /// Expects `{` on the line of a block header (RFC-0015 §4.4 #4), with
+    /// dedicated recovery for an Allman-style `{` on the next line and for
+    /// old colon-and-indentation `:` headers.
     ///
     /// Returns `true` when `{` was consumed and the caller should parse the
     /// block contents through its closing `}`. Returns `false` after reporting
     /// and synchronizing past a missing or `:` header.
     pub(crate) fn expect_lbrace(&mut self, after: &str, top_level: bool) -> bool {
-        if self.eat(&TokenKind::LBrace) {
-            return true;
-        }
-        if self.at(&TokenKind::Newline) && matches!(self.kind_at(1), TokenKind::LBrace) {
-            self.bump(); // `Newline`
-            let span = self.span();
-            self.report(
-                Diagnostic::error("opening `{` must be on the same line as the header")
-                    .with_label(span, "move this `{` onto the previous line")
-                    .with_help("move `{` to the end of the previous line"),
-            );
+        if self.at(&TokenKind::LBrace) {
+            if self.line_start() {
+                let span = self.span();
+                self.report(
+                    Diagnostic::error("opening `{` must be on the same line as the header")
+                        .with_label(span, "move this `{` onto the previous line")
+                        .with_help("move `{` to the end of the previous line"),
+                );
+            }
             self.bump(); // `{`
             return true;
         }
@@ -459,79 +402,243 @@ impl<'a> Parser<'a> {
                 &format!("`{{` after {after}"),
                 "typhoon uses brace blocks `{ ... }`, not `:` and indentation",
             );
-            self.bump(); // `:` (never skip_newlines here)
-            if top_level {
-                self.sync_to_item();
-            } else {
-                self.sync_to_newline();
-            }
-            return false;
+            self.bump(); // `:`
+        } else {
+            self.expected(&format!("`{{` after {after}"));
         }
-        self.expected(&format!("`{{` after {after}"));
         if top_level {
             self.sync_to_item();
         } else {
-            self.sync_to_newline();
+            self.skip_stmt_rest();
         }
         false
     }
 
-    // ---- recovery -----------------------------------------------------
+    // ---- terminators --------------------------------------------------
 
-    /// Consumes the newline that ends a statement or top-level declaration, or
-    /// succeeds without consuming at `}` or `Eof`. Rejects `;` with a targeted
-    /// diagnostic.
-    pub(crate) fn expect_stmt_end(&mut self, after: &str) {
-        if self.eat(&TokenKind::Newline) {
+    /// Ends a statement or a bodiless declaration with its `;` (RFC-0015
+    /// §4.3). A missing `;` is reported once (§4.10 #1); when the current
+    /// token starts a line, it starts the next statement, and otherwise the
+    /// rest of the statement is skipped (§4.4 #1).
+    pub(crate) fn expect_terminator(&mut self, after: &str) {
+        if self.eat(&TokenKind::Semi) {
             return;
         }
-        if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
+        if !self.current_token_reported() {
+            let diag = self.missing_semi(after);
+            self.report(diag);
+        }
+        if !self.line_start() {
+            self.skip_stmt_rest();
+        }
+    }
+
+    /// Whether the last diagnostic already points at the current token, as
+    /// ``expected an expression, found `}` `` does after `x =`: a missing `;`
+    /// there would only repeat that mistake.
+    pub(crate) fn current_token_reported(&self) -> bool {
+        self.diags.as_slice().last().and_then(|d| d.span()) == Some(self.span())
+    }
+
+    /// `` expected `;` after <after>, found <token> `` at the current token
+    /// (RFC-0015 §4.10 #1). A token that starts a line is the first one the
+    /// statement could not absorb, so the label goes at the end of the line
+    /// before it, where the `;` belongs.
+    pub(crate) fn missing_semi(&self, after: &str) -> Diagnostic {
+        /// What always ends with `;`, even right before a `}`.
+        const ALWAYS_TERMINATED: [&str; 5] = [
+            "a `let` declaration",
+            "an assignment",
+            "`return`",
+            "`break`",
+            "`continue`",
+        ];
+        let found = self.kind();
+        let mut diag = Diagnostic::error(format!(
+            "expected `;` after {after}, found {}",
+            found.describe()
+        ));
+        diag = if self.line_start() {
+            diag.with_label(self.prev_span().shrink_to_end(), "add `;` here")
+        } else {
+            diag.with_label(self.span(), "expected `;`")
+        };
+        if *found == TokenKind::RBrace && ALWAYS_TERMINATED.contains(&after) {
+            diag = diag.with_help(
+                "assignments, `let`, `return`, `break` and `continue` always end with `;`",
+            );
+        }
+        if self.line_start() && matches!(found, TokenKind::LParen | TokenKind::LBracket) {
+            diag = diag.with_note(
+                "a call's `(` and an index's `[` must be on the line of the expression \
+                 they apply to",
+            );
+        } else if self.line_start() && self.prev_kind() == Some(&TokenKind::Comma) {
+            diag = diag.with_note(
+                "a tuple without parentheses ends at the end of its line; write `(...)` for \
+                 a multi-line tuple",
+            );
+        }
+        diag
+    }
+
+    /// Ends a block statement (`if`, `while`, `for`, `match`) after its
+    /// final `}`, which `keyword` started. One `;` may follow (RFC-0015 §4.3
+    /// #1); a token that would continue the statement as an expression, such
+    /// as `.` or `*`, is reported and the rest of the statement skipped
+    /// (§4.3 #4, §4.10 #13). Any other token starts the next statement.
+    pub(crate) fn end_block_stmt(&mut self, keyword: &TokenKind) {
+        if self.eat(&TokenKind::Semi) || !self.continues_block_stmt() {
+            return;
+        }
+        let span = self.span();
+        let article = if *keyword == TokenKind::If { "an" } else { "a" };
+        let keyword = keyword.describe();
+        self.report(
+            Diagnostic::error(format!(
+                "{article} {keyword} statement cannot be continued with {}",
+                self.kind().describe()
+            ))
+            .with_label(
+                span,
+                format!("the {keyword} statement ended at the `}}` before this"),
+            ),
+        );
+        self.skip_stmt();
+    }
+
+    /// Whether the current token would continue an expression that ended at
+    /// a `}`: `.`, a `?` on the same line, `=`, a compound assignment, or a
+    /// binary operator that is not also a prefix one (RFC-0015 §4.3 #4).
+    fn continues_block_stmt(&self) -> bool {
+        match self.kind() {
+            TokenKind::Question => !self.line_start(),
+            TokenKind::Dot
+            | TokenKind::Eq
+            | TokenKind::PlusEq
+            | TokenKind::MinusEq
+            | TokenKind::StarEq
+            | TokenKind::SlashEq
+            | TokenKind::SlashSlashEq
+            | TokenKind::PercentEq
+            | TokenKind::StarStarEq
+            | TokenKind::AmpEq
+            | TokenKind::PipeEq
+            | TokenKind::CaretEq
+            | TokenKind::LtLtEq
+            | TokenKind::GtGtEq
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::SlashSlash
+            | TokenKind::Percent
+            | TokenKind::StarStar
+            | TokenKind::EqEq
+            | TokenKind::BangEq
+            | TokenKind::Lt
+            | TokenKind::LtEq
+            | TokenKind::Gt
+            | TokenKind::GtEq
+            | TokenKind::And
+            | TokenKind::Or
+            | TokenKind::In
+            | TokenKind::Is
+            | TokenKind::Pipe
+            | TokenKind::Amp
+            | TokenKind::Caret
+            | TokenKind::LtLt
+            | TokenKind::GtGt => true,
+            _ => false,
+        }
+    }
+
+    /// Ends a declaration with a body (`fn`, `struct`, `enum`, `impl`,
+    /// `trait`, `extern`) after its closing `}`: it takes no `;`, so every
+    /// `;` right after it is reported (RFC-0015 §4.10 #2). Another
+    /// declaration may follow on the same line.
+    pub(crate) fn end_decl(&mut self) {
+        while self.at(&TokenKind::Semi) {
+            self.reject_stray_semi();
+        }
+    }
+
+    /// Reports and consumes a `;` that ends no statement: `;;`, a `;` at the
+    /// start of a block, or a `;` after a declaration's `}` (RFC-0015 §4.10
+    /// #2).
+    pub(crate) fn reject_stray_semi(&mut self) {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("unnecessary `;`")
+                .with_label(span, "this `;` does not end a statement")
+                .with_help("remove it"),
+        );
+        self.bump();
+    }
+
+    /// Ends a field, a variant, or a match arm, which line breaks separate
+    /// (RFC-0015 §4.4 #3): the next one must start a line, unless the body
+    /// closes. A `;` is reported as `` expected <between>, found `;` `` and
+    /// consumed (§4.10 #2); any other token as `expected end of line after
+    /// <after>`, and the rest of its line is skipped.
+    pub(crate) fn expect_line_break(&mut self, after: &str, between: &str) {
+        if self.line_start() || matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
             return;
         }
         if self.at(&TokenKind::Semi) {
-            let span = self.span();
-            self.report(
-                Diagnostic::error("semicolons are not used in typhoon")
-                    .with_label(span, "remove this `;`")
-                    .with_help("write each statement on its own line"),
-            );
+            self.expected(between);
             self.bump();
-            self.eat(&TokenKind::Newline);
             return;
         }
         self.expected(&format!("end of line after {after}"));
-        self.sync_to_newline();
+        self.skip_stmt_rest();
     }
 
-    /// Ends a statement or a bodiless declaration, which may also end with
-    /// one `;` (RFC-0015 §4.13 #2.1): the `;` is consumed and the line must
-    /// still end after it, as [`Parser::expect_stmt_end`] checks. A second
-    /// `;` is rejected there with today's message. Declaration bodies,
-    /// fields, variants, and match arms keep calling `expect_stmt_end`
-    /// directly, so a `;` after them stays an error.
-    pub(crate) fn expect_terminator(&mut self, after: &str) {
-        self.eat(&TokenKind::Semi);
-        self.expect_stmt_end(after);
+    // ---- recovery -----------------------------------------------------
+
+    /// Skips the rest of a broken statement (RFC-0015 §4.4 #1): up to the
+    /// first `;` at nesting depth 0, which is consumed, or up to a token that
+    /// starts a line, a `}`, or the end of input at depth 0, which are not.
+    /// `(...)`, `[...]`, and `{...}` opened on the way are skipped whole, and
+    /// an `else` right after a skipped `}` goes with it, even on a new line.
+    pub(crate) fn skip_stmt_rest(&mut self) {
+        self.skip_to_stmt_end(false);
     }
 
-    /// Skips tokens until just past the end of the current logical line,
-    /// staying inside the current brace block and skipping any balanced nested
-    /// `{ ... }` regions encountered on the broken line.
-    pub(crate) fn sync_to_newline(&mut self) {
+    /// Like [`Parser::skip_stmt_rest`], from the first token of the broken
+    /// statement, which is skipped even though it starts a line.
+    pub(crate) fn skip_stmt(&mut self) {
+        self.skip_to_stmt_end(true);
+    }
+
+    fn skip_to_stmt_end(&mut self, mut first: bool) {
+        let mut depth = 0usize;
+        let mut after_block = false;
         loop {
-            match self.kind() {
-                TokenKind::Eof | TokenKind::RBrace => return,
-                TokenKind::Newline => {
-                    self.bump();
-                    return;
+            if depth == 0 {
+                match self.kind() {
+                    TokenKind::Eof | TokenKind::RBrace => return,
+                    TokenKind::Semi => {
+                        self.bump();
+                        return;
+                    }
+                    TokenKind::Else if after_block => {}
+                    _ if self.line_start() && !first => return,
+                    _ => {}
                 }
-                TokenKind::LBrace => {
-                    self.skip_block();
-                }
-                _ => {
-                    self.bump();
-                }
+            } else if self.at_eof() {
+                return;
             }
+            first = false;
+            after_block = false;
+            match self.kind() {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => depth = depth.saturating_sub(1),
+                TokenKind::RBrace => {
+                    depth -= 1;
+                    after_block = depth == 0;
+                }
+                _ => {}
+            }
+            self.bump();
         }
     }
 
@@ -622,18 +729,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether the current logical token is the first one of its logical line.
+    /// Whether the current token starts a line or follows a `}`: where an
+    /// item may start, for [`Parser::sync_to_item`], and where a stray `?`
+    /// cannot apply to anything.
     pub(crate) fn at_line_start(&self) -> bool {
-        let idx = self.effective_pos();
-        idx == 0
-            || matches!(
-                self.tokens[idx - 1].kind,
-                TokenKind::Newline | TokenKind::RBrace
-            )
-    }
-
-    /// Skips any `Newline` tokens at the current position.
-    pub(crate) fn skip_newlines(&mut self) {
-        while self.eat(&TokenKind::Newline) {}
+        self.line_start() || self.prev_kind() == Some(&TokenKind::RBrace)
     }
 }

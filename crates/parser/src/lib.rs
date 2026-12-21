@@ -4,8 +4,8 @@
 //! The parser calls the lexer itself, never bails out on the first error, and
 //! reports every problem it finds into a [`Diagnostics`] sink; on a syntax
 //! error it records one diagnostic and then synchronizes (to the end of the
-//! line inside a block, to the next top-level item for a broken item header)
-//! so that later errors in the same file are still reported.
+//! statement inside a block, to the next top-level item for a broken item
+//! header) so that later errors in the same file are still reported.
 //!
 //! ```
 //! use typhoon_diag::{Diagnostics, SourceMap};
@@ -53,9 +53,13 @@ pub fn parse_module(file: FileId, src: &str, diags: &mut Diagnostics) -> Module 
     let mut imports = Vec::new();
     let mut items: Vec<typhoon_ast::Item> = Vec::new();
     loop {
-        parser.skip_newlines();
         if parser.at_eof() {
             break;
+        }
+        // Every declaration consumes its own `;` (RFC-0015 §4.10 #2).
+        if parser.at(&typhoon_lexer::TokenKind::Semi) {
+            parser.reject_stray_semi();
+            continue;
         }
         let before = parser.pos();
         match parser.parse_top_decl() {
@@ -88,7 +92,6 @@ pub fn parse_expr(file: FileId, src: &str, diags: &mut Diagnostics) -> Expr {
     let tokens = typhoon_lexer::tokenize(file, src, diags);
     let mut parser = Parser::new(file, tokens, diags);
     let expr = parser.parse_expr();
-    parser.skip_newlines();
     if !parser.at_eof() {
         parser.expected("end of input");
     }

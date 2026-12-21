@@ -8,10 +8,10 @@ struct Point {
     x: int
 
     fn get(self) -> int {
-        return self.x
+        return self.x;
     }
 }
 
 fn main() {
-    print(Point(x=1).x)
+    print(Point(x=1).x);
 }

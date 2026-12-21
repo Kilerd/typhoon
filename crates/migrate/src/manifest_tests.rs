@@ -13,11 +13,11 @@ fn spans_are_left_out_of_the_ast_dump() {
 }
 
 #[test]
-fn a_semicolon_leaves_the_normalized_ast_unchanged() {
-    let old = normalized_ast("fn main() {\n    let x = 1\n    print(x)\n}\n");
-    let new = normalized_ast("fn main() {\n    let x = 1;\n    print(x);\n}\n");
-    assert_eq!(old, new);
-    assert!(old.contains("FnDecl `main`"), "{old}");
+fn the_layout_leaves_the_normalized_ast_unchanged() {
+    let lines = normalized_ast("fn main() {\n    let x = 1;\n    print(x);\n}\n");
+    let one_line = normalized_ast("fn main() { let x = 1; print(x); }\n");
+    assert_eq!(lines, one_line);
+    assert!(lines.contains("FnDecl `main`"), "{lines}");
     assert_eq!(
         normalized_ast("fn main() {\n    x = \n}\n"),
         "<does not parse>"

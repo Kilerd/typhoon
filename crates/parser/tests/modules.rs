@@ -69,7 +69,7 @@ fn an_import_spans_its_whole_declaration() {
 
 #[test]
 fn an_import_after_a_declaration_is_reported_and_kept() {
-    let src = "fn helper() {}\nimport geo\n";
+    let src = "fn helper() {}\nimport geo;\n";
     let (module, diags) = module_with_diags(src);
     let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(messages, ["imports must come before other declarations"]);
@@ -182,7 +182,7 @@ fn misplaced_pub_gets_a_dedicated_diagnostic() {
             "trait methods take the visibility of their trait",
         ),
         (
-            "trait T {\n    pub fn m(self)\n}\n",
+            "trait T {\n    pub fn m(self);\n}\n",
             "trait methods take the visibility of their trait",
         ),
         (
@@ -193,9 +193,9 @@ fn misplaced_pub_gets_a_dedicated_diagnostic() {
             "pub @derive(Repr)\nstruct P {}\n",
             "attributes come before `pub`",
         ),
-        ("pub import geo\n", "re-exports are not supported"),
+        ("pub import geo;\n", "re-exports are not supported"),
         (
-            "fn main() {\n    pub let x = 1\n}\n",
+            "fn main() {\n    pub let x = 1;\n}\n",
             "`pub` cannot be used inside a function body",
         ),
     ];

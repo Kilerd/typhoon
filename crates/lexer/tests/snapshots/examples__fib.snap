@@ -2,7 +2,7 @@
 source: crates/lexer/tests/examples.rs
 expression: dump_tokens(&tokens)
 ---
-Fn @157..159
+Fn @157..159 line_start
 Ident `fib` @160..163
 LParen @163..164
 Ident `n` @164..165
@@ -12,20 +12,16 @@ RParen @170..171
 Arrow @172..174
 Ident `int` @175..178
 LBrace @179..180
-Newline @180..181
-If @185..187
+If @185..187 line_start
 Ident `n` @188..189
 Lt @190..191
 Int 2 @192..193
 LBrace @194..195
-Newline @195..196
-Return @204..210
+Return @204..210 line_start
 Ident `n` @211..212
 Semi @212..213
-Newline @213..214
-RBrace @218..219
-Newline @219..220
-Return @224..230
+RBrace @218..219 line_start
+Return @224..230 line_start
 Ident `fib` @231..234
 LParen @234..235
 Ident `n` @235..236
@@ -40,16 +36,13 @@ Minus @250..251
 Int 2 @252..253
 RParen @253..254
 Semi @254..255
-Newline @255..256
-RBrace @256..257
-Newline @257..258
-Fn @259..261
+RBrace @256..257 line_start
+Fn @259..261 line_start
 Ident `main` @262..266
 LParen @266..267
 RParen @267..268
 LBrace @269..270
-Newline @270..271
-Ident `print` @275..280
+Ident `print` @275..280 line_start
 LParen @280..281
 Ident `fib` @281..284
 LParen @284..285
@@ -57,8 +50,7 @@ Int 30 @285..287
 RParen @287..288
 RParen @288..289
 Semi @289..290
-Newline @290..291
-For @295..298
+For @295..298 line_start
 Ident `i` @299..300
 In @301..303
 Ident `range` @304..309
@@ -66,8 +58,7 @@ LParen @309..310
 Int 5 @310..311
 RParen @311..312
 LBrace @313..314
-Newline @314..315
-Ident `print` @323..328
+Ident `print` @323..328 line_start
 LParen @328..329
 Ident `fib` @329..332
 LParen @332..333
@@ -75,9 +66,6 @@ Ident `i` @333..334
 RParen @334..335
 RParen @335..336
 Semi @336..337
-Newline @337..338
-RBrace @342..343
-Newline @343..344
-RBrace @344..345
-Newline @345..346
-Eof @346..346
+RBrace @342..343 line_start
+RBrace @344..345 line_start
+Eof @346..346 line_start

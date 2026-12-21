@@ -5,6 +5,6 @@
 # error: write its UTF-8 bytes as `\xNN` escapes, or use `"...".encode()`
 
 fn main() {
-    let b = b"café"
-    print(b)
+    let b = b"café";
+    print(b);
 }

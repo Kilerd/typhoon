@@ -2,7 +2,7 @@
 source: crates/lexer/tests/examples.rs
 expression: dump_tokens(&tokens)
 ---
-Fn @208..210
+Fn @208..210 line_start
 Ident `classify` @211..219
 LParen @219..220
 Ident `n` @220..221
@@ -12,48 +12,38 @@ RParen @226..227
 Arrow @228..230
 Ident `str` @231..234
 LBrace @235..236
-Newline @236..237
-If @241..243
+If @241..243 line_start
 Ident `n` @244..245
 Lt @246..247
 Int 0 @248..249
 LBrace @250..251
-Newline @251..252
-Return @260..266
+Return @260..266 line_start
 Str "negative" @267..277
 Semi @277..278
-Newline @278..279
-RBrace @283..284
+RBrace @283..284 line_start
 Else @285..289
 If @290..292
 Ident `n` @293..294
 EqEq @295..297
 Int 0 @298..299
 LBrace @300..301
-Newline @301..302
-Return @310..316
+Return @310..316 line_start
 Str "zero" @317..323
 Semi @323..324
-Newline @324..325
-RBrace @329..330
+RBrace @329..330 line_start
 Else @331..335
 LBrace @336..337
-Newline @337..338
-Return @346..352
+Return @346..352 line_start
 Str "positive" @353..363
 Semi @363..364
-Newline @364..365
-RBrace @369..370
-Newline @370..371
-RBrace @371..372
-Newline @372..373
-Fn @374..376
+RBrace @369..370 line_start
+RBrace @371..372 line_start
+Fn @374..376 line_start
 Ident `main` @377..381
 LParen @381..382
 RParen @382..383
 LBrace @384..385
-Newline @385..386
-Ident `print` @390..395
+Ident `print` @390..395 line_start
 LParen @395..396
 Ident `classify` @396..404
 LParen @404..405
@@ -62,8 +52,7 @@ Int 3 @406..407
 RParen @407..408
 RParen @408..409
 Semi @409..410
-Newline @410..411
-Ident `print` @415..420
+Ident `print` @415..420 line_start
 LParen @420..421
 Ident `classify` @421..429
 LParen @429..430
@@ -71,8 +60,7 @@ Int 0 @430..431
 RParen @431..432
 RParen @432..433
 Semi @433..434
-Newline @434..435
-Ident `print` @439..444
+Ident `print` @439..444 line_start
 LParen @444..445
 Ident `classify` @445..453
 LParen @453..454
@@ -80,50 +68,42 @@ Int 7 @454..455
 RParen @455..456
 RParen @456..457
 Semi @457..458
-Newline @458..459
-Let @464..467
+Let @464..467 line_start
 Mut @468..471
 Ident `i` @472..473
 Eq @474..475
 Int 0 @476..477
 Semi @477..478
-Newline @478..479
-Let @483..486
+Let @483..486 line_start
 Mut @487..490
 Ident `total` @491..496
 Eq @497..498
 Int 0 @499..500
 Semi @500..501
-Newline @501..502
-While @506..511
+While @506..511 line_start
 Ident `i` @512..513
 Lt @514..515
 Int 5 @516..517
 LBrace @518..519
-Newline @519..520
-Ident `total` @528..533
+Ident `total` @528..533 line_start
 Eq @534..535
 Ident `total` @536..541
 Plus @542..543
 Ident `i` @544..545
 Semi @545..546
-Newline @546..547
-Ident `i` @555..556
+Ident `i` @555..556 line_start
 Eq @557..558
 Ident `i` @559..560
 Plus @561..562
 Int 1 @563..564
 Semi @564..565
-Newline @565..566
-RBrace @570..571
-Newline @571..572
-Ident `print` @576..581
+RBrace @570..571 line_start
+Ident `print` @576..581 line_start
 LParen @581..582
 Ident `total` @582..587
 RParen @587..588
 Semi @588..589
-Newline @589..590
-For @595..598
+For @595..598 line_start
 Ident `n` @599..600
 In @601..603
 Ident `range` @604..609
@@ -131,47 +111,37 @@ LParen @609..610
 Int 10 @610..612
 RParen @612..613
 LBrace @614..615
-Newline @615..616
-If @624..626
+If @624..626 line_start
 Ident `n` @627..628
 Percent @629..630
 Int 2 @631..632
 EqEq @633..635
 Int 0 @636..637
 LBrace @638..639
-Newline @639..640
-Continue @652..660
+Continue @652..660 line_start
 Semi @660..661
-Newline @661..662
-RBrace @670..671
-Newline @671..672
-If @680..682
+RBrace @670..671 line_start
+If @680..682 line_start
 Ident `n` @683..684
 Gt @685..686
 Int 6 @687..688
 LBrace @689..690
-Newline @690..691
-Break @703..708
+Break @703..708 line_start
 Semi @708..709
-Newline @709..710
-RBrace @718..719
-Newline @719..720
-Ident `print` @728..733
+RBrace @718..719 line_start
+Ident `print` @728..733 line_start
 LParen @733..734
 Ident `n` @734..735
 RParen @735..736
 Semi @736..737
-Newline @737..738
-RBrace @742..743
-Newline @743..744
-Let @748..751
+RBrace @742..743 line_start
+Let @748..751 line_start
 Mut @752..755
 Ident `stepped` @756..763
 Eq @764..765
 Int 0 @766..767
 Semi @767..768
-Newline @768..769
-For @773..776
+For @773..776 line_start
 Ident `n2` @777..779
 In @780..782
 Ident `range` @783..788
@@ -183,22 +153,17 @@ Comma @794..795
 Int 3 @796..797
 RParen @797..798
 LBrace @799..800
-Newline @800..801
-Ident `stepped` @809..816
+Ident `stepped` @809..816 line_start
 Eq @817..818
 Ident `stepped` @819..826
 Plus @827..828
 Ident `n2` @829..831
 Semi @831..832
-Newline @832..833
-RBrace @837..838
-Newline @838..839
-Ident `print` @843..848
+RBrace @837..838 line_start
+Ident `print` @843..848 line_start
 LParen @848..849
 Ident `stepped` @849..856
 RParen @856..857
 Semi @857..858
-Newline @858..859
-RBrace @859..860
-Newline @860..861
-Eof @861..861
+RBrace @859..860 line_start
+Eof @861..861 line_start

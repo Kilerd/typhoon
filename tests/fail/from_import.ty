@@ -5,6 +5,6 @@
 # error: write `import geo.shapes.Circle`, or `import geo.shapes` and use `shapes.Circle`
 # errors: 1
 
-from geo.shapes import Circle
+from geo.shapes import Circle;
 
 fn main() {}

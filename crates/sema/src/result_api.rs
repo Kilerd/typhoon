@@ -234,7 +234,7 @@ impl Checker<'_> {
         self.error(
             Diagnostic::error("`panic(...)` can only be used as a statement")
                 .with_label(span, "`panic` produces no value")
-                .with_help("put it on a line of its own, e.g. `if bad { panic(\"...\") }`"),
+                .with_help("call it as a statement, e.g. `if bad { panic(\"...\"); }`"),
         );
         self.error_expr(span)
     }

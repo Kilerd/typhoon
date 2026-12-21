@@ -26,7 +26,7 @@ pub fn lex_ok(src: &str) -> Vec<Token> {
     tokens
 }
 
-/// The kinds of every token, layout tokens included.
+/// The kinds of every token, `Eof` included.
 pub fn kinds(src: &str) -> Vec<TokenKind> {
     lex_ok(src).into_iter().map(|t| t.kind).collect()
 }
@@ -36,9 +36,18 @@ pub fn kinds_lossy(src: &str) -> Vec<TokenKind> {
     lex(src).0.into_iter().map(|t| t.kind).collect()
 }
 
+/// The kind and the line-start mark of every token of a source that lexes
+/// cleanly.
+pub fn marks(src: &str) -> Vec<(TokenKind, bool)> {
+    lex_ok(src)
+        .into_iter()
+        .map(|t| (t.kind, t.line_start))
+        .collect()
+}
+
 /// Whether a token kind is a layout token.
 pub fn is_layout(kind: &TokenKind) -> bool {
-    matches!(kind, TokenKind::Newline | TokenKind::Eof)
+    matches!(kind, TokenKind::Eof)
 }
 
 /// The kinds of the non-layout tokens of a source that lexes cleanly.

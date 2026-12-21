@@ -449,7 +449,7 @@ impl Checker<'_> {
             ))
             .with_label(operand, format!("this `Result` may hold {}", a_type(&from)))
             .with_help(format!(
-                "convert explicitly: `if r is Err {{ return Err({into}(...)) }}`"
+                "convert explicitly: `if r is Err {{ return Err({into}(...)); }}`"
             ));
             let diag = self.with_ret_label(diag);
             self.error(diag);
@@ -463,7 +463,7 @@ impl Checker<'_> {
                 .with_label(span, "this `?` would return an `Err`");
         diag = self.with_ret_label(diag);
         if self.types.as_optional(ret).is_some() {
-            diag = diag.with_help("convert explicitly: `if r is Err { return None }`");
+            diag = diag.with_help("convert explicitly: `if r is Err { return None; }`");
         }
         self.error(diag);
         false
@@ -483,7 +483,7 @@ impl Checker<'_> {
                 .with_label(operand, "this may be `None`");
         diag = self.with_ret_label(diag);
         if self.types.as_result(ret).is_some() {
-            diag = diag.with_help("convert explicitly: `if x is None { return Err(...) }`");
+            diag = diag.with_help("convert explicitly: `if x is None { return Err(...); }`");
         }
         self.error(diag);
         false
@@ -516,7 +516,7 @@ impl Checker<'_> {
     }
 
     /// The help for a `return` of a payload where a `Result` is expected:
-    /// `wrap it: return Ok(5)` (RFC-0004 §4.2 #3).
+    /// `wrap it: return Ok(5);` (RFC-0004 §4.2 #3).
     pub(crate) fn wrap_help(
         &self,
         expected: TypeId,
@@ -531,7 +531,7 @@ impl Checker<'_> {
         } else {
             return None;
         };
-        Some(format!("wrap it: `return {variant}({})`", snippet(value)))
+        Some(format!("wrap it: `return {variant}({});`", snippet(value)))
     }
 }
 

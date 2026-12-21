@@ -67,11 +67,11 @@ impl Scanner<'_> {
             );
         } else if let Ok(v) = i64::from_str_radix(&digits, radix) {
             value = v;
-        } else if self.fold_int_min(&digits, radix, end) {
+        } else if self.fold_int_min(&digits, radix, start, end) {
             return;
         } else {
             let span = self.span(start, end);
-            self.error(Self::too_large(span));
+            self.error(int_too_large(span));
         }
         self.emit(TokenKind::Int(value), start, end);
     }
@@ -85,41 +85,36 @@ impl Scanner<'_> {
     /// changes shape: in particular `-2 ** 2` keeps parsing as `-(2 ** 2)`
     /// because `2` is not `i64::MIN`'s magnitude.
     ///
-    /// Returns whether the previous `-` token was replaced by an
-    /// [`TokenKind::Int`] holding [`i64::MIN`]. The `-` must be in prefix
-    /// position: `a - 9223372036854775808` is still out of range.
-    fn fold_int_min(&mut self, digits: &str, radix: u32, end: usize) -> bool {
+    /// Returns whether the literal, which ends at `end`, was emitted: as an
+    /// [`TokenKind::Int`] holding [`i64::MIN`] that replaces the previous `-`
+    /// and takes its line-start mark, or, when a `}` comes before that `-`,
+    /// as a [`TokenKind::IntMinMagnitude`] after it that the parser folds
+    /// (RFC-0015 §4.2 #5): after a block statement the `-` starts a new
+    /// statement, after a `dict` or `set` literal it is binary, and only the
+    /// parser knows which. The `-` must be in prefix position:
+    /// `a - 9223372036854775808` is still out of range.
+    fn fold_int_min(&mut self, digits: &str, radix: u32, start: usize, end: usize) -> bool {
         if u128::from_str_radix(digits, radix) != Ok(1u128 << 63) {
             return false;
         }
-        let Some(last) = self.tokens.last() else {
+        let end_at = self.abs(end);
+        let Some((last, before)) = self.tokens.split_last_mut() else {
             return false;
         };
         if last.kind != TokenKind::Minus {
             return false;
         }
-        let before_is_operand = self
-            .tokens
-            .len()
-            .checked_sub(2)
-            .and_then(|i| self.tokens.get(i))
-            .is_some_and(|t| ends_an_operand(&t.kind));
-        if before_is_operand {
+        let before = before.last().map(|t| &t.kind);
+        if before == Some(&TokenKind::RBrace) {
+            self.emit(TokenKind::IntMinMagnitude, start, end);
+            return true;
+        }
+        if before.is_some_and(ends_an_operand) {
             return false;
         }
-        let minus = last.span;
-        let span = Span::new(self.file, minus.start, end as u32);
-        let last = self.tokens.last_mut().expect("checked above");
-        *last = Token::new(TokenKind::Int(i64::MIN), span);
-        self.line_has_tokens = true;
+        let span = Span::new(last.span.file, last.span.start, end_at);
+        *last = Token::new(TokenKind::Int(i64::MIN), span).with_line_start(last.line_start);
         true
-    }
-
-    /// The "integer literal is too large" diagnostic.
-    fn too_large(span: Span) -> Diagnostic {
-        Diagnostic::error("integer literal is too large for `int`")
-            .with_label(span, "does not fit in a 64-bit signed integer")
-            .with_note("`int` is a 64-bit signed integer, see DESIGN 1.4")
     }
 
     /// Consumes decimal digits and `_` separators, pushing the digits into
@@ -203,10 +198,10 @@ impl Scanner<'_> {
         } else {
             match norm.parse::<i64>() {
                 Ok(value) => TokenKind::Int(value),
-                Err(_) if self.fold_int_min(&norm, 10, end) => return,
+                Err(_) if self.fold_int_min(&norm, 10, start, end) => return,
                 Err(_) => {
                     let span = self.span(start, end);
-                    self.error(Self::too_large(span));
+                    self.error(int_too_large(span));
                     TokenKind::Int(0)
                 }
             }
@@ -270,4 +265,14 @@ impl Scanner<'_> {
             );
         }
     }
+}
+
+/// The diagnostic for an integer literal that does not fit in an `int`.
+///
+/// The lexer reports it for every such literal but one: the parser reports it
+/// for a [`TokenKind::IntMinMagnitude`] after a binary `-` (RFC-0015 §4.2 #5).
+pub fn int_too_large(span: Span) -> Diagnostic {
+    Diagnostic::error("integer literal is too large for `int`")
+        .with_label(span, "does not fit in a 64-bit signed integer")
+        .with_note("`int` is a 64-bit signed integer, see DESIGN 1.4")
 }

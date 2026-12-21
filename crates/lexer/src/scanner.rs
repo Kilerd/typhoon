@@ -1,9 +1,9 @@
 //! The hand-written scanner.
 //!
 //! The scanner walks the source text once, from left to right, keeping two
-//! pieces of state: the byte cursor [`Scanner::pos`] and whether the physical
-//! line being scanned has produced a token yet ([`Scanner::line_has_tokens`]).
-//! Everything else is local to one method.
+//! pieces of state: the byte cursor [`Scanner::pos`] and whether a line break
+//! came before the next token ([`Scanner::at_line_start`]). Everything else is
+//! local to one method.
 //!
 //! See the crate documentation for the token stream shape that comes out.
 
@@ -60,9 +60,10 @@ pub(crate) struct Scanner<'a> {
     pos: usize,
     /// The tokens produced so far.
     tokens: Vec<Token>,
-    /// Whether the current physical line has produced at least one token, i.e.
-    /// whether it still needs a terminating [`TokenKind::Newline`].
-    line_has_tokens: bool,
+    /// Whether the next token starts a line: no token was produced since the
+    /// start of the input or since the last line break. It becomes the
+    /// token's [`Token::line_start`] mark.
+    at_line_start: bool,
     /// Where diagnostics go.
     diags: &'a mut Diagnostics,
 }
@@ -81,7 +82,7 @@ impl<'a> Scanner<'a> {
             base,
             pos: 0,
             tokens: Vec::new(),
-            line_has_tokens: false,
+            at_line_start: true,
             diags,
         }
     }
@@ -164,11 +165,12 @@ impl<'a> Scanner<'a> {
 
     // ----------------------------------------------------------------- output
 
-    /// Pushes a token for the current physical line.
+    /// Pushes a token, marked as starting a line when it does.
     fn emit(&mut self, kind: TokenKind, start: usize, end: usize) {
         let span = self.span(start, end);
-        self.line_has_tokens = true;
-        self.tokens.push(Token::new(kind, span));
+        let line_start = std::mem::replace(&mut self.at_line_start, false);
+        self.tokens
+            .push(Token::new(kind, span).with_line_start(line_start));
     }
 
     // ------------------------------------------------------------------- main
@@ -190,13 +192,8 @@ impl<'a> Scanner<'a> {
                 return false;
             }
             if self.at_line_break() {
-                let start = self.pos;
                 self.skip_line_break();
-                if self.line_has_tokens {
-                    self.tokens
-                        .push(Token::new(TokenKind::Newline, self.span(start, self.pos)));
-                    self.line_has_tokens = false;
-                }
+                self.at_line_start = true;
                 return true;
             }
             self.scan_token();
@@ -221,15 +218,10 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Emits the trailing `Newline` (if needed) and `Eof`.
+    /// Emits `Eof`, which carries the line-start mark like any token.
     fn finish(mut self) -> Vec<Token> {
         let end = self.src.len();
-        let at = self.span(end, end);
-        if self.line_has_tokens {
-            self.tokens.push(Token::new(TokenKind::Newline, at));
-            self.line_has_tokens = false;
-        }
-        self.tokens.push(Token::new(TokenKind::Eof, at));
+        self.emit(TokenKind::Eof, end, end);
         self.tokens
     }
 
@@ -265,6 +257,8 @@ mod bytes;
 mod numbers;
 mod operators;
 mod strings;
+
+pub use numbers::int_too_large;
 
 #[cfg(test)]
 mod tests;

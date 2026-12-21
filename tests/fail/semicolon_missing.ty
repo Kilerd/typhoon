@@ -1,0 +1,24 @@
+# A statement or declaration without its `;` is reported once, where the `;`
+# belongs, and parsing goes on with the next line; on the same line, the rest
+# of the statement is skipped (RFC-0015 §4.4 #1, §4.10 #1).
+# milestone: M4
+# errors: 4
+# error: expected `;` after an `import` declaration, found `fn`
+# error: expected `;` after a `let` declaration, found `print`
+# error: add `;` here
+# error: expected `;` after an assignment, found `}`
+# error: help: assignments, `let`, `return`, `break` and `continue` always end with `;`
+# error: expected `;` after an expression statement, found `y`
+
+import std.env
+
+fn main() {
+    let x = 1
+    print(x);
+    let mut y = 2;
+    if x > 0 {
+        y = 3
+    }
+    print(y) y = 4;
+    print(y);
+}
