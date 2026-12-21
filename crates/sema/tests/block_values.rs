@@ -212,3 +212,76 @@ fn a_shadowing_let_in_a_branch_keeps_the_narrowing() {
         "fn main() {\n    let x: int | None = 1;\n    if x is not None {\n        while True {\n            print(x + 1);\n            let y = if True { let mut x = 0; x = 1; x } else { 2 };\n        }\n    }\n}\n",
     );
 }
+
+#[test]
+fn an_if_whose_branches_all_exit_still_cannot_rebind_an_immutable_local() {
+    let exits = "if c { return 1; } else { return 2; }";
+    for (src, message) in [
+        (
+            format!("fn f(c: bool) -> int {{\n    let x = 1;\n    x = {exits};\n    0\n}}\n"),
+            "cannot assign twice to immutable variable `x`",
+        ),
+        (
+            format!("fn f(x: int, c: bool) -> int {{\n    x = {exits};\n    0\n}}\n"),
+            "cannot assign to immutable parameter `x`",
+        ),
+        (
+            format!("struct P {{\n    x: int\n}}\n\nimpl P {{\n    fn f(self, c: bool) -> int {{\n        self = {exits};\n        0\n    }}\n}}\n"),
+            "cannot assign to `self`",
+        ),
+        (
+            "fn f(xs: list<int>, c: bool) {\n    for x in xs {\n        x = if c { break; } else { continue; };\n    }\n}\n".to_string(),
+            "cannot assign to immutable loop variable `x`",
+        ),
+        (
+            format!("fn f(v: int, c: bool) -> int {{\n    match v {{\n        n => {{\n            n = {exits};\n        }}\n    }}\n    0\n}}\n"),
+            "cannot assign twice to immutable variable `n`",
+        ),
+    ] {
+        let rendered = rejects(&format!("{src}\nfn main() {{}}\n"), 1);
+        assert!(rendered.contains(message), "{src}:\n{rendered}");
+    }
+}
+
+#[test]
+fn a_deferred_local_is_judged_by_what_the_branches_assign() {
+    ok(
+        "fn f(c: bool) -> int {\n    let x: int;\n    x = if c { return 1; } else { return 2; };\n    x\n}\n\nfn main() {}\n",
+    );
+    let rendered = rejects(
+        "fn f(c: bool) -> int {\n    let x: int;\n    x = if c { x = 1; 2 } else { 3 };\n    x\n}\n\nfn main() {}\n",
+        1,
+    );
+    assert!(
+        rendered.contains("cannot assign twice to immutable variable `x`"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn a_dropped_tail_is_reported_once_across_instances_and_copies() {
+    let drop_last = "fn drop_last<T>(xs: list<T>) {\n    xs.pop()\n}\n";
+    for calls in [
+        "drop_last([1]);\ndrop_last([\"a\"]);",
+        "drop_last([1]);\nlet rs: list<Result<int, str>> = [Ok(1)];\ndrop_last(rs);",
+    ] {
+        let body: String = calls.lines().map(|line| format!("    {line}\n")).collect();
+        rejects(&format!("{drop_last}\nfn main() {{\n{body}}}\n"), 1);
+    }
+    let rendered = rejects(
+        "trait T {\n    fn f(self) {\n        1\n    }\n}\n\nstruct A {}\n\nstruct B {}\n\nimpl T for A {}\n\nimpl T for B {}\n\nfn main() {\n    A().f();\n    B().f();\n}\n",
+        1,
+    );
+    assert!(
+        rendered.contains("cannot return a value from function"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn a_tuple_let_whose_branches_all_exit_unpacks_nothing() {
+    same_hir(
+        "fn f(c: bool) -> int {\n    let (a, b): tuple<int, int> = if c { return 1; } else { return 2; };\n    0\n}\n",
+        "fn f(c: bool) -> int {\n    let a: int;\n    let b: int;\n    if c {\n        return 1;\n    } else {\n        return 2;\n    }\n    0\n}\n",
+    );
+}

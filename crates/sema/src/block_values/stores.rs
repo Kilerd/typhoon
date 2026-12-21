@@ -107,6 +107,17 @@ impl Checker<'_> {
             }
             return (None, flow);
         };
+        if flow.diverges() {
+            // Nothing after the `if` runs: the names are bound for the dead
+            // code that follows, with no store and no unpacking.
+            for (elem, &member) in elems.iter().zip(&members) {
+                let binding = self.let_binding(elem.mutable);
+                let name = &elem.name;
+                let id = self.declare_local(name.as_str(), member, name.span, binding, false);
+                self.mark_assigned_ty(id, member);
+            }
+            return (into_stmt(checked.store(Sink::Discard)), flow);
+        }
         let temp = self.declare_temp(tuple_ty, span);
         let mut block = checked.store(Sink::Assign(temp));
         block
@@ -137,8 +148,14 @@ impl Checker<'_> {
             ty: declared,
             returns: false,
         };
+        let assigned_before = self.fn_state.assigned.is_maybe(id);
         let checked = self.check_if_value(parts, ctx);
         let flow = checked.outcome.flow();
+        // When every branch exits, the join counts nothing as assigned; a
+        // local assigned before the `if` still cannot be rebound.
+        if assigned_before {
+            self.fn_state.assigned.set(id);
+        }
         self.check_rebind(id, name);
         let block = checked.store(Sink::Assign(id));
         self.mark_assigned_ty(id, declared);

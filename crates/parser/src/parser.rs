@@ -203,31 +203,44 @@ impl<'a> Parser<'a> {
 
     /// Whether the `{ ... }` at `cp` holds, at its own nesting level, a `;`
     /// or a keyword that starts a statement (RFC-0015 §4.8 #1): `let`,
-    /// `return`, `break`, `continue`, `if`, `while`, `for`, or `match`.
+    /// `return`, `break`, `continue`, `while`, `match`, or, where a
+    /// statement starts, `if` or `for`, which a comprehension and an `if`
+    /// expression use too. Braces are counted apart from `(` and `[`, so an
+    /// unclosed `(` inside never carries the scan past the closing `}`.
     pub(crate) fn braces_hold_statement(&self, cp: Checkpoint) -> bool {
-        let mut depth = 0usize;
+        let (mut braces, mut inner) = (0usize, 0usize);
+        // The token starts a statement: the first one inside the braces, or
+        // one after a nested `}` at their level.
+        let mut starts = false;
         for token in &self.tokens[cp.pos..] {
+            let top = braces == 1 && inner == 0;
+            let at_start = std::mem::take(&mut starts) && top;
             match token.kind {
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
+                TokenKind::LBrace => {
+                    braces += 1;
+                    starts = braces == 1;
+                }
+                TokenKind::RBrace => {
+                    braces = braces.saturating_sub(1);
+                    if braces == 0 {
                         return false;
                     }
+                    starts = braces == 1 && inner == 0;
                 }
+                TokenKind::LParen | TokenKind::LBracket => inner += 1,
+                TokenKind::RParen | TokenKind::RBracket => inner = inner.saturating_sub(1),
                 TokenKind::Let
                 | TokenKind::Return
                 | TokenKind::Break
                 | TokenKind::Continue
-                | TokenKind::If
                 | TokenKind::While
-                | TokenKind::For
                 | TokenKind::Match
                 | TokenKind::Semi
-                    if depth == 1 =>
+                    if top =>
                 {
                     return true;
                 }
+                TokenKind::If | TokenKind::For if at_start => return true,
                 TokenKind::Eof => return false,
                 _ => {}
             }

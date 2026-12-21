@@ -110,9 +110,10 @@ impl Checker<'_> {
     }
 
     /// Reports the tail `expr` of a block in discard context when its value,
-    /// `value`, is not `None` (RFC-0015 §4.5 #3, §4.10 #4). A `Result` is an
-    /// unused `Result`, reported once across a template's definition and its
-    /// instances (§4.9 #3).
+    /// `value`, is not `None` (RFC-0015 §4.5 #3, §4.10 #4). Each tail is
+    /// reported once across a template's definition and its instances, and
+    /// across the types a `trait` default is copied into (§4.9 #3); the
+    /// definition-time pass reports only an unused `Result`.
     pub(crate) fn check_discarded_tail(
         &mut self,
         expr: &ast::Expr,
@@ -124,11 +125,14 @@ impl Checker<'_> {
             return;
         }
         self.fn_state.unused_tails += 1;
-        if self.types.as_result(ty).is_some() {
-            if self.generics.must_use.reported.insert(value.span) {
-                let diag = self.unused_result_diag(value);
-                self.error(diag);
-            }
+        let result = self.types.as_result(ty).is_some();
+        let must_use = &mut self.generics.must_use;
+        if (must_use.in_pass && !result) || !must_use.reported.insert(value.span) {
+            return;
+        }
+        if result {
+            let diag = self.unused_result_diag(value);
+            self.error(diag);
             return;
         }
         let ty_name = self.types.name(ty);

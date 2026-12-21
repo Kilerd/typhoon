@@ -141,7 +141,7 @@ impl Assigned {
     }
 
     /// Whether `id` was assigned on some path reaching here.
-    fn is_maybe(&self, id: hir::LocalId) -> bool {
+    pub(crate) fn is_maybe(&self, id: hir::LocalId) -> bool {
         self.maybe.get(id.index()).copied().unwrap_or(false)
     }
 
@@ -155,7 +155,7 @@ impl Assigned {
     }
 
     /// Records that `id` was assigned on this path.
-    fn set(&mut self, id: hir::LocalId) {
+    pub(crate) fn set(&mut self, id: hir::LocalId) {
         self.declare(id, true);
     }
 

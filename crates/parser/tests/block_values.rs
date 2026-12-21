@@ -318,3 +318,39 @@ fn the_dump_shows_tails_open_ends_and_if_expressions() {
     let src = "fn f(c: bool) -> int {\n    let x = if c { 1 } else { 2 };\n    if c {\n        x\n    } else {\n        2\n    }\n}\n\nfn g() -> int {\n    1\n}\n\nfn h() {}\n";
     insta::assert_snapshot!(typhoon_ast::dump(&module(src)));
 }
+
+#[test]
+fn a_malformed_literal_keeps_its_own_diagnostics() {
+    for stmts in [
+        "let x = { (1 };\nlet y = 2;",
+        "let d = {\"k\": f(1 };\nlet y = 2;",
+        "let s = {x for x in };",
+        "let d = {k: v for k in xs if };",
+    ] {
+        let found = messages(&wrap_in_main(stmts));
+        assert!(!found.is_empty(), "{stmts}");
+        assert!(
+            found
+                .iter()
+                .all(|m| m != "block expressions are not supported"),
+            "{stmts}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_statement_keyword_where_a_statement_starts_makes_a_block_expression() {
+    for stmts in [
+        "let x = { if c { 1 } else { 2 } 3 };",
+        "let x = { while c {} for y in ys {} };",
+        "let x = { f() };\nlet y = { g(); };",
+    ] {
+        let found = messages(&wrap_in_main(stmts));
+        assert!(
+            found
+                .iter()
+                .any(|m| m == "block expressions are not supported"),
+            "{stmts}: {found:?}"
+        );
+    }
+}

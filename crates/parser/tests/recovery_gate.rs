@@ -118,19 +118,19 @@ fn without_open_ends(dump: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-/// The declarations of `module` that start after `offset`, dumped.
-fn declarations_after(module: &Module, offset: u32) -> String {
+/// The declarations of `module` that start at `from` or later, dumped.
+fn declarations_from(module: &Module, from: u32) -> String {
     let after = Module {
         imports: module
             .imports
             .iter()
-            .filter(|i| i.span.start > offset)
+            .filter(|i| i.span.start >= from)
             .cloned()
             .collect(),
         items: module
             .items
             .iter()
-            .filter(|i| i.span().start > offset)
+            .filter(|i| i.span().start >= from)
             .cloned()
             .collect(),
         span: module.span,
@@ -294,7 +294,8 @@ fn check_deletion(src: &str, old: &Module, offset: u32, expected: Expected) -> R
     let at = offset as usize;
     let edited = format!("{}{}", &src[..at], &src[at + 1..]);
     let (new, diags) = parse(&edited);
-    if declarations_after(old, offset) != declarations_after(&new, offset) {
+    // Past the deleted byte, every offset of `new` is one lower.
+    if declarations_from(old, offset + 1) != declarations_from(&new, offset) {
         return Err("the declarations after it changed".to_string());
     }
     match expected {
