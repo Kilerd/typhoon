@@ -242,7 +242,7 @@ impl Parser<'_> {
             } else {
                 self.sync_to_newline();
             }
-            self.expect_stmt_end("an extern function signature");
+            self.expect_terminator("an extern function signature");
             return Some(ExternFn {
                 name,
                 params,
@@ -251,7 +251,7 @@ impl Parser<'_> {
             });
         }
         let span = self.span_from(start);
-        self.expect_stmt_end("an extern function signature");
+        self.expect_terminator("an extern function signature");
         Some(ExternFn {
             name,
             params,

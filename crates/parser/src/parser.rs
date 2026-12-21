@@ -503,6 +503,17 @@ impl<'a> Parser<'a> {
         self.sync_to_newline();
     }
 
+    /// Ends a statement or a bodiless declaration, which may also end with
+    /// one `;` (RFC-0015 §4.13 #2.1): the `;` is consumed and the line must
+    /// still end after it, as [`Parser::expect_stmt_end`] checks. A second
+    /// `;` is rejected there with today's message. Declaration bodies,
+    /// fields, variants, and match arms keep calling `expect_stmt_end`
+    /// directly, so a `;` after them stays an error.
+    pub(crate) fn expect_terminator(&mut self, after: &str) {
+        self.eat(&TokenKind::Semi);
+        self.expect_stmt_end(after);
+    }
+
     /// Skips tokens until just past the end of the current logical line,
     /// staying inside the current brace block and skipping any balanced nested
     /// `{ ... }` regions encountered on the broken line.

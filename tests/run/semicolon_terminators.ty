@@ -1,0 +1,88 @@
+# Every statement and bodiless declaration may end with `;`, and the four
+# block statements and `return` take one too (RFC-0015 §4.13 #2.1). The
+# program behaves exactly as it does without the `;`.
+# milestone: M4
+# expect: 0
+# expect: 3 4 1
+# expect: 5 small
+# expect: 6
+# expect: (2,)
+# expect: square 4
+
+import std.env;
+
+const LIMIT: int = 3;
+
+trait Shape {
+    fn area(self) -> int;
+    fn name(self) -> str {
+        return "shape";
+    }
+}
+
+struct Square {
+    side: int
+}
+
+impl Shape for Square {
+    fn area(self) -> int {
+        return self.side * self.side;
+    }
+    fn name(self) -> str {
+        return "square";
+    }
+}
+
+fn label(n: int) -> str {
+    if n > LIMIT {
+        return "big";
+    };
+    return "small";
+}
+
+fn pair(n: int) -> tuple<int> {
+    return n,;
+}
+
+fn log(n: int) {
+    if n < 0 {
+        return;
+    }
+    print(n);
+}
+
+fn main() {
+    let args = env.args();
+    print(len(args));
+    let mut a = 1;
+    let b: int;
+    b = 4;
+    let (mut c, d) = 3, a;
+    a, c = c, d;
+    print(a, b, c);
+    a += 2;
+    print(a, label(a - 2));
+    let mut total = 0;
+    for i in range(10) {
+        if i % 2 == 0 {
+            continue;
+        };
+        if i > 5 {
+            break;
+        } else {
+            total += i;
+        };
+    };
+    while total > 6 {
+        total -= 3;
+    };
+    match total {
+        _ => {
+            log(-1);
+            log(total);
+        }
+    };
+    print(pair(2));
+    let s = Square(side=2);
+    print(s.name(), s.area());
+}
