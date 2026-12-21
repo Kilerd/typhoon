@@ -66,12 +66,12 @@ fn links_object_file_and_static_archive() {
         let source = format!(
             "@link(\"{link_target}\")\n\
              extern fx {{\n\
-                 fn add_pair(a: int, b: int) -> int\n\
-                 fn non_utf8_greeting() -> c_str\n\
+                 fn add_pair(a: int, b: int) -> int;\n\
+                 fn non_utf8_greeting() -> c_str;\n\
              }}\n\
              fn main() {{\n\
-                 print(fx.add_pair(19, 23))\n\
-                 print(fx.non_utf8_greeting())\n\
+                 print(fx.add_pair(19, 23));\n\
+                 print(fx.non_utf8_greeting());\n\
              }}\n"
         );
         fs::write(&ty_path, source).expect("write main.ty");
@@ -98,7 +98,7 @@ fn link_time_errors_report_clear_diagnostics() {
     let missing = scratch.join("missing.ty");
     fs::write(
         &missing,
-        "@link(\"does_not_exist.c\")\nextern m { fn f() }\nfn main() { m.f() }\n",
+        "@link(\"does_not_exist.c\")\nextern m { fn f(); }\nfn main() { m.f(); }\n",
     )
     .unwrap();
     let err = compile_path(&missing, &BuildOptions::default()).unwrap_err();
@@ -112,7 +112,7 @@ fn link_time_errors_report_clear_diagnostics() {
     let syslib = scratch.join("syslib.ty");
     fs::write(
         &syslib,
-        "@link(\"ssl\")\nextern s { fn f() }\nfn main() { s.f() }\n",
+        "@link(\"ssl\")\nextern s { fn f(); }\nfn main() { s.f(); }\n",
     )
     .unwrap();
     let err = compile_path(&syslib, &BuildOptions::default()).unwrap_err();
@@ -137,7 +137,7 @@ fn link_time_errors_report_clear_diagnostics() {
     let bad_c_ty = scratch.join("bad_c.ty");
     fs::write(
         &bad_c_ty,
-        "@link(\"broken.c\")\nextern b { fn broken() -> c_int }\nfn main() { print(b.broken()) }\n",
+        "@link(\"broken.c\")\nextern b { fn broken() -> c_int; }\nfn main() { print(b.broken()); }\n",
     )
     .unwrap();
     let err = compile_path(&bad_c_ty, &BuildOptions::default()).unwrap_err();
@@ -152,7 +152,7 @@ fn link_time_errors_report_clear_diagnostics() {
     let fake_a_ty = scratch.join("fake_a.ty");
     fs::write(
         &fake_a_ty,
-        "@link(\"libfake.a\")\nextern a { fn f() }\nfn main() { a.f() }\n",
+        "@link(\"libfake.a\")\nextern a { fn f(); }\nfn main() { a.f(); }\n",
     )
     .unwrap();
     let err = compile_path(&fake_a_ty, &BuildOptions::default()).unwrap_err();
@@ -169,7 +169,7 @@ fn link_time_errors_report_clear_diagnostics() {
     let fake_o_ty = scratch.join("fake_o.ty");
     fs::write(
         &fake_o_ty,
-        "@link(\"fake.o\")\nextern o { fn f() }\nfn main() { o.f() }\n",
+        "@link(\"fake.o\")\nextern o { fn f(); }\nfn main() { o.f(); }\n",
     )
     .unwrap();
     let err = compile_path(&fake_o_ty, &BuildOptions::default()).unwrap_err();
@@ -189,12 +189,12 @@ fn entry_file_named_std_cannot_bind_runtime_symbols() {
     fs::write(
         &std_ty,
         "extern rt {\n\
-             fn ty_alloc(n: int) -> c_ptr\n\
+             fn ty_alloc(n: int) -> c_ptr;\n\
          }\n\
          fn main() {\n\
-             let p = rt.ty_alloc(8)\n\
-             let opt: c_ptr | None = p\n\
-             print(opt is None)\n\
+             let p = rt.ty_alloc(8);\n\
+             let opt: c_ptr | None = p;\n\
+             print(opt is None);\n\
          }\n",
     )
     .unwrap();
@@ -219,10 +219,10 @@ fn link_input_starting_with_dash_is_rejected() {
         &main_ty,
         "@link(\"-fplugin=./x.c\")\n\
          extern bad {\n\
-             fn f() -> c_int\n\
+             fn f() -> c_int;\n\
          }\n\
          fn main() {\n\
-             print(bad.f())\n\
+             print(bad.f());\n\
          }\n",
     )
     .unwrap();
@@ -243,10 +243,10 @@ fn calling_extern_block_as_function_checks_arguments_once() {
     fs::write(
         &main_ty,
         "extern libc {\n\
-             fn abs(n: c_int) -> c_int\n\
+             fn abs(n: c_int) -> c_int;\n\
          }\n\
          fn main() {\n\
-             let _ = libc(missing_var)\n\
+             let _ = libc(missing_var);\n\
          }\n",
     )
     .unwrap();
@@ -272,17 +272,17 @@ fn wasm_rejection_reports_import_label_count_and_writes_no_files() {
     fs::write(
         scratch.join("native_mod.ty"),
         "extern libc {\n\
-             fn abs(n: c_int) -> c_int\n\
+             fn abs(n: c_int) -> c_int;\n\
          }\n\
          pub fn run() -> int {\n\
-             return libc.abs(-1) + libc.abs(-2)\n\
+             return libc.abs(-1) + libc.abs(-2);\n\
          }\n",
     )
     .unwrap();
     let main_ty = scratch.join("main.ty");
     fs::write(
         &main_ty,
-        "import native_mod\n\nfn main() {\n    print(native_mod.run())\n}\n",
+        "import native_mod;\n\nfn main() {\n    print(native_mod.run());\n}\n",
     )
     .unwrap();
 
@@ -326,13 +326,13 @@ fn wasm_rejection_counts_generic_use_once() {
     fs::write(
         &main_ty,
         "extern libc {\n\
-             fn abs(n: c_int) -> c_int\n\
+             fn abs(n: c_int) -> c_int;\n\
          }\n\
          fn wrap<T>(x: T) -> int {\n\
-             return libc.abs(-3)\n\
+             return libc.abs(-3);\n\
          }\n\
          fn main() {\n\
-             print(wrap(1), wrap(\"a\"))\n\
+             print(wrap(1), wrap(\"a\"));\n\
          }\n",
     )
     .unwrap();
@@ -358,12 +358,12 @@ fn wasm_rejection_orders_comprehension_uses_by_source_position() {
     fs::write(
         &main_ty,
         "extern libc {\n\
-             fn toupper(c: c_int) -> c_int\n\
-             fn abs(n: c_int) -> c_int\n\
+             fn toupper(c: c_int) -> c_int;\n\
+             fn abs(n: c_int) -> c_int;\n\
          }\n\
          fn main() {\n\
-             let xs = [libc.toupper(x) for x in [libc.abs(-97)]]\n\
-             print(xs)\n\
+             let xs = [libc.toupper(x) for x in [libc.abs(-97)]];\n\
+             print(xs);\n\
          }\n",
     )
     .unwrap();
@@ -413,10 +413,10 @@ fn symlinked_c_source_resolves_sibling_header_and_deduplicates() {
         "@link(\"link_dir/helper.c\")\n\
          @link(\"real_dir/helper_impl.c\")\n\
          extern sym {\n\
-             fn sym_answer() -> int\n\
+             fn sym_answer() -> int;\n\
          }\n\
          fn main() {\n\
-             print(sym.sym_answer())\n\
+             print(sym.sym_answer());\n\
          }\n",
     )
     .expect("write main.ty");

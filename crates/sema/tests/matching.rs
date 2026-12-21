@@ -46,14 +46,14 @@ fn local_type(program: &Program, func: &str, local: &str) -> String {
 #[test]
 fn a_binding_is_narrowed_where_none_cannot_reach_it() {
     let program = ok(concat!(
-        "fn top(s: str | None) {\n    match s {\n        None => {}\n        t => { print(t) }\n    }\n}\n\n",
-        "fn alone(s: int | None) {\n    match s {\n        v => { print(v) }\n    }\n}\n\n",
+        "fn top(s: str | None) {\n    match s {\n        None => {}\n        t => { print(t); }\n    }\n}\n\n",
+        "fn alone(s: int | None) {\n    match s {\n        v => { print(v); }\n    }\n}\n\n",
         "fn reachable(p: tuple<int | None, int>) {\n    match p {\n        (None, 0) => {}\n",
-        "        (x, y) => { print(x, y) }\n    }\n}\n\n",
+        "        (x, y) => { print(x, y); }\n    }\n}\n\n",
         "fn covered(p: tuple<int | None, int>) {\n    match p {\n        (None, _) => {}\n",
-        "        (x, y) => { print(x, y) }\n    }\n}\n\n",
+        "        (x, y) => { print(x, y); }\n    }\n}\n\n",
         "fn nested(r: Result<str | None, str>) {\n    match r {\n        Ok(None) => {}\n",
-        "        Ok(v) => { print(v) }\n        Err(e) => { print(e) }\n    }\n}\n\n",
+        "        Ok(v) => { print(v); }\n        Err(e) => { print(e); }\n    }\n}\n\n",
         "fn main() {}\n",
     ));
     assert_eq!(local_type(&program, "top", "t"), "str");
@@ -88,7 +88,7 @@ fn a_mistake_in_a_pattern_stays_one_diagnostic() {
     rejects(
         concat!(
             "enum Color {\n    Red\n    Green\n}\n\n",
-            "fn f(c: Color) {\n    match c {\n        Color.Red(x) => { print(x + 1) }\n    }\n}\n\n",
+            "fn f(c: Color) {\n    match c {\n        Color.Red(x) => { print(x + 1); }\n    }\n}\n\n",
             "fn main() {}\n",
         ),
         1,
@@ -98,7 +98,7 @@ fn a_mistake_in_a_pattern_stays_one_diagnostic() {
     rejects(
         concat!(
             "enum Color {\n    Red\n    Green\n}\n\n",
-            "fn f() {\n    match nothing {\n        Color.Red => {}\n        n => { print(n) }\n    }\n}\n\n",
+            "fn f() {\n    match nothing {\n        Color.Red => {}\n        n => { print(n); }\n    }\n}\n\n",
             "fn main() {}\n",
         ),
         1,
@@ -109,10 +109,10 @@ fn a_mistake_in_a_pattern_stays_one_diagnostic() {
 #[test]
 fn a_match_in_a_generic_function_is_checked_per_instance() {
     ok(concat!(
-        "fn pick<T>(x: T, y: T, n: int) -> T {\n    match n {\n        0 => { return x }\n",
-        "        _ => { return y }\n    }\n}\n\n",
-        "fn wrap<T>(x: T) -> T {\n    match x {\n        v => { return v }\n    }\n}\n\n",
-        "fn main() {\n    print(pick(1, 2, 0), pick(\"a\", \"b\", 1), wrap(3))\n}\n",
+        "fn pick<T>(x: T, y: T, n: int) -> T {\n    match n {\n        0 => { return x; }\n",
+        "        _ => { return y; }\n    }\n}\n\n",
+        "fn wrap<T>(x: T) -> T {\n    match x {\n        v => { return v; }\n    }\n}\n\n",
+        "fn main() {\n    print(pick(1, 2, 0), pick(\"a\", \"b\", 1), wrap(3));\n}\n",
     ));
 }
 
@@ -120,8 +120,8 @@ fn a_match_in_a_generic_function_is_checked_per_instance() {
 fn every_arm_body_is_lowered_once() {
     let program = ok(concat!(
         "enum Tok {\n    Plus\n    Minus\n    Star\n    Num(int)\n}\n\n",
-        "fn f(t: Tok) {\n    match t {\n        Tok.Plus | Tok.Minus | Tok.Num(0 | 1) => { print(\"small\") }\n",
-        "        _ => { print(\"other\") }\n    }\n}\n\nfn main() {}\n",
+        "fn f(t: Tok) {\n    match t {\n        Tok.Plus | Tok.Minus | Tok.Num(0 | 1) => { print(\"small\"); }\n",
+        "        _ => { print(\"other\"); }\n    }\n}\n\nfn main() {}\n",
     ));
     let dump = dump_program(&program);
     assert_eq!(dump.matches("\"small\"").count(), 1, "{dump}");
@@ -150,8 +150,8 @@ fn a_match_whose_arms_all_diverge_leaves_nothing_assigned() {
     // As after an `if` whose branches all diverge, whatever follows is
     // unreachable and assigns `x` for the first time.
     ok(concat!(
-        "fn f(n: int) -> int {\n    let x: int\n    match n {\n",
-        "        _ => {\n            x = 1\n            return x\n        }\n    }\n",
-        "    x = 2\n    return x\n}\n\nfn main() {}\n",
+        "fn f(n: int) -> int {\n    let x: int;\n    match n {\n",
+        "        _ => {\n            x = 1;\n            return x;\n        }\n    }\n",
+        "    x = 2;\n    return x;\n}\n\nfn main() {}\n",
     ));
 }

@@ -45,9 +45,9 @@ fn assignment_to_a_name() {
 #[test]
 fn assignment_targets_may_be_attributes_and_indexes() {
     for (body, expected) in [
-        ("p.x = 1.0", "Attribute"),
-        ("xs[0] = 1", "Index"),
-        ("self.items[i] = v", "Index"),
+        ("p.x = 1.0;", "Attribute"),
+        ("xs[0] = 1;", "Index"),
+        ("self.items[i] = v;", "Index"),
     ] {
         let stmt = only(body);
         match stmt.kind {
@@ -294,28 +294,28 @@ fn statement_spans_exclude_the_newline() {
 #[test]
 fn kitchen_sink_snapshot() {
     let body = "\
-let mut x: int = 1
-x = x + 1
+let mut x: int = 1;
+x = x + 1;
 if x < 2 {
-    print(\"small\")
+    print(\"small\");
 } else if x < 10 {
-    print(\"medium\")
+    print(\"medium\");
 } else {
-    print(\"large\")
+    print(\"large\");
 }
 while x > 0 {
-    x = x - 1
+    x = x - 1;
     if x == 3 {
-        continue
+        continue;
     }
     if x == 1 {
-        break
+        break;
     }
 }
 for i in range(0, 10, 2) {
-    print(f\"i={i:.2f}\")
+    print(f\"i={i:.2f}\");
 }
-return None";
+return None;";
     insta::assert_snapshot!(stmts_dump(body));
 }
 
@@ -435,18 +435,18 @@ fn deeply_nested_statements_keep_their_shape() {
 #[test]
 fn compound_assignment_parses_all_twelve_operators_and_targets() {
     let cases = [
-        ("x += 1", typhoon_ast::BinOp::Add),
-        ("x -= 1", typhoon_ast::BinOp::Sub),
-        ("x *= 2", typhoon_ast::BinOp::Mul),
-        ("x /= 2.0", typhoon_ast::BinOp::Div),
-        ("x //= 2", typhoon_ast::BinOp::FloorDiv),
-        ("x %= 3", typhoon_ast::BinOp::Mod),
-        ("x **= 2", typhoon_ast::BinOp::Pow),
-        ("x &= 7", typhoon_ast::BinOp::BitAnd),
-        ("x |= 8", typhoon_ast::BinOp::BitOr),
-        ("x ^= 1", typhoon_ast::BinOp::BitXor),
-        ("x <<= 2", typhoon_ast::BinOp::Shl),
-        ("x >>= 1", typhoon_ast::BinOp::Shr),
+        ("x += 1;", typhoon_ast::BinOp::Add),
+        ("x -= 1;", typhoon_ast::BinOp::Sub),
+        ("x *= 2;", typhoon_ast::BinOp::Mul),
+        ("x /= 2.0;", typhoon_ast::BinOp::Div),
+        ("x //= 2;", typhoon_ast::BinOp::FloorDiv),
+        ("x %= 3;", typhoon_ast::BinOp::Mod),
+        ("x **= 2;", typhoon_ast::BinOp::Pow),
+        ("x &= 7;", typhoon_ast::BinOp::BitAnd),
+        ("x |= 8;", typhoon_ast::BinOp::BitOr),
+        ("x ^= 1;", typhoon_ast::BinOp::BitXor),
+        ("x <<= 2;", typhoon_ast::BinOp::Shl),
+        ("x >>= 1;", typhoon_ast::BinOp::Shr),
     ];
     for (src, expected_op) in cases {
         let stmt = only(src);

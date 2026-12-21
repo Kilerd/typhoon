@@ -102,11 +102,11 @@ fn disqualified_slice_locals_fall_back_to_ty_str_slice() {
             "param",
             r#"
 fn put_param(d: dict<str, int>, k: str) {
-    d[k] = 1
+    d[k] = 1;
 }
 fn main() {
-    let d: dict<str, int> = {}
-    put_param(d, "abcd"[1:3])
+    let d: dict<str, int> = {};
+    put_param(d, "abcd"[1:3]);
 }
 "#,
         ),
@@ -114,12 +114,12 @@ fn main() {
             "reassigned_in_loop",
             r#"
 fn main() {
-    let s = "abcdef"
-    let d: dict<str, int> = {}
-    let mut k = s[0:2]
+    let s = "abcdef";
+    let d: dict<str, int> = {};
+    let mut k = s[0:2];
     for i in range(3) {
-        k = s[i:i + 2]
-        d[k] = i
+        k = s[i:i + 2];
+        d[k] = i;
     }
 }
 "#,
@@ -128,13 +128,13 @@ fn main() {
             "passed_to_function",
             r#"
 fn touch(x: str) -> int {
-    return len(x)
+    return len(x);
 }
 fn main() {
-    let s = "abcdef"
-    let d: dict<str, int> = {}
-    let k = s[1:4]
-    d[k] = touch(k)
+    let s = "abcdef";
+    let d: dict<str, int> = {};
+    let k = s[1:4];
+    d[k] = touch(k);
 }
 "#,
         ),
@@ -142,13 +142,13 @@ fn main() {
             "returned",
             r#"
 fn record_and_return(s: str, d: dict<str, int>) -> str {
-    let k = s[1:4]
-    d[k] = 1
-    return k
+    let k = s[1:4];
+    d[k] = 1;
+    return k;
 }
 fn main() {
-    let d: dict<str, int> = {}
-    print(record_and_return("abcdef", d))
+    let d: dict<str, int> = {};
+    print(record_and_return("abcdef", d));
 }
 "#,
         ),
@@ -156,11 +156,11 @@ fn main() {
             "used_in_fstring",
             r#"
 fn main() {
-    let s = "abcdef"
-    let d: dict<str, int> = {}
-    let k = s[1:4]
-    d[k] = 1
-    print(f"k={k}")
+    let s = "abcdef";
+    let d: dict<str, int> = {};
+    let k = s[1:4];
+    d[k] = 1;
+    print(f"k={k}");
 }
 "#,
         ),
@@ -168,11 +168,11 @@ fn main() {
             "used_in_comparison",
             r#"
 fn main() {
-    let s = "abcdef"
-    let d: dict<str, int> = {}
-    let k = s[1:4]
+    let s = "abcdef";
+    let d: dict<str, int> = {};
+    let k = s[1:4];
     if k == "bcd" {
-        d[k] = 1
+        d[k] = 1;
     }
 }
 "#,

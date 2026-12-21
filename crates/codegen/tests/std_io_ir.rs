@@ -2,24 +2,24 @@
 //! and every RFC-0006 standard library runtime call (§4.8, §4.17).
 
 const PROGRAM: &str = "\
-import std.env
-import std.fs
-import std.io
+import std.env;
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let args = env.args()
-    print(len(args))
-    let line = io.read_line()?
+    let args = env.args();
+    print(len(args));
+    let line = io.read_line()?;
     if line is not None {
-        print(line)
+        print(line);
     }
-    let rest = io.read_stdin()?
-    print(len(rest))
-    let file = fs.read_text(\"data.txt\")
+    let rest = io.read_stdin()?;
+    print(len(rest));
+    let file = fs.read_text(\"data.txt\");
     if file is Err {
-        print(file.message(), file)
+        print(file.message(), file);
     }
-    return Ok(None)
+    return Ok(None);
 }
 ";
 
@@ -49,12 +49,12 @@ fn std_io_all_functions() {
 }
 
 /// The standard library imports, as a program would write them.
-const IMPORTS: &str = "import std.env\nimport std.fs\nimport std.io\n\n";
+const IMPORTS: &str = "import std.env;\nimport std.fs;\nimport std.io;\n\n";
 
 /// Both forms of `main`, neither calling the standard library.
 const MAINS: [&str; 2] = [
-    "fn main() {\n    print(1)\n}\n",
-    "fn main() -> Result<None, str> {\n    print(1)\n    return Ok(None)\n}\n",
+    "fn main() {\n    print(1);\n}\n",
+    "fn main() -> Result<None, str> {\n    print(1);\n    return Ok(None);\n}\n",
 ];
 
 fn ir(source: &str) -> String {

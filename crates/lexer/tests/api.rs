@@ -9,7 +9,7 @@ use typhoon_lexer::{
     RawFStringPart, Token, TokenKind as K, dump_tokens, tokenize, tokenize_fragment,
 };
 
-const SAMPLE: &str = "fn f(a: int) -> int {\n    # a comment\n    return a * 2 + 0x10\n}\n";
+const SAMPLE: &str = "fn f(a: int) -> int {\n    # a comment\n    return a * 2 + 0x10;\n}\n";
 
 #[test]
 fn tokenize_is_tokenize_fragment_with_a_zero_offset() {
@@ -300,7 +300,7 @@ fn a_large_file_terminates() {
     let mut src = String::new();
     for i in 0..2_000 {
         src.push_str(&format!(
-            "fn f{i}(a: int) -> int {{\n    return a + {i} * 0x1f\n}}\n\n"
+            "fn f{i}(a: int) -> int {{\n    return a + {i} * 0x1f;\n}}\n\n"
         ));
     }
     let (tokens, diags) = lex(&src);

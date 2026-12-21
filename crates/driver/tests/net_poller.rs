@@ -38,12 +38,12 @@ fn spawn_poller_child(bin: &Path, nofile_limit: Option<u64>) -> KillOnDrop {
 // -- 1. Slow client isolation + idle timeout --------------------------------
 
 const IDLE_TIMEOUT_SRC: &str = r#"
-import std.io
-import std.net
-import std.time
+import std.io;
+import std.net;
+import std.time;
 
-const IDLE_NS: int = 1_000_000_000
-const LIMIT_NS: int = 4_500_000_000
+const IDLE_NS: int = 1_000_000_000;
+const LIMIT_NS: int = 4_500_000_000;
 
 struct Conn {
     stream: net.TcpStream
@@ -51,72 +51,72 @@ struct Conn {
 }
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    let p = net.poller()?
-    p.register_listener(ln, 0)?
-    print(ln.local_addr()?)
-    io.flush()
+    let ln = net.listen("127.0.0.1:0")?;
+    let p = net.poller()?;
+    p.register_listener(ln, 0)?;
+    print(ln.local_addr()?);
+    io.flush();
 
-    let conns: dict<int, Conn> = {}
-    let buf = bytes()
-    let mut seq = 1
-    let mut served = 0
-    let mut timed_out = 0
-    let end_ns = time.monotonic_ns() + LIMIT_NS
+    let conns: dict<int, Conn> = {};
+    let buf = bytes();
+    let mut seq = 1;
+    let mut served = 0;
+    let mut timed_out = 0;
+    let end_ns = time.monotonic_ns() + LIMIT_NS;
 
     while (served < 1 or timed_out < 1) and time.monotonic_ns() < end_ns {
-        let mut wait_ms = 200
+        let mut wait_ms = 200;
         if len(conns) > 0 {
-            let now = time.monotonic_ns()
-            let mut dl = now + IDLE_NS
+            let now = time.monotonic_ns();
+            let mut dl = now + IDLE_NS;
             for t in conns {
-                dl = min(dl, conns[t].last_ns + IDLE_NS)
+                dl = min(dl, conns[t].last_ns + IDLE_NS);
             }
-            wait_ms = max(0, (dl - now + 999_999) // 1_000_000)
+            wait_ms = max(0, (dl - now + 999_999) // 1_000_000);
         }
         for ev in p.wait(wait_ms)? {
-            let now = time.monotonic_ns()
-            let t = ev.token()
+            let now = time.monotonic_ns();
+            let t = ev.token();
             if t == 0 {
                 while True {
-                    let s = ln.accept()
+                    let s = ln.accept();
                     if s is Err {
-                        if s.would_block() { break }
-                        return Err(s)
+                        if s.would_block() { break; }
+                        return Err(s);
                     }
-                    p.register(s, seq, True, False)?
-                    conns[seq] = Conn(stream=s, last_ns=now)
-                    seq += 1
+                    p.register(s, seq, True, False)?;
+                    conns[seq] = Conn(stream=s, last_ns=now);
+                    seq += 1;
                 }
             } else if t in conns {
-                let c = conns[t]
-                buf.clear()
-                let n = c.stream.read_into(buf, 64)
+                let c = conns[t];
+                buf.clear();
+                let n = c.stream.read_into(buf, 64);
                 if n is Err {
-                    if not n.would_block() { conns.pop(t).stream.close() }
+                    if not n.would_block() { conns.pop(t).stream.close(); }
                 } else if n == 0 {
-                    conns.pop(t).stream.close()
+                    conns.pop(t).stream.close();
                 } else {
-                    c.last_ns = now
-                    let _ = c.stream.write("pong")?
-                    c.stream.shutdown_write()?
-                    conns.pop(t).stream.close()
-                    served += 1
+                    c.last_ns = now;
+                    let _ = c.stream.write("pong")?;
+                    c.stream.shutdown_write()?;
+                    conns.pop(t).stream.close();
+                    served += 1;
                 }
             }
         }
-        let check_ns = time.monotonic_ns()
+        let check_ns = time.monotonic_ns();
         for t in conns.keys() {
             if check_ns - conns[t].last_ns >= IDLE_NS {
-                conns.pop(t).stream.close()
-                timed_out += 1
+                conns.pop(t).stream.close();
+                timed_out += 1;
             }
         }
     }
-    ln.close()
-    p.close()
-    print("done:", served, timed_out)
-    return Ok(None)
+    ln.close();
+    p.close();
+    print("done:", served, timed_out);
+    return Ok(None);
 }
 "#;
 
@@ -162,91 +162,91 @@ fn slow_client_does_not_block_active_client_and_times_out() {
 // -- 2. Chunked partial reads & multi-MB partial writes ---------------------
 
 const MULTI_MB_SRC: &str = r#"
-import std.io
-import std.net
-import std.time
+import std.io;
+import std.net;
+import std.time;
 
-const LIMIT_NS: int = 4_500_000_000
+const LIMIT_NS: int = 4_500_000_000;
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    let p = net.poller()?
-    p.register_listener(ln, 0)?
-    print(ln.local_addr()?)
-    io.flush()
+    let ln = net.listen("127.0.0.1:0")?;
+    let p = net.poller()?;
+    p.register_listener(ln, 0)?;
+    print(ln.local_addr()?);
+    io.flush();
 
-    let end_ns = time.monotonic_ns() + LIMIT_NS
-    let mut client: net.TcpStream | None = None
+    let end_ns = time.monotonic_ns() + LIMIT_NS;
+    let mut client: net.TcpStream | None = None;
     while client is None and time.monotonic_ns() < end_ns {
         for ev in p.wait(200)? {
             if ev.token() == 0 {
-                let s = ln.accept()
+                let s = ln.accept();
                 if s is Ok {
-                    client = s
+                    client = s;
                 } else if not s.would_block() {
-                    return Err(s)
+                    return Err(s);
                 }
             }
         }
     }
-    ln.close()
-    let s = client
-    if s is None { panic("timeout waiting for client") }
-    p.register(s, 1, True, False)?
+    ln.close();
+    let s = client;
+    if s is None { panic("timeout waiting for client"); }
+    p.register(s, 1, True, False)?;
 
-    let data = bytes()
-    let mut read_chunks = 0
-    let mut read_done = False
+    let data = bytes();
+    let mut read_chunks = 0;
+    let mut read_done = False;
     while not read_done and time.monotonic_ns() < end_ns {
         for ev in p.wait(200)? {
             if ev.token() == 1 and ev.is_readable() {
                 while True {
-                    let n = s.read_into(data, 4096)
+                    let n = s.read_into(data, 4096);
                     if n is Err {
-                        if n.would_block() { break }
-                        return Err(n)
+                        if n.would_block() { break; }
+                        return Err(n);
                     } else if n == 0 {
-                        read_done = True
-                        break
+                        read_done = True;
+                        break;
                     } else {
-                        read_chunks += 1
+                        read_chunks += 1;
                     }
                 }
             }
         }
     }
-    if not read_done { panic("timeout reading payload") }
+    if not read_done { panic("timeout reading payload"); }
 
-    let total = len(data)
-    let mut off = 0
-    let mut write_calls = 0
-    let mut wb_hits = 0
-    p.modify(1, False, True)?
+    let total = len(data);
+    let mut off = 0;
+    let mut write_calls = 0;
+    let mut wb_hits = 0;
+    p.modify(1, False, True)?;
     while off < total and time.monotonic_ns() < end_ns {
         for ev in p.wait(200)? {
             if ev.token() == 1 and ev.is_writable() {
                 while off < total {
-                    let w = s.write_from(data, off)
+                    let w = s.write_from(data, off);
                     if w is Err {
                         if w.would_block() {
-                            wb_hits += 1
-                            break
+                            wb_hits += 1;
+                            break;
                         }
-                        return Err(w)
+                        return Err(w);
                     } else {
-                        write_calls += 1
-                        off += w
+                        write_calls += 1;
+                        off += w;
                     }
                 }
             }
         }
     }
-    if off < total { panic("timeout writing payload") }
-    s.shutdown_write()?
-    s.close()
-    p.close()
-    print("summary:", total, read_chunks, write_calls, wb_hits)
-    return Ok(None)
+    if off < total { panic("timeout writing payload"); }
+    s.shutdown_write()?;
+    s.close();
+    p.close();
+    print("summary:", total, read_chunks, write_calls, wb_hits);
+    return Ok(None);
 }
 "#;
 
@@ -303,79 +303,79 @@ fn chunked_reads_and_multi_mb_partial_writes_roundtrip() {
 // -- 3. EMFILE backoff under lowered RLIMIT_NOFILE --------------------------
 
 const EMFILE_BACKOFF_SRC: &str = r#"
-import std.io
-import std.net
-import std.time
+import std.io;
+import std.net;
+import std.time;
 
-const BACKOFF_NS: int = 150_000_000
-const LIMIT_NS: int = 4_500_000_000
+const BACKOFF_NS: int = 150_000_000;
+const LIMIT_NS: int = 4_500_000_000;
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    let p = net.poller()?
-    p.register_listener(ln, 0)?
-    print(ln.local_addr()?)
-    io.flush()
+    let ln = net.listen("127.0.0.1:0")?;
+    let p = net.poller()?;
+    p.register_listener(ln, 0)?;
+    print(ln.local_addr()?);
+    io.flush();
 
-    let conns: dict<int, net.TcpStream> = {}
-    let buf = bytes()
-    let mut seq = 1
-    let mut paused = False
-    let mut resume_ns = 0
-    let mut pause_waits = 0
-    let mut recovered = False
-    let end_ns = time.monotonic_ns() + LIMIT_NS
+    let conns: dict<int, net.TcpStream> = {};
+    let buf = bytes();
+    let mut seq = 1;
+    let mut paused = False;
+    let mut resume_ns = 0;
+    let mut pause_waits = 0;
+    let mut recovered = False;
+    let end_ns = time.monotonic_ns() + LIMIT_NS;
 
     while not recovered and time.monotonic_ns() < end_ns {
-        let mut wait_ms = 200
+        let mut wait_ms = 200;
         if paused {
-            wait_ms = max(0, (resume_ns - time.monotonic_ns() + 999_999) // 1_000_000)
-            pause_waits += 1
+            wait_ms = max(0, (resume_ns - time.monotonic_ns() + 999_999) // 1_000_000);
+            pause_waits += 1;
         }
         for ev in p.wait(wait_ms)? {
-            let t = ev.token()
+            let t = ev.token();
             if t == 0 and not paused {
                 while True {
-                    let s = ln.accept()
+                    let s = ln.accept();
                     if s is Err {
                         if not s.would_block() {
-                            eprint("accept paused:", s.message())
-                            p.unregister(0)
-                            paused = True
-                            resume_ns = time.monotonic_ns() + BACKOFF_NS
+                            eprint("accept paused:", s.message());
+                            p.unregister(0);
+                            paused = True;
+                            resume_ns = time.monotonic_ns() + BACKOFF_NS;
                         }
-                        break
+                        break;
                     }
-                    p.register(s, seq, True, False)?
-                    conns[seq] = s
-                    seq += 1
+                    p.register(s, seq, True, False)?;
+                    conns[seq] = s;
+                    seq += 1;
                 }
             } else if t in conns {
-                let s = conns[t]
-                buf.clear()
-                let n = s.read_into(buf, 64)
+                let s = conns[t];
+                buf.clear();
+                let n = s.read_into(buf, 64);
                 if n is Err {
-                    if not n.would_block() { conns.pop(t).close() }
+                    if not n.would_block() { conns.pop(t).close(); }
                 } else if n == 0 {
-                    conns.pop(t).close()
+                    conns.pop(t).close();
                 } else {
-                    let _ = s.write("recovered")?
-                    s.shutdown_write()?
-                    conns.pop(t).close()
-                    recovered = True
+                    let _ = s.write("recovered")?;
+                    s.shutdown_write()?;
+                    conns.pop(t).close();
+                    recovered = True;
                 }
             }
         }
         if paused and time.monotonic_ns() >= resume_ns {
-            p.register_listener(ln, 0)?
-            paused = False
+            p.register_listener(ln, 0)?;
+            paused = False;
         }
     }
-    for t in conns.keys() { conns.pop(t).close() }
-    ln.close()
-    p.close()
-    print("recovered:", recovered, pause_waits)
-    return Ok(None)
+    for t in conns.keys() { conns.pop(t).close(); }
+    ln.close();
+    p.close();
+    print("recovered:", recovered, pause_waits);
+    return Ok(None);
 }
 "#;
 
@@ -450,93 +450,93 @@ fn emfile_backoff_pauses_accept_without_spinning_and_recovers() {
 // -- 4. SIGTERM wakes blocked wait(-1), drains in-flight, exits 0 <= 2 s ----
 
 const SIGTERM_DRAIN_SRC: &str = r#"
-import std.io
-import std.net
-import std.signal
-import std.time
+import std.io;
+import std.net;
+import std.signal;
+import std.time;
 
-const GRACE_NS: int = 1_500_000_000
-const LIMIT_NS: int = 4_500_000_000
+const GRACE_NS: int = 1_500_000_000;
+const LIMIT_NS: int = 4_500_000_000;
 
 fn main() -> Result<None, io.IoError> {
-    signal.catch_shutdown()
-    let ln = net.listen("127.0.0.1:0")?
-    let p = net.poller()?
-    p.register_listener(ln, 0)?
-    print(ln.local_addr()?)
-    io.flush()
+    signal.catch_shutdown();
+    let ln = net.listen("127.0.0.1:0")?;
+    let p = net.poller()?;
+    p.register_listener(ln, 0)?;
+    print(ln.local_addr()?);
+    io.flush();
 
-    let end_ns = time.monotonic_ns() + LIMIT_NS
-    let mut client: net.TcpStream | None = None
+    let end_ns = time.monotonic_ns() + LIMIT_NS;
+    let mut client: net.TcpStream | None = None;
     while client is None and time.monotonic_ns() < end_ns {
         for ev in p.wait(200)? {
             if ev.token() == 0 {
-                let s = ln.accept()
+                let s = ln.accept();
                 if s is Ok {
-                    client = s
+                    client = s;
                 } else if not s.would_block() {
-                    return Err(s)
+                    return Err(s);
                 }
             }
         }
     }
-    let s = client
-    if s is None { panic("timeout waiting for client") }
-    p.register(s, 1, True, False)?
+    let s = client;
+    if s is None { panic("timeout waiting for client"); }
+    p.register(s, 1, True, False)?;
 
-    let req = bytes()
+    let req = bytes();
     while len(req) < 4 and time.monotonic_ns() < end_ns {
         for ev in p.wait(200)? {
             if ev.token() == 1 and ev.is_readable() {
-                let n = s.read_into(req, 4 - len(req))
+                let n = s.read_into(req, 4 - len(req));
                 if n is Err {
-                    if not n.would_block() { return Err(n) }
+                    if not n.would_block() { return Err(n); }
                 }
             }
         }
     }
-    print("blocking")
-    io.flush()
+    print("blocking");
+    io.flush();
 
     # Block indefinitely in wait(-1) until SIGTERM arrives via self-pipe.
     while not signal.shutdown_requested() {
-        let _ = p.wait(-1)?
+        let _ = p.wait(-1)?;
     }
 
     # Shutdown requested: stop accepting and drain a 128 KiB in-flight response.
-    ln.close()
-    let resp = bytes()
-    let mut k = 0
+    ln.close();
+    let resp = bytes();
+    let mut k = 0;
     while k < 16384 {
-        resp.extend("abcdefgh")
-        k += 1
+        resp.extend("abcdefgh");
+        k += 1;
     }
-    let mut off = 0
-    let mut drain_waits = 0
-    let deadline = time.monotonic_ns() + GRACE_NS
-    p.modify(1, False, True)?
+    let mut off = 0;
+    let mut drain_waits = 0;
+    let deadline = time.monotonic_ns() + GRACE_NS;
+    p.modify(1, False, True)?;
     while off < len(resp) and time.monotonic_ns() < deadline {
-        let wait_ms = max(0, (deadline - time.monotonic_ns() + 999_999) // 1_000_000)
-        drain_waits += 1
+        let wait_ms = max(0, (deadline - time.monotonic_ns() + 999_999) // 1_000_000);
+        drain_waits += 1;
         for ev in p.wait(wait_ms)? {
             if ev.token() == 1 and ev.is_writable() {
                 while off < len(resp) {
-                    let w = s.write_from(resp, off)
+                    let w = s.write_from(resp, off);
                     if w is Err {
-                        if w.would_block() { break }
-                        return Err(w)
+                        if w.would_block() { break; }
+                        return Err(w);
                     } else {
-                        off += w
+                        off += w;
                     }
                 }
             }
         }
     }
-    s.shutdown_write()?
-    s.close()
-    p.close()
-    print("drained:", off, drain_waits)
-    return Ok(None)
+    s.shutdown_write()?;
+    s.close();
+    p.close();
+    print("drained:", off, drain_waits);
+    return Ok(None);
 }
 "#;
 
@@ -594,22 +594,22 @@ fn sigterm_wakes_blocked_wait_drains_inflight_and_exits_zero() {
 // -- 5. SIGTERM delivered before wait(-1) wakes via self-pipe (no lost wake)
 
 const SIGTERM_PRE_WAIT_SRC: &str = r#"
-import std.io
-import std.net
-import std.signal
+import std.io;
+import std.net;
+import std.signal;
 
 fn main() -> Result<None, io.IoError> {
-    signal.catch_shutdown()
-    let p = net.poller()?
-    print("armed")
-    io.flush()
+    signal.catch_shutdown();
+    let p = net.poller()?;
+    print("armed");
+    io.flush();
     # Wait until parent sends SIGTERM and closes/writes stdin, so SIGTERM is
     # guaranteed delivered BEFORE `p.wait(-1)` enters poll(2).
-    let _ = io.read_line()?
-    let evs = p.wait(-1)?
-    print("woke:", len(evs), signal.shutdown_requested())
-    p.close()
-    return Ok(None)
+    let _ = io.read_line()?;
+    let evs = p.wait(-1)?;
+    print("woke:", len(evs), signal.shutdown_requested());
+    p.close();
+    return Ok(None);
 }
 "#;
 

@@ -48,7 +48,7 @@ struct Point {
 #[test]
 fn derived_methods_are_ordinary_functions() {
     let program = ok(&format!(
-        "{POINT}fn main() {{\n    let p = Point(x=1, y=2)\n    print(p == p, p < p, hash(p))\n}}\n"
+        "{POINT}fn main() {{\n    let p = Point(x=1, y=2);\n    print(p == p, p < p, hash(p));\n}}\n"
     ));
     let names: Vec<&str> = program.functions.iter().map(|f| f.name.as_str()).collect();
     for method in ["__eq__", "__lt__", "__hash__", "__repr__"] {
@@ -107,7 +107,7 @@ fn main() {
 #[test]
 fn containers_of_classes_register_their_protocols() {
     let program = ok(&format!(
-        "{POINT}fn main() {{\n    let xs = [Point(x=1, y=2)]\n    print(xs, xs == xs, Point(x=0, y=0) in xs)\n}}\n"
+        "{POINT}fn main() {{\n    let xs = [Point(x=1, y=2)];\n    print(xs, xs == xs, Point(x=0, y=0) in xs);\n}}\n"
     ));
     let point = program
         .types
@@ -127,7 +127,7 @@ fn containers_of_classes_register_their_protocols() {
 #[test]
 fn reversed_comparisons_keep_left_to_right_evaluation() {
     let program = ok(&format!(
-        "{POINT}fn main() {{\n    let a = Point(x=1, y=2)\n    let b = Point(x=2, y=0)\n    print(a > b)\n}}\n"
+        "{POINT}fn main() {{\n    let a = Point(x=1, y=2);\n    let b = Point(x=2, y=0);\n    print(a > b);\n}}\n"
     ));
     let main = program.function(program.main);
     let Some(Stmt::Expr(print)) = main.body.stmts.last() else {
@@ -150,27 +150,27 @@ fn reversed_comparisons_keep_left_to_right_evaluation() {
 #[test]
 fn bounds_hold_for_builtin_types_per_the_table() {
     let ok_src = "fn h<T: Hash>(x: T) -> int {
-    return hash(x)
+    return hash(x);
 }
 
 fn o<T: Ord>(a: T, b: T) -> bool {
-    return a < b
+    return a < b;
 }
 
 fn r<T: Repr>(x: T) -> str {
-    return repr(x)
+    return repr(x);
 }
 
 fn ad<T: Add>(a: T, b: T) -> T {
-    return a + b
+    return a + b;
 }
 
 fn main() {
-    let o_int: int | None = 1
-    print(h(1), h(True), h(\"s\"), h((1, \"a\")))
-    print(o(1, 2), o(1.5, 2.5), o(\"a\", \"b\"), o(False, True), o((1, 2), (1, 3)))
-    print(r([1]), r((1, \"a\")), r(o_int), r({\"k\": 1}))
-    print(ad(1, 2), ad(1.5, 2.5), ad(\"a\", \"b\"), ad([1], [2]))
+    let o_int: int | None = 1;
+    print(h(1), h(True), h(\"s\"), h((1, \"a\")));
+    print(o(1, 2), o(1.5, 2.5), o(\"a\", \"b\"), o(False, True), o((1, 2), (1, 3)));
+    print(r([1]), r((1, \"a\")), r(o_int), r({\"k\": 1}));
+    print(ad(1, 2), ad(1.5, 2.5), ad(\"a\", \"b\"), ad([1], [2]));
 }
 ";
     let program = ok(ok_src);
@@ -189,7 +189,7 @@ fn main() {
     ] {
         let src = ok_src.replace(
             "    print(o(1, 2)",
-            &format!("    print({call})\n    print(o(1, 2)"),
+            &format!("    print({call});\n    print(o(1, 2)"),
         );
         rejects(
             &src,
@@ -242,7 +242,7 @@ fn main() {
 #[test]
 fn class_keys_register_their_hash_and_probe() {
     let program = ok(&format!(
-        "{POINT}fn main() {{\n    let s = {{Point(x=1, y=2)}}\n    print(Point(x=1, y=2) in s)\n}}\n"
+        "{POINT}fn main() {{\n    let s = {{Point(x=1, y=2)}};\n    print(Point(x=1, y=2) in s);\n}}\n"
     ));
     let point = program
         .types
@@ -277,7 +277,7 @@ fn class_keys_register_their_hash_and_probe() {
 #[test]
 fn sorted_over_an_ord_class_is_a_synthesized_merge_sort() {
     let program = ok(&format!(
-        "{POINT}fn main() {{\n    print(sorted([Point(x=2, y=0), Point(x=1, y=0)]))\n}}\n"
+        "{POINT}fn main() {{\n    print(sorted([Point(x=2, y=0), Point(x=1, y=0)]));\n}}\n"
     ));
     let sort = program
         .functions

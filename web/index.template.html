@@ -220,9 +220,9 @@ pub struct Route {
             <h3>Monomorphised Generics &amp; Nominal Traits</h3>
             <p>Bounded generics are checked once at their definition and statically dispatched with zero vtables. Supports default trait methods and dunder operator overloading.</p>
             <pre class="mini-code" data-highlight>fn total_area&lt;T: Shape&gt;(xs: list&lt;T&gt;) -&gt; float {
-    let mut s = 0.0
-    for x in xs { s += x.area() }
-    return s
+    let mut s = 0.0;
+    for x in xs { s += x.area(); }
+    return s;
 }</pre>
           </article>
 
@@ -234,9 +234,9 @@ pub struct Route {
             <h3>Errors as Values &amp; Narrowing</h3>
             <p><code>Result&lt;T, E&gt;</code> with postfix <code>?</code> and flow-sensitive <code>is Ok</code> / <code>is None</code> narrowing. Unboxed value unions, zero hidden exceptions, unused <code>Result</code> rejected at compile time.</p>
             <pre class="mini-code" data-highlight>fn port(raw: str) -&gt; Result&lt;int, str&gt; {
-    let n = int.parse(raw)?
-    if n &lt; 1 or n &gt; 65535 { return Err("range") }
-    return Ok(n)
+    let n = int.parse(raw)?;
+    if n &lt; 1 or n &gt; 65535 { return Err("range"); }
+    return Ok(n);
 }</pre>
           </article>
 
@@ -248,9 +248,9 @@ pub struct Route {
             <h3>Enums &amp; Maranget Decision Trees</h3>
             <p>Non-generic data-carrying <code>enum</code> (unit, tuple, and named variants) with exhaustive <code>match</code> compiled into bounded decision trees with reachability checks.</p>
             <pre class="mini-code" data-highlight>match token {
-    Token.Plus | Token.Minus =&gt; { return "op" }
-    Token.Num(0) =&gt; { return "zero" }
-    Token.Num(n) =&gt; { return f"num({n})" }
+    Token.Plus | Token.Minus =&gt; { return "op"; }
+    Token.Num(0) =&gt; { return "zero"; }
+    Token.Num(n) =&gt; { return f"num({n})"; }
 }</pre>
           </article>
 
@@ -261,11 +261,11 @@ pub struct Route {
             </div>
             <h3>Inline Hot Paths &amp; Source Stdlib</h3>
             <p>TBAA-annotated list headers let LLVM hoist bounds checks and data pointers out of tight loops. Includes mutable <code>bytes</code>, <code>std.net</code>, <code>std.http</code>, and <code>std.json</code>.</p>
-            <pre class="mini-code" data-highlight>import std.http
-import std.net
+            <pre class="mini-code" data-highlight>import std.http;
+import std.net;
 
-let ln = net.listen("0.0.0.0:8080")?
-http.serve_listener(ln, site, cfg)?</pre>
+let ln = net.listen("0.0.0.0:8080")?;
+http.serve_listener(ln, site, cfg)?;</pre>
           </article>
 
           <article class="feature-card">

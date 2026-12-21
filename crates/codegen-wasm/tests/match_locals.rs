@@ -119,9 +119,9 @@ fn a_thousand_trees_in_one_function_stay_a_valid_module() {
     // 50,000 a wasm function may declare. Each costs 100 nodes, so past the
     // first 40, which take 4,000 of the 4,096 the trees of a function may
     // cost, they are lowered arm by arm.
-    let one = "    match p {\n        (0 | 1, 0 | 1, 0 | 1, 0 | 1, \"x\") => { n = n + 1 }\n        _ => {}\n    }\n";
+    let one = "    match p {\n        (0 | 1, 0 | 1, 0 | 1, 0 | 1, \"x\") => { n = n + 1; }\n        _ => {}\n    }\n";
     let src = format!(
-        "fn f(p: tuple<int, int, int, int, str>) -> int {{\n    let mut n = 0\n{}    return n\n}}\n\nfn main() {{\n    print(f((0, 1, 0, 1, \"x\")))\n}}\n",
+        "fn f(p: tuple<int, int, int, int, str>) -> int {{\n    let mut n = 0;\n{}    return n;\n}}\n\nfn main() {{\n    print(f((0, 1, 0, 1, \"x\")));\n}}\n",
         one.repeat(1_024)
     );
     if let Err(diagnostics) = typhoon_codegen_wasm::compile_to_wasm("trees.ty", &src) {
@@ -137,7 +137,7 @@ fn a_match_after_a_return_leaves_no_tree_to_look_for() {
     // The checker checks the `match` after the `return`, declaring the
     // subject of its tree, and then drops it: its function has a
     // `match.tree` local and no tree.
-    let src = "fn f(n: int) -> int {\n    return n\n    match n {\n        1 => {}\n        _ => {}\n    }\n}\n\nfn main() {\n    print(f(1))\n}\n";
+    let src = "fn f(n: int) -> int {\n    return n;\n    match n {\n        1 => {}\n        _ => {}\n    }\n}\n\nfn main() {\n    print(f(1));\n}\n";
     let trees = typhoon_codegen_wasm::tree_locals_of("dead.ty", src)
         .unwrap_or_else(|diagnostics| panic!("{}", diagnostics.join("\n")));
     let taken: Vec<(&str, usize)> = trees
@@ -162,7 +162,7 @@ fn wide_after_seed(seed: bool, matches: usize) -> String {
         .join(", ");
     let one = "    match (w, 0) {\n        (x, _) => {}\n    }\n";
     format!(
-        "{seed}fn main() {{\n    let w = ({ints})\n{}}}\n",
+        "{seed}fn main() {{\n    let w = ({ints});\n{}}}\n",
         one.repeat(matches)
     )
 }

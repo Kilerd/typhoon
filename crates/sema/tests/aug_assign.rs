@@ -123,7 +123,7 @@ fn all_twelve_reserved_dunder_names_are_rejected_in_impl_and_trait() {
     ];
     for (reserved, plain) in with_plain {
         let src = format!(
-            "struct S {{ x: int }}\nimpl S {{\n    fn {reserved}(self, o: S) -> S {{ return self }}\n}}\nfn main() {{}}\n"
+            "struct S {{ x: int }}\nimpl S {{\n    fn {reserved}(self, o: S) -> S {{ return self; }}\n}}\nfn main() {{}}\n"
         );
         rejects(
             &src,
@@ -149,7 +149,7 @@ fn all_twelve_reserved_dunder_names_are_rejected_in_impl_and_trait() {
     ];
     for reserved in without_plain {
         let src =
-            format!("trait T {{\n    fn {reserved}(self, o: Self) -> Self\n}}\nfn main() {{}}\n");
+            format!("trait T {{\n    fn {reserved}(self, o: Self) -> Self;\n}}\nfn main() {{}}\n");
         rejects(
             &src,
             1,

@@ -75,10 +75,10 @@ fn the_density_of_an_int_switch_decides_its_table_at_both_bounds() {
     let table = |values: &[i64]| {
         let arms: String = values
             .iter()
-            .map(|v| format!("        {v} => {{ return 1 }}\n"))
+            .map(|v| format!("        {v} => {{ return 1; }}\n"))
             .collect();
         wat(&format!(
-            "fn f(n: int) -> int {{\n    match n {{\n{arms}        _ => {{ return 0 }}\n    }}\n}}\n\nfn main() {{\n    print(f(1))\n}}\n"
+            "fn f(n: int) -> int {{\n    match n {{\n{arms}        _ => {{ return 0; }}\n    }}\n}}\n\nfn main() {{\n    print(f(1));\n}}\n"
         ))
         .contains("br_table")
     };

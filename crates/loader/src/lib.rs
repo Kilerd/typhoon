@@ -17,8 +17,8 @@
 //! use typhoon_loader::{MemoryProvider, load};
 //!
 //! let files = MemoryProvider::with([
-//!     ("main.ty", "import geo\n\nfn main() {\n    print(geo.area(2.0))\n}\n"),
-//!     ("geo.ty", "pub fn area(r: float) -> float {\n    return r * r\n}\n"),
+//!     ("main.ty", "import geo;\n\nfn main() {\n    print(geo.area(2.0));\n}\n"),
+//!     ("geo.ty", "pub fn area(r: float) -> float {\n    return r * r;\n}\n"),
 //! ]);
 //! let mut sources = SourceMap::new();
 //! let mut diags = Diagnostics::new();

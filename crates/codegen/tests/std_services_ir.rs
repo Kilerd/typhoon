@@ -3,16 +3,16 @@
 //! unused imports for RFC-0010 (§4.12 #4–#5, §4.17 #1, §4.20 #5).
 
 const EPRINT_AND_EXIT: &str = "\
-import std.process
+import std.process;
 
 fn make(n: int) -> int {
-    print(n)
-    return n + 1
+    print(n);
+    return n + 1;
 }
 
 fn main() {
-    eprint(\"val:\", make(41))
-    process.exit(3)
+    eprint(\"val:\", make(41));
+    process.exit(3);
 }
 ";
 

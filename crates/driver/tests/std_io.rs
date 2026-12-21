@@ -129,18 +129,18 @@ fn node_loader_matches_native_raw_bytes() {
 
     // 1. Leading U+FEFF BOM printed first + args + stdin + fixture file.
     let bom_src = "\
-import std.env
-import std.fs
-import std.io
+import std.env;
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let bom = fs.read_text(\"bom.txt\")?
-    print(bom)
-    print(env.args())
-    let line = io.read_line()?
-    print(line)
-    print(fs.read_text(\"note.txt\")?)
-    return Ok(None)
+    let bom = fs.read_text(\"bom.txt\")?;
+    print(bom);
+    print(env.args());
+    let line = io.read_line()?;
+    print(line);
+    print(fs.read_text(\"note.txt\")?);
+    return Ok(None);
 }
 ";
     let bom_out = assert_native_matches_node(
@@ -162,13 +162,13 @@ fn main() -> Result<None, io.IoError> {
     // a character across two writes.
     let boundary_src = "\
 fn main() {
-    let mut pad = \"x\"
+    let mut pad = \"x\";
     for _ in range(13) {
-        pad = pad + pad
+        pad = pad + pad;
     }
     # 8192 bytes; slice to 8190 so the 3-byte char `台` spans byte 8192.
-    let s = pad[:8190] + \"台风café\"
-    print(s)
+    let s = pad[:8190] + \"台风café\";
+    print(s);
 }
 ";
     let boundary_out =
@@ -177,12 +177,12 @@ fn main() {
 
     // 3. `not found` error line and exit code 1.
     let not_found_src = "\
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let _ = fs.read_text(\"does_not_exist.txt\")?
-    return Ok(None)
+    let _ = fs.read_text(\"does_not_exist.txt\")?;
+    return Ok(None);
 }
 ";
     let nf = assert_native_matches_node("not_found", not_found_src, &[], b"", fixtures.path());
@@ -194,12 +194,12 @@ fn main() -> Result<None, io.IoError> {
 
     // 4. `is a directory` error line and exit code 1.
     let is_dir_src = "\
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let _ = fs.read_text(\".\")?
-    return Ok(None)
+    let _ = fs.read_text(\".\")?;
+    return Ok(None);
 }
 ";
     let dir = assert_native_matches_node("is_dir", is_dir_src, &[], b"", fixtures.path());
@@ -260,15 +260,15 @@ fn verify_prompt_flush_pipe(program: &Path, args: &[&str]) {
 fn prompt_flushes_before_read_line_on_pipe_native_and_node() {
     common::ensure_runtime_lib();
     let src = "\
-import std.io
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    print(\"prompt?\")
-    let line = io.read_line()?
+    print(\"prompt?\");
+    let line = io.read_line()?;
     if line is not None {
-        print(f\"got: {line}\")
+        print(f\"got: {line}\");
     }
-    return Ok(None)
+    return Ok(None);
 }
 ";
     let scratch = Scratch::new("prompt-flush");
@@ -381,15 +381,15 @@ fn run_on_nonblocking_pipe(program: &Path, args: &[&str]) -> RawRun {
 fn nonblocking_stdin_waits_for_input_on_both_backends() {
     common::ensure_runtime_lib();
     let src = "\
-import std.io
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    print(\"ready\")
-    let first = io.read_line()?
-    print(f\"line: {first}\")
-    let rest = io.read_stdin()?
-    print(f\"rest: {repr(rest)}\")
-    return Ok(None)
+    print(\"ready\");
+    let first = io.read_line()?;
+    print(f\"line: {first}\");
+    let rest = io.read_stdin()?;
+    print(f\"rest: {repr(rest)}\");
+    return Ok(None);
 }
 ";
     let scratch = Scratch::new("nonblocking-stdin");
@@ -541,22 +541,22 @@ fn prompt_on_full_nonblocking_stdout(program: &Path, args: &[&str]) -> RawRun {
 fn full_nonblocking_stdout_waits_on_both_backends() {
     common::ensure_runtime_lib();
     let src = "\
-import std.io
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let mut line = \"x\"
+    let mut line = \"x\";
     for _ in range(18) {
-        line = line + line
+        line = line + line;
     }
-    print(\"ready\")
+    print(\"ready\");
     if io.read_line()? is None {
-        return Ok(None)
+        return Ok(None);
     }
-    print(line)
-    print(\"prompt?\")
-    let answer = io.read_line()?
-    print(f\"got: {answer}\")
-    return Ok(None)
+    print(line);
+    print(\"prompt?\");
+    let answer = io.read_line()?;
+    print(f\"got: {answer}\");
+    return Ok(None);
 }
 ";
     let mut expected = b"ready\n".to_vec();
@@ -686,12 +686,12 @@ fn permission_denied_matches_across_backends() {
     let _guard = Restore(&secret);
 
     let src = "\
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let _ = fs.read_text(\"secret.txt\")?
-    return Ok(None)
+    let _ = fs.read_text(\"secret.txt\")?;
+    return Ok(None);
 }
 ";
     assert_fails_alike(
@@ -712,12 +712,12 @@ fn link_loop_is_other_error_on_every_backend() {
     let scratch = Scratch::new("link-loop");
     std::os::unix::fs::symlink("loop", scratch.join("loop")).expect("create a link loop");
     let src = "\
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let _ = fs.read_text(\"loop\")?
-    return Ok(None)
+    let _ = fs.read_text(\"loop\")?;
+    return Ok(None);
 }
 ";
     assert_fails_alike(
@@ -735,11 +735,11 @@ fn non_utf8_arguments_are_replaced_with_fffd() {
 
     common::ensure_runtime_lib();
     let src = "\
-import std.env
+import std.env;
 
 fn main() {
-    let args = env.args()
-    print(len(args), len(args[0]), args[0])
+    let args = env.args();
+    print(len(args), len(args[0]), args[0]);
 }
 ";
     let scratch = Scratch::new("non-utf8-args");
@@ -795,12 +795,12 @@ fn host_without_filesystem_returns_not_supported() {
         return;
     }
     let src = "\
-import std.fs
+import std.fs;
 
 fn main() {
-    let r = fs.read_text(\"data.txt\")
+    let r = fs.read_text(\"data.txt\");
     if r is Err {
-        print(r.message())
+        print(r.message());
     }
 }
 ";
@@ -822,17 +822,17 @@ fn node_loader_read_bytes_matches_native_raw_bytes() {
     std::fs::write(fixtures.join("bin.dat"), raw).expect("write bin.dat");
 
     let src = "\
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let b = fs.read_bytes(\"bin.dat\")?
-    print(len(b))
-    print(b)
+    let b = fs.read_bytes(\"bin.dat\")?;
+    print(len(b));
+    print(b);
     for v in b {
-        print(v)
+        print(v);
     }
-    return Ok(None)
+    return Ok(None);
 }
 ";
     let out = assert_native_matches_node("read_bytes", src, &[], b"", fixtures.path());
@@ -851,16 +851,16 @@ fn node_loader_without_read_file_handles_nul_and_not_supported() {
         return;
     }
     let src = "\
-import std.fs
+import std.fs;
 
 fn main() {
-    let r1 = fs.read_bytes(\"a\\0b\")
+    let r1 = fs.read_bytes(\"a\\0b\");
     if r1 is Err {
-        print(r1.message())
+        print(r1.message());
     }
-    let r2 = fs.read_bytes(\"data.bin\")
+    let r2 = fs.read_bytes(\"data.bin\");
     if r2 is Err {
-        print(r2.message())
+        print(r2.message());
     }
 }
 ";

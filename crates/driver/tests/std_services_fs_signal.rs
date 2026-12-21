@@ -76,31 +76,31 @@ fn spawn_with_blocked_shutdown(bin: &Path, block_signals: bool, stdin: Stdio) ->
 }
 
 const SHUTDOWN_ONCE_SRC: &str = r#"
-import std.io
-import std.signal
+import std.io;
+import std.signal;
 
 fn main() {
-    signal.catch_shutdown()
-    print("ready")
-    io.flush()
+    signal.catch_shutdown();
+    print("ready");
+    io.flush();
     while not signal.shutdown_requested() {
     }
-    print("stopping")
+    print("stopping");
 }
 "#;
 
 const SHUTDOWN_TWICE_SRC: &str = r#"
-import std.io
-import std.signal
+import std.io;
+import std.signal;
 
 fn main() {
-    signal.catch_shutdown()
-    print("ready")
-    io.flush()
+    signal.catch_shutdown();
+    print("ready");
+    io.flush();
     while not signal.shutdown_requested() {
     }
-    print("ack")
-    io.flush()
+    print("ack");
+    io.flush();
     while True {
     }
 }
@@ -169,18 +169,18 @@ fn shutdown_with_inherited_blocked_mask_and_pending_signal() {
     // Third program: waits on stdin before `catch_shutdown()`, receives a
     // pending SIGTERM while blocked, then unblocks it in `catch_shutdown()`.
     let pending_src = r#"
-import std.io
-import std.signal
+import std.io;
+import std.signal;
 
 fn main() -> Result<None, io.IoError> {
-    print("waiting")
-    io.flush()
-    let _ = io.read_line()?
-    signal.catch_shutdown()
+    print("waiting");
+    io.flush();
+    let _ = io.read_line()?;
+    signal.catch_shutdown();
     while not signal.shutdown_requested() {
     }
-    print("stopping")
-    return Ok(None)
+    print("stopping");
+    return Ok(None);
 }
 "#;
     let pending_bin = compile_native("mask_pending", pending_src, scratch.path());
@@ -275,11 +275,11 @@ fn closed_standard_fds_with_catch_shutdown_keep_internal_pipe_off_0_and_1() {
 
     let scratch = Scratch::new("closed-fds-signal");
     let src = r#"
-import std.signal
+import std.signal;
 
 fn main() {
-    signal.catch_shutdown()
-    eprint("ready")
+    signal.catch_shutdown();
+    eprint("ready");
     while not signal.shutdown_requested() {
     }
 }
@@ -316,13 +316,13 @@ fn main() {
 fn flush_before_catch_shutdown_wait_delivers_prompt() {
     let scratch = Scratch::new("flush-signal");
     let src = r#"
-import std.io
-import std.signal
+import std.io;
+import std.signal;
 
 fn main() {
-    signal.catch_shutdown()
-    io.write("prompt:")
-    io.flush()
+    signal.catch_shutdown();
+    io.write("prompt:");
+    io.flush();
     while not signal.shutdown_requested() {
     }
 }
@@ -364,14 +364,14 @@ fn flush_before_list_dir_and_fs_kind_delivers_buffered_stdout() {
         (
             "flush_list_dir",
             r#"
-import std.fs
-import std.io
-import std.signal
+import std.fs;
+import std.io;
+import std.signal;
 
 fn main() {
-    signal.catch_shutdown()
-    io.write("ready!\n")
-    let _ = fs.list_dir(".")
+    signal.catch_shutdown();
+    io.write("ready!\n");
+    let _ = fs.list_dir(".");
     while not signal.shutdown_requested() {
     }
 }
@@ -380,14 +380,14 @@ fn main() {
         (
             "flush_fs_kind",
             r#"
-import std.fs
-import std.io
-import std.signal
+import std.fs;
+import std.io;
+import std.signal;
 
 fn main() {
-    signal.catch_shutdown()
-    io.write("ready!\n")
-    let _ = fs.exists(".")
+    signal.catch_shutdown();
+    io.write("ready!\n");
+    let _ = fs.exists(".");
     while not signal.shutdown_requested() {
     }
 }
@@ -424,13 +424,13 @@ fn main() {
 fn stdout_redirected_to_file_flushed_before_write_text_native_and_node() {
     let scratch = Scratch::new("stdout-file-write");
     let src = r#"
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    io.write("A")
-    fs.write_text("out.txt", "B")?
-    return Ok(None)
+    io.write("A");
+    fs.write_text("out.txt", "B")?;
+    return Ok(None);
 }
 "#;
     let bin = compile_native("stdout_write", src, scratch.path());
@@ -488,12 +488,12 @@ fn write_permission_denied_native_wasmtime_and_node() {
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).expect("chmod 444");
 
     let src = r#"
-import std.fs
+import std.fs;
 
 fn main() {
-    let r = fs.write_text("ro.txt", "overwrite")
+    let r = fs.write_text("ro.txt", "overwrite");
     if r is Err {
-        print(r.message())
+        print(r.message());
     }
 }
 "#;
@@ -546,12 +546,12 @@ fn list_dir_non_utf8_filename_on_linux_native_wasmtime_and_node() {
         .expect("create non-UTF-8 filename on Linux");
 
     let src = r#"
-import std.fs
+import std.fs;
 
 fn main() {
-    let r = fs.list_dir(".")
+    let r = fs.list_dir(".");
     if r is Err {
-        print(r.message())
+        print(r.message());
     }
 }
 "#;
@@ -633,17 +633,17 @@ fn rlimit_fsize_sigxfsz_default_ignored_and_node() {
 
     let scratch = Scratch::new("fs-rlimit-fsize");
     let src = r#"
-import std.fs
+import std.fs;
 
 fn main() {
-    let mut chunk = "0123456789abcdef"
-    let mut big = ""
+    let mut chunk = "0123456789abcdef";
+    let mut big = "";
     for _ in range(256) {
-        big = big + chunk
+        big = big + chunk;
     }
-    let r = fs.write_text("big.txt", big)
+    let r = fs.write_text("big.txt", big);
     if r is Err {
-        print(r.message())
+        print(r.message());
     }
 }
 "#;
@@ -676,46 +676,46 @@ fn main() {
 // -- Node.js fs & loader writeFile / listDir / stat (RFC-0010 §4.20 #3) ----
 
 const NODE_FS_E2E_SRC: &str = r#"
-import std.fs
-import std.io
-import std.process
+import std.fs;
+import std.io;
+import std.process;
 
 fn main() -> Result<None, io.IoError> {
-    fs.write_text("a.txt", "hello\n")?
-    fs.write_bytes("b.bin", b"\x00\xff")?
-    print(fs.list_dir(".")?)
-    print(fs.exists("a.txt"), fs.is_file("a.txt"), fs.is_dir("a.txt"))
-    print(fs.exists("."), fs.is_file("."), fs.is_dir("."))
-    print(fs.exists("nope"), fs.is_file("nope"), fs.is_dir("nope"))
-    process.exit(3)
+    fs.write_text("a.txt", "hello\n")?;
+    fs.write_bytes("b.bin", b"\x00\xff")?;
+    print(fs.list_dir(".")?);
+    print(fs.exists("a.txt"), fs.is_file("a.txt"), fs.is_dir("a.txt"));
+    print(fs.exists("."), fs.is_file("."), fs.is_dir("."));
+    print(fs.exists("nope"), fs.is_file("nope"), fs.is_dir("nope"));
+    process.exit(3);
 }
 "#;
 
 const NODE_LOADER_FS_SRC: &str = r#"
-import std.env
-import std.fs
-import std.io
+import std.env;
+import std.fs;
+import std.io;
 
 fn err_msg<T>(r: Result<T, io.IoError>) -> str {
     if r is Err {
-        return r.message()
+        return r.message();
     }
-    return "ok"
+    return "ok";
 }
 
 fn err_unit(r: Result<None, io.IoError>) -> str {
     if r is Err {
-        return r.message()
+        return r.message();
     }
-    return "ok"
+    return "ok";
 }
 
 fn main() {
-    print(env.get("HOME"))
-    print(err_unit(fs.write_text("x.txt", "hi")))
-    print(err_unit(fs.write_text("", "hi")))
-    print(err_msg(fs.list_dir(".")))
-    print(fs.exists("x.txt"), fs.is_file("x.txt"), fs.is_dir("x.txt"), fs.exists(""))
+    print(env.get("HOME"));
+    print(err_unit(fs.write_text("x.txt", "hi")));
+    print(err_unit(fs.write_text("", "hi")));
+    print(err_msg(fs.list_dir(".")));
+    print(fs.exists("x.txt"), fs.is_file("x.txt"), fs.is_dir("x.txt"), fs.exists(""));
 }
 "#;
 
@@ -834,7 +834,7 @@ fn wasm_rejection_for_std_signal_single_and_multi_module() {
     let index_ty = scratch.join("index.ty");
     std::fs::write(
         &index_ty,
-        "import std.signal\n\nfn main() {\n    signal.catch_shutdown()\n    print(signal.shutdown_requested())\n}\n",
+        "import std.signal;\n\nfn main() {\n    signal.catch_shutdown();\n    print(signal.shutdown_requested());\n}\n",
     )
     .expect("write index.ty");
     let out_dir = scratch.join("wasm_out");
@@ -872,13 +872,13 @@ fn wasm_rejection_for_std_signal_single_and_multi_module() {
     std::fs::create_dir(&multi_dir).expect("dir");
     std::fs::write(
         multi_dir.join("helper.ty"),
-        "import std.signal\n\npub fn unused() {\n    signal.catch_shutdown()\n}\n",
+        "import std.signal;\n\npub fn unused() {\n    signal.catch_shutdown();\n}\n",
     )
     .expect("write helper");
     let main_ty = multi_dir.join("main.ty");
     std::fs::write(
         &main_ty,
-        "import helper\n\nfn main() {\n    print(\"ok\")\n}\n",
+        "import helper;\n\nfn main() {\n    print(\"ok\");\n}\n",
     )
     .expect("write main");
     let err = compile_path(
@@ -910,19 +910,19 @@ fn wasm_rejection_for_std_signal_item_import_and_alias() {
     let cases = [
         (
             "mod_alias.ty",
-            "import std.signal as sig\n\nfn main() {\n    sig.catch_shutdown()\n}\n",
+            "import std.signal as sig;\n\nfn main() {\n    sig.catch_shutdown();\n}\n",
             "`std.signal` is only available on the native target",
             "native-only standard library module",
         ),
         (
             "item_plain.ty",
-            "import std.signal.catch_shutdown\n\nfn main() {\n    catch_shutdown()\n}\n",
+            "import std.signal.catch_shutdown;\n\nfn main() {\n    catch_shutdown();\n}\n",
             "`std.signal.catch_shutdown` is only available on the native target",
             "native-only standard library item",
         ),
         (
             "item_alias.ty",
-            "import std.signal.catch_shutdown as cs\n\nfn main() {\n    cs()\n}\n",
+            "import std.signal.catch_shutdown as cs;\n\nfn main() {\n    cs();\n}\n",
             "`std.signal.catch_shutdown` is only available on the native target",
             "native-only standard library item",
         ),

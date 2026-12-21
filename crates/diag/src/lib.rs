@@ -12,7 +12,7 @@
 //! use typhoon_diag::{Diagnostic, Diagnostics, SourceMap, Span, render};
 //!
 //! let mut sources = SourceMap::new();
-//! let file = sources.add("main.ty", "fn main() {\n    x = 1\n}\n");
+//! let file = sources.add("main.ty", "fn main() {\n    x = 1;\n}\n");
 //!
 //! let mut diags = Diagnostics::new();
 //! diags.push(

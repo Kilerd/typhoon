@@ -3,24 +3,24 @@
 
 const PROGRAM: &str = "\
 extern libc {
-    fn strlen(s: c_str) -> int
-    fn abs(n: c_int) -> c_int
-    fn check_flag(b: bool) -> bool
-    fn getenv(name: c_str) -> c_str | None
-    fn malloc(n: int) -> c_ptr
-    fn free(p: c_ptr | None)
+    fn strlen(s: c_str) -> int;
+    fn abs(n: c_int) -> c_int;
+    fn check_flag(b: bool) -> bool;
+    fn getenv(name: c_str) -> c_str | None;
+    fn malloc(n: int) -> c_ptr;
+    fn free(p: c_ptr | None);
 }
 
 fn main() {
-    print(libc.strlen(\"hi\"))
-    print(libc.abs(-7))
-    print(libc.check_flag(True))
-    let v = libc.getenv(\"X\")
+    print(libc.strlen(\"hi\"));
+    print(libc.abs(-7));
+    print(libc.check_flag(True));
+    let v = libc.getenv(\"X\");
     if v is not None {
-        print(v)
+        print(v);
     }
-    let p = libc.malloc(8)
-    libc.free(p)
+    let p = libc.malloc(8);
+    libc.free(p);
 }
 ";
 

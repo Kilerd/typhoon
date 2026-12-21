@@ -194,20 +194,20 @@ fn open_stalled_loopback_listener() -> Option<(SocketAddr, OwnedFd, Vec<OwnedFd>
 fn connect_errors_invalid_refused_and_timed_out() {
     let scratch = Scratch::new("net-connect-errors");
     let src = r#"
-import std.env
-import std.net
+import std.env;
+import std.net;
 
 fn main() {
-    let args = env.args()
-    let addr = args[0]
-    let timeout_ms = int.parse(args[1]).unwrap()
-    let r = net.connect(addr, timeout_ms)
+    let args = env.args();
+    let addr = args[0];
+    let timeout_ms = int.parse(args[1]).unwrap();
+    let r = net.connect(addr, timeout_ms);
     if r is Ok {
-        r.close()
-        print("OK")
+        r.close();
+        print("OK");
     } else {
-        print(r.would_block())
-        print(r.message())
+        print(r.would_block());
+        print(r.message());
     }
 }
 "#;
@@ -246,52 +246,52 @@ fn main() {
 // -- H1: queued peer RST before accept is absorbed (Linux & macOS) ----------
 
 const ACCEPT_QUEUED_RST_SRC: &str = r#"
-import std.io
-import std.net
-import std.time
+import std.io;
+import std.net;
+import std.time;
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    print(ln.local_addr()?)
-    io.flush()
+    let ln = net.listen("127.0.0.1:0")?;
+    print(ln.local_addr()?);
+    io.flush();
 
-    let _ = io.read_line()?
-    let first = ln.accept()
+    let _ = io.read_line()?;
+    let first = ln.accept();
     if first is Err {
-        print("err:", first.would_block())
+        print("err:", first.would_block());
     } else {
-        first.close()
-        let next = ln.accept()
+        first.close();
+        let next = ln.accept();
         if next is Err {
-            print("ok-then-err:", next.would_block())
+            print("ok-then-err:", next.would_block());
         } else {
-            next.close()
-            print("ok-then-ok")
+            next.close();
+            print("ok-then-ok");
         }
     }
-    io.flush()
+    io.flush();
 
-    let _ = io.read_line()?
-    let deadline = time.monotonic_ns() + 3_000_000_000
-    let mut srv: net.TcpStream | None = None
+    let _ = io.read_line()?;
+    let deadline = time.monotonic_ns() + 3_000_000_000;
+    let mut srv: net.TcpStream | None = None;
     while srv is None and time.monotonic_ns() < deadline {
-        let a = ln.accept()
+        let a = ln.accept();
         if a is Ok {
-            srv = a
+            srv = a;
         } else if not a.would_block() {
-            return Err(a)
+            return Err(a);
         }
     }
-    ln.close()
-    let s = srv
+    ln.close();
+    let s = srv;
     if s is None {
-        panic("timeout waiting for second client")
+        panic("timeout waiting for second client");
     }
-    let _ = s.write("ok")?
-    s.shutdown_write()?
-    s.close()
-    print("done")
-    return Ok(None)
+    let _ = s.write("ok")?;
+    s.shutdown_write()?;
+    s.close();
+    print("done");
+    return Ok(None);
 }
 "#;
 
@@ -342,76 +342,76 @@ fn accept_absorbs_queued_peer_rst_and_accepts_next_client() {
 // -- M2: shutdown_write() half-close with unread peer bytes (no RST) --------
 
 const HALF_CLOSE_UNREAD_SRC: &str = r#"
-import std.io
-import std.net
-import std.time
+import std.io;
+import std.net;
+import std.time;
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    print(ln.local_addr()?)
-    io.flush()
+    let ln = net.listen("127.0.0.1:0")?;
+    print(ln.local_addr()?);
+    io.flush();
 
-    let deadline = time.monotonic_ns() + 4_000_000_000
-    let mut srv: net.TcpStream | None = None
+    let deadline = time.monotonic_ns() + 4_000_000_000;
+    let mut srv: net.TcpStream | None = None;
     while srv is None and time.monotonic_ns() < deadline {
-        let a = ln.accept()
+        let a = ln.accept();
         if a is Ok {
-            srv = a
+            srv = a;
         } else if not a.would_block() {
-            return Err(a)
+            return Err(a);
         }
     }
-    ln.close()
-    let s = srv
+    ln.close();
+    let s = srv;
     if s is None {
-        panic("accept timeout")
+        panic("accept timeout");
     }
 
-    let buf = bytes()
+    let buf = bytes();
     while len(buf) < 4 and time.monotonic_ns() < deadline {
-        let n = s.read_into(buf, 4 - len(buf))
+        let n = s.read_into(buf, 4 - len(buf));
         if n is Err {
             if not n.would_block() {
-                return Err(n)
+                return Err(n);
             }
         } else if n == 0 {
-            panic("unexpected early eof")
+            panic("unexpected early eof");
         }
     }
-    let mut total = len(buf)
+    let mut total = len(buf);
 
-    let resp = "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 3\r\n\r\n431"
-    let resp_len = resp.byte_len()
-    let mut off = 0
+    let resp = "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 3\r\n\r\n431";
+    let resp_len = resp.byte_len();
+    let mut off = 0;
     while off < resp_len and time.monotonic_ns() < deadline {
-        let w = s.write_from(resp, off)
+        let w = s.write_from(resp, off);
         if w is Err {
             if not w.would_block() {
-                return Err(w)
+                return Err(w);
             }
         } else {
-            off += w
+            off += w;
         }
     }
-    s.shutdown_write()?
+    s.shutdown_write()?;
 
-    let mut eof = False
+    let mut eof = False;
     while not eof and time.monotonic_ns() < deadline {
-        buf.clear()
-        let n = s.read_into(buf, 4096)
+        buf.clear();
+        let n = s.read_into(buf, 4096);
         if n is Err {
             if not n.would_block() {
-                return Err(n)
+                return Err(n);
             }
         } else if n == 0 {
-            eof = True
+            eof = True;
         } else {
-            total += n
+            total += n;
         }
     }
-    s.close()
-    print("drained:", total)
-    return Ok(None)
+    s.close();
+    print("drained:", total);
+    return Ok(None);
 }
 "#;
 
@@ -456,55 +456,55 @@ fn shutdown_write_half_close_with_unread_bytes_delivers_response_without_rst() {
 // -- SO_LINGER RST -> connection reset / broken pipe, never SIGPIPE ---------
 
 const RST_SERVER_SRC: &str = r#"
-import std.io
-import std.net
-import std.time
+import std.io;
+import std.net;
+import std.time;
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    print(ln.local_addr()?)
-    io.flush()
+    let ln = net.listen("127.0.0.1:0")?;
+    print(ln.local_addr()?);
+    io.flush();
 
-    let deadline = time.monotonic_ns() + 3_000_000_000
-    let mut srv: net.TcpStream | None = None
+    let deadline = time.monotonic_ns() + 3_000_000_000;
+    let mut srv: net.TcpStream | None = None;
     while srv is None and time.monotonic_ns() < deadline {
-        let a = ln.accept()
+        let a = ln.accept();
         if a is Ok {
-            srv = a
+            srv = a;
         } else if not a.would_block() {
-            return Err(a)
+            return Err(a);
         }
     }
-    ln.close()
+    ln.close();
 
-    let s = srv
+    let s = srv;
     if s is None {
-        panic("accept timeout")
+        panic("accept timeout");
     }
-    let _ = s.write("go\n")?
-    let buf = bytes()
-    let mut saw = ""
+    let _ = s.write("go\n")?;
+    let buf = bytes();
+    let mut saw = "";
     while time.monotonic_ns() < deadline {
-        buf.clear()
-        let r = s.read_into(buf, 64)
+        buf.clear();
+        let r = s.read_into(buf, 64);
         if r is Err {
             if not r.would_block() {
-                saw = r.message()
-                break
+                saw = r.message();
+                break;
             }
         } else if r == 0 {
-            let w = s.write("after-close")
+            let w = s.write("after-close");
             if w is Err {
                 if not w.would_block() {
-                    saw = w.message()
-                    break
+                    saw = w.message();
+                    break;
                 }
             }
         }
     }
-    s.close()
-    print(saw)
-    return Ok(None)
+    s.close();
+    print(saw);
+    return Ok(None);
 }
 "#;
 
@@ -548,48 +548,48 @@ fn ipv6_loopback_roundtrip_if_available() {
 
     let scratch = Scratch::new("net-ipv6");
     let src = r#"
-import std.io
-import std.net
-import std.time
+import std.io;
+import std.net;
+import std.time;
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("[::1]:0")?
-    let addr = ln.local_addr()?
-    print(addr.startswith("[::1]:"))
-    let client = net.connect(addr, 3000)?
-    let deadline = time.monotonic_ns() + 3_000_000_000
-    let mut srv: net.TcpStream | None = None
+    let ln = net.listen("[::1]:0")?;
+    let addr = ln.local_addr()?;
+    print(addr.startswith("[::1]:"));
+    let client = net.connect(addr, 3000)?;
+    let deadline = time.monotonic_ns() + 3_000_000_000;
+    let mut srv: net.TcpStream | None = None;
     while srv is None and time.monotonic_ns() < deadline {
-        let a = ln.accept()
+        let a = ln.accept();
         if a is Ok {
-            srv = a
+            srv = a;
         } else if not a.would_block() {
-            return Err(a)
+            return Err(a);
         }
     }
-    ln.close()
-    let s = srv
+    ln.close();
+    let s = srv;
     if s is None {
-        panic("accept timeout")
+        panic("accept timeout");
     }
-    let _ = client.write("v6ok")?
-    client.shutdown_write()?
-    let buf = bytes()
-    let mut done = False
+    let _ = client.write("v6ok")?;
+    client.shutdown_write()?;
+    let buf = bytes();
+    let mut done = False;
     while not done and time.monotonic_ns() < deadline {
-        let n = s.read_into(buf, 32)
+        let n = s.read_into(buf, 32);
         if n is Err {
             if not n.would_block() {
-                return Err(n)
+                return Err(n);
             }
         } else if n == 0 {
-            done = True
+            done = True;
         }
     }
-    print(buf.decode().expect("utf-8"))
-    s.close()
-    client.close()
-    return Ok(None)
+    print(buf.decode().expect("utf-8"));
+    s.close();
+    client.close();
+    return Ok(None);
 }
 "#;
     let bin = compile_native("ipv6_loopback", src, scratch.path());
@@ -606,14 +606,14 @@ fn std_net_binary_has_no_extra_dynamic_dependencies() {
     ensure_runtime_lib();
     let scratch = Scratch::new("net-deps");
     let src = r#"
-import std.io
-import std.net
+import std.io;
+import std.net;
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    let _ = ln.local_addr()?
-    ln.close()
-    return Ok(None)
+    let ln = net.listen("127.0.0.1:0")?;
+    let _ = ln.local_addr()?;
+    ln.close();
+    return Ok(None);
 }
 "#;
     let artifact = compile_source(
@@ -637,7 +637,7 @@ fn wasm_cli_rejects_std_net_and_picks_first_use_help() {
     let direct = scratch.join("direct.ty");
     std::fs::write(
         &direct,
-        "import std.net\n\nfn main() {\n    let _ = net.listen(\"127.0.0.1:0\")\n}\n",
+        "import std.net;\n\nfn main() {\n    let _ = net.listen(\"127.0.0.1:0\");\n}\n",
     )
     .expect("write direct.ty");
     let err = compile_path_to_wasm(&direct).expect_err("std.net must fail on wasm");
@@ -654,7 +654,7 @@ fn wasm_cli_rejects_std_net_and_picks_first_use_help() {
     let item = scratch.join("item.ty");
     std::fs::write(
         &item,
-        "import std.net.listen as bind\n\nfn main() {\n    let _ = bind(\"127.0.0.1:0\")\n}\n",
+        "import std.net.listen as bind;\n\nfn main() {\n    let _ = bind(\"127.0.0.1:0\");\n}\n",
     )
     .expect("write item.ty");
     let item_err = compile_path_to_wasm(&item).expect_err("std.net item import must fail on wasm");
@@ -675,7 +675,7 @@ fn wasm_cli_rejects_std_net_and_picks_first_use_help() {
     let sig_first = scratch.join("sig_first.ty");
     std::fs::write(
         &sig_first,
-        "import std.signal\nimport std.net\n\nfn main() {\n    signal.catch_shutdown()\n    let _ = net.listen(\"127.0.0.1:0\")\n}\n",
+        "import std.signal;\nimport std.net;\n\nfn main() {\n    signal.catch_shutdown();\n    let _ = net.listen(\"127.0.0.1:0\");\n}\n",
     )
     .expect("write sig_first.ty");
     let sig_err = compile_path(
@@ -707,7 +707,7 @@ fn tcp_stream_eq_error_omits_io_error_message_help() {
     let file = scratch.join("eq.ty");
     std::fs::write(
         &file,
-        "import std.net\n\nfn cmp(a: net.TcpStream, b: net.TcpStream) -> bool {\n    return a == b\n}\n\nfn main() {}\n",
+        "import std.net;\n\nfn cmp(a: net.TcpStream, b: net.TcpStream) -> bool {\n    return a == b;\n}\n\nfn main() {}\n",
     )
     .expect("write eq.ty");
     let err = check_path(&file).expect_err("TcpStream == TcpStream must fail");

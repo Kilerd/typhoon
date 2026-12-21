@@ -45,13 +45,13 @@ fn entry_items_keep_bare_symbols_and_others_are_qualified_with_dollars() {
     let program = ok(&[
         (
             "main.ty",
-            "import geo.shapes\n\nfn area() -> float { return 1.0 }\n\nfn main() {\n    \
-             print(area(), shapes.area(shapes.Circle(r=1.0)))\n}\n",
+            "import geo.shapes;\n\nfn area() -> float { return 1.0; }\n\nfn main() {\n    \
+             print(area(), shapes.area(shapes.Circle(r=1.0)));\n}\n",
         ),
         (
             "geo/shapes.ty",
             "pub struct Circle { r: float }\n\nimpl Circle {\n    pub fn grow(self) {}\n}\n\n\
-             pub fn area(c: Circle) -> float { return c.r }\n",
+             pub fn area(c: Circle) -> float { return c.r; }\n",
         ),
     ]);
     let symbols = symbols(&program);
@@ -71,8 +71,8 @@ fn instance_and_helper_symbols_qualify_their_type_arguments() {
     let program = ok(&[
         (
             "main.ty",
-            "import geo\n\nfn first<T>(xs: list<T>) -> T { return xs[0] }\n\nfn main() {\n    \
-             let p = first([geo.Point(x=1)])\n    let d = {p: 1}\n    print(len(d))\n}\n",
+            "import geo;\n\nfn first<T>(xs: list<T>) -> T { return xs[0]; }\n\nfn main() {\n    \
+             let p = first([geo.Point(x=1)]);\n    let d = {p: 1};\n    print(len(d));\n}\n",
         ),
         ("geo.ty", "@derive(Eq, Hash)\npub struct Point { x: int }\n"),
     ]);
@@ -92,8 +92,8 @@ fn structs_of_the_same_name_in_two_modules_are_distinct_types() {
     let rendered = err(&[
         (
             "main.ty",
-            "import geo\n\nstruct Point { x: int }\n\nfn main() {\n    \
-             let p: Point = geo.Point(x=1)\n}\n",
+            "import geo;\n\nstruct Point { x: int }\n\nfn main() {\n    \
+             let p: Point = geo.Point(x=1);\n}\n",
         ),
         ("geo.ty", "pub struct Point { x: int }\n"),
     ]);
@@ -108,14 +108,14 @@ fn every_symbol_of_two_same_named_structs_is_distinct() {
     let program = ok(&[
         (
             "main.ty",
-            "import geo\n\n@derive(Eq, Repr)\nstruct Point { x: int }\n\nimpl Point {\n    \
-             fn get(self) -> int { return self.x }\n}\n\nfn main() {\n    \
-             print(Point(x=1), geo.Point(x=2), Point(x=1).get() + geo.Point(x=2).get())\n}\n",
+            "import geo;\n\n@derive(Eq, Repr)\nstruct Point { x: int }\n\nimpl Point {\n    \
+             fn get(self) -> int { return self.x; }\n}\n\nfn main() {\n    \
+             print(Point(x=1), geo.Point(x=2), Point(x=1).get() + geo.Point(x=2).get());\n}\n",
         ),
         (
             "geo.ty",
             "@derive(Eq, Repr)\npub struct Point { x: int }\n\nimpl Point {\n    \
-             pub fn get(self) -> int { return self.x }\n}\n",
+             pub fn get(self) -> int { return self.x; }\n}\n",
         ),
     ]);
     let symbols = symbols(&program);
@@ -132,12 +132,12 @@ fn diagnostics_name_structs_relative_to_their_module() {
     let rendered = err(&[
         (
             "main.ty",
-            "import geo\n\nfn main() {\n    print(geo.make())\n}\n",
+            "import geo;\n\nfn main() {\n    print(geo.make());\n}\n",
         ),
         (
             "geo.ty",
             "pub struct Point { x: int }\n\npub fn make() -> Point {\n    \
-             let p: Point = 1\n    return p\n}\n",
+             let p: Point = 1;\n    return p;\n}\n",
         ),
     ]);
     assert!(
@@ -151,16 +151,16 @@ fn a_generic_instance_used_from_two_modules_is_emitted_once() {
     let program = ok(&[
         (
             "main.ty",
-            "import util\nimport stats\n\nfn main() {\n    \
-             print(util.twice<int>(1), stats.run())\n}\n",
+            "import util;\nimport stats;\n\nfn main() {\n    \
+             print(util.twice<int>(1), stats.run());\n}\n",
         ),
         (
             "util.ty",
-            "pub fn twice<T>(x: T) -> list<T> { return [x, x] }\n",
+            "pub fn twice<T>(x: T) -> list<T> { return [x, x]; }\n",
         ),
         (
             "stats.ty",
-            "import util\n\npub fn run() -> int { return len(util.twice<int>(2)) }\n",
+            "import util;\n\npub fn run() -> int { return len(util.twice<int>(2)); }\n",
         ),
     ]);
     let count = symbols(&program)
@@ -175,11 +175,11 @@ fn main_of_another_module_is_an_ordinary_function() {
     let program = ok(&[
         (
             "main.ty",
-            "import tool\n\nfn main() {\n    print(tool.main(2), tool.pick<str>(\"a\"))\n}\n",
+            "import tool;\n\nfn main() {\n    print(tool.main(2), tool.pick<str>(\"a\"));\n}\n",
         ),
         (
             "tool.ty",
-            "pub fn main(n: int) -> int { return n }\n\npub fn pick<T>(x: T) -> T { return x }\n",
+            "pub fn main(n: int) -> int { return n; }\n\npub fn pick<T>(x: T) -> T { return x; }\n",
         ),
     ]);
     assert_eq!(program.function(program.main).symbol, "ty_user_main");
@@ -189,7 +189,7 @@ fn main_of_another_module_is_an_ordinary_function() {
 #[test]
 fn the_entry_point_is_only_looked_up_in_the_entry_module() {
     let rendered = err(&[
-        ("main.ty", "import tool\n\nfn helper() {}\n"),
+        ("main.ty", "import tool;\n\nfn helper() {}\n"),
         ("tool.ty", "pub fn main() {}\n"),
     ]);
     assert!(
@@ -201,7 +201,7 @@ fn the_entry_point_is_only_looked_up_in_the_entry_module() {
 
 #[test]
 fn a_single_file_with_an_import_reports_that_no_module_is_loaded() {
-    let src = "import geo\n\nfn main() {\n    print(geo.area())\n}\n";
+    let src = "import geo;\n\nfn main() {\n    print(geo.area());\n}\n";
     let mut sources = SourceMap::new();
     let file = sources.add("main.ty", src);
     let mut diags = Diagnostics::new();
@@ -222,10 +222,10 @@ fn constants_of_imported_modules_fold_into_constants() {
     let program = ok(&[
         (
             "main.ty",
-            "import geo\nimport geo.PI\n\nconst TAU: float = 2.0 * geo.PI\nconst HALF: float = PI / 2.0\n\n\
-             fn main() {\n    print(TAU, HALF)\n}\n",
+            "import geo;\nimport geo.PI;\n\nconst TAU: float = 2.0 * geo.PI;\nconst HALF: float = PI / 2.0;\n\n\
+             fn main() {\n    print(TAU, HALF);\n}\n",
         ),
-        ("geo.ty", "pub const PI: float = 3.0\n"),
+        ("geo.ty", "pub const PI: float = 3.0;\n"),
     ]);
     assert_eq!(program.function(program.main).symbol, "ty_user_main");
 }
@@ -235,16 +235,16 @@ fn locals_shadow_imported_items_but_not_module_aliases() {
     ok(&[
         (
             "main.ty",
-            "import geo.scale\n\nfn main() {\n    let scale = 2\n    print(scale)\n}\n",
+            "import geo.scale;\n\nfn main() {\n    let scale = 2;\n    print(scale);\n}\n",
         ),
-        ("geo.ty", "pub fn scale(x: int) -> int { return x }\n"),
+        ("geo.ty", "pub fn scale(x: int) -> int { return x; }\n"),
     ]);
     let rendered = err(&[
         (
             "main.ty",
-            "import geo\n\nfn f(geo: int) -> int { return geo }\n\nfn main() {}\n",
+            "import geo;\n\nfn f(geo: int) -> int { return geo; }\n\nfn main() {}\n",
         ),
-        ("geo.ty", "pub fn scale(x: int) -> int { return x }\n"),
+        ("geo.ty", "pub fn scale(x: int) -> int { return x; }\n"),
     ]);
     assert!(
         rendered.contains("the name `geo` already refers to the module `geo`"),
@@ -257,12 +257,12 @@ fn builtin_type_names_resolve_before_a_module_alias() {
     let program = ok(&[
         (
             "main.ty",
-            "import str\n\nfn main() {\n    let s: str = str.shout(\"a\")\n    \
-             let xs: list<str> = [s]\n    print(xs)\n}\n",
+            "import str;\n\nfn main() {\n    let s: str = str.shout(\"a\");\n    \
+             let xs: list<str> = [s];\n    print(xs);\n}\n",
         ),
         (
             "str.ty",
-            "pub fn shout(s: str) -> str { return s + \"!\" }\n",
+            "pub fn shout(s: str) -> str { return s + \"!\"; }\n",
         ),
     ]);
     assert!(symbols(&program).contains(&"ty_user_str$shout"));
@@ -277,11 +277,11 @@ fn std_extern_diagnostic_points_at_extern_keyword_with_pub_and_link() {
     static BAD_STD: &[StdSourceModule] = &[StdSourceModule {
         path: "std.badext",
         display_name: "<std>/badext.ty",
-        source: "@link(\"m\")\npub extern libm {\n    fn sin(x: float) -> float\n}\n",
+        source: "@link(\"m\")\npub extern libm {\n    fn sin(x: float) -> float;\n}\n",
         targets: Targets::Both,
     }];
     let std_sources = StdSources(BAD_STD);
-    let provider = MemoryProvider::with([("main.ty", "import std.badext\n\nfn main() {}\n")]);
+    let provider = MemoryProvider::with([("main.ty", "import std.badext;\n\nfn main() {}\n")]);
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
     let modules = load_with_std_sources(

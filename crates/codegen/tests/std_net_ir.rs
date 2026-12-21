@@ -4,12 +4,12 @@
 #[test]
 fn io_error_would_block_is_inlined_without_runtime_call() {
     let src = "\
-import std.fs
+import std.fs;
 
 fn main() {
-    let r = fs.read_text(\"missing.txt\")
+    let r = fs.read_text(\"missing.txt\");
     if r is Err {
-        print(r.would_block())
+        print(r.would_block());
     }
 }
 ";
@@ -40,22 +40,22 @@ fn unused_std_net_import_leaves_ir_unchanged() {
 #[test]
 fn poller_and_poll_event_lower_to_expected_runtime_symbols() {
     let src = "\
-import std.io
-import std.net
+import std.io;
+import std.net;
 
 fn check(ln: net.TcpListener, s: net.TcpStream) -> Result<None, io.IoError> {
-    let p = net.poller()?
-    p.register_listener(ln, 1)?
-    p.register(s, 2, True, False)?
-    p.modify(2, True, True)?
+    let p = net.poller()?;
+    p.register_listener(ln, 1)?;
+    p.register(s, 2, True, False)?;
+    p.modify(2, True, True)?;
     for ev in p.wait(0)? {
-        let _ = ev.token()
-        let _ = ev.is_readable()
-        let _ = ev.is_writable()
+        let _ = ev.token();
+        let _ = ev.is_readable();
+        let _ = ev.is_writable();
     }
-    p.unregister(2)
-    p.close()
-    return Ok(None)
+    p.unregister(2);
+    p.close();
+    return Ok(None);
 }
 
 fn main() {}

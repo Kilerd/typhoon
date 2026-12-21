@@ -14,7 +14,7 @@ use crate::types::{EnumId, VariantShape};
 /// ```
 /// use typhoon_diag::{Diagnostics, SourceMap};
 ///
-/// let src = "fn main() {\n    let x = 1\n}\n";
+/// let src = "fn main() {\n    let x = 1;\n}\n";
 /// let mut sources = SourceMap::new();
 /// let file = sources.add("main.ty", src);
 /// let mut diags = Diagnostics::new();

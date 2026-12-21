@@ -45,11 +45,11 @@ const compiler = guardCompiler({
 // tuple of two copies of its argument: some fifty bytes a level, while the
 // type `f0` is instantiated at doubles with every level.
 function doubling(levels) {
-  let src = "fn f0<T>(x: T) -> int {\n    return 0\n}\n";
+  let src = "fn f0<T>(x: T) -> int {\n    return 0;\n}\n";
   for (let level = 1; level <= levels; level += 1) {
-    src += `\nfn f${level}<T>(x: T) -> int {\n    return f${level - 1}((x, x))\n}\n`;
+    src += `\nfn f${level}<T>(x: T) -> int {\n    return f${level - 1}((x, x));\n}\n`;
   }
-  return `${src}\nfn main() {\n    print(f${levels}(1))\n}\n`;
+  return `${src}\nfn main() {\n    print(f${levels}(1));\n}\n`;
 }
 
 // At least `bytes` bytes of comments, mostly outside ASCII, so that a length
@@ -66,7 +66,7 @@ function limitMib(source) {
   return Math.floor(Math.min(64 * MIB + 1024 * bytes, 1024 * MIB) / MIB);
 }
 
-const HELLO = 'fn main() {\n    print("hello")\n}\n';
+const HELLO = 'fn main() {\n    print("hello");\n}\n';
 
 function assertCompiles(entry, run) {
   const started = performance.now();

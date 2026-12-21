@@ -76,8 +76,8 @@ RUN case "$GIT_SHA" in *[!0-9A-Za-z._-]*|"") echo "invalid GIT_SHA: $GIT_SHA" >&
  && version="$(target/release/typhoon --version | awk '{ print $2 }')" \
  && printf '%s\n' \
       '# Written by the Dockerfile.' \
-      "pub const COMPILER_VERSION: str = \"$version\"" \
-      "pub const GIT_SHA: str = \"$GIT_SHA\"" \
+      "pub const COMPILER_VERSION: str = \"$version\";" \
+      "pub const GIT_SHA: str = \"$GIT_SHA\";" \
       > site/build_info.ty
 
 # The server, stripped, and the shared libraries it needs that the runtime

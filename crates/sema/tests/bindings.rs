@@ -105,8 +105,9 @@ fn a_let_may_shadow_a_parameter_and_a_constant() {
 
 #[test]
 fn an_inner_block_restores_the_outer_binding() {
-    let dump =
-        ok_main("let x = \"outer\";\nif len(x) > 0 {\n    let x = 42;\n    print(x);\n}\nprint(x);");
+    let dump = ok_main(
+        "let x = \"outer\";\nif len(x) > 0 {\n    let x = 42;\n    print(x);\n}\nprint(x);",
+    );
     assert!(dump.contains("print(x-1:int)"), "{dump}");
     assert!(dump.contains("print(x:str)"), "{dump}");
 }
@@ -120,7 +121,8 @@ fn sibling_blocks_reuse_a_name_with_different_types() {
 
 #[test]
 fn a_comprehension_variable_is_local_to_the_comprehension() {
-    let dump = ok_main("let i = 100;\nlet squares = [i * i for i in range(3)];\nprint(i, squares);");
+    let dump =
+        ok_main("let i = 100;\nlet squares = [i * i for i in range(3)];\nprint(i, squares);");
     assert!(dump.contains("print(i:int"), "{dump}");
 }
 
@@ -225,13 +227,13 @@ fn self_is_never_rebound_but_its_fields_are_assignable() {
     let point = "struct P {\n    x: int\n}\n\n";
     rejects(
         &format!(
-            "{point}impl P {{\n    fn reset(self) {{\n        self = P(x=0)\n    }}\n}}\n\nfn main() {{\n    P(x=1).reset()\n}}\n"
+            "{point}impl P {{\n    fn reset(self) {{\n        self = P(x=0);\n    }}\n}}\n\nfn main() {{\n    P(x=1).reset();\n}}\n"
         ),
         1,
         &["cannot assign to `self`"],
     );
     ok(&format!(
-        "{point}impl P {{\n    fn reset(self) {{\n        self.x = 0\n    }}\n}}\n\nfn main() {{\n    P(x=1).reset()\n}}\n"
+        "{point}impl P {{\n    fn reset(self) {{\n        self.x = 0;\n    }}\n}}\n\nfn main() {{\n    P(x=1).reset();\n}}\n"
     ));
 }
 
@@ -442,7 +444,7 @@ const NODE: &str = "struct Node {\n    value: int\n}\n\n";
 fn a_shadowing_local_in_a_loop_keeps_the_outer_narrowing() {
     // Assigning the inner `x` must not forget that the outer one is a `Node`.
     ok(&format!(
-        "{NODE}fn f(n: Node | None) -> int {{\n    let x = n\n    if x is None {{\n        return 0\n    }}\n    let mut total = 0\n    for i in range(2) {{\n        let mut x = i\n        x = x + 1\n        total = total + x\n    }}\n    let mut k = 0\n    while k < 2 {{\n        let mut x = k\n        x = x * 2\n        k = k + 1\n    }}\n    return total + x.value\n}}\n\nfn main() {{\n    print(f(Node(value=1)))\n}}\n"
+        "{NODE}fn f(n: Node | None) -> int {{\n    let x = n;\n    if x is None {{\n        return 0;\n    }}\n    let mut total = 0;\n    for i in range(2) {{\n        let mut x = i;\n        x = x + 1;\n        total = total + x;\n    }}\n    let mut k = 0;\n    while k < 2 {{\n        let mut x = k;\n        x = x * 2;\n        k = k + 1;\n    }}\n    return total + x.value;\n}}\n\nfn main() {{\n    print(f(Node(value=1)));\n}}\n"
     ));
 }
 
@@ -451,7 +453,7 @@ fn a_for_variable_does_not_forget_an_outer_narrowing() {
     // DESIGN §3.8 as superseded by RFC-0003 §4.8: a `for` that reuses the
     // name binds a fresh local, the outer one stays narrowed.
     ok(&format!(
-        "{NODE}fn f(n: Node | None, xs: list<int>) -> int {{\n    let x = n\n    if x is None {{\n        return 0\n    }}\n    for x in xs {{\n        print(x)\n    }}\n    return x.value\n}}\n\nfn main() {{\n    print(f(Node(value=1), [2]))\n}}\n"
+        "{NODE}fn f(n: Node | None, xs: list<int>) -> int {{\n    let x = n;\n    if x is None {{\n        return 0;\n    }}\n    for x in xs {{\n        print(x);\n    }}\n    return x.value;\n}}\n\nfn main() {{\n    print(f(Node(value=1), [2]));\n}}\n"
     ));
 }
 
@@ -459,7 +461,7 @@ fn a_for_variable_does_not_forget_an_outer_narrowing() {
 fn reassigning_the_outer_local_in_a_loop_still_forgets_the_narrowing() {
     rejects(
         &format!(
-            "{NODE}fn f(n: Node | None) -> int {{\n    let mut x = n\n    if x is None {{\n        return 0\n    }}\n    for i in range(2) {{\n        if i == 1 {{\n            let y = 1\n            print(y)\n        }}\n        x = None\n    }}\n    return x.value\n}}\n\nfn main() {{\n    print(f(Node(value=1)))\n}}\n"
+            "{NODE}fn f(n: Node | None) -> int {{\n    let mut x = n;\n    if x is None {{\n        return 0;\n    }}\n    for i in range(2) {{\n        if i == 1 {{\n            let y = 1;\n            print(y);\n        }}\n        x = None;\n    }}\n    return x.value;\n}}\n\nfn main() {{\n    print(f(Node(value=1)));\n}}\n"
         ),
         1,
         &["`Node | None` may be `None` here"],
@@ -468,7 +470,7 @@ fn reassigning_the_outer_local_in_a_loop_still_forgets_the_narrowing() {
     // the outer `x` in the enclosing body.
     rejects(
         &format!(
-            "{NODE}fn f(n: Node | None) -> int {{\n    let mut x = n\n    if x is None {{\n        return 0\n    }}\n    let mut k = 0\n    while k < 2 {{\n        if k == 0 {{\n            let x = 5\n            print(x)\n        }}\n        x = None\n        k = k + 1\n    }}\n    return x.value\n}}\n\nfn main() {{\n    print(f(Node(value=1)))\n}}\n"
+            "{NODE}fn f(n: Node | None) -> int {{\n    let mut x = n;\n    if x is None {{\n        return 0;\n    }}\n    let mut k = 0;\n    while k < 2 {{\n        if k == 0 {{\n            let x = 5;\n            print(x);\n        }}\n        x = None;\n        k = k + 1;\n    }}\n    return x.value;\n}}\n\nfn main() {{\n    print(f(Node(value=1)));\n}}\n"
         ),
         1,
         &["`Node | None` may be `None` here"],

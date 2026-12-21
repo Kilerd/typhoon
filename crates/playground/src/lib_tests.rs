@@ -17,7 +17,7 @@ fn all_diagnostics(output: &PlaygroundOutput) -> String {
 
 #[test]
 fn hello_world_compiles() {
-    let out = compile_playground("fn main() {\n    print(\"Hello, Typhoon!\")\n}\n");
+    let out = compile_playground("fn main() {\n    print(\"Hello, Typhoon!\");\n}\n");
     assert!(out.ok, "diagnostics: {}", all_diagnostics(&out));
     assert!(out.diagnostics.is_empty());
     let ir = out.llvm_ir.expect("hello world produces IR");
@@ -48,7 +48,7 @@ fn syntax_error_still_dumps_tokens_and_ast() {
 
 #[test]
 fn type_error_is_reported() {
-    let out = compile_playground("fn main() {\n    let x: str = 1\n}\n");
+    let out = compile_playground("fn main() {\n    let x: str = 1;\n}\n");
     assert!(!out.ok);
     assert!(
         all_diagnostics(&out).contains("mismatched types"),
@@ -110,7 +110,7 @@ fn hostile_input_never_panics() {
         "struct C {\n    x: int\n}\n",
         "fn main() {\n    print(f\"{1 +}\")\n}\n",
         "🌀 = 1\n",
-        "fn main() {\n    return\n}\n\nfn main() {\n    return\n}\n", // duplicate name
+        "fn main() {\n    return;\n}\n\nfn main() {\n    return;\n}\n", // duplicate name
     ];
     for source in sources {
         let out = compile_playground(source);
@@ -135,7 +135,7 @@ fn later_milestone_features_report_the_milestone() {
     // arrive in, rather than a panic (README, "Status"). Skipped once the
     // feature lands, so that this test does not fight the compiler's own
     // progress.
-    let out = compile_playground("fn main() {\n    let xs = {1: 2}\n    print(xs)\n}\n");
+    let out = compile_playground("fn main() {\n    let xs = {1: 2};\n    print(xs);\n}\n");
     if !out.ok {
         assert!(
             all_diagnostics(&out).contains('M'),
@@ -147,8 +147,8 @@ fn later_milestone_features_report_the_milestone() {
 
 #[test]
 fn output_round_trips_through_json() {
-    let out = compile_playground("fn main() {\n    print(1 + 2)\n}\n");
-    let json = compile("fn main() {\n    print(1 + 2)\n}\n");
+    let out = compile_playground("fn main() {\n    print(1 + 2);\n}\n");
+    let json = compile("fn main() {\n    print(1 + 2);\n}\n");
     let parsed: PlaygroundOutput = serde_json::from_str(&json).expect("valid JSON");
     assert_eq!(parsed.ok, out.ok);
     assert_eq!(parsed.llvm_ir, out.llvm_ir);
@@ -187,7 +187,7 @@ fn wasm_bytes(output: &WasmOutput) -> Vec<u8> {
 
 #[test]
 fn hello_world_compiles_to_a_wasm_module() {
-    let out = compile_wasm_playground("fn main() {\n    print(\"Hello, Typhoon!\")\n}\n");
+    let out = compile_wasm_playground("fn main() {\n    print(\"Hello, Typhoon!\");\n}\n");
     assert!(out.ok, "diagnostics: {}", out.diagnostics.join("\n"));
     assert!(out.diagnostics.is_empty());
     // The magic number is all this crate checks: `compile_to_wasm`
@@ -197,7 +197,7 @@ fn hello_world_compiles_to_a_wasm_module() {
 
 #[test]
 fn type_error_produces_no_wasm() {
-    let out = compile_wasm_playground("fn main() {\n    let x: str = 1\n}\n");
+    let out = compile_wasm_playground("fn main() {\n    let x: str = 1;\n}\n");
     assert!(!out.ok);
     assert!(out.wasm.is_none());
     assert!(
@@ -209,7 +209,7 @@ fn type_error_produces_no_wasm() {
 
 #[test]
 fn wasm_output_round_trips_through_json() {
-    let source = "fn main() {\n    print(1 + 2)\n}\n";
+    let source = "fn main() {\n    print(1 + 2);\n}\n";
     let json = compile_wasm(source);
     let parsed: WasmOutput = serde_json::from_str(&json).expect("valid JSON");
     assert!(parsed.ok);
@@ -226,7 +226,7 @@ fn wasm_output_round_trips_through_json() {
     assert!(value["compile_ms"].is_number());
     assert!(value["wasm"].is_string());
 
-    let broken = compile_wasm("fn main() {\n    let x: str = 1\n}\n");
+    let broken = compile_wasm("fn main() {\n    let x: str = 1;\n}\n");
     let value: serde_json::Value = serde_json::from_str(&broken).expect("valid JSON");
     assert_eq!(value["ok"], serde_json::Value::Bool(false));
     assert!(value["wasm"].is_null());
@@ -267,7 +267,7 @@ fn hostile_input_never_panics_in_the_wasm_backend() {
 
 #[test]
 fn an_import_is_reported_instead_of_type_checking() {
-    let source = "import geo\n\nfn main() {\n    print(geo.area())\n}\n";
+    let source = "import geo;\n\nfn main() {\n    print(geo.area());\n}\n";
     let out = compile_playground(source);
     assert!(!out.ok);
     assert_eq!(out.diagnostics.len(), 1, "{}", all_diagnostics(&out));
@@ -291,15 +291,15 @@ fn an_import_is_reported_instead_of_type_checking() {
 #[test]
 fn std_imports_compile_in_the_playground() {
     let source = "\
-import std.env
-import std.fs
-import std.io
+import std.env;
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    print(len(env.args()))
-    let _ = io.read_line()?
-    let _ = fs.read_text(\"data.txt\")
-    return Ok(None)
+    print(len(env.args()));
+    let _ = io.read_line()?;
+    let _ = fs.read_text(\"data.txt\");
+    return Ok(None);
 }
 ";
     let out = compile_playground(source);
@@ -315,11 +315,11 @@ fn main() -> Result<None, io.IoError> {
 fn playground_rejects_c_calls_with_playground_help() {
     let source = "\
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
 fn main() {
-    print(libc.abs(-7))
+    print(libc.abs(-7));
 }
 ";
     let out = compile_playground(source);
@@ -356,11 +356,11 @@ fn main() {
 #[test]
 fn playground_rejects_std_signal_with_signal_help() {
     let source = "\
-import std.signal
+import std.signal;
 
 fn main() {
-    signal.catch_shutdown()
-    print(signal.shutdown_requested())
+    signal.catch_shutdown();
+    print(signal.shutdown_requested());
 }
 ";
     let out = compile_playground(source);
@@ -405,10 +405,10 @@ fn main() {
 #[test]
 fn playground_rejects_std_net_with_network_help() {
     let source = "\
-import std.net
+import std.net;
 
 fn main() {
-    let _ = net.listen(\"127.0.0.1:0\")
+    let _ = net.listen(\"127.0.0.1:0\");
 }
 ";
     let out = compile_playground(source);
@@ -455,12 +455,12 @@ fn playground_accepts_unused_extern_declarations() {
     let source = "\
 @link(\"unused.c\")
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
 fn main() {
-    let p: c_ptr | None = None
-    print(p is None)
+    let p: c_ptr | None = None;
+    print(p is None);
 }
 ";
     let out = compile_playground(source);
@@ -495,9 +495,9 @@ fn playground_llvm_ir_matches_codegen_on_all_examples() {
 #[test]
 fn grouped_non_std_imports_preserve_exact_playground_diagnostic() {
     let source = "\
-import std.io
-import alpha
-import beta
+import std.io;
+import alpha;
+import beta;
 
 fn main() {}
 ";
@@ -537,12 +537,12 @@ fn portable_source_std_module_compiles_in_playground() {
             path: "std.textfmt",
             display_name: "<std>/textfmt.ty",
             source: "\
-import std.textfmt.wrap
+import std.textfmt.wrap;
 
-pub const DEFAULT_WIDTH: int = 8
+pub const DEFAULT_WIDTH: int = 8;
 
 pub fn box_label(s: str) -> str {
-    return wrap.bracket(s)
+    return wrap.bracket(s);
 }
 ",
             targets: Targets::Both,
@@ -552,7 +552,7 @@ pub fn box_label(s: str) -> str {
             display_name: "<std>/textfmt/wrap.ty",
             source: "\
 pub fn bracket(s: str) -> str {
-    return f\"<{s}>\"
+    return f\"<{s}>\";
 }
 ",
             targets: Targets::Both,
@@ -560,10 +560,10 @@ pub fn bracket(s: str) -> str {
     ];
 
     let source = "\
-import std.textfmt
+import std.textfmt;
 
 fn main() {
-    print(textfmt.box_label(\"ok\"), textfmt.DEFAULT_WIDTH)
+    print(textfmt.box_label(\"ok\"), textfmt.DEFAULT_WIDTH);
 }
 ";
     let out = compile_playground_with_std_sources(source, StdSources(SYNTH_STD));
@@ -600,20 +600,20 @@ fn native_only_source_std_module_is_rejected_in_playground() {
         path: "std.native_demo",
         display_name: "<std>/native_demo.ty",
         source: "\
-import std.signal
+import std.signal;
 
 pub fn run() -> bool {
-    return signal.shutdown_requested()
+    return signal.shutdown_requested();
 }
 ",
         targets: Targets::NativeOnly,
     }];
 
     let source = "\
-import std.native_demo
+import std.native_demo;
 
 fn main() {
-    print(native_demo.run())
+    print(native_demo.run());
 }
 ";
     let out = compile_playground_with_std_sources(source, StdSources(NATIVE_STD));
@@ -652,17 +652,17 @@ fn main() {
 #[test]
 fn playground_compiles_production_std_json_and_http_proto() {
     let source = "\
-import std.http.proto
-import std.json
+import std.http.proto;
+import std.json;
 
 fn main() -> Result<None, str> {
-    let w = json.JsonWriter.new()
-    w.begin_object()
-    w.field_str(\"mime\", proto.mime_type(\"app.wasm\"))
-    w.field_str(\"date\", proto.format_http_date(0))
-    w.end_object()
-    print(w.to_str())
-    return Ok(None)
+    let w = json.JsonWriter.new();
+    w.begin_object();
+    w.field_str(\"mime\", proto.mime_type(\"app.wasm\"));
+    w.field_str(\"date\", proto.format_http_date(0));
+    w.end_object();
+    print(w.to_str());
+    return Ok(None);
 }
 ";
     let out = compile_playground(source);
@@ -677,10 +677,10 @@ fn main() -> Result<None, str> {
 #[test]
 fn playground_rejects_production_std_http() {
     let source = "\
-import std.http
+import std.http;
 
 fn main() {
-    let _ = http.ServerConfig.default()
+    let _ = http.ServerConfig.default();
 }
 ";
     let out = compile_playground(source);
@@ -718,7 +718,7 @@ fn memory_limit_outputs_carry_the_limit_error() {
 
 #[test]
 fn entry_points_record_no_limit_hit_for_programs_that_fit() {
-    let source = "fn main() {\n    print(1)\n}\n";
+    let source = "fn main() {\n    print(1);\n}\n";
     let out: PlaygroundOutput = serde_json::from_str(&compile(source)).expect("JSON");
     assert!(out.ok, "diagnostics: {}", all_diagnostics(&out));
     let run: WasmOutput = serde_json::from_str(&compile_wasm(source)).expect("JSON");

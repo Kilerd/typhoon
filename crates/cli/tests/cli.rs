@@ -331,12 +331,12 @@ fn every_subcommand_loads_the_modules_beside_the_entry_file() {
         &[
             (
                 "main.ty",
-                "import stats\n\nfn main() {\n    print(stats.average(2.0, 5.0))\n}\n",
+                "import stats;\n\nfn main() {\n    print(stats.average(2.0, 5.0));\n}\n",
             ),
             (
                 "stats.ty",
-                "pub fn average(a: float, b: float) -> float { return (a + b) / 2.0 }\n\n\
-                 fn main() { print(average(1.0, 2.0)) }\n",
+                "pub fn average(a: float, b: float) -> float { return (a + b) / 2.0; }\n\n\
+                 fn main() { print(average(1.0, 2.0)); }\n",
             ),
         ],
     );
@@ -379,8 +379,8 @@ fn the_memory_limit_ends_before_the_executable_is_linked() {
             (
                 "main.ty",
                 "@link(\"big.c\")\n\
-                 extern big {\n    fn byte_at(i: int) -> int\n}\n\n\
-                 fn main() {\n    print(big.byte_at(0))\n}\n",
+                 extern big {\n    fn byte_at(i: int) -> int;\n}\n\n\
+                 fn main() {\n    print(big.byte_at(0));\n}\n",
             ),
         ],
     );
@@ -472,7 +472,7 @@ fn hello_under_a_tiny_memory_limit_works_or_leaves_nothing() {
 fn a_missing_module_is_a_compile_error() {
     let root = temp_program(
         "missing-module",
-        &[("main.ty", "import nope\n\nfn main() {}\n")],
+        &[("main.ty", "import nope;\n\nfn main() {}\n")],
     );
     let out = typhoon(&[
         "check",
@@ -499,9 +499,9 @@ fn run_forwards_arguments_and_standard_input_to_the_program() {
         "std-input",
         &[(
             "main.ty",
-            "import std.env\nimport std.io\n\n\
+            "import std.env;\nimport std.io;\n\n\
              fn main() -> Result<None, io.IoError> {\n    \
-             print(env.args())\n    print(io.read_stdin()?)\n    return Ok(None)\n}\n",
+             print(env.args());\n    print(io.read_stdin()?);\n    return Ok(None);\n}\n",
         )],
     );
     let main = root.join("main.ty");
@@ -534,8 +534,8 @@ fn run_forwards_arguments_that_are_not_utf8() {
         "std-raw-args",
         &[(
             "main.ty",
-            "import std.env\n\nfn main() {\n    let args = env.args()\n    \
-             print(len(args), len(args[0]), args[0])\n}\n",
+            "import std.env;\n\nfn main() {\n    let args = env.args();\n    \
+             print(len(args), len(args[0]), args[0]);\n}\n",
         )],
     );
     let out = Command::new(env!("CARGO_BIN_EXE_typhoon"))
@@ -560,7 +560,7 @@ fn run_propagates_process_exit_status() {
         "process-exit",
         &[(
             "main.ty",
-            "import std.process\n\nfn main() {\n    print(\"bye\")\n    process.exit(3)\n}\n",
+            "import std.process;\n\nfn main() {\n    print(\"bye\");\n    process.exit(3);\n}\n",
         )],
     );
     let out = Command::new(env!("CARGO_BIN_EXE_typhoon"))
@@ -745,11 +745,11 @@ fn check_sigint_to_run_pgrp(block_sigint_in_runner: bool) {
         label,
         &[(
             "main.ty",
-            "import std.io\nimport std.time\n\n\
-             fn main() {\n    print(\"ready\")\n    io.flush()\n    \
-             let t0 = time.monotonic_ns()\n    \
+            "import std.io;\nimport std.time;\n\n\
+             fn main() {\n    print(\"ready\");\n    io.flush();\n    \
+             let t0 = time.monotonic_ns();\n    \
              while time.monotonic_ns() - t0 < 15000000000 {\n        \
-             let _ = time.monotonic_ns()\n    }\n}\n",
+             let _ = time.monotonic_ns();\n    }\n}\n",
         )],
     );
     let mut guard = KillPgrpOnDrop {
@@ -866,9 +866,9 @@ fn run_sigint_caught_by_program_returns_program_status() {
         "run-sigint-catch",
         &[(
             "main.ty",
-            "import std.io\nimport std.process\nimport std.signal\n\n\
-             fn main() {\n    signal.catch_shutdown()\n    print(\"ready\")\n    io.flush()\n    \
-             while not signal.shutdown_requested() {\n    }\n    process.exit(7)\n}\n",
+            "import std.io;\nimport std.process;\nimport std.signal;\n\n\
+             fn main() {\n    signal.catch_shutdown();\n    print(\"ready\");\n    io.flush();\n    \
+             while not signal.shutdown_requested() {\n    }\n    process.exit(7);\n}\n",
         )],
     );
     let mut guard = KillPgrpOnDrop {
@@ -896,10 +896,10 @@ fn run_second_sigint_to_catching_program_exits_130() {
         "run-sigint-twice",
         &[(
             "main.ty",
-            "import std.io\nimport std.signal\n\n\
-             fn main() {\n    signal.catch_shutdown()\n    print(\"ready\")\n    io.flush()\n    \
-             while not signal.shutdown_requested() {\n    }\n    print(\"ack\")\n    io.flush()\n    \
-             while True {\n        let _ = signal.shutdown_requested()\n    }\n}\n",
+            "import std.io;\nimport std.signal;\n\n\
+             fn main() {\n    signal.catch_shutdown();\n    print(\"ready\");\n    io.flush();\n    \
+             while not signal.shutdown_requested() {\n    }\n    print(\"ack\");\n    io.flush();\n    \
+             while True {\n        let _ = signal.shutdown_requested();\n    }\n}\n",
         )],
     );
     let mut guard = KillPgrpOnDrop {
@@ -927,7 +927,7 @@ fn run_maps_child_signal_death_to_128_plus_signal() {
     ensure_runtime_lib();
     let pipe_root = temp_program(
         "run-sigpipe",
-        &[("main.ty", "fn main() {\n    print(\"hello\")\n}\n")],
+        &[("main.ty", "fn main() {\n    print(\"hello\");\n}\n")],
     );
     let (reader, writer) = std::io::pipe().expect("pipe");
     drop(reader);

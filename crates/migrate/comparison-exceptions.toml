@@ -5,24 +5,1867 @@
 # until PR 5 has landed. An entry without `artifact` covers only a whole entry
 # that was added or removed; any other difference names its artifact.
 #
-# This PR (part 1, §4.12 #1): the parser accepts `;` at statement ends.
+# This PR (part 2, §4.12 #2): every repository source gains `;` at statement
+# ends; every AST, HIR, LLVM IR, user `.wasm`, and runtime artifact is
+# byte-identical, and only the quoted source lines in rendered diagnostics
+# show the added `;`.
 
 [[difference]]
-entry = "fail/semicolon_rejected"
-change = "removed"
-reason = "a `;` that ends a statement is accepted now; the program moved to `tests/run/semicolon_accepted.ty`"
+entry = "fail/assign_float_to_int"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
 
 [[difference]]
-entry = "run/semicolon_accepted"
-change = "added"
-reason = "the program of `tests/fail/semicolon_rejected.ty`, which now compiles and runs"
+entry = "fail/assign_str_to_int"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
 
 [[difference]]
-entry = "fail/semicolon_after_field"
-change = "added"
-reason = "a `;` after a `struct` field is still rejected with today's message"
+entry = "fail/assoc_call_misuse"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
 
 [[difference]]
-entry = "run/semicolon_terminators"
-change = "added"
-reason = "every statement and bodiless declaration ending with `;` compiles and runs"
+entry = "fail/assoc_generic_uninferred"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_bytes_checked_def"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_bytes_deferred"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_bytes_sub_param"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_bytes_template"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_index_immutable"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_list_checked_def"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_list_deferred"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_list_sub_param"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_list_template"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_mutability"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_reserved_dunders"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_struct_errors"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_types"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/aug_assign_uninit_no_cascade"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/augmented_assignment"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bad_format_spec"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bitwise_on_float"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_ctor_args"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_extern_rejected"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_format_spec"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_import_as_bytes"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_import_std_ioerror_as_bytes"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_is_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_method_errors"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_no_hash_ord"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_ord_in_const"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_ord_literal_len"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_ord_shadowed_const_local"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/bytes_str_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/compare_chain_link_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/comprehension_over_int"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/comprehension_variable_scope"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/const_assignment"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/const_not_constant"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/const_shadows_builtin"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/const_short_circuit_still_typed"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/const_wrong_type"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ctor_duplicate_field"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ctor_field_type"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ctor_missing_field"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ctor_positional_argument"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ctor_unknown_field"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/declaration_without_value"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_comp_annotation_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_comp_value_none"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_empty_needs_annotation"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_equality"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_float_key"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_get_wrong_default"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_key_type_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_literal_mixed_values"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_struct_key"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_tuple_struct_key"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/dict_value_type_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/duplicate_kwarg"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/enum_derive_fields"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/enum_is"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/enum_is_assoc_fn"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/enum_misuse"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/enum_sorted_bound"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/enum_sorted_no_lt"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/enum_sorted_private_lt"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/enum_variant_import"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/enum_visibility"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ffi_boundary_types"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ffi_c_ptr_ops"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ffi_calls_and_names"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ffi_private_block"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ffi_reserved_and_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ffi_shadow_comp"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/ffi_shadow_let"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/field_call_parens"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/field_read_unknown"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/field_write_type"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/field_write_unknown"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/float_pow_int"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/for_var_out_of_scope"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/for_var_type_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/fstring_container"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/fstring_dict"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_args_on_non_generic_fn"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_args_on_non_generic_struct"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_cannot_infer"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_dict_struct_key"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_inferred_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_instantiation_stack"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_none_type_argument"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_operator_on_instance"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_polymorphic_recursion"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_struct_wrong_type_arg_count"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/generic_wrong_type_arg_count"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/impl_header_errors"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/import_cycle"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/import_entry"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/import_names"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/item_named_like_module"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/len_struct_instance"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_assign_twice"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_deferred_assigned_twice"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_deferred_in_loop"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_deferred_read_in_own_init"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_guide_errors"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_loop_var_immutable"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_out_of_scope"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_param_immutable"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_self_assign"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_tuple_annotation_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_tuple_arity"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_tuple_reassign_immutable"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/let_undeclared_assign"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/list_append_arity"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/list_append_type"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/list_element_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/list_element_none"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/list_index_assign_type"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/list_index_not_int"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/list_method_returns_unit"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/list_mixed_elements"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/match_bindings_invalid"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/match_const_import"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/match_pattern_types"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/match_too_complex_recovery"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/match_type_parameter"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/match_unreachable"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/method_arg_type"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/method_as_value"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/method_on_int"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/method_unknown"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/method_wrong_arity"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/mismatch_int_float"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/mismatch_str_int"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/missing_argument"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/module_alias_rules"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/module_builtin_trait"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/module_case"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/module_not_found"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/module_std"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/modules_hygiene"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/not_on_int"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/operator_reflected"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_argument"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_field_read"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_narrowing_after_loop"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_narrowing_for_variable"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_narrowing_in_while"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_narrowing_needs_local"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_narrowing_reassigned_in_for"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_narrowing_reassigned_in_nested_loop"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_narrowing_reassigned_in_while"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_reassignment_drops_narrowing"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/optional_unnarrowed_value"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/print_none"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/print_struct_instance"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/private_dunder"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/private_items"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/private_struct_members"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/qualified_names"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/range_outside_for"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/redeclared_local"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_checked_generic_eq"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_const_initializer"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_ctor_needs_type"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_is_ctor"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_is_identity"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_must_use"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_must_use_checked_generic"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_must_use_template_generic"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_no_implicit_wrap"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_not_hashable"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_panic_misuse"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_parse_args"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_propagate_error_type"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_propagate_in_plain_main"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_propagate_needs_result"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_propagate_operand"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_question_plain_name"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_reserved_name"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_reserved_name_items"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_type_as_value"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_unit_payload_binding"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_unknown_method"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_unwrap_needs_repr"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/result_variant_test_operand"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/return_value_in_unit_fn"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/return_without_value"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/set_comp_unhashable"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/set_empty_braces"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/set_empty_needs_annotation"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/set_index"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/set_method_unknown"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/set_struct_element"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/slice_bound_not_int"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/slice_list"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/sorted_structs"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_alias_len_module"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_alias_panic"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_eprint_keyword"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_eprint_shadow_const"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_eprint_shadow_imported_const"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_eprint_shadow_local"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_eprint_shadow_module"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_fn_as_value"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_fn_type_args"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_fs_list_dir_unused"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_fs_write_bytes_str"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_fs_write_text_unused"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_http_errors"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_import_collides"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_import_method"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_import_root"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_import_unknown_item"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_import_unknown_module"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_io_error_as_value"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_io_error_ctor"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_io_error_eq"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_io_error_hash"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_io_error_result_eq"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_io_write_type"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_json_http_proto_errors"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_keyword_arg"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_local_shadows_module"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_net_opaque_ctor"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_net_opaque_eq"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_net_poller_opaque"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_net_poller_unused_result"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_net_unknown_method"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_net_unused_result"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_net_write_bad_type"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_process_exit_as_value"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_process_unknown_item"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_read_stdin_bytes_unused"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_time_local_shadow"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_unknown_module_services"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/std_unused_result"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/str_index_assignment"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/str_method_extra_arg"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/str_method_missing_arg"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/str_struct_instance"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/struct_argument_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/struct_key_hash_without_eq"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/struct_key_needs_bound"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/trait_bound_keyword_call"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/trait_bound_method_not_declared"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/trait_bound_not_satisfied"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/trait_default_checked_once"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/trait_default_self_call"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/trait_hash_deferred"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/trait_is_on_type_parameter"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/trait_missing_method"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/trait_signature_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/tuple_index_not_constant"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/tuple_index_out_of_range"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/tuple_member_assignment"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/type_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/undefined_function"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/undefined_name"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unknown_format_spec"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unknown_kwarg"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unpack_arity_mismatch"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unpack_non_tuple"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unsupported_attribute"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unsupported_index"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unsupported_len"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unsupported_list"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unsupported_str_builtin"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unsupported_tuple"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unused_value_bare_set"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unused_value_leading_bracket"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unused_value_leading_minus"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unused_value_leading_paren"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/unused_value_return_newline"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/use_before_assign_if"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/use_before_assign_loop"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "fail/wrong_arity"
+artifact = "native diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_checksum"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_libc"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_modules"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_order"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_panic_cint_high"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_panic_cint_low"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_panic_nul"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_panic_null_ptr"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_panic_null_str"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_pointers"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_same_c_symbol_two_blocks"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_wasm_generic_twice"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_wasm_generic_uninstantiated"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/ffi_wasm_unused_trait_default"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_http_invalid_config_panic"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_http_serve_static_empty_root_panic"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_http_serve_static_nul_root_panic"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_http_wasm_direct"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_http_wasm_indirect"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_http_with_proto"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_net_mixed_signal_wasm"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_net_other_module"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_net_poller_errors"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_net_poller_roundtrip"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_net_read_into_neg_panic"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_net_read_into_zero_panic"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_net_tcp_roundtrip"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_net_write_from_neg_panic"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_net_write_from_oob_panic"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_signal_basic"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "run/std_signal_other_module"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"
+
+[[difference]]
+entry = "site/server"
+artifact = "wasm diagnostics"
+change = "changed"
+reason = "quoted source lines in the rendered diagnostic gained `;`"

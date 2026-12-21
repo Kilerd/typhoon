@@ -80,7 +80,10 @@ fn the_four_single_name_forms() {
 
 #[test]
 fn a_deferred_let_has_a_type_and_no_value() {
-    for (src, want) in [("let origin: Point", "origin"), ("let mut n: int", "mut n")] {
+    for (src, want) in [
+        ("let origin: Point;", "origin"),
+        ("let mut n: int;", "mut n"),
+    ] {
         let stmt = only(src);
         assert_eq!(pattern(&stmt), want);
         assert_eq!(parts(&stmt).1, None);

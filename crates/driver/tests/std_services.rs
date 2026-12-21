@@ -66,32 +66,32 @@ fn fill_pipe(pipe: &mut impl Write) -> usize {
 const CLOSED_PIPE_CASES: &[(&str, &str, bool)] = &[
     (
         "buffered_return",
-        "fn main() {\n    print(\"hello\")\n}\n",
+        "fn main() {\n    print(\"hello\");\n}\n",
         false,
     ),
     (
         "process_exit",
-        "import std.process\nfn main() {\n    print(\"hello\")\n    process.exit(0)\n}\n",
+        "import std.process;\nfn main() {\n    print(\"hello\");\n    process.exit(0);\n}\n",
         false,
     ),
     (
         "flush_stops_before_eprint",
-        "import std.io\nfn main() {\n    io.write(\"hello\")\n    io.flush()\n    eprint(\"must-not-appear\")\n}\n",
+        "import std.io;\nfn main() {\n    io.write(\"hello\");\n    io.flush();\n    eprint(\"must-not-appear\");\n}\n",
         false,
     ),
     (
         "eprint_closed_stderr",
-        "fn main() {\n    eprint(\"oops\")\n}\n",
+        "fn main() {\n    eprint(\"oops\");\n}\n",
         true,
     ),
     (
         "fs_flushes_closed_stdout",
-        "import std.fs\nimport std.io\nfn main() -> Result<None, io.IoError> {\n    print(\"hello\")\n    let _ = fs.read_text(\"f.txt\")?\n    return Ok(None)\n}\n",
+        "import std.fs;\nimport std.io;\nfn main() -> Result<None, io.IoError> {\n    print(\"hello\");\n    let _ = fs.read_text(\"f.txt\")?;\n    return Ok(None);\n}\n",
         false,
     ),
     (
         "fs_write_flushes_closed_stdout",
-        "import std.fs\nimport std.io\nfn main() -> Result<None, io.IoError> {\n    print(\"hello\")\n    fs.write_text(\"must_not_exist.txt\", \"x\")?\n    return Ok(None)\n}\n",
+        "import std.fs;\nimport std.io;\nfn main() -> Result<None, io.IoError> {\n    print(\"hello\");\n    fs.write_text(\"must_not_exist.txt\", \"x\")?;\n    return Ok(None);\n}\n",
         false,
     ),
 ];
@@ -231,21 +231,21 @@ fn closed_standard_fds_reopened_on_dev_null() {
     let scratch = Scratch::new("closed-fds");
     std::fs::write(scratch.join("probe.txt"), "ok\n").expect("write probe");
     let src = r#"
-import std.fs
-import std.io
-import std.time
+import std.fs;
+import std.io;
+import std.time;
 
 fn main() -> Result<None, io.IoError> {
-    let line = io.read_line()?
-    print("dropped")
-    io.flush()
-    let text = fs.read_text("probe.txt")?
-    eprint(f"ready:{line}:{text.strip()}")
-    let t0 = time.monotonic_ns()
+    let line = io.read_line()?;
+    print("dropped");
+    io.flush();
+    let text = fs.read_text("probe.txt")?;
+    eprint(f"ready:{line}:{text.strip()}");
+    let t0 = time.monotonic_ns();
     while time.monotonic_ns() - t0 < 5000000000 {
-        let _ = time.monotonic_ns()
+        let _ = time.monotonic_ns();
     }
-    return Ok(None)
+    return Ok(None);
 }
 "#;
     let bin = compile_native("closed_fds", src, scratch.path());
@@ -333,15 +333,15 @@ fn check_flush_without_other_flush_point(program: &Path, args: &[&OsStr]) {
 fn io_flush_delivers_bytes_without_other_flush_point() {
     let scratch = Scratch::new("flush-only");
     let src = r#"
-import std.io
-import std.time
+import std.io;
+import std.time;
 
 fn main() {
-    io.write("prompt:")
-    io.flush()
-    let t0 = time.monotonic_ns()
+    io.write("prompt:");
+    io.flush();
+    let t0 = time.monotonic_ns();
     while time.monotonic_ns() - t0 < 10000000000 {
-        let _ = time.monotonic_ns()
+        let _ = time.monotonic_ns();
     }
 }
 "#;
@@ -533,28 +533,28 @@ impl NonblockingDrain<'_> {
 fn full_nonblocking_pipe_stdout_and_stderr_native_and_node() {
     let scratch = Scratch::new("full-nb-streams");
     let stdout_src = r#"
-import std.io
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    io.write("ready\n")
-    io.flush()
-    let _ = io.read_line()?
-    io.write("x")
-    io.flush()
-    io.write_err("done\n")
-    return Ok(None)
+    io.write("ready\n");
+    io.flush();
+    let _ = io.read_line()?;
+    io.write("x");
+    io.flush();
+    io.write_err("done\n");
+    return Ok(None);
 }
 "#;
     let stderr_src = r#"
-import std.io
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    io.write_err("ready\n")
-    let _ = io.read_line()?
-    io.write_err("x")
-    io.write("done\n")
-    io.flush()
-    return Ok(None)
+    io.write_err("ready\n");
+    let _ = io.read_line()?;
+    io.write_err("x");
+    io.write("done\n");
+    io.flush();
+    return Ok(None);
 }
 "#;
     let out_bin = compile_native("nb_out", stdout_src, scratch.path());
@@ -582,14 +582,14 @@ fn main() -> Result<None, io.IoError> {
 fn stdout_redirected_to_file_flushes_before_fs_read() {
     let scratch = Scratch::new("stdout-file-fs");
     let src = r#"
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    print("A")
-    let seen = fs.read_text("out.txt")?
-    eprint(f"seen={repr(seen)}")
-    return Ok(None)
+    print("A");
+    let seen = fs.read_text("out.txt")?;
+    eprint(f"seen={repr(seen)}");
+    return Ok(None);
 }
 "#;
     let bin = compile_native("file_flush", src, scratch.path());
@@ -627,15 +627,15 @@ fn node_std_services_smoke_merged_streams_and_env() {
 
     // 1. Interleaved raw bytes and text: separate pipes AND merged single pipe.
     let interleave_src = r#"
-import std.io
+import std.io;
 
 fn main() {
-    io.write(b"a\x00\xff")
-    print("B")
-    eprint("E1")
-    io.write("C")
-    io.write_err(b"\xfeE2\n")
-    print("D")
+    io.write(b"a\x00\xff");
+    print("B");
+    eprint("E1");
+    io.write("C");
+    io.write_err(b"\xfeE2\n");
+    print("D");
 }
 "#;
     let bin = compile_native("interleave", interleave_src, scratch.path());
@@ -671,18 +671,18 @@ fn main() {
     // malformed UTF-8 sequence (lone continuation, overlong, truncated,
     // surrogate, >U+10FFFF, invalid lead byte) per RFC-0010 §4.6 #3 & §7.
     let env_src = r#"
-import std.env
+import std.env;
 
 fn main() {
-    print(repr(env.get("EMPTY")))
-    print(repr(env.get("BOM")))
-    print(env.get("toString"))
-    print(repr(env.get("BAD_LEAD")))
-    print(repr(env.get("BAD_CONT")))
-    print(repr(env.get("BAD_OVERLONG")))
-    print(repr(env.get("BAD_TRUNC")))
-    print(repr(env.get("BAD_SURR")))
-    print(repr(env.get("BAD_HIGH")))
+    print(repr(env.get("EMPTY")));
+    print(repr(env.get("BOM")));
+    print(env.get("toString"));
+    print(repr(env.get("BAD_LEAD")));
+    print(repr(env.get("BAD_CONT")));
+    print(repr(env.get("BAD_OVERLONG")));
+    print(repr(env.get("BAD_TRUNC")));
+    print(repr(env.get("BAD_SURR")));
+    print(repr(env.get("BAD_HIGH")));
 }
 "#;
     let env_bin = compile_native("env_smoke", env_src, scratch.path());
@@ -719,7 +719,7 @@ fn main() {
     );
 
     // 3. process.exit(3) under Node.js.
-    let exit_src = "import std.process\nfn main() {\n    print(\"x\")\n    process.exit(3)\n}\n";
+    let exit_src = "import std.process;\nfn main() {\n    print(\"x\");\n    process.exit(3);\n}\n";
     let exit_js = compile_node_pkg("exit3", exit_src, &scratch.join("pkg-exit3"));
     let out = Command::new("node")
         .arg(&exit_js)
@@ -736,27 +736,27 @@ fn node_loader_playground_config_and_write_errors() {
     }
     let scratch = Scratch::new("node-loader-opts");
     let pg_src = r#"
-import std.env
-import std.fs
-import std.io
+import std.env;
+import std.fs;
+import std.io;
 
 fn main() {
-    print(env.get("PATH"))
-    let r = fs.read_text("x.txt")
+    print(env.get("PATH"));
+    let r = fs.read_text("x.txt");
     if r is Err {
-        print(r.message())
+        print(r.message());
     }
 }
 "#;
     let write_src = r#"
-import std.io
+import std.io;
 
 fn main() {
-    io.write("first")
-    io.flush()
-    eprint("after-out")
-    io.write_err("err-second")
-    print("after-err")
+    io.write("first");
+    io.flush();
+    eprint("after-out");
+    io.write_err("err-second");
+    print("after-err");
 }
 "#;
     let pg_wasm = wasm::compile_to_wasm("pg.ty", pg_src).expect("wasm compiles");
@@ -847,12 +847,12 @@ fn node_program_tail_write_policy_with_preload() {
     }
     let scratch = Scratch::new("node-preload");
     let src = r#"
-import std.io
+import std.io;
 
 fn main() {
-    io.write("hello!")
-    io.flush()
-    io.write_err("err!")
+    io.write("hello!");
+    io.flush();
+    io.write_err("err!");
 }
 "#;
     let loader = compile_node_pkg("policy", src, &scratch.join("pkg"));

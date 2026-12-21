@@ -8,29 +8,29 @@
 
 const PROGRAM: &str = "\
 fn read_byte(b: bytes, i: int) -> int {
-    return b[i]
+    return b[i];
 }
 
 fn write_byte(b: bytes, i: int, v: int) {
-    b[i] = v
+    b[i] = v;
 }
 
 fn make_literal() -> bytes {
-    return b\"AB\\x00\\xff\"
+    return b\"AB\\x00\\xff\";
 }
 
 fn bits_of(x: float) -> int {
-    return x.to_bits()
+    return x.to_bits();
 }
 
 fn from_bits(n: int) -> float {
-    return float.from_bits(n)
+    return float.from_bits(n);
 }
 
 fn main() {
-    let b = make_literal()
-    write_byte(b, 1, 67)
-    print(read_byte(b, 0), bits_of(from_bits(0)))
+    let b = make_literal();
+    write_byte(b, 1, 67);
+    print(read_byte(b, 0), bits_of(from_bits(0)));
 }
 ";
 

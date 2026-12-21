@@ -8,7 +8,7 @@
 //! ```
 //! use typhoon_diag::{Diagnostics, SourceMap};
 //!
-//! let src = "fn main() {\n    print(1 + 2)\n}\n";
+//! let src = "fn main() {\n    print(1 + 2);\n}\n";
 //! let mut sources = SourceMap::new();
 //! let file = sources.add("main.ty", src);
 //! let mut diags = Diagnostics::new();

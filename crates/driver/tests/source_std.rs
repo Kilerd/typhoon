@@ -30,11 +30,11 @@ static PORTABLE_STD: &[StdSourceModule] = &[
         display_name: "<std>/extra.ty",
         source: "\
 pub fn exported_helper() -> int {
-    return 99
+    return 99;
 }
 
 fn secret_helper() -> int {
-    return 1
+    return 1;
 }
 ",
         targets: Targets::Both,
@@ -44,7 +44,7 @@ fn secret_helper() -> int {
         display_name: "<std>/ns/leaf.ty",
         source: "\
 pub fn leaf_val() -> int {
-    return 7
+    return 7;
 }
 ",
         targets: Targets::Both,
@@ -53,14 +53,14 @@ pub fn leaf_val() -> int {
         path: "std.textfmt",
         display_name: "<std>/textfmt.ty",
         source: "\
-import std.io
-import std.fs
-import std.textfmt.wrap
+import std.io;
+import std.fs;
+import std.textfmt.wrap;
 
-pub const DEFAULT_WIDTH: int = 8
+pub const DEFAULT_WIDTH: int = 8;
 
 pub trait Format {
-    fn format(self) -> str
+    fn format(self) -> str;
 }
 
 pub struct Boxed {
@@ -70,33 +70,33 @@ pub struct Boxed {
 
 impl Boxed {
     pub fn new(label: str) -> Self {
-        return Self(label=label, _pad=\" \")
+        return Self(label=label, _pad=\" \");
     }
 
     pub fn render(self) -> str {
-        return surround(self.label, self._pad)
+        return surround(self.label, self._pad);
     }
 
     fn secret(self) -> str {
-        return self.label
+        return self.label;
     }
 }
 
 fn surround(text: str, pad: str) -> str {
-    return f\"[{pad}{text}{pad}]\"
+    return f\"[{pad}{text}{pad}]\";
 }
 
 pub fn show_fmt<T: Format>(x: T) -> str {
-    return wrap.bracket(x.format())
+    return wrap.bracket(x.format());
 }
 
 pub fn id<T>(x: T) -> T {
-    return x
+    return x;
 }
 
 pub fn read_trimmed(path: str) -> Result<str, io.IoError> {
-    let raw = fs.read_text(path)?
-    return Ok(raw.strip())
+    let raw = fs.read_text(path)?;
+    return Ok(raw.strip());
 }
 ",
         targets: Targets::Both,
@@ -106,7 +106,7 @@ pub fn read_trimmed(path: str) -> Result<str, io.IoError> {
         display_name: "<std>/textfmt/sub.ty",
         source: "\
 pub fn tag(s: str) -> str {
-    return f\"({s})\"
+    return f\"({s})\";
 }
 ",
         targets: Targets::Both,
@@ -116,7 +116,7 @@ pub fn tag(s: str) -> str {
         display_name: "<std>/textfmt/wrap.ty",
         source: "\
 pub fn bracket(s: str) -> str {
-    return f\"<{s}>\"
+    return f\"<{s}>\";
 }
 ",
         targets: Targets::Both,
@@ -129,7 +129,7 @@ static NATIVE_DEMO_STD: &[StdSourceModule] = &[StdSourceModule {
     path: "std.native_demo",
     display_name: "<std>/native_demo.ty",
     source: "\
-import std.signal
+import std.signal;
 
 pub struct Handle {
     _id: int
@@ -137,11 +137,11 @@ pub struct Handle {
 
 impl Handle {
     pub fn create(n: int) -> Self {
-        return Self(_id=n)
+        return Self(_id=n);
     }
 
     pub fn ping(self) -> int {
-        return self._id + 1
+        return self._id + 1;
     }
 }
 
@@ -151,19 +151,19 @@ pub struct Box<T> {
 
 impl<T> Box<T> {
     pub fn make(value: T) -> Self {
-        return Self(value=value)
+        return Self(value=value);
     }
 
     pub fn get(self) -> T {
-        return self.value
+        return self.value;
     }
 }
 
 pub fn run() -> int {
     if signal.shutdown_requested() {
-        return 1
+        return 1;
     }
-    return 42
+    return 42;
 }
 ",
     targets: Targets::NativeOnly,
@@ -211,10 +211,10 @@ fn single_file_errors(name: &str, src: &str) -> Vec<String> {
 #[test]
 fn single_file_import_and_type_error_both_reported_in_order() {
     let src = "\
-import helper
+import helper;
 
 fn main() {
-    let x: str = 1
+    let x: str = 1;
 }
 ";
     let diags = single_file_errors("main.ty", src);
@@ -257,8 +257,8 @@ def main() {}
 #[test]
 fn single_file_std_nope_and_std_eq_preserves_order_and_reports_once() {
     let aliased = "\
-import std.nope
-import std.Eq as e
+import std.nope;
+import std.Eq as e;
 
 fn main() {}
 ";
@@ -276,8 +276,8 @@ fn main() {}
     );
 
     let bare = "\
-import std.nope
-import std.Eq
+import std.nope;
+import std.Eq;
 
 fn main() {}
 ";
@@ -311,8 +311,8 @@ fn path_mode_module_std_and_nested_unknown_std_preserved() {
         &dir,
         "main.ty",
         "\
-import std
-import std.os
+import std;
+import std.os;
 
 fn main() {}
 ",
@@ -326,7 +326,7 @@ fn main() {}
         &dir,
         "nested.ty",
         "\
-import std.os.Socket
+import std.os.Socket;
 
 fn main() {}
 ",
@@ -343,8 +343,8 @@ fn path_mode_std_eq_and_missing_module_both_reported_by_loader() {
         &dir,
         "main.ty",
         "\
-import std.Eq
-import nope
+import std.Eq;
+import nope;
 
 fn main() {}
 ",
@@ -362,10 +362,10 @@ fn path_mode_std_eq_and_type_error_skips_sema() {
         &dir,
         "main.ty",
         "\
-import std.Eq
+import std.Eq;
 
 fn main() {
-    let x: str = 1
+    let x: str = 1;
 }
 ",
     );
@@ -377,7 +377,7 @@ fn main() {
 
 #[test]
 fn single_file_preserves_verbatim_source_name_in_diagnostics() {
-    let src = "fn main() {\n    let x: str = 1\n}\n";
+    let src = "fn main() {\n    let x: str = 1;\n}\n";
     let diags = single_file_errors("a//b.ty", src);
     assert_eq!(diags.len(), 1, "got diagnostics:\n{}", diags.join("\n"));
     assert!(
@@ -398,11 +398,11 @@ fn end_to_end_portable_source_std_runs_identically_on_native_and_wasm() {
     let dir = Scratch::new("portable-std");
     write_file(&dir, "note.txt", "  hello from disk  \n");
     let src = "\
-import std.textfmt
-import std.textfmt.Boxed
-import std.textfmt.Format
-import std.textfmt.wrap as w
-import std.io
+import std.textfmt;
+import std.textfmt.Boxed;
+import std.textfmt.Format;
+import std.textfmt.wrap as w;
+import std.io;
 
 struct Tag {
     name: str
@@ -410,18 +410,18 @@ struct Tag {
 
 impl Format for Tag {
     fn format(self) -> str {
-        return Boxed.new(self.name).render()
+        return Boxed.new(self.name).render();
     }
 }
 
 fn main() -> Result<None, io.IoError> {
-    let t = Tag(name=\"ok\")
-    print(t.format(), textfmt.DEFAULT_WIDTH)
-    print(textfmt.show_fmt(t), w.bracket(\"hi\"))
-    print(textfmt.id(123), textfmt.id(\"abc\"))
-    let content = textfmt.read_trimmed(\"note.txt\")?
-    print(content)
-    return Ok(None)
+    let t = Tag(name=\"ok\");
+    print(t.format(), textfmt.DEFAULT_WIDTH);
+    print(textfmt.show_fmt(t), w.bracket(\"hi\"));
+    print(textfmt.id(123), textfmt.id(\"abc\"));
+    let content = textfmt.read_trimmed(\"note.txt\")?;
+    print(content);
+    return Ok(None);
 }
 ";
     let main_ty = write_file(&dir, "main.ty", src);
@@ -527,7 +527,7 @@ fn local_std_directory_is_never_loaded_and_std_ty_entry_is_unprivileged() {
     let dir = Scratch::new("std-isolation");
     write_file(&dir, "std.ty", "syntax error {{{{\n");
     write_file(&dir, "std/foo.ty", "syntax error {{{{\n");
-    let main_ty = write_file(&dir, "main.ty", "import std.foo\n\nfn main() {}\n");
+    let main_ty = write_file(&dir, "main.ty", "import std.foo;\n\nfn main() {}\n");
 
     let diags = compile_errors(check_path(&main_ty));
     assert_eq!(diags.len(), 1, "{}", diags.join("\n"));
@@ -544,7 +544,7 @@ fn local_std_directory_is_never_loaded_and_std_ty_entry_is_unprivileged() {
         "std.ty",
         "\
 extern rt {
-    fn ty_print_int(n: int)
+    fn ty_print_int(n: int);
 }
 
 fn main() {}
@@ -584,12 +584,12 @@ fn std_reverse_import_is_rejected_without_touching_user_files() {
     static BAD_STD: &[StdSourceModule] = &[StdSourceModule {
         path: "std.bad",
         display_name: "<std>/bad.ty",
-        source: "import helper\n\npub fn f() {}\n",
+        source: "import helper;\n\npub fn f() {}\n",
         targets: Targets::Both,
     }];
     let dir = Scratch::new("std-reverse");
     write_file(&dir, "helper.ty", "pub fn h() {}\n");
-    let main_ty = write_file(&dir, "main.ty", "import std.bad\n\nfn main() {}\n");
+    let main_ty = write_file(&dir, "main.ty", "import std.bad;\n\nfn main() {}\n");
 
     let diags = compile_errors(check_path_with_std_sources(&main_ty, StdSources(BAD_STD)));
     assert_eq!(diags.len(), 1, "{}", diags.join("\n"));
@@ -619,13 +619,13 @@ fn std_import_cycle_is_rejected_with_std_path_and_bug_note() {
         StdSourceModule {
             path: "std.a",
             display_name: "<std>/a.ty",
-            source: "import std.b\n",
+            source: "import std.b;\n",
             targets: Targets::Both,
         },
         StdSourceModule {
             path: "std.b",
             display_name: "<std>/b.ty",
-            source: "import std.a\n",
+            source: "import std.a;\n",
             targets: Targets::Both,
         },
     ];
@@ -656,11 +656,11 @@ fn extern_block_inside_source_std_module_is_forbidden() {
         display_name: "<std>/ext.ty",
         source: "\
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
 pub fn f() -> int {
-    return 0
+    return 0;
 }
 ",
         targets: Targets::NativeOnly,
@@ -693,19 +693,19 @@ fn portable_std_module_cannot_depend_on_native_only_module() {
         StdSourceModule {
             path: "std.nat",
             display_name: "<std>/nat.ty",
-            source: "pub fn n() -> int {\n    return 1\n}\n",
+            source: "pub fn n() -> int {\n    return 1;\n}\n",
             targets: Targets::NativeOnly,
         },
         StdSourceModule {
             path: "std.port_src",
             display_name: "<std>/port_src.ty",
-            source: "import std.nat\n\npub fn f() -> int {\n    return nat.n()\n}\n",
+            source: "import std.nat;\n\npub fn f() -> int {\n    return nat.n();\n}\n",
             targets: Targets::Both,
         },
         StdSourceModule {
             path: "std.port_virt",
             display_name: "<std>/port_virt.ty",
-            source: "import std.signal\n\npub fn g() -> bool {\n    return signal.shutdown_requested()\n}\n",
+            source: "import std.signal;\n\npub fn g() -> bool {\n    return signal.shutdown_requested();\n}\n",
             targets: Targets::Both,
         },
     ];
@@ -875,7 +875,7 @@ fn main() {
         display_name: "<std>/priv_members.ty",
         source: "\
 trait SecretTrait {
-    fn hidden_op(self) -> int
+    fn hidden_op(self) -> int;
 }
 
 pub struct PubItem {
@@ -884,7 +884,7 @@ pub struct PubItem {
 
 impl SecretTrait for PubItem {
     fn hidden_op(self) -> int {
-        return self.v
+        return self.v;
     }
 }
 
@@ -894,12 +894,12 @@ struct HiddenStruct {
 
 impl HiddenStruct {
     pub fn peek(self) -> int {
-        return self.n
+        return self.n;
     }
 }
 
 pub fn leak_hidden() -> HiddenStruct {
-    return HiddenStruct(n=7)
+    return HiddenStruct(n=7);
 }
 ",
         targets: Targets::Both,
@@ -989,7 +989,7 @@ fn std_generics_are_definition_checked_and_user_instantiation_errors_point_at_us
         display_name: "<std>/badgen.ty",
         source: "\
 pub fn bad_fn<T>(x: T) -> T {
-    return x + x
+    return x + x;
 }
 
 pub struct Holder<T> {
@@ -998,7 +998,7 @@ pub struct Holder<T> {
 
 impl<T> Holder<T> {
     pub fn bad_method(self) -> T {
-        return self.v + self.v
+        return self.v + self.v;
     }
 }
 ",
@@ -1054,11 +1054,11 @@ fn main() {
         display_name: "<std>/poly.ty",
         source: "\
 fn wrap_inner<T>(x: T) -> list<T> {
-    return [x]
+    return [x];
 }
 
 pub fn wrap<T>(x: T) -> list<T> {
-    return wrap_inner(x)
+    return wrap_inner(x);
 }
 ",
         targets: Targets::Both,
@@ -1096,7 +1096,7 @@ fn main() {
     static BROKEN_STD: &[StdSourceModule] = &[StdSourceModule {
         path: "std.broken",
         display_name: "<std>/broken.ty",
-        source: "pub fn oops() -> int {\n    return \"not an int\"\n}\n",
+        source: "pub fn oops() -> int {\n    return \"not an int\";\n}\n",
         targets: Targets::Both,
     }];
     let broken_diags = compile_errors(compile_to_ir_with_std_sources(
@@ -1195,17 +1195,17 @@ fn native_only_source_std_direct_and_indirect_with_exact_use_counts() {
     // Direct: 3 imports + 5 name-resolvable calls = 8 total uses -> "7 more places".
     // The value-receiver method calls `h.ping()` and `b.get()` are NOT counted.
     let direct_src = "\
-import std.native_demo as nd
-import std.native_demo.run
-import std.native_demo.Handle
+import std.native_demo as nd;
+import std.native_demo.run;
+import std.native_demo.Handle;
 
 fn main() {
-    let a = nd.run()
-    let b = run()
-    let h = Handle.create(10)
-    let h2 = nd.Handle.create(20)
-    let boxed = nd.Box<int>.make(5)
-    print(a, b, h.ping(), h2.ping(), boxed.get())
+    let a = nd.run();
+    let b = run();
+    let h = Handle.create(10);
+    let h2 = nd.Handle.create(20);
+    let boxed = nd.Box<int>.make(5);
+    print(a, b, h.ping(), h2.ping(), boxed.get());
 }
 ";
     let direct_ty = write_file(&dir, "direct.ty", direct_src);
@@ -1244,11 +1244,11 @@ fn main() {
 
     // Value-receiver-only usage: still rejected on wasm via the `import`, with 1 more place (Handle.create).
     let method_only_src = "\
-import std.native_demo.Handle
+import std.native_demo.Handle;
 
 fn main() {
-    let h = Handle.create(1)
-    print(h.ping(), h.ping(), h.ping())
+    let h = Handle.create(1);
+    print(h.ping(), h.ping(), h.ping());
 }
 ";
     let method_diags = typhoon_codegen_wasm::compile_to_wasm_with_std_sources(
@@ -1276,11 +1276,11 @@ fn main() {
 
     // Single-segment generic associated call `Item<T>.f()` is counted alongside its import.
     let single_assoc_src = "\
-import std.native_demo.Box
+import std.native_demo.Box;
 
 fn main() {
-    let b = Box<int>.make(7)
-    print(b.get())
+    let b = Box<int>.make(7);
+    print(b.get());
 }
 ";
     let single_assoc_diags = typhoon_codegen_wasm::compile_to_wasm_with_std_sources(
@@ -1307,10 +1307,10 @@ fn main() {
         &dir,
         "server.ty",
         "\
-import std.native_demo
+import std.native_demo;
 
 pub fn start() -> int {
-    return native_demo.run()
+    return native_demo.run();
 }
 ",
     );
@@ -1318,10 +1318,10 @@ pub fn start() -> int {
         &dir,
         "main.ty",
         "\
-import server
+import server;
 
 fn main() {
-    print(server.start())
+    print(server.start());
 }
 ",
     );
@@ -1405,7 +1405,7 @@ fn non_users_have_byte_identical_ir_and_wasm_under_populated_std_sources() {
 /// valid WebAssembly.
 fn verify_std_sources_invariants(std_sources: StdSources) -> Result<(), String> {
     for entry in std_sources.0 {
-        let entry_src = format!("import {}\n\nfn main() {{}}\n", entry.path);
+        let entry_src = format!("import {};\n\nfn main() {{}}\n", entry.path);
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
         let modules = typhoon_loader::load_single_source_with_std_sources(
@@ -1474,10 +1474,12 @@ fn verify_std_sources_invariants(std_sources: StdSources) -> Result<(), String> 
         while let Some((head, _)) = parent.rsplit_once('.') {
             parent = head;
             if parent.matches('.').count() == 1 && std_sources.find(parent).is_none() {
-                let probe = format!("import {parent}\n\nfn main() {{}}\n");
+                let probe = format!("import {parent};\n\nfn main() {{}}\n");
                 if compile_to_ir_with_std_sources("probe.ty", &probe, StdSources(&[])).is_ok() {
-                    let both =
-                        format!("import {parent}\nimport {}\n\nfn main() {{}}\n", entry.path);
+                    let both = format!(
+                        "import {parent};\nimport {};\n\nfn main() {{}}\n",
+                        entry.path
+                    );
                     compile_to_ir_with_std_sources("check_parent.ty", &both, std_sources).map_err(
                         |err| {
                             format!(
@@ -1500,14 +1502,14 @@ fn source_submodule_under_virtual_std_preserves_parent_import_and_suggestions() 
         path: "std.io.buf",
         display_name: "<std>/io/buf.ty",
         source: "\
-import std.io
+import std.io;
 
 pub fn format_line(s: str) -> str {
-    return f\"[buf:{s}]\"
+    return f\"[buf:{s}]\";
 }
 
 pub fn write_buf(s: str) {
-    io.write(format_line(s))
+    io.write(format_line(s));
 }
 ",
         targets: Targets::Both,
@@ -1516,10 +1518,10 @@ pub fn write_buf(s: str) {
 
     // 1. `import std.io` and `import std.io as x` still resolve to virtual `std.io`.
     for (stmt, call, word) in [
-        ("import std.io", "io", "plain"),
-        ("import std.io as x", "x", "alias"),
+        ("import std.io;", "io", "plain"),
+        ("import std.io as x;", "x", "alias"),
     ] {
-        let src = format!("{stmt}\n\nfn main() {{\n    {call}.write(\"{word}\\n\")\n}}\n");
+        let src = format!("{stmt}\n\nfn main() {{\n    {call}.write(\"{word}\\n\");\n}}\n");
         let art =
             compile_source_with_std_sources("main.ty", &src, &BuildOptions::default(), std_sources)
                 .unwrap_or_else(|e| panic!("expected virtual std.io to compile:\n{e}"));
@@ -1530,13 +1532,13 @@ pub fn write_buf(s: str) {
 
     // 2. `import std.io` and `import std.io.buf` work together on native and wasm.
     let combined = "\
-import std.io
-import std.io.buf
+import std.io;
+import std.io.buf;
 
 fn main() {
-    io.write(\"a:\")
-    buf.write_buf(\"ok\")
-    print(\"\")
+    io.write(\"a:\");
+    buf.write_buf(\"ok\");
+    print(\"\");
 }
 ";
     let dir = Scratch::new("virtual-sub-std");

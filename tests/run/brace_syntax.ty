@@ -96,8 +96,7 @@ fn main() {
     let c = 3;
     let cmp_res = a<b>
 (c);
-    let call_res = (id<int>
-(42));
+    let call_res = (id<int>(42));
     let p = Pair(a=3, b=4);
     print(cmp_res, call_res, p.a + p.b, tabbed());
 }

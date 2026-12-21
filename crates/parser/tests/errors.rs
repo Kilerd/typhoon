@@ -163,7 +163,7 @@ fn compound_assignment_rejects_tuple_unpacking_and_invalid_targets() {
         ("(a, b) -= (1, 2)", "-="),
         ("a, *= 2", "*="),
     ] {
-        let src = format!("fn main() {{\n    {src}\n}}\n");
+        let src = format!("fn main() {{\n    {src};\n}}\n");
         let (_, diags) = module_with_diags(&src);
         assert_eq!(diags.len(), 1, "{src}: {diags:?}");
         let diag = diags.iter().next().expect("a diagnostic");
@@ -184,7 +184,7 @@ fn compound_assignment_rejects_tuple_unpacking_and_invalid_targets() {
     }
     for src in ["f() += 1", "(a + b) += 1", "1 += 2", "s[0:2] += \"x\""] {
         one_error(
-            &format!("fn main() {{\n    {src}\n}}\n"),
+            &format!("fn main() {{\n    {src};\n}}\n"),
             "invalid assignment target",
         );
     }
@@ -592,7 +592,7 @@ fn random_token_soup_always_terminates() {
 #[test]
 fn moderately_nested_input_parses() {
     let src = format!(
-        "fn main() {{\n    x = {}1{}\n}}\n",
+        "fn main() {{\n    x = {}1{};\n}}\n",
         "(".repeat(30),
         ")".repeat(30)
     );
@@ -603,7 +603,7 @@ fn moderately_nested_input_parses() {
 #[test]
 fn absurdly_nested_input_is_rejected_instead_of_overflowing_the_stack() {
     let src = format!(
-        "fn main() {{\n    x = {}1{}\n}}\n",
+        "fn main() {{\n    x = {}1{};\n}}\n",
         "(".repeat(5_000),
         ")".repeat(5_000)
     );

@@ -27,9 +27,9 @@ const MAIN: &str = "fn main() {}\n";
 #[test]
 fn modules_load_in_post_order_with_the_entry_last() {
     let (modules, diags, _) = load_files(&[
-        ("main.ty", "import b\nimport a\n\nfn main() {}\n"),
-        ("a.ty", "import c\n"),
-        ("b.ty", "import c\nimport a\n"),
+        ("main.ty", "import b;\nimport a;\n\nfn main() {}\n"),
+        ("a.ty", "import c;\n"),
+        ("b.ty", "import c;\nimport a;\n"),
         ("c.ty", ""),
     ]);
     assert!(diags.is_empty(), "{diags:?}");
@@ -43,7 +43,7 @@ fn every_module_is_read_once() {
     let (modules, diags, sources) = load_files(&[
         (
             "main.ty",
-            "import geo\nimport geo.Point\nimport geo.area as a\n\nfn main() {}\n",
+            "import geo;\nimport geo.Point;\nimport geo.area as a;\n\nfn main() {}\n",
         ),
         ("geo.ty", "pub struct Point {}\npub fn area() {}\n"),
     ]);
@@ -57,9 +57,9 @@ fn an_import_names_a_module_or_an_item_by_the_files_present() {
     let (modules, diags, _) = load_files(&[
         (
             "main.ty",
-            "import geo\nimport geo.shapes\nimport geo.shapes.Circle\nimport geo.PI\n\nfn main() {}\n",
+            "import geo;\nimport geo.shapes;\nimport geo.shapes.Circle;\nimport geo.PI;\n\nfn main() {}\n",
         ),
-        ("geo.ty", "pub const PI: float = 3.14\n"),
+        ("geo.ty", "pub const PI: float = 3.14;\n"),
         ("geo/shapes.ty", "pub struct Circle {}\n"),
     ]);
     assert!(diags.is_empty(), "{diags:?}");
@@ -80,7 +80,7 @@ fn an_import_names_a_module_or_an_item_by_the_files_present() {
 #[test]
 fn a_module_needs_no_parent_file() {
     let (modules, diags, _) = load_files(&[
-        ("main.ty", "import util.strings\n\nfn main() {}\n"),
+        ("main.ty", "import util.strings;\n\nfn main() {}\n"),
         ("util/strings.ty", ""),
     ]);
     assert!(diags.is_empty(), "{diags:?}");
@@ -90,7 +90,7 @@ fn a_module_needs_no_parent_file() {
 #[test]
 fn submodules_are_the_module_files_below_a_module() {
     let (modules, _, _) = load_files(&[
-        ("main.ty", "import geo\n\nfn main() {}\n"),
+        ("main.ty", "import geo;\n\nfn main() {}\n"),
         ("geo.ty", ""),
         ("geo/shapes.ty", ""),
         ("geo/area.ty", ""),
@@ -103,7 +103,7 @@ fn submodules_are_the_module_files_below_a_module() {
 #[test]
 fn a_missing_module_is_reported_and_the_rest_still_loads() {
     let (modules, diags, _) = load_files(&[
-        ("main.ty", "import nope\nimport geo\n\nfn main() {}\n"),
+        ("main.ty", "import nope;\nimport geo;\n\nfn main() {}\n"),
         ("geo.ty", ""),
     ]);
     assert_eq!(messages(&diags), ["cannot find module `nope`"]);
@@ -115,7 +115,7 @@ fn a_missing_module_is_reported_and_the_rest_still_loads() {
 
 #[test]
 fn a_missing_item_path_names_both_files() {
-    let (_, diags, _) = load_files(&[("main.ty", "import geo.shapes.Circle\n\nfn main() {}\n")]);
+    let (_, diags, _) = load_files(&[("main.ty", "import geo.shapes.Circle;\n\nfn main() {}\n")]);
     assert_eq!(
         messages(&diags),
         ["cannot find module or item `geo.shapes.Circle`"]
@@ -131,7 +131,7 @@ fn a_missing_item_path_names_both_files() {
 
 #[test]
 fn module_names_are_case_sensitive() {
-    let (_, diags, _) = load_files(&[("main.ty", "import Geo\n\nfn main() {}\n"), ("geo.ty", "")]);
+    let (_, diags, _) = load_files(&[("main.ty", "import Geo;\n\nfn main() {}\n"), ("geo.ty", "")]);
     assert_eq!(messages(&diags), ["cannot find module `Geo`"]);
     assert_eq!(
         diags[0].help,
@@ -142,7 +142,7 @@ fn module_names_are_case_sensitive() {
 #[test]
 fn a_directory_without_a_module_file_gets_a_hint() {
     let (_, diags, _) = load_files(&[
-        ("main.ty", "import geo\n\nfn main() {}\n"),
+        ("main.ty", "import geo;\n\nfn main() {}\n"),
         ("geo/shapes.ty", ""),
     ]);
     assert_eq!(messages(&diags), ["cannot find module `geo`"]);
@@ -155,7 +155,7 @@ fn a_directory_without_a_module_file_gets_a_hint() {
 #[test]
 fn methods_cannot_be_imported() {
     let (_, diags, _) = load_files(&[
-        ("main.ty", "import geo.Point.origin\n\nfn main() {}\n"),
+        ("main.ty", "import geo.Point.origin;\n\nfn main() {}\n"),
         ("geo.ty", "pub struct Point {}\n"),
     ]);
     assert_eq!(
@@ -174,7 +174,7 @@ fn methods_cannot_be_imported() {
 #[test]
 fn variants_cannot_be_imported() {
     let (_, diags, _) = load_files(&[
-        ("main.ty", "import geo.Shape.Circle\n\nfn main() {}\n"),
+        ("main.ty", "import geo.Shape.Circle;\n\nfn main() {}\n"),
         ("geo.ty", "pub enum Shape {\n    Circle\n}\n"),
     ]);
     assert_eq!(
@@ -195,7 +195,7 @@ fn std_paths_are_virtual_and_builtin_traits_are_no_segments() {
     let (modules, diags, _) = load_files(&[
         (
             "main.ty",
-            "import std.io\nimport std.fs.read_text\nimport geo.Eq\n\nfn main() {}\n",
+            "import std.io;\nimport std.fs.read_text;\nimport geo.Eq;\n\nfn main() {}\n",
         ),
         ("std.ty", "syntax error {{{{"),
         ("std/io.ty", "syntax error {{{{"),
@@ -213,9 +213,9 @@ fn std_paths_are_virtual_and_builtin_traits_are_no_segments() {
 #[test]
 fn import_cycles_are_reported_once_with_every_edge() {
     let (modules, diags, sources) = load_files(&[
-        ("main.ty", "import a\n\nfn main() {}\n"),
-        ("a.ty", "import b\n"),
-        ("b.ty", "import a\n"),
+        ("main.ty", "import a;\n\nfn main() {}\n"),
+        ("a.ty", "import b;\n"),
+        ("b.ty", "import a;\n"),
     ]);
     assert_eq!(messages(&diags), ["import cycle: main -> a -> b -> a"]);
     let labels: Vec<(&str, bool)> = diags[0]
@@ -231,9 +231,9 @@ fn import_cycles_are_reported_once_with_every_edge() {
 #[test]
 fn an_item_import_adds_an_edge_to_its_module() {
     let (_, diags, _) = load_files(&[
-        ("main.ty", "import a\n\nfn main() {}\n"),
-        ("a.ty", "import b.f\n\npub fn g() {}\n"),
-        ("b.ty", "import a.g\n\npub fn f() {}\n"),
+        ("main.ty", "import a;\n\nfn main() {}\n"),
+        ("a.ty", "import b.f;\n\npub fn g() {}\n"),
+        ("b.ty", "import a.g;\n\npub fn f() {}\n"),
     ]);
     assert_eq!(messages(&diags), ["import cycle: main -> a -> b -> a"]);
 }
@@ -243,9 +243,9 @@ fn the_entry_module_cannot_be_imported() {
     let (_, diags, _) = load_files(&[
         (
             "main.ty",
-            "import geo\n\npub fn helper() {}\n\nfn main() {}\n",
+            "import geo;\n\npub fn helper() {}\n\nfn main() {}\n",
         ),
-        ("geo.ty", "import main.helper\n"),
+        ("geo.ty", "import main.helper;\n"),
     ]);
     assert_eq!(messages(&diags), ["import cycle: main -> geo -> main"]);
     assert_eq!(diags[0].notes, ["the entry module cannot be imported"]);
@@ -254,7 +254,7 @@ fn the_entry_module_cannot_be_imported() {
 #[test]
 fn an_item_may_not_share_its_path_with_a_module_file() {
     let (_, diags, _) = load_files(&[
-        ("main.ty", "import geo\n\nfn main() {}\n"),
+        ("main.ty", "import geo;\n\nfn main() {}\n"),
         ("geo.ty", "fn shapes() {}\n"),
         ("geo/shapes.ty", ""),
     ]);
@@ -288,7 +288,7 @@ fn a_missing_entry_file_is_an_io_error() {
 #[test]
 fn files_are_named_below_the_entry_directory() {
     let provider = MemoryProvider::with([
-        ("app/main.ty", "import geo\n\nfn main() {}\n"),
+        ("app/main.ty", "import geo;\n\nfn main() {}\n"),
         ("app/geo.ty", MAIN),
     ]);
     let mut sources = SourceMap::new();

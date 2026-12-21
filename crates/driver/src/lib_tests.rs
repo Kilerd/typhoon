@@ -35,7 +35,7 @@ fn a_wasm_build_writes_a_runnable_package() {
         ..BuildOptions::default()
     };
     let artifact =
-        compile_source("greet.ty", "fn main() {\n    print(\"hi\")\n}\n", &opts).unwrap();
+        compile_source("greet.ty", "fn main() {\n    print(\"hi\");\n}\n", &opts).unwrap();
     let package = artifact.wasm_package().expect("a wasm package");
     assert_eq!(package.program, dir.join("greet.wasm"));
     assert!(package.program.is_file());
@@ -51,13 +51,13 @@ fn a_wasm_build_writes_a_runnable_package() {
 
 #[test]
 fn compile_to_ir_produces_a_module() {
-    let ir = compile_to_ir("x.ty", "fn main() {\n    print(1)\n}\n").unwrap();
+    let ir = compile_to_ir("x.ty", "fn main() {\n    print(1);\n}\n").unwrap();
     assert!(ir.contains("define i32 @main()"), "{ir}");
 }
 
 #[test]
 fn compile_error_carries_frontend_diagnostics() {
-    let err = compile_to_ir("x.ty", "fn main() {\n    print(nope)\n}\n").unwrap_err();
+    let err = compile_to_ir("x.ty", "fn main() {\n    print(nope);\n}\n").unwrap_err();
     assert!(matches!(err, DriverError::Compile(_)));
     assert_eq!(err.diagnostics().len(), 1);
     assert!(err.to_string().contains("cannot find value `nope`"));

@@ -528,15 +528,15 @@ fn check_raw(
 #[test]
 fn raw_bytes_interleaved_stdout_and_stderr_match_backends() {
     let source = r#"
-import std.io
+import std.io;
 
 fn main() {
-    io.write(b"\x00\xff\xfe")
-    print("after-raw")
-    io.write_err(b"\xc3\x28")
-    eprint("err-line")
-    io.write("tail-no-nl")
-    io.write_err(b"\x00\x01")
+    io.write(b"\x00\xff\xfe");
+    print("after-raw");
+    io.write_err(b"\xc3\x28");
+    eprint("err-line");
+    io.write("tail-no-nl");
+    io.write_err(b"\x00\x01");
 }
 "#;
     check_raw(
@@ -551,22 +551,22 @@ fn main() {
 #[test]
 fn output_without_trailing_newline_flushes_on_return_and_exit() {
     let on_return = r#"
-import std.io
+import std.io;
 
 fn main() {
-    io.write("no-newline")
+    io.write("no-newline");
 }
 "#;
     check_raw("no_nl_return", on_return, b"no-newline", b"", 0);
 
     let on_exit = r#"
-import std.io
-import std.process
+import std.io;
+import std.process;
 
 fn main() {
-    io.write("before-exit")
-    io.write_err("err-before-exit")
-    process.exit(3)
+    io.write("before-exit");
+    io.write_err("err-before-exit");
+    process.exit(3);
 }
 "#;
     check_raw("no_nl_exit", on_exit, b"before-exit", b"err-before-exit", 3);

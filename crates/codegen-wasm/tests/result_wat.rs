@@ -26,9 +26,9 @@ fn func<'t>(text: &'t str, name: &str) -> &'t str {
 #[test]
 fn a_result_is_a_tag_then_the_flattened_payloads() {
     let text = wat(concat!(
-        "fn both(n: int) -> Result<int, str> {\n    return Ok(n)\n}\n\n",
-        "fn no_ok(n: int) -> Result<None, float> {\n    return Err(1.5)\n}\n\n",
-        "fn main() {\n    print(both(1), no_ok(2))\n}\n",
+        "fn both(n: int) -> Result<int, str> {\n    return Ok(n);\n}\n\n",
+        "fn no_ok(n: int) -> Result<None, float> {\n    return Err(1.5);\n}\n\n",
+        "fn main() {\n    print(both(1), no_ok(2));\n}\n",
     ));
     assert!(
         func(&text, "ty_user_both").contains("(result i32 i64 i32)"),
@@ -44,10 +44,10 @@ fn a_result_is_a_tag_then_the_flattened_payloads() {
 fn question_mark_returns_and_nothing_throws() {
     let text = wat(concat!(
         "fn add(a: str, b: str) -> Result<int, str> {\n",
-        "    return Ok(int.parse(a)? + int.parse(b)?)\n}\n\n",
+        "    return Ok(int.parse(a)? + int.parse(b)?);\n}\n\n",
         "fn lengths(words: list<str | None>) -> list<int> | None {\n",
-        "    return [len(w?) for w in words]\n}\n\n",
-        "fn main() {\n    print(add(\"1\", \"2\"), lengths([None]))\n}\n",
+        "    return [len(w?) for w in words];\n}\n\n",
+        "fn main() {\n    print(add(\"1\", \"2\"), lengths([None]));\n}\n",
     ));
     let add = func(&text, "ty_user_add");
     assert_eq!(add.matches("return").count(), 3, "{add}");
@@ -99,7 +99,7 @@ fn the_parse_cell_exists_only_when_the_program_parses() {
 fn a_main_returning_a_result_exits_through_ty_main_error() {
     let text = wat(concat!(
         "fn main() -> Result<None, str> {\n",
-        "    let n = int.parse(\"1\")?\n    print(n)\n    return Ok(None)\n}\n",
+        "    let n = int.parse(\"1\")?;\n    print(n);\n    return Ok(None);\n}\n",
     ));
     let start = func(&text, "_start");
     assert!(start.contains("call $ty_user_main"), "{start}");

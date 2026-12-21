@@ -94,7 +94,8 @@ fn int_arithmetic_stays_int_but_division_is_float() {
 
 #[test]
 fn comparisons_and_boolean_operators_yield_bool() {
-    let dump = ok_main("let a = 1 < 2;\nlet b = a and True;\nlet c = not a;\nlet d = \"x\" == \"y\";");
+    let dump =
+        ok_main("let a = 1 < 2;\nlet b = a and True;\nlet c = not a;\nlet d = \"x\" == \"y\";");
     for name in ["a", "b", "c", "d"] {
         assert!(dump.contains(&format!("local {name}: bool")), "{dump}");
     }
@@ -265,7 +266,9 @@ fn a_variable_declared_in_a_branch_is_gone_afterwards() {
         "let n = 1;\nif n > 0 {\n    let v = 1;\n    print(v);\n}\nprint(v);",
         ["cannot find value `v` in this scope"].as_slice(),
     );
-    ok_main("let n = 1;\nif n > 0 {\n    let v = 1;\n    print(v);\n} else {}\nlet v = 2;\nprint(v);");
+    ok_main(
+        "let n = 1;\nif n > 0 {\n    let v = 1;\n    print(v);\n} else {}\nlet v = 2;\nprint(v);",
+    );
 }
 
 #[test]
@@ -354,28 +357,28 @@ fn range_takes_one_to_three_arguments() {
 
 #[test]
 fn arguments_are_checked_against_the_signature() {
-    let program = "fn add(a: int, b: int) -> int {\n    return a + b\n}\n\nfn main() {\n";
+    let program = "fn add(a: int, b: int) -> int {\n    return a + b;\n}\n\nfn main() {\n";
     rejects(
-        &format!("{program}    print(add(1))\n}}\n"),
+        &format!("{program}    print(add(1));\n}}\n"),
         ["missing argument `b`"].as_slice(),
     );
     rejects(
-        &format!("{program}    print(add(1, 2, 3))\n}}\n"),
+        &format!("{program}    print(add(1, 2, 3));\n}}\n"),
         ["`add` takes 2 arguments but 3 were supplied"].as_slice(),
     );
     rejects(
-        &format!("{program}    print(add(1, c=2))\n}}\n"),
+        &format!("{program}    print(add(1, c=2));\n}}\n"),
         ["`add` has no parameter named `c`"].as_slice(),
     );
     rejects(
-        &format!("{program}    print(add(1, a=2))\n}}\n"),
+        &format!("{program}    print(add(1, a=2));\n}}\n"),
         ["argument `a` specified twice"].as_slice(),
     );
     rejects(
-        &format!("{program}    print(add(1, 2.0))\n}}\n"),
+        &format!("{program}    print(add(1, 2.0));\n}}\n"),
         ["mismatched types", "expected `int`, found `float`"].as_slice(),
     );
-    ok(&format!("{program}    print(add(b=2, a=1))\n}}\n"));
+    ok(&format!("{program}    print(add(b=2, a=1));\n}}\n"));
 }
 
 #[test]
@@ -504,15 +507,15 @@ fn the_entry_point_is_checked() {
 #[test]
 fn int_and_float_never_mix() {
     for source in [
-        "let x = 1 + 1.0",
-        "let x = 1.0 - 1",
-        "let x = 1 * 1.0",
-        "let x = 1.0 / 1",
-        "let x = 1 // 1.0",
-        "let x = 1.0 % 1",
-        "let x = 1.0 ** 2",
-        "let x = 1 < 1.0",
-        "let x = min(1, 1.0)",
+        "let x = 1 + 1.0;",
+        "let x = 1.0 - 1;",
+        "let x = 1 * 1.0;",
+        "let x = 1.0 / 1;",
+        "let x = 1 // 1.0;",
+        "let x = 1.0 % 1;",
+        "let x = 1.0 ** 2;",
+        "let x = 1 < 1.0;",
+        "let x = min(1, 1.0);",
     ] {
         rejects_main(source, ["mismatched types"].as_slice());
     }
@@ -605,7 +608,9 @@ fn unit_values_are_not_values() {
 
 #[test]
 fn format_specs_are_checked_against_the_value() {
-    ok_main("let n = 1;\nlet f = 1.5;\nlet s = \"x\";\nlet b = True;\nprint(f\"{n} {f} {s} {b}\");");
+    ok_main(
+        "let n = 1;\nlet f = 1.5;\nlet s = \"x\";\nlet b = True;\nprint(f\"{n} {f} {s} {b}\");",
+    );
     ok_main("let n = 1;\nprint(f\"{n:d}\");");
     ok_main("let s = \"x\";\nprint(f\"{s:s}\");");
     ok_main("let f = 1.5;\nprint(f\"{f:.3f}\");");
@@ -666,19 +671,22 @@ fn constant_initializers_are_evaluated_at_compile_time() {
 #[test]
 fn later_milestones_are_named_in_the_diagnostic() {
     let cases: &[(&str, &str)] = &[
-        ("let x = 1\nlet y = x[0]", "`int` cannot be indexed"),
-        ("let x = 1\nlet y = x.field", "`int` has no field `field`"),
-        ("let x = 1\nlet y = x is None", "`int` can never be `None`"),
+        ("let x = 1;\nlet y = x[0];", "`int` cannot be indexed"),
+        ("let x = 1;\nlet y = x.field;", "`int` has no field `field`"),
         (
-            "let x = 1\nlet y = x in \"a\"",
+            "let x = 1;\nlet y = x is None;",
+            "`int` can never be `None`",
+        ),
+        (
+            "let x = 1;\nlet y = x in \"a\";",
             "`in` on a `str` tests for a substring, found `int`",
         ),
         (
-            "let x: i32 = 1",
+            "let x: i32 = 1;",
             "the fixed-width type `i32` is not supported yet (planned for M3)",
         ),
         (
-            "for c in 5 {\n    print(1)\n}",
+            "for c in 5 {\n    print(1);\n}",
             "cannot iterate over an `int`",
         ),
     ];
@@ -1040,7 +1048,8 @@ fn strings_are_ordered_and_searched() {
 
 #[test]
 fn str_converts_every_scalar() {
-    let dump = ok_main("let a = str(1);\nlet b = str(1.5);\nlet c = str(True);\nlet d = str(\"x\");");
+    let dump =
+        ok_main("let a = str(1);\nlet b = str(1.5);\nlet c = str(True);\nlet d = str(\"x\");");
     assert!(dump.contains("a = str(1:int):str"), "{dump}");
     assert!(dump.contains("b = str(1.5:float):str"), "{dump}");
     assert!(dump.contains("c = str(True:bool):str"), "{dump}");
@@ -1051,7 +1060,7 @@ fn str_converts_every_scalar() {
     let dump = ok_main("let xs = [1];\nlet e = str(xs);");
     assert!(dump.contains("e = repr(xs:list<int>):str"), "{dump}");
     rejects(
-        &format!("{POINT}fn main() {{\n    print(str([Point(x=1.0)]))\n}}\n"),
+        &format!("{POINT}fn main() {{\n    print(str([Point(x=1.0)]));\n}}\n"),
         ["`str` is not defined for `list<Point>`"].as_slice(),
     );
 }
@@ -1084,15 +1093,15 @@ const POINT: &str = "struct Point {
 
 impl Point {
     fn len2(self) -> float {
-        return self.x * self.x + self.y * self.y
+        return self.x * self.x + self.y * self.y;
     }
 
     fn norm(self) -> float {
-        return self.len2() ** 0.5
+        return self.len2() ** 0.5;
     }
 
     fn shift(self, dx: float) {
-        self.x = self.x + dx
+        self.x = self.x + dx;
     }
 }
 
@@ -1106,7 +1115,7 @@ const NODE: &str = "struct Node {
 
 impl Node {
     fn get(self) -> int {
-        return self.value
+        return self.value;
     }
 }
 
@@ -1115,7 +1124,7 @@ impl Node {
 #[test]
 fn a_class_has_a_generated_keyword_constructor() {
     let dump = ok(&format!(
-        "{POINT}fn main() {{\n    let p = Point(x=3.0, y=4.0)\n    let q = Point(y=1.0, x=2.0)\n    let r = Point(x=1.0)\n    print(p.x, q.y, r.y)\n}}\n"
+        "{POINT}fn main() {{\n    let p = Point(x=3.0, y=4.0);\n    let q = Point(y=1.0, x=2.0);\n    let r = Point(x=1.0);\n    print(p.x, q.y, r.y);\n}}\n"
     ));
     assert!(dump.contains("local p: Point"), "{dump}");
     // Keyword arguments are order independent, and a default is filled in.
@@ -1132,7 +1141,7 @@ fn a_class_has_a_generated_keyword_constructor() {
 #[test]
 fn a_method_may_call_another_method_on_self() {
     let dump = ok(&format!(
-        "{POINT}fn main() {{\n    let p = Point(x=3.0, y=4.0)\n    print(p.norm())\n}}\n"
+        "{POINT}fn main() {{\n    let p = Point(x=3.0, y=4.0);\n    print(p.norm());\n}}\n"
     ));
     assert!(
         dump.contains("fn Point.norm(self: Point) -> float"),
@@ -1146,7 +1155,7 @@ fn a_method_may_call_another_method_on_self() {
 #[test]
 fn fields_are_read_and_written() {
     let dump = ok(&format!(
-        "{POINT}fn main() {{\n    let p = Point(x=1.0)\n    p.x = p.x + 1.0\n    p.shift(2.0)\n    print(p.x)\n}}\n"
+        "{POINT}fn main() {{\n    let p = Point(x=1.0);\n    p.x = p.x + 1.0;\n    p.shift(2.0);\n    print(p.x);\n}}\n"
     ));
     assert!(
         dump.contains("p:Point.x = (p:Point.x:float + 1.0:float):float"),
@@ -1157,7 +1166,7 @@ fn fields_are_read_and_written() {
         "{dump}"
     );
     rejects(
-        &format!("{POINT}fn main() {{\n    let p = Point(x=1.0)\n    p.x = 1\n}}\n"),
+        &format!("{POINT}fn main() {{\n    let p = Point(x=1.0);\n    p.x = 1;\n}}\n"),
         ["expected `float`, found `int`"].as_slice(),
     );
 }
@@ -1175,12 +1184,12 @@ fn a_class_field_may_have_any_m2_type() {
 #[test]
 fn class_instances_have_identity_but_no_equality() {
     let dump = ok(&format!(
-        "{POINT}fn main() {{\n    let p = Point(x=1.0)\n    let q = Point(x=1.0)\n    print(p is q, p is not q)\n}}\n"
+        "{POINT}fn main() {{\n    let p = Point(x=1.0);\n    let q = Point(x=1.0);\n    print(p is q, p is not q);\n}}\n"
     ));
     assert!(dump.contains("(p:Point is q:Point):bool"), "{dump}");
     assert!(dump.contains("(p:Point is not q:Point):bool"), "{dump}");
     rejects(
-        &format!("{POINT}fn main() {{\n    let p = Point(x=1.0)\n    print(p == p)\n}}\n"),
+        &format!("{POINT}fn main() {{\n    let p = Point(x=1.0);\n    print(p == p);\n}}\n"),
         [
             "`Point` values cannot be compared with `==`",
             "use `is` to compare identity",
@@ -1188,7 +1197,7 @@ fn class_instances_have_identity_but_no_equality() {
         .as_slice(),
     );
     rejects(
-        &format!("{POINT}fn main() {{\n    print(Point(x=1.0))\n}}\n"),
+        &format!("{POINT}fn main() {{\n    print(Point(x=1.0));\n}}\n"),
         ["cannot print a `Point`"].as_slice(),
     );
 }
@@ -1197,7 +1206,7 @@ fn class_instances_have_identity_but_no_equality() {
 fn the_generated_constructor_checks_its_arguments() {
     let program = format!("{POINT}fn main() {{\n");
     rejects(
-        &format!("{program}    let p = Point(1.0)\n}}\n"),
+        &format!("{program}    let p = Point(1.0);\n}}\n"),
         [
             "the constructor of `Point` only takes keyword arguments",
             "name the field, e.g. `x=1`",
@@ -1205,28 +1214,28 @@ fn the_generated_constructor_checks_its_arguments() {
         .as_slice(),
     );
     rejects(
-        &format!("{program}    let p = Point(x=1.0, x=2.0)\n}}\n"),
+        &format!("{program}    let p = Point(x=1.0, x=2.0);\n}}\n"),
         ["field `x` specified twice"].as_slice(),
     );
     rejects(
-        &format!("{program}    let p = Point()\n}}\n"),
+        &format!("{program}    let p = Point();\n}}\n"),
         ["missing field `x` in the constructor of `Point`"].as_slice(),
     );
     rejects(
-        &format!("{program}    let p = Point(x=1.0, z=1.0)\n}}\n"),
+        &format!("{program}    let p = Point(x=1.0, z=1.0);\n}}\n"),
         ["`Point` has no field `z`"].as_slice(),
     );
     rejects(
-        &format!("{program}    let p = Point(x=1)\n}}\n"),
+        &format!("{program}    let p = Point(x=1);\n}}\n"),
         ["expected `float`, found `int`"].as_slice(),
     );
 }
 
 #[test]
 fn unknown_fields_and_methods_are_rejected() {
-    let program = format!("{POINT}fn main() {{\n    let p = Point(x=1.0)\n");
+    let program = format!("{POINT}fn main() {{\n    let p = Point(x=1.0);\n");
     rejects(
-        &format!("{program}    print(p.z)\n}}\n"),
+        &format!("{program}    print(p.z);\n}}\n"),
         [
             "`Point` has no field `z`",
             "`Point` has the fields `x`, `y`",
@@ -1234,16 +1243,16 @@ fn unknown_fields_and_methods_are_rejected() {
         .as_slice(),
     );
     rejects(
-        &format!("{program}    print(p.dist())\n}}\n"),
+        &format!("{program}    print(p.dist());\n}}\n"),
         ["`Point` has no method `dist`"].as_slice(),
     );
     // A field is not a method, and a method is not a field.
     rejects(
-        &format!("{program}    print(p.x())\n}}\n"),
+        &format!("{program}    print(p.x());\n}}\n"),
         ["`Point` has no method `x`", "`x` is a field; drop the `()`"].as_slice(),
     );
     rejects(
-        &format!("{program}    print(p.norm)\n}}\n"),
+        &format!("{program}    print(p.norm);\n}}\n"),
         ["`Point` has no field `norm`", "`norm` is a method; call it"].as_slice(),
     );
     rejects_main(
@@ -1279,21 +1288,21 @@ fn a_class_declaration_is_checked() {
 #[test]
 fn containers_of_class_instances_are_neither_printed_nor_compared() {
     ok_main("print([1, 2], [[1]], (1, \"a\"), [\"a\"]);");
-    let program = format!("{POINT}fn main() {{\n    let ps = [Point(x=1.0)]\n");
+    let program = format!("{POINT}fn main() {{\n    let ps = [Point(x=1.0)];\n");
     rejects(
-        &format!("{program}    print(ps)\n}}\n"),
+        &format!("{program}    print(ps);\n}}\n"),
         ["cannot print a `list<Point>`"].as_slice(),
     );
     rejects(
-        &format!("{program}    print(ps == ps)\n}}\n"),
+        &format!("{program}    print(ps == ps);\n}}\n"),
         ["`list<Point>` values cannot be compared"].as_slice(),
     );
     rejects(
-        &format!("{POINT}fn main() {{\n    print((1, Point(x=1.0)))\n}}\n"),
+        &format!("{POINT}fn main() {{\n    print((1, Point(x=1.0)));\n}}\n"),
         ["cannot print a `tuple<int, Point>`"].as_slice(),
     );
     rejects(
-        &format!("{program}    print(f\"{{ps}}\")\n}}\n"),
+        &format!("{program}    print(f\"{{ps}}\");\n}}\n"),
         ["cannot interpolate a `list<Point>`"].as_slice(),
     );
     // Without a class inside, an f-string hole takes the container's `repr`.
@@ -1308,7 +1317,7 @@ fn containers_of_class_instances_are_neither_printed_nor_compared() {
 #[test]
 fn none_and_a_class_both_convert_to_an_optional() {
     let dump = ok(&format!(
-        "{NODE}fn main() {{\n    let empty: Node | None = None\n    let one = Node(value=1)\n    let some: Node | None = one\n    let linked = Node(value=2, next=one)\n    print(empty is None, some is None, linked.value)\n}}\n"
+        "{NODE}fn main() {{\n    let empty: Node | None = None;\n    let one = Node(value=1);\n    let some: Node | None = one;\n    let linked = Node(value=2, next=one);\n    print(empty is None, some is None, linked.value);\n}}\n"
     ));
     assert!(dump.contains("local empty: Node | None"), "{dump}");
     assert!(dump.contains("local some: Node | None"), "{dump}");
@@ -1324,7 +1333,7 @@ fn none_and_a_class_both_convert_to_an_optional() {
 #[test]
 fn is_none_narrows_in_both_arms_of_an_if() {
     let dump = ok(&format!(
-        "{NODE}fn main() {{\n    let n: Node | None = Node(value=1)\n    if n is None {{\n        print(0)\n    }} else {{\n        print(n.value)\n    }}\n    if n is not None {{\n        print(n.get())\n    }}\n}}\n"
+        "{NODE}fn main() {{\n    let n: Node | None = Node(value=1);\n    if n is None {{\n        print(0);\n    }} else {{\n        print(n.value);\n    }}\n    if n is not None {{\n        print(n.get());\n    }}\n}}\n"
     ));
     assert!(dump.contains("if (n:Node | None is None):bool:"), "{dump}");
     // Inside the narrowed arm the local reads as a plain `Node`.
@@ -1335,7 +1344,7 @@ fn is_none_narrows_in_both_arms_of_an_if() {
 #[test]
 fn an_early_return_narrows_the_rest_of_the_function() {
     let dump = ok(&format!(
-        "{NODE}fn head(n: Node | None) -> int {{\n    if n is None {{\n        return 0\n    }}\n    return n.value\n}}\n\nfn main() {{\n    print(head(Node(value=1)))\n    print(head(None))\n}}\n"
+        "{NODE}fn head(n: Node | None) -> int {{\n    if n is None {{\n        return 0;\n    }}\n    return n.value;\n}}\n\nfn main() {{\n    print(head(Node(value=1)));\n    print(head(None));\n}}\n"
     ));
     assert!(dump.contains("return n:Node.value:int"), "{dump}");
     assert!(dump.contains("head(None:Node | None):int"), "{dump}");
@@ -1343,8 +1352,8 @@ fn an_early_return_narrows_the_rest_of_the_function() {
 
 #[test]
 fn an_optional_must_be_narrowed_before_it_is_used() {
-    let program = format!("{NODE}fn main() {{\n    let n: Node | None = Node(value=1)\n");
-    for snippet in ["print(n.value)", "print(n.get())", "n.value = 2"] {
+    let program = format!("{NODE}fn main() {{\n    let n: Node | None = Node(value=1);\n");
+    for snippet in ["print(n.value);", "print(n.get());", "n.value = 2;"] {
         rejects(
             &format!("{program}    {snippet}\n}}\n"),
             [
@@ -1357,7 +1366,7 @@ fn an_optional_must_be_narrowed_before_it_is_used() {
     // The `else` arm of `is not None` knows nothing.
     rejects(
         &format!(
-            "{program}    if n is not None {{\n        print(n.value)\n    }} else {{\n        print(n.value)\n    }}\n}}\n"
+            "{program}    if n is not None {{\n        print(n.value);\n    }} else {{\n        print(n.value);\n    }}\n}}\n"
         ),
         ["`Node | None` may be `None` here"].as_slice(),
     );
@@ -1365,27 +1374,27 @@ fn an_optional_must_be_narrowed_before_it_is_used() {
 
 #[test]
 fn a_loop_that_reassigns_the_local_forgets_the_narrowing() {
-    let program = format!("{NODE}fn main() {{\n    let mut cur: Node | None = Node(value=1)\n");
+    let program = format!("{NODE}fn main() {{\n    let mut cur: Node | None = Node(value=1);\n");
     // DESIGN 3.8: the body may run again after the assignment, so what the
     // condition proved on entry no longer holds anywhere inside it.
     rejects(
         &format!(
-            "{program}    while cur is not None {{\n        print(cur.value)\n        cur = cur.next\n    }}\n}}\n"
+            "{program}    while cur is not None {{\n        print(cur.value);\n        cur = cur.next;\n    }}\n}}\n"
         ),
         ["`Node | None` may be `None` here"].as_slice(),
     );
     rejects(
         &format!(
-            "{program}    if cur is not None {{\n        for i in range(2) {{\n            print(cur.value)\n            cur = None\n        }}\n    }}\n}}\n"
+            "{program}    if cur is not None {{\n        for i in range(2) {{\n            print(cur.value);\n            cur = None;\n        }}\n    }}\n}}\n"
         ),
         ["`Node | None` may be `None` here"].as_slice(),
     );
     // A body that never touches the local keeps what the `if` proved.
     ok(&format!(
-        "{program}    if cur is not None {{\n        for i in range(2) {{\n            print(cur.value)\n        }}\n    }}\n}}\n"
+        "{program}    if cur is not None {{\n        for i in range(2) {{\n            print(cur.value);\n        }}\n    }}\n}}\n"
     ));
     ok(&format!(
-        "{program}    if cur is not None {{\n        while cur.value > 0 {{\n            print(cur.value)\n            break\n        }}\n    }}\n}}\n"
+        "{program}    if cur is not None {{\n        while cur.value > 0 {{\n            print(cur.value);\n            break;\n        }}\n    }}\n}}\n"
     ));
 }
 
@@ -1395,7 +1404,7 @@ fn every_type_may_be_optional() {
     // (`None` is null); anything else is a `{ tag, T }` pair, whose widening
     // is an explicit `some(...)` in the IR.
     let dump = ok(&format!(
-        "{NODE}fn main() {{\n    let a: int | None = 1\n    let b: float | None = None\n    let c: bool | None = True\n    let d: str | None = \"s\"\n    let e: list<int> | None = []\n    let f: tuple<int, str> | None = (1, \"t\")\n    let g: Node | None = Node(value=1)\n    print(a, b, c, d, e, f)\n}}\n"
+        "{NODE}fn main() {{\n    let a: int | None = 1;\n    let b: float | None = None;\n    let c: bool | None = True;\n    let d: str | None = \"s\";\n    let e: list<int> | None = [];\n    let f: tuple<int, str> | None = (1, \"t\");\n    let g: Node | None = Node(value=1);\n    print(a, b, c, d, e, f);\n}}\n"
     ));
     assert!(dump.contains("local a: int | None"), "{dump}");
     assert!(dump.contains("a = some(1:int):int | None"), "{dump}");
@@ -1441,18 +1450,18 @@ fn a_narrowed_optional_reads_as_its_payload() {
 
 #[test]
 fn an_unnarrowed_optional_is_not_its_payload() {
-    let program = "fn find(n: int) -> int | None {\n    if n > 0 {\n        return n\n    }\n    return None\n}\n\nfn take(n: int) -> int {\n    return n\n}\n\nfn main() {\n    let n = find(1)\n    let xs: list<int> | None = [1]\n    let s: str | None = \"a\"\n";
+    let program = "fn find(n: int) -> int | None {\n    if n > 0 {\n        return n;\n    }\n    return None;\n}\n\nfn take(n: int) -> int {\n    return n;\n}\n\nfn main() {\n    let n = find(1);\n    let xs: list<int> | None = [1];\n    let s: str | None = \"a\";\n";
     for snippet in [
-        "print(n + 1)",
-        "print(-n)",
-        "print(n < 3)",
-        "print(1 <= n)",
-        "print(len(xs))",
-        "print(xs[0])",
-        "print(1 in xs)",
-        "print(s.upper())",
-        "for x in xs {\n        print(x)\n    }",
-        "print([x for x in xs])",
+        "print(n + 1);",
+        "print(-n);",
+        "print(n < 3);",
+        "print(1 <= n);",
+        "print(len(xs));",
+        "print(xs[0]);",
+        "print(1 in xs);",
+        "print(s.upper());",
+        "for x in xs {\n        print(x);\n    }",
+        "print([x for x in xs]);",
     ] {
         rejects(
             &format!("{program}    {snippet}\n}}\n"),
@@ -1460,7 +1469,7 @@ fn an_unnarrowed_optional_is_not_its_payload() {
         );
     }
     rejects(
-        &format!("{program}    print(take(n))\n}}\n"),
+        &format!("{program}    print(take(n));\n}}\n"),
         [
             "mismatched types: expected `int`, found `int | None`",
             "narrow it first: test it with `x is None`",
@@ -1473,24 +1482,24 @@ fn an_unnarrowed_optional_is_not_its_payload() {
 fn none_is_compared_with_is_not_equality() {
     for (snippet, wanted) in [
         (
-            "print(n == None)",
+            "print(n == None);",
             "use `is None` to compare with `None`, not `==`",
         ),
         (
-            "print(None == n)",
+            "print(None == n);",
             "use `is None` to compare with `None`, not `==`",
         ),
         (
-            "print(n != None)",
+            "print(n != None);",
             "use `is not None` to compare with `None`, not `!=`",
         ),
         (
-            "print(0 < 1 == None)",
+            "print(0 < 1 == None);",
             "use `is None` to compare with `None`, not `==`",
         ),
     ] {
         rejects_main(
-            &format!("let n: int | None = 1\n{snippet}"),
+            &format!("let n: int | None = 1;\n{snippet}"),
             [wanted].as_slice(),
         );
     }
@@ -1506,7 +1515,7 @@ fn none_is_compared_with_is_not_equality() {
     );
     // ... but a class keeps comparing by identity only.
     rejects(
-        &format!("{NODE}fn main() {{\n    let a: Node | None = None\n    print(a == a)\n}}\n"),
+        &format!("{NODE}fn main() {{\n    let a: Node | None = None;\n    print(a == a);\n}}\n"),
         ["use `is` to compare identity"].as_slice(),
     );
 }
@@ -1533,21 +1542,21 @@ fn the_only_union_is_t_or_none() {
 
 #[test]
 fn narrowing_stays_inside_the_if() {
-    let program = "fn find(n: int) -> int | None {\n    if n > 0 {\n        return n\n    }\n    return None\n}\n\nfn main() {\n    let mut n = find(1)\n";
+    let program = "fn find(n: int) -> int | None {\n    if n > 0 {\n        return n;\n    }\n    return None;\n}\n\nfn main() {\n    let mut n = find(1);\n";
     for body in [
         // Not across the operands of `and` / `or` (DESIGN 3.8).
-        "if n is not None and n > 0 {\n        print(1)\n    }",
-        "if n is None or n > 0 {\n        print(1)\n    }",
+        "if n is not None and n > 0 {\n        print(1);\n    }",
+        "if n is None or n > 0 {\n        print(1);\n    }",
         // Not out of a loop that may run zero times.
-        "for i in range(3) {\n        if n is None {\n            return\n        }\n    }\n    print(n + 1)",
+        "for i in range(3) {\n        if n is None {\n            return;\n        }\n    }\n    print(n + 1);",
         // Not from a loop condition whose body reassigns the local.
-        "while n is not None {\n        print(n + 1)\n        n = find(0)\n    }",
+        "while n is not None {\n        print(n + 1);\n        n = find(0);\n    }",
         // Not after the loop a `while` condition guarded.
-        "while n is None {\n        n = find(2)\n    }\n    print(n + 1)",
+        "while n is None {\n        n = find(2);\n    }\n    print(n + 1);",
         // Not past a reassignment.
-        "if n is not None {\n        n = find(0)\n        print(n + 1)\n    }",
+        "if n is not None {\n        n = find(0);\n        print(n + 1);\n    }",
         // Not out of the arm that tested it.
-        "if n is not None {\n        print(n + 1)\n    }\n    print(n + 1)",
+        "if n is not None {\n        print(n + 1);\n    }\n    print(n + 1);",
     ] {
         rejects(
             &format!("{program}    {body}\n}}\n"),
@@ -1556,7 +1565,7 @@ fn narrowing_stays_inside_the_if() {
     }
     // The early-return form narrows the rest of the function.
     ok(&format!(
-        "{program}    if n is None {{\n        return\n    }}\n    print(n + 1)\n}}\n"
+        "{program}    if n is None {{\n        return;\n    }}\n    print(n + 1);\n}}\n"
     ));
 }
 
@@ -1571,7 +1580,7 @@ fn optionals_print_and_interpolate_as_their_value_or_none() {
         ["the format spec `.2f` requires a `float`, found `float | None`"].as_slice(),
     );
     rejects(
-        &format!("{NODE}fn main() {{\n    let a: Node | None = None\n    print(a)\n}}\n"),
+        &format!("{NODE}fn main() {{\n    let a: Node | None = None;\n    print(a);\n}}\n"),
         ["cannot print a `Node | None`"].as_slice(),
     );
 }
@@ -2023,31 +2032,31 @@ snapshot_error!(
 #[test]
 fn dict_and_set_keys_must_be_hashable() {
     let cases: &[(&str, &str)] = &[
-        ("let x = {1.5: 2}", "`float` cannot be a dict key"),
-        ("let x = {[1]: 2}", "`list<int>` cannot be a dict key"),
+        ("let x = {1.5: 2};", "`float` cannot be a dict key"),
+        ("let x = {[1]: 2};", "`list<int>` cannot be a dict key"),
         (
-            "let s: set<list<int>> = set()",
+            "let s: set<list<int>> = set();",
             "`list<int>` cannot be a set element",
         ),
         (
-            "let x = {}",
+            "let x = {};",
             "cannot infer the key and value types of an empty dict",
         ),
         (
-            "let s: set<int> = {}",
+            "let s: set<int> = {};",
             "`{}` is an empty dict, not an empty set",
         ),
-        ("print(sorted(1))", "`sorted` is not defined for `int`"),
+        ("print(sorted(1));", "`sorted` is not defined for `int`"),
         (
-            "let d = {\"a\": 1}\nprint(d.get(\"a\", \"zero\"))",
+            "let d = {\"a\": 1};\nprint(d.get(\"a\", \"zero\"));",
             "mismatched types: expected `int`, found `str`",
         ),
         (
-            "let s = \"abc\"\nprint(s[\"a\":])",
+            "let s = \"abc\";\nprint(s[\"a\":]);",
             "a slice bound must be an `int`, found `str`",
         ),
         (
-            "let xs = [1]\nprint(xs[0:1])",
+            "let xs = [1];\nprint(xs[0:1]);",
             "`list<int>` cannot be sliced",
         ),
     ];
@@ -2059,11 +2068,11 @@ fn dict_and_set_keys_must_be_hashable() {
 #[test]
 fn non_call_expression_statements_are_rejected() {
     for body in [
-        "let a = 10\nlet b = 3\nlet total = a\n    - b",
-        "let x = 1\n(x)",
-        "let xs = [1, 2]\n[0]",
-        "return\n42",
-        "{1, 2}",
+        "let a = 10;\nlet b = 3;\nlet total = a;\n    - b;",
+        "let x = 1;\n(x);",
+        "let xs = [1, 2];\n[0];",
+        "return;\n42;",
+        "{1, 2};",
     ] {
         rejects_main(
             body,

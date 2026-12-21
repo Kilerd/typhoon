@@ -16,7 +16,7 @@ fn check_source(name: &str, src: &str) -> typhoon_sema::hir::Program {
 /// generic help line rather than hardcoding `main.ty`.
 #[test]
 fn emit_program_native_only_error_does_not_hardcode_main_ty() {
-    let src = "extern libc {\n    fn abs(n: c_int) -> c_int\n}\n\nfn main() {\n    print(libc.abs(-3))\n}\n";
+    let src = "extern libc {\n    fn abs(n: c_int) -> c_int;\n}\n\nfn main() {\n    print(libc.abs(-3));\n}\n";
     let program = check_source("app.ty", src);
     assert!(!program.native_only_uses.is_empty());
 
@@ -36,7 +36,7 @@ fn emit_program_native_only_error_does_not_hardcode_main_ty() {
 /// `native_only_uses` entry, `emit_program` returns `Err` instead of panicking.
 #[test]
 fn emit_program_rejects_extern_call_node_without_panicking() {
-    let src = "extern libc {\n    fn abs(n: c_int) -> c_int\n}\n\nfn main() {\n    print(libc.abs(-3))\n}\n";
+    let src = "extern libc {\n    fn abs(n: c_int) -> c_int;\n}\n\nfn main() {\n    print(libc.abs(-3));\n}\n";
     let mut program = check_source("app.ty", src);
     program.native_only_uses.clear();
 
@@ -54,7 +54,7 @@ fn emit_program_rejects_extern_call_node_without_panicking() {
 /// empty.
 #[test]
 fn emit_program_rejects_std_signal_by_canonical_source() {
-    let src = "import std.signal as sig\n\nfn main() {\n    sig.catch_shutdown()\n}\n";
+    let src = "import std.signal as sig;\n\nfn main() {\n    sig.catch_shutdown();\n}\n";
     let mut program = check_source("app.ty", src);
     assert!(
         program
@@ -92,7 +92,7 @@ fn emit_program_rejects_std_signal_by_canonical_source() {
 /// empty.
 #[test]
 fn emit_program_rejects_std_net_by_canonical_source() {
-    let src = "import std.net as n\n\nfn main() {\n    let _ = n.listen(\"127.0.0.1:0\")\n}\n";
+    let src = "import std.net as n;\n\nfn main() {\n    let _ = n.listen(\"127.0.0.1:0\");\n}\n";
     let mut program = check_source("app.ty", src);
     assert!(
         program

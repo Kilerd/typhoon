@@ -43,10 +43,10 @@ fn default_limit(source_bytes: usize) -> usize {
 /// need gigabytes to compile.
 fn doubling(levels: usize, public: bool) -> String {
     let vis = if public { "pub " } else { "" };
-    let mut src = format!("{vis}fn f0<T>(x: T) -> int {{\n    return 0\n}}\n");
+    let mut src = format!("{vis}fn f0<T>(x: T) -> int {{\n    return 0;\n}}\n");
     for level in 1..=levels {
         src += &format!(
-            "\n{vis}fn f{level}<T>(x: T) -> int {{\n    return f{}((x, x))\n}}\n",
+            "\n{vis}fn f{level}<T>(x: T) -> int {{\n    return f{}((x, x));\n}}\n",
             level - 1
         );
     }
@@ -55,7 +55,7 @@ fn doubling(levels: usize, public: bool) -> String {
 
 /// [`doubling`], with a `main` that calls the top level.
 fn doubling_program(levels: usize) -> String {
-    doubling(levels, false) + &format!("\nfn main() {{\n    print(f{levels}(1))\n}}\n")
+    doubling(levels, false) + &format!("\nfn main() {{\n    print(f{levels}(1));\n}}\n")
 }
 
 /// About `bytes` of comment lines, which count towards the size of a file but
@@ -197,7 +197,7 @@ fn imported_modules_raise_the_limit() {
     let entry = write(
         &dir,
         "main.ty",
-        "import doubling\n\nfn main() {\n    print(doubling.f22(1))\n}\n",
+        "import doubling;\n\nfn main() {\n    print(doubling.f22(1));\n}\n",
     );
     let module = write(
         &dir,
@@ -211,7 +211,7 @@ fn imported_modules_raise_the_limit() {
 #[test]
 fn std_modules_do_not_raise_the_limit() {
     let dir = Scratch::new("memory-std");
-    let source = "import std.json\n\n".to_string() + &doubling_program(22);
+    let source = "import std.json;\n\n".to_string() + &doubling_program(22);
     let bytes = write(&dir, "main.ty", &source);
     let out = typhoon(&dir, &["check", "main.ty"], &[]);
     assert_stopped_at(&dir, &out, default_limit(bytes));
@@ -285,7 +285,7 @@ fn noisy_toolchain(dir: &Scratch, bytes: usize) -> Vec<(&'static str, String)> {
 #[test]
 fn what_clang_prints_is_not_limited() {
     let dir = Scratch::new("memory-clang");
-    write(&dir, "main.ty", "fn main() {\n    print(1)\n}\n");
+    write(&dir, "main.ty", "fn main() {\n    print(1);\n}\n");
     // 32 MiB of diagnostics, read into the compiler's memory under a limit of
     // 8 MiB: the limit is gone by the time `clang` starts.
     let mut env = noisy_toolchain(&dir, 32 * MIB);
@@ -340,7 +340,7 @@ fn environment_turns_the_limit_off() {
 #[test]
 fn unusable_limit_is_a_usage_error() {
     let dir = Scratch::new("memory-usage");
-    write(&dir, "main.ty", "fn main() {\n    print(1)\n}\n");
+    write(&dir, "main.ty", "fn main() {\n    print(1);\n}\n");
     for value in ["lots", "0", "-5", "+5", " 5", "5 ", "1.5", " off"] {
         let out = typhoon(
             &dir,
