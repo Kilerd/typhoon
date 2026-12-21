@@ -3,6 +3,6 @@
 # error: the format spec `.2f` requires a `float`, found `bytes`
 
 fn main() {
-    let b = b"hi"
-    print(f"{b:.2f}")
+    let b = b"hi";
+    print(f"{b:.2f}");
 }

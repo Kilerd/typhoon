@@ -4,5 +4,5 @@
 # errors: 1
 
 fn main() {
-    eprint(x=1)
+    eprint(x=1);
 }

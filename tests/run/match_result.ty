@@ -18,72 +18,72 @@ enum Token {
 
 fn check(n: int) -> Result<None, str> {
     if n < 0 {
-        return Err("negative")
+        return Err("negative");
     }
-    return Ok(None)
+    return Ok(None);
 }
 
 fn lex(s: str) -> Result<Token, str> {
     if s == "" {
-        return Err("empty")
+        return Err("empty");
     }
     if s == "+" {
-        return Ok(Token.Plus)
+        return Ok(Token.Plus);
     }
-    let n = int.parse(s)
+    let n = int.parse(s);
     if n is Ok {
-        return Ok(Token.Num(n))
+        return Ok(Token.Num(n));
     }
-    return Ok(Token.Word(s))
+    return Ok(Token.Word(s));
 }
 
 fn describe(s: str) -> str {
     match lex(s) {
-        Ok(Token.Plus) => { return "plus" }
-        Ok(Token.Num(n)) => { return f"num {n}" }
-        Ok(_) => { return "other" }
-        Err(e) => { return f"error: {e}" }
+        Ok(Token.Plus) => { return "plus"; }
+        Ok(Token.Num(n)) => { return f"num {n}"; }
+        Ok(_) => { return "other"; }
+        Err(e) => { return f"error: {e}"; }
     }
 }
 
 fn size(s: str) -> str {
     match int.parse(s) {
-        Ok(0 | 1 | 2 | 3) => { return "small" }
-        Ok(_) => { return "big" }
-        Err(e) => { return f"parse error: {e}" }
+        Ok(0 | 1 | 2 | 3) => { return "small"; }
+        Ok(_) => { return "big"; }
+        Err(e) => { return f"parse error: {e}"; }
     }
 }
 
 fn main() {
-    let mut out = ""
+    let mut out = "";
     match check(1) {
-        Ok(None) => { out = "done" }
-        Err(e) => { out = f"failed: {e}" }
+        Ok(None) => { out = "done"; }
+        Err(e) => { out = f"failed: {e}"; }
     }
     match check(-1) {
-        Ok(None) => { out = out + " | done" }
-        Err(e) => { out = out + f" | failed: {e}" }
+        Ok(None) => { out = out + " | done"; }
+        Err(e) => { out = out + f" | failed: {e}"; }
     }
-    print(out)
+    print(out);
     match check(5) {
-        Ok(_) => { out = "ok" }
-        Err(_) => { out = "failed" }
+        Ok(_) => { out = "ok"; }
+        Err(_) => { out = "failed"; }
     }
     match check(-5) {
-        Ok(_) => { out = out + " | ok" }
-        Err(e) => { out = out + " | failed: " + e }
+        Ok(_) => { out = out + " | ok"; }
+        Err(e) => { out = out + " | failed: " + e; }
     }
-    print(out)
-    let mut checked = 0
+    print(out);
+    let mut checked = 0;
     for n in [3, -3, 4] {
         match check(n) {
-            _ => { checked = checked + 1 }
+            _ => { checked = checked + 1; }
         }
         match check(n) {
             _ => {}
         }
     }
-    print("checked", checked - 1)
-    print(describe("+"), "|", describe("7"), "|", describe("x"), "|", describe(""))
-    print(size("2"), size("40"), size("4x"))
+    print("checked", checked - 1);
+    print(describe("+"), "|", describe("7"), "|", describe("x"), "|", describe(""));
+    print(size("2"), size("40"), size("4x"));
 }

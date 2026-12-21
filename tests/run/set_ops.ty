@@ -14,35 +14,35 @@
 # expect: 2
 
 fn main() {
-    let s = {3, 1, 2, 1}
-    print(s)
-    print(len(s), 2 in s, 4 in s)
-    s.add(5)
-    s.add(1)
-    print(s)
-    s.remove(3)
-    print(s)
-    s.discard(42)
-    print(s, len(s))
+    let s = {3, 1, 2, 1};
+    print(s);
+    print(len(s), 2 in s, 4 in s);
+    s.add(5);
+    s.add(1);
+    print(s);
+    s.remove(3);
+    print(s);
+    s.discard(42);
+    print(s, len(s));
 
     # `{}` is an empty dict; an empty set is `set()`
-    let empty: set<str> = set()
-    print(empty)
+    let empty: set<str> = set();
+    print(empty);
 
-    let seen: set<str> = set()
+    let seen: set<str> = set();
     for w in "typhoon is fast typhoon fast typhoon".split(" ") {
-        seen.add(w)
+        seen.add(w);
     }
-    let mut total = 0
+    let mut total = 0;
     for w in seen {
-        total = total + len(w)
+        total = total + len(w);
     }
-    print(total)
-    print(sorted(seen))
-    print(seen)
+    print(total);
+    print(sorted(seen));
+    print(seen);
 
-    let pairs: set<tuple<str, int>> = {("a", 1), ("b", 2)}
-    print(("a", 1) in pairs, ("a", 2) in pairs)
-    pairs.add(("a", 1))
-    print(len(pairs))
+    let pairs: set<tuple<str, int>> = {("a", 1), ("b", 2)};
+    print(("a", 1) in pairs, ("a", 2) in pairs);
+    pairs.add(("a", 1));
+    print(len(pairs));
 }

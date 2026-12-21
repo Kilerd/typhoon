@@ -18,17 +18,17 @@ struct ParseError {
 
 fn check_port(n: int, line: int) -> Result<int, ParseError> {
     if n < 1 or n > 65535 {
-        return Err(ParseError(line=line, msg="port out of range"))
+        return Err(ParseError(line=line, msg="port out of range"));
     }
-    return Ok(n)
+    return Ok(n);
 }
 
 fn main() {
-    print(int.parse("8080"), int.parse("-17"), int.parse("+5"))
-    print(int.parse(""), int.parse(" 1"), int.parse("99999999999999999999"))
-    print(float.parse("2.5"), float.parse("1e3"), float.parse("abc"))
-    print(check_port(443, 1))
-    print(check_port(70000, 2))
-    let fallback: Result<int, str> = Err("no value")
-    print(fallback)
+    print(int.parse("8080"), int.parse("-17"), int.parse("+5"));
+    print(int.parse(""), int.parse(" 1"), int.parse("99999999999999999999"));
+    print(float.parse("2.5"), float.parse("1e3"), float.parse("abc"));
+    print(check_port(443, 1));
+    print(check_port(70000, 2));
+    let fallback: Result<int, str> = Err("no value");
+    print(fallback);
 }

@@ -4,13 +4,13 @@
 # expect: quitting
 # exit: 255
 
-import std.process.exit as quit
+import std.process.exit as quit;
 
 fn leave() -> int {
-    print("quitting")
-    quit(255)
+    print("quitting");
+    quit(255);
 }
 
 fn main() {
-    let _ = leave()
+    let _ = leave();
 }

@@ -13,26 +13,26 @@ struct Packet {
 }
 
 fn bad_param(b: bytes) {
-    b += b"!"
+    b += b"!";
 }
 
 fn main() {
-    let mut a = b"hi"
-    a += b"!"
+    let mut a = b"hi";
+    a += b"!";
 
-    let b = b"hi"
-    b += b"!"
+    let b = b"hi";
+    b += b"!";
 
-    bad_param(b"hi")
+    bad_param(b"hi");
 
-    let pkt = Packet(buf=b"hi")
-    pkt.buf += b"!"
+    let pkt = Packet(buf=b"hi");
+    pkt.buf += b"!";
 
-    let mut opt: bytes | None = b"hi"
+    let mut opt: bytes | None = b"hi";
     if opt is not None {
-        opt += b"!"
+        opt += b"!";
     }
 
-    let mut s = b"hi"
-    s += "str"
+    let mut s = b"hi";
+    s += "str";
 }

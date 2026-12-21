@@ -41,116 +41,116 @@
 # expect: 3 3
 # expect: 25
 
-const STOP: int = 4
+const STOP: int = 4;
 
 fn main() {
     # range(stop)
-    let mut s = 0
+    let mut s = 0;
     for a in range(5) {
-        s = s + a
+        s = s + a;
     }
-    print(s)
+    print(s);
 
     # range(start, stop)
-    let mut t = 0
+    let mut t = 0;
     for b in range(3, 8) {
-        t = t + b
+        t = t + b;
     }
-    print(t)
+    print(t);
 
     # range(start, stop, step)
     for c in range(0, 10, 3) {
-        print(c)
+        print(c);
     }
 
     # a negative step counts down while i > stop
     for d in range(5, 0, -1) {
-        print(d)
+        print(d);
     }
     for e in range(10, 0, -3) {
-        print(e)
+        print(e);
     }
 
     # empty ranges run the body zero times
-    let mut empty = 0
+    let mut empty = 0;
     for f in range(5, 5) {
-        empty = empty + 1
+        empty = empty + 1;
     }
     for g in range(3, 0) {
-        empty = empty + 1
+        empty = empty + 1;
     }
     for h in range(0, 5, -1) {
-        empty = empty + 1
+        empty = empty + 1;
     }
     for i2 in range(0) {
-        empty = empty + 1
+        empty = empty + 1;
     }
-    print(empty)
+    print(empty);
 
     # a step larger than the span still runs once
-    let mut once = 0
+    let mut once = 0;
     for j in range(0, 3, 10) {
-        once = once + 1
-        print("j is", j)
+        once = once + 1;
+        print("j is", j);
     }
-    print(once)
+    print(once);
 
     # the loop variable is scoped to the body (RFC-0003): an outer `let mut`
     # records the last iteration's value, and keeps its own when the range is
     # empty
-    let mut k = -1
+    let mut k = -1;
     for i in range(3) {
-        k = i
+        k = i;
     }
-    print(k)
-    let mut m = -1
+    print(k);
+    let mut m = -1;
     for i in range(5, 5) {
-        m = i
+        m = i;
     }
-    print(m)
-    let mut n = -1
+    print(m);
+    let mut n = -1;
     for i in range(9, 0, -4) {
-        n = i
+        n = i;
     }
-    print(n)
+    print(n);
 
     # assigning to the loop variable inside the body does not change the
     # iteration: the next one overwrites it
     for mut p in range(3) {
-        print("before", p)
-        p = p * 100
-        print("after", p)
+        print("before", p);
+        p = p * 100;
+        print("after", p);
     }
 
     # bounds taken from variables and from a top-level constant
-    let lo = 2
-    let hi = 6
-    let mut var_total = 0
+    let lo = 2;
+    let hi = 6;
+    let mut var_total = 0;
     for q in range(lo, hi) {
-        var_total = var_total + q
+        var_total = var_total + q;
     }
-    print(var_total)
-    let mut const_total = 0
+    print(var_total);
+    let mut const_total = 0;
     for r in range(STOP) {
-        const_total = const_total + r
+        const_total = const_total + r;
     }
-    print(const_total)
+    print(const_total);
     for s2 in range(STOP - 2, STOP * 2, 3) {
-        print("s2 is", s2)
+        print("s2 is", s2);
     }
 
     # nested ranges, the inner bound depending on the outer variable
     for u in range(1, 4) {
         for v in range(u, 4) {
-            print(u, v)
+            print(u, v);
         }
     }
 
     # a range whose step comes from a variable
-    let step = 2
-    let mut stepped = 0
+    let step = 2;
+    let mut stepped = 0;
     for w in range(1, 10, step) {
-        stepped = stepped + w
+        stepped = stepped + w;
     }
-    print(stepped)
+    print(stepped);
 }

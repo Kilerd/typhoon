@@ -18,17 +18,17 @@ struct Foo {
 
 impl Foo {
     fn __add__(self, other: Foo) -> Foo | None {
-        return Foo(x=self.x + other.x)
+        return Foo(x=self.x + other.x);
     }
 }
 
 fn main() {
-    let mut p = Plain(x=1)
-    p += Plain(x=2)
-    p &= Plain(x=3)
+    let mut p = Plain(x=1);
+    p += Plain(x=2);
+    p &= Plain(x=3);
 
-    let mut f: Foo | None = Foo(x=1)
+    let mut f: Foo | None = Foo(x=1);
     if f is not None {
-        f += Foo(x=2)
+        f += Foo(x=2);
     }
 }

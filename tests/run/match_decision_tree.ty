@@ -25,126 +25,126 @@ enum Color {
 
 fn name(c: Color) -> str {
     match c {
-        Color.Red => { return "R" }
-        Color.Green => { return "G" }
-        Color.Blue => { return "B" }
+        Color.Red => { return "R"; }
+        Color.Green => { return "G"; }
+        Color.Blue => { return "B"; }
     }
 }
 
 fn grid(a: Color, b: Color, c: Color) -> str {
     match (a, b, c) {
-        (Color.Red, _, Color.Red) => { return "ends" }
-        (_, Color.Green, _) => { return "mid-green" }
-        (Color.Blue | Color.Green, _, Color.Blue) => { return "cool" }
-        (x, Color.Red, z) => { return f"red:{name(x)}{name(z)}" }
-        (_, _, _) => { return "rest" }
+        (Color.Red, _, Color.Red) => { return "ends"; }
+        (_, Color.Green, _) => { return "mid-green"; }
+        (Color.Blue | Color.Green, _, Color.Blue) => { return "cool"; }
+        (x, Color.Red, z) => { return f"red:{name(x)}{name(z)}"; }
+        (_, _, _) => { return "rest"; }
     }
 }
 
 fn row(a: Color) -> str {
-    let colors = [Color.Red, Color.Green, Color.Blue]
-    let mut out = ""
+    let colors = [Color.Red, Color.Green, Color.Blue];
+    let mut out = "";
     for b in colors {
         for c in colors {
             if out != "" {
-                out = out + " "
+                out = out + " ";
             }
-            out = out + grid(a, b, c)
+            out = out + grid(a, b, c);
         }
     }
-    return out
+    return out;
 }
 
 fn tally(xs: list<tuple<Color, Color>>) -> str {
-    let mut green = 0
-    let mut rest = 0
-    let mut other = 0
-    let mut seen = ""
+    let mut green = 0;
+    let mut rest = 0;
+    let mut other = 0;
+    let mut seen = "";
     for p in xs {
         match p {
-            (Color.Red, _) => { other = other + 1 }
-            (Color.Green, Color.Red) => { other = other + 1 }
-            (_, Color.Green) => { green = green + 1 }
+            (Color.Red, _) => { other = other + 1; }
+            (Color.Green, Color.Red) => { other = other + 1; }
+            (_, Color.Green) => { green = green + 1; }
             (x, y) => {
-                rest = rest + 1
-                seen = seen + name(x) + name(y) + ";"
+                rest = rest + 1;
+                seen = seen + name(x) + name(y) + ";";
             }
         }
     }
-    return f"tally {green} {rest} {other} {seen}"
+    return f"tally {green} {rest} {other} {seen}";
 }
 
 fn first_green(xs: list<tuple<Color, Color>>) -> int {
-    let mut i = 0
+    let mut i = 0;
     for p in xs {
-        i = i + 1
+        i = i + 1;
         match p {
-            (Color.Red, _) => { continue }
-            (Color.Green, Color.Red) => { continue }
-            (_, Color.Green) => { return i }
-            (_, _) => { continue }
+            (Color.Red, _) => { continue; }
+            (Color.Green, Color.Red) => { continue; }
+            (_, Color.Green) => { return i; }
+            (_, _) => { continue; }
         }
     }
-    return -1
+    return -1;
 }
 
 fn until_blue(xs: list<tuple<Color, Color>>) -> int {
-    let mut n = 0
+    let mut n = 0;
     for p in xs {
         match p {
-            (Color.Blue, _) | (_, Color.Blue) => { break }
-            _ => { n = n + 1 }
+            (Color.Blue, _) | (_, Color.Blue) => { break; }
+            _ => { n = n + 1; }
         }
     }
-    return n
+    return n;
 }
 
 fn on(cols: list<int>, c: int) -> bool {
     for col in cols {
         if col == c {
-            return True
+            return True;
         }
     }
-    return False
+    return False;
 }
 
 fn within_ratio(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
     match t {
-        (True, True, True, _, _, _, _, _, _, _, _) => { return 0 }
-        (True, _, _, True, True, _, _, _, _, _, _) => { return 1 }
-        (True, _, _, _, _, True, True, _, _, _, _) => { return 2 }
-        (True, _, _, _, _, _, _, True, True, _, _) => { return 3 }
-        (True, _, _, _, _, _, _, _, _, True, True) => { return 4 }
-        _ => { return -1 }
+        (True, True, True, _, _, _, _, _, _, _, _) => { return 0; }
+        (True, _, _, True, True, _, _, _, _, _, _) => { return 1; }
+        (True, _, _, _, _, True, True, _, _, _, _) => { return 2; }
+        (True, _, _, _, _, _, _, True, True, _, _) => { return 3; }
+        (True, _, _, _, _, _, _, _, _, True, True) => { return 4; }
+        _ => { return -1; }
     }
 }
 
 fn past_ratio(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
     match t {
-        (True, True, True, _, _, _, _, _, _, _, _, _, _) => { return 0 }
-        (True, _, _, True, True, _, _, _, _, _, _, _, _) => { return 1 }
-        (True, _, _, _, _, True, True, _, _, _, _, _, _) => { return 2 }
-        (True, _, _, _, _, _, _, True, True, _, _, _, _) => { return 3 }
-        (True, _, _, _, _, _, _, _, _, True, True, _, _) => { return 4 }
-        (True, _, _, _, _, _, _, _, _, _, _, True, True) => { return 5 }
-        _ => { return -1 }
+        (True, True, True, _, _, _, _, _, _, _, _, _, _) => { return 0; }
+        (True, _, _, True, True, _, _, _, _, _, _, _, _) => { return 1; }
+        (True, _, _, _, _, True, True, _, _, _, _, _, _) => { return 2; }
+        (True, _, _, _, _, _, _, True, True, _, _, _, _) => { return 3; }
+        (True, _, _, _, _, _, _, _, _, True, True, _, _) => { return 4; }
+        (True, _, _, _, _, _, _, _, _, _, _, True, True) => { return 5; }
+        _ => { return -1; }
     }
 }
 
 # Past the ratio too, so tested arm by arm, with arms that fall through:
 # the first that matches sets a flag the arms after it test.
 fn noted(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> str {
-    let mut note = "none"
+    let mut note = "none";
     match t {
-        (True, True, True, _, _, _, _, _, _, _, _, _, _) => { note = "p0" }
-        (True, _, _, True, True, _, _, _, _, _, _, _, _) => { note = "p1" }
-        (True, _, _, _, _, True, True, _, _, _, _, _, _) => { note = "p2" }
-        (True, _, _, _, _, _, _, True, True, _, _, _, _) => { note = "p3" }
-        (True, _, _, _, _, _, _, _, _, True, True, _, _) => { note = "p4" }
-        (True, _, _, _, _, _, _, _, _, _, _, True, True) => { note = "p5" }
+        (True, True, True, _, _, _, _, _, _, _, _, _, _) => { note = "p0"; }
+        (True, _, _, True, True, _, _, _, _, _, _, _, _) => { note = "p1"; }
+        (True, _, _, _, _, True, True, _, _, _, _, _, _) => { note = "p2"; }
+        (True, _, _, _, _, _, _, True, True, _, _, _, _) => { note = "p3"; }
+        (True, _, _, _, _, _, _, _, _, True, True, _, _) => { note = "p4"; }
+        (True, _, _, _, _, _, _, _, _, _, _, True, True) => { note = "p5"; }
         _ => {}
     }
-    return note
+    return note;
 }
 
 fn five(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool> {
@@ -160,7 +160,7 @@ fn five(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool
         on(cols, 7),
         on(cols, 8),
         on(cols, 9),
-    )
+    );
 }
 
 fn six(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool> {
@@ -178,27 +178,27 @@ fn six(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool,
         on(cols, 9),
         on(cols, 10),
         on(cols, 11),
-    )
+    );
 }
 
 fn main() {
-    print(row(Color.Red))
-    print(row(Color.Green))
-    print(row(Color.Blue))
-    let r = Color.Red
-    let g = Color.Green
-    let b = Color.Blue
-    print(tally([(r, g), (g, r), (g, g), (b, g), (b, b), (g, b), (r, r)]))
+    print(row(Color.Red));
+    print(row(Color.Green));
+    print(row(Color.Blue));
+    let r = Color.Red;
+    let g = Color.Green;
+    let b = Color.Blue;
+    print(tally([(r, g), (g, r), (g, g), (b, g), (b, b), (g, b), (r, r)]));
     print(
         first_green([(r, g), (g, r), (g, g)]),
         first_green([(r, g), (g, r), (b, b), (b, g)]),
         first_green([(r, g), (g, r), (g, b)]),
-    )
+    );
     print(
         until_blue([(r, r), (g, g), (r, b), (g, g)]),
         until_blue([(b, r)]),
         until_blue([(r, r), (g, g), (g, r)]),
-    )
+    );
     print(
         within_ratio(five([])),
         within_ratio(five([8, 9])),
@@ -206,7 +206,7 @@ fn main() {
         within_ratio(five([4, 5])),
         within_ratio(five([0, 3, 4])),
         within_ratio(five([-1, 0, 1])),
-    )
+    );
     print(
         past_ratio(six([])),
         past_ratio(six([10, 11])),
@@ -214,6 +214,6 @@ fn main() {
         past_ratio(six([4, 5])),
         past_ratio(six([0, 3, 4])),
         past_ratio(six([-1, 0, 1])),
-    )
-    print(noted(six([])), noted(six([10, 11])), noted(six([2, 3, 10, 11])))
+    );
+    print(noted(six([])), noted(six([10, 11])), noted(six([2, 3, 10, 11])));
 }

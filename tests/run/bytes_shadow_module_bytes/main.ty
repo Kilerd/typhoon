@@ -3,9 +3,9 @@
 # milestone: M4
 # expect: b"mod" 3
 
-import bytes
+import bytes;
 
 fn main() {
-    let b: bytes = bytes.make()
-    print(b, len(b))
+    let b: bytes = bytes.make();
+    print(b, len(b));
 }

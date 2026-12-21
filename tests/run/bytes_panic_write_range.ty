@@ -4,6 +4,6 @@
 # stderr-exact: panic: byte must be in range(0, 256)
 
 fn main() {
-    let b = b"a"
-    b[0] = 256
+    let b = b"a";
+    b[0] = 256;
 }

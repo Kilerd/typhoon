@@ -11,16 +11,16 @@ struct Point {
 }
 
 fn choose_origin(centered: bool) -> Point {
-    let origin: Point               # immutable, initialized once on every path
+    let origin: Point;               # immutable, initialized once on every path
     if centered {
-        origin = Point(x=0.0, y=0.0)
+        origin = Point(x=0.0, y=0.0);
     } else {
-        origin = Point(x=1.0, y=1.0)
+        origin = Point(x=1.0, y=1.0);
     }
-    return origin
+    return origin;
 }
 
 fn main() {
-    print(choose_origin(True))
-    print(choose_origin(False))
+    print(choose_origin(True));
+    print(choose_origin(False));
 }

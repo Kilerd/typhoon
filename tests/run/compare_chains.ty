@@ -12,37 +12,37 @@
 # expect: [0, 1, 2]
 
 fn trace(label: str, v: int) -> int {
-    print(f"eval {label}")
-    return v
+    print(f"eval {label}");
+    return v;
 }
 
 fn clamp_ok(x: float) -> bool {
-    return 0.0 <= x <= 1.0
+    return 0.0 <= x <= 1.0;
 }
 
 fn main() {
-    let a = 1
-    let b = 2
-    let c = 3
-    print(a < b < c, a < c < b, c > b > a)
+    let a = 1;
+    let b = 2;
+    let c = 3;
+    print(a < b < c, a < c < b, c > b > a);
 
     if 0 <= a < 10 {
-        print("in range")
+        print("in range");
     }
 
     # `trace("mid", ...)` runs once even though two links use it.
-    print(1 < trace("mid", 5) <= 5)
+    print(1 < trace("mid", 5) <= 5);
     # The first false link skips the rest: `never` is not evaluated.
-    print(trace("low", 1) > trace("mid", 3) > trace("never", 0))
+    print(trace("low", 1) > trace("mid", 3) > trace("never", 0));
 
-    let xs = [1, 2, 3]
-    print(0 < len(xs) in xs, "a" < "b" != "c")
+    let xs = [1, 2, 3];
+    print(0 < len(xs) in xs, "a" < "b" != "c");
 
-    let mut i = 0
-    let seen: list<int> = []
+    let mut i = 0;
+    let seen: list<int> = [];
     while 0 <= i < 3 and clamp_ok(0.5) {
-        seen.append(i)
-        i = i + 1
+        seen.append(i);
+        i = i + 1;
     }
-    print(seen)
+    print(seen);
 }

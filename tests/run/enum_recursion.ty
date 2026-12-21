@@ -37,17 +37,17 @@ fn program() -> Stmt {
     return Stmt.Block([
         Stmt.Let(name="x", value=Expr.Lit(1)),
         Stmt.Eval(Expr.Call(Stmt.Eval(Expr.Lit(2)))),
-    ])
+    ]);
 }
 
 fn main() {
-    let empty: list<Json> = []
-    let obj: dict<str, Json> = {"k": Json.Bool(True), "n": Json.Arr(empty)}
-    print(Json.Arr([Json.Num(1.5), Json.Str("a"), Json.Null, Json.Obj(obj)]))
-    print(obj)
+    let empty: list<Json> = [];
+    let obj: dict<str, Json> = {"k": Json.Bool(True), "n": Json.Arr(empty)};
+    print(Json.Arr([Json.Num(1.5), Json.Str("a"), Json.Null, Json.Obj(obj)]));
+    print(obj);
 
-    let s = program()
-    print(s)
-    print(s == program(), Expr.Lit(1) == Expr.Call(Stmt.Eval(Expr.Lit(1))), Stmt.Opt(None) == Stmt.Opt(None))
-    print(Expr.Call(Stmt.Opt(None)), Expr.Call(Stmt.Opt(Expr.Lit(3))))
+    let s = program();
+    print(s);
+    print(s == program(), Expr.Lit(1) == Expr.Call(Stmt.Eval(Expr.Lit(1))), Stmt.Opt(None) == Stmt.Opt(None));
+    print(Expr.Call(Stmt.Opt(None)), Expr.Call(Stmt.Opt(Expr.Lit(3))));
 }

@@ -47,96 +47,96 @@
 # expect: only
 # expect: 506
 
-const BASE: int = 10
-const UNIT: str = "kg"
+const BASE: int = 10;
+const UNIT: str = "kg";
 
 fn one(a: int = 3) -> int {
-    return a
+    return a;
 }
 
 fn two(a: int, b: int = 2 * 3) -> int {
-    return a * 100 + b
+    return a * 100 + b;
 }
 
 fn three(a: int, b: str = "-", c: bool = True) -> str {
     if c {
-        return f"{a}{b}yes"
+        return f"{a}{b}yes";
     }
-    return f"{a}{b}no"
+    return f"{a}{b}no";
 }
 
 fn four(a: int, b: int = BASE, c: float = 0.5, d: str = UNIT) -> str {
-    return f"{a} {b} {c:.2f} {d}"
+    return f"{a} {b} {c:.2f} {d}";
 }
 
 fn mark(tag: str, value: int) -> int {
-    print(tag)
-    return value
+    print(tag);
+    return value;
 }
 
 fn mark_str(tag: str, value: str) -> str {
-    print(tag)
-    return value
+    print(tag);
+    return value;
 }
 
 fn mark_bool(tag: str, value: bool) -> bool {
-    print(tag)
-    return value
+    print(tag);
+    return value;
 }
 
 fn main() {
     # Every default omitted.
-    print(one())
-    print(two(7))
-    print(three(4))
-    print(four(0))
+    print(one());
+    print(two(7));
+    print(three(4));
+    print(four(0));
 
     # Every default overridden, all positional.
-    print(one(99))
-    print(two(7, 8))
-    print(three(1, "=", False))
-    print(four(1, 2, 3.0, "m"))
+    print(one(99));
+    print(two(7, 8));
+    print(three(1, "=", False));
+    print(four(1, 2, 3.0, "m"));
 
     # All keyword.
-    print(one(a=99))
-    print(two(a=7, b=8))
-    print(three(a=1, b="=", c=False))
-    print(four(a=1, b=2, c=3.0, d="m"))
+    print(one(a=99));
+    print(two(a=7, b=8));
+    print(three(a=1, b="=", c=False));
+    print(four(a=1, b=2, c=3.0, d="m"));
 
     # Keyword arguments in a different order than the parameters.
-    print(four(d="m", c=3.0, b=2, a=1))
-    print(three(c=False, b="=", a=9))
-    print(two(b=8, a=7))
+    print(four(d="m", c=3.0, b=2, a=1));
+    print(three(c=False, b="=", a=9));
+    print(two(b=8, a=7));
 
     # Positional first, then keywords, skipping over defaults.
-    print(four(1, c=2.5))
-    print(four(1, 2, d="lb"))
-    print(four(1, d="lb", b=4))
-    print(three(5, c=False))
+    print(four(1, c=2.5));
+    print(four(1, 2, d="lb"));
+    print(four(1, d="lb", b=4));
+    print(three(5, c=False));
 
     # The constant-expression default (2 * 3) and the constant defaults.
-    print(two(0))
-    print(four(0, c=0.125))
+    print(two(0));
+    print(four(0, c=0.125));
 
     # Argument evaluation order is the order the arguments are written at the
     # call site, even when keywords reorder them relative to the parameters.
-    print("call 1")
-    let r1 = two(mark("a", 1), mark("b", 2))
-    print(r1)
+    print("call 1");
+    let r1 = two(mark("a", 1), mark("b", 2));
+    print(r1);
 
-    print("call 2")
-    let r2 = two(b=mark("b", 2), a=mark("a", 1))
-    print(r2)
+    print("call 2");
+    let r2 = two(b=mark("b", 2), a=mark("a", 1));
+    print(r2);
 
-    print("call 3")
-    let r3 = four(mark("pos-a", 1), d=mark_str("kw-d", "x"), c=0.25, b=mark("kw-b", 2))
-    print(r3)
+    print("call 3");
+    let r3 = four(mark("pos-a", 1), d=mark_str("kw-d", "x"), c=0.25, b=mark("kw-b", 2));
+    print(r3);
 
-    print("call 4")
-    let r4 = three(c=mark_bool("c-first", False), b=mark_str("b-second", "*"), a=mark("a-last", 6))
-    print(r4)
+    print("call 4");
+    let r4 = three(c=mark_bool("c-first", False), b=mark_str("b-second", "*"), a=mark("a-last", 6));
+    print(r4);
 
     # A default still applies when the other argument has a side effect.
-    print("call 5")
-    print(two(mark("only", 5)))
+    print("call 5");
+    print(two(mark("only", 5)));
 }

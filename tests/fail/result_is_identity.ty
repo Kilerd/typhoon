@@ -5,7 +5,7 @@
 # error: `is`
 
 fn main() {
-    let a: Result<int, str> = Ok(1)
-    let b: Result<int, str> = Ok(1)
-    print(a is b)
+    let a: Result<int, str> = Ok(1);
+    let b: Result<int, str> = Ok(1);
+    print(a is b);
 }

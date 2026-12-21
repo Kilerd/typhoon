@@ -4,15 +4,15 @@
 # error: `geo.Circle` has two members named `describe`
 # errors: 1
 
-import geo.Circle
+import geo.Circle;
 
 trait Describe {
-    fn describe(self) -> str
+    fn describe(self) -> str;
 }
 
 impl Describe for Circle {
     fn describe(self) -> str {
-        return "a circle"
+        return "a circle";
     }
 }
 

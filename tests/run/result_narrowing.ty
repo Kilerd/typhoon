@@ -14,41 +14,41 @@
 
 fn describe(r: Result<int, str>) -> str {
     if r is Ok {
-        return f"value {r}"
+        return f"value {r}";
     } else {
-        return f"error {r}"
+        return f"error {r}";
     }
 }
 
 fn double_or_zero(raw: str) -> int {
-    let r = int.parse(raw)
+    let r = int.parse(raw);
     if r is Err {
-        return 0
+        return 0;
     }
-    let val = r
-    return val * 2
+    let val = r;
+    return val * 2;
 }
 
 fn port_or(x: Result<int, str> | None, fallback: int) -> int {
     if x is None {
-        return fallback
+        return fallback;
     }
-    let inner = x
+    let inner = x;
     if inner is Err {
-        return -1
+        return -1;
     }
-    return inner
+    return inner;
 }
 
 fn main() {
-    print(describe(Ok(3)), describe(Err("bad")))
-    print(double_or_zero("21"), double_or_zero("x"))
-    print(port_or(None, 80), port_or(Err("bad"), 80), port_or(Ok(8080), 80))
+    print(describe(Ok(3)), describe(Err("bad")));
+    print(double_or_zero("21"), double_or_zero("x"));
+    print(port_or(None, 80), port_or(Err("bad"), 80), port_or(Ok(8080), 80));
 
-    let good = int.parse("42")
-    let bad = int.parse("4 2")
-    print(good.is_ok(), good.is_err(), bad.is_err())
-    print(good.unwrap(), good.expect("checked above"), bad.unwrap_or(-1))
-    print(bad.unwrap_err())
-    print(bad.unwrap())
+    let good = int.parse("42");
+    let bad = int.parse("4 2");
+    print(good.is_ok(), good.is_err(), bad.is_err());
+    print(good.unwrap(), good.expect("checked above"), bad.unwrap_or(-1));
+    print(bad.unwrap_err());
+    print(bad.unwrap());
 }

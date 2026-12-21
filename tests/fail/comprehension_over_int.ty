@@ -3,5 +3,5 @@
 # error: cannot iterate over an `int`
 
 fn main() {
-    print([x for x in 10])
+    print([x for x in 10]);
 }

@@ -70,7 +70,7 @@ fn hidden_locals(dump: &str, prefix: &str) -> BTreeSet<String> {
 /// `arms`, then returns `-1`.
 fn matching(param: &str, arms: &str) -> String {
     format!(
-        "fn f(p: {param}) -> int {{\n    match p {{\n{arms}\n    }}\n    return -1\n}}\n\nfn main() {{}}\n"
+        "fn f(p: {param}) -> int {{\n    match p {{\n{arms}\n    }}\n    return -1;\n}}\n\nfn main() {{}}\n"
     )
 }
 
@@ -78,9 +78,9 @@ fn matching(param: &str, arms: &str) -> String {
 fn an_enum_is_dispatched_by_one_switch_on_its_tag() {
     let program = ok(concat!(
         "enum Dir {\n    North\n    East\n    South\n    West\n}\n\n",
-        "fn f(d: Dir) {\n    match d {\n        Dir.North => { print(\"n\") }\n",
-        "        Dir.East => { print(\"e\") }\n        Dir.South => { print(\"s\") }\n",
-        "        Dir.West => { print(\"w\") }\n    }\n}\n\nfn main() {}\n",
+        "fn f(d: Dir) {\n    match d {\n        Dir.North => { print(\"n\"); }\n",
+        "        Dir.East => { print(\"e\"); }\n        Dir.South => { print(\"s\"); }\n",
+        "        Dir.West => { print(\"w\"); }\n    }\n}\n\nfn main() {}\n",
     ));
     let dump = dump_program(&program);
     // The last variant is the default.
@@ -97,10 +97,10 @@ fn an_arm_several_paths_reach_runs_once_after_the_tree() {
         "enum Color {\n    Red\n    Green\n    Blue\n}\n\n",
         "fn keep(a: Color, b: Color) {}\n\n",
         "fn f(a: Color, b: Color) {\n    match (a, b) {\n",
-        "        (Color.Red, _) => { print(\"red\") }\n",
-        "        (Color.Green, Color.Red) => { print(\"green-red\") }\n",
-        "        (_, Color.Green) => { print(\"any-green\") }\n",
-        "        (x, y) => {\n            print(\"rest\")\n            keep(x, y)\n        }\n",
+        "        (Color.Red, _) => { print(\"red\"); }\n",
+        "        (Color.Green, Color.Red) => { print(\"green-red\"); }\n",
+        "        (_, Color.Green) => { print(\"any-green\"); }\n",
+        "        (x, y) => {\n            print(\"rest\");\n            keep(x, y);\n        }\n",
         "    }\n}\n\nfn main() {}\n",
     ));
     let dump = dump_program(&program);
@@ -114,10 +114,10 @@ fn an_arm_several_paths_reach_runs_once_after_the_tree() {
 #[test]
 fn a_str_is_tested_by_a_flat_run_of_ifs_and_one_switch() {
     let arms = join(40, "\n", |i| {
-        format!("        \"s{i}\" => {{ print(\"{i}\") }}")
+        format!("        \"s{i}\" => {{ print(\"{i}\"); }}")
     });
     let src = format!(
-        "fn f(s: str) {{\n    match s {{\n{arms}\n        _ => {{ print(\"other\") }}\n    }}\n}}\n\nfn main() {{}}\n"
+        "fn f(s: str) {{\n    match s {{\n{arms}\n        _ => {{ print(\"other\"); }}\n    }}\n}}\n\nfn main() {{}}\n"
     );
     let dump = dump_program(&ok(&src));
     // One `if` per literal, each a statement of the same block as the
@@ -137,11 +137,11 @@ fn pairs_match(n: usize) -> String {
         let columns = join(2 * n, ", ", |c| {
             if c / 2 == pair { "True" } else { "_" }.to_string()
         });
-        format!("        (True, {columns}) => {{ return {pair} }}")
+        format!("        (True, {columns}) => {{ return {pair}; }}")
     });
     let types = vec!["bool"; 2 * n + 1].join(", ");
     format!(
-        "fn f(t: tuple<{types}>) -> int {{\n    match t {{\n{arms}\n        _ => {{ return -1 }}\n    }}\n}}\n\nfn main() {{}}\n"
+        "fn f(t: tuple<{types}>) -> int {{\n    match t {{\n{arms}\n        _ => {{ return -1; }}\n    }}\n}}\n\nfn main() {{}}\n"
     )
 }
 
@@ -171,7 +171,7 @@ fn alternatives_the_arms_are_not_tested_for_one_by_one_buy_no_tree() {
     // and their tree, of more than a thousand nodes, is not built.
     let pairs = join(1_024, " | ", |k| format!("({}, {})", k / 32, k % 32));
     let two = format!(
-        "fn f(t: tuple<int, int>) -> int {{\n    match t {{\n        (100, 100) => {{ return 1 }}\n        {pairs} | _ => {{ return 2 }}\n    }}\n}}\n\nfn main() {{}}\n"
+        "fn f(t: tuple<int, int>) -> int {{\n    match t {{\n        (100, 100) => {{ return 1; }}\n        {pairs} | _ => {{ return 2; }}\n    }}\n}}\n\nfn main() {{}}\n"
     );
     let dump = dump_program(&ok(&two));
     assert!(!dump.contains("match.tree"), "{dump}");
@@ -183,7 +183,7 @@ fn alternatives_the_arms_are_not_tested_for_one_by_one_buy_no_tree() {
         format!("({first}, E.V{})", k % 8)
     });
     let union = format!(
-        "enum E {{ V0, V1, V2, V3, V4, V5, V6, V7 }}\n\nfn f(t: tuple<bool, E>) -> int {{\n    match t {{\n        {alternatives} => {{ return 2 }}\n    }}\n}}\n\nfn main() {{}}\n"
+        "enum E {{ V0, V1, V2, V3, V4, V5, V6, V7 }}\n\nfn f(t: tuple<bool, E>) -> int {{\n    match t {{\n        {alternatives} => {{ return 2; }}\n    }}\n}}\n\nfn main() {{}}\n"
     );
     let dump = dump_program(&ok(&union));
     assert!(!dump.contains("match.tree"), "{dump}");
@@ -197,9 +197,9 @@ fn more_nodes_than_the_budget_are_tested_arm_by_arm() {
     // 4,096, and 4,095 do not, though both cost far less than eight times
     // what they cost arm by arm.
     let int_arms = |n: usize| {
-        let arms = join(n, "\n", |i| format!("        {i} => {{ return {i} }}"));
+        let arms = join(n, "\n", |i| format!("        {i} => {{ return {i}; }}"));
         format!(
-            "fn f(k: int) -> int {{\n    match k {{\n{arms}\n        _ => {{ return -1 }}\n    }}\n}}\n\nfn main() {{}}\n"
+            "fn f(k: int) -> int {{\n    match k {{\n{arms}\n        _ => {{ return -1; }}\n    }}\n}}\n\nfn main() {{}}\n"
         )
     };
     let tree = dump_program(&ok(&int_arms(4_000)));
@@ -219,7 +219,7 @@ fn a_jump_table_the_default_mostly_takes_counts_toward_the_node_budget() {
     let last_variant = |n: usize| {
         let variants = join(n, "\n", |i| format!("    V{i}"));
         format!(
-            "enum E {{\n{variants}\n}}\n\nfn f(e: E) -> int {{\n    match e {{\n        E.V{} => {{ return 1 }}\n        _ => {{ return 0 }}\n    }}\n}}\n\nfn main() {{}}\n",
+            "enum E {{\n{variants}\n}}\n\nfn f(e: E) -> int {{\n    match e {{\n        E.V{} => {{ return 1; }}\n        _ => {{ return 0; }}\n    }}\n}}\n\nfn main() {{}}\n",
             n - 1
         )
     };
@@ -237,7 +237,7 @@ fn a_pattern_nested_past_the_depth_of_a_tree_is_tested_arm_by_arm() {
         let ty = (0..depth).fold("int".to_string(), |ty, _| format!("Result<{ty}, str>"));
         let pattern = (0..depth).fold("1".to_string(), |p, _| format!("Ok({p})"));
         format!(
-            "fn f(r: {ty}) -> int {{\n    match r {{\n        {pattern} => {{ return 1 }}\n        _ => {{ return 0 }}\n    }}\n}}\n\nfn main() {{}}\n"
+            "fn f(r: {ty}) -> int {{\n    match r {{\n        {pattern} => {{ return 1; }}\n        _ => {{ return 0; }}\n    }}\n}}\n\nfn main() {{}}\n"
         )
     };
     let tree = dump_program(&ok(&nested(30)));
@@ -254,12 +254,12 @@ fn rows_every_case_would_copy_past_the_work_limit_are_tested_arm_by_arm() {
     // take to build.
     let src = |firsts: usize| {
         let arms = format!(
-            "{}\n{}\n        _ => {{ return -1 }}",
+            "{}\n{}\n        _ => {{ return -1; }}",
             join(firsts, "\n", |i| format!(
-                "        ({i}, _) => {{ return {i} }}"
+                "        ({i}, _) => {{ return {i}; }}"
             )),
             join(3_000, "\n", |j| format!(
-                "        (_, {j}) => {{ return {j} }}"
+                "        (_, {j}) => {{ return {j}; }}"
             ))
         );
         matching("tuple<int, int>", &arms)
@@ -285,11 +285,11 @@ fn every_row_a_case_rebuilds_counts_toward_the_work_limit() {
         let wild = ["_"; 100].join(", ");
         let rows = join(n, "\n", |i| {
             let first = pattern.replace("{i}", &i.to_string());
-            format!("        ({first}, {wild}) => {{ return {i} }}")
+            format!("        ({first}, {wild}) => {{ return {i}; }}")
         });
         let binds = join(100, ", ", |c| format!("b{c}"));
         let ints = ["int"; 100].join(", ");
-        let arms = format!("{rows}\n        (_, {binds}) => {{ return b0 }}");
+        let arms = format!("{rows}\n        (_, {binds}) => {{ return b0; }}");
         matching(&format!("tuple<{ty}, {ints}>"), &arms)
     };
     let linear = dump_program(&ok(&src(900)));
@@ -301,12 +301,12 @@ fn every_row_a_case_rebuilds_counts_toward_the_work_limit() {
     // 550 of each, within the limit of 1,048,576, and past it with 600.
     let crossed = |n: usize| {
         let arms = format!(
-            "{}\n{}\n        (_, _, 0) => {{ return 0 }}\n        _ => {{ return -1 }}",
+            "{}\n{}\n        (_, _, 0) => {{ return 0; }}\n        _ => {{ return -1; }}",
             join(n, "\n", |i| format!(
-                "        ({i}, _, _) => {{ return {i} }}"
+                "        ({i}, _, _) => {{ return {i}; }}"
             )),
             join(n, "\n", |j| format!(
-                "        (_, {j}, _) => {{ return {j} }}"
+                "        (_, {j}, _) => {{ return {j}; }}"
             ))
         );
         matching("tuple<int, int, int>", &arms)
@@ -324,7 +324,7 @@ fn the_text_of_a_str_literal_counts_toward_the_work_limit() {
     let src = |mebibytes: usize| {
         let text = "x".repeat(mebibytes << 20);
         format!(
-            "fn f(s: str) -> int {{\n    match s {{\n        \"{text}\" => {{ return 1 }}\n        _ => {{ return 0 }}\n    }}\n}}\n\nfn main() {{}}\n"
+            "fn f(s: str) -> int {{\n    match s {{\n        \"{text}\" => {{ return 1; }}\n        _ => {{ return 0; }}\n    }}\n}}\n\nfn main() {{}}\n"
         )
     };
     let tree = dump_program(&ok(&src(1)));
@@ -339,7 +339,7 @@ fn a_field_several_paths_read_is_held_by_one_local() {
     // the `int`, into the same local: with the two members of the tuple,
     // three `match.field` locals however many arms there are.
     let arms = join(10, "\n", |k| {
-        format!("        ({k}, Ok(0)) => {{ return {k} }}")
+        format!("        ({k}, Ok(0)) => {{ return {k}; }}")
     });
     let dump = dump_program(&ok(&matching(
         "tuple<int, Result<int, str>>",
@@ -354,11 +354,11 @@ fn a_field_several_paths_read_is_held_by_one_local() {
 fn wide_optionals(n: usize, matches: usize) -> String {
     let optional = format!("tuple<{}> | None", ["int"; 128].join(", "));
     let arms = join(n, "\n", |k| {
-        format!("        ({k}, None) => {{ return {k} }}")
+        format!("        ({k}, None) => {{ return {k}; }}")
     });
     let one = format!("    match p {{\n{arms}\n        _ => {{}}\n    }}");
     format!(
-        "fn f(p: tuple<int, {optional}>) -> int {{\n{}\n    return -1\n}}\n\nfn main() {{}}\n",
+        "fn f(p: tuple<int, {optional}>) -> int {{\n{}\n    return -1;\n}}\n\nfn main() {{}}\n",
         join(matches, "\n", |_| one.clone())
     )
 }
@@ -386,10 +386,10 @@ fn arm_by_arm_a_flag_skips_only_what_follows_an_arm_that_falls_through() {
     // so only the arms after the second test the flag, and only the second
     // sets it.
     let arms = join(4_094, "\n", |i| {
-        format!("        {} => {{ return {i} }}", i + 2)
+        format!("        {} => {{ return {i}; }}", i + 2)
     });
     let src = format!(
-        "fn f(k: int) -> int {{\n    match k {{\n        0 => {{ return 0 }}\n        1 => {{ print(\"one\") }}\n{arms}\n        _ => {{ return -1 }}\n    }}\n    return 1\n}}\n\nfn main() {{}}\n"
+        "fn f(k: int) -> int {{\n    match k {{\n        0 => {{ return 0; }}\n        1 => {{ print(\"one\"); }}\n{arms}\n        _ => {{ return -1; }}\n    }}\n    return 1;\n}}\n\nfn main() {{}}\n"
     );
     let dump = dump_program(&ok(&src));
     assert!(!dump.contains("switch "), "a tree for 4,097 arms");
@@ -420,12 +420,12 @@ fn each_literal_pays_for_its_text_at_fixed_rates() {
         let long = "x".repeat(8 * words);
         let short = join(16, "\n", |i| {
             format!(
-                "        \"{}\" => {{ return {i} }}",
+                "        \"{}\" => {{ return {i}; }}",
                 char::from(b'a' + i as u8)
             )
         });
         format!(
-            "fn f(s: str) -> int {{\n    match s {{\n        \"{long}\" => {{ return -2 }}\n{short}\n        _ => {{ return -1 }}\n    }}\n}}\n\nfn main() {{}}\n"
+            "fn f(s: str) -> int {{\n    match s {{\n        \"{long}\" => {{ return -2; }}\n{short}\n        _ => {{ return -1; }}\n    }}\n}}\n\nfn main() {{}}\n"
         )
     };
     assert!(dump_program(&ok(&src(262_114))).contains("match.case"));
@@ -440,9 +440,9 @@ fn the_switches_and_indexes_of_a_tree_count_toward_its_wasm_locals() {
     // index and switch. With the 5 fields, a tree takes 54 wasm locals. It
     // costs 100 nodes, so 40 trees take 4,000 of the 4,096 nodes of a
     // function, and the 41st is lowered arm by arm.
-    let one = "    match p {\n        (0 | 1, 0 | 1, 0 | 1, 0 | 1, \"x\") => { n = n + 1 }\n        _ => {}\n    }";
+    let one = "    match p {\n        (0 | 1, 0 | 1, 0 | 1, 0 | 1, \"x\") => { n = n + 1; }\n        _ => {}\n    }";
     let src = format!(
-        "fn f(p: tuple<int, int, int, int, str>) -> int {{\n    let mut n = 0\n{}\n    return n\n}}\n\nfn main() {{}}\n",
+        "fn f(p: tuple<int, int, int, int, str>) -> int {{\n    let mut n = 0;\n{}\n    return n;\n}}\n\nfn main() {{}}\n",
         join(41, "\n", |_| one.to_string())
     );
     let program = ok(&src);
@@ -471,7 +471,7 @@ fn trees_in<'p>(program: &'p Program, name: &str) -> (&'p Function, usize) {
 /// literal and one for the default.
 fn switch_of(literals: usize) -> String {
     let arms = join(literals, "\n", |i| {
-        format!("        {i} => {{ return {i} }}")
+        format!("        {i} => {{ return {i}; }}")
     });
     format!("    match k {{\n{arms}\n        _ => {{}}\n    }}\n")
 }
@@ -479,7 +479,7 @@ fn switch_of(literals: usize) -> String {
 /// A function `name` of `count` switches of 64 nodes, then `last`.
 fn switches(name: &str, count: usize, last: &str) -> String {
     format!(
-        "fn {name}(k: int) -> int {{\n{}{last}    return -1\n}}\n\n",
+        "fn {name}(k: int) -> int {{\n{}{last}    return -1;\n}}\n\n",
         switch_of(62).repeat(count)
     )
 }
@@ -511,7 +511,7 @@ fn the_trees_nested_in_the_arms_of_a_match_count_before_it() {
     // so the `match` that holds it, whose tree would cost 3, is lowered arm
     // by arm, with one `if`. After 62 switches, both fit.
     let nested = format!(
-        "    match k {{\n        100 => {{\n{}            return 100\n        }}\n        _ => {{}}\n    }}\n",
+        "    match k {{\n        100 => {{\n{}            return 100;\n        }}\n        _ => {{}}\n    }}\n",
         switch_of(62)
     );
     let src = format!(
@@ -537,7 +537,7 @@ fn a_function_is_charged_only_the_nodes_of_the_trees_built() {
     // arm, is charged nothing, so a switch of 61 after it fits exactly.
     let variants = join(4_000, "\n", |i| format!("    V{i}"));
     let src = format!(
-        "enum E {{\n{variants}\n}}\n\nfn f(e: E, k: int) -> int {{\n    match e {{\n        E.V3999 => {{ return 1 }}\n        _ => {{}}\n    }}\n{}{}{}    return -1\n}}\n\nfn main() {{}}\n",
+        "enum E {{\n{variants}\n}}\n\nfn f(e: E, k: int) -> int {{\n    match e {{\n        E.V3999 => {{ return 1; }}\n        _ => {{}}\n    }}\n{}{}{}    return -1;\n}}\n\nfn main() {{}}\n",
         switch_of(62).repeat(63),
         switch_of(60),
         switch_of(59)

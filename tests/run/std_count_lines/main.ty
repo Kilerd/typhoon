@@ -9,14 +9,14 @@
 # expect: todo.txt 12
 # stderr-exact: error: IoError("read nope.txt: not found")
 
-import std.env
-import std.fs
-import std.io
+import std.env;
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
     for path in env.args() {
-        let text = fs.read_text(path)?
-        print(path, len(text.split("\n")) - 1)
+        let text = fs.read_text(path)?;
+        print(path, len(text.split("\n")) - 1);
     }
-    return Ok(None)
+    return Ok(None);
 }

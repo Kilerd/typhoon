@@ -6,10 +6,10 @@
 # error: answer
 
 fn main() {
-    let n = 3
-    let answer: int
+    let n = 3;
+    let answer: int;
     if n > 0 {
-        answer = 1
+        answer = 1;
     }
-    print(answer)
+    print(answer);
 }

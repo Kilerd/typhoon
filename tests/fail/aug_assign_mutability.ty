@@ -11,7 +11,7 @@
 # error: use of possibly-uninitialized variable `u`
 # error: use of possibly-uninitialized variable `v`
 
-const LIMIT: int = 10
+const LIMIT: int = 10;
 
 struct S {
     x: int
@@ -19,31 +19,31 @@ struct S {
 
 impl Add for S {
     fn __add__(self, other: S) -> S {
-        return S(x=self.x + other.x)
+        return S(x=self.x + other.x);
     }
 }
 
 impl S {
     fn bad_self(self, other: S) {
-        self += other
+        self += other;
     }
 }
 
 fn bad_param(x: int) {
-    x += 1
+    x += 1;
 }
 
 fn main() {
-    bad_param(1)
-    let s = S(x=1)
-    s.bad_self(s)
+    bad_param(1);
+    let s = S(x=1);
+    s.bad_self(s);
     for i in range(3) {
-        i += 1
+        i += 1;
     }
-    LIMIT += 1
-    missing += 1
-    let mut u: int
-    u += 1
-    let v: int
-    v += 1
+    LIMIT += 1;
+    missing += 1;
+    let mut u: int;
+    u += 1;
+    let v: int;
+    v += 1;
 }

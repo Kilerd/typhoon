@@ -10,12 +10,12 @@
 # error: module `geo` has no item `area`
 # errors: 4
 
-import geo
-import geo.shapes
+import geo;
+import geo.shapes;
 
 fn main() {
-    let g = geo
-    let shapes = 1
-    print(geo.shapes.Circle(r=1.0))
-    print(geo.area(1.0))
+    let g = geo;
+    let shapes = 1;
+    print(geo.shapes.Circle(r=1.0));
+    print(geo.area(1.0));
 }

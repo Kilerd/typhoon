@@ -7,11 +7,11 @@
 @link("checksum.c")
 @link("m")
 extern checksum {
-    fn fnv1a(s: c_str) -> int
-    fn mean3(a: float, b: float, c: float) -> float
+    fn fnv1a(s: c_str) -> int;
+    fn mean3(a: float, b: float, c: float) -> float;
 }
 
 fn main() {
-    print(checksum.fnv1a("typhoon"))
-    print(checksum.mean3(1.0, 2.0, 4.5))
+    print(checksum.fnv1a("typhoon"));
+    print(checksum.mean3(1.0, 2.0, 4.5));
 }

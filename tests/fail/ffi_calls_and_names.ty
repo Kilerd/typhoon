@@ -10,18 +10,18 @@
 # error: mismatched types: expected `int`, found `str`
 
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
-const BAD: int = libc.abs(1)
+const BAD: int = libc.abs(1);
 
 fn main() {
-    print(libc.strln("a"))
-    print(libc.abs(n=1))
-    print(libc.abs())
-    print(libc.abs("nope"))
-    let b = libc
-    let c = libc(1)
-    let f = libc.abs
-    print(libc.abs<int>(1))
+    print(libc.strln("a"));
+    print(libc.abs(n=1));
+    print(libc.abs());
+    print(libc.abs("nope"));
+    let b = libc;
+    let c = libc(1);
+    let f = libc.abs;
+    print(libc.abs<int>(1));
 }

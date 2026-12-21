@@ -9,7 +9,7 @@ use typhoon_sema::types::TypeId;
 /// a duplicate `declare` line in LLVM IR.
 #[test]
 fn extern_declaration_deduplicates_against_runtime_declarations() {
-    let src = "fn main() {\n    print(1)\n}\n";
+    let src = "fn main() {\n    print(1);\n}\n";
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
     let modules = typhoon_loader::load_single_source("std_test.ty", src, &mut sources, &mut diags);

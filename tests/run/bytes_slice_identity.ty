@@ -7,19 +7,19 @@
 # expect: None 5 True
 
 fn main() {
-    let b = b"abcde"
-    print(b[1:3], b[-2:], b[:2], b[-100:100], b[4:2], b[10:20])
-    let copy = b[:]
-    print(copy == b, copy is not b)
-    let alias = b
-    alias[0] = 88
-    print(b, copy)
-    print(alias is b, copy is not b, copy is b)
+    let b = b"abcde";
+    print(b[1:3], b[-2:], b[:2], b[-100:100], b[4:2], b[10:20]);
+    let copy = b[:];
+    print(copy == b, copy is not b);
+    let alias = b;
+    alias[0] = 88;
+    print(b, copy);
+    print(alias is b, copy is not b, copy is b);
 
-    let mut opt: bytes | None = None
-    let first = opt
-    opt = b
+    let mut opt: bytes | None = None;
+    let first = opt;
+    opt = b;
     if opt is not None {
-        print(first, len(opt), opt is b)
+        print(first, len(opt), opt is b);
     }
 }

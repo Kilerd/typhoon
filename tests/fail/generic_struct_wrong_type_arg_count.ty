@@ -7,6 +7,6 @@ struct Stack<T> {
 }
 
 fn main() {
-    let s: Stack<int, str> = Stack(items=[])
-    print(1)
+    let s: Stack<int, str> = Stack(items=[]);
+    print(1);
 }

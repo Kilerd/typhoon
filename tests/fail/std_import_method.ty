@@ -4,6 +4,6 @@
 # error: methods cannot be imported; write `import std.io.IoError` and call the method on a value: `e.message()`
 # errors: 1
 
-import std.io.IoError.message
+import std.io.IoError.message;
 
 fn main() {}

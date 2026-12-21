@@ -4,13 +4,13 @@
 # expect: exiting via alias
 # exit: 7
 
-import std.process.exit as panic
+import std.process.exit as panic;
 
 fn bail() -> int {
-    print("exiting via alias")
-    panic(7)
+    print("exiting via alias");
+    panic(7);
 }
 
 fn main() {
-    let _ = bail()
+    let _ = bail();
 }

@@ -3,8 +3,8 @@
 # exit: 101
 # stderr-exact: panic: ord() expected a character, but string of length 2 found
 
-const TWO: str = "ab"
+const TWO: str = "ab";
 
 fn main() {
-    print(ord(TWO))
+    print(ord(TWO));
 }

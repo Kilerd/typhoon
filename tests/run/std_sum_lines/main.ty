@@ -7,24 +7,24 @@
 # expect: skip "": empty string
 # expect: 3 numbers, total 42
 
-import std.io
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let mut total = 0
-    let mut count = 0
+    let mut total = 0;
+    let mut count = 0;
     while True {
-        let line = io.read_line()?           # `line: str | None`
+        let line = io.read_line()?;           # `line: str | None`
         if line is None {
-            break
+            break;
         }
-        let n = int.parse(line)              # `line: str` after the `break`
+        let n = int.parse(line);              # `line: str` after the `break`
         if n is Err {
-            print(f"skip {repr(line)}: {n}")
-            continue
+            print(f"skip {repr(line)}: {n}");
+            continue;
         }
-        total = total + n
-        count = count + 1
+        total = total + n;
+        count = count + 1;
     }
-    print(f"{count} numbers, total {total}")
-    return Ok(None)
+    print(f"{count} numbers, total {total}");
+    return Ok(None);
 }

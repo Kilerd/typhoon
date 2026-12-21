@@ -7,20 +7,20 @@
 # expect: False True
 # expect: False
 
-const A: bool = 1 > 2 < 1 // 0
-const B: bool = 3 < 2 < 1 % 0 == 5
-const C: bool = 1 < 2 < 3 > 2
-const D: bool = True or 2 ** -1 == 0
-const E: bool = 1 < 2 > 3 < 1 << -1
-const F: bool = False and 1 / 0 > 0.5
-const G: bool = 2 < 3 or 1 // 0 == 0
+const A: bool = 1 > 2 < 1 // 0;
+const B: bool = 3 < 2 < 1 % 0 == 5;
+const C: bool = 1 < 2 < 3 > 2;
+const D: bool = True or 2 ** -1 == 0;
+const E: bool = 1 < 2 > 3 < 1 << -1;
+const F: bool = False and 1 / 0 > 0.5;
+const G: bool = 2 < 3 or 1 // 0 == 0;
 
 fn f(x: bool = 0 > 1 < 1 // 0) -> bool {
-    return x
+    return x;
 }
 
 fn main() {
-    print(A, B, C, D, E)
-    print(F, G)
-    print(f())
+    print(A, B, C, D, E);
+    print(F, G);
+    print(f());
 }

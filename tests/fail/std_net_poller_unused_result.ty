@@ -7,14 +7,14 @@
 # error: unused `Result` value
 # errors: 5
 
-import std.net
+import std.net;
 
 fn check(p: net.Poller, ln: net.TcpListener, s: net.TcpStream) {
-    net.poller()
-    p.register_listener(ln, 1)
-    p.register(s, 2, True, False)
-    p.modify(2, True, True)
-    p.wait(0)
+    net.poller();
+    p.register_listener(ln, 1);
+    p.register(s, 2, True, False);
+    p.modify(2, True, True);
+    p.wait(0);
 }
 
 fn main() {}

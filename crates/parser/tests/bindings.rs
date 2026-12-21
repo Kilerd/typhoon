@@ -60,27 +60,30 @@ fn in_main(body: &str) -> String {
 
 #[test]
 fn the_four_single_name_forms() {
-    let x = only("let x = 1");
+    let x = only("let x = 1;");
     assert_eq!(pattern(&x), "x");
     assert_eq!(parts(&x), (None, Some("1".to_string())));
 
-    let x = only("let x: float = 2.0");
+    let x = only("let x: float = 2.0;");
     assert_eq!(
         parts(&x),
         (Some("float".to_string()), Some("2.0".to_string()))
     );
 
-    let x = only("let mut total = 0");
+    let x = only("let mut total = 0;");
     assert_eq!(pattern(&x), "mut total");
 
-    let x = only("let mut total: int = 0");
+    let x = only("let mut total: int = 0;");
     assert_eq!(pattern(&x), "mut total");
     assert_eq!(parts(&x).0.as_deref(), Some("int"));
 }
 
 #[test]
 fn a_deferred_let_has_a_type_and_no_value() {
-    for (src, want) in [("let origin: Point", "origin"), ("let mut n: int", "mut n")] {
+    for (src, want) in [
+        ("let origin: Point;", "origin"),
+        ("let mut n: int;", "mut n"),
+    ] {
         let stmt = only(src);
         assert_eq!(pattern(&stmt), want);
         assert_eq!(parts(&stmt).1, None);
@@ -89,20 +92,20 @@ fn a_deferred_let_has_a_type_and_no_value() {
 
 #[test]
 fn a_let_value_may_be_a_bare_tuple_and_continue_after_the_equals() {
-    let stmt = only("let t = 1, 2");
+    let stmt = only("let t = 1, 2;");
     assert_eq!(parts(&stmt).1.as_deref(), Some("(tuple 1 2)"));
-    let stmt = only("let total =\n    1 +\n    2");
+    let stmt = only("let total =\n    1 +\n    2;");
     assert_eq!(parts(&stmt).1.as_deref(), Some("(+ 1 2)"));
-    let stmt = only("let xs:\n    list<int> = []");
+    let stmt = only("let xs:\n    list<int> = [];");
     assert_eq!(parts(&stmt).0.as_deref(), Some("list<int>"));
 }
 
 #[test]
 fn tuple_patterns() {
-    assert_eq!(pattern(&only("let (a, mut b) = pair")), "(a, mut b)");
-    assert_eq!(pattern(&only("let (a, b,) = pair")), "(a, b)");
-    assert_eq!(pattern(&only("let (only,) = one")), "(only)");
-    let stmt = only("let (mut a, mut b): tuple<int, str> = (1, \"x\")");
+    assert_eq!(pattern(&only("let (a, mut b) = pair;")), "(a, mut b)");
+    assert_eq!(pattern(&only("let (a, b,) = pair;")), "(a, b)");
+    assert_eq!(pattern(&only("let (only,) = one;")), "(only)");
+    let stmt = only("let (mut a, mut b): tuple<int, str> = (1, \"x\");");
     assert_eq!(pattern(&stmt), "(mut a, mut b)");
     assert_eq!(parts(&stmt).0.as_deref(), Some("tuple<int,str>"));
 }
@@ -110,7 +113,7 @@ fn tuple_patterns() {
 #[test]
 fn a_tuple_pattern_may_span_lines() {
     let stmts =
-        stmts("let (\n    tag,\n    mut code,\n): tuple<str, int> = (\"ok\", 200)\nprint(tag)");
+        stmts("let (\n    tag,\n    mut code,\n): tuple<str, int> = (\"ok\", 200);\nprint(tag);");
     assert_eq!(stmts.len(), 2);
     assert_eq!(pattern(&stmts[0]), "(tag, mut code)");
     assert_eq!(parts(&stmts[0]).0.as_deref(), Some("tuple<str,int>"));
@@ -118,14 +121,14 @@ fn a_tuple_pattern_may_span_lines() {
 
 #[test]
 fn simultaneous_assignment_is_still_an_assignment() {
-    let stmt = only("lo, hi = hi, lo");
+    let stmt = only("lo, hi = hi, lo;");
     assert!(matches!(stmt.kind, StmtKind::Assign { .. }));
 }
 
 #[test]
 fn let_dump_snapshot() {
     insta::assert_snapshot!(common::stmts_dump(
-        "let a = 1\nlet mut b: int = 2\nlet c: str\nlet (d, mut e) = (1, 2)\nlet (f,) = (3,)"
+        "let a = 1;\nlet mut b: int = 2;\nlet c: str;\nlet (d, mut e) = (1, 2);\nlet (f,) = (3,);"
     ));
 }
 
@@ -133,7 +136,7 @@ fn let_dump_snapshot() {
 
 #[test]
 fn mut_parameters() {
-    let module = module("fn gcd(mut a: int, b: int) -> int {\n    return a\n}\n");
+    let module = module("fn gcd(mut a: int, b: int) -> int {\n    return a;\n}\n");
     let Item::Fn(decl) = &module.items[0] else {
         panic!("expected a function")
     };
@@ -143,7 +146,7 @@ fn mut_parameters() {
 
 #[test]
 fn for_mut_loops() {
-    match only("for mut v in xs {\n    v = v * 2\n}").kind {
+    match only("for mut v in xs {\n    v = v * 2;\n}").kind {
         StmtKind::For { var, mutable, .. } => {
             assert_eq!(var.name, "v");
             assert!(mutable);
@@ -158,7 +161,7 @@ fn for_mut_loops() {
 
 #[test]
 fn a_for_mut_header_may_iterate_a_dict_literal() {
-    match only("for mut k in {\"a\": 1} {\n    print(k)\n}").kind {
+    match only("for mut k in {\"a\": 1} {\n    print(k);\n}").kind {
         StmtKind::For { mutable, iter, .. } => {
             assert!(mutable);
             assert_eq!(sexpr(&iter), "(dict \"a\":1)");
@@ -171,7 +174,7 @@ fn a_for_mut_header_may_iterate_a_dict_literal() {
 
 #[test]
 fn const_declarations() {
-    let module = module("const TAX_RATE: float = 0.1\nconst MAX_STEPS: int = 3\n");
+    let module = module("const TAX_RATE: float = 0.1;\nconst MAX_STEPS: int = 3;\n");
     assert_eq!(module.items.len(), 2);
     let Item::Const(decl) = &module.items[0] else {
         panic!("expected a constant")
@@ -184,7 +187,7 @@ fn const_declarations() {
 
 #[test]
 fn a_const_value_may_continue_on_the_next_line() {
-    let module = module("const LIMIT: int =\n    10\n\nfn main() {}\n");
+    let module = module("const LIMIT: int =\n    10;\n\nfn main() {}\n");
     assert_eq!(module.items.len(), 2);
 }
 

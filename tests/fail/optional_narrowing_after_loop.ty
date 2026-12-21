@@ -4,11 +4,11 @@
 # error: `float | None` may be `None` here
 
 fn main() {
-    let x: float | None = None
+    let x: float | None = None;
     for i in range(3) {
         if x is None {
-            return
+            return;
         }
     }
-    print(x * 2.0)
+    print(x * 2.0);
 }

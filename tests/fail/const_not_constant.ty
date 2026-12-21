@@ -4,11 +4,11 @@
 # error: expected a constant expression
 
 fn compute() -> int {
-    return 42
+    return 42;
 }
 
-const LIMIT: int = compute()
+const LIMIT: int = compute();
 
 fn main() {
-    print(LIMIT)
+    print(LIMIT);
 }

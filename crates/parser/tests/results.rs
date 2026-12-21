@@ -111,7 +111,7 @@ fn the_dump_names_every_new_node() {
 
 #[test]
 fn statement_level_propagation() {
-    let body = stmts("validate(x)?\nobj.m()?\n");
+    let body = stmts("validate(x)?;\nobj.m()?;\n");
     assert_eq!(body.len(), 2);
     for stmt in &body {
         let StmtKind::Expr(e) = &stmt.kind else {

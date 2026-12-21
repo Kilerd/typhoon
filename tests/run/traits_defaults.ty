@@ -10,12 +10,12 @@
 # expect: Stack(items=[Version(major=1, minor=2), Version(major=1, minor=2)]) Stack(items=[1.5, 1.5])
 
 trait Sized {
-    fn size(self) -> int
+    fn size(self) -> int;
     fn is_empty(self) -> bool {
-        return self.size() == 0
+        return self.size() == 0;
     }
     fn bigger(self, other: Self) -> bool {
-        return self.size() > other.size()
+        return self.size() > other.size();
     }
 }
 
@@ -26,37 +26,37 @@ struct Stack<T> {
 
 impl<T> Stack<T> {
     fn push(self, v: T) -> Self {
-        self.items.append(v)
-        return self
+        self.items.append(v);
+        return self;
     }
 }
 
 impl<T> Sized for Stack<T> {
     fn size(self) -> int {
-        return len(self.items)
+        return len(self.items);
     }
 }
 
 trait Speaker {
-    fn sound(self) -> str
+    fn sound(self) -> str;
     fn speak(self) -> str {
-        return shout(self.sound())
+        return shout(self.sound());
     }
 }
 
 fn shout(s: str) -> str {
-    return s.upper()
+    return s.upper();
 }
 
 struct Cat {}
 
 impl Speaker for Cat {
     fn sound(self) -> str {
-        return "meow"
+        return "meow";
     }
 
     fn speak(self) -> str {
-        return "hi, I am a cat"
+        return "hi, I am a cat";
     }
 }
 
@@ -64,7 +64,7 @@ struct Dog {}
 
 impl Speaker for Dog {
     fn sound(self) -> str {
-        return "woof"
+        return "woof";
     }
 }
 
@@ -74,13 +74,13 @@ struct Counter {
 
 impl Counter {
     fn same(self, other: Self) -> bool {
-        return self.n == other.n
+        return self.n == other.n;
     }
 }
 
 impl Sized for Counter {
     fn size(self) -> int {
-        return self.n
+        return self.n;
     }
 }
 
@@ -91,19 +91,19 @@ struct Version {
 }
 
 fn wrap<T: Repr>(x: T) -> Stack<T> {
-    let s: Stack<T> = Stack(items=[])
-    s.push(x).push(x)
-    return s
+    let s: Stack<T> = Stack(items=[]);
+    s.push(x).push(x);
+    return s;
 }
 
 fn main() {
-    let s: Stack<int> = Stack(items=[])
-    print(s.is_empty(), s.push(1).push(2).size(), s.is_empty(), s)
-    let t: Stack<int> = Stack(items=[7])
-    print(t.bigger(s), t.size(), s.bigger(t))
-    print(Cat().speak())
-    print(Dog().speak())
-    let c = Counter(n=3)
-    print(c.size(), c.same(Counter(n=3)))
-    print(wrap(Version(major=1, minor=2)), wrap(1.5))
+    let s: Stack<int> = Stack(items=[]);
+    print(s.is_empty(), s.push(1).push(2).size(), s.is_empty(), s);
+    let t: Stack<int> = Stack(items=[7]);
+    print(t.bigger(s), t.size(), s.bigger(t));
+    print(Cat().speak());
+    print(Dog().speak());
+    let c = Counter(n=3);
+    print(c.size(), c.same(Counter(n=3)));
+    print(wrap(Version(major=1, minor=2)), wrap(1.5));
 }

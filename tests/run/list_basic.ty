@@ -18,66 +18,66 @@
 # expect: [True, False, True] 3 False
 
 fn total(xs: list<int>) -> int {
-    let mut s = 0
+    let mut s = 0;
     for x in xs {
-        s = s + x
+        s = s + x;
     }
-    return s
+    return s;
 }
 
 fn doubled(xs: list<int>) -> list<int> {
-    let out: list<int> = []
+    let out: list<int> = [];
     for x in xs {
-        out.append(x * 2)
+        out.append(x * 2);
     }
-    return out
+    return out;
 }
 
 fn main() {
     # a literal, its length and its elements by index
-    let xs = [10, 20, 30]
-    print(len(xs), xs[0], xs[1], xs[2])
+    let xs = [10, 20, 30];
+    print(len(xs), xs[0], xs[1], xs[2]);
 
     # append grows the list at the end
-    xs.append(40)
-    print(xs, len(xs))
+    xs.append(40);
+    print(xs, len(xs));
 
     # an element write replaces one slot in place
-    xs[1] = 21
-    print(xs, xs[1])
+    xs[1] = 21;
+    print(xs, xs[1]);
 
     # pop returns the last element and shortens the list
-    let last = xs.pop()
-    print(last, xs, len(xs))
+    let last = xs.pop();
+    print(last, xs, len(xs));
 
     # iteration visits the remaining elements in order
     for x in xs {
-        print(x)
+        print(x);
     }
 
     # an empty literal needs an annotation, then a loop can fill it
-    let squares: list<int> = []
+    let squares: list<int> = [];
     for i in range(1, 5) {
-        squares.append(i * i)
+        squares.append(i * i);
     }
-    print(squares, len(squares))
+    print(squares, len(squares));
 
     # a list as a parameter and as a return value
-    print(total(squares), doubled(squares), total(doubled(squares)))
+    print(total(squares), doubled(squares), total(doubled(squares)));
 
     # the degenerate sizes: one element and none at all
-    let one = [7]
-    print(one, len(one), one[0], one[-1])
-    let empty: list<int> = []
-    print(empty, len(empty), empty == [])
+    let one = [7];
+    print(one, len(one), one[0], one[-1]);
+    let empty: list<int> = [];
+    print(empty, len(empty), empty == []);
 
     # the same API on the other element types
-    let fs = [1.5, 2.0]
-    fs.append(0.25)
-    print(fs, len(fs), fs[2])
-    let ss = ["ty", "phoon"]
-    print(ss, len(ss), ss[0] + ss[1])
-    let bs = [True, False]
-    bs.append(True)
-    print(bs, len(bs), bs[1])
+    let fs = [1.5, 2.0];
+    fs.append(0.25);
+    print(fs, len(fs), fs[2]);
+    let ss = ["ty", "phoon"];
+    print(ss, len(ss), ss[0] + ss[1]);
+    let bs = [True, False];
+    bs.append(True);
+    print(bs, len(bs), bs[1]);
 }

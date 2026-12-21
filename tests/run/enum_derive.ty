@@ -54,9 +54,9 @@ enum Chain {
 }
 
 fn main() {
-    print(Level.Low < Level.Mid, Level.High < Level.Mid, Level.Mid <= Level.Mid)
-    print(sorted([Level.High, Level.Low, Level.Mid, Level.Low]))
-    print(hash(Level.Mid) == hash(Level.Mid), hash(Level.Low) == hash(Level.High))
+    print(Level.Low < Level.Mid, Level.High < Level.Mid, Level.Mid <= Level.Mid);
+    print(sorted([Level.High, Level.Low, Level.Mid, Level.Low]));
+    print(hash(Level.Mid) == hash(Level.Mid), hash(Level.Low) == hash(Level.High));
 
     let scores = [
         Score.Zero,
@@ -66,19 +66,19 @@ fn main() {
         Score.Points(-1),
         Score.Named(who="al", level=Level.High),
         Score.Named(who="al", level=Level.Low),
-    ]
-    print(sorted(scores))
-    print(Score.Points(2) < Score.Points(10), Score.Ratio(9.0) < Score.Points(1))
-    print(hash(Key.Id(7)) == hash(Key.Id(7)), hash(Key.Id(7)) == hash(Key.Id(8)))
-    print(hash(Key.Tag("x", Level.Mid)) == hash(Key.Tag("x", Level.Mid)), hash(Key.Nothing) == hash(Key.Nothing))
+    ];
+    print(sorted(scores));
+    print(Score.Points(2) < Score.Points(10), Score.Ratio(9.0) < Score.Points(1));
+    print(hash(Key.Id(7)) == hash(Key.Id(7)), hash(Key.Id(7)) == hash(Key.Id(8)));
+    print(hash(Key.Tag("x", Level.Mid)) == hash(Key.Tag("x", Level.Mid)), hash(Key.Nothing) == hash(Key.Nothing));
 
-    let a = Chain.Link(1, Chain.Link(2, Chain.End))
-    let b = Chain.Link(1, Chain.Link(3, Chain.End))
-    print(a < b, b < a, a == a, hash(a) == hash(Chain.Link(1, Chain.Link(2, Chain.End))))
-    print(sorted([b, Chain.End, a]))
-    print(b > a, a >= a, Chain.End > a)
+    let a = Chain.Link(1, Chain.Link(2, Chain.End));
+    let b = Chain.Link(1, Chain.Link(3, Chain.End));
+    print(a < b, b < a, a == a, hash(a) == hash(Chain.Link(1, Chain.Link(2, Chain.End))));
+    print(sorted([b, Chain.End, a]));
+    print(b > a, a >= a, Chain.End > a);
 
-    let p = Pair.Two(5, 9)
-    print(hash(p) != hash(Pair.Two(9, 5)), hash(p) == hash((1, 5, 9)), hash(Pair.Two(9, 5)) == hash((1, 9, 5)))
-    print(hash(Key.Id(7)) == hash((0, 7)), hash(Key.Tag("x", Level.Mid)) == hash((1, "x", hash(Level.Mid))))
+    let p = Pair.Two(5, 9);
+    print(hash(p) != hash(Pair.Two(9, 5)), hash(p) == hash((1, 5, 9)), hash(Pair.Two(9, 5)) == hash((1, 9, 5)));
+    print(hash(Key.Id(7)) == hash((0, 7)), hash(Key.Tag("x", Level.Mid)) == hash((1, "x", hash(Level.Mid))));
 }

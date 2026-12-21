@@ -7,20 +7,20 @@
 # stderr-exact: err1
 # stderr-exact: err2-err3
 
-import std.io
+import std.io;
 
 fn main() {
-    print("alpha")
-    eprint("err1")
-    io.write("")
-    io.write(b"")
-    io.write_err("")
-    io.write_err(b"")
-    io.write("beta")
-    io.flush()
-    io.write(b"-gamma\n")
-    io.write_err("err2")
-    io.write_err(b"-err3\n")
-    io.flush()
-    print("delta")
+    print("alpha");
+    eprint("err1");
+    io.write("");
+    io.write(b"");
+    io.write_err("");
+    io.write_err(b"");
+    io.write("beta");
+    io.flush();
+    io.write(b"-gamma\n");
+    io.write_err("err2");
+    io.write_err(b"-err3\n");
+    io.flush();
+    print("delta");
 }

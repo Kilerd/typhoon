@@ -32,64 +32,64 @@
 # expect: line 3
 
 fn square(n: int) -> int {
-    return n * n
+    return n * n;
 }
 
 fn half(n: int) -> float {
-    return float(n) / 2.0
+    return float(n) / 2.0;
 }
 
 fn positive(n: int) -> bool {
-    return n > 0
+    return n > 0;
 }
 
 fn tag() -> str {
-    return "tag"
+    return "tag";
 }
 
 fn main() {
     # No arguments at all: just the newline, so an empty line.
-    print()
-    print("between two empty lines")
-    print()
+    print();
+    print("between two empty lines");
+    print();
 
     # One argument of each type.
-    print(7)
-    print(2.5)
-    print(True)
-    print(False)
-    print("hello")
+    print(7);
+    print(2.5);
+    print(True);
+    print(False);
+    print("hello");
 
     # Many arguments mixing all four types.
-    print(1, 2.0, True, "four")
-    print("str", 42, 3.25, False, "end")
-    print(1, 2, 3, 4, 5, 6, 7, 8)
+    print(1, 2.0, True, "four");
+    print("str", 42, 3.25, False, "end");
+    print(1, 2, 3, 4, 5, 6, 7, 8);
 
     # The separator is exactly one space; the markers make it visible, and an
     # empty string argument still gets a separator on both sides.
-    print("[", "]")
-    print("|", 1, "|")
-    print("a", "", "b")
-    print("", "empty first")
+    print("[", "]");
+    print("|", 1, "|");
+    print("a", "", "b");
+    print("", "empty first");
 
     # Expressions and calls as arguments.
-    print(square(5), half(5), positive(-1), tag())
-    print(2 + 3 * 4, 10 // 3, 10 % 3, 2 ** 10)
-    print(7 / 2)
-    print(abs(-9), min(3, 4), max(3, 4))
-    print(f"{square(3)}", "vs", square(3))
-    print(1 < 2, "and", not True)
+    print(square(5), half(5), positive(-1), tag());
+    print(2 + 3 * 4, 10 // 3, 10 % 3, 2 ** 10);
+    print(7 / 2);
+    print(abs(-9), min(3, 4), max(3, 4));
+    print(f"{square(3)}", "vs", square(3));
+    print(1 < 2, "and", not True);
 
     # The same value twice in one call, and twice in a row.
-    let x = 11
-    print(x, x)
-    print(x)
-    print(x)
-    let s = "echo"
-    print(s, s, s)
+    let x = 11;
+    print(x, x);
+    print(x);
+    print(x);
+    let s = "echo";
+    print(s, s, s);
 
     # Each print terminates its own line.
-    print("line 1")
-    print("line 2")
-    print("line 3")
+    print("line 1");
+    print("line 2");
+    print("line 3");
 }

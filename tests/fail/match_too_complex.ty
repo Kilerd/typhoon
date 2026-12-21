@@ -105,7 +105,7 @@ fn rows(r: Row) {
         Row.V(x19=False, k=Key.K38, ..) => {}
         Row.V(x19=True, k=Key.K39, ..) => {}
         Row.V(z=False, ..) => {}
-        Row.V(z=True, ..) => { let n: int = "not an int" }
+        Row.V(z=True, ..) => { let n: int = "not an int"; }
         Row.V(..) => {}
         False => {}
     }

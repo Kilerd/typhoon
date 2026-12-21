@@ -39,15 +39,7 @@ kind = "hand"
 source = "94da0564a3d1cd26"
 reason = "asserts that `(a<b>` followed by `(c))` on the next line is a generic call; PR 3 rewrites the assertion (§7)"
 
-[[source]]
-path = "tests/run/brace_syntax.ty"
-line = 100
-kind = "hand"
-source = "5b7f86fdc9c3050d"
-reason = "the generic call `(id<int>` continues with `(42))` on the next line, which only brackets allow; join the two lines"
-
 # Programs in files the rewriter does not read.
-
 [[source]]
 path = "web/main.js"
 kind = "embedded"
@@ -57,37 +49,37 @@ reason = "the playground's fallback program, a JavaScript template literal"
 [[source]]
 path = ".github/scripts/check_playground_memory_limit.mjs"
 kind = "embedded"
-anchor = 'let src = "fn f0<T>(x: T) -> int {\n    return 0\n}\n";'
+anchor = 'let src = "fn f0<T>(x: T) -> int {\n    return 0;\n}\n";'
 reason = "the first function of the program the playground memory-limit check builds"
 
 [[source]]
 path = ".github/scripts/check_playground_memory_limit.mjs"
 kind = "embedded"
-anchor = 'src += `\nfn f${level}<T>(x: T) -> int {\n    return f${level - 1}((x, x))\n}\n`;'
+anchor = 'src += `\nfn f${level}<T>(x: T) -> int {\n    return f${level - 1}((x, x));\n}\n`;'
 reason = "the functions the playground memory-limit check adds to its program"
 
 [[source]]
 path = ".github/scripts/check_playground_memory_limit.mjs"
 kind = "embedded"
-anchor = 'return `${src}\nfn main() {\n    print(f${levels}(1))\n}\n`;'
+anchor = 'return `${src}\nfn main() {\n    print(f${levels}(1));\n}\n`;'
 reason = "the `main` the playground memory-limit check ends its program with"
 
 [[source]]
 path = ".github/scripts/check_playground_memory_limit.mjs"
 kind = "embedded"
-anchor = "const HELLO = 'fn main() {\\n    print(\"hello\")\\n}\\n';"
+anchor = "const HELLO = 'fn main() {\\n    print(\"hello\");\\n}\\n';"
 reason = "the hello program of the playground memory-limit check"
 
 [[source]]
 path = "Dockerfile"
 kind = "embedded"
-anchor = '"pub const COMPILER_VERSION: str = \"$version\"" \'
+anchor = '"pub const COMPILER_VERSION: str = \"$version\";" \'
 reason = "the first constant of the `site/build_info.ty` the image build writes with `printf`"
 
 [[source]]
 path = "Dockerfile"
 kind = "embedded"
-anchor = '"pub const GIT_SHA: str = \"$GIT_SHA\"" \'
+anchor = '"pub const GIT_SHA: str = \"$GIT_SHA\";" \'
 reason = "the second constant of the `site/build_info.ty` the image build writes with `printf`"
 
 [[source]]
@@ -135,7 +127,7 @@ reason = "a code sample of the website's front page, HTML-escaped: a `match` sta
 [[source]]
 path = "web/index.template.html"
 kind = "embedded"
-anchor = '<pre class="mini-code" data-highlight>import std.http'
+anchor = '<pre class="mini-code" data-highlight>import std.http;'
 reason = "a code sample of the website's front page, HTML-escaped: a server's imports and statements"
 
 # Deliberate syntax errors.
@@ -149,7 +141,7 @@ reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/codegen/tests/entry.rs"
-line = 23
+line = 24
 kind = "syntax-error"
 source = "adcbfb2f46051ce2"
 reason = "a deliberately invalid program, a test input"
@@ -177,119 +169,119 @@ reason = "a test input that does not parse, written to a `.ty` file or passed in
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 196
+line = 199
 kind = "syntax-error"
 source = "ebebecfe405980e7"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 202
+line = 205
 kind = "syntax-error"
 source = "ebebecfe405980e7"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 212
+line = 215
 kind = "syntax-error"
 source = "e3c5f553bfca2cb0"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 221
+line = 224
 kind = "syntax-error"
 source = "8eb151bb10843908"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 230
+line = 233
 kind = "syntax-error"
 source = "2b98b33ce904319e"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 242
+line = 245
 kind = "syntax-error"
 source = "75728e1ed7e6ceb9"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 246
+line = 249
 kind = "syntax-error"
 source = "20aa5d68d6851f80"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 254
+line = 257
 kind = "syntax-error"
 source = "6fe7892bdc2743ac"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 261
+line = 264
 kind = "syntax-error"
 source = "fd87e22a95185608"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 271
+line = 274
 kind = "syntax-error"
 source = "7b78f0ab02405483"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 287
+line = 290
 kind = "syntax-error"
 source = "3fd70af12d9994f2"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 292
+line = 295
 kind = "syntax-error"
 source = "39f703122ebe069e"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 299
+line = 302
 kind = "syntax-error"
 source = "3d1f20ed625dc53e"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 311
+line = 314
 kind = "syntax-error"
 source = "80b0b5c4e6d3bc09"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 318
+line = 321
 kind = "syntax-error"
 source = "345f3043a0a6e00f"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 325
+line = 328
 kind = "syntax-error"
 source = "273ad71819286811"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 336
+line = 339
 kind = "syntax-error"
 source = "cebf5fe22bb776f0"
 reason = "a deliberately invalid program, a test input"
@@ -1234,168 +1226,168 @@ reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 71
+line = 72
 kind = "syntax-error"
 source = "61bad96c2c7d7aab"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 81
+line = 82
 kind = "syntax-error"
 source = "e920b1ea23870297"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 91
+line = 92
 kind = "syntax-error"
 source = "d58cc4af3313081c"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 97
+line = 98
 kind = "syntax-error"
 source = "2864cd730b62f076"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 101
+line = 102
 kind = "syntax-error"
 source = "0753840fcc0df57b"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 105
+line = 106
 kind = "syntax-error"
 source = "7c6f4ffd36791f3d"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 108
+line = 109
 kind = "syntax-error"
 source = "93b71dbfe7ab1961"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 114
+line = 115
 kind = "syntax-error"
 source = "8c08d8690dbc7d7f"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 117
+line = 118
 kind = "syntax-error"
 source = "1c2e3ccd4e17e55e"
 reason = "a test input that does not parse, bound to a name that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 178
+line = 179
 kind = "syntax-error"
 source = "e08aefc020eced10"
 reason = "a test input that does not parse, in a table of sources that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 180
+line = 181
 kind = "syntax-error"
 source = "fb8ee4ce8a869de3"
 reason = "a test input that does not parse, in a table of sources that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 184
+line = 185
 kind = "syntax-error"
 source = "17efcbd3d4687c20"
 reason = "a test input that does not parse, in a table of sources that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 188
+line = 189
 kind = "syntax-error"
 source = "d63dabf06268147e"
 reason = "a test input that does not parse, in a table of sources that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 192
+line = 193
 kind = "syntax-error"
 source = "00f0a7b388e1c3e7"
 reason = "a test input that does not parse, in a table of sources that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 195
+line = 196
 kind = "syntax-error"
 source = "a2a96e0f8bf44213"
 reason = "a test input that does not parse, in a table of sources that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 197
+line = 198
 kind = "syntax-error"
 source = "188c0086424e0a72"
 reason = "a test input that does not parse, in a table of sources that a test passes to a source helper; migrate it by hand, keeping it invalid"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 205
+line = 206
 kind = "syntax-error"
 source = "e08aefc020eced10"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 209
+line = 210
 kind = "syntax-error"
 source = "d63dabf06268147e"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 213
+line = 214
 kind = "syntax-error"
 source = "62a77f189ddd7c0c"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 215
+line = 216
 kind = "syntax-error"
 source = "d63dabf06268147e"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 221
+line = 222
 kind = "syntax-error"
 source = "757d915c086fb8f6"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 287
+line = 288
 kind = "syntax-error"
 source = "40f33f67b8a047a0"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 333
+line = 334
 kind = "syntax-error"
 source = "f2293a0951f67bc1"
 reason = "a deliberately invalid program, a test input"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 336
+line = 337
 kind = "syntax-error"
 source = "41bfbddbc9d02967"
 reason = "a deliberately invalid program, a test input"
@@ -2013,35 +2005,35 @@ reason = "a `tests/fail` case with deliberate syntax errors"
 path = "crates/cli/tests/match_determinism.rs"
 line = 42
 kind = "format-template"
-source = "bf9af9a7a95fa882"
+source = "3e9dfd7b92a736d2"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/cli/tests/match_determinism.rs"
 line = 46
 kind = "format-template"
-source = "404374f3f61c9513"
+source = "3e00cf9b7d1d72ae"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/cli/tests/memory_limit.rs"
 line = 46
 kind = "format-template"
-source = "e4bfc1a796428598"
+source = "24f21c7a925d16c5"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/cli/tests/memory_limit.rs"
 line = 48
 kind = "format-template"
-source = "5222da92550ca0a4"
+source = "88343411cdd460a4"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/cli/tests/memory_limit.rs"
 line = 58
 kind = "format-template"
-source = "5e9f0aa8c8371ff3"
+source = "c39ac35638ad5813"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2055,28 +2047,28 @@ reason = "a panic message in the closure that reads the program to compile; the 
 path = "crates/codegen-wasm/tests/match_locals.rs"
 line = 123
 kind = "format-template"
-source = "de67c66c1b8ab6d7"
+source = "8b461ba1efa56356"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/codegen-wasm/tests/match_locals.rs"
 line = 164
 kind = "format-template"
-source = "529a0610e7a0e59e"
+source = "6f167a07db3c96cd"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/codegen-wasm/tests/match_wat.rs"
 line = 78
 kind = "format-template"
-source = "0025060aeda51a37"
+source = "5cf789491c44583e"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/codegen-wasm/tests/match_wat.rs"
 line = 80
 kind = "format-template"
-source = "87639e6ff8ef1b6c"
+source = "ef20c126fc925d41"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2097,28 +2089,28 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/ffi.rs"
 line = 66
 kind = "format-template"
-source = "51ee5f7fa980ac50"
+source = "26a4eb343ead7f1d"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
 line = 61
 kind = "format-template"
-source = "4102244101e9e84b"
+source = "4cc21eac3666ceca"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
 line = 63
 kind = "format-template"
-source = "cb239db240875dd6"
+source = "4581f0ec07d30c54"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
 line = 75
 kind = "format-template"
-source = "ecad088775fc99d8"
+source = "74c923fb7777653e"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2132,7 +2124,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 96
 kind = "format-template"
-source = "47c22eebd86e1f84"
+source = "5cb4a1246e72eb11"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2146,7 +2138,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 141
 kind = "format-template"
-source = "576a122d9f8f3d2f"
+source = "f3ce7de839ec0474"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2167,7 +2159,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 168
 kind = "format-template"
-source = "0b2d818379cc8c0a"
+source = "90a6342f8dd7b863"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2188,7 +2180,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 182
 kind = "format-template"
-source = "00dce0b99990386f"
+source = "686d4c25756d5f89"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2216,7 +2208,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 232
 kind = "format-template"
-source = "047ec397506ce8f8"
+source = "b1b939925c4cdb18"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2237,14 +2229,14 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 240
 kind = "format-template"
-source = "7e88ac8ab9372f28"
+source = "d0a17e0dddc6a10b"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
 line = 256
 kind = "format-template"
-source = "32e5ef611d42bd72"
+source = "13281b8d63994cc5"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2272,14 +2264,14 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 317
 kind = "format-template"
-source = "1c71345122499509"
+source = "424b53f89683d4e0"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
 line = 319
 kind = "format-template"
-source = "ac72c381cf0f177b"
+source = "1e520dd621d98879"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2328,7 +2320,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 418
 kind = "format-template"
-source = "2730ce1fc032cb03"
+source = "42afab8a084491af"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2342,7 +2334,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 450
 kind = "format-template"
-source = "611d0760c32fddb2"
+source = "bd552eb246f89fea"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2426,7 +2418,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 526
 kind = "format-template"
-source = "f6448de61c699a27"
+source = "571554c82bdd1c6e"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2440,7 +2432,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 529
 kind = "format-template"
-source = "085507f786d4738e"
+source = "f6a45a613f2eeec0"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2454,49 +2446,49 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/driver/tests/match_scale.rs"
 line = 544
 kind = "format-template"
-source = "719d8a4bbcbdd228"
+source = "c8bf6d45c27556b2"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
 line = 547
 kind = "format-template"
-source = "cc8085e818b4922c"
+source = "42eea8cfeb83f0ab"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1408
 kind = "format-template"
-source = "f85f8ed70828f060"
+source = "294ffcd08c5552b0"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1477
 kind = "format-template"
-source = "ee72074feb7413ff"
+source = "fe209f970478ad3a"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
-line = 1480
+line = 1479
 kind = "format-template"
-source = "4221edd210692c0a"
+source = "23f6a15d8b72157f"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
-line = 1522
+line = 1524
 kind = "format-template"
-source = "0d30eaa31582ba39"
+source = "952cbe79463a06e7"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/lexer/tests/api.rs"
 line = 302
 kind = "format-template"
-source = "9f43da2bf22cdfd4"
+source = "8891d44d9c32cb30"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2517,28 +2509,28 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/parser/tests/errors.rs"
 line = 166
 kind = "format-template"
-source = "9822322eb5887b52"
+source = "c00bcf55dada64a2"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/parser/tests/errors.rs"
 line = 187
 kind = "format-template"
-source = "9822322eb5887b52"
+source = "c00bcf55dada64a2"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/parser/tests/errors.rs"
 line = 594
 kind = "format-template"
-source = "b4971fd23d7bf7a7"
+source = "46d239fb89bb55fe"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/parser/tests/errors.rs"
 line = 605
 kind = "format-template"
-source = "7322ece850d35d83"
+source = "3a1c167c335ebc2b"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -2664,399 +2656,399 @@ reason = "a diagnostic text that shows code"
 path = "crates/sema/tests/aug_assign.rs"
 line = 125
 kind = "format-template"
-source = "561738f1602d7fae"
+source = "8b795a4cd43ba845"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/aug_assign.rs"
 line = 152
 kind = "format-template"
-source = "5066b6507fee733e"
+source = "cee6d39a98dd2e22"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 227
+line = 229
 kind = "format-template"
-source = "4b023a06ff3f3d0b"
+source = "aa896144ab545d71"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 233
+line = 235
 kind = "format-template"
-source = "0158670f31f61f8c"
+source = "550a8718fc306d6c"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 444
+line = 446
 kind = "format-template"
-source = "1268e675956eb2bf"
+source = "8e12a155169c372d"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 453
+line = 455
 kind = "format-template"
-source = "2382ecd77c85acb6"
+source = "fe543e214eee8da8"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 461
+line = 463
 kind = "format-template"
-source = "5af7df9abe86a21d"
+source = "5a7b90743466415d"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 470
+line = 472
 kind = "format-template"
-source = "560367ccc7aa0e50"
+source = "527a9f3d308b4eb0"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 359
+line = 362
 kind = "format-template"
-source = "521f1cc70bad5f78"
+source = "b1355fbe1c756d4c"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 363
+line = 366
 kind = "format-template"
-source = "18bb2dedb6668eef"
+source = "e67d069bae018a67"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 367
+line = 370
 kind = "format-template"
-source = "b42f12d2124aeb2e"
+source = "1ee2c02da3199591"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 371
+line = 374
 kind = "format-template"
-source = "cfd7960803559dfa"
-reason = "a format template that builds a program, or part of one, at run time"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 375
-kind = "format-template"
-source = "4d1e87530dfd6757"
+source = "23252a22281e6120"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 378
 kind = "format-template"
-source = "a6202ac860057ccd"
+source = "16f4f174ea6ab3ef"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1054
+line = 381
 kind = "format-template"
-source = "7077cd1eeb1f0136"
+source = "71bc2af4f6ffc53a"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1117
+line = 1063
 kind = "format-template"
-source = "e0568da3bf841256"
+source = "7ebd63d932eef187"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1134
+line = 1126
 kind = "format-template"
-source = "95289edffdbe9a8f"
+source = "9387c3145b364570"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1148
+line = 1143
 kind = "format-template"
-source = "45a88164987419eb"
+source = "285615d6a4e810a3"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1160
+line = 1157
 kind = "format-template"
-source = "2fa4775b8a8529c2"
+source = "bf29178dc332346d"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1177
+line = 1169
 kind = "format-template"
-source = "75af5bbf1ff0302f"
+source = "cb5249b67a731cfe"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1183
+line = 1186
 kind = "format-template"
-source = "5270269edd21cf15"
+source = "353fbe4497542443"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1191
+line = 1192
 kind = "format-template"
-source = "ffd917e77628b206"
-reason = "a format template that builds a program, or part of one, at run time"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1198
-kind = "format-template"
-source = "4d0e4a089567559d"
+source = "64ccba70106d4a85"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 1200
 kind = "format-template"
-source = "2d83051f3843efa4"
+source = "54ca649a2fe22476"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1208
+line = 1207
 kind = "format-template"
-source = "b6578a32a93d2c38"
+source = "4d0e4a089567559d"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1212
+line = 1209
 kind = "format-template"
-source = "a6b50e6cc2bb4c75"
+source = "0373917783dbd55d"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1216
+line = 1217
 kind = "format-template"
-source = "2bb5e9fa04031327"
+source = "d6dad2cc52bd4f7e"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1220
+line = 1221
 kind = "format-template"
-source = "fd4772909f2a0774"
+source = "6eed107a1a604513"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1227
+line = 1225
 kind = "format-template"
-source = "2158158a849a88af"
+source = "dd76e13055837165"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 1229
 kind = "format-template"
-source = "e77a60e4b4df301a"
+source = "fd99c17f970656e9"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1237
+line = 1236
 kind = "format-template"
-source = "30978764d34a5324"
+source = "1612a497bbcb61b7"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1242
+line = 1238
 kind = "format-template"
-source = "d2eac79611c1fc0f"
+source = "4b57c4db511f988b"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 1246
 kind = "format-template"
-source = "019ee3594426e4b0"
+source = "f685de618ad6d097"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1282
+line = 1251
 kind = "format-template"
-source = "916263d6ce168384"
+source = "548805885775566a"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1284
+line = 1255
 kind = "format-template"
-source = "443cb5e4738462a5"
+source = "ad13ca42791477d7"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1288
+line = 1291
 kind = "format-template"
-source = "ba4d978002ce1978"
+source = "e831c90538922a18"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1292
+line = 1293
 kind = "format-template"
-source = "1b1652cfa8cecacb"
+source = "936d0c78eb8e2e0a"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1296
+line = 1297
 kind = "format-template"
-source = "69741495eedbadfb"
+source = "8e3725e43335e24c"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1310
+line = 1301
 kind = "format-template"
-source = "3ddddc747fa2401e"
+source = "5cafe8fca75e3b97"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1326
+line = 1305
 kind = "format-template"
-source = "81ea262b964899d3"
+source = "0a04af646ea735e1"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1337
+line = 1319
 kind = "format-template"
-source = "7802250efe441329"
+source = "796ea70500acece7"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1335
+kind = "format-template"
+source = "772a4efc42e8fa1a"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 1346
 kind = "format-template"
-source = "6b100687683014a9"
+source = "99cccc3cfbc1e62d"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1349
+line = 1355
+kind = "format-template"
+source = "1517e69a25599457"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1358
 kind = "format-template"
 source = "5d87426a240c188b"
-reason = "a format template that builds a program, or part of one, at run time"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1359
-kind = "format-template"
-source = "1fd29d8fa24b1047"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 1368
 kind = "format-template"
-source = "7b2fc2b227c4dee8"
+source = "fde9514488be4db4"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1372
+line = 1377
 kind = "format-template"
-source = "9cec0a018ec9fc1f"
+source = "b19e313a2181d302"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1378
+line = 1381
 kind = "format-template"
-source = "f6e7552b2af0e57b"
-reason = "a format template that builds a program, or part of one, at run time"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1384
-kind = "format-template"
-source = "3093a89e0708a43e"
+source = "1f137a7225da7d23"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 1387
 kind = "format-template"
-source = "60ede028f33337b7"
+source = "eeaffcf1704d7d16"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1397
+line = 1393
 kind = "format-template"
-source = "d9774a80af469b21"
+source = "75271c9d771acf3d"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1458
+line = 1396
+kind = "format-template"
+source = "e8eb3a3fe58a3b74"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1406
+kind = "format-template"
+source = "42ae11252eb5fd05"
+reason = "a format template that builds a program, or part of one, at run time"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 1467
 kind = "format-template"
 source = "5d87426a240c188b"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1463
+line = 1472
 kind = "format-template"
-source = "2181908d9dc3294d"
+source = "f038120437a7a503"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1493
+line = 1502
 kind = "format-template"
-source = "edf5685d81ac4f80"
+source = "0a7007f7c70b0e5a"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1509
+line = 1518
 kind = "format-template"
-source = "be78da476a605551"
+source = "324b8036c256b136"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1553
+line = 1562
 kind = "format-template"
 source = "5d6102a4e05bdeee"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1558
+line = 1567
 kind = "format-template"
-source = "03f1430f145f442a"
+source = "f660ec6a9b7fbb52"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1574
+line = 1583
 kind = "format-template"
-source = "0140ff4695ea806b"
+source = "5517cd4c1315f93a"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3077,14 +3069,14 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/generics.rs"
 line = 139
 kind = "format-template"
-source = "dcb8188a8fb3f6b4"
+source = "f9fe7ab3e6048976"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 153
 kind = "format-template"
-source = "d2a66c9f2e5fc092"
+source = "c6e4385a3bbb21b8"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3098,14 +3090,14 @@ reason = "a function's name searched for in a dump, not a program"
 path = "crates/sema/tests/generics.rs"
 line = 328
 kind = "format-template"
-source = "d533d69b3d5b18af"
+source = "c39ec08d22deff7f"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 395
 kind = "format-template"
-source = "b14bd2d42084161b"
+source = "a56611f95f4f05cc"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3126,7 +3118,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_heap.rs"
 line = 121
 kind = "format-template"
-source = "047ec397506ce8f8"
+source = "b1b939925c4cdb18"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3140,7 +3132,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_heap.rs"
 line = 124
 kind = "format-template"
-source = "94bb77dac0da1899"
+source = "4d1cffa98e6a50e1"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3182,7 +3174,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_heap.rs"
 line = 177
 kind = "format-template"
-source = "5990cf1380a02d23"
+source = "21ac184d7d2b3d02"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3224,14 +3216,14 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_heap.rs"
 line = 228
 kind = "format-template"
-source = "c29e38acc6d21c25"
+source = "0ff612eb9ab30347"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_heap.rs"
 line = 229
 kind = "format-template"
-source = "450786c3db871415"
+source = "33cf27ce319e41a3"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3315,35 +3307,35 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 72
 kind = "format-template"
-source = "d1d02007b52b683a"
+source = "fb8d71622af8bce6"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 117
 kind = "format-template"
-source = "7eb4d7a51417956d"
+source = "9e39756334258238"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 119
 kind = "format-template"
-source = "1a8242f89399faba"
+source = "198fb7665fbe79f4"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 140
 kind = "format-template"
-source = "433f7b447c3d509f"
+source = "1bae85dc8be13d1e"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 143
 kind = "format-template"
-source = "e1149d89fca156c7"
+source = "c01b482120d15352"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3357,7 +3349,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 173
 kind = "format-template"
-source = "12238f8305765d51"
+source = "2b743cd5042a0058"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3371,21 +3363,21 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 185
 kind = "format-template"
-source = "db5500945fc7ac37"
+source = "b32ddf8792c75705"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 200
 kind = "format-template"
-source = "272e421c02f4a26b"
+source = "0859cc1a050e74f0"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 201
 kind = "format-template"
-source = "546015aab3415796"
+source = "ee2fb2f52b350ae1"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3399,7 +3391,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 221
 kind = "format-template"
-source = "5b694c19ea92f554"
+source = "46b9dcf5174a6b16"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3420,35 +3412,35 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 239
 kind = "format-template"
-source = "8428d350f82fc237"
+source = "d723d902aa7196f3"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 256
 kind = "format-template"
-source = "f6e75bfa7efed0b6"
+source = "5d42ad4c49524ab7"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 258
 kind = "format-template"
-source = "9213aba5133a740a"
+source = "765d2aafa918735a"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 261
 kind = "format-template"
-source = "34b53ed6bbc78671"
+source = "6c4dc2bd9d00483d"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 288
 kind = "format-template"
-source = "74a26780f8a8e7fa"
+source = "ff721599ffd22557"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3462,7 +3454,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 292
 kind = "format-template"
-source = "3e0ef2540a94487c"
+source = "1a64505a213acfd9"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3476,35 +3468,35 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 303
 kind = "format-template"
-source = "aaaad47d4832a0f8"
+source = "97e067b76af6e06a"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 305
 kind = "format-template"
-source = "6a52518051061678"
+source = "d2342f2678a5e525"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 308
 kind = "format-template"
-source = "8a08c6ad5c71f63b"
+source = "9becb0d4eb814771"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 326
 kind = "format-template"
-source = "6707cf612c38cfb6"
+source = "331ca76dae41bbac"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 342
 kind = "format-template"
-source = "4b8c03365514454c"
+source = "856cb76d26af3644"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3525,7 +3517,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 357
 kind = "format-template"
-source = "a72dec9c446291fc"
+source = "3ad8d4b282bacc77"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3539,49 +3531,49 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 360
 kind = "format-template"
-source = "190bb6830391fc14"
+source = "20eef778f1499fe5"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 389
 kind = "format-template"
-source = "582bbd84a624dafa"
+source = "ef9256b9e29b1ede"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 391
 kind = "format-template"
-source = "a73d43745602c7e3"
+source = "d749d8769f9e6b12"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 422
 kind = "format-template"
-source = "6c8099d410bd8d8e"
+source = "b415afe0b319576e"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 427
 kind = "format-template"
-source = "efdd17063496dad3"
+source = "bed269ee3c793b5f"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 444
 kind = "format-template"
-source = "42fb8a2e15eba62d"
+source = "96a2cd3af00323e3"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 474
 kind = "format-template"
-source = "272e421c02f4a26b"
+source = "0859cc1a050e74f0"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3595,7 +3587,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 481
 kind = "format-template"
-source = "46882e2f8de75148"
+source = "af95f68ec2b6fb15"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3609,7 +3601,7 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 513
 kind = "format-template"
-source = "2eed9022201954a5"
+source = "ac1a1d087b2061bb"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
@@ -3630,49 +3622,49 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/sema/tests/match_trees.rs"
 line = 539
 kind = "format-template"
-source = "cd85bf3a83b93095"
+source = "eeed00bd5f2f8418"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/traits.rs"
 line = 50
 kind = "format-template"
-source = "cd5f68ff40400a0e"
+source = "c2394a75bd6bd4ff"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/traits.rs"
 line = 109
 kind = "format-template"
-source = "5559d98cedc778ef"
+source = "76167fe97b01cc52"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/traits.rs"
 line = 129
 kind = "format-template"
-source = "3b88b5ba4a25629e"
+source = "d30f4209c9ca1c60"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/traits.rs"
 line = 192
 kind = "format-template"
-source = "9b2e495fb86b5aee"
+source = "df59d683942fae0d"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/traits.rs"
 line = 244
 kind = "format-template"
-source = "e4fabb57bd01b9f3"
+source = "7fb78662423dcd30"
 reason = "a format template that builds a program, or part of one, at run time"
 
 [[source]]
 path = "crates/sema/tests/traits.rs"
 line = 279
 kind = "format-template"
-source = "cc165fd4e0ec6a32"
+source = "ec741a8cebee04e8"
 reason = "a format template that builds a program, or part of one, at run time"
 
 # Programs assembled with `concat!`.
@@ -3681,49 +3673,49 @@ reason = "a format template that builds a program, or part of one, at run time"
 path = "crates/codegen-wasm/tests/result_wat.rs"
 line = 28
 kind = "concatenated"
-source = "98ff9f6300be4281"
+source = "c2a72b38050b5b27"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/codegen-wasm/tests/result_wat.rs"
 line = 45
 kind = "concatenated"
-source = "d827f314b8b5096d"
+source = "e7bd7baa35a95442"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/codegen-wasm/tests/result_wat.rs"
 line = 100
 kind = "concatenated"
-source = "dc37db3aecdc3337"
+source = "ca358ccbd185ff17"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/codegen/tests/result_ir.rs"
 line = 16
 kind = "concatenated"
-source = "a3645d59f4b1e6f4"
+source = "cf6223aa20bcd889"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/codegen/tests/result_ir.rs"
 line = 44
 kind = "concatenated"
-source = "d05de161f9bab303"
+source = "2138d25e4ba2c288"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/codegen/tests/result_ir.rs"
 line = 72
 kind = "concatenated"
-source = "fcc050680c8c7bc2"
+source = "62fe020cecc17448"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/codegen/tests/result_ir.rs"
 line = 103
 kind = "concatenated"
-source = "dc37db3aecdc3337"
+source = "ca358ccbd185ff17"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
@@ -3765,21 +3757,21 @@ reason = "a program assembled with `concat!`; migrate its pieces together"
 path = "crates/sema/tests/match_trees.rs"
 line = 79
 kind = "concatenated"
-source = "ed8abd78d2c502b8"
+source = "8e598d91f9d48b29"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/sema/tests/match_trees.rs"
 line = 96
 kind = "concatenated"
-source = "d0e341ce62cec629"
+source = "c3cfd333c0cb7892"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 48
 kind = "concatenated"
-source = "485666efdd3763ee"
+source = "c5a15b6ff5fc19ee"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
@@ -3800,28 +3792,28 @@ reason = "a program assembled with `concat!`; migrate its pieces together"
 path = "crates/sema/tests/matching.rs"
 line = 89
 kind = "concatenated"
-source = "091ddcc095c40ca6"
+source = "0d1127ea253bdba2"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 99
 kind = "concatenated"
-source = "b768bdf16304dd27"
+source = "feca646c043456e5"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 111
 kind = "concatenated"
-source = "556197a8fb6a7391"
+source = "71e61eea499285fa"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
 path = "crates/sema/tests/matching.rs"
 line = 121
 kind = "concatenated"
-source = "7156e8fba469a43d"
+source = "363c45e58ac2b6d1"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 [[source]]
@@ -3835,7 +3827,7 @@ reason = "a program assembled with `concat!`; migrate its pieces together"
 path = "crates/sema/tests/matching.rs"
 line = 152
 kind = "concatenated"
-source = "b6bb31814ed4c481"
+source = "818a4409abb988ba"
 reason = "a program assembled with `concat!`; migrate its pieces together"
 
 # Sources that reach a source helper other than as a literal argument of a call the rewriter confirms.
@@ -3844,336 +3836,336 @@ reason = "a program assembled with `concat!`; migrate its pieces together"
 path = "crates/codegen-wasm/tests/bytes_wat.rs"
 line = 9
 kind = "indirect"
-source = "f901923808210f53"
+source = "b0854f6c012e4167"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/ffi.rs"
 line = 19
 kind = "indirect"
-source = "6d8c478b6e913a38"
+source = "ef59490b5e770654"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/ffi.rs"
 line = 39
 kind = "indirect"
-source = "6d8c478b6e913a38"
+source = "ef59490b5e770654"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/ffi.rs"
 line = 57
 kind = "indirect"
-source = "70e93e9a76096458"
+source = "2d4d708abeace134"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/ffi.rs"
 line = 95
 kind = "indirect"
-source = "f37b5981f68fe85a"
+source = "b2fb383abc249ca7"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/match_locals.rs"
 line = 140
 kind = "indirect"
-source = "476bc4a8fff3ef4e"
+source = "3b63daa5518a161a"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/modules_wat.rs"
 line = 9
 kind = "indirect"
-source = "b1d64142510a8a22"
+source = "ce0333a18b05480b"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/modules_wat.rs"
 line = 19
 kind = "indirect"
-source = "5b22f7cc5e73988a"
+source = "edb080383eb7bb94"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/std_io_wat.rs"
 line = 4
 kind = "indirect"
-source = "2ea0af3e533b4eed"
+source = "2fff425be2471390"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/std_io_wat.rs"
 line = 49
 kind = "indirect"
-source = "8dd401296bc5d4b3"
+source = "442617e683a5037c"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/std_io_wat.rs"
 line = 50
 kind = "indirect"
-source = "725480287865e56e"
+source = "9b939fb7a0fe760c"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/std_net_wat.rs"
 line = 6
 kind = "indirect"
-source = "b75ff719df4b85e9"
+source = "7bfaedfde22bac62"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/std_net_wat.rs"
 line = 35
 kind = "indirect"
-source = "4eadc13049774ce8"
+source = "af866788129c4954"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen-wasm/tests/std_services_wat.rs"
 line = 5
 kind = "indirect"
-source = "233bd5b43ffe74b8"
+source = "1623c8fedca8a71c"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/bytes_ir.rs"
 line = 9
 kind = "indirect"
-source = "f901923808210f53"
+source = "b0854f6c012e4167"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/dict_slice_ir.rs"
 line = 103
 kind = "indirect"
-source = "1d1f574e1160057a"
+source = "99d7418a7f65753a"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/dict_slice_ir.rs"
 line = 115
 kind = "indirect"
-source = "06dc901f1061ff6d"
+source = "3724ff07da138767"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/dict_slice_ir.rs"
 line = 129
 kind = "indirect"
-source = "901117c8b28d4c29"
+source = "1e597ce57e656d49"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/dict_slice_ir.rs"
 line = 143
 kind = "indirect"
-source = "e75570d9b0172990"
+source = "209008878338847a"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/dict_slice_ir.rs"
 line = 157
 kind = "indirect"
-source = "0337f0baef10d487"
+source = "bf27903fd702e9dd"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/dict_slice_ir.rs"
 line = 169
 kind = "indirect"
-source = "25842fb6863e4e0b"
+source = "b452270262b45928"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ffi.rs"
 line = 12
 kind = "indirect"
-source = "8dd401296bc5d4b3"
+source = "442617e683a5037c"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ffi_ir.rs"
 line = 4
 kind = "indirect"
-source = "14fc1a8a79daa513"
+source = "8f97364b7deedab1"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 38
 kind = "indirect"
-source = "2e7080d5e57552eb"
+source = "d3f2e13df73288d5"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 43
 kind = "indirect"
-source = "9646d0be78573266"
+source = "4cd9b12ffa6d80b7"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 48
 kind = "indirect"
-source = "f8b06b4a43a67424"
+source = "848547e43bee773d"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 53
 kind = "indirect"
-source = "0a0539ea132e406e"
+source = "daf352f9d10abaa4"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 58
 kind = "indirect"
-source = "1eb830e510124ed9"
+source = "d0578ab4b8e517c2"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 63
 kind = "indirect"
-source = "4cd571bd12f5258d"
+source = "88a508d683a7ebf3"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 68
 kind = "indirect"
-source = "90c3d2d2c0d673e5"
+source = "0cd478ffaecd396d"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 73
 kind = "indirect"
-source = "e2edfde09f77afe1"
+source = "37faf4aff13a1a2b"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 78
 kind = "indirect"
-source = "6628914596d8e061"
+source = "4b7b75e0c0c519ca"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 83
 kind = "indirect"
-source = "599db8f10bc3674b"
+source = "ac96a9e09b7e1b1f"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/gc_safety_ir.rs"
 line = 88
 kind = "indirect"
-source = "8b541c63ba97623e"
+source = "47b88d499f44bd7c"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 256
 kind = "indirect"
-source = "d2d0a2a152753783"
+source = "ee9feb74b57ea3d8"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 1012
 kind = "indirect"
-source = "508cd41a6d6e77db"
+source = "5b0f5d2a79366bd9"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/modules_ir.rs"
 line = 9
 kind = "indirect"
-source = "b1d64142510a8a22"
+source = "ce0333a18b05480b"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/modules_ir.rs"
 line = 19
 kind = "indirect"
-source = "5b22f7cc5e73988a"
+source = "edb080383eb7bb94"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/std_io_ir.rs"
 line = 4
 kind = "indirect"
-source = "2ea0af3e533b4eed"
+source = "2fff425be2471390"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/std_io_ir.rs"
 line = 56
 kind = "indirect"
-source = "8dd401296bc5d4b3"
+source = "442617e683a5037c"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/std_io_ir.rs"
 line = 57
 kind = "indirect"
-source = "725480287865e56e"
+source = "9b939fb7a0fe760c"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/std_net_ir.rs"
 line = 6
 kind = "indirect"
-source = "b75ff719df4b85e9"
+source = "7bfaedfde22bac62"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/std_net_ir.rs"
 line = 42
 kind = "indirect"
-source = "6590213f35ac38ee"
+source = "7a94696abfa5f1a8"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/std_services_ir.rs"
 line = 5
 kind = "indirect"
-source = "233bd5b43ffe74b8"
+source = "1623c8fedca8a71c"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/src/lib_tests.rs"
 line = 38
 kind = "indirect"
-source = "f781fea40bdcbe38"
+source = "9bf49395fef191ef"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/src/lib_tests.rs"
 line = 54
 kind = "indirect"
-source = "8dd401296bc5d4b3"
+source = "442617e683a5037c"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/src/lib_tests.rs"
 line = 60
 kind = "indirect"
-source = "5ae83db11cab0b27"
+source = "b5eac7934aca3e89"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 274
 kind = "indirect"
-source = "e3401e8a3f66b185"
+source = "b1983c86dbeb3f43"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -4187,287 +4179,287 @@ reason = "a program passed to `join`, which the rewriter cannot confirm names a 
 path = "crates/driver/tests/host_imports.rs"
 line = 486
 kind = "indirect"
-source = "cd09f9ff64f549aa"
+source = "293eedd8450f8cfe"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/host_imports.rs"
 line = 514
 kind = "indirect"
-source = "13b3b33e08819fef"
+source = "032f2efe9f3d300a"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/host_imports.rs"
 line = 657
 kind = "indirect"
-source = "345e8818983f553e"
+source = "4f671e9e13e481bf"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/host_imports.rs"
 line = 692
 kind = "indirect"
-source = "30fd54f4abbc5d3c"
+source = "81e3b2f5ff99fb38"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/host_imports.rs"
 line = 696
 kind = "indirect"
-source = "e4fd313fe363e571"
+source = "59bc91b8c7f5a4c2"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/host_imports.rs"
 line = 700
 kind = "indirect"
-source = "18ab98317828b51e"
+source = "3fb179703339e6c7"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/link_and_run.rs"
 line = 73
 kind = "indirect"
-source = "e79117f32b23786b"
+source = "8babd3e94b018128"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/link_and_run.rs"
 line = 328
 kind = "indirect"
-source = "f69562d77e412ed5"
+source = "1eea20f75879230d"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net.rs"
 line = 196
 kind = "indirect"
-source = "5fcd5f6fccc1e665"
+source = "e4064192fa60e055"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net.rs"
 line = 248
 kind = "indirect"
-source = "84ede196f45451d1"
+source = "009d626dd0c6e448"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net.rs"
 line = 344
 kind = "indirect"
-source = "bd94cbfa23b0c919"
+source = "7e0df7758dc7d106"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net.rs"
 line = 458
 kind = "indirect"
-source = "fe353b51af35cb28"
+source = "f3316c5bed37d35b"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net.rs"
 line = 550
 kind = "indirect"
-source = "f6ae515ca0a78326"
+source = "7d012554cc12290e"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net.rs"
 line = 608
 kind = "indirect"
-source = "70a52f464bfa603f"
+source = "c706c3d68d3a084a"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net_poller.rs"
 line = 40
 kind = "indirect"
-source = "e62c6e20fe9ce392"
+source = "28d2a649d868ae70"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net_poller.rs"
 line = 164
 kind = "indirect"
-source = "e56cbf7330d1aab8"
+source = "77fe359b63fe8a8d"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net_poller.rs"
 line = 305
 kind = "indirect"
-source = "9c4726483bdb6dd0"
+source = "91b19191ff4c1ed8"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net_poller.rs"
 line = 452
 kind = "indirect"
-source = "e804b80451f296f7"
+source = "058d47d94d1f795a"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net_poller.rs"
 line = 596
 kind = "indirect"
-source = "104266dee8a80ae9"
+source = "5dce0188f2f25da0"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 31
 kind = "indirect"
-source = "32a5d06cbc85673b"
+source = "aa15ee2a89460142"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 45
 kind = "indirect"
-source = "466e86bf2134e891"
+source = "1de95903e9f4eec1"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 55
 kind = "indirect"
-source = "346f11bfef1b6b69"
+source = "83c0a1d3b3ee4597"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 107
 kind = "indirect"
-source = "5926c7d224f1bd75"
+source = "c947188b86a68376"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 117
 kind = "indirect"
-source = "d6ef23574deae960"
+source = "435296acaf1aca54"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 131
 kind = "indirect"
-source = "1a30cfb3f83af112"
+source = "60f07cced671e2f9"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 213
 kind = "indirect"
-source = "3a51d5e55c880d20"
+source = "090167d3c8ae8c84"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 259
 kind = "indirect"
-source = "434e23916673cb1b"
+source = "45e7de839197df33"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 278
 kind = "indirect"
-source = "f4300b877d2b2017"
+source = "b46fa8f61f0fee0f"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 380
 kind = "indirect"
-source = "6e53030900fea719"
+source = "e5c46e7e41290152"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 400
 kind = "indirect"
-source = "76532218901e875d"
+source = "4d01ea585f595438"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 587
 kind = "indirect"
-source = "774ef117e951f4ae"
+source = "ead20d1df3bf552b"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 622
 kind = "indirect"
-source = "4bf928793d74ca94"
+source = "178cc0d543b26b4b"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 628
 kind = "indirect"
-source = "d8ebc3c89c79f03c"
+source = "fb37995191e10c36"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 657
 kind = "indirect"
-source = "5dca512bf413dbaa"
+source = "42b15d4fe033920a"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 696
 kind = "indirect"
-source = "7c37c9bd009415f1"
+source = "2b89cf9f8d8f2d8d"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 702
 kind = "indirect"
-source = "115c8b2dc84c4b05"
+source = "92dd0a416896aeee"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 708
 kind = "indirect"
-source = "e7f49e93be172dd4"
+source = "6f6ae8c2a4378492"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 876
 kind = "indirect"
-source = "e6cc81874e0dfa24"
+source = "fe1d264efafa42e4"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 990
 kind = "indirect"
-source = "3afc272270f71c04"
+source = "b2e5ab49fa31f5a9"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1055
 kind = "indirect"
-source = "f6557f7db8d75c2e"
+source = "5fd87783dfae2d7d"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1099
 kind = "indirect"
-source = "65021fde59e18024"
+source = "d4b96e9d5689ec30"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -4495,26 +4487,26 @@ reason = "a program the `source` of an embedded `std` module that a test builds 
 path = "crates/driver/tests/source_std.rs"
 line = 1246
 kind = "indirect"
-source = "5b9db848476cdc7c"
+source = "3f4e6f6408596171"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1278
 kind = "indirect"
-source = "8ea5c875e0afbc9c"
+source = "9419bfaaaaa2757f"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
-line = 1502
+line = 1504
 kind = "indirect"
-source = "26cff1688e14fd28"
+source = "11fbe31359700afc"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
-line = 1589
+line = 1591
 kind = "indirect"
 source = "536e506bb90914c2"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
@@ -4523,420 +4515,420 @@ reason = "a program the `source` of an embedded `std` module that a test builds 
 path = "crates/driver/tests/std_http.rs"
 line = 30
 kind = "indirect"
-source = "79dcce122e656a2d"
+source = "8c0ce99f64f13aec"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_http_flood.rs"
 line = 24
 kind = "indirect"
-source = "66fc0ce5ce34a23f"
+source = "288a5da34d2eb0d8"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 131
 kind = "indirect"
-source = "3a88b43cf35cc5e8"
+source = "5e2449c11089b8a8"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 163
 kind = "indirect"
-source = "ebebfbdb6eaf4e07"
+source = "fa28335ca34b320d"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 179
 kind = "indirect"
-source = "48451ea2ede8f54d"
+source = "3b1a78f8bdc91e0c"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 196
 kind = "indirect"
-source = "826510afce431e89"
+source = "ff8779e9d5a58e5a"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 262
 kind = "indirect"
-source = "e5622414d2277cb4"
+source = "68eba6e14ff68ce3"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 383
 kind = "indirect"
-source = "98a79dfea9f96f5e"
+source = "d4f3ac00d19a2081"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 543
 kind = "indirect"
-source = "e5502b02cb5d839d"
+source = "6b847a4eaaa96173"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 688
 kind = "indirect"
-source = "cdb4491e871adcc2"
+source = "35b606c88b4060fd"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 714
 kind = "indirect"
-source = "918f8cb634762777"
+source = "5d79cc5cb6198dab"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 737
 kind = "indirect"
-source = "1ec3b2664f2bc5cd"
+source = "1234fb32e2a8e5ca"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 797
 kind = "indirect"
-source = "934a4f113aeb0e02"
+source = "4283a7a90711203f"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 824
 kind = "indirect"
-source = "8bd6c42e3e6d36fc"
+source = "0c5bcf8a03ffc64b"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_io.rs"
 line = 853
 kind = "indirect"
-source = "22da7b9f96007f2a"
+source = "e6e0c29928da11c4"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 69
 kind = "indirect"
-source = "05264bcb8e5dd5ef"
+source = "b5ebbff7ab3643ba"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 74
 kind = "indirect"
-source = "9832cf8f6523fdcd"
+source = "5b449892a882ebe1"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 79
 kind = "indirect"
-source = "f6f4d57be545d59f"
+source = "48fe76eb22c860e0"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 84
 kind = "indirect"
-source = "ad197fa038cb2242"
+source = "344ecd357e3d42c5"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 89
 kind = "indirect"
-source = "27c99d826af47983"
+source = "c552486a53599024"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 94
 kind = "indirect"
-source = "8b1c0a7dff41b49b"
+source = "3533970a6adfe894"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 233
 kind = "indirect"
-source = "4a34e1c8032101c2"
+source = "fc5b9dc8fe11d787"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 335
 kind = "indirect"
-source = "2171d4e0ad4b5ca8"
+source = "65c0e22808256603"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 535
 kind = "indirect"
-source = "29b97a266da35fef"
+source = "e2e74136911aea3b"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 548
 kind = "indirect"
-source = "a6dbc090b0b25c44"
+source = "b29eec4b276c2064"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 584
 kind = "indirect"
-source = "59a5c8faa90af950"
+source = "1c61ace1feac6f87"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 629
 kind = "indirect"
-source = "4e665847f0e36804"
+source = "3e5a8a872ed103bb"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 673
 kind = "indirect"
-source = "fe959e5d8a278c37"
+source = "84dc6fd0aa93dfd3"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 722
 kind = "indirect"
-source = "3fe4f82b33b1888c"
+source = "19cef977acfb2416"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 738
 kind = "indirect"
-source = "8767a2d92f0b6394"
+source = "68c0a415bd28deb2"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 751
 kind = "indirect"
-source = "c27ccef1d229b289"
+source = "7c6329049723d920"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services.rs"
 line = 849
 kind = "indirect"
-source = "781894bb7796cfea"
+source = "3acf2db29fd0ed93"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 78
 kind = "indirect"
-source = "76fe42b13f8f8d78"
+source = "c34b6368f988c83a"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 92
 kind = "indirect"
-source = "10f4ae7904c7fba9"
+source = "c9b352989334ffb3"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 171
 kind = "indirect"
-source = "beaca944cc95deab"
+source = "23f72998e2cf61a1"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 277
 kind = "indirect"
-source = "1f04a809f349ca36"
+source = "3e6d21732924f66a"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 318
 kind = "indirect"
-source = "cfa7a99946083986"
+source = "d7774b2bc38b82ca"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 366
 kind = "indirect"
-source = "1b03583a53ae7838"
+source = "879122eb3e18ecce"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 382
 kind = "indirect"
-source = "5cf43806eeb66e0d"
+source = "5a8772527b42d46a"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 426
 kind = "indirect"
-source = "c52fc72128dcc947"
+source = "3020639bc70ea212"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 490
 kind = "indirect"
-source = "d851fa2586be22c6"
+source = "ea57f48302306002"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 548
 kind = "indirect"
-source = "ac6346b2ca803cf4"
+source = "4f5746f6f9484620"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 635
 kind = "indirect"
-source = "d9ba69814cbfcc3d"
+source = "09e3305318fd8a17"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 678
 kind = "indirect"
-source = "b76e3f6d06324e95"
+source = "8053d5653438ed77"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 694
 kind = "indirect"
-source = "68c060d4b45501bf"
+source = "c8715ce1401670c5"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 875
 kind = "indirect"
-source = "e0e01499ac68cb4b"
+source = "1036ccb340b99c4b"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/wasm_backend.rs"
 line = 43
 kind = "indirect"
-source = "a664d5d27a019da4"
+source = "0e307a4a21f1e8f6"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/wasm_backend.rs"
 line = 73
 kind = "indirect"
-source = "2ab2016e7261e1f7"
+source = "0aa4af3a5150ef36"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/wasm_backend.rs"
 line = 141
 kind = "indirect"
-source = "849e8507498ce91e"
+source = "0478458d6db74222"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/wasm_backend.rs"
 line = 166
 kind = "indirect"
-source = "e94b4753efcd6ccf"
+source = "4fa0f1c077ba4b61"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/wasm_backend.rs"
 line = 202
 kind = "indirect"
-source = "22036062e109819b"
+source = "4f706c9efd186d7a"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/wasm_vs_native.rs"
 line = 530
 kind = "indirect"
-source = "48faa8a4216fa071"
+source = "21756b2e495184de"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/wasm_vs_native.rs"
 line = 553
 kind = "indirect"
-source = "6f3d417d9731c8d6"
+source = "5827aa4cce995dfa"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/wasm_vs_native.rs"
 line = 562
 kind = "indirect"
-source = "30de7726c82518db"
+source = "9cb9abbfb28ab88a"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/src/lib.rs"
 line = 20
 kind = "indirect"
-source = "1d08bd2f2d638a7c"
+source = "3b5267f6cfd27278"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/src/lib.rs"
 line = 21
 kind = "indirect"
-source = "ad4b3c3eb2e43050"
+source = "fbe22bf56247be03"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/case.rs"
 line = 94
 kind = "indirect"
-source = "e1a72e99017fcce6"
+source = "9d61dbf919ae6e13"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/case.rs"
 line = 111
 kind = "indirect"
-source = "464e9773f95ca443"
+source = "7fd947fb4f50b4f7"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/case.rs"
 line = 129
 kind = "indirect"
-source = "60956060f1451a21"
+source = "e9749ac18fd9f0be"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/case.rs"
 line = 146
 kind = "indirect"
-source = "367b8b0beb55d50d"
+source = "cf0a433ee25cdabf"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -4957,28 +4949,28 @@ reason = "a program bound to a name that a test passes to a source helper; the r
 path = "crates/loader/tests/load.rs"
 line = 30
 kind = "indirect"
-source = "b118d8c38a00f0e8"
+source = "25605cd721dffd61"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 31
 kind = "indirect"
-source = "9f479883b691b11d"
+source = "ba3af41be25ec9e7"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 32
 kind = "indirect"
-source = "e4e2166498de74de"
+source = "8312ea9378be3d73"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 46
 kind = "indirect"
-source = "c6fa23b2a70cc403"
+source = "6ad5281923106b25"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -4992,14 +4984,14 @@ reason = "a program written to a `.ty` file or passed in a file table by a test;
 path = "crates/loader/tests/load.rs"
 line = 60
 kind = "indirect"
-source = "e07edcfc73b01a7b"
+source = "5eb73db706be0898"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 62
 kind = "indirect"
-source = "14fb901737a09ccc"
+source = "7fb9b39e0c39eaa7"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -5013,49 +5005,49 @@ reason = "a program written to a `.ty` file or passed in a file table by a test;
 path = "crates/loader/tests/load.rs"
 line = 83
 kind = "indirect"
-source = "94ac0ccca99c5e6c"
+source = "29fb323eb308cf77"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 93
 kind = "indirect"
-source = "367b8b0beb55d50d"
+source = "cf0a433ee25cdabf"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 106
 kind = "indirect"
-source = "296139307b78fd43"
+source = "7ef2aceba81cb81b"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 118
 kind = "indirect"
-source = "c0454bf4b7c74c0c"
+source = "a3a4c19b69754397"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 134
 kind = "indirect"
-source = "dde429e0614795c4"
+source = "8f3ad11f975dc9dd"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 145
 kind = "indirect"
-source = "367b8b0beb55d50d"
+source = "cf0a433ee25cdabf"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 158
 kind = "indirect"
-source = "39c62f43268f9569"
+source = "d50d29d4f382afc1"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -5069,7 +5061,7 @@ reason = "a program written to a `.ty` file or passed in a file table by a test;
 path = "crates/loader/tests/load.rs"
 line = 177
 kind = "indirect"
-source = "389a2712fc6bc2c5"
+source = "91bc5f7094e5491b"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -5083,70 +5075,70 @@ reason = "a program written to a `.ty` file or passed in a file table by a test;
 path = "crates/loader/tests/load.rs"
 line = 198
 kind = "indirect"
-source = "5777385fbe47dbfb"
+source = "4b76d683fc69e44b"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 216
 kind = "indirect"
-source = "874d1044b3146fc8"
+source = "d10f1a00292ea1e6"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 217
 kind = "indirect"
-source = "a7eefbcf2a250038"
+source = "bbbe8035fe3212f0"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 218
 kind = "indirect"
-source = "06b24095782b0c47"
+source = "d7c55d4a96b22a4e"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 234
 kind = "indirect"
-source = "874d1044b3146fc8"
+source = "d10f1a00292ea1e6"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 235
 kind = "indirect"
-source = "a5f82730b3650aef"
+source = "e0b6febb1763eb32"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 236
 kind = "indirect"
-source = "03a0f474919ba954"
+source = "b174f0e4ed20267f"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 246
 kind = "indirect"
-source = "638cb635ca8e8028"
+source = "228e4834959df372"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 248
 kind = "indirect"
-source = "64d27061f18f7961"
+source = "d9109929ed91f9b0"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/load.rs"
 line = 257
 kind = "indirect"
-source = "367b8b0beb55d50d"
+source = "cf0a433ee25cdabf"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -5167,21 +5159,21 @@ reason = "a program written to a `.ty` file or passed in a file table by a test;
 path = "crates/loader/tests/load.rs"
 line = 291
 kind = "indirect"
-source = "367b8b0beb55d50d"
+source = "cf0a433ee25cdabf"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/single_source.rs"
 line = 24
 kind = "indirect"
-source = "cf6a0ad060d713f7"
+source = "2e95fea52f21c4d7"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/loader/tests/single_source.rs"
 line = 64
 kind = "indirect"
-source = "68f77ca3f02122bb"
+source = "2b26d2b2c0fc4ac5"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -5195,21 +5187,21 @@ reason = "a program the `source` of an embedded `std` module that a test builds 
 path = "crates/parser/src/lib.rs"
 line = 14
 kind = "indirect"
-source = "c09a5e61b3132656"
+source = "d7d4b9283f4eb40c"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 83
+line = 84
 kind = "indirect"
-source = "2837ee0b58da1511"
+source = "6d6deaf5319222d3"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/bindings.rs"
-line = 83
+line = 85
 kind = "indirect"
-source = "4b2445fb178b897a"
+source = "f3801729adb49940"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -5293,28 +5285,28 @@ reason = "a program bound to a name that a test passes to a source helper; the r
 path = "crates/parser/tests/items.rs"
 line = 388
 kind = "indirect"
-source = "5935247dc8071aa0"
+source = "4161a2cfca1e4329"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/items.rs"
 line = 389
 kind = "indirect"
-source = "fd49cfa4f5531d36"
+source = "a9730c112513e1ed"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/items.rs"
 line = 390
 kind = "indirect"
-source = "3002d36032a3ba6a"
+source = "548e31dadd6aded1"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/modules.rs"
-line = 60
+line = 61
 kind = "indirect"
-source = "bedbef68b7778bee"
+source = "c5499daaed4d2004"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -5503,126 +5495,126 @@ reason = "a program in a table of sources that a test passes to a source helper;
 path = "crates/parser/tests/stmts.rs"
 line = 48
 kind = "indirect"
-source = "2ddac35da002858f"
+source = "30115f5735b9c342"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 49
 kind = "indirect"
-source = "63f930b5fde007d7"
+source = "d3220af6fe45cd1c"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 50
 kind = "indirect"
-source = "bd14950c97706c4f"
+source = "8b6974a7368f755d"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 296
 kind = "indirect"
-source = "0e53cb6815b62a43"
+source = "8ad7596762a43bbf"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 438
 kind = "indirect"
-source = "57704168a5cc3bcd"
+source = "fdbf18e39a1bba8b"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 439
 kind = "indirect"
-source = "d7492cb5983f41f5"
+source = "8cc605a5e77edd1e"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 440
 kind = "indirect"
-source = "b75c85fadfaa006d"
+source = "f90e5d83e883ae41"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 441
 kind = "indirect"
-source = "9e002d461765c8ae"
+source = "de438f0e8c2ee357"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 442
 kind = "indirect"
-source = "dec466cb1b5462ef"
+source = "022cc396456f3a38"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 443
 kind = "indirect"
-source = "4facff6b68acb1c0"
+source = "d997c105471bb5cd"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 444
 kind = "indirect"
-source = "c46fa1c727f4ac14"
+source = "2809555147ee8d7a"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 445
 kind = "indirect"
-source = "09f58c074f1dd9e9"
+source = "2d3ab847bf3e82d5"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 446
 kind = "indirect"
-source = "e62f7869748ae6ef"
+source = "3f736f11d62feb2f"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 447
 kind = "indirect"
-source = "00e0e1add598f829"
+source = "46ab207a4f4d29d7"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 448
 kind = "indirect"
-source = "4b32f026697f0842"
+source = "b4ae5903f940871f"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/parser/tests/stmts.rs"
 line = 449
 kind = "indirect"
-source = "359d226cce053c25"
+source = "7ca5b4d2bdb58a05"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 20
 kind = "indirect"
-source = "0b58f8b143c83cc7"
+source = "d3cd1b0700e2432c"
 reason = "a program passed to `compile_playground`, which the rewriter cannot confirm names a source helper (it is neither defined in the file nor imported by name); the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 51
 kind = "indirect"
-source = "6e53030900fea719"
+source = "e5c46e7e41290152"
 reason = "a program passed to `compile_playground`, which the rewriter cannot confirm names a source helper (it is neither defined in the file nor imported by name); the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -5636,56 +5628,56 @@ reason = "a program in a table of sources that a test passes to a source helper;
 path = "crates/playground/src/lib_tests.rs"
 line = 113
 kind = "indirect"
-source = "517e10a26ad372e9"
+source = "ac60523973a0bac4"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 138
 kind = "indirect"
-source = "74a72e56bb8f51db"
+source = "8a5cab72d6237631"
 reason = "a program passed to `compile_playground`, which the rewriter cannot confirm names a source helper (it is neither defined in the file nor imported by name); the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 150
 kind = "indirect"
-source = "c09a5e61b3132656"
+source = "d7d4b9283f4eb40c"
 reason = "a program passed to `compile_playground`, which the rewriter cannot confirm names a source helper (it is neither defined in the file nor imported by name); the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 151
 kind = "indirect"
-source = "c09a5e61b3132656"
+source = "d7d4b9283f4eb40c"
 reason = "a program passed to `compile`, which the rewriter cannot confirm names a source helper (it is neither defined in the file nor imported by name); the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 190
 kind = "indirect"
-source = "0b58f8b143c83cc7"
+source = "d3cd1b0700e2432c"
 reason = "a program passed to `compile_wasm_playground`, which the rewriter cannot confirm names a source helper (it is neither defined in the file nor imported by name); the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 200
 kind = "indirect"
-source = "6e53030900fea719"
+source = "e5c46e7e41290152"
 reason = "a program passed to `compile_wasm_playground`, which the rewriter cannot confirm names a source helper (it is neither defined in the file nor imported by name); the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 212
 kind = "indirect"
-source = "c09a5e61b3132656"
+source = "d7d4b9283f4eb40c"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 229
 kind = "indirect"
-source = "6e53030900fea719"
+source = "e5c46e7e41290152"
 reason = "a program passed to `compile_wasm`, which the rewriter cannot confirm names a source helper (it is neither defined in the file nor imported by name); the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -5699,462 +5691,462 @@ reason = "a program in a table of sources that a test passes to a source helper;
 path = "crates/playground/src/lib_tests.rs"
 line = 270
 kind = "indirect"
-source = "372d52443a9b00c8"
+source = "bac93a8742634bd7"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 293
 kind = "indirect"
-source = "4f7fe38a4641973b"
+source = "37f7a1666f946554"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 316
 kind = "indirect"
-source = "c23a525843e0bec5"
+source = "9ed6a1de2e4de689"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 358
 kind = "indirect"
-source = "b49b313537663b9d"
+source = "6b76d2b1df648f10"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 407
 kind = "indirect"
-source = "f5f8efa72e9b385f"
+source = "a5be00626f8033ba"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 455
 kind = "indirect"
-source = "023a9e5963e93204"
+source = "bd7b3216e9097bc0"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 497
 kind = "indirect"
-source = "61de39734f578b6b"
+source = "f6b7f7f6ece47e3c"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 539
 kind = "indirect"
-source = "a15c35f2ef2444fb"
+source = "90f5d87a37885e7d"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 553
 kind = "indirect"
-source = "d6ef23574deae960"
+source = "435296acaf1aca54"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 562
 kind = "indirect"
-source = "76974a8fb031f595"
+source = "be857fe5ada71a33"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 602
 kind = "indirect"
-source = "3e157ae7b3891921"
+source = "cf65c9b657b16ec2"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 612
 kind = "indirect"
-source = "8a34689e3ab531c2"
+source = "3577d14ac04e3135"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 654
 kind = "indirect"
-source = "f65178e0712abc60"
+source = "5b0978da3eea66fa"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 679
 kind = "indirect"
-source = "0d0dde82b60a1e10"
+source = "9cdec76eb6ebb3c1"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/playground/src/lib_tests.rs"
 line = 721
 kind = "indirect"
-source = "8dd401296bc5d4b3"
+source = "442617e683a5037c"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/src/dump.rs"
 line = 17
 kind = "indirect"
-source = "e5715205ca06176c"
+source = "4d6ab161876804e1"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/src/lib.rs"
 line = 11
 kind = "indirect"
-source = "c09a5e61b3132656"
+source = "d7d4b9283f4eb40c"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 156
+line = 157
 kind = "indirect"
 source = "536e506bb90914c2"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 507
-kind = "indirect"
-source = "a72eece074378b1c"
-reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 508
-kind = "indirect"
-source = "d79450f27675a5c3"
-reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 509
-kind = "indirect"
-source = "17c8ee7aed9ff1d8"
-reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
 line = 510
 kind = "indirect"
-source = "2f7809858ccf4456"
+source = "68bc7e8eaf709bfd"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 511
 kind = "indirect"
-source = "2d53dde6d168488f"
+source = "c1384d746f313cd4"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 512
 kind = "indirect"
-source = "5de2a87c4a5b4ff9"
+source = "8200e6ce8ac758b6"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 513
 kind = "indirect"
-source = "18660c50e6cb7918"
+source = "604346e55c547250"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 514
 kind = "indirect"
-source = "203626d4fb520547"
+source = "0bda612a02157600"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 515
 kind = "indirect"
-source = "56b17fb869e3f24c"
+source = "7de2252def54f63d"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 669
+line = 516
 kind = "indirect"
-source = "8908b9a08f1f8b68"
+source = "3a9787b739e902b0"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 670
+line = 517
 kind = "indirect"
-source = "e6744629f8207a95"
+source = "91d605054d66d9fd"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 671
+line = 518
 kind = "indirect"
-source = "d69fcc2645c41096"
+source = "57296606240ca3b2"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 673
+line = 674
 kind = "indirect"
-source = "dd462a20f64b55ca"
+source = "a46d222981a04b9f"
+reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 675
+kind = "indirect"
+source = "22d7194f966cbe09"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 677
 kind = "indirect"
-source = "18f6f0fc481b4b0b"
+source = "9784f5b9ce409f12"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 681
 kind = "indirect"
-source = "a0794715d26921a9"
+source = "4ae0a7da9a26b526"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2026
+line = 685
 kind = "indirect"
-source = "b2db984a3ed58a63"
+source = "0904317a10af9c90"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2027
+line = 689
 kind = "indirect"
-source = "9a8f171748c74ab3"
+source = "84653ed83da27ac5"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2029
+line = 2035
 kind = "indirect"
-source = "c1c8f13b512a6b42"
+source = "78e99902b4dc041a"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2033
+line = 2036
 kind = "indirect"
-source = "6b20fb96fb79c6c1"
+source = "2dcd94463d6fd2dd"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2037
+line = 2038
 kind = "indirect"
-source = "af2dfad6e510b8f9"
-reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 2040
-kind = "indirect"
-source = "a3422ee35caa6c65"
+source = "1bad5b5cef2117de"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 2042
 kind = "indirect"
-source = "725333a6bfc5b9ae"
+source = "431bf6eb070645a3"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 2046
 kind = "indirect"
-source = "444520cbbe3ad22c"
+source = "3005292bbd4ed385"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2050
+line = 2049
 kind = "indirect"
-source = "77972431d7300fbe"
+source = "40d99d99e2485859"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2062
+line = 2051
 kind = "indirect"
-source = "e89f437ddced368b"
+source = "d119fe4a48b522b5"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2063
+line = 2055
 kind = "indirect"
-source = "f308ca4ff608c690"
+source = "ee5c4923cb28cff6"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2064
+line = 2059
 kind = "indirect"
-source = "cacf9bb79b708db7"
+source = "ecad64df919fb12f"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2065
+line = 2071
 kind = "indirect"
-source = "b819c3e5f13fdb49"
+source = "3fe5dd608a78645f"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2066
+line = 2072
 kind = "indirect"
-source = "26a90b8c49b87470"
+source = "5f8524cd7bab6b48"
+reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 2073
+kind = "indirect"
+source = "a3d5d7a7af045bdf"
+reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 2074
+kind = "indirect"
+source = "7952f4354cbd2992"
+reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
+
+[[source]]
+path = "crates/sema/tests/check.rs"
+line = 2075
+kind = "indirect"
+source = "ecd01602473fd12c"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 108
 kind = "indirect"
-source = "eeba0a8b0bc3f202"
+source = "7df818747218591f"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 195
 kind = "indirect"
-source = "d87cc926a44fc0eb"
+source = "75473df06fe01f61"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 215
 kind = "indirect"
-source = "64b923da3afa4346"
+source = "bf0023852b3c904e"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 232
 kind = "indirect"
-source = "c300e7a5fc5860f1"
+source = "763d7db157c9f728"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 261
 kind = "indirect"
-source = "8dbf972253eb376d"
+source = "922abbb06ecc2d2d"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 288
 kind = "indirect"
-source = "d5e08faf2e334c9b"
+source = "19507ce883740a80"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 338
 kind = "indirect"
-source = "0e6944bb52dadd66"
+source = "2f4ebf1e9097f913"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 358
 kind = "indirect"
-source = "c4ece7eba949d9ae"
+source = "786ea9f6c7daabcd"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 412
 kind = "indirect"
-source = "264332e4e2ca5012"
+source = "c510edd50f64eb15"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 440
 kind = "indirect"
-source = "5f43bae15eb5e45b"
+source = "a27c30daabf59ca2"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 456
 kind = "indirect"
-source = "834fc0601ee428f0"
+source = "58cb5acc7fe68677"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 468
 kind = "indirect"
-source = "40084ceaf28c7208"
+source = "3180c3ea6f7419ba"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 484
 kind = "indirect"
-source = "961fa6d906baedbb"
+source = "c712095d538a08e3"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 509
 kind = "indirect"
-source = "cab383d31b2d2cb0"
+source = "05bd5360c80e1211"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 527
 kind = "indirect"
-source = "d0be64650feb72c1"
+source = "ac3c4faedf608502"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 559
 kind = "indirect"
-source = "19a53b67940e8779"
+source = "1124e0e30b297811"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 48
 kind = "indirect"
-source = "2b9772119dc12acb"
+source = "9553812a33ba27da"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 53
 kind = "indirect"
-source = "e847cb3494b041d5"
+source = "6c867ae90529facd"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 74
 kind = "indirect"
-source = "cde07bc66ee74606"
+source = "0a07a8aa63352e85"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -6168,7 +6160,7 @@ reason = "a program written to a `.ty` file or passed in a file table by a test;
 path = "crates/sema/tests/modules.rs"
 line = 95
 kind = "indirect"
-source = "35645ef671cc9fe9"
+source = "9d8f4ca4374ce001"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -6182,70 +6174,70 @@ reason = "a program written to a `.ty` file or passed in a file table by a test;
 path = "crates/sema/tests/modules.rs"
 line = 111
 kind = "indirect"
-source = "7105975cede6d651"
+source = "df24df792897eb83"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 117
 kind = "indirect"
-source = "6e4e17e6e4ba30bf"
+source = "8206e5d21032fa14"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 135
 kind = "indirect"
-source = "83c3225be745b12b"
+source = "7ad877b8c678fb9c"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 139
 kind = "indirect"
-source = "94e611976584ade2"
+source = "7ce91c168861f4a2"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 154
 kind = "indirect"
-source = "5936fe1990718ef6"
+source = "8eb9d271a2b818b6"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 159
 kind = "indirect"
-source = "244916a4f3d3b948"
+source = "b872130b8e9af8e4"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 163
 kind = "indirect"
-source = "22999a9a13f0029b"
+source = "85cda02ed889172d"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 178
 kind = "indirect"
-source = "d7a4c9c7237128af"
+source = "0e6f7387cf50a181"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 182
 kind = "indirect"
-source = "9ab8555a42ba30d4"
+source = "5493ce5932496ebe"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 192
 kind = "indirect"
-source = "8e78cb79f8d7810e"
+source = "5c72683e27c4bcb2"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
@@ -6259,108 +6251,87 @@ reason = "a program written to a `.ty` file or passed in a file table by a test;
 path = "crates/sema/tests/modules.rs"
 line = 204
 kind = "indirect"
-source = "372d52443a9b00c8"
+source = "bac93a8742634bd7"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 225
 kind = "indirect"
-source = "901da0492eb0bf4e"
+source = "0de26e7beb12259f"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 228
 kind = "indirect"
-source = "f9f6797abaa7bd9f"
+source = "696fd00666467434"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 238
 kind = "indirect"
-source = "2a877f5b0e892887"
+source = "7a89787509aa54d0"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 240
 kind = "indirect"
-source = "5359dfd04070a450"
+source = "85b828b24bac5fee"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 245
 kind = "indirect"
-source = "6ec271ec96d19026"
+source = "eb800422aeada837"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 247
 kind = "indirect"
-source = "5359dfd04070a450"
+source = "85b828b24bac5fee"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 260
 kind = "indirect"
-source = "b7fdaa210f62e78e"
+source = "2dfeb339a8e4d01c"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 265
 kind = "indirect"
-source = "b2d4737be88051ce"
+source = "e1eda50ef02d83ad"
 reason = "a program in a table of sources that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 280
 kind = "indirect"
-source = "3002d36032a3ba6a"
+source = "548e31dadd6aded1"
 reason = "a program the `source` of an embedded `std` module that a test builds as a `StdSourceModule`; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/modules.rs"
 line = 284
 kind = "indirect"
-source = "dfb1c933e57f882c"
+source = "be7085a115d36d4f"
 reason = "a program written to a `.ty` file or passed in a file table by a test; the rewriter does not rewrite it, so migrate it by hand"
 
 [[source]]
 path = "crates/sema/tests/traits.rs"
 line = 152
 kind = "indirect"
-source = "0fb865f2822a060f"
+source = "e5f207a37b2ac784"
 reason = "a program bound to a name that a test passes to a source helper; the rewriter does not rewrite it, so migrate it by hand"
 
 # Pieces of programs assembled at run time.
-
-[[source]]
-path = "crates/codegen-wasm/tests/match_locals.rs"
-line = 122
-kind = "piece"
-source = "9baf1d40d9126a14"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/codegen-wasm/tests/std_io_wat.rs"
-line = 45
-kind = "piece"
-source = "0873bab6b8b02365"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/codegen/tests/std_io_ir.rs"
-line = 52
-kind = "piece"
-source = "0873bab6b8b02365"
-reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
@@ -6385,30 +6356,9 @@ reason = "a piece of a program assembled at run time; migrate it with the progra
 
 [[source]]
 path = "crates/driver/tests/match_scale.rs"
-line = 368
-kind = "piece"
-source = "99d9f29ce8d442e2"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/driver/tests/match_scale.rs"
-line = 385
-kind = "piece"
-source = "07d17dd16396232f"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/driver/tests/match_scale.rs"
 line = 386
 kind = "piece"
 source = "95fd59a30211ad9b"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/driver/tests/match_scale.rs"
-line = 400
-kind = "piece"
-source = "9dd288c3aa0e5339"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
@@ -6437,34 +6387,6 @@ path = "crates/driver/tests/match_scale.rs"
 line = 485
 kind = "piece"
 source = "f41756f01a28c947"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/driver/tests/match_scale.rs"
-line = 510
-kind = "piece"
-source = "9dd288c3aa0e5339"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/driver/tests/match_scale.rs"
-line = 524
-kind = "piece"
-source = "486d9affb60dbb00"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/driver/tests/source_std.rs"
-line = 1519
-kind = "piece"
-source = "78ea897ed652a3e1"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/driver/tests/source_std.rs"
-line = 1520
-kind = "piece"
-source = "017f5e37c914d1ef"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
@@ -6504,233 +6426,65 @@ reason = "a piece of a program assembled at run time; migrate it with the progra
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 225
+line = 227
 kind = "piece"
 source = "7e30f14fd9927fcd"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
 path = "crates/sema/tests/bindings.rs"
-line = 439
+line = 441
 kind = "piece"
 source = "0003e2db876fc500"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 357
+line = 360
 kind = "piece"
-source = "7e15a503f7a18371"
+source = "cc67c05fa4da0173"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1080
+line = 1089
 kind = "piece"
-source = "65682e3ee3810783"
+source = "919aaee1c7566a6a"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1102
+line = 1111
 kind = "piece"
-source = "51d84420d16b52c1"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1347
-kind = "piece"
-source = "c00a5f69d1719d16"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1347
-kind = "piece"
-source = "9c50ec534510ecaf"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1347
-kind = "piece"
-source = "bb9f3cf2830b3e17"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1444
-kind = "piece"
-source = "44bacaec898de952"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1446
-kind = "piece"
-source = "b36d6b8ca3540091"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1447
-kind = "piece"
-source = "04e13b1e291f461b"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1448
-kind = "piece"
-source = "3402e0d5a4dce888"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1449
-kind = "piece"
-source = "32646f0625527401"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1450
-kind = "piece"
-source = "8344d911f075a374"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1451
-kind = "piece"
-source = "9a55952eab0f6153"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1452
-kind = "piece"
-source = "58d77ce8b87b1fa5"
+source = "ec12b83a430fc32a"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
 line = 1453
 kind = "piece"
-source = "06960289ec50bad8"
+source = "796ae98a55b4a2b2"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 1454
+line = 1545
 kind = "piece"
-source = "ea036c7ff41f9cb2"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1455
-kind = "piece"
-source = "c2e70fd732b47c56"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1476
-kind = "piece"
-source = "a686a7aafb4448df"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1480
-kind = "piece"
-source = "438eeef679e027a8"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1484
-kind = "piece"
-source = "9b12f65cb48f2066"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1488
-kind = "piece"
-source = "ceeff380c7dd1b7b"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1536
-kind = "piece"
-source = "2636abab75c7c785"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1539
-kind = "piece"
-source = "4ccc9a7b21c50127"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1540
-kind = "piece"
-source = "109c3a47e9737135"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1542
-kind = "piece"
-source = "437d621f5d5dd34d"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1544
-kind = "piece"
-source = "cbf806f43b878869"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1546
-kind = "piece"
-source = "ef2af7aff738d1db"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1548
-kind = "piece"
-source = "e6c65fdd07b8122c"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/check.rs"
-line = 1550
-kind = "piece"
-source = "c42480bc1aecc832"
+source = "19fc190aa2aa83ce"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 43
 kind = "piece"
-source = "332cb546ff40ff93"
+source = "7590a8ef423801ba"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
 path = "crates/sema/tests/generics.rs"
 line = 45
 kind = "piece"
-source = "8dea8934b1ed1638"
+source = "f5a5c0b1111f2441"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
@@ -6752,13 +6506,6 @@ path = "crates/sema/tests/match_trees.rs"
 line = 287
 kind = "piece"
 source = "1285a0f2a864f0b9"
-reason = "a piece of a program assembled at run time; migrate it with the program"
-
-[[source]]
-path = "crates/sema/tests/match_trees.rs"
-line = 443
-kind = "piece"
-source = "5626aa32787fcb27"
 reason = "a piece of a program assembled at run time; migrate it with the program"
 
 [[source]]
@@ -6837,105 +6584,98 @@ reason = "a value of the memory limit option, not a program; it stays as it is"
 path = "crates/cli/tests/cli.rs"
 line = 334
 kind = "untraced"
-source = "8bcc44a041455651"
+source = "c84aa9b747d69be6"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/cli.rs"
 line = 338
 kind = "untraced"
-source = "ea85bab3d7d6a6b0"
+source = "cefe8ded1a983398"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/cli.rs"
 line = 381
 kind = "untraced"
-source = "18ea26f73feda430"
+source = "456bd91f2bf695be"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/cli.rs"
 line = 475
 kind = "untraced"
-source = "521495500e220364"
+source = "eaf4f779b7c72fc1"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/cli.rs"
 line = 502
 kind = "untraced"
-source = "e5e2bd8dd8445c2a"
+source = "67cd5fb18a7bac3f"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/cli.rs"
 line = 537
 kind = "untraced"
-source = "1ec3b2664f2bc5cd"
+source = "1234fb32e2a8e5ca"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/cli.rs"
 line = 563
 kind = "untraced"
-source = "920b42dac175d82b"
+source = "72e6d5827b4199d2"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/cli.rs"
 line = 748
 kind = "untraced"
-source = "2878cabc278afebb"
+source = "d87bf2da1a33e334"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/cli.rs"
 line = 869
 kind = "untraced"
-source = "47ae09c2b8cf7fc2"
+source = "38d7e036cb4ddaa6"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/cli.rs"
 line = 899
 kind = "untraced"
-source = "fba84608a1173a59"
+source = "a2714eb91d440405"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/cli.rs"
 line = 930
 kind = "untraced"
-source = "05264bcb8e5dd5ef"
+source = "b5ebbff7ab3643ba"
 reason = "a file of a program in the table the CLI tests pass to their `temp_program`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/memory_limit.rs"
 line = 200
 kind = "untraced"
-source = "b6dbdeb2811c452f"
+source = "6e73247d09609c6b"
 reason = "a program the memory-limit tests write to `main.ty` with their own `write`, which the rewriter does not know; migrate it by hand"
-
-[[source]]
-path = "crates/cli/tests/memory_limit.rs"
-line = 214
-kind = "untraced"
-source = "5d8c6b10713b9ed6"
-reason = "the head of a program assembled with `+`, which the rewriter does not follow; migrate it by hand with the rest"
 
 [[source]]
 path = "crates/cli/tests/memory_limit.rs"
 line = 288
 kind = "untraced"
-source = "8dd401296bc5d4b3"
+source = "442617e683a5037c"
 reason = "a program the memory-limit tests write to `main.ty` with their own `write`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/cli/tests/memory_limit.rs"
 line = 343
 kind = "untraced"
-source = "8dd401296bc5d4b3"
+source = "442617e683a5037c"
 reason = "a program the memory-limit tests write to `main.ty` with their own `write`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
@@ -6970,175 +6710,175 @@ reason = "text the generated program prints for an empty set, not a program; it 
 path = "crates/codegen/tests/ir.rs"
 line = 315
 kind = "untraced"
-source = "82e617bfd8c902d5"
+source = "4620a1fcd9876733"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 346
 kind = "untraced"
-source = "5d10517794d20fb1"
+source = "392b353c9525a22c"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 370
 kind = "untraced"
-source = "909134baa3cbcbf7"
+source = "4ce65d0c7df5b432"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 391
 kind = "untraced"
-source = "a1c1bc2dcbc11e6a"
+source = "90784565b940b44e"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 414
 kind = "untraced"
-source = "903a310ae4e47815"
+source = "6846ed8b4e5f514e"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 436
 kind = "untraced"
-source = "53b576ea636e7843"
+source = "09600824fc49a690"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 448
 kind = "untraced"
-source = "d4248610d5ae7d52"
+source = "68e5c43aab65d3f5"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 462
 kind = "untraced"
-source = "263a8480a4f985b1"
+source = "2fb404fd97f63f8a"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 475
 kind = "untraced"
-source = "388e247afa06bf53"
+source = "ee0b8f41041e6a4c"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 486
 kind = "untraced"
-source = "25a542cef165134b"
+source = "f5baae8425d80fc4"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 498
 kind = "untraced"
-source = "f2520c71174597fb"
+source = "4e0edee860d201a9"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 511
 kind = "untraced"
-source = "3a61047bd0e6fd71"
+source = "91eab86fb578a5d9"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 527
 kind = "untraced"
-source = "fd0777f222142f7a"
+source = "471ceeb0047d8e57"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 545
 kind = "untraced"
-source = "5fa09fc9c0a7e56d"
+source = "f33cf6e3fcb5bc67"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 557
 kind = "untraced"
-source = "eb39c7006e49e0bd"
+source = "ae1b8de31998b034"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 572
 kind = "untraced"
-source = "187f952e9f348739"
+source = "4d8605e38229d334"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 589
 kind = "untraced"
-source = "f4802ff7b8b0f451"
+source = "d25a3180724b3d06"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 606
 kind = "untraced"
-source = "2a610026868575e6"
+source = "8ab5f6a2bf169022"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 622
 kind = "untraced"
-source = "e9e819d5ac6f88b3"
+source = "b7ff4b509f658575"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 633
 kind = "untraced"
-source = "332a73d866985d8a"
+source = "de1ab3bd660cb233"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 648
 kind = "untraced"
-source = "d9a2c4db30ca08d7"
+source = "6ae8a2c0af96b748"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 661
 kind = "untraced"
-source = "c0700f1c4d477ce0"
+source = "3fd93cb994adfd83"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 671
 kind = "untraced"
-source = "5dcd7705b21c3564"
+source = "1274d1912981b445"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/codegen/tests/ir.rs"
 line = 696
 kind = "untraced"
-source = "3fa2b93a11707130"
+source = "39f4ff47a2b56a24"
 reason = "a program of the M2 corpus, compiled in a loop over `M2_PROGRAMS.iter().enumerate()`, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/diag/src/lib.rs"
 line = 15
 kind = "untraced"
-source = "832ca2bcc69e9353"
+source = "a10076a741b40f8a"
 reason = "a program in a doc example, added to a source map that renders a diagnostic from it; never parsed"
 
 [[source]]
@@ -7194,7 +6934,7 @@ reason = "source text added to a source map, which renders diagnostics from it a
 path = "crates/diag/tests/render.rs"
 line = 5
 kind = "untraced"
-source = "e84060559a27c391"
+source = "452befbc962d80eb"
 reason = "source text added to a source map, which renders diagnostics from it and never parses it; it stays as it is, or changes together with the expected rendering"
 
 [[source]]
@@ -7220,30 +6960,23 @@ reason = "a piece of a rendered source, found by its text to place a label; it c
 
 [[source]]
 path = "crates/diag/tests/render.rs"
-line = 87
-kind = "untraced"
-source = "5dd802373d0cd0d6"
-reason = "a piece of a rendered source, found by its text to place a label; it changes only together with that source"
-
-[[source]]
-path = "crates/diag/tests/render.rs"
 line = 96
 kind = "untraced"
-source = "9b26c0ea6c952ae1"
+source = "c40b14e2daba1729"
 reason = "source text added to a source map, which renders diagnostics from it and never parses it; it stays as it is, or changes together with the expected rendering"
 
 [[source]]
 path = "crates/diag/tests/render.rs"
 line = 97
 kind = "untraced"
-source = "c6bf4fc4b326b442"
+source = "f85b2e3729190153"
 reason = "source text added to a source map, which renders diagnostics from it and never parses it; it stays as it is, or changes together with the expected rendering"
 
 [[source]]
 path = "crates/diag/tests/render.rs"
 line = 107
 kind = "untraced"
-source = "057025d86d7b349b"
+source = "b0f2a1c316ff9d3c"
 reason = "source text added to a source map, which renders diagnostics from it and never parses it; it stays as it is, or changes together with the expected rendering"
 
 [[source]]
@@ -7264,28 +6997,28 @@ reason = "the header of a unified diff, not a program; it stays as it is"
 path = "crates/driver/tests/ffi.rs"
 line = 101
 kind = "untraced"
-source = "a4b79eb9b00f4aa9"
+source = "cd767c7300bc6326"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 115
 kind = "untraced"
-source = "be942b7ca14c8309"
+source = "c65e6069753ca22c"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 140
 kind = "untraced"
-source = "c990d1186cc75862"
+source = "5b6490b3936b9ffd"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 155
 kind = "untraced"
-source = "de359aa3d4902672"
+source = "ce5796b23cb04cc5"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
@@ -7299,63 +7032,63 @@ reason = "the text of a fake object file, a linker script, not a program; it sta
 path = "crates/driver/tests/ffi.rs"
 line = 172
 kind = "untraced"
-source = "f9c3ecfb30cfb1ff"
+source = "864a3279947f3a7e"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 191
 kind = "untraced"
-source = "946a1a535c3b63ae"
+source = "7633b0d0d5c4ce95"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 220
 kind = "untraced"
-source = "b5fa7231ecbba8ae"
+source = "e34beef3f6b5860b"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 245
 kind = "untraced"
-source = "eb8744f6678da918"
+source = "c98b34aa6e253239"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 285
 kind = "untraced"
-source = "09414526b83657b2"
+source = "89d6c94af76cc73d"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 328
 kind = "untraced"
-source = "4e9e62475759889b"
+source = "4df6f13a8de8faf7"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 360
 kind = "untraced"
-source = "df569c7feedcdc18"
+source = "9f13029bae2daa4c"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/ffi.rs"
 line = 413
 kind = "untraced"
-source = "2c92dea56a19eaca"
+source = "a8d8060241dc873e"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/golden.rs"
 line = 478
 kind = "untraced"
-source = "9ec5f729eaa971e9"
+source = "611a54e708e682e2"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
@@ -7474,70 +7207,70 @@ reason = "the expected output of a program, not a program; it stays as it is"
 path = "crates/driver/tests/net.rs"
 line = 640
 kind = "untraced"
-source = "f5f8efa72e9b385f"
+source = "a5be00626f8033ba"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net.rs"
 line = 657
 kind = "untraced"
-source = "f2f41a7c7faa522c"
+source = "45b287142975c823"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net.rs"
 line = 678
 kind = "untraced"
-source = "4b319bf4b88f00db"
+source = "2847bcfcacdc107a"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/net.rs"
 line = 710
 kind = "untraced"
-source = "4e50f89ee02bea82"
+source = "ad0c055294489fda"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 313
 kind = "untraced"
-source = "80da0b7345a622f8"
+source = "6566a05696fc644c"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 328
 kind = "untraced"
-source = "b885ebe37c3ab7f8"
+source = "8bbce454c2bad0d2"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 345
 kind = "untraced"
-source = "05cb201c5fde6257"
+source = "d58a2492209e5722"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 364
 kind = "untraced"
-source = "3b2b52e60600c35d"
+source = "177fcfabc192d2bd"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 530
 kind = "untraced"
-source = "6a5e6501301049dc"
+source = "defbe8531edc2b03"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 545
 kind = "untraced"
-source = "af1a81fb91e89345"
+source = "a894811f4bcebee8"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
@@ -7558,70 +7291,70 @@ reason = "a program the tests write with their own `write_file`, which the rewri
 path = "crates/driver/tests/source_std.rs"
 line = 592
 kind = "untraced"
-source = "e83aabe0add56bdf"
+source = "9fa303d261c794a7"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1197
 kind = "untraced"
-source = "21bff7015b9f432f"
+source = "123cce96562f388b"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1309
 kind = "untraced"
-source = "5a6fbc0e99d4f376"
+source = "92f2488a23038c5f"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
 line = 1320
 kind = "untraced"
-source = "13562687e2d4732c"
+source = "7eba061da8ad5bdc"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/source_std.rs"
-line = 1532
+line = 1534
 kind = "untraced"
-source = "8aea8e2227dfcf69"
+source = "404b68de63e51822"
 reason = "a program the tests write with their own `write_file`, which the rewriter does not know; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 837
 kind = "untraced"
-source = "b49b313537663b9d"
+source = "6b76d2b1df648f10"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 881
 kind = "untraced"
-source = "e6eafc6ec75ff786"
+source = "da2412f2e9408a79"
 reason = "a program written to a `.ty` path held in a variable, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 913
 kind = "untraced"
-source = "70e93e9a76096458"
+source = "2d4d708abeace134"
 reason = "a file of a program in a table of cases the test writes out in a loop, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 919
 kind = "untraced"
-source = "8235070ddb81c202"
+source = "3a60fc71296a4f6a"
 reason = "a file of a program in a table of cases the test writes out in a loop, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
 path = "crates/driver/tests/std_services_fs_signal.rs"
 line = 925
 kind = "untraced"
-source = "e2e102d9317ca8a3"
+source = "a970b2cf35907cf1"
 reason = "a file of a program in a table of cases the test writes out in a loop, which the rewriter does not follow; migrate it by hand"
 
 [[source]]
@@ -7670,7 +7403,7 @@ reason = "a message or label that happens to parse as a statement, not a program
 path = "crates/lexer/tests/api.rs"
 line = 12
 kind = "untraced"
-source = "29b3352f5ebf841d"
+source = "0d761a13aa3cfbcb"
 reason = "the lexer tests' sample input, checked token by token; test data"
 
 [[source]]
@@ -7885,7 +7618,7 @@ reason = "the head of the `main` a helper wraps statements in; it ends no statem
 
 [[source]]
 path = "crates/sema/tests/check.rs"
-line = 2071
+line = 2080
 kind = "untraced"
 source = "cc113b375d36bf19"
 reason = "an expected diagnostic message, not a program; it stays as it is"

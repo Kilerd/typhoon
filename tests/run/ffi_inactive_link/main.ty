@@ -7,10 +7,10 @@
 @link("missing_ignored.c")
 @link("nonexistent_syslib")
 extern unused_mod {
-    fn unused_c_fn() -> c_int
+    fn unused_c_fn() -> c_int;
 }
 
 fn main() {
-    let p: c_ptr | None = None
-    print("ok", p is None)
+    let p: c_ptr | None = None;
+    print("ok", p is None);
 }

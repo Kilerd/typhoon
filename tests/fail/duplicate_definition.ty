@@ -3,13 +3,13 @@
 # error: the name `value` is defined multiple times
 
 fn value() -> int {
-    return 1
+    return 1;
 }
 
 fn value() -> int {
-    return 2
+    return 2;
 }
 
 fn main() {
-    print(value())
+    print(value());
 }

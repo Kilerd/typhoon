@@ -8,30 +8,30 @@
 # expect: hello
 # expect: read nope.txt: not found
 
-import std.env.args
-import std.fs.read_text as read
-import std.io as sio
-import std.io.IoError
+import std.env.args;
+import std.fs.read_text as read;
+import std.io as sio;
+import std.io.IoError;
 
 fn shadow_test() -> int {
-    let args = 42
-    return args
+    let args = 42;
+    return args;
 }
 
 fn check_missing() -> Result<str, IoError> {
-    return read("nope.txt")
+    return read("nope.txt");
 }
 
 fn main() -> Result<None, IoError> {
-    print(args())
-    print(shadow_test())
-    let line = sio.read_line()?
+    print(args());
+    print(shadow_test());
+    let line = sio.read_line()?;
     if line is not None {
-        print(line)
+        print(line);
     }
-    let r = check_missing()
+    let r = check_missing();
     if r is Err {
-        print(r.message())
+        print(r.message());
     }
-    return Ok(None)
+    return Ok(None);
 }

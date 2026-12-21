@@ -31,66 +31,66 @@
 # expect: quoted? quoted? True
 
 fn label(prefix: str, value: int) -> str {
-    return prefix + "=" + str(value)
+    return prefix + "=" + str(value);
 }
 
 fn tenth(n: int) -> float {
-    return float(n) / 10.0
+    return float(n) / 10.0;
 }
 
 fn main() {
     # str() on int: both signs, zero, and the i64 extremes.
-    print(str(42), str(-42), str(0), str(-0))
-    let big = 9223372036854775807
-    let small = -9223372036854775808
-    print(str(big), str(small))
-    print(len(str(big)), len(str(small)))
+    print(str(42), str(-42), str(0), str(-0));
+    let big = 9223372036854775807;
+    let small = -9223372036854775808;
+    print(str(big), str(small));
+    print(len(str(big)), len(str(small)));
 
     # str() on float: an integral value keeps its `.`, and there is a
     # negative zero and an exponent form.
-    print(str(1.0), str(-2.0), str(0.0), str(-0.0))
-    print(str(0.5), str(-0.25), str(3.14159))
-    print(str(1e30), str(-1.5e-7))
+    print(str(1.0), str(-2.0), str(0.0), str(-0.0));
+    print(str(0.5), str(-0.25), str(3.14159));
+    print(str(1e30), str(-1.5e-7));
 
     # str() on bool, and on str (identity, the empty string included).
-    print(str(True), str(False))
-    print(str("x"), str("héllo"), "[" + str("") + "]")
-    print(len(str("")), str("abc") == "abc")
+    print(str(True), str(False));
+    print(str("x"), str("héllo"), "[" + str("") + "]");
+    print(len(str("")), str("abc") == "abc");
 
     # int() truncates toward zero on both signs and leaves integral floats.
-    print(int(2.9), int(2.1), int(-2.9), int(-2.1))
-    print(int(3.0), int(-3.0), int(0.0), int(-0.0))
+    print(int(2.9), int(2.1), int(-2.9), int(-2.1));
+    print(int(3.0), int(-3.0), int(0.0), int(-0.0));
 
     # float() on int, and the round trips in both directions.
-    print(float(3), float(-3), float(0))
-    print(float(int(2.9)), int(float(7)), float(int(-2.9)))
-    print(str(float(5)), str(int(5.0)))
+    print(float(3), float(-3), float(0));
+    print(float(int(2.9)), int(float(7)), float(int(-2.9)));
+    print(str(float(5)), str(int(5.0)));
 
     # Conversions inside concatenation and under len().
-    print("n=" + str(7) + " f=" + str(2.5) + " b=" + str(False))
-    print(len(str(12345)), len(str(-1)), len(str(2.5)), len(str(True)))
+    print("n=" + str(7) + " f=" + str(2.5) + " b=" + str(False));
+    print(len(str(12345)), len(str(-1)), len(str(2.5)), len(str(True)));
 
     # Conversions as function arguments and inside a container.
-    print(label("count", 12), label("neg", int(-4.7)))
-    print(tenth(25), str(tenth(25)) == "2.5")
-    let texts: list<str> = [str(1), str(2.5), str(True), str("")]
-    print(texts, len(texts))
+    print(label("count", 12), label("neg", int(-4.7)));
+    print(tenth(25), str(tenth(25)) == "2.5");
+    let texts: list<str> = [str(1), str(2.5), str(True), str("")];
+    print(texts, len(texts));
 
     # Conversions compared with ==: str(7) is "7" but str(7.0) is "7.0".
-    print(str(7) == "7", str(7.0) == "7", str(7.0) == "7.0", str(True) != "true")
+    print(str(7) == "7", str(7.0) == "7", str(7.0) == "7.0", str(True) != "true");
 
     # str(x) writes exactly what print(x) writes for a scalar, which is also
     # what an f-string hole produces.
-    let v = -12
-    let f = 2.5
-    print(v)
-    print(str(v))
-    print(f"{v}", str(v) == f"{v}")
-    print(f)
-    print(str(f))
-    print(f"{f}", str(f) == f"{f}")
+    let v = -12;
+    let f = 2.5;
+    print(v);
+    print(str(v));
+    print(f"{v}", str(v) == f"{v}");
+    print(f);
+    print(str(f));
+    print(f"{f}", str(f) == f"{f}");
 
     # A bare str prints unquoted, and str() of it is the same value.
-    let s = "quoted?"
-    print(s, str(s), s == str(s))
+    let s = "quoted?";
+    print(s, str(s), s == str(s));
 }

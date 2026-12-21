@@ -9,11 +9,11 @@ struct Point {
 
 impl Point {
     fn shift(self, dx: float) {
-        self.x = self.x + dx
+        self.x = self.x + dx;
     }
 }
 
 fn main() {
-    let p = Point(x=1.0)
-    p.shift(1.0, 2.0)
+    let p = Point(x=1.0);
+    p.shift(1.0, 2.0);
 }

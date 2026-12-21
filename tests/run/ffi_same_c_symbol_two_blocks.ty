@@ -5,13 +5,13 @@
 # expect: 5 5
 
 extern a {
-    fn strlen(s: c_str) -> int
+    fn strlen(s: c_str) -> int;
 }
 
 extern b {
-    fn strlen(s: c_str | None) -> int
+    fn strlen(s: c_str | None) -> int;
 }
 
 fn main() {
-    print(a.strlen("hello"), b.strlen("world"))
+    print(a.strlen("hello"), b.strlen("world"));
 }

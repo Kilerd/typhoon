@@ -14,18 +14,18 @@ struct Point {
 
 impl Point {
     fn origin() -> Point {
-        return Point(x=0)
+        return Point(x=0);
     }
 
     fn dist(self) -> int {
-        return self.x
+        return self.x;
     }
 }
 
 fn main() {
-    let p = Point(x=1)
-    print(Point.dist(p))
-    print(p.origin().x)
-    let q = Point
-    print(Point.scale())
+    let p = Point(x=1);
+    print(Point.dist(p));
+    print(p.origin().x);
+    let q = Point;
+    print(Point.scale());
 }

@@ -5,8 +5,8 @@
 # error: compare explicitly
 
 fn main() {
-    let n = 3
+    let n = 3;
     if n {
-        print("non-zero")
+        print("non-zero");
     }
 }

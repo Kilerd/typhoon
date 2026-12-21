@@ -4,6 +4,6 @@
 # error: import std.io
 # errors: 1
 
-import std
+import std;
 
 fn main() {}

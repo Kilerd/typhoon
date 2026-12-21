@@ -4,6 +4,6 @@
 # error: build bytes with a `b"..."` literal, `s.encode()`, or `append` and `extend`
 
 fn main() {
-    let b = bytes(16)
-    print(b)
+    let b = bytes(16);
+    print(b);
 }

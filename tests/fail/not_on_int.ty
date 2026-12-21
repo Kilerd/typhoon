@@ -4,6 +4,6 @@
 # error: compare explicitly
 
 fn main() {
-    let n = 0
-    print(not n)
+    let n = 0;
+    print(not n);
 }

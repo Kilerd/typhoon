@@ -11,36 +11,36 @@
 # expect: [台|3.14|-0.50|True|xy]
 
 fn main() {
-    let empty: list<str> = []
-    print(len(",".join(empty)))
+    let empty: list<str> = [];
+    print(len(",".join(empty)));
 
-    let single: list<str> = ["台风"]
-    let j1 = ",".join(single)
-    print(f"{j1}:{len(j1)}")
+    let single: list<str> = ["台风"];
+    let j1 = ",".join(single);
+    print(f"{j1}:{len(j1)}");
 
-    let no_sep = "".join(["a", "台", "🌀"])
-    print(f"{no_sep}:{len(no_sep)}")
+    let no_sep = "".join(["a", "台", "🌀"]);
+    print(f"{no_sep}:{len(no_sep)}");
 
-    let wide = "—".join(["x", "", "台"])
-    print(f"{wide}:{len(wide)}")
+    let wide = "—".join(["x", "", "台"]);
+    print(f"{wide}:{len(wide)}");
 
-    let parts: list<str> = []
+    let parts: list<str> = [];
     for i in range(10000) {
-        parts.append("ab台")
+        parts.append("ab台");
     }
-    let big = "|".join(parts)
-    print(f"{len(big)}:{big[0:7]}:{big[-4:]}")
+    let big = "|".join(parts);
+    print(f"{len(big)}:{big[0:7]}:{big[-4:]}");
 
-    let cat = "" + "a" + "" + "台" + "🌀" + "b" + ""
-    print(f"{cat}:{len(cat)}")
+    let cat = "" + "a" + "" + "台" + "🌀" + "b" + "";
+    print(f"{cat}:{len(cat)}");
 
-    let empty_f = f""
-    print(f"{empty_f}:{len(empty_f)}")
+    let empty_f = f"";
+    print(f"{empty_f}:{len(empty_f)}");
 
-    let x = "台"
-    let y = 3.14159
-    let z = -0.5
-    let ok = True
-    let xy = "x" + "y"
-    print(f"[{x}|{y:.2f}|{z:.2f}|{ok}|{xy}]")
+    let x = "台";
+    let y = 3.14159;
+    let z = -0.5;
+    let ok = True;
+    let xy = "x" + "y";
+    print(f"[{x}|{y:.2f}|{z:.2f}|{ok}|{xy}]");
 }

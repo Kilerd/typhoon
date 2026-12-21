@@ -9,9 +9,9 @@
 # error: methods and associated functions cannot be imported; write `import geo.Point` and call `Point.origin(...)`
 # errors: 3
 
-import geo
-import nope
-import geo.shapes.Circle
-import geo.Point.origin
+import geo;
+import nope;
+import geo.shapes.Circle;
+import geo.Point.origin;
 
 fn main() {}

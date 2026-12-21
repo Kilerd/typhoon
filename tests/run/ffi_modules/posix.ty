@@ -1,8 +1,8 @@
 pub extern libc {
-    fn strlen(s: c_str) -> int
-    fn abs(n: c_int) -> c_int
+    fn strlen(s: c_str) -> int;
+    fn abs(n: c_int) -> c_int;
 }
 
 pub fn byte_len(s: str) -> int {
-    return libc.strlen(s)
+    return libc.strlen(s);
 }

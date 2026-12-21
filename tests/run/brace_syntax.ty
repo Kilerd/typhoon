@@ -18,7 +18,7 @@ struct Pair { a: int, b: int }
 
 fn noop() {}
 
-fn id<T>(x: T) -> T { return x }
+fn id<T>(x: T) -> T { return x; }
 
 fn compute(
     a: int,
@@ -29,41 +29,41 @@ fn compute(
     let total =
         a +
         b +
-        c
-    return total
+        c;
+    return total;
 }
 
 fn clamp_zero(x: int) -> int {
-    if x < 0 { return 0 }
-    return x
+    if x < 0 { return 0; }
+    return x;
 }
 
 fn pick(a: int, b: int) -> int {
-    if a < b { return a } else { return b }
+    if a < b { return a; } else { return b; }
 }
 
 fn tabbed() -> int {
-	let x = 10
+	let x = 10;
 	if x > 5 {
-		return x
+		return x;
 	}
-	return 0
+	return 0;
 }
 
 fn main() {
-    noop()
-    let e = Empty()
+    noop();
+    let e = Empty();
     if False {}
 
-    let x = 2
+    let x = 2;
     if x in {1, 2, 3} {
-        print("hit")
+        print("hit");
     }
     if {"a": 1}["a"] == 1 {
-        print("indexed")
+        print("indexed");
     }
     for k in {"a": 1, "b": 2} {
-        print(k)
+        print(k);
     }
 
     let scores: dict<str, int> = {
@@ -73,31 +73,30 @@ fn main() {
             3,
         ),
         "bob": 10,
-    }
+    };
     let doubled = {
         v * 2
         for v in scores.values()
         if v > 5
-    }
+    };
     let label = "  Typhoon  "
         .strip()
-        .lower()
-    print(label, scores["alice"], sorted(doubled))
+        .lower();
+    print(label, scores["alice"], sorted(doubled));
 
     if e is Empty() {
-        print("unexpected")
+        print("unexpected");
     }
     else {
-        print(clamp_zero(-5), clamp_zero(7), pick(9, 4))
+        print(clamp_zero(-5), clamp_zero(7), pick(9, 4));
     }
 
-    let a = 1
-    let b = 5
-    let c = 3
+    let a = 1;
+    let b = 5;
+    let c = 3;
     let cmp_res = a<b>
-(c)
-    let call_res = (id<int>
-(42))
-    let p = Pair(a=3, b=4)
-    print(cmp_res, call_res, p.a + p.b, tabbed())
+(c);
+    let call_res = (id<int>(42));
+    let p = Pair(a=3, b=4);
+    print(cmp_res, call_res, p.a + p.b, tabbed());
 }

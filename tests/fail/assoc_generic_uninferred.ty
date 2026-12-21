@@ -12,11 +12,11 @@ struct Stack<T> {
 
 impl<T> Stack<T> {
     fn empty() -> Self {
-        return Self(items=[])
+        return Self(items=[]);
     }
 }
 
 fn main() {
-    let s = Stack.empty()
-    let t = Self.empty()
+    let s = Stack.empty();
+    let t = Self.empty();
 }

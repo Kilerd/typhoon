@@ -27,23 +27,23 @@
 # expect: {"typhoon": 7.0, "is": 2.0, "fast": 4.0}
 
 fn count<T>(xs: list<T>) -> dict<T, int> {
-    let counts: dict<T, int> = {}
+    let counts: dict<T, int> = {};
     for x in xs {
-        counts[x] = counts.get(x, 0) + 1
+        counts[x] = counts.get(x, 0) + 1;
     }
-    return counts
+    return counts;
 }
 
 fn distinct<T>(xs: list<T>) -> set<T> {
-    let seen: set<T> = set()
+    let seen: set<T> = set();
     for x in xs {
-        seen.add(x)
+        seen.add(x);
     }
-    return seen
+    return seen;
 }
 
 fn keys_of<K, V>(d: dict<K, V>) -> list<K> {
-    return sorted(d.keys())
+    return sorted(d.keys());
 }
 
 struct Counter<T> {
@@ -52,87 +52,87 @@ struct Counter<T> {
 
 impl<T> Counter<T> {
     fn add(self, x: T) {
-        self.counts[x] = self.counts.get(x, 0) + 1
+        self.counts[x] = self.counts.get(x, 0) + 1;
     }
 
     # The most frequent element, the first one seen on a tie.
     fn most(self) -> T | None {
-        let mut best: T | None = None
-        let mut best_n = 0
+        let mut best: T | None = None;
+        let mut best_n = 0;
         for k in self.counts {
             if self.counts[k] > best_n {
-                best = k
-                best_n = self.counts[k]
+                best = k;
+                best_n = self.counts[k];
             }
         }
-        return best
+        return best;
     }
 }
 
 fn main() {
-    print(count([3, 1, 3, 2, 3]))
-    print(count(["b", "a", "b"]))
-    print(distinct([2, 2, 1]), distinct(["x", "y", "x"]))
-    print(keys_of({"z": 1, "a": 2}), keys_of({2: "b", 1: "a"}))
+    print(count([3, 1, 3, 2, 3]));
+    print(count(["b", "a", "b"]));
+    print(distinct([2, 2, 1]), distinct(["x", "y", "x"]));
+    print(keys_of({"z": 1, "a": 2}), keys_of({2: "b", 1: "a"}));
 
-    let c: Counter<str> = Counter(counts={})
+    let c: Counter<str> = Counter(counts={});
     for w in "a b a c a b".split(" ") {
-        c.add(w)
+        c.add(w);
     }
-    let m = c.most()
+    let m = c.most();
     if m is not None {
-        print(m, c.counts[m])
+        print(m, c.counts[m]);
     }
-    let nums: Counter<int> = Counter(counts={})
-    print(nums.most() is None)
-    nums.add(7)
-    nums.add(7)
-    let n = nums.most()
+    let nums: Counter<int> = Counter(counts={});
+    print(nums.most() is None);
+    nums.add(7);
+    nums.add(7);
+    let n = nums.most();
     if n is not None {
-        print(n, nums.counts[n])
+        print(n, nums.counts[n]);
     }
 
     # optional values, narrowed after the lookup
-    let ages: dict<str, int | None> = {"ann": 31, "bob": None}
-    let a = ages["ann"]
+    let ages: dict<str, int | None> = {"ann": 31, "bob": None};
+    let a = ages["ann"];
     if a is not None {
-        print(a + 1)
+        print(a + 1);
     }
-    print(ages["bob"] is None, ages)
+    print(ages["bob"] is None, ages);
 
     # `get` with a `None` default (or none at all) gives an optional
-    let scores = {"x": 10}
-    let s = scores.get("x", None)
-    let t = scores.get("y")
+    let scores = {"x": 10};
+    let s = scores.get("x", None);
+    let t = scores.get("y");
     if s is not None {
-        print(s * 2)
+        print(s * 2);
     }
-    print(t is None, t)
+    print(t is None, t);
 
     # comparison chains over lookups
-    print(0 < scores["x"] <= 10, 0 < scores.get("y", 0) < 5)
+    print(0 < scores["x"] <= 10, 0 < scores.get("y", 0) < 5);
 
     # dict and set comprehensions
-    let words = ["typhoon", "is", "fast", "typhoon"]
-    let lengths = {w: len(w) for w in words}
-    print(lengths)
-    print({w for w in words if len(w) > 2})
-    let pairs = {(i, j) for i in range(3) for j in range(3) if i < j}
-    print(sorted(pairs))
-    let squares = {i: i * i for i in range(5) if i % 2 == 0}
-    print(squares)
-    let inverted = {v: k for k in lengths for v in [lengths[k]]}
-    print(inverted)
+    let words = ["typhoon", "is", "fast", "typhoon"];
+    let lengths = {w: len(w) for w in words};
+    print(lengths);
+    print({w for w in words if len(w) > 2});
+    let pairs = {(i, j) for i in range(3) for j in range(3) if i < j};
+    print(sorted(pairs));
+    let squares = {i: i * i for i in range(5) if i % 2 == 0};
+    print(squares);
+    let inverted = {v: k for k in lengths for v in [lengths[k]]};
+    print(inverted);
 
     # a comprehension variable hides an outer local only inside it
-    let w = "outer"
-    let firsts = {w[0:1] for w in words}
-    print(firsts, w)
+    let w = "outer";
+    let firsts = {w[0:1] for w in words};
+    print(firsts, w);
 
     # comprehensions walk dicts and sets too
-    let doubled = {k: v * 2 for k in lengths for v in [lengths[k]] if v > 2}
-    print(doubled)
-    print([k for k in {3, 1, 2}])
-    let as_floats: dict<str, float> = {k: float(lengths[k]) for k in lengths}
-    print(as_floats)
+    let doubled = {k: v * 2 for k in lengths for v in [lengths[k]] if v > 2};
+    print(doubled);
+    print([k for k in {3, 1, 2}]);
+    let as_floats: dict<str, float> = {k: float(lengths[k]) for k in lengths};
+    print(as_floats);
 }

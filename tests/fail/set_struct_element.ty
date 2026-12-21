@@ -7,6 +7,6 @@ struct Point {
 }
 
 fn main() {
-    let s: set<Point> = set()
-    print(len(s))
+    let s: set<Point> = set();
+    print(len(s));
 }

@@ -4,8 +4,8 @@
 # error: `eprint` is a constant
 # errors: 1
 
-const eprint: int = 1
+const eprint: int = 1;
 
 fn main() {
-    eprint(2)
+    eprint(2);
 }

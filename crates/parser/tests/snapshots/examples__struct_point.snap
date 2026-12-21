@@ -2,20 +2,20 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..873
+Module @0..884
   StructDecl `Point` @193..235
     field `x` @212..220
       type Named `float` @215..220
     field `y` @225..233
       type Named `float` @228..233
-  ImplDecl `Point` @237..599
-    fn FnDecl `new` @322..394
+  ImplDecl `Point` @237..603
+    fn FnDecl `new` @322..395
       param `x` @329..337
         type Named `float` @332..337
       param `y` @339..347
         type Named `float` @342..347
       ret Named `Self` @352..356
-      body Block @357..394
+      body Block @357..395
         Return @367..388
           Call @374..388
             callee Name `Self` @374..378
@@ -23,115 +23,115 @@ Module @0..873
               Name `x` @381..382
             arg `y`= @384..387
               Name `y` @386..387
-    fn FnDecl `dist` @400..488
-      param `self` (self) @408..412
-      ret Named `float` @417..422
-      body Block @423..488
-        Return @433..482
-          Binary ** @441..482
-            op Op @476..478
-            lhs Binary + @441..474
-              op Op @457..458
-              lhs Binary * @441..456
-                op Op @448..449
-                lhs Attribute `x` @441..447
-                  base Name `self` @441..445
-                rhs Attribute `x` @450..456
-                  base Name `self` @450..454
-              rhs Binary * @459..474
-                op Op @466..467
-                lhs Attribute `y` @459..465
-                  base Name `self` @459..463
-                rhs Attribute `y` @468..474
-                  base Name `self` @468..472
-            rhs Float 0.5 @479..482
-    fn FnDecl `scale` @494..597
-      param `self` (self) @503..507
-      param `factor` @509..522
-        type Named `float` @517..522
-      body Block @524..597
-        Assign @534..558
-          target Attribute `x` @534..540
-            base Name `self` @534..538
-          value Binary * @543..558
-            op Op @550..551
-            lhs Attribute `x` @543..549
-              base Name `self` @543..547
-            rhs Name `factor` @552..558
-        Assign @567..591
-          target Attribute `y` @567..573
-            base Name `self` @567..571
-          value Binary * @576..591
-            op Op @583..584
-            lhs Attribute `y` @576..582
-              base Name `self` @576..580
-            rhs Name `factor` @585..591
-  FnDecl `main` @601..872
-    body Block @611..872
-      Let `p` @617..644
-        value Call @625..644
-          callee Attribute `new` @625..634
-            base Name `Point` @625..630
-          arg positional @635..638
-            Float 3.0 @635..638
-          arg positional @640..643
-            Float 4.0 @640..643
-      ExprStmt @649..678
-        Call @649..678
-          callee Name `print` @649..654
-          arg positional @655..677
-            FString @655..677
-              literal "Point(" @657..663
-              hole Hole @663..668
-                Attribute `x` @664..667
-                  base Name `p` @664..665
-              literal ", " @668..670
-              hole Hole @670..675
-                Attribute `y` @671..674
-                  base Name `p` @671..672
-              literal ")" @675..676
-      ExprStmt @683..698
-        Call @683..698
-          callee Name `print` @683..688
-          arg positional @689..697
-            Call @689..697
-              callee Attribute `dist` @689..695
-                base Name `p` @689..690
-      ExprStmt @703..732
-        Call @703..732
-          callee Name `print` @703..708
-          arg positional @709..731
-            FString @709..731
-              literal "dist=" @711..716
-              hole Hole @716..730
-                Call @717..725
-                  callee Attribute `dist` @717..723
-                    base Name `p` @717..718
-                spec ".3f" @726..729
-      ExprStmt @804..816
-        Call @804..816
-          callee Attribute `scale` @804..811
-            base Name `p` @804..805
-          arg positional @812..815
-            Float 2.0 @812..815
-      ExprStmt @821..850
-        Call @821..850
-          callee Name `print` @821..826
-          arg positional @827..849
-            FString @827..849
-              literal "Point(" @829..835
-              hole Hole @835..840
-                Attribute `x` @836..839
-                  base Name `p` @836..837
-              literal ", " @840..842
-              hole Hole @842..847
-                Attribute `y` @843..846
-                  base Name `p` @843..844
-              literal ")" @847..848
-      ExprStmt @855..870
-        Call @855..870
-          callee Name `print` @855..860
-          arg positional @861..869
-            Call @861..869
-              callee Attribute `dist` @861..867
-                base Name `p` @861..862
+    fn FnDecl `dist` @401..490
+      param `self` (self) @409..413
+      ret Named `float` @418..423
+      body Block @424..490
+        Return @434..483
+          Binary ** @442..483
+            op Op @477..479
+            lhs Binary + @442..475
+              op Op @458..459
+              lhs Binary * @442..457
+                op Op @449..450
+                lhs Attribute `x` @442..448
+                  base Name `self` @442..446
+                rhs Attribute `x` @451..457
+                  base Name `self` @451..455
+              rhs Binary * @460..475
+                op Op @467..468
+                lhs Attribute `y` @460..466
+                  base Name `self` @460..464
+                rhs Attribute `y` @469..475
+                  base Name `self` @469..473
+            rhs Float 0.5 @480..483
+    fn FnDecl `scale` @496..601
+      param `self` (self) @505..509
+      param `factor` @511..524
+        type Named `float` @519..524
+      body Block @526..601
+        Assign @536..560
+          target Attribute `x` @536..542
+            base Name `self` @536..540
+          value Binary * @545..560
+            op Op @552..553
+            lhs Attribute `x` @545..551
+              base Name `self` @545..549
+            rhs Name `factor` @554..560
+        Assign @570..594
+          target Attribute `y` @570..576
+            base Name `self` @570..574
+          value Binary * @579..594
+            op Op @586..587
+            lhs Attribute `y` @579..585
+              base Name `self` @579..583
+            rhs Name `factor` @588..594
+  FnDecl `main` @605..883
+    body Block @615..883
+      Let `p` @621..648
+        value Call @629..648
+          callee Attribute `new` @629..638
+            base Name `Point` @629..634
+          arg positional @639..642
+            Float 3.0 @639..642
+          arg positional @644..647
+            Float 4.0 @644..647
+      ExprStmt @654..683
+        Call @654..683
+          callee Name `print` @654..659
+          arg positional @660..682
+            FString @660..682
+              literal "Point(" @662..668
+              hole Hole @668..673
+                Attribute `x` @669..672
+                  base Name `p` @669..670
+              literal ", " @673..675
+              hole Hole @675..680
+                Attribute `y` @676..679
+                  base Name `p` @676..677
+              literal ")" @680..681
+      ExprStmt @689..704
+        Call @689..704
+          callee Name `print` @689..694
+          arg positional @695..703
+            Call @695..703
+              callee Attribute `dist` @695..701
+                base Name `p` @695..696
+      ExprStmt @710..739
+        Call @710..739
+          callee Name `print` @710..715
+          arg positional @716..738
+            FString @716..738
+              literal "dist=" @718..723
+              hole Hole @723..737
+                Call @724..732
+                  callee Attribute `dist` @724..730
+                    base Name `p` @724..725
+                spec ".3f" @733..736
+      ExprStmt @812..824
+        Call @812..824
+          callee Attribute `scale` @812..819
+            base Name `p` @812..813
+          arg positional @820..823
+            Float 2.0 @820..823
+      ExprStmt @830..859
+        Call @830..859
+          callee Name `print` @830..835
+          arg positional @836..858
+            FString @836..858
+              literal "Point(" @838..844
+              hole Hole @844..849
+                Attribute `x` @845..848
+                  base Name `p` @845..846
+              literal ", " @849..851
+              hole Hole @851..856
+                Attribute `y` @852..855
+                  base Name `p` @852..853
+              literal ")" @856..857
+      ExprStmt @865..880
+        Call @865..880
+          callee Name `print` @865..870
+          arg positional @871..879
+            Call @871..879
+              callee Attribute `dist` @871..877
+                base Name `p` @871..872

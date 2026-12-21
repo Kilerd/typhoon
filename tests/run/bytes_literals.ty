@@ -9,22 +9,22 @@
 # expect: [65, 65, 65]
 
 fn main() {
-    let a = b"\n\t\r\0\\\"'\x00\xff"
-    print(len(a), a)
-    let sq = b'a\''
-    let dq = b'a"'
-    print(len(sq), sq)
-    print(len(dq), dq)
-    let empty = b""
-    print(len(empty), empty)
+    let a = b"\n\t\r\0\\\"'\x00\xff";
+    print(len(a), a);
+    let sq = b'a\'';
+    let dq = b'a"';
+    print(len(sq), sq);
+    print(len(dq), dq);
+    let empty = b"";
+    print(len(empty), empty);
     # "\xe9" is U+00E9 (2 UTF-8 bytes), b"\xe9" is 1 raw byte.
-    print("\xe9".encode() == b"\xc3\xa9", len(b"\xe9") == 1 and b"\xe9"[0] == 233)
+    print("\xe9".encode() == b"\xc3\xa9", len(b"\xe9") == 1 and b"\xe9"[0] == 233);
     # Mutating a literal inside a loop must not affect later iterations.
-    let mut seen: list<int> = []
+    let mut seen: list<int> = [];
     for _ in range(3) {
-        let buf = b"A"
-        seen.append(buf[0])
-        buf[0] = 90
+        let buf = b"A";
+        seen.append(buf[0]);
+        buf[0] = 90;
     }
-    print(seen)
+    print(seen);
 }

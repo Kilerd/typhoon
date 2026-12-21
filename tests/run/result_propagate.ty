@@ -13,29 +13,29 @@ struct ConfigError {
 }
 
 fn field(key: str, raw: str) -> Result<int, ConfigError> {
-    let n = int.parse(raw)
+    let n = int.parse(raw);
     if n is Err {
-        return Err(ConfigError(key=key, msg=n))
+        return Err(ConfigError(key=key, msg=n));
     }
-    return Ok(n)
+    return Ok(n);
 }
 
 fn validate_port(port: int) -> Result<None, ConfigError> {
     if port < 1 or port > 65535 {
-        return Err(ConfigError(key="port", msg="out of range"))
+        return Err(ConfigError(key="port", msg="out of range"));
     }
-    return Ok(None)
+    return Ok(None);
 }
 
 fn load(workers_raw: str, port_raw: str) -> Result<tuple<int, int>, ConfigError> {
-    let workers = field("workers", workers_raw)?
-    let port = field("port", port_raw)?
-    validate_port(port)?
-    return Ok((workers, port))
+    let workers = field("workers", workers_raw)?;
+    let port = field("port", port_raw)?;
+    validate_port(port)?;
+    return Ok((workers, port));
 }
 
 fn main() {
-    print(load("4", "8080"))
-    print(load("x", "8080"))
-    print(load("4", "70000"))
+    print(load("4", "8080"));
+    print(load("x", "8080"));
+    print(load("4", "70000"));
 }

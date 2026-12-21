@@ -480,10 +480,10 @@ fn wasm_skip_native_only_check() -> Result<(), Failed> {
 # wasm: skip memory limit
 # expect: 1
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 fn main() {
-    print(libc.abs(-1))
+    print(libc.abs(-1));
 }
 ";
     std::fs::write(&path, source)?;

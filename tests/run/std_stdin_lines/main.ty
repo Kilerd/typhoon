@@ -11,18 +11,18 @@
 # expect: 6: "tail\r"
 # expect: eof None ""
 
-import std.io
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let mut i = 0
+    let mut i = 0;
     while True {
-        let line = io.read_line()?
+        let line = io.read_line()?;
         if line is None {
-            break
+            break;
         }
-        print(f"{i}: {repr(line)}")
-        i = i + 1
+        print(f"{i}: {repr(line)}");
+        i = i + 1;
     }
-    print("eof", io.read_line()?, repr(io.read_stdin()?))
-    return Ok(None)
+    print("eof", io.read_line()?, repr(io.read_stdin()?));
+    return Ok(None);
 }

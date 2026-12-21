@@ -4,9 +4,9 @@
 # error: cannot print a value of type `None`
 
 fn log(n: int) {
-    print(n)
+    print(n);
 }
 
 fn main() {
-    print(log(1))
+    print(log(1));
 }

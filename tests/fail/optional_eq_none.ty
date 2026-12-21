@@ -4,8 +4,8 @@
 # error: use `is None` to compare with `None`, not `==`
 
 fn main() {
-    let n: int | None = None
+    let n: int | None = None;
     if n == None {
-        print("absent")
+        print("absent");
     }
 }

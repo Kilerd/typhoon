@@ -14,17 +14,17 @@ struct A {
 
 impl A {
     fn __iadd__(self, other: A) -> A {
-        return A(x=self.x + other.x)
+        return A(x=self.x + other.x);
     }
 
     fn __ipow__(self, n: int) -> A {
-        return self
+        return self;
     }
 }
 
 trait Custom {
-    fn __iadd__(self, other: Self) -> Self
-    fn __ipow__(self, n: int) -> Self
+    fn __iadd__(self, other: Self) -> Self;
+    fn __ipow__(self, n: int) -> Self;
 }
 
 struct B {
@@ -33,11 +33,11 @@ struct B {
 
 impl Add for B {
     fn __add__(self, other: B) -> B {
-        return B(x=self.x + other.x)
+        return B(x=self.x + other.x);
     }
 
     fn __iadd__(self, other: B) -> B {
-        return B(x=self.x + other.x)
+        return B(x=self.x + other.x);
     }
 }
 

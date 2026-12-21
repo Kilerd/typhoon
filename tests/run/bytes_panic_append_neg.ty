@@ -4,6 +4,6 @@
 # stderr-exact: panic: byte must be in range(0, 256)
 
 fn main() {
-    let b = bytes()
-    b.append(-1)
+    let b = bytes();
+    b.append(-1);
 }

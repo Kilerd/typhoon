@@ -6,9 +6,9 @@
 
 @link("helper.c")
 extern helper {
-    fn get_null_str() -> c_str
+    fn get_null_str() -> c_str;
 }
 
 fn main() {
-    print(helper.get_null_str())
+    print(helper.get_null_str());
 }

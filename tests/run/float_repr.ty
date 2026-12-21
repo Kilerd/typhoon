@@ -29,37 +29,37 @@
 
 fn main() {
     # the classic binary-floating-point surprise
-    print(0.1)
-    print(0.1 + 0.2)
-    print(1.0 / 3.0)
-    print(2.0 ** 0.5)
+    print(0.1);
+    print(0.1 + 0.2);
+    print(1.0 / 3.0);
+    print(2.0 ** 0.5);
 
     # the fixed / exponent notation boundary sits at decpt > 16
-    print(1e15)
-    print(1234567890123456.0)
-    print(1e16)
-    print(1e16 - 2.0)
-    print(12345678901234567.0)
-    print(1e22)
-    print(1e100)
+    print(1e15);
+    print(1234567890123456.0);
+    print(1e16);
+    print(1e16 - 2.0);
+    print(12345678901234567.0);
+    print(1e22);
+    print(1e100);
 
     # small magnitudes switch to exponent notation at decpt <= -4
-    print(1e-4)
-    print(1e-5)
-    print(2.5e-10)
+    print(1e-4);
+    print(1e-5);
+    print(2.5e-10);
 
     # plain values still always carry a `.` or an `e`
-    print(100.0)
-    print(123456789.123)
-    print(-0.0)
+    print(100.0);
+    print(123456789.123);
+    print(-0.0);
 
     # the extremes of the f64 range, including a subnormal
-    print(5e-324)
-    print(1e-323)
-    print(1.7976931348623157e308)
-    print(2.2250738585072014e-308)
+    print(5e-324);
+    print(1e-323);
+    print(1.7976931348623157e308);
+    print(2.2250738585072014e-308);
 
     # ties are broken to even, like CPython's dtoa
-    print(-2227059643032627.25)
-    print(9007199254740993.0)
+    print(-2227059643032627.25);
+    print(9007199254740993.0);
 }

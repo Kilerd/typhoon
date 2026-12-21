@@ -35,96 +35,96 @@ enum Tree {
 
 fn color(c: Color | None) -> str {
     match c {
-        None => { return "none" }
-        Color.Red => { return "red" }
-        Color.Green | Color.Blue => { return "green-or-blue" }
+        None => { return "none"; }
+        Color.Red => { return "red"; }
+        Color.Green | Color.Blue => { return "green-or-blue"; }
     }
 }
 
 fn shape(s: Shape | None) -> str {
     match s {
-        None => { return "none" }
-        Shape.Dot => { return "dot" }
-        Shape.Square(n) => { return f"square {n}" }
+        None => { return "none"; }
+        Shape.Dot => { return "dot"; }
+        Shape.Square(n) => { return f"square {n}"; }
     }
 }
 
 fn tree(t: Tree | None) -> str {
     match t {
-        Tree.Leaf(n) => { return f"leaf {n}" }
-        None => { return "none" }
-        Tree.Node(_, _) => { return "node" }
+        Tree.Leaf(n) => { return f"leaf {n}"; }
+        None => { return "none"; }
+        Tree.Node(_, _) => { return "node"; }
     }
 }
 
 fn text(s: str | None) -> str {
     match s {
-        None => { return "missing" }
-        word => { return word.upper().lower() }
+        None => { return "missing"; }
+        word => { return word.upper().lower(); }
     }
 }
 
 fn count(n: int | None) -> str {
     match n {
-        None => { return "missing" }
-        value => { return str(value + 0) }
+        None => { return "missing"; }
+        value => { return str(value + 0); }
     }
 }
 
 fn first(pair: tuple<int | None, int>) -> str {
     match pair {
-        (None, _) => { return "first none" }
-        (a, b) => { return str(a + b) }
+        (None, _) => { return "first none"; }
+        (a, b) => { return str(a + b); }
     }
 }
 
 fn reachable(pair: tuple<int | None, int>) -> str {
     match pair {
-        (None, 0) => { return "both zero" }
+        (None, 0) => { return "both zero"; }
         (a, b) => {
             if a is None {
-                return f"a none {b}"
+                return f"a none {b}";
             }
-            return f"{a} {b}"
+            return f"{a} {b}";
         }
     }
 }
 
 fn inner(r: Result<str | None, str>) -> str {
     match r {
-        Ok(None) => { return "ok none" }
-        Ok(v) => { return f"ok {len(v)}" }
-        Err(e) => { return f"err {e}" }
+        Ok(None) => { return "ok none"; }
+        Ok(v) => { return f"ok {len(v)}"; }
+        Err(e) => { return f"err {e}"; }
     }
 }
 
 fn narrowed(x: Color | None) -> str {
     if x is not None {
         match x {
-            Color.Blue => { return "narrowed Blue" }
-            Color.Red | Color.Green => { return "narrowed other" }
+            Color.Blue => { return "narrowed Blue"; }
+            Color.Red | Color.Green => { return "narrowed other"; }
         }
     }
-    return "narrowed absent"
+    return "narrowed absent";
 }
 
 fn parsed(r: Result<int, str>) -> str {
     if r is Ok {
         match r {
-            0 => { return "ok zero" }
-            n => { return f"ok {n}" }
+            0 => { return "ok zero"; }
+            n => { return f"ok {n}"; }
         }
     }
-    return "not ok"
+    return "not ok";
 }
 
 fn either(x: int | None) -> str {
     match x {
         v => {
             if v is None {
-                return "absent"
+                return "absent";
             }
-            return f"present {v}"
+            return f"present {v}";
         }
     }
 }
@@ -133,27 +133,27 @@ fn payload(r: Result<int | None, str>) -> str {
     match r {
         Ok(v) => {
             if v is None {
-                return "ok absent"
+                return "ok absent";
             }
-            return f"ok {v}"
+            return f"ok {v}";
         }
-        Err(e) => { return e }
+        Err(e) => { return e; }
     }
 }
 
 fn main() {
-    print(color(None), color(Color.Red), color(Color.Blue))
-    print(shape(None), shape(Shape.Dot), shape(Shape.Square(4)))
-    print(tree(None), tree(Tree.Leaf(3)), tree(Tree.Node(Tree.Leaf(1), Tree.Leaf(2))))
-    print(text(None), count(5), text("HeLLo"))
-    print(f"{first((None, 1))} {first((3, 4))} | {reachable((None, 1))} | {reachable((3, 4))}")
-    print(inner(Ok(None)), "|", inner(Ok("abc")), "|", inner(Err("bad")))
-    print(f"{narrowed(Color.Blue)} | {narrowed(None)}")
-    print(parsed(Ok(0)), "|", parsed(Ok(9)), "|", parsed(Err("x")))
-    let n: int | None = 5
+    print(color(None), color(Color.Red), color(Color.Blue));
+    print(shape(None), shape(Shape.Dot), shape(Shape.Square(4)));
+    print(tree(None), tree(Tree.Leaf(3)), tree(Tree.Node(Tree.Leaf(1), Tree.Leaf(2))));
+    print(text(None), count(5), text("HeLLo"));
+    print(f"{first((None, 1))} {first((3, 4))} | {reachable((None, 1))} | {reachable((3, 4))}");
+    print(inner(Ok(None)), "|", inner(Ok("abc")), "|", inner(Err("bad")));
+    print(f"{narrowed(Color.Blue)} | {narrowed(None)}");
+    print(parsed(Ok(0)), "|", parsed(Ok(9)), "|", parsed(Err("x")));
+    let n: int | None = 5;
     match n {
-        None => { print("never") }
-        k => { print(k, k * 1) }
+        None => { print("never"); }
+        k => { print(k, k * 1); }
     }
-    print(either(None), either(4), "|", payload(Ok(None)), payload(Ok(2)), payload(Err("bad")))
+    print(either(None), either(4), "|", payload(Ok(None)), payload(Ok(2)), payload(Err("bad")));
 }

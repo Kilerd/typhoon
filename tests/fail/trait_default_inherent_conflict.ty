@@ -6,9 +6,9 @@
 # error: move `describe` into `impl Shape for Square { ... }` to override the default
 
 trait Shape {
-    fn area(self) -> float
+    fn area(self) -> float;
     fn describe(self) -> str {
-        return "a shape"
+        return "a shape";
     }
 }
 
@@ -18,16 +18,16 @@ struct Square {
 
 impl Square {
     fn describe(self) -> str {
-        return "a square"
+        return "a square";
     }
 }
 
 impl Shape for Square {
     fn area(self) -> float {
-        return self.side * self.side
+        return self.side * self.side;
     }
 }
 
 fn main() {
-    print(Square(side=1.0).area())
+    print(Square(side=1.0).area());
 }

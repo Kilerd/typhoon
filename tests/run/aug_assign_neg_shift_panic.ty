@@ -4,11 +4,11 @@
 # stderr-exact: panic: negative shift amount
 
 fn neg() -> int {
-    return -1
+    return -1;
 }
 
 fn main() {
-    let mut n = 2
-    n <<= neg()
-    print(n)
+    let mut n = 2;
+    n <<= neg();
+    print(n);
 }

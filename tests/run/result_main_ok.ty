@@ -5,14 +5,14 @@
 # expect: total 42
 
 fn total(parts: list<str>) -> Result<int, str> {
-    let mut sum = 0
+    let mut sum = 0;
     for part in parts {
-        sum = sum + int.parse(part)?
+        sum = sum + int.parse(part)?;
     }
-    return Ok(sum)
+    return Ok(sum);
 }
 
 fn main() -> Result<None, str> {
-    print("total", total(["40", "2"])?)
-    return Ok(None)
+    print("total", total(["40", "2"])?);
+    return Ok(None);
 }

@@ -3,6 +3,6 @@
 # error: `float` has no field `imag`
 
 fn main() {
-    let x = 1.0
-    print(x.imag)
+    let x = 1.0;
+    print(x.imag);
 }

@@ -4,9 +4,9 @@
 # error: the name `time` already refers to the module `std.time`
 # errors: 1
 
-import std.time
+import std.time;
 
 fn main() {
-    let time = 1
-    let _ = time
+    let time = 1;
+    let _ = time;
 }

@@ -8,10 +8,10 @@ struct Point {
 }
 
 fn main() {
-    let mut p: Point | None = Point(x=1)
+    let mut p: Point | None = Point(x=1);
     if p is not None {
         while p.x > 0 {
-            p = None
+            p = None;
         }
     }
 }

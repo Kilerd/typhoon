@@ -4,8 +4,8 @@
 # error: Result<None, std.io.IoError>
 # errors: 1
 
-import std.fs
+import std.fs;
 
 fn main() {
-    fs.write_text("out.txt", "hi")
+    fs.write_text("out.txt", "hi");
 }

@@ -11,43 +11,43 @@
 # expect: 1 0
 # expect: 12 1 0
 
-import shapes
-import shapes.Shape
+import shapes;
+import shapes.Shape;
 
 trait Sized {
-    fn size(self) -> int
+    fn size(self) -> int;
 }
 
 impl Sized for shapes.Shape {
     fn size(self) -> int {
         if self == Shape.Empty {
-            return 0
+            return 0;
         }
-        return 1
+        return 1;
     }
 }
 
 fn twice(s: shapes.Shape) -> list<Shape> {
-    return [s, s]
+    return [s, s];
 }
 
 fn area(s: shapes.Shape) -> int {
     match s {
-        shapes.Shape.Circle(r=r) => { return 3 * r * r }
-        Shape.Square(side) => { return side * side }
-        Shape.Empty => { return 0 }
+        shapes.Shape.Circle(r=r) => { return 3 * r * r; }
+        Shape.Square(side) => { return side * side; }
+        Shape.Empty => { return 0; }
     }
 }
 
 fn main() {
-    let a = shapes.Shape.Circle(r=2)
-    let b = Shape.Empty
-    print(a, b, shapes.unit())
-    print(a == shapes.Shape.Circle(r=2), b == Shape.Square(0))
-    let xs: list<shapes.Shape> = [a, b]
-    print(xs)
-    let ys = twice(shapes.unit())
-    print(ys[0], len(ys))
-    print(a.size(), b.size())
-    print(area(a), area(shapes.unit()), area(b))
+    let a = shapes.Shape.Circle(r=2);
+    let b = Shape.Empty;
+    print(a, b, shapes.unit());
+    print(a == shapes.Shape.Circle(r=2), b == Shape.Square(0));
+    let xs: list<shapes.Shape> = [a, b];
+    print(xs);
+    let ys = twice(shapes.unit());
+    print(ys[0], len(ys));
+    print(a.size(), b.size());
+    print(area(a), area(shapes.unit()), area(b));
 }

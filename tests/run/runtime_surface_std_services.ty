@@ -5,31 +5,31 @@
 # expect: out:ok:3:True:True:["s.txt"]
 # stderr-exact: err:eprint
 
-import std.env
-import std.fs
-import std.io
-import std.process
-import std.time
+import std.env;
+import std.fs;
+import std.io;
+import std.process;
+import std.time;
 
 fn main() -> Result<None, io.IoError> {
-    io.write("out:")
-    let v = env.get("SURFACE_KEY")
+    io.write("out:");
+    let v = env.get("SURFACE_KEY");
     if v is not None {
-        io.write(v)
+        io.write(v);
     }
-    let raw = io.read_stdin_bytes()?
-    let _: int = time.time_ns()
-    let _: float = time.time()
-    let mono_a: int = time.monotonic_ns()
-    let mono: float = time.monotonic()
-    let mono_b: int = time.monotonic_ns()
-    let mono_ok = (float(mono_a) / 1000000000.0 <= mono) and (mono <= float(mono_b) / 1000000000.0)
-    fs.write_text("s.txt", "x")?
-    let entries = fs.list_dir(".")?
-    let is_f = fs.is_file("s.txt")
-    io.write(f":{len(raw)}:{mono_ok}:{is_f}:{entries}\n")
-    io.flush()
-    io.write_err("err:")
-    eprint("eprint")
-    process.exit(0)
+    let raw = io.read_stdin_bytes()?;
+    let _: int = time.time_ns();
+    let _: float = time.time();
+    let mono_a: int = time.monotonic_ns();
+    let mono: float = time.monotonic();
+    let mono_b: int = time.monotonic_ns();
+    let mono_ok = (float(mono_a) / 1000000000.0 <= mono) and (mono <= float(mono_b) / 1000000000.0);
+    fs.write_text("s.txt", "x")?;
+    let entries = fs.list_dir(".")?;
+    let is_f = fs.is_file("s.txt");
+    io.write(f":{len(raw)}:{mono_ok}:{is_f}:{entries}\n");
+    io.flush();
+    io.write_err("err:");
+    eprint("eprint");
+    process.exit(0);
 }

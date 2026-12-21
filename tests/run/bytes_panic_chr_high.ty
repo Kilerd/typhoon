@@ -4,5 +4,5 @@
 # stderr-exact: panic: chr() arg is not a Unicode scalar value
 
 fn main() {
-    print(chr(0x110000))
+    print(chr(0x110000));
 }

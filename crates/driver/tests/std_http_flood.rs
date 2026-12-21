@@ -22,26 +22,26 @@ const BASE_REQS: usize = 60_000;
 const RATIO_MARGIN: Duration = Duration::from_millis(250);
 
 const FLOOD_SERVER_SRC: &str = r#"
-import std.http
-import std.http.proto.Request
-import std.http.proto.Response
-import std.io
-import std.net
+import std.http;
+import std.http.proto.Request;
+import std.http.proto.Response;
+import std.io;
+import std.net;
 
 struct HealthApp {}
 
 impl http.Handler for HealthApp {
     fn handle(self, req: Request) -> Response {
-        return Response.text(200, "ok")
+        return Response.text(200, "ok");
     }
 }
 
 fn main() -> Result<None, io.IoError> {
-    let cfg = http.ServerConfig(access_log=False)
-    let ln = net.listen("127.0.0.1:0")?
-    print(ln.local_addr()?)
-    io.flush()
-    return http.serve_listener(ln, HealthApp(), cfg)
+    let cfg = http.ServerConfig(access_log=False);
+    let ln = net.listen("127.0.0.1:0")?;
+    print(ln.local_addr()?);
+    io.flush();
+    return http.serve_listener(ln, HealthApp(), cfg);
 }
 "#;
 

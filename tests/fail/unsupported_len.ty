@@ -3,5 +3,5 @@
 # error: `len` is not defined for `int`
 
 fn main() {
-    print(len(5))
+    print(len(5));
 }

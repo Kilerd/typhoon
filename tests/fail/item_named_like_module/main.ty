@@ -5,7 +5,7 @@
 # error: rename the item or the file
 # errors: 1
 
-import geo
-import geo.shapes
+import geo;
+import geo.shapes;
 
 fn main() {}

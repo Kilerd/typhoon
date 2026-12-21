@@ -5,15 +5,15 @@
 # expect: ok
 
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
 trait Helper {
     fn value(self) -> int {
-        return libc.abs(-5)
+        return libc.abs(-5);
     }
 }
 
 fn main() {
-    print("ok")
+    print("ok");
 }

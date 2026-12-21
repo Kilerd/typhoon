@@ -6,11 +6,11 @@
 # stderr-exact: panic: byte must be in range(0, 256)
 
 fn peek(b: bytes) -> int {
-    print(b)
-    return 1
+    print(b);
+    return 1;
 }
 
 fn main() {
-    let b = b"\x00\x00"
-    b[0], b[peek(b)] = 65, 256
+    let b = b"\x00\x00";
+    b[0], b[peek(b)] = 65, 256;
 }

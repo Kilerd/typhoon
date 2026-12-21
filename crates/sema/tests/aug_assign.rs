@@ -48,15 +48,15 @@ struct Counter {
 }
 
 fn main() {
-    let mut n = 1
-    n += 2
-    let c = Counter(hits=0)
-    c.hits += 3
-    let xs = [10, 20]
-    xs[0] += 4
-    let d = {\"a\": 5}
-    d[\"a\"] += 6
-    print(n, c.hits, xs, d)
+    let mut n = 1;
+    n += 2;
+    let c = Counter(hits=0);
+    c.hits += 3;
+    let xs = [10, 20];
+    xs[0] += 4;
+    let d = {\"a\": 5};
+    d[\"a\"] += 6;
+    print(n, c.hits, xs, d);
 }
 ");
     // Field and index compound assignments cache base/index/old in hidden locals.
@@ -93,19 +93,19 @@ fn main() {
 fn narrowed_optional_retains_not_none_straight_line_and_in_loops() {
     ok("\
 fn main() {
-    let mut x: int | None = 1
+    let mut x: int | None = 1;
     if x is not None {
-        x += 2
-        x += 3
+        x += 2;
+        x += 3;
         for i in range(4) {
-            x += i
+            x += i;
         }
-        let mut k = 0
+        let mut k = 0;
         while k < 2 {
-            x += k
-            k += 1
+            x += k;
+            k += 1;
         }
-        print(x + 1)
+        print(x + 1);
     }
 }
 ");
@@ -123,7 +123,7 @@ fn all_twelve_reserved_dunder_names_are_rejected_in_impl_and_trait() {
     ];
     for (reserved, plain) in with_plain {
         let src = format!(
-            "struct S {{ x: int }}\nimpl S {{\n    fn {reserved}(self, o: S) -> S {{ return self }}\n}}\nfn main() {{}}\n"
+            "struct S {{ x: int }}\nimpl S {{\n    fn {reserved}(self, o: S) -> S {{ return self; }}\n}}\nfn main() {{}}\n"
         );
         rejects(
             &src,
@@ -149,7 +149,7 @@ fn all_twelve_reserved_dunder_names_are_rejected_in_impl_and_trait() {
     ];
     for reserved in without_plain {
         let src =
-            format!("trait T {{\n    fn {reserved}(self, o: Self) -> Self\n}}\nfn main() {{}}\n");
+            format!("trait T {{\n    fn {reserved}(self, o: Self) -> Self;\n}}\nfn main() {{}}\n");
         rejects(
             &src,
             1,
@@ -172,11 +172,11 @@ struct B {
 
 impl Add for B {
     fn __add__(self, o: B) -> B {
-        return B(x=self.x + o.x)
+        return B(x=self.x + o.x);
     }
 
     fn __iadd__(self, o: B) -> B {
-        return B(x=self.x + o.x)
+        return B(x=self.x + o.x);
     }
 }
 
@@ -197,14 +197,14 @@ fn checked_generic_list_vs_definition_time_list_rejection() {
     ok("\
 fn sum_all<T: Add>(mut acc: T, xs: list<T>) -> T {
     for x in xs {
-        acc += x
+        acc += x;
     }
-    return acc
+    return acc;
 }
 
 fn main() {
-    let out = sum_all([1], [[2], [3]])
-    print(out)
+    let out = sum_all([1], [[2], [3]]);
+    print(out);
 }
 ");
 
@@ -213,8 +213,8 @@ fn main() {
     rejects(
         "\
 fn bad<T: Add>(x: T) {
-    let mut xs: list<T> = [x]
-    xs += [x]
+    let mut xs: list<T> = [x];
+    xs += [x];
 }
 
 fn main() {}
@@ -230,14 +230,14 @@ fn main() {}
     ok("\
 fn sum_all<T: Add>(mut acc: T, xs: list<T>) -> T {
     for x in xs {
-        acc += x
+        acc += x;
     }
-    return acc
+    return acc;
 }
 
 fn main() {
-    let out = sum_all(b\"a\", [b\"b\", b\"c\"])
-    print(out)
+    let out = sum_all(b\"a\", [b\"b\", b\"c\"]);
+    print(out);
 }
 ");
 
@@ -245,8 +245,8 @@ fn main() {
     rejects(
         "\
 fn main() {
-    let b = b\"a\"
-    b += b\"b\"
+    let b = b\"a\";
+    b += b\"b\";
 }
 ",
         1,
@@ -265,9 +265,9 @@ fn uninitialized_mut_compound_assign_does_not_cascade_and_immutable_stays_uninit
     rejects(
         "\
 fn main() {
-    let mut u: int
-    u += 1
-    print(u)
+    let mut u: int;
+    u += 1;
+    print(u);
 }
 ",
         1,
@@ -279,10 +279,10 @@ fn main() {
     rejects(
         "\
 fn main() {
-    let v: int
-    v += 1
-    v = 1
-    print(v)
+    let v: int;
+    v += 1;
+    v = 1;
+    print(v);
 }
 ",
         1,

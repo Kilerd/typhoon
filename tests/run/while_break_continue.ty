@@ -13,109 +13,109 @@
 
 fn first_divisor(n: int) -> int {
     # returns n itself when n is prime
-    let mut d = 2
+    let mut d = 2;
     while d < n {
         if n % d == 0 {
-            return d
+            return d;
         }
-        d = d + 1
+        d = d + 1;
     }
-    return n
+    return n;
 }
 
 fn collatz_steps(n: int) -> int {
-    let mut steps = 0
-    let mut x = n
+    let mut steps = 0;
+    let mut x = n;
     while x != 1 {
         if x % 2 == 0 {
-            x = x // 2
+            x = x // 2;
         } else {
-            x = 3 * x + 1
+            x = 3 * x + 1;
         }
-        steps = steps + 1
+        steps = steps + 1;
     }
-    return steps
+    return steps;
 }
 
 fn main() {
     # a condition that is false to begin with runs the body zero times
-    let mut i = 10
-    let mut ran = 0
+    let mut i = 10;
+    let mut ran = 0;
     while i < 5 {
-        ran = ran + 1
-        i = i + 1
+        ran = ran + 1;
+        i = i + 1;
     }
-    print(ran, i)
+    print(ran, i);
 
     # break from the middle: the statements after it are skipped, the ones
     # before it already ran
-    let mut n = 0
-    let mut total = 0
+    let mut n = 0;
+    let mut total = 0;
     while n < 100 {
-        n = n + 1
+        n = n + 1;
         if total > 20 {
-            break
+            break;
         }
-        total = total + n
+        total = total + n;
     }
-    print(n, total)
+    print(n, total);
 
     # continue skips the rest of the body but not the update above it
-    let mut k = 0
-    let mut odd_sum = 0
-    let mut skipped = 0
+    let mut k = 0;
+    let mut odd_sum = 0;
+    let mut skipped = 0;
     while k < 10 {
-        k = k + 1
+        k = k + 1;
         if k % 2 == 0 {
-            skipped = skipped + 1
-            continue
+            skipped = skipped + 1;
+            continue;
         }
-        odd_sum = odd_sum + k
+        odd_sum = odd_sum + k;
     }
-    print(odd_sum, skipped)
+    print(odd_sum, skipped);
 
     # a nested if / else inside the loop body
-    let mut small = 0
-    let mut big = 0
-    let mut m = 0
+    let mut small = 0;
+    let mut big = 0;
+    let mut m = 0;
     while m < 8 {
         if m < 4 {
             if m % 2 == 0 {
-                small = small + m
+                small = small + m;
             }
         } else {
-            big = big + m
+            big = big + m;
         }
-        m = m + 1
+        m = m + 1;
     }
-    print(small, big)
+    print(small, big);
 
     # `while True` whose only exit is a break in the middle
-    let mut guess = 1
+    let mut guess = 1;
     while True {
         if guess * guess > 500 {
-            break
+            break;
         }
-        guess = guess + 1
+        guess = guess + 1;
     }
-    print(guess)
+    print(guess);
 
     # returning out of a loop from a function
-    print(first_divisor(91), first_divisor(97), first_divisor(2))
-    print(collatz_steps(27), collatz_steps(1), collatz_steps(6))
+    print(first_divisor(91), first_divisor(97), first_divisor(2));
+    print(collatz_steps(27), collatz_steps(1), collatz_steps(6));
 
     # a loop that both continues and breaks
-    let mut v = 0
-    let mut seen = 0
+    let mut v = 0;
+    let mut seen = 0;
     while v < 50 {
-        v = v + 1
+        v = v + 1;
         if v % 7 != 0 {
-            continue
+            continue;
         }
-        seen = seen + v
+        seen = seen + v;
         if seen > 30 {
-            break
+            break;
         }
     }
-    print(v, seen)
+    print(v, seen);
 }

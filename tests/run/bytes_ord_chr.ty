@@ -6,8 +6,8 @@
 # expect: True True True True True True True
 
 fn main() {
-    let s_zero = "\0"
-    let s_max = chr(0x10FFFF)
+    let s_zero = "\0";
+    let s_max = chr(0x10FFFF);
     print(
         ord(s_zero),
         ord("A"),
@@ -19,14 +19,14 @@ fn main() {
         ord(chr(0xD7FF)),
         ord(chr(0xE000)),
         ord(s_max),
-    )
-    let c0 = chr(0)
-    let c1 = chr(65)
-    let c2 = chr(127)
-    let c3 = chr(128)
-    let c4 = chr(233)
-    let c5 = chr(21488)
-    let c6 = chr(0x1F600)
-    print(len(c0), len(c1), len(c2), len(c3), len(c4), len(c5), len(c6))
-    print(c0 == "\0", c1 == "A", c2 == "\x7f", c3 == "\u{80}", c4 == "é", c5 == "台", c6 == "😀")
+    );
+    let c0 = chr(0);
+    let c1 = chr(65);
+    let c2 = chr(127);
+    let c3 = chr(128);
+    let c4 = chr(233);
+    let c5 = chr(21488);
+    let c6 = chr(0x1F600);
+    print(len(c0), len(c1), len(c2), len(c3), len(c4), len(c5), len(c6));
+    print(c0 == "\0", c1 == "A", c2 == "\x7f", c3 == "\u{80}", c4 == "é", c5 == "台", c6 == "😀");
 }

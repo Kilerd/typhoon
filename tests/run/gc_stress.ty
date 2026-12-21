@@ -10,27 +10,27 @@
 # expect: 20
 
 fn label(n: int) -> str {
-    return f"{n}-{n}"
+    return f"{n}-{n}";
 }
 
 fn main() {
-    let kept = "typhoon"
-    let mut last = ""
+    let kept = "typhoon";
+    let mut last = "";
     for i in range(200000) {
-        last = label(i)
+        last = label(i);
     }
-    print(kept == "typhoon")
-    print(last)
-    print(f"kept: {kept}")
-    print(last == "199999-199999")
+    print(kept == "typhoon");
+    print(last);
+    print(f"kept: {kept}");
+    print(last == "199999-199999");
 
     # A string built by repeated concatenation keeps every intermediate alive
     # for exactly one iteration.
-    let mut grown = ""
-    let mut count = 0
+    let mut grown = "";
+    let mut count = 0;
     for i in range(20) {
-        grown = grown + "ab"
-        count = count + 1
+        grown = grown + "ab";
+        count = count + 1;
     }
-    print(count)
+    print(count);
 }

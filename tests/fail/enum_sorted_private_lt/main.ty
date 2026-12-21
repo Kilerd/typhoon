@@ -6,8 +6,8 @@
 # error: method `__lt__` of `cards.Rank` is private
 # error: mark it `pub`
 
-import cards
+import cards;
 
 fn main() {
-    print(sorted([cards.Rank.Ace, cards.Rank.Two]))
+    print(sorted([cards.Rank.Ace, cards.Rank.Two]));
 }

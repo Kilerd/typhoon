@@ -16,7 +16,7 @@
 # expect: unit
 # expect: none
 
-const LIMIT: int = 10
+const LIMIT: int = 10;
 
 struct Box {
     n: int
@@ -27,49 +27,49 @@ enum Pair {
 }
 
 fn note(s: str) {
-    print(s)
+    print(s);
 }
 
 fn main() {
-    let x = "outer"
+    let x = "outer";
     match (1, 2, 3) {
-        (_, _, x) => { print(x) }
+        (_, _, x) => { print(x); }
     }
-    print(x)
+    print(x);
 
-    let mut count = 1
+    let mut count = 1;
     match Pair.Both(5, 6) {
         Pair.Both(mut x, y) => {
-            x = x + y
-            count = count + x - 1
+            x = x + y;
+            count = count + x - 1;
         }
     }
-    print("count", count, "x", x)
+    print("count", count, "x", x);
 
-    let b = Box(n=4)
+    let b = Box(n=4);
     match b {
-        found => { print("box", found.n) }
+        found => { print("box", found.n); }
     }
     match [1, 2] {
         _ => {}
     }
     match [1, 2] {
-        items => { print(items) }
+        items => { print(items); }
     }
 
-    let LIMIT = 7
+    let LIMIT = 7;
     match LIMIT {
-        LIMIT => { print("limit", LIMIT) }
+        LIMIT => { print("limit", LIMIT); }
     }
 
     match 3.5 {
-        _ => { print("any") }
+        _ => { print("any"); }
     }
 
     match note("effect") {
-        None => { print("unit") }
+        None => { print("unit"); }
     }
     match None {
-        _ => { print("none") }
+        _ => { print("none"); }
     }
 }

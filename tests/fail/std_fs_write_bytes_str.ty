@@ -3,8 +3,8 @@
 # error: expected `bytes`, found `str`
 # errors: 1
 
-import std.fs
+import std.fs;
 
 fn main() {
-    let _ = fs.write_bytes("out.bin", "text")
+    let _ = fs.write_bytes("out.bin", "text");
 }

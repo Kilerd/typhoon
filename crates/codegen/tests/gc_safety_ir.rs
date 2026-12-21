@@ -35,74 +35,74 @@ const CASES: &[(&str, &[&str], &str)] = &[
     (
         "list literal",
         &["ty_list_new"],
-        "fn main() {\n    let xs = [1, 2]\n    print(len(xs))\n}\n",
+        "fn main() {\n    let xs = [1, 2];\n    print(len(xs));\n}\n",
     ),
     (
         "presized comprehension",
         &["ty_list_new"],
-        "fn main() {\n    let n = 3\n    let xs = [i * 2 for i in range(n)]\n    print(len(xs))\n}\n",
+        "fn main() {\n    let n = 3;\n    let xs = [i * 2 for i in range(n)];\n    print(len(xs));\n}\n",
     ),
     (
         "empty bytes",
         &["ty_list_new"],
-        "fn main() {\n    let b = bytes()\n    print(len(b))\n}\n",
+        "fn main() {\n    let b = bytes();\n    print(len(b));\n}\n",
     ),
     (
         "bytes literal",
         &["ty_bytes_from"],
-        "fn main() {\n    let b = b\"ab\"\n    print(len(b))\n}\n",
+        "fn main() {\n    let b = b\"ab\";\n    print(len(b));\n}\n",
     ),
     (
         "str.encode",
         &["ty_bytes_from"],
-        "fn main() {\n    let b = \"ab\".encode()\n    print(len(b))\n}\n",
+        "fn main() {\n    let b = \"ab\".encode();\n    print(len(b));\n}\n",
     ),
     (
         "list concatenation and sorted",
         &["ty_list_concat", "ty_list_sorted"],
-        "fn main() {\n    let xs = [3, 1] + [2]\n    print(sorted(xs))\n}\n",
+        "fn main() {\n    let xs = [3, 1] + [2];\n    print(sorted(xs));\n}\n",
     ),
     (
         "str.split",
         &["ty_str_split"],
-        "fn main() {\n    let parts = \"a,b\".split(\",\")\n    print(len(parts))\n}\n",
+        "fn main() {\n    let parts = \"a,b\".split(\",\");\n    print(len(parts));\n}\n",
     ),
     (
         "dict views",
         &["ty_dict_keys", "ty_dict_values", "ty_dict_items"],
-        "fn main() {\n    let d = {\"a\": 1}\n    print(len(d.keys()), len(d.values()), len(d.items()))\n}\n",
+        "fn main() {\n    let d = {\"a\": 1};\n    print(len(d.keys()), len(d.values()), len(d.items()));\n}\n",
     ),
     (
         "bytes slice and concatenation",
         &["ty_bytes_slice", "ty_bytes_concat"],
-        "fn main() {\n    let b = b\"abc\"\n    let c = b[0:2] + b\n    print(len(c))\n}\n",
+        "fn main() {\n    let b = b\"abc\";\n    let c = b[0:2] + b;\n    print(len(c));\n}\n",
     ),
     (
         "env.args",
         &["ty_env_args"],
-        "import std.env\n\nfn main() {\n    print(len(env.args()))\n}\n",
+        "import std.env;\n\nfn main() {\n    print(len(env.args()));\n}\n",
     ),
     (
         "out slots",
         &OUT_SLOT,
         "\
-import std.fs
-import std.io
-import std.net
+import std.fs;
+import std.io;
+import std.net;
 
 fn read_all() -> Result<int, io.IoError> {
-    let raw = io.read_stdin_bytes()?
-    let data = fs.read_bytes(\"x.bin\")?
-    let names = fs.list_dir(\".\")?
-    let p = net.poller()?
-    let events = p.wait(0)?
-    return Ok(len(raw) + len(data) + len(names) + len(events))
+    let raw = io.read_stdin_bytes()?;
+    let data = fs.read_bytes(\"x.bin\")?;
+    let names = fs.list_dir(\".\")?;
+    let p = net.poller()?;
+    let events = p.wait(0)?;
+    return Ok(len(raw) + len(data) + len(names) + len(events));
 }
 
 fn main() {
-    let r = read_all()
+    let r = read_all();
     if r is Err {
-        print(0)
+        print(0);
     }
 }
 ",

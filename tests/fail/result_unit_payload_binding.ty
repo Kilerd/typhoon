@@ -6,18 +6,18 @@
 
 fn validate(n: int) -> Result<None, str> {
     if n < 0 {
-        return Err("negative")
+        return Err("negative");
     }
-    return Ok(None)
+    return Ok(None);
 }
 
 fn run(n: int) -> Result<None, str> {
-    let x = validate(n)?
-    return Ok(None)
+    let x = validate(n)?;
+    return Ok(None);
 }
 
 fn main() {
-    let r = validate(1)
-    let v = r.unwrap()
-    print(run(1))
+    let r = validate(1);
+    let v = r.unwrap();
+    print(run(1));
 }

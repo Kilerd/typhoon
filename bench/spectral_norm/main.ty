@@ -12,63 +12,63 @@
 # milestone: M2
 # expect: 1.274224153
 
-const N: int = 6650
-const ITERATIONS: int = 10
+const N: int = 6650;
+const ITERATIONS: int = 10;
 
 fn eval_a(i: int, j: int) -> float {
-    return 1.0 / float((i + j) * (i + j + 1) // 2 + i + 1)
+    return 1.0 / float((i + j) * (i + j + 1) // 2 + i + 1);
 }
 
 # au = A * u
 fn eval_a_times_u(n: int, u: list<float>, au: list<float>) {
     for i in range(n) {
-        let mut total = 0.0
+        let mut total = 0.0;
         for j in range(n) {
-            total = total + eval_a(i, j) * u[j]
+            total = total + eval_a(i, j) * u[j];
         }
-        au[i] = total
+        au[i] = total;
     }
 }
 
 # au = At * u
 fn eval_at_times_u(n: int, u: list<float>, au: list<float>) {
     for i in range(n) {
-        let mut total = 0.0
+        let mut total = 0.0;
         for j in range(n) {
-            total = total + eval_a(j, i) * u[j]
+            total = total + eval_a(j, i) * u[j];
         }
-        au[i] = total
+        au[i] = total;
     }
 }
 
 # at_au = At * (A * u), using w as scratch
 fn eval_at_a_times_u(n: int, u: list<float>, at_au: list<float>, w: list<float>) {
-    eval_a_times_u(n, u, w)
-    eval_at_times_u(n, w, at_au)
+    eval_a_times_u(n, u, w);
+    eval_at_times_u(n, w, at_au);
 }
 
 fn main() {
-    let n = N
-    let u: list<float> = []
-    let v: list<float> = []
-    let w: list<float> = []
+    let n = N;
+    let u: list<float> = [];
+    let v: list<float> = [];
+    let w: list<float> = [];
     for i in range(n) {
-        u.append(1.0)
-        v.append(0.0)
-        w.append(0.0)
+        u.append(1.0);
+        v.append(0.0);
+        w.append(0.0);
     }
 
     for i in range(ITERATIONS) {
-        eval_at_a_times_u(n, u, v, w)
-        eval_at_a_times_u(n, v, u, w)
+        eval_at_a_times_u(n, u, v, w);
+        eval_at_a_times_u(n, v, u, w);
     }
 
-    let mut v_bv = 0.0
-    let mut vv = 0.0
+    let mut v_bv = 0.0;
+    let mut vv = 0.0;
     for i in range(n) {
-        v_bv = v_bv + u[i] * v[i]
-        vv = vv + v[i] * v[i]
+        v_bv = v_bv + u[i] * v[i];
+        vv = vv + v[i] * v[i];
     }
-    let result = (v_bv / vv) ** 0.5
-    print(f"{result:.9f}")
+    let result = (v_bv / vv) ** 0.5;
+    print(f"{result:.9f}");
 }

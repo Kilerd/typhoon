@@ -10,6 +10,6 @@ struct Point {
 }
 
 fn main() {
-    let d = {(1, Point(x=1)): "a"}
-    print(len(d))
+    let d = {(1, Point(x=1)): "a"};
+    print(len(d));
 }

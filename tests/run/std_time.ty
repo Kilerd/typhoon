@@ -2,26 +2,26 @@
 # milestone: M4
 # expect: True True True
 
-import std.time
+import std.time;
 
 fn main() {
-    let w_ns: int = time.time_ns()
-    let w_s: float = time.time()
-    let wall_ok = (w_ns == w_ns) and (w_s == w_s)
+    let w_ns: int = time.time_ns();
+    let w_s: float = time.time();
+    let wall_ok = (w_ns == w_ns) and (w_s == w_s);
 
-    let a: int = time.monotonic_ns()
-    let b: float = time.monotonic()
-    let c: int = time.monotonic_ns()
-    let bracket_ok = (float(a) / 1000000000.0 <= b) and (b <= float(c) / 1000000000.0)
+    let a: int = time.monotonic_ns();
+    let b: float = time.monotonic();
+    let c: int = time.monotonic_ns();
+    let bracket_ok = (float(a) / 1000000000.0 <= b) and (b <= float(c) / 1000000000.0);
 
-    let mut prev = time.monotonic_ns()
-    let mut non_decreasing = True
+    let mut prev = time.monotonic_ns();
+    let mut non_decreasing = True;
     for _ in range(50) {
-        let cur = time.monotonic_ns()
+        let cur = time.monotonic_ns();
         if cur < prev {
-            non_decreasing = False
+            non_decreasing = False;
         }
-        prev = cur
+        prev = cur;
     }
-    print(wall_ok, bracket_ok, non_decreasing)
+    print(wall_ok, bracket_ok, non_decreasing);
 }

@@ -6,12 +6,12 @@ use typhoon_diag::{Diagnostics, SourceMap, render_all};
 use typhoon_loader::{MemoryProvider, load};
 
 /// The entry module of the snapshot program.
-const MAIN: &str = "import geo
-import geo.Point
+const MAIN: &str = "import geo;
+import geo.Point;
 
 fn main() {
-    let p = Point.origin()
-    print(geo.norm(p), p)
+    let p = Point.origin();
+    print(geo.norm(p), p);
 }
 ";
 
@@ -24,12 +24,12 @@ pub struct Point {
 
 impl Point {
     pub fn origin() -> Self {
-        return Self(x=3, y=4)
+        return Self(x=3, y=4);
     }
 }
 
 pub fn norm(p: Point) -> int {
-    return p.x * p.x + p.y * p.y
+    return p.x * p.x + p.y * p.y;
 }
 ";
 

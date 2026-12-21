@@ -13,5 +13,5 @@ struct Square {
 impl Shape for Square {}
 
 fn main() {
-    print(1)
+    print(1);
 }

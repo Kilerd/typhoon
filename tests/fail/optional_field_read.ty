@@ -8,12 +8,12 @@ struct Point {
 
 fn find(flag: bool) -> Point | None {
     if flag {
-        return Point(x=1.0)
+        return Point(x=1.0);
     }
-    return None
+    return None;
 }
 
 fn main() {
-    let p = find(True)
-    print(p.x)
+    let p = find(True);
+    print(p.x);
 }

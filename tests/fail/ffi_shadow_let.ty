@@ -4,10 +4,10 @@
 # error: the name `libc` already refers to the extern block `libc`
 
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
 fn main() {
-    let libc = 1
-    print(libc)
+    let libc = 1;
+    print(libc);
 }

@@ -3,7 +3,7 @@
 # error: cannot implement anything for the builtin type `std.net.TcpStream`
 # errors: 1
 
-import std.net
+import std.net;
 
 impl net.TcpStream {
     fn ping(self) {}

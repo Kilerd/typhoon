@@ -6,18 +6,18 @@
 # expect: Ok("abCD") abCD 65 A
 # expect: True
 
-import std.fs
+import std.fs;
 
 fn main() {
-    let b = b"ab"
-    b.extend("CD")
-    let c = b + b""
-    let s = b[1:3]
-    print(c, b == c, b.find("CD"), b.startswith("ab"), b.endswith("CD"), s)
-    let ok = b.decode()
-    let lossy = b.decode_lossy()
-    let one = "A"
-    print(ok, lossy, ord(one), chr(65))
-    let r = fs.read_bytes("no_such_surface_file.bin")
-    print(r is Err)
+    let b = b"ab";
+    b.extend("CD");
+    let c = b + b"";
+    let s = b[1:3];
+    print(c, b == c, b.find("CD"), b.startswith("ab"), b.endswith("CD"), s);
+    let ok = b.decode();
+    let lossy = b.decode_lossy();
+    let one = "A";
+    print(ok, lossy, ord(one), chr(65));
+    let r = fs.read_bytes("no_such_surface_file.bin");
+    print(r is Err);
 }

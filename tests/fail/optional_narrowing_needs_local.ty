@@ -9,13 +9,13 @@ struct Point {
 
 fn find(flag: bool) -> Point | None {
     if flag {
-        return Point(x=1.0)
+        return Point(x=1.0);
     }
-    return None
+    return None;
 }
 
 fn main() {
     if find(True) is not None {
-        print(find(True).x)
+        print(find(True).x);
     }
 }

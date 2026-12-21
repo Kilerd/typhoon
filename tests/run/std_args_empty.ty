@@ -5,13 +5,13 @@
 # expect: 1 ["added"]
 # expect: 0 []
 
-import std.env
+import std.env;
 
 fn main() {
-    let a = env.args()
-    print(len(a), a)
-    a.append("added")
-    print(len(a), a)
-    let b = env.args()
-    print(len(b), b)
+    let a = env.args();
+    print(len(a), a);
+    a.append("added");
+    print(len(a), a);
+    let b = env.args();
+    print(len(b), b);
 }

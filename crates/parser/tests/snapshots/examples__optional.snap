@@ -2,8 +2,8 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..934
-  FnDecl `find` @158..323
+Module @0..949
+  FnDecl `find` @158..325
     param `xs` @166..179
       type Named `list` @170..179
         arg Named `int` @175..178
@@ -12,8 +12,8 @@ Module @0..934
     ret Union @197..207
       Named `int` @197..200
       NoneType @203..207
-    body Block @208..323
-      For `i` @214..305
+    body Block @208..325
+      For `i` @214..306
         iter Call @223..237
           callee Name `range` @223..228
           arg positional @229..236
@@ -21,140 +21,140 @@ Module @0..934
               callee Name `len` @229..232
               arg positional @233..235
                 Name `xs` @233..235
-        body Block @238..305
-          If @248..299
+        body Block @238..306
+          If @248..300
             cond Compare @251..266
               left Index @251..256
                 base Name `xs` @251..253
                 index Name `i` @254..255
               cmp `==` @257..259
                 Name `target` @260..266
-            then Block @267..299
+            then Block @267..300
               Return @281..289
                 Name `i` @288..289
-      Return @310..321
-        None @317..321
-  FnDecl `find_or` @325..520
-    param `xs` @336..349
-      type Named `list` @340..349
-        arg Named `int` @345..348
-    param `target` @351..362
-      type Named `int` @359..362
-    param `fallback` @364..377
-      type Named `int` @374..377
-    ret Named `int` @382..385
-    body Block @386..520
-      Let `r` @392..416
-        value Call @400..416
-          callee Name `find` @400..404
-          arg positional @405..407
-            Name `xs` @405..407
-          arg positional @409..415
-            Name `target` @409..415
-      If @421..465
-        cond Compare @424..433
-          left Name `r` @424..425
-          cmp `is` @426..428
-            None @429..433
-        then Block @434..465
-          Return @444..459
-            Name `fallback` @451..459
-      Return @470..478
-        Name `r` @477..478
-  FnDecl `main` @522..933
-    body Block @532..933
-      Let `xs` @538..570
-        type Named `list` @546..555
-          arg Named `int` @551..554
-        value List @558..570
-          Int 10 @559..561
-          Int 20 @563..565
-          Int 30 @567..569
-      Let `r` @576..596
-        value Call @584..596
-          callee Name `find` @584..588
-          arg positional @589..591
-            Name `xs` @589..591
-          arg positional @593..595
-            Int 30 @593..595
-      If @601..692
-        cond Compare @604..613
-          left Name `r` @604..605
-          cmp `is` @606..608
-            None @609..613
-        then Block @614..648
-          ExprStmt @624..642
-            Call @624..642
-              callee Name `print` @624..629
-              arg positional @630..641
-                Str "not found" @630..641
-        else Block @654..692
-          ExprStmt @664..686
-            Call @664..686
-              callee Name `print` @664..669
-              arg positional @670..685
-                FString @670..685
-                  literal "found at " @672..681
-                  hole Hole @681..684
-                    Name `r` @682..683
-      Let `r2` @698..719
-        value Call @707..719
-          callee Name `find` @707..711
-          arg positional @712..714
-            Name `xs` @712..714
-          arg positional @716..718
-            Int 99 @716..718
-      If @724..817
-        cond Compare @727..737
-          left Name `r2` @727..729
-          cmp `is` @730..732
-            None @733..737
-        then Block @738..772
-          ExprStmt @748..766
-            Call @748..766
-              callee Name `print` @748..753
-              arg positional @754..765
-                Str "not found" @754..765
-        else Block @778..817
-          ExprStmt @788..811
-            Call @788..811
-              callee Name `print` @788..793
-              arg positional @794..810
-                FString @794..810
-                  literal "found at " @796..805
-                  hole Hole @805..809
-                    Name `r2` @806..808
-      Let `idx` @823..845
-        value Call @833..845
-          callee Name `find` @833..837
-          arg positional @838..840
-            Name `xs` @838..840
-          arg positional @842..844
-            Int 20 @842..844
-      If @850..899
-        cond Compare @853..868
-          left Name `idx` @853..856
-          cmp `is not` @857..863
-            None @864..868
-        then Block @869..899
-          ExprStmt @879..893
-            Call @879..893
-              callee Name `print` @879..884
-              arg positional @885..892
-                Index @885..892
-                  base Name `xs` @885..887
-                  index Name `idx` @888..891
-      ExprStmt @905..931
-        Call @905..931
-          callee Name `print` @905..910
-          arg positional @911..930
-            Call @911..930
-              callee Name `find_or` @911..918
-              arg positional @919..921
-                Name `xs` @919..921
-              arg positional @923..925
-                Int 99 @923..925
-              arg positional @927..929
-                Unary - @927..929
-                  op Op @927..928
-                  Int 1 @928..929
+      Return @311..322
+        None @318..322
+  FnDecl `find_or` @327..525
+    param `xs` @338..351
+      type Named `list` @342..351
+        arg Named `int` @347..350
+    param `target` @353..364
+      type Named `int` @361..364
+    param `fallback` @366..379
+      type Named `int` @376..379
+    ret Named `int` @384..387
+    body Block @388..525
+      Let `r` @394..418
+        value Call @402..418
+          callee Name `find` @402..406
+          arg positional @407..409
+            Name `xs` @407..409
+          arg positional @411..417
+            Name `target` @411..417
+      If @424..469
+        cond Compare @427..436
+          left Name `r` @427..428
+          cmp `is` @429..431
+            None @432..436
+        then Block @437..469
+          Return @447..462
+            Name `fallback` @454..462
+      Return @474..482
+        Name `r` @481..482
+  FnDecl `main` @527..948
+    body Block @537..948
+      Let `xs` @543..575
+        type Named `list` @551..560
+          arg Named `int` @556..559
+        value List @563..575
+          Int 10 @564..566
+          Int 20 @568..570
+          Int 30 @572..574
+      Let `r` @582..602
+        value Call @590..602
+          callee Name `find` @590..594
+          arg positional @595..597
+            Name `xs` @595..597
+          arg positional @599..601
+            Int 30 @599..601
+      If @608..701
+        cond Compare @611..620
+          left Name `r` @611..612
+          cmp `is` @613..615
+            None @616..620
+        then Block @621..656
+          ExprStmt @631..649
+            Call @631..649
+              callee Name `print` @631..636
+              arg positional @637..648
+                Str "not found" @637..648
+        else Block @662..701
+          ExprStmt @672..694
+            Call @672..694
+              callee Name `print` @672..677
+              arg positional @678..693
+                FString @678..693
+                  literal "found at " @680..689
+                  hole Hole @689..692
+                    Name `r` @690..691
+      Let `r2` @707..728
+        value Call @716..728
+          callee Name `find` @716..720
+          arg positional @721..723
+            Name `xs` @721..723
+          arg positional @725..727
+            Int 99 @725..727
+      If @734..829
+        cond Compare @737..747
+          left Name `r2` @737..739
+          cmp `is` @740..742
+            None @743..747
+        then Block @748..783
+          ExprStmt @758..776
+            Call @758..776
+              callee Name `print` @758..763
+              arg positional @764..775
+                Str "not found" @764..775
+        else Block @789..829
+          ExprStmt @799..822
+            Call @799..822
+              callee Name `print` @799..804
+              arg positional @805..821
+                FString @805..821
+                  literal "found at " @807..816
+                  hole Hole @816..820
+                    Name `r2` @817..819
+      Let `idx` @835..857
+        value Call @845..857
+          callee Name `find` @845..849
+          arg positional @850..852
+            Name `xs` @850..852
+          arg positional @854..856
+            Int 20 @854..856
+      If @863..913
+        cond Compare @866..881
+          left Name `idx` @866..869
+          cmp `is not` @870..876
+            None @877..881
+        then Block @882..913
+          ExprStmt @892..906
+            Call @892..906
+              callee Name `print` @892..897
+              arg positional @898..905
+                Index @898..905
+                  base Name `xs` @898..900
+                  index Name `idx` @901..904
+      ExprStmt @919..945
+        Call @919..945
+          callee Name `print` @919..924
+          arg positional @925..944
+            Call @925..944
+              callee Name `find_or` @925..932
+              arg positional @933..935
+                Name `xs` @933..935
+              arg positional @937..939
+                Int 99 @937..939
+              arg positional @941..943
+                Unary - @941..943
+                  op Op @941..942
+                  Int 1 @942..943

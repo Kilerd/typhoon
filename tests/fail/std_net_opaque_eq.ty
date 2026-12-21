@@ -4,11 +4,11 @@
 # error: `std.net.TcpListener` values cannot be compared with `!=`
 # errors: 2
 
-import std.net
+import std.net;
 
 fn check(a: net.TcpStream, b: net.TcpStream, x: net.TcpListener, y: net.TcpListener) {
-    let _ = a == b
-    let _ = x != y
+    let _ = a == b;
+    let _ = x != y;
 }
 
 fn main() {}

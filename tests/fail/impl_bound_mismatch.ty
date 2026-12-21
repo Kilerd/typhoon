@@ -11,7 +11,7 @@ struct Bag<T: Hash> {
 
 impl<T> Bag<T> {
     fn size(self) -> int {
-        return len(self.items)
+        return len(self.items);
     }
 }
 
@@ -20,6 +20,6 @@ impl<A, B> Bag<A, B> {}
 impl Bag<int> {}
 
 fn main() {
-    let b: Bag<int> = Bag(items=[1])
-    print(len(b.items))
+    let b: Bag<int> = Bag(items=[1]);
+    print(len(b.items));
 }

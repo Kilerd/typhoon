@@ -17,45 +17,45 @@ struct Holder {
 
 fn classify(i: int) -> Result<int, str> {
     if i % 2 == 1 {
-        return Err(f"bad-{i}")
+        return Err(f"bad-{i}");
     }
-    return Ok(i)
+    return Ok(i);
 }
 
 fn main() {
-    let mut results: list<Result<int, str>> = []
-    let mut flipped: list<Result<str, int>> = []
-    let holder = Holder(last=Ok(0))
-    let mut by_key: dict<str, Result<int, str>> = {}
-    let mut junk = ""
+    let mut results: list<Result<int, str>> = [];
+    let mut flipped: list<Result<str, int>> = [];
+    let holder = Holder(last=Ok(0));
+    let mut by_key: dict<str, Result<int, str>> = {};
+    let mut junk = "";
     for i in range(100000) {
-        results.append(classify(i))
+        results.append(classify(i));
         if i < 10 {
-            let text: Result<str, int> = Ok(f"ok-{i}")
-            let code: Result<str, int> = Err(i)
-            flipped.append(text)
-            flipped.append(code)
-            by_key[f"k{i}"] = classify(i)
+            let text: Result<str, int> = Ok(f"ok-{i}");
+            let code: Result<str, int> = Err(i);
+            flipped.append(text);
+            flipped.append(code);
+            by_key[f"k{i}"] = classify(i);
         }
-        holder.last = classify(i)
-        junk = f"{i}-{i}-{i}"
+        holder.last = classify(i);
+        junk = f"{i}-{i}-{i}";
     }
-    let mut oks = 0
-    let mut errs = 0
-    let mut intact = True
+    let mut oks = 0;
+    let mut errs = 0;
+    let mut intact = True;
     for i in range(len(results)) {
-        let r = results[i]
+        let r = results[i];
         if r is Ok {
-            oks = oks + 1
-            intact = intact and r == i
+            oks = oks + 1;
+            intact = intact and r == i;
         } else {
-            errs = errs + 1
-            intact = intact and r == f"bad-{i}"
+            errs = errs + 1;
+            intact = intact and r == f"bad-{i}";
         }
     }
-    print(len(results), oks, errs)
-    print(results[99999], results[99998])
-    print(intact and len(junk) > 0)
-    print(flipped[14], flipped[15])
-    print(holder, by_key["k1"])
+    print(len(results), oks, errs);
+    print(results[99999], results[99998]);
+    print(intact and len(junk) > 0);
+    print(flipped[14], flipped[15]);
+    print(holder, by_key["k1"]);
 }

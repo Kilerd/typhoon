@@ -5,10 +5,10 @@
 # error: Eq
 
 fn same<T: Repr, E: Eq>(a: Result<T, E>, b: Result<T, E>) -> bool {
-    return a == b
+    return a == b;
 }
 
 fn main() {
-    let x: Result<int, str> = Ok(1)
-    print(same(x, x))
+    let x: Result<int, str> = Ok(1);
+    print(same(x, x));
 }

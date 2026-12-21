@@ -5,9 +5,9 @@
 # error: `sorted` cannot order `bytes` values
 
 fn main() {
-    let a = b"a"
-    let c = b"b"
-    print(hash(a))
-    print(a < c)
-    print(sorted([a, c]))
+    let a = b"a";
+    let c = b"b";
+    print(hash(a));
+    print(a < c);
+    print(sorted([a, c]));
 }

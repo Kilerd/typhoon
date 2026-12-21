@@ -6,6 +6,6 @@ pub enum Rank {
 
 impl Rank {
     fn __lt__(self, other: Self) -> bool {
-        return self == Rank.Two and other == Rank.Ace
+        return self == Rank.Two and other == Rank.Ace;
     }
 }

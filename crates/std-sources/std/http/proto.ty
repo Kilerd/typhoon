@@ -1,11 +1,11 @@
 # Portable HTTP/1.1 framing, IMF-fixdate Date formatting, static path
 # validation, and MIME table (`Targets::Both`).
 
-pub const MAX_HEADER_BYTES: int = 8192
-pub const DEFAULT_MAX_BODY_BYTES: int = 65536
-pub const MAX_HEADER_FIELDS: int = 100
+pub const MAX_HEADER_BYTES: int = 8192;
+pub const DEFAULT_MAX_BODY_BYTES: int = 65536;
+pub const MAX_HEADER_FIELDS: int = 100;
 
-const MAX_HTTP_TIMESTAMP: int = 253402300799
+const MAX_HTTP_TIMESTAMP: int = 253402300799;
 
 pub struct Request {
     method: str
@@ -20,7 +20,7 @@ pub struct Request {
 
 impl Request {
     pub fn header(self, name: str) -> str | None {
-        return self.headers.get(name.lower())
+        return self.headers.get(name.lower());
     }
 }
 
@@ -32,28 +32,28 @@ pub struct Response {
 
 impl Response {
     pub fn empty(status: int) -> Self {
-        let headers: list<tuple<str, str>> = []
-        return Response(status=status, headers=headers, body=bytes())
+        let headers: list<tuple<str, str>> = [];
+        return Response(status=status, headers=headers, body=bytes());
     }
 
     pub fn text(status: int, body: str) -> Self {
-        let headers: list<tuple<str, str>> = [("Content-Type", "text/plain; charset=utf-8")]
-        return Response(status=status, headers=headers, body=body.encode())
+        let headers: list<tuple<str, str>> = [("Content-Type", "text/plain; charset=utf-8")];
+        return Response(status=status, headers=headers, body=body.encode());
     }
 
     pub fn json(status: int, body: str) -> Self {
-        let headers: list<tuple<str, str>> = [("Content-Type", "application/json; charset=utf-8")]
-        return Response(status=status, headers=headers, body=body.encode())
+        let headers: list<tuple<str, str>> = [("Content-Type", "application/json; charset=utf-8")];
+        return Response(status=status, headers=headers, body=body.encode());
     }
 
     pub fn bytes(status: int, content_type: str, body: bytes) -> Self {
-        let headers: list<tuple<str, str>> = [("Content-Type", content_type)]
-        return Response(status=status, headers=headers, body=body)
+        let headers: list<tuple<str, str>> = [("Content-Type", content_type)];
+        return Response(status=status, headers=headers, body=body);
     }
 
     pub fn with_header(self, name: str, value: str) -> Self {
-        self.headers.append((name, value))
-        return self
+        self.headers.append((name, value));
+        return self;
     }
 }
 
@@ -69,16 +69,16 @@ pub struct ParsedRequest {
 }
 
 fn parse_err(status: int, message: str) -> ParseError {
-    return ParseError(status=status, message=message)
+    return ParseError(status=status, message=message);
 }
 
 fn is_ascii_digit(b: int) -> bool {
-    return 0x30 <= b <= 0x39
+    return 0x30 <= b <= 0x39;
 }
 
 fn is_tchar(b: int) -> bool {
     if 0x30 <= b <= 0x39 or 0x41 <= b <= 0x5A or 0x61 <= b <= 0x7A {
-        return True
+        return True;
     }
     return (
         b == 0x21
@@ -96,186 +96,186 @@ fn is_tchar(b: int) -> bool {
         or b == 0x60
         or b == 0x7C
         or b == 0x7E
-    )
+    );
 }
 
 fn is_token(s: str) -> bool {
-    let raw = s.encode()
+    let raw = s.encode();
     if len(raw) == 0 {
-        return False
+        return False;
     }
     for b in raw {
         if not is_tchar(b) {
-            return False
+            return False;
         }
     }
-    return True
+    return True;
 }
 
 fn is_valid_header_value(s: str) -> bool {
     for b in s.encode() {
         if (b < 0x20 and b != 0x09) or b == 0x7F {
-            return False
+            return False;
         }
     }
-    return True
+    return True;
 }
 
 fn is_valid_target(s: str) -> bool {
-    let raw = s.encode()
+    let raw = s.encode();
     if len(raw) == 0 or raw[0] != 0x2F {
-        return False
+        return False;
     }
     for b in raw {
         if b < 0x21 or b > 0x7E {
-            return False
+            return False;
         }
     }
-    return True
+    return True;
 }
 
 fn is_http_version_format(s: str) -> bool {
-    let raw = s.encode()
+    let raw = s.encode();
     if len(raw) != 8 {
-        return False
+        return False;
     }
     return (
         s.startswith("HTTP/")
         and is_ascii_digit(raw[5])
         and raw[6] == 0x2E
         and is_ascii_digit(raw[7])
-    )
+    );
 }
 
 fn is_ascii_digits(s: str) -> bool {
-    let raw = s.encode()
+    let raw = s.encode();
     if len(raw) == 0 {
-        return False
+        return False;
     }
     for b in raw {
         if not is_ascii_digit(b) {
-            return False
+            return False;
         }
     }
-    return True
+    return True;
 }
 
 fn trim_ows(s: str) -> str {
-    let raw = s.encode()
-    let n = len(raw)
-    let mut start = 0
+    let raw = s.encode();
+    let n = len(raw);
+    let mut start = 0;
     while start < n and (raw[start] == 0x20 or raw[start] == 0x09) {
-        start += 1
+        start += 1;
     }
-    let mut end = n
+    let mut end = n;
     while end > start and (raw[end - 1] == 0x20 or raw[end - 1] == 0x09) {
-        end -= 1
+        end -= 1;
     }
     if start == 0 and end == n {
-        return s
+        return s;
     }
-    return raw[start:end].decode().expect("http: valid UTF-8")
+    return raw[start:end].decode().expect("http: valid UTF-8");
 }
 
 fn hex_value(b: int) -> int {
     if 0x30 <= b <= 0x39 {
-        return b - 0x30
+        return b - 0x30;
     }
     if 0x41 <= b <= 0x46 {
-        return b - 0x41 + 10
+        return b - 0x41 + 10;
     }
     if 0x61 <= b <= 0x66 {
-        return b - 0x61 + 10
+        return b - 0x61 + 10;
     }
-    return -1
+    return -1;
 }
 
 fn validate_head_bytes(buf: bytes, idx: int) -> Result<None, ParseError> {
-    let mut i = 0
+    let mut i = 0;
     while i < idx {
-        let b = buf[i]
+        let b = buf[i];
         if b == 0x00 {
-            return Err(parse_err(400, "invalid NUL byte in request header"))
+            return Err(parse_err(400, "invalid NUL byte in request header"));
         }
         if b == 0x0D {
             if i + 1 >= idx or buf[i + 1] != 0x0A {
-                return Err(parse_err(400, "bare CR in request header"))
+                return Err(parse_err(400, "bare CR in request header"));
             }
-            i += 2
-            continue
+            i += 2;
+            continue;
         }
         if b == 0x0A {
-            return Err(parse_err(400, "bare LF in request header"))
+            return Err(parse_err(400, "bare LF in request header"));
         }
-        i += 1
+        i += 1;
     }
-    return Ok(None)
+    return Ok(None);
 }
 
 fn parse_headers(lines: list<str>, max_header_fields: int) -> Result<dict<str, str>, ParseError> {
-    let field_count = len(lines) - 1
+    let field_count = len(lines) - 1;
     if max_header_fields <= 0 or field_count > max_header_fields {
-        return Err(parse_err(431, "request header fields too large"))
+        return Err(parse_err(431, "request header fields too large"));
     }
-    let grouped: dict<str, list<str>> = {}
-    let mut i = 1
-    let n = len(lines)
+    let grouped: dict<str, list<str>> = {};
+    let mut i = 1;
+    let n = len(lines);
     while i < n {
-        let line = lines[i]
-        let colon = line.find(":")
+        let line = lines[i];
+        let colon = line.find(":");
         if colon <= 0 {
-            return Err(parse_err(400, "invalid header line"))
+            return Err(parse_err(400, "invalid header line"));
         }
-        let raw_name = line[:colon]
+        let raw_name = line[:colon];
         if not is_token(raw_name) {
-            return Err(parse_err(400, "invalid header name"))
+            return Err(parse_err(400, "invalid header name"));
         }
-        let name = raw_name.lower()
-        let raw_val = line[colon + 1:]
+        let name = raw_name.lower();
+        let raw_val = line[colon + 1:];
         if not is_valid_header_value(raw_val) {
-            return Err(parse_err(400, "invalid header value"))
+            return Err(parse_err(400, "invalid header value"));
         }
-        let val = trim_ows(raw_val)
+        let val = trim_ows(raw_val);
         if name in grouped {
             if name == "host" or name == "content-length" {
-                return Err(parse_err(400, f"duplicate {name} header"))
+                return Err(parse_err(400, f"duplicate {name} header"));
             }
-            grouped[name].append(val)
+            grouped[name].append(val);
         } else {
-            grouped[name] = [val]
+            grouped[name] = [val];
         }
-        i += 1
+        i += 1;
     }
-    let headers: dict<str, str> = {}
+    let headers: dict<str, str> = {};
     for name in grouped {
-        let vals = grouped[name]
+        let vals = grouped[name];
         if len(vals) == 1 {
-            headers[name] = vals[0]
+            headers[name] = vals[0];
         } else {
-            headers[name] = ", ".join(vals)
+            headers[name] = ", ".join(vals);
         }
     }
-    return Ok(headers)
+    return Ok(headers);
 }
 
 fn parse_keep_alive(version: str, headers: dict<str, str>) -> bool {
-    let mut has_close = False
-    let mut has_keep_alive = False
-    let conn = headers.get("connection")
+    let mut has_close = False;
+    let mut has_keep_alive = False;
+    let conn = headers.get("connection");
     if conn is not None {
         for raw_tok in conn.lower().split(",") {
-            let tok = trim_ows(raw_tok)
+            let tok = trim_ows(raw_tok);
             if tok == "close" {
-                has_close = True
+                has_close = True;
             } else if tok == "keep-alive" {
-                has_keep_alive = True
+                has_keep_alive = True;
             }
         }
     }
     if version == "HTTP/1.1" {
-        return not has_close
+        return not has_close;
     }
-    return has_keep_alive and not has_close
+    return has_keep_alive and not has_close;
 }
 
 pub fn parse_request(
@@ -284,97 +284,97 @@ pub fn parse_request(
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     max_header_fields: int = MAX_HEADER_FIELDS,
 ) -> Result<ParsedRequest | None, ParseError> {
-    let idx = buf.find("\r\n\r\n")
+    let idx = buf.find("\r\n\r\n");
     if idx == -1 {
         if len(buf) >= max_header_bytes {
-            return Err(parse_err(431, "request header fields too large"))
+            return Err(parse_err(431, "request header fields too large"));
         }
-        return Ok(None)
+        return Ok(None);
     }
-    let head_end = idx + 4
+    let head_end = idx + 4;
     if head_end > max_header_bytes {
-        return Err(parse_err(431, "request header fields too large"))
+        return Err(parse_err(431, "request header fields too large"));
     }
 
-    validate_head_bytes(buf, idx)?
-    let head_res = buf[:idx].decode()
+    validate_head_bytes(buf, idx)?;
+    let head_res = buf[:idx].decode();
     if head_res is Err {
-        return Err(parse_err(400, "invalid UTF-8 in request header"))
+        return Err(parse_err(400, "invalid UTF-8 in request header"));
     }
-    let lines = head_res.split("\r\n")
-    let parts = lines[0].split(" ")
+    let lines = head_res.split("\r\n");
+    let parts = lines[0].split(" ");
     if len(parts) != 3 {
-        return Err(parse_err(400, "malformed request line"))
+        return Err(parse_err(400, "malformed request line"));
     }
 
-    let method = parts[0]
-    let target = parts[1]
-    let version = parts[2]
+    let method = parts[0];
+    let target = parts[1];
+    let version = parts[2];
     if not is_token(method) {
-        return Err(parse_err(400, "invalid request method"))
+        return Err(parse_err(400, "invalid request method"));
     }
     if not is_valid_target(target) {
-        return Err(parse_err(400, "invalid request target"))
+        return Err(parse_err(400, "invalid request target"));
     }
     if version != "HTTP/1.1" and version != "HTTP/1.0" {
         if is_http_version_format(version) {
-            return Err(parse_err(505, "HTTP version not supported"))
+            return Err(parse_err(505, "HTTP version not supported"));
         }
-        return Err(parse_err(400, "invalid HTTP version"))
+        return Err(parse_err(400, "invalid HTTP version"));
     }
 
-    let mut path = target
-    let mut query = ""
-    let q = target.find("?")
+    let mut path = target;
+    let mut query = "";
+    let q = target.find("?");
     if q != -1 {
-        path = target[:q]
-        query = target[q + 1:]
+        path = target[:q];
+        query = target[q + 1:];
     }
 
-    let headers = parse_headers(lines, max_header_fields)?
+    let headers = parse_headers(lines, max_header_fields)?;
     if version == "HTTP/1.1" {
-        let host = headers.get("host")
+        let host = headers.get("host");
         if host is None {
-            return Err(parse_err(400, "missing Host header"))
+            return Err(parse_err(400, "missing Host header"));
         }
         if len(host) == 0 {
-            return Err(parse_err(400, "empty Host header"))
+            return Err(parse_err(400, "empty Host header"));
         }
     }
 
-    let cl_opt = headers.get("content-length")
+    let cl_opt = headers.get("content-length");
     if "transfer-encoding" in headers {
         if cl_opt is not None {
-            return Err(parse_err(400, "conflicting Transfer-Encoding and Content-Length"))
+            return Err(parse_err(400, "conflicting Transfer-Encoding and Content-Length"));
         }
-        return Err(parse_err(501, "Transfer-Encoding not supported"))
+        return Err(parse_err(501, "Transfer-Encoding not supported"));
     }
 
-    let mut content_length = 0
+    let mut content_length = 0;
     if cl_opt is not None {
         if not is_ascii_digits(cl_opt) {
-            return Err(parse_err(400, "invalid Content-Length"))
+            return Err(parse_err(400, "invalid Content-Length"));
         }
-        let parsed_cl = int.parse(cl_opt)
+        let parsed_cl = int.parse(cl_opt);
         if parsed_cl is Err {
-            return Err(parse_err(400, "invalid Content-Length"))
+            return Err(parse_err(400, "invalid Content-Length"));
         }
-        content_length = parsed_cl
+        content_length = parsed_cl;
         if content_length > max_body_bytes {
-            return Err(parse_err(413, "request body too large"))
+            return Err(parse_err(413, "request body too large"));
         }
     }
 
     if len(buf) - head_end < content_length {
-        return Ok(None)
+        return Ok(None);
     }
 
-    let total = head_end + content_length
-    let mut body = bytes()
+    let total = head_end + content_length;
+    let mut body = bytes();
     if content_length > 0 {
-        body = buf[head_end:total]
+        body = buf[head_end:total];
     }
-    let keep_alive = parse_keep_alive(version, headers)
+    let keep_alive = parse_keep_alive(version, headers);
     let req = Request(
         method=method,
         target=target,
@@ -384,47 +384,47 @@ pub fn parse_request(
         headers=headers,
         body=body,
         keep_alive=keep_alive,
-    )
-    return Ok(ParsedRequest(request=req, consumed=total))
+    );
+    return Ok(ParsedRequest(request=req, consumed=total));
 }
 
 pub fn reason_phrase(status: int) -> str {
     if status == 200 {
-        return "OK"
+        return "OK";
     } else if status == 201 {
-        return "Created"
+        return "Created";
     } else if status == 204 {
-        return "No Content"
+        return "No Content";
     } else if status == 301 {
-        return "Moved Permanently"
+        return "Moved Permanently";
     } else if status == 302 {
-        return "Found"
+        return "Found";
     } else if status == 304 {
-        return "Not Modified"
+        return "Not Modified";
     } else if status == 400 {
-        return "Bad Request"
+        return "Bad Request";
     } else if status == 403 {
-        return "Forbidden"
+        return "Forbidden";
     } else if status == 404 {
-        return "Not Found"
+        return "Not Found";
     } else if status == 405 {
-        return "Method Not Allowed"
+        return "Method Not Allowed";
     } else if status == 408 {
-        return "Request Timeout"
+        return "Request Timeout";
     } else if status == 413 {
-        return "Content Too Large"
+        return "Content Too Large";
     } else if status == 431 {
-        return "Request Header Fields Too Large"
+        return "Request Header Fields Too Large";
     } else if status == 500 {
-        return "Internal Server Error"
+        return "Internal Server Error";
     } else if status == 501 {
-        return "Not Implemented"
+        return "Not Implemented";
     } else if status == 503 {
-        return "Service Unavailable"
+        return "Service Unavailable";
     } else if status == 505 {
-        return "HTTP Version Not Supported"
+        return "HTTP Version Not Supported";
     }
-    return ""
+    return "";
 }
 
 pub fn format_response_head(
@@ -435,46 +435,46 @@ pub fn format_response_head(
     date: str = "",
 ) -> bool {
     if resp.status < 200 or resp.status > 599 {
-        panic("http: invalid response status")
+        panic("http: invalid response status");
     }
     if not is_valid_header_value(date) {
-        panic("http: invalid response header")
+        panic("http: invalid response header");
     }
     for pair in resp.headers {
         if not is_token(pair[0]) or not is_valid_header_value(pair[1]) {
-            panic("http: invalid response header")
+            panic("http: invalid response header");
         }
     }
 
-    let has_date = len(date) > 0
-    out.extend(f"HTTP/1.1 {resp.status} {reason_phrase(resp.status)}\r\n")
+    let has_date = len(date) > 0;
+    out.extend(f"HTTP/1.1 {resp.status} {reason_phrase(resp.status)}\r\n");
     for pair in resp.headers {
-        let lower = pair[0].lower()
+        let lower = pair[0].lower();
         if lower == "transfer-encoding" or lower == "content-length" or lower == "connection" {
-            continue
+            continue;
         }
         if has_date and lower == "date" {
-            continue
+            continue;
         }
-        out.extend(pair[0])
-        out.extend(": ")
-        out.extend(pair[1])
-        out.extend("\r\n")
+        out.extend(pair[0]);
+        out.extend(": ");
+        out.extend(pair[1]);
+        out.extend("\r\n");
     }
     if has_date {
-        out.extend("Date: ")
-        out.extend(date)
-        out.extend("\r\n")
+        out.extend("Date: ");
+        out.extend(date);
+        out.extend("\r\n");
     }
     if resp.status != 204 and resp.status != 304 {
-        out.extend(f"Content-Length: {len(resp.body)}\r\n")
+        out.extend(f"Content-Length: {len(resp.body)}\r\n");
     }
     if keep_alive {
-        out.extend("Connection: keep-alive\r\n\r\n")
+        out.extend("Connection: keep-alive\r\n\r\n");
     } else {
-        out.extend("Connection: close\r\n\r\n")
+        out.extend("Connection: close\r\n\r\n");
     }
-    return method != "HEAD" and resp.status != 204 and resp.status != 304 and len(resp.body) > 0
+    return method != "HEAD" and resp.status != 204 and resp.status != 304 and len(resp.body) > 0;
 }
 
 pub fn format_response(
@@ -485,213 +485,213 @@ pub fn format_response(
     date: str = "",
 ) {
     if format_response_head(out, resp, method, keep_alive, date) {
-        out.extend(resp.body)
+        out.extend(resp.body);
     }
 }
 
 fn weekday_name(wday: int) -> str {
     if wday == 0 {
-        return "Sun"
+        return "Sun";
     } else if wday == 1 {
-        return "Mon"
+        return "Mon";
     } else if wday == 2 {
-        return "Tue"
+        return "Tue";
     } else if wday == 3 {
-        return "Wed"
+        return "Wed";
     } else if wday == 4 {
-        return "Thu"
+        return "Thu";
     } else if wday == 5 {
-        return "Fri"
+        return "Fri";
     }
-    return "Sat"
+    return "Sat";
 }
 
 fn month_name(month: int) -> str {
     if month == 1 {
-        return "Jan"
+        return "Jan";
     } else if month == 2 {
-        return "Feb"
+        return "Feb";
     } else if month == 3 {
-        return "Mar"
+        return "Mar";
     } else if month == 4 {
-        return "Apr"
+        return "Apr";
     } else if month == 5 {
-        return "May"
+        return "May";
     } else if month == 6 {
-        return "Jun"
+        return "Jun";
     } else if month == 7 {
-        return "Jul"
+        return "Jul";
     } else if month == 8 {
-        return "Aug"
+        return "Aug";
     } else if month == 9 {
-        return "Sep"
+        return "Sep";
     } else if month == 10 {
-        return "Oct"
+        return "Oct";
     } else if month == 11 {
-        return "Nov"
+        return "Nov";
     }
-    return "Dec"
+    return "Dec";
 }
 
 fn pad2(n: int) -> str {
     if n < 10 {
-        return f"0{n}"
+        return f"0{n}";
     }
-    return f"{n}"
+    return f"{n}";
 }
 
 fn pad4(n: int) -> str {
     if n < 10 {
-        return f"000{n}"
+        return f"000{n}";
     } else if n < 100 {
-        return f"00{n}"
+        return f"00{n}";
     } else if n < 1000 {
-        return f"0{n}"
+        return f"0{n}";
     }
-    return f"{n}"
+    return f"{n}";
 }
 
 pub fn format_http_date(unix_sec: int) -> str {
     if unix_sec < 0 or unix_sec > MAX_HTTP_TIMESTAMP {
-        panic("http: timestamp out of range")
+        panic("http: timestamp out of range");
     }
-    let days = unix_sec // 86400
-    let sec_of_day = unix_sec % 86400
-    let hour = sec_of_day // 3600
-    let minute = (sec_of_day % 3600) // 60
-    let second = sec_of_day % 60
-    let wday = (days + 4) % 7
-    let z = days + 719468
-    let era = z // 146097
-    let doe = z - era * 146097
-    let yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
-    let mut year = yoe + era * 400
-    let doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
-    let mp = (5 * doy + 2) // 153
-    let day = doy - (153 * mp + 2) // 5 + 1
-    let mut month = mp + 3
+    let days = unix_sec // 86400;
+    let sec_of_day = unix_sec % 86400;
+    let hour = sec_of_day // 3600;
+    let minute = (sec_of_day % 3600) // 60;
+    let second = sec_of_day % 60;
+    let wday = (days + 4) % 7;
+    let z = days + 719468;
+    let era = z // 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe // 4 - yoe // 100);
+    let mp = (5 * doy + 2) // 153;
+    let day = doy - (153 * mp + 2) // 5 + 1;
+    let mut month = mp + 3;
     if mp >= 10 {
-        month = mp - 9
+        month = mp - 9;
     }
     if month <= 2 {
-        year += 1
+        year += 1;
     }
-    return f"{weekday_name(wday)}, {pad2(day)} {month_name(month)} {pad4(year)} {pad2(hour)}:{pad2(minute)}:{pad2(second)} GMT"
+    return f"{weekday_name(wday)}, {pad2(day)} {month_name(month)} {pad4(year)} {pad2(hour)}:{pad2(minute)}:{pad2(second)} GMT";
 }
 
 fn decode_path_segment(seg: str) -> Result<str, ParseError> {
-    let raw = seg.encode()
-    let n = len(raw)
+    let raw = seg.encode();
+    let n = len(raw);
     if n == 0 {
-        return Err(parse_err(400, "empty path segment"))
+        return Err(parse_err(400, "empty path segment"));
     }
-    let out = bytes()
-    let mut i = 0
+    let out = bytes();
+    let mut i = 0;
     while i < n {
-        let b = raw[i]
+        let b = raw[i];
         if b == 0x25 {
             if i + 2 >= n {
-                return Err(parse_err(400, "truncated percent escape"))
+                return Err(parse_err(400, "truncated percent escape"));
             }
-            let hi = hex_value(raw[i + 1])
-            let lo = hex_value(raw[i + 2])
+            let hi = hex_value(raw[i + 1]);
+            let lo = hex_value(raw[i + 2]);
             if hi < 0 or lo < 0 {
-                return Err(parse_err(400, "invalid percent escape"))
+                return Err(parse_err(400, "invalid percent escape"));
             }
-            out.append((hi << 4) | lo)
-            i += 3
+            out.append((hi << 4) | lo);
+            i += 3;
         } else {
-            out.append(b)
-            i += 1
+            out.append(b);
+            i += 1;
         }
     }
     for b in out {
         if b < 0x20 or b == 0x7F or b == 0x2F or b == 0x5C {
-            return Err(parse_err(400, "invalid byte in path segment"))
+            return Err(parse_err(400, "invalid byte in path segment"));
         }
     }
-    let decoded_res = out.decode()
+    let decoded_res = out.decode();
     if decoded_res is Err {
-        return Err(parse_err(400, "invalid UTF-8 in path"))
+        return Err(parse_err(400, "invalid UTF-8 in path"));
     }
     if len(decoded_res) == 0 or decoded_res.startswith(".") {
-        return Err(parse_err(400, "disallowed path segment"))
+        return Err(parse_err(400, "disallowed path segment"));
     }
-    return Ok(decoded_res)
+    return Ok(decoded_res);
 }
 
 pub fn resolve_static_path(req_path: str) -> Result<str, ParseError> {
     if not req_path.startswith("/") {
-        return Err(parse_err(400, "path must start with '/'"))
+        return Err(parse_err(400, "path must start with '/'"));
     }
     if req_path == "/" {
-        return Ok("index.html")
+        return Ok("index.html");
     }
-    let mut raw = req_path[1:]
-    let trailing_slash = raw.endswith("/")
+    let mut raw = req_path[1:];
+    let trailing_slash = raw.endswith("/");
     if trailing_slash {
-        raw = raw[:len(raw) - 1]
+        raw = raw[:len(raw) - 1];
     }
-    let segments: list<str> = []
+    let segments: list<str> = [];
     for seg in raw.split("/") {
-        let decoded = decode_path_segment(seg)?
-        segments.append(decoded)
+        let decoded = decode_path_segment(seg)?;
+        segments.append(decoded);
     }
     if trailing_slash {
-        segments.append("index.html")
+        segments.append("index.html");
     }
-    return Ok("/".join(segments))
+    return Ok("/".join(segments));
 }
 
 pub fn mime_type(path: str) -> str {
-    let raw = path.encode()
-    let mut i = len(raw) - 1
-    let mut dot = -1
+    let raw = path.encode();
+    let mut i = len(raw) - 1;
+    let mut dot = -1;
     while i >= 0 {
-        let b = raw[i]
+        let b = raw[i];
         if b == 0x2F {
-            break
+            break;
         }
         if b == 0x2E {
-            dot = i
-            break
+            dot = i;
+            break;
         }
-        i -= 1
+        i -= 1;
     }
     if dot == -1 or dot + 1 >= len(raw) {
-        return "application/octet-stream"
+        return "application/octet-stream";
     }
-    let ext = raw[dot + 1:].decode().expect("http: valid UTF-8").lower()
+    let ext = raw[dot + 1:].decode().expect("http: valid UTF-8").lower();
     if ext == "html" or ext == "htm" {
-        return "text/html; charset=utf-8"
+        return "text/html; charset=utf-8";
     } else if ext == "js" or ext == "mjs" {
-        return "text/javascript; charset=utf-8"
+        return "text/javascript; charset=utf-8";
     } else if ext == "css" {
-        return "text/css; charset=utf-8"
+        return "text/css; charset=utf-8";
     } else if ext == "wasm" {
-        return "application/wasm"
+        return "application/wasm";
     } else if ext == "json" or ext == "map" {
-        return "application/json; charset=utf-8"
+        return "application/json; charset=utf-8";
     } else if ext == "webmanifest" {
-        return "application/manifest+json"
+        return "application/manifest+json";
     } else if ext == "svg" {
-        return "image/svg+xml"
+        return "image/svg+xml";
     } else if ext == "png" {
-        return "image/png"
+        return "image/png";
     } else if ext == "jpg" or ext == "jpeg" {
-        return "image/jpeg"
+        return "image/jpeg";
     } else if ext == "gif" {
-        return "image/gif"
+        return "image/gif";
     } else if ext == "webp" {
-        return "image/webp"
+        return "image/webp";
     } else if ext == "ico" {
-        return "image/x-icon"
+        return "image/x-icon";
     } else if ext == "txt" or ext == "ty" {
-        return "text/plain; charset=utf-8"
+        return "text/plain; charset=utf-8";
     } else if ext == "woff" {
-        return "font/woff"
+        return "font/woff";
     } else if ext == "woff2" {
-        return "font/woff2"
+        return "font/woff2";
     }
-    return "application/octet-stream"
+    return "application/octet-stream";
 }

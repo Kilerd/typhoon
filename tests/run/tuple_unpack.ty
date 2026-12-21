@@ -24,91 +24,91 @@
 # expect: 3 9 12
 
 fn pair(n: int) -> tuple<int, int> {
-    return (n, n * n)
+    return (n, n * n);
 }
 
 fn triple(n: int) -> tuple<int, str, bool> {
-    return (n, str(n), n > 0)
+    return (n, str(n), n > 0);
 }
 
 fn dot(a: tuple<int, int>, b: tuple<int, int>) -> int {
-    let (ax, ay) = a
-    let (bx, by) = b
-    return ax * bx + ay * by
+    let (ax, ay) = a;
+    let (bx, by) = b;
+    return ax * bx + ay * by;
 }
 
 fn main() {
     # a, b, c = t over a mixed tuple.
-    let t = (1, "two", True)
-    let (mut a, mut b, mut c) = t
-    print(a, b, c)
+    let t = (1, "two", True);
+    let (mut a, mut b, mut c) = t;
+    print(a, b, c);
 
     # The bare comma list on the right builds a tuple, so `a, b = 1, 2` works.
-    let (x, y) = 1, 2
-    print(x, y)
-    let (p, q, r) = 3, "four", 5.0
-    print(p, q, r)
+    let (x, y) = 1, 2;
+    print(x, y);
+    let (p, q, r) = 3, "four", 5.0;
+    print(p, q, r);
 
     # Unpacking a tuple returned from a function.
-    let (lo, hi) = pair(5)
-    print(lo, hi)
-    let (n, s, positive) = triple(-3)
-    print(n, s, positive)
+    let (lo, hi) = pair(5);
+    print(lo, hi);
+    let (n, s, positive) = triple(-3);
+    print(n, s, positive);
 
     # Unpacking only the outer level: the parts stay tuples.
-    let (left, right) = ((1, 2), (3, 4))
-    print(left, right, left[0], right[-1])
-    let (head, tail) = (1, (2, (3, 4)))
-    print(head, tail, tail[1], tail[1][0])
+    let (left, right) = ((1, 2), (3, 4));
+    print(left, right, left[0], right[-1]);
+    let (head, tail) = (1, (2, (3, 4)));
+    print(head, tail, tail[1], tail[1][0]);
 
     # Unpacking a row in a loop body, out of a list<tuple<...>>.
-    let rows: list<tuple<int, str>> = [(1, "a"), (2, "bb"), (3, "ccc")]
+    let rows: list<tuple<int, str>> = [(1, "a"), (2, "bb"), (3, "ccc")];
     for row in rows {
-        let (num, name) = row
-        print(num, name, len(name))
+        let (num, name) = row;
+        print(num, name, len(name));
     }
-    let mut total = 0
+    let mut total = 0;
     for row in rows {
-        let (num, name) = row
-        total = total + num * len(name)
+        let (num, name) = row;
+        total = total + num * len(name);
     }
-    print(total)
+    print(total);
 
     # The swap idiom, with and without explicit parentheses.
-    let mut u = 10
-    let mut v = 20
-    u, v = v, u
-    print(u, v)
-    u, v = (v, u)
-    print(u, v)
+    let mut u = 10;
+    let mut v = 20;
+    u, v = v, u;
+    print(u, v);
+    u, v = (v, u);
+    print(u, v);
 
     # A three-way rotation in one statement.
-    let mut i = 1
-    let mut j = 2
-    let mut k = 3
-    i, j, k = k, i, j
-    print(i, j, k)
+    let mut i = 1;
+    let mut j = 2;
+    let mut k = 3;
+    i, j, k = k, i, j;
+    print(i, j, k);
 
     # A single-element tuple unpacks with a trailing comma on the left.
-    let one = (42,)
-    let (only,) = one
-    print(only, only == one[0])
+    let one = (42,);
+    let (only,) = one;
+    print(only, only == one[0]);
 
     # Unpacking into names that already exist just rebinds them.
-    a = 99
-    b = "old"
-    c = False
-    print(a, b, c)
-    a, b, c = t
-    print(a, b, c)
+    a = 99;
+    b = "old";
+    c = False;
+    print(a, b, c);
+    a, b, c = t;
+    print(a, b, c);
 
     # Unpacking mixed types, including a nested tuple element.
-    let mixed = (1, 2.5, "three", False, (4, 5))
-    let (m1, m2, m3, m4, m5) = mixed
-    print(m1, m2, m3, m4, m5, m5[1])
+    let mixed = (1, 2.5, "three", False, (4, 5));
+    let (m1, m2, m3, m4, m5) = mixed;
+    print(m1, m2, m3, m4, m5, m5[1]);
 
     # The unpacked parts feeding further calls.
-    print(dot((1, 2), (3, 4)), dot(pair(2), pair(3)))
-    let (d1, d2) = pair(3)
-    print(d1, d2, d1 + d2)
+    print(dot((1, 2), (3, 4)), dot(pair(2), pair(3)));
+    let (d1, d2) = pair(3);
+    print(d1, d2, d1 + d2);
 }

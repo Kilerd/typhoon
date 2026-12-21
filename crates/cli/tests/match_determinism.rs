@@ -39,12 +39,12 @@ fn literals(count: usize, bytes: usize) -> String {
         .map(|i| {
             let digits = i.to_string();
             let zeros = "0".repeat(bytes.saturating_sub(digits.len()));
-            format!("        \"{zeros}{digits}\" => {{ return {i} }}")
+            format!("        \"{zeros}{digits}\" => {{ return {i}; }}")
         })
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "fn f(s: str) -> int {{\n    match s {{\n{arms}\n        _ => {{ return -1 }}\n    }}\n}}\n\nfn main() {{\n    print(f(\"x\"))\n}}\n"
+        "fn f(s: str) -> int {{\n    match s {{\n{arms}\n        _ => {{ return -1; }}\n    }}\n}}\n\nfn main() {{\n    print(f(\"x\"));\n}}\n"
     )
 }
 

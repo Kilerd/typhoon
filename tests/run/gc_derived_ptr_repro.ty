@@ -15,21 +15,21 @@ struct P {
 }
 
 fn make(n: int) -> list<P> {
-    let out: list<P> = []
-    let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg"]
-    let mut s = 1
+    let out: list<P> = [];
+    let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg"];
+    let mut s = 1;
     for i in range(n) {
-        s = (s * 1103515245 + 12345) % 2147483648
-        out.append(P(a=s % 1000, s=names[i % 7]))
+        s = (s * 1103515245 + 12345) % 2147483648;
+        out.append(P(a=s % 1000, s=names[i % 7]));
     }
-    return out
+    return out;
 }
 
 fn main() {
-    let ys = make(20000)
-    let mut h = 0
+    let ys = make(20000);
+    let mut h = 0;
     for y in ys {
-        h = (h * 31 + y.a * 8 + len(y.s)) % 1000000007
+        h = (h * 31 + y.a * 8 + len(y.s)) % 1000000007;
     }
-    print(h, len(ys))
+    print(h, len(ys));
 }

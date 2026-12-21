@@ -12,52 +12,52 @@
 # expect: b"xyy"
 
 fn get_bytes(b: bytes) -> bytes {
-    print("get_bytes")
-    return b
+    print("get_bytes");
+    return b;
 }
 
 fn get_idx() -> int {
-    print("get_idx")
-    return 1
+    print("get_idx");
+    return 1;
 }
 
 fn rhs_byte() -> int {
-    print("rhs_byte")
-    return 1
+    print("rhs_byte");
+    return 1;
 }
 
 fn sum_all<T: Add>(mut acc: T, xs: list<T>) -> T {
     for x in xs {
-        acc += x
+        acc += x;
     }
-    return acc
+    return acc;
 }
 
 fn add_opt<T: Add>(mut acc: T | None, x: T) -> T | None {
     if acc is not None {
-        acc += x
-        acc += x
+        acc += x;
+        acc += x;
     }
-    return acc
+    return acc;
 }
 
 fn main() {
-    let b = b"abc"
-    b[0] += 1
-    b[-1] += 2
-    b[1] ^= 0x20
-    print(b)
+    let b = b"abc";
+    b[0] += 1;
+    b[-1] += 2;
+    b[1] ^= 0x20;
+    print(b);
 
-    let buf = b"aBd"
-    get_bytes(buf)[get_idx()] += rhs_byte()
-    print(buf)
+    let buf = b"aBd";
+    get_bytes(buf)[get_idx()] += rhs_byte();
+    print(buf);
 
-    let init = b"he"
-    let joined = sum_all(init, [b"llo", b"!"])
-    print(joined, init)
+    let init = b"he";
+    let joined = sum_all(init, [b"llo", b"!"]);
+    print(joined, init);
 
-    let opt = add_opt(b"x", b"y")
+    let opt = add_opt(b"x", b"y");
     if opt is not None {
-        print(opt)
+        print(opt);
     }
 }

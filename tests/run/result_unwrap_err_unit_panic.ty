@@ -5,6 +5,6 @@
 # stderr: panic: called unwrap_err() on an Ok value: None
 
 fn main() {
-    let r: Result<None, int> = Ok(None)
-    print(r.unwrap_err())
+    let r: Result<None, int> = Ok(None);
+    print(r.unwrap_err());
 }

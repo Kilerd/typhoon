@@ -4,6 +4,6 @@
 # error: std.fs.read_text
 # errors: 1
 
-import std.io.read_text
+import std.io.read_text;
 
 fn main() {}

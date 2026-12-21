@@ -4,6 +4,6 @@
 # error: a tuple pattern of 2 names needs a `tuple` of 2 members
 
 fn main() {
-    let (a, b): tuple<int> = (1,)
-    print(a, b)
+    let (a, b): tuple<int> = (1,);
+    print(a, b);
 }

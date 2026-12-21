@@ -27,75 +27,75 @@
 # expect: typhoon: 22 wide, ratio 1.50, eighth 0.125
 # expect: enabled=True wide=True span=17
 
-const MAX_LEVEL: int = 5
-const STEP: int = 2
-const WIDTH: int = MAX_LEVEL * 4 + 2
-const SPAN: int = WIDTH - MAX_LEVEL
-const QUOTIENT: int = WIDTH // 3
-const REMAINDER: int = WIDTH % 3
-const KILO: int = 2 ** 10
-const SHIFTED: int = 1 << 6
-const FLAGS: int = SHIFTED | 5
-const NEGATIVE: int = -WIDTH
+const MAX_LEVEL: int = 5;
+const STEP: int = 2;
+const WIDTH: int = MAX_LEVEL * 4 + 2;
+const SPAN: int = WIDTH - MAX_LEVEL;
+const QUOTIENT: int = WIDTH // 3;
+const REMAINDER: int = WIDTH % 3;
+const KILO: int = 2 ** 10;
+const SHIFTED: int = 1 << 6;
+const FLAGS: int = SHIFTED | 5;
+const NEGATIVE: int = -WIDTH;
 
-const RATIO: float = 1.5
-const DOUBLE_RATIO: float = RATIO * 2.0
-const EIGHTH: float = 1.0 / 8.0
+const RATIO: float = 1.5;
+const DOUBLE_RATIO: float = RATIO * 2.0;
+const EIGHTH: float = 1.0 / 8.0;
 
-const ENABLED: bool = True
-const WIDE: bool = WIDTH > MAX_LEVEL
+const ENABLED: bool = True;
+const WIDE: bool = WIDTH > MAX_LEVEL;
 
-const NAME: str = "typhoon"
+const NAME: str = "typhoon";
 
 fn scaled(x: int, factor: int = STEP) -> int {
-    return x * factor + WIDTH
+    return x * factor + WIDTH;
 }
 
 fn banner(level: int) -> str {
-    return f"{NAME} level={level}/{MAX_LEVEL} width={WIDTH}"
+    return f"{NAME} level={level}/{MAX_LEVEL} width={WIDTH}";
 }
 
 fn area(height: int) -> int {
     # WIDTH is used here as well as in scaled().
-    return WIDTH * height
+    return WIDTH * height;
 }
 
 fn main() {
     # The constants themselves.
-    print(MAX_LEVEL, STEP, WIDTH)
-    print(SPAN, QUOTIENT, REMAINDER)
-    print(KILO, SHIFTED, FLAGS, NEGATIVE)
-    print(RATIO, DOUBLE_RATIO, EIGHTH)
-    print(ENABLED, WIDE)
-    print(NAME)
+    print(MAX_LEVEL, STEP, WIDTH);
+    print(SPAN, QUOTIENT, REMAINDER);
+    print(KILO, SHIFTED, FLAGS, NEGATIVE);
+    print(RATIO, DOUBLE_RATIO, EIGHTH);
+    print(ENABLED, WIDE);
+    print(NAME);
 
     # A constant as a range bound, in all three range forms.
-    let mut total = 0
+    let mut total = 0;
     for i in range(MAX_LEVEL) {
-        total = total + i
+        total = total + i;
     }
-    print(total)
+    print(total);
 
     for j in range(STEP, MAX_LEVEL) {
-        print(j)
+        print(j);
     }
 
     for k in range(0, WIDTH, MAX_LEVEL) {
-        print(k)
+        print(k);
     }
 
     # A constant as a default parameter value, omitted and overridden.
-    print(scaled(3))
-    print(scaled(3, 10))
-    print(scaled(3, factor=0))
+    print(scaled(3));
+    print(scaled(3, 10));
+    print(scaled(3, factor=0));
 
     # Constants in arithmetic inside a function.
-    print(area(2), area(MAX_LEVEL))
-    print(WIDTH + STEP * MAX_LEVEL)
-    print(float(WIDTH) * RATIO)
+    print(area(2), area(MAX_LEVEL));
+    print(WIDTH + STEP * MAX_LEVEL);
+    print(float(WIDTH) * RATIO);
 
     # Constants inside f-strings, with and without a spec.
-    print(banner(1))
-    print(f"{NAME}: {WIDTH:d} wide, ratio {RATIO:.2f}, eighth {EIGHTH:.3f}")
-    print(f"enabled={ENABLED} wide={WIDE} span={SPAN}")
+    print(banner(1));
+    print(f"{NAME}: {WIDTH:d} wide, ratio {RATIO:.2f}, eighth {EIGHTH:.3f}");
+    print(f"enabled={ENABLED} wide={WIDE} span={SPAN}");
 }

@@ -1,11 +1,11 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"fn main():\\n    print(not 1)\\n\")"
+expression: "err(\"fn main() {\\n    print(not 1);\\n}\\n\")"
 ---
 error: `not` cannot be applied to a value of type `int`
  --> main.ty:2:11
   |
-2 |     print(not 1)
+2 |     print(not 1);
   |           ^^^ - this is an `int`
   |           |
   |           no `not` operator for `int`

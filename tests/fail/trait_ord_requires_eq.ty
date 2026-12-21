@@ -9,5 +9,5 @@ struct Rank {
 }
 
 fn main() {
-    print(Rank(n=1).n)
+    print(Rank(n=1).n);
 }

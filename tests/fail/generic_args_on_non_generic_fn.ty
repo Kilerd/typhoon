@@ -4,9 +4,9 @@
 # error: `identity` is not generic
 
 fn identity(a: int) -> int {
-    return a
+    return a;
 }
 
 fn main() {
-    print(identity<int>(1))
+    print(identity<int>(1));
 }

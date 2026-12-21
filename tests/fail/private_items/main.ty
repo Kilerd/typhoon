@@ -8,15 +8,15 @@
 # error: method `secret` comes from the private trait `bank.Hidden`
 # errors: 5
 
-import bank
-import bank.Account
-import stats
+import bank;
+import bank.Account;
+import stats;
 
 fn main() {
-    let a = Account.open("ada")
-    print(bank.FEE)
-    print(a.audit())
-    let b = Account.blank()
-    stats.main()
-    print(a.secret(), b.balance)
+    let a = Account.open("ada");
+    print(bank.FEE);
+    print(a.audit());
+    let b = Account.blank();
+    stats.main();
+    print(a.secret(), b.balance);
 }

@@ -2,8 +2,8 @@
 # milestone: M4
 # expect: imported: ok
 
-import helper.log_out as eprint
+import helper.log_out as eprint;
 
 fn main() {
-    eprint("ok")
+    eprint("ok");
 }

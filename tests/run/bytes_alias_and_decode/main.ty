@@ -6,25 +6,25 @@
 # expect: b"" b"" b"ab" 0 0
 # expect: True 18
 
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let b = b"ab"
-    let alias = b
-    let copy = b[:]
+    let b = b"ab";
+    let alias = b;
+    let copy = b[:];
 
-    alias.append(33)
-    print(b, alias, copy, len(b), len(alias))
+    alias.append(33);
+    print(b, alias, copy, len(b), len(alias));
 
-    alias.clear()
-    print(b, alias, copy, len(b), len(alias))
+    alias.clear();
+    print(b, alias, copy, len(b), len(alias));
 
-    let raw = fs.read_bytes("sample.txt")?
-    let text = fs.read_text("sample.txt")?
-    let decoded = raw.decode()
+    let raw = fs.read_bytes("sample.txt")?;
+    let text = fs.read_text("sample.txt")?;
+    let decoded = raw.decode();
     if decoded is Ok {
-        print(decoded == text, len(decoded))
+        print(decoded == text, len(decoded));
     }
-    return Ok(None)
+    return Ok(None);
 }

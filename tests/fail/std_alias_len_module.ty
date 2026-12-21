@@ -3,8 +3,8 @@
 # error: module `len` is not a value
 # errors: 1
 
-import std.io as len
+import std.io as len;
 
 fn main() {
-    let _ = len("x")
+    let _ = len("x");
 }

@@ -8,33 +8,33 @@
 # expect: 0
 
 fn count_words(words: list<str>) -> dict<str, int> {
-    let counts: dict<str, int> = {}
+    let counts: dict<str, int> = {};
     for w in words {
         if w in counts {
-            counts[w] = counts[w] + 1
+            counts[w] = counts[w] + 1;
         } else {
-            counts[w] = 1
+            counts[w] = 1;
         }
     }
-    return counts
+    return counts;
 }
 
 fn main() {
-    let words: list<str> = ["typhoon", "is", "fast", "typhoon", "fast", "typhoon"]
-    let counts = count_words(words)
+    let words: list<str> = ["typhoon", "is", "fast", "typhoon", "fast", "typhoon"];
+    let counts = count_words(words);
 
     for key in sorted(counts.keys()) {
-        print(f"{key}: {counts[key]}")
+        print(f"{key}: {counts[key]}");
     }
 
-    print(len(counts))
+    print(len(counts));
 
-    let mut total = 0
+    let mut total = 0;
     for key in counts.keys() {
-        total = total + counts[key]
+        total = total + counts[key];
     }
-    print(total)
+    print(total);
 
-    let empty: dict<str, int> = {}
-    print(len(empty))
+    let empty: dict<str, int> = {};
+    print(len(empty));
 }

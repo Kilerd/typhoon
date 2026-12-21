@@ -5,11 +5,11 @@ expression: "render_all([&first, &second], &sm, false)"
 error: first problem
  --> main.ty:2:5
   |
-2 |     total = 0
+2 |     total = 0;
   |     ^^^^^^^^^ here
 
 error: second problem
  --> main.ty:6:11
   |
-6 |     print(totl)
+6 |     print(totl);
   |           ^^^^ and here

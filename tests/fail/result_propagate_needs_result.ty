@@ -9,18 +9,18 @@
 # error: help: convert explicitly: `if x is None { return Err(...) }`
 
 fn parse_port(raw: str) -> int | None {
-    return int.parse(raw)?
+    return int.parse(raw)?;
 }
 
 fn first(xs: list<int | None>) -> Result<int, str> {
-    return Ok(xs[0]?)
+    return Ok(xs[0]?);
 }
 
 fn count(raw: str) -> int {
-    return int.parse(raw)?
+    return int.parse(raw)?;
 }
 
 fn main() {
-    print(parse_port("1"), count("2"))
-    let _ = first([1])
+    print(parse_port("1"), count("2"));
+    let _ = first([1]);
 }

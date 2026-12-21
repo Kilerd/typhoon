@@ -122,11 +122,11 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 ```typhoon
 # this is a comment
 fn main() {
-    let mut total = 0
+    let mut total = 0;
     for i in range(10) {
-        total = total + i
+        total = total + i;
     }
-    print(total)
+    print(total);
 }
 ```
 
@@ -136,23 +136,23 @@ fn main() {
 
 ```typhoon
 fn add(a: int, b: int) -> int {
-    return a + b
+    return a + b;
 }
 
 # no `->` means the function returns unit (None)
 fn log(message: str) {
-    print(message)
+    print(message);
 }
 
 # default argument
 fn scale(x: float, factor: float = 1.0) -> float {
-    return x * factor
+    return x * factor;
 }
 
 fn main() {
-    print(add(1, 2))            # positional
-    print(add(a=1, b=2))        # keyword arguments
-    print(scale(2.0))           # uses the default
+    print(add(1, 2));            # positional
+    print(add(a=1, b=2));        # keyword arguments
+    print(scale(2.0));           # uses the default
 }
 ```
 
@@ -170,14 +170,14 @@ fn main() {
 - **入口是入口模块的 `main`**：只在入口文件里找 `fn main()`，缺失时的诊断指向入口文件，导入的 `main` 不算。其他模块里的 `main` 是普通函数，可见性照常，也不受上面的签名规则约束，所以任何一个模块都可以直接当作入口文件编译运行，运行的是它自己的 `main`。
 
 ```typhoon
-const PI: float = 3.14159
+const PI: float = 3.14159;
 
 fn area(r: float) -> float {
-    return PI * r * r
+    return PI * r * r;
 }
 
 fn main() {
-    print(area(2.0))
+    print(area(2.0));
 }
 ```
 
@@ -187,24 +187,24 @@ fn main() {
 
 ```typhoon
 fn main() {
-    let x = 1              # immutable; infers `int`
-    let y: float = 2.0     # explicit annotation
-    let mut total = 0      # `let mut` may be assigned again
-    total = total + x
+    let x = 1;              # immutable; infers `int`
+    let y: float = 2.0;     # explicit annotation
+    let mut total = 0;      # `let mut` may be assigned again
+    total = total + x;
     # x = 2                # error: cannot assign twice to immutable variable `x`
     # count = 1            # error: cannot assign to undeclared variable `count`
 
-    let label: str         # deferred: assigned exactly once on every path
+    let label: str;         # deferred: assigned exactly once on every path
     if total > 0 {
-        label = "positive"
+        label = "positive";
     } else {
-        label = "other"
+        label = "other";
     }
 
-    let x = x + 1          # shadowing: a new `x`, initialized from the old one
-    let (q, mut r) = (7 // 2, 7 % 2)
-    r = r + q
-    print(x, y, total, label, r)
+    let x = x + 1;          # shadowing: a new `x`, initialized from the old one
+    let (q, mut r) = (7 // 2, 7 % 2);
+    r = r + q;
+    print(x, y, total, label, r);
 }
 ```
 
@@ -225,35 +225,35 @@ fn main() {
 ```typhoon
 fn classify(n: int) -> str {
     if n < 0 {
-        return "negative"
+        return "negative";
     } else if n == 0 {
-        return "zero"
+        return "zero";
     } else {
-        return "positive"
+        return "positive";
     }
 }
 
 fn main() {
-    let mut i = 0
+    let mut i = 0;
     while i < 5 {
-        i = i + 1
+        i = i + 1;
     }
 
     for i2 in range(10) {       # 0..9
         if i2 % 2 == 0 {
-            continue
+            continue;
         }
         if i2 > 6 {
-            break
+            break;
         }
     }
 
     for x in range(0, 10, 2) {  # start, stop, step
-        print(x)
+        print(x);
     }
 
     for item in ["a", "b"] {    # iterate any iterable
-        print(item)
+        print(item);
     }
 }
 ```
@@ -293,18 +293,18 @@ or  <  and  <  not  <  comparison/in/is  <  |  <  ^  <  &  <  << >>  <  + -  <  
 
 ```typhoon
 fn main() {
-    let i = 42                      # int
-    let f = 3.14                    # float
-    let s = "double quoted"         # str
-    let s2 = 'single quoted'        # str, same type
-    let raw = b"GET /\r\n\x00\xff"  # bytes (ASCII + \xNN raw bytes, RFC-0009)
-    let msg = f"i={i} f={f:.2f}"    # f-string with format spec
-    let t = True                    # bool
-    let n: int | None = None        # absence (`T | None`, M3)
-    let xs: list<int> = [1, 2]
-    let d: dict<str, int> = {"a": 1}
-    let pair: tuple<int, str> = (1, "a")
-    let st: set<int> = {1, 2}
+    let i = 42;                      # int
+    let f = 3.14;                    # float
+    let s = "double quoted";         # str
+    let s2 = 'single quoted';        # str, same type
+    let raw = b"GET /\r\n\x00\xff";  # bytes (ASCII + \xNN raw bytes, RFC-0009)
+    let msg = f"i={i} f={f:.2f}";    # f-string with format spec
+    let t = True;                    # bool
+    let n: int | None = None;        # absence (`T | None`, M3)
+    let xs: list<int> = [1, 2];
+    let d: dict<str, int> = {"a": 1};
+    let pair: tuple<int, str> = (1, "a");
+    let st: set<int> = {1, 2};
 }
 ```
 
@@ -325,22 +325,22 @@ struct Point {
 
 impl Point {
     fn origin() -> Self {               # associated function: no `self`
-        return Self(x=0.0, y=0.0)
+        return Self(x=0.0, y=0.0);
     }
 
     fn dist(self) -> float {
-        return (self.x * self.x + self.y * self.y) ** 0.5
+        return (self.x * self.x + self.y * self.y) ** 0.5;
     }
 
     fn translate(self, dx: float, dy: float) {
-        self.x = self.x + dx
-        self.y = self.y + dy
+        self.x = self.x + dx;
+        self.y = self.y + dy;
     }
 }
 
 fn main() {
-    let p = Point(x=3.0, y=4.0)     # generated keyword constructor
-    print(p.dist(), Point.origin().x)
+    let p = Point(x=3.0, y=4.0);     # generated keyword constructor
+    print(p.dist(), Point.origin().x);
 }
 ```
 
@@ -369,9 +369,9 @@ fn main() {
 ```typhoon
 fn max<T>(a: T, b: T) -> T {
     if a > b {
-        return a
+        return a;
     }
-    return b
+    return b;
 }
 
 struct Stack<T> {
@@ -380,25 +380,25 @@ struct Stack<T> {
 
 impl<T> Stack<T> {
     fn empty() -> Self {
-        return Self(items=[])
+        return Self(items=[]);
     }
 
     fn push(self, value: T) {
-        self.items.append(value)
+        self.items.append(value);
     }
 
     fn pop(self) -> T {
-        return self.items.pop()
+        return self.items.pop();
     }
 }
 
 fn main() {
-    print(max(1, 3))            # T inferred as int
-    print(max<float>(2.5, 1.5)) # explicit instantiation
-    let s: Stack<int> = Stack.empty()   # T inferred from the expected type
-    s.push(1)
-    let names = Stack<str>.empty()  # explicit type arguments on the struct
-    names.push("a")
+    print(max(1, 3));            # T inferred as int
+    print(max<float>(2.5, 1.5)); # explicit instantiation
+    let s: Stack<int> = Stack.empty();   # T inferred from the expected type
+    s.push(1);
+    let names = Stack<str>.empty();  # explicit type arguments on the struct
+    names.push("a");
 }
 ```
 
@@ -430,18 +430,18 @@ fn main() {
 fn find(xs: list<int>, target: int) -> int | None {
     for i in range(len(xs)) {
         if xs[i] == target {
-            return i
+            return i;
         }
     }
-    return None
+    return None;
 }
 
 fn main() {
-    let r = find([1, 2, 3], 2)
+    let r = find([1, 2, 3], 2);
     if r is None {
-        print("not found")
+        print("not found");
     } else {
-        print(r)        # here `r` is narrowed to int
+        print(r);        # here `r` is narrowed to int
     }
 }
 ```
@@ -467,17 +467,17 @@ pub struct Point {
 }
 
 pub fn norm(p: Point) -> float {
-    return (p.x * p.x + p.y * p.y) ** 0.5
+    return (p.x * p.x + p.y * p.y) ** 0.5;
 }
 ```
 
 ```typhoon
 # main.ty
-import geo
-import geo.Point
+import geo;
+import geo.Point;
 
 fn main() {
-    print(geo.norm(Point(x=3.0, y=4.0)))    # 5.0
+    print(geo.norm(Point(x=3.0, y=4.0)));    # 5.0
 }
 ```
 
@@ -496,9 +496,9 @@ fn main() {
 
 ```typhoon
 trait Shape {
-    fn area(self) -> float                # required: no body
+    fn area(self) -> float;                # required: no body
     fn describe(self) -> str {            # default implementation, may be overridden
-        return f"area {self.area()}"
+        return f"area {self.area()}";
     }
 }
 
@@ -508,16 +508,16 @@ struct Circle {                           # pure data: behavior lives in `impl` 
 
 impl Shape for Circle {
     fn area(self) -> float {
-        return 3.14159 * self.r * self.r
+        return 3.14159 * self.r * self.r;
     }
 }
 
 fn total_area<T: Shape>(xs: list<T>) -> float {  # checked once, here
-    let mut s = 0.0
+    let mut s = 0.0;
     for x in xs {
-        s = s + x.area()
+        s = s + x.area();
     }
-    return s
+    return s;
 }
 
 @derive(Eq, Ord, Hash, Repr)               # no method written -> derived field-wise
@@ -534,18 +534,18 @@ struct Vec {
 
 impl Vec {
     fn __mul__(self, k: float) -> Vec {    # `v * 2.0`; the operand follows the signature
-        return Vec(x=self.x * k, y=self.y * k)
+        return Vec(x=self.x * k, y=self.y * k);
     }
 }
 
 fn main() {
-    print(total_area([Circle(r=1.0), Circle(r=2.0)]))
-    let p = Point(x=1, y=2)
-    print(p, p == Point(x=1, y=2), p < Point(x=1, y=3))   # Point(x=1, y=2) True True
-    print([p], Vec(x=1.0, y=2.0) * 2.0)    # [Point(x=1, y=2)] Vec(x=2.0, y=4.0)
-    let seen: set<Point> = {p, Point(x=1, y=2), Point(x=0, y=5)}  # a key through Hash + Eq
-    print(len(seen), Point(x=0, y=5) in seen, sorted(seen))  # 2 True [Point(x=0, y=5), Point(x=1, y=2)]
-    print(f"seen = {seen}")               # seen = {Point(x=1, y=2), Point(x=0, y=5)}
+    print(total_area([Circle(r=1.0), Circle(r=2.0)]));
+    let p = Point(x=1, y=2);
+    print(p, p == Point(x=1, y=2), p < Point(x=1, y=3));   # Point(x=1, y=2) True True
+    print([p], Vec(x=1.0, y=2.0) * 2.0);    # [Point(x=1, y=2)] Vec(x=2.0, y=4.0)
+    let seen: set<Point> = {p, Point(x=1, y=2), Point(x=0, y=5)};  # a key through Hash + Eq
+    print(len(seen), Point(x=0, y=5) in seen, sorted(seen));  # 2 True [Point(x=0, y=5), Point(x=1, y=2)]
+    print(f"seen = {seen}");               # seen = {Point(x=1, y=2), Point(x=0, y=5)}
 }
 ```
 
@@ -911,7 +911,7 @@ typed AST
 # expect: Hello, Typhoon!
 
 fn main() {
-    print("Hello, Typhoon!")
+    print("Hello, Typhoon!");
 }
 ```
 

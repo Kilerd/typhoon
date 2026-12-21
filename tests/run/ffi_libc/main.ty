@@ -12,41 +12,41 @@
 # expect: yphoon
 
 extern libc {
-    fn strlen(s: c_str) -> int
-    fn abs(n: c_int) -> c_int
-    fn atoi(s: c_str) -> c_int
-    fn toupper(c: c_int) -> c_int
-    fn sqrt(x: float) -> float
-    fn strchr(s: c_str, c: c_int) -> c_str | None
+    fn strlen(s: c_str) -> int;
+    fn abs(n: c_int) -> c_int;
+    fn atoi(s: c_str) -> c_int;
+    fn toupper(c: c_int) -> c_int;
+    fn sqrt(x: float) -> float;
+    fn strchr(s: c_str, c: c_int) -> c_str | None;
 }
 
 @link("helper.c")
 extern helper {
-    fn ffi_null_str() -> c_str | None
-    fn ffi_non_utf8() -> c_str
-    fn ffi_negate_bool(b: bool) -> bool
-    fn ffi_echo_cint(x: c_int) -> c_int
-    fn ffi_nullable_str_len(s: c_str | None) -> int
+    fn ffi_null_str() -> c_str | None;
+    fn ffi_non_utf8() -> c_str;
+    fn ffi_negate_bool(b: bool) -> bool;
+    fn ffi_echo_cint(x: c_int) -> c_int;
+    fn ffi_nullable_str_len(s: c_str | None) -> int;
 }
 
 fn main() {
-    let word = "naïve"
-    print(len(word), libc.strlen(word))
-    print(libc.abs(-7), libc.atoi("42 apples"), libc.toupper(97))
-    print(libc.sqrt(2.0))
-    let value = helper.ffi_null_str()
+    let word = "naïve";
+    print(len(word), libc.strlen(word));
+    print(libc.abs(-7), libc.atoi("42 apples"), libc.toupper(97));
+    print(libc.sqrt(2.0));
+    let value = helper.ffi_null_str();
     if value is None {
-        print("unset")
+        print("unset");
     } else {
-        print(f"set to {value}")
+        print(f"set to {value}");
     }
-    let bad = helper.ffi_non_utf8()
-    print(len(bad), bad.startswith("ok-"), bad.endswith("!"), bad != "ok-!")
-    print(helper.ffi_negate_bool(True), helper.ffi_negate_bool(False))
-    print(helper.ffi_echo_cint(-2147483648), helper.ffi_echo_cint(2147483647))
-    print(helper.ffi_nullable_str_len(None), helper.ffi_nullable_str_len("hello"))
-    let sub = libc.strchr("typhoon", 121)
+    let bad = helper.ffi_non_utf8();
+    print(len(bad), bad.startswith("ok-"), bad.endswith("!"), bad != "ok-!");
+    print(helper.ffi_negate_bool(True), helper.ffi_negate_bool(False));
+    print(helper.ffi_echo_cint(-2147483648), helper.ffi_echo_cint(2147483647));
+    print(helper.ffi_nullable_str_len(None), helper.ffi_nullable_str_len("hello"));
+    let sub = libc.strchr("typhoon", 121);
     if sub is not None {
-        print(sub)
+        print(sub);
     }
 }

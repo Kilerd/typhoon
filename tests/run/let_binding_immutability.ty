@@ -11,27 +11,27 @@ struct Point {
 
 impl Point {
     fn translate(self, dx: float, dy: float) {
-        self.x = self.x + dx
-        self.y = self.y + dy
+        self.x = self.x + dx;
+        self.y = self.y + dy;
     }
 }
 
 fn main() {
     # Value types and immutable `str`: `let` freezes the slot and inline structure
-    let pair = (1, "ok")
-    let name = "typhoon"
+    let pair = (1, "ok");
+    let name = "typhoon";
 
     # GC heap references: `let` freezes the binding, not the referenced heap object
-    let p = Point(x=1.0, y=2.0)
-    p.x = 3.0
-    p.translate(1.0, 2.0)
+    let p = Point(x=1.0, y=2.0);
+    p.x = 3.0;
+    p.translate(1.0, 2.0);
 
-    let xs = [1, 2]
-    xs.append(3)
-    xs[0] = 10
+    let xs = [1, 2];
+    xs.append(3);
+    xs[0] = 10;
 
-    let counts: dict<str, int> = {"a": 1}
-    counts["b"] = 2
+    let counts: dict<str, int> = {"a": 1};
+    counts["b"] = 2;
 
-    print(pair, name, p, xs, counts)
+    print(pair, name, p, xs, counts);
 }

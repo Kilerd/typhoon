@@ -13,15 +13,15 @@ enum Rank {
 
 impl Rank {
     fn __lt__(self, other: Self) -> bool {
-        return self == Rank.Two and other == Rank.Ace
+        return self == Rank.Two and other == Rank.Ace;
     }
 }
 
 fn smallest<T: Ord>(xs: list<T>) -> T {
-    return sorted(xs)[0]
+    return sorted(xs)[0];
 }
 
 fn main() {
-    print(sorted([Rank.Ace, Rank.Two]))
-    print(smallest([Rank.Ace, Rank.Two]))
+    print(sorted([Rank.Ace, Rank.Two]));
+    print(smallest([Rank.Ace, Rank.Two]));
 }

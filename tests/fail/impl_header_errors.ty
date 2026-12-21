@@ -8,7 +8,7 @@
 # error: `Self` takes no type arguments
 
 trait Shape {
-    fn area(self) -> float
+    fn area(self) -> float;
 }
 
 struct Box<T> {
@@ -27,10 +27,10 @@ struct P {
 
 impl P {
     fn make() -> Self {
-        return Self<int>.make()
+        return Self<int>.make();
     }
 }
 
 fn main() {
-    print(P(x=1).x)
+    print(P(x=1).x);
 }

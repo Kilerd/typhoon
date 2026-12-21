@@ -3,8 +3,8 @@
 # exit: 101
 # stderr-exact: panic: http: timestamp out of range
 
-import std.http.proto
+import std.http.proto;
 
 fn main() {
-    let _ = proto.format_http_date(253402300800)
+    let _ = proto.format_http_date(253402300800);
 }

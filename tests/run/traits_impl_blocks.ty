@@ -11,10 +11,10 @@
 
 trait Describe {
     fn name(self) -> str {
-        return "a thing"
+        return "a thing";
     }
     fn describe(self) -> str {
-        return f"I am {self.name()}"
+        return f"I am {self.name()}";
     }
 }
 
@@ -28,13 +28,13 @@ struct Dog {
 
 impl Dog {
     fn shout(self) -> str {
-        return self.describe() + ", woof"
+        return self.describe() + ", woof";
     }
 }
 
 impl Describe for Dog {
     fn name(self) -> str {
-        return self.called
+        return self.called;
     }
 }
 
@@ -46,27 +46,27 @@ struct V {
 
 impl Add for V {
     fn __add__(self, other: V) -> V {
-        return V(x=self.x + other.x, y=self.y + other.y)
+        return V(x=self.x + other.x, y=self.y + other.y);
     }
 }
 
 impl Neg for V {
     fn __neg__(self) -> V {
-        return V(x=0 - self.x, y=0 - self.y)
+        return V(x=0 - self.x, y=0 - self.y);
     }
 }
 
 impl Repr for V {
     fn __repr__(self) -> str {
-        return f"V({self.x}, {self.y})"
+        return f"V({self.x}, {self.y})";
     }
 }
 
 fn main() {
-    print(Thing().describe())
-    let rex = Dog(called="Rex")
-    print(rex.shout())
-    print(rex.name())
-    print(V(x=1, y=2) + V(x=3, y=4), -V(x=1, y=2))
-    print(V(x=1, y=1) == V(x=1, y=1), V(x=1, y=1) == V(x=1, y=2))
+    print(Thing().describe());
+    let rex = Dog(called="Rex");
+    print(rex.shout());
+    print(rex.name());
+    print(V(x=1, y=2) + V(x=3, y=4), -V(x=1, y=2));
+    print(V(x=1, y=1) == V(x=1, y=1), V(x=1, y=1) == V(x=1, y=2));
 }

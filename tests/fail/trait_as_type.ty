@@ -5,13 +5,13 @@
 # error: `fn f<T: Shape>(x: T)`
 
 trait Shape {
-    fn area(self) -> float
+    fn area(self) -> float;
 }
 
 fn total(xs: list<Shape>) -> float {
-    return 0.0
+    return 0.0;
 }
 
 fn main() {
-    print(1)
+    print(1);
 }

@@ -35,27 +35,27 @@
 # SIGTERM or Ctrl-C stops accepting, lets the requests in flight finish for up
 # to 1.5 s, and exits with status 0. Every response logs one line to stderr.
 
-import std.env
-import std.http
-import std.http.proto
-import std.http.proto.Request
-import std.http.proto.Response
-import std.json
-import std.net
-import std.process
+import std.env;
+import std.http;
+import std.http.proto;
+import std.http.proto.Request;
+import std.http.proto.Response;
+import std.json;
+import std.net;
+import std.process;
 
-import assets
-import build_info
-import examples
+import assets;
+import build_info;
+import examples;
 
-const DEFAULT_PORT: str = "8080"
-const USAGE: str = "usage: server [--listen ADDR] [--web-dir DIR] [--examples-dir DIR]"
+const DEFAULT_PORT: str = "8080";
+const USAGE: str = "usage: server [--listen ADDR] [--web-dir DIR] [--examples-dir DIR]";
 
-const ALLOW: str = "GET, HEAD"
-const EXAMPLE_PREFIX: str = "/api/examples/"
-const JSON_TYPE: str = "application/json; charset=utf-8"
-const CACHE_NO_CACHE: str = "no-cache"
-const CACHE_IMMUTABLE: str = "public, max-age=31536000, immutable"
+const ALLOW: str = "GET, HEAD";
+const EXAMPLE_PREFIX: str = "/api/examples/";
+const JSON_TYPE: str = "application/json; charset=utf-8";
+const CACHE_NO_CACHE: str = "no-cache";
+const CACHE_IMMUTABLE: str = "public, max-age=31536000, immutable";
 
 struct Routed {
     response: Response
@@ -63,13 +63,13 @@ struct Routed {
 }
 
 fn env_or(name: str, fallback: str) -> str {
-    let value = env.get(name)
+    let value = env.get(name);
     if value is not None {
         if value != "" {
-            return value
+            return value;
         }
     }
-    return fallback
+    return fallback;
 }
 
 struct Options {
@@ -81,46 +81,46 @@ struct Options {
 
 impl Options {
     fn parse(args: list<str>) -> Result<Self, str> {
-        let port = env_or("PORT", DEFAULT_PORT)
+        let port = env_or("PORT", DEFAULT_PORT);
         let opts = Self(
             listen=env_or("LISTEN_ADDR", f"0.0.0.0:{port}"),
             web_dir=env_or("WEB_DIR", "web"),
             examples_dir=env_or("EXAMPLES_DIR", "examples"),
-        )
-        let mut i = 0
+        );
+        let mut i = 0;
         while i < len(args) {
-            let flag = args[i]
+            let flag = args[i];
             if flag == "-h" or flag == "--help" {
-                opts.help = True
-                return Ok(opts)
+                opts.help = True;
+                return Ok(opts);
             }
             if flag != "--listen" and flag != "--web-dir" and flag != "--examples-dir" {
-                return Err(f"unknown argument `{flag}`")
+                return Err(f"unknown argument `{flag}`");
             }
             if i + 1 >= len(args) {
-                return Err(f"`{flag}` needs a value")
+                return Err(f"`{flag}` needs a value");
             }
-            let value = args[i + 1]
+            let value = args[i + 1];
             if flag == "--listen" {
-                opts.listen = value
+                opts.listen = value;
             } else if flag == "--web-dir" {
-                opts.web_dir = value
+                opts.web_dir = value;
             } else {
-                opts.examples_dir = value
+                opts.examples_dir = value;
             }
-            i += 2
+            i += 2;
         }
-        return Ok(opts)
+        return Ok(opts);
     }
 }
 
 fn version_json() -> bytes {
-    let w = json.JsonWriter.new()
-    w.begin_object()
-    w.field_str("version", build_info.COMPILER_VERSION)
-    w.field_str("git_sha", build_info.GIT_SHA)
-    w.end_object()
-    return w.to_bytes()
+    let w = json.JsonWriter.new();
+    w.begin_object();
+    w.field_str("version", build_info.COMPILER_VERSION);
+    w.field_str("git_sha", build_info.GIT_SHA);
+    w.end_object();
+    return w.to_bytes();
 }
 
 # Every response body, ready before the first request arrives.
@@ -133,108 +133,108 @@ struct Site {
 
 impl Site {
     fn load(opts: Options) -> Result<Self, str> {
-        let files = assets.load(opts.web_dir)?
+        let files = assets.load(opts.web_dir)?;
         if "index.html" not in files {
-            return Err(f"no index.html in {opts.web_dir}; run web/build.sh first")
+            return Err(f"no index.html in {opts.web_dir}; run web/build.sh first");
         }
-        let found = examples.load(opts.examples_dir)?
-        let details: dict<str, bytes> = {}
+        let found = examples.load(opts.examples_dir)?;
+        let details: dict<str, bytes> = {};
         for ex in found {
-            details[ex.name] = examples.detail_json(ex)
+            details[ex.name] = examples.detail_json(ex);
         }
         return Ok(Self(
             files=files,
             examples_index=examples.index_json(found),
             example_details=details,
             version=version_json(),
-        ))
+        ));
     }
 
     # The response to a GET of `path`.
     fn route(self, path: str) -> Routed {
         if path == "/healthz" {
-            return Routed(response=Response.text(200, "ok"))
+            return Routed(response=Response.text(200, "ok"));
         }
         if path == "/api/version" {
-            return Routed(response=Response.bytes(200, JSON_TYPE, self.version))
+            return Routed(response=Response.bytes(200, JSON_TYPE, self.version));
         }
         if path == "/api/examples" {
-            return Routed(response=Response.bytes(200, JSON_TYPE, self.examples_index))
+            return Routed(response=Response.bytes(200, JSON_TYPE, self.examples_index));
         }
         if path.startswith(EXAMPLE_PREFIX) {
-            let detail = self.example_details.get(path[len(EXAMPLE_PREFIX):])
+            let detail = self.example_details.get(path[len(EXAMPLE_PREFIX):]);
             if detail is None {
-                return Routed(response=Response.text(404, "not found"))
+                return Routed(response=Response.text(404, "not found"));
             }
-            return Routed(response=Response.bytes(200, JSON_TYPE, detail))
+            return Routed(response=Response.bytes(200, JSON_TYPE, detail));
         }
         # `resolve_static_path` rejects `..`, `.`-prefixed and malformed
         # segments with a 400; whatever it returns is a key of `files` or
         # nothing, so a request never reaches outside WEB_DIR.
-        let rel = proto.resolve_static_path(path)
+        let rel = proto.resolve_static_path(path);
         if rel is Err {
-            return Routed(response=Response.text(rel.status, rel.message))
+            return Routed(response=Response.text(rel.status, rel.message));
         }
-        let file = self.files.get(rel)
+        let file = self.files.get(rel);
         if file is None {
-            return Routed(response=Response.text(404, "not found"))
+            return Routed(response=Response.text(404, "not found"));
         }
-        let mut cache = CACHE_NO_CACHE
+        let mut cache = CACHE_NO_CACHE;
         if file.immutable {
-            cache = CACHE_IMMUTABLE
+            cache = CACHE_IMMUTABLE;
         }
         return Routed(
             response=Response.bytes(200, file.content_type, file.body),
             cache_control=cache,
-        )
+        );
     }
 }
 
 impl http.Handler for Site {
     fn handle(self, req: Request) -> Response {
-        let routed = self.route(req.path)
+        let routed = self.route(req.path);
         if routed.response.status != 200 {
-            return routed.response
+            return routed.response;
         }
         # Every resource is read-only. One that exists answers other methods
         # with a 405; a path that names nothing stays a 404 whatever the method.
         if req.method != "GET" and req.method != "HEAD" {
-            return Response.empty(405).with_header("Allow", ALLOW)
+            return Response.empty(405).with_header("Allow", ALLOW);
         }
-        return routed.response.with_header("Cache-Control", routed.cache_control).with_header("X-Content-Type-Options", "nosniff")
+        return routed.response.with_header("Cache-Control", routed.cache_control).with_header("X-Content-Type-Options", "nosniff");
     }
 }
 
 fn main() {
-    let opts = Options.parse(env.args())
+    let opts = Options.parse(env.args());
     if opts is Err {
-        eprint(f"server: {opts}")
-        eprint(USAGE)
-        process.exit(2)
+        eprint(f"server: {opts}");
+        eprint(USAGE);
+        process.exit(2);
     }
     if opts.help {
-        print(USAGE)
-        return
+        print(USAGE);
+        return;
     }
-    let site = Site.load(opts)
+    let site = Site.load(opts);
     if site is Err {
-        eprint(f"server: {site}")
-        process.exit(1)
+        eprint(f"server: {site}");
+        process.exit(1);
     }
-    let ln = net.listen(opts.listen)
+    let ln = net.listen(opts.listen);
     if ln is Err {
-        eprint(f"server: {ln.message()}")
-        process.exit(1)
+        eprint(f"server: {ln.message()}");
+        process.exit(1);
     }
-    let addr = ln.local_addr()
+    let addr = ln.local_addr();
     if addr is Ok {
-        eprint(f"server: {len(site.files)} files, {len(site.example_details)} examples, listening on {addr}")
+        eprint(f"server: {len(site.files)} files, {len(site.example_details)} examples, listening on {addr}");
     }
     # The default would buffer up to 64 KiB of body per connection for routes
     # that never read one.
-    let served = http.serve_listener(ln, site, http.ServerConfig(max_body_bytes=0))
+    let served = http.serve_listener(ln, site, http.ServerConfig(max_body_bytes=0));
     if served is Err {
-        eprint(f"server: {served.message()}")
-        process.exit(1)
+        eprint(f"server: {served.message()}");
+        process.exit(1);
     }
 }

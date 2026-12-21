@@ -3,7 +3,7 @@
 # error: `bytes` takes no type arguments
 
 fn f(b: bytes<int>) {
-    print(b)
+    print(b);
 }
 
 fn main() {

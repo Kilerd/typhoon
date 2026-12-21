@@ -5,8 +5,8 @@
 # error: private trait `Secret` in the public interface of `pick`
 # errors: 2
 
-import bank
+import bank;
 
 fn main() {
-    print(bank.MIN)
+    print(bank.MIN);
 }

@@ -17,29 +17,29 @@ struct P {
 
 impl P {
     fn __repr__(self) -> str {
-        return f"P({self.n})"
+        return f"P({self.n})";
     }
 }
 
 fn show<T: Repr>(x: T) -> str {
-    return f"{x}!"
+    return f"{x}!";
 }
 
 fn main() {
-    let xs = [1, 2, 3]
-    let names = ["a", "b"]
-    let empty: list<int> = []
-    print(f"xs={xs} names={names} empty={empty}")
-    let d = {"x": 1, "y": 2}
-    let s = {3, 1}
-    let none: set<int> = set()
-    print(f"d={d} s={s} none={none} t={(1, 'a', True)}")
-    print(f"nested={[[1], [], [2, 3]]} pairs={ {1: (2.5, 'z')} }")
-    let maybe: list<int> | None = [1]
-    let other: list<int> | None = None
-    print(f"maybe={maybe} / {other}")
-    print(f"pts={[P(n=1)]} { {P(n=2): [P(n=3)]} }")
-    let text = str([1, 2])
-    print(text, str({"k": [True]}), str((1,)), str(none), len(text) + len(str((1,))) + 1)
-    print(show([1, 2]))
+    let xs = [1, 2, 3];
+    let names = ["a", "b"];
+    let empty: list<int> = [];
+    print(f"xs={xs} names={names} empty={empty}");
+    let d = {"x": 1, "y": 2};
+    let s = {3, 1};
+    let none: set<int> = set();
+    print(f"d={d} s={s} none={none} t={(1, 'a', True)}");
+    print(f"nested={[[1], [], [2, 3]]} pairs={ {1: (2.5, 'z')} }");
+    let maybe: list<int> | None = [1];
+    let other: list<int> | None = None;
+    print(f"maybe={maybe} / {other}");
+    print(f"pts={[P(n=1)]} { {P(n=2): [P(n=3)]} }");
+    let text = str([1, 2]);
+    print(text, str({"k": [True]}), str((1,)), str(none), len(text) + len(str((1,))) + 1);
+    print(show([1, 2]));
 }

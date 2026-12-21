@@ -8,10 +8,10 @@
 # error: decode it with `b.decode()`, which returns a `Result`, or with `b.decode_lossy()`
 
 fn main() {
-    let b = b"hi"
-    let s = "hi"
-    let _ = b + s
-    let _ = b == s
-    let t: str = b
-    print(t)
+    let b = b"hi";
+    let s = "hi";
+    let _ = b + s;
+    let _ = b == s;
+    let t: str = b;
+    print(t);
 }

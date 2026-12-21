@@ -10,18 +10,18 @@
 # expect: ""
 # expect: None
 
-import std.io
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let h = io.read_line()?
-    print(repr(h))
-    let blank = io.read_line()?
-    print(repr(blank))
-    let rest = io.read_stdin()?
-    print(repr(rest))
-    let again = io.read_stdin()?
-    print(repr(again))
-    let end = io.read_line()?
-    print(end)
-    return Ok(None)
+    let h = io.read_line()?;
+    print(repr(h));
+    let blank = io.read_line()?;
+    print(repr(blank));
+    let rest = io.read_stdin()?;
+    print(repr(rest));
+    let again = io.read_stdin()?;
+    print(repr(again));
+    let end = io.read_line()?;
+    print(end);
+    return Ok(None);
 }

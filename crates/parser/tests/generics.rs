@@ -82,8 +82,8 @@ fn comparisons_are_not_mistaken_for_associated_calls() {
 fn generic_declarations_keep_their_parameters_in_order() {
     let module = module(
         "struct Pair<K, V> {\n    key: K\n    value: V\n}\n\n\
-         impl<K, V> Pair<K, V> {\n    fn flip(self) -> Pair<V, K> {\n        return Pair(key=self.value, value=self.key)\n    }\n}\n\n\
-         fn zip<A, B>(xs: list<A>, ys: list<B>) -> list<tuple<A, B>> {\n    return []\n}\n",
+         impl<K, V> Pair<K, V> {\n    fn flip(self) -> Pair<V, K> {\n        return Pair(key=self.value, value=self.key);\n    }\n}\n\n\
+         fn zip<A, B>(xs: list<A>, ys: list<B>) -> list<tuple<A, B>> {\n    return [];\n}\n",
     );
     let Item::Struct(decl) = &module.items[0] else {
         panic!("expected a struct")
@@ -114,7 +114,7 @@ fn generic_declarations_keep_their_parameters_in_order() {
 fn nested_instances_close_next_to_equals() {
     // `>>=` lexes as `>>` then `=`; both `>` close a list, `=` stays.
     let module = module(
-        "fn main() {\n    let s: Stack<list<int>>= Stack(items=[])\n    let t: Box<Stack<list<int>>>= make()\n}\n",
+        "fn main() {\n    let s: Stack<list<int>>= Stack(items=[]);\n    let t: Box<Stack<list<int>>>= make();\n}\n",
     );
     let Item::Fn(main) = &module.items[0] else {
         panic!("expected a function")

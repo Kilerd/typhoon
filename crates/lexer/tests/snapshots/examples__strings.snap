@@ -21,114 +21,127 @@ LParen @291..292
 RParen @292..293
 Plus @294..295
 Str "!" @296..299
-Newline @299..300
-RBrace @300..301
-Newline @301..302
-Fn @303..305
-Ident `main` @306..310
-LParen @310..311
-RParen @311..312
-LBrace @313..314
-Newline @314..315
-Let @319..322
-Ident `name` @323..327
-Colon @327..328
-Ident `str` @329..332
-Eq @333..334
-Str "Typhoon" @335..344
-Newline @344..345
-Let @349..352
-Ident `greeting` @353..361
-Eq @362..363
-Str "Hello, " @364..373
-Plus @374..375
-Ident `name` @376..380
-Plus @381..382
-Str "!" @383..386
-Newline @386..387
-Ident `print` @391..396
-LParen @396..397
-Ident `greeting` @397..405
-RParen @405..406
-Newline @406..407
-Ident `print` @411..416
-LParen @416..417
-Ident `len` @417..420
+Semi @299..300
+Newline @300..301
+RBrace @301..302
+Newline @302..303
+Fn @304..306
+Ident `main` @307..311
+LParen @311..312
+RParen @312..313
+LBrace @314..315
+Newline @315..316
+Let @320..323
+Ident `name` @324..328
+Colon @328..329
+Ident `str` @330..333
+Eq @334..335
+Str "Typhoon" @336..345
+Semi @345..346
+Newline @346..347
+Let @351..354
+Ident `greeting` @355..363
+Eq @364..365
+Str "Hello, " @366..375
+Plus @376..377
+Ident `name` @378..382
+Plus @383..384
+Str "!" @385..388
+Semi @388..389
+Newline @389..390
+Ident `print` @394..399
+LParen @399..400
+Ident `greeting` @400..408
+RParen @408..409
+Semi @409..410
+Newline @410..411
+Ident `print` @415..420
 LParen @420..421
-Ident `greeting` @421..429
-RParen @429..430
-RParen @430..431
-Newline @431..432
-Ident `print` @437..442
-LParen @442..443
-Ident `shout` @443..448
-LParen @448..449
-Str "hello" @449..456
-RParen @456..457
-RParen @457..458
-Newline @458..459
-Let @464..467
-Ident `words` @468..473
-Colon @473..474
-Ident `list` @475..479
-Lt @479..480
-Ident `str` @480..483
-Gt @483..484
-Eq @485..486
-Str "a fast language" @487..504
-Dot @504..505
-Ident `split` @505..510
-LParen @510..511
-Str " " @511..514
-RParen @514..515
-Newline @515..516
-Ident `print` @520..525
-LParen @525..526
-Ident `len` @526..529
-LParen @529..530
-Ident `words` @530..535
-RParen @535..536
-RParen @536..537
-Newline @537..538
-Ident `print` @542..547
-LParen @547..548
-Ident `words` @548..553
-LBracket @553..554
-Int 1 @554..555
-RBracket @555..556
-RParen @556..557
-Newline @557..558
-Ident `print` @562..567
-LParen @567..568
-Str "-" @568..571
-Dot @571..572
-Ident `join` @572..576
+Ident `len` @421..424
+LParen @424..425
+Ident `greeting` @425..433
+RParen @433..434
+RParen @434..435
+Semi @435..436
+Newline @436..437
+Ident `print` @442..447
+LParen @447..448
+Ident `shout` @448..453
+LParen @453..454
+Str "hello" @454..461
+RParen @461..462
+RParen @462..463
+Semi @463..464
+Newline @464..465
+Let @470..473
+Ident `words` @474..479
+Colon @479..480
+Ident `list` @481..485
+Lt @485..486
+Ident `str` @486..489
+Gt @489..490
+Eq @491..492
+Str "a fast language" @493..510
+Dot @510..511
+Ident `split` @511..516
+LParen @516..517
+Str " " @517..520
+RParen @520..521
+Semi @521..522
+Newline @522..523
+Ident `print` @527..532
+LParen @532..533
+Ident `len` @533..536
+LParen @536..537
+Ident `words` @537..542
+RParen @542..543
+RParen @543..544
+Semi @544..545
+Newline @545..546
+Ident `print` @550..555
+LParen @555..556
+Ident `words` @556..561
+LBracket @561..562
+Int 1 @562..563
+RBracket @563..564
+RParen @564..565
+Semi @565..566
+Newline @566..567
+Ident `print` @571..576
 LParen @576..577
-Ident `words` @577..582
-RParen @582..583
-RParen @583..584
-Newline @584..585
-Let @590..593
-Ident `year` @594..598
-Eq @599..600
-Int 2026 @601..605
-Newline @605..606
-Ident `print` @610..615
-LParen @615..616
-FString @616..642
-    Literal "name=" @618..623
-    Expr "name" @624..628 full @623..629
-    Literal " year=" @629..635
-    Expr "year" @636..640 full @635..641
-RParen @642..643
-Newline @643..644
-Ident `print` @648..653
-LParen @653..654
-FString @654..673
-    Literal "pi=" @656..659
-    Expr "3.14159" @660..667 spec ".2f" @668..671 full @659..672
-RParen @673..674
-Newline @674..675
-RBrace @675..676
-Newline @676..677
-Eof @677..677
+Str "-" @577..580
+Dot @580..581
+Ident `join` @581..585
+LParen @585..586
+Ident `words` @586..591
+RParen @591..592
+RParen @592..593
+Semi @593..594
+Newline @594..595
+Let @600..603
+Ident `year` @604..608
+Eq @609..610
+Int 2026 @611..615
+Semi @615..616
+Newline @616..617
+Ident `print` @621..626
+LParen @626..627
+FString @627..653
+    Literal "name=" @629..634
+    Expr "name" @635..639 full @634..640
+    Literal " year=" @640..646
+    Expr "year" @647..651 full @646..652
+RParen @653..654
+Semi @654..655
+Newline @655..656
+Ident `print` @660..665
+LParen @665..666
+FString @666..685
+    Literal "pi=" @668..671
+    Expr "3.14159" @672..679 spec ".2f" @680..683 full @671..684
+RParen @685..686
+Semi @686..687
+Newline @687..688
+RBrace @688..689
+Newline @689..690
+Eof @690..690

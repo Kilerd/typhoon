@@ -19,17 +19,17 @@ struct Key {
 
 impl Key {
     fn __repr__(self) -> str {
-        return f"Key({self.n})"
+        return f"Key({self.n})";
     }
 }
 
 fn main() {
-    let text = repr(["a", "b"])
-    print(text, len(text))
-    print(hash("typhoon") == hash("typ" + "hoon"), hash("a") == hash("b"))
-    let d: dict<Key, int> = {}
-    d[Key(n=1)] = 1
-    d[Key(n=2)] = 2
-    print(d[Key(n=1)], Key(n=2) in d, d.pop(Key(n=2)), len(d) - 1)
-    print([Key(n=1)])
+    let text = repr(["a", "b"]);
+    print(text, len(text));
+    print(hash("typhoon") == hash("typ" + "hoon"), hash("a") == hash("b"));
+    let d: dict<Key, int> = {};
+    d[Key(n=1)] = 1;
+    d[Key(n=2)] = 2;
+    print(d[Key(n=1)], Key(n=2) in d, d.pop(Key(n=2)), len(d) - 1);
+    print([Key(n=1)]);
 }

@@ -4,11 +4,11 @@
 
 fn pick(n: int) -> int {
     if n > 0 {
-        return
+        return;
     }
-    return 0
+    return 0;
 }
 
 fn main() {
-    print(pick(1))
+    print(pick(1));
 }

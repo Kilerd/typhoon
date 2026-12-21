@@ -22,33 +22,33 @@ struct Box {
 
 fn tagged(n: int) -> Result<tuple<int, bool>, str> {
     if n > 0 {
-        return Ok((n, n % 2 == 1))
+        return Ok((n, n % 2 == 1));
     }
-    return Err("t")
+    return Err("t");
 }
 
 fn main() {
-    let flags: list<Result<bool, float>> = [Ok(True), Err(2.5), Ok(False)]
-    let units: list<Result<None, str>> = [Ok(None), Err("e")]
-    print(flags, units)
-    print(tagged(1), tagged(0), tagged(0).unwrap_or((1, False)))
+    let flags: list<Result<bool, float>> = [Ok(True), Err(2.5), Ok(False)];
+    let units: list<Result<None, str>> = [Ok(None), Err("e")];
+    print(flags, units);
+    print(tagged(1), tagged(0), tagged(0).unwrap_or((1, False)));
 
-    let b = Box(r=Ok([1, 2]), s=Err(Ok(3)))
-    print(b, b.r)
-    print(b == Box(r=Ok([1, 2]), s=Err(Ok(3))), b == Box(r=Ok([1]), s=Err(Ok(3))), Ok(True) in flags, Err(2.5) in flags)
-    print(Err("x") not in units, Ok(None) not in units, units[1] is not Ok)
+    let b = Box(r=Ok([1, 2]), s=Err(Ok(3)));
+    print(b, b.r);
+    print(b == Box(r=Ok([1, 2]), s=Err(Ok(3))), b == Box(r=Ok([1]), s=Err(Ok(3))), Ok(True) in flags, Err(2.5) in flags);
+    print(Err("x") not in units, Ok(None) not in units, units[1] is not Ok);
 
-    let nested: list<Result<Result<str, int>, None>> = [Ok(Ok("a")), Err(None)]
-    let deep: Result<Result<int, str>, int> = Ok(Err("inner"))
-    print(repr(nested[0]), str(nested[1]), deep)
-    print(deep == Ok(Err("inner")), deep == Ok(Ok(0)))
+    let nested: list<Result<Result<str, int>, None>> = [Ok(Ok("a")), Err(None)];
+    let deep: Result<Result<int, str>, int> = Ok(Err("inner"));
+    print(repr(nested[0]), str(nested[1]), deep);
+    print(deep == Ok(Err("inner")), deep == Ok(Ok(0)));
 
-    let maybe: Result<int, str> | None = Ok(1)
-    let absent: Result<int, str> | None = None
-    print(f"{maybe} | {absent}")
+    let maybe: Result<int, str> | None = Ok(1);
+    let absent: Result<int, str> | None = None;
+    print(f"{maybe} | {absent}");
 
-    let mut table: dict<str, Result<int, str>> = {"x": Ok(1)}
-    table["y"] = Err("no")
-    print(len(table) + 1, table)
-    print(table["x"] == Ok(1), table.get("y") == Err("no"), table.get("z") == Ok(1))
+    let mut table: dict<str, Result<int, str>> = {"x": Ok(1)};
+    table["y"] = Err("no");
+    print(len(table) + 1, table);
+    print(table["x"] == Ok(1), table.get("y") == Err("no"), table.get("z") == Ok(1));
 }

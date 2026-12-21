@@ -5,10 +5,10 @@
 # expect: still running
 
 fn panic(msg: str) {
-    print("logged:", msg)
+    print("logged:", msg);
 }
 
 fn main() {
-    panic("disk almost full")
-    print("still running")
+    panic("disk almost full");
+    print("still running");
 }

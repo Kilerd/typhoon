@@ -5,15 +5,15 @@
 
 fn label(n: int) -> str | None {
     if n > 0 {
-        return "pos"
+        return "pos";
     }
-    return None
+    return None;
 }
 
 fn main() {
-    let mut s = label(1)
+    let mut s = label(1);
     if s is not None {
-        s = label(0)
-        print(s.upper())
+        s = label(0);
+        print(s.upper());
     }
 }

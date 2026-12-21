@@ -6,8 +6,8 @@
 # error: declare it with `let totla = ...` or `let mut totla = ...`
 
 fn main() {
-    let mut total = 0
-    totla = total + 1
-    totla = totla + 1
-    print(total, totla)
+    let mut total = 0;
+    totla = total + 1;
+    totla = totla + 1;
+    print(total, totla);
 }

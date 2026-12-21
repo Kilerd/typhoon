@@ -5,10 +5,10 @@
 # error: value is not used
 
 fn f(r: Result<int, str>) -> Result<None, str> {
-    r?
-    return Ok(None)
+    r?;
+    return Ok(None);
 }
 
 fn main() {
-    let _ = f(Ok(1))
+    let _ = f(Ok(1));
 }

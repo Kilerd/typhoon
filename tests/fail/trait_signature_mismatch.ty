@@ -6,7 +6,7 @@
 # error: found `fn same(self, other: int) -> bool`
 
 trait Same {
-    fn same(self, other: Self) -> bool
+    fn same(self, other: Self) -> bool;
 }
 
 struct Tag {
@@ -15,10 +15,10 @@ struct Tag {
 
 impl Same for Tag {
     fn same(self, other: int) -> bool {
-        return self.v == other
+        return self.v == other;
     }
 }
 
 fn main() {
-    print(Tag(v=1).same(1))
+    print(Tag(v=1).same(1));
 }

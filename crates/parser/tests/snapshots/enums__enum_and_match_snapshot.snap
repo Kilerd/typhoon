@@ -1,8 +1,8 @@
 ---
 source: crates/parser/tests/enums.rs
-expression: "typhoon_ast::dump(&module(\"@derive(Eq, Repr)\\npub enum Expr<T> {\\n    Int(int)\\n    Bin(op: BinOp, lhs: Expr<T>)\\n    Empty\\n}\\n\\nfn eval(e: Expr<int>) -> int {\\n    match e {\\n        Expr.Int(mut n) | Expr.Empty => { return 0 }\\n        Expr.Bin(op=BinOp.Add, ..) => {}\\n        _ => {}\\n    }\\n    return 1\\n}\\n\"))"
+expression: "typhoon_ast::dump(&module(\"@derive(Eq, Repr)\\npub enum Expr<T> {\\n    Int(int)\\n    Bin(op: BinOp, lhs: Expr<T>)\\n    Empty\\n}\\n\\nfn eval(e: Expr<int>) -> int {\\n    match e {\\n        Expr.Int(mut n) | Expr.Empty => { return 0; }\\n        Expr.Bin(op=BinOp.Add, ..) => {}\\n        _ => {}\\n    }\\n    return 1;\\n}\\n\"))"
 ---
-Module @0..272
+Module @0..274
   pub EnumDecl `Expr` @0..94
     derive `Eq` @8..10
     derive `Repr` @12..16
@@ -16,29 +16,29 @@ Module @0..272
         type Named `Expr` @74..81
           arg Named `T` @79..80
     variant `Empty` @87..92
-  FnDecl `eval` @96..271
+  FnDecl `eval` @96..273
     param `e` @104..116
       type Named `Expr` @107..116
         arg Named `int` @112..115
     ret Named `int` @121..124
-    body Block @125..271
-      Match @131..256
+    body Block @125..273
+      Match @131..257
         keyword `match` @131..136
         subject Name `e` @137..138
-        arm MatchArm @149..193
+        arm MatchArm @149..194
           pattern Or @149..177
             Variant `Expr`.`Int` (tuple) @149..164
               Binding mut `n` @158..163
             Variant `Expr`.`Empty` @167..177
-          body Block @181..193
+          body Block @181..194
             Return @183..191
               Int 0 @190..191
-        arm MatchArm @202..234
-          pattern Variant `Expr`.`Bin` (named, ..) @202..228
-            `op` Variant `BinOp`.`Add` @214..223
-          body Block @232..234
-        arm MatchArm @243..250
-          pattern Wildcard @243..244
-          body Block @248..250
-      Return @261..269
-        Int 1 @268..269
+        arm MatchArm @203..235
+          pattern Variant `Expr`.`Bin` (named, ..) @203..229
+            `op` Variant `BinOp`.`Add` @215..224
+          body Block @233..235
+        arm MatchArm @244..251
+          pattern Wildcard @244..245
+          body Block @249..251
+      Return @262..270
+        Int 1 @269..270

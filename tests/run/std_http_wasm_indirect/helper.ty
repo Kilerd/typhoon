@@ -1,5 +1,5 @@
-import std.http
+import std.http;
 
 pub fn default_header_cap() -> int {
-    return http.ServerConfig.default().max_header_bytes
+    return http.ServerConfig.default().max_header_bytes;
 }

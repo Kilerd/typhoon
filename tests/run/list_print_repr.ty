@@ -29,55 +29,55 @@
 
 fn main() {
     # list<int>: several elements, one element, negatives.
-    let ints: list<int> = [1, 2, 3]
-    print(ints)
-    print([42])
-    print([-1, 0, 1000000])
+    let ints: list<int> = [1, 2, 3];
+    print(ints);
+    print([42]);
+    print([-1, 0, 1000000]);
 
     # An empty list prints as `[]`.
-    let empty: list<int> = []
-    print(empty)
+    let empty: list<int> = [];
+    print(empty);
 
     # list<float>: every element keeps a `.` or an exponent, signed zero included.
-    let floats: list<float> = [0.5, 5.0, -0.0, 1e30, -1.5e-07]
-    print(floats)
-    print([0.1 + 0.2])
+    let floats: list<float> = [0.5, 5.0, -0.0, 1e30, -1.5e-07];
+    print(floats);
+    print([0.1 + 0.2]);
 
     # list<bool> prints True / False.
-    print([True, False, True])
-    print([1 < 2])
+    print([True, False, True]);
+    print([1 < 2]);
 
     # A bare str prints unquoted, a str inside a container is quoted and the
     # quote, backslash, newline and tab characters are escaped.
-    print("plain")
-    print(["plain"])
-    print(["q\"x", "b\\c", "d\ne"])
-    print(["", "台风", "tab\there"])
+    print("plain");
+    print(["plain"]);
+    print(["q\"x", "b\\c", "d\ne"]);
+    print(["", "台风", "tab\there"]);
 
     # Nesting: an inner empty list still prints as `[]`.
-    let grid: list<list<int>> = [[1], [2, 3], []]
-    print(grid)
-    let names: list<list<str>> = [["a", "b"], []]
-    print(names)
+    let grid: list<list<int>> = [[1], [2, 3], []];
+    print(grid);
+    let names: list<list<str>> = [["a", "b"], []];
+    print(names);
 
     # A list of tuples; a one-element tuple keeps its trailing comma.
-    let pairs: list<tuple<int, str>> = [(1, "a"), (2, "b")]
-    print(pairs)
-    let singles: list<tuple<int>> = [(1,), (2,)]
-    print(singles)
+    let pairs: list<tuple<int, str>> = [(1, "a"), (2, "b")];
+    print(pairs);
+    let singles: list<tuple<int>> = [(1,), (2,)];
+    print(singles);
 
     # A list beside other arguments: exactly one space between arguments.
-    print("ints:", ints, len(ints), True)
-    print(ints, floats, ["plain"])
+    print("ints:", ints, len(ints), True);
+    print(ints, floats, ["plain"]);
 
     # The same list before and after each mutation.
-    print(ints)
-    ints.append(4)
-    ints[0] = 9
-    print(ints)
-    let last = ints.pop()
-    print(last)
-    print(ints)
-    ints.clear()
-    print(ints, len(ints))
+    print(ints);
+    ints.append(4);
+    ints[0] = 9;
+    print(ints);
+    let last = ints.pop();
+    print(last);
+    print(ints);
+    ints.clear();
+    print(ints, len(ints));
 }

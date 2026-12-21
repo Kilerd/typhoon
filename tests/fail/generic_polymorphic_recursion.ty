@@ -6,11 +6,11 @@
 
 fn nest<T>(x: T, n: int) -> int {
     if n == 0 {
-        return 0
+        return 0;
     }
-    return nest([x], n - 1) + 1
+    return nest([x], n - 1) + 1;
 }
 
 fn main() {
-    print(nest(1, 3))
+    print(nest(1, 3));
 }

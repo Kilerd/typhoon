@@ -3,8 +3,8 @@
 # exit: 101
 # stderr-exact: panic: exit code must be in range(0, 256)
 
-import std.process
+import std.process;
 
 fn main() {
-    process.exit(256)
+    process.exit(256);
 }

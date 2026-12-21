@@ -10,23 +10,23 @@
 # expect: ["GGT", "GTA", "TAT", "ATT", "TTT", "TTT", "TTA", "TAA", "AAT", "ATT"]
 
 fn main() {
-    let s = "typhoon"
-    print(s[0:3], s[3:], s[:3], s[-4:], s[:-1], s[:])
-    print(s[2:2] == "", s[5:2] == "", s[10:20] == "", len(s[-100:100]))
+    let s = "typhoon";
+    print(s[0:3], s[3:], s[:3], s[-4:], s[:-1], s[:]);
+    print(s[2:2] == "", s[5:2] == "", s[10:20] == "", len(s[-100:100]));
 
-    let line = "name=Typhoon year=2026"
-    let eq = line.find("=")
-    let sp = line.find(" ")
-    print(line[:eq], line[eq + 1:sp], line[sp + 1:])
+    let line = "name=Typhoon year=2026";
+    let eq = line.find("=");
+    let sp = line.find(" ");
+    print(line[:eq], line[eq + 1:sp], line[sp + 1:]);
 
-    let u = "台风 typhoon"
-    print(u[:2], u[3:], len(u[1:4]))
-    print(u[u.find("t"):])
+    let u = "台风 typhoon";
+    print(u[:2], u[3:], len(u[1:4]));
+    print(u[u.find("t"):]);
 
-    let dna = "GGTATTTTAATT"
-    let kmers: list<str> = []
+    let dna = "GGTATTTTAATT";
+    let kmers: list<str> = [];
     for i in range(len(dna) - 3 + 1) {
-        kmers.append(dna[i:i + 3])
+        kmers.append(dna[i:i + 3]);
     }
-    print(kmers)
+    print(kmers);
 }

@@ -6,6 +6,6 @@ pub struct Point {
 
 impl Point {
     pub fn origin() -> Self {
-        return Self(x=0.0, y=0.0)
+        return Self(x=0.0, y=0.0);
     }
 }

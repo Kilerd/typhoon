@@ -4,12 +4,12 @@
 # exit: 101
 # stderr-exact: panic: json: unexpected end_object()
 
-import std.json
+import std.json;
 
 fn main() {
-    let w = json.JsonWriter.new()
-    w.begin_object()
-    w.key("k")
-    let _ = w.float(0.0 / 0.0)
-    w.end_object()
+    let w = json.JsonWriter.new();
+    w.begin_object();
+    w.key("k");
+    let _ = w.float(0.0 / 0.0);
+    w.end_object();
 }

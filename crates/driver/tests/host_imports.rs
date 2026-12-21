@@ -484,10 +484,10 @@ fn wasmtime_env_get_too_long_panics_out_of_memory() {
         return;
     }
     let src = r#"
-import std.env
+import std.env;
 
 fn main() {
-    print(env.get("BIG"))
+    print(env.get("BIG"));
 }
 "#;
     let wasm_bytes =
@@ -512,13 +512,13 @@ fn wasmtime_fixed_clocks_match_exact_time_conversions() {
         return;
     }
     let src = r#"
-import std.time
+import std.time;
 
 fn main() {
-    print(time.time_ns())
-    print(time.time())
-    print(time.monotonic_ns())
-    print(time.monotonic())
+    print(time.time_ns());
+    print(time.time());
+    print(time.monotonic_ns());
+    print(time.monotonic());
 }
 "#;
     let wasm_bytes =
@@ -655,11 +655,11 @@ fn wasmtime_list_dir_too_long_panics_out_of_memory() {
         return;
     }
     let src = r#"
-import std.fs
+import std.fs;
 
 fn main() {
-    let r = fs.list_dir(".")
-    print(r)
+    let r = fs.list_dir(".");
+    print(r);
 }
 "#;
     let wasm_bytes =
@@ -689,15 +689,15 @@ fn wasmtime_fs_imports_reject_paths_escaping_case_directory() {
     for (name, src) in [
         (
             "write_escape",
-            "import std.fs\nfn main() {\n    let _ = fs.write_text(\"../outside.txt\", \"x\")\n}\n",
+            "import std.fs;\nfn main() {\n    let _ = fs.write_text(\"../outside.txt\", \"x\");\n}\n",
         ),
         (
             "list_escape",
-            "import std.fs\nfn main() {\n    let _ = fs.list_dir(\"..\")\n}\n",
+            "import std.fs;\nfn main() {\n    let _ = fs.list_dir(\"..\");\n}\n",
         ),
         (
             "stat_escape",
-            "import std.fs\nfn main() {\n    print(fs.exists(\"../outside.txt\"))\n}\n",
+            "import std.fs;\nfn main() {\n    print(fs.exists(\"../outside.txt\"));\n}\n",
         ),
     ] {
         let wasm_bytes =

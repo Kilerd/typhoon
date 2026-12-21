@@ -9,24 +9,24 @@
 # expect: [(1,), (2,)]
 
 fn main() {
-    let d: dict<tuple<int>, str> = {}
-    d[(1,)] = "one"
-    d[(2,)] = "two"
-    print(len(d), d)
-    print((1,) in d, (3,) in d)
-    print(d[(1,)])
+    let d: dict<tuple<int>, str> = {};
+    d[(1,)] = "one";
+    d[(2,)] = "two";
+    print(len(d), d);
+    print((1,) in d, (3,) in d);
+    print(d[(1,)]);
 
-    let b: set<tuple<bool>> = set()
-    b.add((True,))
-    b.add((False,))
-    b.add((True,))
-    print(len(b), b, (True,) in b)
+    let b: set<tuple<bool>> = set();
+    b.add((True,));
+    b.add((False,));
+    b.add((True,));
+    print(len(b), b, (True,) in b);
 
-    let s: set<tuple<str>> = set()
-    s.add(("a",))
-    s.add(("b",))
-    s.add(("a",))
-    print(len(s), s)
-    print(("b",) in s, ("c",) in s)
-    print(sorted(d.keys()))
+    let s: set<tuple<str>> = set();
+    s.add(("a",));
+    s.add(("b",));
+    s.add(("a",));
+    print(len(s), s);
+    print(("b",) in s, ("c",) in s);
+    print(sorted(d.keys()));
 }

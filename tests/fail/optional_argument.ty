@@ -9,15 +9,15 @@ struct Point {
 
 fn find(flag: bool) -> Point | None {
     if flag {
-        return Point(x=1.0)
+        return Point(x=1.0);
     }
-    return None
+    return None;
 }
 
 fn show(p: Point) {
-    print(p.x)
+    print(p.x);
 }
 
 fn main() {
-    show(find(True))
+    show(find(True));
 }

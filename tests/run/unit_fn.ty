@@ -35,79 +35,79 @@
 
 fn banner(title: str) {
     # a unit function that only prints
-    print("==", title, "==")
+    print("==", title, "==");
 }
 
 fn describe(n: int) {
     # a bare `return` in the middle skips everything after it
     if n < 0 {
-        print(n, "is negative, nothing more to say")
-        return
+        print(n, "is negative, nothing more to say");
+        return;
     }
-    print(n, "is not negative")
+    print(n, "is not negative");
     if n % 2 == 0 {
-        print(n, "is even")
+        print(n, "is even");
     } else {
-        print(n, "is odd")
+        print(n, "is odd");
     }
-    print("end of describe for", n)
+    print("end of describe for", n);
 }
 
 fn report(prefix: str, value: int) {
     # a unit function calling other unit functions
-    banner(prefix)
-    describe(value)
+    banner(prefix);
+    describe(value);
 }
 
 fn tick(i: int) {
-    print("tick", i)
+    print("tick", i);
 }
 
 fn note(label: str, times: int = 2) {
     for i in range(times) {
-        print(label, i)
+        print(label, i);
     }
 }
 
 fn countdown(n: int) {
     # early return out of a loop-carrying unit function
-    let mut i = n
+    let mut i = n;
     while True {
         if i == 0 {
-            print("liftoff")
-            return
+            print("liftoff");
+            return;
         }
-        print(i)
-        i = i - 1
+        print(i);
+        i = i - 1;
     }
-    print("never reached")
+    print("never reached");
 }
 
 fn main() {
-    banner("start")
+    banner("start");
 
-    describe(4)
-    describe(7)
-    describe(-3)
+    describe(4);
+    describe(7);
+    describe(-3);
 
-    report("pair", 10)
+    report("pair", 10);
 
     for i in range(3) {
-        tick(i)
+        tick(i);
     }
 
-    let mut n = 0
+    let mut n = 0;
     while n < 2 {
-        tick(n * 10)
-        n = n + 1
+        tick(n * 10);
+        n = n + 1;
     }
 
-    note("twice")
-    note("once", 1)
-    note(label="kw", times=3)
+    note("twice");
+    note("once", 1);
+    note(label="kw", times=3);
 
-    countdown(3)
-    countdown(0)
+    countdown(3);
+    countdown(0);
 
-    banner("done")
+    banner("done");
 }

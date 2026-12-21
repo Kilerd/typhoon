@@ -5,9 +5,9 @@
 # error: `Self` has no method `nme`
 
 trait Greeter {
-    fn name(self) -> str
+    fn name(self) -> str;
     fn greet(self) -> str {
-        return "hi " + self.nme()
+        return "hi " + self.nme();
     }
 }
 
@@ -15,7 +15,7 @@ struct A {}
 
 impl Greeter for A {
     fn name(self) -> str {
-        return "a"
+        return "a";
     }
 }
 
@@ -23,10 +23,10 @@ struct B {}
 
 impl Greeter for B {
     fn name(self) -> str {
-        return "b"
+        return "b";
     }
 }
 
 fn main() {
-    print(A().greet(), B().greet())
+    print(A().greet(), B().greet());
 }

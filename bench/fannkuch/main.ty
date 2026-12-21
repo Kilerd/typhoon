@@ -10,91 +10,91 @@
 # expect: 556355
 # expect: Pfannkuchen(11) = 51
 
-const N: int = 11
+const N: int = 11;
 
 # fannkuch returns (checksum, max_flips) for the permutations of [0, n).
 fn fannkuch(n: int) -> tuple<int, int> {
-    let perm: list<int> = []
-    let perm1: list<int> = []
-    let count: list<int> = []
+    let perm: list<int> = [];
+    let perm1: list<int> = [];
+    let count: list<int> = [];
     for i in range(n) {
-        perm.append(0)
-        perm1.append(i)
-        count.append(0)
+        perm.append(0);
+        perm1.append(i);
+        count.append(0);
     }
 
-    let mut checksum = 0
-    let mut max_flips = 0
-    let mut perm_count = 0
-    let mut r = n
+    let mut checksum = 0;
+    let mut max_flips = 0;
+    let mut perm_count = 0;
+    let mut r = n;
     while True {
         # Rotate the first r elements back into their reset state.
         while r != 1 {
-            count[r - 1] = r
-            r = r - 1
+            count[r - 1] = r;
+            r = r - 1;
         }
 
         for i in range(n) {
-            perm[i] = perm1[i]
+            perm[i] = perm1[i];
         }
 
         # Flip: reverse the first perm[0]+1 elements until perm[0] is 0.
-        let mut flips = 0
-        let mut k = perm[0]
+        let mut flips = 0;
+        let mut k = perm[0];
         while k != 0 {
-            let mut i = 0
-            let mut j = k
+            let mut i = 0;
+            let mut j = k;
             while i < j {
-                let t = perm[i]
-                perm[i] = perm[j]
-                perm[j] = t
-                i = i + 1
-                j = j - 1
+                let t = perm[i];
+                perm[i] = perm[j];
+                perm[j] = t;
+                i = i + 1;
+                j = j - 1;
             }
-            flips = flips + 1
-            k = perm[0]
+            flips = flips + 1;
+            k = perm[0];
         }
 
         if flips > max_flips {
-            max_flips = flips
+            max_flips = flips;
         }
         if perm_count % 2 == 0 {
-            checksum = checksum + flips
+            checksum = checksum + flips;
         } else {
-            checksum = checksum - flips
+            checksum = checksum - flips;
         }
-        perm_count = perm_count + 1
+        perm_count = perm_count + 1;
 
         # Next permutation, in the order the benchmark prescribes.
-        let mut done = False
+        let mut done = False;
         while True {
             if r == n {
-                done = True
-                break
+                done = True;
+                break;
             }
-            let p0 = perm1[0]
-            let mut i = 0
+            let p0 = perm1[0];
+            let mut i = 0;
             while i < r {
-                perm1[i] = perm1[i + 1]
-                i = i + 1
+                perm1[i] = perm1[i + 1];
+                i = i + 1;
             }
-            perm1[r] = p0
-            count[r] = count[r] - 1
+            perm1[r] = p0;
+            count[r] = count[r] - 1;
             if count[r] > 0 {
-                break
+                break;
             }
-            r = r + 1
+            r = r + 1;
         }
         if done {
-            break
+            break;
         }
     }
 
-    return (checksum, max_flips)
+    return (checksum, max_flips);
 }
 
 fn main() {
-    let (checksum, max_flips) = fannkuch(N)
-    print(checksum)
-    print(f"Pfannkuchen({N}) = {max_flips}")
+    let (checksum, max_flips) = fannkuch(N);
+    print(checksum);
+    print(f"Pfannkuchen({N}) = {max_flips}");
 }

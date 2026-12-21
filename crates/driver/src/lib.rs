@@ -34,7 +34,7 @@
 //! use typhoon_driver::{BuildOptions, compile_source, run_binary};
 //!
 //! let opts = BuildOptions::default();
-//! let artifact = compile_source("hello.ty", "fn main() {\n    print(\"hi\")\n}\n", &opts)?;
+//! let artifact = compile_source("hello.ty", "fn main() {\n    print(\"hi\");\n}\n", &opts)?;
 //! let output = run_binary(artifact.binary(), &[], b"", None)?;
 //! assert_eq!(output.stdout, b"hi\n");
 //! # Ok::<(), typhoon_driver::DriverError>(())

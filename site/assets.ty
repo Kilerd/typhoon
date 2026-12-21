@@ -3,12 +3,12 @@
 # large body straight from the cached `bytes`, without copying it
 # (RFC-0014 §4.4.2 #4), and nothing touches the file system after start-up.
 
-import std.fs
-import std.http.proto
+import std.fs;
+import std.http.proto;
 
 # Deeper than any directory web/build.sh writes; a symbolic link that loops
 # back to its parent stops here instead of recursing forever.
-const MAX_DEPTH: int = 8
+const MAX_DEPTH: int = 8;
 
 pub struct Asset {
     content_type: str
@@ -20,9 +20,9 @@ pub struct Asset {
 # (`index.html`, `pkg/loader.js`): the key `proto.resolve_static_path` makes of
 # a request path. What `skipped` names is left out.
 pub fn load(root: str) -> Result<dict<str, Asset>, str> {
-    let files: dict<str, Asset> = {}
-    load_dir(root, "", files, 0)?
-    return Ok(files)
+    let files: dict<str, Asset> = {};
+    load_dir(root, "", files, 0)?;
+    return Ok(files);
 }
 
 # Names that start with `.` (`proto.resolve_static_path` rejects them anyway),
@@ -35,43 +35,43 @@ fn skipped(name: str) -> bool {
         or name.endswith(".sh")
         or name.endswith(".map")
         or name.endswith(".template.html")
-    )
+    );
 }
 
 fn load_dir(root: str, rel: str, files: dict<str, Asset>, depth: int) -> Result<None, str> {
     if depth > MAX_DEPTH {
-        return Err(f"{root}/{rel}: nested more than {MAX_DEPTH} directories deep")
+        return Err(f"{root}/{rel}: nested more than {MAX_DEPTH} directories deep");
     }
-    let mut dir = root
+    let mut dir = root;
     if rel != "" {
-        dir = f"{root}/{rel}"
+        dir = f"{root}/{rel}";
     }
-    let names = fs.list_dir(dir)
+    let names = fs.list_dir(dir);
     if names is Err {
-        return Err(names.message())
+        return Err(names.message());
     }
     for name in names {
         if skipped(name) {
-            continue
+            continue;
         }
-        let mut key = name
+        let mut key = name;
         if rel != "" {
-            key = f"{rel}/{name}"
+            key = f"{rel}/{name}";
         }
-        let path = f"{root}/{key}"
+        let path = f"{root}/{key}";
         if fs.is_dir(path) {
-            load_dir(root, key, files, depth + 1)?
+            load_dir(root, key, files, depth + 1)?;
         } else if fs.is_file(path) {
-            let data = fs.read_bytes(path)
+            let data = fs.read_bytes(path);
             if data is Err {
-                return Err(data.message())
+                return Err(data.message());
             }
             files[key] = Asset(
                 content_type=proto.mime_type(key),
                 body=data,
                 immutable=key.startswith("assets/"),
-            )
+            );
         }
     }
-    return Ok(None)
+    return Ok(None);
 }

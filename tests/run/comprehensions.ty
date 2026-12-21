@@ -16,31 +16,31 @@
 
 fn maybe_even(n: int) -> int | None {
     if n % 2 == 0 {
-        return n
+        return n;
     }
-    return None
+    return None;
 }
 
 fn main() {
-    print([x * x for x in range(5)])
+    print([x * x for x in range(5)]);
 
-    let xs = [3, -1, 4, -1, 5]
-    print([x for x in xs if x > 0])
+    let xs = [3, -1, 4, -1, 5];
+    print([x for x in xs if x > 0]);
 
-    print([(x, y) for x in range(3) for y in range(x)])
-    print([c.upper() for c in "hello" if c != "l"])
+    print([(x, y) for x in range(3) for y in range(x)]);
+    print([c.upper() for c in "hello" if c != "l"]);
 
-    let m = [[1, 2], [3], []]
-    print([[y * 10 for y in row] for row in m])
-    print([y for row in m for y in row if y % 2 == 1])
+    let m = [[1, 2], [3], []];
+    print([[y * 10 for y in row] for row in m]);
+    print([y for row in m for y in row if y % 2 == 1]);
 
     # An `if` clause narrows like an `if` statement.
-    let found = [v for v in [maybe_even(i) for i in range(5)] if v is not None]
-    print(found, len(found))
+    let found = [v for v in [maybe_even(i) for i in range(5)] if v is not None];
+    print(found, len(found));
 
-    print([i for i in range(10, 0, -3)])
-    print(len([0 for i in range(1000)]))
+    print([i for i in range(10, 0, -3)]);
+    print(len([0 for i in range(1000)]));
 
-    let x = "x is free again"
-    print(x)
+    let x = "x is free again";
+    print(x);
 }

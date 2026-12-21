@@ -4,12 +4,12 @@
 #[test]
 fn io_error_would_block_is_inlined_without_runtime_import() {
     let src = "\
-import std.fs
+import std.fs;
 
 fn main() {
-    let r = fs.read_text(\"missing.txt\")
+    let r = fs.read_text(\"missing.txt\");
     if r is Err {
-        print(r.would_block())
+        print(r.would_block());
     }
 }
 ";
@@ -33,10 +33,10 @@ fn main() {
 #[test]
 fn poller_is_rejected_on_wasm_with_std_net_help() {
     let src = "\
-import std.net
+import std.net;
 
 fn main() {
-    let _ = net.poller()
+    let _ = net.poller();
 }
 ";
     let errs = typhoon_codegen_wasm::compile_to_wasm("poller.ty", src)

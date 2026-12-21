@@ -40,12 +40,12 @@
 # expect: 53	GGTATTTTAATTTATAGT
 
 # fasta's N: section THREE is 5 * N nucleotides long.
-const N: int = 1500000
+const N: int = 1500000;
 
-const IM: int = 139968
-const IA: int = 3877
-const IC: int = 29573
-const IM_F: float = 139968.0
+const IM: int = 139968;
+const IA: int = 3877;
+const IC: int = 29573;
+const IM_F: float = 139968.0;
 
 # fasta's random number generator: `next` is `random(1.0)`.
 struct Lcg {
@@ -54,8 +54,8 @@ struct Lcg {
 
 impl Lcg {
     fn next(self) -> float {
-        self.last = (self.last * IA + IC) % IM
-        return float(self.last) / IM_F
+        self.last = (self.last * IA + IC) % IM;
+        return float(self.last) / IM_F;
     }
 }
 
@@ -63,70 +63,70 @@ impl Lcg {
 fn pick(cumulative: list<float>, r: float) -> int {
     for i in range(len(cumulative)) {
         if r < cumulative[i] {
-            return i
+            return i;
         }
     }
-    return len(cumulative) - 1
+    return len(cumulative) - 1;
 }
 
 # Section THREE of `fasta n`, upper-cased.
 fn make_sequence(n: int) -> str {
-    let rng = Lcg(last=42)
+    let rng = Lcg(last=42);
     # Section ONE repeats a fixed string and draws nothing; section TWO
     # draws one random number per nucleotide.
     for i in range(3 * n) {
-        rng.next()
+        rng.next();
     }
-    let probabilities: list<float> = [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008]
-    let letters: list<str> = ["A", "C", "G", "T"]
-    let cumulative: list<float> = []
-    let mut acc = 0.0
+    let probabilities: list<float> = [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008];
+    let letters: list<str> = ["A", "C", "G", "T"];
+    let cumulative: list<float> = [];
+    let mut acc = 0.0;
     for p in probabilities {
-        acc = acc + p
-        cumulative.append(acc)
+        acc = acc + p;
+        cumulative.append(acc);
     }
-    let parts: list<str> = []
+    let parts: list<str> = [];
     for i in range(5 * n) {
-        parts.append(letters[pick(cumulative, rng.next())])
+        parts.append(letters[pick(cumulative, rng.next())]);
     }
-    return "".join(parts)
+    return "".join(parts);
 }
 
 # Every k-mer of length `frame` with its number of occurrences.
 fn frequencies(seq: str, frame: int) -> dict<str, int> {
-    let counts: dict<str, int> = {}
-    let n = len(seq) - frame + 1
+    let counts: dict<str, int> = {};
+    let n = len(seq) - frame + 1;
     for i in range(n) {
-        let key = seq[i:i + frame]
-        counts[key] = counts.get(key, 0) + 1
+        let key = seq[i:i + frame];
+        counts[key] = counts.get(key, 0) + 1;
     }
-    return counts
+    return counts;
 }
 
 # The k-mers of length `frame` by descending frequency, ties by name.
 fn write_frequencies(seq: str, frame: int) {
-    let counts = frequencies(seq, frame)
-    let total = len(seq) - frame + 1
-    let order: list<tuple<int, str>> = []
+    let counts = frequencies(seq, frame);
+    let total = len(seq) - frame + 1;
+    let order: list<tuple<int, str>> = [];
     for item in counts.items() {
-        order.append((-item[1], item[0]))
+        order.append((-item[1], item[0]));
     }
     for entry in sorted(order) {
-        print(f"{entry[1]} {100.0 * float(-entry[0]) / float(total):.3f}")
+        print(f"{entry[1]} {100.0 * float(-entry[0]) / float(total):.3f}");
     }
-    print("")
+    print("");
 }
 
 fn write_count(seq: str, target: str) {
-    let counts = frequencies(seq, len(target))
-    print(f"{counts.get(target, 0)}\t{target}")
+    let counts = frequencies(seq, len(target));
+    print(f"{counts.get(target, 0)}\t{target}");
 }
 
 fn main() {
-    let seq = make_sequence(N)
-    write_frequencies(seq, 1)
-    write_frequencies(seq, 2)
+    let seq = make_sequence(N);
+    write_frequencies(seq, 1);
+    write_frequencies(seq, 2);
     for target in ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"] {
-        write_count(seq, target)
+        write_count(seq, target);
     }
 }

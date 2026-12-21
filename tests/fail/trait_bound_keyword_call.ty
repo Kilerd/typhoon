@@ -9,7 +9,7 @@
 # error: pass it positionally
 
 trait Sub2 {
-    fn sub(self, a: int, b: int) -> int
+    fn sub(self, a: int, b: int) -> int;
 }
 
 struct C {
@@ -18,18 +18,18 @@ struct C {
 
 impl Sub2 for C {
     fn sub(self, b: int, a: int) -> int {
-        return a - b
+        return a - b;
     }
 }
 
 fn same<T: Eq>(a: T, b: T) -> bool {
-    return a.__eq__(other=b)
+    return a.__eq__(other=b);
 }
 
 fn go<T: Sub2>(x: T) -> int {
-    return x.sub(a=10, b=1)
+    return x.sub(a=10, b=1);
 }
 
 fn main() {
-    print(same(1, 1), go(C(k=0)))
+    print(same(1, 1), go(C(k=0)));
 }

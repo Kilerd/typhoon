@@ -6,15 +6,15 @@
 # expect: inside
 # expect: IoError("read : not found")
 
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    print(fs.read_text("sub/b.txt")?)
-    print(fs.read_text("sub/../a.txt")?)
-    let empty = fs.read_text("")
+    print(fs.read_text("sub/b.txt")?);
+    print(fs.read_text("sub/../a.txt")?);
+    let empty = fs.read_text("");
     if empty is Err {
-        print(empty)
+        print(empty);
     }
-    return Ok(None)
+    return Ok(None);
 }

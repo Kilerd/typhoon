@@ -13,12 +13,12 @@
 # expect: 3:  padded  (8)
 # expect: 4: 台风 café (7)
 
-import std.env
+import std.env;
 
 fn main() {
-    let args = env.args()
-    print(len(args), args)
+    let args = env.args();
+    print(len(args), args);
     for i in range(len(args)) {
-        print(f"{i}: {args[i]} ({len(args[i])})")
+        print(f"{i}: {args[i]} ({len(args[i])})");
     }
 }

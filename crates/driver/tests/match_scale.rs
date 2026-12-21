@@ -58,11 +58,11 @@ fn join(count: usize, sep: &str, item: impl Fn(usize) -> String) -> String {
 /// one value past them; what it prints.
 fn int_arms(count: usize) -> (String, String) {
     let arms = join(count, "\n", |n| {
-        format!("        {n} => {{ return {} }}", n * 7)
+        format!("        {n} => {{ return {}; }}", n * 7)
     });
     let source = format!(
-        "fn code(n: int) -> int {{\n    match n {{\n{arms}\n        _ => {{ return -1 }}\n    }}\n}}\n\n\
-         fn main() {{\n    let mut total = 0\n    for n in range({}) {{\n        total = total + code(n)\n    }}\n    print(total)\n}}\n",
+        "fn code(n: int) -> int {{\n    match n {{\n{arms}\n        _ => {{ return -1; }}\n    }}\n}}\n\n\
+         fn main() {{\n    let mut total = 0;\n    for n in range({}) {{\n        total = total + code(n);\n    }}\n    print(total);\n}}\n",
         count + 1
     );
     let total: usize = (0..count).map(|n| n * 7).sum();
@@ -73,8 +73,8 @@ fn int_arms(count: usize) -> (String, String) {
 fn alternatives(count: usize) -> String {
     let alternatives = join(count, " | ", |n| n.to_string());
     format!(
-        "fn small(n: int) -> str {{\n    match n {{\n        {alternatives} => {{ return \"small\" }}\n        _ => {{ return \"large\" }}\n    }}\n}}\n\n\
-         fn main() {{\n    print(small(0), small({}), small({}), small({count}), small(-1))\n}}\n",
+        "fn small(n: int) -> str {{\n    match n {{\n        {alternatives} => {{ return \"small\"; }}\n        _ => {{ return \"large\"; }}\n    }}\n}}\n\n\
+         fn main() {{\n    print(small(0), small({}), small({}), small({count}), small(-1));\n}}\n",
         count / 2,
         count - 1
     )
@@ -95,9 +95,9 @@ fn wide_tuple(width: usize) -> String {
     let wild = tuple(&|_| "_");
     format!(
         "fn main() {{\n    for t in [{zeros}, {last}, {first}] {{\n        match t {{\n\
-         {last_pattern} => {{ print(\"last\") }}\n\
-         {first_pattern} => {{ print(\"first\") }}\n\
-         {wild} => {{ print(\"other\") }}\n\
+         {last_pattern} => {{ print(\"last\"); }}\n\
+         {first_pattern} => {{ print(\"first\"); }}\n\
+         {wild} => {{ print(\"other\"); }}\n\
          }}\n    }}\n}}\n"
     )
 }
@@ -139,8 +139,8 @@ fn a_bar_in_each_of_thirty_columns() {
         if i % 2 == 0 { "True" } else { "False" }.to_string()
     });
     let source = format!(
-        "fn every(t: {tuple_ty}) -> str {{\n    match t {{\n        ({bars}) => {{ return \"all\" }}\n    }}\n}}\n\n\
-         fn main() {{\n    print(every(({value})))\n}}\n"
+        "fn every(t: {tuple_ty}) -> str {{\n    match t {{\n        ({bars}) => {{ return \"all\"; }}\n    }}\n}}\n\n\
+         fn main() {{\n    print(every(({value})));\n}}\n"
     );
     both("a_bar_in_each_of_thirty_columns", &source, "all\n");
 
@@ -166,8 +166,8 @@ fn every_member(width: usize) -> String {
     let zeros = tuple(&|_| "0".to_string());
     let last = tuple(&|i| if i + 1 == width { "0" } else { "1" }.to_string());
     format!(
-        "fn kind(t: {ty}) -> str {{\n    match t {{\n        {ones} => {{ return \"ones\" }}\n        _ => {{ return \"other\" }}\n    }}\n}}\n\n\
-         fn main() {{\n    print(kind({ones}), kind({zeros}), kind({last}))\n}}\n"
+        "fn kind(t: {ty}) -> str {{\n    match t {{\n        {ones} => {{ return \"ones\"; }}\n        _ => {{ return \"other\"; }}\n    }}\n}}\n\n\
+         fn main() {{\n    print(kind({ones}), kind({zeros}), kind({last}));\n}}\n"
     )
 }
 
@@ -180,8 +180,8 @@ fn nested_member(width: usize) -> String {
     );
     let ones = format!("({})", join(width, ", ", |_| "1".to_string()));
     format!(
-        "fn kind(t: {ty}) -> str {{\n    match t {{\n        ({ones}, 0) => {{ return \"ones\" }}\n        _ => {{ return \"other\" }}\n    }}\n}}\n\n\
-         fn main() {{\n    print(kind(({ones}, 0)), kind(({ones}, 1)))\n}}\n"
+        "fn kind(t: {ty}) -> str {{\n    match t {{\n        ({ones}, 0) => {{ return \"ones\"; }}\n        _ => {{ return \"other\"; }}\n    }}\n}}\n\n\
+         fn main() {{\n    print(kind(({ones}, 0)), kind(({ones}, 1)));\n}}\n"
     )
 }
 
@@ -229,7 +229,7 @@ fn binds_after(count: usize, width: usize, optional: &str, rest: &str) -> String
     let trues = join(width, ", ", |_| "True".to_string());
     let nones = join(width, ", ", |_| "None".to_string());
     let arms = join(count, "\n", |i| {
-        format!("        ({i}, {trues}, {nones}) => {{ return {i} }}")
+        format!("        ({i}, {trues}, {nones}) => {{ return {i}; }}")
     });
     let binds = join(width, ", ", |j| format!("v{j}"));
     let ty = format!(
@@ -238,7 +238,7 @@ fn binds_after(count: usize, width: usize, optional: &str, rest: &str) -> String
         join(width, ", ", |_| optional.to_string())
     );
     format!(
-        "fn code(t: {ty}) -> int {{\n    match t {{\n{arms}\n{rest}        (-1, {trues}, {binds}) => {{ return -1 }}\n        _ => {{ return -2 }}\n    }}\n}}\n\nfn main() {{}}\n"
+        "fn code(t: {ty}) -> int {{\n    match t {{\n{arms}\n{rest}        (-1, {trues}, {binds}) => {{ return -1; }}\n        _ => {{ return -2; }}\n    }}\n}}\n\nfn main() {{}}\n"
     )
 }
 
@@ -253,7 +253,7 @@ fn arms_that_share_many_positions_with_later_queries() {
     const WIDTH: usize = 200;
     let trues = join(WIDTH, ", ", |_| "True".to_string());
     let nones = join(WIDTH - 1, ", ", |_| "None".to_string());
-    let agrees = format!("        (-1, {trues}, True, {nones}) => {{ return -3 }}\n");
+    let agrees = format!("        (-1, {trues}, True, {nones}) => {{ return -3; }}\n");
     compiles("shared", &binds_after(300, WIDTH, "bool | None", &agrees));
 }
 
@@ -314,11 +314,11 @@ fn inside(
     probes: &str,
 ) -> String {
     let arms = join(count, "\n", |k| {
-        format!("        {} => {{ return {k} }}", arm(k))
+        format!("        {} => {{ return {k}; }}", arm(k))
     });
     format!(
         "fn code(v: {subject}) -> int {{\n    match v {{\n{arms}\n{rest}\n    }}\n}}\n\n\
-         fn main() {{\n    print({probes})\n}}\n"
+         fn main() {{\n    print({probes});\n}}\n"
     )
 }
 
@@ -365,7 +365,7 @@ fn ten_thousand_arms_inside_ok() {
             "code(Ok(0)), code(Ok({})), code(Ok({count})), code(Err(\"e\"))",
             count - 1
         );
-        let rest = "        Ok(_) => { return -1 }\n        Err(_) => { return -2 }";
+        let rest = "        Ok(_) => { return -1; }\n        Err(_) => { return -2; }";
         inside(
             "Result<int, str>",
             count,
@@ -382,7 +382,7 @@ fn ten_thousand_arms_inside_ok() {
 fn fifteen_thousand_arms_on_an_optional() {
     let source = |count: usize| {
         let probes = format!("code(0), code({}), code({count}), code(None)", count - 1);
-        let rest = "        None => { return -2 }\n        _ => { return -1 }";
+        let rest = "        None => { return -2; }\n        _ => { return -1; }";
         inside("int | None", count, &|k| k.to_string(), rest, &probes)
     };
     compiles_to_wasm("optional_arms", &source(15_000));
@@ -397,7 +397,7 @@ fn thirty_thousand_arms_on_a_pair() {
             "tuple<int, int>",
             count,
             &|k| format!("({k}, _)"),
-            "        _ => { return -1 }",
+            "        _ => { return -1; }",
             &probes,
         )
     };
@@ -416,8 +416,8 @@ fn a_pattern_nested_sixty_deep() {
     });
     let nest = |inner: &str| (0..DEPTH).fold(inner.to_string(), |inner, _| format!("Ok({inner})"));
     let source = format!(
-        "fn code(v: {ty}) -> int {{\n    match v {{\n        {} => {{ return 1 }}\n        _ => {{ return 0 }}\n    }}\n}}\n\n\
-         fn main() {{\n    print(code({}), code({}))\n}}\n",
+        "fn code(v: {ty}) -> int {{\n    match v {{\n        {} => {{ return 1; }}\n        _ => {{ return 0; }}\n    }}\n}}\n\n\
+         fn main() {{\n    print(code({}), code({}));\n}}\n",
         nest("1"),
         nest("1"),
         nest("2"),
@@ -448,8 +448,8 @@ fn forked(columns: usize, last_ty: &str, last: &str, value: &str, probes: &[Stri
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "fn f(p: tuple<{ints}, {last_ty}>) -> int {{\n    match p {{\n        ({forks}, {last}) => {{ return {value} }}\n        _ => {{ return -1 }}\n    }}\n}}\n\n\
-         fn main() {{\n    print({calls})\n}}\n"
+        "fn f(p: tuple<{ints}, {last_ty}>) -> int {{\n    match p {{\n        ({forks}, {last}) => {{ return {value}; }}\n        _ => {{ return -1; }}\n    }}\n}}\n\n\
+         fn main() {{\n    print({calls});\n}}\n"
     )
 }
 
@@ -507,7 +507,7 @@ fn a_wide_optional_tested_under_each_of_hundreds_of_cases() {
             &format!("tuple<int, {optional}>"),
             count,
             &|k| format!("({k}, None)"),
-            "        _ => { return -1 }",
+            "        _ => { return -1; }",
             &probes,
         )
     };
@@ -521,13 +521,13 @@ fn matches_nested_sixty_deep_in_their_first_arms() {
     // 31 deep, and the next `match` runs inside its first arm.
     const LEVELS: usize = 60;
     let all_true = format!("({})", repeat(31, "True"));
-    let mut body = "return 1".to_string();
+    let mut body = "return 1;".to_string();
     for _ in 0..LEVELS {
-        body = format!("match t {{\n{all_true} => {{\n{body}\n}}\n_ => {{ return 0 }}\n}}");
+        body = format!("match t {{\n{all_true} => {{\n{body}\n}}\n_ => {{ return 0; }}\n}}");
     }
     let one_false = format!("(False, {})", repeat(30, "True"));
     let source = format!(
-        "fn f(t: tuple<{}>) -> int {{\n{body}\n}}\n\nfn main() {{\n    print(f({all_true}), f({one_false}))\n}}\n",
+        "fn f(t: tuple<{}>) -> int {{\n{body}\n}}\n\nfn main() {{\n    print(f({all_true}), f({one_false}));\n}}\n",
         repeat(31, "bool")
     );
     both("nested_matches", &source, "1 0\n");
@@ -542,11 +542,11 @@ fn a_thousand_matches_of_two_arms_in_one_function() {
     let source = |copies: usize| {
         let pairs = join(64, " | ", |k| format!("({}, {}, _, _)", k / 8, k % 8));
         let one = format!(
-            "    match t {{\n        (100, 100, _, _) => {{ r = r + 7 }}\n        {pairs} | _ => {{ r = r + 1 }}\n    }}\n"
+            "    match t {{\n        (100, 100, _, _) => {{ r = r + 7; }}\n        {pairs} | _ => {{ r = r + 1; }}\n    }}\n"
         );
         format!(
-            "fn f(t: tuple<int, int, int, int>) -> int {{\n    let mut r = 0\n{}    return r\n}}\n\n\
-             fn main() {{\n    print(f((0, 1, 2, 3)), f((100, 100, 3, 3)))\n}}\n",
+            "fn f(t: tuple<int, int, int, int>) -> int {{\n    let mut r = 0;\n{}    return r;\n}}\n\n\
+             fn main() {{\n    print(f((0, 1, 2, 3)), f((100, 100, 3, 3)));\n}}\n",
             one.repeat(copies)
         )
     };

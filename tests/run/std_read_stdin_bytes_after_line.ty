@@ -8,14 +8,14 @@
 # expect: b"second line\nthird\n"
 # expect: None
 
-import std.io
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let line = io.read_line()?
-    let rest = io.read_stdin_bytes()?
-    let after = io.read_line()?
-    print(line)
-    print(rest)
-    print(after)
-    return Ok(None)
+    let line = io.read_line()?;
+    let rest = io.read_stdin_bytes()?;
+    let after = io.read_line()?;
+    print(line);
+    print(rest);
+    print(after);
+    return Ok(None);
 }

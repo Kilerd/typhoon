@@ -27,16 +27,16 @@ enum Shape {
 }
 
 fn main() {
-    let c = Color
-    let d = Color.Green
-    let e = d.Red
-    let s = Shape.Circle(r=1.0)
-    let r = s.r
-    let f = Color.Red()
-    let g = Shape.Square(side=2)
-    let h = Shape.Circle(1.0)
-    let i = Shape.Square
-    let j = Color.Purple
-    let k = Shape.Square(1, 2)
-    let l = Color(1)
+    let c = Color;
+    let d = Color.Green;
+    let e = d.Red;
+    let s = Shape.Circle(r=1.0);
+    let r = s.r;
+    let f = Color.Red();
+    let g = Shape.Square(side=2);
+    let h = Shape.Circle(1.0);
+    let i = Shape.Square;
+    let j = Color.Purple;
+    let k = Shape.Square(1, 2);
+    let l = Color(1);
 }

@@ -5,9 +5,9 @@
 # error: `is` cannot compare `bytes` and `list<int>`
 
 fn main() {
-    let b = b"hi"
-    let s = "hi"
-    let xs = [1, 2]
-    print(b is s)
-    print(b is xs)
+    let b = b"hi";
+    let s = "hi";
+    let xs = [1, 2];
+    print(b is s);
+    print(b is xs);
 }

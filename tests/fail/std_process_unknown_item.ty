@@ -3,6 +3,6 @@
 # error: module `std.process` has no item `spawn`
 # errors: 1
 
-import std.process.spawn
+import std.process.spawn;
 
 fn main() {}

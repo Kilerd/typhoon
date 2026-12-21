@@ -7,22 +7,22 @@
 # expect: True True
 
 trait MyEq {
-    fn same_as(self, other: Self) -> bool
+    fn same_as(self, other: Self) -> bool;
 }
 
 trait Shown {
-    fn shown(self) -> str
+    fn shown(self) -> str;
 }
 
 impl MyEq for C {
     fn same_as(self, other: C) -> bool {
-        return self == other
+        return self == other;
     }
 }
 
 impl Shown for C {
     fn shown(self) -> str {
-        return repr(self)
+        return repr(self);
     }
 }
 
@@ -38,26 +38,26 @@ struct Box<T> {
 
 impl<T> Shown for Box<T> {
     fn shown(self) -> str {
-        return repr(self)
+        return repr(self);
     }
 }
 
 impl<T> MyEq for Box<T> {
     fn same_as(self, other: Self) -> bool {
-        return self == other
+        return self == other;
     }
 }
 
 fn same<T: MyEq>(a: T, b: T) -> bool {
-    return a.same_as(b)
+    return a.same_as(b);
 }
 
 fn show<T: Shown>(x: T) -> str {
-    return x.shown()
+    return x.shown();
 }
 
 fn main() {
-    print(same(C(x=1), C(x=1)), same(C(x=1), C(x=2)), show(C(x=1)))
-    print(same(Box(item="a"), Box(item="a")), C(x=1) != C(x=1), show(Box(item="a")))
-    print(C(x=3) == C(x=3), [C(x=3)] == [C(x=3)])
+    print(same(C(x=1), C(x=1)), same(C(x=1), C(x=2)), show(C(x=1)));
+    print(same(Box(item="a"), Box(item="a")), C(x=1) != C(x=1), show(Box(item="a")));
+    print(C(x=3) == C(x=3), [C(x=3)] == [C(x=3)]);
 }

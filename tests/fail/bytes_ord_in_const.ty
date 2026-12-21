@@ -2,8 +2,8 @@
 # milestone: M4
 # error: constant
 
-const C: int = ord("a")
+const C: int = ord("a");
 
 fn main() {
-    print(C)
+    print(C);
 }

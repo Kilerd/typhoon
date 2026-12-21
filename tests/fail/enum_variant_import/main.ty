@@ -8,8 +8,8 @@
 # error: cannot find module or item `shapes.Shape.unit`
 # error: methods and associated functions cannot be imported; write `import shapes.Shape` and call `Shape.unit(...)`
 
-import shapes
-import shapes.Shape.Circle
-import shapes.Shape.unit
+import shapes;
+import shapes.Shape.Circle;
+import shapes.Shape.unit;
 
 fn main() {}

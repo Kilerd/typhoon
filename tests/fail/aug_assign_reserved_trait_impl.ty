@@ -13,11 +13,11 @@ struct S {
 
 impl Add for S {
     fn __add__(self, other: S) -> S {
-        return S(x=self.x + other.x)
+        return S(x=self.x + other.x);
     }
 
     fn __iadd__(self, other: S) -> S {
-        return S(x=self.x + other.x)
+        return S(x=self.x + other.x);
     }
 }
 

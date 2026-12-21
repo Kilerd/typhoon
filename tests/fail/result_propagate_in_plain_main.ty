@@ -5,6 +5,6 @@
 # error: help: declare `fn main() -> Result<None, E>`, or handle the error with `is Err`, `unwrap_or`, or `expect`
 
 fn main() {
-    let n = int.parse("1")?
-    print(n)
+    let n = int.parse("1")?;
+    print(n);
 }

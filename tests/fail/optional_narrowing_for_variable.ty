@@ -5,11 +5,11 @@
 # error: `str | None` may be `None` here
 
 fn main() {
-    let words: list<str | None> = [None, "a"]
-    let w: str | None = "x"
+    let words: list<str | None> = [None, "a"];
+    let w: str | None = "x";
     if w is not None {
         for w in words {
-            print(w.upper())
+            print(w.upper());
         }
     }
 }

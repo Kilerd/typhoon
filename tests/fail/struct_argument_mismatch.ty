@@ -12,9 +12,9 @@ struct Vec {
 }
 
 fn norm(v: Vec) -> float {
-    return v.x
+    return v.x;
 }
 
 fn main() {
-    print(norm(Point(x=1.0)))
+    print(norm(Point(x=1.0)));
 }

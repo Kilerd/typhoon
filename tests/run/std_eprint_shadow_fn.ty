@@ -3,9 +3,9 @@
 # expect: user: 7
 
 fn eprint(x: int) {
-    print("user:", x)
+    print("user:", x);
 }
 
 fn main() {
-    eprint(7)
+    eprint(7);
 }

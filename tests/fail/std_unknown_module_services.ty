@@ -13,6 +13,6 @@
 # error: std.time
 # errors: 1
 
-import std.os
+import std.os;
 
 fn main() {}

@@ -10,10 +10,10 @@ struct ConfigError {
 }
 
 fn field(raw: str) -> Result<int, ConfigError> {
-    let n = int.parse(raw)?
-    return Ok(n)
+    let n = int.parse(raw)?;
+    return Ok(n);
 }
 
 fn main() {
-    let _ = field("1")
+    let _ = field("1");
 }

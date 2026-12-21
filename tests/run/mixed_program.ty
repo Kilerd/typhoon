@@ -22,95 +22,95 @@ struct Student {
 
 impl Student {
     fn total(self) -> int {
-        let mut acc = 0
+        let mut acc = 0;
         for s in self.scores {
-            acc = acc + s
+            acc = acc + s;
         }
-        return acc
+        return acc;
     }
 
     fn average(self) -> float {
-        return float(self.total()) / float(len(self.scores))
+        return float(self.total()) / float(len(self.scores));
     }
 
     fn grade(self) -> str {
-        let avg = self.average()
+        let avg = self.average();
         if avg >= 90.0 {
-            return "A"
+            return "A";
         } else if avg >= 80.0 {
-            return "B"
+            return "B";
         }
-        return "F"
+        return "F";
     }
 }
 
 fn best_of(students: list<Student>) -> tuple<str, float> {
     # the highest average among the students still enrolled
-    let mut name = "nobody"
-    let mut top = 0.0
+    let mut name = "nobody";
+    let mut top = 0.0;
     for s in students {
         if not s.active {
-            continue
+            continue;
         }
-        let avg = s.average()
+        let avg = s.average();
         if avg > top {
-            top = avg
-            name = s.name
+            top = avg;
+            name = s.name;
         }
     }
-    return (name, top)
+    return (name, top);
 }
 
 fn main() {
     # the roster arrives as one line of text
-    let roster = "ada,grace,alan,edsger"
-    let names: list<str> = roster.split(",")
-    print(len(names), names[0], names[-1])
+    let roster = "ada,grace,alan,edsger";
+    let names: list<str> = roster.split(",");
+    print(len(names), names[0], names[-1]);
 
-    let students: list<Student> = []
-    students.append(Student(name=names[0], scores=[91, 95, 88]))
-    students.append(Student(name=names[1], scores=[78, 82, 91]))
-    students.append(Student(name=names[2], scores=[65, 70, 72], active=False))
-    students.append(Student(name=names[3], scores=[100, 99, 97]))
+    let students: list<Student> = [];
+    students.append(Student(name=names[0], scores=[91, 95, 88]));
+    students.append(Student(name=names[1], scores=[78, 82, 91]));
+    students.append(Student(name=names[2], scores=[65, 70, 72], active=False));
+    students.append(Student(name=names[3], scores=[100, 99, 97]));
 
     # one report line per student; the withdrawn one gets a shorter one
     for s in students {
         if not s.active {
-            print(f"{s.name.upper()} withdrew")
-            continue
+            print(f"{s.name.upper()} withdrew");
+            continue;
         }
-        print(f"{s.name}: total={s.total()} avg={s.average():.1f} grade={s.grade()}")
+        print(f"{s.name}: total={s.total()} avg={s.average():.1f} grade={s.grade()}");
     }
 
     # the honour roll is in roster order and stops at the first miss
-    let honours: list<str> = []
+    let honours: list<str> = [];
     for s in students {
         if not s.active {
-            continue
+            continue;
         }
         if s.average() < 90.0 {
-            print(f"honour roll stops at {s.name}")
-            break
+            print(f"honour roll stops at {s.name}");
+            break;
         }
-        honours.append(s.name)
+        honours.append(s.name);
     }
-    print(honours, len(honours))
+    print(honours, len(honours));
 
     # a tuple returned from a helper, unpacked at the call site
-    let (top_name, top_avg) = best_of(students)
-    print(f"top: {top_name} {top_avg:.2f}")
+    let (top_name, top_avg) = best_of(students);
+    print(f"top: {top_name} {top_avg:.2f}");
 
     # a late submission mutates the student already stored in the list
-    let late = students[1]
-    late.scores.append(96)
-    print(late.name, late.scores, late.grade())
+    let late = students[1];
+    late.scores.append(96);
+    print(late.name, late.scores, late.grade());
 
     # one label per student, glued back into a single line
-    let labels: list<str> = []
+    let labels: list<str> = [];
     for s in students {
-        labels.append(s.name + ":" + s.grade())
+        labels.append(s.name + ":" + s.grade());
     }
-    print(", ".join(labels))
+    print(", ".join(labels));
 
-    print("ada" in names, roster.find("alan"), len(roster))
+    print("ada" in names, roster.find("alan"), len(roster));
 }

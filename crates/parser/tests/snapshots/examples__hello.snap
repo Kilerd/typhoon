@@ -2,9 +2,9 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..127
-  FnDecl `main` @84..126
-    body Block @94..126
+Module @0..128
+  FnDecl `main` @84..127
+    body Block @94..127
       ExprStmt @100..124
         Call @100..124
           callee Name `print` @100..105

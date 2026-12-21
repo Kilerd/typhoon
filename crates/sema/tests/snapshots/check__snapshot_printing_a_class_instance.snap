@@ -1,11 +1,11 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"struct Point {\\n    x: float\\n}\\n\\nfn main() {\\n    print(Point(x=1.0))\\n}\\n\")"
+expression: "err(\"struct Point {\\n    x: float\\n}\\n\\nfn main() {\\n    print(Point(x=1.0));\\n}\\n\")"
 ---
 error: cannot print a `Point`
  --> main.ty:6:11
   |
-6 |     print(Point(x=1.0))
+6 |     print(Point(x=1.0));
   |           ^^^^^^^^^^^^ this is a `Point`
   |
   = note: see DESIGN.md section 3.8

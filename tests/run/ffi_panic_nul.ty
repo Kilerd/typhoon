@@ -5,9 +5,9 @@
 # wasm: error only available on the native target
 
 extern libc {
-    fn strlen(s: c_str) -> int
+    fn strlen(s: c_str) -> int;
 }
 
 fn main() {
-    print(libc.strlen("a\0b"))
+    print(libc.strlen("a\0b"));
 }

@@ -6,15 +6,15 @@
 # expect: 9221120237041090560 9221120237041090560 9221120237041090560 9221120237041090560
 
 fn main() {
-    let one = 1.0
-    let neg_zero = -0.0
-    let pos_inf = 1.0 / 0.0
-    let neg_inf = -1.0 / 0.0
-    let max_fin = 1.7976931348623157e308
-    let min_sub = float.from_bits(1)
-    let min_norm = float.from_bits(0x0010000000000000)
+    let one = 1.0;
+    let neg_zero = -0.0;
+    let pos_inf = 1.0 / 0.0;
+    let neg_inf = -1.0 / 0.0;
+    let max_fin = 1.7976931348623157e308;
+    let min_sub = float.from_bits(1);
+    let min_norm = float.from_bits(0x0010000000000000);
 
-    print(one.to_bits(), neg_zero.to_bits(), pos_inf.to_bits(), neg_inf.to_bits())
+    print(one.to_bits(), neg_zero.to_bits(), pos_inf.to_bits(), neg_inf.to_bits());
     print(
         float.from_bits(one.to_bits()).to_bits() == one.to_bits(),
         float.from_bits(neg_zero.to_bits()).to_bits() == neg_zero.to_bits(),
@@ -23,11 +23,11 @@ fn main() {
         float.from_bits(max_fin.to_bits()).to_bits() == max_fin.to_bits(),
         min_sub.to_bits() == 1,
         min_norm.to_bits() == 0x0010000000000000,
-    )
+    );
 
-    let nan1 = 0.0 / 0.0
-    let nan2 = -(0.0 / 0.0)
-    let nan3 = float.from_bits(-1)
-    let snan = float.from_bits(0x7FF0000000000001)
-    print(nan1.to_bits(), nan2.to_bits(), nan3.to_bits(), snan.to_bits())
+    let nan1 = 0.0 / 0.0;
+    let nan2 = -(0.0 / 0.0);
+    let nan3 = float.from_bits(-1);
+    let snan = float.from_bits(0x7FF0000000000001);
+    print(nan1.to_bits(), nan2.to_bits(), nan3.to_bits(), snan.to_bits());
 }

@@ -10,6 +10,6 @@
 # error: std.net
 # errors: 1
 
-import std.os
+import std.os;
 
 fn main() {}

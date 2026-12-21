@@ -6,8 +6,8 @@
 # error: cannot assign twice to immutable variable `hi`
 
 fn main() {
-    let lo = 10
-    let hi = 3
-    lo, hi = hi, lo
-    print(lo, hi)
+    let lo = 10;
+    let hi = 3;
+    lo, hi = hi, lo;
+    print(lo, hi);
 }

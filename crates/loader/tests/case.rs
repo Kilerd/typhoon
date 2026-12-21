@@ -91,7 +91,7 @@ fn the_test_file_system_ignores_case() {
 #[test]
 fn a_directory_segment_must_match_byte_for_byte() {
     let (modules, diags) = load_files(&[
-        ("main.ty", "import Geo.shapes\n\nfn main() {}\n"),
+        ("main.ty", "import Geo.shapes;\n\nfn main() {}\n"),
         ("geo/shapes.ty", ""),
     ]);
     assert_eq!(
@@ -108,7 +108,7 @@ fn a_directory_segment_must_match_byte_for_byte() {
 #[test]
 fn a_file_name_must_match_byte_for_byte() {
     let (_, diags) = load_files(&[
-        ("main.ty", "import geo.Shapes\n\nfn main() {}\n"),
+        ("main.ty", "import geo.Shapes;\n\nfn main() {}\n"),
         ("geo/shapes.ty", ""),
     ]);
     assert_eq!(
@@ -126,7 +126,7 @@ fn one_file_is_never_loaded_as_two_modules() {
     let (modules, diags) = load_files(&[
         (
             "main.ty",
-            "import geo.shapes\nimport Geo.shapes as s\n\nfn main() {}\n",
+            "import geo.shapes;\nimport Geo.shapes as s;\n\nfn main() {}\n",
         ),
         ("geo/shapes.ty", ""),
     ]);
@@ -143,7 +143,7 @@ fn submodules_are_listed_only_under_the_exact_directory() {
     // `geo.shapes` would clash with the item `shapes` of `geo`, but the
     // directory is `Geo/`, which no path of module `geo` reaches.
     let (modules, diags) = load_files(&[
-        ("main.ty", "import geo\n\nfn main() {}\n"),
+        ("main.ty", "import geo;\n\nfn main() {}\n"),
         ("geo.ty", "fn shapes() {}\n"),
         ("Geo/shapes.ty", ""),
     ]);

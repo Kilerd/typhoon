@@ -6,11 +6,11 @@
 
 @link("helper.c")
 extern helper {
-    fn get_null_ptr() -> c_ptr
+    fn get_null_ptr() -> c_ptr;
 }
 
 fn main() {
-    let p = helper.get_null_ptr()
-    let opt: c_ptr | None = p
-    print(opt is None)
+    let p = helper.get_null_ptr();
+    let opt: c_ptr | None = p;
+    print(opt is None);
 }

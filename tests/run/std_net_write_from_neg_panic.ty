@@ -4,13 +4,13 @@
 # stderr-exact: panic: write_from start out of range
 # wasm: error only available on the native target
 
-import std.io
-import std.net
+import std.io;
+import std.net;
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    let addr = ln.local_addr()?
-    let s = net.connect(addr, 5000)?
-    let _ = s.write_from(b"hi", -1)
-    return Ok(None)
+    let ln = net.listen("127.0.0.1:0")?;
+    let addr = ln.local_addr()?;
+    let s = net.connect(addr, 5000)?;
+    let _ = s.write_from(b"hi", -1);
+    return Ok(None);
 }

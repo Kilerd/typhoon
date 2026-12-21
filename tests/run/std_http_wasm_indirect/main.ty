@@ -4,8 +4,8 @@
 # wasm: error `std.http` is only available on the native target
 # expect: 8192
 
-import helper
+import helper;
 
 fn main() {
-    print(helper.default_header_cap())
+    print(helper.default_header_cap());
 }

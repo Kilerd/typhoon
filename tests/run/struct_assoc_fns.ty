@@ -23,15 +23,15 @@ struct Point {
 
 impl Point {
     fn origin() -> Point {
-        return Self(x=0, y=0)
+        return Self(x=0, y=0);
     }
 
     fn new(x: int, y: int) -> Self {
-        return Self(x=x, y=y)
+        return Self(x=x, y=y);
     }
 
     fn diagonal(n: int) -> Point {
-        return Self.new(n, n)
+        return Self.new(n, n);
     }
 }
 
@@ -41,21 +41,21 @@ struct Stack<T> {
 
 impl<T> Stack<T> {
     fn empty() -> Self {
-        return Self(items=[])
+        return Self(items=[]);
     }
 
     fn of(item: T) -> Stack<T> {
-        let s = Self.empty()
-        s.push(item)
-        return s
+        let s = Self.empty();
+        s.push(item);
+        return s;
     }
 
     fn push(self, item: T) {
-        self.items.append(item)
+        self.items.append(item);
     }
 
     fn size(self) -> int {
-        return len(self.items)
+        return len(self.items);
     }
 }
 
@@ -65,39 +65,39 @@ struct Registry {
 
 impl Registry {
     fn reset() {
-        print(0)
+        print(0);
     }
 
     fn total(rs: list<Registry>) -> int {
-        let mut n = 0
+        let mut n = 0;
         for r in rs {
-            n = n + r.count
+            n = n + r.count;
         }
-        return n
+        return n;
     }
 }
 
 fn main() {
-    let o = Point.origin()
-    print(o.x, o.y)
-    let p = Point.new(3, 4)
-    print(p.x, p.y)
-    let d = Point.diagonal(2)
-    print(d.x, d.y)
+    let o = Point.origin();
+    print(o.x, o.y);
+    let p = Point.new(3, 4);
+    print(p.x, p.y);
+    let d = Point.diagonal(2);
+    print(d.x, d.y);
 
-    let s: Stack<int> = Stack.empty()
-    let t = Stack<str>.empty()
-    s.push(1)
-    s.push(2)
-    t.push("a")
-    print(t.size() - 1, s.size(), s.items[0])
-    print(t.size(), t.items[0])
-    let f = Stack.of(1.5)
-    print(f.size(), f.items[0])
+    let s: Stack<int> = Stack.empty();
+    let t = Stack<str>.empty();
+    s.push(1);
+    s.push(2);
+    t.push("a");
+    print(t.size() - 1, s.size(), s.items[0]);
+    print(t.size(), t.items[0]);
+    let f = Stack.of(1.5);
+    print(f.size(), f.items[0]);
 
-    Registry.reset()
-    print(Registry.total([Registry(count=1), Registry(count=2)]))
-    Stack<int>.empty().push(9)
-    Stack<int>.empty()
-    print(Stack<int>.empty().size())
+    Registry.reset();
+    print(Registry.total([Registry(count=1), Registry(count=2)]));
+    Stack<int>.empty().push(9);
+    Stack<int>.empty();
+    print(Stack<int>.empty().size());
 }

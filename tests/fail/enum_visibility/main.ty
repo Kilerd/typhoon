@@ -6,8 +6,8 @@
 # error: private struct `Secret` in the public interface of `Leaky`
 # error: enum `Private` is private to module `shapes`
 
-import shapes
+import shapes;
 
 fn main() {
-    let p = shapes.Private.A
+    let p = shapes.Private.A;
 }

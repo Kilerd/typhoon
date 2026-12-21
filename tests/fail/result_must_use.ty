@@ -19,27 +19,27 @@ struct Account {
 impl Account {
     fn withdraw(self, amount: int) -> Result<int, WithdrawError> {
         if amount > self.balance {
-            return Err(WithdrawError(needed=amount))
+            return Err(WithdrawError(needed=amount));
         }
-        self.balance = self.balance - amount
-        return Ok(self.balance)
+        self.balance = self.balance - amount;
+        return Ok(self.balance);
     }
 }
 
 fn nested() -> Result<Result<int, str>, str> {
-    return Ok(Ok(1))
+    return Ok(Ok(1));
 }
 
 fn run() -> Result<None, str> {
-    nested()?
-    return Ok(None)
+    nested()?;
+    return Ok(None);
 }
 
 fn main() {
-    let acct = Account(balance=10)
-    acct.withdraw(5)
-    int.parse("1")
-    let xs: list<Result<int, str>> = [Ok(1)]
-    xs.pop()
-    let _ = run()
+    let acct = Account(balance=10);
+    acct.withdraw(5);
+    int.parse("1");
+    let xs: list<Result<int, str>> = [Ok(1)];
+    xs.pop();
+    let _ = run();
 }

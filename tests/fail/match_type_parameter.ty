@@ -13,16 +13,16 @@ enum E {
 }
 
 fn make() -> E {
-    return E.A
+    return E.A;
 }
 
 fn f<E>(x: E) -> int {
     match make() {
-        E.A => { return 1 }
-        _ => { return 0 }
+        E.A => { return 1; }
+        _ => { return 0; }
     }
 }
 
 fn main() {
-    print(f(1))
+    print(f(1));
 }

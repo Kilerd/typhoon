@@ -5,11 +5,11 @@
 # stderr-exact: panic: key not found: "missing"
 
 fn side_effect() -> int {
-    print("rhs ran")
-    return 1
+    print("rhs ran");
+    return 1;
 }
 
 fn main() {
-    let d: dict<str, int> = {"a": 1}
-    d["missing"] += side_effect()
+    let d: dict<str, int> = {"a": 1};
+    d["missing"] += side_effect();
 }

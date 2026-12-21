@@ -7,15 +7,15 @@
 # expect: [Box(item="s")] Pair(left=Box(item=1), right=Point(x=2, y=3))
 # expect: Box(item=Point(x=4, y=4)) True
 
-import boxes
-import geo.shapes
-import geo.shapes.Point
+import boxes;
+import geo.shapes;
+import geo.shapes.Point;
 
 fn main() {
-    print(Point(x=1, y=2))
-    print(boxes.Box(item=3), boxes.Box(item=shapes.Point.origin(5)))
-    let p = shapes.Pair(left=boxes.Box(item=1), right=Point(x=2, y=3))
-    print([boxes.Box(item="s")], p)
-    let b = boxes.Box(item=Point(x=4, y=4))
-    print(f"{b}", repr(b) == "Box(item=Point(x=4, y=4))")
+    print(Point(x=1, y=2));
+    print(boxes.Box(item=3), boxes.Box(item=shapes.Point.origin(5)));
+    let p = shapes.Pair(left=boxes.Box(item=1), right=Point(x=2, y=3));
+    print([boxes.Box(item="s")], p);
+    let b = boxes.Box(item=Point(x=4, y=4));
+    print(f"{b}", repr(b) == "Box(item=Point(x=4, y=4))");
 }

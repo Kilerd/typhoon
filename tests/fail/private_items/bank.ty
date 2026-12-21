@@ -1,4 +1,4 @@
-const FEE: int = 2
+const FEE: int = 2;
 
 pub struct Account {
     owner: str
@@ -7,24 +7,24 @@ pub struct Account {
 
 impl Account {
     pub fn open(owner: str) -> Self {
-        return Self(owner=owner, balance=FEE)
+        return Self(owner=owner, balance=FEE);
     }
 
     fn blank() -> Self {
-        return Self(owner="", balance=0)
+        return Self(owner="", balance=0);
     }
 
     fn audit(self) -> bool {
-        return self.balance >= 0
+        return self.balance >= 0;
     }
 }
 
 trait Hidden {
-    fn secret(self) -> int
+    fn secret(self) -> int;
 }
 
 impl Hidden for Account {
     fn secret(self) -> int {
-        return 1
+        return 1;
     }
 }

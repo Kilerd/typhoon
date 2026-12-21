@@ -5,13 +5,13 @@
 # expect: ok
 
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
 fn never_called<T>(x: T) -> int {
-    return libc.abs(-1)
+    return libc.abs(-1);
 }
 
 fn main() {
-    print("ok")
+    print("ok");
 }

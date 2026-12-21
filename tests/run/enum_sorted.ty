@@ -28,18 +28,18 @@ enum Size {
 impl Size {
     fn weight(self) -> int {
         if self == Size.Small {
-            return 1
+            return 1;
         }
         if self == Size.Medium {
-            return 2
+            return 2;
         }
-        return 3
+        return 3;
     }
 }
 
 impl Ord for Size {
     fn __lt__(self, other: Self) -> bool {
-        return self.weight() > other.weight()
+        return self.weight() > other.weight();
     }
 }
 
@@ -54,24 +54,24 @@ enum Rank {
 impl Rank {
     fn value(self) -> int {
         if self == Rank.Two {
-            return 2
+            return 2;
         }
         if self == Rank.King {
-            return 13
+            return 13;
         }
-        return 14
+        return 14;
     }
 
     fn __lt__(self, other: Self) -> bool {
-        return self.value() > other.value()
+        return self.value() > other.value();
     }
 }
 
 fn main() {
-    print(sorted([Level.High, Level.Low, Level.Mid]))
-    print(sorted([(Level.High, 0), (Level.Low, 5), (Level.Mid, 1), (Level.Low, 2)]))
-    print(sorted([Size.Small, Size.Large, Size.Medium]))
-    print(sorted([(Size.Small, 3), (Size.Large, 7), (Size.Small, 1)]))
-    print(sorted([Rank.Two, Rank.Ace, Rank.King]))
-    print(sorted([(Rank.Two, 8), (Rank.Ace, 9), (Rank.Two, 4)]))
+    print(sorted([Level.High, Level.Low, Level.Mid]));
+    print(sorted([(Level.High, 0), (Level.Low, 5), (Level.Mid, 1), (Level.Low, 2)]));
+    print(sorted([Size.Small, Size.Large, Size.Medium]));
+    print(sorted([(Size.Small, 3), (Size.Large, 7), (Size.Small, 1)]));
+    print(sorted([Rank.Two, Rank.Ace, Rank.King]));
+    print(sorted([(Rank.Two, 8), (Rank.Ace, 9), (Rank.Two, 4)]));
 }

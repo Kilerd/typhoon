@@ -7,9 +7,9 @@
 # error: a directory named `geo` exists; module names are case-sensitive
 # errors: 2
 
-import geo
-import geo.shapes
-import Geo
-import Geo.shapes as s
+import geo;
+import geo.shapes;
+import Geo;
+import Geo.shapes as s;
 
 fn main() {}

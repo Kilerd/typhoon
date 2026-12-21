@@ -3,7 +3,7 @@
 # error: `list<int>` cannot be a set element
 
 fn main() {
-    let xs = [1, 2]
-    let s = {[x] for x in xs}
-    print(len(s))
+    let xs = [1, 2];
+    let s = {[x] for x in xs};
+    print(len(s));
 }

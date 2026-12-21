@@ -6,11 +6,11 @@
 # error: unused `Result` value
 
 fn log_all<T: Repr>(xs: list<T>, raw: str) {
-    int.parse(raw)
-    print(xs)
+    int.parse(raw);
+    print(xs);
 }
 
 fn main() {
-    log_all([1], "1")
-    log_all(["a"], "2")
+    log_all([1], "1");
+    log_all(["a"], "2");
 }

@@ -6,16 +6,16 @@
 # error: missing patterns: `shapes.Kind.Square`, `shapes.Kind.Line`
 # error: missing pattern: `shapes.Kind.Circle`
 
-import shapes
-import shapes.Kind
+import shapes;
+import shapes.Kind;
 
 fn main() {
-    let k = shapes.Kind.Circle
+    let k = shapes.Kind.Circle;
     match k {
-        shapes.Kind.Circle => { print("circle") }
+        shapes.Kind.Circle => { print("circle"); }
     }
     match k {
-        Kind.Square => { print("square") }
-        Kind.Line => { print("line") }
+        Kind.Square => { print("square"); }
+        Kind.Line => { print("line"); }
     }
 }

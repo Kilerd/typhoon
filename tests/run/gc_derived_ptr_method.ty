@@ -19,20 +19,20 @@ struct Ring {
 
 impl Ring {
     fn get(self, i: int) -> str {
-        return self.items[i % 7]
+        return self.items[i % 7];
     }
 }
 
 fn mix(h: int, s: str) -> int {
-    return (h * 131 + len(s) * 7 + ord(s[0:1])) % 1000000007
+    return (h * 131 + len(s) * 7 + ord(s[0:1])) % 1000000007;
 }
 
 fn main() {
-    let ring = Ring(items=["do", "re", "mi", "fa", "sol", "la", "ti"])
-    let mut h = 0
+    let ring = Ring(items=["do", "re", "mi", "fa", "sol", "la", "ti"]);
+    let mut h = 0;
     for i in range(30000) {
-        let t = ring.get(i) + "~"
-        h = mix(h, t)
+        let t = ring.get(i) + "~";
+        h = mix(h, t);
     }
-    print(h)
+    print(h);
 }

@@ -6,13 +6,13 @@
 # expect: 1
 
 fn f<T>(x: T) -> T {
-    return x
+    return x;
 }
 
 fn main() {
-    let a = 1
-    let b = 2
-    let c = 1
-    print((a) < b > (c), (a) < b > (b))
-    print(f<int>(c))
+    let a = 1;
+    let b = 2;
+    let c = 1;
+    print((a) < b > (c), (a) < b > (b));
+    print(f<int>(c));
 }

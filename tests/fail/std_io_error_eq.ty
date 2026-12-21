@@ -4,10 +4,10 @@
 # error: compare their messages instead: `a.message() == b.message()`
 # errors: 1
 
-import std.io
+import std.io;
 
 fn check(a: io.IoError, b: io.IoError) -> bool {
-    return a == b
+    return a == b;
 }
 
 fn main() {}

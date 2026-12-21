@@ -70,8 +70,8 @@ fn gc_allocation_links_and_runs() {
 /// run it in an environment of exactly the given variables.
 fn stress_program(scratch: &Scratch) -> impl Fn(&[(&str, &str)]) -> RunOutput {
     ensure_runtime_lib();
-    let source = "fn main() {\n    let xs: list<str> = []\n    for i in range(2000) {\n        \
-                  xs.append(f\"n{i}\")\n    }\n    print(len(xs), xs[0], xs[1999])\n}\n";
+    let source = "fn main() {\n    let xs: list<str> = [];\n    for i in range(2000) {\n        \
+                  xs.append(f\"n{i}\");\n    }\n    print(len(xs), xs[0], xs[1999]);\n}\n";
     let opts = BuildOptions {
         output: Some(scratch.join("stress")),
         ..BuildOptions::default()
@@ -307,7 +307,7 @@ fn compile_source_builds_and_runs_a_real_program() {
 fn compile_source_reports_frontend_diagnostics() {
     let err = compile_source(
         "bad.ty",
-        "fn main() {\n    print(nope)\n}\n",
+        "fn main() {\n    print(nope);\n}\n",
         &BuildOptions::default(),
     )
     .unwrap_err();
@@ -325,7 +325,7 @@ fn native_binary_statically_links_libgc() {
     ensure_runtime_lib();
     // Allocate a heap object so GC_init / GC_malloc are guaranteed to be
     // referenced and linked into the resulting executable.
-    let src = "struct Boxed {\n    value: int\n}\n\nfn main() {\n    let b = Boxed(value=42)\n    print(b.value)\n}\n";
+    let src = "struct Boxed {\n    value: int\n}\n\nfn main() {\n    let b = Boxed(value=42);\n    print(b.value);\n}\n";
     for opt_level in [0u8, 2u8] {
         let opts = BuildOptions {
             opt_level,

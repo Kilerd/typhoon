@@ -28,14 +28,14 @@ const HARD_TIMEOUT: Duration = Duration::from_secs(5);
 const LARGE_LEN: usize = 4 * 1024 * 1024;
 
 const TEST_SERVER_SRC: &str = r#"
-import std.env
-import std.http
-import std.http.proto
-import std.http.proto.Request
-import std.http.proto.Response
-import std.io
-import std.json
-import std.net
+import std.env;
+import std.http;
+import std.http.proto;
+import std.http.proto.Request;
+import std.http.proto.Response;
+import std.io;
+import std.json;
+import std.net;
 
 struct App {
     web_dir: str
@@ -44,83 +44,83 @@ struct App {
 }
 
 fn make_blob(fill: int, size: int) -> bytes {
-    let chunk = bytes()
-    let mut i = 0
+    let chunk = bytes();
+    let mut i = 0;
     while i < 1024 {
-        chunk.append(fill)
-        i += 1
+        chunk.append(fill);
+        i += 1;
     }
-    let out = bytes()
-    let mut k = 0
+    let out = bytes();
+    let mut k = 0;
     while k < size // 1024 {
-        out.extend(chunk)
-        k += 1
+        out.extend(chunk);
+        k += 1;
     }
-    return out
+    return out;
 }
 
 fn env_int(name: str, fallback: int) -> int {
-    let v = env.get(name)
+    let v = env.get(name);
     if v is not None {
-        let parsed = int.parse(v)
+        let parsed = int.parse(v);
         if parsed is Ok {
-            return parsed
+            return parsed;
         }
     }
-    return fallback
+    return fallback;
 }
 
 impl http.Handler for App {
     fn handle(self, req: Request) -> Response {
         if req.path == "/echo" {
             if req.method != "POST" {
-                return Response.empty(405).with_header("Allow", "POST")
+                return Response.empty(405).with_header("Allow", "POST");
             }
-            return Response.bytes(200, "application/octet-stream", req.body)
+            return Response.bytes(200, "application/octet-stream", req.body);
         }
         if req.method != "GET" and req.method != "HEAD" {
-            return Response.empty(405).with_header("Allow", "GET, HEAD")
+            return Response.empty(405).with_header("Allow", "GET, HEAD");
         }
         if req.path == "/healthz" {
-            return Response.text(200, "ok")
+            return Response.text(200, "ok");
         }
         if req.path == "/close" {
-            return Response.text(200, "bye").with_header("Connection", "close")
+            return Response.text(200, "bye").with_header("Connection", "close");
         }
         if req.path == "/api/json" {
-            let w = json.JsonWriter.new()
-            w.begin_object()
-            w.field_str("status", "ok")
-            w.end_object()
-            return Response.json(200, w.to_str())
+            let w = json.JsonWriter.new();
+            w.begin_object();
+            w.field_str("status", "ok");
+            w.end_object();
+            return Response.json(200, w.to_str());
         }
         if req.path == "/large" {
-            return Response.bytes(200, "application/octet-stream", self.large_buf)
+            return Response.bytes(200, "application/octet-stream", self.large_buf);
         }
         if req.path == "/mut_large" {
-            return Response.bytes(200, "application/octet-stream", self.shared_buf)
+            return Response.bytes(200, "application/octet-stream", self.shared_buf);
         }
         if req.path == "/shrink_shared" {
-            self.shared_buf.clear()
-            self.shared_buf.extend("short")
-            return Response.text(200, "mutated")
+            self.shared_buf.clear();
+            self.shared_buf.extend("short");
+            return Response.text(200, "mutated");
         }
-        return http.serve_static(self.web_dir, req.path)
+        return http.serve_static(self.web_dir, req.path);
     }
 }
 
 fn main() -> Result<None, io.IoError> {
-    let web_dir = env.get("WEB_DIR")
-    let mut root = "."
+    let web_dir = env.get("WEB_DIR");
+    let mut root = ".";
     if web_dir is not None {
-        root = web_dir
+        root = web_dir;
     }
-    let want_large = env_int("ALLOC_LARGE", 0)
-    let mut large_buf = bytes()
-    let mut shared_buf = bytes()
+    let want_large = env_int("ALLOC_LARGE", 0);
+    let mut large_buf = bytes();
+    let mut shared_buf = bytes();
     if want_large != 0 {
-        large_buf = make_blob(ord("L"), 4194304)
-        shared_buf = make_blob(ord("M"), 4194304)
+        large_buf = make_blob(ord("L"), 4194304);
+        shared_buf = make_blob(ord("M"), 4194304);
     }
     let cfg = http.ServerConfig(
         max_header_bytes=env_int("MAX_HEADER_BYTES", 8192),
@@ -132,12 +132,12 @@ fn main() -> Result<None, io.IoError> {
         accept_backoff_ms=env_int("ACCEPT_BACKOFF_MS", 100),
         max_connections=env_int("MAX_CONNECTIONS", 1024),
         access_log=env_int("ACCESS_LOG", 1) != 0,
-    )
-    let ln = net.listen("127.0.0.1:0")?
-    print(ln.local_addr()?)
-    io.flush()
-    let app = App(web_dir=root, large_buf=large_buf, shared_buf=shared_buf)
-    return http.serve_listener(ln, app, cfg)
+    );
+    let ln = net.listen("127.0.0.1:0")?;
+    print(ln.local_addr()?);
+    io.flush();
+    let app = App(web_dir=root, large_buf=large_buf, shared_buf=shared_buf);
+    return http.serve_listener(ln, app, cfg);
 }
 "#;
 

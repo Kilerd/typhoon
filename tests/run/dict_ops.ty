@@ -25,57 +25,57 @@
 # expect: {"k": 3, "j": 2} 2
 
 fn main() {
-    let d: dict<str, int> = {"one": 1, "two": 2, "three": 3}
-    print(d)
-    print(len(d), d["two"])
-    print("one" in d, "zero" in d)
-    print(d.get("two", 0), d.get("zero", 0))
+    let d: dict<str, int> = {"one": 1, "two": 2, "three": 3};
+    print(d);
+    print(len(d), d["two"]);
+    print("one" in d, "zero" in d);
+    print(d.get("two", 0), d.get("zero", 0));
 
     # overwriting keeps a key's place; a new key goes last
-    d["two"] = 20
-    d["four"] = 4
-    print(d)
-    print(d.keys())
-    print(d.values())
-    print(d.items())
+    d["two"] = 20;
+    d["four"] = 4;
+    print(d);
+    print(d.keys());
+    print(d.values());
+    print(d.items());
 
-    print(d.pop("two"), d.pop("three", -1), d.pop("three", -1))
-    print(d)
+    print(d.pop("two"), d.pop("three", -1), d.pop("three", -1));
+    print(d);
     for k in d {
-        print(k, d[k])
+        print(k, d[k]);
     }
 
     # a key deleted and inserted again moves to the end, as in Python
-    d.pop("one")
-    d["one"] = 100
-    print(d)
-    print("one" not in d)
+    d.pop("one");
+    d["one"] = 100;
+    print(d);
+    print("one" not in d);
 
-    let squares: dict<int, float> = {}
+    let squares: dict<int, float> = {};
     for i in range(5) {
-        squares[i * i] = float(i) / 2.0
+        squares[i * i] = float(i) / 2.0;
     }
-    print(squares)
-    print(sorted(squares))
+    print(squares);
+    print(sorted(squares));
 
-    let grid: dict<tuple<int, int>, str> = {(0, 0): "origin"}
-    grid[(1, 2)] = "a"
-    grid[(2, 1)] = "b"
-    print(grid[(1, 2)], grid[(2, 1)], (0, 0) in grid, (3, 3) in grid)
-    print(grid)
+    let grid: dict<tuple<int, int>, str> = {(0, 0): "origin"};
+    grid[(1, 2)] = "a";
+    grid[(2, 1)] = "b";
+    print(grid[(1, 2)], grid[(2, 1)], (0, 0) in grid, (3, 3) in grid);
+    print(grid);
 
-    let groups: dict<bool, list<int>> = {True: [], False: []}
+    let groups: dict<bool, list<int>> = {True: [], False: []};
     for n in range(7) {
-        groups[n % 2 == 0].append(n)
+        groups[n % 2 == 0].append(n);
     }
-    print(groups)
+    print(groups);
 
-    let nested: dict<str, dict<str, int>> = {}
-    nested["a"] = {"x": 1}
-    nested["a"]["y"] = 2
-    print(nested)
+    let nested: dict<str, dict<str, int>> = {};
+    nested["a"] = {"x": 1};
+    nested["a"]["y"] = 2;
+    print(nested);
 
     # a repeated key in a literal keeps its first position and its last value
-    let dup = {"k": 1, "j": 2, "k": 3}
-    print(dup, len(dup))
+    let dup = {"k": 1, "j": 2, "k": 3};
+    print(dup, len(dup));
 }

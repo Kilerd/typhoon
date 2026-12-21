@@ -33,8 +33,8 @@ struct Leaf {
 
 impl Leaf {
     fn __repr__(self) -> str {
-        print("leaf", self.n)
-        return f"L{self.n}"
+        print("leaf", self.n);
+        return f"L{self.n}";
     }
 }
 
@@ -45,37 +45,37 @@ struct Node {
 
 impl Node {
     fn __repr__(self) -> str {
-        print("node", self.n)
-        return f"N{self.n}{repr(self.kids)}"
+        print("node", self.n);
+        return f"N{self.n}{repr(self.kids)}";
     }
 }
 
 impl Eq for Node {
     fn __eq__(self, other: Node) -> bool {
-        return self.n == other.n
+        return self.n == other.n;
     }
 }
 
 impl Hash for Node {
     fn __hash__(self) -> int {
-        return self.n
+        return self.n;
     }
 }
 
 fn main() {
-    let xs = [Leaf(n=1), Leaf(n=2)]
-    let s = repr(xs)
-    print("repr", len(s), s)
-    let t = f"<{xs}>"
-    print("fstr", t)
-    let u = str((1, xs[0]))
-    print("str", u)
-    print("a", xs, "b")
-    let o: list<Leaf> | None = [Leaf(n=3)]
-    print(o)
-    let d = {Node(n=4, kids=[Leaf(n=5)]): Leaf(n=6)}
-    print(d)
-    let w = repr([Node(n=7, kids=[Leaf(n=8), Leaf(n=9)])])
-    print("nested", w)
-    print(Leaf(n=10), {Leaf(n=11).n})
+    let xs = [Leaf(n=1), Leaf(n=2)];
+    let s = repr(xs);
+    print("repr", len(s), s);
+    let t = f"<{xs}>";
+    print("fstr", t);
+    let u = str((1, xs[0]));
+    print("str", u);
+    print("a", xs, "b");
+    let o: list<Leaf> | None = [Leaf(n=3)];
+    print(o);
+    let d = {Node(n=4, kids=[Leaf(n=5)]): Leaf(n=6)};
+    print(d);
+    let w = repr([Node(n=7, kids=[Leaf(n=8), Leaf(n=9)])]);
+    print("nested", w);
+    print(Leaf(n=10), {Leaf(n=11).n});
 }

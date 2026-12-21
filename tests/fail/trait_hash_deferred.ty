@@ -27,16 +27,16 @@ struct Counter<T: Hash> {
 }
 
 fn count<T: Hash>(xs: list<T>) -> int {
-    let s: set<T> = set()
+    let s: set<T> = set();
     for x in xs {
-        s.add(x)
+        s.add(x);
     }
-    return len(s)
+    return len(s);
 }
 
 fn main() {
-    let c: Counter<int | None> = Counter(counts={})
-    print(count([(K(n=1), 2)]))
-    let o: int | None = 3
-    print(hash(o), hash((K(n=1), "a")))
+    let c: Counter<int | None> = Counter(counts={});
+    print(count([(K(n=1), 2)]));
+    let o: int | None = 3;
+    print(hash(o), hash((K(n=1), "a")));
 }

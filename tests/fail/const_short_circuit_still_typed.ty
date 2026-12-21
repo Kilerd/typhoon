@@ -3,8 +3,8 @@
 # milestone: M3
 # error: `<` cannot be applied to `int` and `str`
 
-const X: bool = 1 > 2 < "a"
+const X: bool = 1 > 2 < "a";
 
 fn main() {
-    print(X)
+    print(X);
 }

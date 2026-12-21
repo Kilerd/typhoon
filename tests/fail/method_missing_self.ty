@@ -10,10 +10,10 @@ struct Counter {
 
 impl Counter {
     fn __neg__(c: Counter) -> Counter {
-        return Counter(n=0 - c.n)
+        return Counter(n=0 - c.n);
     }
 }
 
 fn main() {
-    print(Counter(n=0).n)
+    print(Counter(n=0).n);
 }

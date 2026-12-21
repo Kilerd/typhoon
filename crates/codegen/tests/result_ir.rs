@@ -14,11 +14,11 @@ fn ir(src: &str) -> String {
 #[test]
 fn a_result_is_a_tag_then_each_payload_that_is_not_unit() {
     let text = ir(concat!(
-        "fn both(n: int) -> Result<int, str> {\n    return Ok(n)\n}\n\n",
-        "fn no_ok(n: int) -> Result<None, str> {\n    return Ok(None)\n}\n\n",
-        "fn no_err(n: int) -> Result<float, None> {\n    return Err(None)\n}\n\n",
-        "fn bare(n: int) -> Result<None, None> {\n    return Ok(None)\n}\n\n",
-        "fn main() {\n    print(both(1), no_ok(2), no_err(3), bare(4))\n}\n",
+        "fn both(n: int) -> Result<int, str> {\n    return Ok(n);\n}\n\n",
+        "fn no_ok(n: int) -> Result<None, str> {\n    return Ok(None);\n}\n\n",
+        "fn no_err(n: int) -> Result<float, None> {\n    return Err(None);\n}\n\n",
+        "fn bare(n: int) -> Result<None, None> {\n    return Ok(None);\n}\n\n",
+        "fn main() {\n    print(both(1), no_ok(2), no_err(3), bare(4));\n}\n",
     ));
     for signature in [
         "define internal { i8, i64, ptr } @ty_user_both(i64 %n.arg) nounwind",
@@ -43,10 +43,10 @@ fn a_result_is_a_tag_then_each_payload_that_is_not_unit() {
 fn question_mark_returns_through_ret_and_nothing_unwinds() {
     let text = ir(concat!(
         "fn add(a: str, b: str) -> Result<int, str> {\n",
-        "    return Ok(int.parse(a)? + int.parse(b)?)\n}\n\n",
-        "fn first(xs: list<str | None>) -> int | None {\n    return len(xs[0]?)\n}\n\n",
-        "fn main() {\n    print(add(\"1\", \"2\"), first([None]))\n",
-        "    print(add(\"1\", \"x\").unwrap_or(0))\n}\n",
+        "    return Ok(int.parse(a)? + int.parse(b)?);\n}\n\n",
+        "fn first(xs: list<str | None>) -> int | None {\n    return len(xs[0]?);\n}\n\n",
+        "fn main() {\n    print(add(\"1\", \"2\"), first([None]));\n",
+        "    print(add(\"1\", \"x\").unwrap_or(0));\n}\n",
     ));
     assert!(text.contains("prop.err"), "{text}");
     assert!(text.contains("prop.ok"), "{text}");
@@ -71,7 +71,7 @@ fn question_mark_returns_through_ret_and_nothing_unwinds() {
 fn parse_writes_an_entry_block_slot_and_allocates_nothing() {
     let text = ir(concat!(
         "fn main() {\n",
-        "    print(int.parse(\"12\"), float.parse(\"2.5\"))\n}\n",
+        "    print(int.parse(\"12\"), float.parse(\"2.5\"));\n}\n",
     ));
     assert!(
         text.contains("declare ptr @ty_int_parse(ptr, ptr) nounwind"),
@@ -91,10 +91,10 @@ fn parse_writes_an_entry_block_slot_and_allocates_nothing() {
 #[test]
 fn a_list_of_results_is_scanned_exactly_when_a_payload_holds_a_pointer() {
     let scanned =
-        ir("fn main() {\n    let xs: list<Result<int, str>> = [Ok(1)]\n    print(xs)\n}\n");
+        ir("fn main() {\n    let xs: list<Result<int, str>> = [Ok(1)];\n    print(xs);\n}\n");
     assert!(scanned.contains("@ty_list_new(i64 24, i8 0,"), "{scanned}");
     let atomic =
-        ir("fn main() {\n    let xs: list<Result<int, float>> = [Ok(1)]\n    print(xs)\n}\n");
+        ir("fn main() {\n    let xs: list<Result<int, float>> = [Ok(1)];\n    print(xs);\n}\n");
     assert!(atomic.contains("@ty_list_new(i64 24, i8 1,"), "{atomic}");
 }
 
@@ -102,7 +102,7 @@ fn a_list_of_results_is_scanned_exactly_when_a_payload_holds_a_pointer() {
 fn a_main_returning_a_result_exits_through_ty_main_error() {
     let text = ir(concat!(
         "fn main() -> Result<None, str> {\n",
-        "    let n = int.parse(\"1\")?\n    print(n)\n    return Ok(None)\n}\n",
+        "    let n = int.parse(\"1\")?;\n    print(n);\n    return Ok(None);\n}\n",
     ));
     assert!(
         text.contains("define internal { i8, ptr } @ty_user_main() nounwind"),
@@ -118,7 +118,7 @@ fn a_main_returning_a_result_exits_through_ty_main_error() {
 
 #[test]
 fn a_main_returning_nothing_keeps_its_entry_glue() {
-    let text = ir("fn main() {\n    print(1)\n}\n");
+    let text = ir("fn main() {\n    print(1);\n}\n");
     assert!(!text.contains("ty_main_error"), "{text}");
     assert!(!text.contains("ty_int_parse"), "{text}");
 }

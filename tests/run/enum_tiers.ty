@@ -67,9 +67,9 @@ struct Holder {
 }
 
 fn main() {
-    let c = Color.Green
-    print(c)
-    print(c == Color.Green, c == Color.Red, c != Color.Blue)
+    let c = Color.Green;
+    print(c);
+    print(c == Color.Green, c == Color.Red, c != Color.Blue);
 
     let tokens = [
         Token.Int(42),
@@ -78,34 +78,34 @@ fn main() {
         Token.Name("x\"y"),
         Token.Pair(a=7, b=False),
         Token.End,
-    ]
-    print(tokens)
+    ];
+    print(tokens);
     for t in tokens {
-        print(t)
+        print(t);
     }
     # Keyword arguments in any order; tags compared before payloads.
-    print(Token.Pair(b=True, a=1) == Token.Pair(a=1, b=True))
-    print(Token.Int(1) == Token.Float(1.0))
-    print(Token.Name("a") == Token.Name("a"), Token.Name("a") != Token.Name("b"))
+    print(Token.Pair(b=True, a=1) == Token.Pair(a=1, b=True));
+    print(Token.Int(1) == Token.Float(1.0));
+    print(Token.Name("a") == Token.Name("a"), Token.Name("a") != Token.Name("b"));
 
-    let e = Expr.Add(lhs=Expr.Num(1), rhs=Expr.Neg(Expr.Num(2)))
-    print(e)
-    print(e == Expr.Add(lhs=Expr.Num(1), rhs=Expr.Neg(Expr.Num(2))))
-    print(e == Expr.Num(1))
+    let e = Expr.Add(lhs=Expr.Num(1), rhs=Expr.Neg(Expr.Num(2)));
+    print(e);
+    print(e == Expr.Add(lhs=Expr.Num(1), rhs=Expr.Neg(Expr.Num(2))));
+    print(e == Expr.Num(1));
 
-    let b = Big.Wide(1, 2, 3, 4, 5)
-    print(b, Big.Small)
-    print(b == Big.Wide(1, 2, 3, 4, 5), b == Big.Small, Big.Small == Big.Small)
+    let b = Big.Wide(1, 2, 3, 4, 5);
+    print(b, Big.Small);
+    print(b == Big.Wide(1, 2, 3, 4, 5), b == Big.Small, Big.Small == Big.Small);
 
-    let pair = (Color.Blue, Token.Int(3))
-    print(pair)
-    let h = Holder(color=Color.Red, token=Token.Name("n"), expr=Expr.Num(0))
-    print(h.color, h.token, h.expr)
-    h.token = Token.End
-    print(h.token)
+    let pair = (Color.Blue, Token.Int(3));
+    print(pair);
+    let h = Holder(color=Color.Red, token=Token.Name("n"), expr=Expr.Num(0));
+    print(h.color, h.token, h.expr);
+    h.token = Token.End;
+    print(h.token);
 
-    let colors = [Color.Red, Color.Green]
-    colors.append(Color.Blue)
-    colors.append(colors[0])
-    print(colors)
+    let colors = [Color.Red, Color.Green];
+    colors.append(Color.Blue);
+    colors.append(colors[0]);
+    print(colors);
 }

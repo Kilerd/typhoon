@@ -22,11 +22,11 @@ fn registers_entry_name_verbatim_without_path_normalization() {
 #[test]
 fn classifies_std_and_leaves_non_std_unresolved_without_diagnostics() {
     let src = "\
-import helper
-import std
-import std.io
-import std.nope
-import std.Eq
+import helper;
+import std;
+import std.io;
+import std.nope;
+import std.Eq;
 
 fn main() {}
 ";
@@ -61,7 +61,7 @@ fn loads_embedded_source_std_modules_in_post_order_without_filesystem() {
         StdSourceModule {
             path: "std.demo",
             display_name: "<std>/demo.ty",
-            source: "import std.demo.sub\n\npub fn f() {}\n",
+            source: "import std.demo.sub;\n\npub fn f() {}\n",
             targets: Targets::Both,
         },
         StdSourceModule {
@@ -76,7 +76,7 @@ fn loads_embedded_source_std_modules_in_post_order_without_filesystem() {
     let mut diags = Diagnostics::new();
     let modules = typhoon_loader::load_single_source_with_std_sources(
         "main.ty",
-        "import std.demo\nimport helper\n\nfn main() {}\n",
+        "import std.demo;\nimport helper;\n\nfn main() {}\n",
         StdSources(TABLE),
         &mut sources,
         &mut diags,

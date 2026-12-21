@@ -13,30 +13,30 @@ struct Top<T: Ord> {
 
 impl<T: Ord> Top<T> {
     fn start(first: T) -> Self {
-        return Self(best=first, seen=1)
+        return Self(best=first, seen=1);
     }
 
     fn of(xs: list<T>) -> Self {
-        let top = Self.start(xs[0])
+        let top = Self.start(xs[0]);
         for x in xs {
-            top.offer(x)
+            top.offer(x);
         }
-        return top
+        return top;
     }
 
     fn offer(self, x: T) {
-        self.seen = self.seen + 1
+        self.seen = self.seen + 1;
         if self.best < x {
-            self.best = x
+            self.best = x;
         }
     }
 }
 
 fn main() {
-    let a = Top.of([3, 9, 2])
-    print(a.seen, a.best)
-    let b = Top<str>.of(["a", "b"])
-    print(b.best, b.seen)
-    let c: Top<int> = Top.start(5)
-    print(c.best, c.seen)
+    let a = Top.of([3, 9, 2]);
+    print(a.seen, a.best);
+    let b = Top<str>.of(["a", "b"]);
+    print(b.best, b.seen);
+    let c: Top<int> = Top.start(5);
+    print(c.best, c.seen);
 }

@@ -5,8 +5,8 @@
 # error: `eprint` is a constant
 # errors: 1
 
-import defs.eprint
+import defs.eprint;
 
 fn main() {
-    eprint(2)
+    eprint(2);
 }

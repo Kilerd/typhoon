@@ -6,11 +6,11 @@
 
 fn countdown(n: int) -> int {
     while n > 0 {
-        n = n - 1
+        n = n - 1;
     }
-    return n
+    return n;
 }
 
 fn main() {
-    print(countdown(3))
+    print(countdown(3));
 }

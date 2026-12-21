@@ -18,7 +18,7 @@ struct Box {
 }
 
 trait Describe {
-    fn describe(self) -> str
+    fn describe(self) -> str;
 }
 
 @derive(Eq, Repr)
@@ -30,27 +30,27 @@ enum Light {
 
 impl Light {
     fn start() -> Light {
-        return Self.Red
+        return Self.Red;
     }
 
     fn make_box() -> Box {
-        return Box(n=1)
+        return Box(n=1);
     }
 
     fn next(self) -> Light {
         if self == Light.Red {
-            return Self.Green
+            return Self.Green;
         }
         if self == Self.Green {
-            return Light.Amber
+            return Light.Amber;
         }
-        return Light.Red
+        return Light.Red;
     }
 }
 
 impl Describe for Light {
     fn describe(self) -> str {
-        return f"light {repr(self)}"
+        return f"light {repr(self)}";
     }
 }
 
@@ -63,28 +63,28 @@ enum Money {
 impl Money {
     fn __repr__(self) -> str {
         if self == Money.Free {
-            return "free"
+            return "free";
         }
-        return "paid"
+        return "paid";
     }
 }
 
 fn show<T: Repr>(x: T) -> str {
-    return repr(x)
+    return repr(x);
 }
 
 fn main() {
-    let l = Light.start()
-    print(l, l.next(), l.next().next(), l.next().next().next())
-    print(l.describe())
-    print(show(Light.Amber), show([Light.Green]))
-    print(repr(Light.Red), str(Light.Green))
-    print(Money.Cents(5), Money.Free)
-    print([Money.Free, Money.Cents(1)])
-    let lights = [Light.Red, Light.Amber]
-    lights[1] = lights[0].next()
-    print(lights[1])
-    let b = Light.make_box()
-    let same = b
-    print(b is Light.make_box(), b is not Light.make_box(), Light.make_box() is not b, b is same)
+    let l = Light.start();
+    print(l, l.next(), l.next().next(), l.next().next().next());
+    print(l.describe());
+    print(show(Light.Amber), show([Light.Green]));
+    print(repr(Light.Red), str(Light.Green));
+    print(Money.Cents(5), Money.Free);
+    print([Money.Free, Money.Cents(1)]);
+    let lights = [Light.Red, Light.Amber];
+    lights[1] = lights[0].next();
+    print(lights[1]);
+    let b = Light.make_box();
+    let same = b;
+    print(b is Light.make_box(), b is not Light.make_box(), Light.make_box() is not b, b is same);
 }

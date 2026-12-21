@@ -10,23 +10,23 @@
 # expect: pi=3.14
 
 fn shout(text: str) -> str {
-    return text.upper() + "!"
+    return text.upper() + "!";
 }
 
 fn main() {
-    let name: str = "Typhoon"
-    let greeting = "Hello, " + name + "!"
-    print(greeting)
-    print(len(greeting))
+    let name: str = "Typhoon";
+    let greeting = "Hello, " + name + "!";
+    print(greeting);
+    print(len(greeting));
 
-    print(shout("hello"))
+    print(shout("hello"));
 
-    let words: list<str> = "a fast language".split(" ")
-    print(len(words))
-    print(words[1])
-    print("-".join(words))
+    let words: list<str> = "a fast language".split(" ");
+    print(len(words));
+    print(words[1]);
+    print("-".join(words));
 
-    let year = 2026
-    print(f"name={name} year={year}")
-    print(f"pi={3.14159:.2f}")
+    let year = 2026;
+    print(f"name={name} year={year}");
+    print(f"pi={3.14159:.2f}");
 }

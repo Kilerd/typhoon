@@ -52,15 +52,15 @@ const OUTPUT_PLACEHOLDER =
 // Shown when web/examples/ has not been generated (build.sh copies it there).
 const FALLBACK_SOURCE = `fn fib(n: int) -> int {
     if n < 2 {
-        return n
+        return n;
     }
-    return fib(n - 1) + fib(n - 2)
+    return fib(n - 1) + fib(n - 2);
 }
 
 fn main() {
-    print(fib(30))
+    print(fib(30));
     for i in range(5) {
-        print(fib(i))
+        print(fib(i));
     }
 }
 `;
@@ -70,31 +70,31 @@ fn main() {
 const HERO_SNIPPETS = {
   main: {
     code: `# main.ty — compiles stats.ty automatically
-import stats
-import stats.Route
+import stats;
+import stats.Route;
 
 fn parse(line: str) -> Result<tuple<Route, int>, str> {
-    let parts = line.split(" ")
+    let parts = line.split(" ");
     if len(parts) != 3 {
-        return Err(f"expected 3 fields: \`{line}\`")
+        return Err(f"expected 3 fields: \`{line}\`");
     }
-    let status = int.parse(parts[2])?
-    return Ok((Route(method=parts[0], path=parts[1]), status))
+    let status = int.parse(parts[2])?;
+    return Ok((Route(method=parts[0], path=parts[1]), status));
 }
 
 fn main() -> Result<None, str> {
-    let hits: stats.Counter<Route> = stats.Counter.empty()
-    let mut failed = 0
+    let hits: stats.Counter<Route> = stats.Counter.empty();
+    let mut failed = 0;
     let logs = [
         "GET /users 200", "POST /orders 503", "GET /users 404",
-    ]
+    ];
     for line in logs {
-        let (route, status) = parse(line)?
-        hits.add(route)
-        if 500 <= status <= 599 { failed += 1 }
+        let (route, status) = parse(line)?;
+        hits.add(route);
+        if 500 <= status <= 599 { failed += 1; }
     }
-    print(hits.counts, f"{failed} failed")
-    return Ok(None)
+    print(hits.counts, f"{failed} failed");
+    return Ok(None);
 }`,
     out: `{Route(method="GET", path="/users"): 2, Route(method="POST", path="/orders"): 1} 1 failed`,
   },
@@ -112,11 +112,11 @@ pub struct Counter<K: Hash + Ord> {
 
 impl<K: Hash + Ord> Counter<K> {
     pub fn empty() -> Self {
-        return Self(counts={})
+        return Self(counts={});
     }
 
     pub fn add(self, key: K) {
-        self.counts[key] = self.counts.get(key, 0) + 1
+        self.counts[key] = self.counts.get(key, 0) + 1;
     }
 }`,
     out: `pub struct Route + Counter<K: Hash + Ord> compiled statically`,
@@ -133,10 +133,10 @@ enum Token {
 
 fn token_text(t: Token) -> str {
     match t {
-        Token.Plus | Token.Minus => { return "op" }
-        Token.Num(0) => { return "zero" }
-        Token.Num(n) => { return f"num {n}" }
-        Token.Pair(a=x, b=y) => { return f"pair {x} {y}" }
+        Token.Plus | Token.Minus => { return "op"; }
+        Token.Num(0) => { return "zero"; }
+        Token.Num(n) => { return f"num {n}"; }
+        Token.Pair(a=x, b=y) => { return f"pair {x} {y}"; }
     }
 }`,
     out: `op · zero · num 7 · pair 4 5  (exhaustive decision tree)`,

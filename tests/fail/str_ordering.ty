@@ -4,9 +4,9 @@
 # error: cannot be applied to `list<str>` and `list<str>`
 
 fn main() {
-    let a: list<str> = ["a"]
-    let b: list<str> = ["b"]
+    let a: list<str> = ["a"];
+    let b: list<str> = ["b"];
     if a < b {
-        print("ordered")
+        print("ordered");
     }
 }

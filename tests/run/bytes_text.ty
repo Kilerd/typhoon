@@ -9,33 +9,33 @@
 # expect: Ok("ok") Err("invalid UTF-8")
 
 fn decode_twice(a: bytes, c: bytes) -> Result<str, str> {
-    let x = a.decode()?
-    let y = c.decode()?
-    return Ok(x + y)
+    let x = a.decode()?;
+    let y = c.decode()?;
+    return Ok(x + y);
 }
 
 fn main() {
-    let s = "台风"
-    print(len(s), s.byte_len(), s.encode())
-    let empty = ""
-    print(len(empty), empty.byte_len(), empty.encode())
-    print(s.encode().decode())
+    let s = "台风";
+    print(len(s), s.byte_len(), s.encode());
+    let empty = "";
+    print(len(empty), empty.byte_len(), empty.encode());
+    print(s.encode().decode());
 
     # Five invalid UTF-8 kinds: lone continuation, truncated, overlong,
     # surrogate, and above U+10FFFF.
-    let lone = b"a\x80b"
-    let trunc = b"a\xe2\x82b"
-    let overlong = b"a\xc0\xafb"
-    let surrogate = b"a\xed\xa0\x80b"
-    let high = b"a\xf4\x90\x80\x80b"
-    print(lone.decode(), trunc.decode(), overlong.decode(), surrogate.decode(), high.decode())
+    let lone = b"a\x80b";
+    let trunc = b"a\xe2\x82b";
+    let overlong = b"a\xc0\xafb";
+    let surrogate = b"a\xed\xa0\x80b";
+    let high = b"a\xf4\x90\x80\x80b";
+    print(lone.decode(), trunc.decode(), overlong.decode(), surrogate.decode(), high.decode());
     print(
         lone.decode_lossy(),
         trunc.decode_lossy(),
         overlong.decode_lossy(),
         surrogate.decode_lossy(),
         high.decode_lossy(),
-    )
+    );
 
-    print(decode_twice(b"o", b"k"), decode_twice(b"o", b"\xff"))
+    print(decode_twice(b"o", b"k"), decode_twice(b"o", b"\xff"));
 }

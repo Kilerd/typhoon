@@ -8,16 +8,16 @@
 # error: member `Light` conflicts with variant `Light` of enum `Shade`
 
 trait Pick {
-    fn Blue(self) -> int
+    fn Blue(self) -> int;
 }
 
 trait Paint {
-    fn Green(self) -> int
+    fn Green(self) -> int;
 }
 
 trait Glow {
     fn Light(self) -> int {
-        return 0
+        return 0;
     }
 }
 
@@ -28,7 +28,7 @@ enum Color {
 
 impl Pick for Color {
     fn Blue(self) -> int {
-        return 1
+        return 1;
     }
 }
 

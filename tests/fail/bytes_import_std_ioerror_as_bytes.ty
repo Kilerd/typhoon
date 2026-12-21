@@ -4,7 +4,7 @@
 # error: the name `bytes` is reserved for the builtin type
 # error: pick another name with `as`
 
-import std.io.IoError as bytes
+import std.io.IoError as bytes;
 
 fn main() {
 }

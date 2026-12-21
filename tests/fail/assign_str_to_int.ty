@@ -4,7 +4,7 @@
 # error: expected `int`, found `str`
 
 fn main() {
-    let mut count: int = 0
-    count = "many"
-    print(count)
+    let mut count: int = 0;
+    count = "many";
+    print(count);
 }

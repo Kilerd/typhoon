@@ -9,14 +9,14 @@
 # expect: 454996768
 
 fn main() {
-    let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg"]
-    let out: list<str> = []
+    let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg"];
+    let out: list<str> = [];
     for i in range(20000) {
-        out.append(names[i % 7] + "!")
+        out.append(names[i % 7] + "!");
     }
-    let mut total = 0
+    let mut total = 0;
     for s in out {
-        total = (total * 31 + len(s)) % 1000000007
+        total = (total * 31 + len(s)) % 1000000007;
     }
-    print(total)
+    print(total);
 }

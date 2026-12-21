@@ -52,7 +52,7 @@ fn types(n: int, s: str, p: Pair, x: Color | None) {
         _ => {}
     }
     match (n, n) {
-        (a, b, c) => { print(a + b + c) }
+        (a, b, c) => { print(a + b + c); }
     }
     match s {
         Ok(_) => {}
@@ -86,7 +86,7 @@ fn shapes(c: Color, p: Pair, e: Expr) {
         _ => {}
     }
     match e {
-        Expr.Bin(op=o) => { print(o) }
+        Expr.Bin(op=o) => { print(o); }
         _ => {}
     }
     match c {

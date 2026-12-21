@@ -74,80 +74,80 @@ enum Key {
 
 fn code(k: Key) -> int {
     match k {
-        Key.K00 => { return 0 }
-        Key.K01 => { return 1 }
-        Key.K02 => { return 2 }
-        Key.K03 => { return 3 }
-        Key.K04 => { return 4 }
-        Key.K05 => { return 5 }
-        Key.K06 => { return 6 }
-        Key.K07 => { return 7 }
-        Key.K08 => { return 8 }
-        Key.K09 => { return 9 }
-        Key.K10 => { return 10 }
-        Key.K11 => { return 11 }
-        Key.K12 => { return 12 }
-        Key.K13 => { return 13 }
-        Key.K14 => { return 14 }
-        Key.K15 => { return 15 }
-        Key.K16 => { return 16 }
-        Key.K17 => { return 17 }
-        Key.K18 => { return 18 }
-        Key.K19 => { return 19 }
-        Key.K20 => { return 20 }
-        Key.K21 => { return 21 }
-        Key.K22 => { return 22 }
-        Key.K23 => { return 23 }
-        Key.K24 => { return 24 }
-        Key.K25 => { return 25 }
-        Key.K26 => { return 26 }
-        Key.K27 => { return 27 }
-        Key.K28 => { return 28 }
-        Key.K29 => { return 29 }
-        Key.K30 => { return 30 }
-        Key.K31 => { return 31 }
-        Key.K32 => { return 32 }
-        Key.K33 => { return 33 }
-        Key.K34 => { return 34 }
-        Key.K35 => { return 35 }
-        Key.K36 => { return 36 }
-        Key.K37 => { return 37 }
-        Key.K38 => { return 38 }
-        Key.K39 => { return 39 }
-        Key.K40 => { return 40 }
-        Key.K41 => { return 41 }
-        Key.K42 => { return 42 }
-        Key.K43 => { return 43 }
-        Key.K44 => { return 44 }
-        Key.K45 => { return 45 }
-        Key.K46 => { return 46 }
-        Key.K47 => { return 47 }
-        Key.K48 => { return 48 }
-        Key.K49 => { return 49 }
-        Key.K50 => { return 50 }
-        Key.K51 => { return 51 }
-        Key.K52 => { return 52 }
-        Key.K53 => { return 53 }
-        Key.K54 => { return 54 }
-        Key.K55 => { return 55 }
-        Key.K56 => { return 56 }
-        Key.K57 => { return 57 }
-        Key.K58 => { return 58 }
-        Key.K59 => { return 59 }
-        Key.K60 => { return 60 }
-        Key.K61 => { return 61 }
-        Key.K62 => { return 62 }
-        Key.K63 => { return 63 }
+        Key.K00 => { return 0; }
+        Key.K01 => { return 1; }
+        Key.K02 => { return 2; }
+        Key.K03 => { return 3; }
+        Key.K04 => { return 4; }
+        Key.K05 => { return 5; }
+        Key.K06 => { return 6; }
+        Key.K07 => { return 7; }
+        Key.K08 => { return 8; }
+        Key.K09 => { return 9; }
+        Key.K10 => { return 10; }
+        Key.K11 => { return 11; }
+        Key.K12 => { return 12; }
+        Key.K13 => { return 13; }
+        Key.K14 => { return 14; }
+        Key.K15 => { return 15; }
+        Key.K16 => { return 16; }
+        Key.K17 => { return 17; }
+        Key.K18 => { return 18; }
+        Key.K19 => { return 19; }
+        Key.K20 => { return 20; }
+        Key.K21 => { return 21; }
+        Key.K22 => { return 22; }
+        Key.K23 => { return 23; }
+        Key.K24 => { return 24; }
+        Key.K25 => { return 25; }
+        Key.K26 => { return 26; }
+        Key.K27 => { return 27; }
+        Key.K28 => { return 28; }
+        Key.K29 => { return 29; }
+        Key.K30 => { return 30; }
+        Key.K31 => { return 31; }
+        Key.K32 => { return 32; }
+        Key.K33 => { return 33; }
+        Key.K34 => { return 34; }
+        Key.K35 => { return 35; }
+        Key.K36 => { return 36; }
+        Key.K37 => { return 37; }
+        Key.K38 => { return 38; }
+        Key.K39 => { return 39; }
+        Key.K40 => { return 40; }
+        Key.K41 => { return 41; }
+        Key.K42 => { return 42; }
+        Key.K43 => { return 43; }
+        Key.K44 => { return 44; }
+        Key.K45 => { return 45; }
+        Key.K46 => { return 46; }
+        Key.K47 => { return 47; }
+        Key.K48 => { return 48; }
+        Key.K49 => { return 49; }
+        Key.K50 => { return 50; }
+        Key.K51 => { return 51; }
+        Key.K52 => { return 52; }
+        Key.K53 => { return 53; }
+        Key.K54 => { return 54; }
+        Key.K55 => { return 55; }
+        Key.K56 => { return 56; }
+        Key.K57 => { return 57; }
+        Key.K58 => { return 58; }
+        Key.K59 => { return 59; }
+        Key.K60 => { return 60; }
+        Key.K61 => { return 61; }
+        Key.K62 => { return 62; }
+        Key.K63 => { return 63; }
     }
 }
 
 fn name(k: Key) -> str {
     match k {
-        Key.K00 => { return "K00" }
-        Key.K31 => { return "K31" }
-        Key.K63 => { return "K63" }
-        Key.K01 | Key.K02 | Key.K03 => { return "low" }
-        _ => { return "other" }
+        Key.K00 => { return "K00"; }
+        Key.K31 => { return "K31"; }
+        Key.K63 => { return "K63"; }
+        Key.K01 | Key.K02 | Key.K03 => { return "low"; }
+        _ => { return "other"; }
     }
 }
 
@@ -217,13 +217,13 @@ fn main() {
         Key.K61,
         Key.K62,
         Key.K63,
-    ]
-    let mut sum = 0
-    let mut seen = 0
+    ];
+    let mut sum = 0;
+    let mut seen = 0;
     for k in keys {
-        sum = sum + code(k)
-        seen = seen + 1
+        sum = sum + code(k);
+        seen = seen + 1;
     }
-    print(sum, seen)
-    print(name(Key.K00), name(Key.K31), name(Key.K63), name(Key.K40))
+    print(sum, seen);
+    print(name(Key.K00), name(Key.K31), name(Key.K63), name(Key.K40));
 }

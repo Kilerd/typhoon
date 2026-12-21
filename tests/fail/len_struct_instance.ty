@@ -7,5 +7,5 @@ struct Point {
 }
 
 fn main() {
-    print(len(Point(x=1.0)))
+    print(len(Point(x=1.0)));
 }

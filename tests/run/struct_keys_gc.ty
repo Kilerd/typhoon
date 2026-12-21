@@ -12,33 +12,33 @@ struct Cell {
 }
 
 fn churn(rounds: int) -> int {
-    let mut total = 0
+    let mut total = 0;
     for i in range(rounds) {
-        total = total + len(f"garbage {i} {i * 7}")
+        total = total + len(f"garbage {i} {i * 7}");
     }
-    return total
+    return total;
 }
 
 fn main() {
-    let cells: dict<Cell, int> = {}
+    let cells: dict<Cell, int> = {};
     for i in range(2000) {
-        cells[Cell(name=f"c{i}", n=i)] = i
+        cells[Cell(name=f"c{i}", n=i)] = i;
     }
-    churn(300000)
-    print(len(cells), Cell(name="c0", n=0) in cells, Cell(name="c1999", n=1999) in cells)
-    let mut total = 0
-    let mut bad = 0
+    churn(300000);
+    print(len(cells), Cell(name="c0", n=0) in cells, Cell(name="c1999", n=1999) in cells);
+    let mut total = 0;
+    let mut bad = 0;
     for i in range(2000) {
-        let v = cells.get(Cell(name=f"c{i}", n=i), -1)
+        let v = cells.get(Cell(name=f"c{i}", n=i), -1);
         if v != i {
-            bad = bad + 1
+            bad = bad + 1;
         }
-        total = total + v
+        total = total + v;
     }
     for c in cells {
         if c.name != f"c{c.n}" {
-            bad = bad + 1
+            bad = bad + 1;
         }
     }
-    print(total, bad)
+    print(total, bad);
 }

@@ -1,10 +1,10 @@
-import std.net
+import std.net;
 
 pub fn unused() {
-    let _ = net.listen("127.0.0.1:0")
+    let _ = net.listen("127.0.0.1:0");
 }
 
 pub fn unused_generic<T>(x: T) -> T {
-    let _ = net.connect("127.0.0.1:1", 10)
-    return x
+    let _ = net.connect("127.0.0.1:1", 10);
+    return x;
 }

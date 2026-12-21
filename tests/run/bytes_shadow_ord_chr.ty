@@ -5,15 +5,15 @@
 # expect: b"hi"
 
 fn chr(x: int) -> str {
-    return f"user:{x}"
+    return f"user:{x}";
 }
 
 fn bytes(s: str) -> bytes {
-    return s.encode()
+    return s.encode();
 }
 
 fn main() {
-    print(chr(42))
-    let b: bytes = bytes("hi")
-    print(b)
+    print(chr(42));
+    let b: bytes = bytes("hi");
+    print(b);
 }

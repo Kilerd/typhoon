@@ -27,13 +27,13 @@ enum Color {
 
 fn pick(n: int) -> Color {
     if n == 0 {
-        return Color.Red
+        return Color.Red;
     }
-    return Color.Blue
+    return Color.Blue;
 }
 
 fn main() {
-    print(repr(pick(1)))
+    print(repr(pick(1)));
 }
 ");
     assert_contains(
@@ -55,16 +55,16 @@ enum Token {
 
 fn make(n: int) -> Token {
     if n == 0 {
-        return Token.End
+        return Token.End;
     }
     if n == 1 {
-        return Token.Flag(True)
+        return Token.Flag(True);
     }
-    return Token.Int(n)
+    return Token.Int(n);
 }
 
 fn main() {
-    print(make(2) == Token.Int(2))
+    print(make(2) == Token.Int(2));
 }
 ");
     assert_contains(&wat, &["(result i32 i32 i64)", "br_table"]);
@@ -82,20 +82,20 @@ enum Expr {
 
 fn build(n: int) -> Expr {
     if n == 0 {
-        return Expr.Zero
+        return Expr.Zero;
     }
-    return Expr.Neg(Expr.Num(n))
+    return Expr.Neg(Expr.Num(n));
 }
 
 fn maybe(n: int) -> Expr | None {
     if n < 0 {
-        return None
+        return None;
     }
-    return build(n)
+    return build(n);
 }
 
 fn main() {
-    print(maybe(1) is None)
+    print(maybe(1) is None);
 }
 ");
     assert_contains(
@@ -127,9 +127,9 @@ enum Text {
 }
 
 fn main() {
-    let a = Flat(t=Num.Int(1))
-    let b = Named(t=Text.Str(\"x\"))
-    print(a is a, b is b)
+    let a = Flat(t=Num.Int(1));
+    let b = Named(t=Text.Str(\"x\"));
+    print(a is a, b is b);
 }
 ");
     let main = &wat[wat.find("(func $ty_user_main").expect("main is defined")..];

@@ -4,8 +4,8 @@
 # expect: ok
 # wasm: error only available on the native target
 
-import helper
+import helper;
 
 fn main() {
-    print("ok")
+    print("ok");
 }

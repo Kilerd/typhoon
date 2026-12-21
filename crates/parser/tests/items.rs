@@ -46,7 +46,7 @@ fn minimal_function() {
 
 #[test]
 fn parameters_and_return_type() {
-    let decl = only_fn("fn add(a: int, b: int) -> int {\n    return a + b\n}\n");
+    let decl = only_fn("fn add(a: int, b: int) -> int {\n    return a + b;\n}\n");
     assert_eq!(decl.params.len(), 2);
     assert_eq!(decl.params[0].name.name, "a");
     assert_eq!(stype(decl.params[0].ty.as_ref().expect("type")), "int");
@@ -56,14 +56,14 @@ fn parameters_and_return_type() {
 #[test]
 fn multiline_parameters_and_arrow_continuation() {
     let decl =
-        only_fn("fn compute(\n    a: int,\n    b: int,\n) ->\n    int {\n    return a + b\n}\n");
+        only_fn("fn compute(\n    a: int,\n    b: int,\n) ->\n    int {\n    return a + b;\n}\n");
     assert_eq!(decl.params.len(), 2);
     assert_eq!(stype(decl.ret.as_ref().expect("return type")), "int");
 }
 
 #[test]
 fn default_arguments() {
-    let decl = only_fn("fn scale(x: float, factor: float = 1.0) -> float {\n    return x\n}\n");
+    let decl = only_fn("fn scale(x: float, factor: float = 1.0) -> float {\n    return x;\n}\n");
     assert!(decl.params[0].default.is_none());
     assert!(decl.params[1].default.is_some());
 }
@@ -76,7 +76,7 @@ fn trailing_comma_in_the_parameter_list() {
 
 #[test]
 fn no_return_type_means_unit() {
-    let decl = only_fn("fn log(message: str) {\n    print(message)\n}\n");
+    let decl = only_fn("fn log(message: str) {\n    print(message);\n}\n");
     assert!(decl.ret.is_none());
 }
 
@@ -88,13 +88,13 @@ fn an_explicit_none_return_type_parses() {
 
 #[test]
 fn optional_return_type() {
-    let decl = only_fn("fn find(xs: list<int>) -> int | None {\n    return None\n}\n");
+    let decl = only_fn("fn find(xs: list<int>) -> int | None {\n    return None;\n}\n");
     assert_eq!(stype(decl.ret.as_ref().expect("return type")), "int|None");
 }
 
 #[test]
 fn generic_function() {
-    let decl = only_fn("fn max<T>(a: T, b: T) -> T {\n    return a\n}\n");
+    let decl = only_fn("fn max<T>(a: T, b: T) -> T {\n    return a;\n}\n");
     assert_eq!(decl.generics.len(), 1);
     assert_eq!(decl.generics[0].name.name, "T");
     assert_eq!(stype(decl.params[0].ty.as_ref().expect("type")), "T");
@@ -102,7 +102,7 @@ fn generic_function() {
 
 #[test]
 fn function_with_two_generic_parameters() {
-    let decl = only_fn("fn pair<K, V>(k: K, v: V) -> dict<K, V> {\n    return {}\n}\n");
+    let decl = only_fn("fn pair<K, V>(k: K, v: V) -> dict<K, V> {\n    return {};\n}\n");
     assert_eq!(decl.generics.len(), 2);
     assert_eq!(stype(decl.ret.as_ref().expect("return type")), "dict<K,V>");
 }
@@ -122,7 +122,7 @@ fn struct_with_fields() {
 #[test]
 fn impl_with_methods_and_associated_functions() {
     let decl = only_impl(
-        "impl Point {\n    fn origin() -> Self {\n        return Self(x=0.0, y=0.0)\n    }\n\n    fn scale(self, factor: float) {\n        self.x = self.x * factor\n    }\n}\n",
+        "impl Point {\n    fn origin() -> Self {\n        return Self(x=0.0, y=0.0);\n    }\n\n    fn scale(self, factor: float) {\n        self.x = self.x * factor;\n    }\n}\n",
     );
     assert_eq!(decl.target_name.text(), "Point");
     assert!(decl.trait_name.is_none());
@@ -165,7 +165,7 @@ fn struct_fields_separated_by_commas_or_newlines() {
 #[test]
 fn generic_struct_and_impl() {
     let module = module(
-        "struct Stack<T> {\n    items: list<T>\n}\n\nimpl<T> Stack<T> {\n    fn push(self, value: T) {\n        self.items.append(value)\n    }\n}\n",
+        "struct Stack<T> {\n    items: list<T>\n}\n\nimpl<T> Stack<T> {\n    fn push(self, value: T) {\n        self.items.append(value);\n    }\n}\n",
     );
     assert_eq!(module.items.len(), 2);
     let Item::Struct(decl) = &module.items[0] else {
@@ -185,7 +185,7 @@ fn generic_struct_and_impl() {
 #[test]
 fn trait_impl_for_a_generic_target() {
     let decl = only_impl(
-        "impl<T: Shape> Describe for Box<T> {\n    fn describe(self) -> str {\n        return \"box\"\n    }\n}\n",
+        "impl<T: Shape> Describe for Box<T> {\n    fn describe(self) -> str {\n        return \"box\";\n    }\n}\n",
     );
     assert_eq!(
         decl.trait_name.as_ref().map(|t| t.text()).as_deref(),
@@ -227,7 +227,7 @@ fn derive_list_may_span_lines() {
 
 #[test]
 fn constant_declaration() {
-    let module = module("const PI: float = 3.14159\n");
+    let module = module("const PI: float = 3.14159;\n");
     assert_eq!(module.items.len(), 1);
     match &module.items[0] {
         Item::Const(decl) => {
@@ -241,7 +241,7 @@ fn constant_declaration() {
 #[test]
 fn several_items_in_one_file() {
     let module = module(
-        "const PI: float = 3.0\n\nstruct Point {\n    x: float\n}\n\nimpl Point {}\n\nfn area(r: float) -> float {\n    return PI * r\n}\n\nfn main() {\n    print(area(2.0))\n}\n",
+        "const PI: float = 3.0;\n\nstruct Point {\n    x: float\n}\n\nimpl Point {}\n\nfn area(r: float) -> float {\n    return PI * r;\n}\n\nfn main() {\n    print(area(2.0));\n}\n",
     );
     assert_eq!(module.items.len(), 5);
     assert!(matches!(module.items[0], Item::Const(_)));
@@ -269,7 +269,7 @@ fn module_span_covers_the_file() {
 
 #[test]
 fn a_method_body_sees_self() {
-    let decl = only_impl("impl C {\n    fn get(self) -> int {\n        return self.x\n    }\n}\n");
+    let decl = only_impl("impl C {\n    fn get(self) -> int {\n        return self.x;\n    }\n}\n");
     let StmtKind::Return(Some(expr)) = &decl.methods[0].body.stmts[0].kind else {
         panic!("expected a return");
     };
@@ -279,14 +279,14 @@ fn a_method_body_sees_self() {
 #[test]
 fn struct_and_impl_snapshot() {
     insta::assert_snapshot!(typhoon_ast::dump(&module(
-        "@derive(Repr)\nstruct Stack<T> {\n    items: list<T>\n    count: int = 0\n}\n\nimpl<T> Stack<T> {\n    fn empty() -> Self {\n        return Self(items=[])\n    }\n\n    fn push(self, value: T) {\n        self.items.append(value)\n    }\n}\n\nimpl<T> Sized for Stack<T> {\n    fn size(self) -> int {\n        return len(self.items)\n    }\n}\n"
+        "@derive(Repr)\nstruct Stack<T> {\n    items: list<T>\n    count: int = 0\n}\n\nimpl<T> Stack<T> {\n    fn empty() -> Self {\n        return Self(items=[]);\n    }\n\n    fn push(self, value: T) {\n        self.items.append(value);\n    }\n}\n\nimpl<T> Sized for Stack<T> {\n    fn size(self) -> int {\n        return len(self.items);\n    }\n}\n"
     )));
 }
 
 #[test]
 fn function_snapshot() {
     insta::assert_snapshot!(typhoon_ast::dump(&module(
-        "fn scale<T>(x: T, factor: float = 1.0, name: str = \"x\") -> T {\n    return x\n}\n"
+        "fn scale<T>(x: T, factor: float = 1.0, name: str = \"x\") -> T {\n    return x;\n}\n"
     )));
 }
 
@@ -307,7 +307,7 @@ fn self_is_only_special_as_the_first_parameter_of_a_method() {
 #[test]
 fn a_method_may_have_defaults_and_generics() {
     let decl = only_impl(
-        "impl<T> Box<T> {\n    fn put<U>(self, value: U, times: int = 1) -> T {\n        return value\n    }\n}\n",
+        "impl<T> Box<T> {\n    fn put<U>(self, value: U, times: int = 1) -> T {\n        return value;\n    }\n}\n",
     );
     let method = &decl.methods[0];
     assert_eq!(method.generics.len(), 1);
@@ -318,7 +318,7 @@ fn a_method_may_have_defaults_and_generics() {
 
 #[test]
 fn constant_of_a_generic_type() {
-    let module = module("const EMPTY: list<int> = []\n");
+    let module = module("const EMPTY: list<int> = [];\n");
     match &module.items[0] {
         Item::Const(decl) => assert_eq!(stype(&decl.ty), "list<int>"),
         other => panic!("{other:?}"),
@@ -335,7 +335,7 @@ fn several_functions_in_a_row_without_blank_lines() {
 fn class_stays_an_ordinary_name() {
     // RFC-0001 unreserves `class`: only `class Name` is a retired declaration.
     let module =
-        module("const class: int = 1\n\nfn main() {\n    let class = 2\n    print(class)\n}\n");
+        module("const class: int = 1;\n\nfn main() {\n    let class = 2;\n    print(class);\n}\n");
     assert_eq!(module.items.len(), 2);
     assert_eq!(module.items[0].name().name, "class");
 }
@@ -343,7 +343,7 @@ fn class_stays_an_ordinary_name() {
 #[test]
 fn a_trait_has_required_and_default_methods() {
     let module = module(
-        "trait Shape {\n    fn area(self) -> float\n    fn twice(self) -> float {\n        return 2.0 * self.area()\n    }\n}\n",
+        "trait Shape {\n    fn area(self) -> float;\n    fn twice(self) -> float {\n        return 2.0 * self.area();\n    }\n}\n",
     );
     match &module.items[0] {
         Item::Trait(decl) => {
@@ -385,9 +385,9 @@ fn generic_parameters_take_bounds() {
 #[test]
 fn extern_block_records_keyword_span() {
     for src in [
-        "extern libc {\n    fn abs(x: int) -> int\n}\n",
-        "pub extern libc {\n    fn abs(x: int) -> int\n}\n",
-        "@link(\"m\")\npub extern libm {\n    fn sin(x: float) -> float\n}\n",
+        "extern libc {\n    fn abs(x: int) -> int;\n}\n",
+        "pub extern libc {\n    fn abs(x: int) -> int;\n}\n",
+        "@link(\"m\")\npub extern libm {\n    fn sin(x: float) -> float;\n}\n",
     ] {
         let m = module(src);
         let Item::Extern(decl) = &m.items[0] else {

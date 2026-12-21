@@ -8,11 +8,11 @@
 
 fn f(n: int) -> Result<int, str> {
     if n > 0 {
-        return 5
+        return 5;
     }
-    return "bad"
+    return "bad";
 }
 
 fn main() {
-    print(f(1))
+    print(f(1));
 }

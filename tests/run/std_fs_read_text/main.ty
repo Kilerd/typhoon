@@ -17,57 +17,57 @@
 # expect: other other error
 # expect: escaped IoError("read p\"q\\r\n台风: not found")
 
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let hello = fs.read_text("hello.txt")?
-    print("hello", len(hello), repr(hello))
+    let hello = fs.read_text("hello.txt")?;
+    print("hello", len(hello), repr(hello));
 
-    let bom = fs.read_text("bom.txt")?
+    let bom = fs.read_text("bom.txt")?;
     # Leading U+FEFF is preserved as one code point (`len` is 1 + len("abc") = 4).
-    print("bom", len(bom), bom.startswith("\u{feff}"), bom.startswith("a"), len(bom[:1]))
+    print("bom", len(bom), bom.startswith("\u{feff}"), bom.startswith("a"), len(bom[:1]));
 
-    print("bad", fs.read_text("bad.bin"))
+    print("bad", fs.read_text("bad.bin"));
 
-    let miss = fs.read_text("missing.txt")
+    let miss = fs.read_text("missing.txt");
     if miss is Err {
-        print("missing", miss.message())
-        print("repr", repr(miss))
-        print(f"fstr err={miss}")
-        print("str", str(miss))
-        print("list", [miss])
-        print("tuple", (miss,))
-        print("dict", {"e": miss})
-        let opt_some: io.IoError | None = miss
-        let opt_none: io.IoError | None = None
-        print("opt", opt_some, opt_none)
+        print("missing", miss.message());
+        print("repr", repr(miss));
+        print(f"fstr err={miss}");
+        print("str", str(miss));
+        print("list", [miss]);
+        print("tuple", (miss,));
+        print("dict", {"e": miss});
+        let opt_some: io.IoError | None = miss;
+        let opt_none: io.IoError | None = None;
+        print("opt", opt_some, opt_none);
     }
 
-    let nul = fs.read_text("a\0b")
+    let nul = fs.read_text("a\0b");
     if nul is Err {
-        print("nul", repr(nul.message())[1:-1])
+        print("nul", repr(nul.message())[1:-1]);
     }
 
-    let dir = fs.read_text(".")
+    let dir = fs.read_text(".");
     if dir is Err {
-        print("dir", dir.message())
+        print("dir", dir.message());
     }
 
     # A single path component longer than NAME_MAX triggers ENAMETOOLONG -> `other error`.
-    let mut long_name = "a"
+    let mut long_name = "a";
     for _ in range(13) {
-        long_name = long_name + long_name
+        long_name = long_name + long_name;
     }
-    let too_long = fs.read_text(long_name)
+    let too_long = fs.read_text(long_name);
     if too_long is Err {
-        let parts = too_long.message().split(": ")
-        print("other", parts[len(parts) - 1])
+        let parts = too_long.message().split(": ");
+        print("other", parts[len(parts) - 1]);
     }
 
-    let esc = fs.read_text("p\"q\\r\n台风")
+    let esc = fs.read_text("p\"q\\r\n台风");
     if esc is Err {
-        print("escaped", esc)
+        print("escaped", esc);
     }
-    return Ok(None)
+    return Ok(None);
 }

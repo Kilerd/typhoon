@@ -10,19 +10,19 @@
 # error: `std.net.PollEvent` has no method `bogus`
 # errors: 7
 
-import std.net
+import std.net;
 
 impl net.Poller {
     fn extra(self) {}
 }
 
 fn bad_ops(p: net.Poller, ev: net.PollEvent) {
-    let _ = net.Poller()
-    let _ = net.PollEvent()
-    let _ = p == p
-    let _ = ev == ev
-    let _ = p.bogus()
-    let _ = ev.bogus()
+    let _ = net.Poller();
+    let _ = net.PollEvent();
+    let _ = p == p;
+    let _ = ev == ev;
+    let _ = p.bogus();
+    let _ = ev.bogus();
 }
 
 fn main() {}

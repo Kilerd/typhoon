@@ -118,11 +118,11 @@ fn a_wide_tuple_whose_arms_share_positions_with_a_binding_arm() {
         join(WIDTH, ", ", |_| "int | None".to_string())
     );
     let arms = join(ARMS, "\n", |i| {
-        format!("        ({i}, {trues}, {nones}) => {{ return {i} }}")
+        format!("        ({i}, {trues}, {nones}) => {{ return {i}; }}")
     });
     let binds = join(WIDTH, ", ", |k| format!("v{k}"));
     let src = format!(
-        "fn code(t: {ty}) -> int {{\n    match t {{\n{arms}\n        (-1, {trues}, {binds}) => {{ return -1 }}\n        _ => {{ return -2 }}\n    }}\n}}\n"
+        "fn code(t: {ty}) -> int {{\n    match t {{\n{arms}\n        (-1, {trues}, {binds}) => {{ return -1; }}\n        _ => {{ return -2; }}\n    }}\n}}\n"
     );
     let (messages, _) = check(&src);
     assert!(messages.is_empty(), "{:?}", distinct(&messages));
@@ -174,7 +174,7 @@ fn thirty_thousand_arms_that_each_declare_a_local() {
     // locals before the `match`, rather than kept, each as long as all the
     // locals declared before it.
     let arms = join(30_000, "\n", |i| {
-        format!("        ({i}, _) => {{ let t = 0 }}")
+        format!("        ({i}, _) => {{ let t = 0; }}")
     });
     let src = format!(
         "fn f(p: tuple<int, int>) {{\n    match p {{\n{arms}\n        _ => {{}}\n    }}\n}}\n"
@@ -225,9 +225,9 @@ fn a_tuple_of_two_of_the_last_thirty_one_deep() {
     // `v31` holds 2^31 `int`s in 32 tuple types: the wasm slots of the
     // field `x` are counted a type at a time, up to the bound of a
     // function's trees, not listed one by one.
-    let lets = join(31, "\n", |i| format!("    let v{} = (v{i}, v{i})", i + 1));
+    let lets = join(31, "\n", |i| format!("    let v{} = (v{i}, v{i});", i + 1));
     let src = format!(
-        "fn f() {{\n    let v0 = 0\n{lets}\n    match v31 {{\n        (x, _) => {{}}\n    }}\n}}\n"
+        "fn f() {{\n    let v0 = 0;\n{lets}\n    match v31 {{\n        (x, _) => {{}}\n    }}\n}}\n"
     );
     let (messages, _) = check(&src);
     assert!(messages.is_empty(), "{:?}", distinct(&messages));
