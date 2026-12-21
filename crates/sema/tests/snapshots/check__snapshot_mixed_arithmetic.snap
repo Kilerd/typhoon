@@ -1,11 +1,11 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"fn main() {\\n    let total = 1 + 2.0\\n    print(total)\\n}\\n\")"
+expression: "err(\"fn main() {\\n    let total = 1 + 2.0;\\n    print(total);\\n}\\n\")"
 ---
 error: mismatched types: expected `int`, found `float`
  --> main.ty:2:21
   |
-2 |     let total = 1 + 2.0
+2 |     let total = 1 + 2.0;
   |                 -   ^^^ expected `int`, found `float`
   |                 |
   |                 this is an `int`

@@ -45,194 +45,209 @@ LBrace @267..268
 Newline @268..269
 Return @281..287
 Ident `i` @288..289
-Newline @289..290
-RBrace @298..299
-Newline @299..300
-RBrace @304..305
-Newline @305..306
-Return @310..316
-None @317..321
-Newline @321..322
-RBrace @322..323
+Semi @289..290
+Newline @290..291
+RBrace @299..300
+Newline @300..301
+RBrace @305..306
+Newline @306..307
+Return @311..317
+None @318..322
+Semi @322..323
 Newline @323..324
-Fn @325..327
-Ident `find_or` @328..335
-LParen @335..336
-Ident `xs` @336..338
-Colon @338..339
-Ident `list` @340..344
-Lt @344..345
-Ident `int` @345..348
-Gt @348..349
-Comma @349..350
-Ident `target` @351..357
-Colon @357..358
-Ident `int` @359..362
-Comma @362..363
-Ident `fallback` @364..372
-Colon @372..373
-Ident `int` @374..377
-RParen @377..378
-Arrow @379..381
-Ident `int` @382..385
-LBrace @386..387
-Newline @387..388
-Let @392..395
-Ident `r` @396..397
-Eq @398..399
-Ident `find` @400..404
-LParen @404..405
-Ident `xs` @405..407
-Comma @407..408
-Ident `target` @409..415
-RParen @415..416
-Newline @416..417
-If @421..423
-Ident `r` @424..425
-Is @426..428
-None @429..433
-LBrace @434..435
-Newline @435..436
-Return @444..450
-Ident `fallback` @451..459
-Newline @459..460
-RBrace @464..465
-Newline @465..466
-Return @470..476
-Ident `r` @477..478
-Newline @518..519
-RBrace @519..520
-Newline @520..521
-Fn @522..524
-Ident `main` @525..529
-LParen @529..530
-RParen @530..531
-LBrace @532..533
-Newline @533..534
-Let @538..541
-Ident `xs` @542..544
-Colon @544..545
-Ident `list` @546..550
-Lt @550..551
-Ident `int` @551..554
-Gt @554..555
-Eq @556..557
-LBracket @558..559
-Int 10 @559..561
-Comma @561..562
-Int 20 @563..565
-Comma @565..566
-Int 30 @567..569
-RBracket @569..570
-Newline @570..571
-Let @576..579
-Ident `r` @580..581
-Eq @582..583
-Ident `find` @584..588
-LParen @588..589
-Ident `xs` @589..591
-Comma @591..592
-Int 30 @593..595
-RParen @595..596
-Newline @596..597
-If @601..603
-Ident `r` @604..605
-Is @606..608
-None @609..613
-LBrace @614..615
-Newline @615..616
-Ident `print` @624..629
-LParen @629..630
-Str "not found" @630..641
-RParen @641..642
-Newline @642..643
-RBrace @647..648
-Else @649..653
-LBrace @654..655
-Newline @655..656
-Ident `print` @664..669
-LParen @669..670
-FString @670..685
-    Literal "found at " @672..681
-    Expr "r" @682..683 full @681..684
-RParen @685..686
-Newline @686..687
-RBrace @691..692
-Newline @692..693
-Let @698..701
-Ident `r2` @702..704
-Eq @705..706
-Ident `find` @707..711
-LParen @711..712
-Ident `xs` @712..714
-Comma @714..715
-Int 99 @716..718
-RParen @718..719
-Newline @719..720
-If @724..726
-Ident `r2` @727..729
-Is @730..732
-None @733..737
-LBrace @738..739
-Newline @739..740
-Ident `print` @748..753
-LParen @753..754
-Str "not found" @754..765
-RParen @765..766
-Newline @766..767
-RBrace @771..772
-Else @773..777
-LBrace @778..779
-Newline @779..780
-Ident `print` @788..793
-LParen @793..794
-FString @794..810
-    Literal "found at " @796..805
-    Expr "r2" @806..808 full @805..809
-RParen @810..811
-Newline @811..812
-RBrace @816..817
-Newline @817..818
-Let @823..826
-Ident `idx` @827..830
-Eq @831..832
-Ident `find` @833..837
-LParen @837..838
-Ident `xs` @838..840
-Comma @840..841
-Int 20 @842..844
-RParen @844..845
-Newline @845..846
-If @850..852
-Ident `idx` @853..856
-Is @857..859
-Not @860..863
-None @864..868
-LBrace @869..870
-Newline @870..871
-Ident `print` @879..884
-LParen @884..885
-Ident `xs` @885..887
-LBracket @887..888
-Ident `idx` @888..891
-RBracket @891..892
-RParen @892..893
-Newline @893..894
-RBrace @898..899
-Newline @899..900
-Ident `print` @905..910
-LParen @910..911
-Ident `find_or` @911..918
-LParen @918..919
-Ident `xs` @919..921
-Comma @921..922
-Int 99 @923..925
-Comma @925..926
-Minus @927..928
-Int 1 @928..929
-RParen @929..930
-RParen @930..931
-Newline @931..932
-RBrace @932..933
-Newline @933..934
-Eof @934..934
+RBrace @324..325
+Newline @325..326
+Fn @327..329
+Ident `find_or` @330..337
+LParen @337..338
+Ident `xs` @338..340
+Colon @340..341
+Ident `list` @342..346
+Lt @346..347
+Ident `int` @347..350
+Gt @350..351
+Comma @351..352
+Ident `target` @353..359
+Colon @359..360
+Ident `int` @361..364
+Comma @364..365
+Ident `fallback` @366..374
+Colon @374..375
+Ident `int` @376..379
+RParen @379..380
+Arrow @381..383
+Ident `int` @384..387
+LBrace @388..389
+Newline @389..390
+Let @394..397
+Ident `r` @398..399
+Eq @400..401
+Ident `find` @402..406
+LParen @406..407
+Ident `xs` @407..409
+Comma @409..410
+Ident `target` @411..417
+RParen @417..418
+Semi @418..419
+Newline @419..420
+If @424..426
+Ident `r` @427..428
+Is @429..431
+None @432..436
+LBrace @437..438
+Newline @438..439
+Return @447..453
+Ident `fallback` @454..462
+Semi @462..463
+Newline @463..464
+RBrace @468..469
+Newline @469..470
+Return @474..480
+Ident `r` @481..482
+Semi @482..483
+Newline @523..524
+RBrace @524..525
+Newline @525..526
+Fn @527..529
+Ident `main` @530..534
+LParen @534..535
+RParen @535..536
+LBrace @537..538
+Newline @538..539
+Let @543..546
+Ident `xs` @547..549
+Colon @549..550
+Ident `list` @551..555
+Lt @555..556
+Ident `int` @556..559
+Gt @559..560
+Eq @561..562
+LBracket @563..564
+Int 10 @564..566
+Comma @566..567
+Int 20 @568..570
+Comma @570..571
+Int 30 @572..574
+RBracket @574..575
+Semi @575..576
+Newline @576..577
+Let @582..585
+Ident `r` @586..587
+Eq @588..589
+Ident `find` @590..594
+LParen @594..595
+Ident `xs` @595..597
+Comma @597..598
+Int 30 @599..601
+RParen @601..602
+Semi @602..603
+Newline @603..604
+If @608..610
+Ident `r` @611..612
+Is @613..615
+None @616..620
+LBrace @621..622
+Newline @622..623
+Ident `print` @631..636
+LParen @636..637
+Str "not found" @637..648
+RParen @648..649
+Semi @649..650
+Newline @650..651
+RBrace @655..656
+Else @657..661
+LBrace @662..663
+Newline @663..664
+Ident `print` @672..677
+LParen @677..678
+FString @678..693
+    Literal "found at " @680..689
+    Expr "r" @690..691 full @689..692
+RParen @693..694
+Semi @694..695
+Newline @695..696
+RBrace @700..701
+Newline @701..702
+Let @707..710
+Ident `r2` @711..713
+Eq @714..715
+Ident `find` @716..720
+LParen @720..721
+Ident `xs` @721..723
+Comma @723..724
+Int 99 @725..727
+RParen @727..728
+Semi @728..729
+Newline @729..730
+If @734..736
+Ident `r2` @737..739
+Is @740..742
+None @743..747
+LBrace @748..749
+Newline @749..750
+Ident `print` @758..763
+LParen @763..764
+Str "not found" @764..775
+RParen @775..776
+Semi @776..777
+Newline @777..778
+RBrace @782..783
+Else @784..788
+LBrace @789..790
+Newline @790..791
+Ident `print` @799..804
+LParen @804..805
+FString @805..821
+    Literal "found at " @807..816
+    Expr "r2" @817..819 full @816..820
+RParen @821..822
+Semi @822..823
+Newline @823..824
+RBrace @828..829
+Newline @829..830
+Let @835..838
+Ident `idx` @839..842
+Eq @843..844
+Ident `find` @845..849
+LParen @849..850
+Ident `xs` @850..852
+Comma @852..853
+Int 20 @854..856
+RParen @856..857
+Semi @857..858
+Newline @858..859
+If @863..865
+Ident `idx` @866..869
+Is @870..872
+Not @873..876
+None @877..881
+LBrace @882..883
+Newline @883..884
+Ident `print` @892..897
+LParen @897..898
+Ident `xs` @898..900
+LBracket @900..901
+Ident `idx` @901..904
+RBracket @904..905
+RParen @905..906
+Semi @906..907
+Newline @907..908
+RBrace @912..913
+Newline @913..914
+Ident `print` @919..924
+LParen @924..925
+Ident `find_or` @925..932
+LParen @932..933
+Ident `xs` @933..935
+Comma @935..936
+Int 99 @937..939
+Comma @939..940
+Minus @941..942
+Int 1 @942..943
+RParen @943..944
+RParen @944..945
+Semi @945..946
+Newline @946..947
+RBrace @947..948
+Newline @948..949
+Eof @949..949

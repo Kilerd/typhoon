@@ -2,7 +2,7 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..1287
+Module @0..1309
   StructDecl `Body` @207..292
     field `x` @225..233
       type Named `float` @228..233
@@ -14,13 +14,13 @@ Module @0..1287
       type Named `float` @269..274
     field `mass` @279..290
       type Named `float` @285..290
-  FnDecl `energy` @294..544
+  FnDecl `energy` @294..548
     param `a` @304..311
       type Named `Body` @307..311
     param `b` @313..320
       type Named `Body` @316..320
     ret Named `float` @325..330
-    body Block @331..544
+    body Block @331..548
       Let `dx` @337..355
         value Binary - @346..355
           op Op @350..351
@@ -28,315 +28,315 @@ Module @0..1287
             base Name `a` @346..347
           rhs Attribute `x` @352..355
             base Name `b` @352..353
-      Let `dy` @360..378
-        value Binary - @369..378
-          op Op @373..374
-          lhs Attribute `y` @369..372
-            base Name `a` @369..370
-          rhs Attribute `y` @375..378
-            base Name `b` @375..376
-      Let `ke` @383..479
-        value Binary + @392..478
-          op Op @435..436
-          lhs Binary * @392..433
-            op Op @405..406
-            lhs Binary * @392..404
-              op Op @396..397
-              lhs Float 0.5 @392..395
-              rhs Attribute `mass` @398..404
-                base Name `a` @398..399
-            rhs Binary + @408..433
-              op Op @420..421
-              lhs Binary * @408..419
-                op Op @413..414
-                lhs Attribute `vx` @408..412
-                  base Name `a` @408..409
-                rhs Attribute `vx` @415..419
-                  base Name `a` @415..416
-              rhs Binary * @422..433
-                op Op @427..428
-                lhs Attribute `vy` @422..426
-                  base Name `a` @422..423
-                rhs Attribute `vy` @429..433
-                  base Name `a` @429..430
-          rhs Binary * @437..478
-            op Op @450..451
-            lhs Binary * @437..449
-              op Op @441..442
-              lhs Float 0.5 @437..440
-              rhs Attribute `mass` @443..449
-                base Name `b` @443..444
-            rhs Binary + @453..478
-              op Op @465..466
-              lhs Binary * @453..464
-                op Op @458..459
-                lhs Attribute `vx` @453..457
-                  base Name `b` @453..454
-                rhs Attribute `vx` @460..464
-                  base Name `b` @460..461
-              rhs Binary * @467..478
-                op Op @472..473
-                lhs Attribute `vy` @467..471
-                  base Name `b` @467..468
-                rhs Attribute `vy` @474..478
-                  base Name `b` @474..475
-      Return @484..542
-        Binary - @491..541
-          op Op @494..495
-          lhs Name `ke` @491..493
-          rhs Binary / @496..541
-            op Op @512..513
-            lhs Binary * @496..511
-              op Op @503..504
-              lhs Attribute `mass` @496..502
-                base Name `a` @496..497
-              rhs Attribute `mass` @505..511
-                base Name `b` @505..506
-            rhs Binary ** @516..541
-              op Op @535..537
-              lhs Binary + @516..533
-                op Op @524..525
-                lhs Binary * @516..523
-                  op Op @519..520
-                  lhs Name `dx` @516..518
-                  rhs Name `dx` @521..523
-                rhs Binary * @526..533
-                  op Op @529..530
-                  lhs Name `dy` @526..528
-                  rhs Name `dy` @531..533
-              rhs Float 0.5 @538..541
-  FnDecl `advance` @546..952
-    param `a` @557..564
-      type Named `Body` @560..564
-    param `b` @566..573
-      type Named `Body` @569..573
-    param `dt` @575..584
-      type Named `float` @579..584
-    body Block @586..952
-      Let `dx` @592..610
-        value Binary - @601..610
-          op Op @605..606
-          lhs Attribute `x` @601..604
-            base Name `a` @601..602
-          rhs Attribute `x` @607..610
-            base Name `b` @607..608
-      Let `dy` @615..633
-        value Binary - @624..633
-          op Op @628..629
-          lhs Attribute `y` @624..627
-            base Name `a` @624..625
-          rhs Attribute `y` @630..633
-            base Name `b` @630..631
-      Let `d2` @638..664
-        value Binary + @647..664
-          op Op @655..656
-          lhs Binary * @647..654
-            op Op @650..651
-            lhs Name `dx` @647..649
-            rhs Name `dx` @652..654
-          rhs Binary * @657..664
-            op Op @660..661
-            lhs Name `dy` @657..659
-            rhs Name `dy` @662..664
-      Let `mag` @669..702
-        value Binary / @679..700
-          op Op @682..683
-          lhs Name `dt` @679..681
-          rhs Binary * @685..700
-            op Op @688..689
-            lhs Name `d2` @685..687
-            rhs Binary ** @691..700
-              op Op @694..696
-              lhs Name `d2` @691..693
-              rhs Float 0.5 @697..700
-      Assign @707..738
-        target Attribute `vx` @707..711
-          base Name `a` @707..708
-        value Binary - @714..738
-          op Op @719..720
-          lhs Attribute `vx` @714..718
-            base Name `a` @714..715
-          rhs Binary * @721..738
-            op Op @733..734
-            lhs Binary * @721..732
-              op Op @724..725
-              lhs Name `dx` @721..723
-              rhs Attribute `mass` @726..732
-                base Name `b` @726..727
-            rhs Name `mag` @735..738
-      Assign @743..774
-        target Attribute `vy` @743..747
-          base Name `a` @743..744
-        value Binary - @750..774
-          op Op @755..756
-          lhs Attribute `vy` @750..754
-            base Name `a` @750..751
-          rhs Binary * @757..774
-            op Op @769..770
-            lhs Binary * @757..768
-              op Op @760..761
-              lhs Name `dy` @757..759
-              rhs Attribute `mass` @762..768
-                base Name `b` @762..763
-            rhs Name `mag` @771..774
-      Assign @779..810
-        target Attribute `vx` @779..783
-          base Name `b` @779..780
-        value Binary + @786..810
-          op Op @791..792
-          lhs Attribute `vx` @786..790
-            base Name `b` @786..787
-          rhs Binary * @793..810
-            op Op @805..806
-            lhs Binary * @793..804
-              op Op @796..797
-              lhs Name `dx` @793..795
-              rhs Attribute `mass` @798..804
-                base Name `a` @798..799
-            rhs Name `mag` @807..810
-      Assign @815..846
-        target Attribute `vy` @815..819
-          base Name `b` @815..816
-        value Binary + @822..846
-          op Op @827..828
-          lhs Attribute `vy` @822..826
-            base Name `b` @822..823
-          rhs Binary * @829..846
-            op Op @841..842
-            lhs Binary * @829..840
-              op Op @832..833
-              lhs Name `dy` @829..831
-              rhs Attribute `mass` @834..840
-                base Name `a` @834..835
-            rhs Name `mag` @843..846
-      Assign @851..872
-        target Attribute `x` @851..854
-          base Name `a` @851..852
-        value Binary + @857..872
-          op Op @861..862
-          lhs Attribute `x` @857..860
-            base Name `a` @857..858
-          rhs Binary * @863..872
-            op Op @866..867
-            lhs Name `dt` @863..865
-            rhs Attribute `vx` @868..872
-              base Name `a` @868..869
-      Assign @877..898
-        target Attribute `y` @877..880
-          base Name `a` @877..878
-        value Binary + @883..898
-          op Op @887..888
-          lhs Attribute `y` @883..886
-            base Name `a` @883..884
-          rhs Binary * @889..898
-            op Op @892..893
-            lhs Name `dt` @889..891
-            rhs Attribute `vy` @894..898
-              base Name `a` @894..895
-      Assign @903..924
-        target Attribute `x` @903..906
-          base Name `b` @903..904
-        value Binary + @909..924
-          op Op @913..914
-          lhs Attribute `x` @909..912
-            base Name `b` @909..910
-          rhs Binary * @915..924
-            op Op @918..919
-            lhs Name `dt` @915..917
-            rhs Attribute `vx` @920..924
-              base Name `b` @920..921
-      Assign @929..950
-        target Attribute `y` @929..932
-          base Name `b` @929..930
-        value Binary + @935..950
-          op Op @939..940
-          lhs Attribute `y` @935..938
-            base Name `b` @935..936
-          rhs Binary * @941..950
-            op Op @944..945
-            lhs Name `dt` @941..943
-            rhs Attribute `vy` @946..950
-              base Name `b` @946..947
-  FnDecl `main` @954..1286
-    body Block @964..1286
-      Let `sun` @970..1024
-        value Call @980..1024
-          callee Name `Body` @980..984
-          arg `x`= @985..990
-            Float 0.0 @987..990
-          arg `y`= @992..997
-            Float 0.0 @994..997
-          arg `vx`= @999..1005
-            Float 0.0 @1002..1005
-          arg `vy`= @1007..1013
+      Let `dy` @361..379
+        value Binary - @370..379
+          op Op @374..375
+          lhs Attribute `y` @370..373
+            base Name `a` @370..371
+          rhs Attribute `y` @376..379
+            base Name `b` @376..377
+      Let `ke` @385..481
+        value Binary + @394..480
+          op Op @437..438
+          lhs Binary * @394..435
+            op Op @407..408
+            lhs Binary * @394..406
+              op Op @398..399
+              lhs Float 0.5 @394..397
+              rhs Attribute `mass` @400..406
+                base Name `a` @400..401
+            rhs Binary + @410..435
+              op Op @422..423
+              lhs Binary * @410..421
+                op Op @415..416
+                lhs Attribute `vx` @410..414
+                  base Name `a` @410..411
+                rhs Attribute `vx` @417..421
+                  base Name `a` @417..418
+              rhs Binary * @424..435
+                op Op @429..430
+                lhs Attribute `vy` @424..428
+                  base Name `a` @424..425
+                rhs Attribute `vy` @431..435
+                  base Name `a` @431..432
+          rhs Binary * @439..480
+            op Op @452..453
+            lhs Binary * @439..451
+              op Op @443..444
+              lhs Float 0.5 @439..442
+              rhs Attribute `mass` @445..451
+                base Name `b` @445..446
+            rhs Binary + @455..480
+              op Op @467..468
+              lhs Binary * @455..466
+                op Op @460..461
+                lhs Attribute `vx` @455..459
+                  base Name `b` @455..456
+                rhs Attribute `vx` @462..466
+                  base Name `b` @462..463
+              rhs Binary * @469..480
+                op Op @474..475
+                lhs Attribute `vy` @469..473
+                  base Name `b` @469..470
+                rhs Attribute `vy` @476..480
+                  base Name `b` @476..477
+      Return @487..545
+        Binary - @494..544
+          op Op @497..498
+          lhs Name `ke` @494..496
+          rhs Binary / @499..544
+            op Op @515..516
+            lhs Binary * @499..514
+              op Op @506..507
+              lhs Attribute `mass` @499..505
+                base Name `a` @499..500
+              rhs Attribute `mass` @508..514
+                base Name `b` @508..509
+            rhs Binary ** @519..544
+              op Op @538..540
+              lhs Binary + @519..536
+                op Op @527..528
+                lhs Binary * @519..526
+                  op Op @522..523
+                  lhs Name `dx` @519..521
+                  rhs Name `dx` @524..526
+                rhs Binary * @529..536
+                  op Op @532..533
+                  lhs Name `dy` @529..531
+                  rhs Name `dy` @534..536
+              rhs Float 0.5 @541..544
+  FnDecl `advance` @550..968
+    param `a` @561..568
+      type Named `Body` @564..568
+    param `b` @570..577
+      type Named `Body` @573..577
+    param `dt` @579..588
+      type Named `float` @583..588
+    body Block @590..968
+      Let `dx` @596..614
+        value Binary - @605..614
+          op Op @609..610
+          lhs Attribute `x` @605..608
+            base Name `a` @605..606
+          rhs Attribute `x` @611..614
+            base Name `b` @611..612
+      Let `dy` @620..638
+        value Binary - @629..638
+          op Op @633..634
+          lhs Attribute `y` @629..632
+            base Name `a` @629..630
+          rhs Attribute `y` @635..638
+            base Name `b` @635..636
+      Let `d2` @644..670
+        value Binary + @653..670
+          op Op @661..662
+          lhs Binary * @653..660
+            op Op @656..657
+            lhs Name `dx` @653..655
+            rhs Name `dx` @658..660
+          rhs Binary * @663..670
+            op Op @666..667
+            lhs Name `dy` @663..665
+            rhs Name `dy` @668..670
+      Let `mag` @676..709
+        value Binary / @686..707
+          op Op @689..690
+          lhs Name `dt` @686..688
+          rhs Binary * @692..707
+            op Op @695..696
+            lhs Name `d2` @692..694
+            rhs Binary ** @698..707
+              op Op @701..703
+              lhs Name `d2` @698..700
+              rhs Float 0.5 @704..707
+      Assign @715..746
+        target Attribute `vx` @715..719
+          base Name `a` @715..716
+        value Binary - @722..746
+          op Op @727..728
+          lhs Attribute `vx` @722..726
+            base Name `a` @722..723
+          rhs Binary * @729..746
+            op Op @741..742
+            lhs Binary * @729..740
+              op Op @732..733
+              lhs Name `dx` @729..731
+              rhs Attribute `mass` @734..740
+                base Name `b` @734..735
+            rhs Name `mag` @743..746
+      Assign @752..783
+        target Attribute `vy` @752..756
+          base Name `a` @752..753
+        value Binary - @759..783
+          op Op @764..765
+          lhs Attribute `vy` @759..763
+            base Name `a` @759..760
+          rhs Binary * @766..783
+            op Op @778..779
+            lhs Binary * @766..777
+              op Op @769..770
+              lhs Name `dy` @766..768
+              rhs Attribute `mass` @771..777
+                base Name `b` @771..772
+            rhs Name `mag` @780..783
+      Assign @789..820
+        target Attribute `vx` @789..793
+          base Name `b` @789..790
+        value Binary + @796..820
+          op Op @801..802
+          lhs Attribute `vx` @796..800
+            base Name `b` @796..797
+          rhs Binary * @803..820
+            op Op @815..816
+            lhs Binary * @803..814
+              op Op @806..807
+              lhs Name `dx` @803..805
+              rhs Attribute `mass` @808..814
+                base Name `a` @808..809
+            rhs Name `mag` @817..820
+      Assign @826..857
+        target Attribute `vy` @826..830
+          base Name `b` @826..827
+        value Binary + @833..857
+          op Op @838..839
+          lhs Attribute `vy` @833..837
+            base Name `b` @833..834
+          rhs Binary * @840..857
+            op Op @852..853
+            lhs Binary * @840..851
+              op Op @843..844
+              lhs Name `dy` @840..842
+              rhs Attribute `mass` @845..851
+                base Name `a` @845..846
+            rhs Name `mag` @854..857
+      Assign @863..884
+        target Attribute `x` @863..866
+          base Name `a` @863..864
+        value Binary + @869..884
+          op Op @873..874
+          lhs Attribute `x` @869..872
+            base Name `a` @869..870
+          rhs Binary * @875..884
+            op Op @878..879
+            lhs Name `dt` @875..877
+            rhs Attribute `vx` @880..884
+              base Name `a` @880..881
+      Assign @890..911
+        target Attribute `y` @890..893
+          base Name `a` @890..891
+        value Binary + @896..911
+          op Op @900..901
+          lhs Attribute `y` @896..899
+            base Name `a` @896..897
+          rhs Binary * @902..911
+            op Op @905..906
+            lhs Name `dt` @902..904
+            rhs Attribute `vy` @907..911
+              base Name `a` @907..908
+      Assign @917..938
+        target Attribute `x` @917..920
+          base Name `b` @917..918
+        value Binary + @923..938
+          op Op @927..928
+          lhs Attribute `x` @923..926
+            base Name `b` @923..924
+          rhs Binary * @929..938
+            op Op @932..933
+            lhs Name `dt` @929..931
+            rhs Attribute `vx` @934..938
+              base Name `b` @934..935
+      Assign @944..965
+        target Attribute `y` @944..947
+          base Name `b` @944..945
+        value Binary + @950..965
+          op Op @954..955
+          lhs Attribute `y` @950..953
+            base Name `b` @950..951
+          rhs Binary * @956..965
+            op Op @959..960
+            lhs Name `dt` @956..958
+            rhs Attribute `vy` @961..965
+              base Name `b` @961..962
+  FnDecl `main` @970..1308
+    body Block @980..1308
+      Let `sun` @986..1040
+        value Call @996..1040
+          callee Name `Body` @996..1000
+          arg `x`= @1001..1006
+            Float 0.0 @1003..1006
+          arg `y`= @1008..1013
             Float 0.0 @1010..1013
-          arg `mass`= @1015..1023
-            Float 1.0 @1020..1023
-      Let `planet` @1029..1088
-        value Call @1042..1088
-          callee Name `Body` @1042..1046
-          arg `x`= @1047..1052
-            Float 1.0 @1049..1052
-          arg `y`= @1054..1059
-            Float 0.0 @1056..1059
-          arg `vx`= @1061..1067
-            Float 0.0 @1064..1067
-          arg `vy`= @1069..1075
-            Float 1.0 @1072..1075
-          arg `mass`= @1077..1087
-            Float 0.001 @1082..1087
-      ExprStmt @1093..1128
-        Call @1093..1128
-          callee Name `print` @1093..1098
-          arg positional @1099..1127
-            FString @1099..1127
-              hole Hole @1101..1126
-                Call @1102..1121
-                  callee Name `energy` @1102..1108
-                  arg positional @1109..1112
-                    Name `sun` @1109..1112
-                  arg positional @1114..1120
-                    Name `planet` @1114..1120
-                spec ".6f" @1122..1125
-      For `step` @1133..1200
-        iter Call @1145..1156
-          callee Name `range` @1145..1150
-          arg positional @1151..1155
-            Int 1000 @1151..1155
-        body Block @1157..1200
-          ExprStmt @1167..1194
-            Call @1167..1194
-              callee Name `advance` @1167..1174
-              arg positional @1175..1178
-                Name `sun` @1175..1178
-              arg positional @1180..1186
-                Name `planet` @1180..1186
-              arg positional @1188..1193
-                Float 0.001 @1188..1193
-      ExprStmt @1205..1240
-        Call @1205..1240
-          callee Name `print` @1205..1210
-          arg positional @1211..1239
-            FString @1211..1239
-              hole Hole @1213..1238
-                Call @1214..1233
-                  callee Name `energy` @1214..1220
-                  arg positional @1221..1224
-                    Name `sun` @1221..1224
-                  arg positional @1226..1232
-                    Name `planet` @1226..1232
-                spec ".6f" @1234..1237
-      ExprStmt @1245..1284
-        Call @1245..1284
-          callee Name `print` @1245..1250
-          arg positional @1251..1283
-            FString @1251..1283
-              hole Hole @1253..1267
-                Attribute `x` @1254..1262
-                  base Name `planet` @1254..1260
-                spec ".6f" @1263..1266
-              literal " " @1267..1268
-              hole Hole @1268..1282
-                Attribute `y` @1269..1277
-                  base Name `planet` @1269..1275
-                spec ".6f" @1278..1281
+          arg `vx`= @1015..1021
+            Float 0.0 @1018..1021
+          arg `vy`= @1023..1029
+            Float 0.0 @1026..1029
+          arg `mass`= @1031..1039
+            Float 1.0 @1036..1039
+      Let `planet` @1046..1105
+        value Call @1059..1105
+          callee Name `Body` @1059..1063
+          arg `x`= @1064..1069
+            Float 1.0 @1066..1069
+          arg `y`= @1071..1076
+            Float 0.0 @1073..1076
+          arg `vx`= @1078..1084
+            Float 0.0 @1081..1084
+          arg `vy`= @1086..1092
+            Float 1.0 @1089..1092
+          arg `mass`= @1094..1104
+            Float 0.001 @1099..1104
+      ExprStmt @1111..1146
+        Call @1111..1146
+          callee Name `print` @1111..1116
+          arg positional @1117..1145
+            FString @1117..1145
+              hole Hole @1119..1144
+                Call @1120..1139
+                  callee Name `energy` @1120..1126
+                  arg positional @1127..1130
+                    Name `sun` @1127..1130
+                  arg positional @1132..1138
+                    Name `planet` @1132..1138
+                spec ".6f" @1140..1143
+      For `step` @1152..1220
+        iter Call @1164..1175
+          callee Name `range` @1164..1169
+          arg positional @1170..1174
+            Int 1000 @1170..1174
+        body Block @1176..1220
+          ExprStmt @1186..1213
+            Call @1186..1213
+              callee Name `advance` @1186..1193
+              arg positional @1194..1197
+                Name `sun` @1194..1197
+              arg positional @1199..1205
+                Name `planet` @1199..1205
+              arg positional @1207..1212
+                Float 0.001 @1207..1212
+      ExprStmt @1225..1260
+        Call @1225..1260
+          callee Name `print` @1225..1230
+          arg positional @1231..1259
+            FString @1231..1259
+              hole Hole @1233..1258
+                Call @1234..1253
+                  callee Name `energy` @1234..1240
+                  arg positional @1241..1244
+                    Name `sun` @1241..1244
+                  arg positional @1246..1252
+                    Name `planet` @1246..1252
+                spec ".6f" @1254..1257
+      ExprStmt @1266..1305
+        Call @1266..1305
+          callee Name `print` @1266..1271
+          arg positional @1272..1304
+            FString @1272..1304
+              hole Hole @1274..1288
+                Attribute `x` @1275..1283
+                  base Name `planet` @1275..1281
+                spec ".6f" @1284..1287
+              literal " " @1288..1289
+              hole Hole @1289..1303
+                Attribute `y` @1290..1298
+                  base Name `planet` @1290..1296
+                spec ".6f" @1299..1302

@@ -5,5 +5,5 @@ expression: "render(&d, &sm, false)"
 error: cannot find value `totl` in this scope
  --> main.ty:6:11
   |
-6 |     print(totl)
+6 |     print(totl);
   |           ^^^^ not found in this scope

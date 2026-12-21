@@ -1,10 +1,10 @@
 ---
 source: crates/parser/tests/stmts.rs
-expression: "stmts_dump(\"self.items[i] = v\")"
+expression: "stmts_dump(\"self.items[i] = v;\")"
 ---
-Module @0..36
-  FnDecl `main` @0..35
-    body Block @10..35
+Module @0..37
+  FnDecl `main` @0..36
+    body Block @10..36
       Assign @16..33
         target Index @16..29
           base Attribute `items` @16..26

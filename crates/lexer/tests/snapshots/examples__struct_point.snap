@@ -46,146 +46,157 @@ Ident `y` @384..385
 Eq @385..386
 Ident `y` @386..387
 RParen @387..388
-Newline @388..389
-RBrace @393..394
-Newline @394..395
-Fn @400..402
-Ident `dist` @403..407
-LParen @407..408
-Ident `self` @408..412
-RParen @412..413
-Arrow @414..416
-Ident `float` @417..422
-LBrace @423..424
-Newline @424..425
-Return @433..439
-LParen @440..441
-Ident `self` @441..445
-Dot @445..446
-Ident `x` @446..447
-Star @448..449
-Ident `self` @450..454
-Dot @454..455
-Ident `x` @455..456
-Plus @457..458
-Ident `self` @459..463
-Dot @463..464
-Ident `y` @464..465
-Star @466..467
-Ident `self` @468..472
-Dot @472..473
-Ident `y` @473..474
-RParen @474..475
-StarStar @476..478
-Float 0.5 @479..482
-Newline @482..483
-RBrace @487..488
-Newline @488..489
-Fn @494..496
-Ident `scale` @497..502
-LParen @502..503
-Ident `self` @503..507
-Comma @507..508
-Ident `factor` @509..515
-Colon @515..516
-Ident `float` @517..522
-RParen @522..523
-LBrace @524..525
-Newline @525..526
-Ident `self` @534..538
-Dot @538..539
-Ident `x` @539..540
-Eq @541..542
-Ident `self` @543..547
-Dot @547..548
-Ident `x` @548..549
-Star @550..551
-Ident `factor` @552..558
-Newline @558..559
-Ident `self` @567..571
-Dot @571..572
-Ident `y` @572..573
-Eq @574..575
-Ident `self` @576..580
-Dot @580..581
-Ident `y` @581..582
-Star @583..584
-Ident `factor` @585..591
-Newline @591..592
-RBrace @596..597
-Newline @597..598
-RBrace @598..599
-Newline @599..600
-Fn @601..603
-Ident `main` @604..608
-LParen @608..609
-RParen @609..610
-LBrace @611..612
-Newline @612..613
-Let @617..620
-Ident `p` @621..622
-Eq @623..624
-Ident `Point` @625..630
-Dot @630..631
-Ident `new` @631..634
-LParen @634..635
-Float 3.0 @635..638
-Comma @638..639
-Float 4.0 @640..643
-RParen @643..644
-Newline @644..645
-Ident `print` @649..654
-LParen @654..655
-FString @655..677
-    Literal "Point(" @657..663
-    Expr "p.x" @664..667 full @663..668
-    Literal ", " @668..670
-    Expr "p.y" @671..674 full @670..675
-    Literal ")" @675..676
-RParen @677..678
-Newline @678..679
-Ident `print` @683..688
-LParen @688..689
-Ident `p` @689..690
-Dot @690..691
-Ident `dist` @691..695
-LParen @695..696
-RParen @696..697
-RParen @697..698
-Newline @698..699
-Ident `print` @703..708
-LParen @708..709
-FString @709..731
-    Literal "dist=" @711..716
-    Expr "p.dist()" @717..725 spec ".3f" @726..729 full @716..730
-RParen @731..732
-Newline @732..733
-Ident `p` @804..805
-Dot @805..806
-Ident `scale` @806..811
-LParen @811..812
-Float 2.0 @812..815
-RParen @815..816
-Newline @816..817
-Ident `print` @821..826
-LParen @826..827
-FString @827..849
-    Literal "Point(" @829..835
-    Expr "p.x" @836..839 full @835..840
-    Literal ", " @840..842
-    Expr "p.y" @843..846 full @842..847
-    Literal ")" @847..848
-RParen @849..850
-Newline @850..851
-Ident `print` @855..860
-LParen @860..861
-Ident `p` @861..862
-Dot @862..863
-Ident `dist` @863..867
-LParen @867..868
-RParen @868..869
-RParen @869..870
-Newline @870..871
-RBrace @871..872
-Newline @872..873
-Eof @873..873
+Semi @388..389
+Newline @389..390
+RBrace @394..395
+Newline @395..396
+Fn @401..403
+Ident `dist` @404..408
+LParen @408..409
+Ident `self` @409..413
+RParen @413..414
+Arrow @415..417
+Ident `float` @418..423
+LBrace @424..425
+Newline @425..426
+Return @434..440
+LParen @441..442
+Ident `self` @442..446
+Dot @446..447
+Ident `x` @447..448
+Star @449..450
+Ident `self` @451..455
+Dot @455..456
+Ident `x` @456..457
+Plus @458..459
+Ident `self` @460..464
+Dot @464..465
+Ident `y` @465..466
+Star @467..468
+Ident `self` @469..473
+Dot @473..474
+Ident `y` @474..475
+RParen @475..476
+StarStar @477..479
+Float 0.5 @480..483
+Semi @483..484
+Newline @484..485
+RBrace @489..490
+Newline @490..491
+Fn @496..498
+Ident `scale` @499..504
+LParen @504..505
+Ident `self` @505..509
+Comma @509..510
+Ident `factor` @511..517
+Colon @517..518
+Ident `float` @519..524
+RParen @524..525
+LBrace @526..527
+Newline @527..528
+Ident `self` @536..540
+Dot @540..541
+Ident `x` @541..542
+Eq @543..544
+Ident `self` @545..549
+Dot @549..550
+Ident `x` @550..551
+Star @552..553
+Ident `factor` @554..560
+Semi @560..561
+Newline @561..562
+Ident `self` @570..574
+Dot @574..575
+Ident `y` @575..576
+Eq @577..578
+Ident `self` @579..583
+Dot @583..584
+Ident `y` @584..585
+Star @586..587
+Ident `factor` @588..594
+Semi @594..595
+Newline @595..596
+RBrace @600..601
+Newline @601..602
+RBrace @602..603
+Newline @603..604
+Fn @605..607
+Ident `main` @608..612
+LParen @612..613
+RParen @613..614
+LBrace @615..616
+Newline @616..617
+Let @621..624
+Ident `p` @625..626
+Eq @627..628
+Ident `Point` @629..634
+Dot @634..635
+Ident `new` @635..638
+LParen @638..639
+Float 3.0 @639..642
+Comma @642..643
+Float 4.0 @644..647
+RParen @647..648
+Semi @648..649
+Newline @649..650
+Ident `print` @654..659
+LParen @659..660
+FString @660..682
+    Literal "Point(" @662..668
+    Expr "p.x" @669..672 full @668..673
+    Literal ", " @673..675
+    Expr "p.y" @676..679 full @675..680
+    Literal ")" @680..681
+RParen @682..683
+Semi @683..684
+Newline @684..685
+Ident `print` @689..694
+LParen @694..695
+Ident `p` @695..696
+Dot @696..697
+Ident `dist` @697..701
+LParen @701..702
+RParen @702..703
+RParen @703..704
+Semi @704..705
+Newline @705..706
+Ident `print` @710..715
+LParen @715..716
+FString @716..738
+    Literal "dist=" @718..723
+    Expr "p.dist()" @724..732 spec ".3f" @733..736 full @723..737
+RParen @738..739
+Semi @739..740
+Newline @740..741
+Ident `p` @812..813
+Dot @813..814
+Ident `scale` @814..819
+LParen @819..820
+Float 2.0 @820..823
+RParen @823..824
+Semi @824..825
+Newline @825..826
+Ident `print` @830..835
+LParen @835..836
+FString @836..858
+    Literal "Point(" @838..844
+    Expr "p.x" @845..848 full @844..849
+    Literal ", " @849..851
+    Expr "p.y" @852..855 full @851..856
+    Literal ")" @856..857
+RParen @858..859
+Semi @859..860
+Newline @860..861
+Ident `print` @865..870
+LParen @870..871
+Ident `p` @871..872
+Dot @872..873
+Ident `dist` @873..877
+LParen @877..878
+RParen @878..879
+RParen @879..880
+Semi @880..881
+Newline @881..882
+RBrace @882..883
+Newline @883..884
+Eof @884..884

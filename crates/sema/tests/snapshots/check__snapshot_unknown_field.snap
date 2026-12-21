@@ -1,11 +1,11 @@
 ---
 source: crates/sema/tests/check.rs
-expression: "err(\"class Point {\\n    x: float\\n}\\n\\nfn main() {\\n    p = Point(x=1.0)\\n    print(p.z)\\n}\\n\")"
+expression: "err(\"struct Point {\\n    x: float\\n}\\n\\nfn main() {\\n    let p = Point(x=1.0);\\n    print(p.z);\\n}\\n\")"
 ---
 error: `Point` has no field `z`
  --> main.ty:7:13
   |
-7 |     print(p.z)
+7 |     print(p.z);
   |             ^ unknown field
   |
   = help: `Point` has one field, `x`

@@ -2,12 +2,12 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..677
-  FnDecl `shout` @241..301
+Module @0..690
+  FnDecl `shout` @241..302
     param `text` @250..259
       type Named `str` @256..259
     ret Named `str` @264..267
-    body Block @268..301
+    body Block @268..302
       Return @274..299
         Binary + @281..299
           op Op @294..295
@@ -15,91 +15,91 @@ Module @0..677
             callee Attribute `upper` @281..291
               base Name `text` @281..285
           rhs Str "!" @296..299
-  FnDecl `main` @303..676
-    body Block @313..676
-      Let `name` @319..344
-        type Named `str` @329..332
-        value Str "Typhoon" @335..344
-      Let `greeting` @349..386
-        value Binary + @364..386
-          op Op @381..382
-          lhs Binary + @364..380
-            op Op @374..375
-            lhs Str "Hello, " @364..373
-            rhs Name `name` @376..380
-          rhs Str "!" @383..386
-      ExprStmt @391..406
-        Call @391..406
-          callee Name `print` @391..396
-          arg positional @397..405
-            Name `greeting` @397..405
-      ExprStmt @411..431
-        Call @411..431
-          callee Name `print` @411..416
-          arg positional @417..430
-            Call @417..430
-              callee Name `len` @417..420
-              arg positional @421..429
-                Name `greeting` @421..429
-      ExprStmt @437..458
-        Call @437..458
-          callee Name `print` @437..442
-          arg positional @443..457
-            Call @443..457
-              callee Name `shout` @443..448
-              arg positional @449..456
-                Str "hello" @449..456
-      Let `words` @464..515
-        type Named `list` @475..484
-          arg Named `str` @480..483
-        value Call @487..515
-          callee Attribute `split` @487..510
-            base Str "a fast language" @487..504
-          arg positional @511..514
-            Str " " @511..514
-      ExprStmt @520..537
-        Call @520..537
-          callee Name `print` @520..525
-          arg positional @526..536
-            Call @526..536
-              callee Name `len` @526..529
-              arg positional @530..535
-                Name `words` @530..535
-      ExprStmt @542..557
-        Call @542..557
-          callee Name `print` @542..547
-          arg positional @548..556
-            Index @548..556
-              base Name `words` @548..553
-              index Int 1 @554..555
-      ExprStmt @562..584
-        Call @562..584
-          callee Name `print` @562..567
-          arg positional @568..583
-            Call @568..583
-              callee Attribute `join` @568..576
-                base Str "-" @568..571
-              arg positional @577..582
-                Name `words` @577..582
-      Let `year` @590..605
-        value Int 2026 @601..605
-      ExprStmt @610..643
-        Call @610..643
-          callee Name `print` @610..615
-          arg positional @616..642
-            FString @616..642
-              literal "name=" @618..623
-              hole Hole @623..629
-                Name `name` @624..628
-              literal " year=" @629..635
-              hole Hole @635..641
-                Name `year` @636..640
-      ExprStmt @648..674
-        Call @648..674
-          callee Name `print` @648..653
-          arg positional @654..673
-            FString @654..673
-              literal "pi=" @656..659
-              hole Hole @659..672
-                Float 3.14159 @660..667
-                spec ".2f" @668..671
+  FnDecl `main` @304..689
+    body Block @314..689
+      Let `name` @320..345
+        type Named `str` @330..333
+        value Str "Typhoon" @336..345
+      Let `greeting` @351..388
+        value Binary + @366..388
+          op Op @383..384
+          lhs Binary + @366..382
+            op Op @376..377
+            lhs Str "Hello, " @366..375
+            rhs Name `name` @378..382
+          rhs Str "!" @385..388
+      ExprStmt @394..409
+        Call @394..409
+          callee Name `print` @394..399
+          arg positional @400..408
+            Name `greeting` @400..408
+      ExprStmt @415..435
+        Call @415..435
+          callee Name `print` @415..420
+          arg positional @421..434
+            Call @421..434
+              callee Name `len` @421..424
+              arg positional @425..433
+                Name `greeting` @425..433
+      ExprStmt @442..463
+        Call @442..463
+          callee Name `print` @442..447
+          arg positional @448..462
+            Call @448..462
+              callee Name `shout` @448..453
+              arg positional @454..461
+                Str "hello" @454..461
+      Let `words` @470..521
+        type Named `list` @481..490
+          arg Named `str` @486..489
+        value Call @493..521
+          callee Attribute `split` @493..516
+            base Str "a fast language" @493..510
+          arg positional @517..520
+            Str " " @517..520
+      ExprStmt @527..544
+        Call @527..544
+          callee Name `print` @527..532
+          arg positional @533..543
+            Call @533..543
+              callee Name `len` @533..536
+              arg positional @537..542
+                Name `words` @537..542
+      ExprStmt @550..565
+        Call @550..565
+          callee Name `print` @550..555
+          arg positional @556..564
+            Index @556..564
+              base Name `words` @556..561
+              index Int 1 @562..563
+      ExprStmt @571..593
+        Call @571..593
+          callee Name `print` @571..576
+          arg positional @577..592
+            Call @577..592
+              callee Attribute `join` @577..585
+                base Str "-" @577..580
+              arg positional @586..591
+                Name `words` @586..591
+      Let `year` @600..615
+        value Int 2026 @611..615
+      ExprStmt @621..654
+        Call @621..654
+          callee Name `print` @621..626
+          arg positional @627..653
+            FString @627..653
+              literal "name=" @629..634
+              hole Hole @634..640
+                Name `name` @635..639
+              literal " year=" @640..646
+              hole Hole @646..652
+                Name `year` @647..651
+      ExprStmt @660..686
+        Call @660..686
+          callee Name `print` @660..665
+          arg positional @666..685
+            FString @666..685
+              literal "pi=" @668..671
+              hole Hole @671..684
+                Float 3.14159 @672..679
+                spec ".2f" @680..683

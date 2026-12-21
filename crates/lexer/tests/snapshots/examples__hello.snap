@@ -12,7 +12,8 @@ Ident `print` @100..105
 LParen @105..106
 Str "Hello, Typhoon!" @106..123
 RParen @123..124
-Newline @124..125
-RBrace @125..126
-Newline @126..127
-Eof @127..127
+Semi @124..125
+Newline @125..126
+RBrace @126..127
+Newline @127..128
+Eof @128..128

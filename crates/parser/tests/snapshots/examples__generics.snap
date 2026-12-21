@@ -2,151 +2,151 @@
 source: crates/parser/tests/examples.rs
 expression: "typhoon_ast::dump(&module)"
 ---
-Module @0..869
-  FnDecl `max` @162..243
+Module @0..886
+  FnDecl `max` @162..245
     generic `T` @169..170
     param `a` @172..176
       type Named `T` @175..176
     param `b` @178..182
       type Named `T` @181..182
     ret Named `T` @187..188
-    body Block @189..243
-      If @195..228
+    body Block @189..245
+      If @195..229
         cond Compare @198..203
           left Name `a` @198..199
           cmp `>` @200..201
             Name `b` @202..203
-        then Block @204..228
+        then Block @204..229
           Return @214..222
             Name `a` @221..222
-      Return @233..241
-        Name `b` @240..241
-  StructDecl `Stack` @245..283
-    generic `T` @258..259
-    field `items` @267..281
-      type Named `list` @274..281
-        arg Named `T` @279..280
-  ImplDecl `Stack` @285..502
-    generic `T` @290..291
-    targetarg Named `T` @299..300
-    fn FnDecl `push` @308..372
-      param `self` (self) @316..320
-      param `value` @322..330
-        type Named `T` @329..330
-      body Block @332..372
-        ExprStmt @342..366
-          Call @342..366
-            callee Attribute `append` @342..359
-              base Attribute `items` @342..352
-                base Name `self` @342..346
-            arg positional @360..365
-              Name `value` @360..365
-    fn FnDecl `pop` @378..435
-      param `self` (self) @385..389
-      ret Named `T` @394..395
-      body Block @396..435
-        Return @406..429
-          Call @413..429
-            callee Attribute `pop` @413..427
-              base Attribute `items` @413..423
-                base Name `self` @413..417
-    fn FnDecl `size` @441..500
-      param `self` (self) @449..453
-      ret Named `int` @458..461
-      body Block @462..500
-        Return @472..494
-          Call @479..494
-            callee Name `len` @479..482
-            arg positional @483..493
-              Attribute `items` @483..493
-                base Name `self` @483..487
-  FnDecl `main` @504..868
-    body Block @514..868
-      ExprStmt @520..536
-        Call @520..536
-          callee Name `print` @520..525
-          arg positional @526..535
-            Call @526..535
-              callee Name `max` @526..529
-              arg positional @530..531
-                Int 1 @530..531
-              arg positional @533..534
-                Int 3 @533..534
-      ExprStmt @576..603
-        Call @576..603
-          callee Name `print` @576..581
-          arg positional @582..602
-            Call @582..602
-              callee Name `max` @582..585
-              typearg Named `float` @586..591
-              arg positional @593..596
-                Float 2.5 @593..596
-              arg positional @598..601
-                Float 1.5 @598..601
-      Let `s` @637..672
-        type Named `Stack` @644..654
-          arg Named `int` @650..653
-        value Call @657..672
-          callee Name `Stack` @657..662
-          arg `items`= @663..671
-            List @669..671
-      ExprStmt @677..686
-        Call @677..686
-          callee Attribute `push` @677..683
-            base Name `s` @677..678
-          arg positional @684..685
-            Int 1 @684..685
-      ExprStmt @691..700
-        Call @691..700
-          callee Attribute `push` @691..697
-            base Name `s` @691..692
-          arg positional @698..699
-            Int 2 @698..699
-      ExprStmt @705..720
-        Call @705..720
-          callee Name `print` @705..710
-          arg positional @711..719
-            Call @711..719
-              callee Attribute `size` @711..717
-                base Name `s` @711..712
-      ExprStmt @725..739
-        Call @725..739
-          callee Name `print` @725..730
-          arg positional @731..738
-            Call @731..738
-              callee Attribute `pop` @731..736
-                base Name `s` @731..732
-      ExprStmt @744..758
-        Call @744..758
-          callee Name `print` @744..749
-          arg positional @750..757
-            Call @750..757
-              callee Attribute `pop` @750..755
-                base Name `s` @750..751
-      ExprStmt @763..778
-        Call @763..778
-          callee Name `print` @763..768
-          arg positional @769..777
-            Call @769..777
-              callee Attribute `size` @769..775
-                base Name `s` @769..770
-      Let `names` @784..823
-        type Named `Stack` @795..805
-          arg Named `str` @801..804
-        value Call @808..823
-          callee Name `Stack` @808..813
-          arg `items`= @814..822
-            List @820..822
-      ExprStmt @828..843
-        Call @828..843
-          callee Attribute `push` @828..838
-            base Name `names` @828..833
-          arg positional @839..842
-            Str "b" @839..842
-      ExprStmt @848..866
-        Call @848..866
-          callee Name `print` @848..853
-          arg positional @854..865
-            Call @854..865
-              callee Attribute `pop` @854..863
-                base Name `names` @854..859
+      Return @234..242
+        Name `b` @241..242
+  StructDecl `Stack` @247..285
+    generic `T` @260..261
+    field `items` @269..283
+      type Named `list` @276..283
+        arg Named `T` @281..282
+  ImplDecl `Stack` @287..507
+    generic `T` @292..293
+    targetarg Named `T` @301..302
+    fn FnDecl `push` @310..375
+      param `self` (self) @318..322
+      param `value` @324..332
+        type Named `T` @331..332
+      body Block @334..375
+        ExprStmt @344..368
+          Call @344..368
+            callee Attribute `append` @344..361
+              base Attribute `items` @344..354
+                base Name `self` @344..348
+            arg positional @362..367
+              Name `value` @362..367
+    fn FnDecl `pop` @381..439
+      param `self` (self) @388..392
+      ret Named `T` @397..398
+      body Block @399..439
+        Return @409..432
+          Call @416..432
+            callee Attribute `pop` @416..430
+              base Attribute `items` @416..426
+                base Name `self` @416..420
+    fn FnDecl `size` @445..505
+      param `self` (self) @453..457
+      ret Named `int` @462..465
+      body Block @466..505
+        Return @476..498
+          Call @483..498
+            callee Name `len` @483..486
+            arg positional @487..497
+              Attribute `items` @487..497
+                base Name `self` @487..491
+  FnDecl `main` @509..885
+    body Block @519..885
+      ExprStmt @525..541
+        Call @525..541
+          callee Name `print` @525..530
+          arg positional @531..540
+            Call @531..540
+              callee Name `max` @531..534
+              arg positional @535..536
+                Int 1 @535..536
+              arg positional @538..539
+                Int 3 @538..539
+      ExprStmt @582..609
+        Call @582..609
+          callee Name `print` @582..587
+          arg positional @588..608
+            Call @588..608
+              callee Name `max` @588..591
+              typearg Named `float` @592..597
+              arg positional @599..602
+                Float 2.5 @599..602
+              arg positional @604..607
+                Float 1.5 @604..607
+      Let `s` @644..679
+        type Named `Stack` @651..661
+          arg Named `int` @657..660
+        value Call @664..679
+          callee Name `Stack` @664..669
+          arg `items`= @670..678
+            List @676..678
+      ExprStmt @685..694
+        Call @685..694
+          callee Attribute `push` @685..691
+            base Name `s` @685..686
+          arg positional @692..693
+            Int 1 @692..693
+      ExprStmt @700..709
+        Call @700..709
+          callee Attribute `push` @700..706
+            base Name `s` @700..701
+          arg positional @707..708
+            Int 2 @707..708
+      ExprStmt @715..730
+        Call @715..730
+          callee Name `print` @715..720
+          arg positional @721..729
+            Call @721..729
+              callee Attribute `size` @721..727
+                base Name `s` @721..722
+      ExprStmt @736..750
+        Call @736..750
+          callee Name `print` @736..741
+          arg positional @742..749
+            Call @742..749
+              callee Attribute `pop` @742..747
+                base Name `s` @742..743
+      ExprStmt @756..770
+        Call @756..770
+          callee Name `print` @756..761
+          arg positional @762..769
+            Call @762..769
+              callee Attribute `pop` @762..767
+                base Name `s` @762..763
+      ExprStmt @776..791
+        Call @776..791
+          callee Name `print` @776..781
+          arg positional @782..790
+            Call @782..790
+              callee Attribute `size` @782..788
+                base Name `s` @782..783
+      Let `names` @798..837
+        type Named `Stack` @809..819
+          arg Named `str` @815..818
+        value Call @822..837
+          callee Name `Stack` @822..827
+          arg `items`= @828..836
+            List @834..836
+      ExprStmt @843..858
+        Call @843..858
+          callee Attribute `push` @843..853
+            base Name `names` @843..848
+          arg positional @854..857
+            Str "b" @854..857
+      ExprStmt @864..882
+        Call @864..882
+          callee Name `print` @864..869
+          arg positional @870..881
+            Call @870..881
+              callee Attribute `pop` @870..879
+                base Name `names` @870..875
