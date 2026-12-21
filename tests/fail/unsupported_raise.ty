@@ -5,5 +5,5 @@
 # error: help: return `Err(error)` instead
 
 fn main() {
-    raise "boom"
+    raise "boom";
 }

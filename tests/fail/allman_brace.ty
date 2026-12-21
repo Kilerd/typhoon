@@ -1,8 +1,8 @@
-# Opening `{` must stay on the same logical line as the block header.
+# The opening `{` must stay on the line of the block header (RFC-0015 §4.4 #4).
 # milestone: M1
 # error: opening `{` must be on the same line as the header
 
 fn main()
 {
-    print(1)
+    print(1);
 }

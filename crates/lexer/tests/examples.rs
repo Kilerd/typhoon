@@ -68,12 +68,10 @@ fn every_example_has_a_balanced_and_terminated_stream() {
             lbraces, rbraces,
             "examples/{stem}.ty has unbalanced brace tokens"
         );
-        for pair in tokens.windows(2) {
-            assert!(
-                !(pair[0].kind == TokenKind::Newline && pair[1].kind == TokenKind::Newline),
-                "examples/{stem}.ty has consecutive Newline tokens"
-            );
-        }
+        assert!(
+            tokens.first().is_some_and(|t| t.line_start),
+            "examples/{stem}.ty: the first token must start a line"
+        );
         assert_eq!(
             tokens.last().map(|t| t.kind.clone()),
             Some(TokenKind::Eof),

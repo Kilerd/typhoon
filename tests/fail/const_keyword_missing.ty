@@ -4,8 +4,8 @@
 # error: expected `const` before top-level constant `PI`
 # error: write `const PI: T = ...`
 
-PI: float = 3.14159
+PI: float = 3.14159;
 
 fn main() {
-    print(PI)
+    print(PI);
 }

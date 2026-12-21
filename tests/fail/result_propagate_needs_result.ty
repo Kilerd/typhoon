@@ -4,9 +4,9 @@
 # milestone: M3
 # errors: 3
 # error: `?` on a `Result` requires a function returning `Result`
-# error: help: convert explicitly: `if r is Err { return None }`
+# error: help: convert explicitly: `if r is Err { return None; }`
 # error: `?` on a `T | None` requires a function returning `U | None`
-# error: help: convert explicitly: `if x is None { return Err(...) }`
+# error: help: convert explicitly: `if x is None { return Err(...); }`
 
 fn parse_port(raw: str) -> int | None {
     return int.parse(raw)?;

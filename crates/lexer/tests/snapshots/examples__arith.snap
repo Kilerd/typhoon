@@ -2,85 +2,75 @@
 source: crates/lexer/tests/examples.rs
 expression: dump_tokens(&tokens)
 ---
-Fn @222..224
+Fn @222..224 line_start
 Ident `main` @225..229
 LParen @229..230
 RParen @230..231
 LBrace @232..233
-Newline @233..234
-Let @238..241
+Let @238..241 line_start
 Ident `a` @242..243
 Colon @243..244
 Ident `int` @245..248
 Eq @249..250
 Int 7 @251..252
 Semi @252..253
-Newline @253..254
-Let @258..261
+Let @258..261 line_start
 Ident `b` @262..263
 Colon @263..264
 Ident `int` @265..268
 Eq @269..270
 Int 2 @271..272
 Semi @272..273
-Newline @273..274
-Ident `print` @279..284
+Ident `print` @279..284 line_start
 LParen @284..285
 Ident `a` @285..286
 Plus @287..288
 Ident `b` @289..290
 RParen @290..291
 Semi @291..292
-Newline @292..293
-Ident `print` @297..302
+Ident `print` @297..302 line_start
 LParen @302..303
 Ident `a` @303..304
 Minus @305..306
 Ident `b` @307..308
 RParen @308..309
 Semi @309..310
-Newline @310..311
-Ident `print` @315..320
+Ident `print` @315..320 line_start
 LParen @320..321
 Ident `a` @321..322
 Star @323..324
 Ident `b` @325..326
 RParen @326..327
 Semi @327..328
-Newline @328..329
-Ident `print` @333..338
+Ident `print` @333..338 line_start
 LParen @338..339
 Ident `a` @339..340
 Slash @341..342
 Ident `b` @343..344
 RParen @344..345
 Semi @345..346
-Newline @388..389
-Ident `print` @393..398
+Ident `print` @393..398 line_start
 LParen @398..399
 Ident `a` @399..400
 SlashSlash @401..403
 Ident `b` @404..405
 RParen @405..406
 Semi @406..407
-Newline @440..441
-Ident `print` @445..450
+Ident `print` @445..450 line_start
 LParen @450..451
 Ident `a` @451..452
 Percent @453..454
 Ident `b` @455..456
 RParen @456..457
 Semi @457..458
-Newline @458..459
-Ident `print` @463..468
+Ident `print` @463..468 line_start
 LParen @468..469
 Ident `a` @469..470
 StarStar @471..473
 Ident `b` @474..475
 RParen @475..476
 Semi @476..477
-Newline @503..504
-Let @574..577
+Let @574..577 line_start
 Ident `x` @578..579
 Colon @579..580
 Ident `float` @581..586
@@ -90,28 +80,23 @@ LParen @594..595
 Ident `a` @595..596
 RParen @596..597
 Semi @597..598
-Newline @598..599
-Ident `print` @603..608
+Ident `print` @603..608 line_start
 LParen @608..609
 Ident `x` @609..610
 RParen @610..611
 Semi @611..612
-Newline @612..613
-Ident `print` @617..622
+Ident `print` @617..622 line_start
 LParen @622..623
 FString @623..639
     Expr "x / 2.0" @626..633 spec ".2f" @634..637 full @625..638
 RParen @639..640
 Semi @640..641
-Newline @641..642
-Ident `print` @646..651
+Ident `print` @646..651 line_start
 LParen @651..652
 Float 2.0 @652..655
 StarStar @656..658
 Float 3.0 @659..662
 RParen @662..663
 Semi @663..664
-Newline @664..665
-RBrace @665..666
-Newline @666..667
-Eof @667..667
+RBrace @665..666 line_start
+Eof @667..667 line_start

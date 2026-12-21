@@ -1,8 +1,8 @@
 # Typhoon
 
 **Pythonic readability with brace blocks, Go/Nim's semantics, a Rust toolchain, one self-contained binary out.**
-Typhoon pairs uniform `{ ... }` blocks with the parts of Python that make code
-pleasant to read — semicolon-free statements, unparenthesized control-flow
+Typhoon pairs uniform `{ ... }` blocks and `;`-terminated statements with the
+parts of Python that make code pleasant to read — unparenthesized control-flow
 headers, `for x in ...`, comprehensions, f-strings, local type inference — and
 puts entirely static semantics underneath them. Every type is fixed at compile
 time, function signatures are explicit, local variables are inferred, and there
@@ -418,7 +418,7 @@ cargo test -p typhoon-driver --test golden -- --ignored   # run the future cases
 | Path | Contents |
 |---|---|
 | `crates/diag` | Spans, diagnostics and the renderer |
-| `crates/lexer` | Hand-written lexer (`NEWLINE` + tokens, spans) |
+| `crates/lexer` | Hand-written lexer (tokens with spans and line-start marks) |
 | `crates/ast` | AST data structures |
 | `crates/parser` | Hand-written recursive-descent + Pratt parser |
 | `crates/loader` | Module discovery: resolves `import` paths from the entry file, checks for cycles, and loads each module once |

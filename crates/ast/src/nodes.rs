@@ -465,7 +465,7 @@ pub struct Block {
 pub struct Stmt {
     /// What kind of statement this is.
     pub kind: StmtKind,
-    /// Span of the statement, excluding the terminating newline.
+    /// Span of the statement, excluding its terminating `;`.
     pub span: Span,
 }
 

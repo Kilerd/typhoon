@@ -7,15 +7,15 @@
 # error: assign to a variable, an attribute (`p.x`) or an index (`xs[0]`)
 
 fn f() -> int {
-    return 1
+    return 1;
 }
 
 fn main() {
-    let a = 1
-    let b = 2
-    let s = "hello"
-    f() += 1
-    (a + b) += 1
-    1 += 2
-    s[0:2] += "x"
+    let a = 1;
+    let b = 2;
+    let s = "hello";
+    f() += 1;
+    (a + b) += 1;
+    1 += 2;
+    s[0:2] += "x";
 }

@@ -15,17 +15,17 @@ pub struct P {
 
 pub impl P {
     fn get(self) -> float {
-        return self.x
+        return self.x;
     }
 }
 
 pub trait T {
-    pub fn m(self)
+    pub fn m(self);
 }
 
 pub @derive(Repr)
 struct Q {}
 
 fn main() {
-    pub let x = 1
+    pub let x = 1;
 }

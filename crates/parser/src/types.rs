@@ -65,6 +65,11 @@ impl Parser<'_> {
                     loop {
                         args.push(self.try_parse_type()?);
                         if self.eat(&TokenKind::Comma) {
+                            // Speculation in a bare tuple stops at a `,`
+                            // that ends a line (RFC-0015 §4.4 #7).
+                            if self.comma_ended_line() {
+                                return Option::None;
+                            }
                             // A trailing comma is allowed: `list<int,>`.
                             if self.eat_type_args_close() {
                                 break;
@@ -136,11 +141,7 @@ impl Parser<'_> {
             }
             if matches!(
                 self.kind(),
-                TokenKind::Eof
-                    | TokenKind::Newline
-                    | TokenKind::LBrace
-                    | TokenKind::RBrace
-                    | TokenKind::LParen
+                TokenKind::Eof | TokenKind::LBrace | TokenKind::RBrace | TokenKind::LParen
             ) {
                 self.expected("`>`");
                 break;

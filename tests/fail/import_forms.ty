@@ -6,9 +6,9 @@
 # error: imports are only allowed at the top of a module
 # errors: 3
 
-import geo.*
-import .geo
+import geo.*;
+import .geo;
 
 fn main() {
-    import geo
+    import geo;
 }

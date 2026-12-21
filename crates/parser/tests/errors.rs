@@ -41,14 +41,14 @@ fn def_is_not_a_keyword() {
 #[test]
 fn colon_block_headers_are_rejected_with_migration_help() {
     for src in [
-        "fn main():\n    print(1)\n",
-        "fn main() {\n    if x:\n        print(1)\n}\n",
-        "fn main() {\n    while x:\n        print(1)\n}\n",
-        "fn main() {\n    for i in xs:\n        print(i)\n}\n",
+        "fn main():\n    print(1);\n",
+        "fn main() {\n    if x:\n        print(1);\n}\n",
+        "fn main() {\n    while x:\n        print(1);\n}\n",
+        "fn main() {\n    for i in xs:\n        print(i);\n}\n",
         "struct C:\n    x: int\n",
         "impl C:\n    fn f(self) {}\n",
         "impl T for C:\n    fn f(self) {}\n",
-        "trait T:\n    fn f(self)\n",
+        "trait T:\n    fn f(self);\n",
     ] {
         let (_, diags) = module_with_diags(src);
         let has_brace_help = diags.iter().any(|d| {
@@ -62,22 +62,22 @@ fn colon_block_headers_are_rejected_with_migration_help() {
         );
     }
     // Nested `if cond:` must not cascade into extra diagnostics.
-    let msgs = messages("fn main() {\n    if x:\n        if y:\n            print(1)\n}\n");
+    let msgs = messages("fn main() {\n    if x:\n        if y:\n            print(1);\n}\n");
     assert_eq!(msgs.len(), 2, "expected 2 colon diagnostics, got {msgs:?}");
 }
 
 #[test]
 fn allman_newline_before_lbrace_is_diagnosed_and_recovered() {
     one_error(
-        "fn main()\n{\n    print(1)\n}\n",
+        "fn main()\n{\n    print(1);\n}\n",
         "opening `{` must be on the same line as the header",
     );
     one_error(
-        "fn main() {\n    if True\n    {\n        print(1)\n    }\n}\n",
+        "fn main() {\n    if True\n    {\n        print(1);\n    }\n}\n",
         "opening `{` must be on the same line as the header",
     );
     let (module, diags) = module_with_diags(
-        "trait Shape {\n    fn describe(self) -> str\n    {\n        return \"x\"\n    }\n}\n",
+        "trait Shape {\n    fn describe(self) -> str\n    {\n        return \"x\";\n    }\n}\n",
     );
     assert_eq!(diags.len(), 1, "{diags:?}");
     let Item::Trait(tr) = &module.items[0] else {
@@ -90,7 +90,7 @@ fn allman_newline_before_lbrace_is_diagnosed_and_recovered() {
 #[test]
 fn standalone_block_is_diagnosed_and_recovered() {
     one_error(
-        "fn main() {\n    {\n        x = 1\n    }\n    print(2)\n}\n",
+        "fn main() {\n    {\n        x = 1;\n    }\n    print(2);\n}\n",
         "standalone blocks are not supported",
     );
 }
@@ -98,7 +98,7 @@ fn standalone_block_is_diagnosed_and_recovered() {
 #[test]
 fn retired_elif_and_pass_are_rejected_with_help() {
     let (_, diags) = module_with_diags(
-        "fn main() {\n    if a {\n        print(1)\n    } elif b {\n        print(2)\n    } else {\n        print(3)\n    }\n}\n",
+        "fn main() {\n    if a {\n        print(1);\n    } elif b {\n        print(2);\n    } else {\n        print(3);\n    }\n}\n",
     );
     assert_eq!(diags.len(), 1, "{diags:?}");
     let diag = diags.iter().next().expect("one diagnostic");
@@ -115,15 +115,15 @@ fn retired_elif_and_pass_are_rejected_with_help() {
 #[test]
 fn missing_control_flow_condition_before_brace() {
     one_error(
-        "fn main() {\n    if { x = 1 }\n}\n",
+        "fn main() {\n    if { x = 1; }\n}\n",
         "missing condition before `{`",
     );
     one_error(
-        "fn main() {\n    while { break }\n}\n",
+        "fn main() {\n    while { break; }\n}\n",
         "missing condition before `{`",
     );
     one_error(
-        "fn main() {\n    for x in { print(x) }\n}\n",
+        "fn main() {\n    for x in { print(x); }\n}\n",
         "missing iterable before `{`",
     );
 }
@@ -131,19 +131,19 @@ fn missing_control_flow_condition_before_brace() {
 #[test]
 fn missing_lbrace_after_a_header() {
     has_error(
-        "fn main()\n    print(1)\n",
+        "fn main()\n    print(1);\n",
         "expected `{` after the function header",
     );
     has_error(
-        "fn main() {\n    if x\n        print(1)\n}\n",
+        "fn main() {\n    if x\n        print(1);\n}\n",
         "expected `{` after the `if` condition",
     );
     has_error(
-        "fn main() {\n    while x\n        print(1)\n}\n",
+        "fn main() {\n    while x\n        print(1);\n}\n",
         "expected `{` after the `while` condition",
     );
     has_error(
-        "fn main() {\n    for i in xs\n        print(i)\n}\n",
+        "fn main() {\n    for i in xs\n        print(i);\n}\n",
         "expected `{` after the `for` header",
     );
     has_error(
@@ -188,28 +188,40 @@ fn compound_assignment_rejects_tuple_unpacking_and_invalid_targets() {
             "invalid assignment target",
         );
     }
-    has_error("fn main() {\n    x += 1, 2\n}\n", "expected end of line");
-    has_error("fn main() {\n    a += b += 1\n}\n", "expected end of line");
-    has_error("fn main() {\n    let y = (x += 1)\n}\n", "expected `)`");
+    one_error(
+        "fn main() {\n    x += 1, 2;\n}\n",
+        "expected `;` after an assignment, found `,`",
+    );
+    one_error(
+        "fn main() {\n    a += b += 1;\n}\n",
+        "expected `;` after an assignment, found `+=`",
+    );
+    has_error("fn main() {\n    let y = (x += 1);\n}\n", "expected `)`");
 }
 
 #[test]
 fn semicolons_are_rejected_outside_statement_ends() {
-    // A `;` may end a statement (RFC-0015 §4.13 #2.1), but not a field.
+    // A `;` ends a statement (RFC-0015 §4.3), but not a field (§4.10 #2).
     one_error(
         "struct P {\n    x: int;\n}\n",
-        "semicolons are not used in typhoon",
+        "expected `,` or a line break between fields, found `;`",
     );
     assert!(messages("fn main() {\n    x = 1;\n}\n").is_empty());
 }
 
 #[test]
-fn multiple_statements_or_items_on_one_line_are_rejected() {
-    has_error("fn a() {} fn b() {}\n", "expected end of line");
-    has_error(
-        "fn main() {\n    if True { x = 1 } y = 2\n}\n",
-        "expected end of line",
-    );
+fn several_statements_or_items_may_share_a_line() {
+    // RFC-0015 §4.3 #3: a line break no longer ends anything.
+    let (module, diags) = module_with_diags("fn a() {} fn b() {}\n");
+    assert!(diags.is_empty(), "{diags:?}");
+    assert_eq!(module.items.len(), 2);
+    let (module, diags) =
+        module_with_diags("fn main() {\n    if True { x = 1; } y = 2; print(y);\n}\n");
+    assert!(diags.is_empty(), "{diags:?}");
+    let Item::Fn(main) = &module.items[0] else {
+        panic!("expected a function")
+    };
+    assert_eq!(main.body.stmts.len(), 3);
 }
 
 #[test]
@@ -223,9 +235,9 @@ fn stray_elif_and_else_without_if() {
 
 #[test]
 fn top_level_statements_are_rejected() {
-    has_error("print(1)\n", "top-level statements are not allowed");
-    has_error("x = 1\n", "top-level statements are not allowed");
-    let (_, diags) = module_with_diags("print(1)\n");
+    has_error("print(1);\n", "top-level statements are not allowed");
+    has_error("x = 1;\n", "top-level statements are not allowed");
+    let (_, diags) = module_with_diags("print(1);\n");
     assert!(
         diags
             .iter()
@@ -235,7 +247,7 @@ fn top_level_statements_are_rejected() {
 
 #[test]
 fn a_top_level_statement_does_not_hide_the_rest_of_the_file() {
-    let (module, diags) = module_with_diags("print(1)\n\nfn main() {}\n");
+    let (module, diags) = module_with_diags("print(1);\n\nfn main() {}\n");
     assert_eq!(diags.len(), 1);
     assert_eq!(module.items.len(), 1);
     assert_eq!(module.items[0].name().name, "main");
@@ -263,7 +275,7 @@ fn an_error_inside_a_function_does_not_swallow_the_next_function() {
 
 #[test]
 fn unclosed_paren_inside_function_is_bounded_by_closing_brace() {
-    let src = "fn broken() {\n    f(1\n}\nfn ok() {\n    print(2)\n}\n";
+    let src = "fn broken() {\n    f(1\n}\nfn ok() {\n    print(2);\n}\n";
     let (module, diags) = module_with_diags(src);
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert_eq!(module.items.len(), 2);
@@ -281,26 +293,29 @@ fn an_error_in_a_struct_body_does_not_swallow_the_next_item() {
 #[test]
 fn positional_after_keyword_argument() {
     one_error(
-        "fn main() {\n    f(a=1, 2)\n}\n",
+        "fn main() {\n    f(a=1, 2);\n}\n",
         "positional argument follows keyword argument",
     );
 }
 
 #[test]
 fn invalid_assignment_target() {
-    one_error("fn main() {\n    1 = 2\n}\n", "invalid assignment target");
-    one_error("fn main() {\n    f() = 2\n}\n", "invalid assignment target");
+    one_error("fn main() {\n    1 = 2;\n}\n", "invalid assignment target");
+    one_error(
+        "fn main() {\n    f() = 2;\n}\n",
+        "invalid assignment target",
+    );
 }
 
 #[test]
 fn local_declaration_without_let() {
     // RFC-0003 §4.6 #2: the declaration form before `let`.
     one_error(
-        "fn main() {\n    x: int\n}\n",
+        "fn main() {\n    x: int;\n}\n",
         "expected `let` to declare local variable `x`",
     );
     one_error(
-        "fn main() {\n    x: int = 1\n}\n",
+        "fn main() {\n    x: int = 1;\n}\n",
         "expected `let` to declare local variable `x`",
     );
 }
@@ -349,7 +364,7 @@ fn every_legacy_declaration_gets_its_own_diagnostic() {
 #[test]
 fn methods_inside_a_struct_body_are_rejected() {
     let src =
-        "struct P {\n    x: int\n\n    fn get(self) -> int {\n        return self.x\n    }\n}\n";
+        "struct P {\n    x: int\n\n    fn get(self) -> int {\n        return self.x;\n    }\n}\n";
     one_error(src, "methods cannot be declared inside a `struct` body");
     let (module, diags) = module_with_diags(src);
     let help = &diags.iter().next().expect("a diagnostic").help;
@@ -391,6 +406,37 @@ fn derive_attribute_errors() {
     has_error(
         "fn main() {\n    @derive(Eq)\n}\n",
         "attributes are only allowed on top-level structs",
+    );
+}
+
+#[test]
+fn an_attribute_shares_its_line_with_no_other_attribute_or_item() {
+    // RFC-0015 §4.4 #6: one error, and what follows is still parsed.
+    let (module, diags) = module_with_diags("@derive(Eq) pub struct P {}\n");
+    let found: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(found, ["`@derive(...)` must be on a line of its own"]);
+    assert!(matches!(&module.items[0], Item::Struct(d) if d.is_pub && d.derives.len() == 1));
+
+    let (module, diags) = module_with_diags("@derive(Eq) @derive(Repr)\nstruct P {}\n");
+    let found: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        found,
+        [
+            "`@derive(...)` must be on a line of its own",
+            "only one `@derive(...)` may precede a struct",
+        ]
+    );
+    assert!(matches!(&module.items[0], Item::Struct(d) if d.derives.len() == 2));
+
+    let (module, diags) = module_with_diags("@link(\"a.c\") @link(\"b.c\")\nextern helpers {}\n");
+    let found: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(found, ["`@link(...)` must be on a line of its own"]);
+    assert!(matches!(&module.items[0], Item::Extern(d) if d.links.len() == 2));
+
+    // At the end of the file only the missing item is reported.
+    assert_eq!(
+        messages("@derive(Eq)"),
+        ["`@derive(...)` can only be applied to a `struct` or `enum`, found end of file"]
     );
 }
 
@@ -451,11 +497,11 @@ fn unclosed_delimiters_terminate() {
 #[test]
 fn reserved_but_unimplemented_keywords() {
     has_error(
-        "fn main() {\n    raise x\n}\n",
+        "fn main() {\n    raise x;\n}\n",
         "`raise` is not supported yet",
     );
     has_error(
-        "fn main() {\n    try {\n        print(1)\n    }\n}\n",
+        "fn main() {\n    try {\n        print(1);\n    }\n}\n",
         "`try` is not supported yet",
     );
     // RFC-0008 §4.11 #2: `match` is a statement now, and `case` has a
@@ -674,7 +720,7 @@ fn rendered_colon_diagnostic_snapshot() {
 
 #[test]
 fn rendered_augmented_assignment_snapshot() {
-    insta::assert_snapshot!(rendered_errors("fn main() {\n    a, b += 1, 2\n}\n"));
+    insta::assert_snapshot!(rendered_errors("fn main() {\n    a, b += 1, 2;\n}\n"));
 }
 
 #[test]

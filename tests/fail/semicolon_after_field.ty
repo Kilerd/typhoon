@@ -1,8 +1,8 @@
 # A `;` ends a statement, not a field: fields stay separated by a line
-# break or `,` and a `;` after one keeps today's diagnostic (RFC-0015
-# §4.12 #1, §4.13 #2.1).
+# break or `,`, and a `;` after one names that separator (RFC-0015
+# §4.4 #3, §4.10 #2).
 # milestone: M4
-# error: semicolons are not used in typhoon
+# error: expected `,` or a line break between fields, found `;`
 # errors: 1
 
 struct Point {
@@ -11,6 +11,6 @@ struct Point {
 }
 
 fn main() {
-    let p = Point(x=1, y=2)
-    print(p.x + p.y)
+    let p = Point(x=1, y=2);
+    print(p.x + p.y);
 }

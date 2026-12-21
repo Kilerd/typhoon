@@ -92,23 +92,32 @@ fn the_base_offset_saturates_instead_of_overflowing() {
 }
 
 #[test]
-fn at_most_one_newline_between_lines() {
+fn blank_and_comment_lines_only_mark_the_next_token() {
     let (tokens, diags) = run("if a {\n\n    # comment\n    x\n}\n");
     assert!(diags.is_empty());
-    for pair in tokens.windows(2) {
-        assert!(
-            !(pair[0].kind == TokenKind::Newline && pair[1].kind == TokenKind::Newline),
-            "unexpected consecutive newlines: {tokens:?}"
-        );
-    }
-    assert_eq!(tokens.last().map(|t| t.kind.clone()), Some(TokenKind::Eof));
+    let marks: Vec<(TokenKind, bool)> =
+        tokens.into_iter().map(|t| (t.kind, t.line_start)).collect();
+    assert_eq!(
+        marks,
+        vec![
+            (TokenKind::If, true),
+            (TokenKind::Ident("a".into()), false),
+            (TokenKind::LBrace, false),
+            (TokenKind::Ident("x".into()), true),
+            (TokenKind::RBrace, true),
+            (TokenKind::Eof, true),
+        ]
+    );
 }
 
 #[test]
 fn run_produces_a_terminated_stream_for_the_empty_input() {
     let (tokens, diags) = run("");
     assert!(diags.is_empty());
-    assert_eq!(tokens, vec![Token::new(TokenKind::Eof, Span::new(F, 0, 0))]);
+    assert_eq!(
+        tokens,
+        vec![Token::new(TokenKind::Eof, Span::new(F, 0, 0)).with_line_start(true)]
+    );
 }
 
 #[test]
@@ -155,7 +164,6 @@ fn every_token_of_a_realistic_line_is_emitted_in_order() {
             TokenKind::RBracket,
             TokenKind::Star,
             TokenKind::Int(2),
-            TokenKind::Newline,
             TokenKind::Eof,
         ]
     );

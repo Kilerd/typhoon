@@ -1,6 +1,7 @@
 # Brace-delimited block syntax, control-flow header `{}` literals, multi-line
-# continuations, empty and single-line blocks, generic vs. comparison newline
-# boundary, comma-separated fields, and tab indentation.
+# expressions, empty and single-line blocks, a comparison chain whose `(`
+# starts a line (no generic call, RFC-0015 §4.4 #5), comma-separated fields,
+# and tab indentation.
 # milestone: M3
 # expect: hit
 # expect: indexed

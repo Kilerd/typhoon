@@ -2,7 +2,7 @@
 source: crates/lexer/tests/examples.rs
 expression: dump_tokens(&tokens)
 ---
-Fn @162..164
+Fn @162..164 line_start
 Ident `max` @165..168
 Lt @168..169
 Ident `T` @169..170
@@ -19,42 +19,33 @@ RParen @182..183
 Arrow @184..186
 Ident `T` @187..188
 LBrace @189..190
-Newline @190..191
-If @195..197
+If @195..197 line_start
 Ident `a` @198..199
 Gt @200..201
 Ident `b` @202..203
 LBrace @204..205
-Newline @205..206
-Return @214..220
+Return @214..220 line_start
 Ident `a` @221..222
 Semi @222..223
-Newline @223..224
-RBrace @228..229
-Newline @229..230
-Return @234..240
+RBrace @228..229 line_start
+Return @234..240 line_start
 Ident `b` @241..242
 Semi @242..243
-Newline @243..244
-RBrace @244..245
-Newline @245..246
-Struct @247..253
+RBrace @244..245 line_start
+Struct @247..253 line_start
 Ident `Stack` @254..259
 Lt @259..260
 Ident `T` @260..261
 Gt @261..262
 LBrace @263..264
-Newline @264..265
-Ident `items` @269..274
+Ident `items` @269..274 line_start
 Colon @274..275
 Ident `list` @276..280
 Lt @280..281
 Ident `T` @281..282
 Gt @282..283
-Newline @283..284
-RBrace @284..285
-Newline @285..286
-Impl @287..291
+RBrace @284..285 line_start
+Impl @287..291 line_start
 Lt @291..292
 Ident `T` @292..293
 Gt @293..294
@@ -63,8 +54,7 @@ Lt @300..301
 Ident `T` @301..302
 Gt @302..303
 LBrace @304..305
-Newline @305..306
-Fn @310..312
+Fn @310..312 line_start
 Ident `push` @313..317
 LParen @317..318
 Ident `self` @318..322
@@ -74,8 +64,7 @@ Colon @329..330
 Ident `T` @331..332
 RParen @332..333
 LBrace @334..335
-Newline @335..336
-Ident `self` @344..348
+Ident `self` @344..348 line_start
 Dot @348..349
 Ident `items` @349..354
 Dot @354..355
@@ -84,10 +73,8 @@ LParen @361..362
 Ident `value` @362..367
 RParen @367..368
 Semi @368..369
-Newline @369..370
-RBrace @374..375
-Newline @375..376
-Fn @381..383
+RBrace @374..375 line_start
+Fn @381..383 line_start
 Ident `pop` @384..387
 LParen @387..388
 Ident `self` @388..392
@@ -95,8 +82,7 @@ RParen @392..393
 Arrow @394..396
 Ident `T` @397..398
 LBrace @399..400
-Newline @400..401
-Return @409..415
+Return @409..415 line_start
 Ident `self` @416..420
 Dot @420..421
 Ident `items` @421..426
@@ -105,10 +91,8 @@ Ident `pop` @427..430
 LParen @430..431
 RParen @431..432
 Semi @432..433
-Newline @433..434
-RBrace @438..439
-Newline @439..440
-Fn @445..447
+RBrace @438..439 line_start
+Fn @445..447 line_start
 Ident `size` @448..452
 LParen @452..453
 Ident `self` @453..457
@@ -116,8 +100,7 @@ RParen @457..458
 Arrow @459..461
 Ident `int` @462..465
 LBrace @466..467
-Newline @467..468
-Return @476..482
+Return @476..482 line_start
 Ident `len` @483..486
 LParen @486..487
 Ident `self` @487..491
@@ -125,18 +108,14 @@ Dot @491..492
 Ident `items` @492..497
 RParen @497..498
 Semi @498..499
-Newline @499..500
-RBrace @504..505
-Newline @505..506
-RBrace @506..507
-Newline @507..508
-Fn @509..511
+RBrace @504..505 line_start
+RBrace @506..507 line_start
+Fn @509..511 line_start
 Ident `main` @512..516
 LParen @516..517
 RParen @517..518
 LBrace @519..520
-Newline @520..521
-Ident `print` @525..530
+Ident `print` @525..530 line_start
 LParen @530..531
 Ident `max` @531..534
 LParen @534..535
@@ -146,8 +125,7 @@ Int 3 @538..539
 RParen @539..540
 RParen @540..541
 Semi @541..542
-Newline @577..578
-Ident `print` @582..587
+Ident `print` @582..587 line_start
 LParen @587..588
 Ident `max` @588..591
 Lt @591..592
@@ -160,8 +138,7 @@ Float 1.5 @604..607
 RParen @607..608
 RParen @608..609
 Semi @609..610
-Newline @639..640
-Let @644..647
+Let @644..647 line_start
 Ident `s` @648..649
 Colon @649..650
 Ident `Stack` @651..656
@@ -177,24 +154,21 @@ LBracket @676..677
 RBracket @677..678
 RParen @678..679
 Semi @679..680
-Newline @680..681
-Ident `s` @685..686
+Ident `s` @685..686 line_start
 Dot @686..687
 Ident `push` @687..691
 LParen @691..692
 Int 1 @692..693
 RParen @693..694
 Semi @694..695
-Newline @695..696
-Ident `s` @700..701
+Ident `s` @700..701 line_start
 Dot @701..702
 Ident `push` @702..706
 LParen @706..707
 Int 2 @707..708
 RParen @708..709
 Semi @709..710
-Newline @710..711
-Ident `print` @715..720
+Ident `print` @715..720 line_start
 LParen @720..721
 Ident `s` @721..722
 Dot @722..723
@@ -203,8 +177,7 @@ LParen @727..728
 RParen @728..729
 RParen @729..730
 Semi @730..731
-Newline @731..732
-Ident `print` @736..741
+Ident `print` @736..741 line_start
 LParen @741..742
 Ident `s` @742..743
 Dot @743..744
@@ -213,8 +186,7 @@ LParen @747..748
 RParen @748..749
 RParen @749..750
 Semi @750..751
-Newline @751..752
-Ident `print` @756..761
+Ident `print` @756..761 line_start
 LParen @761..762
 Ident `s` @762..763
 Dot @763..764
@@ -223,8 +195,7 @@ LParen @767..768
 RParen @768..769
 RParen @769..770
 Semi @770..771
-Newline @771..772
-Ident `print` @776..781
+Ident `print` @776..781 line_start
 LParen @781..782
 Ident `s` @782..783
 Dot @783..784
@@ -233,8 +204,7 @@ LParen @788..789
 RParen @789..790
 RParen @790..791
 Semi @791..792
-Newline @792..793
-Let @798..801
+Let @798..801 line_start
 Ident `names` @802..807
 Colon @807..808
 Ident `Stack` @809..814
@@ -250,16 +220,14 @@ LBracket @834..835
 RBracket @835..836
 RParen @836..837
 Semi @837..838
-Newline @838..839
-Ident `names` @843..848
+Ident `names` @843..848 line_start
 Dot @848..849
 Ident `push` @849..853
 LParen @853..854
 Str "b" @854..857
 RParen @857..858
 Semi @858..859
-Newline @859..860
-Ident `print` @864..869
+Ident `print` @864..869 line_start
 LParen @869..870
 Ident `names` @870..875
 Dot @875..876
@@ -268,7 +236,5 @@ LParen @879..880
 RParen @880..881
 RParen @881..882
 Semi @882..883
-Newline @883..884
-RBrace @884..885
-Newline @885..886
-Eof @886..886
+RBrace @884..885 line_start
+Eof @886..886 line_start

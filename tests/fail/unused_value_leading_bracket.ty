@@ -1,4 +1,4 @@
-# Leading `[` starts a new statement and is caught by the unused-value check.
+# A `[` that starts a statement begins an unused list, not an index (RFC-0015 §4.4 #5).
 # milestone: M1
 # error: value is not used
 

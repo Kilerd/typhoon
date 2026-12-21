@@ -20,6 +20,6 @@ fn main() {
         1 => {} _ => {}
     }
     match 1 {
-        _ { print(1) }
+        _ { print(1); }
     }
 }

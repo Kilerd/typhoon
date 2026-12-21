@@ -6,9 +6,9 @@
 # error: imports must come before other declarations
 # errors: 3
 
-import geo, util
-pub import geo
+import geo, util;
+pub import geo;
 
 fn main() {}
 
-import geo
+import geo;

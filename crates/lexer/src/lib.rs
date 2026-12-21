@@ -14,36 +14,33 @@
 //! assert_eq!(tokens[0].kind, TokenKind::Fn);
 //! assert_eq!(
 //!     dump_tokens(&tokens),
-//!     "Fn @0..2\n\
+//!     "Fn @0..2 line_start\n\
 //!      Ident `main` @3..7\n\
 //!      LParen @7..8\n\
 //!      RParen @8..9\n\
 //!      LBrace @10..11\n\
 //!      RBrace @11..12\n\
-//!      Newline @12..13\n\
-//!      Eof @13..13"
+//!      Eof @13..13 line_start"
 //! );
 //! ```
 //!
 //! # Shape of the token stream
 //!
-//! The layout rules are intentionally minimal:
+//! The layout rules are intentionally minimal (RFC-0015 §4.2):
 //!
-//! * **Newline.** Every physical line that produced at least one token is
-//!   terminated by at most one [`TokenKind::Newline`], whose span covers the
-//!   line break (`\n` or `\r\n`). If the file ends with tokens and no trailing
-//!   line break, a `Newline` with an empty span at end of file is synthesized.
-//!   Between any two non-layout tokens on different lines, there is at most
-//!   one `Newline` token.
+//! * **Line breaks.** Line breaks (`\n` or `\r\n`) are whitespace and produce
+//!   no token. Instead, every token carries a [`Token::line_start`] mark,
+//!   `true` when a line break separates it from the previous token or it is
+//!   the first token of the input.
 //! * **Nothing tokens.** Blank lines, comment-only lines (`# ...`) and lines
 //!   that consist only of invalid characters produce no tokens at all.
 //! * **Whitespace.** Spaces, horizontal tabs (`\t`), and lone `\r` are skipped
 //!   uniformly everywhere, including at line start. Indentation is not
-//!   significant; blocks are delimited by `{` and `}`, and interior newlines
-//!   inside `()`, `[]`, and expression `{}` are handled by the parser.
-//! * **End of file.** The very last tokens are always the optional synthesized
-//!   `Newline` followed by exactly one [`TokenKind::Eof`], both with an empty
-//!   span at the end of the file.
+//!   significant; blocks are delimited by `{` and `}`, and statements end with
+//!   `;`.
+//! * **End of file.** The very last token is always exactly one
+//!   [`TokenKind::Eof`], with an empty span at the end of the file and the
+//!   line-start mark of any token.
 //!
 //! Literal tokens carry decoded values: [`TokenKind::Int`] has `_` separators
 //! and the `0x` / `0b` / `0o` prefix already resolved, [`TokenKind::Str`] has
@@ -68,6 +65,7 @@ mod token;
 use typhoon_diag::{Diagnostics, FileId};
 
 pub use dump::dump_tokens;
+pub use scanner::int_too_large;
 pub use token::{RawFStringPart, Token, TokenKind};
 
 /// Tokenizes a whole source file.

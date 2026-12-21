@@ -1,4 +1,4 @@
-# A newline after `return` ends an empty return; the following literal is unused.
+# `return;` returns no value; the literal after it is an unused statement.
 # milestone: M1
 # error: value is not used
 

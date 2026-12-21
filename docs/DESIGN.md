@@ -14,7 +14,7 @@
 
 ### 1.2 我们要做的事
 
-- **Python 式易写语法 + 统一 `{}` 大括号块**：全语言统一使用 `{ ... }` 划分块结构（无显著缩进、无块头 `:`、无分号），同时保留无括号控制流头、`for x in ...`、推导式、f-string、局部类型推断等 Python 式可读性。
+- **Python 式易写语法 + 统一 `{}` 大括号块**：全语言统一使用 `{ ... }` 划分块结构（无显著缩进、无块头 `:`），语句以 `;` 结束（RFC-0015），同时保留无括号控制流头、`for x in ...`、推导式、f-string、局部类型推断等 Python 式可读性。
 - **静态强类型**：所有类型在编译期确定。函数签名必须显式标注，函数体内的局部变量由编译器推断。没有 `Any`，没有由运行时类型驱动的动态分发。
 - **AOT 编译为原生单二进制**：`typhoon build main.ty` 产出原生可执行文件：runtime、GC 以及程序通过 `@link` 链接的 C 代码一律静态链接进产物，二进制唯一的动态依赖是 runtime 本身已链接的系统库，驱动在每次原生构建结束时校验动态依赖白名单（RFC-0007 §4.5）。部署时不需要解释器、不需要虚拟机、不需要 `site-packages`。
 - **性能对标 Go**：单线程基准与 Go 打平，详见第 2 节。
@@ -29,7 +29,7 @@
 | Codon | 重新实现 Python 语义的静态编译器，追求源码基本兼容 | 兼容性长尾无穷无尽，语义偏差长期咬人 |
 | Mojo | Python 超集 + 系统级新语法 | 同时背负 CPython 互操作与一整套新语义两份复杂度 |
 | Nim | Python 风味缩进语法 + 完全自有的静态语义 | 与 Python 生态不互通，生态要自己长 |
-| **typhoon** | **统一 `{}` 大括号块 + Python 式无分号表达式 + 自有静态语义** | **不兼容 Python 生态，但语法与语义从第一天起就为性能、可读性与静态检查设计** |
+| **typhoon** | **统一 `{}` 大括号块 + `;` 结束的语句 + Python 式表达式 + 自有静态语义** | **不兼容 Python 生态，但语法与语义从第一天起就为性能、可读性与静态检查设计** |
 
 typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，统一大括号块，不借动态语义，也不借生态。**
 
@@ -111,13 +111,13 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 
 ### 3.1 词法与块结构
 
-- 全语言统一使用 `{ ... }` 划分块结构（`fn`、`if` / `else if` / `else`、`while`、`for`、`struct`、`impl`、`trait`），开花括号 `{` 须位于块头同一逻辑行末尾；不支持独立块语句 `{ ... }`。空块直接写作 `{}`（不再有 `pass` 关键字），单语句块允许写在同一行（如 `if x < 0 { return 0 }`）。
+- 全语言统一使用 `{ ... }` 划分块结构（`fn`、`if` / `else if` / `else`、`while`、`for`、`struct`、`impl`、`trait`），开花括号 `{` 须与块头的最后一个 token 位于同一行；不支持独立块语句 `{ ... }`。空块直接写作 `{}`（不再有 `pass` 关键字），多条语句与多个声明都可以写在同一行（如 `if x < 0 { return 0; }`、`let a = 1; let b = 2;`）。
 - 缩进无语法语义，空格与水平制表符 `\t` 均作为普通空白处理（风格约定为 4 空格）。
 - 注释用 `#`，到行尾结束。没有块注释。
-- 语句以换行或闭合 `}` 结束，**禁止分号 `;`**。冒号 `:` 仅保留在类型标注、泛型约束、字典字面量/推导式、字符串切片与 f-string 格式说明符中。
-- 多行续行由 parser 驱动：`()`、`[]` 与表达式 `{}`（字典、集合、推导式）内部忽略换行；行尾二元/比较/逻辑运算符、`=`、`:`、`->`、`.` 及 `for x in` 后可换行续行；方法链允许行首 `.` 跨行续行（如 `s\n    .strip()`）；`return` 后紧跟换行/闭合 `}` 恒为空返回；行首 `+`/`-`/`~`/`not`/`(`/`[`/`{` 恒开启新语句。
-- 为防止错误折行（如 `total = a\n    - b`）静默丢弃计算结果，**丢弃值的表达式语句必须为调用表达式**（或其后跟 `?` 的调用，如 `validate(x)?`，RFC-0004），其他裸表达式语句在编译期报 `value is not used`。
-- **`Result` 不能被静默丢弃**（RFC-0004）：顶层类型为 `Result<T, E>` 的表达式语句报 ``unused `Result` value``，要么用 `?` 传播、用 `if r is Err { ... }` 处理、用 `.expect("...")` 断言，要么写 `let _ = f()` 显式丢弃（`_` 是普通名字）。只看顶层类型：`Result<T, E> | None` 与含 `Result` 的 tuple 不算。泛型条目按代入前的类型判断，类型参数永远不触发：检查型泛型在定义处判断一次，模板泛型由一遍只保留该诊断的定义处检查判断，实例只重判那一遍定不了类型的语句。
+- 语句（`let`、赋值、复合赋值、表达式语句、`return`、`break`、`continue`）与无体声明（`import`、`const`、必需的 trait 方法签名、`extern` 函数签名）以 `;` 结束（RFC-0015 §4.3）；`if` / `while` / `for` / `match` 语句与带体的声明（`fn`、`struct`、`enum`、`impl`、`trait`、`extern`）不需要 `;`，块语句后可以多写一个 `;`，其他位置多余的 `;` 报 ``unnecessary `;` ``。冒号 `:` 仅保留在类型标注、泛型约束、字典字面量/推导式、字符串切片与 f-string 格式说明符中。
+- 换行是空白（RFC-0015 §4.4）：任意 token 之间都可以换行，行首的二元运算符与 `.` 方法链继续上一行的表达式（如 `s\n    .strip()`），`}` 与 `else` 可以分行。换行只在以下位置有意义：缺 `;` 且下一个 token 位于行首时，在上一行行尾报 ``expected `;` after ...``，并把下一行当作下一条语句；`return` 的值须从 `return` 所在行开始；`struct` 字段与 `enum` 变体以 `,` 或换行分隔，`match` 分支以换行分隔；块的 `{` 须与块头同行；后缀 `?`、调用的 `(` 与下标的 `[` 须与其操作数同行（行首的 `(` / `[` 开启新的操作数，泛型调用 `a<b>(c)` 的 `(` 也须与 `>` 同行）；`@derive(...)` 与 `@link(...)` 独占一行；不带括号的元组在行尾的 `,` 处结束，多行元组须加括号。
+- **丢弃值的表达式语句必须为调用表达式**（或其后跟 `?` 的调用，如 `validate(x)?;`，RFC-0004），其他裸表达式语句在编译期报 `value is not used`，help 说明哪些表达式可以单独成句，以及如何保留它（`let _ = ...;`，或对含 `?` 的 `None` 类型表达式显式检查）或删掉它（RFC-0015 §4.9 #1）。
+- **`Result` 不能被静默丢弃**（RFC-0004）：顶层类型为 `Result<T, E>` 的表达式语句报 ``unused `Result` value``，要么用 `?` 传播、用 `if r is Err { ... }` 处理、用 `.expect("...")` 断言，要么写 `let _ = f();` 显式丢弃（`_` 是普通名字）。只看顶层类型：`Result<T, E> | None` 与含 `Result` 的 tuple 不算。泛型条目按代入前的类型判断，类型参数永远不触发：检查型泛型在定义处判断一次，模板泛型由一遍只保留该诊断的定义处检查判断，实例只重判那一遍定不了类型的语句。
 
 ```typhoon
 # this is a comment
@@ -760,8 +760,8 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 | crate | 职责 |
 |---|---|
 | `diag` | `Span`（file_id + 字节区间）、`Diagnostic`（message、主标签、次标签、note、help）、渲染器；lexer/parser/sema 都依赖它。渲染用 `annotate-snippets`（rust-lang 维护，cargo 已用、rustc 正在迁移）或 `ariadne` |
-| `lexer` | 手写词法器；每物理行至多产出一个 `NEWLINE`，每个 token 带 span |
-| `parser` | 手写递归下降 + Pratt 表达式解析；通过 `expr_delim_depth` 区分表达式与块换行；带错误恢复（按 `{}` 深度同步到行尾/顶层项）；泛型 `<>` 的推测解析与 `>>` 拆分 |
+| `lexer` | 手写词法器；每个 token 带 span 与行首标记 `line_start`（RFC-0015 §4.2） |
+| `parser` | 手写递归下降 + Pratt 表达式解析；语句以 `;` 结束，只有 RFC-0015 §4.4 的规则读取行首标记；带错误恢复（缺 `;` 时从下一行行首继续，否则跳过括号配平的余下部分直到 `;`、行首或顶层项）；泛型 `<>` 的推测解析与 `>>` 拆分 |
 | `ast` | 纯数据结构，无逻辑；节点带 span |
 | `std-sources` | 零依赖 crate（RFC-0012）：定义 `Targets`、`StdSourceModule`、`StdSources`、以 `include_str!` 内嵌的 `std/*.ty` 源码标准库清单（`STD_SOURCE_MODULES`），以及共享的 `<std>/...` 诊断原文与 import 路径段规则，供 `loader` 与 `sema` 共用 |
 | `loader` | 模块发现（RFC-0005、RFC-0012）：经 `SourceProvider`（读文件、列目录；driver 用文件系统，测试与单文件入口用 `MemoryProvider`）加载用户模块，并按需加载被导入的源码 `std` 模块（路径登记为 `<std>/<rel>.ty`、禁止反向导入用户代码），检查导入环与路径冲突后按深度优先后序交给 sema；剩余虚拟/未知 `std.*` 路径标为 `ImportKind::Std` 而不读文件（RFC-0006）；`load_single_source` 统一服务所有单文件与 playground 入口 |
@@ -775,7 +775,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 | `playground` | 浏览器里的单文件编译（经 `typhoon-loader::load_single_source` + `MemoryProvider`，RFC-0012 §4.7），放行虚拟与可移植源码 `std.*` 导入，拒绝原生专用使用与非 `std` `import`；编成 wasm 时同样受内存上限约束（6.4） |
 | `memlimit` | 零依赖 crate：计数的全局分配器 `Capped`（包住系统分配器，统计存活字节，超限时调用钩子后拒绝分配）、上限公式 `Budget` 与 CLI / playground 两套实测常数、不分配内存的报错文本 `Message`（6.4） |
 
-**手写 lexer/parser 而不是用 parser generator**：无分号换行终止、表达式 `{}` 与块 `{}` 的上下文区分、泛型 `<>` 推测与 `>>` 拆分、以及精准的错误恢复与诊断只有手写才能完全掌控。这也意味着放弃早期基于 nom 的解析实现。
+**手写 lexer/parser 而不是用 parser generator**：表达式 `{}` 与块 `{}` 的上下文区分、少数读取行首标记的换行规则、泛型 `<>` 推测与 `>>` 拆分、以及精准的错误恢复与诊断只有手写才能完全掌控。这也意味着放弃早期基于 nom 的解析实现。
 
 **为什么不用 nom 做 parser**：(a) rustc 风格的带上下文报错来自 `Span` + `Diagnostic` + 渲染器这三件套，与用什么解析技术无关——rustc、Go、Swift、Zig、ruff 的 parser 全都是手写的；(b) nom 用在 parser 层有三个硬伤：`alt` 的回溯会放大工作量（现有仓库里 `expression = alt((sum, call))` 最坏会把 `call` 解析三次）、错误信息只有字节偏移量和组合子名字（说不出「这里期待 `{`」之类的上下文提示）、以及没有错误恢复，一次编译只能报一个错；(c) parser 性能根本不是编译速度的瓶颈，`clang -O2` 占绝对大头，何况在 token 流上手写递归下降通常比 nom 更快（ruff 从 lalrpop 换成手写 parser 后解析速度约翻倍）；(d) lexer 层手写同样极简，直接处理 f-string 插值洞与 span 映射。
 
@@ -823,7 +823,7 @@ wasm 输出的性能不是 v1 的目标——第 2 节的基准比值一律只�
 ```
 entry file (.ty)
   → loader     (module graph: load user modules & imported embedded source `std` modules in DFS post-order, cycle check)
-  → lexer      (tokens + NEWLINE, spans; once per file)
+  → lexer      (tokens with spans and line-start marks; once per file)
   → parser     (AST; once per file)
   → sema       (whole program: name resolution → type inference/check → definite assignment → monomorphization ⇒ typed AST)
   → ir lowering(typed CFG / SSA, escape analysis @M5)          （M3 起）

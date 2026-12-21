@@ -1,6 +1,5 @@
-# Every statement and bodiless declaration may end with `;`, and the four
-# block statements and `return` take one too (RFC-0015 §4.13 #2.1). The
-# program behaves exactly as it does without the `;`.
+# Every statement and bodiless declaration ends with `;`, and each of the
+# four block statements may take one (RFC-0015 §4.3 #2).
 # milestone: M4
 # expect: 0
 # expect: 3 4 1

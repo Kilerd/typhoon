@@ -146,7 +146,7 @@ fn constructors_take_exactly_one_positional_argument() {
         assert_eq!(diags, vec![message.to_string()], "while parsing {src:?}");
     }
     let help = one_error(
-        "fn main() {\n    print(Err())\n}\n",
+        "fn main() {\n    print(Err());\n}\n",
         "`Err(...)` takes exactly one positional argument",
     );
     assert_eq!(
@@ -158,7 +158,7 @@ fn constructors_take_exactly_one_positional_argument() {
 #[test]
 fn a_bare_variant_keyword_needs_parentheses() {
     let help = one_error(
-        "fn main() {\n    let r = Ok\n}\n",
+        "fn main() {\n    let r = Ok;\n}\n",
         "expected `(` after `Ok`",
     );
     assert_eq!(help, vec!["to test a result, write `r is Ok`".to_string()]);
@@ -169,13 +169,17 @@ fn a_bare_variant_keyword_needs_parentheses() {
 #[test]
 fn a_question_mark_must_stay_on_its_operands_line() {
     let message = "a `?` must be on the same line as the expression it applies to";
-    // Inside brackets newlines are skipped, but not before a `?`.
+    // Line breaks are whitespace, but a `?` never starts a line.
     let (tree, diags) = expr_with_diags("f(\n    x\n    ?\n)");
     assert_eq!(diags, vec![message.to_string()]);
     assert_eq!(tree, "(call f (? x))");
-    // At statement level a line can never start with `?`.
-    one_error("fn main() {\n    let x = f()\n    ?\n}\n", message);
-    one_error("fn main() {\n    ?f()\n}\n", message);
+    // Nor does it at statement level.
+    one_error("fn main() {\n    let x = f()\n    ?;\n}\n", message);
+    one_error("fn main() {\n    ?f();\n}\n", message);
+    // A `?` after a skipped `{ ... }` on the same line starts no line.
+    let found = messages("fn main() {\n    { x = 1; } ?;\n}\n");
+    assert!(found.len() > 1, "{found:?}");
+    assert!(!found.iter().any(|m| m == message), "{found:?}");
     // Anywhere else a stray `?` is simply not an expression.
     let (_, diags) = expr_with_diags("a + ?b");
     assert!(diags[0].starts_with("expected an expression"), "{diags:?}");
@@ -202,10 +206,10 @@ fn exception_keywords_point_at_result() {
     let note = "typhoon handles recoverable errors with `Result<T, E>` and `?`, see RFC-0004";
     for (src, help) in [
         (
-            "fn main() {\n    raise x\n}\n",
+            "fn main() {\n    raise x;\n}\n",
             Some("return `Err(error)` instead"),
         ),
-        ("fn main() {\n    try {\n        f()\n    }\n}\n", None),
+        ("fn main() {\n    try {\n        f();\n    }\n}\n", None),
     ] {
         let (_, diags) = module_with_diags(src);
         let diag = diags.iter().next().expect("a diagnostic");

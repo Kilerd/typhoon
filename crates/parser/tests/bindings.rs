@@ -196,13 +196,13 @@ fn a_const_value_may_continue_on_the_next_line() {
 #[test]
 fn a_legacy_local_declaration_asks_for_let() {
     let help = one_error(
-        &in_main("x: int = 1"),
+        &in_main("x: int = 1;"),
         "expected `let` to declare local variable `x`",
     );
     assert_eq!(help, ["write `let x: T = ...` or `let mut x: T = ...`"]);
     // It recovers as a `let mut`, so that assigning it again is not a
     // second mistake.
-    let (module, _) = module_with_diags(&in_main("x: int = 1"));
+    let (module, _) = module_with_diags(&in_main("x: int = 1;"));
     let Item::Fn(decl) = &module.items[0] else {
         panic!("expected a function")
     };
@@ -212,7 +212,7 @@ fn a_legacy_local_declaration_asks_for_let() {
 #[test]
 fn unparenthesized_destructuring_asks_for_parentheses() {
     let help = one_error(
-        &in_main("let a, b = pair"),
+        &in_main("let a, b = pair;"),
         "tuple destructuring requires parentheses",
     );
     assert_eq!(help, ["write `let (a, b) = ...`"]);
@@ -221,7 +221,7 @@ fn unparenthesized_destructuring_asks_for_parentheses() {
 #[test]
 fn mut_before_a_tuple_pattern_belongs_inside_it() {
     let help = one_error(
-        &in_main("let mut (a, b) = pair"),
+        &in_main("let mut (a, b) = pair;"),
         "`mut` applies to individual bindings inside the tuple",
     );
     assert_eq!(help, ["write `let (mut a, mut b) = ...`"]);
@@ -230,7 +230,7 @@ fn mut_before_a_tuple_pattern_belongs_inside_it() {
 #[test]
 fn a_single_name_in_parentheses_needs_a_comma() {
     let help = one_error(
-        &in_main("let (a) = x"),
+        &in_main("let (a) = x;"),
         "expected `,` in tuple destructuring pattern",
     );
     assert_eq!(
@@ -242,11 +242,11 @@ fn a_single_name_in_parentheses_needs_a_comma() {
 #[test]
 fn a_bare_let_needs_a_type_or_a_value() {
     one_error(
-        &in_main("let x"),
+        &in_main("let x;"),
         "expected `:` or `=` in `let` declaration",
     );
     one_error(
-        &in_main("let mut x"),
+        &in_main("let mut x;"),
         "expected `:` or `=` in `let` declaration",
     );
 }
@@ -254,14 +254,14 @@ fn a_bare_let_needs_a_type_or_a_value() {
 #[test]
 fn a_tuple_pattern_needs_a_value() {
     one_error(
-        &in_main("let (a, b): tuple<int, int>"),
+        &in_main("let (a, b): tuple<int, int>;"),
         "a tuple destructuring `let` needs a value",
     );
 }
 
 #[test]
 fn a_malformed_tuple_pattern_recovers_at_the_end_of_the_statement() {
-    let (module, diags) = module_with_diags(&in_main("let (a, 1) = pair\nprint(a)"));
+    let (module, diags) = module_with_diags(&in_main("let (a, 1) = pair;\nprint(a);"));
     assert_eq!(diags.len(), 1, "{:?}", diags.iter().collect::<Vec<_>>());
     let Item::Fn(decl) = &module.items[0] else {
         panic!("expected a function")
@@ -271,7 +271,7 @@ fn a_malformed_tuple_pattern_recovers_at_the_end_of_the_statement() {
 
 #[test]
 fn top_level_let_is_rejected_once_per_declaration() {
-    let src = "let x = 1\nlet mut y = 2\n\nfn main() {}\n";
+    let src = "let x = 1;\nlet mut y = 2;\n\nfn main() {}\n";
     let all = messages(src);
     assert_eq!(
         all,
@@ -287,19 +287,19 @@ fn top_level_let_is_rejected_once_per_declaration() {
 #[test]
 fn a_legacy_top_level_constant_asks_for_const() {
     let help = one_error(
-        "PI: float = 3.14159\n\nfn main() {}\n",
+        "PI: float = 3.14159;\n\nfn main() {}\n",
         "expected `const` before top-level constant `PI`",
     );
     assert_eq!(help, ["write `const PI: T = ...`"]);
     // ... and is still a constant.
-    let (module, _) = module_with_diags("PI: float = 3.14159\n");
+    let (module, _) = module_with_diags("PI: float = 3.14159;\n");
     assert!(matches!(module.items[0], Item::Const(_)));
 }
 
 #[test]
 fn const_inside_a_function_is_rejected() {
     let help = one_error(
-        &in_main("const LIMIT: int = 3\nprint(1)"),
+        &in_main("const LIMIT: int = 3;\nprint(1);"),
         "`const` declarations are only allowed at top level",
     );
     assert_eq!(
@@ -311,7 +311,7 @@ fn const_inside_a_function_is_rejected() {
 #[test]
 fn a_comprehension_variable_cannot_be_mut() {
     one_error(
-        &in_main("let ys = [x for mut x in xs]"),
+        &in_main("let ys = [x for mut x in xs];"),
         "a comprehension variable cannot be `mut`",
     );
 }
@@ -325,7 +325,7 @@ fn self_cannot_be_mut() {
 
 #[test]
 fn a_required_trait_method_takes_no_mut_parameter() {
-    let src = "trait Shape {\n    fn scale(self, mut k: float) -> float\n    fn grow(self, mut k: float) {\n        k = k * 2.0\n    }\n}\n";
+    let src = "trait Shape {\n    fn scale(self, mut k: float) -> float;\n    fn grow(self, mut k: float) {\n        k = k * 2.0;\n    }\n}\n";
     let help = one_error(
         src,
         "the parameter `k` of a required method cannot be `mut`",
@@ -336,6 +336,6 @@ fn a_required_trait_method_takes_no_mut_parameter() {
 #[test]
 fn rendered_let_diagnostics_snapshot() {
     insta::assert_snapshot!(rendered_errors(
-        "PI: float = 3.0\nlet g = 1\n\nfn main() {\n    x: int = 1\n    let a, b = pair\n    let (c) = d\n}\n"
+        "PI: float = 3.0;\nlet g = 1;\n\nfn main() {\n    x: int = 1;\n    let a, b = pair;\n    let (c) = d;\n}\n"
     ));
 }

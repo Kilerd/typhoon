@@ -1,0 +1,64 @@
+# `;` ends statements and line breaks are whitespace (RFC-0015 §4.3, §4.4):
+# several statements and items share a line, a leading operator or `.`
+# continues an expression, `else` may start a line, a `(` that starts a line
+# begins a new operand, and a bare tuple ends at its `;`.
+# milestone: M4
+# expect: 1 2 3
+# expect: 17 True
+# expect: hello world
+# expect: big
+# expect: True False
+# expect: (1, 2) (7,) (1, 2)
+# expect: 3 4
+
+fn one() -> int { return 1; } fn two() -> int { return 2; }
+
+fn pair() -> tuple<int, int> {
+    return 1, 2,;
+}
+
+fn main() {
+    let a = one(); let b = two(); let c = 3;
+    print(a, b, c);
+
+    let total = a
+        + b * 4
+        * 2
+        - 0;
+    let ok = a < b
+        and b < c
+        or False;
+    print(total, ok);
+
+    let words = "  Hello World  "
+        .strip()
+        .lower();
+    print(words);
+
+    if total < 10 {
+        print("small");
+    }
+    else if total < 15 {
+        print("medium");
+    }
+    else {
+        print("big");
+    }
+
+    # A call's `(` must be on the line of the `>`, so these are comparison
+    # chains: `b < c and c > a`, and `a < b and b > c`.
+    let chain = b<c>
+    (a);
+    let grouped = (a<b>
+        (c));
+    print(chain, grouped);
+
+    let t = a, b,;
+    let single = 7,;
+    print(t, single, pair());
+
+    let mut x = 0; let mut y = 0;
+    x += 3; y = x
+        + 1;
+    print(x, y);
+}

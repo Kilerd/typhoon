@@ -2078,7 +2078,7 @@ fn non_call_expression_statements_are_rejected() {
             body,
             [
                 "value is not used",
-                "put the operator at the end of the previous line",
+                "only a call, or `?` applied to a call, can stand alone as a statement",
             ]
             .as_slice(),
         );
@@ -2087,4 +2087,19 @@ fn non_call_expression_statements_are_rejected() {
     ok(
         "fn make() -> int {\n    return 1;\n}\n\nfn main() {\n    make();\n    let xs = [1];\n    xs.pop();\n}\n",
     );
+}
+
+#[test]
+fn the_unused_value_help_says_how_to_keep_the_expression() {
+    // RFC-0015 §4.10 #16: a value can be bound to `_`; a `None`-typed `?`
+    // needs an explicit check; a `None`-typed read can go.
+    rejects_main(
+        "let x = 1;\nx;",
+        &["= help: write `let _ = ...;` to evaluate it and discard the value"],
+    );
+    rejects(
+        "fn f(r: Result<None, str>) -> Result<None, str> {\n    r?;\n    return Ok(None);\n}\n\nfn main() {\n    let _ = f(Ok(None));\n}\n",
+        &["= help: check it explicitly, e.g. `if r is Err { ... }`"],
+    );
+    rejects_main("None;", &["= help: remove it"]);
 }

@@ -8,6 +8,8 @@
 - **Implementation Order**: Lands before RFC-0001 (`struct` replaces `class`)
 - **Tracking**: [#54](https://github.com/Kilerd/typhoon/pull/54)
 
+> **Note**: Parts of this RFC are superseded by [RFC-0015](0015-semicolons-and-block-values.md) (§4.1 there): statements end with `;`, and line breaks are whitespace except where RFC-0015 §4.4 keeps them. Superseded: §4.1 #3 (one `Newline` per non-blank line; tokens now carry a line-start mark instead), §4.1 #5 (`;` lexed only to be rejected), §4.2 #1 (`expr_delim_depth` and `effective_pos()`), §4.2 #3 (one statement per line), §4.3 #1–#2 (newline termination and the continuation table; its rule that a leading `(` or `[` never continues the previous line survives as RFC-0015 §4.4 #5), and §6.6c (`;` forbidden, now required). §6.1 Option D (mandatory `;`) is adopted, and §6.6a (single-line blocks) is widened to any number of statements per line. Everything else, including `{` on the header's line (§4.2 #2), header parsing (§4.4), recovery (§4.5), and the rule that a discarded expression statement must be a call (§4.3 #3), is kept. The text and examples below are left as accepted.
+
 ## 1. Summary
 
 This RFC replaces Typhoon's colon-and-indentation block syntax with uniform brace-delimited `{ ... }` blocks across the entire language while retaining Typhoon's Python-like semicolon-free expression and statement ergonomics:

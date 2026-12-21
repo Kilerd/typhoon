@@ -137,21 +137,20 @@ impl Parser<'_> {
             if top_level {
                 self.sync_to_item();
             } else {
-                self.recover_from_stray_header();
+                self.recover_from_broken_header();
             }
             return None;
         };
         let generics = self.parse_generic_params();
         let params = self.parse_params();
         let ret = if self.eat(&TokenKind::Arrow) {
-            self.skip_newlines();
             Some(self.parse_type())
         } else {
             None
         };
         let (body, opened) = self.parse_body_checked("the function header", top_level);
         if opened {
-            self.expect_stmt_end("the function body");
+            self.end_decl();
         }
         let span = start.merge(body.span);
         Some(FnDecl {
@@ -171,10 +170,9 @@ impl Parser<'_> {
         if !self.expect(&TokenKind::LParen, "`(` after the function name") {
             return params;
         }
-        let mut p = self.enter_expr_delim();
         loop {
             if matches!(
-                p.kind(),
+                self.kind(),
                 TokenKind::RParen
                     | TokenKind::LBrace
                     | TokenKind::RBrace
@@ -183,18 +181,18 @@ impl Parser<'_> {
             ) {
                 break;
             }
-            let before = p.pos();
-            if let Some(param) = p.parse_param() {
+            let before = self.pos();
+            if let Some(param) = self.parse_param() {
                 params.push(param);
             }
-            if p.pos() == before {
-                p.bump();
+            if self.pos() == before {
+                self.bump();
             }
-            if !p.eat(&TokenKind::Comma) {
+            if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
-        p.expect(&TokenKind::RParen, "`)`");
+        self.expect(&TokenKind::RParen, "`)`");
         params
     }
 
@@ -248,13 +246,11 @@ impl Parser<'_> {
     pub(crate) fn parse_const_decl(&mut self, start: Span) -> Option<ConstDecl> {
         let name = self.expect_ident("a constant name")?;
         self.expect(&TokenKind::Colon, "`:` after the constant name");
-        self.skip_newlines();
         let ty = self.parse_type();
         if !self.expect(&TokenKind::Eq, "`=` after the constant type") {
             self.sync_to_item();
             return None;
         }
-        self.skip_newlines();
         let value = self.parse_expr();
         let span = self.span_from(start);
         self.expect_terminator("a constant declaration");
@@ -333,13 +329,20 @@ impl Parser<'_> {
         let mut links = Vec::new();
         while self.at(&TokenKind::At) {
             let attr_start = self.span();
+            let own_line = self.line_start() || self.prev_kind() == Some(&TokenKind::Pub);
             self.bump(); // `@`
             let TokenKind::Ident(name) = self.kind().clone() else {
                 self.expected("an attribute name after `@`");
-                self.sync_to_newline();
-                self.skip_newlines();
+                self.skip_stmt_rest();
                 continue;
             };
+            if !own_line && matches!(name.as_str(), "derive" | "link") {
+                // RFC-0015 §4.4 #6: an attribute starts its own line too.
+                self.report(
+                    Diagnostic::error(format!("`@{name}(...)` must be on a line of its own"))
+                        .with_label(attr_start, format!("start a new line before `@{name}`")),
+                );
+            }
             let attr = attr_start.merge(self.span());
             match name.as_str() {
                 "derive" => {
@@ -371,10 +374,9 @@ impl Parser<'_> {
                                  `@link(\"...\")` above an `extern` block",
                             ),
                     );
-                    self.sync_to_newline();
+                    self.skip_stmt_rest();
                 }
             }
-            self.skip_newlines();
         }
         (derives, first_derive, links)
     }
@@ -409,7 +411,7 @@ impl Parser<'_> {
         self.bump(); // `derive`
         if !self.at(&TokenKind::LParen) {
             self.expected("`(` after `@derive`");
-            self.sync_to_newline();
+            self.skip_stmt_rest();
             return None;
         }
         let list = self.parse_paren_ident_list("a trait name");
@@ -421,9 +423,12 @@ impl Parser<'_> {
             );
         }
         match self.kind() {
-            TokenKind::Newline => {}
+            // Another attribute on the same line is reported by the loop
+            // that reads the attributes (RFC-0015 §4.4 #6).
+            _ if self.line_start() => {}
+            TokenKind::Eof | TokenKind::At => {}
             // `@derive(Eq) struct P {}`: report, then parse the item anyway.
-            TokenKind::Struct | TokenKind::Enum => {
+            TokenKind::Struct | TokenKind::Enum | TokenKind::Pub => {
                 let span = self.span();
                 let item = self.kind().describe();
                 self.report(
@@ -433,7 +438,7 @@ impl Parser<'_> {
             }
             _ => {
                 self.expected("end of line after `@derive(...)`");
-                self.sync_to_newline();
+                self.skip_stmt_rest();
             }
         }
         Some(list)
@@ -479,7 +484,7 @@ impl Parser<'_> {
         }
         let mut fields = Vec::new();
         let end = self.parse_struct_body(&name, &mut fields);
-        self.expect_stmt_end("the struct body");
+        self.end_decl();
         Some(StructDecl {
             derives,
             is_pub: false,
@@ -493,53 +498,47 @@ impl Parser<'_> {
     /// The `{ ... }` of `struct name`, after its `{`: the fields go into
     /// `fields`. Returns the span of the closing `}`.
     fn parse_struct_body(&mut self, name: &Ident, fields: &mut Vec<Field>) -> Span {
-        let mut p = self.enter_block_delim();
         loop {
-            p.skip_newlines();
-            if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
+            if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
                 break;
             }
-            let before = p.pos();
-            match p.kind() {
+            let before = self.pos();
+            match self.kind() {
                 TokenKind::Pub
-                    if matches!(p.kind_at(1), TokenKind::Ident(_))
-                        && matches!(p.kind_at(2), TokenKind::Colon) =>
+                    if matches!(self.kind_at(1), TokenKind::Ident(_))
+                        && matches!(self.kind_at(2), TokenKind::Colon) =>
                 {
-                    p.reject_pub_field();
-                    p.parse_field_group(fields);
+                    self.reject_pub_field();
+                    self.parse_field_group(fields);
                 }
-                TokenKind::Pub if matches!(p.kind_at(1), TokenKind::Fn) => {
-                    p.bump(); // `pub`
-                    p.reject_method_in_struct(name);
+                TokenKind::Pub if matches!(self.kind_at(1), TokenKind::Fn) => {
+                    self.bump(); // `pub`
+                    self.reject_method_in_struct(name);
                 }
-                TokenKind::Fn => p.reject_method_in_struct(name),
-                TokenKind::Pass => {
-                    p.report_retired_pass();
-                    p.bump();
-                    p.expect_terminator("`pass`");
-                }
+                TokenKind::Fn => self.reject_method_in_struct(name),
+                TokenKind::Pass => self.reject_retired_pass(),
                 // `enum: T` is reported by the field parser (RFC-0008 §4.1 #1).
                 TokenKind::Ident(_) | TokenKind::Enum
-                    if matches!(p.kind_at(1), TokenKind::Colon) =>
+                    if matches!(self.kind_at(1), TokenKind::Colon) =>
                 {
-                    p.parse_field_group(fields);
+                    self.parse_field_group(fields);
                 }
                 _ => {
-                    let span = p.span();
-                    p.report(
+                    let span = self.span();
+                    self.report(
                         Diagnostic::error("expected a field declaration")
                             .with_label(span, "not a field (`name: T`)")
                             .with_help("a struct body contains only fields"),
                     );
-                    p.recover_from_stray_header();
+                    self.recover_from_stray_header();
                 }
             }
-            if p.pos() == before {
-                p.bump();
+            if self.pos() == before {
+                self.bump();
             }
         }
-        p.expect(&TokenKind::RBrace, "`}` to close the struct body");
-        p.prev_span()
+        self.expect(&TokenKind::RBrace, "`}` to close the struct body");
+        self.prev_span()
     }
 
     /// Reports a `fn` inside a struct body and skips it (RFC-0001: methods
@@ -558,7 +557,7 @@ impl Parser<'_> {
     }
 
     /// Parses one or more comma-separated field declarations inside a struct
-    /// body: `field_decl (',' NEWLINE* field_decl)* ','?`.
+    /// body: `field_decl (',' field_decl)* ','?`, a `,` also ending a line.
     pub(crate) fn parse_field_group(&mut self, fields: &mut Vec<Field>) {
         loop {
             let before = self.pos();
@@ -566,8 +565,7 @@ impl Parser<'_> {
                 fields.push(field);
             }
             if self.eat(&TokenKind::Comma) {
-                if self.at(&TokenKind::Newline) {
-                    self.skip_newlines();
+                if self.line_start() {
                     if matches!(self.kind(), TokenKind::Ident(_))
                         && matches!(self.kind_at(1), TokenKind::Colon)
                     {
@@ -587,7 +585,7 @@ impl Parser<'_> {
                 }
                 continue;
             }
-            self.expect_stmt_end("a field declaration");
+            self.expect_line_break("a field declaration", "`,` or a line break between fields");
             break;
         }
     }
@@ -596,33 +594,30 @@ impl Parser<'_> {
     fn parse_paren_ident_list(&mut self, what: &str) -> Vec<Ident> {
         let mut names = Vec::new();
         self.bump(); // `(`
-        let closed = {
-            let mut p = self.enter_expr_delim();
-            loop {
-                if matches!(
-                    p.kind(),
-                    TokenKind::RParen | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
-                ) {
-                    break;
-                }
-                let before = p.pos();
-                if let Some(name) = p.expect_ident(what) {
-                    names.push(name);
-                } else if p.pos() == before {
-                    p.bump();
-                }
-                if !p.eat(&TokenKind::Comma) {
-                    break;
-                }
+        loop {
+            if matches!(
+                self.kind(),
+                TokenKind::RParen | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
+            ) {
+                break;
             }
-            p.expect(&TokenKind::RParen, "`)`")
-        };
-        if !closed {
+            let before = self.pos();
+            if let Some(name) = self.expect_ident(what) {
+                names.push(name);
+            } else if self.pos() == before {
+                self.bump();
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        if !self.expect(&TokenKind::RParen, "`)`") {
             // Skip the rest of a malformed list so the line still parses.
             while !matches!(
                 self.kind(),
-                TokenKind::LBrace | TokenKind::RBrace | TokenKind::Newline | TokenKind::Eof
-            ) {
+                TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
+            ) && !self.line_start()
+            {
                 self.bump();
             }
         }
@@ -658,7 +653,7 @@ impl Parser<'_> {
             return Some(decl);
         }
         let end = self.parse_impl_body(&mut decl);
-        self.expect_stmt_end("the impl block");
+        self.end_decl();
         decl.span = start.merge(end);
         Some(decl)
     }
@@ -692,24 +687,22 @@ impl Parser<'_> {
     /// The `{ ... }` of an `impl` block, after its `{`: the methods go into
     /// `decl`. Returns the span of the closing `}`.
     fn parse_impl_body(&mut self, decl: &mut ImplDecl) -> Span {
-        let mut p = self.enter_block_delim();
         loop {
-            p.skip_newlines();
-            if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
+            if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
                 break;
             }
-            let before = p.pos();
-            match p.kind() {
+            let before = self.pos();
+            match self.kind() {
                 // RFC-0005 §4.1: only an inherent `impl` takes `pub fn`.
-                TokenKind::Pub if matches!(p.kind_at(1), TokenKind::Fn) => {
+                TokenKind::Pub if matches!(self.kind_at(1), TokenKind::Fn) => {
                     let is_pub = decl.trait_name.is_none();
-                    let start = p.span();
+                    let start = self.span();
                     if is_pub {
-                        p.bump(); // `pub`
+                        self.bump(); // `pub`
                     } else {
-                        p.reject_pub_trait_method();
+                        self.reject_pub_trait_method();
                     }
-                    if let Some(mut method) = p.parse_fn_decl(false) {
+                    if let Some(mut method) = self.parse_fn_decl(false) {
                         if is_pub {
                             method.is_pub = true;
                             method.span = start.merge(method.span);
@@ -718,18 +711,15 @@ impl Parser<'_> {
                     }
                 }
                 TokenKind::Fn => {
-                    if let Some(method) = p.parse_fn_decl(false) {
+                    if let Some(method) = self.parse_fn_decl(false) {
                         decl.methods.push(method);
                     }
                 }
-                TokenKind::Pass => {
-                    p.report_retired_pass();
-                    p.bump();
-                    p.expect_terminator("`pass`");
-                }
-                TokenKind::Ident(_) if matches!(p.kind_at(1), TokenKind::Colon) => {
-                    let span = p.span();
-                    p.report(
+                TokenKind::Pass => self.reject_retired_pass(),
+                TokenKind::Semi => self.reject_stray_semi(),
+                TokenKind::Ident(_) if matches!(self.kind_at(1), TokenKind::Colon) => {
+                    let span = self.span();
+                    self.report(
                         Diagnostic::error("fields cannot be declared in an `impl` block")
                             .with_label(span, "a field declaration")
                             .with_help(format!(
@@ -737,23 +727,23 @@ impl Parser<'_> {
                                 decl.target_name
                             )),
                     );
-                    p.recover_from_stray_header();
+                    self.recover_from_stray_header();
                 }
                 _ => {
-                    let span = p.span();
-                    p.report(
+                    let span = self.span();
+                    self.report(
                         Diagnostic::error("expected a method declaration")
                             .with_label(span, "an `impl` block contains only `fn` declarations"),
                     );
-                    p.recover_from_stray_header();
+                    self.recover_from_stray_header();
                 }
             }
-            if p.pos() == before {
-                p.bump();
+            if self.pos() == before {
+                self.bump();
             }
         }
-        p.expect(&TokenKind::RBrace, "`}` to close the impl block");
-        p.prev_span()
+        self.expect(&TokenKind::RBrace, "`}` to close the impl block");
+        self.prev_span()
     }
 
     /// `Name` or `Name<A, B>`, possibly qualified: the target of an `impl`,
@@ -776,8 +766,8 @@ impl Parser<'_> {
     }
 
     /// `trait Name { ... }` plus its body of method signatures (DESIGN 3.11).
-    /// A method whose header is followed on the same line by `{` is a default
-    /// implementation; one ending at the line or `}` is required.
+    /// A method whose header is followed by `{` is a default implementation;
+    /// one ending with `;` is required.
     pub(crate) fn parse_trait_decl(&mut self) -> Option<TraitDecl> {
         let start = self.span();
         self.bump(); // `trait`
@@ -803,49 +793,42 @@ impl Parser<'_> {
             });
         }
         let mut methods = Vec::new();
-        let end = {
-            let mut p = self.enter_block_delim();
-            loop {
-                p.skip_newlines();
-                if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
-                    break;
-                }
-                let before = p.pos();
-                match p.kind() {
-                    TokenKind::Pub if matches!(p.kind_at(1), TokenKind::Fn) => {
-                        p.reject_pub_trait_method();
-                        if let Some(method) = p.parse_trait_method() {
-                            methods.push(method);
-                        }
-                    }
-                    TokenKind::Fn => {
-                        if let Some(method) = p.parse_trait_method() {
-                            methods.push(method);
-                        }
-                    }
-                    TokenKind::Pass => {
-                        p.report_retired_pass();
-                        p.bump();
-                        p.expect_terminator("`pass`");
-                    }
-                    _ => {
-                        let span = p.span();
-                        p.report(
-                            Diagnostic::error("expected a method declaration")
-                                .with_label(span, "a trait contains only `fn` signatures")
-                                .with_help("traits have no fields; declare them on the structs"),
-                        );
-                        p.recover_from_stray_header();
+        loop {
+            if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
+                break;
+            }
+            let before = self.pos();
+            match self.kind() {
+                TokenKind::Pub if matches!(self.kind_at(1), TokenKind::Fn) => {
+                    self.reject_pub_trait_method();
+                    if let Some(method) = self.parse_trait_method() {
+                        methods.push(method);
                     }
                 }
-                if p.pos() == before {
-                    p.bump();
+                TokenKind::Fn => {
+                    if let Some(method) = self.parse_trait_method() {
+                        methods.push(method);
+                    }
+                }
+                TokenKind::Pass => self.reject_retired_pass(),
+                TokenKind::Semi => self.reject_stray_semi(),
+                _ => {
+                    let span = self.span();
+                    self.report(
+                        Diagnostic::error("expected a method declaration")
+                            .with_label(span, "a trait contains only `fn` signatures")
+                            .with_help("traits have no fields; declare them on the structs"),
+                    );
+                    self.recover_from_stray_header();
                 }
             }
-            p.expect(&TokenKind::RBrace, "`}` to close the trait body");
-            p.prev_span()
-        };
-        self.expect_stmt_end("the trait body");
+            if self.pos() == before {
+                self.bump();
+            }
+        }
+        self.expect(&TokenKind::RBrace, "`}` to close the trait body");
+        let end = self.prev_span();
+        self.end_decl();
         Some(TraitDecl {
             is_pub: false,
             name,
@@ -859,24 +842,21 @@ impl Parser<'_> {
         let start = self.span();
         self.bump(); // `fn`
         let Some(name) = self.expect_ident("a method name") else {
-            self.recover_from_stray_header();
+            self.recover_from_broken_header();
             return None;
         };
         let generics = self.parse_generic_params();
         let params = self.parse_params();
         let ret = if self.eat(&TokenKind::Arrow) {
-            self.skip_newlines();
             Some(self.parse_type())
         } else {
             None
         };
-        let has_default_body = self.at(&TokenKind::LBrace)
-            || self.at(&TokenKind::Colon)
-            || (self.at(&TokenKind::Newline) && matches!(self.kind_at(1), TokenKind::LBrace));
+        let has_default_body = self.at(&TokenKind::LBrace) || self.at(&TokenKind::Colon);
         if has_default_body {
             let (body, opened) = self.parse_body_checked("the method header", false);
             if opened {
-                self.expect_stmt_end("the method body");
+                self.end_decl();
             }
             let span = start.merge(body.span);
             return Some(TraitMethod {
@@ -929,10 +909,8 @@ impl Parser<'_> {
         let start = self.span();
         let name = self.expect_ident("a field name")?;
         self.expect(&TokenKind::Colon, "`:` after the field name");
-        self.skip_newlines();
         let ty = self.parse_type();
         let default = if self.eat(&TokenKind::Eq) {
-            self.skip_newlines();
             Some(self.parse_expr())
         } else {
             None

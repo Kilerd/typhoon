@@ -1,0 +1,17 @@
+# A block statement ends at its final `}`: an operator after it does not
+# continue it as an expression (RFC-0015 §4.3 #4, §4.10 #13).
+# milestone: M4
+# errors: 3
+# error: an `if` statement cannot be continued with `.`
+# error: the `if` statement ended at the `}` before this
+# error: a `while` statement cannot be continued with `*`
+# error: a `match` statement cannot be continued with `==`
+
+fn main() {
+    let c = True;
+    if c { print(1); } else { print(2); }.len();
+    while False {} * 2;
+    match 1 {
+        _ => {}
+    } == 1;
+}

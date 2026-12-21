@@ -5,7 +5,7 @@
 # error: write `let count: T = ...` or `let mut count: T = ...`
 
 fn main() {
-    count: int = 0
-    count = count + 1
-    print(count)
+    count: int = 0;
+    count = count + 1;
+    print(count);
 }

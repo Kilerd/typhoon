@@ -31,7 +31,7 @@ impl Parser<'_> {
                     .with_help("add an arm such as `_ => { ... }`"),
             );
         }
-        self.expect_terminator("the `match` statement");
+        self.end_block_stmt(&TokenKind::Match);
         Some(Stmt {
             kind: StmtKind::Match {
                 subject,
@@ -45,26 +45,24 @@ impl Parser<'_> {
     /// The arms of a `match`, after its `{`, through the closing `}`, whose
     /// span is returned with them.
     fn parse_match_body(&mut self) -> (Vec<MatchArm>, Span) {
-        let mut p = self.enter_block_delim();
         let mut arms = Vec::new();
         loop {
-            p.skip_newlines();
-            if matches!(p.kind(), TokenKind::RBrace | TokenKind::Eof) {
+            if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
                 break;
             }
-            let before = p.pos();
-            if p.at(&TokenKind::Case) {
-                p.report_case();
-                p.recover_from_stray_header();
-            } else if let Some(arm) = p.parse_match_arm() {
+            let before = self.pos();
+            if self.at(&TokenKind::Case) {
+                self.report_case();
+                self.recover_from_stray_header();
+            } else if let Some(arm) = self.parse_match_arm() {
                 arms.push(arm);
             }
-            if p.pos() == before {
-                p.bump();
+            if self.pos() == before {
+                self.bump();
             }
         }
-        p.expect(&TokenKind::RBrace, "`}` to close the `match`");
-        let end = p.prev_span();
+        self.expect(&TokenKind::RBrace, "`}` to close the `match`");
+        let end = self.prev_span();
         (arms, end)
     }
 
@@ -72,12 +70,12 @@ impl Parser<'_> {
     fn parse_match_arm(&mut self) -> Option<MatchArm> {
         let pattern = self.parse_or_pattern();
         if !self.expect(&TokenKind::FatArrow, "`=>` after the pattern") {
-            self.recover_from_stray_header();
+            self.recover_from_broken_header();
             return None;
         }
         let (body, opened) = self.parse_body_checked("`=>`", false);
         if opened {
-            self.expect_stmt_end("the match arm");
+            self.expect_line_break("the match arm", "a line break between match arms");
         }
         Some(MatchArm {
             span: pattern.span.merge(body.span),
@@ -86,7 +84,7 @@ impl Parser<'_> {
         })
     }
 
-    /// `pattern ('|' NEWLINE* pattern)*`.
+    /// `pattern ('|' pattern)*`.
     fn parse_or_pattern(&mut self) -> Pattern {
         let first = self.parse_pattern();
         if !self.at(&TokenKind::Pipe) {
@@ -95,7 +93,6 @@ impl Parser<'_> {
         let start = first.span;
         let mut alternatives = vec![first];
         while self.eat(&TokenKind::Pipe) {
-            self.skip_newlines();
             alternatives.push(self.parse_pattern());
         }
         let span = start.merge(self.prev_span());
@@ -218,6 +215,9 @@ impl Parser<'_> {
                     PatternKind::Error
                 }
             },
+            // `-9223372036854775808` after the `}` of the previous arm
+            // (RFC-0015 §4.2 #5).
+            TokenKind::IntMinMagnitude => PatternKind::Int(i64::MIN),
             TokenKind::Float(_) => {
                 self.report_float_pattern(span);
                 PatternKind::Error
@@ -240,12 +240,8 @@ impl Parser<'_> {
             return Pattern::new(PatternKind::Error, start);
         }
         self.bump(); // `(`
-        let inner = {
-            let mut p = self.enter_expr_delim();
-            let inner = p.parse_or_pattern();
-            p.expect(&TokenKind::RParen, "`)`");
-            inner
-        };
+        let inner = self.parse_or_pattern();
+        self.expect(&TokenKind::RParen, "`)`");
         let kind = PatternKind::Result {
             variant,
             inner: Box::new(inner),
@@ -257,25 +253,24 @@ impl Parser<'_> {
     fn parse_paren_pattern(&mut self) -> Pattern {
         let start = self.span();
         self.bump(); // `(`
-        let mut p = self.enter_expr_delim();
-        let first = p.parse_or_pattern();
-        if !p.at(&TokenKind::Comma) {
-            p.expect(&TokenKind::RParen, "`)`");
+        let first = self.parse_or_pattern();
+        if !self.at(&TokenKind::Comma) {
+            self.expect(&TokenKind::RParen, "`)`");
             return first;
         }
         let mut items = vec![first];
-        while p.eat(&TokenKind::Comma) {
-            if matches!(p.kind(), TokenKind::RParen) {
+        while self.eat(&TokenKind::Comma) {
+            if matches!(self.kind(), TokenKind::RParen) {
                 break;
             }
-            let before = p.pos();
-            items.push(p.parse_or_pattern());
-            if p.pos() == before {
+            let before = self.pos();
+            items.push(self.parse_or_pattern());
+            if self.pos() == before {
                 break;
             }
         }
-        p.expect(&TokenKind::RParen, "`)`");
-        Pattern::new(PatternKind::Tuple(items), start.merge(p.prev_span()))
+        self.expect(&TokenKind::RParen, "`)`");
+        Pattern::new(PatternKind::Tuple(items), start.merge(self.prev_span()))
     }
 
     /// `Enum.Variant`, `mod.Enum.Variant` or `Self.Variant`, then its
@@ -313,42 +308,41 @@ impl Parser<'_> {
     /// optionally ending in `..`; or `(..)` alone.
     fn parse_variant_pattern_args(&mut self) -> VariantPatArgs {
         self.bump(); // `(`
-        let mut p = self.enter_expr_delim();
-        if p.eat(&TokenKind::DotDot) {
-            if !p.expect(&TokenKind::RParen, "`)` after `..`") {
-                p.skip_rest_of_pattern_args();
+        if self.eat(&TokenKind::DotDot) {
+            if !self.expect(&TokenKind::RParen, "`)` after `..`") {
+                self.skip_rest_of_pattern_args();
             }
             return VariantPatArgs::Named {
                 fields: Vec::new(),
                 rest: true,
             };
         }
-        let named = p.at_named_pattern_field();
+        let named = self.at_named_pattern_field();
         let mut items = Vec::new();
         let mut fields = Vec::new();
         let mut rest = false;
         while !matches!(
-            p.kind(),
+            self.kind(),
             TokenKind::RParen | TokenKind::RBrace | TokenKind::Eof
         ) {
-            if p.at(&TokenKind::DotDot) {
+            if self.at(&TokenKind::DotDot) {
                 // RFC-0008 §4.1 #1: `..` only ends a list of named fields.
                 if !named {
-                    p.expected("a pattern");
+                    self.expected("a pattern");
                 }
-                p.bump();
+                self.bump();
                 rest = named;
-                p.eat(&TokenKind::Comma);
+                self.eat(&TokenKind::Comma);
                 break;
             }
-            let before = p.pos();
-            p.parse_pattern_arg(named, &mut items, &mut fields);
-            if p.pos() == before || !p.eat(&TokenKind::Comma) {
+            let before = self.pos();
+            self.parse_pattern_arg(named, &mut items, &mut fields);
+            if self.pos() == before || !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
-        if !p.expect(&TokenKind::RParen, "`)` to close the variant pattern") {
-            p.skip_rest_of_pattern_args();
+        if !self.expect(&TokenKind::RParen, "`)` to close the variant pattern") {
+            self.skip_rest_of_pattern_args();
         }
         if named {
             VariantPatArgs::Named { fields, rest }
@@ -465,8 +459,9 @@ impl Parser<'_> {
         self.bump(); // `match`
         while !matches!(
             self.kind(),
-            TokenKind::LBrace | TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
-        ) {
+            TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
+        ) && !self.line_start()
+        {
             self.bump();
         }
         self.skip_block();

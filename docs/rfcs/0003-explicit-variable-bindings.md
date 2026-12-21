@@ -115,6 +115,8 @@ outer
 
 ### 3.3 Deferred initialization with definite single-assignment
 
+> **Note**: [RFC-0015](0015-semicolons-and-block-values.md) adds `if` expressions in whole-statement positions (§4.6 there), so `let v = if c { a } else { b };` is the shorter form of the example below; deferred initialization is kept as a feature and lowers to the same kinds of statements (RFC-0015 §4.1, §4.11 #2). Statements now end with `;`, which the examples of this RFC predate.
+
 Because Typhoon's `if` is a statement rather than an expression, an annotated local may omit its initializer (`let v: T`) and receive its value across mutually exclusive branches. The compiler proves that every path reaching a read initializes `v`, and for immutable `let` proves that `v` is initialized at most once:
 
 ```typhoon

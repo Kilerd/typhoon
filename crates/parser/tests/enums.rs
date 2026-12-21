@@ -298,7 +298,7 @@ fn sub_patterns_may_span_lines() {
 fn enum_is_reported_once_where_a_name_is_expected() {
     for (src, needle) in [
         (
-            "fn main() {\n    let enum = 1\n}\n",
+            "fn main() {\n    let enum = 1;\n}\n",
             "expected a variable name, found `enum`",
         ),
         (
@@ -312,11 +312,11 @@ fn enum_is_reported_once_where_a_name_is_expected() {
             "expected a field name, found `enum`",
         ),
         (
-            "import enum\n",
+            "import enum;\n",
             "expected a module name after `import`, found `enum`",
         ),
         (
-            "fn main() {\n    print(enum)\n}\n",
+            "fn main() {\n    print(enum);\n}\n",
             "expected an expression, found `enum`",
         ),
         (

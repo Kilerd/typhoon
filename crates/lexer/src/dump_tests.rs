@@ -39,11 +39,14 @@ fn empty_input_is_an_empty_dump() {
 #[test]
 fn one_token_per_line_without_a_trailing_newline() {
     let tokens = vec![
-        Token::new(TokenKind::Fn, span(0, 2)),
-        Token::new(TokenKind::Newline, span(2, 3)),
-        Token::new(TokenKind::Eof, span(3, 3)),
+        Token::new(TokenKind::Fn, span(0, 2)).with_line_start(true),
+        Token::new(TokenKind::Semi, span(2, 3)),
+        Token::new(TokenKind::Eof, span(4, 4)).with_line_start(true),
     ];
-    assert_eq!(dump_tokens(&tokens), "Fn @0..2\nNewline @2..3\nEof @3..3");
+    assert_eq!(
+        dump_tokens(&tokens),
+        "Fn @0..2 line_start\nSemi @2..3\nEof @4..4 line_start"
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
 name = "typhoon-migrate"
 version.workspace = true
 edition.workspace = true
-description = "The one-time migration tool of RFC-0015: adds `;` and compares compiled artifacts"
+description = "The comparison tool of RFC-0015: records and compares compiled artifacts"
 publish = false
 
 [[bin]]
@@ -19,7 +19,6 @@ toml = "0.9"
 typhoon-ast = { path = "../ast" }
 typhoon-diag = { path = "../diag" }
 typhoon-driver = { path = "../driver" }
-typhoon-lexer = { path = "../lexer" }
 typhoon-loader = { path = "../loader" }
 typhoon-parser = { path = "../parser" }
 typhoon-sema = { path = "../sema" }

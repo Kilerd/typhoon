@@ -3,8 +3,8 @@
 # milestone: M3
 # errors: 2
 # error: mismatched types
-# error: help: wrap it: `return Ok(5)`
-# error: help: wrap it: `return Err("bad")`
+# error: help: wrap it: `return Ok(5);`
+# error: help: wrap it: `return Err("bad");`
 
 fn f(n: int) -> Result<int, str> {
     if n > 0 {

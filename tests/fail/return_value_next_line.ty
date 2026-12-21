@@ -1,0 +1,23 @@
+# The value of `return` starts on the line of `return`, so a forgotten `;`
+# never turns the next line into the returned value (RFC-0015 §4.4 #2,
+# §4.10 #12).
+# milestone: M4
+# errors: 1
+# error: expected `;` after `return`, found `log`
+# error: add `;` here
+# error: note: the value of `return` must start on the same line as `return`
+
+fn log(n: int) {
+    print(n);
+}
+
+fn f(n: int) {
+    if n > 0 {
+        return
+        log(n);
+    }
+}
+
+fn main() {
+    f(1);
+}

@@ -2,7 +2,7 @@
 source: crates/lexer/tests/kitchen_sink.rs
 expression: report(src)
 ---
-Fn @0..2
+Fn @0..2 line_start
 Struct @3..9
 Impl @10..14
 If @15..17
@@ -18,8 +18,7 @@ Return @52..58
 Break @59..64
 Continue @65..73
 Pass @74..78
-Newline @78..79
-True @79..83
+True @79..83 line_start
 False @84..89
 None @90..94
 Is @95..97
@@ -32,8 +31,7 @@ Raise @129..134
 Match @135..140
 Case @141..145
 As @146..148
-Newline @148..149
-Plus @149..150
+Plus @149..150 line_start
 Minus @151..152
 Star @153..154
 Slash @155..156
@@ -63,12 +61,10 @@ Caret @208..209
 Tilde @210..211
 LtLt @212..214
 GtGt @215..217
-Newline @217..218
-PlusEq @218..220
+PlusEq @218..220 line_start
 MinusEq @221..223
 StarEq @224..226
 SlashEq @227..229
 Semi @230..231
 At @232..233
-Newline @233..234
-Eof @234..234
+Eof @234..234 line_start

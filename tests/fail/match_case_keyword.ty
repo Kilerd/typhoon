@@ -9,12 +9,12 @@
 case 1
 
 fn main() {
-    let c = 1
+    let c = 1;
     match c {
         case 1 {
-            print("one")
+            print("one");
         }
         _ => {}
     }
-    case 2
+    case 2;
 }

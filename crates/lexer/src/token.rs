@@ -4,21 +4,36 @@ use std::fmt;
 
 use typhoon_diag::Span;
 
-/// A lexed token: its kind and the source range it covers.
+/// A lexed token: its kind, the source range it covers, and whether it
+/// starts a line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     /// What kind of token this is.
     pub kind: TokenKind,
-    /// The source range of the token. Synthetic layout tokens
-    /// ([`TokenKind::Eof`], or a synthesized trailing [`TokenKind::Newline`])
-    /// have empty spans.
+    /// The source range of the token. [`TokenKind::Eof`] has an empty span.
     pub span: Span,
+    /// Whether at least one line break separates this token from the
+    /// previous one, or it is the first token of the input (RFC-0015 §4.2
+    /// #2). Blank lines and comments in between do not matter: the mark is
+    /// set whenever the two tokens are on different lines. Only a few
+    /// layout rules of the parser read it (RFC-0015 §4.4).
+    pub line_start: bool,
 }
 
 impl Token {
-    /// Creates a token.
+    /// Creates a token that does not start a line.
     pub fn new(kind: TokenKind, span: Span) -> Token {
-        Token { kind, span }
+        Token {
+            kind,
+            span,
+            line_start: false,
+        }
+    }
+
+    /// The same token, with its [`Token::line_start`] mark set to `line_start`.
+    pub fn with_line_start(mut self, line_start: bool) -> Token {
+        self.line_start = line_start;
+        self
     }
 
     /// A human readable description of the token, for `expected ..., found ...`
@@ -149,6 +164,12 @@ pub enum TokenKind {
     // ---- literals ----
     /// An integer literal, already decoded (`0x`, `0b`, `0o` and `_` handled).
     Int(i64),
+    /// The literal `9223372036854775808` (in any base) right after a `-`
+    /// that follows a `}`. Its magnitude only fits an `int` as `i64::MIN`, and
+    /// after `}` only the parser can tell whether the `-` is a sign, which
+    /// folds the two into `i64::MIN`, or binary, which leaves the literal out
+    /// of range (RFC-0015 §4.2 #5). Everywhere else the lexer decides.
+    IntMinMagnitude,
     /// A float literal.
     Float(f64),
     /// A string literal with escapes decoded.
@@ -247,7 +268,7 @@ pub enum TokenKind {
     LtLtEq,
     /// `>>=`
     GtGtEq,
-    /// `;` (only lexed so the parser can explain that it is not used)
+    /// `;`, which ends a statement (RFC-0015 §4.3)
     Semi,
     /// `@`, which introduces an attribute such as `@derive(Eq)` (RFC-0001)
     At,
@@ -255,8 +276,6 @@ pub enum TokenKind {
     Question,
 
     // ---- layout ----
-    /// End of a logical line.
-    Newline,
     /// End of input.
     Eof,
 }
@@ -477,7 +496,7 @@ impl TokenKind {
             TokenKind::Str(_) => "string literal".to_string(),
             TokenKind::Bytes(_) => "bytes literal".to_string(),
             TokenKind::FString(_) => "f-string".to_string(),
-            TokenKind::Newline => "end of line".to_string(),
+            TokenKind::IntMinMagnitude => "`9223372036854775808`".to_string(),
             TokenKind::Eof => "end of file".to_string(),
             other => match other.fixed_text() {
                 Some(text) => format!("`{text}`"),

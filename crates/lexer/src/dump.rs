@@ -6,7 +6,7 @@ use typhoon_diag::Span;
 
 use crate::token::{RawFStringPart, Token, TokenKind};
 
-/// The variant name of a token kind, e.g. `Ident`, `Int`, `Newline`.
+/// The variant name of a token kind, e.g. `Ident`, `Int`, `Eof`.
 fn variant_name(kind: &TokenKind) -> String {
     let debug = format!("{kind:?}");
     match debug.split('(').next() {
@@ -36,19 +36,22 @@ fn at(span: Span) -> String {
 /// Renders a token stream as one token per line, for `insta` snapshots and for
 /// debugging.
 ///
-/// The format is `<Kind> <detail?> @<start>..<end>`; the parts of an f-string
-/// follow on indented continuation lines. String and float payloads are printed
-/// with `{:?}` so that they round-trip. There is no trailing newline.
+/// The format is `<Kind> <detail?> @<start>..<end>`, followed by
+/// ` line_start` for a token that starts a line ([`Token::line_start`]); the
+/// parts of an f-string follow on indented continuation lines. String and
+/// float payloads are printed with `{:?}` so that they round-trip. There is no
+/// trailing newline.
 ///
 /// ```
 /// use typhoon_diag::{Diagnostics, FileId};
 /// use typhoon_lexer::{dump_tokens, tokenize};
 ///
 /// let mut diags = Diagnostics::new();
-/// let tokens = tokenize(FileId(0), "x = 42", &mut diags);
+/// let tokens = tokenize(FileId(0), "x = 42;\ny", &mut diags);
 /// assert_eq!(
 ///     dump_tokens(&tokens),
-///     "Ident `x` @0..1\nEq @2..3\nInt 42 @4..6\nNewline @6..6\nEof @6..6"
+///     "Ident `x` @0..1 line_start\nEq @2..3\nInt 42 @4..6\nSemi @6..7\n\
+///      Ident `y` @8..9 line_start\nEof @9..9"
 /// );
 /// ```
 pub fn dump_tokens(tokens: &[Token]) -> String {
@@ -58,6 +61,9 @@ pub fn dump_tokens(tokens: &[Token]) -> String {
             out.push('\n');
         }
         let _ = write!(out, "{} {}", head(&token.kind), at(token.span));
+        if token.line_start {
+            out.push_str(" line_start");
+        }
         if let TokenKind::FString(parts) = &token.kind {
             for part in parts {
                 out.push('\n');

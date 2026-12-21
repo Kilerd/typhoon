@@ -7,17 +7,17 @@
 # error: help: use `Ok(None)` for `Result<None, E>`
 
 fn a() -> Result<None, str> {
-    return Ok()
+    return Ok();
 }
 
 fn b() -> Result<int, str> {
-    return Err("x", "y")
+    return Err("x", "y");
 }
 
 fn c() -> Result<int, str> {
-    return Ok(value=1)
+    return Ok(value=1);
 }
 
 fn main() {
-    print(a(), b(), c())
+    print(a(), b(), c());
 }

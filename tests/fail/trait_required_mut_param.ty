@@ -6,9 +6,9 @@
 # error: implementations may mark local parameters `mut` independently
 
 trait Scale {
-    fn scale(self, mut k: float) -> float
+    fn scale(self, mut k: float) -> float;
 }
 
 fn main() {
-    print(1)
+    print(1);
 }

@@ -1,0 +1,22 @@
+# A call's `(`, an index's `[`, and the items of a bare tuple stay on their
+# line, so what starts the next line is not absorbed into a statement that
+# lacks its `;` (RFC-0015 §4.4 #5, #7, §4.10 #1).
+# milestone: M4
+# errors: 3
+# error: expected `;` after a `let` declaration, found `(`
+# error: note: a call's `(` and an index's `[` must be on the line of the expression they apply to
+# error: expected `;` after an assignment, found `[`
+# error: expected `;` after a `let` declaration, found `xs`
+# error: note: a tuple without parentheses ends at the end of its line; write `(...)` for a multi-line tuple
+
+fn main() {
+    let xs = [1, 2];
+    let n = len
+    (xs);
+    let mut y = 0;
+    y = xs
+    [0];
+    let t = 1,
+    xs.pop();
+    print(n, y, t);
+}

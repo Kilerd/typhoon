@@ -199,7 +199,7 @@ fn dump_has_no_trailing_newline() {
     let dumped = dump(SAMPLE);
     assert!(!dumped.ends_with('\n'));
     assert!(
-        dumped.ends_with(&format!("Eof @{0}..{0}", SAMPLE.len())),
+        dumped.ends_with(&format!("Eof @{0}..{0} line_start", SAMPLE.len())),
         "{dumped}"
     );
 }
@@ -208,34 +208,32 @@ fn dump_has_no_trailing_newline() {
 fn dump_uses_debug_for_string_and_float_payloads() {
     assert_eq!(
         dump(r#""a\nb""#),
-        "Str \"a\\nb\" @0..6\nNewline @6..6\nEof @6..6"
+        "Str \"a\\nb\" @0..6 line_start\nEof @6..6"
     );
-    assert_eq!(dump("1.5"), "Float 1.5 @0..3\nNewline @3..3\nEof @3..3");
+    assert_eq!(dump("1.5"), "Float 1.5 @0..3 line_start\nEof @3..3");
     assert_eq!(
         dump("1e10"),
-        "Float 10000000000.0 @0..4\nNewline @4..4\nEof @4..4"
+        "Float 10000000000.0 @0..4 line_start\nEof @4..4"
     );
-    assert_eq!(dump("2.0"), "Float 2.0 @0..3\nNewline @3..3\nEof @3..3");
+    assert_eq!(dump("2.0"), "Float 2.0 @0..3 line_start\nEof @3..3");
 }
 
 #[test]
 fn dump_of_the_readme_example() {
     assert_eq!(
-        dump("fn main() {\n    print(42)\n}\n"),
-        "Fn @0..2\n\
+        dump("fn main() {\n    print(42);\n}\n"),
+        "Fn @0..2 line_start\n\
          Ident `main` @3..7\n\
          LParen @7..8\n\
          RParen @8..9\n\
          LBrace @10..11\n\
-         Newline @11..12\n\
-         Ident `print` @16..21\n\
+         Ident `print` @16..21 line_start\n\
          LParen @21..22\n\
          Int 42 @22..24\n\
          RParen @24..25\n\
-         Newline @25..26\n\
-         RBrace @26..27\n\
-         Newline @27..28\n\
-         Eof @28..28"
+         Semi @25..26\n\
+         RBrace @27..28 line_start\n\
+         Eof @29..29 line_start"
     );
 }
 

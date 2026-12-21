@@ -10,23 +10,23 @@
 # error: an `extern` block must be at the top level of a module
 
 extern "C" {
-    fn f()
+    fn f();
 }
 
 extern bad {
-    pub fn a()
-    fn b<T>(x: int)
-    fn c(self)
-    fn c2(self: int)
-    fn d(x: int = 1)
+    pub fn a();
+    fn b<T>(x: int);
+    fn c(self);
+    fn c2(self: int);
+    fn d(x: int = 1);
     fn e() {
-        print(1)
+        print(1);
     }
     const X: int = 1
 }
 
 fn main() {
     extern inner {
-        fn g()
+        fn g();
     }
 }
