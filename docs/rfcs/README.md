@@ -21,4 +21,4 @@ Major language changes—syntax, type system and semantics, data model, error ha
 | [0013](0013-std-net.md) | Standard Library Networking: Non-Blocking TCP and `poll` Event Loop | Accepted | [#84](https://github.com/Kilerd/typhoon/pull/84) |
 | [0014](0014-std-json-http.md) | Source-Written Standard Libraries: `std.json` and `std.http` | Accepted | [#85](https://github.com/Kilerd/typhoon/pull/85) |
 | [0015](0015-semicolons-and-block-values.md) | Semicolon-Terminated Statements and Block Values | Accepted | [#119](https://github.com/Kilerd/typhoon/pull/119) |
-| [0016](0016-compile-time-reflection.md) | Compile-Time Reflection | Draft | [#129](https://github.com/Kilerd/typhoon/pull/129) |
+| [0016](0016-compile-time-reflection.md) | Compile-Time Reflection | Accepted | [#129](https://github.com/Kilerd/typhoon/pull/129) |

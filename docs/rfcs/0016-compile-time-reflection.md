@@ -2,8 +2,9 @@
 
 - **RFC Number**: 0016
 - **Title**: Compile-Time Reflection
-- **Status**: Draft
+- **Status**: Accepted
 - **Start Date**: 2026-12-21
+- **Decision Date**: 2026-12-21
 - **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60)), RFC-0008 (Accepted, [#72](https://github.com/Kilerd/typhoon/pull/72)), RFC-0012 (Accepted, [#82](https://github.com/Kilerd/typhoon/pull/82)), RFC-0015 (Accepted, [#119](https://github.com/Kilerd/typhoon/pull/119))
 - **Related**: RFC-0009 (Bytes and Growable Buffers, Accepted, [#74](https://github.com/Kilerd/typhoon/pull/74)), RFC-0014 (Source-Written Standard Libraries: `std.json` and `std.http`, Accepted, [#85](https://github.com/Kilerd/typhoon/pull/85))
 - **Implementation Order**: PR 1 (`ast`/`parser`) and PR 2 (`sema` core for scalars, containers, `T | None`, `Result`, tuples, and structs) follow `RFC-0015` PR 4 (block values, `Block.tail`/`open_end`, `if` expressions, and lowering targets; `match` in value position aligns with `RFC-0015` PR 5); PR 3 (`enum` reflection and end-to-end dual-backend tests) follows `RFC-0008` part 4 (generic `enum`). Scheduled in milestone `B1` (`docs/DESIGN.md` §8), before generic `std.json` `encode<T>` / `decode<T>` (which are separate follow-up library work).
@@ -20,7 +21,7 @@ This RFC adds **bounded, structured compile-time reflection** to Typhoon so gene
 5. **Caller-stack visibility, definition-time deferral, and hard expansion budgets**: Cross-module reflection checks visibility against the active instantiation caller stack (Option V1, preserving `RFC-0005` §4.4 #4 encapsulation while letting single-file private structs work with `std.json`); definition-time checking across `is_std` modules, bounded user generics, and template must-use passes defers opaque-dependent reflection bodies safely without false errors or dropped must-use checks, backed by a mechanical `std` branch-coverage gate; monomorphization memoization ensures recursive types converge, while `FnState` and `Generics` enforce per-instance (`MAX_CONST_UNROLL_STEPS = 4_096`, `MAX_CONST_DEPTH = 16`) and program-wide (`MAX_PROGRAM_CONST_STEPS = 262_144`) expansion budgets (§4.10–§4.12).
 6. **Clear boundaries**: No runtime reflection (`docs/DESIGN.md` §1.4), no general `comptime` interpreter, no macro system, no v1 migration of compiler-built-in `@derive`, and no field- or variant-level `@attr` metadata (§4.15).
 
-Design options are compared in §6, the five open design questions and implementation verification items are in §7, and §8 holds the pending decision record.
+Design options are compared in §6, resolved questions and implementation verification items are in §7, and the decision record is in §8.
 
 ## 2. Motivation
 
@@ -539,7 +540,7 @@ fn main() {
 
 ## 4. Reference-level design
 
-> This section specifies the **recommended** options across all five design axes in §6–§7 (`A`, `V1`, `C1`, `S1`, `P1`). Each rule is stated once.
+> This section specifies the **accepted** options across all five design axes in §6–§8 (`A`, `V1`, `C1`, `S1`, `P1 + P1a`). Each rule is stated once.
 
 ### 4.1 Relationship to accepted RFCs
 
@@ -645,7 +646,7 @@ meta_expr        ::= '@' 'field' '(' expr ',' IDENT ')'
        - When `Qualify::ty` encounters a two-segment `Named` path `X.Type` (with no type arguments) and `X` is an active descriptor, it marks the node as a descriptor type projection (skipping `self.resolve(name)` so `X` is never misreported as an unknown module).
        - When `X` is not an active descriptor, `Qualify::ty` runs `self.resolve(name)` as usual, resolving `ast.Type` / `types.Type` cleanly.
        - When `Qualify::plain_type` sees a name in `type_binders`, it accepts it as a local type binder rather than testing module aliases.
-       - `Qualify` also enforces §4.3 #4: a descriptor binder whose name matches an imported module alias or extern block name (`Binding::Module` / `Binding::Extern`, mirroring `RFC-0005` §4.3 #4) reports §4.14 #7.
+       - `Qualify` also enforces §4.3 #4 and §4.4 #2 by reusing `Qualify::declare`'s module-alias (`Binding::Module`) and `local_extern_block` (`crates/sema/src/modules/qualify.rs:174-207`) conflict checks for both descriptor binders and `type_binders`, reporting §4.14 #7 / #10 on any collision.
    - **Disambiguating `const build T for f { ... }` vs. `const build v for f { ... }`**:
      - Both forms share the syntax `'const' 'build' type_expr 'for' IDENT block`. When the target is a bare `IDENT`, `sema` checks active variant descriptors in `ConstBindings` first, then resolves it as a type `T` (§4.8 #1). Because descriptors cannot share a name with visible types or outer descriptors (§4.3 #4), the lookup is unambiguous.
    - **Disambiguating `else const if` vs. `else if`**:
@@ -686,7 +687,7 @@ meta_expr        ::= '@' 'field' '(' expr ',' IDENT ')'
    - A descriptor cannot be assigned to (`f = ...;` or `f.name = ...;`).
 
 4. **Name collision and shadowing rules**:
-   - A descriptor binder (`f`, `m`, `v`, `payload`) MUST NOT shadow an active enclosing descriptor, an in-scope runtime local/parameter, a visible type name in the current module, or an imported module alias / extern block name (`RFC-0005` §4.3 #4); violations report §4.14 #7.
+   - A descriptor binder (`f`, `m`, `v`, `payload`) MUST NOT shadow an active enclosing descriptor, an in-scope runtime local/parameter, a visible type name in the current module, or an imported module alias / local `extern` block name (checked via `Binding::Module` and `local_extern_block`, `RFC-0005` §4.3 #4); violations report §4.14 #7. The same module-alias and `local_extern_block` ban applies to `const match` type-pattern binders (§4.4 #2).
    - Inside a reflection block where descriptor `d` is active, declaring `let d = ...;` or binding pattern variable `d` reports §4.14 #7.
    - Exception: `_` may be used as a discard binder in `const for _ in @tuple_fields(T)` (does not enter `const_bindings` and may be repeated in nested `const for` loops).
 
@@ -713,7 +714,7 @@ meta_expr        ::= '@' 'field' '(' expr ',' IDENT ')'
    - **`None` (`TypeId::UNIT`) matching and impossible optionals**: Although `check_type_args` (`crates/sema/src/generics/instantiate.rs:267-277`) forbids passing `None` as a generic type argument (`f<None>()`), destructuring `Result<None, E>` binds `O = TypeId::UNIT`. Supporting `None` as a first-class pattern in `const match T` (and inside `Result<None, E>`) lets callers handle unit `Result` payloads by matching a specialized `Result<None, E>` arm before `Result<O, E>` or dispatching `const match O { None => { ... } _ => { ... } }` before passing `O` to any generic call (passing `O` directly to `encode_into<O>(...)` when `O == None` is still rejected by `check_type_args`). Conversely, impossible optional patterns such as `None | None` or `(U | None) | None`—which can never match any `Type::Optional(inner)` (`crates/sema/src/types.rs`)—are rejected statically at pattern validation time (§4.14 #9).
    - **Binder vs. concrete type resolution inside constructor patterns**:
      - At the **top level** of a `const_match_arm`, a bare identifier `X` (other than `_`, built-in type names, `struct`, `enum`, `tuple`) ALWAYS resolves as an existing type in scope (never a catch-all binder; use `_` for a wildcard arm).
-     - Inside a constructor pattern (`list<P>`, `set<P>`, `dict<P1, P2>`, `Result<P1, P2>`, `P | None`), each `type_pat_arg` is one level deep in v1: `_`, a single fresh binder `IDENT`, or a concrete `type_expr` containing no binders (to inspect a bound inner type further, write a nested `const match E { ... }`). A bare `IDENT` `E` that is not `_` and not a built-in type (`int`, `float`, `bool`, `str`, `bytes`, `None`, `c_ptr`) is a **type-pattern binder** scoped to that arm's block (pushed into `generics.env`). To prevent silent shadowing (mirroring `RFC-0008` §4.4 #2's `const` shadowing rule), if `E` shadows a visible type or outer type parameter in scope, `sema` reports §4.14 #10 (help: rename the binder, or bind `Elem` and test `const if Elem == E`). Duplicate binders in the same pattern (`dict<T, T>`) report §4.14 #11 (write `dict<K, V>` with `const if K == V`).
+     - Inside a constructor pattern (`list<P>`, `set<P>`, `dict<P1, P2>`, `Result<P1, P2>`, `P | None`), each `type_pat_arg` is one level deep in v1: `_`, a single fresh binder `IDENT`, or a concrete `type_expr` containing no binders (to inspect a bound inner type further, write a nested `const match E { ... }`). A bare `IDENT` `E` that is not `_` and not a built-in type (`int`, `float`, `bool`, `str`, `bytes`, `None`, `c_ptr`) is a **type-pattern binder** scoped to that arm's block (pushed into `generics.env`). To prevent silent shadowing (mirroring `RFC-0008` §4.4 #2's `const` shadowing rule and `RFC-0005` §4.3 #4's module-alias ban), if `E` shadows a visible type, an outer type parameter, an imported module alias (`Binding::Module`), or a local `extern` block (`local_extern_block`), `sema` / `qualify` reports §4.14 #10 (help: rename the binder, or bind `Elem` and test `const if Elem == E`). Duplicate binders in the same pattern (`dict<T, T>`) report §4.14 #11 (write `dict<K, V>` with `const if K == V`).
 
 3. **Priority, specialization, and reachability**:
    - Arms are tested strictly **top to bottom**; the first matching arm wins.
@@ -722,7 +723,7 @@ meta_expr        ::= '@' 'field' '(' expr ',' IDENT ')'
    - **No matching arm**: If no arm matches the concrete `T` at instantiation time, `sema` reports §4.14 #8 (`` `const match` on type `T` has no matching arm ``).
 
 4. **Lazy arm checking and value semantics**:
-   - **Only the single matching arm's body is type-checked and lowered** for a given concrete `T`. Untaken arms are parsed and checked for pattern validity/subsumption, never body-type-checked.
+   - **Only the single matching arm's body is type-checked and lowered** for a given concrete `T`. Untaken arms are parsed, passed through `modules/qualify.rs` (resolving qualified `alias.Item` paths and checking module-alias / `local_extern_block` conflicts), and validated for pattern syntax/subsumption, while `sema`'s unqualified name resolution and body type-checking are skipped until taken (Option P1a, §6.5).
    - In statement position (or with trailing `;`), the matching arm is checked in discard context and inlined as `hir::Stmt::Group`.
    - In value position (`let`, single-name assignment, `return`, block tail), the matching arm is checked in the enclosing target or no-target context (`RFC-0015` §4.5 #3). Because exactly one arm is selected, `Flow`, `Assigned`, and `Narrowed` after `const match T` are simply those of the matched arm.
 
@@ -847,7 +848,7 @@ meta_expr        ::= '@' 'field' '(' expr ',' IDENT ')'
 
 1. **`@type_name(T)`**:
    - Resolves `T` and folds to `ConstValue::Str` (usable in both `const_expr` and runtime expressions, lowering to `hir::ExprKind::Str`).
-   - **Canonical formatting**: Uses the bare runtime display spelling matching `StructInfo.name` (`crates/sema/src/types.rs:212`), `EnumInfo.name` (`crates/sema/src/types/enums.rs:125`), and `OpaqueKind::name()`—never module-qualified (unlike cross-module diagnostic names in `RFC-0005` §4.3 #7) and never `$`-mangled:
+   - **Canonical formatting**: Uses the bare runtime display spelling matching `StructInfo.name` (`crates/sema/src/types.rs:231`), `EnumInfo.name` (`crates/sema/src/types/enums.rs:121`), and `OpaqueKind::name()`—never module-qualified (unlike cross-module diagnostic names in `RFC-0005` §4.3 #7) and never `$`-mangled:
      - Scalars / primitives: `"int"`, `"float"`, `"bool"`, `"str"`, `"bytes"`, `"None"`, `"c_ptr"`.
      - Containers / composites: `"list<E>"`, `"set<E>"`, `"dict<K, V>"`, `"tuple<A, B>"`, `"U | None"`, `"Result<O, E>"`.
      - Nominals & opaques: `"User"`, `"Stack<Point>"`, `"Shape"`, `"Either<int, str>"`, `"IoError"`.
@@ -901,13 +902,13 @@ meta_expr        ::= '@' 'field' '(' expr ',' IDENT ')'
      - **`@compile_error` at definition time**: Outside an opaque-dependent reflection construct, `@compile_error` fires immediately at definition time (catching dead unconditional `@compile_error` in `std` or bounded generics). Inside a deferred reflection branch, it is checked only on concrete instantiation.
 
 3. **Preserving `RFC-0004` §4.5 #3 (`must_use`) inside deferred bodies**:
-   - In `crates/sema/src/must_use.rs:100-108`, `judges_must_use(span)` judges an expression statement inside a generic instance **only** when `span` is present in `must_use.recheck` (and `recheck` is normally populated only when `in_pass == true` and `value.ty == TypeId::ERROR`, `must_use.rs:69-74`). Simply skipping a deferred reflection body during definition-time checking would leave its expression statements absent from `recheck`, silently dropping `unused Result value` errors (e.g., forgetting `?` on `w.float(x)`) in `is_std`, bounded, and unbounded reflection generics alike.
-   - **Normative rule**: Whenever any of the three definition-time passes defers a reflection construct, `sema` walks the deferred AST subtree and registers every contained expression statement's `Span` into `must_use.recheck` (equivalently, records the deferred reflection construct's span range in `must_use.deferred_ranges` checked by `judges_must_use`). Every concrete instantiation then judges every taken expression statement inside that reflection body for unused `Result` values (still deduplicated per span via `must_use.reported`).
+   - In `crates/sema/src/must_use.rs:100-108`, `judges_must_use(span)` judges an expression statement inside a generic instance **only** when the expression's own `Span` (`value.span`, excluding `;`, `must_use.rs:69-80`) is present in `must_use.recheck` (and `recheck` is normally populated only when `in_pass == true` and `value.ty == TypeId::ERROR`). Simply skipping a deferred reflection body during definition-time checking would leave its expression spans absent from `recheck`, silently dropping `unused Result value` errors (e.g., forgetting `?` on `w.float(x)`) in `is_std`, bounded, and unbounded reflection generics alike.
+   - **Normative rule**: Whenever any of the three definition-time passes defers a reflection construct, `sema` either walks the deferred AST subtree and registers each contained expression statement's **expression span** (`expr.span`, matching `value.span`) into `must_use.recheck`, or records the deferred reflection construct's span range in `must_use.deferred_ranges` checked directly by `judges_must_use`. Every concrete instantiation then judges every taken expression statement inside that reflection body for unused `Result` values (still deduplicated per span via `must_use.reported`).
 
 4. **Mechanical `std-sources` branch-coverage gate**:
    - Under Option P1a (lazy untaken arms), deferred reflection branches in `is_std` modules are type-checked only when instantiated. To turn branch coverage from a manual convention into a mechanical CI gate:
      - Under `#[cfg(test)]`, `Checker` records (a) every deferred reflection arm/branch span declared in loaded `is_std` modules, and (b) every deferred reflection arm/branch span actually entered during instantiation.
-     - The workspace `std-sources` invariant test asserts that **100%** of deferred reflection arms/branches across all shipped `STD_SOURCE_MODULES` are instantiated by the test suite (covering scalars, `T | None`, containers, tuples, structs with and without defaults, unit/tuple/named enums, recursive types, and `@compile_error` paths on both native and WebAssembly targets).
+     - Because `#[cfg(test)]` items on `Checker` are visible only inside `crates/sema`'s own crate (not from integration tests in `crates/driver/tests`), this 100% deferred-arm coverage gate runs as an **in-crate unit test in `crates/sema`** (which already depends on `typhoon-std-sources` and has `typhoon-loader` / `typhoon-parser` in `[dev-dependencies]`; alternatively, an explicit test-only `Checker` option may expose the same report to driver tests). The test asserts that **100%** of deferred reflection arms/branches across all shipped `STD_SOURCE_MODULES` are instantiated by the test suite (covering scalars, `T | None`, containers, tuples, structs with and without defaults, unit/tuple/named enums, recursive types, and `@compile_error` paths on both native and WebAssembly targets).
 
 ### 4.12 Termination, recursion, and resource budgets
 
@@ -963,7 +964,7 @@ meta_expr        ::= '@' 'field' '(' expr ',' IDENT ')'
 7. **Descriptor shadowing** (sema/qualify): ``compile-time descriptor `f` shadows an existing `f` in scope`` / ``compile-time descriptor `m` cannot share a name with imported module `m` `` / ``local variable `f` cannot shadow compile-time descriptor `f` ``.
 8. **Uncovered `const match T`** (sema): `` `const match` on type `T` has no matching arm`` (help: ``add an arm for `...` or a wildcard `_ => { ... }` arm``).
 9. **Unreachable or impossible `const match T` arm** (sema): ``unreachable `const match` arm`` (secondary label on the earlier subsuming arm: ``already covered by this pattern``) / ``invalid optional type pattern `None | None` `` (an optional never wraps `None` or another optional).
-10. **Type pattern binder shadows visible type** (sema): ``type pattern binding `E` shadows type `E` in scope`` (help: ``rename the binding, or bind `Elem` and test `const if Elem == E` ``).
+10. **Type pattern binder shadows visible type or module alias** (sema/qualify): ``type pattern binding `E` shadows type `E` in scope`` / ``type pattern binding `m` cannot share a name with imported module `m` `` (help: ``rename the binding, or bind `Elem` and test `const if Elem == E` ``).
 11. **Duplicate type pattern binder** (sema): ``duplicate type binding `T` in pattern`` (help: ``use distinct names and compare them with `const if K == V` ``).
 12. **Value-producing `const if` missing `else`** (sema): ``a `const if` used as a value must have an `else` branch`` (matching `RFC-0015` §4.10 #5).
 13. **`@field` target/descriptor mismatch** (sema): `` `@field` descriptor `f` belongs to `StructA`, not `StructB` `` / `` `@field` on an enum requires a payload handle from `const match ... as v(payload)` `` / `` `@field` descriptor `f` belongs to variant `E.A`, not active variant `E.B` ``.
@@ -1014,7 +1015,7 @@ Estimated total size: **M (~2,000–2,600 non-test Rust lines across `ast`, `par
 1. **Less general than a full `comptime` interpreter**: Users cannot run arbitrary Typhoon functions at compile time (for example, compiling a regex string into a DFA table or transforming field names with `f.name.upper()` at compile time beyond constant string `+` concatenation).
 2. **Whole-statement value positions add a `let` binding**: Because `const build` cannot be nested inside `Ok(const build v {})`, callers write `let built: T = const build v {}; return Ok(built);` until `RFC-0015` §4.15 lifts the nesting restriction.
 3. **Monomorphization code-size growth**: Instantiating a large reflection function like `json.decode<T>` for dozens of distinct structs/enums generates one monomorphized HIR function per concrete type (same trade-off as Rust `serde` and generics today).
-4. **Lazy untaken arms defer typo detection to instantiation**: Under Option P1a, a typo in an untaken `const match`/`const if` arm or 0-iteration `const for` body is only caught when instantiated (in `std` modules this is enforced mechanically by §4.11 #4's 100% branch-coverage gate; in user code it matches existing unbounded template generics).
+4. **Lazy untaken arms defer typo detection to instantiation**: Under Option P1a, aside from `modules/qualify.rs` qualified-name resolution (`alias.Item`) and alias conflict checks, an unqualified typo or type error in an untaken `const match`/`const if` arm or 0-iteration `const for` body is only caught when instantiated (in `std` modules this is enforced mechanically by §4.11 #4's 100% branch-coverage gate; in user code it matches existing unbounded template generics).
 5. **No field-level rename/skip attributes in v1**: JSON keys match Typhoon field/variant identifiers verbatim until a follow-up attribute RFC lands (§4.15).
 6. **Transitive reflection under V1**: If a module explicitly passes a private struct to a foreign generic helper, that helper (and callees on the same instantiation stack) can inspect its fields.
 
@@ -1084,7 +1085,7 @@ Estimated total size: **M (~2,000–2,600 non-test Rust lines across `ast`, `par
 
 - **Option P1 (Recommended): Reuse `const` + contextual `build` + `@`-prefixed meta-primitives (0 new hard keywords); defer opaque-dependent reflection bodies across all three definition-time passes (`is_std`, bounded generics, template `must_use.recheck`) with a mechanical `std` branch-coverage gate (§4.2, §4.11).**
   - *Sub-choice on untaken arms and 0-iteration bodies (irreversible once shipped)*:
-    - **P1a (Recommended, Zig-style lazy)**: Untaken `const match`/`const if` arms and 0-iteration `const for`/`const build` bodies are parsed and checked for syntax, pattern subsumption, and descriptor shadowing, but are **not** name- or type-checked until taken. *Strengths*: Simple, matches Zig `comptime` and Typhoon's unbounded templates, zero false positives from type-dependent constructs. *Trade-offs*: Irreversible semantic choice (enforcing free-name lookup in untaken arms later would be a breaking change); typos in never-instantiated user arms go undetected until hit.
+    - **P1a (Recommended, Zig-style lazy)**: Untaken `const match`/`const if` arms and 0-iteration `const for`/`const build` bodies are parsed, passed through `modules/qualify.rs` (resolving `alias.Item` qualified paths and checking module-alias / `local_extern_block` conflicts), and checked for pattern subsumption and descriptor shadowing, while `sema`'s unqualified name resolution and body type-checking are deferred until taken. *Strengths*: Simple, matches Zig `comptime` and Typhoon's unbounded templates, zero false positives from type-dependent constructs. *Trade-offs*: Irreversible semantic choice (enforcing free-name lookup in untaken arms later would be a breaking change); unqualified typos in never-instantiated user arms go undetected until hit.
     - **P1b (Alternative, C++-style two-phase lookup)**: Resolve non-dependent free names (names not bound by type parameters or descriptors) at definition time even inside untaken arms and 0-iteration bodies. *Strengths*: Catches dead-arm typos immediately in user and `std` code. *Trade-offs*: Requires specifying and maintaining a dependent vs. non-dependent AST classification across `sema` and the self-hosted port (`B3`).
 - **Option P2: Reserve new hard keywords (`comptime`/`inline`) or expose `std.meta` functions, and/or require explicit annotations to opt out of definition-time checking.**
   - *Strengths*: Familiar `comptime` terminology for Zig users; explicit opt-out annotation marks deferred functions in `std`.
@@ -1103,28 +1104,28 @@ Estimated total size: **M (~2,000–2,600 non-test Rust lines across `ast`, `par
 
 ## 7. Unresolved questions
 
-The following five design questions are open for decision (trade-offs in §6):
+All questions below were resolved on 2026-12-21 (see §8; trade-offs in §6):
 
 1. **Language mechanism (§6.1)**: **A (Recommended)** bounded structured compile-time reflection (`const match` / `const if` / `const for` / `const build` + `@` primitives, M-sized, naturally terminating) vs. **B** Zig-style general `comptime` evaluator (L–XL, self-hosting tax) vs. **C** `@derive` / declarative AST macros (requires resolving `DESIGN.md` §9 #1 conditional `impl`s, `T | None` trait `impl`s, orphan-rule workarounds, and a macro system)?
 2. **Cross-module visibility (§6.2)**: **V1 (Recommended)** caller-stack visibility (private types reflectable when their declaring module is on `generics.stack`, protected by `RFC-0005` §4.4 #4) vs. **V2** strictly require `pub struct`/`pub enum` for any cross-module reflection?
 3. **Safe value construction (§6.3)**: **C1 (Recommended)** declarative `const build T for f { ... }` / `const build v for f { ... }` / `const build v {}` (zero uninitialized memory, Boehm GC safe) vs. **C2** mutable partial-builder / uninitialized field slots?
 4. **v1 scope boundary (§6.4)**: **S1 (Recommended)** keep compiler-built-in `@derive` untouched and defer field/variant `@attr` to follow-up RFCs vs. **S2** include field attributes and/or migrate `@derive` in v1 (L-sized)?
-5. **Surface syntax, definition-time deferral, and untaken-arm semantics (§6.5)**: **P1 + P1a (Recommended)** reuse `const` + contextual `build` + `@` primitives (0 new hard keywords), defer opaque-dependent reflection bodies across `is_std` / bounded / template-`must_use` passes with a mechanical `std` branch-coverage gate, and keep untaken arms / 0-iteration bodies fully lazy (Zig-style) vs. **P1 + P1b** two-phase free-name lookup in untaken arms (C++-style) vs. **P2** new hard keywords (`comptime`/`inline`) or `std.meta` syntax / explicit opt-out annotations?
+5. **Surface syntax, definition-time deferral, and untaken-arm semantics (§6.5)**: **P1 + P1a (Recommended)** reuse `const` + contextual `build` + `@` primitives (0 new hard keywords), defer opaque-dependent reflection bodies across `is_std` / bounded / template-`must_use` passes with a mechanical `std` branch-coverage gate, and keep untaken arms / 0-iteration bodies lazy after `qualify` (Zig-style) vs. **P1 + P1b** two-phase free-name lookup in untaken arms (C++-style) vs. **P2** new hard keywords (`comptime`/`inline`) or `std.meta` syntax / explicit opt-out annotations?
 
 **To verify during implementation.** The implementation PRs (§4.16) must measure and report the following; any result contradicting this RFC reopens the corresponding detail:
 
 - **Zero-diff verification**: Existing HIR, LLVM IR, and WebAssembly WAT snapshots remain byte-identical across PR 1, PR 2, and PR 3 for programs not using reflection.
-- **Compile-time, HIR, and wasm local/block budget tuning**: Measure front-end check time, HIR statement count, synthesized hidden-local and block counts (`locals × blocks` for wasm compilation memory), `clang -O2` time, and playground `memlimit` behavior on a 100-field struct, a 100-variant enum, and an adversarial branching instantiation hitting `MAX_PROGRAM_CONST_STEPS = 262_144` under `MAX_CONST_UNROLL_STEPS = 4_096` and `MAX_CONST_DEPTH = 16`.
+- **Compile-time, HIR, and wasm local/block budget tuning**: Measure front-end check time, HIR statement count, synthesized hidden-local and block counts (`locals × blocks` for wasm compilation memory), `clang -O2` time, and playground `memlimit` behavior on: (a) a 100-field struct and a 100-variant enum, (b) an adversarial branching instantiation hitting `MAX_PROGRAM_CONST_STEPS = 262_144`, and (c) a realistic near-self-hosting workload (~200 AST/HIR structs and enums instantiated across `encode`, `decode`, and `debug` reflection generics) to confirm legitimate compiler-scale programs remain comfortably below the non-configurable `262_144`-step ceiling under `MAX_CONST_UNROLL_STEPS = 4_096` and `MAX_CONST_DEPTH = 16`.
 - **GC safety on early `?` exits in `const build`**: Run `TYPHOON_GC_STRESS=16,poison` on `const build` cases that allocate strings/lists in fields `0..k-1` and exit early via `?` or `return` on field `k`.
 - **Dual-backend parity**: Verify byte-identical stdout, stderr, and exit codes across native LLVM and `wasmtime` for all PR 2 and PR 3 golden tests, including Tier 1 (`Unit`), Tier 2 (`Inline`), and Tier 3 (`Heap`) enums and generic/recursive enums.
 - **`RFC-0008` part 4 integration**: Confirm that generic `enum` instances freeze their `EnumLayout` before any reflection function body reading `@variants(T)` or `const match x as v(payload)` is checked.
-- **Mechanical `std-sources` branch coverage**: Confirm that the `#[cfg(test)]` deferred-arm coverage gate (§4.11 #4) passes at 100% for synthetic reflection `std` tests in PR 2–PR 3 and for follow-up `std.json` `encode<T>` / `decode<T>` on both native and WebAssembly targets.
+- **Mechanical `std-sources` branch coverage**: Confirm that the `crates/sema` in-crate `#[cfg(test)]` deferred-arm coverage gate (§4.11 #4) passes at 100% for synthetic reflection `std` tests in PR 2–PR 3 and for follow-up `std.json` `encode<T>` / `decode<T>` on both native and WebAssembly targets.
 
 ## 8. Decision record
 
 | Field | Value |
 |---|---|
-| **Date** | Pending |
-| **Status** | Draft (Pending decision) |
-| **Outcome** | Pending decision on §7 Questions 1–5 (recommended: **A**, **V1**, **C1**, **S1**, **P1 + P1a**). |
-| **Decision rationale** | Pending review and decision. |
+| **Date** | 2026-12-21 |
+| **Status** | Accepted |
+| **Outcome** | Accepted with the recommended option for all five questions: (1) bounded structured compile-time reflection (`const match` / `const if` / `const for` / `const build` + `@` meta-primitives, §6.1 Option **A**); (2) instantiation caller-stack visibility for cross-module reflection (§6.2 Option **V1**); (3) declarative `const build` safe construction without uninitialized memory (§6.3 Option **C1**); (4) keep compiler-built-in `@derive(Eq, Ord, Hash, Repr)` untouched and defer field/variant `@attr` to follow-up RFCs (§6.4 Option **S1**); (5) reuse `const` + contextual `build` + `@` primitives with three-scope definition-time deferral, mechanical `std` branch-coverage gate, and Zig-style lazy untaken arms after `qualify` (§6.5 Option **P1 + P1a**). Implementation pacing approved as **PR 1–PR 2 following `RFC-0015` PR 4** (`match` in `block_value` aligned with `RFC-0015` PR 5) and **PR 3 following `RFC-0008` part 4** (generic `enum`), before follow-up `std.json` `encode<T>` / `decode<T>`. |
+| **Decision rationale** | Approved with all five recommended options (`A`, `V1`, `C1`, `S1`, `P1 + P1a`) and the staged implementation order (`PR 1–PR 2` after `RFC-0015` PR 4, `PR 3` after `RFC-0008` part 4). The empirical checks listed under *To verify during implementation* in §7 remain open for PR 1–PR 3 to report; any result contradicting this RFC reopens the corresponding detail. |
