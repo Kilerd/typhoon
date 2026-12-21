@@ -47,7 +47,7 @@ Module @0..410
           left Name `x` @191..192
           cmp `>` @193..194
             Int 0 @195..196
-        body Block @197..324
+        body Block (open end) @197..324
           Assign @207..216
             target Name `x` @207..208
             value Binary - @211..216

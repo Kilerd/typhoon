@@ -1,0 +1,21 @@
+# A template that is never instantiated stays unchecked by the rules that
+# need its type arguments: `unused` compiles, as its form with a statement
+# did before tails existed, and its instances would report `missing return`
+# (RFC-0015 §4.9 #4). The statement `xs.pop();` in a function that returns
+# `None` drops its value as before (§4.9 #3).
+# milestone: M4
+# expect: [1]
+
+fn unused<T>(xs: list<T>) -> T {
+    xs.pop();
+}
+
+fn drop_last<T>(xs: list<T>) {
+    xs.pop();
+}
+
+fn main() {
+    let xs = [1, 2];
+    drop_last(xs);
+    print(xs);
+}

@@ -1,0 +1,62 @@
+# Where a `T | None` is expected, the only `None`-typed tail is the literal
+# `None` (RFC-0015 §4.5 #5, §4.10 #17): a call of a function without a
+# return type, `r.unwrap()` on a `Result<None, E>`, `validate()?`, `r?`, and
+# a read narrowed to `Ok` are reported, each with a help whose fix compiles
+# (`tests/run/none_tail_fixed.ty`).
+# milestone: M4
+# errors: 7
+# error: `log(...)` returns no value, so it cannot be the value of this block
+# error: a value of type `int | None` is expected here
+# error: help: add `;` and end the block with `None`
+# error: `r.unwrap(...)` returns no value, so it cannot be the value of this block
+# error: this expression has type `None`, so it cannot be the value of this block
+# error: help: check it explicitly, e.g. `if r is Err { ... }`, and end the block with `None`
+# error: help: replace it with `None`
+
+fn log() {}
+
+fn validate() -> Result<None, str> {
+    return Ok(None);
+}
+
+fn called(c: bool) -> int | None {
+    if c {
+        log()
+    } else {
+        1
+    }
+}
+
+fn unwrapped(r: Result<None, str>) -> int | None {
+    r.unwrap()
+}
+
+fn propagated(c: bool) -> Result<None, str> {
+    let v: int | None = if c { validate()? } else { 1 };
+    print(v);
+    return Ok(None);
+}
+
+fn read(c: bool, r: Result<None, str>) -> Result<None, str> {
+    let v: int | None = if c { r? } else { 1 };
+    print(v);
+    if r is Ok {
+        let w: int | None = if c { r } else { 2 };
+        print(w);
+    }
+    return Ok(None);
+}
+
+fn chosen(c: bool) -> int | None {
+    if c { log() } else { None }
+}
+
+fn returned(c: bool) -> int | None {
+    return if c { log() } else { None };
+}
+
+fn main() {
+    print(called(True), unwrapped(Ok(None)), chosen(True), returned(True));
+    let _ = propagated(True);
+    let _ = read(True, Ok(None));
+}

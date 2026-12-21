@@ -1,0 +1,16 @@
+# Without an annotation, an `if` whose every branch exits has no type to
+# give its variable (RFC-0015 §4.5 #3, §4.10 #8).
+# milestone: M4
+# errors: 1
+# error: cannot infer the type of this `if`: every branch exits
+# error: no branch of this `if` produces a value
+# error: help: use an `if` statement, or annotate the type
+
+fn first(c: bool) -> int {
+    let x = if c { return 1; } else { return 2; };
+    x
+}
+
+fn main() {
+    print(first(True));
+}

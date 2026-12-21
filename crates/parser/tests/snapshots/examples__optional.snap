@@ -21,7 +21,7 @@ Module @0..949
               callee Name `len` @229..232
               arg positional @233..235
                 Name `xs` @233..235
-        body Block @238..306
+        body Block (open end) @238..306
           If @248..300
             cond Compare @251..266
               left Index @251..256

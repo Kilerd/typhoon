@@ -451,13 +451,54 @@ pub struct ExternDecl {
     pub span: Span,
 }
 
-/// A brace-delimited block of statements.
+/// A brace-delimited block of statements, possibly ending in a tail
+/// expression that is its value (RFC-0015 §4.5 #1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
     /// The statements of the block.
     pub stmts: Vec<Stmt>,
+    /// The last expression of the block when no `;` follows it: the block's
+    /// value.
+    pub tail: Option<Box<Expr>>,
+    /// Whether the block ends in an `if` statement without a `;` after it,
+    /// which stays the last element of `stmts`; whether that `if` is the
+    /// block's value is for sema to say (RFC-0015 §4.6 #2).
+    pub open_end: bool,
     /// Span covering the block body.
     pub span: Span,
+}
+
+impl Block {
+    /// A block of `stmts` without a tail.
+    pub fn new(stmts: Vec<Stmt>, span: Span) -> Block {
+        Block {
+            stmts,
+            tail: None,
+            open_end: false,
+            span,
+        }
+    }
+
+    /// Whether the block has a value tail, decided from the syntax alone
+    /// (RFC-0015 §4.6 #2): a tail expression, or an open end whose last `if`
+    /// has a branch with a value tail.
+    pub fn has_value_tail(&self) -> bool {
+        if self.tail.is_some() {
+            return true;
+        }
+        let Some(Stmt {
+            kind: StmtKind::If {
+                then, elifs, else_, ..
+            },
+            ..
+        }) = self.stmts.last().filter(|_| self.open_end)
+        else {
+            return false;
+        };
+        then.has_value_tail()
+            || elifs.iter().any(|elif| elif.body.has_value_tail())
+            || else_.as_ref().is_some_and(Block::has_value_tail)
+    }
 }
 
 /// A statement: a [`StmtKind`] plus its span.
@@ -467,6 +508,19 @@ pub struct Stmt {
     pub kind: StmtKind,
     /// Span of the statement, excluding its terminating `;`.
     pub span: Span,
+    /// Span of the `;` that ends the statement, when one does.
+    pub semi: Option<Span>,
+}
+
+impl Stmt {
+    /// A statement without a `;` after it.
+    pub fn new(kind: StmtKind, span: Span) -> Stmt {
+        Stmt {
+            kind,
+            span,
+            semi: None,
+        }
+    }
 }
 
 /// The `elif cond:` arm of an `if` statement.
@@ -860,6 +914,20 @@ pub enum ExprKind {
         variant: Variant,
         /// `true` for `is not`.
         negated: bool,
+    },
+    /// `if c { a } else { b }` used as a value: the whole initializer of a
+    /// `let`, the value assigned to a name, the operand of `return`, or a
+    /// block's tail (RFC-0015 §4.6 #1). An `if` that starts a statement is a
+    /// [`StmtKind::If`] instead.
+    If {
+        /// The `if` condition.
+        cond: Box<Expr>,
+        /// The `if` body, boxed like the `else` body to keep [`Expr`] small.
+        then: Box<Block>,
+        /// Zero or more `else if` arms.
+        elifs: Vec<ElifBranch>,
+        /// The `else` body, which a value needs.
+        else_: Option<Box<Block>>,
     },
     /// A placeholder produced by parser error recovery. A diagnostic has
     /// already been reported; later phases should ignore these nodes.

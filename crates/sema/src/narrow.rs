@@ -305,26 +305,27 @@ fn assigned_names<'a>(
     let mark = shadowed.len();
     for stmt in &block.stmts {
         match &stmt.kind {
-            ast::StmtKind::Assign { target, .. } => target_names(target, shadowed, out),
+            ast::StmtKind::Assign { target, value } => {
+                value_names(value, shadowed, out);
+                target_names(target, shadowed, out);
+            }
             // RFC-0011 §4.6 #2: a valid `x op= rhs` on a narrowed `T | None`
             // local can only write a non-`None` `T` back (never `None`), and
             // narrowed `Result` write-back is rejected, so loops safely retain
             // `NotNone` across compound assignments.
             ast::StmtKind::AugAssign { .. } => {}
-            ast::StmtKind::Let { pattern, .. } => {
+            // RFC-0015 §4.6 #6: the initializer sees the names before the
+            // pattern binds them.
+            ast::StmtKind::Let { pattern, value, .. } => {
+                if let Some(value) = value {
+                    value_names(value, shadowed, out);
+                }
                 shadowed.extend(pattern.elems().iter().map(|e| e.name.as_str()));
             }
+            ast::StmtKind::Return(Some(value)) => value_names(value, shadowed, out),
             ast::StmtKind::If {
                 then, elifs, else_, ..
-            } => {
-                assigned_names(then, shadowed, out);
-                for elif in elifs {
-                    assigned_names(&elif.body, shadowed, out);
-                }
-                if let Some(else_) = else_ {
-                    assigned_names(else_, shadowed, out);
-                }
-            }
+            } => branch_names(then, elifs, else_.as_ref(), shadowed, out),
             ast::StmtKind::While { body, .. } => assigned_names(body, shadowed, out),
             ast::StmtKind::For { var, body, .. } => {
                 shadowed.push(var.as_str());
@@ -343,7 +344,39 @@ fn assigned_names<'a>(
             _ => {}
         }
     }
+    if let Some(tail) = &block.tail {
+        value_names(tail, shadowed, out);
+    }
     shadowed.truncate(mark);
+}
+
+/// The names the branches of an `if` assign, for [`assigned_names`].
+fn branch_names<'a>(
+    then: &'a ast::Block,
+    elifs: &'a [ast::ElifBranch],
+    else_: Option<&'a ast::Block>,
+    shadowed: &mut Vec<&'a str>,
+    out: &mut HashSet<&'a str>,
+) {
+    assigned_names(then, shadowed, out);
+    for elif in elifs {
+        assigned_names(&elif.body, shadowed, out);
+    }
+    if let Some(else_) = else_ {
+        assigned_names(else_, shadowed, out);
+    }
+}
+
+/// The names a value assigns, for [`assigned_names`]: only an `if`
+/// expression, the whole value of its statement, holds statements
+/// (RFC-0015 §4.6 #1, #6).
+fn value_names<'a>(value: &'a ast::Expr, shadowed: &mut Vec<&'a str>, out: &mut HashSet<&'a str>) {
+    if let ast::ExprKind::If {
+        then, elifs, else_, ..
+    } = &value.kind
+    {
+        branch_names(then, elifs, else_.as_deref(), shadowed, out);
+    }
 }
 
 /// Adds the names `pattern` binds to `out`.

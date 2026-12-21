@@ -1,0 +1,67 @@
+# A block whose value is dropped may end in a `None`-typed tail only
+# (RFC-0015 §4.5 #3, §4.10 #4): a function returning `None` cannot return a
+# value, a `Result` is an unused `Result`, and the body of an `if` statement,
+# a loop, or a match arm reports its unused value.
+# milestone: M4
+# errors: 9
+# error: cannot return a value from function `body_value`, which returns no value
+# error: help: add `-> int` to the signature of `body_value`
+# error: cannot return a value from function `body_call`, which returns no value
+# error: help: add `;` to discard the result
+# error: unused `Result` value
+# error: cannot return a value from function `returned`, which returns no value
+# error: the value of this `if` is not used
+# error: this `int` value ends the block
+# error: help: use the `if` as a value, or remove this expression
+# error: the value of this `while` body is not used
+# error: the value of this `for` body is not used
+# error: help: remove this expression
+# error: the value of this match arm is not used
+# error: note: `match` cannot produce a value yet
+
+fn number() -> int {
+    1
+}
+
+fn body_value() {
+    1
+}
+
+fn body_call(xs: list<int>) {
+    xs.pop()
+}
+
+fn body_result(s: str) {
+    int.parse(s)
+}
+
+fn returned(c: bool) {
+    return if c { 1 } else { None };
+}
+
+fn main() {
+    let c = True;
+    if c {
+        1
+    }
+    if c {
+        number()
+    } else {
+        print("no");
+    }
+    while c {
+        2
+    }
+    for x in [1, 2] {
+        x
+    }
+    match 1 {
+        _ => {
+            3
+        }
+    }
+    body_value();
+    body_call([1]);
+    body_result("1");
+    returned(c);
+}

@@ -1,0 +1,17 @@
+# A deferred local assigned in only one branch of an `if` expression is not
+# initialized afterwards (RFC-0015 §4.6 #5, RFC-0003 §4.4).
+# milestone: M4
+# errors: 1
+# error: possibly-uninitialized
+
+fn main() {
+    let c = True;
+    let d: int;
+    let v = if c {
+        d = 1;
+        2
+    } else {
+        3
+    };
+    print(v, d);
+}

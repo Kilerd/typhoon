@@ -1,0 +1,73 @@
+# The valid rows of the table in RFC-0015 §4.5 #7: in a function returning
+# `int | None`, the literal `None` (also in parentheses), `return` of a
+# `None`-typed value, a popped `int`, and `if` tails whose branches are
+# `int` or the literal `None`, or diverge; in a function returning `None`,
+# an empty body, a `None`-typed tail, and a final `log();`.
+# milestone: M4
+# expect: None None
+# expect: log
+# expect: None None
+# expect: 3
+# expect: 1 None None
+# expect: 1
+# expect: log
+# expect: log
+# expect: done
+
+fn log() {
+    print("log");
+}
+
+fn none_tail() -> int | None {
+    None
+}
+
+fn none_parenthesized() -> int | None {
+    (None)
+}
+
+fn return_none() -> int | None {
+    return None;
+}
+
+fn return_log() -> int | None {
+    return log();
+}
+
+fn pop_tail(xs: list<int>) -> int | None {
+    xs.pop()
+}
+
+fn int_or_none(c: bool) -> int | None {
+    if c { 1 } else { None }
+}
+
+fn none_or_none(c: bool) -> int | None {
+    if c { None } else { None }
+}
+
+fn exits(c: bool) -> int | None {
+    if c { return 1; } else { panic("x") }
+}
+
+fn empty() {}
+
+fn log_tail() {
+    log()
+}
+
+fn log_statement() -> None {
+    log();
+}
+
+fn main() {
+    print(none_tail(), none_parenthesized());
+    print(return_none(), return_log());
+    print(pop_tail([1, 2, 3]));
+    print(int_or_none(True), int_or_none(False), none_or_none(True));
+    print(exits(True));
+    empty();
+    log_tail();
+    log_statement();
+    print("done");
+}

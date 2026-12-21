@@ -1,0 +1,87 @@
+# The last expression of a block, without `;`, is its value (RFC-0015
+# §4.5 #1, #6): the tail of a function, a method, and a `trait` default body
+# is its result, `return` still works before a tail, and a `-` that starts
+# the tail after a block statement is a negative literal, not a subtraction
+# (§4.2 #5).
+# milestone: M4
+# expect: 7
+# expect: 9 3
+# expect: shape square
+# expect: -9223372036854775808
+# expect: early
+# expect: 1 2
+# expect: True
+# expect: done
+
+trait Named {
+    fn name(self) -> str {
+        "shape"
+    }
+}
+
+struct Circle {
+    r: int
+}
+
+struct Square {
+    side: int
+}
+
+impl Named for Circle {}
+
+impl Named for Square {
+    fn name(self) -> str {
+        "square"
+    }
+}
+
+impl Square {
+    fn area(self) -> int {
+        self.side * self.side
+    }
+
+    fn grown(self, by: int) -> Square {
+        Square(side=self.side + by)
+    }
+}
+
+fn add(a: int, b: int) -> int {
+    a + b
+}
+
+fn lowest(c: bool) -> int {
+    if c {
+        print("checked");
+    }
+    -9223372036854775808
+}
+
+fn first_or(xs: list<int>, fallback: int) -> int {
+    if len(xs) == 0 {
+        print("early");
+        return fallback;
+    }
+    xs[0]
+}
+
+fn pair() -> tuple<int, int> {
+    (1, 2)
+}
+
+fn is_odd(n: int) -> bool {
+    n % 2 == 1
+}
+
+fn main() -> Result<None, str> {
+    print(add(3, 4));
+    let sq = Square(side=3);
+    print(sq.area(), sq.grown(0).side);
+    print(Circle(r=1).name(), sq.name());
+    print(lowest(False));
+    let _ = first_or([], 0);
+    let (a, b) = pair();
+    print(a, b);
+    print(is_odd(int.parse("7")?));
+    print("done");
+    Ok(None)
+}

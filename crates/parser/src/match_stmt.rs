@@ -32,14 +32,12 @@ impl Parser<'_> {
             );
         }
         self.end_block_stmt(&TokenKind::Match);
-        Some(Stmt {
-            kind: StmtKind::Match {
-                subject,
-                arms,
-                span: start,
-            },
-            span: start.merge(end),
-        })
+        let kind = StmtKind::Match {
+            subject,
+            arms,
+            span: start,
+        };
+        Some(Stmt::new(kind, start.merge(end)))
     }
 
     /// The arms of a `match`, after its `{`, through the closing `}`, whose
@@ -454,7 +452,10 @@ impl Parser<'_> {
         self.report(
             Diagnostic::error("`match` is a statement and cannot be used as an expression")
                 .with_label(span, "`match` used as a value")
-                .with_help("declare `let x: T` before the `match` and assign it in each arm"),
+                .with_help(
+                    "declare `let x: T` before the `match` and assign it in each arm; `match` \
+                     expressions are not supported yet",
+                ),
         );
         self.bump(); // `match`
         while !matches!(

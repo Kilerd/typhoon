@@ -1,0 +1,17 @@
+# A tuple at the end of a block must be in parentheses, since `{ a, b }`
+# reads as a `set` (RFC-0015 §4.5 #1, §4.10 #15).
+# milestone: M4
+# errors: 2
+# error: a tuple at the end of a block must be in parentheses
+# error: this `,` makes the last expression a tuple
+# error: help: write `(a, b)`
+
+fn pair() -> tuple<int, int> {
+    1, 2
+}
+
+fn main() {
+    let c = True;
+    let (a, b) = if c { 1, 2 } else { (3, 4) };
+    print(pair(), a, b);
+}

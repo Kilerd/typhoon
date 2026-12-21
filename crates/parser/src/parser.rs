@@ -1,6 +1,6 @@
 //! The parser state machine: token access, error reporting and recovery.
 
-use typhoon_ast::Ident;
+use typhoon_ast::{Expr, Ident};
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 use typhoon_lexer::{Token, TokenKind};
 
@@ -36,6 +36,10 @@ pub(crate) struct Parser<'a> {
     /// does not cross it either. Set by [`Parser::in_bare_tuple`], cleared by
     /// [`Parser::in_brackets`].
     bare_tuple: bool,
+    /// The tail of the block being parsed, set by the statement parser when
+    /// an expression is followed by the block's `}` (RFC-0015 §4.5 #1) and
+    /// taken by the block right away.
+    pub(crate) pending_tail: Option<Expr>,
     /// While non-zero, diagnostics are dropped (speculative parsing).
     silence: u32,
     /// Current nesting depth of expressions and blocks.
@@ -57,6 +61,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             patches: Vec::new(),
             bare_tuple: false,
+            pending_tail: None,
             silence: 0,
             depth: 0,
             depth_exceeded: false,
@@ -185,6 +190,49 @@ impl<'a> Parser<'a> {
         } else {
             self.tokens[self.pos - 1].span
         }
+    }
+
+    /// The span of the first consumed token of `kind` that starts at or
+    /// after the byte offset `offset`.
+    pub(crate) fn consumed_token_after(&self, offset: u32, kind: &TokenKind) -> Option<Span> {
+        self.tokens[..self.pos]
+            .iter()
+            .find(|token| token.span.start >= offset && token.kind == *kind)
+            .map(|token| token.span)
+    }
+
+    /// Whether the `{ ... }` at `cp` holds, at its own nesting level, a `;`
+    /// or a keyword that starts a statement (RFC-0015 §4.8 #1): `let`,
+    /// `return`, `break`, `continue`, `if`, `while`, `for`, or `match`.
+    pub(crate) fn braces_hold_statement(&self, cp: Checkpoint) -> bool {
+        let mut depth = 0usize;
+        for token in &self.tokens[cp.pos..] {
+            match token.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return false;
+                    }
+                }
+                TokenKind::Let
+                | TokenKind::Return
+                | TokenKind::Break
+                | TokenKind::Continue
+                | TokenKind::If
+                | TokenKind::While
+                | TokenKind::For
+                | TokenKind::Match
+                | TokenKind::Semi
+                    if depth == 1 =>
+                {
+                    return true;
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Builds a node span reaching from `start` to the last consumed token.
@@ -513,18 +561,23 @@ impl<'a> Parser<'a> {
             return;
         }
         let span = self.span();
-        let article = if *keyword == TokenKind::If { "an" } else { "a" };
+        let is_if = *keyword == TokenKind::If;
+        let article = if is_if { "an" } else { "a" };
         let keyword = keyword.describe();
-        self.report(
-            Diagnostic::error(format!(
-                "{article} {keyword} statement cannot be continued with {}",
-                self.kind().describe()
-            ))
-            .with_label(
-                span,
-                format!("the {keyword} statement ended at the `}}` before this"),
-            ),
+        let mut diag = Diagnostic::error(format!(
+            "{article} {keyword} statement cannot be continued with {}",
+            self.kind().describe()
+        ))
+        .with_label(
+            span,
+            format!("the {keyword} statement ended at the `}}` before this"),
         );
+        if is_if {
+            diag = diag.with_help(
+                "to use its value, bind it first: `let v = if ... { ... } else { ... };`",
+            );
+        }
+        self.report(diag);
         self.skip_stmt();
     }
 

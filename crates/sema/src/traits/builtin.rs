@@ -176,10 +176,7 @@ pub(super) fn builtin_decl(builtin: Builtin) -> ast::FnDecl {
         generics: Vec::new(),
         params,
         ret: Some(named(builtin.ret())),
-        body: ast::Block {
-            stmts: Vec::new(),
-            span,
-        },
+        body: ast::Block::new(Vec::new(), span),
         span,
     }
 }

@@ -1,0 +1,13 @@
+# An `if` expression in a loop may assign its immutable deferred local on
+# every iteration (RFC-0015 §4.6 #6, RFC-0003 §4.4).
+# milestone: M4
+# errors: 1
+# error: cannot initialize outer immutable variable `x` inside a loop
+
+fn main() {
+    let c = True;
+    let x: int;
+    for i in range(2) {
+        x = if c { i } else { 0 };
+    }
+}

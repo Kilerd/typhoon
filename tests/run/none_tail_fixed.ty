@@ -1,0 +1,68 @@
+# The fixes that the help of RFC-0015 §4.10 #17 suggests compile
+# (`tests/fail/none_tail.ty`): a call, or `?` applied to a call, gets `;`
+# and the block ends with `None`; a read without calls is replaced with
+# `None`; `r?` becomes an explicit check followed by `None`.
+# milestone: M4
+# expect: log
+# expect: None
+# expect: None
+# expect: None
+# expect: None
+# expect: None
+
+fn log() {
+    print("log");
+}
+
+fn validate() -> Result<None, str> {
+    return Ok(None);
+}
+
+fn called(c: bool) -> int | None {
+    if c {
+        log();
+        None
+    } else {
+        1
+    }
+}
+
+fn unwrapped(r: Result<None, str>) -> int | None {
+    r.unwrap();
+    None
+}
+
+fn propagated(c: bool) -> Result<None, str> {
+    let v: int | None = if c {
+        validate()?;
+        None
+    } else {
+        1
+    };
+    print(v);
+    return Ok(None);
+}
+
+fn read(c: bool, r: Result<None, str>) -> Result<None, str> {
+    let v: int | None = if c {
+        if r is Err {
+            return Err(r);
+        }
+        None
+    } else {
+        1
+    };
+    print(v);
+    if r is Ok {
+        let w: int | None = if c { None } else { 2 };
+        print(w);
+    }
+    return Ok(None);
+}
+
+fn main() {
+    print(called(True));
+    print(unwrapped(Ok(None)));
+    let _ = propagated(True);
+    let _ = read(True, Ok(None));
+}

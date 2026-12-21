@@ -108,6 +108,7 @@ pub fn sexpr(e: &Expr) -> String {
         ExprKind::None => "None".to_string(),
         ExprKind::Name(n) => n.name.clone(),
         ExprKind::Error => "<error>".to_string(),
+        ExprKind::If { .. } => sif(e),
         ExprKind::ResultCtor { variant, value } => format!("({variant} {})", sexpr(value)),
         ExprKind::Propagate(value) => format!("(? {})", sexpr(value)),
         ExprKind::IsVariant {
@@ -125,14 +126,7 @@ pub fn sexpr(e: &Expr) -> String {
         ExprKind::BoolOp { op, lhs, rhs, .. } => {
             format!("({op} {} {})", sexpr(lhs), sexpr(rhs))
         }
-        ExprKind::Compare { left, tail } => {
-            let mut out = format!("(cmp {}", sexpr(left));
-            for t in tail {
-                out.push_str(&format!(" {} {}", t.op, sexpr(&t.rhs)));
-            }
-            out.push(')');
-            out
-        }
+        ExprKind::Compare { .. } => scompare(e),
         ExprKind::Attribute { base, attr } => format!("(. {} {})", sexpr(base), attr.name),
         ExprKind::Index { base, index } => format!("(index {} {})", sexpr(base), sexpr(index)),
         ExprKind::Slice { base, start, stop } => {
@@ -230,6 +224,55 @@ pub fn sexpr(e: &Expr) -> String {
             out.push(')');
             out
         }
+    }
+}
+
+/// `(cmp a < b <= c)` for a comparison chain.
+fn scompare(e: &Expr) -> String {
+    let ExprKind::Compare { left, tail } = &e.kind else {
+        panic!("expected a comparison, got {e:?}");
+    };
+    let mut out = format!("(cmp {}", sexpr(left));
+    for t in tail {
+        out.push_str(&format!(" {} {}", t.op, sexpr(&t.rhs)));
+    }
+    out.push(')');
+    out
+}
+
+/// `(if c {1} elif d {...} else {})` for an `if` expression.
+fn sif(e: &Expr) -> String {
+    let ExprKind::If {
+        cond,
+        then,
+        elifs,
+        else_,
+    } = &e.kind
+    else {
+        panic!("expected an `if` expression, got {e:?}");
+    };
+    let mut out = format!("(if {} {}", sexpr(cond), sblock(then));
+    for elif in elifs {
+        out.push_str(&format!(
+            " elif {} {}",
+            sexpr(&elif.cond),
+            sblock(&elif.body)
+        ));
+    }
+    if let Some(else_) = else_ {
+        out.push_str(&format!(" else {}", sblock(else_)));
+    }
+    out.push(')');
+    out
+}
+
+/// `{...}` for a block with statements, `{tail}` for a block with only a
+/// tail, and `{}` for an empty one.
+fn sblock(block: &typhoon_ast::Block) -> String {
+    match (&block.tail, block.stmts.is_empty()) {
+        (Some(tail), true) => format!("{{{}}}", sexpr(tail)),
+        (None, true) => "{}".to_string(),
+        _ => "{...}".to_string(),
     }
 }
 

@@ -26,10 +26,7 @@ fn ty(name: &str) -> TypeExpr {
 }
 
 fn body() -> Block {
-    Block {
-        stmts: vec![],
-        span: sp(0, 0),
-    }
+    Block::new(vec![], sp(0, 0))
 }
 
 fn fn_decl(name: &str, params: Vec<Param>) -> FnDecl {

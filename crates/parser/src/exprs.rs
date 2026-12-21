@@ -597,7 +597,8 @@ impl<'a> Parser<'a> {
             TokenKind::Question if self.line_start() => self.parse_stray_question(),
             TokenKind::LParen => self.in_brackets(Parser::parse_paren_or_tuple),
             TokenKind::LBracket => self.in_brackets(Parser::parse_list),
-            TokenKind::LBrace => self.in_brackets(Parser::parse_dict_or_set),
+            TokenKind::LBrace => self.in_brackets(Parser::parse_brace_expr),
+            TokenKind::If => self.parse_if_expr(),
             TokenKind::Elif => {
                 self.report_retired_elif();
                 self.bump();
@@ -747,6 +748,31 @@ impl<'a> Parser<'a> {
             }
         }
         clauses
+    }
+
+    /// `{ ... }` in expression position: a `dict` or `set` literal or
+    /// comprehension. Contents that do not parse as one and show a statement
+    /// are reported as a block expression, and the braces are skipped
+    /// (RFC-0015 §4.8 #1, §4.10 #10); other malformed literals keep their
+    /// own diagnostics.
+    fn parse_brace_expr(&mut self) -> Expr {
+        let cp = self.checkpoint();
+        let expr = self.parse_dict_or_set();
+        if self.diag_count() == cp.diag_count() || !self.braces_hold_statement(cp) {
+            return expr;
+        }
+        self.rewind(cp);
+        let start = self.span();
+        self.report(
+            Diagnostic::error("block expressions are not supported")
+                .with_label(start, "this `{` starts a `dict` or `set` literal")
+                .with_help(
+                    "move the statements before this expression, or use \
+                     `if c { a } else { b }` for a conditional value",
+                ),
+        );
+        self.skip_block();
+        Expr::new(ExprKind::Error, self.span_from(start))
     }
 
     fn parse_dict_or_set(&mut self) -> Expr {

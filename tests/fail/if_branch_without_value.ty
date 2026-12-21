@@ -1,0 +1,40 @@
+# A branch of an `if` used as a value must end in a value (RFC-0015 §4.5 #4,
+# §4.10 #7): the help names the type the branch needs, `None` for a
+# `T | None`, the "remove this `;`" fix when the last statement could be the
+# value (replacing its `value is not used`, §4.9 #4), or, without a type to
+# name, a value of one type or an `if` statement.
+# milestone: M4
+# errors: 7
+# error: this `if` branch has no value
+# error: the branch can reach its end without a value
+# error: help: end the branch with `None`
+# error: this `else` branch has no value
+# error: help: end the branch with an expression of type `int`
+# error: help: remove this `;`
+# error: this `else if` branch has no value
+# error: help: give the branches a value of one type that a variable can hold, or use an `if` statement
+
+fn log() {}
+
+fn optional(c: bool) -> int | None {
+    if c { log(); } else { 1 }
+}
+
+fn empty_else(c: bool) -> int {
+    if c { 1 } else {}
+}
+
+fn semicolon(c: bool) -> int {
+    if c { 1 + 1; } else { 2 }
+}
+
+fn main() {
+    let c = True;
+    let v = if c { 1 } else if not c { log(); } else { 3 };
+    let w: str = if c { "w" } else {
+        log();
+    };
+    let u = if c { None } else { log(); };
+    let t = if c { log(); } else { return; };
+    print(optional(c), empty_else(c), semicolon(c), v, w, u, t);
+}

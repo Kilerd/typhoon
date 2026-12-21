@@ -227,7 +227,7 @@ impl Parser<'_> {
             None
         };
         let default = if self.eat(&TokenKind::Eq) {
-            Some(self.parse_expr())
+            Some(self.parse_decl_expr())
         } else {
             None
         };
@@ -251,7 +251,7 @@ impl Parser<'_> {
             self.sync_to_item();
             return None;
         }
-        let value = self.parse_expr();
+        let value = self.parse_decl_expr();
         let span = self.span_from(start);
         self.expect_terminator("a constant declaration");
         Some(ConstDecl {
@@ -895,10 +895,7 @@ impl Parser<'_> {
                 generics,
                 params,
                 ret,
-                body: Block {
-                    stmts: Vec::new(),
-                    span,
-                },
+                body: Block::new(Vec::new(), span),
                 span,
             },
             has_body: false,
@@ -911,7 +908,7 @@ impl Parser<'_> {
         self.expect(&TokenKind::Colon, "`:` after the field name");
         let ty = self.parse_type();
         let default = if self.eat(&TokenKind::Eq) {
-            Some(self.parse_expr())
+            Some(self.parse_decl_expr())
         } else {
             None
         };

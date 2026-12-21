@@ -1,0 +1,20 @@
+# An `if` used as a value must have an `else` branch (RFC-0015 §4.6 #2,
+# §4.10 #5): as a `let` initializer, at the end of an `else if` chain, and
+# as the tail of a function body.
+# milestone: M4
+# errors: 3
+# error: an `if` used as a value must have an `else` branch
+# error: this `if` has no `else`
+# error: help: add `else { ... }` with a value of type `int`
+# error: help: add `else { ... }` with a value of type `str`
+
+fn pick(c: bool) -> int {
+    if c { 1 }
+}
+
+fn main() {
+    let c = True;
+    let y = if c { 1 };
+    let z: str = if c { "a" } else if not c { "b" };
+    print(pick(c), y, z);
+}
