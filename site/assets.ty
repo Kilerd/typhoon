@@ -13,6 +13,7 @@ const MAX_DEPTH: int = 8
 pub struct Asset {
     content_type: str
     body: bytes
+    immutable: bool
 }
 
 # Every file under `root`, keyed by its path relative to `root`
@@ -25,10 +26,16 @@ pub fn load(root: str) -> Result<dict<str, Asset>, str> {
 }
 
 # Names that start with `.` (`proto.resolve_static_path` rejects them anyway),
-# and the shell scripts and source maps that sit next to the build output in a
-# checkout's web/ (web/build.sh itself, for one) when the server runs from it.
+# and the shell scripts, templates and source maps that sit next to the build
+# output in a checkout's web/ (web/build.sh itself, for one) when the server
+# runs from it.
 fn skipped(name: str) -> bool {
-    return name.startswith(".") or name.endswith(".sh") or name.endswith(".map")
+    return (
+        name.startswith(".")
+        or name.endswith(".sh")
+        or name.endswith(".map")
+        or name.endswith(".template.html")
+    )
 }
 
 fn load_dir(root: str, rel: str, files: dict<str, Asset>, depth: int) -> Result<None, str> {
@@ -59,7 +66,11 @@ fn load_dir(root: str, rel: str, files: dict<str, Asset>, depth: int) -> Result<
             if data is Err {
                 return Err(data.message())
             }
-            files[key] = Asset(content_type=proto.mime_type(key), body=data)
+            files[key] = Asset(
+                content_type=proto.mime_type(key),
+                body=data,
+                immutable=key.startswith("assets/"),
+            )
         }
     }
     return Ok(None)

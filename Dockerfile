@@ -57,15 +57,15 @@ COPY crates crates
 # build does not need the wasm runtime the driver can embed.
 RUN TYPHOON_SKIP_WASM_RUNTIME=1 cargo build --release --locked -p typhoon -p typhoon-runtime
 
-# The playground: web/pkg (the compiler and the runtime as WebAssembly) and
-# web/examples. Only its output goes into the image, not web/build.sh itself.
+# The website and playground: web/index.html, content-hashed web/assets/ and
+# web/examples/. Unhashed source files and web/pkg/ stay out of the image so
+# the wasm modules are not duplicated.
 COPY --from=wasm-bindgen /opt/wasm-bindgen/bin/wasm-bindgen /usr/local/bin/wasm-bindgen
 COPY examples examples
 COPY web web
 RUN bash web/build.sh \
  && mkdir -p /out/srv/web /out/srv/examples \
- && cp -R web/index.html web/main.js web/compiler.js web/style.css web/worker.js \
-          web/worker_stream.js web/pkg web/examples /out/srv/web/ \
+ && cp -R web/index.html web/assets web/examples /out/srv/web/ \
  && cp examples/*.ty /out/srv/examples/
 
 # What /api/version reports: the compiler's version and the commit being built

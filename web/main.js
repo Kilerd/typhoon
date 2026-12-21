@@ -1,13 +1,14 @@
-// The typhoon playground: an editor on the left, the compiler's output on the
-// right, and the real typhoon compiler compiled to WebAssembly in between.
+// The Typhoon website and interactive WebAssembly playground.
 //
-// Programs run here too, but not in this file: `Run` compiles with the wasm
-// backend (DESIGN 6.2.1) and hands the module to ./worker.js, because a
-// Typhoon `while True {}` would freeze a tab that ran it on the main thread.
+// The top sections showcase authentic language specimens, Go 1.27.1 benchmark
+// ratios, self-hosted server metrics and milestone status. The playground
+// section wires an editor on the left to the real Typhoon compiler compiled to
+// WebAssembly on the right, and executes compiled programs in ./worker.js so an
+// infinite loop never freezes the page.
 //
 // No bundler and no npm: this file is an ES module the browser loads directly,
 // CodeMirror comes from a CDN (with a <textarea> fallback when it does not),
-// and the wasm glue in ./pkg is produced by web/build.sh.
+// and web/build.sh emits content-hashed copies under web/assets/.
 
 import { guardCompiler } from "./compiler.js";
 
@@ -22,9 +23,11 @@ import { guardCompiler } from "./compiler.js";
 const CDN = {
   codemirror: "https://esm.sh/codemirror@6.0.2",
   language: "https://esm.sh/@codemirror/language@^6.0.0",
+  highlight: "https://esm.sh/@lezer/highlight@^1.2.0",
 };
 
 const DEFAULT_EXAMPLE = "fib.ty";
+const QUICK_PILL_FILES = ["fib.ty", "traits.ty", "generics.ty", "dict_count.ty"];
 const DEBOUNCE_MS = 150;
 
 // How long a program may run before the worker is terminated. Long enough for
@@ -43,8 +46,8 @@ const RUNTIME_URL = new URL("./pkg/typhoon_rt.wasm", import.meta.url).href;
 const WORKER_URL = new URL("./worker.js", import.meta.url);
 
 const OUTPUT_PLACEHOLDER =
-  "Nothing has run yet. Press Run (Ctrl/\u2318+Shift+Enter) to compile with the " +
-  "wasm backend and execute the program here.";
+  "Nothing has run yet. Press Run WASM (Ctrl/\u2318+Shift+Enter) to compile with the " +
+  "wasm backend and execute the program in a Web Worker.";
 
 // Shown when web/examples/ has not been generated (build.sh copies it there).
 const FALLBACK_SOURCE = `fn fib(n: int) -> int {
@@ -56,57 +59,109 @@ const FALLBACK_SOURCE = `fn fib(n: int) -> int {
 
 fn main() {
     print(fib(30))
-    let mut total = 0
     for i in range(5) {
-        let f = fib(i)
-        total = total + f
-        print(f)
+        print(fib(i))
     }
-    print(total)
 }
 `;
 
-const els = {
-  editor: document.getElementById("editor"),
-  examples: document.getElementById("example-select"),
-  run: document.getElementById("run"),
-  args: document.getElementById("args-input"),
-  stdin: document.getElementById("stdin-input"),
-  description: document.getElementById("example-description"),
-  diagCount: document.getElementById("diag-count"),
-  state: document.getElementById("status-state"),
-  timings: document.getElementById("status-timings"),
-  status: document.getElementById("status"),
-  tabs: Array.from(document.querySelectorAll(".tab")),
-  panel: (name) => document.getElementById(`panel-${name}`),
+// ------------------------------------------------ hero specimens & telemetry
+
+const HERO_SNIPPETS = {
+  main: {
+    code: `# main.ty — compiles stats.ty automatically
+import stats
+import stats.Route
+
+fn parse(line: str) -> Result<tuple<Route, int>, str> {
+    let parts = line.split(" ")
+    if len(parts) != 3 {
+        return Err(f"expected 3 fields: \`{line}\`")
+    }
+    let status = int.parse(parts[2])?
+    return Ok((Route(method=parts[0], path=parts[1]), status))
+}
+
+fn main() -> Result<None, str> {
+    let hits: stats.Counter<Route> = stats.Counter.empty()
+    let mut failed = 0
+    let logs = [
+        "GET /users 200", "POST /orders 503", "GET /users 404",
+    ]
+    for line in logs {
+        let (route, status) = parse(line)?
+        hits.add(route)
+        if 500 <= status <= 599 { failed += 1 }
+    }
+    print(hits.counts, f"{failed} failed")
+    return Ok(None)
+}`,
+    out: `{Route(method="GET", path="/users"): 2, Route(method="POST", path="/orders"): 1} 1 failed`,
+  },
+  stats: {
+    code: `# stats.ty — structs, generics & field-by-field @derive
+@derive(Eq, Hash, Ord, Repr)
+pub struct Route {
+    method: str
+    path: str
+}
+
+pub struct Counter<K: Hash + Ord> {
+    counts: dict<K, int>
+}
+
+impl<K: Hash + Ord> Counter<K> {
+    pub fn empty() -> Self {
+        return Self(counts={})
+    }
+
+    pub fn add(self, key: K) {
+        self.counts[key] = self.counts.get(key, 0) + 1
+    }
+}`,
+    out: `pub struct Route + Counter<K: Hash + Ord> compiled statically`,
+  },
+  match: {
+    code: `# Non-generic enum + exhaustive match decision tree (RFC-0008)
+@derive(Repr)
+enum Token {
+    Plus
+    Minus
+    Num(int)
+    Pair(a: int, b: int)
+}
+
+fn token_text(t: Token) -> str {
+    match t {
+        Token.Plus | Token.Minus => { return "op" }
+        Token.Num(0) => { return "zero" }
+        Token.Num(n) => { return f"num {n}" }
+        Token.Pair(a=x, b=y) => { return f"pair {x} {y}" }
+    }
+}`,
+    out: `op · zero · num 7 · pair 4 5  (exhaustive decision tree)`,
+  },
 };
 
-// --------------------------------------------------------------------- tabs
+const BENCHMARKS = [
+  { name: "k_nucleotide", ratio: 0.65, ty: null, go: null, suite: "M4 · x86-64", note: "52.5M k-mer dict lookups (interleaved --runs 9)" },
+  { name: "nbody", ratio: 0.68, ty: "0.897s", go: "1.323s", suite: "M2 · Apple M4", note: "50M N-body float integration, hardware fsqrt" },
+  { name: "spectral_norm", ratio: 0.81, ty: "1.291s", go: "1.588s", suite: "M2 · Apple M4", note: "list<float> matrix-vector multiply-add" },
+  { name: "fib", ratio: 0.82, ty: "1.212s", go: "1.476s", suite: "M2 · Apple M4", note: "fib(44) pure-CPU recursion & call overhead" },
+  { name: "bytes_scan", ratio: 0.84, ty: "0.374s", go: "0.443s", suite: "H1 · x86-64", note: "bytes index scan, append, extend, find" },
+  { name: "fasta", ratio: 0.88, ty: "1.183s", go: "1.334s", suite: "M4 · x86-64", note: "100M nucleotides, str slicing & 64 KiB stdout" },
+  { name: "fannkuch", ratio: 0.99, ty: "1.540s", go: "1.549s", suite: "M2 · Apple M4", note: "list<int> swaps with TBAA bounds hoisting" },
+  { name: "mandelbrot", ratio: 0.99, ty: "1.507s", go: "1.528s", suite: "M2 · Apple M4", note: "9000×9000 strict IEEE-754 unfused float loop" },
+  { name: "loops", ratio: 1.04, ty: "1.669s", go: "1.599s", suite: "M2 · Apple M4", note: "Tracked LLVM vs Go gc gap (matches clang -O2 C)" },
+  { name: "binary_trees", ratio: 1.06, ty: "1.667s", go: "1.567s", suite: "M2 · Apple M4", note: "202M struct nodes (Boehm GC phase; ≤ 1.0× in M5)" },
+];
 
-function selectTab(name) {
-  for (const tab of els.tabs) {
-    const active = tab.dataset.tab === name;
-    tab.setAttribute("aria-selected", String(active));
-    els.panel(tab.dataset.tab).hidden = !active;
-  }
+function escapeHtml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-for (const tab of els.tabs) {
-  tab.addEventListener("click", () => selectTab(tab.dataset.tab));
-}
-els.status.addEventListener("click", () => selectTab("diagnostics"));
+// ------------------------------------------------------------------ syntax
 
-function setPanel(name, text, placeholder) {
-  const panel = els.panel(name);
-  const empty = !text;
-  panel.textContent = empty ? placeholder : text;
-  panel.classList.toggle("empty", empty);
-}
-
-// ------------------------------------------------------------------ editor
-
-// Typhoon syntax highlighter and 4-space brace indenter built on
-// `@codemirror/language`'s `StreamLanguage`.
 const TYPHOON_KEYWORDS = new Set([
   "fn",
   "struct",
@@ -172,6 +227,182 @@ const TYPHOON_BUILTINS = new Set([
   "panic",
 ]);
 
+function highlightTyphoon(src) {
+  const tokenRe =
+    /(#[^\n]*|@[A-Za-z_][A-Za-z0-9_]*|[fb]?"(?:\\.|[^"\\])*"|[fb]?'(?:\\.|[^'\\])*'|\b\d[\d_]*(?:\.\d[\d_]*)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b|=>|\.\.)/g;
+
+  return src
+    .split("\n")
+    .map((line) => {
+      let out = "";
+      let last = 0;
+      let m;
+      tokenRe.lastIndex = 0;
+      while ((m = tokenRe.exec(line)) !== null) {
+        if (m.index > last) out += escapeHtml(line.slice(last, m.index));
+        const tok = m[0];
+        if (tok.startsWith("#")) {
+          out += `<span class="tok-cm">${escapeHtml(tok)}</span>`;
+        } else if (tok.startsWith("@")) {
+          out += `<span class="tok-at">${escapeHtml(tok)}</span>`;
+        } else if (
+          tok.startsWith('"') ||
+          tok.startsWith("'") ||
+          tok.startsWith('f"') ||
+          tok.startsWith('b"') ||
+          tok.startsWith("f'") ||
+          tok.startsWith("b'")
+        ) {
+          out += `<span class="tok-str">${escapeHtml(tok)}</span>`;
+        } else if (/^\d/.test(tok)) {
+          out += `<span class="tok-num">${escapeHtml(tok)}</span>`;
+        } else if (tok === "=>" || tok === "..") {
+          out += `<span class="tok-op">${escapeHtml(tok)}</span>`;
+        } else if (TYPHOON_KEYWORDS.has(tok)) {
+          out += `<span class="tok-kw">${escapeHtml(tok)}</span>`;
+        } else if (TYPHOON_ATOMS.has(tok)) {
+          out += `<span class="tok-atom">${escapeHtml(tok)}</span>`;
+        } else if (TYPHOON_TYPES.has(tok) || /^[A-Z][A-Za-z0-9_]*$/.test(tok)) {
+          out += `<span class="tok-ty">${escapeHtml(tok)}</span>`;
+        } else if (TYPHOON_BUILTINS.has(tok)) {
+          out += `<span class="tok-bi">${escapeHtml(tok)}</span>`;
+        } else {
+          out += escapeHtml(tok);
+        }
+        last = tokenRe.lastIndex;
+      }
+      if (last < line.length) out += escapeHtml(line.slice(last));
+      return out;
+    })
+    .join("\n");
+}
+
+function renderNumberedCode(container, src) {
+  const htmlLines = highlightTyphoon(src).split("\n");
+  container.innerHTML = htmlLines
+    .map(
+      (line, idx) =>
+        `<div class="code-line"><span class="ln">${idx + 1}</span><span class="lc">${line || " "}</span></div>`,
+    )
+    .join("");
+}
+
+function initShowcase() {
+  const heroView = document.getElementById("hero-code-view");
+  const heroOut = document.getElementById("hero-code-out");
+  const heroTabs = Array.from(document.querySelectorAll("[data-hero-file]"));
+
+  function selectHeroFile(key) {
+    const item = HERO_SNIPPETS[key] ?? HERO_SNIPPETS.main;
+    if (heroView) renderNumberedCode(heroView, item.code);
+    if (heroOut) heroOut.textContent = item.out;
+    for (const btn of heroTabs) {
+      const active = btn.dataset.heroFile === key;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+  }
+
+  for (const btn of heroTabs) {
+    btn.addEventListener("click", () => selectHeroFile(btn.dataset.heroFile));
+  }
+  selectHeroFile("main");
+
+  for (const el of document.querySelectorAll("[data-highlight]")) {
+    el.innerHTML = highlightTyphoon(el.textContent);
+  }
+
+  for (const btn of document.querySelectorAll("[data-copy]")) {
+    btn.addEventListener("click", () => {
+      const txt = btn.getAttribute("data-copy") ?? "";
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(txt).catch(() => {});
+      }
+      const prev = btn.textContent;
+      btn.textContent = "Copied";
+      setTimeout(() => {
+        btn.textContent = prev;
+      }, 1200);
+    });
+  }
+
+  const benchChart = document.getElementById("bench-chart");
+  if (benchChart) {
+    benchChart.innerHTML = BENCHMARKS.map((b) => {
+      const pct = Math.min(100, (b.ratio / 1.25) * 100).toFixed(1);
+      const isWarn = b.ratio > 1.0;
+      const timing = b.ty && b.go ? `${b.ty} / ${b.go}` : b.suite;
+      return (
+        `<div class="bench-row" title="${escapeHtml(b.note)}">` +
+        `<span class="bench-name">${escapeHtml(b.name)}</span>` +
+        `<div class="bench-track"><div class="bench-fill ${isWarn ? "warn" : ""}" style="width:${pct}%"></div></div>` +
+        `<span class="bench-ratio ${isWarn ? "warn" : ""}">${b.ratio.toFixed(2)}×</span>` +
+        `<span class="bench-meta">${escapeHtml(timing)}</span>` +
+        `</div>`
+      );
+    }).join("");
+  }
+
+  for (const link of document.querySelectorAll("[data-focus-playground]")) {
+    link.addEventListener("click", (event) => {
+      const target = document.getElementById("playground");
+      if (!target) return;
+      event.preventDefault();
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      setTimeout(() => {
+        if (editor) editor.focus();
+      }, 360);
+    });
+  }
+}
+
+// ------------------------------------------------------------ playground DOM
+
+const els = {
+  editor: document.getElementById("editor"),
+  examples: document.getElementById("example-select"),
+  pills: document.getElementById("example-pills"),
+  filename: document.getElementById("pg-filename"),
+  run: document.getElementById("run"),
+  args: document.getElementById("args-input"),
+  stdin: document.getElementById("stdin-input"),
+  description: document.getElementById("example-description"),
+  diagCount: document.getElementById("diag-count"),
+  statusDot: document.getElementById("status-dot"),
+  state: document.getElementById("status-state"),
+  timings: document.getElementById("status-timings"),
+  status: document.getElementById("status"),
+  tabs: Array.from(document.querySelectorAll(".tab")),
+  panel: (name) => document.getElementById(`panel-${name}`),
+};
+
+// --------------------------------------------------------------------- tabs
+
+function selectTab(name) {
+  for (const tab of els.tabs) {
+    const active = tab.dataset.tab === name;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+    els.panel(tab.dataset.tab).hidden = !active;
+  }
+}
+
+for (const tab of els.tabs) {
+  tab.addEventListener("click", () => selectTab(tab.dataset.tab));
+}
+els.status.addEventListener("click", () => selectTab("diagnostics"));
+
+function setPanel(name, text, placeholder) {
+  const panel = els.panel(name);
+  const empty = !text;
+  panel.textContent = empty ? placeholder : text;
+  panel.classList.toggle("empty", empty);
+}
+
+// ------------------------------------------------------------------ editor
+
+// Typhoon syntax highlighter and 4-space brace indenter built on
+// `@codemirror/language`'s `StreamLanguage`.
 function createTyphoonMode(language) {
   return language.StreamLanguage.define({
     startState: () => ({ depth: 0 }),
@@ -231,23 +462,85 @@ function createTyphoonMode(language) {
   });
 }
 
+function createStormfrontTheme(cm, language, lezerHighlight) {
+  const extensions = [
+    cm.EditorView.theme(
+      {
+        "&": {
+          color: "#eef3fa",
+          backgroundColor: "#0b0e15",
+        },
+        ".cm-content": {
+          caretColor: "#38bdf8",
+        },
+        ".cm-cursor, .cm-dropCursor": {
+          borderLeftColor: "#38bdf8",
+        },
+        "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
+          {
+            backgroundColor: "rgba(56, 189, 248, 0.22)",
+          },
+        ".cm-activeLine": {
+          backgroundColor: "rgba(56, 189, 248, 0.06)",
+        },
+        ".cm-gutters": {
+          backgroundColor: "#0b0e15",
+          color: "#64748b",
+          borderRight: "1px solid rgba(148, 174, 214, 0.14)",
+        },
+        ".cm-activeLineGutter": {
+          backgroundColor: "rgba(56, 189, 248, 0.08)",
+          color: "#93a2b8",
+        },
+        ".cm-matchingBracket": {
+          backgroundColor: "rgba(56, 189, 248, 0.2)",
+          outline: "1px solid rgba(56, 189, 248, 0.45)",
+        },
+      },
+      { dark: true },
+    ),
+  ];
+
+  if (lezerHighlight && lezerHighlight.tags && language.HighlightStyle && language.syntaxHighlighting) {
+    const t = lezerHighlight.tags;
+    const style = language.HighlightStyle.define([
+      { tag: t.keyword, color: "#c084fc", fontWeight: "500" },
+      { tag: [t.typeName, t.className], color: "#38bdf8" },
+      { tag: t.string, color: "#34d399" },
+      { tag: t.number, color: "#fbbf24" },
+      { tag: t.comment, color: "#64748b", fontStyle: "italic" },
+      { tag: t.meta, color: "#f472b6" },
+      { tag: [t.atom, t.bool, t.self], color: "#fb923c" },
+      { tag: t.standard(t.variableName), color: "#93c5fd" },
+      { tag: [t.operator, t.punctuation], color: "#38bdf8" },
+      { tag: t.bracket, color: "#93a2b8" },
+    ]);
+    extensions.push(language.syntaxHighlighting(style));
+  }
+
+  return extensions;
+}
+
 // Both editor implementations expose the same three methods, so the rest of
 // the page never learns which one it got.
 async function createEditor(host, initialDoc, onChange) {
   try {
-    const [cm, language] = await Promise.all([
+    const [cm, language, lezerHighlight] = await Promise.all([
       import(CDN.codemirror),
       import(CDN.language),
+      import(CDN.highlight).catch(() => null),
     ]);
 
     const typhoon = createTyphoonMode(language);
+    const themeExtensions = createStormfrontTheme(cm, language, lezerHighlight);
 
-    const editor = new cm.EditorView({
+    const editorView = new cm.EditorView({
       doc: initialDoc,
       parent: host,
       extensions: [
         cm.basicSetup,
         typhoon,
+        ...themeExtensions,
         language.indentUnit.of("    "),
         cm.EditorView.lineWrapping,
         cm.EditorView.updateListener.of((update) => {
@@ -257,14 +550,14 @@ async function createEditor(host, initialDoc, onChange) {
     });
 
     return {
-      getValue: () => editor.state.doc.toString(),
+      getValue: () => editorView.state.doc.toString(),
       setValue: (text) => {
-        editor.dispatch({
-          changes: { from: 0, to: editor.state.doc.length, insert: text },
+        editorView.dispatch({
+          changes: { from: 0, to: editorView.state.doc.length, insert: text },
           selection: { anchor: 0 },
         });
       },
-      focus: () => editor.focus(),
+      focus: () => editorView.focus(),
     };
   } catch (err) {
     console.warn("CodeMirror could not be loaded, falling back to a textarea", err);
@@ -319,6 +612,9 @@ document.addEventListener(
 function setStatus(cls, text) {
   els.state.className = `state ${cls}`;
   els.state.textContent = text;
+  if (els.statusDot) {
+    els.statusDot.className = `status-dot ${cls}`;
+  }
 }
 
 function compileNow() {
@@ -344,7 +640,7 @@ function compileNow() {
   setPanel(
     "diagnostics",
     result.diagnostics.join("\n\n"),
-    "No diagnostics. The program compiles.",
+    "No diagnostics. The program compiles cleanly with 0 warnings.",
   );
   setPanel(
     "llvm_ir",
@@ -359,7 +655,8 @@ function compileNow() {
     "No typed HIR: the program did not get past parsing or type checking.",
   );
 
-  els.diagCount.textContent = errors > 0 ? String(errors) : "";
+  els.diagCount.textContent = String(errors);
+  els.diagCount.classList.toggle("has-errors", errors > 0);
 
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   if (result.ok) {
@@ -391,8 +688,8 @@ function compileNow() {
 //
 // Running a program is a second compilation — the wasm backend, not the LLVM
 // one — plus a worker that instantiates the module against the Typhoon runtime
-// in web/pkg/typhoon_rt.wasm. The worker exists to be killable: `terminate()`
-// is the only way to stop wasm that has decided not to come back.
+// in typhoon_rt.wasm. The worker exists to be killable: `terminate()` is the
+// only way to stop wasm that has decided not to come back.
 
 let worker = null;
 let runTimer = null;
@@ -582,12 +879,12 @@ function runNow() {
     const suffix = message.note ? ` (${message.note})` : "";
     const footer = `exit ${message.code} · ${Math.round(message.ms)} ms${suffix}`;
     const ok = message.code === 0;
-    outputNote(footer, ok ? "ok" : "bad");
+    outputNote(`--- ${footer} ---`, ok ? "ok" : "bad");
     setStatus(ok ? "ok" : "error", footer);
   };
 
   worker.onerror = (event) => {
-    // Fires when worker.js itself cannot load — a missing web/pkg, or a
+    // Fires when worker.js itself cannot load — a missing build output, or a
     // browser that ignored `type: "module"`.
     event.preventDefault();
     console.error(event.message ?? event);
@@ -689,6 +986,19 @@ async function setupExamples() {
     els.examples.appendChild(option);
   }
 
+  const syncExampleChrome = (file) => {
+    if (els.filename) els.filename.textContent = file;
+    const selected = els.examples.selectedOptions[0];
+    if (els.description) {
+      els.description.textContent = selected ? selected.dataset.description : "";
+    }
+    if (els.pills) {
+      for (const pill of els.pills.querySelectorAll(".ide-pill")) {
+        pill.classList.toggle("active", pill.dataset.ex === file);
+      }
+    }
+  };
+
   // An example that fails to load (a network error, a response that is not
   // JSON) leaves the editor as it is; the playground keeps working.
   const load = async (file) => {
@@ -700,11 +1010,29 @@ async function setupExamples() {
       console.warn(`could not load the example ${file}`, err);
     }
     if (text === null) return;
+    els.examples.value = file;
     editor.setValue(text);
-    const selected = els.examples.selectedOptions[0];
-    els.description.textContent = selected ? selected.dataset.description : "";
+    syncExampleChrome(file);
     compileNow();
   };
+
+  // Populate quick-example pills synced bidirectionally with <select>.
+  if (els.pills) {
+    els.pills.innerHTML = "";
+    const preferred = QUICK_PILL_FILES
+      .map((file) => examples.find((e) => e.file === file))
+      .filter(Boolean);
+    const pillList = preferred.length > 0 ? preferred : examples.slice(0, 4);
+    for (const ex of pillList) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ide-pill";
+      btn.dataset.ex = ex.file;
+      btn.textContent = ex.file;
+      btn.addEventListener("click", () => load(ex.file));
+      els.pills.appendChild(btn);
+    }
+  }
 
   els.examples.addEventListener("change", () => load(els.examples.value));
 
@@ -716,6 +1044,7 @@ async function setupExamples() {
 }
 
 async function main() {
+  initShowcase();
   selectTab("llvm_ir");
   setPanel("output", "", OUTPUT_PLACEHOLDER);
   // Armed once the compiler is in memory; a click before that would do
@@ -746,7 +1075,6 @@ async function main() {
 
   await setupExamples();
   compileNow();
-  editor.focus();
 }
 
 main();

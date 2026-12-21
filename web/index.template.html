@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Typhoon — Pythonic Clarity, Go-Class Speed, One Static Binary</title>
+  <meta
+    name="description"
+    content="Typhoon pairs Pythonic readability and uniform brace blocks with static semantics, LLVM native binaries, and an interactive WebAssembly playground."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <!-- Subtle barometric top atmosphere -->
+  <div class="storm-backdrop" aria-hidden="true">
+    <svg class="isobar-svg" viewBox="0 0 1440 760" fill="none" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMin slice">
+      <defs>
+        <radialGradient id="eyeGlow" cx="72%" cy="32%" r="48%">
+          <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16" />
+          <stop offset="45%" stop-color="#6366F1" stop-opacity="0.06" />
+          <stop offset="100%" stop-color="#090B10" stop-opacity="0" />
+        </radialGradient>
+        <linearGradient id="ringStroke" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28" />
+          <stop offset="50%" stop-color="#6366F1" stop-opacity="0.16" />
+          <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.03" />
+        </linearGradient>
+      </defs>
+      <rect width="1440" height="760" fill="url(#eyeGlow)" />
+      <!-- Precision storm-eye barometric contours -->
+      <g transform="translate(1040 245)" stroke="url(#ringStroke)" stroke-width="1">
+        <ellipse rx="110" ry="74" transform="rotate(-14)" />
+        <ellipse rx="185" ry="126" transform="rotate(-14)" stroke-dasharray="4 6" />
+        <ellipse rx="270" ry="184" transform="rotate(-14)" />
+        <ellipse rx="368" ry="252" transform="rotate(-14)" stroke-opacity="0.7" />
+        <ellipse rx="480" ry="330" transform="rotate(-14)" stroke-opacity="0.45" />
+        <ellipse rx="610" ry="420" transform="rotate(-14)" stroke-opacity="0.25" />
+        <circle r="4" fill="#38BDF8" fill-opacity="0.55" stroke="none" />
+      </g>
+      <line x1="0" y1="759.5" x2="1440" y2="759.5" stroke="#38BDF8" stroke-opacity="0.12" />
+    </svg>
+  </div>
+
+  <!-- Navigation -->
+  <header class="nav-wrap">
+    <div class="container nav-inner">
+      <a class="brand" href="#top" aria-label="Typhoon Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 28 28" fill="none">
+            <rect width="28" height="28" rx="7" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.45" />
+            <path d="M19.5 9.2C16.2 7.2 11.4 8.2 9.4 11.6C8.1 13.8 8.7 16.7 10.9 18C12.7 19.1 15 18.5 16.1 16.7" stroke="#38BDF8" stroke-width="2" stroke-linecap="round" />
+            <path d="M8.5 18.8C11.8 20.8 16.6 19.8 18.6 16.4C19.9 14.2 19.3 11.3 17.1 10C15.3 8.9 13 9.5 11.9 11.3" stroke="#818CF8" stroke-width="2" stroke-linecap="round" />
+            <circle cx="14" cy="14" r="1.8" fill="#E0F2FE" />
+          </svg>
+        </span>
+        <span class="brand-name">Typhoon</span>
+        <span class="brand-tag">LLVM + WASM</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Language</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#playground">Playground</a>
+        <a href="#roadmap">Roadmap</a>
+        <a href="#cli">CLI</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn-ghost" href="https://github.com/Kilerd/typhoon" target="_blank" rel="noreferrer">GitHub</a>
+        <a class="btn-primary-sm" href="#playground" data-focus-playground>Try in Browser</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="pulse-dot"></span>
+            <span>Active development · M0–M4, W1, H1–H3 shipped</span>
+          </div>
+          <h1>
+            Pythonic clarity.<br />
+            <span class="accent-text">Go-class speed.</span><br />
+            One static binary.
+          </h1>
+          <p class="hero-lead">
+            Typhoon pairs uniform <code>{ ... }</code> blocks and Python's clean ergonomics with strictly static semantics, a Rust compiler toolchain, LLVM native binaries, and a shared WebAssembly backend.
+          </p>
+
+          <div class="hero-cta-row">
+            <a class="btn-primary" href="#playground" data-focus-playground>
+              <span>Launch WASM Playground</span>
+              <span aria-hidden="true">→</span>
+            </a>
+            <div class="cli-pill" title="Compile a single native static binary">
+              <span class="prompt">$</span>
+              <code>typhoon build main.ty</code>
+              <button class="copy-btn" type="button" data-copy="typhoon build main.ty">Copy</button>
+            </div>
+          </div>
+
+          <div class="hero-metrics" aria-label="Verified repository metrics">
+            <div class="metric-card">
+              <div class="metric-val">0.68× <span class="metric-unit">Go</span></div>
+              <div class="metric-lbl">nbody benchmark</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-val">73.7k <span class="metric-unit">rps</span></div>
+              <div class="metric-lbl">site/server.ty 1-core</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-val">20.6 <span class="metric-unit">MB</span></div>
+              <div class="metric-lbl">distroless site image</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-val">~7 <span class="metric-unit">MB</span></div>
+              <div class="metric-lbl">1h soak RSS flat</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <!-- Code specimen window -->
+          <div class="code-window">
+            <div class="code-window-bar">
+              <div class="window-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <div class="file-tabs" role="tablist" aria-label="Code examples">
+                <button class="file-tab active" type="button" role="tab" aria-selected="true" data-hero-file="main">main.ty</button>
+                <button class="file-tab" type="button" role="tab" aria-selected="false" data-hero-file="stats">stats.ty</button>
+                <button class="file-tab" type="button" role="tab" aria-selected="false" data-hero-file="match">enum_match.ty</button>
+              </div>
+              <span class="file-meta">static · zero Any</span>
+            </div>
+            <div class="code-window-body" id="hero-code-view"></div>
+            <div class="code-window-foot">
+              <span class="foot-tag">stdout</span>
+              <code id="hero-code-out">{Route(method="GET", path="/users"): 2, Route(method="POST", path="/orders"): 1} 1 failed</code>
+            </div>
+          </div>
+
+          <!-- Compiler Pipeline Schematic -->
+          <div class="pipeline-card" id="compiler-pipeline" aria-label="Typhoon compiler pipeline">
+            <div class="pipeline-head">
+              <span class="pipeline-title">COMPILER PIPELINE</span>
+              <span class="pipeline-sub">Shared Rust frontend · Dual backend</span>
+            </div>
+            <div class="pipeline-flow">
+              <div class="pipe-stages">
+                <div class="pipe-node">
+                  <span class="pipe-k">INPUT</span>
+                  <strong>.ty Modules</strong>
+                </div>
+                <span class="pipe-arrow" aria-hidden="true">→</span>
+                <div class="pipe-node">
+                  <span class="pipe-k">FRONTEND</span>
+                  <strong>Lexer · Parser · Sema</strong>
+                </div>
+                <span class="pipe-arrow" aria-hidden="true">→</span>
+                <div class="pipe-node pipe-node-accent">
+                  <span class="pipe-k">IR</span>
+                  <strong>Typed HIR</strong>
+                </div>
+              </div>
+              <div class="pipe-fork">
+                <div class="pipe-branch pipe-native">
+                  <span class="branch-dot"></span>
+                  <span>LLVM IR → <code>clang -O2</code> + Boehm GC → <strong>Native ELF/Mach-O</strong></span>
+                </div>
+                <div class="pipe-branch pipe-wasm">
+                  <span class="branch-dot"></span>
+                  <span>WASM Codegen + <code>typhoon_rt.wasm</code> → <strong>Browser / Node</strong></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Language Features -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">01 / LANGUAGE ARCHITECTURE</div>
+          <h2>Static semantics under familiar syntax.</h2>
+          <p class="section-sub">
+            No <code>Any</code>, no <code>eval</code>, no monkey-patching, no runtime type dispatch. Every type is resolved at compile time while keeping local code concise.
+          </p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-idx">01</span>
+              <span class="feature-badge">M2 / M3</span>
+            </div>
+            <h3>Structs, <code>impl</code> &amp; <code>@derive</code></h3>
+            <p>Data lives in <code>struct</code>, behavior in <code>impl</code> blocks. <code>@derive(Eq, Ord, Hash, Repr)</code> synthesizes structural equality, ordering, hashing, and formatting field by field.</p>
+            <pre class="mini-code" data-highlight>@derive(Eq, Hash, Ord, Repr)
+pub struct Route {
+    method: str
+    path: str
+}</pre>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-idx">02</span>
+              <span class="feature-badge">M3</span>
+            </div>
+            <h3>Monomorphised Generics &amp; Nominal Traits</h3>
+            <p>Bounded generics are checked once at their definition and statically dispatched with zero vtables. Supports default trait methods and dunder operator overloading.</p>
+            <pre class="mini-code" data-highlight>fn total_area&lt;T: Shape&gt;(xs: list&lt;T&gt;) -&gt; float {
+    let mut s = 0.0
+    for x in xs { s += x.area() }
+    return s
+}</pre>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-idx">03</span>
+              <span class="feature-badge">M4</span>
+            </div>
+            <h3>Errors as Values &amp; Narrowing</h3>
+            <p><code>Result&lt;T, E&gt;</code> with postfix <code>?</code> and flow-sensitive <code>is Ok</code> / <code>is None</code> narrowing. Unboxed value unions, zero hidden exceptions, unused <code>Result</code> rejected at compile time.</p>
+            <pre class="mini-code" data-highlight>fn port(raw: str) -&gt; Result&lt;int, str&gt; {
+    let n = int.parse(raw)?
+    if n &lt; 1 or n &gt; 65535 { return Err("range") }
+    return Ok(n)
+}</pre>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-idx">04</span>
+              <span class="feature-badge">RFC-0008</span>
+            </div>
+            <h3>Enums &amp; Maranget Decision Trees</h3>
+            <p>Non-generic data-carrying <code>enum</code> (unit, tuple, and named variants) with exhaustive <code>match</code> compiled into bounded decision trees with reachability checks.</p>
+            <pre class="mini-code" data-highlight>match token {
+    Token.Plus | Token.Minus =&gt; { return "op" }
+    Token.Num(0) =&gt; { return "zero" }
+    Token.Num(n) =&gt; { return f"num({n})" }
+}</pre>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-idx">05</span>
+              <span class="feature-badge">H1 / H2</span>
+            </div>
+            <h3>Inline Hot Paths &amp; Source Stdlib</h3>
+            <p>TBAA-annotated list headers let LLVM hoist bounds checks and data pointers out of tight loops. Includes mutable <code>bytes</code>, <code>std.net</code>, <code>std.http</code>, and <code>std.json</code>.</p>
+            <pre class="mini-code" data-highlight>import std.http
+import std.net
+
+let ln = net.listen("0.0.0.0:8080")?
+http.serve_listener(ln, site, cfg)?</pre>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-idx">06</span>
+              <span class="feature-badge">W1 / M4</span>
+            </div>
+            <h3>Native Binary + WebAssembly Parity</h3>
+            <p>Emit one native binary with static Boehm GC, or <code>--target wasm</code> with <code>typhoon_rt.wasm</code> and an ES loader verified byte-for-byte against native under <code>wasmtime</code>.</p>
+            <pre class="mini-code" data-highlight># Native static executable (macOS / Linux)
+typhoon build -O2 main.ty -o app
+# WebAssembly + ES loader (Node &amp; Browser)
+typhoon build --target wasm main.ty</pre>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Benchmarks & Self-Hosted Telemetry -->
+    <section id="benchmarks" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">02 / PERFORMANCE TELEMETRY</div>
+          <h2>Measured against Go 1.27.1 — byte-identical stdout.</h2>
+          <p class="section-sub">
+            Every benchmark runs algorithmically identical <code>main.ty</code> and <code>main.go</code> implementations in interleaved rounds and diffs stdout byte-for-byte. Lower ratio means faster than Go.
+          </p>
+        </div>
+
+        <div class="bench-layout">
+          <div class="bench-panel">
+            <div class="bench-panel-head">
+              <div>
+                <strong>Typhoon / Go Wall-Clock Ratio</strong>
+                <span class="muted-inline">· median interleaved runs</span>
+              </div>
+              <div class="bench-legend">
+                <span class="leg-item"><i class="dot-cyan"></i>≤ 1.00× (Faster/Parity)</span>
+                <span class="leg-item"><i class="dot-amber"></i>&gt; 1.00× (Tracked / GC Phase)</span>
+              </div>
+            </div>
+            <div class="bench-chart" id="bench-chart"></div>
+            <div class="bench-footnote">
+              M2 suite measured on Apple M4 (<code>--runs 7</code>, <code>go1.27.1</code>). M4 (<code>k_nucleotide</code>, <code>fasta</code>, <code>--runs 9</code>) and H1 (<code>bytes_scan</code>, <code>--runs 7</code>) measured on x86-64 Linux. <code>loops</code> (1.04×) matches <code>clang -O2</code> on identical C; <code>binary_trees</code> (1.06×) meets its ≤ 2.0× Boehm GC target (tightens to ≤ 1.0× in M5).
+            </div>
+          </div>
+
+          <aside class="dogfood-panel">
+            <div class="dogfood-badge">H3 VERIFIED · DOGFOODING</div>
+            <h3>Served by Typhoon itself.</h3>
+            <p class="dogfood-desc">
+              <code>site/server.ty</code> serves the playground, <code>/healthz</code>, and read-only JSON APIs on the single-threaded <code>std.http</code> poll event loop inside a read-only distroless container.
+            </p>
+            <div class="dogfood-stats">
+              <div class="df-stat">
+                <span class="df-label">/healthz (1-core, 50 conc)</span>
+                <span class="df-value">73,685 <small>rps · p99 0.88 ms</small></span>
+              </div>
+              <div class="df-stat">
+                <span class="df-label">50 KB static asset</span>
+                <span class="df-value">44,253 <small>rps · p99 1.47 ms</small></span>
+              </div>
+              <div class="df-stat">
+                <span class="df-label">Distroless image</span>
+                <span class="df-value">~20.6 MB <small>non-root · ro rootfs</small></span>
+              </div>
+              <div class="df-stat">
+                <span class="df-label">1-hour soak RSS</span>
+                <span class="df-value">~7 MB <small>flat · 0 errors</small></span>
+              </div>
+              <div class="df-stat">
+                <span class="df-label">SIGTERM graceful drain</span>
+                <span class="df-value">120/120 <small>exit 0 · max 0.94 s</small></span>
+              </div>
+            </div>
+            <div class="df-footer">
+              Live deployment: <a href="https://typhoon.kilerd.me" target="_blank" rel="noreferrer">typhoon.kilerd.me</a>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full-Width IDE WASM Playground -->
+    <section id="playground" class="section playground-section">
+      <div class="container">
+        <div class="pg-section-head">
+          <div>
+            <div class="section-kicker">03 / INTERACTIVE WEBASSEMBLY PLAYGROUND</div>
+            <h2>Inspect every stage. Run in a Web Worker.</h2>
+          </div>
+          <p class="pg-honest-note">
+            Real Rust compiler compiled to WASM (64 MiB + 1 KiB/B memory cap, reset on trap). Single-file editor with virtual <code>std.*</code> modules; 10&nbsp;s worker timeout; v1 WASM has no GC yet so allocation-heavy loops run out of memory. Native execution: <code>typhoon run file.ty</code>.
+          </p>
+        </div>
+
+        <div class="ide-shell">
+          <!-- IDE Toolbar -->
+          <div class="ide-toolbar">
+            <div class="ide-tb-left">
+              <label class="ide-label" for="example-select">Example</label>
+              <select id="example-select" class="ide-select" aria-label="Load an example program">
+                <option value="">loading…</option>
+              </select>
+              <div class="ide-pills" id="example-pills" role="group" aria-label="Quick examples"></div>
+            </div>
+            <div class="ide-tb-right">
+              <span class="ide-shortcut">Ctrl/&#8984;+Enter compiles · +Shift runs</span>
+              <button id="run" class="btn-run" type="button" title="Compile and run (Ctrl/&#8984;+Shift+Enter)">
+                <span class="run-tri" aria-hidden="true">▶</span> Run WASM
+              </button>
+            </div>
+          </div>
+
+          <!-- Dual Pane Workspace -->
+          <div class="ide-panes">
+            <!-- Left: Editor + Args/Stdin -->
+            <div class="ide-pane ide-editor-pane">
+              <div class="pane-subhead">
+                <span class="pane-file" id="pg-filename">fib.ty</span>
+                <span class="pane-desc" id="example-description"></span>
+              </div>
+              <div id="editor" class="ide-editor-host"></div>
+              <div class="ide-io">
+                <div class="io-grid">
+                  <div class="io-field">
+                    <label for="args-input">Args <span class="io-hint">std.env.args()</span></label>
+                    <input
+                      id="args-input"
+                      type="text"
+                      placeholder="space-separated CLI arguments (e.g. --limit 200)"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                  </div>
+                  <div class="io-field">
+                    <label for="stdin-input">Stdin <span class="io-hint">std.io.read_line() / read_stdin()</span></label>
+                    <textarea
+                      id="stdin-input"
+                      rows="3"
+                      placeholder="standard input lines passed to the WASM worker"
+                      spellcheck="false"
+                    ></textarea>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right: Output / IR / HIR / AST / Tokens / Diagnostics -->
+            <div class="ide-pane ide-output-pane">
+              <div class="ide-tabs" role="tablist" aria-label="Compiler output">
+                <button class="ide-tab tab" role="tab" data-tab="diagnostics" aria-selected="false">
+                  Diagnostics <span id="diag-count" class="diag-pill">0</span>
+                </button>
+                <button class="ide-tab tab" role="tab" data-tab="output" aria-selected="false">Output</button>
+                <button class="ide-tab tab active" role="tab" data-tab="llvm_ir" aria-selected="true">LLVM IR</button>
+                <button class="ide-tab tab" role="tab" data-tab="hir" aria-selected="false">HIR</button>
+                <button class="ide-tab tab" role="tab" data-tab="ast" aria-selected="false">AST</button>
+                <button class="ide-tab tab" role="tab" data-tab="tokens" aria-selected="false">Tokens</button>
+              </div>
+              <div class="ide-panels">
+                <pre class="ide-panel panel" id="panel-diagnostics" role="tabpanel" hidden></pre>
+                <pre class="ide-panel panel" id="panel-output" role="tabpanel" hidden></pre>
+                <pre class="ide-panel panel" id="panel-llvm_ir" role="tabpanel"></pre>
+                <pre class="ide-panel panel" id="panel-hir" role="tabpanel" hidden></pre>
+                <pre class="ide-panel panel" id="panel-ast" role="tabpanel" hidden></pre>
+                <pre class="ide-panel panel" id="panel-tokens" role="tabpanel" hidden></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- Status Bar -->
+          <div class="ide-statusbar" id="status" title="Show the Diagnostics tab">
+            <span class="status-left">
+              <span class="status-dot busy" id="status-dot"></span>
+              <span id="status-state" class="state busy">loading the compiler…</span>
+            </span>
+            <span class="status-right" id="status-timings"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Milestone Roadmap -->
+    <section id="roadmap" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">04 / MEASURABLE ROADMAP</div>
+          <h2>Every milestone exits on a benchmark or golden test.</h2>
+          <p class="section-sub">
+            Typhoon is under active development and not production-ready yet. Progress is tracked strictly in <code>docs/DESIGN.md §8</code>.
+          </p>
+        </div>
+
+        <div class="roadmap-grid">
+          <div class="rm-column">
+            <div class="rm-col-head">
+              <span class="rm-dot done"></span>
+              <h3>Shipped Foundations</h3>
+              <span class="rm-count">9 Done</span>
+            </div>
+            <ul class="rm-list">
+              <li><span class="rm-id done">M0–M1</span><div><strong>Numeric Core</strong><p>Toolchain, Boehm GC linkage, fib 0.82×, nbody 0.68×, spectral-norm 0.81× Go.</p></div></li>
+              <li><span class="rm-id done">M2</span><div><strong>Data Structures</strong><p><code>struct</code>/<code>impl</code>, <code>str</code>, <code>list&lt;T&gt;</code>, <code>tuple</code>, fannkuch 0.99×, binary-trees 1.06×.</p></div></li>
+              <li><span class="rm-id done">W1</span><div><strong>WebAssembly Backend</strong><p>HIR → WASM, shared runtime, CLI <code>--target wasm</code>, byte-identical under <code>wasmtime</code>.</p></div></li>
+              <li><span class="rm-id done">M3–M4</span><div><strong>Generics, Traits, Errors &amp; Modules</strong><p>Monomorphised generics, nominal traits, <code>Result</code>+<code>?</code>, <code>import</code>, C FFI, k-nucleotide 0.65×, fasta 0.88×.</p></div></li>
+              <li><span class="rm-id done">H1–H3</span><div><strong>Runtime, HTTP &amp; Self-Hosted Site</strong><p><code>bytes</code>, <code>std.net</code>, <code>std.http</code>, <code>std.json</code>, <code>site/server.ty</code> live in 20.6 MB distroless image.</p></div></li>
+            </ul>
+          </div>
+
+          <div class="rm-column">
+            <div class="rm-col-head">
+              <span class="rm-dot active"></span>
+              <h3>Self-Hosting Track</h3>
+              <span class="rm-count">B1–B5</span>
+            </div>
+            <ul class="rm-list">
+              <li><span class="rm-id active">B1</span><div><strong>Bootstrap Prerequisites</strong><p>Non-generic <code>enum</code> + <code>match</code> decision trees landed; <code>std.process</code>, compile-time reflection &amp; ~30k LOC bench next.</p></div></li>
+              <li><span class="rm-id next">B2</span><div><strong>Frontend Port</strong><p>Port <code>lexer</code>, <code>parser</code>, and <code>ast</code> to Typhoon with canonical dump diffing.</p></div></li>
+              <li><span class="rm-id next">B3</span><div><strong>Sema Port</strong><p>Port <code>loader</code> and <code>sema</code> with HIR &amp; diagnostic parity checks.</p></div></li>
+              <li><span class="rm-id next">B4</span><div><strong>Native Backend &amp; Driver</strong><p>Port native codegen, diagnostics, and CLI driver (runtime stays in Rust).</p></div></li>
+              <li><span class="rm-id next">B5</span><div><strong>Bootstrap Closure</strong><p>Stage0 → Stage3 pipeline with byte-identical Stage2/Stage3 LLVM IR and Linux binaries.</p></div></li>
+            </ul>
+          </div>
+
+          <div class="rm-column">
+            <div class="rm-col-head">
+              <span class="rm-dot planned"></span>
+              <h3>Beyond Bootstrap</h3>
+              <span class="rm-count">M5–M6</span>
+            </div>
+            <ul class="rm-list">
+              <li><span class="rm-id next">M5</span><div><strong>Performance &amp; Developer UX</strong><p>Escape analysis, GC replacement study (binary-trees ≤ 1.0×), JIT <code>run</code>, rich diagnostics, formatter.</p></div></li>
+              <li><span class="rm-id next">M6</span><div><strong>Concurrency Model</strong><p>Design decided alongside M5 GC architecture; event-loop servers run single-threaded today.</p></div></li>
+            </ul>
+            <div class="rm-callout">
+              <strong>Open Design Process</strong>
+              <p>All 15 accepted RFCs — from brace blocks to source-written <code>std.http</code> — are documented openly in <code>docs/rfcs/</code>.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CLI Quickstart -->
+    <section id="cli" class="section">
+      <div class="container">
+        <div class="cli-card">
+          <div class="cli-card-copy">
+            <div class="section-kicker">05 / QUICKSTART CLI</div>
+            <h2>Build from source in three commands.</h2>
+            <p>Requires Rust, system <code>clang</code>/LLVM, and Boehm GC (<code>bdw-gc</code> / <code>libgc-dev</code>). Run single files, multi-module projects, WASM builds, or the self-hosted website server.</p>
+            <div class="cli-cmd-grid">
+              <div><code>typhoon build main.ty</code><span>Native static binary</span></div>
+              <div><code>typhoon run main.ty</code><span>Compile &amp; execute</span></div>
+              <div><code>typhoon emit-ir main.ty</code><span>Print textual LLVM IR</span></div>
+              <div><code>typhoon check main.ty</code><span>Frontend type-check only</span></div>
+            </div>
+          </div>
+          <div class="cli-terminal">
+            <div class="term-bar">
+              <span>terminal · zsh</span>
+              <div class="term-bar-right">
+                <span class="term-badge">MIT License</span>
+                <button
+                  class="copy-btn"
+                  type="button"
+                  data-copy="cargo build --release --workspace &amp;&amp; target/release/typhoon run examples/traits.ty"
+                >Copy</button>
+              </div>
+            </div>
+            <pre class="term-body"><span class="t-dim"># 1. Install toolchain dependencies (macOS / Debian)</span>
+<span class="t-pr">$</span> brew install llvm bdw-gc
+<span class="t-dim"># or: sudo apt-get install -y clang llvm libgc-dev</span>
+
+<span class="t-dim"># 2. Build compiler, runtime &amp; verify golden suite</span>
+<span class="t-pr">$</span> cargo build --release --workspace
+<span class="t-pr">$</span> cargo test --workspace
+
+<span class="t-dim"># 3. Compile native, emit WASM, or run the website server</span>
+<span class="t-pr">$</span> target/release/typhoon run examples/traits.ty
+<span class="t-pr">$</span> target/release/typhoon build --target wasm examples/fib.ty
+<span class="t-pr">$</span> target/release/typhoon run site/server.ty</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <strong>Typhoon</strong>
+        <span>Pythonic readability · Static semantics · LLVM &amp; WebAssembly · MIT License</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/Kilerd/typhoon" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/Kilerd/typhoon/blob/master/docs/DESIGN.md" target="_blank" rel="noreferrer">DESIGN.md</a>
+        <a href="https://github.com/Kilerd/typhoon/tree/master/docs/rfcs" target="_blank" rel="noreferrer">RFCs</a>
+        <a href="https://typhoon.kilerd.me" target="_blank" rel="noreferrer">typhoon.kilerd.me</a>
+        <a href="https://kilerd.github.io/typhoon/" target="_blank" rel="noreferrer">GitHub Pages</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

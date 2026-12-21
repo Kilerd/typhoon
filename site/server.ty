@@ -25,9 +25,12 @@
 # above 0) is answered 413 as soon as its head is read, before any of the body
 # is buffered.
 #
-# A 200 carries `Cache-Control: no-cache`: file names do not change between
-# releases, so nothing may be reused without asking again, and a cache in front
-# of the server has to be told explicitly what to keep.
+# Content-hashed static assets under `assets/` carry
+# `Cache-Control: public, max-age=31536000, immutable` so proxies and browsers
+# reuse them across visits. Every other 200 (`index.html`, `/healthz`,
+# `/api/*`, and unhashed static files under `examples/`) carries
+# `Cache-Control: no-cache` so updates take effect immediately. Every 200 also
+# sends `X-Content-Type-Options: nosniff`.
 #
 # SIGTERM or Ctrl-C stops accepting, lets the requests in flight finish for up
 # to 1.5 s, and exits with status 0. Every response logs one line to stderr.
@@ -51,6 +54,13 @@ const USAGE: str = "usage: server [--listen ADDR] [--web-dir DIR] [--examples-di
 const ALLOW: str = "GET, HEAD"
 const EXAMPLE_PREFIX: str = "/api/examples/"
 const JSON_TYPE: str = "application/json; charset=utf-8"
+const CACHE_NO_CACHE: str = "no-cache"
+const CACHE_IMMUTABLE: str = "public, max-age=31536000, immutable"
+
+struct Routed {
+    response: Response
+    cache_control: str = CACHE_NO_CACHE
+}
 
 fn env_or(name: str, fallback: str) -> str {
     let value = env.get(name)
@@ -141,50 +151,57 @@ impl Site {
     }
 
     # The response to a GET of `path`.
-    fn route(self, path: str) -> Response {
+    fn route(self, path: str) -> Routed {
         if path == "/healthz" {
-            return Response.text(200, "ok")
+            return Routed(response=Response.text(200, "ok"))
         }
         if path == "/api/version" {
-            return Response.bytes(200, JSON_TYPE, self.version)
+            return Routed(response=Response.bytes(200, JSON_TYPE, self.version))
         }
         if path == "/api/examples" {
-            return Response.bytes(200, JSON_TYPE, self.examples_index)
+            return Routed(response=Response.bytes(200, JSON_TYPE, self.examples_index))
         }
         if path.startswith(EXAMPLE_PREFIX) {
             let detail = self.example_details.get(path[len(EXAMPLE_PREFIX):])
             if detail is None {
-                return Response.text(404, "not found")
+                return Routed(response=Response.text(404, "not found"))
             }
-            return Response.bytes(200, JSON_TYPE, detail)
+            return Routed(response=Response.bytes(200, JSON_TYPE, detail))
         }
         # `resolve_static_path` rejects `..`, `.`-prefixed and malformed
         # segments with a 400; whatever it returns is a key of `files` or
         # nothing, so a request never reaches outside WEB_DIR.
         let rel = proto.resolve_static_path(path)
         if rel is Err {
-            return Response.text(rel.status, rel.message)
+            return Routed(response=Response.text(rel.status, rel.message))
         }
         let file = self.files.get(rel)
         if file is None {
-            return Response.text(404, "not found")
+            return Routed(response=Response.text(404, "not found"))
         }
-        return Response.bytes(200, file.content_type, file.body)
+        let mut cache = CACHE_NO_CACHE
+        if file.immutable {
+            cache = CACHE_IMMUTABLE
+        }
+        return Routed(
+            response=Response.bytes(200, file.content_type, file.body),
+            cache_control=cache,
+        )
     }
 }
 
 impl http.Handler for Site {
     fn handle(self, req: Request) -> Response {
-        let resp = self.route(req.path)
-        if resp.status != 200 {
-            return resp
+        let routed = self.route(req.path)
+        if routed.response.status != 200 {
+            return routed.response
         }
         # Every resource is read-only. One that exists answers other methods
         # with a 405; a path that names nothing stays a 404 whatever the method.
         if req.method != "GET" and req.method != "HEAD" {
             return Response.empty(405).with_header("Allow", ALLOW)
         }
-        return resp.with_header("Cache-Control", "no-cache").with_header("X-Content-Type-Options", "nosniff")
+        return routed.response.with_header("Cache-Control", routed.cache_control).with_header("X-Content-Type-Options", "nosniff")
     }
 }
 
