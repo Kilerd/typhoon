@@ -20,8 +20,10 @@ impl Parser<'_> {
         let value = self.parse_link_attr_arg();
         let attr_span = at.merge(self.prev_span());
         match self.kind() {
+            // Another attribute on the same line is reported by the loop
+            // that reads the attributes (RFC-0015 §4.4 #6).
             _ if self.line_start() => {}
-            TokenKind::Eof => {}
+            TokenKind::Eof | TokenKind::At => {}
             TokenKind::Extern | TokenKind::Pub => {
                 let span = self.span();
                 self.report(
@@ -180,6 +182,7 @@ impl Parser<'_> {
                         fns.push(func);
                     }
                 }
+                TokenKind::Semi => self.reject_stray_semi(),
                 _ => {
                     let span = self.span();
                     self.report(

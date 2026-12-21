@@ -186,8 +186,9 @@ impl Parser<'_> {
         let span = self.span_from(start);
         if value.is_none() && !ends && self.line_start() {
             if !self.current_token_reported() {
+                // That note explains the line break, whatever the token.
                 let diag = self
-                    .missing_semi("`return`")
+                    .missing_semi_without_note("`return`")
                     .with_note("the value of `return` must start on the same line as `return`");
                 self.report(diag);
             }

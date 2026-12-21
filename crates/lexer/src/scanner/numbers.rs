@@ -114,6 +114,9 @@ impl Scanner<'_> {
         }
         let span = Span::new(last.span.file, last.span.start, end_at);
         *last = Token::new(TokenKind::Int(i64::MIN), span).with_line_start(last.line_start);
+        // The literal took the place of a token, so a line break between the
+        // sign and the digits marks nothing after them (RFC-0015 §4.2 #2).
+        self.at_line_start = false;
         true
     }
 

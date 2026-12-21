@@ -364,6 +364,12 @@ fn a_bare_tuple_without_its_semicolon_points_at_the_line_break() {
     for (body, what) in [
         ("let t = 1,\nxs.pop();", "a `let` declaration"),
         ("a, b = 1, 2,\nlog(a);", "an assignment"),
+        // A `(` after the `,` could not continue the tuple anyway.
+        ("let t = 1,\n(2, 3);", "a `let` declaration"),
+        // Nor does speculation on type arguments cross that `,`, at any
+        // depth: this is not the call `a<b<c, d>>(e)`.
+        ("let t = a < b < c,\nd >> (e);", "a `let` declaration"),
+        ("let t = a < b,\nc > (d);", "a `let` declaration"),
     ] {
         let src = wrap_in_main(body);
         let diag = only_diag(&src);
@@ -393,6 +399,33 @@ fn the_value_of_return_starts_on_its_line() {
     assert_eq!(list.len(), 2);
     assert!(matches!(list[0].kind, StmtKind::Return(None)));
     assert!(matches!(list[1].kind, StmtKind::Expr(_)));
+    // That note explains a `(` on the next line too.
+    let diag = only_diag("fn f() {\n    return\n    (1);\n}\n");
+    assert_eq!(
+        diag.notes,
+        ["the value of `return` must start on the same line as `return`"]
+    );
+}
+
+#[test]
+fn type_arguments_may_span_lines_inside_parentheses_of_a_bare_tuple() {
+    let list = stmts("let t = (f<dict<str,\n    int>>(x)), 1;");
+    let StmtKind::Let {
+        value: Some(value), ..
+    } = &list[0].kind
+    else {
+        panic!("expected an initialized `let`");
+    };
+    let ExprKind::Tuple(items) = &value.kind else {
+        panic!("expected a tuple, got {:?}", value.kind);
+    };
+    assert!(matches!(
+        &items[0].kind,
+        ExprKind::Call {
+            type_args: Some(_),
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -411,6 +444,10 @@ fn a_semicolon_that_ends_no_statement_is_unnecessary() {
         "trait T {\n    fn f(self) {};\n}\n".to_string(),
         "trait T {\n    fn f(self) -> int;\n};\n".to_string(),
         "extern libc {\n    fn abs(n: c_int) -> c_int;\n};\n".to_string(),
+        // Between the members of an `impl`, `trait`, or `extern` block.
+        "struct S {}\nimpl S {\n    fn f(self) {}\n    ;\n}\n".to_string(),
+        "trait T {\n    fn f(self);;\n}\n".to_string(),
+        "extern libc {\n    fn abs(n: c_int) -> c_int;;\n}\n".to_string(),
     ] {
         let diag = only_diag(&src);
         assert_eq!(diag.message, "unnecessary `;`", "for {src:?}");
@@ -519,6 +556,22 @@ fn int_min_folds_after_a_block_statement() {
 }
 
 #[test]
+fn a_line_break_inside_int_min_marks_nothing_after_it() {
+    // The `{` stays on the line of the header, and the `?` on the line of
+    // its operand (RFC-0015 §4.2 #2, §4.4 #4, #5).
+    let list = stmts("match -\n    9223372036854775808 {\n    _ => {}\n}");
+    let StmtKind::Match { subject, .. } = &list[0].kind else {
+        panic!("expected a match");
+    };
+    assert!(matches!(subject.kind, ExprKind::Int(i64::MIN)));
+    let list = stmts("x = -\n    0x8000000000000000?;");
+    let StmtKind::Assign { value, .. } = &list[0].kind else {
+        panic!("expected an assignment");
+    };
+    assert_eq!(sexpr(value), "(? -9223372036854775808)");
+}
+
+#[test]
 fn int_min_folds_in_a_pattern_after_an_arm() {
     let list = stmts("match x {\n    0 => {}\n    -9223372036854775808 => {}\n}");
     let StmtKind::Match { arms, .. } = &list[0].kind else {
@@ -533,6 +586,19 @@ fn the_magnitude_of_int_min_after_a_binary_minus_is_too_large() {
     // After `}` the parser reports it; after `)` the lexer does, as before.
     reports(&wrap_in_main("x = {} - 9223372036854775808;"), &too_large);
     reports(&wrap_in_main("x = f() - 9223372036854775808;"), &too_large);
+    // A folded magnitude and a postfix `?` end an operand too.
+    let src = wrap_in_main("if c {}\n-9223372036854775808 - 9223372036854775808;");
+    reports(&src, &too_large);
+    let list = first_fn_stmts(&src);
+    let StmtKind::Expr(e) = &list[1].kind else {
+        panic!("expected an expression statement");
+    };
+    assert!(
+        sexpr(e).starts_with("(- -9223372036854775808 "),
+        "{}",
+        sexpr(e)
+    );
+    reports(&wrap_in_main("x = f()? - 9223372036854775808;"), &too_large);
 }
 
 #[test]

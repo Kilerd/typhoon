@@ -441,10 +441,20 @@ impl<'a> Parser<'a> {
     }
 
     /// `` expected `;` after <after>, found <token> `` at the current token
-    /// (RFC-0015 §4.10 #1). A token that starts a line is the first one the
-    /// statement could not absorb, so the label goes at the end of the line
-    /// before it, where the `;` belongs.
-    pub(crate) fn missing_semi(&self, after: &str) -> Diagnostic {
+    /// (RFC-0015 §4.10 #1), with the note that explains the line break before
+    /// it, if any.
+    fn missing_semi(&self, after: &str) -> Diagnostic {
+        let diag = self.missing_semi_without_note(after);
+        match self.line_break_note() {
+            Some(note) => diag.with_note(note),
+            None => diag,
+        }
+    }
+
+    /// [`Parser::missing_semi`] without its note. A token that starts a line
+    /// is the first one the statement could not absorb, so the label goes at
+    /// the end of the line before it, where the `;` belongs.
+    pub(crate) fn missing_semi_without_note(&self, after: &str) -> Diagnostic {
         /// What always ends with `;`, even right before a `}`.
         const ALWAYS_TERMINATED: [&str; 5] = [
             "a `let` declaration",
@@ -468,18 +478,29 @@ impl<'a> Parser<'a> {
                 "assignments, `let`, `return`, `break` and `continue` always end with `;`",
             );
         }
-        if self.line_start() && matches!(found, TokenKind::LParen | TokenKind::LBracket) {
-            diag = diag.with_note(
-                "a call's `(` and an index's `[` must be on the line of the expression \
-                 they apply to",
-            );
-        } else if self.line_start() && self.prev_kind() == Some(&TokenKind::Comma) {
-            diag = diag.with_note(
+        diag
+    }
+
+    /// Why a statement that lacks its `;` ended at the line break before the
+    /// current token: a bare tuple's `,` ends its line, which a `(` or `[`
+    /// after it could not continue anyway, or a call's `(` or an index's `[`
+    /// starts the line (RFC-0015 §4.4 #5, #7, §4.10 #1).
+    fn line_break_note(&self) -> Option<&'static str> {
+        if !self.line_start() {
+            None
+        } else if self.prev_kind() == Some(&TokenKind::Comma) {
+            Some(
                 "a tuple without parentheses ends at the end of its line; write `(...)` for \
                  a multi-line tuple",
-            );
+            )
+        } else if matches!(self.kind(), TokenKind::LParen | TokenKind::LBracket) {
+            Some(
+                "a call's `(` and an index's `[` must be on the line of the expression they \
+                 apply to",
+            )
+        } else {
+            None
         }
-        diag
     }
 
     /// Ends a block statement (`if`, `while`, `for`, `match`) after its
@@ -562,8 +583,8 @@ impl<'a> Parser<'a> {
     }
 
     /// Reports and consumes a `;` that ends no statement: `;;`, a `;` at the
-    /// start of a block, or a `;` after a declaration's `}` (RFC-0015 §4.10
-    /// #2).
+    /// start of a block, a `;` after a declaration's `}`, or one between the
+    /// members of an `impl`, `trait`, or `extern` block (RFC-0015 §4.10 #2).
     pub(crate) fn reject_stray_semi(&mut self) {
         let span = self.span();
         self.report(
@@ -730,8 +751,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the current token starts a line or follows a `}`: where an
-    /// item may start, for [`Parser::sync_to_item`], and where a stray `?`
-    /// cannot apply to anything.
+    /// item may start, for [`Parser::sync_to_item`].
     pub(crate) fn at_line_start(&self) -> bool {
         self.line_start() || self.prev_kind() == Some(&TokenKind::RBrace)
     }

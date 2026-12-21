@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{content_kinds, content_kinds_lossy, kinds, lex, lex_ok, str_value};
+use common::{content_kinds, content_kinds_lossy, kinds, lex, lex_ok, marks, str_value};
 use typhoon_lexer::TokenKind as K;
 
 // ------------------------------------------------------------------ keywords
@@ -626,6 +626,10 @@ fn int_min_only_folds_after_a_prefix_minus() {
         "a - 9223372036854775808",
         "1 - 9223372036854775808",
         ") - 9223372036854775808",
+        // A postfix `?` and a magnitude left to the parser end operands too.
+        "f()? - 9223372036854775808",
+        "} -9223372036854775808 - 9223372036854775808",
+        "} -9223372036854775808 - 0x8000000000000000",
     ] {
         let (_, diags) = lex(src);
         let messages = diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>();
@@ -683,4 +687,23 @@ fn a_folded_int_min_starts_the_line_of_its_sign() {
     assert_eq!(folded.kind, K::Int(i64::MIN));
     assert!(folded.line_start);
     assert_eq!((folded.span.start, folded.span.end), (3, 23));
+}
+
+/// A line break between the sign and the digits is whitespace: the literal
+/// still folds, and the line break marks nothing after it (RFC-0015 §4.2 #2).
+#[test]
+fn a_line_break_inside_a_folded_int_min_marks_nothing_after_it() {
+    let binary = format!("x = -\n0b1{};", "0".repeat(63));
+    for src in [
+        "x = -\n9223372036854775808;",
+        "x = -\n0x8000_0000_0000_0000;",
+        "x = -\n0o1000000000000000000000;",
+        binary.as_str(),
+    ] {
+        let marks = marks(src);
+        assert_eq!(marks[2], (K::Int(i64::MIN), false), "{src}");
+        assert_eq!(marks[3], (K::Semi, false), "{src}");
+    }
+    let marks = marks("x = -\n9223372036854775808");
+    assert_eq!(marks.last(), Some(&(K::Eof, false)));
 }

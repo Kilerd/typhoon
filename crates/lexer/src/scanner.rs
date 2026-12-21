@@ -21,14 +21,17 @@ fn is_ident_continue(c: char) -> bool {
     c == '_' || c.is_ascii_alphanumeric()
 }
 
-/// Renders a character for a diagnostic message, escaping control characters.
 /// Whether a token can end an operand, i.e. whether a `-` after it is the
-/// binary subtraction operator rather than a prefix sign.
+/// binary subtraction operator rather than a prefix sign. A postfix `?` and
+/// the magnitude of `i64::MIN` that the parser folds (RFC-0015 §4.2 #5) end
+/// one too.
 fn ends_an_operand(kind: &TokenKind) -> bool {
     matches!(
         kind,
         TokenKind::Ident(_)
             | TokenKind::Int(_)
+            | TokenKind::IntMinMagnitude
+            | TokenKind::Question
             | TokenKind::Float(_)
             | TokenKind::Str(_)
             | TokenKind::Bytes(_)
@@ -42,6 +45,7 @@ fn ends_an_operand(kind: &TokenKind) -> bool {
     )
 }
 
+/// Renders a character for a diagnostic message, escaping control characters.
 fn quoted(c: char) -> String {
     format!("`{}`", c.escape_debug())
 }

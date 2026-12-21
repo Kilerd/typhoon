@@ -410,6 +410,37 @@ fn derive_attribute_errors() {
 }
 
 #[test]
+fn an_attribute_shares_its_line_with_no_other_attribute_or_item() {
+    // RFC-0015 §4.4 #6: one error, and what follows is still parsed.
+    let (module, diags) = module_with_diags("@derive(Eq) pub struct P {}\n");
+    let found: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(found, ["`@derive(...)` must be on a line of its own"]);
+    assert!(matches!(&module.items[0], Item::Struct(d) if d.is_pub && d.derives.len() == 1));
+
+    let (module, diags) = module_with_diags("@derive(Eq) @derive(Repr)\nstruct P {}\n");
+    let found: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        found,
+        [
+            "`@derive(...)` must be on a line of its own",
+            "only one `@derive(...)` may precede a struct",
+        ]
+    );
+    assert!(matches!(&module.items[0], Item::Struct(d) if d.derives.len() == 2));
+
+    let (module, diags) = module_with_diags("@link(\"a.c\") @link(\"b.c\")\nextern helpers {}\n");
+    let found: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(found, ["`@link(...)` must be on a line of its own"]);
+    assert!(matches!(&module.items[0], Item::Extern(d) if d.links.len() == 2));
+
+    // At the end of the file only the missing item is reported.
+    assert_eq!(
+        messages("@derive(Eq)"),
+        ["`@derive(...)` can only be applied to a `struct` or `enum`, found end of file"]
+    );
+}
+
+#[test]
 fn stacked_derives_are_merged_after_the_error() {
     let (module, _) = module_with_diags("@derive(Eq)\n@derive(Repr)\nstruct P {}\n");
     let Item::Struct(decl) = &module.items[0] else {

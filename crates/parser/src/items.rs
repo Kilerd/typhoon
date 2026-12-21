@@ -423,9 +423,12 @@ impl Parser<'_> {
             );
         }
         match self.kind() {
+            // Another attribute on the same line is reported by the loop
+            // that reads the attributes (RFC-0015 §4.4 #6).
             _ if self.line_start() => {}
+            TokenKind::Eof | TokenKind::At => {}
             // `@derive(Eq) struct P {}`: report, then parse the item anyway.
-            TokenKind::Struct | TokenKind::Enum => {
+            TokenKind::Struct | TokenKind::Enum | TokenKind::Pub => {
                 let span = self.span();
                 let item = self.kind().describe();
                 self.report(
@@ -713,6 +716,7 @@ impl Parser<'_> {
                     }
                 }
                 TokenKind::Pass => self.reject_retired_pass(),
+                TokenKind::Semi => self.reject_stray_semi(),
                 TokenKind::Ident(_) if matches!(self.kind_at(1), TokenKind::Colon) => {
                     let span = self.span();
                     self.report(
@@ -807,6 +811,7 @@ impl Parser<'_> {
                     }
                 }
                 TokenKind::Pass => self.reject_retired_pass(),
+                TokenKind::Semi => self.reject_stray_semi(),
                 _ => {
                     let span = self.span();
                     self.report(

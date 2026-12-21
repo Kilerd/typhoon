@@ -555,20 +555,10 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Expr::new(ExprKind::Int(value), span)
             }
-            // `-9223372036854775808` after a `}`, which the lexer leaves to
-            // the parser (RFC-0015 §4.2 #5): one literal, as it is elsewhere.
             TokenKind::Minus if *self.kind_at(1) == TokenKind::IntMinMagnitude => {
-                self.bump();
-                let span = span.merge(self.span());
-                self.bump();
-                Expr::new(ExprKind::Int(i64::MIN), span)
+                self.parse_int_min()
             }
-            // `9223372036854775808` after a binary `-` (RFC-0015 §4.2 #5).
-            TokenKind::IntMinMagnitude => {
-                self.report(typhoon_lexer::int_too_large(span));
-                self.bump();
-                Expr::new(ExprKind::Int(0), span)
-            }
+            TokenKind::IntMinMagnitude => self.parse_int_min(),
             TokenKind::Float(value) => {
                 self.bump();
                 Expr::new(ExprKind::Float(value), span)
@@ -604,7 +594,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ok => self.parse_result_ctor(Variant::Ok),
             TokenKind::Err => self.parse_result_ctor(Variant::Err),
-            TokenKind::Question if self.at_line_start() => self.parse_stray_question(),
+            TokenKind::Question if self.line_start() => self.parse_stray_question(),
             TokenKind::LParen => self.in_brackets(Parser::parse_paren_or_tuple),
             TokenKind::LBracket => self.in_brackets(Parser::parse_list),
             TokenKind::LBrace => self.in_brackets(Parser::parse_dict_or_set),
@@ -630,6 +620,22 @@ impl<'a> Parser<'a> {
                 Expr::new(ExprKind::Error, span)
             }
         }
+    }
+
+    /// `-9223372036854775808` after a `}`, which the lexer leaves to the
+    /// parser as a `-` and the magnitude (RFC-0015 §4.2 #5): one literal, as
+    /// it is elsewhere. The magnitude alone follows a binary `-` and is out of
+    /// range.
+    fn parse_int_min(&mut self) -> Expr {
+        let span = self.span();
+        if self.eat(&TokenKind::Minus) {
+            let span = span.merge(self.span());
+            self.bump();
+            return Expr::new(ExprKind::Int(i64::MIN), span);
+        }
+        self.report(typhoon_lexer::int_too_large(span));
+        self.bump();
+        Expr::new(ExprKind::Int(0), span)
     }
 
     /// `(e)` yields `e` itself; `(a, b)` and `()` yield a tuple.

@@ -176,6 +176,10 @@ fn a_question_mark_must_stay_on_its_operands_line() {
     // Nor does it at statement level.
     one_error("fn main() {\n    let x = f()\n    ?;\n}\n", message);
     one_error("fn main() {\n    ?f();\n}\n", message);
+    // A `?` after a skipped `{ ... }` on the same line starts no line.
+    let found = messages("fn main() {\n    { x = 1; } ?;\n}\n");
+    assert!(found.len() > 1, "{found:?}");
+    assert!(!found.iter().any(|m| m == message), "{found:?}");
     // Anywhere else a stray `?` is simply not an expression.
     let (_, diags) = expr_with_diags("a + ?b");
     assert!(diags[0].starts_with("expected an expression"), "{diags:?}");
