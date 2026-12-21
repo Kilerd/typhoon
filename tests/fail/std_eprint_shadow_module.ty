@@ -3,8 +3,8 @@
 # error: module `eprint` is not a value
 # errors: 1
 
-import std.io as eprint
+import std.io as eprint;
 
 fn main() {
-    eprint(2)
+    eprint(2);
 }

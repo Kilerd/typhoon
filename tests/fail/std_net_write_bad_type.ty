@@ -4,11 +4,11 @@
 # error: expected `bytes` or `str`, found `bool`
 # errors: 2
 
-import std.net
+import std.net;
 
 fn bad(s: net.TcpStream) {
-    let _ = s.write(123)
-    let _ = s.write_from(True, 0)
+    let _ = s.write(123);
+    let _ = s.write_from(True, 0);
 }
 
 fn main() {}

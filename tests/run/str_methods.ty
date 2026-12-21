@@ -37,59 +37,59 @@
 # expect: b 1
 
 fn shout(text: str) -> str {
-    return text.strip().upper()
+    return text.strip().upper();
 }
 
 fn main() {
     # len counts code points, not bytes.
-    let s = "Hello, 世界"
-    print(len(s))
+    let s = "Hello, 世界";
+    print(len(s));
 
     # upper / lower only map ASCII letters; other characters pass through.
-    print(s.upper())
-    print(s.lower())
-    print("MiXeD 123 台风".upper(), "MiXeD 123 台风".lower())
-    print("".upper() + "|", "naïve".upper())
+    print(s.upper());
+    print(s.lower());
+    print("MiXeD 123 台风".upper(), "MiXeD 123 台风".lower());
+    print("".upper() + "|", "naïve".upper());
 
     # strip removes leading and trailing whitespace only; brackets show the
     # exact result.
-    print("[" + "  lead".strip() + "]")
-    print("[" + "trail  ".strip() + "]")
-    print("[" + "  both  ".strip() + "]")
-    print("[" + "\t\n mix \n\t".strip() + "]")
-    print("[" + "   ".strip() + "]")
-    print("[" + "".strip() + "]")
-    print("[" + "nothing".strip() + "]")
-    print("[" + " a b ".strip() + "]")
+    print("[" + "  lead".strip() + "]");
+    print("[" + "trail  ".strip() + "]");
+    print("[" + "  both  ".strip() + "]");
+    print("[" + "\t\n mix \n\t".strip() + "]");
+    print("[" + "   ".strip() + "]");
+    print("[" + "".strip() + "]");
+    print("[" + "nothing".strip() + "]");
+    print("[" + " a b ".strip() + "]");
 
     # startswith / endswith, including the empty prefix, the whole string and a
     # needle longer than the string.
-    print(s.startswith("He"), s.startswith("he"))
-    print(s.endswith("界"), s.endswith("world"))
-    print(s.startswith(""), s.endswith(""))
-    print(s.startswith(s), s.endswith(s))
-    print("ab".startswith("abc"), "ab".endswith("zab"))
+    print(s.startswith("He"), s.startswith("he"));
+    print(s.endswith("界"), s.endswith("world"));
+    print(s.startswith(""), s.endswith(""));
+    print(s.startswith(s), s.endswith(s));
+    print("ab".startswith("abc"), "ab".endswith("zab"));
 
     # find returns a CODE POINT index: the non-ASCII match is at 8, not at a
     # byte offset, and a missing needle gives -1.
-    print(s.find("Hello"), s.find("o"), s.find("界"))
-    print(s.find("lo,"), s.find("zzz"))
-    print(s.find(""), "".find(""), "".find("a"))
+    print(s.find("Hello"), s.find("o"), s.find("界"));
+    print(s.find("lo,"), s.find("zzz"));
+    print(s.find(""), "".find(""), "".find("a"));
 
     # replace scans left to right over non-overlapping matches.
-    print("banana".replace("na", "NA"))
-    print("banana".replace("a", "oo"))
-    print("banana".replace("na", ""))
-    print("banana".replace("x", "y"))
-    print("a-b".replace("-", " to "))
-    print("aaa".replace("aa", "b"))
-    print("abc".replace("", "."))
-    print(s.replace("Hello", "你好"))
+    print("banana".replace("na", "NA"));
+    print("banana".replace("a", "oo"));
+    print("banana".replace("na", ""));
+    print("banana".replace("x", "y"));
+    print("a-b".replace("-", " to "));
+    print("aaa".replace("aa", "b"));
+    print("abc".replace("", "."));
+    print(s.replace("Hello", "你好"));
 
     # Chaining several methods, including across a function boundary.
-    print("  MiXeD-case  ".strip().lower().replace("-", " "))
-    print(shout("  quiet  "))
-    let dashed = "a,b,c".replace(",", "-")
-    let cells: list<str> = dashed.split("-")
-    print(cells[1], "a,b,c".find(","))
+    print("  MiXeD-case  ".strip().lower().replace("-", " "));
+    print(shout("  quiet  "));
+    let dashed = "a,b,c".replace(",", "-");
+    let cells: list<str> = dashed.split("-");
+    print(cells[1], "a,b,c".find(","));
 }

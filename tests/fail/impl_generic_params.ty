@@ -13,7 +13,7 @@ struct Stack<T> {
 
 impl<int> Stack<int> {
     fn total(self) -> int {
-        return 0
+        return 0;
     }
 }
 
@@ -25,6 +25,6 @@ struct Pair<A, B> {
 impl<T, T> Pair<T, T> {}
 
 fn main() {
-    let s: Stack<int> = Stack(items=[1])
-    print(len(s.items))
+    let s: Stack<int> = Stack(items=[1]);
+    print(len(s.items));
 }

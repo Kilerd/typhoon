@@ -6,11 +6,11 @@
 # error: inherent `impl` for `geo.Circle` must be in module `geo`
 # errors: 2
 
-import geo.Circle
+import geo.Circle;
 
 impl Eq for Circle {
     fn __eq__(self, other: Circle) -> bool {
-        return True
+        return True;
     }
 }
 

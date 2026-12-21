@@ -6,7 +6,7 @@ fn compile(source: &str) -> Vec<u8> {
 
 #[test]
 fn hello_world_is_a_valid_module() {
-    let module = compile("fn main() {\n    print(\"hi\")\n}\n");
+    let module = compile("fn main() {\n    print(\"hi\");\n}\n");
     assert_eq!(&module[..4], b"\0asm");
     wasmparser::Validator::new()
         .validate_all(&module)
@@ -15,7 +15,7 @@ fn hello_world_is_a_valid_module() {
 
 #[test]
 fn the_entry_point_is_exported() {
-    let module = compile("fn main() {\n    print(1)\n}\n");
+    let module = compile("fn main() {\n    print(1);\n}\n");
     let mut exports = Vec::new();
     for payload in wasmparser::Parser::new(0).parse_all(&module) {
         if let wasmparser::Payload::ExportSection(section) = payload.unwrap() {
@@ -78,7 +78,7 @@ fn the_runtime_surface_program_imports_every_runtime_function() {
 
 #[test]
 fn only_used_runtime_functions_are_imported() {
-    let module = compile("fn main() {\n    print(1)\n}\n");
+    let module = compile("fn main() {\n    print(1);\n}\n");
     let mut imports = Vec::new();
     for payload in wasmparser::Parser::new(0).parse_all(&module) {
         if let wasmparser::Payload::ImportSection(section) = payload.unwrap() {

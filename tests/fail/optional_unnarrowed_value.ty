@@ -7,13 +7,13 @@
 fn find(xs: list<int>, target: int) -> int | None {
     for i in range(len(xs)) {
         if xs[i] == target {
-            return i
+            return i;
         }
     }
-    return None
+    return None;
 }
 
 fn main() {
-    let i = find([1, 2], 2)
-    print(i + 1)
+    let i = find([1, 2], 2);
+    print(i + 1);
 }

@@ -4,8 +4,8 @@
 # stderr-exact: panic: http: empty root_dir
 # wasm: error only available on the native target
 
-import std.http
+import std.http;
 
 fn main() {
-    let _ = http.serve_static("web\x00dir", "/index.html")
+    let _ = http.serve_static("web\x00dir", "/index.html");
 }

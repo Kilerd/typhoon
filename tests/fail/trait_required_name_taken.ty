@@ -10,11 +10,11 @@
 # error: move `area` into `impl Shape for D { ... }`
 
 trait MyEq {
-    fn __eq__(self, other: Self) -> bool
+    fn __eq__(self, other: Self) -> bool;
 }
 
 trait Shape {
-    fn area(self) -> float
+    fn area(self) -> float;
 }
 
 @derive(Eq)
@@ -30,12 +30,12 @@ struct D {
 
 impl D {
     fn area(self) -> float {
-        return self.side * self.side
+        return self.side * self.side;
     }
 }
 
 impl Shape for D {}
 
 fn main() {
-    print(C(x=1).x, D(side=1.0).side)
+    print(C(x=1).x, D(side=1.0).side);
 }

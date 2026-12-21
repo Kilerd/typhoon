@@ -5,7 +5,7 @@
 # error: the entry module cannot be imported
 # errors: 1
 
-import geo
+import geo;
 
 pub fn helper() {}
 

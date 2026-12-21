@@ -27,7 +27,7 @@
 # expect: application/octet-stream
 # expect: application/octet-stream
 
-import std.http.proto
+import std.http.proto;
 
 fn main() {
     print(
@@ -38,7 +38,7 @@ fn main() {
         proto.resolve_static_path("/caf%C3%A9.txt").expect("pct-utf8"),
         proto.resolve_static_path("/a+b.txt").expect("plus"),
         proto.resolve_static_path("/%252e%252e").expect("double-pct"),
-    )
+    );
 
     let bad_paths = [
         "",
@@ -65,17 +65,17 @@ fn main() {
         "/a%2",
         "/%ff",
         "/a%0ab",
-    ]
-    let mut all_400 = True
+    ];
+    let mut all_400 = True;
     for p in bad_paths {
-        let r = proto.resolve_static_path(p)
+        let r = proto.resolve_static_path(p);
         if r is Ok {
-            all_400 = False
+            all_400 = False;
         } else if r.status != 400 {
-            all_400 = False
+            all_400 = False;
         }
     }
-    print("all_rejected", all_400, len(bad_paths))
+    print("all_rejected", all_400, len(bad_paths));
 
     let files = [
         "pkg/app.wasm",
@@ -102,8 +102,8 @@ fn main() {
         "dir.html/noext",
         "README",
         "trailing.",
-    ]
+    ];
     for f in files {
-        print(proto.mime_type(f))
+        print(proto.mime_type(f));
     }
 }

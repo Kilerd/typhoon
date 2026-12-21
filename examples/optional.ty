@@ -8,41 +8,41 @@
 fn find(xs: list<int>, target: int) -> int | None {
     for i in range(len(xs)) {
         if xs[i] == target {
-            return i
+            return i;
         }
     }
-    return None
+    return None;
 }
 
 fn find_or(xs: list<int>, target: int, fallback: int) -> int {
-    let r = find(xs, target)
+    let r = find(xs, target);
     if r is None {
-        return fallback
+        return fallback;
     }
-    return r        # narrowed to int in this branch
+    return r;        # narrowed to int in this branch
 }
 
 fn main() {
-    let xs: list<int> = [10, 20, 30]
+    let xs: list<int> = [10, 20, 30];
 
-    let r = find(xs, 30)
+    let r = find(xs, 30);
     if r is None {
-        print("not found")
+        print("not found");
     } else {
-        print(f"found at {r}")
+        print(f"found at {r}");
     }
 
-    let r2 = find(xs, 99)
+    let r2 = find(xs, 99);
     if r2 is None {
-        print("not found")
+        print("not found");
     } else {
-        print(f"found at {r2}")
+        print(f"found at {r2}");
     }
 
-    let idx = find(xs, 20)
+    let idx = find(xs, 20);
     if idx is not None {
-        print(xs[idx])
+        print(xs[idx]);
     }
 
-    print(find_or(xs, 99, -1))
+    print(find_or(xs, 99, -1));
 }

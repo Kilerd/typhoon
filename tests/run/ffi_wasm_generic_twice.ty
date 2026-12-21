@@ -5,13 +5,13 @@
 # expect: 3 3
 
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
 fn wrap<T>(x: T) -> int {
-    return libc.abs(-3)
+    return libc.abs(-3);
 }
 
 fn main() {
-    print(wrap(1), wrap("a"))
+    print(wrap(1), wrap("a"));
 }

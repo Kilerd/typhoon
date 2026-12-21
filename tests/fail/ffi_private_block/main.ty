@@ -2,8 +2,8 @@
 # milestone: M3
 # error: extern block `secret` is private to module `helper`
 
-import helper
+import helper;
 
 fn main() {
-    print(helper.secret.abs(-1))
+    print(helper.secret.abs(-1));
 }

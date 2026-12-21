@@ -63,9 +63,9 @@ fn derived_methods_are_ordinary_functions() {
 #[test]
 fn the_definition_check_leaves_nothing_behind() {
     let program = ok("trait Shape {
-    fn area(self) -> float
+    fn area(self) -> float;
     fn twice(self) -> float {
-        return 2.0 * self.area()
+        return 2.0 * self.area();
     }
 }
 
@@ -75,20 +75,20 @@ struct Box<T: Shape> {
 
 impl<T: Shape> Box<T> {
     fn area(self) -> float {
-        return self.item.area()
+        return self.item.area();
     }
 }
 
 fn total<T: Shape, U>(xs: list<T>, extra: U) -> float {
-    let mut s = 0.0
+    let mut s = 0.0;
     for x in xs {
-        s = s + x.twice()
+        s = s + x.twice();
     }
-    return s
+    return s;
 }
 
 fn main() {
-    print(1)
+    print(1);
 }
 ");
     // No pseudo-class for `T`, `U` or `Self`, no `Box<T>` instance and no
@@ -202,11 +202,11 @@ fn main() {
 fn a_bounded_template_with_an_error_reports_it_once() {
     let rendered = rejects(
         "fn f<T: Eq>(a: T) -> T {
-    return a + a
+    return a + a;
 }
 
 fn main() {
-    print(f(1), f(2), f(\"x\"))
+    print(f(1), f(2), f(\"x\"));
 }
 ",
         &["`+` cannot be applied to `T`", "add the bound `T: Add`"],
@@ -222,12 +222,12 @@ fn self_names_the_class() {
 
 impl Counter {
     fn same(self, other: Self) -> bool {
-        return self.n == other.n
+        return self.n == other.n;
     }
 }
 
 fn main() {
-    print(Counter(n=1).same(Counter(n=1)))
+    print(Counter(n=1).same(Counter(n=1)));
 }
 ");
     let same = program

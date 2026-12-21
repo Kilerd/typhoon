@@ -12,18 +12,18 @@
 # expect: []
 
 fn main() {
-    print(sorted([3, -1, 2, 0]))
-    print(sorted([2.5, -0.5, 1.0]))
-    print(sorted(["pear", "apple", "fig", "Apple"]))
-    print(sorted([True, False, True]))
-    let pairs = [(-2, "b"), (-3, "z"), (-2, "a"), (0, "")]
-    print(sorted(pairs))
-    print(sorted({5, 3, 9}))
-    let counts = {"b": 2, "a": 1}
-    print(sorted(counts))
-    let xs = [3, 1, 2]
-    let ys = sorted(xs)
-    print(xs, ys)
-    let empty: list<int> = []
-    print(sorted(empty))
+    print(sorted([3, -1, 2, 0]));
+    print(sorted([2.5, -0.5, 1.0]));
+    print(sorted(["pear", "apple", "fig", "Apple"]));
+    print(sorted([True, False, True]));
+    let pairs = [(-2, "b"), (-3, "z"), (-2, "a"), (0, "")];
+    print(sorted(pairs));
+    print(sorted({5, 3, 9}));
+    let counts = {"b": 2, "a": 1};
+    print(sorted(counts));
+    let xs = [3, 1, 2];
+    let ys = sorted(xs);
+    print(xs, ys);
+    let empty: list<int> = [];
+    print(sorted(empty));
 }

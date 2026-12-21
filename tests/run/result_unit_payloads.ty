@@ -14,42 +14,42 @@
 # expect: checking 4
 
 fn validate(n: int) -> Result<None, str> {
-    print("checking", n)
+    print("checking", n);
     if n < 0 {
-        return Err("negative")
+        return Err("negative");
     }
-    return Ok(None)
+    return Ok(None);
 }
 
 fn run(n: int) -> Result<None, str> {
-    validate(n)?
-    return Ok(None)
+    validate(n)?;
+    return Ok(None);
 }
 
 fn note(msg: str) {
-    print(msg)
+    print(msg);
 }
 
 fn finish(early: bool) {
     if early {
-        return note("noted early")
+        return note("noted early");
     }
-    print("done")
+    print("done");
 }
 
 fn require(r: Result<None, str>) {
-    return r.unwrap()
+    return r.unwrap();
 }
 
 fn main() {
-    print(run(5))
-    print(run(-1))
-    finish(True)
-    finish(False)
-    let ok: Result<None, None> = Ok(None)
-    let err: Result<None, None> = Err(None)
-    print(ok, err, Err(None) == err)
-    print(ok == Ok(None), ok == err)
-    require(validate(3))
-    validate(4).unwrap()
+    print(run(5));
+    print(run(-1));
+    finish(True);
+    finish(False);
+    let ok: Result<None, None> = Ok(None);
+    let err: Result<None, None> = Err(None);
+    print(ok, err, Err(None) == err);
+    print(ok == Ok(None), ok == err);
+    require(validate(3));
+    validate(4).unwrap();
 }

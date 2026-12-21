@@ -10,20 +10,20 @@
 # expect: "two\n"
 # expect: read absent.txt: not found IoError("read absent.txt: not found")
 
-import std.env
-import std.fs
-import std.io
+import std.env;
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    print(env.args())
-    let line = io.read_line()?
+    print(env.args());
+    let line = io.read_line()?;
     if line is not None {
-        print(line)
+        print(line);
     }
-    print(repr(io.read_stdin()?))
-    let r = fs.read_text("absent.txt")
+    print(repr(io.read_stdin()?));
+    let r = fs.read_text("absent.txt");
     if r is Err {
-        print(r.message(), r)
+        print(r.message(), r);
     }
-    return Ok(None)
+    return Ok(None);
 }

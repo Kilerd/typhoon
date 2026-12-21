@@ -11,16 +11,16 @@
 # expect: first
 # expect: "second\n"
 
-import std.env.args as range
-import std.io
-import std.io.read_line as set
-import std.io.read_stdin as dict
+import std.env.args as range;
+import std.io;
+import std.io.read_line as set;
+import std.io.read_stdin as dict;
 
 fn main() -> Result<None, io.IoError> {
     for a in range() {
-        print(a)
+        print(a);
     }
-    print(set()?)
-    print(repr(dict()?))
-    return Ok(None)
+    print(set()?);
+    print(repr(dict()?));
+    return Ok(None);
 }

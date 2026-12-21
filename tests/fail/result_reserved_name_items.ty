@@ -7,13 +7,13 @@
 # error: the name `Result` is defined multiple times
 
 trait Result {
-    fn get(self) -> int
+    fn get(self) -> int;
 }
 
 fn Result() {
 }
 
-const Result: int = 1
+const Result: int = 1;
 
 fn main() {
 }

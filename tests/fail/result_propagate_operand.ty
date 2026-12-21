@@ -4,9 +4,9 @@
 # error: `?` applies to `Result<T, E>` or `T | None`, found `int`
 
 fn f(n: int) -> Result<int, str> {
-    return Ok(n?)
+    return Ok(n?);
 }
 
 fn main() {
-    let _ = f(1)
+    let _ = f(1);
 }

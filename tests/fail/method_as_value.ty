@@ -9,10 +9,10 @@ struct Point {
 
 impl Point {
     fn get(self) -> float {
-        return self.x
+        return self.x;
     }
 }
 
 fn main() {
-    print(Point(x=1.0).get)
+    print(Point(x=1.0).get);
 }

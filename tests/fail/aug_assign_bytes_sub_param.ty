@@ -6,9 +6,9 @@
 # error: no `-` operator for `bytes`
 
 fn bad_sub(b: bytes) {
-    b -= b"a"
+    b -= b"a";
 }
 
 fn main() {
-    bad_sub(b"a")
+    bad_sub(b"a");
 }

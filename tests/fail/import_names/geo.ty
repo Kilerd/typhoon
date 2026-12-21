@@ -1,5 +1,5 @@
-pub fn scale(x: float) -> float { return x }
+pub fn scale(x: float) -> float { return x; }
 
 pub struct Circle { r: float }
 
-const FEE: int = 2
+const FEE: int = 2;

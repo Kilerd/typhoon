@@ -4,7 +4,7 @@
 # error: cannot assign through an index into `str`
 
 fn main() {
-    let s = "abc"
-    s[0] = "z"
-    print(s)
+    let s = "abc";
+    s[0] = "z";
+    print(s);
 }

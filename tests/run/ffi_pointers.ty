@@ -6,11 +6,11 @@
 # expect: after 64 2 1
 
 extern libc {
-    fn malloc(size: int) -> c_ptr | None
-    fn free(p: c_ptr)
-    fn memset(p: c_ptr, byte: c_int, n: int) -> c_ptr
-    fn puts(s: c_str) -> c_int
-    fn fflush(stream: c_ptr | None) -> c_int
+    fn malloc(size: int) -> c_ptr | None;
+    fn free(p: c_ptr);
+    fn memset(p: c_ptr, byte: c_int, n: int) -> c_ptr;
+    fn puts(s: c_str) -> c_int;
+    fn fflush(stream: c_ptr | None) -> c_int;
 }
 
 struct Block {
@@ -20,26 +20,26 @@ struct Block {
 
 impl Block {
     fn alloc(size: int) -> Self {
-        let p = libc.malloc(size)
+        let p = libc.malloc(size);
         if p is None {
-            panic("out of memory")
+            panic("out of memory");
         }
-        return Self(raw=p, size=size)
+        return Self(raw=p, size=size);
     }
 
     fn release(self) {
-        libc.free(self.raw)
+        libc.free(self.raw);
     }
 }
 
 fn main() {
-    let b = Block.alloc(64)
-    let p2 = libc.memset(b.raw, 0, b.size)
-    let ptrs: list<c_ptr> = [b.raw, p2]
-    let by_name: dict<str, c_ptr | None> = {"blk": b.raw}
-    print("before")
-    libc.puts("from C")
-    libc.fflush(None)
-    print("after", b.size, len(ptrs), len(by_name))
-    b.release()
+    let b = Block.alloc(64);
+    let p2 = libc.memset(b.raw, 0, b.size);
+    let ptrs: list<c_ptr> = [b.raw, p2];
+    let by_name: dict<str, c_ptr | None> = {"blk": b.raw};
+    print("before");
+    libc.puts("from C");
+    libc.fflush(None);
+    print("after", b.size, len(ptrs), len(by_name));
+    b.release();
 }

@@ -78,9 +78,9 @@ fn unused_std_imports_leave_the_ir_unchanged() {
 /// argument-free `@main()` (§4.8 #3).
 #[test]
 fn std_io_without_env_args_keeps_main_without_arguments() {
-    let ir = ir("import std.io\n\n\
+    let ir = ir("import std.io;\n\n\
          fn main() -> Result<None, io.IoError> {\n    \
-         print(io.read_line()?)\n    return Ok(None)\n}\n");
+         print(io.read_line()?);\n    return Ok(None);\n}\n");
     assert!(ir.contains("define i32 @main()"), "{ir}");
     assert!(ir.contains("@ty_io_read_line"), "{ir}");
     for absent in ["@main(i32", "ty_rt_set_args", "ty_env_args"] {

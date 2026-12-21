@@ -475,7 +475,7 @@ fn namespace_prefix_and_method_import_diagnostics_match_spec() {
     // Namespace prefix (`std.ns` has only `std.ns.leaf`).
     let ns_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.ns\n\nfn main() {}\n",
+        "import std.ns;\n\nfn main() {}\n",
         std_sources,
     ));
     assert_eq!(ns_diags.len(), 1, "{}", ns_diags.join("\n"));
@@ -500,7 +500,7 @@ fn namespace_prefix_and_method_import_diagnostics_match_spec() {
     // Method/associated fn import on a source `std` module (`k >= 4`, grandparent in StdSources).
     let meth_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.textfmt.Boxed.new\n\nfn main() {}\n",
+        "import std.textfmt.Boxed.new;\n\nfn main() {}\n",
         std_sources,
     ));
     assert_eq!(meth_diags.len(), 1, "{}", meth_diags.join("\n"));
@@ -631,7 +631,7 @@ fn std_import_cycle_is_rejected_with_std_path_and_bug_note() {
     ];
     let diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.a\n\nfn main() {}\n",
+        "import std.a;\n\nfn main() {}\n",
         StdSources(CYCLE_STD),
     ));
     assert_eq!(diags.len(), 1, "{}", diags.join("\n"));
@@ -667,7 +667,7 @@ pub fn f() -> int {
     }];
     let diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.ext\n\nfn main() {}\n",
+        "import std.ext;\n\nfn main() {}\n",
         StdSources(EXTERN_STD),
     ));
     assert_eq!(diags.len(), 1, "{}", diags.join("\n"));
@@ -711,7 +711,7 @@ fn portable_std_module_cannot_depend_on_native_only_module() {
     ];
     let src_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.port_src\n\nfn main() {}\n",
+        "import std.port_src;\n\nfn main() {}\n",
         StdSources(BAD_DEP_STD),
     ));
     assert_eq!(src_diags.len(), 2, "{}", src_diags.join("\n"));
@@ -735,7 +735,7 @@ fn portable_std_module_cannot_depend_on_native_only_module() {
 
     let virt_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.port_virt\n\nfn main() {}\n",
+        "import std.port_virt;\n\nfn main() {}\n",
         StdSources(BAD_DEP_STD),
     ));
     assert_eq!(virt_diags.len(), 2, "{}", virt_diags.join("\n"));
@@ -766,12 +766,12 @@ fn private_access_coherence_and_suggestions_adjust_help_for_std() {
     let priv_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
         "\
-import std.textfmt
+import std.textfmt;
 
 fn main() {
-    print(textfmt.surround(\"a\", \" \"))
-    let b = textfmt.Boxed.new(\"x\")
-    print(b.secret())
+    print(textfmt.surround(\"a\", \" \"));
+    let b = textfmt.Boxed.new(\"x\");
+    print(b.secret());
 }
 ",
         std_sources,
@@ -795,11 +795,11 @@ fn main() {
     let coh_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
         "\
-import std.textfmt.Boxed
-import std.textfmt.Format
+import std.textfmt.Boxed;
+import std.textfmt.Format;
 
 trait LocalDunder {
-    fn __repr__(self) -> str
+    fn __repr__(self) -> str;
 }
 
 impl Boxed {
@@ -808,13 +808,13 @@ impl Boxed {
 
 impl Format for Boxed {
     fn format(self) -> str {
-        return \"x\"
+        return \"x\";
     }
 }
 
 impl LocalDunder for Boxed {
     fn __repr__(self) -> str {
-        return \"x\"
+        return \"x\";
     }
 }
 
@@ -837,13 +837,13 @@ fn main() {}
     let sug_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
         "\
-import std.extra
-import std.textfmt
+import std.extra;
+import std.textfmt;
 
 fn main() {
-    let _ = textfmt.sub
-    let _ = textfmt.exported_helper
-    let _ = textfmt.secret_helper
+    let _ = textfmt.sub;
+    let _ = textfmt.exported_helper;
+    let _ = textfmt.secret_helper;
 }
 ",
         std_sources,
@@ -907,11 +907,11 @@ pub fn leak_hidden() -> HiddenStruct {
     let trait_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
         "\
-import std.priv_members.PubItem
+import std.priv_members.PubItem;
 
 fn main() {
-    let p = PubItem(v=1)
-    print(p.hidden_op())
+    let p = PubItem(v=1);
+    print(p.hidden_op());
 }
 ",
         StdSources(PRIV_MEMBERS_STD),
@@ -928,11 +928,11 @@ fn main() {
     let field_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
         "\
-import std.priv_members
+import std.priv_members;
 
 fn main() {
-    let h = priv_members.leak_hidden()
-    print(h.n, h.peek())
+    let h = priv_members.leak_hidden();
+    print(h.n, h.peek());
 }
 ",
         StdSources(PRIV_MEMBERS_STD),
@@ -1006,7 +1006,7 @@ impl<T> Holder<T> {
     }];
     let def_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.badgen\n\nfn main() {}\n",
+        "import std.badgen;\n\nfn main() {}\n",
         StdSources(BAD_GEN_STD),
     ));
     assert_eq!(def_diags.len(), 2, "{}", def_diags.join("\n"));
@@ -1021,12 +1021,12 @@ impl<T> Holder<T> {
     let bound_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
         "\
-import std.textfmt
+import std.textfmt;
 
 struct Plain { x: int }
 
 fn main() {
-    print(textfmt.show_fmt(Plain(x=1)))
+    print(textfmt.show_fmt(Plain(x=1)));
 }
 ",
         StdSources(PORTABLE_STD),
@@ -1066,15 +1066,15 @@ pub fn wrap<T>(x: T) -> list<T> {
     let poly_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
         "\
-import std.poly
+import std.poly;
 
 fn dive<T>(x: T) -> int {
-    let next = poly.wrap(x)
-    return dive(next)
+    let next = poly.wrap(x);
+    return dive(next);
 }
 
 fn main() {
-    print(dive(1))
+    print(dive(1));
 }
 ",
         StdSources(POLY_STD),
@@ -1101,7 +1101,7 @@ fn main() {
     }];
     let broken_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.broken\n\nfn main() {}\n",
+        "import std.broken;\n\nfn main() {}\n",
         StdSources(BROKEN_STD),
     ));
     assert_eq!(broken_diags.len(), 1, "{}", broken_diags.join("\n"));
@@ -1133,7 +1133,7 @@ fn std_disjointness_and_one_meaning_per_path_enforced() {
     }];
     let hybrid_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.io\n\nfn main() {}\n",
+        "import std.io;\n\nfn main() {}\n",
         StdSources(HYBRID_STD),
     ));
     let hybrid_err = hybrid_diags
@@ -1164,7 +1164,7 @@ fn std_disjointness_and_one_meaning_per_path_enforced() {
     ];
     let collide_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.foo\n\nfn main() {}\n",
+        "import std.foo;\n\nfn main() {}\n",
         StdSources(COLLIDE_STD),
     ));
     assert_eq!(collide_diags.len(), 1, "{}", collide_diags.join("\n"));
@@ -1555,7 +1555,7 @@ fn main() {
     // 3. `io.buf` suggests importing the source submodule `std.io.buf` (RFC-0012 §4.5 #2).
     let sug_diags = compile_errors(compile_to_ir_with_std_sources(
         "main.ty",
-        "import std.io\n\nfn main() {\n    let _ = io.buf\n}\n",
+        "import std.io;\n\nfn main() {\n    let _ = io.buf;\n}\n",
         std_sources,
     ));
     assert_eq!(sug_diags.len(), 1, "{}", sug_diags.join("\n"));

@@ -25,23 +25,23 @@ struct WithdrawError {
 impl Account {
     fn withdraw(self, amount: int) -> Result<int, WithdrawError> {
         if amount <= 0 {
-            panic("withdraw amount must be positive")
+            panic("withdraw amount must be positive");
         }
         if amount > self.balance {
-            return Err(WithdrawError(needed=amount, available=self.balance))
+            return Err(WithdrawError(needed=amount, available=self.balance));
         }
-        self.balance = self.balance - amount
-        return Ok(self.balance)
+        self.balance = self.balance - amount;
+        return Ok(self.balance);
     }
 }
 
 fn main() {
-    let acct = Account(owner="ada", balance=100)
-    print(acct.withdraw(30))
-    print(acct.withdraw(500))
-    let left = acct.withdraw(20).expect("balance checked above")
-    print(left, acct)
-    let _ = acct.withdraw(10)
-    print(acct.balance)
-    print(acct.withdraw(0))
+    let acct = Account(owner="ada", balance=100);
+    print(acct.withdraw(30));
+    print(acct.withdraw(500));
+    let left = acct.withdraw(20).expect("balance checked above");
+    print(left, acct);
+    let _ = acct.withdraw(10);
+    print(acct.balance);
+    print(acct.withdraw(0));
 }

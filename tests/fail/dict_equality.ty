@@ -3,7 +3,7 @@
 # error: `dict<str, int>` values cannot be compared with `==`
 
 fn main() {
-    let a = {"x": 1}
-    let b = {"x": 1}
-    print(a == b)
+    let a = {"x": 1};
+    let b = {"x": 1};
+    print(a == b);
 }

@@ -4,8 +4,8 @@
 # error: unused `Result` value
 # errors: 1
 
-import std.fs.read_text as panic
+import std.fs.read_text as panic;
 
 fn main() {
-    panic("missing.txt")
+    panic("missing.txt");
 }

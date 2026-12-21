@@ -5,9 +5,9 @@
 # error: `is` cannot compare values of the type parameter `T`
 
 fn same<T: Eq>(a: T, b: T) -> bool {
-    return a is b
+    return a is b;
 }
 
 fn main() {
-    print(same(1, 1))
+    print(same(1, 1));
 }

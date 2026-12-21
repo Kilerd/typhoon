@@ -10,174 +10,174 @@
 # expect: closed errors ok: True
 # wasm: error only available on the native target
 
-import std.io
-import std.net
-import std.time
+import std.io;
+import std.net;
+import std.time;
 
-const TIMEOUT_NS: int = 5_000_000_000
+const TIMEOUT_NS: int = 5_000_000_000;
 
 fn accept_spin(ln: net.TcpListener) -> Result<net.TcpStream, io.IoError> {
-    let deadline = time.monotonic_ns() + TIMEOUT_NS
+    let deadline = time.monotonic_ns() + TIMEOUT_NS;
     while time.monotonic_ns() < deadline {
-        let s = ln.accept()
+        let s = ln.accept();
         if s is Ok {
-            return Ok(s)
+            return Ok(s);
         }
         if not s.would_block() {
-            return Err(s)
+            return Err(s);
         }
     }
-    panic("timeout waiting for accept")
+    panic("timeout waiting for accept");
 }
 
 fn write_all_bytes(s: net.TcpStream, data: bytes, start: int) -> Result<None, io.IoError> {
-    let deadline = time.monotonic_ns() + TIMEOUT_NS
-    let mut off = start
+    let deadline = time.monotonic_ns() + TIMEOUT_NS;
+    let mut off = start;
     while off < len(data) {
         if time.monotonic_ns() >= deadline {
-            panic("timeout writing bytes")
+            panic("timeout writing bytes");
         }
-        let w = s.write_from(data, off)
+        let w = s.write_from(data, off);
         if w is Err {
             if not w.would_block() {
-                return Err(w)
+                return Err(w);
             }
         } else {
-            off += w
+            off += w;
         }
     }
-    return Ok(None)
+    return Ok(None);
 }
 
 fn write_all_str(s: net.TcpStream, data: str, start: int) -> Result<None, io.IoError> {
-    let deadline = time.monotonic_ns() + TIMEOUT_NS
-    let total = data.byte_len()
-    let mut off = start
+    let deadline = time.monotonic_ns() + TIMEOUT_NS;
+    let total = data.byte_len();
+    let mut off = start;
     while off < total {
         if time.monotonic_ns() >= deadline {
-            panic("timeout writing str")
+            panic("timeout writing str");
         }
-        let w = s.write_from(data, off)
+        let w = s.write_from(data, off);
         if w is Err {
             if not w.would_block() {
-                return Err(w)
+                return Err(w);
             }
         } else {
-            off += w
+            off += w;
         }
     }
-    return Ok(None)
+    return Ok(None);
 }
 
 fn read_n(s: net.TcpStream, buf: bytes, want: int) -> Result<str, io.IoError> {
-    let deadline = time.monotonic_ns() + TIMEOUT_NS
-    buf.clear()
+    let deadline = time.monotonic_ns() + TIMEOUT_NS;
+    buf.clear();
     while len(buf) < want {
         if time.monotonic_ns() >= deadline {
-            panic("timeout reading fixed bytes")
+            panic("timeout reading fixed bytes");
         }
-        let n = s.read_into(buf, want - len(buf))
+        let n = s.read_into(buf, want - len(buf));
         if n is Err {
             if not n.would_block() {
-                return Err(n)
+                return Err(n);
             }
         } else if n == 0 {
-            panic("unexpected eof")
+            panic("unexpected eof");
         }
     }
-    return Ok(buf.decode().expect("valid utf-8"))
+    return Ok(buf.decode().expect("valid utf-8"));
 }
 
 fn read_to_eof(s: net.TcpStream, buf: bytes) -> Result<str, io.IoError> {
-    let deadline = time.monotonic_ns() + TIMEOUT_NS
-    buf.clear()
-    let mut done = False
+    let deadline = time.monotonic_ns() + TIMEOUT_NS;
+    buf.clear();
+    let mut done = False;
     while not done {
         if time.monotonic_ns() >= deadline {
-            panic("timeout reading to eof")
+            panic("timeout reading to eof");
         }
-        let n = s.read_into(buf, 64)
+        let n = s.read_into(buf, 64);
         if n is Err {
             if not n.would_block() {
-                return Err(n)
+                return Err(n);
             }
         } else if n == 0 {
-            done = True
+            done = True;
         }
     }
-    return Ok(buf.decode().expect("valid utf-8"))
+    return Ok(buf.decode().expect("valid utf-8"));
 }
 
 fn check_closed_str(r: Result<str, io.IoError>, want: str) -> bool {
     if r is Err {
-        return not r.would_block() and r.message() == want
+        return not r.would_block() and r.message() == want;
     }
-    return False
+    return False;
 }
 
 fn check_closed_int(r: Result<int, io.IoError>, want: str) -> bool {
     if r is Err {
-        return not r.would_block() and r.message() == want
+        return not r.would_block() and r.message() == want;
     }
-    return False
+    return False;
 }
 
 fn check_closed_none(r: Result<None, io.IoError>, want: str) -> bool {
     if r is Err {
-        return not r.would_block() and r.message() == want
+        return not r.would_block() and r.message() == want;
     }
-    return False
+    return False;
 }
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    let addr = ln.local_addr()?
-    let empty = ln.accept()
+    let ln = net.listen("127.0.0.1:0")?;
+    let addr = ln.local_addr()?;
+    let empty = ln.accept();
     if empty is Err {
-        print("before connect:", empty.would_block())
+        print("before connect:", empty.would_block());
     }
 
-    let client = net.connect(addr, 5000)?
-    let peer = client.peer_addr()?
-    print("addr match:", peer == addr)
+    let client = net.connect(addr, 5000)?;
+    let peer = client.peer_addr()?;
+    print("addr match:", peer == addr);
 
-    let server = accept_spin(ln)?
-    ln.close()
-    ln.close()
+    let server = accept_spin(ln)?;
+    ln.close();
+    ln.close();
 
-    let zero_w = client.write_from(b"abc", 3)?
-    print("zero write:", zero_w)
+    let zero_w = client.write_from(b"abc", 3)?;
+    print("zero write:", zero_w);
 
-    write_all_bytes(client, b"xxping", 2)?
-    let buf = bytes()
-    print("server received:", read_n(server, buf, 4)?)
+    write_all_bytes(client, b"xxping", 2)?;
+    let buf = bytes();
+    print("server received:", read_n(server, buf, 4)?);
 
-    let n_pong = server.write("pong")?
+    let n_pong = server.write("pong")?;
     if n_pong < 4 {
-        write_all_str(server, "pong", n_pong)?
+        write_all_str(server, "pong", n_pong)?;
     }
-    write_all_str(server, "yyπ", 2)?
-    server.shutdown_write()?
-    print("client received:", read_to_eof(client, buf)?)
+    write_all_str(server, "yyπ", 2)?;
+    server.shutdown_write()?;
+    print("client received:", read_to_eof(client, buf)?);
 
-    server.close()
-    server.close()
-    client.close()
-    client.close()
+    server.close();
+    server.close();
+    client.close();
+    client.close();
 
-    let mut closed_ok = True
-    let acc_closed = ln.accept()
+    let mut closed_ok = True;
+    let acc_closed = ln.accept();
     if acc_closed is Err {
-        closed_ok = closed_ok and not acc_closed.would_block() and acc_closed.message() == "accept socket: other error"
+        closed_ok = closed_ok and not acc_closed.would_block() and acc_closed.message() == "accept socket: other error";
     } else {
-        closed_ok = False
+        closed_ok = False;
     }
-    closed_ok = closed_ok and check_closed_str(ln.local_addr(), "addr socket: other error")
-    closed_ok = closed_ok and check_closed_str(server.peer_addr(), "addr socket: other error")
-    closed_ok = closed_ok and check_closed_int(server.read_into(buf, 8), "read socket: other error")
-    closed_ok = closed_ok and check_closed_int(server.write("x"), "write socket: other error")
-    closed_ok = closed_ok and check_closed_int(server.write_from(b"x", 0), "write socket: other error")
-    closed_ok = closed_ok and check_closed_none(server.shutdown_write(), "shutdown socket: other error")
-    print("closed errors ok:", closed_ok)
-    return Ok(None)
+    closed_ok = closed_ok and check_closed_str(ln.local_addr(), "addr socket: other error");
+    closed_ok = closed_ok and check_closed_str(server.peer_addr(), "addr socket: other error");
+    closed_ok = closed_ok and check_closed_int(server.read_into(buf, 8), "read socket: other error");
+    closed_ok = closed_ok and check_closed_int(server.write("x"), "write socket: other error");
+    closed_ok = closed_ok and check_closed_int(server.write_from(b"x", 0), "write socket: other error");
+    closed_ok = closed_ok and check_closed_none(server.shutdown_write(), "shutdown socket: other error");
+    print("closed errors ok:", closed_ok);
+    return Ok(None);
 }

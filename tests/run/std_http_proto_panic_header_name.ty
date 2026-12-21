@@ -3,10 +3,10 @@
 # exit: 101
 # stderr-exact: panic: http: invalid response header
 
-import std.http.proto
+import std.http.proto;
 
 fn main() {
-    let out = bytes()
-    let resp = proto.Response.empty(200).with_header("Bad Name", "ok")
-    proto.format_response(out, resp, "GET", True)
+    let out = bytes();
+    let resp = proto.Response.empty(200).with_header("Bad Name", "ok");
+    proto.format_response(out, resp, "GET", True);
 }

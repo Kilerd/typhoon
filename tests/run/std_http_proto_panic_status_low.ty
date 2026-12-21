@@ -3,9 +3,9 @@
 # exit: 101
 # stderr-exact: panic: http: invalid response status
 
-import std.http.proto
+import std.http.proto;
 
 fn main() {
-    let out = bytes()
-    proto.format_response(out, proto.Response.empty(199), "GET", True)
+    let out = bytes();
+    proto.format_response(out, proto.Response.empty(199), "GET", True);
 }

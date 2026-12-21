@@ -10,11 +10,11 @@ pub struct ParseError {
 
 impl ParseError {
     pub fn at(line: int, reason: str) -> Self {
-        return Self(line=line, reason=reason)
+        return Self(line=line, reason=reason);
     }
 
     pub fn describe(self) -> str {
-        return f"line {self.line}: {self.reason}"
+        return f"line {self.line}: {self.reason}";
     }
 }
 
@@ -28,10 +28,10 @@ pub struct AppError {
 
 impl AppError {
     pub fn config(detail: str) -> Self {
-        return Self(stage="config", detail=detail)
+        return Self(stage="config", detail=detail);
     }
 
     pub fn input(err: ParseError) -> Self {
-        return Self(stage="input", detail=err.describe())
+        return Self(stage="input", detail=err.describe());
     }
 }

@@ -4,10 +4,10 @@
 # expect: 8192 65536 10000 30000 1500 200 100 1024 True
 # expect: 404 400
 
-import std.http
+import std.http;
 
 fn main() {
-    let cfg = http.ServerConfig.default()
+    let cfg = http.ServerConfig.default();
     print(
         cfg.max_header_bytes,
         cfg.max_body_bytes,
@@ -18,8 +18,8 @@ fn main() {
         cfg.accept_backoff_ms,
         cfg.max_connections,
         cfg.access_log,
-    )
-    let missing = http.serve_static(".", "/does-not-exist")
-    let bad = http.serve_static(".", "/../secret")
-    print(missing.status, bad.status)
+    );
+    let missing = http.serve_static(".", "/does-not-exist");
+    let bad = http.serve_static(".", "/../secret");
+    print(missing.status, bad.status);
 }

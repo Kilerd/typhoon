@@ -7,8 +7,8 @@
 # error: unused `Result` value
 
 fn parse_each<T>(xs: list<T>, raw: str) {
-    int.parse(raw)
-    xs.pop()
+    int.parse(raw);
+    xs.pop();
 }
 
 struct Parser<T> {
@@ -17,13 +17,13 @@ struct Parser<T> {
 
 impl<T> Parser<T> {
     fn step(self) {
-        float.parse("1.5")
-        self.items.pop()
+        float.parse("1.5");
+        self.items.pop();
     }
 }
 
 fn main() {
-    let xs: list<Result<int, str>> = [Ok(1)]
-    parse_each(xs, "1")
-    parse_each([1], "2")
+    let xs: list<Result<int, str>> = [Ok(1)];
+    parse_each(xs, "1");
+    parse_each([1], "2");
 }

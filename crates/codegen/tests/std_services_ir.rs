@@ -35,11 +35,11 @@ fn eprint_and_process_exit_ir() {
 
 #[test]
 fn unused_new_std_imports_leave_ir_unchanged() {
-    let plain = typhoon_codegen::compile_to_llvm_ir("main.ty", "fn main() {\n    print(1)\n}\n")
+    let plain = typhoon_codegen::compile_to_llvm_ir("main.ty", "fn main() {\n    print(1);\n}\n")
         .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
     let with_imports = typhoon_codegen::compile_to_llvm_ir(
         "main.ty",
-        "import std.process\nimport std.time\n\nfn main() {\n    print(1)\n}\n",
+        "import std.process;\nimport std.time;\n\nfn main() {\n    print(1);\n}\n",
     )
     .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
     assert_eq!(with_imports, plain);

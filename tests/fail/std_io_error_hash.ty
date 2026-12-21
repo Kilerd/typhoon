@@ -3,10 +3,10 @@
 # error: std.io.IoError
 # errors: 2
 
-import std.io
+import std.io;
 
 fn main() {
-    let d: dict<io.IoError, int> = {}
-    let s: set<io.IoError> = set()
-    print(len(d), len(s))
+    let d: dict<io.IoError, int> = {};
+    let s: set<io.IoError> = set();
+    print(len(d), len(s));
 }

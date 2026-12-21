@@ -1037,15 +1037,15 @@ fn playground_worker_stream_and_exit_note() {
 
     let fake_panic = wasm::compile_to_wasm(
         "fake_panic.ty",
-        "import std.process\nfn main() {\n    eprint(\"panic: fake\")\n    process.exit(101)\n}\n",
+        "import std.process;\nfn main() {\n    eprint(\"panic: fake\");\n    process.exit(101);\n}\n",
     )
     .expect("compile fake_panic");
     let real_panic =
-        wasm::compile_to_wasm("real_panic.ty", "fn main() {\n    panic(\"real\")\n}\n")
+        wasm::compile_to_wasm("real_panic.ty", "fn main() {\n    panic(\"real\");\n}\n")
             .expect("compile real_panic");
     let main_err = wasm::compile_to_wasm(
         "main_err.ty",
-        "fn main() -> Result<None, str> {\n    return Err(\"nope\")\n}\n",
+        "fn main() -> Result<None, str> {\n    return Err(\"nope\");\n}\n",
     )
     .expect("compile main_err");
     std::fs::write(scratch.join("fake_panic.wasm"), &fake_panic).expect("write");

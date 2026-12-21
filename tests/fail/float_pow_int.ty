@@ -5,6 +5,6 @@
 # error: expected `float`, found `int`
 
 fn main() {
-    let x: float = 3.0
-    print(x ** 2)
+    let x: float = 3.0;
+    print(x ** 2);
 }

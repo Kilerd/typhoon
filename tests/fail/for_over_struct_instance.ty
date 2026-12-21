@@ -9,6 +9,6 @@ struct Point {
 
 fn main() {
     for c in Point(x=1.0) {
-        print(1)
+        print(1);
     }
 }

@@ -4,10 +4,10 @@
 # error: the name `read_text` is defined multiple times
 # errors: 1
 
-import std.fs.read_text
+import std.fs.read_text;
 
 fn read_text(path: str) -> str {
-    return path
+    return path;
 }
 
 fn main() {}

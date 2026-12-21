@@ -3,5 +3,5 @@
 # expect: Hello, Typhoon!
 
 fn main() {
-    print("Hello, Typhoon!")
+    print("Hello, Typhoon!");
 }

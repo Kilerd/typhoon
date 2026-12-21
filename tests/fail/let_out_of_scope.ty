@@ -5,10 +5,10 @@
 # error: cannot find value `inner` in this scope
 
 fn main() {
-    let c = True
+    let c = True;
     if c {
-        let inner = 1
-        print(inner)
+        let inner = 1;
+        print(inner);
     }
-    print(inner)
+    print(inner);
 }

@@ -4,5 +4,5 @@
 # error: ord() expected a character, but string of length 2 found
 
 fn main() {
-    print(ord("ab"))
+    print(ord("ab"));
 }

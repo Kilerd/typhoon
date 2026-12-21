@@ -13,9 +13,9 @@ enum Color {
 }
 
 fn main() {
-    let a = Color.Red
-    let b = Color.Green
-    print(a is b)
-    print(a is Color.Red)
-    print(a is not Color.Green)
+    let a = Color.Red;
+    let b = Color.Green;
+    print(a is b);
+    print(a is Color.Red);
+    print(a is not Color.Green);
 }

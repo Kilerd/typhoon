@@ -11,13 +11,13 @@ struct Point {
 
 fn max<T>(a: T, b: T) -> T {
     if a > b {
-        return a
+        return a;
     }
-    return b
+    return b;
 }
 
 fn main() {
-    let p = Point(x=1.0)
-    let q = Point(x=2.0)
-    print(max(p, q).x)
+    let p = Point(x=1.0);
+    let q = Point(x=2.0);
+    print(max(p, q).x);
 }

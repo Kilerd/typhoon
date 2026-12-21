@@ -5,10 +5,10 @@
 # error: struct `geo.Point` is a type, not a value
 # errors: 3
 
-import geo
+import geo;
 
 fn f(p: nope.Point, g: geo) {}
 
 fn main() {
-    let x = geo.Point
+    let x = geo.Point;
 }

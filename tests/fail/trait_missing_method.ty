@@ -5,8 +5,8 @@
 # error: add `fn name(self) -> str` to `impl Shape for Square { ... }`
 
 trait Shape {
-    fn area(self) -> float
-    fn name(self) -> str
+    fn area(self) -> float;
+    fn name(self) -> str;
 }
 
 struct Square {
@@ -15,10 +15,10 @@ struct Square {
 
 impl Shape for Square {
     fn area(self) -> float {
-        return self.side * self.side
+        return self.side * self.side;
     }
 }
 
 fn main() {
-    print(Square(side=2.0).area())
+    print(Square(side=2.0).area());
 }

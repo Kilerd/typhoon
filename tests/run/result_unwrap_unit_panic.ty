@@ -8,18 +8,18 @@
 
 fn step(fail: bool) -> Result<None, str> {
     if fail {
-        return Err("boom")
+        return Err("boom");
     }
-    return Ok(None)
+    return Ok(None);
 }
 
 fn require(r: Result<None, str>) {
-    return r.unwrap()
+    return r.unwrap();
 }
 
 fn main() {
-    require(step(False))
-    print("first")
-    require(step(True))
-    print("never printed")
+    require(step(False));
+    print("first");
+    require(step(True));
+    print("never printed");
 }

@@ -7,7 +7,7 @@
 # error: declared with type `int`
 
 fn main() {
-    let mut x = 1
-    x = 1.5
-    print(x)
+    let mut x = 1;
+    x = 1.5;
+    print(x);
 }

@@ -4,8 +4,8 @@
 # error: mismatched types
 # error: expected `float`, found `int`
 
-const RATIO: float = 1
+const RATIO: float = 1;
 
 fn main() {
-    print(RATIO)
+    print(RATIO);
 }

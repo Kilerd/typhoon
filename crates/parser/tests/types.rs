@@ -77,23 +77,23 @@ fn union_types() {
 
 #[test]
 fn annotated_declarations() {
-    assert_eq!(ann_type("x: int = 1"), "int");
-    assert_eq!(ann_type("xs: list<int> = []"), "list<int>");
+    assert_eq!(ann_type("x: int = 1;"), "int");
+    assert_eq!(ann_type("xs: list<int> = [];"), "list<int>");
     assert_eq!(
-        ann_type("d: dict<str, list<int>> = {}"),
+        ann_type("d: dict<str, list<int>> = {};"),
         "dict<str,list<int>>"
     );
-    assert_eq!(ann_type("r: int | None = None"), "int|None");
+    assert_eq!(ann_type("r: int | None = None;"), "int|None");
 }
 
 #[test]
 fn a_generic_annotation_directly_followed_by_equals() {
     // The lexer produces `>=` and `>>=` here; the parser has to split them.
-    assert_eq!(ann_type("d: dict<str, int>= {}"), "dict<str,int>");
-    assert_eq!(ann_type("xs: list<int>= []"), "list<int>");
-    assert_eq!(ann_type("xs: list<list<int>>=[]"), "list<list<int>>");
+    assert_eq!(ann_type("d: dict<str, int>= {};"), "dict<str,int>");
+    assert_eq!(ann_type("xs: list<int>= [];"), "list<int>");
+    assert_eq!(ann_type("xs: list<list<int>>=[];"), "list<list<int>>");
     assert_eq!(
-        ann_type("d: dict<str, list<int>>={}"),
+        ann_type("d: dict<str, list<int>>={};"),
         "dict<str,list<int>>"
     );
 }

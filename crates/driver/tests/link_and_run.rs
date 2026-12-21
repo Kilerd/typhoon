@@ -307,7 +307,7 @@ fn compile_source_builds_and_runs_a_real_program() {
 fn compile_source_reports_frontend_diagnostics() {
     let err = compile_source(
         "bad.ty",
-        "fn main() {\n    print(nope)\n}\n",
+        "fn main() {\n    print(nope);\n}\n",
         &BuildOptions::default(),
     )
     .unwrap_err();

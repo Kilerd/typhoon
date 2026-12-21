@@ -1,5 +1,5 @@
-pub const MIN_BALANCE: int = 10
-const FEE: int = 2
+pub const MIN_BALANCE: int = 10;
+const FEE: int = 2;
 
 @derive(Repr)
 pub struct Account {
@@ -9,25 +9,25 @@ pub struct Account {
 
 impl Account {
     pub fn open(owner: str) -> Self {
-        return Self(owner=owner, balance=MIN_BALANCE)
+        return Self(owner=owner, balance=MIN_BALANCE);
     }
 
     pub fn deposit(self, amount: int) {
-        self.balance = self.balance + amount - FEE
+        self.balance = self.balance + amount - FEE;
     }
 
     fn audit(self) -> bool {
-        return self.balance >= MIN_BALANCE
+        return self.balance >= MIN_BALANCE;
     }
 }
 
 pub trait Labeled {
-    fn label(self) -> str
+    fn label(self) -> str;
 }
 
 impl Labeled for Account {
     fn label(self) -> str {
-        return f"{self.owner}:{self.balance}"
+        return f"{self.owner}:{self.balance}";
     }
 }
 

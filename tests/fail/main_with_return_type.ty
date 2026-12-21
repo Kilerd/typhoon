@@ -4,5 +4,5 @@
 # error: `main` must return nothing or `Result<None, E>`
 
 fn main() -> int {
-    return 0
+    return 0;
 }

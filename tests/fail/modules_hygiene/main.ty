@@ -7,23 +7,23 @@
 # error: cannot find function `only_in_main`
 # error: cannot find function `helper`
 
-import util
-import geo.Named
+import util;
+import geo.Named;
 
-fn only_in_main() -> str { return "x" }
+fn only_in_main() -> str { return "x"; }
 
-fn helper() -> int { return 1 }
+fn helper() -> int { return 1; }
 
 struct S {}
 
 impl S {
     fn secret(self) -> str {
-        return "s"
+        return "s";
     }
 }
 
 impl Named for S {}
 
 fn main() {
-    print(util.show(S()), util.count(S()), S().name())
+    print(util.show(S()), util.count(S()), S().name());
 }

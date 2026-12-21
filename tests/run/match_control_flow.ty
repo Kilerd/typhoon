@@ -20,77 +20,77 @@ enum Op {
 }
 
 fn label(op: Op) -> str {
-    let n: int
+    let n: int;
     match op {
-        Op.Keep(v) => { n = v }
-        Op.Double(v) => { n = v * 2 }
-        Op.Skip => { return "skip" }
-        Op.Stop | Op.Fail => { panic("unexpected") }
+        Op.Keep(v) => { n = v; }
+        Op.Double(v) => { n = v * 2; }
+        Op.Skip => { return "skip"; }
+        Op.Stop | Op.Fail => { panic("unexpected"); }
     }
-    return f"label {n}"
+    return f"label {n}";
 }
 
 fn total(ops: list<Op>) -> int {
-    let mut sum = 0
+    let mut sum = 0;
     for op in ops {
-        let add: int
+        let add: int;
         match op {
-            Op.Keep(v) => { add = v }
-            Op.Double(v) => { add = v * 2 }
-            Op.Skip => { continue }
-            Op.Stop => { break }
-            Op.Fail => { panic("fail") }
+            Op.Keep(v) => { add = v; }
+            Op.Double(v) => { add = v * 2; }
+            Op.Skip => { continue; }
+            Op.Stop => { break; }
+            Op.Fail => { panic("fail"); }
         }
-        sum = sum + add
+        sum = sum + add;
     }
-    return sum
+    return sum;
 }
 
 fn sign(n: int) -> int {
     match n {
-        0 => { return 0 }
+        0 => { return 0; }
         k => {
             if k > 0 {
-                return 6
+                return 6;
             }
-            return -6
+            return -6;
         }
     }
 }
 
 fn kept(x: int | None, flag: bool) -> int {
     if x is None {
-        return -1
+        return -1;
     }
     match flag {
-        True => { print("t") }
+        True => { print("t"); }
         False => {}
     }
-    return x
+    return x;
 }
 
 fn looped(x: int | None) -> int {
     if x is None {
-        return -1
+        return -1;
     }
-    let mut total = 0
+    let mut total = 0;
     for i in range(3) {
         match i {
             0 => {}
             mut x => {
-                x = x + 1
-                total = total + x - i
+                x = x + 1;
+                total = total + x - i;
             }
         }
-        total = total + x - x
+        total = total + x - x;
     }
-    return total + x
+    return total + x;
 }
 
 fn main() {
-    print(label(Op.Keep(10)), "|", label(Op.Double(10)), "|", label(Op.Skip))
-    print("sum", total([Op.Keep(1), Op.Skip, Op.Double(1), Op.Keep(1), Op.Stop, Op.Keep(100)]))
-    print(sign(5), sign(-5), sign(0))
-    print("kept", kept(5, False))
-    print("loop", looped(1), looped(1) + 0)
+    print(label(Op.Keep(10)), "|", label(Op.Double(10)), "|", label(Op.Skip));
+    print("sum", total([Op.Keep(1), Op.Skip, Op.Double(1), Op.Keep(1), Op.Stop, Op.Keep(100)]));
+    print(sign(5), sign(-5), sign(0));
+    print("kept", kept(5, False));
+    print("loop", looped(1), looped(1) + 0);
 }

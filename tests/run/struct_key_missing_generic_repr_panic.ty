@@ -13,12 +13,12 @@ struct Box<T> {
 
 impl<T> Box<T> {
     fn __repr__(self) -> str {
-        return f"Box({self.item})"
+        return f"Box({self.item})";
     }
 }
 
 fn main() {
-    let d: dict<Box<int>, int> = {Box(item=1): 1}
-    print(d[Box(item=1)])
-    print(d[Box(item=2)])
+    let d: dict<Box<int>, int> = {Box(item=1): 1};
+    print(d[Box(item=1)]);
+    print(d[Box(item=2)]);
 }

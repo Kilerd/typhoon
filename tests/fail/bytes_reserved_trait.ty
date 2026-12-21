@@ -4,7 +4,7 @@
 # error: pick another name
 
 trait bytes {
-    fn size(self) -> int
+    fn size(self) -> int;
 }
 
 fn main() {

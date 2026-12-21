@@ -4,10 +4,10 @@
 # error: add `-> int`
 
 fn log(n: int) {
-    print(n)
-    return n
+    print(n);
+    return n;
 }
 
 fn main() {
-    log(1)
+    log(1);
 }

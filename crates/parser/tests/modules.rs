@@ -26,7 +26,7 @@ fn first_help(src: &str) -> Vec<String> {
 #[test]
 fn imports_name_a_path_and_an_optional_alias() {
     let module =
-        module("import geo\nimport geo.shapes as sh\nimport geo.shapes.Circle\n\nfn main() {}\n");
+        module("import geo;\nimport geo.shapes as sh;\nimport geo.shapes.Circle;\n\nfn main() {}\n");
     let written: Vec<(String, Option<&str>, &str)> = module
         .imports
         .iter()
@@ -121,7 +121,7 @@ fn rejected_import_forms() {
 #[test]
 fn pub_marks_top_level_items() {
     let module = module(
-        "pub fn f() {}\npub const N: int = 1\n@derive(Repr)\npub struct P {\n    x: int\n}\npub trait T {\n    fn m(self)\n}\nfn g() {}\nstruct Q {}\n@derive(Eq)\npub enum E { A }\nenum F { B }\n",
+        "pub fn f() {}\npub const N: int = 1;\n@derive(Repr)\npub struct P {\n    x: int\n}\npub trait T {\n    fn m(self);\n}\nfn g() {}\nstruct Q {}\n@derive(Eq)\npub enum E { A }\nenum F { B }\n",
     );
     let flags: Vec<(String, bool)> = module
         .items
@@ -313,7 +313,7 @@ fn associated_calls_on_qualified_structs() {
 #[test]
 fn a_qualified_annotation_in_a_let() {
     let module = module(
-        "fn main() {\n    let s: collections.Stack<int> = collections.Stack<int>.empty()\n}\n",
+        "fn main() {\n    let s: collections.Stack<int> = collections.Stack<int>.empty();\n}\n",
     );
     let Item::Fn(decl) = &module.items[0] else {
         panic!("a fn")

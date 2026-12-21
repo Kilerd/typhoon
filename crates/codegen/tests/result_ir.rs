@@ -91,10 +91,10 @@ fn parse_writes_an_entry_block_slot_and_allocates_nothing() {
 #[test]
 fn a_list_of_results_is_scanned_exactly_when_a_payload_holds_a_pointer() {
     let scanned =
-        ir("fn main() {\n    let xs: list<Result<int, str>> = [Ok(1)]\n    print(xs)\n}\n");
+        ir("fn main() {\n    let xs: list<Result<int, str>> = [Ok(1)];\n    print(xs);\n}\n");
     assert!(scanned.contains("@ty_list_new(i64 24, i8 0,"), "{scanned}");
     let atomic =
-        ir("fn main() {\n    let xs: list<Result<int, float>> = [Ok(1)]\n    print(xs)\n}\n");
+        ir("fn main() {\n    let xs: list<Result<int, float>> = [Ok(1)];\n    print(xs);\n}\n");
     assert!(atomic.contains("@ty_list_new(i64 24, i8 1,"), "{atomic}");
 }
 
@@ -118,7 +118,7 @@ fn a_main_returning_a_result_exits_through_ty_main_error() {
 
 #[test]
 fn a_main_returning_nothing_keeps_its_entry_glue() {
-    let text = ir("fn main() {\n    print(1)\n}\n");
+    let text = ir("fn main() {\n    print(1);\n}\n");
     assert!(!text.contains("ty_main_error"), "{text}");
     assert!(!text.contains("ty_int_parse"), "{text}");
 }

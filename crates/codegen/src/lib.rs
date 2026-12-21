@@ -14,7 +14,7 @@
 //! ```
 //! let ir = typhoon_codegen::compile_to_llvm_ir(
 //!     "main.ty",
-//!     "fn main() {\n    print(1 + 2)\n}\n",
+//!     "fn main() {\n    print(1 + 2);\n}\n",
 //! )
 //! .unwrap();
 //! assert!(ir.contains("define i32 @main()"));

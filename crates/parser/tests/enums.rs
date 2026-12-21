@@ -198,7 +198,7 @@ fn a_match_has_a_subject_arms_and_the_keyword_span() {
 #[test]
 fn arm_bodies_are_blocks_on_one_line_or_many() {
     let arms = match_arms(
-        "    match x {\n        1 => { print(1) }\n        2 => {\n            print(2)\n            print(3)\n        }\n        _ => {}\n    }\n",
+        "    match x {\n        1 => { print(1); }\n        2 => {\n            print(2);\n            print(3);\n        }\n        _ => {}\n    }\n",
     );
     let counts: Vec<usize> = arms.iter().map(|a| a.body.stmts.len()).collect();
     assert_eq!(counts, [1, 2, 0]);
@@ -470,6 +470,6 @@ fn layout_and_placement_errors_are_reported_once() {
 #[test]
 fn enum_and_match_snapshot() {
     insta::assert_snapshot!(typhoon_ast::dump(&module(
-        "@derive(Eq, Repr)\npub enum Expr<T> {\n    Int(int)\n    Bin(op: BinOp, lhs: Expr<T>)\n    Empty\n}\n\nfn eval(e: Expr<int>) -> int {\n    match e {\n        Expr.Int(mut n) | Expr.Empty => { return 0 }\n        Expr.Bin(op=BinOp.Add, ..) => {}\n        _ => {}\n    }\n    return 1\n}\n"
+        "@derive(Eq, Repr)\npub enum Expr<T> {\n    Int(int)\n    Bin(op: BinOp, lhs: Expr<T>)\n    Empty\n}\n\nfn eval(e: Expr<int>) -> int {\n    match e {\n        Expr.Int(mut n) | Expr.Empty => { return 0; }\n        Expr.Bin(op=BinOp.Add, ..) => {}\n        _ => {}\n    }\n    return 1;\n}\n"
     )));
 }

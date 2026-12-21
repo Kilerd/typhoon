@@ -32,11 +32,11 @@ pub struct Counter<K: Hash + Ord> {
 
 impl<K: Hash + Ord> Counter<K> {
     pub fn empty() -> Self {
-        return Self(counts={})
+        return Self(counts={});
     }
 
     pub fn add(self, key: K) {
-        self.counts[key] = self.counts.get(key, 0) + 1
+        self.counts[key] = self.counts.get(key, 0) + 1;
     }
 }
 ```
@@ -46,31 +46,31 @@ propagated with `?`, and a `main` that returns `Err` exits with code 1.
 
 ```typhoon
 # main.ty — `typhoon run main.ty` compiles stats.ty along with it
-import stats
-import stats.Route
+import stats;
+import stats.Route;
 
 fn parse(line: str) -> Result<tuple<Route, int>, str> {
-    let parts = line.split(" ")
+    let parts = line.split(" ");
     if len(parts) != 3 {
-        return Err(f"expected 3 fields: `{line}`")
+        return Err(f"expected 3 fields: `{line}`");
     }
-    let status = int.parse(parts[2])?
-    return Ok((Route(method=parts[0], path=parts[1]), status))
+    let status = int.parse(parts[2])?;
+    return Ok((Route(method=parts[0], path=parts[1]), status));
 }
 
 fn main() -> Result<None, str> {
-    let hits: stats.Counter<Route> = stats.Counter.empty()
-    let mut failed = 0
+    let hits: stats.Counter<Route> = stats.Counter.empty();
+    let mut failed = 0;
     for line in ["GET /users 200", "POST /orders 503", "GET /users 404"] {
-        let (route, status) = parse(line)?
-        hits.add(route)
+        let (route, status) = parse(line)?;
+        hits.add(route);
         if 500 <= status <= 599 {
-            failed = failed + 1
+            failed = failed + 1;
         }
     }
-    print(hits.counts, f"{failed} failed")
-    print(parse("GET /users 2xx"))    # Err("invalid digit")
-    return Ok(None)
+    print(hits.counts, f"{failed} failed");
+    print(parse("GET /users 2xx"));    # Err("invalid digit")
+    return Ok(None);
 }
 ```
 
@@ -231,18 +231,18 @@ M4 adds error handling ([RFC-0004](docs/rfcs/0004-error-handling.md)):
 
 ```typhoon
 fn port(raw: str) -> Result<int, str> {
-    let n = int.parse(raw)?
+    let n = int.parse(raw)?;
     if n < 1 or n > 65535 {
-        return Err("port out of range")
+        return Err("port out of range");
     }
-    return Ok(n)
+    return Ok(n);
 }
 
 fn main() -> Result<None, str> {
-    print(port("8080"), port("x"))    # Ok(8080) Err("invalid digit")
-    let p = port("443")?
-    print(p + 1)
-    return Ok(None)
+    print(port("8080"), port("x"));    # Ok(8080) Err("invalid digit")
+    let p = port("443")?;
+    print(p + 1);
+    return Ok(None);
 }
 ```
 
@@ -274,17 +274,17 @@ pub struct Point {
 }
 
 pub fn norm(p: Point) -> float {
-    return (p.x * p.x + p.y * p.y) ** 0.5
+    return (p.x * p.x + p.y * p.y) ** 0.5;
 }
 ```
 
 ```typhoon
 # main.ty — `typhoon run main.ty` loads geo.ty from the same directory
-import geo
-import geo.Point
+import geo;
+import geo.Point;
 
 fn main() {
-    print(geo.norm(Point(x=3.0, y=4.0)))    # 5.0
+    print(geo.norm(Point(x=3.0, y=4.0)));    # 5.0
 }
 ```
 

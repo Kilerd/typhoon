@@ -4,6 +4,6 @@
 # stderr-exact: panic: ord() expected a character, but string of length 0 found
 
 fn main() {
-    let s = ""
-    print(ord(s))
+    let s = "";
+    print(ord(s));
 }

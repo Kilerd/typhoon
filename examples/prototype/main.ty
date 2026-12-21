@@ -41,18 +41,18 @@
 # expect:   ["colour=red"]          config error: unknown setting `colour`
 # expect:   ["verbose"]             config error: expected key=value, got `verbose`
 
-import config.Settings
-import errors.AppError
-import errors.ParseError
-import logs.entry
-import logs.entry.Entry
-import report as rpt
-import stats.Counter
-import stats.Latency
-import stats.percent as pct
+import config.Settings;
+import errors.AppError;
+import errors.ParseError;
+import logs.entry;
+import logs.entry.Entry;
+import report as rpt;
+import stats.Counter;
+import stats.Latency;
+import stats.percent as pct;
 
 # Lists of overrides need a wider label column than the report's default.
-const ARGS_WIDTH: int = rpt.LABEL_WIDTH + 4
+const ARGS_WIDTH: int = rpt.LABEL_WIDTH + 4;
 
 # The log under analysis: one request per line, `#` starts a comment.
 fn access_log() -> list<str> {
@@ -79,7 +79,7 @@ fn access_log() -> list<str> {
         "2026-12-01T10:01:58 GET /api/orders 200 105ms user=web/bo",
         "2026-12-01T10:02:03 GET /api/users/42 200 36ms",
         "2026-12-01T10:02:10 GET /api/orders 700 90ms",
-    ]
+    ];
 }
 
 # Every line of one log: the requests that parsed and the lines that did not.
@@ -91,41 +91,41 @@ struct Batch {
 
 impl Batch {
     fn ingest(lines: list<str>) -> Self {
-        let batch = Self(requests=[], rejected=[])
-        let mut line_no = 0
+        let batch = Self(requests=[], rejected=[]);
+        let mut line_no = 0;
         for mut raw in lines {
-            line_no = line_no + 1
-            let comment = raw.find("#")
+            line_no = line_no + 1;
+            let comment = raw.find("#");
             if comment >= 0 {
-                raw = raw[:comment]
+                raw = raw[:comment];
             }
             if raw.strip() == "" {
-                continue
+                continue;
             }
-            batch.read = batch.read + 1
-            let parsed = Entry.parse(line_no, raw)
+            batch.read = batch.read + 1;
+            let parsed = Entry.parse(line_no, raw);
             if parsed is Ok {
-                batch.requests.append(parsed)
+                batch.requests.append(parsed);
             } else {
-                batch.rejected.append(parsed)
+                batch.rejected.append(parsed);
             }
         }
-        return batch
+        return batch;
     }
 
     fn reject_percent(self) -> float {
-        return pct(len(self.rejected), self.read)
+        return pct(len(self.rejected), self.read);
     }
 
     # Too many malformed lines and the numbers cannot be trusted.
     fn check(self, settings: Settings) -> Result<None, AppError> {
         if len(self.requests) == 0 {
-            return Err(AppError(stage="input", detail="no request line parsed"))
+            return Err(AppError(stage="input", detail="no request line parsed"));
         }
         if self.reject_percent() > float(settings.max_reject_percent) {
-            return Err(AppError.input(self.rejected[0]))
+            return Err(AppError.input(self.rejected[0]));
         }
-        return Ok(None)
+        return Ok(None);
     }
 }
 
@@ -138,38 +138,38 @@ struct Overview {
 
 impl rpt.Section for Overview {
     fn title(self) -> str {
-        return "overview"
+        return "overview";
     }
 
     fn rows(self) -> list<str> {
-        let requests = self.batch.requests
-        let failed = len([r for r in requests if r.failed()])
-        let error_rate = pct(failed, len(requests))
+        let requests = self.batch.requests;
+        let failed = len([r for r in requests if r.failed()]);
+        let error_rate = pct(failed, len(requests));
 
         # The `if` clause narrows `str | None` to `str` for the element.
-        let users = {user for user in [r.user for r in requests] if user is not None}
-        let classes = Counter<str>.empty()
-        let teams = Counter<str>.empty()
-        let minutes = Counter<str>.empty()
+        let users = {user for user in [r.user for r in requests] if user is not None};
+        let classes = Counter<str>.empty();
+        let teams = Counter<str>.empty();
+        let minutes = Counter<str>.empty();
         for r in requests {
-            classes.add(r.status_class())
-            minutes.add(r.minute)
-            let team = r.team()
+            classes.add(r.status_class());
+            minutes.add(r.minute);
+            let team = r.team();
             if team is not None {
-                teams.add(team)
+                teams.add(team);
             }
         }
-        let (minute, peak) = minutes.most_common(1)[0]
-        let by_class = [f"{c} {classes.count(c)}" for c in sorted(classes.counts)]
-        let by_team = [f"{t} {teams.count(t)}" for t in sorted(teams.counts)]
+        let (minute, peak) = minutes.most_common(1)[0];
+        let by_class = [f"{c} {classes.count(c)}" for c in sorted(classes.counts)];
+        let by_team = [f"{t} {teams.count(t)}" for t in sorted(teams.counts)];
 
-        let verdict: str
+        let verdict: str;
         if failed == 0 {
-            verdict = "healthy"
+            verdict = "healthy";
         } else if error_rate <= self.settings.error_budget {
-            verdict = "degraded"
+            verdict = "degraded";
         } else {
-            verdict = f"failing, budget is {self.settings.error_budget:.1f}%"
+            verdict = f"failing, budget is {self.settings.error_budget:.1f}%";
         }
 
         return [
@@ -182,7 +182,7 @@ impl rpt.Section for Overview {
             rpt.row("requests by team", ", ".join(by_team)),
             rpt.row("busiest minute", f"{minute} ({peak} requests)"),
             rpt.row("verdict", verdict),
-        ]
+        ];
     }
 }
 
@@ -194,43 +194,43 @@ struct OverrideCheck {
 
 impl rpt.Section for OverrideCheck {
     fn title(self) -> str {
-        return "override checks"
+        return "override checks";
     }
 
     fn rows(self) -> list<str> {
-        let out: list<str> = []
+        let out: list<str> = [];
         for args in self.attempts {
-            let parsed = Settings.parse(args)
-            let outcome: str
+            let parsed = Settings.parse(args);
+            let outcome: str;
             if parsed is Err {
-                outcome = f"{parsed.stage} error: {parsed.detail}"
+                outcome = f"{parsed.stage} error: {parsed.detail}";
             } else {
-                outcome = f"ok, slow={parsed.slow_ms}ms top={parsed.top}"
+                outcome = f"ok, slow={parsed.slow_ms}ms top={parsed.top}";
             }
-            out.append(rpt.row(f"{args}", outcome, width=ARGS_WIDTH))
+            out.append(rpt.row(f"{args}", outcome, width=ARGS_WIDTH));
         }
-        return out
+        return out;
     }
 }
 
 fn main() -> Result<None, AppError> {
     # The `key=value` overrides this run was started with.
-    let settings = Settings.parse(["slow=200", "reject=30", "budget=2.5"])?
-    let batch = Batch.ingest(access_log())
-    batch.check(settings)?
+    let settings = Settings.parse(["slow=200", "reject=30", "budget=2.5"])?;
+    let batch = Batch.ingest(access_log());
+    batch.check(settings)?;
 
-    let routes: Counter<entry.Route> = Counter.empty()
+    let routes: Counter<entry.Route> = Counter.empty();
     for request in batch.requests {
-        routes.add(request.route)
+        routes.add(request.route);
     }
 
-    print(f"== access log report: {settings} ==")
-    rpt.emit(Overview(batch=batch, settings=settings))
-    rpt.emit(rpt.Rejects(errors=batch.rejected))
-    rpt.emit(rpt.RouteTable(hits=routes, top=settings.top))
-    rpt.emit(Latency.of([r.latency_ms for r in batch.requests]))
-    rpt.emit(rpt.SlowLog(requests=batch.requests, threshold_ms=settings.slow_ms))
-    let attempts = [["slow=400", "top=5"], ["top=0"], ["budget=high"], ["colour=red"], ["verbose"]]
-    rpt.emit(OverrideCheck(attempts=attempts))
-    return Ok(None)
+    print(f"== access log report: {settings} ==");
+    rpt.emit(Overview(batch=batch, settings=settings));
+    rpt.emit(rpt.Rejects(errors=batch.rejected));
+    rpt.emit(rpt.RouteTable(hits=routes, top=settings.top));
+    rpt.emit(Latency.of([r.latency_ms for r in batch.requests]));
+    rpt.emit(rpt.SlowLog(requests=batch.requests, threshold_ms=settings.slow_ms));
+    let attempts = [["slow=400", "top=5"], ["top=0"], ["budget=high"], ["colour=red"], ["verbose"]];
+    rpt.emit(OverrideCheck(attempts=attempts));
+    return Ok(None);
 }

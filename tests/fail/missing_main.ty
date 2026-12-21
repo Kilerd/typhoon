@@ -3,5 +3,5 @@
 # error: this program has no `main` function
 
 fn helper(n: int) -> int {
-    return n + 1
+    return n + 1;
 }

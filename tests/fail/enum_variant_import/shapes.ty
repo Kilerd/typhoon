@@ -5,6 +5,6 @@ pub enum Shape {
 
 impl Shape {
     pub fn unit() -> Shape {
-        return Shape.Square
+        return Shape.Square;
     }
 }

@@ -34,110 +34,110 @@ struct Holder {
 }
 
 fn add_param(mut n: int, delta: int) -> int {
-    n += delta
-    return n
+    n += delta;
+    return n;
 }
 
 fn get_obj(b: Boxed) -> Boxed {
-    print("get_obj")
-    return b
+    print("get_obj");
+    return b;
 }
 
 fn rhs_obj() -> int {
-    print("rhs_obj")
-    return 4
+    print("rhs_obj");
+    return 4;
 }
 
 fn get_list(xs: list<int>) -> list<int> {
-    print("get_list")
-    return xs
+    print("get_list");
+    return xs;
 }
 
 fn get_idx() -> int {
-    print("get_idx")
-    return 1
+    print("get_idx");
+    return 1;
 }
 
 fn rhs_list() -> int {
-    print("rhs_list")
-    return 7
+    print("rhs_list");
+    return 7;
 }
 
 fn get_dict(d: dict<str, int>) -> dict<str, int> {
-    print("get_dict")
-    return d
+    print("get_dict");
+    return d;
 }
 
 fn get_key() -> str {
-    print("get_key")
-    return "k"
+    print("get_key");
+    return "k";
 }
 
 fn rhs_dict() -> int {
-    print("rhs_dict")
-    return 8
+    print("rhs_dict");
+    return 8;
 }
 
 fn mutate_holder(h: Holder) -> int {
-    h.p = Boxed(x=99)
-    return 5
+    h.p = Boxed(x=99);
+    return 5;
 }
 
 fn append_and_return(xs: list<int>) -> int {
-    xs.append(999)
-    return 10
+    xs.append(999);
+    return 10;
 }
 
 fn delete_a_and_return(d: dict<str, int>) -> int {
-    let _ = d.pop("a")
-    return 10
+    let _ = d.pop("a");
+    return 10;
 }
 
 fn main() {
-    let mut sum = 0
+    let mut sum = 0;
     for mut v in [1, 2, 3] {
-        v += 1
-        sum += v
+        v += 1;
+        sum += v;
     }
-    print(add_param(10, 5), sum + 2)
+    print(add_param(10, 5), sum + 2);
 
-    let c = Counter(hits=0, total=0.0)
-    c.hits += 3
-    c.total += 4.5
-    let xs = [10, 20, 30]
-    xs[1] += 5
-    xs[-1] += 5
-    let counts: dict<str, int> = {"a": 1, "b": 2}
-    counts["a"] += 10
-    counts["b"] *= 3
-    print(c, xs, counts)
+    let c = Counter(hits=0, total=0.0);
+    c.hits += 3;
+    c.total += 4.5;
+    let xs = [10, 20, 30];
+    xs[1] += 5;
+    xs[-1] += 5;
+    let counts: dict<str, int> = {"a": 1, "b": 2};
+    counts["a"] += 10;
+    counts["b"] *= 3;
+    print(c, xs, counts);
 
-    let b = Boxed(x=10)
-    get_obj(b).x += rhs_obj()
-    print(b.x)
+    let b = Boxed(x=10);
+    get_obj(b).x += rhs_obj();
+    print(b.x);
 
-    let nums = [100, 200, 300]
-    get_list(nums)[get_idx()] += rhs_list()
-    print(nums)
+    let nums = [100, 200, 300];
+    get_list(nums)[get_idx()] += rhs_list();
+    print(nums);
 
-    let m: dict<str, int> = {"k": 10}
-    get_dict(m)[get_key()] += rhs_dict()
-    print(m)
+    let m: dict<str, int> = {"k": 10};
+    get_dict(m)[get_key()] += rhs_dict();
+    print(m);
 
-    let orig = Boxed(x=10)
-    let h = Holder(p=orig)
-    h.p.x += mutate_holder(h)
-    print(orig.x, h.p.x)
+    let orig = Boxed(x=10);
+    let h = Holder(p=orig);
+    h.p.x += mutate_holder(h);
+    print(orig.x, h.p.x);
 
-    let grow = [1, 2, 3]
-    grow[-1] += append_and_return(grow)
-    print([grow[0], grow[1], grow[3]])
+    let grow = [1, 2, 3];
+    grow[-1] += append_and_return(grow);
+    print([grow[0], grow[1], grow[3]]);
 
-    let order: dict<str, int> = {"a": 1, "b": 2}
-    order["a"] += delete_a_and_return(order)
-    let mut keys: list<str> = []
+    let order: dict<str, int> = {"a": 1, "b": 2};
+    order["a"] += delete_a_and_return(order);
+    let mut keys: list<str> = [];
     for k in order {
-        keys.append(k)
+        keys.append(k);
     }
-    print(keys, order["a"])
+    print(keys, order["a"]);
 }

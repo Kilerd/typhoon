@@ -3,10 +3,10 @@
 # exit: 1
 # stderr-exact: error: IoError("read missing.bin: not found")
 
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let _ = fs.read_bytes("missing.bin")?
-    return Ok(None)
+    let _ = fs.read_bytes("missing.bin")?;
+    return Ok(None);
 }

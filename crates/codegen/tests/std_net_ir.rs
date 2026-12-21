@@ -27,11 +27,11 @@ fn main() {
 
 #[test]
 fn unused_std_net_import_leaves_ir_unchanged() {
-    let plain = typhoon_codegen::compile_to_llvm_ir("main.ty", "fn main() {\n    print(1)\n}\n")
+    let plain = typhoon_codegen::compile_to_llvm_ir("main.ty", "fn main() {\n    print(1);\n}\n")
         .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
     let with_net = typhoon_codegen::compile_to_llvm_ir(
         "main.ty",
-        "import std.net\n\nfn main() {\n    print(1)\n}\n",
+        "import std.net;\n\nfn main() {\n    print(1);\n}\n",
     )
     .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
     assert_eq!(with_net, plain);

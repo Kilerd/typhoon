@@ -5,8 +5,8 @@
 # error: declare `let mut x` before the loop or initialize `x` outside the loop
 
 fn main() {
-    let x: int
+    let x: int;
     for i in range(3) {
-        x = i
+        x = i;
     }
 }

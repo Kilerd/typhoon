@@ -13,43 +13,43 @@
 # expect: Ok(6) Err("empty string")
 
 fn parse_all(raw: list<str>) -> Result<list<int>, str> {
-    return Ok([int.parse(s)? for s in raw])
+    return Ok([int.parse(s)? for s in raw]);
 }
 
 fn visit(s: str) -> int {
-    print("visit", s)
-    return 0
+    print("visit", s);
+    return 0;
 }
 
 fn traced(raw: list<str>) -> Result<list<int>, str> {
-    return Ok([visit(s) + int.parse(s)? for s in raw])
+    return Ok([visit(s) + int.parse(s)? for s in raw]);
 }
 
 fn big_ones(raw: list<str>) -> Result<list<str>, str> {
-    return Ok([s for s in raw if int.parse(s)? > 5])
+    return Ok([s for s in raw if int.parse(s)? > 5]);
 }
 
 fn pairs(raw: list<str>) -> Result<list<tuple<int, int>>, str> {
-    return Ok([(n, m) for n in [int.parse(s)? for s in raw] for m in range(1, int.parse(raw[0])? + n)])
+    return Ok([(n, m) for n in [int.parse(s)? for s in raw] for m in range(1, int.parse(raw[0])? + n)]);
 }
 
 fn lengths(words: list<str | None>) -> list<int> | None {
-    return [len(w?) for w in words]
+    return [len(w?) for w in words];
 }
 
 fn total(raw: list<str>) -> Result<int, str> {
-    let mut sum = 0
+    let mut sum = 0;
     for n in [int.parse(s)? for s in raw] {
-        sum = sum + n
+        sum = sum + n;
     }
-    return Ok(sum)
+    return Ok(sum);
 }
 
 fn main() {
-    print(parse_all(["1", "2", "3"]))
-    print(traced(["1", "x", "3"]))
-    print(big_ones(["10", "2", "30"]), big_ones(["10", "y"]))
-    print(pairs(["1", "2"]), pairs(["1", "z"]))
-    print(lengths(["abc", "x"]), lengths(["abc", None]))
-    print(total(["1", "2", "3"]), total(["1", ""]))
+    print(parse_all(["1", "2", "3"]));
+    print(traced(["1", "x", "3"]));
+    print(big_ones(["10", "2", "30"]), big_ones(["10", "y"]));
+    print(pairs(["1", "2"]), pairs(["1", "z"]));
+    print(lengths(["abc", "x"]), lengths(["abc", None]));
+    print(total(["1", "2", "3"]), total(["1", ""]));
 }

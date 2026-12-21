@@ -6,8 +6,8 @@
 # error: use `b.extend(...)` to append in place, or `b = b + c` to concatenate into a new `bytes` value
 
 fn bad_fn<T: Add>(x: T) {
-    let mut b = b"a"
-    b += b"b"
+    let mut b = b"a";
+    b += b"b";
 }
 
 struct Acc<T: Add> {
@@ -16,8 +16,8 @@ struct Acc<T: Add> {
 
 impl<T: Add> Acc<T> {
     fn bad_method(self) {
-        let mut b = b"a"
-        b += b"b"
+        let mut b = b"a";
+        b += b"b";
     }
 }
 

@@ -3,8 +3,8 @@
 # error: does not take keyword arguments
 # errors: 1
 
-import std.fs
+import std.fs;
 
 fn main() {
-    let _ = fs.read_text(path="a.txt")
+    let _ = fs.read_text(path="a.txt");
 }

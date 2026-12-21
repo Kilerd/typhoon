@@ -8,8 +8,8 @@
 # error: unused `Result` value
 # errors: 5
 
-import std.http
-import std.http.proto
+import std.http;
+import std.http.proto;
 
 struct NotAHandler {}
 
@@ -17,16 +17,16 @@ struct OkHandler {}
 
 impl http.Handler for OkHandler {
     fn handle(self, req: proto.Request) -> proto.Response {
-        let _ = req
-        return proto.Response.empty(200)
+        let _ = req;
+        return proto.Response.empty(200);
     }
 }
 
 fn main() {
-    let _ = http.serve("127.0.0.1:0", NotAHandler())
-    let _ = http.bogus()
-    let cfg = http.ServerConfig.default()
-    cfg.nope()
-    http.validate_config(cfg)
-    http.serve("127.0.0.1:0", OkHandler())
+    let _ = http.serve("127.0.0.1:0", NotAHandler());
+    let _ = http.bogus();
+    let cfg = http.ServerConfig.default();
+    cfg.nope();
+    http.validate_config(cfg);
+    http.serve("127.0.0.1:0", OkHandler());
 }

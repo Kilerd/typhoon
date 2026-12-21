@@ -4,6 +4,6 @@
 # error: only `list`, `str`, `bytes`, `float`, and struct instances have methods
 
 fn main() {
-    let n = 5
-    print(n.bit_length())
+    let n = 5;
+    print(n.bit_length());
 }

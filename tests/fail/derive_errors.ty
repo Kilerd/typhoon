@@ -20,5 +20,5 @@ struct C {
 }
 
 fn main() {
-    print(A(x=1).x, B(x=1).x, C(x=1).x)
+    print(A(x=1).x, B(x=1).x, C(x=1).x);
 }

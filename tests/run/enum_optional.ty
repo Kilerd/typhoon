@@ -34,26 +34,26 @@ enum Tree {
 
 fn first_dir(xs: list<Dir>) -> Dir | None {
     for x in xs {
-        return x
+        return x;
     }
-    return None
+    return None;
 }
 
 fn shape_of(n: int) -> Shape | None {
     if n == 0 {
-        return None
+        return None;
     }
     if n == 1 {
-        return Shape.Dot
+        return Shape.Dot;
     }
-    return Shape.Square(side=n)
+    return Shape.Square(side=n);
 }
 
 fn tree_of(n: int) -> Tree | None {
     if n < 0 {
-        return None
+        return None;
     }
-    return Tree.Node(Tree.Leaf(n), Tree.Leaf(n + 1))
+    return Tree.Node(Tree.Leaf(n), Tree.Leaf(n + 1));
 }
 
 struct Slot {
@@ -63,28 +63,28 @@ struct Slot {
 }
 
 fn main() {
-    let none: list<Dir> = []
-    print(first_dir([Dir.South, Dir.North]), first_dir(none))
-    let d = first_dir([Dir.North])
+    let none: list<Dir> = [];
+    print(first_dir([Dir.South, Dir.North]), first_dir(none));
+    let d = first_dir([Dir.North]);
     if d is not None {
-        print(d == Dir.North)
+        print(d == Dir.North);
     }
 
-    print(shape_of(0), shape_of(1), shape_of(4))
-    print(shape_of(0) is None, shape_of(2) is None)
+    print(shape_of(0), shape_of(1), shape_of(4));
+    print(shape_of(0) is None, shape_of(2) is None);
 
-    print(tree_of(-1), tree_of(3))
-    let t = tree_of(1)
+    print(tree_of(-1), tree_of(3));
+    let t = tree_of(1);
     if t is not None {
-        print(t == Tree.Node(Tree.Leaf(1), Tree.Leaf(2)))
+        print(t == Tree.Node(Tree.Leaf(1), Tree.Leaf(2)));
     }
 
-    let xs: list<Shape | None> = [shape_of(3), None, Shape.Circle(r=0.5)]
-    print(xs)
+    let xs: list<Shape | None> = [shape_of(3), None, Shape.Circle(r=0.5)];
+    print(xs);
 
-    let s = Slot(dir=None, shape=Shape.Dot, tree=tree_of(0))
-    print(s.dir, s.shape, s.tree)
-    s.dir = Dir.South
-    s.tree = None
-    print(s.dir, s.shape, s.tree)
+    let s = Slot(dir=None, shape=Shape.Dot, tree=tree_of(0));
+    print(s.dir, s.shape, s.tree);
+    s.dir = Dir.South;
+    s.tree = None;
+    print(s.dir, s.shape, s.tree);
 }

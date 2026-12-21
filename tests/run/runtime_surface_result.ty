@@ -10,7 +10,7 @@
 # stderr: error: "no more input"
 
 fn main() -> Result<None, str> {
-    print(int.parse("42"), int.parse("4x2"))
-    print(float.parse("2.5"), float.parse("2,5"))
-    return Err("no more input")
+    print(int.parse("42"), int.parse("4x2"));
+    print(float.parse("2.5"), float.parse("2,5"));
+    return Err("no more input");
 }

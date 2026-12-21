@@ -20,44 +20,44 @@ struct P {
 
 impl P {
     fn __repr__(self) -> str {
-        return f"P({self.v})"
+        return f"P({self.v})";
     }
 
     fn __eq__(self, other: P) -> bool {
-        return self.v == other.v
+        return self.v == other.v;
     }
 
     fn __hash__(self) -> int {
-        return self.v
+        return self.v;
     }
 }
 
 # `in` over a list of structs still evaluates the needle first.
 fn needle(v: int) -> P {
-    print("needle", v)
-    return P(v=v)
+    print("needle", v);
+    return P(v=v);
 }
 
 fn haystack() -> list<P> {
-    print("haystack")
-    return [P(v=2), P(v=1)]
+    print("haystack");
+    return [P(v=2), P(v=1)];
 }
 
 fn main() {
-    let a = P(v=1)
-    let b = P(v=2)
-    let d: dict<str, P> = {"a": a}
-    print([a, b], (a, "one"), d)
-    let empty: list<P> = []
-    let maybes: list<P | None> = [a, None]
-    print([[a], empty], maybes)
-    print(f"{a} | {b} | {str(a)} | {repr(repr(a))}")
-    let n: P | None = None
-    let m: P | None = b
-    print(n, m, "|", f"m={n}", f"m={m}", "|", "str: " + str(m))
-    print(m == b, n == m, n is None, m != a)
-    print([a, b] == [P(v=1), P(v=2)], [a] == [b], (a, 1) == (P(v=1), 1), P(v=1) in [b])
-    print(P(v=2) in [a, b], None in maybes, b in maybes)
-    print(hash(a), hash(b), hash(a) == hash(P(v=1)))
-    print(needle(1) in haystack())
+    let a = P(v=1);
+    let b = P(v=2);
+    let d: dict<str, P> = {"a": a};
+    print([a, b], (a, "one"), d);
+    let empty: list<P> = [];
+    let maybes: list<P | None> = [a, None];
+    print([[a], empty], maybes);
+    print(f"{a} | {b} | {str(a)} | {repr(repr(a))}");
+    let n: P | None = None;
+    let m: P | None = b;
+    print(n, m, "|", f"m={n}", f"m={m}", "|", "str: " + str(m));
+    print(m == b, n == m, n is None, m != a);
+    print([a, b] == [P(v=1), P(v=2)], [a] == [b], (a, 1) == (P(v=1), 1), P(v=1) in [b]);
+    print(P(v=2) in [a, b], None in maybes, b in maybes);
+    print(hash(a), hash(b), hash(a) == hash(P(v=1)));
+    print(needle(1) in haystack());
 }

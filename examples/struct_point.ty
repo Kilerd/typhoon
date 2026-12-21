@@ -14,27 +14,27 @@ struct Point {
 impl Point {
     # An associated function: called on the type, `Point.new(...)`.
     fn new(x: float, y: float) -> Self {
-        return Self(x=x, y=y)
+        return Self(x=x, y=y);
     }
 
     fn dist(self) -> float {
-        return (self.x * self.x + self.y * self.y) ** 0.5
+        return (self.x * self.x + self.y * self.y) ** 0.5;
     }
 
     fn scale(self, factor: float) {
-        self.x = self.x * factor
-        self.y = self.y * factor
+        self.x = self.x * factor;
+        self.y = self.y * factor;
     }
 }
 
 fn main() {
-    let p = Point.new(3.0, 4.0)
-    print(f"Point({p.x}, {p.y})")
-    print(p.dist())
-    print(f"dist={p.dist():.3f}")
+    let p = Point.new(3.0, 4.0);
+    print(f"Point({p.x}, {p.y})");
+    print(p.dist());
+    print(f"dist={p.dist():.3f}");
 
     # struct instances are references: scale mutates `p` in place
-    p.scale(2.0)
-    print(f"Point({p.x}, {p.y})")
-    print(p.dist())
+    p.scale(2.0);
+    print(f"Point({p.x}, {p.y})");
+    print(p.dist());
 }

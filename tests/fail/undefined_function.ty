@@ -3,5 +3,5 @@
 # error: cannot find function `helper` in this scope
 
 fn main() {
-    print(helper(1))
+    print(helper(1));
 }

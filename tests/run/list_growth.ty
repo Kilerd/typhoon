@@ -20,63 +20,63 @@
 # expect: 16 1 16
 
 fn build(n: int) -> list<int> {
-    let xs: list<int> = []
+    let xs: list<int> = [];
     for i in range(n) {
-        xs.append(i * 3 + 1)
+        xs.append(i * 3 + 1);
     }
-    return xs
+    return xs;
 }
 
 fn main() {
     # ten thousand appends, so the backing storage is grown many times over
-    let xs = build(10000)
-    print(len(xs))
+    let xs = build(10000);
+    print(len(xs));
 
     # the elements survive every reallocation, at both ends and in the middle
-    print(xs[0], xs[1], xs[2])
-    print(xs[4999], xs[5000], xs[5001])
-    print(xs[9998], xs[9999])
-    print(xs[-1], xs[-2], xs[-10000])
+    print(xs[0], xs[1], xs[2]);
+    print(xs[4999], xs[5000], xs[5001]);
+    print(xs[9998], xs[9999]);
+    print(xs[-1], xs[-2], xs[-10000]);
 
     # the sum of everything that was appended, once by iteration ...
-    let mut total = 0
+    let mut total = 0;
     for x in xs {
-        total = total + x
+        total = total + x;
     }
-    print(total)
+    print(total);
 
     # ... and once by index, which must agree
-    let mut i = 0
-    let mut indexed = 0
+    let mut i = 0;
+    let mut indexed = 0;
     while i < len(xs) {
-        indexed = indexed + xs[i]
-        i = i + 1
+        indexed = indexed + xs[i];
+        i = i + 1;
     }
-    print(indexed == total, indexed)
+    print(indexed == total, indexed);
 
     # the same construction in miniature, against a literal
-    let small = build(5)
-    print(small, small == [1, 4, 7, 10, 13], len(small))
+    let small = build(5);
+    print(small, small == [1, 4, 7, 10, 13], len(small));
 
     # a second list built the same way holds equal contents
-    let ys = build(10000)
-    print(len(ys), xs == ys, xs != ys)
+    let ys = build(10000);
+    print(len(ys), xs == ys, xs != ys);
 
     # growing it once more keeps the earlier elements untouched
-    ys.append(-1)
-    print(len(ys), ys[-1], ys[9999], xs == ys)
+    ys.append(-1);
+    print(len(ys), ys[-1], ys[9999], xs == ys);
 
     # and popping back down to the original length restores equality
-    let back = ys.pop()
-    print(back, len(ys), xs == ys)
+    let back = ys.pop();
+    print(back, len(ys), xs == ys);
 
     # growth from nothing, checked at each power of two
-    let zs: list<int> = []
+    let zs: list<int> = [];
     for k in range(1, 17) {
-        zs.append(k)
-        let n = len(zs)
+        zs.append(k);
+        let n = len(zs);
         if n == 1 or n == 2 or n == 4 or n == 8 or n == 16 {
-            print(n, zs[0], zs[-1])
+            print(n, zs[0], zs[-1]);
         }
     }
 }

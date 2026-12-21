@@ -15,7 +15,7 @@
 //! ```
 //! let wasm = typhoon_codegen_wasm::compile_to_wasm(
 //!     "main.ty",
-//!     "fn main() {\n    print(\"Hello\")\n}\n",
+//!     "fn main() {\n    print(\"Hello\");\n}\n",
 //! )
 //! .unwrap();
 //! assert_eq!(&wasm[..4], b"\0asm");

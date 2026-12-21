@@ -6,18 +6,18 @@
 # error: in instantiation of `sum_all<bool>`
 
 fn add<T>(a: T, b: T) -> T {
-    return a + b
+    return a + b;
 }
 
 fn sum_all<T>(xs: list<T>, zero: T) -> T {
-    let mut acc = zero
+    let mut acc = zero;
     for x in xs {
-        acc = add(acc, x)
+        acc = add(acc, x);
     }
-    return acc
+    return acc;
 }
 
 fn main() {
-    print(sum_all([1, 2], 0))
-    print(sum_all([True], False))
+    print(sum_all([1, 2], 0));
+    print(sum_all([True], False));
 }

@@ -9,6 +9,6 @@
 # error: str
 
 fn main() {
-    let x: int = "not an int"
-    print(x)
+    let x: int = "not an int";
+    print(x);
 }

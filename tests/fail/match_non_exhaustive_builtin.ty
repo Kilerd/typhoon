@@ -22,48 +22,48 @@ enum Color {
 
 fn scalars(b: bool, n: int, s: str) {
     match b {
-        True => { print("t") }
+        True => { print("t"); }
     }
     match n {
-        0 => { print("zero") }
-        1 | 2 => { print("small") }
+        0 => { print("zero"); }
+        1 | 2 => { print("small"); }
     }
     match s {
-        "a" => { print("a") }
-        "b" => { print("b") }
+        "a" => { print("a"); }
+        "b" => { print("b"); }
     }
 }
 
 fn optionals(o: int | None, c: Color | None) {
     match o {
-        1 => { print("one") }
+        1 => { print("one"); }
     }
     match c {
-        None => { print("none") }
-        Color.Red => { print("red") }
+        None => { print("none"); }
+        Color.Red => { print("red"); }
     }
 }
 
 fn results(r: Result<int, str>, q: Result<bool, str>) {
     match r {
-        Ok(_) => { print("ok") }
+        Ok(_) => { print("ok"); }
     }
     match q {
-        Ok(True) => { print("yes") }
-        Err(_) => { print("err") }
+        Ok(True) => { print("yes"); }
+        Err(_) => { print("err"); }
     }
 }
 
 fn tuples(t: tuple<bool, Color>) {
     match t {
-        (True, Color.Red) => { print("tr") }
-        (False, _) => { print("f") }
+        (True, Color.Red) => { print("tr"); }
+        (False, _) => { print("f"); }
     }
 }
 
 fn escaped(t: tuple<str, bool>) {
     match t {
-        ("\0", True) => { print("nul") }
+        ("\0", True) => { print("nul"); }
     }
 }
 

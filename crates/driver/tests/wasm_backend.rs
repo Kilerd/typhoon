@@ -30,7 +30,7 @@ fn hello_world() {
         return;
     }
     assert_eq!(
-        output("fn main() {\n    print(\"Hello, Typhoon!\")\n}\n"),
+        output("fn main() {\n    print(\"Hello, Typhoon!\");\n}\n"),
         "Hello, Typhoon!\n"
     );
 }
@@ -95,7 +95,7 @@ fn a_panic_exits_with_101_and_writes_to_stderr() {
     }
     let result = compile_and_run(
         "boom.ty",
-        "fn main() {\n    print(\"before\")\n    let xs = [1]\n    print(xs[5])\n}\n",
+        "fn main() {\n    print(\"before\");\n    let xs = [1];\n    print(xs[5]);\n}\n",
     )
     .expect("the program runs");
     assert_eq!(result.status, 101);
@@ -117,7 +117,7 @@ fn division_by_zero_panics() {
     }
     let result = compile_and_run(
         "div.ty",
-        "fn main() {\n    let d = 0\n    print(1 // d)\n}\n",
+        "fn main() {\n    let d = 0;\n    print(1 // d);\n}\n",
     )
     .expect("the program runs");
     assert_eq!(result.status, 101);

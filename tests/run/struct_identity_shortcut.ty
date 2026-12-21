@@ -24,30 +24,30 @@ struct N {
 
 impl Eq for N {
     fn __eq__(self, other: N) -> bool {
-        print("eq", self.v, other.v)
-        return False
+        print("eq", self.v, other.v);
+        return False;
     }
 }
 
 impl Hash for N {
     fn __hash__(self) -> int {
-        return 1
+        return 1;
     }
 }
 
 fn main() {
-    let n = N(v=1)
-    let m = N(v=2)
-    let xs = [m, n]
-    print(n in xs, N(v=1) in xs)
-    print([n] == [n], [n] == [N(v=1)], (n, 1) == (n, 1))
-    let s: set<N> = set()
-    s.add(n)
-    s.add(n)
-    s.add(m)
-    print(len(s), n in s, N(v=1) in s)
-    let d = {n: "a"}
-    d[n] = "b"
-    print(len(d), d[n], d.get(N(v=1), "none"))
-    print(n == n)
+    let n = N(v=1);
+    let m = N(v=2);
+    let xs = [m, n];
+    print(n in xs, N(v=1) in xs);
+    print([n] == [n], [n] == [N(v=1)], (n, 1) == (n, 1));
+    let s: set<N> = set();
+    s.add(n);
+    s.add(n);
+    s.add(m);
+    print(len(s), n in s, N(v=1) in s);
+    let d = {n: "a"};
+    d[n] = "b";
+    print(len(d), d[n], d.get(N(v=1), "none"));
+    print(n == n);
 }

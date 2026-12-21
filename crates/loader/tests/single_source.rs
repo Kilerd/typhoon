@@ -76,7 +76,7 @@ fn loads_embedded_source_std_modules_in_post_order_without_filesystem() {
     let mut diags = Diagnostics::new();
     let modules = typhoon_loader::load_single_source_with_std_sources(
         "main.ty",
-        "import std.demo\nimport helper\n\nfn main() {}\n",
+        "import std.demo;\nimport helper;\n\nfn main() {}\n",
         StdSources(TABLE),
         &mut sources,
         &mut diags,

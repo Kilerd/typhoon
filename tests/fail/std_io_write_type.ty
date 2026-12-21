@@ -4,9 +4,9 @@
 # error: expected `bytes` or `str`, found `int`
 # errors: 2
 
-import std.io
+import std.io;
 
 fn main() {
-    io.write(1)
-    io.write_err(1)
+    io.write(1);
+    io.write_err(1);
 }

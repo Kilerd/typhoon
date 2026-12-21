@@ -8,20 +8,20 @@
 # expect: [("a", Ok(1)), ("b", Err("bad"))]
 
 fn main() {
-    let results = [int.parse(s) for s in ["1", "two", "3"]]
-    print(results)
-    print(results[0] == Ok(1), results[1] == Err("invalid digit"), results[2] != Ok(3))
+    let results = [int.parse(s) for s in ["1", "two", "3"]];
+    print(results);
+    print(results[0] == Ok(1), results[1] == Err("invalid digit"), results[2] != Ok(3));
 
-    let oks = [r for r in results if r is Ok]
-    let errs = [r for r in results if r is Err]
-    let mut total = 0
+    let oks = [r for r in results if r is Ok];
+    let errs = [r for r in results if r is Err];
+    let mut total = 0;
     for r in results {
         if r is Ok {
-            total = total + r
+            total = total + r;
         }
     }
-    print(oks, errs, total, f"first={results[0]}")
+    print(oks, errs, total, f"first={results[0]}");
 
-    let pairs: list<tuple<str, Result<int, str>>> = [("a", Ok(1)), ("b", Err("bad"))]
-    print(pairs)
+    let pairs: list<tuple<str, Result<int, str>>> = [("a", Ok(1)), ("b", Err("bad"))];
+    print(pairs);
 }

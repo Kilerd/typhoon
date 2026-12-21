@@ -4,13 +4,13 @@
 # expect: False
 # wasm: error network sockets cannot be used in a WebAssembly program
 
-import std.net
-import std.signal
+import std.net;
+import std.signal;
 
 fn main() {
-    let ln = net.listen("127.0.0.1:0")
+    let ln = net.listen("127.0.0.1:0");
     if ln is Ok {
-        ln.close()
+        ln.close();
     }
-    print(signal.shutdown_requested())
+    print(signal.shutdown_requested());
 }

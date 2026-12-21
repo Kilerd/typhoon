@@ -12,5 +12,5 @@ enum Color {
 }
 
 fn main() {
-    print(len(sorted([Color.Green, Color.Red])))
+    print(len(sorted([Color.Green, Color.Red])));
 }

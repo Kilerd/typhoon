@@ -5,9 +5,9 @@
 # wasm: error only available on the native target
 
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
 fn main() {
-    print(libc.abs(-2147483649))
+    print(libc.abs(-2147483649));
 }

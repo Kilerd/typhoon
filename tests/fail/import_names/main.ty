@@ -10,10 +10,10 @@
 # error: mark it `pub`
 # errors: 4
 
-import geo.scale
-import geo.Circle as Eq
-import util.scale as s2
-import geo.FEE
+import geo.scale;
+import geo.Circle as Eq;
+import util.scale as s2;
+import geo.FEE;
 
 fn scale() {}
 

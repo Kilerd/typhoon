@@ -19,92 +19,92 @@
 # expect: -0.0 -0.0 nan nan
 # expect: 2.25 True 0.0 0.0
 
-import std.env
+import std.env;
 
-const POW_A: float = 2.1 ** 1.3
-const POW_B: float = 2.1 ** 2.3
-const POW_C: float = 1.001604938257 ** 1482.69
+const POW_A: float = 2.1 ** 1.3;
+const POW_B: float = 2.1 ** 2.3;
+const POW_C: float = 1.001604938257 ** 1482.69;
 
-const NEG_ZERO: float = -0.0
-const NEG_INF: float = -1.0 / 0.0
-const HALF: float = 0.5
-const NEG_HALF: float = -0.5
-const SQRT_TWO: float = 2.0 ** 0.5
-const SQRT_NEG_ZERO_LIT: float = NEG_ZERO ** 0.5
-const SQRT_NEG_INF_LIT: float = NEG_INF ** 0.5
-const SQRT_NEG_ZERO_CONST: float = NEG_ZERO ** HALF
-const SQRT_NEG_INF_CONST: float = NEG_INF ** HALF
-const POW_NEG_ZERO_EXPR: float = NEG_ZERO ** (1.0 / 2.0)
-const POW_NEG_INF_EXPR: float = NEG_INF ** (1.0 / 2.0)
-const POW_FOUR_NEG_HALF: float = 4.0 ** -0.5
-const POW_NEG_ZERO_NEG_HALF: float = NEG_ZERO ** -0.5
-const SQRT_NEG_ZERO_DNEG: float = NEG_ZERO ** -(-0.5)
-const SQRT_NEG_INF_DNEG: float = NEG_INF ** -(-0.5)
-const SQRT_NEG_ZERO_NEG_CONST: float = NEG_ZERO ** -NEG_HALF
-const SQRT_NEG_INF_NEG_CONST: float = NEG_INF ** -NEG_HALF
-const SQ_VAL: float = 1.5 ** 2.0
-const SQ_NEG_ZERO: float = NEG_ZERO ** 2.0
+const NEG_ZERO: float = -0.0;
+const NEG_INF: float = -1.0 / 0.0;
+const HALF: float = 0.5;
+const NEG_HALF: float = -0.5;
+const SQRT_TWO: float = 2.0 ** 0.5;
+const SQRT_NEG_ZERO_LIT: float = NEG_ZERO ** 0.5;
+const SQRT_NEG_INF_LIT: float = NEG_INF ** 0.5;
+const SQRT_NEG_ZERO_CONST: float = NEG_ZERO ** HALF;
+const SQRT_NEG_INF_CONST: float = NEG_INF ** HALF;
+const POW_NEG_ZERO_EXPR: float = NEG_ZERO ** (1.0 / 2.0);
+const POW_NEG_INF_EXPR: float = NEG_INF ** (1.0 / 2.0);
+const POW_FOUR_NEG_HALF: float = 4.0 ** -0.5;
+const POW_NEG_ZERO_NEG_HALF: float = NEG_ZERO ** -0.5;
+const SQRT_NEG_ZERO_DNEG: float = NEG_ZERO ** -(-0.5);
+const SQRT_NEG_INF_DNEG: float = NEG_INF ** -(-0.5);
+const SQRT_NEG_ZERO_NEG_CONST: float = NEG_ZERO ** -NEG_HALF;
+const SQRT_NEG_INF_NEG_CONST: float = NEG_INF ** -NEG_HALF;
+const SQ_VAL: float = 1.5 ** 2.0;
+const SQ_NEG_ZERO: float = NEG_ZERO ** 2.0;
 
 fn fma_probe(a: float, b: float) -> float {
-    return a * b - 1.0
+    return a * b - 1.0;
 }
 
 fn fma_square_probe(a: float, c: float) -> float {
-    return a ** 2.0 - c
+    return a ** 2.0 - c;
 }
 
 fn runtime_pow(base: float, exp: float) -> float {
-    return base ** exp
+    return base ** exp;
 }
 
 fn main() {
     # Derive 0.0 from runtime argv length so neither sema nor LLVM -O2 can
     # constant-fold the operands.
-    let zero = float(len(env.args()))
+    let zero = float(len(env.args()));
 
     # 1. FMA contraction counterexamples (a = 1 + 2^-27, b = 1 - 2^-27):
     #    exact a * b = 1 - 2^-54 rounds to 1.0 in IEEE 754 binary64, so unfused
     #    a * b - 1.0 is 0.0, whereas a fused multiply-add yields -2^-54.
-    let eps = (1.0 + zero) / float(1 << 27)
-    let a = 1.0 + eps
-    let b = 1.0 - eps
-    print(fma_probe(a, b))
+    let eps = (1.0 + zero) / float(1 << 27);
+    let a = 1.0 + eps;
+    let b = 1.0 - eps;
+    print(fma_probe(a, b));
     # Also check `x ** 2.0` (`FloatSquare`): (1 + 2^-27)^2 = 1 + 2^-26 + 2^-54
     # rounds to 1 + 2^-26, so unfused subtraction gives 0.0 instead of +2^-54.
-    print(fma_square_probe(a, 1.0 + 2.0 * eps))
+    print(fma_square_probe(a, 1.0 + 2.0 * eps));
 
     # 2. General `float ** float` values where host libm and `libm::pow` differ.
-    let r1 = runtime_pow(2.1 + zero, 1.3 + zero)
-    let r2 = runtime_pow(2.1 + zero, 2.3 + zero)
-    let r3 = runtime_pow(1.001604938257 + zero, 1482.69 + zero)
-    print(r1)
-    print(r2)
-    print(r3)
+    let r1 = runtime_pow(2.1 + zero, 1.3 + zero);
+    let r2 = runtime_pow(2.1 + zero, 2.3 + zero);
+    let r3 = runtime_pow(1.001604938257 + zero, 1482.69 + zero);
+    print(r1);
+    print(r2);
+    print(r3);
 
     # 3. Compile-time constant folding must match runtime `ty_float_pow`.
-    print(POW_A == r1, POW_B == r2, POW_C == r3)
+    print(POW_A == r1, POW_B == r2, POW_C == r3);
 
     # 4. `** 0.5` uses IEEE 754 `sqrt` at both compile time and run time only
     #    when the exponent is a literal or named constant (`-0.0` -> `-0.0`,
     #    `-inf` -> `nan`); compound expressions such as `(1.0 / 2.0)` use
     #    `libm::pow` (`-0.0` -> `0.0`, `-inf` -> `inf`).
-    let rt_sqrt_two = (2.0 + zero) ** 0.5
-    let rt_neg_zero = -zero
-    let rt_neg_inf = -1.0 / zero
-    print(rt_sqrt_two, (9.0 + zero) ** 0.5, SQRT_TWO == rt_sqrt_two)
-    print(SQRT_NEG_ZERO_LIT, rt_neg_zero ** 0.5)
-    print(SQRT_NEG_INF_LIT, rt_neg_inf ** 0.5)
-    print(SQRT_NEG_ZERO_CONST, rt_neg_zero ** HALF)
-    print(SQRT_NEG_INF_CONST, rt_neg_inf ** HALF)
-    print(POW_NEG_ZERO_EXPR, rt_neg_zero ** (1.0 / 2.0))
-    print(POW_NEG_INF_EXPR, rt_neg_inf ** (1.0 / 2.0))
+    let rt_sqrt_two = (2.0 + zero) ** 0.5;
+    let rt_neg_zero = -zero;
+    let rt_neg_inf = -1.0 / zero;
+    print(rt_sqrt_two, (9.0 + zero) ** 0.5, SQRT_TWO == rt_sqrt_two);
+    print(SQRT_NEG_ZERO_LIT, rt_neg_zero ** 0.5);
+    print(SQRT_NEG_INF_LIT, rt_neg_inf ** 0.5);
+    print(SQRT_NEG_ZERO_CONST, rt_neg_zero ** HALF);
+    print(SQRT_NEG_INF_CONST, rt_neg_inf ** HALF);
+    print(POW_NEG_ZERO_EXPR, rt_neg_zero ** (1.0 / 2.0));
+    print(POW_NEG_INF_EXPR, rt_neg_inf ** (1.0 / 2.0));
     # Signed exponents: `-0.5` uses `libm::pow`, while `-(-0.5)` and `-NEG_HALF`
     # fold to `0.5` and use `sqrt` at both compile time and run time.
-    print(POW_FOUR_NEG_HALF, (4.0 + zero) ** -0.5, POW_NEG_ZERO_NEG_HALF, rt_neg_zero ** -0.5)
-    print(SQRT_NEG_ZERO_DNEG, rt_neg_zero ** -(-0.5), SQRT_NEG_INF_DNEG, rt_neg_inf ** -(-0.5))
-    print(SQRT_NEG_ZERO_NEG_CONST, rt_neg_zero ** -NEG_HALF, SQRT_NEG_INF_NEG_CONST, rt_neg_inf ** -NEG_HALF)
+    print(POW_FOUR_NEG_HALF, (4.0 + zero) ** -0.5, POW_NEG_ZERO_NEG_HALF, rt_neg_zero ** -0.5);
+    print(SQRT_NEG_ZERO_DNEG, rt_neg_zero ** -(-0.5), SQRT_NEG_INF_DNEG, rt_neg_inf ** -(-0.5));
+    print(SQRT_NEG_ZERO_NEG_CONST, rt_neg_zero ** -NEG_HALF, SQRT_NEG_INF_NEG_CONST, rt_neg_inf ** -NEG_HALF);
 
     # 5. `** 2.0` uses multiplication at both compile time and run time.
-    let rt_sq = (1.5 + zero) ** 2.0
-    print(rt_sq, SQ_VAL == rt_sq, SQ_NEG_ZERO, rt_neg_zero ** 2.0)
+    let rt_sq = (1.5 + zero) ** 2.0;
+    print(rt_sq, SQ_VAL == rt_sq, SQ_NEG_ZERO, rt_neg_zero ** 2.0);
 }

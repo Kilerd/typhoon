@@ -5,13 +5,13 @@
 # error: bound the type parameter: `T: Hash`
 
 fn uniques<T: Repr>(xs: list<T>) -> int {
-    let seen: set<T> = set()
+    let seen: set<T> = set();
     for x in xs {
-        seen.add(x)
+        seen.add(x);
     }
-    return len(seen)
+    return len(seen);
 }
 
 fn main() {
-    print(uniques([1, 2, 1]))
+    print(uniques([1, 2, 1]));
 }

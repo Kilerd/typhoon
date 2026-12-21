@@ -33,65 +33,65 @@ struct Sensor {
 impl Sensor {
     # A method with a declared return type.
     fn label(self) -> str {
-        return f"{self.name}#{self.id}"
+        return f"{self.name}#{self.id}";
     }
 
     fn reading(self, raw: float) -> float {
-        return raw * self.scale
+        return raw * self.scale;
     }
 
     # A method with no `->` returns unit; both of these write a field.
     fn deactivate(self) {
-        self.active = False
+        self.active = False;
     }
 
     fn rename(self, name: str) {
-        self.name = name
+        self.name = name;
     }
 }
 
 fn describe(s: Sensor) -> str {
-    return f"{s.label()} {s.reading(0.0)}"
+    return f"{s.label()} {s.reading(0.0)}";
 }
 
 fn main() {
     # The constructor is keyword-only; here the arguments are in field order.
-    let s = Sensor(id=1, scale=0.5, name="north", active=True)
+    let s = Sensor(id=1, scale=0.5, name="north", active=True);
 
     # Reading each field on its own, then all four at once.
-    print(s.id)
-    print(s.scale)
-    print(s.name)
-    print(s.active)
-    print(s.id, s.scale, s.name, s.active)
+    print(s.id);
+    print(s.scale);
+    print(s.name);
+    print(s.active);
+    print(s.id, s.scale, s.name, s.active);
 
     # The same fields, with the keywords written in a different order.
-    let t = Sensor(active=True, name="north", scale=0.5, id=1)
-    print(t.id, t.scale, t.name, t.active)
+    let t = Sensor(active=True, name="north", scale=0.5, id=1);
+    print(t.id, t.scale, t.name, t.active);
 
     # Methods that return a value, alone and inside larger expressions.
-    print(s.label())
-    print(s.reading(4.0))
-    print(s.reading(4.0) + s.reading(6.0))
-    print(len(s.label()))
+    print(s.label());
+    print(s.reading(4.0));
+    print(s.reading(4.0) + s.reading(6.0));
+    print(len(s.label()));
 
     # A unit method mutates the receiver in place.
-    s.deactivate()
-    print(s.active)
-    s.rename("south")
-    print(s.label())
-    print(t.name, t.active)         # `t` is a separate object, untouched
+    s.deactivate();
+    print(s.active);
+    s.rename("south");
+    print(s.label());
+    print(t.name, t.active);         # `t` is a separate object, untouched
 
     # `is` / `is not` compare identity, never field values.
-    print(s is s)
-    print(s is t)
-    print(s is not t)
-    let u = s
-    print(u is s)
-    print(u is not s)
+    print(s is s);
+    print(s is t);
+    print(s is not t);
+    let u = s;
+    print(u is s);
+    print(u is not s);
 
     # Constructor arguments may be arbitrary expressions.
-    let v = Sensor(id=1 + 2, scale=3.0 / 2.0, name="w" + "est", active=1 > 2)
-    print(v.id, v.scale, v.name, v.active)
-    print(describe(v))
+    let v = Sensor(id=1 + 2, scale=3.0 / 2.0, name="w" + "est", active=1 > 2);
+    print(v.id, v.scale, v.name, v.active);
+    print(describe(v));
 }

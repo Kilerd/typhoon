@@ -13,14 +13,14 @@ struct P {
 }
 
 fn main() {
-    let pairs: list<tuple<int, str>> = [(1, "a"), (2, "bb"), (3, "ccc"), (4, "dddd"), (5, "eeeee"), (6, "ffffff"), (7, "ggggggg")]
-    let out: list<P> = []
+    let pairs: list<tuple<int, str>> = [(1, "a"), (2, "bb"), (3, "ccc"), (4, "dddd"), (5, "eeeee"), (6, "ffffff"), (7, "ggggggg")];
+    let out: list<P> = [];
     for i in range(20000) {
-        out.append(P(s=pairs[i % 7][1]))
+        out.append(P(s=pairs[i % 7][1]));
     }
-    let mut total = 0
+    let mut total = 0;
     for p in out {
-        total = (total * 31 + len(p.s)) % 1000000007
+        total = (total * 31 + len(p.s)) % 1000000007;
     }
-    print(total)
+    print(total);
 }

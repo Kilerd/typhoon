@@ -11,39 +11,39 @@
 
 fn classify(n: int) -> str {
     if n < 0 {
-        return "negative"
+        return "negative";
     } else if n == 0 {
-        return "zero"
+        return "zero";
     } else {
-        return "positive"
+        return "positive";
     }
 }
 
 fn main() {
-    print(classify(-3))
-    print(classify(0))
-    print(classify(7))
+    print(classify(-3));
+    print(classify(0));
+    print(classify(7));
 
-    let mut i = 0
-    let mut total = 0
+    let mut i = 0;
+    let mut total = 0;
     while i < 5 {
-        total = total + i
-        i = i + 1
+        total = total + i;
+        i = i + 1;
     }
-    print(total)
+    print(total);
 
     for n in range(10) {
         if n % 2 == 0 {
-            continue
+            continue;
         }
         if n > 6 {
-            break
+            break;
         }
-        print(n)
+        print(n);
     }
-    let mut stepped = 0
+    let mut stepped = 0;
     for n2 in range(0, 10, 3) {
-        stepped = stepped + n2
+        stepped = stepped + n2;
     }
-    print(stepped)
+    print(stepped);
 }

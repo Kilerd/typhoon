@@ -12,11 +12,11 @@ struct LoadError {
 }
 
 fn load() -> Result<int, LoadError> {
-    return Err(LoadError(path="app.toml", line=3))
+    return Err(LoadError(path="app.toml", line=3));
 }
 
 fn main() {
-    print("before")
-    let n = load().expect("config must load")
-    print("never printed", n)
+    print("before");
+    let n = load().expect("config must load");
+    print("never printed", n);
 }

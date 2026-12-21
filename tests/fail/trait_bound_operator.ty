@@ -6,11 +6,11 @@
 
 fn smaller<T: Eq>(a: T, b: T) -> T {
     if a < b {
-        return a
+        return a;
     }
-    return b
+    return b;
 }
 
 fn main() {
-    print(smaller(1, 2))
+    print(smaller(1, 2));
 }

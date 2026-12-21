@@ -9,44 +9,44 @@
 # expect: True ["n0", "n5", "list"]
 
 fn n(log: list<str>, v: int) -> int {
-    log.append(f"n{v}")
-    return v
+    log.append(f"n{v}");
+    return v;
 }
 
 fn word(log: list<str>, v: str) -> str {
-    log.append("n2")
-    return v
+    log.append("n2");
+    return v;
 }
 
 fn h_list(log: list<str>) -> list<int> {
-    log.append("list")
-    return [1, 5]
+    log.append("list");
+    return [1, 5];
 }
 
 fn h_str(log: list<str>) -> str {
-    log.append("str")
-    return "abc"
+    log.append("str");
+    return "abc";
 }
 
 fn h_dict(log: list<str>) -> dict<int, str> {
-    log.append("dict")
-    return {3: "x"}
+    log.append("dict");
+    return {3: "x"};
 }
 
 fn h_set(log: list<str>) -> set<int> {
-    log.append("set")
-    return {4}
+    log.append("set");
+    return {4};
 }
 
 fn main() {
-    let a: list<str> = []
-    print(n(a, 1) in h_list(a), a)
-    let b: list<str> = []
-    print(word(b, "b") in h_str(b), b)
-    let c: list<str> = []
-    print(n(c, 3) not in h_dict(c), c)
-    let d: list<str> = []
-    print(n(d, 4) in h_set(d), d)
-    let e: list<str> = []
-    print(n(e, 0) < n(e, 5) in h_list(e), e)
+    let a: list<str> = [];
+    print(n(a, 1) in h_list(a), a);
+    let b: list<str> = [];
+    print(word(b, "b") in h_str(b), b);
+    let c: list<str> = [];
+    print(n(c, 3) not in h_dict(c), c);
+    let d: list<str> = [];
+    print(n(d, 4) in h_set(d), d);
+    let e: list<str> = [];
+    print(n(e, 0) < n(e, 5) in h_list(e), e);
 }

@@ -3,9 +3,9 @@
 # expect: generic: hi
 
 fn eprint<T: Repr>(x: T) {
-    print("generic:", x)
+    print("generic:", x);
 }
 
 fn main() {
-    eprint("hi")
+    eprint("hi");
 }

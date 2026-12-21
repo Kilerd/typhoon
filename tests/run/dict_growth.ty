@@ -8,35 +8,35 @@
 # expect: 300 7 6
 
 fn main() {
-    let d: dict<int, int> = {}
+    let d: dict<int, int> = {};
     for i in range(1000) {
-        d[i * 7] = i
+        d[i * 7] = i;
     }
-    print(len(d))
+    print(len(d));
 
-    let mut total = 0
+    let mut total = 0;
     for i in range(0, 1000, 2) {
-        total = total + d.pop(i * 7)
+        total = total + d.pop(i * 7);
     }
-    print(len(d), total)
+    print(len(d), total);
 
     for i in range(1000) {
         if i % 2 == 0 {
-            d[i * 7] = 0 - i
+            d[i * 7] = 0 - i;
         }
     }
-    let keys = d.keys()
-    print(len(keys), keys[0], keys[499], keys[500], keys[999])
+    let keys = d.keys();
+    print(len(keys), keys[0], keys[499], keys[500], keys[999]);
 
-    let mut s = 0
+    let mut s = 0;
     for k in d {
-        s = s + d[k]
+        s = s + d[k];
     }
-    print(s)
+    print(s);
 
-    let words: dict<str, int> = {}
+    let words: dict<str, int> = {};
     for i in range(2000) {
-        words[str(i % 300)] = words.get(str(i % 300), 0) + 1
+        words[str(i % 300)] = words.get(str(i % 300), 0) + 1;
     }
-    print(len(words), words["0"], words["299"])
+    print(len(words), words["0"], words["299"]);
 }

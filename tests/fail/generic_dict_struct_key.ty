@@ -8,13 +8,13 @@ struct Point {
 }
 
 fn count<T>(xs: list<T>) -> dict<T, int> {
-    let counts: dict<T, int> = {}
+    let counts: dict<T, int> = {};
     for x in xs {
-        counts[x] = counts.get(x, 0) + 1
+        counts[x] = counts.get(x, 0) + 1;
     }
-    return counts
+    return counts;
 }
 
 fn main() {
-    print(len(count([Point(x=1)])))
+    print(len(count([Point(x=1)])));
 }

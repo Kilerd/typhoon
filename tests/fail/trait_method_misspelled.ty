@@ -11,10 +11,10 @@ struct P {
 
 impl Eq for P {
     fn __qe__(self, other: P) -> bool {
-        return self.x == other.x
+        return self.x == other.x;
     }
 }
 
 fn main() {
-    print(P(x=1).x)
+    print(P(x=1).x);
 }

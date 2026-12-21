@@ -5,6 +5,6 @@
 # stderr-exact: panic: byte must be in range(0, 256)
 
 fn main() {
-    let b = b"\xff"
-    b[0] += 1
+    let b = b"\xff";
+    b[0] += 1;
 }

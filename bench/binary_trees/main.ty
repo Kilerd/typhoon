@@ -20,13 +20,13 @@
 # expect: 48 trees of depth 18 check: 25165776
 # expect: long lived tree of depth 18 check: 524287
 
-const MIN_DEPTH: int = 4
-const MAX_DEPTH: int = 18
+const MIN_DEPTH: int = 4;
+const MAX_DEPTH: int = 18;
 # Trees built per depth, as a multiple of the classic
 # `1 << (MAX_DEPTH - depth + MIN_DEPTH)`. See README.md: the classic count is
 # a pure power of two, so MAX_DEPTH alone moves the running time in steps of
 # 2x (0.50 s / 1.00 s / 2.33 s here) and cannot be aimed at 1.5 s.
-const SCALE: int = 3
+const SCALE: int = 3;
 
 struct Node {
     left: Node | None
@@ -35,38 +35,38 @@ struct Node {
 
 fn bottom_up_tree(depth: int) -> Node {
     if depth > 0 {
-        return Node(left=bottom_up_tree(depth - 1), right=bottom_up_tree(depth - 1))
+        return Node(left=bottom_up_tree(depth - 1), right=bottom_up_tree(depth - 1));
     }
-    return Node(left=None, right=None)
+    return Node(left=None, right=None);
 }
 
 fn item_check(t: Node) -> int {
-    let left = t.left
+    let left = t.left;
     if left is None {
-        return 1
+        return 1;
     }
-    let right = t.right
+    let right = t.right;
     if right is None {
-        return 1
+        return 1;
     }
-    return 1 + item_check(left) + item_check(right)
+    return 1 + item_check(left) + item_check(right);
 }
 
 fn main() {
-    let stretch_depth = MAX_DEPTH + 1
-    let stretch = bottom_up_tree(stretch_depth)
-    print(f"stretch tree of depth {stretch_depth} check: {item_check(stretch)}")
+    let stretch_depth = MAX_DEPTH + 1;
+    let stretch = bottom_up_tree(stretch_depth);
+    print(f"stretch tree of depth {stretch_depth} check: {item_check(stretch)}");
 
-    let long_lived_tree = bottom_up_tree(MAX_DEPTH)
+    let long_lived_tree = bottom_up_tree(MAX_DEPTH);
 
     for depth in range(MIN_DEPTH, MAX_DEPTH + 1, 2) {
-        let iterations = SCALE << (MAX_DEPTH - depth + MIN_DEPTH)
-        let mut check = 0
+        let iterations = SCALE << (MAX_DEPTH - depth + MIN_DEPTH);
+        let mut check = 0;
         for i in range(iterations) {
-            check = check + item_check(bottom_up_tree(depth))
+            check = check + item_check(bottom_up_tree(depth));
         }
-        print(f"{iterations} trees of depth {depth} check: {check}")
+        print(f"{iterations} trees of depth {depth} check: {check}");
     }
 
-    print(f"long lived tree of depth {MAX_DEPTH} check: {item_check(long_lived_tree)}")
+    print(f"long lived tree of depth {MAX_DEPTH} check: {item_check(long_lived_tree)}");
 }

@@ -8,7 +8,7 @@
 # error: `bytes` is mutable and does not implement `Hash`
 
 fn f(a: dict<bytes, int>, c: set<bytes>, d: dict<tuple<int, bytes>, int>) {
-    print(len(a), len(c), len(d))
+    print(len(a), len(c), len(d));
 }
 
 fn main() {

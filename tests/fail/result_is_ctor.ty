@@ -6,6 +6,6 @@
 # error: test the variant with `r is Ok`
 
 fn main() {
-    let r: Result<int, str> = Ok(1)
-    print(r is Ok(1))
+    let r: Result<int, str> = Ok(1);
+    print(r is Ok(1));
 }

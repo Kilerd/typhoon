@@ -18,11 +18,11 @@
 # exit: 101
 # stderr: panic: line 6 does not balance: `transfer to savings` sums to 10, not 0
 
-import ledger.Ledger
-import ledger.Transaction
+import ledger.Ledger;
+import ledger.Transaction;
 
 # The opening entry is part of the program, not of the export.
-const OPENING: str = "opening balance | cash 2500 | equity -2500"
+const OPENING: str = "opening balance | cash 2500 | equity -2500";
 
 # The bank export, one transaction per line.
 fn export() -> list<str> {
@@ -34,34 +34,34 @@ fn export() -> list<str> {
         "salary | income -3100 | cash 3100",
         "transfer to savings | cash -500 | savings 510",
         "dinner | cash -40 | food 40",
-    ]
+    ];
 }
 
 fn main() {
-    let books = Ledger.new()
+    let books = Ledger.new();
     # If the opening entry did not parse, that would be a bug in this file
     # rather than bad input, so `expect` panics instead of handling it.
-    books.post(Transaction.parse(0, OPENING).expect("the opening entry must parse"))
+    books.post(Transaction.parse(0, OPENING).expect("the opening entry must parse"));
     # `cash` was opened just above, so it is there; `savings` is not yet.
-    let cash = books.balance("cash").unwrap()
-    let savings = books.balance("savings").unwrap_or(0)
-    print(f"opened: cash {cash}, savings {savings}")
+    let cash = books.balance("cash").unwrap();
+    let savings = books.balance("savings").unwrap_or(0);
+    print(f"opened: cash {cash}, savings {savings}");
 
-    let lines = export()
+    let lines = export();
     for i in range(len(lines)) {
-        let n = i + 1
-        let txn = Transaction.parse(n, lines[i])
+        let n = i + 1;
+        let txn = Transaction.parse(n, lines[i]);
         if txn is Err {
-            print(f"line {n}: skipped, {txn}")
-            continue
+            print(f"line {n}: skipped, {txn}");
+            continue;
         }
-        books.post(txn)
-        let cash = books.balance("cash").unwrap()
-        print(f"line {n}: posted `{txn.memo}`, cash {cash}")
+        books.post(txn);
+        let cash = books.balance("cash").unwrap();
+        print(f"line {n}: posted `{txn.memo}`, cash {cash}");
     }
 
-    print("closing balances:")
+    print("closing balances:");
     for account in sorted(books.balances) {
-        print(f"  {account} {books.balances[account]}")
+        print(f"  {account} {books.balances[account]}");
     }
 }

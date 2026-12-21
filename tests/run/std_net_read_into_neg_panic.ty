@@ -4,14 +4,14 @@
 # stderr-exact: panic: read_into max must be positive
 # wasm: error only available on the native target
 
-import std.io
-import std.net
+import std.io;
+import std.net;
 
 fn main() -> Result<None, io.IoError> {
-    let ln = net.listen("127.0.0.1:0")?
-    let addr = ln.local_addr()?
-    let s = net.connect(addr, 5000)?
-    let buf = bytes()
-    let _ = s.read_into(buf, -1)
-    return Ok(None)
+    let ln = net.listen("127.0.0.1:0")?;
+    let addr = ln.local_addr()?;
+    let s = net.connect(addr, 5000)?;
+    let buf = bytes();
+    let _ = s.read_into(buf, -1);
+    return Ok(None);
 }

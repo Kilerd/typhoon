@@ -16,7 +16,7 @@ struct Token {
 }
 
 fn main() {
-    let r: Result<int, ConfigError> = Ok(1)
-    let t: Result<Token, int> = Err(1)
-    print(r.unwrap(), r.expect("loaded"), t.unwrap_err())
+    let r: Result<int, ConfigError> = Ok(1);
+    let t: Result<Token, int> = Err(1);
+    print(r.unwrap(), r.expect("loaded"), t.unwrap_err());
 }

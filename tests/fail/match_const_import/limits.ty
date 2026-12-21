@@ -1,2 +1,2 @@
-pub const LIMIT: int = 10
-pub const STEP: int = 2
+pub const LIMIT: int = 10;
+pub const STEP: int = 2;

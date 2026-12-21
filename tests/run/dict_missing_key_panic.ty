@@ -8,9 +8,9 @@
 # stderr: panic: key not found: "b"
 
 fn main() {
-    let d = {"a": 1}
-    print(d["a"])
-    print(d.get("b", 0))
-    print(d["b"])
-    print("unreachable")
+    let d = {"a": 1};
+    print(d["a"]);
+    print(d.get("b", 0));
+    print(d["b"]);
+    print("unreachable");
 }

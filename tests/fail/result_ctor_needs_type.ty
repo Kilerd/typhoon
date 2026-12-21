@@ -7,6 +7,6 @@
 # error: help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`
 
 fn main() {
-    let r = Ok(1)
-    let e = Err("bad")
+    let r = Ok(1);
+    let e = Err("bad");
 }

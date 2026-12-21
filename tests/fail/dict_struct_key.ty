@@ -11,15 +11,15 @@ struct Point {
 
 impl Point {
     fn __eq__(self, other: Point) -> bool {
-        return self.x == other.x
+        return self.x == other.x;
     }
 
     fn __hash__(self) -> int {
-        return self.x
+        return self.x;
     }
 }
 
 fn main() {
-    let d: dict<Point, int> = {}
-    print(len(d))
+    let d: dict<Point, int> = {};
+    print(len(d));
 }

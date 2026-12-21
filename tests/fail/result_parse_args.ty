@@ -4,7 +4,7 @@
 # error: mismatched types
 
 fn main() {
-    let a = int.parse(5)
-    let b = float.parse()
-    print(a, b)
+    let a = int.parse(5);
+    let b = float.parse();
+    print(a, b);
 }

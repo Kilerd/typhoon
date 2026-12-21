@@ -20,7 +20,7 @@
 //! instantiate itself.
 //!
 //! ```
-//! let out = typhoon_playground::compile_playground("fn main() {\n    print(1)\n}\n");
+//! let out = typhoon_playground::compile_playground("fn main() {\n    print(1);\n}\n");
 //! assert!(out.ok);
 //! assert!(out.llvm_ir.unwrap().contains("define i32 @main()"));
 //! ```

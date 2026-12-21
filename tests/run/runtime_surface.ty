@@ -31,57 +31,57 @@ struct Point {
 }
 
 fn power(base: int, exp: int) -> int {
-    return base ** exp
+    return base ** exp;
 }
 
 fn fpower(base: float, exp: float) -> float {
-    return base ** exp
+    return base ** exp;
 }
 
 fn main() {
     # every scalar `print` form, with the separator and the newline
-    print(1, 2.5, True, "text")
+    print(1, 2.5, True, "text");
 
     # str conversions, including the fixed-point format spec
-    let n = 7
-    let x = 1.5
-    let flag = False
-    print(f"{n} {x} {flag} {x:.3f}")
-    print(str(n) + str(x) + str(flag))
+    let n = 7;
+    let x = 1.5;
+    let flag = False;
+    print(f"{n} {x} {flag} {x:.3f}");
+    print(str(n) + str(x) + str(flag));
 
     # str methods
-    let s = "  Hello, Typhoon  "
-    let t = s.strip()
-    print(t.upper(), t.lower())
-    print(t.startswith("Hello"), t.endswith("Typhoon"), t.find("Typhoon"))
-    print(t.replace("Typhoon", "wasm"))
-    let parts = t.split(", ")
-    print(parts, "; ".join(parts))
-    print("Typh" in t, "type" in t)
-    print(t == "Hello, Typhoon", t < "Z", t > "A")
+    let s = "  Hello, Typhoon  ";
+    let t = s.strip();
+    print(t.upper(), t.lower());
+    print(t.startswith("Hello"), t.endswith("Typhoon"), t.find("Typhoon"));
+    print(t.replace("Typhoon", "wasm"));
+    let parts = t.split(", ");
+    print(parts, "; ".join(parts));
+    print("Typh" in t, "type" in t);
+    print(t == "Hello, Typhoon", t < "Z", t > "A");
 
     # str iteration hands out one code point at a time
-    let mut letters = ""
+    let mut letters = "";
     for ch in "a台" {
-        letters = letters + ch
+        letters = letters + ch;
     }
-    print(letters, len(letters))
+    print(letters, len(letters));
 
     # lists: literal, growth, insert, concat, index, pop, quoted repr
-    let xs = [1, 2]
-    xs.append(3)
-    xs.insert(0, 0)
-    let ys = xs + [4]
-    print(ys, ys[0], ys[-1])
-    print(ys.pop(), len(ys))
-    let names = ["a", "b"]
-    print(names, names == ["a", "b"], "a" in names)
+    let xs = [1, 2];
+    xs.append(3);
+    xs.insert(0, 0);
+    let ys = xs + [4];
+    print(ys, ys[0], ys[-1]);
+    print(ys.pop(), len(ys));
+    let names = ["a", "b"];
+    print(names, names == ["a", "b"], "a" in names);
 
     # a struct with a pointer field is traced, one without is not
-    let b = Box(value=1, label="b")
-    let p = Point(x=2, y=3)
-    print(b.value, b.label, p.x + p.y)
+    let b = Box(value=1, label="b");
+    let p = Point(x=2, y=3);
+    print(b.value, b.label, p.x + p.y);
 
     # powers are runtime calls on both backends
-    print(power(2, 10), fpower(2.0, 10.0))
+    print(power(2, 10), fpower(2.0, 10.0));
 }

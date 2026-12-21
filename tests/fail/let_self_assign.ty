@@ -9,10 +9,10 @@ struct Counter {
 
 impl Counter {
     fn reset(self) {
-        self = Counter(n=0)
+        self = Counter(n=0);
     }
 }
 
 fn main() {
-    Counter(n=1).reset()
+    Counter(n=1).reset();
 }

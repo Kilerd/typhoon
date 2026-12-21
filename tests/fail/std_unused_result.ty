@@ -3,8 +3,8 @@
 # error: unused `Result` value
 # errors: 1
 
-import std.io
+import std.io;
 
 fn main() {
-    io.read_line()
+    io.read_line();
 }

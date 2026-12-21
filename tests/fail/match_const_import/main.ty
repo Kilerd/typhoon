@@ -4,14 +4,14 @@
 # errors: 1
 # error: pattern binding `LIMIT` shadows constant `LIMIT`
 
-import limits
-import limits.LIMIT
+import limits;
+import limits.LIMIT;
 
 fn main() {
     match 3 {
-        LIMIT => { print("hit") }
+        LIMIT => { print("hit"); }
     }
     match limits.STEP {
-        STEP => { print(STEP) }
+        STEP => { print(STEP); }
     }
 }

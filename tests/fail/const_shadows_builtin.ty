@@ -7,12 +7,12 @@
 # error: `print` is a constant
 # error: `range` is a constant
 
-const print: int = 1
-const range: int = 2
+const print: int = 1;
+const range: int = 2;
 
 fn main() {
-    print(2)
+    print(2);
     for i in range(3) {
-        let _ = i
+        let _ = i;
     }
 }

@@ -3,6 +3,6 @@
 # error: expected 2 values to unpack, found 3
 
 fn main() {
-    let (a, b) = (1, 2, 3)
-    print(a, b)
+    let (a, b) = (1, 2, 3);
+    print(a, b);
 }

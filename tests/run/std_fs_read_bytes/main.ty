@@ -9,32 +9,32 @@
 # expect: dir read .: is a directory
 # expect: nul read a\x00b: not found
 
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let bin = fs.read_bytes("bin.dat")?
-    print("bin", len(bin), bin)
+    let bin = fs.read_bytes("bin.dat")?;
+    print("bin", len(bin), bin);
 
-    let empty = fs.read_bytes("empty.dat")?
-    print("empty", len(empty), empty)
+    let empty = fs.read_bytes("empty.dat")?;
+    print("empty", len(empty), empty);
 
-    let text = fs.read_text("text.txt")?
-    print("text", repr(text), len(text))
+    let text = fs.read_text("text.txt")?;
+    print("text", repr(text), len(text));
 
-    let missing = fs.read_bytes("missing.bin")
+    let missing = fs.read_bytes("missing.bin");
     if missing is Err {
-        print("missing", missing.message())
+        print("missing", missing.message());
     }
 
-    let dir = fs.read_bytes(".")
+    let dir = fs.read_bytes(".");
     if dir is Err {
-        print("dir", dir.message())
+        print("dir", dir.message());
     }
 
-    let nul = fs.read_bytes("a\0b")
+    let nul = fs.read_bytes("a\0b");
     if nul is Err {
-        print("nul", repr(nul.message())[1:-1])
+        print("nul", repr(nul.message())[1:-1]);
     }
-    return Ok(None)
+    return Ok(None);
 }

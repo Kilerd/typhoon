@@ -11,36 +11,36 @@
 #
 # expect: 21467455
 
-const W: int = 9000
-const H: int = 9000
-const MAX_ITER: int = 50
+const W: int = 9000;
+const H: int = 9000;
+const MAX_ITER: int = 50;
 
 fn main() {
-    let mut count = 0
+    let mut count = 0;
     for py in range(H) {
-        let v = float(py) / float(H) * 2.0
-        let cy = v - 1.0
+        let v = float(py) / float(H) * 2.0;
+        let cy = v - 1.0;
         for px in range(W) {
-            let u = float(px) / float(W) * 3.0
-            let cx = u - 2.0
-            let mut x = 0.0
-            let mut y = 0.0
-            let mut escaped = False
+            let u = float(px) / float(W) * 3.0;
+            let cx = u - 2.0;
+            let mut x = 0.0;
+            let mut y = 0.0;
+            let mut escaped = False;
             for k in range(MAX_ITER) {
-                let x2 = x * x
-                let y2 = y * y
+                let x2 = x * x;
+                let y2 = y * y;
                 if x2 + y2 > 4.0 {
-                    escaped = True
-                    break
+                    escaped = True;
+                    break;
                 }
-                let t = 2.0 * x * y
-                y = t + cy
-                x = x2 - y2 + cx
+                let t = 2.0 * x * y;
+                y = t + cy;
+                x = x2 - y2 + cx;
             }
             if not escaped {
-                count = count + 1
+                count = count + 1;
             }
         }
     }
-    print(count)
+    print(count);
 }

@@ -13,22 +13,22 @@
 # error: mismatched types: expected `Result<int, str>`, found `int`
 
 fn main() {
-    let mut k = 10
-    k /= 2
+    let mut k = 10;
+    k /= 2;
 
-    let mut f = 1.5
-    f += 1
-    f &= 1.0
+    let mut f = 1.5;
+    f += 1;
+    f &= 1.0;
 
-    let mut d1: dict<str, int> = {"a": 1}
-    let d2: dict<str, int> = {"b": 2}
-    d1 |= d2
+    let mut d1: dict<str, int> = {"a": 1};
+    let d2: dict<str, int> = {"b": 2};
+    d1 |= d2;
 
-    let mut b = True
-    b |= True
+    let mut b = True;
+    b |= True;
 
-    let mut r: Result<int, str> = Ok(1)
+    let mut r: Result<int, str> = Ok(1);
     if r is Ok {
-        r += 1
+        r += 1;
     }
 }

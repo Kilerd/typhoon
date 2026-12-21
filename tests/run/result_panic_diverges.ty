@@ -8,20 +8,20 @@
 
 fn pick(n: int) -> int {
     if n > 0 {
-        return n
+        return n;
     }
-    panic("non-positive")
+    panic("non-positive");
 }
 
 fn dead(n: int) -> Result<int, str> {
     if n == 0 {
-        panic("zero")
-        print("never")
+        panic("zero");
+        print("never");
     }
-    return Ok(n)
+    return Ok(n);
 }
 
 fn main() {
-    print(pick(3), dead(2))
-    print(pick(-1))
+    print(pick(3), dead(2));
+    print(pick(-1));
 }

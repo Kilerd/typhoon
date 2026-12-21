@@ -4,7 +4,7 @@
 # error: the name `bytes` is reserved for the builtin type
 # error: pick another name with `as`
 
-import geom.Point as bytes
+import geom.Point as bytes;
 
 fn main() {
 }

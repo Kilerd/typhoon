@@ -5,6 +5,6 @@
 # stderr-exact: panic: bytes index out of range
 
 fn main() {
-    let b = b"ab"
-    b[5] = 256
+    let b = b"ab";
+    b[5] = 256;
 }

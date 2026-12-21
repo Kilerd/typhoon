@@ -7,6 +7,6 @@
 # error: `Result` takes exactly two type arguments
 
 fn main() {
-    let r = Result
-    let s: Result<int> = Ok(1)
+    let r = Result;
+    let s: Result<int> = Ok(1);
 }

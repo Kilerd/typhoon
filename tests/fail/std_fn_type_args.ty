@@ -3,8 +3,8 @@
 # error: `read_text` is not generic
 # errors: 1
 
-import std.fs.read_text
+import std.fs.read_text;
 
 fn main() {
-    let _ = read_text<int>("a.txt")
+    let _ = read_text<int>("a.txt");
 }

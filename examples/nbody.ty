@@ -13,34 +13,34 @@ struct Body {
 }
 
 fn energy(a: Body, b: Body) -> float {
-    let dx = a.x - b.x
-    let dy = a.y - b.y
-    let ke = 0.5 * a.mass * (a.vx * a.vx + a.vy * a.vy) + 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy)
-    return ke - a.mass * b.mass / ((dx * dx + dy * dy) ** 0.5)
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    let ke = 0.5 * a.mass * (a.vx * a.vx + a.vy * a.vy) + 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy);
+    return ke - a.mass * b.mass / ((dx * dx + dy * dy) ** 0.5);
 }
 
 fn advance(a: Body, b: Body, dt: float) {
-    let dx = a.x - b.x
-    let dy = a.y - b.y
-    let d2 = dx * dx + dy * dy
-    let mag = dt / (d2 * (d2 ** 0.5))
-    a.vx = a.vx - dx * b.mass * mag
-    a.vy = a.vy - dy * b.mass * mag
-    b.vx = b.vx + dx * a.mass * mag
-    b.vy = b.vy + dy * a.mass * mag
-    a.x = a.x + dt * a.vx
-    a.y = a.y + dt * a.vy
-    b.x = b.x + dt * b.vx
-    b.y = b.y + dt * b.vy
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    let d2 = dx * dx + dy * dy;
+    let mag = dt / (d2 * (d2 ** 0.5));
+    a.vx = a.vx - dx * b.mass * mag;
+    a.vy = a.vy - dy * b.mass * mag;
+    b.vx = b.vx + dx * a.mass * mag;
+    b.vy = b.vy + dy * a.mass * mag;
+    a.x = a.x + dt * a.vx;
+    a.y = a.y + dt * a.vy;
+    b.x = b.x + dt * b.vx;
+    b.y = b.y + dt * b.vy;
 }
 
 fn main() {
-    let sun = Body(x=0.0, y=0.0, vx=0.0, vy=0.0, mass=1.0)
-    let planet = Body(x=1.0, y=0.0, vx=0.0, vy=1.0, mass=0.001)
-    print(f"{energy(sun, planet):.6f}")
+    let sun = Body(x=0.0, y=0.0, vx=0.0, vy=0.0, mass=1.0);
+    let planet = Body(x=1.0, y=0.0, vx=0.0, vy=1.0, mass=0.001);
+    print(f"{energy(sun, planet):.6f}");
     for step in range(1000) {
-        advance(sun, planet, 0.001)
+        advance(sun, planet, 0.001);
     }
-    print(f"{energy(sun, planet):.6f}")
-    print(f"{planet.x:.6f} {planet.y:.6f}")
+    print(f"{energy(sun, planet):.6f}");
+    print(f"{planet.x:.6f} {planet.y:.6f}");
 }

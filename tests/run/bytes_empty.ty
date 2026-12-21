@@ -7,19 +7,19 @@
 # expect: 0
 
 fn main() {
-    let a = b""
-    let c = bytes()
-    print(a, c, a == c, a is not c)
-    let s1 = a[:]
-    let s2 = c[0:10]
-    a.extend(b"")
-    c.extend("")
-    print(s1, s2, len(a), len(c))
-    print(a.find(b""), a.find(""), a.startswith(b""), a.startswith(""), a.endswith(b""), a.endswith(""))
-    print(a.decode(), c.decode())
-    let mut count = 0
+    let a = b"";
+    let c = bytes();
+    print(a, c, a == c, a is not c);
+    let s1 = a[:];
+    let s2 = c[0:10];
+    a.extend(b"");
+    c.extend("");
+    print(s1, s2, len(a), len(c));
+    print(a.find(b""), a.find(""), a.startswith(b""), a.startswith(""), a.endswith(b""), a.endswith(""));
+    print(a.decode(), c.decode());
+    let mut count = 0;
     for _ in a {
-        count = count + 1
+        count = count + 1;
     }
-    print(count)
+    print(count);
 }

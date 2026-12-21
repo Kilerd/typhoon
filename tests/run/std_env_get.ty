@@ -10,21 +10,21 @@
 # expect: a=b=c
 # expect: None None None None None
 
-import std.env
+import std.env;
 
 fn main() {
-    print(env.get("GREET"))
-    print(env.get("MISSING"))
-    let e = env.get("EMPTY")
+    print(env.get("GREET"));
+    print(env.get("MISSING"));
+    let e = env.get("EMPTY");
     if e is not None {
-        print(repr(e))
+        print(repr(e));
     }
-    print(env.get("EQ"))
+    print(env.get("EQ"));
     print(
         env.get("toString"),
         env.get(""),
         env.get("A=B"),
         env.get("A\x00B"),
         env.get("PATH"),
-    )
+    );
 }

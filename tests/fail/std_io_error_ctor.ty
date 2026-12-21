@@ -3,9 +3,9 @@
 # error: the type `std.io.IoError` has no constructor
 # errors: 1
 
-import std.io
+import std.io;
 
 fn main() {
-    let e = io.IoError(message="nope")
-    print(e)
+    let e = io.IoError(message="nope");
+    print(e);
 }

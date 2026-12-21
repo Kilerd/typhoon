@@ -4,8 +4,8 @@
 # error: Result<list<str>, std.io.IoError>
 # errors: 1
 
-import std.fs
+import std.fs;
 
 fn main() {
-    fs.list_dir(".")
+    fs.list_dir(".");
 }

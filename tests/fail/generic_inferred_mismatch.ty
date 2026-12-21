@@ -6,11 +6,11 @@
 
 fn max<T>(a: T, b: T) -> T {
     if a > b {
-        return a
+        return a;
     }
-    return b
+    return b;
 }
 
 fn main() {
-    print(max(1, 2.5))
+    print(max(1, 2.5));
 }

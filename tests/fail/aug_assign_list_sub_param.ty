@@ -6,9 +6,9 @@
 # error: no `-` operator for `list<int>`
 
 fn bad_sub(xs: list<int>) {
-    xs -= [1]
+    xs -= [1];
 }
 
 fn main() {
-    bad_sub([1])
+    bad_sub([1]);
 }

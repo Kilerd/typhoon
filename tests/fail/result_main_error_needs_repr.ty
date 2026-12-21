@@ -9,5 +9,5 @@ struct AppError {
 }
 
 fn main() -> Result<None, AppError> {
-    return Ok(None)
+    return Ok(None);
 }

@@ -3,11 +3,11 @@
 # error: cannot implement anything for the builtin type `std.io.IoError`
 # errors: 1
 
-import std.io
+import std.io;
 
 impl io.IoError {
     fn extra(self) -> int {
-        return 1
+        return 1;
     }
 }
 

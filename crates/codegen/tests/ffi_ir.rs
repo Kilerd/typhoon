@@ -54,17 +54,17 @@ fn ffi_surface_ir() {
 #[test]
 fn unused_extern_block_leaves_ir_byte_identical() {
     let plain =
-        typhoon_codegen::compile_to_llvm_ir("main.ty", "fn main() {\n    print(1)\n}\n").unwrap();
+        typhoon_codegen::compile_to_llvm_ir("main.ty", "fn main() {\n    print(1);\n}\n").unwrap();
     let with_unused = typhoon_codegen::compile_to_llvm_ir(
         "main.ty",
         "@link(\"unused.c\")\n\
          extern libc {\n\
-             fn strlen(s: c_str) -> int\n\
-             fn abs(n: c_int) -> c_int\n\
+             fn strlen(s: c_str) -> int;\n\
+             fn abs(n: c_int) -> c_int;\n\
          }\n\
          \n\
          fn main() {\n\
-             print(1)\n\
+             print(1);\n\
          }\n",
     )
     .unwrap();

@@ -15,13 +15,13 @@ struct Tag {
 
 impl Repr for Tag {
     fn __repr__(self) -> str {
-        print(f"repr-out-{self.n}")
-        eprint(f"repr-err-{self.n}")
-        return f"Tag({self.n})"
+        print(f"repr-out-{self.n}");
+        eprint(f"repr-err-{self.n}");
+        return f"Tag({self.n})";
     }
 }
 
 fn main() {
-    eprint(Tag(n=1))
-    eprint([Tag(n=2)])
+    eprint(Tag(n=1));
+    eprint([Tag(n=2)]);
 }

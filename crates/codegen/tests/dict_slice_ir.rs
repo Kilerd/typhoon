@@ -10,20 +10,20 @@ fn direct_slice_dict_and_set_keys_avoid_ty_str_slice() {
     let ir = ir_of(
         r#"
 fn main() {
-    let s = "abcdef"
-    let d: dict<str, int> = {}
-    d[s[1:4]] = d.get(s[1:4], 0) + 1
+    let s = "abcdef";
+    let d: dict<str, int> = {};
+    d[s[1:4]] = d.get(s[1:4], 0) + 1;
     if s[1:4] in d {
-        print(d[s[1:4]])
-        print(d.pop(s[1:4], 0))
+        print(d[s[1:4]]);
+        print(d.pop(s[1:4], 0));
     }
-    d[s[2:5]] = 7
-    print(d.pop(s[2:5]))
-    let st: set<str> = set()
-    st.add(s[0:2])
-    st.discard(s[0:2])
-    st.add(s[2:4])
-    st.remove(s[2:4])
+    d[s[2:5]] = 7;
+    print(d.pop(s[2:5]));
+    let st: set<str> = set();
+    st.add(s[0:2]);
+    st.discard(s[0:2]);
+    st.add(s[2:4]);
+    st.remove(s[2:4]);
 }
 "#,
     );
@@ -43,17 +43,17 @@ fn slice_only_local_used_as_dict_key_avoids_ty_str_slice() {
     let ir = ir_of(
         r#"
 fn count_kmers(seq: str, k: int) -> dict<str, int> {
-    let counts: dict<str, int> = {}
+    let counts: dict<str, int> = {};
     for i in range(len(seq) - k + 1) {
-        let key = seq[i:i + k]
-        counts[key] = counts.get(key, 0) + 1
+        let key = seq[i:i + k];
+        counts[key] = counts.get(key, 0) + 1;
     }
-    return counts
+    return counts;
 }
 
 fn main() {
-    let c = count_kmers("acgtacgt", 3)
-    print(len(c))
+    let c = count_kmers("acgtacgt", 3);
+    print(len(c));
 }
 "#,
     );
@@ -70,11 +70,11 @@ fn escaping_slice_local_falls_back_to_ty_str_slice() {
     let ir = ir_of(
         r#"
 fn main() {
-    let s = "abcdef"
-    let d: dict<str, int> = {}
-    let key = s[1:4]
-    print(key)
-    d[key] = 1
+    let s = "abcdef";
+    let d: dict<str, int> = {};
+    let key = s[1:4];
+    print(key);
+    d[key] = 1;
 }
 "#,
     );
@@ -87,8 +87,8 @@ fn plain_dict_program_declares_no_slice_helpers() {
     let ir = ir_of(
         r#"
 fn main() {
-    let d: dict<str, int> = {"a": 1}
-    print(d.get("a", 0))
+    let d: dict<str, int> = {"a": 1};
+    print(d.get("a", 0));
 }
 "#,
     );

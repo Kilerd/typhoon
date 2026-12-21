@@ -4,15 +4,15 @@ pub struct Stack<T> {
 
 impl<T> Stack<T> {
     pub fn empty() -> Self {
-        let items: list<T> = []
-        return Self(items=items)
+        let items: list<T> = [];
+        return Self(items=items);
     }
 
     pub fn push(self, value: T) {
-        self.items.append(value)
+        self.items.append(value);
     }
 
     pub fn pop(self) -> T {
-        return self.items.pop()
+        return self.items.pop();
     }
 }

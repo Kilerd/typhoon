@@ -4,9 +4,9 @@
 # error: the type `std.net.TcpStream` has no constructor
 # errors: 2
 
-import std.net
+import std.net;
 
 fn main() {
-    let _ = net.TcpListener()
-    let _ = net.TcpStream()
+    let _ = net.TcpListener();
+    let _ = net.TcpStream();
 }

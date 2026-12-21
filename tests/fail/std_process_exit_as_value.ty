@@ -5,9 +5,9 @@
 # error: `exit` produces no value
 # errors: 1
 
-import std.process
+import std.process;
 
 fn main() {
-    let x = process.exit(1)
-    let _ = x
+    let x = process.exit(1);
+    let _ = x;
 }

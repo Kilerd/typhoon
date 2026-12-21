@@ -5,5 +5,5 @@
 # error: total
 
 fn main() {
-    print(total)
+    print(total);
 }

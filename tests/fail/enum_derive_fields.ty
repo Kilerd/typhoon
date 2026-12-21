@@ -28,5 +28,5 @@ enum Plain {
 }
 
 fn main() {
-    print(Plain.A)
+    print(Plain.A);
 }

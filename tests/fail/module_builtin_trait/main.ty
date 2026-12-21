@@ -3,6 +3,6 @@
 # error: `Eq` cannot appear in an import path
 # errors: 1
 
-import util.Eq
+import util.Eq;
 
 fn main() {}

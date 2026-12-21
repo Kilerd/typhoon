@@ -4,8 +4,8 @@
 # error: move the declarations that both modules need into a third module
 # errors: 1
 
-import a
+import a;
 
 fn main() {
-    print(a.ping())
+    print(a.ping());
 }

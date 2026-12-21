@@ -5,7 +5,7 @@
 # stderr: key not found: "bc"
 
 fn main() {
-    let s = "abcd"
-    let d: dict<str, int> = {"ab": 1}
-    print(d.pop(s[1:3]))
+    let s = "abcd";
+    let d: dict<str, int> = {"ab": 1};
+    print(d.pop(s[1:3]));
 }

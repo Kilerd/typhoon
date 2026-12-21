@@ -8,16 +8,16 @@
 # error: C function `abs` is declared with two different signatures
 
 extern a {
-    fn main() -> c_int
-    fn ty_alloc(n: int) -> c_ptr
-    fn GC_malloc(n: int) -> c_ptr
-    fn __hidden()
-    fn _Upper()
-    fn abs(n: c_int) -> c_int
+    fn main() -> c_int;
+    fn ty_alloc(n: int) -> c_ptr;
+    fn GC_malloc(n: int) -> c_ptr;
+    fn __hidden();
+    fn _Upper();
+    fn abs(n: c_int) -> c_int;
 }
 
 extern b {
-    fn abs(n: int) -> int
+    fn abs(n: int) -> int;
 }
 
 fn main() {}

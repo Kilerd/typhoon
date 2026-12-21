@@ -6,12 +6,12 @@
 # expect: ""
 # expect: ""
 
-import std.io
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    print(io.read_line()?)
-    print(io.read_line()?)
-    print(repr(io.read_stdin()?))
-    print(repr(io.read_stdin()?))
-    return Ok(None)
+    print(io.read_line()?);
+    print(io.read_line()?);
+    print(repr(io.read_stdin()?));
+    print(repr(io.read_stdin()?));
+    return Ok(None);
 }

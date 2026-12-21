@@ -11,14 +11,14 @@ struct Wrap {
 }
 
 extern libc {
-    fn malloc(n: int) -> c_ptr
+    fn malloc(n: int) -> c_ptr;
 }
 
 fn main() {
-    let p = libc.malloc(8)
-    let q = libc.malloc(8)
-    print(p)
-    print(p == q)
-    let d: dict<c_ptr, int> = {}
-    print(len(d))
+    let p = libc.malloc(8);
+    let q = libc.malloc(8);
+    print(p);
+    print(p == q);
+    let d: dict<c_ptr, int> = {};
+    print(len(d));
 }

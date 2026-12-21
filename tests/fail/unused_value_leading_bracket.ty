@@ -3,7 +3,7 @@
 # error: value is not used
 
 fn main() {
-    let xs = [1, 2, 3]
-    [0]
-    print(xs)
+    let xs = [1, 2, 3];
+    [0];
+    print(xs);
 }

@@ -7,12 +7,12 @@
 
 fn lookup(key: str) -> Result<str, int> {
     if key == "missing" {
-        return Err(404)
+        return Err(404);
     }
-    return Ok("found")
+    return Ok("found");
 }
 
 fn main() {
-    print(lookup("missing").unwrap_err())
-    print(lookup("present").unwrap_err())
+    print(lookup("missing").unwrap_err());
+    print(lookup("present").unwrap_err());
 }

@@ -5,11 +5,11 @@
 # error: cannot assign twice to immutable variable `x`
 
 fn main() {
-    let c = True
-    let x: int
+    let c = True;
+    let x: int;
     if c {
-        x = 1
+        x = 1;
     }
-    x = 2
-    print(x)
+    x = 2;
+    print(x);
 }

@@ -7,8 +7,8 @@
 # error: `+=` is not defined for `list<int>`
 
 fn bad_fn<T: Add>(x: T) {
-    let mut xs: list<T> = [x]
-    xs += [x]
+    let mut xs: list<T> = [x];
+    xs += [x];
 }
 
 struct Acc<T: Add> {
@@ -17,8 +17,8 @@ struct Acc<T: Add> {
 
 impl<T: Add> Acc<T> {
     fn bad_method(self) {
-        let mut xs: list<int> = [1]
-        xs += [2]
+        let mut xs: list<int> = [1];
+        xs += [2];
     }
 }
 

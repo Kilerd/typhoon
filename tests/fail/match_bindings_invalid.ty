@@ -16,7 +16,7 @@
 # error: cannot assign twice to immutable variable `k`
 # error: consider making this binding mutable: `mut k`
 
-const LIMIT: int = 10
+const LIMIT: int = 10;
 
 enum Pair {
     Both(int, int)
@@ -24,31 +24,31 @@ enum Pair {
 
 fn check(n: int) -> Result<None, str> {
     if n < 0 {
-        return Err("negative")
+        return Err("negative");
     }
-    return Ok(None)
+    return Ok(None);
 }
 
 fn main() {
-    let n = 3
+    let n = 3;
     match n {
-        LIMIT => { print(LIMIT + 1) }
+        LIMIT => { print(LIMIT + 1); }
     }
     match Pair.Both(1, 2) {
-        Pair.Both(x, x) => { print(x) }
+        Pair.Both(x, x) => { print(x); }
     }
     match (1, 2) {
-        (y, y) => { print(y) }
+        (y, y) => { print(y); }
     }
     match Pair.Both(1, 2) {
-        Pair.Both(a, 1) | Pair.Both(1, a) => { print(a) }
+        Pair.Both(a, 1) | Pair.Both(1, a) => { print(a); }
         _ => {}
     }
     match check(n) {
-        Ok(v) => { print(v) }
+        Ok(v) => { print(v); }
         Err(_) => {}
     }
     match n {
-        k => { k = 4 }
+        k => { k = 4; }
     }
 }

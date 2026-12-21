@@ -18,5 +18,5 @@ struct Entry {
 }
 
 fn main() {
-    print(Entry(key="a", value=1.0, owner=Owner(name="x")).key)
+    print(Entry(key="a", value=1.0, owner=Owner(name="x")).key);
 }

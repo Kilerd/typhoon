@@ -8,8 +8,8 @@
 # error: `sorted` cannot order `Result<int, str>` values
 
 fn main() {
-    let seen: set<Result<int, str>> = set()
-    let index: dict<Result<int, str>, int> = {}
-    let xs: list<Result<int, str>> = [Ok(2), Ok(1)]
-    print(sorted(xs))
+    let seen: set<Result<int, str>> = set();
+    let index: dict<Result<int, str>, int> = {};
+    let xs: list<Result<int, str>> = [Ok(2), Ok(1)];
+    print(sorted(xs));
 }

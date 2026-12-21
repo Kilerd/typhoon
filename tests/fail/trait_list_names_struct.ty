@@ -16,5 +16,5 @@ struct Dog {
 impl Animal for Dog {}
 
 fn main() {
-    print(Dog(name="rex").name)
+    print(Dog(name="rex").name);
 }

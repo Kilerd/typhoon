@@ -19,42 +19,42 @@ struct Money {
 
 impl Money {
     fn __lt__(self, other: Money) -> bool {
-        return self.cents < other.cents
+        return self.cents < other.cents;
     }
 
     fn __eq__(self, other: Money) -> bool {
-        return self.cents == other.cents
+        return self.cents == other.cents;
     }
 
     fn __add__(self, other: Money) -> Money {
-        return Money(cents=self.cents + other.cents)
+        return Money(cents=self.cents + other.cents);
     }
 
     fn __repr__(self) -> str {
-        return f"Money({self.cents})"
+        return f"Money({self.cents})";
     }
 }
 
 fn max<T>(a: T, b: T) -> T {
     if a > b {
-        return a
+        return a;
     }
-    return b
+    return b;
 }
 
 fn total<T>(xs: list<T>, zero: T) -> T {
-    let mut s = zero
+    let mut s = zero;
     for x in xs {
-        s = s + x
+        s = s + x;
     }
-    return s
+    return s;
 }
 
 fn main() {
-    let p = Point(x=1, y=5)
-    let q = Point(x=2, y=0)
-    print(max<Point>(p, q), max(3, 7), max("a", "b"))
-    print(min(p, q), max(p, q))
-    print(min(q, p), max(q, p), min((1, "z"), (2, "a")), min(True, False))
-    print(total([Money(cents=4), Money(cents=5)], Money(cents=0)), min(Money(cents=2), Money(cents=3)))
+    let p = Point(x=1, y=5);
+    let q = Point(x=2, y=0);
+    print(max<Point>(p, q), max(3, 7), max("a", "b"));
+    print(min(p, q), max(p, q));
+    print(min(q, p), max(q, p), min((1, "z"), (2, "a")), min(True, False));
+    print(total([Money(cents=4), Money(cents=5)], Money(cents=0)), min(Money(cents=2), Money(cents=3)));
 }

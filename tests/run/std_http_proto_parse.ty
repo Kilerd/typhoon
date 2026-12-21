@@ -18,22 +18,22 @@
 # expect: err_reqline 400 400 400 400 400 505 505 505
 # expect: eq_repr True False ParseError(status=400, message="bad")
 
-import std.http.proto
+import std.http.proto;
 
 fn must_parse(raw: bytes) -> proto.ParsedRequest {
-    let maybe = proto.parse_request(raw).expect("ok")
+    let maybe = proto.parse_request(raw).expect("ok");
     if maybe is None {
-        panic("expected complete request")
+        panic("expected complete request");
     }
-    return maybe
+    return maybe;
 }
 
 fn must_hdr(req: proto.Request, name: str) -> str {
-    let v = req.header(name)
+    let v = req.header(name);
     if v is None {
-        panic("expected header")
+        panic("expected header");
     }
-    return v
+    return v;
 }
 
 fn err_status(
@@ -42,46 +42,46 @@ fn err_status(
     max_body: int = proto.DEFAULT_MAX_BODY_BYTES,
     max_fields: int = proto.MAX_HEADER_FIELDS,
 ) -> int {
-    let res = proto.parse_request(raw, max_hdr, max_body, max_fields)
+    let res = proto.parse_request(raw, max_hdr, max_body, max_fields);
     if res is Err {
-        return res.status
+        return res.status;
     }
-    return -1
+    return -1;
 }
 
 fn err_pair(raw: bytes) -> str {
-    let res = proto.parse_request(raw)
+    let res = proto.parse_request(raw);
     if res is Err {
-        return f"{res.status}:{res.message}"
+        return f"{res.status}:{res.message}";
     }
-    return "ok"
+    return "ok";
 }
 
 fn is_incomplete(raw: bytes, max_hdr: int = proto.MAX_HEADER_BYTES) -> bool {
-    let res = proto.parse_request(raw, max_hdr)
+    let res = proto.parse_request(raw, max_hdr);
     if res is Ok {
-        let inner = res
-        return inner is None
+        let inner = res;
+        return inner is None;
     }
-    return False
+    return False;
 }
 
 fn repeat_a(n: int) -> str {
-    let buf = bytes()
-    let mut i = 0
+    let buf = bytes();
+    let mut i = 0;
     while i < n {
-        buf.append(ord("a"))
-        i += 1
+        buf.append(ord("a"));
+        i += 1;
     }
-    return buf.decode().expect("ascii")
+    return buf.decode().expect("ascii");
 }
 
 fn test_valid_and_pipelining() {
     # Valid GET with query, repeated headers, OWS (SP + HTAB), case-insensitive lookup.
     let r1 = must_parse(
         "GET /items?a=1&b=2 HTTP/1.1\r\nHost: \t example.com \t\r\nX-Tag: a\r\nx-tag:  b \r\n\r\n".encode()
-    )
-    let req1 = r1.request
+    );
+    let req1 = r1.request;
     print(
         req1.method,
         req1.path,
@@ -92,12 +92,12 @@ fn test_valid_and_pipelining() {
         must_hdr(req1, "X-Tag"),
         req1.header("Missing"),
         len(req1.body),
-    )
+    );
 
     # POST with Content-Length and Connection: close.
     let r2 = must_parse(
         "POST /submit HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nConnection: Upgrade, CLOSE\r\n\r\nhello".encode()
-    )
+    );
     print(
         r2.request.method,
         r2.request.path,
@@ -106,90 +106,90 @@ fn test_valid_and_pipelining() {
         r2.request.keep_alive,
         r2.request.body,
         len(r2.request.body),
-    )
+    );
 
     # HTTP/1.0 default close, explicit keep-alive, and keep-alive + close -> close.
-    let h10_default = must_parse("HEAD /healthz HTTP/1.0\r\n\r\n".encode()).request
-    let h10_ka = must_parse("HEAD /healthz HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n".encode()).request
-    let h10_both = must_parse("HEAD /healthz HTTP/1.0\r\nConnection: keep-alive, close\r\n\r\n".encode()).request
-    print(h10_default.method, h10_default.path, h10_default.query, h10_default.version, h10_default.keep_alive, h10_ka.keep_alive, h10_both.keep_alive)
+    let h10_default = must_parse("HEAD /healthz HTTP/1.0\r\n\r\n".encode()).request;
+    let h10_ka = must_parse("HEAD /healthz HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n".encode()).request;
+    let h10_both = must_parse("HEAD /healthz HTTP/1.0\r\nConnection: keep-alive, close\r\n\r\n".encode()).request;
+    print(h10_default.method, h10_default.path, h10_default.query, h10_default.version, h10_default.keep_alive, h10_ka.keep_alive, h10_both.keep_alive);
 
     # Pipelined requests and exact consumed offset.
-    let pipe = "GET /one HTTP/1.1\r\nHost: example.com\r\n\r\nGET /two HTTP/1.1\r\nHost: example.com\r\n\r\n".encode()
-    let p1 = must_parse(pipe)
-    let p2 = must_parse(pipe[p1.consumed:])
-    print("pipeline", p1.request.path, p2.request.path, p1.consumed, p2.consumed)
+    let pipe = "GET /one HTTP/1.1\r\nHost: example.com\r\n\r\nGET /two HTTP/1.1\r\nHost: example.com\r\n\r\n".encode();
+    let p1 = must_parse(pipe);
+    let p2 = must_parse(pipe[p1.consumed:]);
+    print("pipeline", p1.request.path, p2.request.path, p1.consumed, p2.consumed);
 
     # Pipelined POST with body: consumed covers head_end + Content-Length and
     # leaves the next request aligned at buf[consumed:].
-    let post_head = "POST /p HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n"
-    let post_pipe = (post_head + "helloGET /next HTTP/1.1\r\nHost: a\r\n\r\n").encode()
-    let pp1 = must_parse(post_pipe)
-    let pp2 = must_parse(post_pipe[pp1.consumed:])
+    let post_head = "POST /p HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n";
+    let post_pipe = (post_head + "helloGET /next HTTP/1.1\r\nHost: a\r\n\r\n").encode();
+    let pp1 = must_parse(post_pipe);
+    let pp2 = must_parse(post_pipe[pp1.consumed:]);
     print(
         "post_pipe",
         pp1.consumed == post_head.byte_len() + 5,
         pp1.request.body,
         pp2.request.method,
         pp2.request.path,
-    )
+    );
 }
 
 fn test_repeated_and_field_cap() {
     # 2000 repeated headers merge linearly with ", " without quadratic copying.
-    let rep_buf = bytes()
-    rep_buf.extend("GET / HTTP/1.1\r\nHost: a\r\n")
-    let mut k = 0
+    let rep_buf = bytes();
+    rep_buf.extend("GET / HTTP/1.1\r\nHost: a\r\n");
+    let mut k = 0;
     while k < 2000 {
-        rep_buf.extend("x:1\r\n")
-        k += 1
+        rep_buf.extend("x:1\r\n");
+        k += 1;
     }
-    rep_buf.extend("\r\n")
-    let rep_maybe = proto.parse_request(rep_buf, 16384, proto.DEFAULT_MAX_BODY_BYTES, 2001).expect("rep ok")
+    rep_buf.extend("\r\n");
+    let rep_maybe = proto.parse_request(rep_buf, 16384, proto.DEFAULT_MAX_BODY_BYTES, 2001).expect("rep ok");
     if rep_maybe is None {
-        panic("expected complete repeated-header request")
+        panic("expected complete repeated-header request");
     }
-    let rep_x = must_hdr(rep_maybe.request, "x")
+    let rep_x = must_hdr(rep_maybe.request, "x");
     print(
         "rep_2000",
         len(rep_x),
         len(rep_x.split(", ")),
         rep_x.startswith("1, 1, 1"),
         rep_x.endswith(", 1, 1"),
-    )
+    );
 
     # Header field count cap: default 100 passes, 101 (distinct or duplicate) -> 431,
     # custom cap enforced, and non-positive caps reject with 431.
-    let h100 = bytes()
-    h100.extend("GET / HTTP/1.1\r\nHost: a\r\n")
-    let mut hi = 0
+    let h100 = bytes();
+    h100.extend("GET / HTTP/1.1\r\nHost: a\r\n");
+    let mut hi = 0;
     while hi < 99 {
-        h100.extend(f"X-{hi}: 1\r\n")
-        hi += 1
+        h100.extend(f"X-{hi}: 1\r\n");
+        hi += 1;
     }
-    h100.extend("\r\n")
+    h100.extend("\r\n");
 
-    let h101 = bytes()
-    h101.extend("GET / HTTP/1.1\r\nHost: a\r\n")
-    hi = 0
+    let h101 = bytes();
+    h101.extend("GET / HTTP/1.1\r\nHost: a\r\n");
+    hi = 0;
     while hi < 100 {
-        h101.extend(f"X-{hi}: 1\r\n")
-        hi += 1
+        h101.extend(f"X-{hi}: 1\r\n");
+        hi += 1;
     }
-    h101.extend("\r\n")
+    h101.extend("\r\n");
 
-    let h101_dup = bytes()
-    h101_dup.extend("GET / HTTP/1.1\r\nHost: a\r\n")
-    hi = 0
+    let h101_dup = bytes();
+    h101_dup.extend("GET / HTTP/1.1\r\nHost: a\r\n");
+    hi = 0;
     while hi < 100 {
-        h101_dup.extend("x: 1\r\n")
-        hi += 1
+        h101_dup.extend("x: 1\r\n");
+        hi += 1;
     }
-    h101_dup.extend("\r\n")
+    h101_dup.extend("\r\n");
 
-    let h2 = "GET / HTTP/1.1\r\nHost: a\r\nX-1: 1\r\n\r\n".encode()
-    let h3 = "GET / HTTP/1.1\r\nHost: a\r\nX-1: 1\r\nX-2: 2\r\n\r\n".encode()
-    let h0 = "GET / HTTP/1.0\r\n\r\n".encode()
+    let h2 = "GET / HTTP/1.1\r\nHost: a\r\nX-1: 1\r\n\r\n".encode();
+    let h3 = "GET / HTTP/1.1\r\nHost: a\r\nX-1: 1\r\nX-2: 2\r\n\r\n".encode();
+    let h0 = "GET / HTTP/1.0\r\n\r\n".encode();
     print(
         "hdr_fields_cap",
         proto.MAX_HEADER_FIELDS,
@@ -200,7 +200,7 @@ fn test_repeated_and_field_cap() {
         err_status(h3, proto.MAX_HEADER_BYTES, proto.DEFAULT_MAX_BODY_BYTES, 2),
         err_status(h0, proto.MAX_HEADER_BYTES, proto.DEFAULT_MAX_BODY_BYTES, 0),
         err_status(h0, proto.MAX_HEADER_BYTES, proto.DEFAULT_MAX_BODY_BYTES, -1),
-    )
+    );
 }
 
 fn test_incomplete_and_limits() {
@@ -210,25 +210,25 @@ fn test_incomplete_and_limits() {
         is_incomplete("GET / HTTP/1.1\r\nHost: a\r\n".encode()),
         is_incomplete("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\n12345".encode()),
         is_incomplete("".encode()),
-    )
+    );
 
     # Exact 8192-byte header cap vs 8193-byte 431, plus unterminated 8192 vs 8191.
-    let prefix = "GET / HTTP/1.1\r\nHost: a\r\nX-Pad: "
-    let suffix = "\r\n\r\n"
-    let pad_ok = 8192 - prefix.byte_len() - suffix.byte_len()
-    let raw_8192 = (prefix + repeat_a(pad_ok) + suffix).encode()
-    let raw_8193 = (prefix + repeat_a(pad_ok + 1) + suffix).encode()
-    let ok_8192 = proto.parse_request(raw_8192).is_ok()
-    let err_8193 = err_status(raw_8193)
-    let err_unterm_8192 = err_status(repeat_a(8192).encode())
-    let inc_unterm_8191 = is_incomplete(repeat_a(8191).encode())
-    print("cap_8192", ok_8192, err_8193, err_unterm_8192, inc_unterm_8191)
+    let prefix = "GET / HTTP/1.1\r\nHost: a\r\nX-Pad: ";
+    let suffix = "\r\n\r\n";
+    let pad_ok = 8192 - prefix.byte_len() - suffix.byte_len();
+    let raw_8192 = (prefix + repeat_a(pad_ok) + suffix).encode();
+    let raw_8193 = (prefix + repeat_a(pad_ok + 1) + suffix).encode();
+    let ok_8192 = proto.parse_request(raw_8192).is_ok();
+    let err_8193 = err_status(raw_8193);
+    let err_unterm_8192 = err_status(repeat_a(8192).encode());
+    let inc_unterm_8191 = is_incomplete(repeat_a(8191).encode());
+    print("cap_8192", ok_8192, err_8193, err_unterm_8192, inc_unterm_8191);
 
     # Exact Content-Length == max_body_bytes boundary passes; max_body_bytes + 1 -> 413.
-    let cl_eq_raw = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello".encode()
-    let cl_eq_ok = proto.parse_request(cl_eq_raw, proto.MAX_HEADER_BYTES, 5).is_ok()
-    let cl_gt_err = err_status(cl_eq_raw, proto.MAX_HEADER_BYTES, 4)
-    print("cl_boundary", cl_eq_ok, cl_gt_err)
+    let cl_eq_raw = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello".encode();
+    let cl_eq_ok = proto.parse_request(cl_eq_raw, proto.MAX_HEADER_BYTES, 5).is_ok();
+    let cl_gt_err = err_status(cl_eq_raw, proto.MAX_HEADER_BYTES, 4);
+    print("cl_boundary", cl_eq_ok, cl_gt_err);
 }
 
 fn test_error_cases() {
@@ -238,7 +238,7 @@ fn test_error_cases() {
         err_status("GET / HTTP/1.1\r\n\r\n".encode()),
         err_status("GET / HTTP/1.1\r\nHost:   \r\n\r\n".encode()),
         err_status("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n".encode()),
-    )
+    );
 
     # Content-Length errors: duplicate, negative, plus, non-digit, overflow, oversized (413).
     print(
@@ -249,14 +249,14 @@ fn test_error_cases() {
         err_status("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 12a\r\n\r\n".encode()),
         err_status("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 99999999999999999999999\r\n\r\n".encode()),
         err_status("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 65537\r\n\r\n".encode()),
-    )
+    );
 
     # Transfer-Encoding alone (501) and with Content-Length (400).
     print(
         "err_te",
         err_status("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n".encode()),
         err_status("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n".encode()),
-    )
+    );
 
     # Framing / header syntax errors: assert both status and exact message so
     # removing validate_head_bytes fails the test.
@@ -270,8 +270,8 @@ fn test_error_cases() {
         err_pair("GET / HTTP/1.1\r\nHost : a\r\n\r\n".encode()),
         err_pair("GET / HTTP/1.1\r\nHost: a\r\nNoColon\r\n\r\n".encode()),
         err_pair(b"GET / HTTP/1.1\r\nHost: a\r\nX-Ctl: \x0b\r\n\r\n"),
-    ]
-    print("err_syntax", "|".join(syntax_errs))
+    ];
+    print("err_syntax", "|".join(syntax_errs));
 
     # Request line errors: 2 parts, 4 parts, bad method, absolute-form target,
     # bad version format, and HTTP/2.0, HTTP/1.2, HTTP/0.9 -> 505.
@@ -285,18 +285,18 @@ fn test_error_cases() {
         err_status("GET / HTTP/2.0\r\nHost: a\r\n\r\n".encode()),
         err_status("GET / HTTP/1.2\r\nHost: a\r\n\r\n".encode()),
         err_status("GET / HTTP/0.9\r\nHost: a\r\n\r\n".encode()),
-    )
+    );
 
     # ParseError derives Eq and Repr.
-    let e_a = proto.ParseError(status=400, message="bad")
-    let e_b = proto.ParseError(status=400, message="bad")
-    let e_c = proto.ParseError(status=431, message="big")
-    print("eq_repr", e_a == e_b, e_a == e_c, repr(e_a))
+    let e_a = proto.ParseError(status=400, message="bad");
+    let e_b = proto.ParseError(status=400, message="bad");
+    let e_c = proto.ParseError(status=431, message="big");
+    print("eq_repr", e_a == e_b, e_a == e_c, repr(e_a));
 }
 
 fn main() {
-    test_valid_and_pipelining()
-    test_repeated_and_field_cap()
-    test_incomplete_and_limits()
-    test_error_cases()
+    test_valid_and_pipelining();
+    test_repeated_and_field_cap();
+    test_incomplete_and_limits();
+    test_error_cases();
 }

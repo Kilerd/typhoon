@@ -17,14 +17,14 @@ struct P {
 }
 
 fn main() {
-    let names = ["a", "bb", "ccc"]
-    let out: list<P> = []
+    let names = ["a", "bb", "ccc"];
+    let out: list<P> = [];
     for i in range(20000) {
-        out.append(P(s=names[i % 3]))
+        out.append(P(s=names[i % 3]));
     }
-    let mut total = 0
+    let mut total = 0;
     for p in out {
-        total = (total * 31 + len(p.s)) % 1000000007
+        total = (total * 31 + len(p.s)) % 1000000007;
     }
-    print(total)
+    print(total);
 }

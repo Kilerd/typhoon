@@ -14,7 +14,7 @@
 @link("")
 @link("-fplugin=./x.c")
 extern bad_links {
-    fn f()
+    fn f();
 }
 
 fn main() {}

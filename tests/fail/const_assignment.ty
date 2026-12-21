@@ -2,9 +2,9 @@
 # milestone: M1
 # error: cannot assign to the constant `LIMIT`
 
-const LIMIT: int = 10
+const LIMIT: int = 10;
 
 fn main() {
-    LIMIT = 11
-    print(LIMIT)
+    LIMIT = 11;
+    print(LIMIT);
 }

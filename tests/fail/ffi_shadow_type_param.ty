@@ -4,13 +4,13 @@
 # error: the name `libc` already refers to the extern block `libc`
 
 extern libc {
-    fn abs(n: c_int) -> c_int
+    fn abs(n: c_int) -> c_int;
 }
 
 fn id<libc>(x: libc) -> libc {
-    return x
+    return x;
 }
 
 fn main() {
-    print(id(1))
+    print(id(1));
 }

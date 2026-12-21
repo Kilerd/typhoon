@@ -6,15 +6,15 @@
 # error: call a method of the trait on `self` instead
 
 trait Shape {
-    fn area(self) -> float
+    fn area(self) -> float;
     fn unit(self) -> Self {
-        return Self()
+        return Self();
     }
     fn twin(self) -> Self {
-        return Self.unit()
+        return Self.unit();
     }
 }
 
 fn main() {
-    print(1)
+    print(1);
 }

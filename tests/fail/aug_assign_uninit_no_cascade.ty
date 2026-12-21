@@ -5,7 +5,7 @@
 # error: use of possibly-uninitialized variable `u`
 
 fn main() {
-    let mut u: int
-    u += 1
-    print(u)
+    let mut u: int;
+    u += 1;
+    print(u);
 }

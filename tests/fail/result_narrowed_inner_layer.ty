@@ -9,12 +9,12 @@
 fn f(r: Result<int | None, str>) -> int {
     if r is Ok {
         if r is None {
-            return 0
+            return 0;
         }
     }
-    return 1
+    return 1;
 }
 
 fn main() {
-    print(f(Ok(None)))
+    print(f(Ok(None)));
 }

@@ -4,14 +4,14 @@
 # expect: before exit
 # exit: 3
 
-import std.process
+import std.process;
 
 fn stop(n: int) -> int {
-    print("before exit")
-    process.exit(n)
+    print("before exit");
+    process.exit(n);
 }
 
 fn main() {
-    let x = stop(3)
-    print(x)
+    let x = stop(3);
+    print(x);
 }

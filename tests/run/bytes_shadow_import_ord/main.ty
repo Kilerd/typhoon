@@ -2,8 +2,8 @@
 # milestone: M4
 # expect: 20
 
-import helper.ord
+import helper.ord;
 
 fn main() {
-    print(ord("ab"))
+    print(ord("ab"));
 }

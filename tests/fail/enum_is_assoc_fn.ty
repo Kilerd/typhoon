@@ -14,11 +14,11 @@ enum Color {
 
 impl Color {
     fn first() -> Self {
-        return Color.Red
+        return Color.Red;
     }
 }
 
 fn main() {
-    let a = Color.Green
-    print(a is Color.first())
+    let a = Color.Green;
+    print(a is Color.first());
 }

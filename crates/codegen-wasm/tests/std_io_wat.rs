@@ -73,9 +73,9 @@ fn unused_std_imports_leave_the_module_unchanged() {
 #[test]
 fn std_io_without_env_args_imports_no_arguments() {
     let module = wasm(
-        "import std.io\n\n\
+        "import std.io;\n\n\
          fn main() -> Result<None, io.IoError> {\n    \
-         print(io.read_line()?)\n    return Ok(None)\n}\n",
+         print(io.read_line()?);\n    return Ok(None);\n}\n",
     );
     let wat = wasmprinter::print_bytes(&module).expect("valid wasm prints");
     assert!(wat.contains("ty_io_read_line"), "{wat}");

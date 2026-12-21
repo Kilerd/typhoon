@@ -4,10 +4,10 @@
 # error: `Result<str, std.io.IoError>` values cannot be compared
 # errors: 1
 
-import std.fs
+import std.fs;
 
 fn main() {
-    let r1 = fs.read_text("a.txt")
-    let r2 = fs.read_text("b.txt")
-    print(r1 == r2)
+    let r1 = fs.read_text("a.txt");
+    let r2 = fs.read_text("b.txt");
+    print(r1 == r2);
 }

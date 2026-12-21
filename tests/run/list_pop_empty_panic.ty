@@ -16,39 +16,39 @@
 # stderr: panic: pop from empty list
 
 fn drain(xs: list<int>) -> int {
-    let mut total = 0
+    let mut total = 0;
     while len(xs) > 0 {
-        let v = xs.pop()
-        print("popped", v, "leaving", len(xs))
-        total = total + v
+        let v = xs.pop();
+        print("popped", v, "leaving", len(xs));
+        total = total + v;
     }
-    return total
+    return total;
 }
 
 fn main() {
     # popping a list dry element by element; the caller's list is emptied too
-    let xs = [1, 2, 3]
-    print(drain(xs), len(xs), xs)
+    let xs = [1, 2, 3];
+    print(drain(xs), len(xs), xs);
 
     # the drained list can be refilled and popped again
     for i in range(1, 4) {
-        xs.append(i * 10)
+        xs.append(i * 10);
     }
-    print(xs, len(xs))
-    let a = xs.pop()
-    let b = xs.pop()
-    print(a, b, xs, len(xs))
+    print(xs, len(xs));
+    let a = xs.pop();
+    let b = xs.pop();
+    print(a, b, xs, len(xs));
 
     # a one-element list is empty after a single pop
-    let one = [7]
-    let last = one.pop()
-    print(last, one, len(one))
+    let one = [7];
+    let last = one.pop();
+    print(last, one, len(one));
 
     # draining the refilled list leaves nothing behind
-    print(drain(xs), len(xs))
-    print("the list is empty:", xs, len(xs) == 0)
+    print(drain(xs), len(xs));
+    print("the list is empty:", xs, len(xs) == 0);
 
     # one pop too many
-    print(xs.pop())
-    print("unreachable")
+    print(xs.pop());
+    print("unreachable");
 }

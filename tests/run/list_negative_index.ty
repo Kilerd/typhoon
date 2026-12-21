@@ -21,61 +21,61 @@
 
 fn main() {
     # -1 is the last element, -len(xs) the first
-    let xs = [1, 2, 3, 4]
-    print(xs[-1], xs[-2], xs[-4], xs[-len(xs)])
+    let xs = [1, 2, 3, 4];
+    print(xs[-1], xs[-2], xs[-4], xs[-len(xs)]);
 
     # the index may be computed at run time
-    let k = 3
-    let j = len(xs) - 2
-    print(xs[-k], xs[-j])
+    let k = 3;
+    let j = len(xs) - 2;
+    print(xs[-k], xs[-j]);
 
     # a negative index also names the slot an element write targets
-    xs[-1] = 40
-    xs[-4] = 10
-    print(xs)
-    let m = 2
-    xs[-m] = 30
-    print(xs, xs[-1], xs[-2])
+    xs[-1] = 40;
+    xs[-4] = 10;
+    print(xs);
+    let m = 2;
+    xs[-m] = 30;
+    print(xs, xs[-1], xs[-2]);
 
     # append and pop move the element -1 refers to
-    xs.append(50)
-    print(xs[-1], xs[-2], len(xs))
-    let popped = xs.pop()
-    print(popped, xs[-1], len(xs))
+    xs.append(50);
+    print(xs[-1], xs[-2], len(xs));
+    let popped = xs.pop();
+    print(popped, xs[-1], len(xs));
 
     # on a one-element list, 0 and -1 are the same slot
-    let one = [9]
-    print(one[0], one[-1], one[0] == one[-1])
-    one[-1] = 99
-    print(one, one[-1], one[-len(one)])
+    let one = [9];
+    print(one[0], one[-1], one[0] == one[-1]);
+    one[-1] = 99;
+    print(one, one[-1], one[-len(one)]);
 
     # insert clamps an index that is too far left to the front
-    let ys: list<int> = [1, 2, 3]
-    ys.insert(-99, 0)
-    print(ys)
+    let ys: list<int> = [1, 2, 3];
+    ys.insert(-99, 0);
+    print(ys);
 
     # -2 puts the new element just before the last one
-    ys.insert(-2, 25)
-    print(ys)
+    ys.insert(-2, 25);
+    print(ys);
 
     # an index past the end clamps to the back, -1 to just before the last
-    ys.insert(99, 9)
-    print(ys)
-    ys.insert(-1, 8)
-    print(ys)
+    ys.insert(99, 9);
+    print(ys);
+    ys.insert(-1, 8);
+    print(ys);
 
     # inserting into an empty list from either end lands at position 0
-    let zs: list<int> = []
-    zs.insert(-5, 2)
-    zs.insert(5, 3)
-    zs.insert(-1, 1)
-    print(zs, len(zs), zs[-1])
+    let zs: list<int> = [];
+    zs.insert(-5, 2);
+    zs.insert(5, 3);
+    zs.insert(-1, 1);
+    print(zs, len(zs), zs[-1]);
 
     # negative indices work the same for the other element types
-    let ss = ["a", "b", "c"]
-    print(ss[-1], ss[-3])
-    ss[-2] = "B"
-    print(ss)
-    let fs = [0.5, 1.5]
-    print(fs[-1], fs[-2])
+    let ss = ["a", "b", "c"];
+    print(ss[-1], ss[-3]);
+    ss[-2] = "B";
+    print(ss);
+    let fs = [0.5, 1.5];
+    print(fs[-1], fs[-2]);
 }

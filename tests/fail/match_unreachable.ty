@@ -19,40 +19,40 @@ enum Color {
 
 fn catch_alls(c: Color) {
     match c {
-        Red => { print("r") }
-        Color.Green => { print("g") }
+        Red => { print("r"); }
+        Color.Green => { print("g"); }
     }
     match c {
-        _ => { print("any") }
-        Color.Red => { print("r") }
+        _ => { print("any"); }
+        Color.Red => { print("r"); }
     }
 }
 
 fn repeats(c: Color, t: tuple<bool, bool>) {
     match c {
-        Color.Red => { print("r") }
-        Color.Red => { print("again") }
-        _ => { print("other") }
+        Color.Red => { print("r"); }
+        Color.Red => { print("again"); }
+        _ => { print("other"); }
     }
     match t {
-        (True, _) => { print("t") }
-        (False, _) => { print("f") }
-        (_, True) => { print("never") }
+        (True, _) => { print("t"); }
+        (False, _) => { print("f"); }
+        (_, True) => { print("never"); }
     }
 }
 
 fn alternatives(c: Color, n: int, r: Result<int, str>) {
     match c {
-        Color.Red | Color.Green => { print("rg") }
-        Color.Blue | Color.Red => { print("b") }
+        Color.Red | Color.Green => { print("rg"); }
+        Color.Blue | Color.Red => { print("b"); }
     }
     match n {
-        1 | 2 | 1 => { print("small") }
-        _ => { print("other") }
+        1 | 2 | 1 => { print("small"); }
+        _ => { print("other"); }
     }
     match r {
-        Ok(0 | 0) => { print("zero") }
-        _ => { print("other") }
+        Ok(0 | 0) => { print("zero"); }
+        _ => { print("other"); }
     }
 }
 

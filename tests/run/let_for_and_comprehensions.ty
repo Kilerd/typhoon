@@ -5,21 +5,21 @@
 # expect: 16 [2, 4, 6] 100 [1, 4, 9]
 
 fn main() {
-    let mut sum = 0
+    let mut sum = 0;
     for i in range(4) {             # `i` is immutable and scoped to this loop
-        sum = sum + i
+        sum = sum + i;
     }
     for i in range(2) {             # sibling loop cleanly reuses `i`
-        sum = sum + i * 10
+        sum = sum + i * 10;
     }
 
-    let adjusted: list<int> = []
+    let adjusted: list<int> = [];
     for mut v in [1, 2, 3] {        # opt-in mutable loop variable
-        v = v * 2
-        adjusted.append(v)
+        v = v * 2;
+        adjusted.append(v);
     }
 
-    let i = 100                     # unaffected by earlier `for i` loops
-    let squares = [i * i for i in range(1, 4)]  # comprehension `i` is immutable and local
-    print(sum, adjusted, i, squares)
+    let i = 100;                     # unaffected by earlier `for i` loops
+    let squares = [i * i for i in range(1, 4)];  # comprehension `i` is immutable and local
+    print(sum, adjusted, i, squares);
 }

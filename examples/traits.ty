@@ -10,10 +10,10 @@
 # expect: Vec(x=4.0, y=6.0) Vec(x=2.0, y=3.0)
 
 trait Shape {
-    fn area(self) -> float
-    fn name(self) -> str
+    fn area(self) -> float;
+    fn name(self) -> str;
     fn describe(self) -> str {
-        return f"{self.name()} of area {self.area()}"
+        return f"{self.name()} of area {self.area()}";
     }
 }
 
@@ -23,11 +23,11 @@ struct Circle {
 
 impl Shape for Circle {
     fn area(self) -> float {
-        return 3.14159 * self.r * self.r
+        return 3.14159 * self.r * self.r;
     }
 
     fn name(self) -> str {
-        return "circle"
+        return "circle";
     }
 }
 
@@ -37,25 +37,25 @@ struct Square {
 
 impl Shape for Square {
     fn area(self) -> float {
-        return self.side * self.side
+        return self.side * self.side;
     }
 
     fn name(self) -> str {
-        return "square"
+        return "square";
     }
 
     fn describe(self) -> str {
-        return f"square of area {self.area()}"
+        return f"square of area {self.area()}";
     }
 }
 
 # Checked once, here: `x.area()` is what `Shape` provides.
 fn total_area<T: Shape>(xs: list<T>) -> float {
-    let mut s = 0.0
+    let mut s = 0.0;
     for x in xs {
-        s = s + x.area()
+        s = s + x.area();
     }
-    return s
+    return s;
 }
 
 # `@derive` writes these methods field by field.
@@ -73,23 +73,23 @@ struct Vec {
 
 impl Vec {
     fn __add__(self, other: Vec) -> Vec {
-        return Vec(x=self.x + other.x, y=self.y + other.y)
+        return Vec(x=self.x + other.x, y=self.y + other.y);
     }
 
     fn __mul__(self, k: float) -> Vec {
-        return Vec(x=self.x * k, y=self.y * k)
+        return Vec(x=self.x * k, y=self.y * k);
     }
 }
 
 fn main() {
-    print(total_area([Circle(r=1.0), Circle(r=2.0)]))
-    print(Circle(r=1.0).describe())
-    print(Square(side=2.0).describe())
-    let p = Point(x=1, y=2)
-    print(p)
-    print(p == Point(x=1, y=2), p < Point(x=0, y=9), hash(p) == hash(Point(x=1, y=2)))
-    print([Point(x=3, y=0), p])
-    print(max(p, Point(x=3, y=0)))
-    let v = Vec(x=2.0, y=3.0)
-    print(v * 2.0, v)
+    print(total_area([Circle(r=1.0), Circle(r=2.0)]));
+    print(Circle(r=1.0).describe());
+    print(Square(side=2.0).describe());
+    let p = Point(x=1, y=2);
+    print(p);
+    print(p == Point(x=1, y=2), p < Point(x=0, y=9), hash(p) == hash(Point(x=1, y=2)));
+    print([Point(x=3, y=0), p]);
+    print(max(p, Point(x=3, y=0)));
+    let v = Vec(x=2.0, y=3.0);
+    print(v * 2.0, v);
 }

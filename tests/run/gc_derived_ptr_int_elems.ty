@@ -15,17 +15,17 @@ struct P {
 }
 
 fn main() {
-    let nums = [11, 22, 33, 44, 55, 66, 77]
-    let out: list<P> = []
-    let mut sum = 0
+    let nums = [11, 22, 33, 44, 55, 66, 77];
+    let out: list<P> = [];
+    let mut sum = 0;
     for i in range(20000) {
-        out.append(P(s="xy"))
-        sum += nums[i % 7]
+        out.append(P(s="xy"));
+        sum += nums[i % 7];
     }
-    print(sum)
-    let mut total = 0
+    print(sum);
+    let mut total = 0;
     for p in out {
-        total = (total * 31 + len(p.s)) % 1000000007
+        total = (total * 31 + len(p.s)) % 1000000007;
     }
-    print(total)
+    print(total);
 }

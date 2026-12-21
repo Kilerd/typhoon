@@ -69,7 +69,7 @@ fn the_parse_cell_exists_only_when_the_program_parses() {
             .filter(|l| l.trim_start().starts_with(item))
             .count()
     };
-    let plain = wat("fn main() {\n    print(\"a\", \"1\")\n}\n");
+    let plain = wat("fn main() {\n    print(\"a\", \"1\");\n}\n");
     assert_eq!(
         count(&plain, "(global "),
         count(&plain, "(data "),
@@ -77,7 +77,7 @@ fn the_parse_cell_exists_only_when_the_program_parses() {
     );
     assert!(!plain.contains("ty_int_parse"), "{plain}");
 
-    let parsing = wat("fn main() {\n    print(int.parse(\"1\"), float.parse(\"2\"))\n}\n");
+    let parsing = wat("fn main() {\n    print(int.parse(\"1\"), float.parse(\"2\"));\n}\n");
     let globals = count(&parsing, "(global ");
     assert_eq!(globals, count(&parsing, "(data ") + 1, "{parsing}");
     let start = func(&parsing, "_start");

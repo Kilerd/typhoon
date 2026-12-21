@@ -11,17 +11,17 @@ struct Point {
 
 impl Point {
     fn __lt__(self, other: Point) -> bool {
-        return self.x < other.x
+        return self.x < other.x;
     }
 }
 
 fn largest<T: Ord>(a: T, b: T) -> T {
     if a < b {
-        return b
+        return b;
     }
-    return a
+    return a;
 }
 
 fn main() {
-    print(largest(Point(x=1), Point(x=2)).x)
+    print(largest(Point(x=1), Point(x=2)).x);
 }

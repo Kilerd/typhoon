@@ -4,9 +4,9 @@
 # expect: 99 hello
 
 fn ord<T>(x: T) -> T {
-    return x
+    return x;
 }
 
 fn main() {
-    print(ord(99), ord("hello"))
+    print(ord(99), ord("hello"));
 }

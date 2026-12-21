@@ -40,11 +40,11 @@ fn eprint_and_process_exit_wat() {
 
 #[test]
 fn unused_new_std_imports_leave_module_unchanged() {
-    let plain = typhoon_codegen_wasm::compile_to_wasm("main.ty", "fn main() {\n    print(1)\n}\n")
+    let plain = typhoon_codegen_wasm::compile_to_wasm("main.ty", "fn main() {\n    print(1);\n}\n")
         .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
     let with_imports = typhoon_codegen_wasm::compile_to_wasm(
         "main.ty",
-        "import std.process\nimport std.time\n\nfn main() {\n    print(1)\n}\n",
+        "import std.process;\nimport std.time;\n\nfn main() {\n    print(1);\n}\n",
     )
     .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
     assert_eq!(with_imports, plain);

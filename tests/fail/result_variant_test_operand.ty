@@ -7,7 +7,7 @@
 # error: help: test it with `is None` first
 
 fn main() {
-    let n = 5
-    let x: Result<int, str> | None = None
-    print(n is Ok, x is not Err)
+    let n = 5;
+    let x: Result<int, str> | None = None;
+    print(n is Ok, x is not Err);
 }

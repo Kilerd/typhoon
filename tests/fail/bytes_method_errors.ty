@@ -5,8 +5,8 @@
 # error: `bytes` has no method `strip`
 
 fn main() {
-    let b = b"hi"
-    b.append("x")
-    print(b.find(1))
-    print(b.strip())
+    let b = b"hi";
+    b.append("x");
+    print(b.find(1));
+    print(b.strip());
 }

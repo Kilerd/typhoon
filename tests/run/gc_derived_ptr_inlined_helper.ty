@@ -13,18 +13,18 @@ struct P {
 }
 
 fn pick(names: list<str>, i: int) -> str {
-    return names[i % 7]
+    return names[i % 7];
 }
 
 fn main() {
-    let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg"]
-    let out: list<P> = []
+    let names = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg"];
+    let out: list<P> = [];
     for i in range(20000) {
-        out.append(P(s=pick(names, i)))
+        out.append(P(s=pick(names, i)));
     }
-    let mut total = 0
+    let mut total = 0;
     for p in out {
-        total = (total * 31 + len(p.s)) % 1000000007
+        total = (total * 31 + len(p.s)) % 1000000007;
     }
-    print(total)
+    print(total);
 }

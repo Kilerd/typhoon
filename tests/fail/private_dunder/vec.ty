@@ -5,6 +5,6 @@ pub struct Vec2 {
 
 impl Vec2 {
     fn __mul__(self, k: float) -> Vec2 {
-        return Vec2(x=self.x * k, y=self.y * k)
+        return Vec2(x=self.x * k, y=self.y * k);
     }
 }

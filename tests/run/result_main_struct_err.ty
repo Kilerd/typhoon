@@ -11,10 +11,10 @@ struct AppError {
 }
 
 fn save() -> Result<None, AppError> {
-    return Err(AppError(code=7, reason="disk full"))
+    return Err(AppError(code=7, reason="disk full"));
 }
 
 fn main() -> Result<None, AppError> {
-    save()?
-    return Ok(None)
+    save()?;
+    return Ok(None);
 }

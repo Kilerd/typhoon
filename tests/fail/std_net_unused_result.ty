@@ -3,18 +3,18 @@
 # error: unused `Result` value
 # errors: 9
 
-import std.net
+import std.net;
 
 fn discard_all(ln: net.TcpListener, s: net.TcpStream, buf: bytes) {
-    net.listen("127.0.0.1:0")
-    net.connect("127.0.0.1:80", 100)
-    ln.accept()
-    ln.local_addr()
-    s.read_into(buf, 16)
-    s.write("hi")
-    s.write_from(b"hi", 0)
-    s.shutdown_write()
-    s.peer_addr()
+    net.listen("127.0.0.1:0");
+    net.connect("127.0.0.1:80", 100);
+    ln.accept();
+    ln.local_addr();
+    s.read_into(buf, 16);
+    s.write("hi");
+    s.write_from(b"hi", 0);
+    s.shutdown_write();
+    s.peer_addr();
 }
 
 fn main() {}

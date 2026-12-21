@@ -19,19 +19,19 @@ struct Job {
 
 impl Eq for Job {
     fn __eq__(self, other: Job) -> bool {
-        return self.priority == other.priority
+        return self.priority == other.priority;
     }
 }
 
 impl Ord for Job {
     fn __lt__(self, other: Job) -> bool {
-        return self.priority < other.priority
+        return self.priority < other.priority;
     }
 }
 
 impl Repr for Job {
     fn __repr__(self) -> str {
-        return f"Job({self.priority}, {repr(self.name)})"
+        return f"Job({self.priority}, {repr(self.name)})";
     }
 }
 
@@ -44,35 +44,35 @@ struct Ver {
 fn sorted_ok(xs: list<Ver>) -> bool {
     for i in range(1, len(xs)) {
         if xs[i] < xs[i - 1] {
-            return False
+            return False;
         }
     }
-    return True
+    return True;
 }
 
 fn main() {
-    let empty: list<Job> = []
-    print(sorted(empty), sorted([Job(priority=1, name="only")]))
-    let jobs = [Job(priority=2, name="a"), Job(priority=1, name="b"), Job(priority=2, name="c"), Job(priority=1, name="d"), Job(priority=3, name="e")]
-    print(sorted(jobs))
+    let empty: list<Job> = [];
+    print(sorted(empty), sorted([Job(priority=1, name="only")]));
+    let jobs = [Job(priority=2, name="a"), Job(priority=1, name="b"), Job(priority=2, name="c"), Job(priority=1, name="d"), Job(priority=3, name="e")];
+    print(sorted(jobs));
     # The input list itself is untouched.
-    print(jobs)
-    print(sorted([Ver(major=2, minor=0), Ver(major=1, minor=10), Ver(major=1, minor=2)]))
-    print(sorted([(Ver(major=3, minor=1), "a"), (Ver(major=1, minor=2), "y"), (Ver(major=1, minor=2), "x")]))
-    let d = {Ver(major=4, minor=4): 1, Ver(major=0, minor=1): 2}
-    let s = {Ver(major=5, minor=0), Ver(major=2, minor=2)}
-    print(sorted(d), sorted(s))
+    print(jobs);
+    print(sorted([Ver(major=2, minor=0), Ver(major=1, minor=10), Ver(major=1, minor=2)]));
+    print(sorted([(Ver(major=3, minor=1), "a"), (Ver(major=1, minor=2), "y"), (Ver(major=1, minor=2), "x")]));
+    let d = {Ver(major=4, minor=4): 1, Ver(major=0, minor=1): 2};
+    let s = {Ver(major=5, minor=0), Ver(major=2, minor=2)};
+    print(sorted(d), sorted(s));
     # A longer list, scrambled by a multiplicative step, against `int` order.
-    let many: list<Ver> = []
+    let many: list<Ver> = [];
     for i in range(200) {
-        let k = (i * 7919) % 200
-        many.append(Ver(major=k // 10, minor=k % 10))
+        let k = (i * 7919) % 200;
+        many.append(Ver(major=k // 10, minor=k % 10));
     }
-    let out = sorted(many)
-    print(sorted_ok(out), len(out), out[0] == Ver(major=0, minor=0) and out[199] == Ver(major=19, minor=9))
-    let ints: list<int> = []
+    let out = sorted(many);
+    print(sorted_ok(out), len(out), out[0] == Ver(major=0, minor=0) and out[199] == Ver(major=19, minor=9));
+    let ints: list<int> = [];
     for v in out {
-        ints.append(v.major * 10 + v.minor)
+        ints.append(v.major * 10 + v.minor);
     }
-    print(ints == sorted(ints))
+    print(ints == sorted(ints));
 }

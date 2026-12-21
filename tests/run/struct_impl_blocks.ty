@@ -16,7 +16,7 @@ struct Pair {
 
 impl Point {
     fn norm2(self) -> int {
-        return self.x * self.x + self.y * self.y
+        return self.x * self.x + self.y * self.y;
     }
 }
 
@@ -27,28 +27,28 @@ struct Point {
 
 impl Point {
     fn scale(self, k: int) {
-        self.x = self.x * k
-        self.y = self.y * k
+        self.x = self.x * k;
+        self.y = self.y * k;
     }
 
     fn label(self) -> str {
-        return f"Pt#{self.x},{self.y}"
+        return f"Pt#{self.x},{self.y}";
     }
 }
 
 impl Point {
     fn sum(self) -> int {
-        return self.x + self.y
+        return self.x + self.y;
     }
 }
 
 fn main() {
-    let pair = Pair(a=1, b=2)
-    print(pair.a, pair.b)
-    let p = Point(x=3, y=4)
-    print(p.norm2())
-    p.scale(2)
-    print(p.x, p.y, p.norm2())
-    print(p.label())
-    print(Point(x=7).sum())
+    let pair = Pair(a=1, b=2);
+    print(pair.a, pair.b);
+    let p = Point(x=3, y=4);
+    print(p.norm2());
+    p.scale(2);
+    print(p.x, p.y, p.norm2());
+    print(p.label());
+    print(Point(x=7).sum());
 }

@@ -4,11 +4,11 @@
 # wasm: error `std.http` is only available on the native target
 # expect: 8192 application/wasm 200 ok
 
-import std.http
-import std.http.proto
+import std.http;
+import std.http.proto;
 
 fn main() {
-    let cfg = http.ServerConfig.default()
-    let resp = proto.Response.text(200, "ok")
-    print(cfg.max_header_bytes, proto.mime_type("app.wasm"), resp.status, resp.body.decode().expect("utf-8"))
+    let cfg = http.ServerConfig.default();
+    let resp = proto.Response.text(200, "ok");
+    print(cfg.max_header_bytes, proto.mime_type("app.wasm"), resp.status, resp.body.decode().expect("utf-8"));
 }

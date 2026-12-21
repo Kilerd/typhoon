@@ -9,29 +9,29 @@
 # expect: 3 ["a", "b"] 4
 # expect: 9
 
-const LIMIT: int = 3
+const LIMIT: int = 3;
 
 fn main() {
-    let x = "outer"
-    let doubled = [x * 2 for x in range(3)]
-    print(doubled, x)
+    let x = "outer";
+    let doubled = [x * 2 for x in range(3)];
+    print(doubled, x);
 
-    let n: int | None = 7
+    let n: int | None = 7;
     if n is not None {
-        let tens = [n * 10 for n in [1, 2]]
-        print(n, tens)
+        let tens = [n * 10 for n in [1, 2]];
+        print(n, tens);
     }
 
-    let i = 5
-    let m = [[1], [2, 3]]
-    print([[i * 2 for i in i] for i in m], i)
+    let i = 5;
+    let m = [[1], [2, 3]];
+    print([[i * 2 for i in i] for i in m], i);
 
-    print(LIMIT, [LIMIT for LIMIT in ["a", "b"]], LIMIT + 1)
+    print(LIMIT, [LIMIT for LIMIT in ["a", "b"]], LIMIT + 1);
 
-    let mut total = 0
+    let mut total = 0;
     for v in [1, 2] {
-        let squares = [v * v for v in range(3)]
-        total = total + v + len(squares)
+        let squares = [v * v for v in range(3)];
+        total = total + v + len(squares);
     }
-    print(total)
+    print(total);
 }

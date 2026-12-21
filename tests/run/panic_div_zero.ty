@@ -9,14 +9,14 @@
 # stderr: panic: integer division by zero
 
 fn divide(n: int, d: int) -> int {
-    print(f"dividing {n} by {d}")
-    return n // d
+    print(f"dividing {n} by {d}");
+    return n // d;
 }
 
 fn main() {
-    let step = 2
-    print(divide(10, step), 10 % step)
-    let zero = step - 2
-    print(divide(10, zero))
-    print("unreachable")
+    let step = 2;
+    print(divide(10, step), 10 % step);
+    let zero = step - 2;
+    print(divide(10, zero));
+    print("unreachable");
 }

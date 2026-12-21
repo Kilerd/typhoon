@@ -8,8 +8,8 @@
 # error: tuples are values and cannot be mutated
 
 fn main() {
-    let s = "abc"
-    s[0] += "a"
-    let t = (1, 2)
-    t[0] += 1
+    let s = "abc";
+    s[0] += "a";
+    let t = (1, 2);
+    t[0] += 1;
 }

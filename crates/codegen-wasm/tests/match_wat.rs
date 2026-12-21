@@ -22,17 +22,17 @@ enum Dir {
 
 fn turn(d: Dir) -> Dir {
     match d {
-        Dir.North => { return Dir.East }
-        Dir.East => { return Dir.South }
-        Dir.South => { return Dir.West }
-        Dir.West => { return Dir.North }
+        Dir.North => { return Dir.East; }
+        Dir.East => { return Dir.South; }
+        Dir.South => { return Dir.West; }
+        Dir.West => { return Dir.North; }
     }
 }
 
 fn main() {
     match turn(Dir.North) {
-        Dir.East => { print(\"east\") }
-        _ => { print(\"other\") }
+        Dir.East => { print(\"east\"); }
+        _ => { print(\"other\"); }
     }
 }
 ");
@@ -45,23 +45,23 @@ fn an_int_match_is_a_checked_br_table_or_a_chain() {
     let wat = wat("\
 fn dense(n: int) -> str {
     match n {
-        -1 => { return \"minus-one\" }
-        1 | 2 | 3 => { return \"small\" }
-        _ => { return \"other\" }
+        -1 => { return \"minus-one\"; }
+        1 | 2 | 3 => { return \"small\"; }
+        _ => { return \"other\"; }
     }
 }
 
 fn sparse(n: int) -> str {
     match n {
-        1 => { return \"one\" }
-        100 => { return \"hundred\" }
-        10000 => { return \"ten-thousand\" }
-        _ => { return \"other\" }
+        1 => { return \"one\"; }
+        100 => { return \"hundred\"; }
+        10000 => { return \"ten-thousand\"; }
+        _ => { return \"other\"; }
     }
 }
 
 fn main() {
-    print(dense(2), sparse(100))
+    print(dense(2), sparse(100));
 }
 ");
     assert_contains(&wat, &["i64.lt_u", "br_table", "i64.const 10000", "i64.eq"]);

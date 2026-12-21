@@ -1,5 +1,5 @@
 # Module named `bytes.ty` used beside the builtin type `bytes`.
 
 pub fn make() -> bytes {
-    return b"mod"
+    return b"mod";
 }

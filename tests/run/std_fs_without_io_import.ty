@@ -2,11 +2,11 @@
 # milestone: M3
 # expect: read absent.txt: not found
 
-import std.fs
+import std.fs;
 
 fn main() {
-    let r = fs.read_text("absent.txt")
+    let r = fs.read_text("absent.txt");
     if r is Err {
-        print(r.message())
+        print(r.message());
     }
 }

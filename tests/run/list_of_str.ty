@@ -26,73 +26,73 @@
 
 fn tail(xs: list<str>) -> list<str> {
     # Everything but the first element, as a fresh list.
-    let out: list<str> = []
+    let out: list<str> = [];
     for i in range(1, len(xs)) {
-        out.append(xs[i])
+        out.append(xs[i]);
     }
-    return out
+    return out;
 }
 
 fn total_len(xs: list<str>) -> int {
-    let mut n = 0
+    let mut n = 0;
     for w in xs {
-        n = n + len(w)
+        n = n + len(w);
     }
-    return n
+    return n;
 }
 
 fn main() {
     # A literal list<str>: printing, length, indexing from both ends.
-    let words: list<str> = ["storm", "wind", "rain"]
-    print(words)
-    print(len(words), words[0], words[2], words[-1], words[-3])
+    let words: list<str> = ["storm", "wind", "rain"];
+    print(words);
+    print(len(words), words[0], words[2], words[-1], words[-3]);
 
     # len of the list versus len of one of its elements.
-    print(len(words), len(words[0]), len(words[1]))
+    print(len(words), len(words[0]), len(words[1]));
 
     # An annotated empty list, then the same list grown by appending in a loop.
-    let built: list<str> = []
-    print(built, len(built))
+    let built: list<str> = [];
+    print(built, len(built));
     for w in words {
-        built.append(w + "s")
+        built.append(w + "s");
     }
-    print(built, len(built))
+    print(built, len(built));
 
     # `in` / `not in` compare by value, not by identity.
-    print("wind" in words, "snow" in words)
-    print("snow" not in words, "storm" not in words)
-    print("stor" in words, ("stor" + "m") in words)
+    print("wind" in words, "snow" in words);
+    print("snow" not in words, "storm" not in words);
+    print("stor" in words, ("stor" + "m") in words);
 
     # An empty element and a non-ASCII element are ordinary elements.
-    let mixed: list<str> = ["", "台风", "ok"]
-    print(mixed, len(mixed), len(mixed[0]), len(mixed[1]))
-    print("" in mixed, "台风" in mixed)
+    let mixed: list<str> = ["", "台风", "ok"];
+    print(mixed, len(mixed), len(mixed[0]), len(mixed[1]));
+    print("" in mixed, "台风" in mixed);
 
     # Concatenation builds a NEW list; == compares element by element.
-    let a: list<str> = ["x", "y"]
-    let b: list<str> = ["z"]
-    let both = a + b
-    print(both, both == ["x", "y", "z"], both == a)
-    both.append("w")
-    print(a, b, both)
-    print(a + b != b + a)
+    let a: list<str> = ["x", "y"];
+    let b: list<str> = ["z"];
+    let both = a + b;
+    print(both, both == ["x", "y", "z"], both == a);
+    both.append("w");
+    print(a, b, both);
+    print(a + b != b + a);
 
     # join and split are inverses when the parts do not contain the separator.
-    let joined = "-".join(words)
-    print(joined)
-    print(joined.split("-") == words)
-    print("".join(words), "".join(built))
-    let empty: list<str> = []
-    print("+".join(empty) + "|")
+    let joined = "-".join(words);
+    print(joined);
+    print(joined.split("-") == words);
+    print("".join(words), "".join(built));
+    let empty: list<str> = [];
+    print("+".join(empty) + "|");
 
     # Iterating a list<str> to build a single string.
-    let mut line = ""
+    let mut line = "";
     for w in words {
-        line = line + w + "/"
+        line = line + w + "/";
     }
-    print(line)
+    print(line);
 
     # A list<str> as a parameter and as a return value.
-    print(tail(words), total_len(words))
-    print(tail(tail(words)), tail(empty))
+    print(tail(words), total_len(words));
+    print(tail(tail(words)), tail(empty));
 }

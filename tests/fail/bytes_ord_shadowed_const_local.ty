@@ -6,18 +6,18 @@
 # error: `ord` is a constant
 # error: `ord` is a variable
 
-const ord: int = 1
+const ord: int = 1;
 
 fn use_const() {
-    print(ord("a"))
+    print(ord("a"));
 }
 
 fn use_local() {
-    let ord = 2
-    print(ord("a"))
+    let ord = 2;
+    print(ord("a"));
 }
 
 fn main() {
-    use_const()
-    use_local()
+    use_const();
+    use_local();
 }

@@ -10,84 +10,84 @@
 
 fn main() {
     # 1. Non-ASCII miss -> insert -> re-lookup (both slice and owned).
-    let s = "前缀台风🌀后缀"
-    let d: dict<str, int> = {}
-    let k = s[2:5]
-    let before = d.get(k, 0)
-    d[k] = before + 1
-    let after_slice = d.get(k, 0)
-    d[k] = after_slice + 1
-    print(after_slice, d[k], d["台风🌀"], len(d))
+    let s = "前缀台风🌀后缀";
+    let d: dict<str, int> = {};
+    let k = s[2:5];
+    let before = d.get(k, 0);
+    d[k] = before + 1;
+    let after_slice = d.get(k, 0);
+    d[k] = after_slice + 1;
+    print(after_slice, d[k], d["台风🌀"], len(d));
 
     # 2. Sequential forward scan + repeated rounds on multi-byte base (k=1 hits).
-    let parts: list<str> = []
+    let parts: list<str> = [];
     for i in range(6) {
-        parts.append("a台🌀b")
+        parts.append("a台🌀b");
     }
-    let seq = "".join(parts)
-    let counts: dict<str, int> = {}
-    let n = len(seq)
+    let seq = "".join(parts);
+    let counts: dict<str, int> = {};
+    let n = len(seq);
     for i in range(n) {
-        let ch = seq[i:i + 1]
-        counts[ch] = counts.get(ch, 0) + 1
+        let ch = seq[i:i + 1];
+        counts[ch] = counts.get(ch, 0) + 1;
     }
-    print(len(counts), counts["a"], counts["台"], counts["🌀"], counts["b"])
+    print(len(counts), counts["a"], counts["台"], counts["🌀"], counts["b"]);
 
     # 3. Forward miss-inserts followed by backward & interleaved lookups + growth.
-    let alpha = ["a", "台", "风", "🌀", "b", "c"]
-    let mut seed = 17
-    let seq_parts: list<str> = []
+    let alpha = ["a", "台", "风", "🌀", "b", "c"];
+    let mut seed = 17;
+    let seq_parts: list<str> = [];
     for i in range(65) {
-        seed = (seed * 1103515245 + 12345) % 2147483648
-        seq_parts.append(alpha[seed % 6])
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        seq_parts.append(alpha[seed % 6]);
     }
-    let text = "".join(seq_parts)
-    let kmers: dict<str, int> = {}
-    let m = len(text) - 5
+    let text = "".join(seq_parts);
+    let kmers: dict<str, int> = {};
+    let m = len(text) - 5;
     for i in range(m) {
-        let key = text[i:i + 6]
-        kmers[key] = kmers.get(key, 0) + 1
+        let key = text[i:i + 6];
+        kmers[key] = kmers.get(key, 0) + 1;
     }
-    let mut sum_fwd = 0
+    let mut sum_fwd = 0;
     for v in kmers.values() {
-        sum_fwd = sum_fwd + v
+        sum_fwd = sum_fwd + v;
     }
     # Backward traversal exercises non-monotonic slice lookups.
-    let mut sum_bwd = 0
+    let mut sum_bwd = 0;
     for i in range(m) {
-        let idx = m - 1 - i
-        let key = text[idx:idx + 6]
-        sum_bwd = sum_bwd + kmers[key]
-        kmers[key] = kmers.get(key, 0) + 1
+        let idx = m - 1 - i;
+        let key = text[idx:idx + 6];
+        sum_bwd = sum_bwd + kmers[key];
+        kmers[key] = kmers.get(key, 0) + 1;
     }
-    let mut sum_after = 0
+    let mut sum_after = 0;
     for v in kmers.values() {
-        sum_after = sum_after + v
+        sum_after = sum_after + v;
     }
-    print(m, sum_fwd, sum_after, sum_bwd + m)
+    print(m, sum_fwd, sum_after, sum_bwd + m);
 
     # 4. Negative, clamped, empty, and full non-ASCII slices + pop.
-    let d2: dict<str, int> = {}
-    d2[s[-2:]] = 7
-    d2[s[5:2]] = 8
-    d2[s[0:999]] = 9
-    let had_tail = "后缀" in d2
-    let popped = d2.pop(s[-2:])
-    let has_tail = s[-2:] in d2
-    d2[s[2:4]] = 10
-    print(had_tail, has_tail, popped, d2[s], len(d2))
+    let d2: dict<str, int> = {};
+    d2[s[-2:]] = 7;
+    d2[s[5:2]] = 8;
+    d2[s[0:999]] = 9;
+    let had_tail = "后缀" in d2;
+    let popped = d2.pop(s[-2:]);
+    let has_tail = s[-2:] in d2;
+    d2[s[2:4]] = 10;
+    print(had_tail, has_tail, popped, d2[s], len(d2));
 
     # 5. set<str> with non-ASCII slice keys (miss -> add -> contains -> remove).
-    let st: set<str> = set()
-    let p1 = s[2:4]
-    let p2 = s[4:5]
-    let p3 = s[-2:]
-    st.add(p1)
-    st.add(p2)
-    st.add(p3)
-    let has_p1 = "台风" in st
-    st.remove(p1)
-    let has_p1_after = p1 in st
-    let has_p2 = "🌀" in st
-    print(f"set:{len(st)} {has_p1} {has_p1_after} {has_p2}")
+    let st: set<str> = set();
+    let p1 = s[2:4];
+    let p2 = s[4:5];
+    let p3 = s[-2:];
+    st.add(p1);
+    st.add(p2);
+    st.add(p3);
+    let has_p1 = "台风" in st;
+    st.remove(p1);
+    let has_p1_after = p1 in st;
+    let has_p2 = "🌀" in st;
+    print(f"set:{len(st)} {has_p1} {has_p1_after} {has_p2}");
 }

@@ -5,11 +5,11 @@
 # expect: False
 # wasm: error only available on the native target
 
-import std.signal
+import std.signal;
 
 fn main() {
-    print(signal.shutdown_requested())
-    signal.catch_shutdown()
-    signal.catch_shutdown()
-    print(signal.shutdown_requested())
+    print(signal.shutdown_requested());
+    signal.catch_shutdown();
+    signal.catch_shutdown();
+    print(signal.shutdown_requested());
 }

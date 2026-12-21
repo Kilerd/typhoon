@@ -46,34 +46,34 @@ enum Expr {
 
 fn colors(c: Color) {
     match c {
-        Color.Red => { print("r") }
-        Color.Green => { print("g") }
+        Color.Red => { print("r"); }
+        Color.Green => { print("g"); }
     }
     match c {
-        Color.Red => { print("r") }
+        Color.Red => { print("r"); }
     }
 }
 
 fn dirs(d: Dir) {
     match d {
-        Dir.Up => { print("up") }
+        Dir.Up => { print("up"); }
     }
 }
 
 fn shapes(s: Shape) {
     match s {
-        Shape.Dot => { print("dot") }
+        Shape.Dot => { print("dot"); }
     }
 }
 
 fn exprs(e: Expr) {
     match e {
-        Expr.Int(_) => { print("int") }
+        Expr.Int(_) => { print("int"); }
     }
     match e {
-        Expr.Int(_) => { print("int") }
-        Expr.Bin(op=BinOp.Add, ..) => { print("add") }
-        Expr.Bin(op=BinOp.Sub, ..) => { print("sub") }
+        Expr.Int(_) => { print("int"); }
+        Expr.Bin(op=BinOp.Add, ..) => { print("add"); }
+        Expr.Bin(op=BinOp.Sub, ..) => { print("sub"); }
     }
 }
 

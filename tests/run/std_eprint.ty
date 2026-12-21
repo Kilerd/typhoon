@@ -16,24 +16,24 @@ struct Pair {
 }
 
 fn note() -> int {
-    print("arg-side-effect")
-    return 10
+    print("arg-side-effect");
+    return 10;
 }
 
 fn fail_in_arg() -> Result<None, str> {
-    let bad: Result<int, str> = Err("boom")
-    eprint("never:", bad?)
-    return Ok(None)
+    let bad: Result<int, str> = Err("boom");
+    eprint("never:", bad?);
+    return Ok(None);
 }
 
 fn main() {
-    let opt: int | None = None
-    let res: Result<int, str> = Ok(5)
-    let p = Pair(x=1, y=2)
-    eprint()
-    eprint(42)
-    eprint(1, 2.5, True, "hello", b"\x00\xff", opt, [1, 2], (3, "a"), {"k": 9}, {7}, res, p)
-    eprint("value:", note())
-    let _ = fail_in_arg()
-    print("after-early-return")
+    let opt: int | None = None;
+    let res: Result<int, str> = Ok(5);
+    let p = Pair(x=1, y=2);
+    eprint();
+    eprint(42);
+    eprint(1, 2.5, True, "hello", b"\x00\xff", opt, [1, 2], (3, "a"), {"k": 9}, {7}, res, p);
+    eprint("value:", note());
+    let _ = fail_in_arg();
+    print("after-early-return");
 }

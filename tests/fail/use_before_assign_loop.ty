@@ -5,9 +5,9 @@
 # error: last
 
 fn main() {
-    let mut last: int
+    let mut last: int;
     for i in range(3) {
-        last = i
+        last = i;
     }
-    print(last)
+    print(last);
 }

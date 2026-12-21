@@ -4,11 +4,11 @@
 # exit: 1
 # stderr-exact: error: IoError("read missing.txt: not found")
 
-import std.fs
-import std.io
+import std.fs;
+import std.io;
 
 fn main() -> Result<None, io.IoError> {
-    let text = fs.read_text("missing.txt")?
-    print(text)
-    return Ok(None)
+    let text = fs.read_text("missing.txt")?;
+    print(text);
+    return Ok(None);
 }

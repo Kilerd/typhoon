@@ -4,6 +4,6 @@
 # error: mismatched types: expected `int`, found `str`
 
 fn main() {
-    let a = 1
-    print(0 < a < "2")
+    let a = 1;
+    print(0 < a < "2");
 }

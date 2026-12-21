@@ -3,10 +3,10 @@
 # exit: 101
 # stderr-exact: panic: json: root value already written
 
-import std.json
+import std.json;
 
 fn main() {
-    let w = json.JsonWriter.new()
-    w.int(1)
-    w.int(2)
+    let w = json.JsonWriter.new();
+    w.int(1);
+    w.int(2);
 }
