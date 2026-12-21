@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 #
-# Builds the playground: compiles crates/playground to WebAssembly, runs
-# wasm-bindgen over it into web/pkg, and copies examples/ into web/examples
-# together with the index the page fetches.
+# Builds the website and playground: compiles crates/playground to WebAssembly,
+# runs wasm-bindgen over it into web/pkg, copies examples/ into web/examples
+# together with the index the page fetches, and writes content-hashed browser
+# assets under web/assets/ alongside web/index.html.
 #
 # It also assembles the half of the page that *runs* programs (DESIGN 6.2.1):
 # the Typhoon runtime compiled to wasm, and the loader that wires it to the
-# module the playground emits. Both land in web/pkg next to the frontend.
+# module the playground emits. Both land in web/pkg next to the frontend (used
+# directly by Node.js checks) and as hashed copies in web/assets/ (served to
+# browsers with immutable caching).
 #
 # Runs from any working directory. Preview the result with:
 #
@@ -152,15 +155,101 @@ for source in "$root_dir/examples/"*.ty; do
 done
 printf '\n]\n' >>"$index"
 
+# ------------------------------------------------------------------ assets
+#
+# Emit content-hashed copies of every browser asset into web/assets/ (bottom-up
+# so each file's hash covers its final rewritten import paths) and render
+# web/index.html from web/index.template.html. site/server.ty serves files
+# under assets/ with `Cache-Control: public, max-age=31536000, immutable` while
+# keeping index.html and examples/ on `no-cache`.
+
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print substr($1, 1, 10) }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{ print substr($1, 1, 10) }'
+  else
+    echo "error: need sha256sum or shasum to hash web assets" >&2
+    exit 1
+  fi
+}
+
+replace_literal() {
+  local file="$1" needle="$2" repl="$3" tmp="${1}.tmp"
+  if ! grep -Fq -- "$needle" "$file"; then
+    echo "error: expected literal '$needle' in $file" >&2
+    exit 1
+  fi
+  awk -v needle="$needle" -v repl="$repl" '
+    {
+      out = ""
+      rest = $0
+      while ((i = index(rest, needle)) > 0) {
+        out = out substr(rest, 1, i - 1) repl
+        rest = substr(rest, i + length(needle))
+      }
+      print out rest
+    }
+  ' "$file" >"$tmp"
+  mv "$tmp" "$file"
+}
+
+emit_hashed() {
+  local src="$1" stem="$2" ext="$3" hash out
+  hash="$(hash_file "$src")"
+  out="${stem}.${hash}.${ext}"
+  cp "$src" "$web_dir/assets/$out"
+  printf '%s' "$out"
+}
+
+echo "==> hashing browser assets into web/assets/"
+rm -rf "$web_dir/assets"
+mkdir -p "$web_dir/assets"
+stage_dir="$(mktemp -d)"
+trap 'rm -rf "$stage_dir"' EXIT
+
+style_out="$(emit_hashed "$web_dir/style.css" style css)"
+compiler_out="$(emit_hashed "$web_dir/compiler.js" compiler js)"
+worker_stream_out="$(emit_hashed "$web_dir/worker_stream.js" worker_stream js)"
+loader_out="$(emit_hashed "$web_dir/pkg/loader.js" loader js)"
+rt_wasm_out="$(emit_hashed "$web_dir/pkg/typhoon_rt.wasm" typhoon_rt wasm)"
+pg_wasm_out="$(emit_hashed "$web_dir/pkg/typhoon_playground_bg.wasm" typhoon_playground_bg wasm)"
+
+cp "$web_dir/pkg/typhoon_playground.js" "$stage_dir/typhoon_playground.js"
+replace_literal "$stage_dir/typhoon_playground.js" "typhoon_playground_bg.wasm" "$pg_wasm_out"
+pg_js_out="$(emit_hashed "$stage_dir/typhoon_playground.js" typhoon_playground js)"
+
+cp "$web_dir/worker.js" "$stage_dir/worker.js"
+replace_literal "$stage_dir/worker.js" '"./pkg/loader.js"' "\"./$loader_out\""
+replace_literal "$stage_dir/worker.js" '"./worker_stream.js"' "\"./$worker_stream_out\""
+worker_out="$(emit_hashed "$stage_dir/worker.js" worker js)"
+
+cp "$web_dir/main.js" "$stage_dir/main.js"
+replace_literal "$stage_dir/main.js" '"./compiler.js"' "\"./$compiler_out\""
+replace_literal "$stage_dir/main.js" '"./pkg/typhoon_rt.wasm"' "\"./$rt_wasm_out\""
+replace_literal "$stage_dir/main.js" '"./worker.js"' "\"./$worker_out\""
+replace_literal "$stage_dir/main.js" '"./pkg/typhoon_playground.js"' "\"./$pg_js_out\""
+main_out="$(emit_hashed "$stage_dir/main.js" main js)"
+
+cp "$web_dir/index.template.html" "$stage_dir/index.html"
+replace_literal "$stage_dir/index.html" 'href="./style.css"' "href=\"./assets/$style_out\""
+replace_literal "$stage_dir/index.html" 'src="./main.js"' "src=\"./assets/$main_out\""
+mv "$stage_dir/index.html" "$web_dir/index.html"
+
 echo
 echo "built:"
 for artifact in \
-  "$web_dir/pkg/typhoon_playground.js" \
-  "$web_dir/pkg/typhoon_playground_bg.wasm" \
-  "$web_dir/pkg/typhoon_rt.wasm" \
-  "$web_dir/pkg/loader.js"; do
-  printf '    %-28s %s\n' "web/pkg/$(basename "$artifact")" "$(du -h "$artifact" | cut -f1)"
+  "$web_dir/assets/$style_out" \
+  "$web_dir/assets/$main_out" \
+  "$web_dir/assets/$compiler_out" \
+  "$web_dir/assets/$worker_out" \
+  "$web_dir/assets/$worker_stream_out" \
+  "$web_dir/assets/$loader_out" \
+  "$web_dir/assets/$pg_js_out" \
+  "$web_dir/assets/$pg_wasm_out" \
+  "$web_dir/assets/$rt_wasm_out"; do
+  printf '    %-44s %s\n' "web/assets/$(basename "$artifact")" "$(du -h "$artifact" | cut -f1)"
 done
-echo "    $(grep -c '"file"' "$index") examples in web/examples/"
+echo "    web/index.html + $(grep -c '"file"' "$index") examples in web/examples/"
 echo
 echo "preview with: python3 -m http.server -d web 8000"

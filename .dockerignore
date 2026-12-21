@@ -10,6 +10,8 @@
 !web/
 !site/
 **/target
+web/index.html
+web/assets
 web/pkg
 web/examples
 **/.DS_Store

@@ -17,10 +17,12 @@ capabilities) and fails unless:
      `docker start` alone takes most of a second;
   3. the routes answer as site/server.ty documents them: `/api/version` names
      the commit, `/api/examples` lists the index fields, an example has its
-     source, a static file and the `.wasm` have their types, another method
-     gets a 405 with `Allow`, a request with a body a 413 without the server
-     waiting for the body, 100 header fields are served but 101 get a 431,
-     and an unknown path a 404;
+     source, `/`, `/healthz`, `/api/*`, and unhashed static files return
+     `Cache-Control: no-cache`, the content-hashed CSS/JS/WASM assets linked
+     from `/` return their MIME types and `Cache-Control: public, max-age=31536000, immutable`,
+     another method gets a 405 with `Allow`, a request with a body a 413
+     without the server waiting for the body, 100 header fields are served but
+     101 get a 431, and an unknown path a 404;
   4. a request's access-log line is in `docker logs` within 1 s;
   5. `docker stop` returns within 2 s and the container exits with status 0.
 """
@@ -143,11 +145,44 @@ def expect(failures: list[str], ok: bool, what: str) -> None:
         failures.append(what)
 
 
+CACHE_NO_CACHE = "no-cache"
+CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
+HASHED_CSS_RE = re.compile(r'href="\./(assets/style\.[0-9a-f]{10}\.css)"')
+HASHED_MAIN_RE = re.compile(r'src="\./(assets/main\.[0-9a-f]{10}\.js)"')
+HASHED_JS_REF_RE = re.compile(r'"\./([a-z_]+\.[0-9a-f]{10}\.(?:js|wasm))"')
+HASHED_BG_WASM_RE = re.compile(r"['\"](typhoon_playground_bg\.[0-9a-f]{10}\.wasm)['\"]")
+
+
+def check_headers(
+    failures: list[str],
+    label: str,
+    status: int,
+    headers: dict[str, str],
+    content_type: str,
+    cache_control: str,
+) -> None:
+    got_ct = headers.get("content-type", "")
+    got_cc = headers.get("cache-control", "")
+    got_cto = headers.get("x-content-type-options", "")
+    expect(
+        failures,
+        status == 200
+        and got_ct.startswith(content_type)
+        and got_cc == cache_control
+        and got_cto == "nosniff",
+        f"{label}: {status} ct={got_ct!r} cc={got_cc!r} xcto={got_cto!r}",
+    )
+
+
 def check_routes(port: int, git_sha: str, failures: list[str]) -> None:
+    status, headers, _ = request(port, "GET", "/healthz")
+    check_headers(failures, "GET /healthz", status, headers, "text/plain", CACHE_NO_CACHE)
+
     status, headers, body = request(port, "GET", "/api/version")
     version = json_body(status, body)
     named = isinstance(version, dict) and version.get("git_sha") == git_sha
     expect(failures, named, f"/api/version names {git_sha}: {body!r}")
+    check_headers(failures, "GET /api/version", status, headers, "application/json", CACHE_NO_CACHE)
 
     status, headers, body = request(port, "GET", "/api/examples")
     index = json_body(status, body)
@@ -158,20 +193,74 @@ def check_routes(port: int, git_sha: str, failures: list[str]) -> None:
         len(entries) > 0 and all(isinstance(e, dict) and set(e) == fields for e in entries),
         f"/api/examples lists {len(entries)} examples with {sorted(fields)}",
     )
+    check_headers(failures, "GET /api/examples", status, headers, "application/json", CACHE_NO_CACHE)
 
     status, headers, body = request(port, "GET", "/api/examples/fib")
     detail = json_body(status, body)
     source = detail.get("source") if isinstance(detail, dict) else None
     expect(failures, isinstance(source, str) and "fn fib(" in source, "/api/examples/fib has its source")
+    check_headers(failures, "GET /api/examples/fib", status, headers, "application/json", CACHE_NO_CACHE)
 
-    for path, content_type in [
-        ("/", "text/html"),
-        ("/compiler.js", "text/javascript"),
-        ("/pkg/typhoon_rt.wasm", "application/wasm"),
-    ]:
-        status, headers, body = request(port, "GET", path)
-        got = headers.get("content-type", "")
-        expect(failures, status == 200 and got.startswith(content_type), f"GET {path}: {status} {got}")
+    status, headers, index_html = request(port, "GET", "/")
+    check_headers(failures, "GET /", status, headers, "text/html", CACHE_NO_CACHE)
+    expect(
+        failures,
+        "cross-origin-opener-policy" not in headers and "cross-origin-embedder-policy" not in headers,
+        "GET / omits COOP/COEP headers",
+    )
+
+    html_text = index_html.decode("utf-8", errors="replace")
+    css_match = HASHED_CSS_RE.search(html_text)
+    main_match = HASHED_MAIN_RE.search(html_text)
+    expect(failures, css_match is not None, "index.html references content-hashed CSS")
+    expect(failures, main_match is not None, "index.html references content-hashed main.js")
+
+    if css_match:
+        css_path = f"/{css_match.group(1)}"
+        status, headers, _ = request(port, "GET", css_path)
+        check_headers(failures, f"GET {css_path}", status, headers, "text/css", CACHE_IMMUTABLE)
+
+    if main_match:
+        main_path = f"/{main_match.group(1)}"
+        status, headers, main_body = request(port, "GET", main_path)
+        check_headers(failures, f"GET {main_path}", status, headers, "text/javascript", CACHE_IMMUTABLE)
+        main_text = main_body.decode("utf-8", errors="replace")
+        refs = sorted(set(HASHED_JS_REF_RE.findall(main_text)))
+        expect(
+            failures,
+            any(r.startswith("compiler.") for r in refs)
+            and any(r.startswith("worker.") for r in refs)
+            and any(r.startswith("typhoon_playground.") for r in refs)
+            and any(r.startswith("typhoon_rt.") and r.endswith(".wasm") for r in refs),
+            f"main.js references hashed modules/runtime: {refs}",
+        )
+        for ref in refs:
+            asset_path = f"/assets/{ref}"
+            want_ct = "application/wasm" if ref.endswith(".wasm") else "text/javascript"
+            status, headers, asset_body = request(port, "GET", asset_path)
+            check_headers(failures, f"GET {asset_path}", status, headers, want_ct, CACHE_IMMUTABLE)
+            if ref.startswith("typhoon_playground.") and ref.endswith(".js"):
+                bg_match = HASHED_BG_WASM_RE.search(asset_body.decode("utf-8", errors="replace"))
+                expect(failures, bg_match is not None, f"{asset_path} references hashed bg wasm")
+                if bg_match:
+                    bg_path = f"/assets/{bg_match.group(1)}"
+                    s2, h2, _ = request(port, "GET", bg_path)
+                    check_headers(failures, f"GET {bg_path}", s2, h2, "application/wasm", CACHE_IMMUTABLE)
+            if ref.startswith("worker.") and ref.endswith(".js"):
+                w_refs = sorted(set(HASHED_JS_REF_RE.findall(asset_body.decode("utf-8", errors="replace"))))
+                expect(
+                    failures,
+                    any(r.startswith("loader.") for r in w_refs)
+                    and any(r.startswith("worker_stream.") for r in w_refs),
+                    f"{asset_path} references hashed loader and worker_stream: {w_refs}",
+                )
+                for w_ref in w_refs:
+                    w_path = f"/assets/{w_ref}"
+                    s2, h2, _ = request(port, "GET", w_path)
+                    check_headers(failures, f"GET {w_path}", s2, h2, "text/javascript", CACHE_IMMUTABLE)
+
+    status, headers, _ = request(port, "GET", "/examples/index.json")
+    check_headers(failures, "GET /examples/index.json", status, headers, "application/json", CACHE_NO_CACHE)
 
     status, headers, _ = request(port, "POST", "/healthz")
     expect(
