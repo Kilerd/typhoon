@@ -1458,7 +1458,6 @@ dependencies = [
  "typhoon-ast",
  "typhoon-diag",
  "typhoon-driver",
- "typhoon-lexer",
  "typhoon-loader",
  "typhoon-parser",
  "typhoon-sema",
