@@ -62,7 +62,7 @@ impl Tree<'_> {
     /// argument, perhaps after `&`, of a function or macro call that surely
     /// names the sink: the only literals the rewriter rewrites.
     pub(super) fn sink_argument(&self, at: usize) -> Option<Shape> {
-        let open = self.parent[at]?;
+        let open = self.parent.get(at).copied().flatten()?;
         let (k, first, last) = self.segment(open, at)?;
         if last != at || !(first..at).all(|t| self.is_punct(t, b'&')) {
             return None;
