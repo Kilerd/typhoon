@@ -497,6 +497,16 @@ fn t() {
 }
 
 #[test]
+fn an_empty_file_in_a_table_needs_no_entry() {
+    // `crates/loader/tests/load.rs:305`.
+    let text =
+        "fn t() {\n    MemoryProvider::with([(\"a.ty\", \"\"), (\"b.ty\", \"import a\")]);\n}\n";
+    let (found, unchanged) = check_one("empty", "crates/loader/tests/load.rs", text);
+    assert_eq!(found, [(2, Kind::Indirect)]);
+    assert!(unchanged);
+}
+
+#[test]
 fn a_string_appended_to_or_put_in_a_field_is_reported_not_rewritten() {
     let text = r#"fn t() {
     let mut s = String::from("return");

@@ -259,7 +259,9 @@ fn inspect(unit: &Unit, file_text: &str) -> Found {
         Origin::Piece if probe::may_hold_program(own) || probe::is_word_statement(own) => {
             report(Kind::Piece, "a piece of a program built at run time");
         }
-        // Reported whatever it holds, a bad input or a single word too.
+        // Reported whatever it holds, a bad input or a single word too, but
+        // for blanks, which never need a `;`.
+        Origin::Indirect { .. } if own.trim().is_empty() => {}
         Origin::Indirect { shaped } if shaped && probe::parses(&unit.text).is_none() => report(
             Kind::SyntaxError,
             "a source that does not parse reaches a source helper the rewriter does not rewrite for",
