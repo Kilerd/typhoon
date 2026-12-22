@@ -1,0 +1,141 @@
+# Multi-file source map owning loaded source texts keyed by integer file id.
+
+import diag.types;
+
+pub struct SourceMap {
+    files: list<types.SourceFile>
+}
+
+impl SourceMap {
+    pub fn new() -> Self {
+        let files: list<types.SourceFile> = [];
+        return SourceMap(files=files);
+    }
+
+    pub fn add(self, name: str, text: str) -> int {
+        let id = len(self.files);
+        self.files.append(types.SourceFile.new(id, name, text));
+        return id;
+    }
+
+    pub fn len(self) -> int {
+        return len(self.files);
+    }
+
+    pub fn is_empty(self) -> bool {
+        return len(self.files) == 0;
+    }
+
+    pub fn get_file(self, file_id: int) -> types.SourceFile | None {
+        if file_id < 0 or file_id >= len(self.files) {
+            return None;
+        }
+        return self.files[file_id];
+    }
+
+    pub fn try_name(self, file_id: int) -> str | None {
+        let sf = self.get_file(file_id);
+        if sf is None {
+            return None;
+        }
+        return sf.name;
+    }
+
+    pub fn try_text(self, file_id: int) -> str | None {
+        let sf = self.get_file(file_id);
+        if sf is None {
+            return None;
+        }
+        return sf.text;
+    }
+
+    pub fn name(self, file_id: int) -> str {
+        let sf = self.get_file(file_id);
+        if sf is None {
+            return "";
+        }
+        return sf.name;
+    }
+
+    pub fn text(self, file_id: int) -> str {
+        let sf = self.get_file(file_id);
+        if sf is None {
+            return "";
+        }
+        return sf.text;
+    }
+
+    pub fn line_starts(self, file_id: int) -> list<int> {
+        let sf = self.get_file(file_id);
+        if sf is None {
+            let empty: list<int> = [];
+            return empty;
+        }
+        return sf.line_starts;
+    }
+
+    pub fn line_count(self, file_id: int) -> int {
+        let sf = self.get_file(file_id);
+        if sf is None {
+            return 0;
+        }
+        return len(sf.line_starts);
+    }
+
+    pub fn line_col(self, file_id: int, offset: int) -> tuple<int, int> {
+        let sf = self.get_file(file_id);
+        if sf is None {
+            return (1, 1);
+        }
+        return types.line_col(sf, offset);
+    }
+
+    pub fn line_text(self, file_id: int, line: int) -> str | None {
+        let sf = self.get_file(file_id);
+        if sf is None {
+            return None;
+        }
+        let line_idx = line - 1;
+        let num_lines = len(sf.line_starts);
+        if line_idx < 0 or line_idx >= num_lines {
+            return None;
+        }
+        let raw = sf.raw;
+        let start = sf.line_starts[line_idx];
+        let mut end = len(raw);
+        if line < num_lines {
+            end = sf.line_starts[line];
+        }
+        while end > start and raw[end - 1] == 0x0A {
+            end -= 1;
+        }
+        while end > start and raw[end - 1] == 0x0D {
+            end -= 1;
+        }
+        return raw[start:end].decode().expect("SourceFile: valid UTF-8");
+    }
+
+    pub fn span_text(self, sp: tuple<int, int, int>) -> str | None {
+        if types.span_is_dummy(sp) {
+            return None;
+        }
+        let sf = self.get_file(types.span_file(sp));
+        if sf is None {
+            return None;
+        }
+        let raw = sf.raw;
+        let n = len(raw);
+        let start = types.span_start(sp);
+        let end = types.span_end(sp);
+        if start < 0 or end < start or end > n {
+            return None;
+        }
+        if start < n and (raw[start] & 0xC0) == 0x80 {
+            return None;
+        }
+        if end < n and (raw[end] & 0xC0) == 0x80 {
+            return None;
+        }
+        return raw[start:end].decode().expect("SourceFile: valid UTF-8");
+    }
+}

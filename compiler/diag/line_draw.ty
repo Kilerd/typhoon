@@ -1,0 +1,474 @@
+# Single-line source drawing, underline positioning, and multiline connectors.
+
+import diag.layout;
+import diag.text;
+import support.buf.ByteBuf;
+
+struct PositionedAnn {
+    pos: int
+    ann: layout.LineAnn
+}
+
+fn format_line_num(line_num: int, width: int) -> str {
+    let s = str(line_num);
+    let pad = max(0, width - len(s.encode()));
+    let b = ByteBuf.new();
+    let mut i = 0;
+    while i < pad {
+        b.push_byte(0x20);
+        i += 1;
+    }
+    b.push_str(s);
+    return b.to_str();
+}
+
+pub fn draw_col_sep(buf: text.PlainBuffer, row: int, col: int) {
+    buf.putc(row, col, 0x7C);
+}
+
+fn draw_range(buf: text.PlainBuffer, cp: int, row: int, col_from: int, col_to: int) {
+    let mut c = col_from;
+    while c < col_to {
+        buf.putc(row, c, cp);
+        c += 1;
+    }
+}
+
+pub fn draw_line(
+    buf: text.PlainBuffer,
+    source_str: str,
+    line_index: int,
+    line_offset: int,
+    width_offset: int,
+    code_offset: int,
+    max_line_num_len: int,
+    margin: layout.Margin,
+) -> int {
+    let line_len = text.str_width(source_str);
+    let mut left = margin.left(line_len);
+    let right = margin.right(line_len);
+    let raw = source_str.encode();
+    let rn = len(raw);
+    let code_cps: list<int> = [];
+    let mut skipped = 0;
+    let mut taken = 0;
+    let mut i = 0;
+    while i < rn {
+        let (cp, next_i) = text.decode_utf8_at(raw, i);
+        let w = text.char_width(cp);
+        if skipped < left {
+            skipped += w;
+        } else {
+            taken += w;
+            if taken > right - left {
+                break;
+            }
+            code_cps.append(cp);
+        }
+        i = next_i;
+    }
+    if skipped > left {
+        left = skipped;
+    }
+    let mut start_idx = 0;
+    let mut width_taken = 0;
+    if margin.was_cut_left() {
+        while start_idx < len(code_cps) and width_taken < 3 {
+            width_taken += text.char_width(code_cps[start_idx]);
+            start_idx += 1;
+        }
+        buf.puts(line_offset, code_offset, "...");
+    }
+    let mut k = start_idx;
+    while k < len(code_cps) {
+        buf.putc(line_offset, code_offset + width_taken + (k - start_idx), code_cps[k]);
+        k += 1;
+    }
+    if line_len > right {
+        let mut char_taken = 0;
+        let mut w_tail = 0;
+        let mut r = len(code_cps) - 1;
+        while r >= 0 and w_tail < 3 {
+            w_tail += text.char_width(code_cps[r]);
+            char_taken += 1;
+            r -= 1;
+        }
+        let rem = len(code_cps) - start_idx;
+        buf.puts(line_offset, code_offset + width_taken + rem - char_taken, "...");
+    }
+    buf.puts(line_offset, 0, format_line_num(line_index, max_line_num_len));
+    draw_col_sep(buf, line_offset, width_offset - 2);
+    return left;
+}
+
+fn leading_cols_all_ws(source_str: str, count: int) -> bool {
+    let raw = source_str.encode();
+    let n = len(raw);
+    let mut i = 0;
+    let mut seen = 0;
+    while i < n and seen < count {
+        let (cp, next_i) = text.decode_utf8_at(raw, i);
+        if not text.is_whitespace_cp(cp) {
+            return False;
+        }
+        seen += 1;
+        i = next_i;
+    }
+    return True;
+}
+
+fn try_short_multiline_start(
+    buf: text.PlainBuffer,
+    source_str: str,
+    anns: list<layout.LineAnn>,
+    line_offset: int,
+    width_offset: int,
+) -> tuple<bool, list<int>> {
+    let depths: list<int> = [];
+    let ops_col: list<int> = [];
+    let n = len(anns);
+    let mut i = 0;
+    while i < n {
+        let ann = anns[i];
+        if ann.kind == layout.LineAnnKind.MultilineStart {
+            if leading_cols_all_ws(source_str, ann.start.display) {
+                depths.append(ann.depth);
+                ops_col.append(width_offset + ann.depth - 1);
+            } else {
+                let empty: list<int> = [];
+                return (False, empty);
+            }
+        } else if ann.kind != layout.LineAnnKind.MultilineLine {
+            let empty: list<int> = [];
+            return (False, empty);
+        }
+        i += 1;
+    }
+    let mut k = 0;
+    while k < len(ops_col) {
+        buf.putc(line_offset, ops_col[k], 0x2F);
+        k += 1;
+    }
+    return (True, depths);
+}
+
+fn sort_anns_desc_start(anns: list<layout.LineAnn>) {
+    let n = len(anns);
+    let mut i = 1;
+    while i < n {
+        let key = anns[i];
+        let mut j = i - 1;
+        while j >= 0 {
+            let cur = anns[j];
+            let less = cur.start.display < key.start.display
+                or (cur.start.display == key.start.display and cur.start.char_col < key.start.char_col);
+            if not less {
+                break;
+            }
+            anns[j + 1] = cur;
+            j -= 1;
+        }
+        anns[j + 1] = key;
+        i += 1;
+    }
+}
+
+fn sort_positioned_by_len(items: list<PositionedAnn>) {
+    let n = len(items);
+    let mut i = 1;
+    while i < n {
+        let key = items[i];
+        let key_len = key.ann.span_len();
+        let mut j = i - 1;
+        while j >= 0 {
+            let cur = items[j];
+            let cur_len = cur.ann.span_len();
+            let swap = cur_len < key_len
+                or (cur_len == key_len and cur.ann.is_primary and not key.ann.is_primary);
+            if not swap {
+                break;
+            }
+            items[j + 1] = cur;
+            j -= 1;
+        }
+        items[j + 1] = key;
+        i += 1;
+    }
+}
+
+fn anns_overlap(a1: layout.LineAnn, a2: layout.LineAnn, padding: int) -> bool {
+    return text.num_overlap(
+        a1.start.display,
+        a1.end.display + padding,
+        a2.start.display,
+        a2.end.display,
+        False,
+    );
+}
+
+fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, list<bool>, int> {
+    let n = len(anns);
+    let overlap: list<bool> = [];
+    let mut z = 0;
+    while z < n {
+        overlap.append(False);
+        z += 1;
+    }
+    let positioned: list<PositionedAnn> = [];
+    let mut line_len = 0;
+    let mut p = 0;
+    let mut i = 0;
+    while i < n {
+        let ann = anns[i];
+        let mut j = 0;
+        while j < n {
+            let nxt = anns[j];
+            if anns_overlap(nxt, ann, 0) and j > 1 {
+                overlap[i] = True;
+                overlap[j] = True;
+            }
+            if anns_overlap(nxt, ann, 0) and ann.has_label() and j > i and p == 0 {
+                let same_bounds = nxt.start.display == ann.start.display
+                    and nxt.start.char_col == ann.start.char_col
+                    and nxt.end.display == ann.end.display
+                    and nxt.end.char_col == ann.end.char_col;
+                if same_bounds and not nxt.has_label() {
+                    j += 1;
+                    continue;
+                }
+                p += 1;
+                break;
+            }
+            j += 1;
+        }
+        positioned.append(PositionedAnn(pos=p, ann=ann));
+        let mut k = i + 1;
+        while k < n {
+            let nxt = anns[k];
+            let lbl_pad = if nxt.has_label() { len(nxt.label.encode()) + 2 } else { 0 };
+            let ov = anns_overlap(nxt, ann, lbl_pad);
+            let end_le = nxt.end.display < ann.end.display
+                or (nxt.end.display == ann.end.display and nxt.end.char_col <= ann.end.char_col);
+            let need_new = (ov and ann.has_label() and nxt.has_label())
+                or (ann.takes_space() and nxt.has_label())
+                or (ann.has_label() and nxt.takes_space())
+                or (ann.takes_space() and nxt.takes_space())
+                or (ov and end_le and nxt.has_label() and p == 0);
+            if need_new {
+                p += 1;
+                break;
+            }
+            k += 1;
+        }
+        if p > line_len {
+            line_len = p;
+        }
+        i += 1;
+    }
+    if line_len != 0 {
+        line_len += 1;
+    }
+    return (positioned, overlap, line_len);
+}
+
+fn invert_all_multiline_starts(positioned: list<PositionedAnn>, line_len: int) -> int {
+    let n = len(positioned);
+    if n == 0 {
+        return line_len;
+    }
+    let mut max_pos = 0;
+    let mut i = 0;
+    while i < n {
+        if positioned[i].ann.kind != layout.LineAnnKind.MultilineStart {
+            return line_len;
+        }
+        if positioned[i].pos > max_pos {
+            max_pos = positioned[i].pos;
+        }
+        i += 1;
+    }
+    let mut k = 0;
+    while k < n {
+        positioned[k].pos = max_pos - positioned[k].pos;
+        k += 1;
+    }
+    return max(0, line_len - 1);
+}
+
+fn draw_multiline_connectors(
+    buf: text.PlainBuffer,
+    positioned: list<PositionedAnn>,
+    line_offset: int,
+    width_offset: int,
+    code_offset: int,
+    left: int,
+    line_len: int,
+) {
+    let n = len(positioned);
+    let mut i = 0;
+    while i < n {
+        let pos = positioned[i].pos + 1;
+        let ann = positioned[i].ann;
+        if ann.takes_space() {
+            let col_to = max(0, code_offset + ann.start.display - left);
+            draw_range(buf, 0x5F, line_offset + pos, width_offset + ann.depth, col_to);
+        }
+        i += 1;
+    }
+    let mut j = 0;
+    while j < n {
+        let pos = positioned[j].pos + 1;
+        let ann = positioned[j].ann;
+        if pos > 1 and (ann.has_label() or ann.takes_space()) {
+            let col = max(0, code_offset + ann.start.display - left);
+            let mut r = line_offset + 1;
+            while r <= line_offset + pos {
+                buf.putc(r, col, 0x7C);
+                r += 1;
+            }
+        }
+        if ann.kind == layout.LineAnnKind.MultilineStart {
+            buf.putc(line_offset + pos, width_offset + ann.depth - 1, 0x20);
+            let mut r = line_offset + pos + 1;
+            while r < line_offset + line_len + 2 {
+                buf.putc(r, width_offset + ann.depth - 1, 0x7C);
+                r += 1;
+            }
+        } else if ann.kind == layout.LineAnnKind.MultilineEnd {
+            let mut r = line_offset;
+            while r <= line_offset + pos {
+                buf.putc(r, width_offset + ann.depth - 1, 0x7C);
+                r += 1;
+            }
+        }
+        j += 1;
+    }
+}
+
+fn draw_labels_and_underlines(
+    buf: text.PlainBuffer,
+    positioned: list<PositionedAnn>,
+    overlap: list<bool>,
+    line_offset: int,
+    code_offset: int,
+    left: int,
+    term_width: int,
+) {
+    let n = len(positioned);
+    let mut i = 0;
+    while i < n {
+        let p = positioned[i].pos;
+        let ann = positioned[i].ann;
+        if ann.has_label() {
+            if p == 0 {
+                let extra = if ann.end.display == 0 { 2 } else { 1 };
+                let col = max(0, ann.end.display + extra - left);
+                buf.puts(line_offset + 1, code_offset + col, ann.label);
+            } else {
+                let col = max(0, ann.start.display - left);
+                buf.puts(line_offset + p + 2, code_offset + col, ann.label);
+            }
+        }
+        i += 1;
+    }
+    sort_positioned_by_len(positioned);
+    let mut j = 0;
+    while j < n {
+        let ann = positioned[j].ann;
+        let ucp = if ann.is_primary { 0x5E } else { 0x2D };
+        let mut c = ann.start.display;
+        while c < ann.end.display {
+            buf.putc(line_offset + 1, max(0, code_offset + c - left), ucp);
+            c += 1;
+        }
+        if ann.takes_space() or (positioned[j].pos != 0 and ann.has_label()) {
+            buf.putc(line_offset + 1, max(0, code_offset + ann.start.display - left), ucp);
+        }
+        j += 1;
+    }
+    # Match annotate-snippets 0.12.16: index pre-sort `overlap` by the post-sort loop index.
+    let mut k = 0;
+    while k < n {
+        let ann = positioned[k].ann;
+        if not overlap[k] and ann.kind == layout.LineAnnKind.Singleline {
+            let width = ann.end.display - ann.start.display;
+            if width > term_width * 2 and width > 13 {
+                let pad = max(term_width // 3, 5);
+                let s_col = code_offset + max(0, ann.start.display + pad - left);
+                let e_col = code_offset + max(0, ann.end.display - pad - left);
+                buf.replace(line_offset, s_col, e_col, "...");
+                buf.replace(line_offset + 1, s_col, e_col, "...");
+            }
+        }
+        k += 1;
+    }
+}
+
+pub fn render_source_line(
+    buf: text.PlainBuffer,
+    info: layout.AnnotatedLine,
+    width_offset: int,
+    code_offset: int,
+    max_line_num_len: int,
+    margin: layout.Margin,
+) -> list<int> {
+    let source_str = text.normalize_whitespace(info.line);
+    let line_offset = buf.num_lines();
+    let left = draw_line(
+        buf,
+        source_str,
+        info.line_index,
+        line_offset,
+        width_offset,
+        code_offset,
+        max_line_num_len,
+        margin,
+    );
+    if len(info.annotations) == 0 {
+        let empty: list<int> = [];
+        return empty;
+    }
+    let (short_ok, short_depths) = try_short_multiline_start(
+        buf,
+        source_str,
+        info.annotations,
+        line_offset,
+        width_offset,
+    );
+    if short_ok {
+        return short_depths;
+    }
+    let anns: list<layout.LineAnn> = [];
+    let mut ci = 0;
+    while ci < len(info.annotations) {
+        anns.append(info.annotations[ci]);
+        ci += 1;
+    }
+    sort_anns_desc_start(anns);
+    let (positioned, overlap, raw_line_len) = compute_positions(anns);
+    let line_len = invert_all_multiline_starts(positioned, raw_line_len);
+    let mut r = 0;
+    while r <= line_len {
+        draw_col_sep(buf, line_offset + r + 1, width_offset - 2);
+        r += 1;
+    }
+    draw_multiline_connectors(buf, positioned, line_offset, width_offset, code_offset, left, line_len);
+    draw_labels_and_underlines(
+        buf,
+        positioned,
+        overlap,
+        line_offset,
+        code_offset,
+        left,
+        margin.term_width,
+    );
+    let toggled: list<int> = [];
+    let mut ti = 0;
+    while ti < len(positioned) {
+        if positioned[ti].ann.takes_space() {
+            toggled.append(positioned[ti].ann.depth);
+        }
+        ti += 1;
+    }
+    return toggled;
+}
