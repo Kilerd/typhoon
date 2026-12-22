@@ -1,0 +1,135 @@
+# Bytes literal scanning (`b"..."` and `b'...'`).
+
+import diag.types;
+import lexer.cursor;
+import lexer.format.escape_char_debug;
+import lexer.strings.unterminated;
+import lexer.token.TokenKind;
+
+fn scan_bytes_hex_escape(s: cursor.Scanner, start: int, out: bytes) {
+    let mut value = 0;
+    let mut digits = 0;
+    while digits < 2 {
+        let cp = s.peek_char();
+        let d = cursor.digit_for_radix(cp, 16);
+        if d < 0 {
+            break;
+        }
+        s.pos += 1;
+        value = value * 16 + d;
+        digits += 1;
+    }
+    if digits == 2 {
+        out.append(value);
+        return;
+    }
+    let sp = s.span(start, s.pos);
+    let d = types.Diagnostic.error("invalid `\\x` escape");
+    d.add_label(sp, "expected two hexadecimal digits after `\\x`");
+    d.add_help("write `\\x41` for `A`");
+    s.error(d);
+    if digits == 1 {
+        out.append(value);
+    }
+}
+
+fn reject_bytes_unicode_escape(s: cursor.Scanner, start: int, quote: int) {
+    if s.eat_byte(0x7B) {
+        while not s.at_eof() {
+            if s.at_line_break() or s.peek_byte() == quote {
+                break;
+            }
+            let cp = s.bump_char();
+            if cp == 0x7D {
+                break;
+            }
+        }
+    }
+    let sp = s.span(start, s.pos);
+    let d = types.Diagnostic.error("`\\u{...}` escapes are not allowed in a bytes literal");
+    d.add_label(sp, "unicode escape in a bytes literal");
+    d.add_help(
+        "write the character's UTF-8 bytes with `\\xNN`, or use `\"\\u{e9}\".encode()`",
+    );
+    s.error(d);
+}
+
+fn scan_bytes_escape(s: cursor.Scanner, out: bytes, quote: int) -> bool {
+    let start = s.pos;
+    s.pos += 1;
+    if s.at_eof() or s.at_line_break() {
+        return False;
+    }
+    let cp = s.bump_char();
+    if cp < 0 {
+        return False;
+    }
+    if cp == 0x6E {
+        out.append(0x0A);
+    } else if cp == 0x74 {
+        out.append(0x09);
+    } else if cp == 0x72 {
+        out.append(0x0D);
+    } else if cp == 0x30 {
+        out.append(0x00);
+    } else if cp == 0x5C or cp == 0x22 or cp == 0x27 {
+        out.append(cp);
+    } else if cp == 0x78 {
+        scan_bytes_hex_escape(s, start, out);
+    } else if cp == 0x75 {
+        reject_bytes_unicode_escape(s, start, quote);
+    } else {
+        let sp = s.span(start, s.pos);
+        let esc = escape_char_debug(cp);
+        let d = types.Diagnostic.error(f"unknown character escape `\\{esc}`");
+        d.add_label(sp, "unknown escape sequence");
+        d.add_help("write `\\\\` for a literal backslash");
+        s.error(d);
+        if cp < 0x80 {
+            out.append(cp);
+        }
+    }
+    return True;
+}
+
+pub fn scan_bytes(s: cursor.Scanner) {
+    let start = s.pos;
+    s.pos += 1;
+    let open = s.pos;
+    let quote = s.bump_char();
+    if quote < 0 {
+        return;
+    }
+    let value = bytes();
+    while True {
+        if s.at_eof() or s.at_line_break() {
+            unterminated(s, open, quote, "bytes literal");
+            break;
+        }
+        let b = s.peek_byte();
+        if b == quote {
+            s.pos += 1;
+            break;
+        }
+        if b == 0x5C {
+            if not scan_bytes_escape(s, value, quote) {
+                unterminated(s, open, quote, "bytes literal");
+                break;
+            }
+        } else if b < 0x80 {
+            s.pos += 1;
+            value.append(b);
+        } else {
+            let at = s.pos;
+            s.bump_char();
+            let sp = s.span(at, s.pos);
+            let d = types.Diagnostic.error("non-ASCII character in a bytes literal");
+            d.add_label(sp, "not ASCII");
+            d.add_help(
+                "write its UTF-8 bytes as `\\xNN` escapes, or use `\"...\".encode()`",
+            );
+            s.error(d);
+        }
+    }
+    s.emit(TokenKind.Bytes(value), start, s.pos);
+}

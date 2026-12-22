@@ -1,0 +1,393 @@
+# String and f-string literal scanning, escapes, and f-string hole splitting.
+
+import diag.types;
+import lexer.cursor;
+import lexer.format.escape_char_debug;
+import lexer.format.is_unicode_whitespace;
+import lexer.format.utf8_decode_at;
+import lexer.token.RawFStringPart;
+import lexer.token.TokenKind;
+import support.buf.ByteBuf;
+
+struct FStringHole {
+    open: int
+    expr_start: int
+    expr_end: int
+    spec_start: int
+    close: int
+}
+
+pub fn unterminated(s: cursor.Scanner, open: int, quote: int, what: str) {
+    let sp = s.span(open, open + 1);
+    let q = chr(quote);
+    let d = types.Diagnostic.error(f"unterminated {what}");
+    d.add_label(sp, "this string is never closed");
+    d.add_help(f"add a closing `{q}`");
+    d.add_note("typhoon string literals may not span multiple lines");
+    s.error(d);
+}
+
+fn scan_hex_escape(s: cursor.Scanner, start: int, out: ByteBuf) {
+    let mut value = 0;
+    let mut digits = 0;
+    while digits < 2 {
+        let cp = s.peek_char();
+        let d = cursor.digit_for_radix(cp, 16);
+        if d < 0 {
+            break;
+        }
+        s.pos += 1;
+        value = value * 16 + d;
+        digits += 1;
+    }
+    if digits == 2 {
+        out.push_char(value);
+        return;
+    }
+    let sp = s.span(start, s.pos);
+    let d = types.Diagnostic.error("invalid `\\x` escape");
+    d.add_label(sp, "expected two hexadecimal digits after `\\x`");
+    d.add_help("write `\\x41` for `A`");
+    s.error(d);
+    if digits == 1 {
+        out.push_char(value);
+    }
+}
+
+fn scan_unicode_escape(s: cursor.Scanner, start: int, out: ByteBuf) {
+    if not s.eat_byte(0x7B) {
+        let sp = s.span(start, s.pos);
+        let d = types.Diagnostic.error("invalid `\\u` escape");
+        d.add_label(sp, "expected `{` after `\\u`");
+        d.add_help("write `\\u{1f600}`");
+        s.error(d);
+        return;
+    }
+    let mut value = 0;
+    let mut digits = 0;
+    let mut too_long = False;
+    while not s.at_eof() {
+        let cp = s.peek_char();
+        let d = cursor.digit_for_radix(cp, 16);
+        if d < 0 {
+            break;
+        }
+        s.pos += 1;
+        digits += 1;
+        if digits <= 6 {
+            value = value * 16 + d;
+        } else {
+            too_long = True;
+        }
+    }
+    if not s.eat_byte(0x7D) {
+        let sp = s.span(start, s.pos);
+        let d = types.Diagnostic.error("unterminated `\\u` escape");
+        d.add_label(sp, "expected `}` to close this escape");
+        d.add_help("write `\\u{1f600}`");
+        s.error(d);
+        return;
+    }
+    let sp = s.span(start, s.pos);
+    if digits == 0 {
+        let d = types.Diagnostic.error("empty `\\u` escape");
+        d.add_label(sp, "expected between one and six hexadecimal digits");
+        d.add_help("write `\\u{41}` for `A`");
+        s.error(d);
+        return;
+    }
+    if too_long or digits > 6 {
+        let d = types.Diagnostic.error("overlong `\\u` escape");
+        d.add_label(sp, "expected at most six hexadecimal digits");
+        d.add_note("the largest scalar value is `\\u{10ffff}`");
+        s.error(d);
+        return;
+    }
+    if value > 0x10FFFF or (value >= 0xD800 and value <= 0xDFFF) {
+        let d = types.Diagnostic.error("invalid unicode scalar value in `\\u` escape");
+        d.add_label(sp, "not a valid unicode scalar value");
+        d.add_note("values `d800..=dfff` and above `10ffff` are not scalar values");
+        s.error(d);
+        return;
+    }
+    out.push_char(value);
+}
+
+fn scan_escape(s: cursor.Scanner, out: ByteBuf) -> bool {
+    let start = s.pos;
+    s.pos += 1;
+    if s.at_eof() or s.at_line_break() {
+        return False;
+    }
+    let cp = s.bump_char();
+    if cp < 0 {
+        return False;
+    }
+    if cp == 0x6E {
+        out.push_byte(0x0A);
+    } else if cp == 0x74 {
+        out.push_byte(0x09);
+    } else if cp == 0x72 {
+        out.push_byte(0x0D);
+    } else if cp == 0x30 {
+        out.push_byte(0x00);
+    } else if cp == 0x5C or cp == 0x22 or cp == 0x27 {
+        out.push_byte(cp);
+    } else if cp == 0x78 {
+        scan_hex_escape(s, start, out);
+    } else if cp == 0x75 {
+        scan_unicode_escape(s, start, out);
+    } else {
+        let sp = s.span(start, s.pos);
+        let esc = escape_char_debug(cp);
+        let d = types.Diagnostic.error(f"unknown character escape `\\{esc}`");
+        d.add_label(sp, "unknown escape sequence");
+        d.add_help("write `\\\\` for a literal backslash");
+        s.error(d);
+        out.push_char(cp);
+    }
+    return True;
+}
+
+pub fn scan_string(s: cursor.Scanner) {
+    let start = s.pos;
+    let quote = s.bump_char();
+    let value = ByteBuf.new();
+    while True {
+        if s.at_eof() or s.at_line_break() {
+            unterminated(s, start, quote, "string literal");
+            break;
+        }
+        let b = s.peek_byte();
+        if b == quote {
+            s.pos += 1;
+            break;
+        }
+        if b == 0x5C {
+            if not scan_escape(s, value) {
+                unterminated(s, start, quote, "string literal");
+                break;
+            }
+        } else {
+            let cp = s.bump_char();
+            value.push_char(cp);
+        }
+    }
+    s.emit(TokenKind.Str(value.to_str()), start, s.pos);
+}
+
+fn push_literal(
+    s: cursor.Scanner,
+    parts: list<RawFStringPart>,
+    value: ByteBuf,
+    start: int,
+    end: int,
+) {
+    if value.is_empty() {
+        return;
+    }
+    parts.append(RawFStringPart.Literal(value=value.to_str(), span=s.span(start, end)));
+    value.clear();
+}
+
+pub fn skip_nested_string(s: cursor.Scanner, quote: int) -> bool {
+    s.pos += 1;
+    while True {
+        if s.at_eof() or s.at_line_break() {
+            return False;
+        }
+        let b = s.peek_byte();
+        if b == quote {
+            s.pos += 1;
+            return True;
+        }
+        if b == 0x5C {
+            s.pos += 1;
+            if s.at_eof() or s.at_line_break() {
+                return False;
+            }
+            s.bump_char();
+        } else {
+            s.bump_char();
+        }
+    }
+    return False;
+}
+
+fn trim_slice_bounds(raw: bytes, start: int, end: int) -> tuple<int, int> {
+    let mut lo = start;
+    while lo < end {
+        let (cp, width) = utf8_decode_at(raw, lo);
+        if not is_unicode_whitespace(cp) {
+            break;
+        }
+        lo += width;
+    }
+    let mut hi = lo;
+    let mut cur = lo;
+    while cur < end {
+        let (cp, width) = utf8_decode_at(raw, cur);
+        cur += width;
+        if not is_unicode_whitespace(cp) {
+            hi = cur;
+        }
+    }
+    return (lo, hi);
+}
+
+fn finish_fstring_hole(s: cursor.Scanner, parts: list<RawFStringPart>, hole: FStringHole) {
+    let mut raw_end = hole.close;
+    if hole.expr_end >= 0 {
+        raw_end = hole.expr_end;
+    }
+    let (text_start, text_end) = trim_slice_bounds(s.raw, hole.expr_start, raw_end);
+    if text_start >= text_end {
+        let sp = s.span(hole.open, s.pos);
+        let d = types.Diagnostic.error("empty expression in f-string");
+        d.add_label(sp, "this hole has no expression");
+        d.add_help("write an expression between `{` and `}`, or `{{` for a brace");
+        s.error(d);
+        return;
+    }
+    let text = s.slice_str(text_start, text_end);
+    let mut spec: str | None = None;
+    let mut spec_span: tuple<int, int, int> | None = None;
+    if hole.spec_start >= 0 {
+        spec = s.slice_str(hole.spec_start, hole.close);
+        spec_span = s.span(hole.spec_start, hole.close);
+    }
+    parts.append(
+        RawFStringPart.Expr(
+            text=text,
+            span=s.span(text_start, text_end),
+            spec=spec,
+            spec_span=spec_span,
+            full_span=s.span(hole.open, s.pos),
+        ),
+    );
+}
+
+fn scan_fstring_hole(s: cursor.Scanner, parts: list<RawFStringPart>, quote: int) -> bool {
+    let open = s.pos;
+    s.pos += 1;
+    let expr_start = s.pos;
+    let mut expr_end = -1;
+    let mut spec_start = -1;
+    let mut depth = 0;
+    let mut close = -1;
+    while True {
+        if s.at_eof() or s.at_line_break() {
+            let sp = s.span(open, open + 1);
+            let d = types.Diagnostic.error("unterminated f-string hole");
+            d.add_label(sp, "this `{` is never closed");
+            d.add_help("add a closing `}`");
+            s.error(d);
+            return False;
+        }
+        let b = s.peek_byte();
+        if b == quote {
+            let sp = s.span(s.pos, s.pos + 1);
+            let hole_sp = s.span(open, open + 1);
+            s.pos += 1;
+            let d = types.Diagnostic.error(
+                "nested quotes of the same kind are not supported in f-strings",
+            );
+            d.add_label(sp, "this quote ends the f-string");
+            d.add_secondary(hole_sp, "inside this hole");
+            d.add_help("use a different quote style inside the braces");
+            s.error(d);
+            return False;
+        }
+        if b == 0x22 or b == 0x27 {
+            skip_nested_string(s, b);
+        } else if b == 0x28 or b == 0x5B or b == 0x7B {
+            depth += 1;
+            s.pos += 1;
+        } else if b == 0x29 or b == 0x5D {
+            if depth > 0 {
+                depth -= 1;
+            }
+            s.pos += 1;
+        } else if b == 0x7D {
+            if depth == 0 {
+                close = s.pos;
+                s.pos += 1;
+                break;
+            }
+            depth -= 1;
+            s.pos += 1;
+        } else if b == 0x3A and depth == 0 and spec_start < 0 {
+            expr_end = s.pos;
+            s.pos += 1;
+            spec_start = s.pos;
+        } else {
+            s.bump_char();
+        }
+    }
+    let hole = FStringHole(
+        open=open,
+        expr_start=expr_start,
+        expr_end=expr_end,
+        spec_start=spec_start,
+        close=close,
+    );
+    finish_fstring_hole(s, parts, hole);
+    return True;
+}
+
+pub fn scan_fstring(s: cursor.Scanner) {
+    let start = s.pos;
+    s.pos += 1;
+    let open = s.pos;
+    let quote = s.bump_char();
+    let parts: list<RawFStringPart> = [];
+    let literal = ByteBuf.new();
+    let mut literal_start = s.pos;
+    let mut content_end = s.pos;
+    while True {
+        if s.at_eof() or s.at_line_break() {
+            content_end = s.pos;
+            unterminated(s, open, quote, "f-string literal");
+            break;
+        }
+        let b = s.peek_byte();
+        if b == quote {
+            content_end = s.pos;
+            s.pos += 1;
+            break;
+        }
+        if b == 0x7B and s.byte_at(s.pos + 1) == 0x7B {
+            s.pos += 2;
+            literal.push_byte(0x7B);
+        } else if b == 0x7D and s.byte_at(s.pos + 1) == 0x7D {
+            s.pos += 2;
+            literal.push_byte(0x7D);
+        } else if b == 0x7D {
+            let at = s.pos;
+            s.pos += 1;
+            let d = types.Diagnostic.error("single `}` is not allowed in an f-string");
+            d.add_label(s.span(at, s.pos), "unmatched `}`");
+            d.add_help("write `}}` for a literal brace");
+            s.error(d);
+            literal.push_byte(0x7D);
+        } else if b == 0x7B {
+            push_literal(s, parts, literal, literal_start, s.pos);
+            let keep_going = scan_fstring_hole(s, parts, quote);
+            literal_start = s.pos;
+            if not keep_going {
+                content_end = s.pos;
+                break;
+            }
+        } else if b == 0x5C {
+            if not scan_escape(s, literal) {
+                content_end = s.pos;
+                unterminated(s, open, quote, "f-string literal");
+                break;
+            }
+        } else {
+            literal.push_char(s.bump_char());
+        }
+    }
+    push_literal(s, parts, literal, literal_start, content_end);
+    s.emit(TokenKind.FString(parts), start, s.pos);
+}

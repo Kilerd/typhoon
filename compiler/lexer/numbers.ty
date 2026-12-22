@@ -1,0 +1,313 @@
+# Number literal scanning: decimal ints/floats and radix ints.
+
+import diag.types;
+import lexer.cursor;
+import lexer.format.quoted_char;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+import support.buf;
+import support.checked.INT_MIN;
+
+const BIN_INT_MIN_MAG: str = "1000000000000000000000000000000000000000000000000000000000000000";
+
+pub fn int_too_large(span: tuple<int, int, int>) -> types.Diagnostic {
+    let d = types.Diagnostic.error("integer literal is too large for `int`");
+    d.add_label(span, "does not fit in a 64-bit signed integer");
+    d.add_note("`int` is a 64-bit signed integer, see DESIGN 1.4");
+    return d;
+}
+
+fn strip_leading_zeros(digits: str) -> str {
+    let raw = digits.encode();
+    let n = len(raw);
+    let mut i = 0;
+    while i < n and raw[i] == 0x30 {
+        i += 1;
+    }
+    return raw[i:n].decode().expect("ascii digits");
+}
+
+fn is_int_min_magnitude(digits: str, radix: int) -> bool {
+    let trimmed = strip_leading_zeros(digits);
+    if radix == 10 {
+        return trimmed == "9223372036854775808";
+    }
+    if radix == 16 {
+        return trimmed == "8000000000000000";
+    }
+    if radix == 8 {
+        return trimmed == "1000000000000000000000";
+    }
+    if radix == 2 {
+        return trimmed == BIN_INT_MIN_MAG;
+    }
+    return False;
+}
+
+fn parse_radix_digits(digits: str, radix: int) -> int | None {
+    if radix == 16 {
+        return buf.parse_hex_int(digits);
+    }
+    if radix == 8 {
+        return buf.parse_oct_int(digits);
+    }
+    if radix == 2 {
+        return buf.parse_bin_int(digits);
+    }
+    return None;
+}
+
+fn is_minus_kind(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Minus => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_rbrace_kind(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.RBrace => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn fold_int_min(s: cursor.Scanner, digits: str, radix: int, start: int, end: int) -> bool {
+    if not is_int_min_magnitude(digits, radix) {
+        return False;
+    }
+    let count = len(s.tokens);
+    if count == 0 {
+        return False;
+    }
+    let last = s.tokens[count - 1];
+    if not is_minus_kind(last.kind) {
+        return False;
+    }
+    if count >= 2 {
+        let before_kind = s.tokens[count - 2].kind;
+        if is_rbrace_kind(before_kind) {
+            s.emit(TokenKind.IntMinMagnitude, start, end);
+            return True;
+        }
+        if cursor.ends_an_operand(before_kind) {
+            return False;
+        }
+    }
+    let end_at = s.abs_offset(end);
+    let sp = types.span_new(types.span_file(last.span), types.span_start(last.span), end_at);
+    s.tokens[count - 1] = Token.new(TokenKind.Int(INT_MIN), sp).with_line_start(last.line_start);
+    s.at_line_start = False;
+    return True;
+}
+
+pub fn take_digits(s: cursor.Scanner, out: buf.ByteBuf) -> int {
+    let mut count = 0;
+    while not s.at_eof() {
+        let b = s.peek_byte();
+        if b == 0x5F {
+            s.pos += 1;
+        } else if cursor.is_ascii_digit(b) {
+            s.pos += 1;
+            out.push_byte(b);
+            count += 1;
+        } else {
+            break;
+        }
+    }
+    return count;
+}
+
+fn scan_radix_int(s: cursor.Scanner, start: int, radix: int) {
+    let digits_buf = buf.ByteBuf.new();
+    let mut has_bad = False;
+    let mut bad_at = 0;
+    let mut bad_end = 0;
+    let mut bad_cp = 0;
+    while not s.at_eof() {
+        let cp = s.peek_char();
+        if cp == 0x5F {
+            s.pos += 1;
+            continue;
+        }
+        if not cursor.is_ident_continue(cp) {
+            break;
+        }
+        let at = s.pos;
+        s.bump_char();
+        if cursor.digit_for_radix(cp, radix) >= 0 {
+            digits_buf.push_byte(cp);
+        } else if not has_bad {
+            has_bad = True;
+            bad_at = at;
+            bad_end = s.pos;
+            bad_cp = cp;
+        }
+    }
+    let end = s.pos;
+    let prefix = s.slice_str(start, start + 2);
+    let digits = digits_buf.to_str();
+    let mut value = 0;
+    if has_bad {
+        let sp = s.span(bad_at, bad_end);
+        let d = types.Diagnostic.error(f"invalid digit for a base {radix} literal");
+        let q = quoted_char(bad_cp);
+        d.add_label(sp, f"{q} is not a base {radix} digit");
+        s.error(d);
+    } else if len(digits) == 0 {
+        let sp = s.span(start, end);
+        let d = types.Diagnostic.error(f"missing digits after the `{prefix}` base prefix");
+        d.add_label(sp, "expected at least one digit here");
+        d.add_help(f"write `{prefix}0` for zero");
+        s.error(d);
+    } else {
+        let parsed = parse_radix_digits(digits, radix);
+        if parsed is not None {
+            value = parsed;
+        } else if fold_int_min(s, digits, radix, start, end) {
+            return;
+        } else {
+            s.error(int_too_large(s.span(start, end)));
+        }
+    }
+    s.emit(TokenKind.Int(value), start, end);
+}
+
+fn scan_exponent(s: cursor.Scanner, norm: buf.ByteBuf) -> bool {
+    let exp_start = s.pos;
+    let mut look = s.pos + 1;
+    let mut sign = 0;
+    let b = s.byte_at(look);
+    if b == 0x2B or b == 0x2D {
+        sign = b;
+        look += 1;
+    }
+    let has_digits = cursor.is_ascii_digit(s.byte_at(look));
+    s.pos = look;
+    if has_digits {
+        norm.push_byte(0x65);
+        if sign != 0 {
+            norm.push_byte(sign);
+        }
+        take_digits(s, norm);
+        return False;
+    }
+    let sp = s.span(exp_start, s.pos);
+    let d = types.Diagnostic.error("expected at least one digit in the exponent");
+    d.add_label(sp, "this exponent has no digits");
+    d.add_help("write `1e10` or `1e-3`");
+    s.error(d);
+    return True;
+}
+
+fn reject_suffix(s: cursor.Scanner, had_error: bool) {
+    let suffix_start = s.pos;
+    while not s.at_eof() and cursor.is_ident_continue(s.peek_char()) {
+        s.bump_char();
+    }
+    if not had_error {
+        let sp = s.span(suffix_start, s.pos);
+        let suffix = s.slice_str(suffix_start, s.pos);
+        let d = types.Diagnostic.error(f"invalid suffix `{suffix}` on a numeric literal");
+        d.add_label(sp, "invalid suffix");
+        d.add_help("typhoon has no literal suffixes; separate them with a space");
+        s.error(d);
+    }
+}
+
+fn emit_decimal_token(s: cursor.Scanner, norm: str, is_float: bool, start: int, end: int) {
+    if is_float {
+        let parsed = float.parse(norm);
+        let mut val = 0.0;
+        if parsed is Ok {
+            val = parsed;
+        }
+        s.emit(TokenKind.Float(val), start, end);
+        return;
+    }
+    let parsed_int = int.parse(norm);
+    if parsed_int is Ok {
+        s.emit(TokenKind.Int(parsed_int), start, end);
+        return;
+    }
+    if fold_int_min(s, norm, 10, start, end) {
+        return;
+    }
+    s.error(int_too_large(s.span(start, end)));
+    s.emit(TokenKind.Int(0), start, end);
+}
+
+fn scan_decimal(s: cursor.Scanner, start: int) {
+    let norm = buf.ByteBuf.new();
+    let mut is_float = False;
+    let mut had_error = False;
+
+    if s.peek_byte() == 0x2E {
+        is_float = True;
+        had_error = True;
+        s.pos += 1;
+        norm.push_str("0.");
+        take_digits(s, norm);
+        let sp = s.span(start, s.pos);
+        let text = s.slice_str(start, s.pos);
+        let d = types.Diagnostic.error("floats must have a digit before the decimal point");
+        d.add_label(sp, "missing a digit before `.`");
+        d.add_help(f"write `0{text}`");
+        s.error(d);
+    } else {
+        take_digits(s, norm);
+        let next_b = s.byte_at(s.pos + 1);
+        let dot_is_decimal = s.peek_byte() == 0x2E
+            and next_b != 0x2E
+            and not cursor.is_ident_start(next_b);
+        if dot_is_decimal {
+            is_float = True;
+            s.pos += 1;
+            norm.push_byte(0x2E);
+            if take_digits(s, norm) == 0 {
+                norm.push_byte(0x30);
+                had_error = True;
+                let sp = s.span(start, s.pos);
+                let text = s.slice_str(start, s.pos);
+                let d = types.Diagnostic.error("floats must have a digit after the decimal point");
+                d.add_label(sp, "missing a digit after `.`");
+                d.add_help(f"write `{text}0`");
+                s.error(d);
+            }
+        }
+    }
+
+    let b = s.peek_byte();
+    if b == 0x65 or b == 0x45 {
+        is_float = True;
+        if scan_exponent(s, norm) {
+            had_error = True;
+        }
+    }
+
+    if not s.at_eof() and cursor.is_ident_continue(s.peek_char()) {
+        reject_suffix(s, had_error);
+    }
+
+    emit_decimal_token(s, norm.to_str(), is_float, start, s.pos);
+}
+
+pub fn scan_number(s: cursor.Scanner) {
+    let start = s.pos;
+    if s.peek_byte() == 0x30 {
+        let next_b = s.byte_at(s.pos + 1);
+        let mut radix = 0;
+        if next_b == 0x78 or next_b == 0x58 {
+            radix = 16;
+        } else if next_b == 0x62 or next_b == 0x42 {
+            radix = 2;
+        } else if next_b == 0x6F or next_b == 0x4F {
+            radix = 8;
+        }
+        if radix != 0 {
+            s.pos += 2;
+            scan_radix_int(s, start, radix);
+            return;
+        }
+    }
+    scan_decimal(s, start);
+}

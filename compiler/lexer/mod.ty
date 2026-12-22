@@ -1,0 +1,28 @@
+# Lexer facade exporting tokenization and token stream dumping.
+
+import diag.types;
+import lexer.dump;
+import lexer.numbers;
+import lexer.scanner;
+import lexer.token.Token;
+
+pub fn tokenize(file_id: int, text: str, diags: types.DiagnosticBag) -> list<Token> {
+    return scanner.tokenize(file_id, text, diags);
+}
+
+pub fn tokenize_fragment(
+    file_id: int,
+    text: str,
+    base_offset: int,
+    diags: types.DiagnosticBag,
+) -> list<Token> {
+    return scanner.tokenize_fragment(file_id, text, base_offset, diags);
+}
+
+pub fn dump_tokens(tokens: list<Token>) -> str {
+    return dump.dump_tokens(tokens);
+}
+
+pub fn int_too_large(span: tuple<int, int, int>) -> types.Diagnostic {
+    return numbers.int_too_large(span);
+}
