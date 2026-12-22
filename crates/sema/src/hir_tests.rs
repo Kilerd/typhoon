@@ -16,6 +16,7 @@ fn slot_names_are_distinct_and_keep_the_first_name() {
     let func = Function {
         name: "main".to_string(),
         symbol: "ty_user_main".to_string(),
+        module: String::new(),
         params: Vec::new(),
         ret: TypeId::UNIT,
         locals: ["x", "i.1", "i", "i", "x"].map(local).to_vec(),

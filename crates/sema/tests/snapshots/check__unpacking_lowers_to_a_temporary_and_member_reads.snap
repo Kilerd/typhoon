@@ -2,7 +2,7 @@
 source: crates/sema/tests/check.rs
 expression: dump
 ---
-fn main() -> None
+fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]
   local t: tuple<int, str>
   local unpack.1: tuple<int, str>
   local n: int

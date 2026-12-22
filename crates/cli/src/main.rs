@@ -31,6 +31,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use typhoon_driver::{
     BuildOptions, DriverError, Target, compile_path_in_memory, compile_path_to_ir_with_provider,
+    dump_ast_path_with_provider, dump_hir_path_with_provider, dump_tokens_path_with_provider,
 };
 
 use memory::{Limit, MeteredFs};
@@ -119,6 +120,27 @@ enum Cmd {
         /// The `.ty` file to check.
         file: PathBuf,
     },
+
+    /// Print the textual token dump of a Typhoon source file.
+    #[command(hide = true)]
+    DumpTokens {
+        /// The `.ty` file to lex.
+        file: PathBuf,
+    },
+
+    /// Print the textual AST dump of a Typhoon source file.
+    #[command(hide = true)]
+    DumpAst {
+        /// The `.ty` file to parse.
+        file: PathBuf,
+    },
+
+    /// Print the textual HIR dump of a Typhoon program.
+    #[command(hide = true)]
+    DumpHir {
+        /// The entry `.ty` file to load and check.
+        file: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -195,6 +217,75 @@ fn file_name(path: &Path) -> String {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
+/// Writes `text` to stdout, ensuring a trailing newline when `text` is non-empty.
+fn write_stdout_text(text: &str) -> Result<(), Error> {
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(text.as_bytes()).map_err(DriverError::Io)?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        stdout.write_all(b"\n").map_err(DriverError::Io)?;
+    }
+    stdout.flush().map_err(DriverError::Io)?;
+    Ok(())
+}
+
+/// Parameters for the `build` subcommand.
+struct BuildArgs {
+    file: PathBuf,
+    output: Option<PathBuf>,
+    target: String,
+    opt_level: u8,
+    emit_ir: bool,
+    keep_temps: bool,
+}
+
+/// Runs the `build` subcommand under `limit`.
+fn run_build(args: BuildArgs, limit: Limit) -> Result<ExitCode, Error> {
+    let target: Target = args.target.parse().map_err(Error::Usage)?;
+    let output = args
+        .output
+        .unwrap_or_else(|| default_output(&args.file, target));
+    let opts = BuildOptions {
+        opt_level: args.opt_level,
+        emit_ir: args.emit_ir,
+        keep_temps: args.keep_temps,
+        output: Some(output.clone()),
+        target,
+    };
+    let compiled = in_memory(limit, &args.file, |files| {
+        compile_path_in_memory(files, &args.file, &opts)
+    })?;
+    let artifact = compiled.write()?;
+    if let Some(ir) = artifact.ir() {
+        let ir_path = output.with_extension("ll");
+        std::fs::write(&ir_path, ir).map_err(DriverError::Io)?;
+    }
+    // A wasm build is a directory of four files, so say what it wrote
+    // and how to run it; a native build is one executable at a path the
+    // user just typed, and stays silent.
+    if let Some(package) = artifact.wasm_package() {
+        println!(
+            "wrote {} ({}, {}, {})\nrun it with: node {}",
+            output.display(),
+            file_name(&package.program),
+            file_name(&package.runtime),
+            file_name(&package.loader),
+            package.loader.display(),
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Runs a dump subcommand under `limit` and writes the result to stdout.
+fn run_dump(
+    file: &Path,
+    limit: Limit,
+    dump: impl FnOnce(&MeteredFs) -> Result<String, DriverError>,
+) -> Result<ExitCode, Error> {
+    let text = in_memory(limit, file, dump)?;
+    write_stdout_text(&text)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Runs `cmd`, compiling under `limit`.
 fn run(cmd: Cmd, limit: Limit) -> Result<ExitCode, Error> {
     match cmd {
@@ -205,39 +296,17 @@ fn run(cmd: Cmd, limit: Limit) -> Result<ExitCode, Error> {
             opt_level,
             emit_ir,
             keep_temps,
-        } => {
-            let target: Target = target.parse().map_err(Error::Usage)?;
-            let output = output.unwrap_or_else(|| default_output(&file, target));
-            let opts = BuildOptions {
+        } => run_build(
+            BuildArgs {
+                file,
+                output,
+                target,
                 opt_level,
                 emit_ir,
                 keep_temps,
-                output: Some(output.clone()),
-                target,
-            };
-            let compiled = in_memory(limit, &file, |files| {
-                compile_path_in_memory(files, &file, &opts)
-            })?;
-            let artifact = compiled.write()?;
-            if let Some(ir) = artifact.ir() {
-                let ir_path = output.with_extension("ll");
-                std::fs::write(&ir_path, ir).map_err(DriverError::Io)?;
-            }
-            // A wasm build is a directory of four files, so say what it wrote
-            // and how to run it; a native build is one executable at a path the
-            // user just typed, and stays silent.
-            if let Some(package) = artifact.wasm_package() {
-                println!(
-                    "wrote {} ({}, {}, {})\nrun it with: node {}",
-                    output.display(),
-                    file_name(&package.program),
-                    file_name(&package.runtime),
-                    file_name(&package.loader),
-                    package.loader.display(),
-                );
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+            },
+            limit,
+        ),
 
         Cmd::Run {
             file,
@@ -264,11 +333,7 @@ fn run(cmd: Cmd, limit: Limit) -> Result<ExitCode, Error> {
             })?;
             match output {
                 Some(path) => std::fs::write(&path, ir).map_err(DriverError::Io)?,
-                None => {
-                    let mut stdout = std::io::stdout().lock();
-                    stdout.write_all(ir.as_bytes()).map_err(DriverError::Io)?;
-                    stdout.flush().map_err(DriverError::Io)?;
-                }
+                None => write_stdout_text(&ir)?,
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -279,5 +344,17 @@ fn run(cmd: Cmd, limit: Limit) -> Result<ExitCode, Error> {
             })?;
             Ok(ExitCode::SUCCESS)
         }
+
+        Cmd::DumpTokens { file } => run_dump(&file, limit, |files| {
+            dump_tokens_path_with_provider(files, &file)
+        }),
+
+        Cmd::DumpAst { file } => run_dump(&file, limit, |files| {
+            dump_ast_path_with_provider(files, &file)
+        }),
+
+        Cmd::DumpHir { file } => run_dump(&file, limit, |files| {
+            dump_hir_path_with_provider(files, &file)
+        }),
     }
 }

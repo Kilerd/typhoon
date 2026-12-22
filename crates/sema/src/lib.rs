@@ -771,6 +771,7 @@ impl<'a> Checker<'a> {
         self.display_from(decl.span);
         let sig = &self.sigs[id.index()];
         let own = self.modules.qualifier(self.module_of(decl.span));
+        let module = own.to_string();
         let shown = modules::strip_qualifier(&sig.name, own);
         self.fn_state = FnState::new(shown, sig.ret);
         self.fn_state.ret_span = decl.ret.as_ref().map(|ty| ty.span);
@@ -781,6 +782,7 @@ impl<'a> Checker<'a> {
             return hir::Function {
                 name: self.sigs[id.index()].name.clone(),
                 symbol: self.sigs[id.index()].symbol.clone(),
+                module,
                 params: Vec::new(),
                 ret: self.fn_state.ret_ty,
                 locals: Vec::new(),
@@ -820,6 +822,7 @@ impl<'a> Checker<'a> {
         hir::Function {
             name: self.sigs[id.index()].name.clone(),
             symbol: self.sigs[id.index()].symbol.clone(),
+            module,
             params: param_ids,
             ret: self.fn_state.ret_ty,
             locals: std::mem::take(&mut self.fn_state.locals),

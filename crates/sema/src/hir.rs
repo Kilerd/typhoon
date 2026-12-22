@@ -96,6 +96,9 @@ pub struct Function {
     /// the checker writes — so that user code can never collide with a C
     /// symbol, and no two user functions collide with each other.
     pub symbol: String,
+    /// The dotted declaring module path (`""` for the entry module,
+    /// `"<builtin>"` for compiler-synthesized helpers).
+    pub module: String,
     /// The parameters, as locals, in declaration order.
     pub params: Vec<LocalId>,
     /// The return type; [`TypeId::UNIT`] for a function without `->`.

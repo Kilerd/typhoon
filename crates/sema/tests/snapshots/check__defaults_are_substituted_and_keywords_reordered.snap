@@ -2,8 +2,8 @@
 source: crates/sema/tests/check.rs
 expression: dump
 ---
-fn scale(x: float, factor: float) -> float
+fn scale(x: float, factor: float) -> float [id=0, sym=ty_user_scale, mod=<entry>]
   return (x:float * factor:float):float
-fn main() -> None
-  print(scale(1.0:float, 2.0:float):float):None
-  print(scale(1.0:float, 3.0:float):float):None
+fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]
+  print(scale(1.0:float, 2.0:float):float [eval=0]):None
+  print(scale(1.0:float, 3.0:float):float [eval=1,0]):None

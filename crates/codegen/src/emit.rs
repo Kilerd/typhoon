@@ -942,16 +942,39 @@ fn escape(bytes: &[u8]) -> String {
     out
 }
 
+/// Counts the decimal digits of a formatted finite float's mantissa after
+/// stripping sign, decimal point, leading zeros, and exponent (trailing zeros,
+/// including `.0` on `1e14..1e16` integers, are counted).
+fn significant_digits(text: &str) -> usize {
+    let mantissa = text
+        .trim_start_matches(['+', '-'])
+        .split(['e', 'E'])
+        .next()
+        .unwrap_or("");
+    mantissa
+        .bytes()
+        .filter(|&b| b != b'.')
+        .skip_while(|&b| b == b'0')
+        .count()
+}
+
 /// Formats a `f64` so that LLVM parses it back bit for bit.
 ///
-/// Rust's shortest round-trip form is used when it is finite (LLVM parses
-/// decimals with correct rounding), except that LLVM needs a `.` or a hex
-/// form: `1e300` alone would be read as an integer.
+/// Any NaN is normalized to canonical quiet NaN (`0x7FF8000000000000`). Other
+/// non-finite values and finite floats with >=16 counted mantissa digits
+/// (including trailing `.0` zeros on `1e14..1e16` integers) emit `0x{:016X}`;
+/// shorter decimals stay readable with a `.` (LLVM reads `1e300` as an int).
 pub(crate) fn float_literal(value: f64) -> String {
+    if value.is_nan() {
+        return "0x7FF8000000000000".to_string();
+    }
     if !value.is_finite() {
         return format!("0x{:016X}", value.to_bits());
     }
-    let text = format!("{value:?}");
+    let text = format!("{value:?}").replace("e+", "e");
+    if significant_digits(&text) >= 16 {
+        return format!("0x{:016X}", value.to_bits());
+    }
     if text.contains('.') {
         return text;
     }

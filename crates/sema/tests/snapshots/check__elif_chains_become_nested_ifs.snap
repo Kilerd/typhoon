@@ -2,7 +2,7 @@
 source: crates/sema/tests/check.rs
 expression: dump
 ---
-fn main() -> None
+fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]
   local n: int
   n = 1:int
   if (n:int > 1:int):bool:
