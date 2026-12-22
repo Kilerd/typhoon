@@ -1,0 +1,142 @@
+# Operator and punctuation scanning, maximal munch first.
+
+import diag.types;
+import lexer.cursor;
+import lexer.format.quoted_char;
+import lexer.token.TokenKind;
+
+fn single_char_token(cp: int) -> TokenKind | None {
+    match cp {
+        0x3A => { return TokenKind.Colon; }
+        0x2C => { return TokenKind.Comma; }
+        0x3B => { return TokenKind.Semi; }
+        0x40 => { return TokenKind.At; }
+        0x3F => { return TokenKind.Question; }
+        0x7E => { return TokenKind.Tilde; }
+        0x28 => { return TokenKind.LParen; }
+        0x5B => { return TokenKind.LBracket; }
+        0x7B => { return TokenKind.LBrace; }
+        0x29 => { return TokenKind.RParen; }
+        0x5D => { return TokenKind.RBracket; }
+        0x7D => { return TokenKind.RBrace; }
+        _ => { return None; }
+    }
+}
+
+fn pick(s: cursor.Scanner, next_byte: int, matched: TokenKind, plain: TokenKind) -> TokenKind {
+    if s.eat_byte(next_byte) {
+        return matched;
+    }
+    return plain;
+}
+
+fn pick_eq(s: cursor.Scanner, with_eq: TokenKind, plain: TokenKind) -> TokenKind {
+    return pick(s, 0x3D, with_eq, plain);
+}
+
+fn pick_repeat_eq(s: cursor.Scanner, cp: int) -> TokenKind | None {
+    if cp == 0x2A {
+        if s.eat_byte(0x2A) {
+            return pick_eq(s, TokenKind.StarStarEq, TokenKind.StarStar);
+        }
+        return pick_eq(s, TokenKind.StarEq, TokenKind.Star);
+    }
+    if cp == 0x2F {
+        if s.eat_byte(0x2F) {
+            return pick_eq(s, TokenKind.SlashSlashEq, TokenKind.SlashSlash);
+        }
+        return pick_eq(s, TokenKind.SlashEq, TokenKind.Slash);
+    }
+    if cp == 0x3C {
+        if s.eat_byte(0x3C) {
+            return pick_eq(s, TokenKind.LtLtEq, TokenKind.LtLt);
+        }
+        return pick_eq(s, TokenKind.LtEq, TokenKind.Lt);
+    }
+    if cp == 0x3E {
+        if s.eat_byte(0x3E) {
+            return pick_eq(s, TokenKind.GtGtEq, TokenKind.GtGt);
+        }
+        return pick_eq(s, TokenKind.GtEq, TokenKind.Gt);
+    }
+    return None;
+}
+
+fn scan_bang(s: cursor.Scanner, start: int) -> TokenKind | None {
+    if s.eat_byte(0x3D) {
+        return TokenKind.BangEq;
+    }
+    let d = types.Diagnostic.error("unknown character `!`");
+    d.add_label(s.span(start, s.pos), "not a typhoon operator");
+    d.add_help("use `not` for logical negation, `!=` for inequality");
+    s.error(d);
+    return None;
+}
+
+fn scan_simple_operator(s: cursor.Scanner, cp: int, start: int) -> TokenKind | None {
+    if cp == 0x2B {
+        return pick_eq(s, TokenKind.PlusEq, TokenKind.Plus);
+    }
+    if cp == 0x2D {
+        if s.eat_byte(0x3D) {
+            return TokenKind.MinusEq;
+        }
+        return pick(s, 0x3E, TokenKind.Arrow, TokenKind.Minus);
+    }
+    if cp == 0x25 {
+        return pick_eq(s, TokenKind.PercentEq, TokenKind.Percent);
+    }
+    if cp == 0x3D {
+        if s.eat_byte(0x3D) {
+            return TokenKind.EqEq;
+        }
+        return pick(s, 0x3E, TokenKind.FatArrow, TokenKind.Eq);
+    }
+    if cp == 0x2E {
+        return pick(s, 0x2E, TokenKind.DotDot, TokenKind.Dot);
+    }
+    if cp == 0x7C {
+        return pick_eq(s, TokenKind.PipeEq, TokenKind.Pipe);
+    }
+    if cp == 0x26 {
+        return pick_eq(s, TokenKind.AmpEq, TokenKind.Amp);
+    }
+    if cp == 0x5E {
+        return pick_eq(s, TokenKind.CaretEq, TokenKind.Caret);
+    }
+    return None;
+}
+
+pub fn scan_operator(s: cursor.Scanner) {
+    let start = s.pos;
+    let cp = s.bump_char();
+    if cp < 0 {
+        return;
+    }
+    if cp == 0x21 {
+        let bang = scan_bang(s, start);
+        if bang is not None {
+            s.emit(bang, start, s.pos);
+        }
+        return;
+    }
+    let simple = scan_simple_operator(s, cp, start);
+    if simple is not None {
+        s.emit(simple, start, s.pos);
+        return;
+    }
+    let rep = pick_repeat_eq(s, cp);
+    if rep is not None {
+        s.emit(rep, start, s.pos);
+        return;
+    }
+    let single = single_char_token(cp);
+    if single is not None {
+        s.emit(single, start, s.pos);
+        return;
+    }
+    let q = quoted_char(cp);
+    let d = types.Diagnostic.error(f"unknown character {q}");
+    d.add_label(s.span(start, s.pos), "not valid in typhoon source");
+    s.error(d);
+}

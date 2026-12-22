@@ -1,0 +1,222 @@
+# Deterministic textual rendering of a token stream, matching `typhoon dump-tokens`.
+
+import diag.types;
+import lexer.format.format_float_debug;
+import lexer.format.push_bytes_debug;
+import lexer.format.push_escaped_str;
+import lexer.token.RawFStringPart;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+import support.buf.ByteBuf;
+
+fn keyword_variant_name(kind: TokenKind) -> str | None {
+    match kind {
+        TokenKind.Fn => { return "Fn"; }
+        TokenKind.Struct => { return "Struct"; }
+        TokenKind.Union => { return "Union"; }
+        TokenKind.Enum => { return "Enum"; }
+        TokenKind.Impl => { return "Impl"; }
+        TokenKind.Trait => { return "Trait"; }
+        TokenKind.Let => { return "Let"; }
+        TokenKind.Mut => { return "Mut"; }
+        TokenKind.Const => { return "Const"; }
+        TokenKind.Pub => { return "Pub"; }
+        TokenKind.Extern => { return "Extern"; }
+        TokenKind.If => { return "If"; }
+        TokenKind.Elif => { return "Elif"; }
+        TokenKind.Else => { return "Else"; }
+        TokenKind.While => { return "While"; }
+        TokenKind.For => { return "For"; }
+        TokenKind.In => { return "In"; }
+        TokenKind.Not => { return "Not"; }
+        TokenKind.And => { return "And"; }
+        TokenKind.Or => { return "Or"; }
+        TokenKind.Return => { return "Return"; }
+        TokenKind.Break => { return "Break"; }
+        TokenKind.Continue => { return "Continue"; }
+        TokenKind.Pass => { return "Pass"; }
+        TokenKind.KwTrue => { return "True"; }
+        TokenKind.KwFalse => { return "False"; }
+        TokenKind.KwNone => { return "None"; }
+        TokenKind.KwOk => { return "Ok"; }
+        TokenKind.KwErr => { return "Err"; }
+        TokenKind.Is => { return "Is"; }
+        TokenKind.Import => { return "Import"; }
+        TokenKind.From => { return "From"; }
+        TokenKind.Try => { return "Try"; }
+        TokenKind.Except => { return "Except"; }
+        TokenKind.Finally => { return "Finally"; }
+        TokenKind.Raise => { return "Raise"; }
+        TokenKind.Match => { return "Match"; }
+        TokenKind.Case => { return "Case"; }
+        TokenKind.As => { return "As"; }
+        _ => { return None; }
+    }
+}
+
+fn non_keyword_variant_name(kind: TokenKind) -> str {
+    match kind {
+        TokenKind.Ident(_) => { return "Ident"; }
+        TokenKind.Int(_) => { return "Int"; }
+        TokenKind.IntMinMagnitude => { return "IntMinMagnitude"; }
+        TokenKind.Float(_) => { return "Float"; }
+        TokenKind.Str(_) => { return "Str"; }
+        TokenKind.Bytes(_) => { return "Bytes"; }
+        TokenKind.FString(_) => { return "FString"; }
+        TokenKind.Plus => { return "Plus"; }
+        TokenKind.Minus => { return "Minus"; }
+        TokenKind.Star => { return "Star"; }
+        TokenKind.Slash => { return "Slash"; }
+        TokenKind.SlashSlash => { return "SlashSlash"; }
+        TokenKind.Percent => { return "Percent"; }
+        TokenKind.StarStar => { return "StarStar"; }
+        TokenKind.EqEq => { return "EqEq"; }
+        TokenKind.BangEq => { return "BangEq"; }
+        TokenKind.Lt => { return "Lt"; }
+        TokenKind.LtEq => { return "LtEq"; }
+        TokenKind.Gt => { return "Gt"; }
+        TokenKind.GtEq => { return "GtEq"; }
+        TokenKind.Eq => { return "Eq"; }
+        TokenKind.Colon => { return "Colon"; }
+        TokenKind.Comma => { return "Comma"; }
+        TokenKind.Dot => { return "Dot"; }
+        TokenKind.DotDot => { return "DotDot"; }
+        TokenKind.LParen => { return "LParen"; }
+        TokenKind.RParen => { return "RParen"; }
+        TokenKind.LBracket => { return "LBracket"; }
+        TokenKind.RBracket => { return "RBracket"; }
+        TokenKind.LBrace => { return "LBrace"; }
+        TokenKind.RBrace => { return "RBrace"; }
+        TokenKind.Arrow => { return "Arrow"; }
+        TokenKind.FatArrow => { return "FatArrow"; }
+        TokenKind.Pipe => { return "Pipe"; }
+        TokenKind.Amp => { return "Amp"; }
+        TokenKind.Caret => { return "Caret"; }
+        TokenKind.Tilde => { return "Tilde"; }
+        TokenKind.LtLt => { return "LtLt"; }
+        TokenKind.GtGt => { return "GtGt"; }
+        TokenKind.PlusEq => { return "PlusEq"; }
+        TokenKind.MinusEq => { return "MinusEq"; }
+        TokenKind.StarEq => { return "StarEq"; }
+        TokenKind.SlashEq => { return "SlashEq"; }
+        TokenKind.SlashSlashEq => { return "SlashSlashEq"; }
+        TokenKind.PercentEq => { return "PercentEq"; }
+        TokenKind.StarStarEq => { return "StarStarEq"; }
+        TokenKind.AmpEq => { return "AmpEq"; }
+        TokenKind.PipeEq => { return "PipeEq"; }
+        TokenKind.CaretEq => { return "CaretEq"; }
+        TokenKind.LtLtEq => { return "LtLtEq"; }
+        TokenKind.GtGtEq => { return "GtGtEq"; }
+        TokenKind.Semi => { return "Semi"; }
+        TokenKind.At => { return "At"; }
+        TokenKind.Question => { return "Question"; }
+        TokenKind.Eof => { return "Eof"; }
+        _ => { return "Unknown"; }
+    }
+}
+
+pub fn variant_name(kind: TokenKind) -> str {
+    let kw = keyword_variant_name(kind);
+    if kw is not None {
+        return kw;
+    }
+    return non_keyword_variant_name(kind);
+}
+
+fn push_at(out: ByteBuf, sp: tuple<int, int, int>) {
+    out.push_byte(0x40);
+    out.push_int(types.span_start(sp));
+    out.push_str("..");
+    out.push_int(types.span_end(sp));
+}
+
+fn push_head(out: ByteBuf, kind: TokenKind) {
+    match kind {
+        TokenKind.Ident(name_text) => {
+            out.push_str("Ident `");
+            out.push_str(name_text);
+            out.push_byte(0x60);
+        }
+        TokenKind.Int(value) => {
+            out.push_str("Int ");
+            out.push_int(value);
+        }
+        TokenKind.Float(value) => {
+            out.push_str("Float ");
+            out.push_str(format_float_debug(value));
+        }
+        TokenKind.Str(value) => {
+            out.push_str("Str ");
+            push_escaped_str(out, value);
+        }
+        TokenKind.Bytes(value) => {
+            out.push_str("Bytes ");
+            push_bytes_debug(out, value);
+        }
+        _ => {
+            out.push_str(variant_name(kind));
+        }
+    }
+}
+
+fn push_fstring_parts(out: ByteBuf, parts: list<RawFStringPart>) {
+    for part in parts {
+        out.push_byte(0x0A);
+        match part {
+            RawFStringPart.Literal(value=value, span=sp) => {
+                out.push_str("    Literal ");
+                push_escaped_str(out, value);
+                out.push_byte(0x20);
+                push_at(out, sp);
+            }
+            RawFStringPart.Expr(
+                text=text,
+                span=sp,
+                spec=spec,
+                spec_span=spec_span,
+                full_span=full_span,
+            ) => {
+                out.push_str("    Expr ");
+                push_escaped_str(out, text);
+                out.push_byte(0x20);
+                push_at(out, sp);
+                if spec is not None {
+                    out.push_str(" spec ");
+                    push_escaped_str(out, spec);
+                    if spec_span is not None {
+                        out.push_byte(0x20);
+                        push_at(out, spec_span);
+                    }
+                }
+                out.push_str(" full ");
+                push_at(out, full_span);
+            }
+        }
+    }
+}
+
+pub fn dump_tokens(tokens: list<Token>) -> str {
+    let out = ByteBuf.new();
+    let n = len(tokens);
+    let mut i = 0;
+    while i < n {
+        if i > 0 {
+            out.push_byte(0x0A);
+        }
+        let tok = tokens[i];
+        push_head(out, tok.kind);
+        out.push_byte(0x20);
+        push_at(out, tok.span);
+        if tok.line_start {
+            out.push_str(" line_start");
+        }
+        match tok.kind {
+            TokenKind.FString(parts) => {
+                push_fstring_parts(out, parts);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    return out.to_str();
+}

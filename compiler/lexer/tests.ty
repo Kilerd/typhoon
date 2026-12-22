@@ -1,0 +1,182 @@
+# Self-tests for the self-hosted lexer and token dumper.
+
+import std.process;
+
+import diag.types;
+import lexer.dump;
+import lexer.mod as lexer_mod;
+import lexer.token;
+
+fn fail(msg: str) {
+    eprint(f"lexer self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn assert_true(cond: bool, label: str) {
+    if not cond {
+        fail(label);
+    }
+}
+
+fn assert_eq_int(actual: int, expected: int, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {actual}, expected {expected}");
+    }
+}
+
+fn assert_eq_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+fn lex_dump_ok(src: str, label: str) -> str {
+    let diags = types.DiagnosticBag.new();
+    let tokens = lexer_mod.tokenize(0, src, diags);
+    if diags.has_errors() {
+        fail(f"{label}: unexpected lexer error: {diags.items[0].message}");
+    }
+    return lexer_mod.dump_tokens(tokens);
+}
+
+fn assert_lex_error(src: str, expected_msg: str, label: str) {
+    let diags = types.DiagnosticBag.new();
+    let tokens = lexer_mod.tokenize(0, src, diags);
+    assert_true(diags.error_count() >= 1, f"{label}: expected error");
+    assert_eq_str(diags.items[0].message, expected_msg, f"{label}: error message");
+    assert_true(len(tokens) >= 1, f"{label}: should still emit Eof");
+}
+
+fn test_keywords_and_idents() {
+    let kws: list<str> = [
+        "fn", "struct", "union", "enum", "impl", "trait", "let", "mut", "const", "pub", "extern",
+        "if", "elif", "else", "while", "for", "in", "not", "and", "or", "return", "break",
+        "continue", "pass", "True", "False", "None", "Ok", "Err", "is", "import", "from", "try",
+        "except", "finally", "raise", "match", "case", "as",
+    ];
+    for kw in kws {
+        let kind = token.lookup_keyword(kw);
+        assert_true(kind is not None, f"keyword lookup {kw}");
+        if kind is not None {
+            assert_true(token.is_keyword(kind), f"is_keyword {kw}");
+            let ft = token.fixed_text(kind);
+            assert_true(ft is not None and ft == kw, f"fixed_text {kw}");
+        }
+    }
+    assert_true(token.lookup_keyword("class") is None, "class not keyword");
+    assert_true(token.lookup_keyword("def") is None, "def not keyword");
+    assert_eq_str(
+        lex_dump_ok("fn main() {}\n", "fn main"),
+        "Fn @0..2 line_start\nIdent `main` @3..7\nLParen @7..8\nRParen @8..9\nLBrace @10..11\nRBrace @11..12\nEof @13..13 line_start",
+        "fn main dump",
+    );
+}
+
+fn test_operators_and_layout() {
+    assert_eq_str(
+        lex_dump_ok("+= -= *= /= //= %= **= &= |= ^= <<= >>=", "compound ops"),
+        "PlusEq @0..2 line_start\nMinusEq @3..5\nStarEq @6..8\nSlashEq @9..11\nSlashSlashEq @12..15\nPercentEq @16..18\nStarStarEq @19..22\nAmpEq @23..25\nPipeEq @26..28\nCaretEq @29..31\nLtLtEq @32..35\nGtGtEq @36..39\nEof @39..39",
+        "compound ops dump",
+    );
+    assert_eq_str(
+        lex_dump_ok(".. -> => != == <= >= << >> @ ? ; ~", "misc ops"),
+        "DotDot @0..2 line_start\nArrow @3..5\nFatArrow @6..8\nBangEq @9..11\nEqEq @12..14\nLtEq @15..17\nGtEq @18..20\nLtLt @21..23\nGtGt @24..26\nAt @27..28\nQuestion @29..30\nSemi @31..32\nTilde @33..34\nEof @34..34",
+        "misc ops dump",
+    );
+    assert_eq_str(
+        lex_dump_ok("x = 42;\r\n# comment\r\n\ny", "layout crlf"),
+        "Ident `x` @0..1 line_start\nEq @2..3\nInt 42 @4..6\nSemi @6..7\nIdent `y` @21..22 line_start\nEof @22..22",
+        "layout crlf dump",
+    );
+}
+
+fn test_numbers() {
+    assert_eq_str(
+        lex_dump_ok("0x1a_2B 0b1010_0101 0o755 1..2 1.5 1e10 1e-5 1e16", "numbers"),
+        "Int 6699 @0..7 line_start\nInt 165 @8..19\nInt 493 @20..25\nInt 1 @26..27\nDotDot @27..29\nInt 2 @29..30\nFloat 1.5 @31..34\nFloat 10000000000.0 @35..39\nFloat 1e-5 @40..44\nFloat 1e16 @45..49\nEof @49..49",
+        "numbers dump",
+    );
+    assert_eq_str(
+        lex_dump_ok("-9223372036854775808", "int min fold"),
+        "Int -9223372036854775808 @0..20 line_start\nEof @20..20",
+        "int min fold dump",
+    );
+    assert_eq_str(
+        lex_dump_ok("-0x8000000000000000", "hex int min fold"),
+        "Int -9223372036854775808 @0..19 line_start\nEof @19..19",
+        "hex int min fold dump",
+    );
+    assert_eq_str(
+        lex_dump_ok("{}-9223372036854775808", "int min after rbrace"),
+        "LBrace @0..1 line_start\nRBrace @1..2\nMinus @2..3\nIntMinMagnitude @3..22\nEof @22..22",
+        "int min after rbrace dump",
+    );
+    assert_eq_str(
+        lex_dump_ok("2227059643032627.25 3.141592653589793 1e400", "float ties and inf"),
+        "Float 2227059643032627.3 @0..19 line_start\nFloat 3.141592653589793 @20..37\nFloat inf @38..43\nEof @43..43",
+        "float ties and inf dump",
+    );
+}
+
+fn test_strings_bytes_fstrings() {
+    assert_eq_str(
+        lex_dump_ok("\"a\\nb\\0\\x41\\u{e9}'\"", "str escapes"),
+        "Str \"a\\nb\\0Aé'\" @0..19 line_start\nEof @19..19",
+        "str escapes dump",
+    );
+    assert_eq_str(
+        lex_dump_ok("b\"A\\x80\\0\\n\"", "bytes escapes"),
+        "Bytes [65, 128, 0, 10] @0..12 line_start\nEof @12..12",
+        "bytes escapes dump",
+    );
+    assert_eq_str(
+        lex_dump_ok("f\"{{x}}={ a + b :.2f}\"", "fstring"),
+        "FString @0..22 line_start\n    Literal \"{x}=\" @2..8\n    Expr \"a + b\" @10..15 spec \".2f\" @17..20 full @8..21\nEof @22..22",
+        "fstring dump",
+    );
+    assert_eq_str(
+        lex_dump_ok("f\"{d['a:b']}:{ {1: 2} }\"", "fstring nested"),
+        "FString @0..24 line_start\n    Expr \"d['a:b']\" @3..11 full @2..12\n    Literal \":\" @12..13\n    Expr \"{1: 2}\" @15..21 full @13..23\nEof @24..24",
+        "fstring nested dump",
+    );
+    let diags = types.DiagnosticBag.new();
+    let frag = lexer_mod.tokenize_fragment(0, "x + 1", 9, diags);
+    assert_eq_int(diags.error_count(), 0, "fragment no errors");
+    assert_eq_int(types.span_start(frag[0].span), 9, "fragment span start");
+    assert_eq_int(types.span_end(frag[0].span), 10, "fragment span end");
+}
+
+fn test_lexical_errors() {
+    assert_lex_error("!", "unknown character `!`", "lone bang");
+    assert_lex_error("$", "unknown character `$`", "dollar");
+    assert_lex_error("0x", "missing digits after the `0x` base prefix", "empty hex");
+    assert_lex_error("0b12", "invalid digit for a base 2 literal", "bad bin digit");
+    assert_lex_error("9223372036854775808", "integer literal is too large for `int`", "int overflow");
+    assert_lex_error("a - 9223372036854775808", "integer literal is too large for `int`", "binary minus overflow");
+    assert_lex_error(".5", "floats must have a digit before the decimal point", "leading dot");
+    assert_lex_error("1.", "floats must have a digit after the decimal point", "trailing dot");
+    assert_lex_error("1e+", "expected at least one digit in the exponent", "empty exp");
+    assert_lex_error("123abc", "invalid suffix `abc` on a numeric literal", "num suffix");
+    assert_lex_error("\"oops", "unterminated string literal", "unterm str");
+    assert_lex_error("\"\\q\"", "unknown character escape `\\q`", "bad esc");
+    assert_lex_error("\"\\x4\"", "invalid `\\x` escape", "bad hex esc");
+    assert_lex_error("\"\\u41\"", "invalid `\\u` escape", "bad u esc");
+    assert_lex_error("\"\\u{}\"", "empty `\\u` escape", "empty u esc");
+    assert_lex_error("\"\\u{1234567}\"", "overlong `\\u` escape", "overlong u esc");
+    assert_lex_error("\"\\u{d800}\"", "invalid unicode scalar value in `\\u` escape", "surrogate u esc");
+    assert_lex_error("b\"é\"", "non-ASCII character in a bytes literal", "non-ascii bytes");
+    assert_lex_error("b\"\\u{41}\"", "`\\u{...}` escapes are not allowed in a bytes literal", "u in bytes");
+    assert_lex_error("f\"}\"", "single `}` is not allowed in an f-string", "lone rbrace fstr");
+    assert_lex_error("f\"{  }\"", "empty expression in f-string", "empty fstr expr");
+    assert_lex_error("f\"{x\"", "nested quotes of the same kind are not supported in f-strings", "nested same quote");
+    assert_lex_error("f\"{x", "unterminated f-string hole", "unterm fstr hole");
+    assert_eq_str(dump.dump_tokens([]), "", "empty dump_tokens");
+}
+
+pub fn run_lexer_self_test() {
+    test_keywords_and_idents();
+    test_operators_and_layout();
+    test_numbers();
+    test_strings_bytes_fstrings();
+    test_lexical_errors();
+}
