@@ -1,0 +1,63 @@
+# Pattern nodes for `match` arms and `let` binding patterns.
+
+import ast.ops.Variant;
+import ast.types.Ident;
+import ast.types.Path;
+
+pub struct Pattern {
+    kind: PatternKind
+    span: tuple<int, int, int>
+}
+
+impl Pattern {
+    pub fn new(kind: PatternKind, span: tuple<int, int, int>) -> Self {
+        return Pattern(kind=kind, span=span);
+    }
+}
+
+# `None_` uses a trailing underscore because `None` is a reserved keyword.
+pub union PatternKind {
+    Wildcard
+    Binding(name: Ident, mutable: bool)
+    Int(int)
+    Bool(bool)
+    Str(str)
+    None_
+    Result(variant: Variant, inner: Pattern)
+    Tuple(list<Pattern>)
+    Variant(type_path: Path, variant: Ident, args: VariantPatArgs)
+    Or(list<Pattern>)
+    Error
+}
+
+pub struct NamedPatField {
+    name: Ident
+    pattern: Pattern
+}
+
+pub union VariantPatArgs {
+    Unit
+    Tuple(list<Pattern>)
+    Named(fields: list<NamedPatField>, rest: bool)
+}
+
+@derive(Eq)
+pub struct LetElem {
+    name: Ident
+    mutable: bool
+}
+
+@derive(Eq)
+pub union LetPattern {
+    Single(LetElem)
+    Tuple(list<LetElem>)
+}
+
+impl LetPattern {
+    pub fn elems(self) -> list<LetElem> {
+        match self {
+            LetPattern.Single(elem) => { return [elem]; }
+            LetPattern.Tuple(elems) => { return elems; }
+        }
+    }
+}
