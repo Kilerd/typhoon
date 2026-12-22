@@ -3,6 +3,7 @@
 
     python3 .github/scripts/check_module_size.py --base-ref origin/master [--pr N]  # like the pr workflow
     python3 .github/scripts/check_module_size.py --generate-exceptions   # the size of every file over a limit
+    python3 .github/scripts/check_module_size.py --self-test             # verify .rs and compiler/**/*.ty rules
 
 Limits per .rs file, in physical lines (blank lines and comments count):
   - prod LOC (lines outside top-level `#[cfg(test)]` items): soft 1,000
@@ -10,6 +11,11 @@ Limits per .rs file, in physical lines (blank lines and comments count):
   - total LOC: hard 3,000
 Files named `tests.rs` or `*_tests.rs` and files under a `tests/` directory are
 all test code (prod 0); the total limit still applies to them.
+
+Limits per `compiler/**/*.ty` file (when `compiler/` exists), in physical lines:
+  - soft 1,000 (a warning), hard 1,500
+  - generated files are exempt: `compiler/stdsrc/generated*.ty` or any `.ty`
+    file whose first line contains `# @generated`
 
 Files over a hard limit are listed in `ci/module_size_exceptions.txt`, one per
 line, with their exact size (`#` starts a comment):
@@ -46,7 +52,8 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+import tempfile
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 SOFT_PROD_LOC = 1000
@@ -278,6 +285,23 @@ def prs(entry: Entry) -> str:
     return " ".join(f"#{n}" for n in entry.headroom)
 
 
+def is_exempt_compiler_ty(rel: str, src: str) -> bool:
+    """Whether a `compiler/**/*.ty` file is a generated source exempt from size limits."""
+    path = PurePosixPath(rel)
+    if path.parent.as_posix() == "compiler/stdsrc" and path.name.startswith("generated") and path.name.endswith(".ty"):
+        return True
+    first_line = src.splitlines()[0] if src else ""
+    return "# @generated" in first_line
+
+
+def count_loc(src: str, rel: str) -> tuple[int, int]:
+    """Return (prod_loc, total_loc) for a tracked `.rs` or `compiler/**/*.ty` file."""
+    if rel.endswith(".ty"):
+        total = len(src.splitlines())
+        return total, total
+    return count_prod_and_total_loc(src, rel)
+
+
 def iter_rs_files(root: Path) -> list[Path]:
     result: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -289,14 +313,35 @@ def iter_rs_files(root: Path) -> list[Path]:
     return sorted(result)
 
 
+def iter_compiler_ty_files(root: Path) -> list[Path]:
+    """Return every `.ty` file under `root/compiler/`, or `[]` when absent."""
+    compiler_dir = root / "compiler"
+    if not compiler_dir.is_dir():
+        return []
+    result: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(compiler_dir):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for fname in filenames:
+            if fname.endswith(".ty"):
+                result.append(Path(dirpath) / fname)
+    return sorted(result)
+
+
 def measure(root: Path) -> list[tuple[str, int, int]]:
-    """(relative path, prod LOC, total LOC) of every .rs file under `root`."""
-    sizes = []
+    """(relative path, prod LOC, total LOC) of every checked `.rs` and
+    non-exempt `compiler/**/*.ty` file under `root`."""
+    sizes: list[tuple[str, int, int]] = []
     for f in iter_rs_files(root):
         rel = f.relative_to(root).as_posix()
         src = f.read_text(encoding="utf-8", errors="replace")
         sizes.append((rel, *count_prod_and_total_loc(src, rel)))
-    return sizes
+    for f in iter_compiler_ty_files(root):
+        rel = f.relative_to(root).as_posix()
+        src = f.read_text(encoding="utf-8", errors="replace")
+        if is_exempt_compiler_ty(rel, src):
+            continue
+        sizes.append((rel, *count_loc(src, rel)))
+    return sorted(sizes, key=lambda item: item[0])
 
 
 def headroom_error(root: Path, rel: str, prod: int, total: int, entry: Entry, args: argparse.Namespace) -> str | None:
@@ -307,7 +352,7 @@ def headroom_error(root: Path, rel: str, prod: int, total: int, entry: Entry, ar
     if not args.base_ref:
         return f"file={rel}::HEADROOM {rel}: pass --base-ref to check it (the headroom is only for {prs(entry)})."
     src = git_show(root, args.base_ref, rel)
-    base_prod, base_total = count_prod_and_total_loc(src, rel) if src is not None else (0, 0)
+    base_prod, base_total = count_loc(src, rel) if src is not None else (0, 0)
     if prod <= base_prod and total <= base_total:
         return None
     return (
@@ -394,8 +439,8 @@ def git_show(root: Path, ref: str, rel: str) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Check Rust module sizes with a strict ratchet.")
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Check Rust and compiler .ty module sizes with a strict ratchet.")
     parser.add_argument("--root", type=Path, default=Path("."), help="tree to scan (default: current directory)")
     parser.add_argument(
         "--exceptions",
@@ -413,10 +458,52 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print the files over a hard limit in the exceptions format and exit 0",
     )
+    parser.add_argument("--self-test", action="store_true", help="run built-in boundary tests for .rs and .ty rules")
     parser.add_argument("--soft-prod", type=int, default=SOFT_PROD_LOC)
     parser.add_argument("--hard-prod", type=int, default=HARD_PROD_LOC)
     parser.add_argument("--hard-total", type=int, default=HARD_TOTAL_LOC)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def self_test() -> int:
+    """Verify `.ty` soft/hard limits, missing `compiler/`, and generated-file exemptions."""
+    args = build_parser().parse_args([])
+    with tempfile.TemporaryDirectory(prefix="typhoon-modsize-test-") as tmp:
+        root = Path(tmp)
+        # Missing compiler/ directory is allowed with 0 errors and 0 warnings.
+        (root / "crates" / "demo").mkdir(parents=True)
+        (root / "crates" / "demo" / "lib.rs").write_text("fn ok() {}\n" * 10, encoding="utf-8")
+        (root / "tests").mkdir()
+        (root / "tests" / "big_fixture.ty").write_text("# comment\n" * 2000, encoding="utf-8")
+        errs, warns = check_sizes(root, measure(root), {}, args.exceptions, args)
+        assert not errs and not warns, f"unexpected issues without compiler/: {errs=} {warns=}"
+
+        # compiler/**/*.ty: <=1000 ok, >1000 soft warn, >1500 hard error, generated exempt.
+        (root / "compiler" / "sub").mkdir(parents=True)
+        (root / "compiler" / "stdsrc").mkdir(parents=True)
+        (root / "compiler" / "ok.ty").write_text("let x = 1;\n" * 1000, encoding="utf-8")
+        (root / "compiler" / "sub" / "soft.ty").write_text("let x = 1;\n" * 1001, encoding="utf-8")
+        (root / "compiler" / "sub" / "hard.ty").write_text("let x = 1;\n" * 1501, encoding="utf-8")
+        (root / "compiler" / "stdsrc" / "generated_http.ty").write_text("let x = 1;\n" * 2000, encoding="utf-8")
+        (root / "compiler" / "sub" / "gen_header.ty").write_text(
+            "# @generated by tool\n" + "let x = 1;\n" * 2000, encoding="utf-8"
+        )
+        (root / "compiler" / "sub" / "not_line1.ty").write_text(
+            "# regular header\n# @generated\n" + "let x = 1;\n" * 1500, encoding="utf-8"
+        )
+        errs, warns = check_sizes(root, measure(root), {}, args.exceptions, args)
+        assert len(warns) == 1 and "compiler/sub/soft.ty" in warns[0], f"bad warns: {warns}"
+        assert len(errs) == 2, f"expected 2 hard errors, got {errs}"
+        assert any("compiler/sub/hard.ty" in e for e in errs), f"missing hard.ty: {errs}"
+        assert any("compiler/sub/not_line1.ty" in e for e in errs), f"missing not_line1.ty: {errs}"
+    print("check_module_size.py self-test OK")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.self_test:
+        return self_test()
 
     root = args.root.resolve()
     sizes = measure(root)

@@ -4,10 +4,10 @@
 use std::fmt::Write;
 
 use crate::hir::{
-    Block, Expr, ExprKind, FStringPart, FloatOp, FormatSpec, Function, IntOp, IterKind, MinMax,
-    NumberKind, Program, Stmt, Variant,
+    Block, Expr, ExprKind, FStringPart, FloatOp, FormatSpec, FuncId, Function, IntOp, IterKind,
+    MinMax, NumberKind, Program, Stmt, Variant,
 };
-use crate::types::{EnumId, VariantShape};
+use crate::types::{EnumId, EnumKind, EnumLayout, Nominal, SlotClass, StructId, VariantShape};
 
 /// Renders a whole program as indented text.
 ///
@@ -24,13 +24,111 @@ use crate::types::{EnumId, VariantShape};
 /// ```
 pub fn dump_program(program: &Program) -> String {
     let mut out = String::new();
-    for func in &program.functions {
-        dump_function(&mut out, program, func);
+    dump_types(&mut out, program);
+    for (idx, func) in program.functions.iter().enumerate() {
+        dump_function(&mut out, program, idx, func);
     }
     out
 }
 
-fn dump_function(out: &mut String, program: &Program, func: &Function) {
+/// Renders declared structs, unions, and enums in deterministic instance order
+/// with their module and layout tier summary.
+fn dump_types(out: &mut String, program: &Program) {
+    for (idx, info) in program.types.classes().iter().enumerate() {
+        let name = program.types.qualified_struct_name(StructId(idx as u32));
+        let module = if info.path.module.is_empty() {
+            "<entry>"
+        } else {
+            info.path.module.as_str()
+        };
+        let fields: Vec<String> = info
+            .fields
+            .iter()
+            .map(|f| format!("{}: {}", f.name, program.types.name(f.ty)))
+            .collect();
+        let _ = writeln!(
+            out,
+            "struct #{idx} {name} [mod={module}, layout=Heap, pointers={}] {{ {} }}",
+            info.has_pointers,
+            fields.join(", ")
+        );
+    }
+    for (idx, info) in program.types.enums().iter().enumerate() {
+        let kind = match info.kind {
+            EnumKind::Pure => "enum",
+            EnumKind::Union => "union",
+        };
+        let name = program
+            .types
+            .qualified_nominal_name(Nominal::Enum(EnumId(idx as u32)));
+        let module = if info.path.module.is_empty() {
+            "<entry>"
+        } else {
+            info.path.module.as_str()
+        };
+        let layout = format_enum_layout(&info.layout, info.is_recursive);
+        let _ = writeln!(out, "{kind} #{idx} {name} [mod={module}, layout={layout}]");
+    }
+}
+
+/// Renders an enum or tagged union's frozen layout tier summary.
+fn format_enum_layout(layout: &EnumLayout, is_recursive: bool) -> String {
+    match layout {
+        EnumLayout::Unit => "Tier1(Unit)".to_string(),
+        EnumLayout::Inline(inline) => {
+            let slots: Vec<&str> = inline
+                .slots
+                .iter()
+                .map(|slot| match slot {
+                    SlotClass::I8 => "i8",
+                    SlotClass::I32 => "i32",
+                    SlotClass::Ptr => "ptr",
+                    SlotClass::I64 => "i64",
+                    SlotClass::F64 => "f64",
+                })
+                .collect();
+            format!("Tier2(Inline({}))", slots.join(","))
+        }
+        EnumLayout::Heap if is_recursive => "Tier3(Heap, recursive)".to_string(),
+        EnumLayout::Heap => "Tier3(Heap)".to_string(),
+    }
+}
+
+/// Extracts the declaring module identifier from a mangled HIR function symbol.
+fn symbol_module(symbol: &str) -> String {
+    if symbol.starts_with("ty_builtin_") {
+        return "<builtin>".to_string();
+    }
+    let body = if let Some(rest) = symbol.strip_prefix("ty_method_") {
+        let head = rest.split(".L").next().unwrap_or(rest);
+        head.rsplit_once('.').map_or(head, |(owner, _)| owner)
+    } else if let Some(rest) = symbol.strip_prefix("ty_user_") {
+        rest.split(".L").next().unwrap_or(rest)
+    } else {
+        return "<entry>".to_string();
+    };
+    match body.rsplit_once('$') {
+        Some((module, _)) => module.replace('$', "."),
+        None => "<entry>".to_string(),
+    }
+}
+
+/// Formats a non-canonical argument evaluation order suffix, or empty when
+/// arguments evaluate strictly left-to-right (`0..len`).
+fn format_eval_order(len: usize, eval_order: &[u32]) -> String {
+    let canonical = eval_order.len() == len
+        && eval_order
+            .iter()
+            .enumerate()
+            .all(|(i, &slot)| slot as usize == i);
+    if canonical {
+        return String::new();
+    }
+    let items: Vec<String> = eval_order.iter().map(u32::to_string).collect();
+    format!(" [eval={}]", items.join(","))
+}
+
+fn dump_function(out: &mut String, program: &Program, idx: usize, func: &Function) {
     let params: Vec<String> = func
         .params
         .iter()
@@ -39,12 +137,14 @@ fn dump_function(out: &mut String, program: &Program, func: &Function) {
             format!("{}: {}", func.slot_name(*id), program.types.name(local.ty))
         })
         .collect();
+    let module = symbol_module(&func.symbol);
     let _ = writeln!(
         out,
-        "fn {}({}) -> {}",
+        "fn {}({}) -> {} [id={idx}, sym={}, mod={module}]",
         func.name,
         params.join(", "),
-        program.types.name(func.ret)
+        program.types.name(func.ret),
+        func.symbol,
     );
     let names = func.slot_names();
     for (local, name) in func.locals.iter().zip(&names).filter(|(l, _)| !l.is_param) {
@@ -281,9 +381,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::StrConcat { lhs, rhs } => format!("({} + {})", e(lhs), e(rhs)),
         ExprKind::And { lhs, rhs } => format!("({} and {})", e(lhs), e(rhs)),
         ExprKind::Or { lhs, rhs } => format!("({} or {})", e(lhs), e(rhs)),
-        ExprKind::Call { func: id, args, .. } => {
-            format!("{}({})", program.function(*id).name, list(args))
-        }
+        ExprKind::Call { func: id, args, .. } => dump_call(program, func, *id, args),
         ExprKind::IntToFloat(v) => format!("float({})", e(v)),
         ExprKind::FloatToInt(v) => format!("int({})", e(v)),
         ExprKind::FloatFence(v) => format!("fence({})", e(v)),
@@ -352,18 +450,14 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
             field_idx,
         } => dump_enum_field(program, func, value, *enum_id, *variant_idx, *field_idx),
         ExprKind::DictNew { entries, .. } => dump_dict_new(program, func, entries),
-        ExprKind::SetNew { items, .. } => {
-            let inner: Vec<String> = items.iter().map(e).collect();
-            format!("set({{{}}})", inner.join(", "))
-        }
+        ExprKind::SetNew { items, .. } => format!("set({{{}}})", list(items)),
         ExprKind::DictGet { dict, key } => format!("{}[{}]", e(dict), e(key)),
         ExprKind::DictGetOr { dict, key, default } => {
             format!("{}.get({}, {})", e(dict), e(key), e(default))
         }
-        ExprKind::DictPop { dict, key, default } => match default {
-            Some(default) => format!("{}.pop({}, {})", e(dict), e(key), e(default)),
-            None => format!("{}.pop({})", e(dict), e(key)),
-        },
+        ExprKind::DictPop { dict, key, default } => {
+            dump_dict_pop(program, func, dict, key, default.as_deref())
+        }
         ExprKind::HashContains {
             table,
             key,
@@ -375,8 +469,7 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::DictItems(v) => format!("{}.items()", e(v)),
         ExprKind::SetAdd { set, value } => format!("{}.add({})", e(set), e(value)),
         ExprKind::SetRemove { set, value, strict } => {
-            let name = if *strict { "remove" } else { "discard" };
-            format!("{}.{name}({})", e(set), e(value))
+            dump_set_remove(program, func, set, value, *strict)
         }
         ExprKind::TableProbe { table, hash, after } => {
             format!("probe({}, {}, {})", e(table), e(hash), e(after))
@@ -411,7 +504,24 @@ fn dump_expr(program: &Program, func: &Function, expr: &Expr) -> String {
         ExprKind::ExternCall(call) => format!("extern {}({})", call.display, list(&call.args)),
         ExprKind::Bytes(b) => dump_bytes_expr(program, func, b),
     };
-    format!("{body}:{}", program.types.name(expr.ty))
+    let suffix = eval_order_suffix(&expr.kind);
+    format!("{body}:{}{suffix}", program.types.name(expr.ty))
+}
+
+/// Returns the non-canonical evaluation-order suffix for call/constructor nodes.
+fn eval_order_suffix(kind: &ExprKind) -> String {
+    match kind {
+        ExprKind::Call {
+            args, eval_order, ..
+        }
+        | ExprKind::EnumCtor {
+            args, eval_order, ..
+        } => format_eval_order(args.len(), eval_order),
+        ExprKind::New {
+            fields, eval_order, ..
+        } => format_eval_order(fields.len(), eval_order),
+        _ => String::new(),
+    }
 }
 
 fn dump_print(program: &Program, func: &Function, args: &[Expr], stderr: bool) -> String {
@@ -471,12 +581,45 @@ fn dump_fstring(program: &Program, func: &Function, parts: &[FStringPart]) -> St
     format!("f({})", items.join(", "))
 }
 
-fn dump_new(
+fn dump_call(program: &Program, func: &Function, callee: FuncId, args: &[Expr]) -> String {
+    let rendered: Vec<String> = args
+        .iter()
+        .map(|arg| dump_expr(program, func, arg))
+        .collect();
+    format!("{}({})", program.function(callee).name, rendered.join(", "))
+}
+
+fn dump_dict_pop(
     program: &Program,
     func: &Function,
-    class: crate::types::StructId,
-    fields: &[Expr],
+    dict: &Expr,
+    key: &Expr,
+    default: Option<&Expr>,
 ) -> String {
+    let d = dump_expr(program, func, dict);
+    let k = dump_expr(program, func, key);
+    match default {
+        Some(default) => format!("{d}.pop({k}, {})", dump_expr(program, func, default)),
+        None => format!("{d}.pop({k})"),
+    }
+}
+
+fn dump_set_remove(
+    program: &Program,
+    func: &Function,
+    set: &Expr,
+    value: &Expr,
+    strict: bool,
+) -> String {
+    let name = if strict { "remove" } else { "discard" };
+    format!(
+        "{}.{name}({})",
+        dump_expr(program, func, set),
+        dump_expr(program, func, value)
+    )
+}
+
+fn dump_new(program: &Program, func: &Function, class: StructId, fields: &[Expr]) -> String {
     let info = program.types.class(class);
     let args: Vec<String> = info
         .fields
@@ -531,7 +674,7 @@ fn dump_enum_ctor(
         return format!("{}.<variant {variant}>", info.name);
     };
     let e = |x: &Expr| dump_expr(program, func, x);
-    let args: Vec<String> = match &v.shape {
+    let rendered: Vec<String> = match &v.shape {
         VariantShape::Unit => return format!("{}.{}", info.name, v.name),
         VariantShape::Tuple(_) => args.iter().map(e).collect(),
         VariantShape::Named(fields) => fields
@@ -540,7 +683,7 @@ fn dump_enum_ctor(
             .map(|(f, value)| format!("{}={}", f.name, e(value)))
             .collect(),
     };
-    format!("{}.{}({})", info.name, v.name, args.join(", "))
+    format!("{}.{}({})", info.name, v.name, rendered.join(", "))
 }
 
 /// `value.V.field`: field `field` of the variant `V` that `value` holds.

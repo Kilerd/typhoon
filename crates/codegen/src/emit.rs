@@ -942,16 +942,35 @@ fn escape(bytes: &[u8]) -> String {
     out
 }
 
+/// Counts the significant decimal digits of a formatted finite float
+/// (excluding sign, decimal point, leading zeros, and exponent).
+fn significant_digits(text: &str) -> usize {
+    let mantissa = text
+        .trim_start_matches(['+', '-'])
+        .split(['e', 'E'])
+        .next()
+        .unwrap_or("");
+    mantissa
+        .bytes()
+        .filter(|&b| b != b'.')
+        .skip_while(|&b| b == b'0')
+        .count()
+}
+
 /// Formats a `f64` so that LLVM parses it back bit for bit.
 ///
-/// Rust's shortest round-trip form is used when it is finite (LLVM parses
-/// decimals with correct rounding), except that LLVM needs a `.` or a hex
-/// form: `1e300` alone would be read as an integer.
+/// Non-finite values and values needing 16+ significant decimal digits are
+/// emitted as exact 64-bit hexadecimal bit patterns so different decimal
+/// formatters cannot disagree on tie-breaking. Shorter finite values keep
+/// readable decimal notation with a `.` (LLVM reads `1e300` as an integer).
 pub(crate) fn float_literal(value: f64) -> String {
     if !value.is_finite() {
         return format!("0x{:016X}", value.to_bits());
     }
-    let text = format!("{value:?}");
+    let text = format!("{value:?}").replace("e+", "e");
+    if significant_digits(&text) >= 16 {
+        return format!("0x{:016X}", value.to_bits());
+    }
     if text.contains('.') {
         return text;
     }

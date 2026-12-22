@@ -127,6 +127,64 @@ pub fn compile_path_to_ir_with_provider(
     Ok(typhoon_codegen::emit_program(&program))
 }
 
+/// Lexes a single source file read through `provider` and returns its textual
+/// token dump.
+///
+/// # Errors
+///
+/// [`DriverError::Io`] when `entry` cannot be read, and
+/// [`DriverError::Compile`] with the rendered diagnostics if lexing fails.
+pub fn dump_tokens_path_with_provider(
+    provider: &dyn SourceProvider,
+    entry: &Path,
+) -> Result<String, DriverError> {
+    let source = provider.read_file(entry)?;
+    let mut sources = SourceMap::new();
+    let mut diags = Diagnostics::new();
+    let file = sources.add(entry.display().to_string(), source.clone());
+    let tokens = typhoon_lexer::tokenize(file, &source, &mut diags);
+    if diags.has_errors() {
+        return Err(DriverError::Compile(render_all(&diags, &sources)));
+    }
+    Ok(typhoon_lexer::dump_tokens(&tokens))
+}
+
+/// Parses a single source file read through `provider` and returns its textual
+/// AST dump.
+///
+/// # Errors
+///
+/// [`DriverError::Io`] when `entry` cannot be read, and
+/// [`DriverError::Compile`] with the rendered diagnostics if parsing fails.
+pub fn dump_ast_path_with_provider(
+    provider: &dyn SourceProvider,
+    entry: &Path,
+) -> Result<String, DriverError> {
+    let source = provider.read_file(entry)?;
+    let mut sources = SourceMap::new();
+    let mut diags = Diagnostics::new();
+    let file = sources.add(entry.display().to_string(), source.clone());
+    let module = typhoon_parser::parse_module(file, &source, &mut diags);
+    if diags.has_errors() {
+        return Err(DriverError::Compile(render_all(&diags, &sources)));
+    }
+    Ok(typhoon_ast::dump(&module))
+}
+
+/// Loads and type-checks the program rooted at `entry` through `provider` and
+/// returns its textual HIR dump.
+///
+/// # Errors
+///
+/// As [`check_path`].
+pub fn dump_hir_path_with_provider(
+    provider: &dyn SourceProvider,
+    entry: &Path,
+) -> Result<String, DriverError> {
+    let (program, _) = check_path_with_sources(provider, entry, StdSources::production())?;
+    Ok(typhoon_sema::dump_program(&program))
+}
+
 /// Like [`compile_path_to_ir`], with an explicit [`StdSources`] table for
 /// integration tests (RFC-0012 §4.9 #1).
 ///

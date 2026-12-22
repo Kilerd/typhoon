@@ -62,6 +62,8 @@
 mod common;
 #[path = "golden/directives.rs"]
 mod directives;
+#[path = "golden/external.rs"]
+mod external;
 #[path = "golden/gc_stress.rs"]
 mod gc_stress;
 #[path = "golden/layout.rs"]
@@ -584,10 +586,13 @@ fn main() {
     trials.extend(output::trials());
     trials.extend(stdin_file_tests::trials());
     trials.extend(gc_stress::trials());
+    trials.extend(external::trials());
 
+    let external_compiler = external::external_compiler();
     // The wasm backend needs the runtime compiled for wasm32; a checkout
-    // without that target still runs the native half of the suite.
-    let wasm_ready = wasm_is_available();
+    // without that target still runs the native half of the suite. External
+    // compiler mode tests the native backend only and omits wasm trials.
+    let wasm_ready = external_compiler.is_none() && wasm_is_available();
 
     for case in collect_cases() {
         let ignored = case.directives.milestone() > current;
@@ -595,7 +600,7 @@ fn main() {
         let name = case.name.clone();
 
         // Every running case is also a wasm case, unless it says why not.
-        if kind == Kind::Run {
+        if kind == Kind::Run && external_compiler.is_none() {
             let skipped = case.directives.wasm_skipped();
             let wasm_case = case.clone();
             trials.push(
@@ -605,10 +610,13 @@ fn main() {
             );
         }
 
+        let compiler = external_compiler.clone();
         trials.push(
-            Trial::test(name, move || match kind {
-                Kind::Run => run_case(&case),
-                Kind::Fail => fail_case(&case),
+            Trial::test(name, move || match (kind, compiler.as_deref()) {
+                (Kind::Run, Some(bin)) => external::run_case_external(&case, bin),
+                (Kind::Fail, Some(bin)) => external::fail_case_external(&case, bin),
+                (Kind::Run, None) => run_case(&case),
+                (Kind::Fail, None) => fail_case(&case),
             })
             .with_kind("golden")
             .with_ignored_flag(ignored),

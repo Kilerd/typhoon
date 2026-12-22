@@ -52,6 +52,7 @@ pub use program::{
     check_path, check_path_with_std_sources, compile_path, compile_path_in_memory,
     compile_path_to_ir, compile_path_to_ir_with_provider, compile_path_to_ir_with_std_sources,
     compile_path_to_wasm, compile_path_to_wasm_with_std_sources, compile_path_with_std_sources,
+    dump_ast_path_with_provider, dump_hir_path_with_provider, dump_tokens_path_with_provider,
 };
 /// The file access [`compile_path_in_memory`] and
 /// [`compile_path_to_ir_with_provider`] read a program through.

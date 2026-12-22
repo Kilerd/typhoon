@@ -45,6 +45,12 @@ pub fn emit_program(program: &hir::Program) -> String {
     emit::emit_module(program)
 }
 
+/// Formats a `f64` constant in the canonical LLVM IR spelling used by codegen.
+#[doc(hidden)]
+pub fn format_float_literal(value: f64) -> String {
+    emit::float_literal(value)
+}
+
 /// Compiles one Typhoon source file to textual LLVM IR.
 ///
 /// `file_name` is used only for diagnostics; `source` is the file's contents.

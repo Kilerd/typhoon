@@ -2,9 +2,10 @@
 source: crates/sema/tests/check.rs
 expression: dump
 ---
-fn head(n: Node | None) -> int
+struct #0 Node [mod=<entry>, layout=Heap, pointers=false] { value: int }
+fn head(n: Node | None) -> int [id=0, sym=ty_user_head, mod=<entry>]
   if (n:Node | None is None):bool:
     return 0:int
   return n:Node.value:int
-fn main() -> None
+fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]
   print(head(None:Node | None):int):None

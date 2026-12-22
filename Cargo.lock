@@ -1415,6 +1415,7 @@ dependencies = [
  "typhoon-codegen",
  "typhoon-codegen-wasm",
  "typhoon-diag",
+ "typhoon-lexer",
  "typhoon-loader",
  "typhoon-parser",
  "typhoon-sema",
