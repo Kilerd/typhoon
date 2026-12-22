@@ -36,17 +36,17 @@ use crate::types::TypeId;
 
 /// What the arms checked so far agree on, joined one arm at a time, as
 /// each is checked: only one state is kept, however many arms there are.
-struct ArmJoin {
+pub(crate) struct ArmJoin {
     /// Whether any of them falls through.
-    flow: Flow,
-    assigned: Assigned,
-    narrowed: Narrowed,
+    pub(crate) flow: Flow,
+    pub(crate) assigned: Assigned,
+    pub(crate) narrowed: Narrowed,
     /// How many arms were joined.
-    arms: usize,
+    pub(crate) arms: usize,
 }
 
 impl ArmJoin {
-    fn new() -> ArmJoin {
+    pub(crate) fn new() -> ArmJoin {
         ArmJoin {
             flow: Flow::Diverges,
             assigned: Assigned::default(),
@@ -58,7 +58,13 @@ impl ArmJoin {
     /// Joins the state an arm left with `flow`, of which only the locals
     /// before the `match`, the first `visible`, are kept: those an arm
     /// declares are gone after it.
-    fn add(&mut self, flow: Flow, mut assigned: Assigned, mut narrowed: Narrowed, visible: usize) {
+    pub(crate) fn add(
+        &mut self,
+        flow: Flow,
+        mut assigned: Assigned,
+        mut narrowed: Narrowed,
+        visible: usize,
+    ) {
         assigned.truncate(visible);
         narrowed.retain(|id, _| id.index() < visible);
         self.assigned = Assigned::join(self.flow, &self.assigned, flow, &assigned);

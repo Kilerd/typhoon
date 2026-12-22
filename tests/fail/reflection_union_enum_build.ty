@@ -3,7 +3,7 @@
 # `const match x as v(p)`, and loop narrowing invalidation inside
 # `const match x as v(p)` (RFC-0016 §4.6 #4, §4.14 #16-#17, RFC-0018 §4.8 #22).
 # milestone: M4
-# errors: 7
+# errors: 11
 # error: variant `Shape.Circle` carries payload fields; use `const build v for f { ... }`
 # error: variant `Shape.Dot` has no payload fields; use `const build v {}`
 # error: pure `enum` member `Color.Red` has no payload fields; use `const build m {}`
@@ -11,6 +11,9 @@
 # error: `const match` arms have incompatible types
 # error: cannot infer the type of this `const match`: every branch exits
 # error: `int | None` may be `None` here
+# error: all arms rejected
+# error: use of possibly-uninitialized variable `x`
+# error: the value of this `const if` is not used
 
 union Shape {
     Dot
@@ -70,9 +73,42 @@ fn bad_loop_narrow() -> int {
     sum
 }
 
+fn bad_all_compile_error(s: Shape, other: str) -> str {
+    const match s as v(p) {
+        @compile_error("all arms rejected");
+    }
+    other
+}
+
+fn bad_unassigned_one_arm(s: Shape) -> int {
+    let x: int;
+    const match s as v(p) {
+        const if v.is_unit {
+            x = 1;
+        }
+    }
+    x
+}
+
+fn bad_discarded_unit_builds() {
+    const for v in @variants(Shape) {
+        const if v.is_unit {
+            const build v {}
+        }
+    }
+    const for m in @members(Color) {
+        const if m.ordinal == 0 {
+            const build m {}
+        }
+    }
+}
+
 fn main() {
     bad_builds();
     bad_same_span_types(Shape.Dot);
     let _ = bad_all_diverge(Shape.Dot);
     let _ = bad_loop_narrow();
+    let _ = bad_all_compile_error(Shape.Dot, "ok");
+    let _ = bad_unassigned_one_arm(Shape.Dot);
+    bad_discarded_unit_builds();
 }

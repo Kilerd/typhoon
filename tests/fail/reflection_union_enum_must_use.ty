@@ -1,13 +1,18 @@
 # Unused `Result` inside deferred union/enum reflection (`const match x as v(p)`,
-# `@variants`, `@members`, `const build v`) must still be reported at concrete
-# instantiation for both bounded and unbounded generics (RFC-0016 §4.11 #3).
+# `@variants`, `@members`, `const build v`, and `ERROR`-typed subjects in
+# template/unannotated `const match x as v(p)`) must still be reported at
+# concrete instantiation (RFC-0016 §4.11 #3).
 # milestone: M4
-# errors: 4
+# errors: 6
 # error: unused `Result` value
 
 union Pair {
     Dot
     Val(int)
+}
+
+struct Holder {
+    pair: Pair
 }
 
 enum Color {
@@ -54,9 +59,29 @@ fn unbounded_build_variant<T>() -> T {
     panic("unreachable");
 }
 
+fn unbounded_field_subject<T>(h: T) {
+    const match h.pair as v(p) {
+        work();
+        let _ = v.tag;
+    }
+}
+
+fn unbounded_unannotated_subject<T>(x: T) {
+    let u = const match T {
+        union => { x }
+        _ => { x }
+    };
+    const match u as v(p) {
+        work();
+        let _ = v.tag;
+    }
+}
+
 fn main() {
     unbounded_variant_match(Pair.Dot);
     bounded_members(Color.Red);
     unbounded_variants(Pair.Dot);
     let _ = unbounded_build_variant<Pair>();
+    unbounded_field_subject(Holder(pair=Pair.Dot));
+    unbounded_unannotated_subject(Pair.Dot);
 }

@@ -17,12 +17,13 @@ enum ResolvedIter {
     Descriptors(Vec<ConstDescriptor>),
     /// Deferred at definition time because the inspected type is opaque.
     Deferred,
-    /// Already reported error (or enum reflection placeholder).
+    /// Already reported error.
     Error,
 }
 
 impl Checker<'_> {
-    /// Checks and unrolls `const for d in @fields(T) / @tuple_fields(T) { ... }`.
+    /// Checks and unrolls `const for` over `@fields`, `@tuple_fields`,
+    /// `@variants`, `@variant_fields`, or `@members`.
     pub(super) fn check_const_for_stmt(
         &mut self,
         unrolled: &ast::ConstFor,

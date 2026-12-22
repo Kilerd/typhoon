@@ -1,0 +1,22 @@
+# Variant and payload descriptors of `const match x as v(payload)` cannot share
+# a name with an imported module alias (RFC-0016 §4.3 #4, §4.14 #7).
+# milestone: M4
+# errors: 2
+# error: compile-time descriptor `m` cannot share a name with imported module `m`
+
+import m;
+
+union Shape {
+    Dot
+}
+
+fn main() {
+    let s = Shape.Dot;
+    const match s as m(p) {
+        let _ = m.tag;
+    }
+    const match s as v(m) {
+        let _ = v.tag;
+    }
+    let _ = m.val();
+}

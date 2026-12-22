@@ -8,7 +8,7 @@
 //! still qualified (Option P1a).
 
 use typhoon_ast as ast;
-use typhoon_diag::{Diagnostic, Span};
+use typhoon_diag::Diagnostic;
 
 use super::Binding;
 use super::qualify::Qualify;
@@ -69,7 +69,7 @@ impl Qualify<'_, '_> {
     }
 
     /// Qualifies a reflection expression.
-    pub(super) fn reflect_expr(&mut self, expr: &mut ast::ReflectExpr, _span: Span) {
+    pub(super) fn reflect_expr(&mut self, expr: &mut ast::ReflectExpr) {
         match expr {
             ast::ReflectExpr::ConstMatch(dispatch) => self.qualify_const_match(dispatch),
             ast::ReflectExpr::ConstIf(chain) => self.qualify_const_if(chain),

@@ -425,7 +425,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
             | ast::ExprKind::DictComp { .. }
             | ast::ExprKind::If { .. }
             | ast::ExprKind::Match { .. } => self.qualify_composite(expr),
-            ast::ExprKind::Reflect(reflect) => self.reflect_expr(reflect, span),
+            ast::ExprKind::Reflect(reflect) => self.reflect_expr(reflect),
             ast::ExprKind::Int(_)
             | ast::ExprKind::Float(_)
             | ast::ExprKind::Str(_)

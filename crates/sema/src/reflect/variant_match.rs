@@ -11,11 +11,10 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use super::ConstDescriptor;
-use crate::bindings::Assigned;
 use crate::block_values::{Branch, Checked, Construct, Context, Outcome, Sink, Tail};
 use crate::check::{Checker, Flow};
 use crate::hir;
-use crate::narrow::{self, Narrowed};
+use crate::matching::ArmJoin;
 use crate::types::{EnumId, EnumKind, Type, TypeId};
 
 /// Checked `const match x as v(payload)` waiting for its enclosing [`Sink`]
@@ -43,37 +42,6 @@ struct VariantSubject {
     expr: hir::Expr,
 }
 
-/// Incremental join of `Flow`, `Assigned`, and `Narrowed` across variant arms.
-struct VariantJoin {
-    flow: Flow,
-    assigned: Assigned,
-    narrowed: Narrowed,
-    count: usize,
-}
-
-impl VariantJoin {
-    fn new() -> Self {
-        Self {
-            flow: Flow::Diverges,
-            assigned: Assigned::default(),
-            narrowed: Narrowed::new(),
-            count: 0,
-        }
-    }
-
-    fn add(&mut self, flow: Flow, mut assigned: Assigned, mut narrowed: Narrowed, visible: usize) {
-        assigned.truncate(visible);
-        narrowed.retain(|id, _| id.index() < visible);
-        self.assigned = Assigned::join(self.flow, &self.assigned, flow, &assigned);
-        let prev = std::mem::take(&mut self.narrowed);
-        self.narrowed = narrow::join(self.flow, prev, flow, narrowed);
-        if !flow.diverges() {
-            self.flow = Flow::Falls;
-        }
-        self.count += 1;
-    }
-}
-
 impl Checker<'_> {
     /// Checks `const match x as v(payload) { ... }` in `ctx`.
     pub(super) fn check_const_variant_match(
@@ -84,7 +52,9 @@ impl Checker<'_> {
         let keyword = parts.dispatch.keyword;
         self.validate_variant_match_binders(parts.variant, parts.payload);
         let subj_expr = self.check_expr(parts.subject);
-        if self.generics.validating && self.contains_opaque_param(subj_expr.ty) {
+        if self.generics.validating
+            && (subj_expr.ty == TypeId::ERROR || self.contains_opaque_param(subj_expr.ty))
+        {
             self.record_std_deferred_arm(parts.body.span);
             self.defer_block_with(
                 parts.body,
@@ -193,7 +163,7 @@ impl Checker<'_> {
             && (!bind_v || parts.payload.as_str() != parts.variant.as_str());
         let mut arms = Vec::with_capacity(count);
         let mut branches = Vec::with_capacity(count);
-        let mut join = VariantJoin::new();
+        let mut join = ArmJoin::new();
         for idx in 0..count {
             if !self.charge_const_step(keyword) {
                 self.fn_state.assigned = entry_assigned;
@@ -210,13 +180,18 @@ impl Checker<'_> {
             join.add(checked.outcome.flow(), arm_assigned, arm_narrow, visible);
             arms.push(checked);
         }
-        if join.count == 0 {
+        if join.arms == 0 {
             self.fn_state.assigned = entry_assigned;
             self.fn_state.narrowed = entry_narrow;
             return Checked::bare(Outcome::reported(keyword));
         }
-        self.fn_state.assigned = join.assigned;
-        self.fn_state.narrowed = join.narrowed;
+        if join.flow.diverges() {
+            self.fn_state.assigned = entry_assigned;
+            self.fn_state.narrowed = entry_narrow;
+        } else {
+            self.fn_state.assigned = join.assigned;
+            self.fn_state.narrowed = join.narrowed;
+        }
         let ty = self.judge_branches(Construct::ConstMatch, ctx, branches);
         let tail = ConstSwitchTail {
             subj_local: subject.local,

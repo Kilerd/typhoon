@@ -281,17 +281,20 @@ impl Checker<'_> {
     }
 
     /// Whether pure `enum` `enum_id` declares a backing type (`: int` / `: str`).
+    /// Always returns `false` until pure `enum` backing values land (RFC-0018 part 3).
     pub(super) fn enum_member_has_value(&self, enum_id: EnumId) -> bool {
         self.enum_member_value_type(enum_id).is_some()
     }
 
     /// Backing [`TypeId`] of pure `enum` `enum_id`, or `None` when unbacked.
+    /// Always returns `None` until pure `enum` backing values land (RFC-0018 part 3).
     pub(super) fn enum_member_value_type(&self, _enum_id: EnumId) -> Option<TypeId> {
         None
     }
 
     /// Backing [`ConstValue`] of pure `enum` member `(enum_id, member_idx)`,
-    /// or `None` when unbacked.
+    /// or `None` when unbacked. Always returns `None` until pure `enum`
+    /// backing values land (RFC-0018 part 3).
     fn enum_member_value(&self, _enum_id: EnumId, _member_idx: u32) -> Option<ConstValue> {
         None
     }

@@ -4,7 +4,7 @@
 # cross-variant `@field` mismatch, immutable `@field(payload, f) = rhs`,
 # `m.ValueType` as value, and unbacked `m.value` / `m.ValueType`.
 # milestone: M4
-# errors: 12
+# errors: 14
 # error: compile-time descriptor `v` cannot be used as a runtime value
 # error: compile-time descriptor `p` cannot be used as a runtime value
 # error: compile-time descriptor `f` cannot be used as a runtime value
@@ -14,6 +14,8 @@
 # error: `@field` on a union requires a payload handle from `const match ... as v(payload)`
 # error: `@field` descriptor `g` belongs to variant `Shape.Circle`, not active variant `Shape.Rect`
 # error: cannot assign to a union variant payload field via `@field`
+# error: `v` is a union variant descriptor, not a field descriptor
+# error: `@field` cannot be used on pure `enum` `Color`
 # error: `m.ValueType` is a type, not a value
 # error: pure `enum` `Color` has no backing type, so `m.value` is not available
 # error: pure `enum` `Color` has no backing type, so `m.ValueType` is not available
@@ -33,12 +35,15 @@ fn main() {
         const if v.is_tuple {
             let _ = v;
             let _ = p;
+            let _ = @field(p, v);
             const for f in @variant_fields(v) {
                 let _ = f;
                 let _ = f.name;
                 let _ = f.default;
                 let _ = @field(s, f);
                 @field(p, f) = 1;
+                let c = Color.Red;
+                @field(c, f) = 1;
             }
         } else {
             const for ov in @variants(Shape) {

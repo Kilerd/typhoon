@@ -1,12 +1,15 @@
 # End-to-end generic encode_into<T> (over std.json.JsonWriter) and decode<T>
-# covering three-tier unions (Unit/Inline/Heap), direct recursive Expr,
-# mutually recursive Stmt<->Expr, generic Either<L, R> / Opt<T>, pure enum
-# (@members, m.name, m.ordinal, m.has_value, const build m {}), and @union_tag
-# (RFC-0016 §4.6-§4.9, RFC-0018 §3.4, §4.7).
+# covering scalars, containers (list<E>, dict<str, V>), T | None,
+# Result<None, E>, tuples, structs with defaults, three-tier unions
+# (Unit/Inline/Heap), direct/mutual/container-mediated recursion
+# (Block(list<StmtNode>), Opt(Expr | None), Pos(tuple<int, Color>)),
+# generic unions (Either<L, R>, Opt<T>), pure enum (@members, const build m {}),
+# and @union_tag (RFC-0016 §4.6-§4.9, §4.16 #3, RFC-0018 §3.4, §4.7).
 # milestone: M4
-# expect: {"dir":"East","shape":{"Rect":{"w":3.0,"h":4.0}},"big":{"Large":{"a":1,"b":2,"c":3,"d":4,"e":"hi"}},"expr":{"Add":{"lhs":{"Lit":10},"rhs":{"Pair":[2,3]}}},"stmt":{"Block":{"head":{"Val":5},"tail":{"Assign":{"name":"x","val":{"Val":6}}}}},"either":{"Right":"ok"},"opt":{"Some":9},"color":"Green"}
-# expect: roundtrip=True
-# expect: tags=1,2,1,3,0,1
+# expect: {"dir":"East","shape":{"Rect":{"w":3.0,"h":4.0}},"big":{"Large":{"a":1,"b":2,"c":3,"d":4,"e":"hi"}},"expr":{"Add":{"lhs":{"Opt":{"Pos":[10,"Blue"]}},"rhs":{"Opt":null}}},"stmt":{"Block":[{"Assign":{"name":"x","val":{"Val":6}}},{"Block":[{"Assign":{"name":"y","val":{"Val":7}}}]}]},"either":{"Right":"ok"},"opt":{"Some":9},"color":"Green","items":[1,2],"meta":{"k":"v"},"tag":[5,"Red"],"note":null,"count":42}
+# expect: roundtrip=True defaults_ok=True
+# expect: res_ok={"ok":null} res_err={"err":"boom"}
+# expect: tags=1,2,1,4,0,1
 # expect: members=Red:0:False,Green:1:False,Blue:2:False
 
 import std.json.JsonWriter;
@@ -31,11 +34,18 @@ union BigUnion {
     Large(a: int, b: int, c: int, d: int, e: str)
 }
 
+enum Color {
+    Red
+    Green
+    Blue
+}
+
 @derive(Eq, Repr)
 union Expr {
     Zero
     Lit(int)
-    Pair(int, int)
+    Opt(Expr | None)
+    Pos(tuple<int, Color>)
     Add(lhs: Expr, rhs: Expr)
 }
 
@@ -43,7 +53,7 @@ union Expr {
 union StmtNode {
     Skip
     Assign(name: str, val: ExprNode)
-    Block(head: ExprNode, tail: StmtNode)
+    Block(list<StmtNode>)
 }
 
 @derive(Eq, Repr)
@@ -64,13 +74,7 @@ union Opt<T> {
     Some(T)
 }
 
-enum Color {
-    Red
-    Green
-    Blue
-}
-
-@derive(Eq, Repr)
+@derive(Repr)
 struct Bundle {
     dir: Dir
     shape: Shape
@@ -80,6 +84,11 @@ struct Bundle {
     either: Either<int, str>
     opt: Opt<int>
     color: Color
+    items: list<int>
+    meta: dict<str, str>
+    tag: tuple<int, Color>
+    note: str | None = None
+    count: int = 42
 }
 
 union JVal {
@@ -98,6 +107,54 @@ fn encode_into<T>(w: JsonWriter, x: T) -> Result<None, str> {
         int => { w.int(x); }
         float => { w.float(x)?; }
         str => { w.str(x); }
+        U | None => {
+            if x is None {
+                w.null();
+            } else {
+                encode_into<U>(w, x)?;
+            }
+        }
+        list<E> => {
+            w.begin_array();
+            for item in x {
+                encode_into<E>(w, item)?;
+            }
+            w.end_array();
+        }
+        dict<K, V> => {
+            const if K == str {
+                w.begin_object();
+                for pair in x.items() {
+                    let (k, v) = pair;
+                    w.key(k);
+                    encode_into<V>(w, v)?;
+                }
+                w.end_object();
+            } else {
+                @compile_error("dict key must be `str`");
+            }
+        }
+        Result<None, E> => {
+            w.begin_object();
+            match x {
+                Ok(_) => {
+                    w.key("ok");
+                    w.null();
+                }
+                Err(e) => {
+                    w.key("err");
+                    encode_into<E>(w, e)?;
+                }
+            }
+            w.end_object();
+        }
+        tuple => {
+            w.begin_array();
+            const for m in @tuple_fields(T) {
+                encode_into<m.Type>(w, @field(x, m))?;
+            }
+            w.end_array();
+        }
         struct => {
             w.begin_object();
             const for f in @fields(T) {
@@ -160,6 +217,39 @@ fn to_jval<T>(x: T) -> JVal {
         int => { JVal.Int(x) }
         float => { JVal.Float(x) }
         str => { JVal.Str(x) }
+        U | None => {
+            if x is None {
+                JVal.Null
+            } else {
+                to_jval<U>(x)
+            }
+        }
+        list<E> => {
+            let out: list<JVal> = [];
+            for item in x {
+                out.append(to_jval<E>(item));
+            }
+            JVal.Arr(out)
+        }
+        dict<K, V> => {
+            const if K == str {
+                let out: dict<str, JVal> = {};
+                for pair in x.items() {
+                    let (k, v) = pair;
+                    out[k] = to_jval<V>(v);
+                }
+                JVal.Obj(out)
+            } else {
+                @compile_error("dict key must be `str`")
+            }
+        }
+        tuple => {
+            let out: list<JVal> = [];
+            const for m in @tuple_fields(T) {
+                out.append(to_jval<m.Type>(@field(x, m)));
+            }
+            JVal.Arr(out)
+        }
         struct => {
             let out: dict<str, JVal> = {};
             const for f in @fields(T) {
@@ -227,6 +317,55 @@ fn decode<T>(val: JVal) -> Result<T, str> {
                 _ => { return Err("expected str"); }
             }
         }
+        U | None => {
+            match val {
+                JVal.Null => { return Ok(None); }
+                other => {
+                    let inner = decode<U>(other)?;
+                    return Ok(inner);
+                }
+            }
+        }
+        list<E> => {
+            match val {
+                JVal.Arr(items) => {
+                    let out: list<E> = [];
+                    for item in items {
+                        out.append(decode<E>(item)?);
+                    }
+                    return Ok(out);
+                }
+                _ => { return Err("expected array"); }
+            }
+        }
+        dict<K, V> => {
+            const if K == str {
+                match val {
+                    JVal.Obj(map) => {
+                        let out: dict<str, V> = {};
+                        for pair in map.items() {
+                            let (k, v) = pair;
+                            out[k] = decode<V>(v)?;
+                        }
+                        return Ok(out);
+                    }
+                    _ => { return Err("expected object"); }
+                }
+            } else {
+                @compile_error("dict key must be `str`");
+            }
+        }
+        tuple => {
+            match val {
+                JVal.Arr(elems) => {
+                    let built: T = const build T for m {
+                        decode<m.Type>(elems[m.index])?
+                    };
+                    return Ok(built);
+                }
+                _ => { return Err("expected tuple array"); }
+            }
+        }
         struct => {
             match val {
                 JVal.Obj(map) => {
@@ -234,7 +373,11 @@ fn decode<T>(val: JVal) -> Result<T, str> {
                         if f.name in map {
                             decode<f.Type>(map[f.name])?
                         } else {
-                            return Err("missing field " + f.name);
+                            const if f.has_default {
+                                f.default
+                            } else {
+                                return Err("missing field " + f.name);
+                            }
                         }
                     };
                     return Ok(built);
@@ -334,27 +477,57 @@ fn list_members<T>() -> str {
     out
 }
 
+fn encode_str<T>(x: T) -> Result<str, str> {
+    let w = JsonWriter.new();
+    encode_into(w, x)?;
+    Ok(w.to_str())
+}
+
 fn main() -> Result<None, str> {
     let b = Bundle(
         dir=Dir.East,
         shape=Shape.Rect(w=3.0, h=4.0),
         big=BigUnion.Large(a=1, b=2, c=3, d=4, e="hi"),
-        expr=Expr.Add(lhs=Expr.Lit(10), rhs=Expr.Pair(2, 3)),
-        stmt=StmtNode.Block(
-            head=ExprNode.Val(5),
-            tail=StmtNode.Assign(name="x", val=ExprNode.Val(6)),
-        ),
+        expr=Expr.Add(lhs=Expr.Opt(Expr.Pos((10, Color.Blue))), rhs=Expr.Opt(None)),
+        stmt=StmtNode.Block([
+            StmtNode.Assign(name="x", val=ExprNode.Val(6)),
+            StmtNode.Block([StmtNode.Assign(name="y", val=ExprNode.Val(7))]),
+        ]),
         either=Either.Right("ok"),
         opt=Opt.Some(9),
         color=Color.Green,
+        items=[1, 2],
+        meta={"k": "v"},
+        tag=(5, Color.Red),
     );
-    let w = JsonWriter.new();
-    encode_into(w, b)?;
-    print(w.to_str());
+    let orig_json = encode_str(b)?;
+    print(orig_json);
 
     let jv = to_jval(b);
     let decoded = decode<Bundle>(jv)?;
-    print(f"roundtrip={decoded == b}");
+    let same = encode_str(decoded)? == orig_json
+        and decoded.expr == b.expr
+        and decoded.stmt == b.stmt
+        and decoded.tag == b.tag
+        and decoded.meta["k"] == "v";
+    # Also verify struct field defaults when `note` and `count` are omitted.
+    let mut omitted_ok = False;
+    match jv {
+        JVal.Obj(m) => {
+            let _ = m.pop("note");
+            let _ = m.pop("count");
+            let rebuilt = decode<Bundle>(JVal.Obj(m))?;
+            omitted_ok = encode_str(rebuilt)? == orig_json
+                and rebuilt.note is None
+                and rebuilt.count == 42;
+        }
+        _ => {}
+    }
+    print(f"roundtrip={same} defaults_ok={omitted_ok}");
+
+    let r_ok: Result<None, str> = Ok(None);
+    let r_err: Result<None, str> = Err("boom");
+    print(f"res_ok={encode_str(r_ok)?} res_err={encode_str(r_err)?}");
     print(
         f"tags={@union_tag(b.dir)},{@union_tag(b.shape)},{@union_tag(b.big)},"
         + f"{@union_tag(b.expr)},{@union_tag(Either<int, str>.Left(1))},{@union_tag(b.opt)}",

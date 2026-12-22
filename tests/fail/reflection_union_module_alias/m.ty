@@ -1,0 +1,3 @@
+pub fn val() -> int {
+    1
+}

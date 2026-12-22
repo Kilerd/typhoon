@@ -30,7 +30,6 @@ impl Checker<'_> {
     fn check_union_tag(&mut self, target: &ast::Expr, span: Span) -> hir::Expr {
         let obj = self.check_expr(target);
         if self.generics.validating && self.contains_opaque_param(obj.ty) {
-            self.fn_state.reflect.saw_deferred_const = true;
             return hir::Expr {
                 kind: hir::ExprKind::Int(0),
                 ty: TypeId::INT,
@@ -283,6 +282,12 @@ impl Checker<'_> {
                 );
                 self.error_expr(span)
             }
+            ConstDescriptor::EnumVariant { .. }
+            | ConstDescriptor::VariantPayload { .. }
+            | ConstDescriptor::EnumMember { .. } => {
+                self.report_non_field_descriptor(desc_ident, desc);
+                self.error_expr(span)
+            }
             _ => {
                 let active = self.variant_display(enum_id, variant_idx);
                 let owner = self.descriptor_owner_display(desc);
@@ -338,13 +343,8 @@ impl Checker<'_> {
                 self.check_expr(value);
                 None
             }
-            (Type::Enum(_), _) => {
-                self.error(
-                    Diagnostic::error(
-                        "cannot assign to a union variant payload field via `@field`",
-                    )
-                    .with_label(target_span, "union variant payloads are immutable"),
-                );
+            (Type::Enum(id), _) => {
+                self.report_enum_field_write(id, obj.ty, target_span);
                 self.check_expr(value);
                 None
             }
@@ -429,6 +429,41 @@ impl Checker<'_> {
         );
     }
 
+    fn report_enum_field_write(&mut self, id: EnumId, ty: TypeId, target_span: Span) {
+        let diag = match self.types.enum_info(id).kind {
+            EnumKind::Union => {
+                Diagnostic::error("cannot assign to a union variant payload field via `@field`")
+                    .with_label(target_span, "union variant payloads are immutable")
+            }
+            EnumKind::Pure => {
+                let name = self.types.name(ty);
+                Diagnostic::error(format!("`@field` cannot be used on pure `enum` `{name}`"))
+                    .with_label(target_span, "pure enums have no payload fields")
+            }
+        };
+        self.error(diag);
+    }
+
+    fn report_non_field_descriptor(&mut self, ident: &ast::Ident, desc: ConstDescriptor) {
+        let kind = match desc {
+            ConstDescriptor::EnumVariant { .. } => "a union variant descriptor",
+            ConstDescriptor::VariantPayload { .. } => "a variant payload handle",
+            ConstDescriptor::EnumMember { .. } => "a pure `enum` member descriptor",
+            _ => "not a field descriptor",
+        };
+        self.error(
+            Diagnostic::error(format!(
+                "`{}` is {kind}, not a field descriptor",
+                ident.as_str()
+            ))
+            .with_label(
+                ident.span,
+                "expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, \
+                 `@variant_fields(...)`, or `const build`",
+            ),
+        );
+    }
+
     fn report_field_mismatch(
         &mut self,
         desc_ident: &ast::Ident,
@@ -436,6 +471,15 @@ impl Checker<'_> {
         found_ty: TypeId,
         span: Span,
     ) {
+        if matches!(
+            desc,
+            ConstDescriptor::EnumVariant { .. }
+                | ConstDescriptor::VariantPayload { .. }
+                | ConstDescriptor::EnumMember { .. }
+        ) {
+            self.report_non_field_descriptor(desc_ident, desc);
+            return;
+        }
         let owner = self.descriptor_owner_display(desc);
         let found = self.types.name(found_ty);
         self.error(
