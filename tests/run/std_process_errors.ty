@@ -1,0 +1,33 @@
+# std.process pre-spawn validation and missing executable errors (RFC-0017 §4.3 #1, §4.7).
+# milestone: M4
+# wasm: error only available on the native target
+# expect: "run /no/such/typhoon/bin: not found"
+# expect: "run : not found"
+# expect: "run bad\x00prog: not found"
+# expect: "run /bin/sh: other error"
+# expect: "run /bin/sh: other error"
+# expect: "run /bin/sh: other error"
+# expect: "run /bin/sh: other error"
+# expect: "run /bin/sh: other error"
+
+import std.process;
+
+fn show_err(cmd: process.Command) {
+    let r = cmd.output();
+    if r is Err {
+        print(repr(r.message()));
+    } else {
+        print("UNEXPECTED_OK");
+    }
+}
+
+fn main() {
+    show_err(process.command("/no/such/typhoon/bin"));
+    show_err(process.command(""));
+    show_err(process.command("bad\x00prog"));
+    show_err(process.command("/bin/sh").arg(b"a\x00b"));
+    show_err(process.command("/bin/sh").env("", "v"));
+    show_err(process.command("/bin/sh").env("A=B", "v"));
+    show_err(process.command("/bin/sh").env("A\x00B", "v"));
+    show_err(process.command("/bin/sh").env("A", "v\x00x"));
+}

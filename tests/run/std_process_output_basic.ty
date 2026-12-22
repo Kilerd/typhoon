@@ -1,0 +1,41 @@
+# Basic std.process Command.output(), arg(bytes | str), args(list<str>), and Output snapshots (RFC-0017).
+# milestone: M4
+# wasm: error only available on the native target
+# expect: True 0 None 0
+# expect: out:hello:world:raw
+# expect: err:warn
+# expect: out:hello:world:raw
+# expect: err:warn
+
+import std.io;
+import std.process;
+
+fn main() -> Result<None, io.IoError> {
+    let mut raw = b"raw";
+    let mut extra = ["world"];
+    let cmd = process.command("/bin/sh");
+    cmd.args(["-c", "printf 'out:%s:%s:%s' \"$1\" \"$2\" \"$3\"; printf 'err:warn' >&2", "sh"]);
+    cmd.arg("hello");
+    cmd.args(extra);
+    cmd.arg(raw);
+
+    # Mutating source buffers after configuration must not affect `cmd`.
+    raw.append(33);
+    extra.append("ignored");
+
+    let out = cmd.output()?;
+    let st = out.status();
+    print(st.success(), st.code(), st.signal(), st.exit_code());
+
+    let s1 = out.stdout();
+    let e1 = out.stderr();
+    print(s1.decode_lossy());
+    print(e1.decode_lossy());
+
+    # Mutating returned `bytes` must not corrupt subsequent reads of `out`.
+    s1.clear();
+    e1.clear();
+    print(out.stdout().decode_lossy());
+    print(out.stderr().decode_lossy());
+    return Ok(None);
+}

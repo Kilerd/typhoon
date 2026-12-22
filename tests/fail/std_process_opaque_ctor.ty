@@ -1,0 +1,14 @@
+# Opaque std.process types have no constructors (RFC-0017 §4.1 #4).
+# milestone: M4
+# error: the type `std.process.Command` has no constructor
+# error: the type `std.process.Output` has no constructor
+# error: the type `std.process.ExitStatus` has no constructor
+# errors: 3
+
+import std.process;
+
+fn main() {
+    let _ = process.Command();
+    let _ = process.Output();
+    let _ = process.ExitStatus();
+}

@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use super::{
-    NetFn, STD_ITEMS, STD_MODULES, StdFn, StdItemKind, Targets, find_item_elsewhere, has_module,
-    is_native_only_module, lookup_fn, lookup_item, lookup_key, lookup_type,
+    NetFn, ProcessFn, STD_ITEMS, STD_MODULES, StdFn, StdItemKind, Targets, find_item_elsewhere,
+    has_module, is_native_only_module, lookup_fn, lookup_item, lookup_key, lookup_type,
 };
 use crate::types::OpaqueKind;
 
@@ -33,7 +33,9 @@ fn std_items_belong_to_known_modules_without_duplicates() {
             item.module,
             item.name
         );
-        let expected_target = if matches!(item.module, "std.net" | "std.signal") {
+        let expected_target = if matches!(item.module, "std.net" | "std.signal")
+            || (item.module == "std.process" && item.name != "exit")
+        {
             Targets::NativeOnly
         } else {
             Targets::Both
@@ -42,6 +44,7 @@ fn std_items_belong_to_known_modules_without_duplicates() {
     }
     assert!(is_native_only_module("std.net"));
     assert!(is_native_only_module("std.signal"));
+    assert!(!is_native_only_module("std.process"));
     assert!(!is_native_only_module("std.fs"));
     assert!(!is_native_only_module("std.os"));
 }
@@ -161,4 +164,25 @@ fn std_sources_builtin_trait_names_match_sema_builtins() {
         typhoon_std_sources::BUILTIN_TRAIT_NAMES,
         sema_names.as_slice()
     );
+}
+
+#[test]
+fn process_lookups_match_table() {
+    assert_eq!(
+        lookup_fn("std.process.command"),
+        Some(StdFn::Process(ProcessFn::Command))
+    );
+    assert_eq!(lookup_fn("std.process.Command"), None);
+    assert_eq!(lookup_fn("std.process.Output"), None);
+    assert_eq!(lookup_fn("std.process.ExitStatus"), None);
+    assert_eq!(
+        lookup_type("std.process.Command"),
+        Some(OpaqueKind::Command)
+    );
+    assert_eq!(lookup_type("std.process.Output"), Some(OpaqueKind::Output));
+    assert_eq!(
+        lookup_type("std.process.ExitStatus"),
+        Some(OpaqueKind::ExitStatus)
+    );
+    assert_eq!(lookup_type("std.process.command"), None);
 }

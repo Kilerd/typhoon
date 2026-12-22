@@ -430,7 +430,8 @@ impl<'p> Emitter<'p> {
             }
             hir::StdFn::SignalCatchShutdown
             | hir::StdFn::SignalShutdownRequested
-            | hir::StdFn::Net(_) => {
+            | hir::StdFn::Net(_)
+            | hir::StdFn::Process(_) => {
                 self.record_native_only_std_error(std_fn, ty);
             }
             hir::StdFn::IoErrorMessage => self.std_ptr_call(func, args, Rt::IoErrorMessage, false),

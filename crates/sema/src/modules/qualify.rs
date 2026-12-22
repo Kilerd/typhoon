@@ -849,12 +849,21 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 for arg in args.iter_mut() {
                     self.ty(arg);
                 }
+                let qualified = if name.as_ident().is_none() {
+                    Some((name.to_string(), name.span()))
+                } else {
+                    None
+                };
                 let resolved = match name.as_ident() {
                     Some(ident) => self.plain_type(ident),
                     None => self.resolve(name),
                 };
                 if !resolved {
                     ty.kind = ast::TypeExprKind::Error;
+                } else if let Some((display, span)) = qualified
+                    && let Some(ident) = name.as_ident()
+                {
+                    self.record_native_only_type_ref(ident.as_str(), display, span);
                 }
             }
             ast::TypeExprKind::Union(members) => {
@@ -864,6 +873,33 @@ impl<'q, 'a> Qualify<'q, 'a> {
             }
             ast::TypeExprKind::None | ast::TypeExprKind::Error => {}
         }
+    }
+
+    /// Records a qualified type annotation targeting a native-only virtual
+    /// standard library type (RFC-0017 §4.9 #2). Runs unconditionally across
+    /// all type positions (signatures, struct fields, generic arguments), not
+    /// gated on `in_fn_body`.
+    fn record_native_only_type_ref(&mut self, key: &str, display: String, span: Span) {
+        let Some(item) = crate::stdlib::lookup_key(key) else {
+            return;
+        };
+        if item.targets != crate::stdlib::Targets::NativeOnly
+            || !matches!(item.kind, crate::stdlib::StdItemKind::Type(_))
+        {
+            return;
+        }
+        let entry_import = self.checker.modules.entry_import_of(self.module);
+        self.checker.record_native_only(
+            self.module,
+            NativeOnlyUse {
+                display,
+                source: item.module.to_string(),
+                span,
+                entry_import,
+                kind: NativeOnlyKind::StdVirtual,
+                form: NativeOnlyForm::TypeRef,
+            },
+        );
     }
 
     /// Whether the plain type name `name` may stand: a builtin type, which
