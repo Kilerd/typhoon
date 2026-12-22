@@ -7,7 +7,6 @@ import support.buf.ByteBuf;
 struct PositionedAnn {
     pos: int
     ann: layout.LineAnn
-    overlapped: bool
 }
 
 fn format_line_num(line_num: int, width: int) -> str {
@@ -207,7 +206,7 @@ fn anns_overlap(a1: layout.LineAnn, a2: layout.LineAnn, padding: int) -> bool {
     );
 }
 
-fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, int> {
+fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, list<bool>, int> {
     let n = len(anns);
     let overlap: list<bool> = [];
     let mut z = 0;
@@ -242,7 +241,7 @@ fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, i
             }
             j += 1;
         }
-        positioned.append(PositionedAnn(pos=p, ann=ann, overlapped=False));
+        positioned.append(PositionedAnn(pos=p, ann=ann));
         let mut k = i + 1;
         while k < n {
             let nxt = anns[k];
@@ -266,15 +265,10 @@ fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, i
         }
         i += 1;
     }
-    let mut oi = 0;
-    while oi < n {
-        positioned[oi].overlapped = overlap[oi];
-        oi += 1;
-    }
     if line_len != 0 {
         line_len += 1;
     }
-    return (positioned, line_len);
+    return (positioned, overlap, line_len);
 }
 
 fn invert_all_multiline_starts(positioned: list<PositionedAnn>, line_len: int) -> int {
@@ -354,6 +348,7 @@ fn draw_multiline_connectors(
 fn draw_labels_and_underlines(
     buf: text.PlainBuffer,
     positioned: list<PositionedAnn>,
+    overlap: list<bool>,
     line_offset: int,
     code_offset: int,
     left: int,
@@ -391,10 +386,11 @@ fn draw_labels_and_underlines(
         }
         j += 1;
     }
+    # Match annotate-snippets 0.12.16: index pre-sort `overlap` by the post-sort loop index.
     let mut k = 0;
     while k < n {
         let ann = positioned[k].ann;
-        if not positioned[k].overlapped and ann.kind == layout.LineAnnKind.Singleline {
+        if not overlap[k] and ann.kind == layout.LineAnnKind.Singleline {
             let width = ann.end.display - ann.start.display;
             if width > term_width * 2 and width > 13 {
                 let pad = max(term_width // 3, 5);
@@ -449,7 +445,7 @@ pub fn render_source_line(
         ci += 1;
     }
     sort_anns_desc_start(anns);
-    let (positioned, raw_line_len) = compute_positions(anns);
+    let (positioned, overlap, raw_line_len) = compute_positions(anns);
     let line_len = invert_all_multiline_starts(positioned, raw_line_len);
     let mut r = 0;
     while r <= line_len {
@@ -460,6 +456,7 @@ pub fn render_source_line(
     draw_labels_and_underlines(
         buf,
         positioned,
+        overlap,
         line_offset,
         code_offset,
         left,

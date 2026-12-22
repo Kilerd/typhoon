@@ -141,7 +141,7 @@ impl MultilineAnn {
 }
 
 fn is_meaningful_line(s: str) -> bool {
-    let t = s.strip();
+    let t = text.trim_unicode_ws(s);
     if t.startswith("//") and not (t.startswith("///") or t.startswith("//!")) {
         return False;
     }
@@ -443,13 +443,9 @@ impl SnippetMap {
 }
 
 pub struct Margin {
-    whitespace_left: int
-    span_left: int
-    span_right: int
     computed_left: int
     computed_right: int
     term_width: int
-    label_right: int
 }
 
 impl Margin {
@@ -488,13 +484,9 @@ impl Margin {
             }
         }
         return Margin(
-            whitespace_left=wl,
-            span_left=sl,
-            span_right=sr,
             computed_left=cl,
             computed_right=cr,
             term_width=term_width,
-            label_right=lr,
         );
     }
 

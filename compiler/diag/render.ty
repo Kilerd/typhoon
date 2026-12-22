@@ -4,6 +4,7 @@ import std.process;
 
 import diag.engine;
 import diag.source_map;
+import diag.text;
 import diag.types;
 import support.buf.ByteBuf;
 
@@ -315,7 +316,11 @@ fn test_footers_no_label_and_boundaries() {
 
     let d_oob = types.Diagnostic.error("bogus span");
     d_oob.add_label(types.span_new(f, 10000, 20000), "here");
-    assert_true(render_diagnostic(d_oob, sm).startswith("error: bogus span"), "clamped oob");
+    assert_eq_str(
+        render_diagnostic(d_oob, sm),
+        "error: bogus span\n --> m.ty:1:12\n  |\n1 | let x = 1;\n  |           ^ here",
+        "clamped oob exact",
+    );
 
     # Empty file EOF span.
     let d_emp = types.Diagnostic.error("empty source");
@@ -423,12 +428,121 @@ fn test_render_all_variants() {
     );
 }
 
+fn test_unicode_width_alignment() {
+    assert_eq_int(text.char_width(0x17D8), 3, "width U+17D8");
+    assert_eq_int(text.char_width(0x1F5A5), 1, "width desktop symbol");
+    assert_eq_int(text.char_width(0x2705), 2, "width check mark");
+    assert_eq_int(text.char_width(0xFE0F), 0, "width VS16");
+
+    let sm = source_map.SourceMap.new();
+    let s1 = "    print(\"✅ done\", totl);\n";
+    let f1 = sm.add("check.ty", s1);
+    let d1 = types.Diagnostic.error("cannot find value `totl`");
+    d1.add_label(span_of(f1, s1, "totl"), "not found");
+    assert_eq_str(
+        render_diagnostic(d1, sm),
+        "error: cannot find value `totl`\n --> check.ty:1:21\n  |\n1 |     print(\"✅ done\", totl);\n  |                      ^^^^ not found",
+        "emoji check mark width 2",
+    );
+
+    let s2 = "    print(\"⚠" + chr(0xFE0F) + " warn\", totl);\n";
+    let f2 = sm.add("warn.ty", s2);
+    let d2 = types.Diagnostic.error("cannot find value `totl`");
+    d2.add_label(span_of(f2, s2, "totl"), "not found");
+    assert_eq_str(
+        render_diagnostic(d2, sm),
+        "error: cannot find value `totl`\n --> warn.ty:1:22\n  |\n1 |     print(\"⚠" + chr(0xFE0F) + " warn\", totl);\n  |                     ^^^^ not found",
+        "emoji warning sign with VS16",
+    );
+
+    let s3 = "    print(\"สวัสดี\", totl);\n";
+    let f3 = sm.add("thai.ty", s3);
+    let d3 = types.Diagnostic.error("cannot find value `totl`");
+    d3.add_label(span_of(f3, s3, "totl"), "not found");
+    assert_eq_str(
+        render_diagnostic(d3, sm),
+        "error: cannot find value `totl`\n --> thai.ty:1:21\n  |\n1 |     print(\"สวัสดี\", totl);\n  |                   ^^^^ not found",
+        "thai combining marks width 0",
+    );
+
+    let s4 = "    print(\"नमस्ते\", totl);\n";
+    let f4 = sm.add("deva.ty", s4);
+    let d4 = types.Diagnostic.error("cannot find value `totl`");
+    d4.add_label(span_of(f4, s4, "totl"), "not found");
+    assert_eq_str(
+        render_diagnostic(d4, sm),
+        "error: cannot find value `totl`\n --> deva.ty:1:21\n  |\n1 |     print(\"नमस्ते\", totl);\n  |                   ^^^^ not found",
+        "devanagari combining marks width 0",
+    );
+}
+
+fn test_margin_and_folding_edges() {
+    let sm = source_map.SourceMap.new();
+
+    # Unicode whitespace line (U+3000 + U+00A0) folded out in multiline span.
+    let uws = "fn f() {\n    let a = 1;\n    let b = 2;\n" + chr(0x3000) + chr(0x00A0) + "\n    let d = 4;\n    let e = 5;\n    let f = 6;\n}\n";
+    let f_uws = sm.add("uws.ty", uws);
+    let d_uws = types.Diagnostic.error("long block");
+    d_uws.add_label(types.span_new(f_uws, 0, len(uws.encode()) - 1), "body");
+    assert_eq_str(
+        render_diagnostic(d_uws, sm),
+        "error: long block\n --> uws.ty:1:1\n  |\n1 | / fn f() {\n2 | |     let a = 1;\n3 | |     let b = 2;\n... |\n7 | |     let f = 6;\n8 | | }\n  | |_^ body",
+        "unicode whitespace multiline folding",
+    );
+
+    # Margin deep-indent left cropping (> 20 leading spaces).
+    let s_ind = "                                    let x = bad;\n";
+    let f_ind = sm.add("indent.ty", s_ind);
+    let d_ind = types.Diagnostic.error("undefined name");
+    d_ind.add_label(span_of(f_ind, s_ind, "bad"), "not found");
+    assert_eq_str(
+        render_diagnostic(d_ind, sm),
+        "error: undefined name\n --> indent.ty:1:45\n  |\n1 | ...                   let x = bad;\n  |                               ^^^ not found",
+        "margin deep indent left crop",
+    );
+
+    # Margin long-line right cropping (> 140 display columns).
+    let s_long = "let prefix_segment_01 = 1; let prefix_segment_02 = 2; let prefix_segment_03 = 3; bad_call(123) + suffix_segment_01 + suffix_segment_02 + suffix_segment_03 + suffix_segment_04 + suffix_segment_05;\n";
+    let f_long = sm.add("long.ty", s_long);
+    let d_long = types.Diagnostic.error("bad call");
+    d_long.add_label(span_of(f_long, s_long, "bad_call(123)"), "here");
+    assert_eq_str(
+        render_diagnostic(d_long, sm),
+        "error: bad call\n --> long.ty:1:82\n  |\n1 | let prefix_segment_01 = 1; let prefix_segment_02 = 2; let prefix_segment_03 = 3; bad_call(123) + suffix_segment_01 + suffix_segment_0...\n  |                                                                                  ^^^^^^^^^^^^^ here",
+        "margin long line right crop",
+    );
+
+    # Control char replacement (ESC -> ␛) and 9-line EOF gutter width (stays 1 digit).
+    let s_esc = "let s = \"" + chr(0x1B) + "[31m\";\n";
+    let f_esc = sm.add("esc.ty", s_esc);
+    let d_esc = types.Diagnostic.error("control byte");
+    d_esc.add_label(types.span_new(f_esc, 9, 10), "escape");
+    assert_eq_str(
+        render_diagnostic(d_esc, sm),
+        "error: control byte\n --> esc.ty:1:10\n  |\n1 | let s = \"␛[31m\";\n  |          ^ escape",
+        "control char esc replacement",
+    );
+
+    let s9 = "a\nb\nc\nd\ne\nf\ng\nh\ni\n";
+    let f9 = sm.add("nine.ty", s9);
+    let end9 = len(s9.encode());
+    let d9 = types.Diagnostic.error("eof");
+    d9.add_label(types.span_new(f9, end9, end9), "here");
+    assert_eq_str(
+        render_diagnostic(d9, sm),
+        "error: eof\n --> nine.ty:9:3\n  |\n9 | i\n  |  ^ here",
+        "nine lines eof gutter width",
+    );
+}
+
 pub fn run_render_self_test() {
     test_source_map();
     test_basic_headers_and_single_line();
     test_multifile_and_utf8();
     test_multiline_and_overlaps();
     test_footers_no_label_and_boundaries();
+    test_unicode_width_alignment();
+    test_margin_and_folding_edges();
     test_real_stage0_parity();
     test_render_all_variants();
 }

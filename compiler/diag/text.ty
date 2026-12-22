@@ -1,5 +1,6 @@
 # UTF-8 display width, whitespace normalization, and plain 2D text buffer.
 
+import diag.width_table;
 import support.buf.ByteBuf;
 
 pub fn decode_utf8_at(raw: bytes, idx: int) -> tuple<int, int> {
@@ -26,47 +27,6 @@ pub fn decode_utf8_at(raw: bytes, idx: int) -> tuple<int, int> {
     return (0xFFFD, idx + 1);
 }
 
-pub fn is_wide_cp(cp: int) -> bool {
-    if cp < 0x1100 {
-        return False;
-    }
-    if cp <= 0x115F or cp == 0x2329 or cp == 0x232A {
-        return True;
-    }
-    if cp >= 0x2E80 and cp <= 0xA4CF and cp != 0x303F {
-        return True;
-    }
-    if (cp >= 0xAC00 and cp <= 0xD7A3) or (cp >= 0xF900 and cp <= 0xFAFF) {
-        return True;
-    }
-    if (cp >= 0xFE10 and cp <= 0xFE19) or (cp >= 0xFE30 and cp <= 0xFE6F) {
-        return True;
-    }
-    if (cp >= 0xFF00 and cp <= 0xFF60) or (cp >= 0xFFE0 and cp <= 0xFFE6) {
-        return True;
-    }
-    if (cp >= 0x1F300 and cp <= 0x1FAFF) or (cp >= 0x20000 and cp <= 0x3FFFD) {
-        return True;
-    }
-    return False;
-}
-
-pub fn is_zero_width_cp(cp: int) -> bool {
-    if cp == 0x200B or cp == 0x200C or cp == 0x200D or cp == 0xFEFF {
-        return True;
-    }
-    if (cp >= 0x0300 and cp <= 0x036F) or (cp >= 0x1AB0 and cp <= 0x1AFF) {
-        return True;
-    }
-    if (cp >= 0x1DC0 and cp <= 0x1DFF) or (cp >= 0x20D0 and cp <= 0x20FF) {
-        return True;
-    }
-    if cp >= 0xFE20 and cp <= 0xFE2F {
-        return True;
-    }
-    return False;
-}
-
 pub fn char_width(cp: int) -> int {
     if cp == 0x09 {
         return 4;
@@ -77,10 +37,16 @@ pub fn char_width(cp: int) -> int {
     if (cp >= 0x202A and cp <= 0x202E) or (cp >= 0x2066 and cp <= 0x2069) {
         return 1;
     }
-    if is_zero_width_cp(cp) {
+    if cp < 0xA0 {
+        return 1;
+    }
+    if cp == 0x17D8 {
+        return 3;
+    }
+    if width_table.is_zero_width(cp) {
         return 0;
     }
-    if is_wide_cp(cp) {
+    if width_table.is_wide(cp) {
         return 2;
     }
     return 1;
@@ -110,6 +76,32 @@ pub fn is_whitespace_cp(cp: int) -> bool {
         return True;
     }
     return False;
+}
+
+pub fn trim_unicode_ws(s: str) -> str {
+    let raw = s.encode();
+    let n = len(raw);
+    let mut start = 0;
+    while start < n {
+        let (cp, next_i) = decode_utf8_at(raw, start);
+        if not is_whitespace_cp(cp) {
+            break;
+        }
+        start = next_i;
+    }
+    if start == n {
+        return "";
+    }
+    let mut end = start;
+    let mut cur = start;
+    while cur < n {
+        let (cp, next_i) = decode_utf8_at(raw, cur);
+        if not is_whitespace_cp(cp) {
+            end = next_i;
+        }
+        cur = next_i;
+    }
+    return raw[start:end].decode().expect("trim_unicode_ws: valid UTF-8");
 }
 
 pub fn normalize_whitespace(s: str) -> str {
