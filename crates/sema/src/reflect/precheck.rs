@@ -54,15 +54,15 @@ impl Checker<'_> {
     pub(super) fn precheck_deferred_block(
         &mut self,
         block: &ast::Block,
-        desc: Option<&ast::Ident>,
+        descs: &[&ast::Ident],
         binders: &[String],
         in_value: bool,
     ) {
         let mut env = PrecheckEnv::default();
-        if let Some(ident) = desc
-            && ident.as_str() != "_"
-        {
-            env.descriptors.push((ident.name.clone(), ident.span));
+        for ident in descs {
+            if ident.as_str() != "_" {
+                env.descriptors.push((ident.name.clone(), ident.span));
+            }
         }
         env.type_binders.extend(binders.iter().cloned());
         self.precheck_block(block, &mut env, in_value);
@@ -189,14 +189,6 @@ impl Checker<'_> {
     }
 
     fn precheck_const_for(&mut self, unrolled: &ast::ConstFor, env: &mut PrecheckEnv) {
-        if matches!(
-            unrolled.iter,
-            ast::ConstIter::Variants(_)
-                | ast::ConstIter::VariantFields(_)
-                | ast::ConstIter::Members(_)
-        ) {
-            return;
-        }
         self.precheck_descriptor_binder(&unrolled.var, env);
         let mark = env.descriptors.len();
         if unrolled.var.as_str() != "_" {
@@ -227,8 +219,27 @@ impl Checker<'_> {
         env: &mut PrecheckEnv,
         in_value: bool,
     ) {
-        let ast::ConstMatchKind::Type { arms, .. } = &dispatch.kind else {
-            return;
+        let arms = match &dispatch.kind {
+            ast::ConstMatchKind::Type { arms, .. } => arms,
+            ast::ConstMatchKind::Variant {
+                variant,
+                payload,
+                body,
+                ..
+            } => {
+                self.precheck_descriptor_binder(variant, env);
+                let mark = env.descriptors.len();
+                if variant.as_str() != "_" {
+                    env.descriptors.push((variant.name.clone(), variant.span));
+                }
+                self.precheck_descriptor_binder(payload, env);
+                if payload.as_str() != "_" && payload.as_str() != variant.as_str() {
+                    env.descriptors.push((payload.name.clone(), payload.span));
+                }
+                self.precheck_block(body, env, in_value);
+                env.descriptors.truncate(mark);
+                return;
+            }
         };
         let mut resolved = Vec::with_capacity(arms.len());
         let mut arm_binders: Vec<Vec<String>> = Vec::with_capacity(arms.len());

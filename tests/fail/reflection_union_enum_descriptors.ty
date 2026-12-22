@@ -1,0 +1,59 @@
+# Union & pure enum descriptor diagnostics (RFC-0016 §4.14 #4-#6, #13-#14,
+# RFC-0018 §4.7 #3, §4.8 #21): descriptor escape, tuple variant `.name`,
+# variant field `.default`, `@field` on union value vs payload handle,
+# cross-variant `@field` mismatch, immutable `@field(payload, f) = rhs`,
+# `m.ValueType` as value, and unbacked `m.value` / `m.ValueType`.
+# milestone: M4
+# errors: 12
+# error: compile-time descriptor `v` cannot be used as a runtime value
+# error: compile-time descriptor `p` cannot be used as a runtime value
+# error: compile-time descriptor `f` cannot be used as a runtime value
+# error: compile-time descriptor `m` cannot be used as a runtime value
+# error: tuple variant field descriptor `f` has no `.name` property
+# error: union variant field descriptor `f` has no `.default` property
+# error: `@field` on a union requires a payload handle from `const match ... as v(payload)`
+# error: `@field` descriptor `g` belongs to variant `Shape.Circle`, not active variant `Shape.Rect`
+# error: cannot assign to a union variant payload field via `@field`
+# error: `m.ValueType` is a type, not a value
+# error: pure `enum` `Color` has no backing type, so `m.value` is not available
+# error: pure `enum` `Color` has no backing type, so `m.ValueType` is not available
+
+union Shape {
+    Circle(int)
+    Rect(w: int, h: int)
+}
+
+enum Color {
+    Red
+}
+
+fn main() {
+    let s = Shape.Circle(5);
+    const match s as v(p) {
+        const if v.is_tuple {
+            let _ = v;
+            let _ = p;
+            const for f in @variant_fields(v) {
+                let _ = f;
+                let _ = f.name;
+                let _ = f.default;
+                let _ = @field(s, f);
+                @field(p, f) = 1;
+            }
+        } else {
+            const for ov in @variants(Shape) {
+                const if ov.is_tuple {
+                    const for g in @variant_fields(ov) {
+                        let _ = @field(p, g);
+                    }
+                }
+            }
+        }
+    }
+    const for m in @members(Color) {
+        let _ = m;
+        let _ = m.ValueType;
+        let _ = m.value;
+        let _: m.ValueType = 1;
+    }
+}

@@ -17,6 +17,7 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::{Checker, Flow};
 use crate::hir;
 use crate::matching::MatchTail;
+use crate::reflect::ConstSwitchTail;
 use crate::types::TypeId;
 
 pub(crate) use branches::{Branch, Branching, Construct};
@@ -117,6 +118,9 @@ pub(crate) enum Tail {
     /// A `match` expression, whose arms store their own values; its
     /// decision tree is built once the store is known (§4.7 #4).
     Match(Box<MatchTail>),
+    /// A `const match x as v(payload)` expression, whose per-variant arms
+    /// store their own values into a single `Stmt::Switch` (RFC-0016 §4.7).
+    ConstSwitch(Box<ConstSwitchTail>),
 }
 
 /// Where the value of a block is stored (RFC-0015 §4.11 #2).
@@ -167,6 +171,7 @@ impl Tail {
             Tail::Expr(value) => value.span,
             Tail::If { span, .. } => *span,
             Tail::Match(tail) => tail.span,
+            Tail::ConstSwitch(tail) => tail.span,
         }
     }
 }
@@ -204,6 +209,7 @@ impl Checker<'_> {
                 });
             }
             Tail::Match(tail) => out.push(self.store_match(*tail, sink)),
+            Tail::ConstSwitch(tail) => out.push(self.store_const_switch(*tail, sink)),
         }
     }
 }

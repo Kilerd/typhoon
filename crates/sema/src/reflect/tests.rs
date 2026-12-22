@@ -802,3 +802,339 @@ fn main() {
     let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
     res.expect("outer diverging const build must retain Outer type across nested Inner build");
 }
+
+const UNION_ENUM_STD_REFLECT: &str = r#"
+pub fn describe<T>(x: T) -> str {
+    const match T {
+        int => { return f"int({x})"; }
+        str => { return f"str({x})"; }
+        union => {
+            let tag = @union_tag(x);
+            let detail = const match x as v(payload) {
+                const if v.is_unit {
+                    f"{v.name}@{tag}"
+                } else const if v.is_tuple {
+                    let mut s = f"{v.name}(";
+                    const for f in @variant_fields(v) {
+                        const if f.index > 0 {
+                            s += ",";
+                        }
+                        s += describe<f.Type>(@field(payload, f));
+                    }
+                    s + ")"
+                } else {
+                    let mut s = f"{v.name}{{";
+                    const for f in @variant_fields(v) {
+                        const if f.index > 0 {
+                            s += ",";
+                        }
+                        s += f"{f.name}=" + describe<f.Type>(@field(payload, f));
+                    }
+                    s + "}"
+                }
+            };
+            return detail;
+        }
+        enum => {
+            let mut out = "";
+            const for m in @members(T) {
+                if x.ordinal == m.ordinal {
+                    const if m.ordinal == 0 {
+                        out = f"{m.name}:first:{m.has_value}";
+                    } else {
+                        out = f"{m.name}#{m.ordinal}:{m.has_value}";
+                    }
+                }
+            }
+            return out;
+        }
+        _ => {
+            @compile_error("unsupported `" + @type_name(T) + "`");
+        }
+    }
+}
+
+pub fn make_first<T>() -> T {
+    const match T {
+        union => {
+            const for v in @variants(T) {
+                const if v.tag == 0 {
+                    const if v.is_unit {
+                        let built: T = const build v {};
+                        return built;
+                    } else {
+                        let built: T = const build v for f {
+                            make_first<f.Type>()
+                        };
+                        return built;
+                    }
+                }
+            }
+            panic("unreachable");
+        }
+        enum => {
+            const for m in @members(T) {
+                const if m.ordinal == 0 {
+                    let built: T = const build m {};
+                    return built;
+                }
+            }
+            panic("unreachable");
+        }
+        int => { return 0; }
+        str => { return ""; }
+        _ => {
+            @compile_error("cannot construct `" + @type_name(T) + "`");
+        }
+    }
+}
+"#;
+
+const UNION_ENUM_STD_MODULES: &[StdSourceModule] = &[StdSourceModule {
+    path: "std.ue_reflect",
+    display_name: "<std>/ue_reflect.ty",
+    source: UNION_ENUM_STD_REFLECT,
+    targets: Targets::Both,
+}];
+
+#[test]
+fn std_reflection_gate_covers_union_and_pure_enum_arms() {
+    let std_sources = StdSources(UNION_ENUM_STD_MODULES);
+    let partial_main = r#"
+import std.ue_reflect;
+union OnlyUnit { A, B }
+fn main() {
+    let u = ue_reflect.make_first<OnlyUnit>();
+    print(ue_reflect.describe(u));
+}
+"#;
+    let (res, partial_cov) = check_with_std(&[("main.ty", partial_main)], std_sources);
+    res.expect("partial union instantiation checks");
+    assert!(
+        !partial_cov.uncovered().is_empty(),
+        "unit-only union must leave tuple, named, enum, and build-payload arms uncovered"
+    );
+
+    let full_main = r#"
+import std.ue_reflect;
+union Mixed {
+    Empty
+    Pair(int, str)
+    Rec(a: int, b: str)
+}
+union FirstPayload {
+    Wrap(int)
+}
+enum Color {
+    Red
+    Blue
+}
+fn main() {
+    let _ = ue_reflect.make_first<Mixed>();
+    let _ = ue_reflect.make_first<FirstPayload>();
+    let c = ue_reflect.make_first<Color>();
+    print(
+        ue_reflect.describe(Mixed.Empty),
+        ue_reflect.describe(Mixed.Pair(1, "x")),
+        ue_reflect.describe(Mixed.Rec(a=2, b="y")),
+        ue_reflect.describe(c),
+        ue_reflect.make_first<str>(),
+    );
+}
+"#;
+    let bad_describe = r#"
+import std.ue_reflect;
+fn main() {
+    print(ue_reflect.describe(1.5));
+}
+"#;
+    let bad_make = r#"
+import std.ue_reflect;
+fn main() {
+    let _ = ue_reflect.make_first<float>();
+}
+"#;
+    let (r1, mut cov) = check_with_std(&[("main.ty", full_main)], std_sources);
+    r1.expect("full union+enum instantiation must pass");
+    let (r2, cov2) = check_with_std(&[("main.ty", bad_describe)], std_sources);
+    assert!(r2.is_err());
+    let (r3, cov3) = check_with_std(&[("main.ty", bad_make)], std_sources);
+    assert!(r3.is_err());
+    cov.entered.extend(cov2.entered);
+    cov.entered.extend(cov3.entered);
+    assert!(!cov.deferred.is_empty());
+    assert!(
+        cov.uncovered().is_empty(),
+        "expected 100% std deferred union+enum reflection coverage, uncovered: {:?}",
+        cov.uncovered()
+    );
+}
+
+#[test]
+fn private_union_and_enum_reflection_visibility_rejects_off_stack_module() {
+    let provider = MemoryProvider::with([
+        (
+            "main.ty",
+            "import secret;\nfn main() { let _ = secret.id(); }\n",
+        ),
+        (
+            "secret.ty",
+            "union SecretU { A, B(int) }\nenum SecretE { X, Y }\npub fn id() -> int { 1 }\n",
+        ),
+    ]);
+    let mut sources = SourceMap::new();
+    let mut diags = Diagnostics::new();
+    let modules = load_with_std_sources(
+        &provider,
+        "main.ty".as_ref(),
+        StdSources::production(),
+        &mut sources,
+        &mut diags,
+    )
+    .expect("loads");
+    let mut checker = Checker::new(&mut diags, StdSources::production());
+    checker.modules = Modules::new(&modules);
+    checker.bind_imports(&modules, ImportMode::Program);
+    let mut all = Vec::new();
+    for (i, parsed) in modules.iter().enumerate() {
+        let mut tree = parsed.module.clone();
+        Qualify::new(&mut checker, ModuleId(i as u32)).module(&mut tree);
+        all.extend(tree.items);
+    }
+    let flat = typhoon_ast::Module {
+        imports: Vec::new(),
+        items: all,
+        span: Span::new(modules[1].file, 0, 0),
+    };
+    let defs = checker.lower_types(&flat);
+    let _ = checker.collect_items(&flat, &defs);
+    let secret_u = checker.enums.by_key["secret.SecretU"].id;
+    let secret_e = checker.enums.by_key["secret.SecretE"].id;
+    let main_span_u = Span::new(modules[1].file, 0, 1);
+    let main_span_e = Span::new(modules[1].file, 2, 3);
+    let secret_span = Span::new(modules[0].file, 0, 1);
+
+    // On-stack caller is allowed for both private union and private pure enum.
+    checker.generics.stack.push(Frame {
+        what: "helper<Secret>".to_string(),
+        at: secret_span,
+    });
+    checker.check_reflect_enum_visibility(secret_u, main_span_u);
+    checker.check_reflect_enum_visibility(secret_e, main_span_e);
+    assert!(
+        !checker.diags.has_errors(),
+        "on-stack caller must be allowed for private union and enum"
+    );
+    checker.generics.stack.pop();
+
+    // Off-stack caller fails with §4.14 #18 for both private union and private enum.
+    checker.check_reflect_enum_visibility(secret_u, main_span_u);
+    checker.check_reflect_enum_visibility(secret_e, main_span_e);
+    let rendered = render_all(&diags, &sources, false);
+    assert!(
+        rendered.contains("cannot reflect on private union `secret.SecretU` from module `secret`"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("cannot reflect on private enum `secret.SecretE` from module `secret`"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn deferred_nested_union_enum_invariants_are_checked_at_definition() {
+    let src = r#"
+fn uninstantiated_bounded<T: Eq>(x: T) {
+    const match T {
+        union => {
+            const match x as v(v) {
+                let _ = v.name;
+            }
+            const match x as a(p) {
+                let p = 1;
+                let _ = p;
+            }
+            const for w in @variants(T) {
+                const for w in @variant_fields(w) {
+                    let _ = w.index;
+                }
+            }
+        }
+        enum => {
+            const for m in @members(T) {
+                let m = 1;
+                let _ = m;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn main() {}
+"#;
+    let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
+    let err = res.expect_err("nested union/enum static invariants must fail at definition time");
+    assert!(
+        err.contains("compile-time descriptor `v` shadows an existing `v` in scope"),
+        "{err}"
+    );
+    assert!(
+        err.contains("local variable `p` cannot shadow compile-time descriptor `p`"),
+        "{err}"
+    );
+    assert!(
+        err.contains("compile-time descriptor `w` shadows an existing `w` in scope"),
+        "{err}"
+    );
+    assert!(
+        err.contains("local variable `m` cannot shadow compile-time descriptor `m`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn hundred_variant_union_reflection_checks_within_budget() {
+    let mut variants = String::new();
+    for i in 0..100 {
+        if i % 3 == 0 {
+            variants.push_str(&format!("    U{i}\n"));
+        } else if i % 3 == 1 {
+            variants.push_str(&format!("    T{i}(int)\n"));
+        } else {
+            variants.push_str(&format!("    N{i}(a: int, b: str)\n"));
+        }
+    }
+    let src = format!(
+        "union Big {{\n{variants}}}\n\
+         fn tag_and_name<T>(x: T) -> str {{\n\
+             const match x as v(p) {{\n\
+                 const if v.is_unit {{\n\
+                     v.name\n\
+                 }} else {{\n\
+                     let mut s = v.name;\n\
+                     const for f in @variant_fields(v) {{\n\
+                         let _ = @field(p, f);\n\
+                         s += \":\";\n\
+                     }}\n\
+                     s\n\
+                 }}\n\
+             }}\n\
+         }}\n\
+         fn main() {{\n\
+             print(tag_and_name(Big.U0), tag_and_name(Big.T1(7)), tag_and_name(Big.N2(a=1, b=\"ok\")));\n\
+         }}\n"
+    );
+    let src: &'static str = Box::leak(src.into_boxed_str());
+    let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
+    let program = res.expect("100-variant union reflection must check cleanly within budget");
+    let dispatch_fn = program
+        .functions
+        .iter()
+        .find(|f| f.name.contains("tag_and_name"))
+        .expect("monomorphized tag_and_name present");
+    assert!(
+        dispatch_fn.locals.len() < 300,
+        "100-variant dispatch local count should stay bounded: {}",
+        dispatch_fn.locals.len()
+    );
+}

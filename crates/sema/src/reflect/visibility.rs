@@ -10,7 +10,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::Checker;
 use crate::modules::{ModuleId, STD_INTERNAL_NOTE};
-use crate::types::StructId;
+use crate::types::{EnumId, StructId, StructPath};
 
 impl Checker<'_> {
     /// Checks whether `class` may be reflected upon at `at` under Option V1,
@@ -19,17 +19,34 @@ impl Checker<'_> {
         if self.modules.exempt || at.is_dummy() || self.is_opaque(class) {
             return;
         }
-        let Some((home, decl_span)) = self.hidden_reflect_struct(class, at) else {
+        let path = self.types.class(class).path.clone();
+        self.check_reflect_nominal_visibility("struct", &path, at);
+    }
+
+    /// Checks whether `enum_id` (tagged `union` or pure `enum`) may be
+    /// reflected upon at `at` under Option V1, reporting §4.14 #18 when
+    /// forbidden.
+    pub(super) fn check_reflect_enum_visibility(&mut self, enum_id: EnumId, at: Span) {
+        if self.modules.exempt || at.is_dummy() {
+            return;
+        }
+        let info = self.types.enum_info(enum_id);
+        let kind = info.kind.noun();
+        let path = info.path.clone();
+        self.check_reflect_nominal_visibility(kind, &path, at);
+    }
+
+    fn check_reflect_nominal_visibility(&mut self, kind: &str, path: &StructPath, at: Span) {
+        let Some((home, decl_span)) = self.hidden_reflect_path(path, at) else {
             return;
         };
         if self.modules.reported.insert((at, decl_span)) {
-            let base = self.types.class(class).path.base.clone();
-            let owner = self.display_item(&self.modules.key(home, &base), at);
+            let owner = self.display_item(&self.modules.key(home, &path.base), at);
             let home_info = self.modules.get(home);
             let module = home_info.path.clone();
             let is_std = home_info.is_std;
             let diag = Diagnostic::error(format!(
-                "cannot reflect on private struct `{owner}` from module `{module}`"
+                "cannot reflect on private {kind} `{owner}` from module `{module}`"
             ))
             .with_label(at, format!("`{owner}` is not `pub`"))
             .with_secondary(decl_span, format!("`{owner}` declared here"));
@@ -42,10 +59,10 @@ impl Checker<'_> {
         }
     }
 
-    /// Returns `Some((home, decl_span))` when `class` is private and neither
-    /// `at` nor any active caller frame on `generics.stack` belongs to `home`.
-    fn hidden_reflect_struct(&self, class: StructId, at: Span) -> Option<(ModuleId, Span)> {
-        let path = &self.types.class(class).path;
+    /// Returns `Some((home, decl_span))` when `path` names a private nominal
+    /// and neither `at` nor any active caller frame on `generics.stack`
+    /// belongs to `home`.
+    fn hidden_reflect_path(&self, path: &StructPath, at: Span) -> Option<(ModuleId, Span)> {
         let home = match path.module.as_str() {
             "" => self.modules.entry(),
             module => self.modules.by_path(module)?,

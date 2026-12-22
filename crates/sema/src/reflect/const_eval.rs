@@ -9,6 +9,7 @@
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
+use super::ConstDescriptor;
 use crate::check::{Checker, ConstValue};
 use crate::types::TypeId;
 
@@ -38,7 +39,6 @@ impl Checker<'_> {
                     }
                     Some(Some(ConstValue::Str(self.bare_type_name(ty))))
                 }
-                ast::ReflectExpr::Meta(ast::MetaExpr::UnionTag(_)) => Some(None),
                 _ => {
                     self.error(
                         Diagnostic::error("expected a constant expression")
@@ -165,17 +165,38 @@ impl Checker<'_> {
                 ) || self.nominal_by_key(&self.key_of(ident)).is_some()
                     || crate::stdlib::lookup_type(&self.key_of(ident)).is_some()
             }
-            ast::ExprKind::Attribute { base, attr } if attr.as_str() == "Type" => {
-                matches!(&base.kind, ast::ExprKind::Name(desc)
-                    if self.fn_state.reflect.bindings.contains(desc.as_str()))
+            ast::ExprKind::Attribute { base, attr } => {
+                let ast::ExprKind::Name(desc) = &base.kind else {
+                    return false;
+                };
+                let Some((desc_val, _)) = self.fn_state.reflect.bindings.get(desc.as_str()) else {
+                    return false;
+                };
+                matches!(
+                    (desc_val, attr.as_str()),
+                    (
+                        ConstDescriptor::StructField { .. }
+                            | ConstDescriptor::TupleMember { .. }
+                            | ConstDescriptor::VariantField { .. },
+                        "Type",
+                    ) | (ConstDescriptor::EnumMember { .. }, "ValueType")
+                )
             }
             _ => false,
         }
     }
 
     /// Resolves a simple type operand in `const_expr` (`int`, `K`, `User`,
-    /// `mod.User`, `IoError`, `f.Type`).
+    /// `mod.User`, `IoError`, `f.Type`, `m.ValueType`).
     fn resolve_const_type_operand(&mut self, expr: &ast::Expr) -> Option<TypeId> {
+        self.resolve_const_type_operand_inner(expr, true)
+    }
+
+    fn resolve_const_type_operand_inner(
+        &mut self,
+        expr: &ast::Expr,
+        report_unbacked: bool,
+    ) -> Option<TypeId> {
         match &expr.kind {
             ast::ExprKind::Name(ident) => {
                 if self.fn_state.reflect.bindings.contains(ident.as_str()) {
@@ -203,12 +224,36 @@ impl Checker<'_> {
                         }),
                 }
             }
-            ast::ExprKind::Attribute { base, attr } if attr.as_str() == "Type" => {
+            ast::ExprKind::Attribute { base, attr } => {
                 let ast::ExprKind::Name(desc_ident) = &base.kind else {
                     return None;
                 };
                 let (desc, _) = self.fn_state.reflect.bindings.get(desc_ident.as_str())?;
-                Some(self.descriptor_ty(desc))
+                match (desc, attr.as_str()) {
+                    (
+                        ConstDescriptor::StructField { .. }
+                        | ConstDescriptor::TupleMember { .. }
+                        | ConstDescriptor::VariantField { .. },
+                        "Type",
+                    ) => Some(self.descriptor_ty(desc)),
+                    (ConstDescriptor::EnumMember { enum_id, .. }, "ValueType") => {
+                        match self.enum_member_value_type(enum_id) {
+                            Some(ty) => Some(ty),
+                            None => {
+                                if report_unbacked {
+                                    self.report_unbacked_enum_member_prop(
+                                        enum_id,
+                                        desc_ident.as_str(),
+                                        "ValueType",
+                                        attr.span,
+                                    );
+                                }
+                                Some(TypeId::ERROR)
+                            }
+                        }
+                    }
+                    _ => None,
+                }
             }
             _ => None,
         }
@@ -217,7 +262,7 @@ impl Checker<'_> {
     /// Whether evaluating `expr` as a constant depends on an opaque
     /// definition-check type parameter (RFC-0016 §4.11 #2).
     pub(super) fn const_expr_has_opaque(&mut self, expr: &ast::Expr) -> bool {
-        if let Some(ty) = self.resolve_const_type_operand(expr) {
+        if let Some(ty) = self.resolve_const_type_operand_inner(expr, false) {
             return self.contains_opaque_param(ty);
         }
         match &expr.kind {

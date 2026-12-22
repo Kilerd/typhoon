@@ -1,0 +1,62 @@
+# Unused `Result` inside deferred union/enum reflection (`const match x as v(p)`,
+# `@variants`, `@members`, `const build v`) must still be reported at concrete
+# instantiation for both bounded and unbounded generics (RFC-0016 §4.11 #3).
+# milestone: M4
+# errors: 4
+# error: unused `Result` value
+
+union Pair {
+    Dot
+    Val(int)
+}
+
+enum Color {
+    Red
+}
+
+fn work() -> Result<int, str> {
+    Ok(1)
+}
+
+fn unbounded_variant_match<T>(x: T) {
+    const match x as v(p) {
+        work();
+        let _ = v.tag;
+    }
+}
+
+fn bounded_members<T: Eq>(x: T) {
+    let _ = x;
+    const for m in @members(T) {
+        work();
+        let _ = m.ordinal;
+    }
+}
+
+fn unbounded_variants<T>(x: T) {
+    let _ = x;
+    const for v in @variants(T) {
+        work();
+        let _ = v.name;
+    }
+}
+
+fn unbounded_build_variant<T>() -> T {
+    const for v in @variants(T) {
+        const if v.is_tuple {
+            let built: T = const build v for f {
+                work();
+                f.index
+            };
+            return built;
+        }
+    }
+    panic("unreachable");
+}
+
+fn main() {
+    unbounded_variant_match(Pair.Dot);
+    bounded_members(Color.Red);
+    unbounded_variants(Pair.Dot);
+    let _ = unbounded_build_variant<Pair>();
+}

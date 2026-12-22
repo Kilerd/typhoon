@@ -1,0 +1,364 @@
+# End-to-end generic encode_into<T> (over std.json.JsonWriter) and decode<T>
+# covering three-tier unions (Unit/Inline/Heap), direct recursive Expr,
+# mutually recursive Stmt<->Expr, generic Either<L, R> / Opt<T>, pure enum
+# (@members, m.name, m.ordinal, m.has_value, const build m {}), and @union_tag
+# (RFC-0016 §4.6-§4.9, RFC-0018 §3.4, §4.7).
+# milestone: M4
+# expect: {"dir":"East","shape":{"Rect":{"w":3.0,"h":4.0}},"big":{"Large":{"a":1,"b":2,"c":3,"d":4,"e":"hi"}},"expr":{"Add":{"lhs":{"Lit":10},"rhs":{"Pair":[2,3]}}},"stmt":{"Block":{"head":{"Val":5},"tail":{"Assign":{"name":"x","val":{"Val":6}}}}},"either":{"Right":"ok"},"opt":{"Some":9},"color":"Green"}
+# expect: roundtrip=True
+# expect: tags=1,2,1,3,0,1
+# expect: members=Red:0:False,Green:1:False,Blue:2:False
+
+import std.json.JsonWriter;
+
+@derive(Eq, Repr)
+union Dir {
+    North
+    East
+    South
+}
+
+@derive(Eq, Repr)
+union Shape {
+    Dot
+    Circle(float)
+    Rect(w: float, h: float)
+}
+
+@derive(Eq, Repr)
+union BigUnion {
+    Empty
+    Large(a: int, b: int, c: int, d: int, e: str)
+}
+
+@derive(Eq, Repr)
+union Expr {
+    Zero
+    Lit(int)
+    Pair(int, int)
+    Add(lhs: Expr, rhs: Expr)
+}
+
+@derive(Eq, Repr)
+union StmtNode {
+    Skip
+    Assign(name: str, val: ExprNode)
+    Block(head: ExprNode, tail: StmtNode)
+}
+
+@derive(Eq, Repr)
+union ExprNode {
+    Val(int)
+    Wrapped(StmtNode)
+}
+
+@derive(Eq, Repr)
+union Either<L, R> {
+    Left(L)
+    Right(R)
+}
+
+@derive(Eq, Repr)
+union Opt<T> {
+    Empty
+    Some(T)
+}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+@derive(Eq, Repr)
+struct Bundle {
+    dir: Dir
+    shape: Shape
+    big: BigUnion
+    expr: Expr
+    stmt: StmtNode
+    either: Either<int, str>
+    opt: Opt<int>
+    color: Color
+}
+
+union JVal {
+    Null
+    Bool(bool)
+    Int(int)
+    Float(float)
+    Str(str)
+    Arr(list<JVal>)
+    Obj(dict<str, JVal>)
+}
+
+fn encode_into<T>(w: JsonWriter, x: T) -> Result<None, str> {
+    const match T {
+        bool => { w.bool(x); }
+        int => { w.int(x); }
+        float => { w.float(x)?; }
+        str => { w.str(x); }
+        struct => {
+            w.begin_object();
+            const for f in @fields(T) {
+                w.key(f.name);
+                encode_into<f.Type>(w, @field(x, f))?;
+            }
+            w.end_object();
+        }
+        union => {
+            const match x as v(payload) {
+                const if v.is_unit {
+                    w.str(v.name);
+                } else const if v.is_tuple {
+                    w.begin_object();
+                    w.key(v.name);
+                    const if v.arity == 1 {
+                        const for f in @variant_fields(v) {
+                            encode_into<f.Type>(w, @field(payload, f))?;
+                        }
+                    } else {
+                        w.begin_array();
+                        const for f in @variant_fields(v) {
+                            encode_into<f.Type>(w, @field(payload, f))?;
+                        }
+                        w.end_array();
+                    }
+                    w.end_object();
+                } else {
+                    w.begin_object();
+                    w.key(v.name);
+                    w.begin_object();
+                    const for f in @variant_fields(v) {
+                        w.key(f.name);
+                        encode_into<f.Type>(w, @field(payload, f))?;
+                    }
+                    w.end_object();
+                    w.end_object();
+                }
+            }
+        }
+        enum => {
+            const for m in @members(T) {
+                const if m.ordinal == 0 {
+                    const if m.has_value {
+                        w.str("backed");
+                    } else {
+                        w.str(x.name);
+                    }
+                }
+            }
+        }
+        _ => { @compile_error("unsupported encode type `" + @type_name(T) + "`"); }
+    }
+    Ok(None)
+}
+
+fn to_jval<T>(x: T) -> JVal {
+    const match T {
+        bool => { JVal.Bool(x) }
+        int => { JVal.Int(x) }
+        float => { JVal.Float(x) }
+        str => { JVal.Str(x) }
+        struct => {
+            let out: dict<str, JVal> = {};
+            const for f in @fields(T) {
+                out[f.name] = to_jval<f.Type>(@field(x, f));
+            }
+            JVal.Obj(out)
+        }
+        union => {
+            const match x as v(payload) {
+                const if v.is_unit {
+                    JVal.Str(v.name)
+                } else const if v.is_tuple {
+                    let out: dict<str, JVal> = {};
+                    const if v.arity == 1 {
+                        const for f in @variant_fields(v) {
+                            out[v.name] = to_jval<f.Type>(@field(payload, f));
+                        }
+                    } else {
+                        let arr: list<JVal> = [];
+                        const for f in @variant_fields(v) {
+                            arr.append(to_jval<f.Type>(@field(payload, f)));
+                        }
+                        out[v.name] = JVal.Arr(arr);
+                    }
+                    JVal.Obj(out)
+                } else {
+                    let fields_map: dict<str, JVal> = {};
+                    const for f in @variant_fields(v) {
+                        fields_map[f.name] = to_jval<f.Type>(@field(payload, f));
+                    }
+                    let out: dict<str, JVal> = {};
+                    out[v.name] = JVal.Obj(fields_map);
+                    JVal.Obj(out)
+                }
+            }
+        }
+        enum => { JVal.Str(x.name) }
+        _ => { @compile_error("unsupported to_jval type `" + @type_name(T) + "`") }
+    }
+}
+
+fn decode<T>(val: JVal) -> Result<T, str> {
+    const match T {
+        bool => {
+            match val {
+                JVal.Bool(b) => { return Ok(b); }
+                _ => { return Err("expected bool"); }
+            }
+        }
+        int => {
+            match val {
+                JVal.Int(n) => { return Ok(n); }
+                _ => { return Err("expected int"); }
+            }
+        }
+        float => {
+            match val {
+                JVal.Float(f) => { return Ok(f); }
+                _ => { return Err("expected float"); }
+            }
+        }
+        str => {
+            match val {
+                JVal.Str(s) => { return Ok(s); }
+                _ => { return Err("expected str"); }
+            }
+        }
+        struct => {
+            match val {
+                JVal.Obj(map) => {
+                    let built: T = const build T for f {
+                        if f.name in map {
+                            decode<f.Type>(map[f.name])?
+                        } else {
+                            return Err("missing field " + f.name);
+                        }
+                    };
+                    return Ok(built);
+                }
+                _ => { return Err("expected object"); }
+            }
+        }
+        union => {
+            match val {
+                JVal.Str(tag) => {
+                    const for v in @variants(T) {
+                        const if v.is_unit {
+                            if tag == v.name {
+                                let built: T = const build v {};
+                                return Ok(built);
+                            }
+                        }
+                    }
+                    return Err("unknown unit variant " + tag);
+                }
+                JVal.Obj(map) => {
+                    for pair in map.items() {
+                        let (tag, payload) = pair;
+                        const for v in @variants(T) {
+                            const if v.is_tuple {
+                                if tag == v.name {
+                                    const if v.arity == 1 {
+                                        let built: T = const build v for f {
+                                            decode<f.Type>(payload)?
+                                        };
+                                        return Ok(built);
+                                    } else {
+                                        match payload {
+                                            JVal.Arr(elems) => {
+                                                let built: T = const build v for f {
+                                                    decode<f.Type>(elems[f.index])?
+                                                };
+                                                return Ok(built);
+                                            }
+                                            _ => { return Err("expected array"); }
+                                        }
+                                    }
+                                }
+                            } else const if v.is_named {
+                                if tag == v.name {
+                                    match payload {
+                                        JVal.Obj(fmap) => {
+                                            let built: T = const build v for f {
+                                                decode<f.Type>(fmap[f.name])?
+                                            };
+                                            return Ok(built);
+                                        }
+                                        _ => { return Err("expected named object"); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return Err("unknown variant");
+                }
+                _ => { return Err("expected union"); }
+            }
+        }
+        enum => {
+            match val {
+                JVal.Str(s) => {
+                    const for m in @members(T) {
+                        const if m.has_value {
+                            if s == "backed" {
+                                let built: T = const build m {};
+                                return Ok(built);
+                            }
+                        } else {
+                            if s == m.name {
+                                let built: T = const build m {};
+                                return Ok(built);
+                            }
+                        }
+                    }
+                    return Err("unknown enum member " + s);
+                }
+                _ => { return Err("expected enum string"); }
+            }
+        }
+        _ => { @compile_error("unsupported decode type `" + @type_name(T) + "`"); }
+    }
+}
+
+fn list_members<T>() -> str {
+    let mut out = "";
+    const for m in @members(T) {
+        const if m.ordinal > 0 {
+            out += ",";
+        }
+        out += f"{m.name}:{m.ordinal}:{m.has_value}";
+    }
+    out
+}
+
+fn main() -> Result<None, str> {
+    let b = Bundle(
+        dir=Dir.East,
+        shape=Shape.Rect(w=3.0, h=4.0),
+        big=BigUnion.Large(a=1, b=2, c=3, d=4, e="hi"),
+        expr=Expr.Add(lhs=Expr.Lit(10), rhs=Expr.Pair(2, 3)),
+        stmt=StmtNode.Block(
+            head=ExprNode.Val(5),
+            tail=StmtNode.Assign(name="x", val=ExprNode.Val(6)),
+        ),
+        either=Either.Right("ok"),
+        opt=Opt.Some(9),
+        color=Color.Green,
+    );
+    let w = JsonWriter.new();
+    encode_into(w, b)?;
+    print(w.to_str());
+
+    let jv = to_jval(b);
+    let decoded = decode<Bundle>(jv)?;
+    print(f"roundtrip={decoded == b}");
+    print(
+        f"tags={@union_tag(b.dir)},{@union_tag(b.shape)},{@union_tag(b.big)},"
+        + f"{@union_tag(b.expr)},{@union_tag(Either<int, str>.Left(1))},{@union_tag(b.opt)}",
+    );
+    print(f"members={list_members<Color>()}");
+    Ok(None)
+}

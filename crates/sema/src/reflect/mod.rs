@@ -1,13 +1,12 @@
-//! Compile-time reflection (RFC-0016): `const match T`, `const if`,
-//! `const for` (`@fields`, `@tuple_fields`), `const build` (structs and
-//! tuples), `@field`, `@type_name`, and `@compile_error`.
+//! Compile-time reflection (RFC-0016, RFC-0018 §4.7): `const match T`,
+//! `const match x as v(payload)`, `const if`, `const for` (`@fields`,
+//! `@tuple_fields`, `@variants`, `@variant_fields`, `@members`),
+//! `const build`, `@field`, `@type_name`, `@union_tag`, and `@compile_error`.
 //!
 //! All reflection constructs expand completely during `sema` monomorphization
-//! into existing HIR nodes (`Stmt::Group`, `GetField`, `TupleGet`, `SetField`,
-//! `New`, `TupleNew`, literals), with zero backend or runtime changes.
-//! Union/enum reflection (`@variants`, `@variant_fields`, `@members`,
-//! `const match x as v(payload)`, `const build d {}`, `@union_tag`) stays
-//! rejected with a placeholder diagnostic until reflection part 3 lands.
+//! into existing HIR nodes (`Stmt::Group`, `Stmt::Switch`, `GetField`,
+//! `TupleGet`, `EnumField`, `EnumTag`, `SetField`, `New`, `TupleNew`,
+//! `EnumCtor`, literals), with zero backend or runtime changes.
 
 mod const_build;
 mod const_eval;
@@ -20,6 +19,7 @@ mod meta;
 mod patterns;
 mod precheck;
 mod type_name;
+mod variant_match;
 mod visibility;
 
 use std::collections::HashSet;
@@ -27,10 +27,12 @@ use std::collections::HashSet;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
+pub(crate) use variant_match::ConstSwitchTail;
+
 use crate::block_values::{Checked, Context, Outcome};
 use crate::check::{Checker, Flow};
 use crate::hir;
-use crate::types::{StructId, TupleId, TypeId};
+use crate::types::{EnumId, StructId, TupleId, TypeId};
 
 /// Maximum compile-time reflection expansion steps per function instance
 /// (RFC-0016 §4.12 #2).
@@ -44,11 +46,8 @@ pub(crate) const MAX_CONST_DEPTH: usize = 16;
 /// entire program (RFC-0016 §4.12 #2).
 pub(crate) const MAX_PROGRAM_CONST_STEPS: usize = 262_144;
 
-/// Placeholder message for union/enum reflection constructs deferred to part 3.
-const ENUM_REFLECTION_UNSUPPORTED: &str = "compile-time union/enum reflection is not supported yet";
-
-/// A compile-time-only descriptor handle bound inside `const for` or
-/// `const build` (RFC-0016 §4.3).
+/// A compile-time-only descriptor handle bound inside `const for`,
+/// `const build`, or `const match x as v(payload)` (RFC-0016 §4.3, RFC-0018 §4.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConstDescriptor {
     /// A field of a concrete struct (`@fields(T)` / `const build S for f`).
@@ -56,6 +55,24 @@ pub(crate) enum ConstDescriptor {
     /// A positional member of a concrete tuple (`@tuple_fields(T)` /
     /// `const build tuple<...> for m`).
     TupleMember { tuple_id: TupleId, member_idx: u32 },
+    /// A variant of a concrete tagged union (`@variants(T)` /
+    /// `const match x as v(payload)`).
+    EnumVariant { enum_id: EnumId, variant_idx: u32 },
+    /// A payload field of a concrete tagged union variant
+    /// (`@variant_fields(v)` / `const build v for f`).
+    VariantField {
+        enum_id: EnumId,
+        variant_idx: u32,
+        field_idx: u32,
+    },
+    /// Active variant payload handle bound by `const match x as v(payload)`.
+    VariantPayload {
+        local: hir::LocalId,
+        enum_id: EnumId,
+        variant_idx: u32,
+    },
+    /// A member of a concrete pure enum (`@members(T)`).
+    EnumMember { enum_id: EnumId, member_idx: u32 },
 }
 
 /// Lexical stack of active compile-time descriptors within the current
@@ -196,20 +213,6 @@ impl<'a> ReflectValue<'a> {
 }
 
 impl Checker<'_> {
-    /// Reports a union/enum reflection construct that belongs to RFC-0016 part 3.
-    pub(crate) fn reject_enum_reflection(&mut self, what: &str, span: Span) {
-        self.error(
-            Diagnostic::error(ENUM_REFLECTION_UNSUPPORTED)
-                .with_label(
-                    span,
-                    format!("{what} is compile-time union/enum reflection"),
-                )
-                .with_note(
-                    "compile-time union/enum reflection (RFC-0016, RFC-0018) is not supported yet",
-                ),
-        );
-    }
-
     /// Checks a reflection statement (`const match`, `const if`, `const for`).
     pub(crate) fn check_reflect_stmt(
         &mut self,

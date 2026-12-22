@@ -156,6 +156,9 @@ impl Checker<'_> {
         branches: Vec<Branch>,
     ) -> TypeId {
         let first = first_value(&branches);
+        let first_idx = branches
+            .iter()
+            .position(|b| matches!(b.result, BranchResult::Value(..)));
         let values: Vec<TypeId> = branches
             .iter()
             .filter_map(|branch| match branch.result {
@@ -174,11 +177,11 @@ impl Checker<'_> {
             (Context::NoTarget, Some((first, _))) if values.iter().all(|ty| *ty == first) => first,
             (Context::NoTarget, _) => TypeId::ERROR,
         };
-        for branch in branches {
+        for (idx, branch) in branches.into_iter().enumerate() {
             match branch.result {
                 BranchResult::Value(found, span) => {
                     if let (Context::NoTarget, Some((first_ty, first_span))) = (ctx, first)
-                        && span != first_span
+                        && Some(idx) != first_idx
                     {
                         let first = (first_ty, first_span);
                         self.report_branch_types(construct, first, found, span);
@@ -217,8 +220,12 @@ impl Checker<'_> {
             Construct::ConstBuild => "`const build` body has an incompatible type",
         };
         let mut diag = Diagnostic::error(message)
-            .with_label(span, format!("expected `{want}`, found `{got}`"))
-            .with_secondary(first_span, format!("this branch is `{want}`"));
+            .with_label(span, format!("expected `{want}`, found `{got}`"));
+        if first_span != span {
+            diag = diag.with_secondary(first_span, format!("this branch is `{want}`"));
+        } else {
+            diag = diag.with_note(format!("an earlier variant arm produced `{want}`"));
+        }
         let value = match (first, found) {
             (TypeId::UNIT, value) | (value, TypeId::UNIT) => Some(self.types.name(value)),
             _ => None,

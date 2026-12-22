@@ -1,5 +1,6 @@
 //! Compile-time descriptors, shadowing checks, escape prohibition, property
-//! reads, and `.Type` projections (RFC-0016 §4.3, §4.8 #3, §4.14 #4–#7).
+//! reads, and `.Type` / `.ValueType` projections (RFC-0016 §4.3, §4.8 #3,
+//! §4.14 #4–#7, RFC-0018 §4.7 #3, §4.8 #21).
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
@@ -8,7 +9,7 @@ use super::ConstDescriptor;
 use crate::check::{Checker, ConstValue};
 use crate::generics::is_builtin_type;
 use crate::hir;
-use crate::types::TypeId;
+use crate::types::{EnumId, TypeId, VariantShape};
 
 impl Checker<'_> {
     /// Checks whether binding descriptor `ident` would shadow an enclosing
@@ -98,14 +99,7 @@ impl Checker<'_> {
             return Some(self.error_expr(name.span));
         }
         let text = name.as_str();
-        let help = match desc {
-            ConstDescriptor::StructField { .. } => {
-                format!("use `{text}.name`, `{text}.index`, `{text}.Type`, or `@field(x, {text})`")
-            }
-            ConstDescriptor::TupleMember { .. } => {
-                format!("use `{text}.index`, `{text}.Type`, or `@field(x, {text})`")
-            }
-        };
+        let help = self.descriptor_escape_help(text, desc);
         self.error(
             Diagnostic::error(format!(
                 "compile-time descriptor `{text}` cannot be used as a runtime value"
@@ -117,6 +111,46 @@ impl Checker<'_> {
             .with_help(help),
         );
         Some(self.error_expr(name.span))
+    }
+
+    fn descriptor_escape_help(&self, text: &str, desc: ConstDescriptor) -> String {
+        match desc {
+            ConstDescriptor::StructField { .. } => {
+                format!("use `{text}.name`, `{text}.index`, `{text}.Type`, or `@field(x, {text})`")
+            }
+            ConstDescriptor::TupleMember { .. } => {
+                format!("use `{text}.index`, `{text}.Type`, or `@field(x, {text})`")
+            }
+            ConstDescriptor::EnumVariant { .. } => format!(
+                "use `{text}.name`, `{text}.tag`, `{text}.arity`, `@variant_fields({text})`, \
+                 or `const build {text} ...`"
+            ),
+            ConstDescriptor::VariantField {
+                enum_id,
+                variant_idx,
+                ..
+            } => {
+                let is_named = matches!(
+                    self.types.enum_info(enum_id).variants[variant_idx as usize].shape,
+                    VariantShape::Named(_)
+                );
+                if is_named {
+                    format!(
+                        "use `{text}.name`, `{text}.index`, `{text}.Type`, or \
+                         `@field(payload, {text})`"
+                    )
+                } else {
+                    format!("use `{text}.index`, `{text}.Type`, or `@field(payload, {text})`")
+                }
+            }
+            ConstDescriptor::VariantPayload { .. } => {
+                format!("read its fields with `@field({text}, f)`")
+            }
+            ConstDescriptor::EnumMember { .. } => format!(
+                "use `{text}.name`, `{text}.ordinal`, `{text}.has_value`, or \
+                 `const build {text} {{}}`"
+            ),
+        }
     }
 
     /// Reports an attempt to assign to a descriptor or descriptor property
@@ -155,8 +189,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Resolves a descriptor type projection (`f.Type` / `m.Type`) in type
-    /// position (§4.3 #2).
+    /// Resolves a descriptor type projection (`f.Type` / `m.ValueType`) in type
+    /// position (RFC-0016 §4.3 #2, RFC-0018 §4.7 #3, §4.8 #21).
     pub(crate) fn resolve_descriptor_type(
         &mut self,
         path: &ast::Path,
@@ -169,27 +203,53 @@ impl Checker<'_> {
         let Some((desc, _)) = self.fn_state.reflect.bindings.get(desc_ident.as_str()) else {
             return TypeId::ERROR;
         };
-        if prop.as_str() != "Type" {
-            self.error(
-                Diagnostic::error(format!(
-                    "compile-time descriptor `{}` has no type property `.{}`",
-                    desc_ident.as_str(),
-                    prop.as_str()
-                ))
-                .with_label(prop.span, "expected `.Type`")
-                .with_help(format!("use `{}.Type`", desc_ident.as_str())),
-            );
+        let expected = match desc {
+            ConstDescriptor::StructField { .. }
+            | ConstDescriptor::TupleMember { .. }
+            | ConstDescriptor::VariantField { .. } => Some("Type"),
+            ConstDescriptor::EnumMember { .. } => Some("ValueType"),
+            ConstDescriptor::EnumVariant { .. } | ConstDescriptor::VariantPayload { .. } => None,
+        };
+        if expected != Some(prop.as_str()) {
+            let mut diag = Diagnostic::error(format!(
+                "compile-time descriptor `{}` has no type property `.{}`",
+                desc_ident.as_str(),
+                prop.as_str()
+            ));
+            if let Some(want) = expected {
+                diag = diag
+                    .with_label(prop.span, format!("expected `.{want}`"))
+                    .with_help(format!("use `{}.{want}`", desc_ident.as_str()));
+            } else {
+                diag = diag.with_label(prop.span, "this descriptor has no type property");
+            }
+            self.error(diag);
             return TypeId::ERROR;
         }
         if !args.is_empty() {
             self.error(
                 Diagnostic::error(format!(
-                    "`{}.Type` takes no type arguments",
-                    desc_ident.as_str()
+                    "`{}.{}` takes no type arguments",
+                    desc_ident.as_str(),
+                    prop.as_str()
                 ))
                 .with_label(span, "unexpected type arguments"),
             );
             return TypeId::ERROR;
+        }
+        if let ConstDescriptor::EnumMember { enum_id, .. } = desc {
+            return match self.enum_member_value_type(enum_id) {
+                Some(ty) => ty,
+                None => {
+                    self.report_unbacked_enum_member_prop(
+                        enum_id,
+                        desc_ident.as_str(),
+                        "ValueType",
+                        prop.span,
+                    );
+                    TypeId::ERROR
+                }
+            };
         }
         self.descriptor_ty(desc)
     }
@@ -205,13 +265,40 @@ impl Checker<'_> {
                 tuple_id,
                 member_idx,
             } => self.types.tuple_members(tuple_id)[member_idx as usize],
+            ConstDescriptor::VariantField {
+                enum_id,
+                variant_idx,
+                field_idx,
+            } => match &self.types.enum_info(enum_id).variants[variant_idx as usize].shape {
+                VariantShape::Tuple(tys) => tys[field_idx as usize],
+                VariantShape::Named(fields) => fields[field_idx as usize].ty,
+                VariantShape::Unit => TypeId::ERROR,
+            },
+            ConstDescriptor::EnumVariant { .. }
+            | ConstDescriptor::VariantPayload { .. }
+            | ConstDescriptor::EnumMember { .. } => TypeId::ERROR,
         }
     }
 
-    /// Checks a descriptor attribute read (`f.name`, `f.index`,
-    /// `f.has_default`, `f.default`, `f.Type`) in runtime expression position
-    /// (§4.3 #2, §4.8 #3, §4.14 #5–#6). Returns `None` if `base` is not an
-    /// active descriptor.
+    /// Whether pure `enum` `enum_id` declares a backing type (`: int` / `: str`).
+    pub(super) fn enum_member_has_value(&self, enum_id: EnumId) -> bool {
+        self.enum_member_value_type(enum_id).is_some()
+    }
+
+    /// Backing [`TypeId`] of pure `enum` `enum_id`, or `None` when unbacked.
+    pub(super) fn enum_member_value_type(&self, _enum_id: EnumId) -> Option<TypeId> {
+        None
+    }
+
+    /// Backing [`ConstValue`] of pure `enum` member `(enum_id, member_idx)`,
+    /// or `None` when unbacked.
+    fn enum_member_value(&self, _enum_id: EnumId, _member_idx: u32) -> Option<ConstValue> {
+        None
+    }
+
+    /// Checks a descriptor attribute read in runtime expression position
+    /// (RFC-0016 §4.3 #2, §4.8 #3, §4.14 #5–#6, RFC-0018 §4.7 #3, §4.8 #21).
+    /// Returns `None` if `base` is not an active descriptor.
     pub(crate) fn check_descriptor_attr(
         &mut self,
         base: &ast::Expr,
@@ -222,10 +309,6 @@ impl Checker<'_> {
             return None;
         };
         let (desc, _) = self.fn_state.reflect.bindings.get(desc_ident.as_str())?;
-        if attr.as_str() == "Type" {
-            self.report_type_as_expr(desc_ident.as_str(), span);
-            return Some(self.error_expr(span));
-        }
         if attr.as_str() == "default" {
             return Some(self.lower_descriptor_default(desc_ident.as_str(), desc, span));
         }
@@ -235,9 +318,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Evaluates a scalar compile-time property of a descriptor (`f.name`,
-    /// `f.index`, `f.has_default`, `m.index`), reporting §4.14 #5 for
-    /// unavailable properties.
+    /// Evaluates a scalar compile-time property of a descriptor, reporting
+    /// §4.14 #5–#6 or RFC-0018 §4.8 #21 for unavailable properties.
     pub(super) fn eval_descriptor_scalar_prop(
         &mut self,
         desc_name: &str,
@@ -245,33 +327,56 @@ impl Checker<'_> {
         attr: &ast::Ident,
         span: Span,
     ) -> Option<ConstValue> {
-        match (desc, attr.as_str()) {
-            (
-                ConstDescriptor::StructField {
-                    struct_id,
-                    field_idx,
-                },
-                "name",
-            ) => Some(ConstValue::Str(
+        match desc {
+            ConstDescriptor::StructField {
+                struct_id,
+                field_idx,
+            } => self.eval_struct_field_prop(desc_name, struct_id, field_idx, attr, span),
+            ConstDescriptor::TupleMember { member_idx, .. } => {
+                self.eval_tuple_member_prop(desc_name, desc, member_idx, attr, span)
+            }
+            ConstDescriptor::EnumVariant {
+                enum_id,
+                variant_idx,
+            } => self.eval_enum_variant_prop(desc_name, desc, enum_id, variant_idx, attr),
+            ConstDescriptor::VariantField {
+                enum_id,
+                variant_idx,
+                field_idx,
+            } => self.eval_variant_field_prop(
+                desc_name,
+                desc,
+                (enum_id, variant_idx, field_idx),
+                attr,
+                span,
+            ),
+            ConstDescriptor::EnumMember {
+                enum_id,
+                member_idx,
+            } => self.eval_enum_member_prop(desc_name, desc, enum_id, member_idx, attr, span),
+            ConstDescriptor::VariantPayload { .. } => {
+                self.report_unavailable_descriptor_prop(desc_name, desc, attr);
+                None
+            }
+        }
+    }
+
+    fn eval_struct_field_prop(
+        &mut self,
+        desc_name: &str,
+        struct_id: crate::types::StructId,
+        field_idx: u32,
+        attr: &ast::Ident,
+        span: Span,
+    ) -> Option<ConstValue> {
+        match attr.as_str() {
+            "name" => Some(ConstValue::Str(
                 self.types.class(struct_id).fields[field_idx as usize]
                     .name
                     .clone(),
             )),
-            (ConstDescriptor::StructField { field_idx, .. }, "index")
-            | (
-                ConstDescriptor::TupleMember {
-                    member_idx: field_idx,
-                    ..
-                },
-                "index",
-            ) => Some(ConstValue::Int(i64::from(field_idx))),
-            (
-                ConstDescriptor::StructField {
-                    struct_id,
-                    field_idx,
-                },
-                "has_default",
-            ) => {
+            "index" => Some(ConstValue::Int(i64::from(field_idx))),
+            "has_default" => {
                 let has = self
                     .defaults_by_struct
                     .get(&struct_id)
@@ -279,8 +384,33 @@ impl Checker<'_> {
                     .is_some_and(Option::is_some);
                 Some(ConstValue::Bool(has))
             }
-            (_, "Type") => {
-                self.report_type_as_expr(desc_name, span);
+            "Type" => {
+                self.report_type_prop_as_expr(desc_name, "Type", span);
+                None
+            }
+            _ => {
+                let desc = ConstDescriptor::StructField {
+                    struct_id,
+                    field_idx,
+                };
+                self.report_unavailable_descriptor_prop(desc_name, desc, attr);
+                None
+            }
+        }
+    }
+
+    fn eval_tuple_member_prop(
+        &mut self,
+        desc_name: &str,
+        desc: ConstDescriptor,
+        member_idx: u32,
+        attr: &ast::Ident,
+        span: Span,
+    ) -> Option<ConstValue> {
+        match attr.as_str() {
+            "index" => Some(ConstValue::Int(i64::from(member_idx))),
+            "Type" => {
+                self.report_type_prop_as_expr(desc_name, "Type", span);
                 None
             }
             _ => {
@@ -288,6 +418,142 @@ impl Checker<'_> {
                 None
             }
         }
+    }
+
+    fn eval_enum_variant_prop(
+        &mut self,
+        desc_name: &str,
+        desc: ConstDescriptor,
+        enum_id: EnumId,
+        variant_idx: u32,
+        attr: &ast::Ident,
+    ) -> Option<ConstValue> {
+        let variant = &self.types.enum_info(enum_id).variants[variant_idx as usize];
+        match attr.as_str() {
+            "name" => Some(ConstValue::Str(variant.name.clone())),
+            "tag" => Some(ConstValue::Int(i64::from(variant_idx))),
+            "is_unit" => Some(ConstValue::Bool(matches!(
+                variant.shape,
+                VariantShape::Unit
+            ))),
+            "is_tuple" => Some(ConstValue::Bool(matches!(
+                variant.shape,
+                VariantShape::Tuple(_)
+            ))),
+            "is_named" => Some(ConstValue::Bool(matches!(
+                variant.shape,
+                VariantShape::Named(_)
+            ))),
+            "arity" => {
+                let arity = match &variant.shape {
+                    VariantShape::Unit => 0,
+                    VariantShape::Tuple(tys) => tys.len(),
+                    VariantShape::Named(fields) => fields.len(),
+                };
+                Some(ConstValue::Int(arity as i64))
+            }
+            _ => {
+                self.report_unavailable_descriptor_prop(desc_name, desc, attr);
+                None
+            }
+        }
+    }
+
+    fn eval_variant_field_prop(
+        &mut self,
+        desc_name: &str,
+        desc: ConstDescriptor,
+        (enum_id, variant_idx, field_idx): (EnumId, u32, u32),
+        attr: &ast::Ident,
+        span: Span,
+    ) -> Option<ConstValue> {
+        match attr.as_str() {
+            "index" => Some(ConstValue::Int(i64::from(field_idx))),
+            "name" => match &self.types.enum_info(enum_id).variants[variant_idx as usize].shape {
+                VariantShape::Named(fields) => {
+                    Some(ConstValue::Str(fields[field_idx as usize].name.clone()))
+                }
+                _ => {
+                    self.error(
+                        Diagnostic::error(format!(
+                            "tuple variant field descriptor `{desc_name}` has no `.name` property"
+                        ))
+                        .with_label(attr.span, "tuple variant fields are positional, not named")
+                        .with_help(
+                            "guard with a nested `const if v.is_named { ... }` (`and` does not \
+                             guard descriptor properties)",
+                        ),
+                    );
+                    None
+                }
+            },
+            "Type" => {
+                self.report_type_prop_as_expr(desc_name, "Type", span);
+                None
+            }
+            _ => {
+                self.report_unavailable_descriptor_prop(desc_name, desc, attr);
+                None
+            }
+        }
+    }
+
+    fn eval_enum_member_prop(
+        &mut self,
+        desc_name: &str,
+        desc: ConstDescriptor,
+        enum_id: EnumId,
+        member_idx: u32,
+        attr: &ast::Ident,
+        span: Span,
+    ) -> Option<ConstValue> {
+        match attr.as_str() {
+            "name" => Some(ConstValue::Str(
+                self.types.enum_info(enum_id).variants[member_idx as usize]
+                    .name
+                    .clone(),
+            )),
+            "ordinal" => Some(ConstValue::Int(i64::from(member_idx))),
+            "has_value" => Some(ConstValue::Bool(self.enum_member_has_value(enum_id))),
+            "value" => match self.enum_member_value(enum_id, member_idx) {
+                Some(val) => Some(val),
+                None => {
+                    self.report_unbacked_enum_member_prop(enum_id, desc_name, "value", attr.span);
+                    None
+                }
+            },
+            "ValueType" => {
+                self.report_type_prop_as_expr(desc_name, "ValueType", span);
+                None
+            }
+            _ => {
+                self.report_unavailable_descriptor_prop(desc_name, desc, attr);
+                None
+            }
+        }
+    }
+
+    /// Reports RFC-0018 §4.8 #21 when `m.value` or `m.ValueType` is read on
+    /// an unbacked pure `enum`.
+    pub(super) fn report_unbacked_enum_member_prop(
+        &mut self,
+        enum_id: EnumId,
+        desc_name: &str,
+        prop: &str,
+        span: Span,
+    ) {
+        let enum_name = self.types.enum_info(enum_id).name.clone();
+        self.error(
+            Diagnostic::error(format!(
+                "pure `enum` `{enum_name}` has no backing type, so `{desc_name}.{prop}` is not \
+                 available"
+            ))
+            .with_label(span, "this pure enum has no backing type")
+            .with_help(format!(
+                "guard with a nested `const if {desc_name}.has_value {{ ... }}` (`and` does not \
+                 guard descriptor properties)"
+            )),
+        );
     }
 
     fn report_unavailable_descriptor_prop(
@@ -307,6 +573,10 @@ impl Checker<'_> {
                 format!("tuple member descriptor `{desc_name}` has no `.{prop}` property"),
             )
             .with_label(attr.span, "tuple members do not have default values"),
+            (ConstDescriptor::VariantField { .. }, "has_default" | "default") => Diagnostic::error(
+                format!("union variant field descriptor `{desc_name}` has no `.{prop}` property"),
+            )
+            .with_label(attr.span, "union variant fields do not have default values"),
             (ConstDescriptor::StructField { .. }, _) => Diagnostic::error(format!(
                 "struct field descriptor `{desc_name}` has no `.{prop}` property"
             ))
@@ -322,13 +592,43 @@ impl Checker<'_> {
             .with_help(format!(
                 "available properties: `{desc_name}.index`, `{desc_name}.Type`"
             )),
+            (ConstDescriptor::EnumVariant { .. }, _) => Diagnostic::error(format!(
+                "union variant descriptor `{desc_name}` has no `.{prop}` property"
+            ))
+            .with_label(attr.span, "unknown descriptor property")
+            .with_help(format!(
+                "available properties: `{desc_name}.name`, `{desc_name}.tag`, \
+                 `{desc_name}.is_unit`, `{desc_name}.is_tuple`, `{desc_name}.is_named`, \
+                 `{desc_name}.arity`"
+            )),
+            (ConstDescriptor::VariantField { .. }, _) => Diagnostic::error(format!(
+                "union variant field descriptor `{desc_name}` has no `.{prop}` property"
+            ))
+            .with_label(attr.span, "unknown descriptor property")
+            .with_help(format!(
+                "available properties: `{desc_name}.index`, `{desc_name}.Type` \
+                 (and `{desc_name}.name` for named variants)"
+            )),
+            (ConstDescriptor::VariantPayload { .. }, _) => Diagnostic::error(format!(
+                "variant payload handle `{desc_name}` has no `.{prop}` property"
+            ))
+            .with_label(attr.span, "payload handles only work with `@field`")
+            .with_help(format!("read payload fields with `@field({desc_name}, f)`")),
+            (ConstDescriptor::EnumMember { .. }, _) => Diagnostic::error(format!(
+                "pure `enum` member descriptor `{desc_name}` has no `.{prop}` property"
+            ))
+            .with_label(attr.span, "unknown descriptor property")
+            .with_help(format!(
+                "available properties: `{desc_name}.name`, `{desc_name}.ordinal`, \
+                 `{desc_name}.has_value`, `{desc_name}.value`, `{desc_name}.ValueType`"
+            )),
         };
         self.error(diag);
     }
 
     /// Lowers `f.default` via `self.coerce(const_val.to_expr(span), f.Type)`
     /// (RFC-0016 §4.8 #3), reporting §4.14 #5 when the field has no default or
-    /// the descriptor is a tuple member.
+    /// the descriptor does not support defaults.
     fn lower_descriptor_default(
         &mut self,
         desc_name: &str,
@@ -340,12 +640,8 @@ impl Checker<'_> {
             field_idx,
         } = desc
         else {
-            self.error(
-                Diagnostic::error(format!(
-                    "tuple member descriptor `{desc_name}` has no `.default` property"
-                ))
-                .with_label(span, "tuple members do not have default values"),
-            );
+            let ident = ast::Ident::new("default", span);
+            self.report_unavailable_descriptor_prop(desc_name, desc, &ident);
             return self.error_expr(span);
         };
         let default = self
@@ -371,13 +667,13 @@ impl Checker<'_> {
         self.coerce(const_val.to_expr(span), field_ty)
     }
 
-    /// Reports `` `f.Type` is a type, not a value `` (§4.14 #6).
-    fn report_type_as_expr(&mut self, desc_name: &str, span: Span) {
+    /// Reports `` `f.Type` is a type, not a value `` (or `m.ValueType`, §4.14 #6).
+    fn report_type_prop_as_expr(&mut self, desc_name: &str, prop: &str, span: Span) {
         self.error(
-            Diagnostic::error(format!("`{desc_name}.Type` is a type, not a value"))
+            Diagnostic::error(format!("`{desc_name}.{prop}` is a type, not a value"))
                 .with_label(span, "cannot use a type in an expression")
                 .with_help(format!(
-                    "use `@type_name({desc_name}.Type)` for its name as a `str`"
+                    "use `@type_name({desc_name}.{prop})` for its name as a `str`"
                 )),
         );
     }
