@@ -1,0 +1,153 @@
+# Operator enumerations shared by expressions, statements, and AST dumps.
+#
+# Pure `enum` definitions aligned 1:1 with `crates/ast/src/ops.rs`, plus
+# precedence and associativity helpers matching the expression grammar.
+
+pub enum UnaryOp {
+    Neg
+    Pos
+    Not
+    BitNot
+}
+
+impl UnaryOp {
+    pub fn as_str(self) -> str {
+        match self {
+            Self.Neg => { return "-"; }
+            Self.Pos => { return "+"; }
+            Self.Not => { return "not"; }
+            Self.BitNot => { return "~"; }
+        }
+    }
+
+    pub fn precedence(self) -> int {
+        match self {
+            Self.Not => { return 3; }
+            Self.Neg | Self.Pos | Self.BitNot => { return 11; }
+        }
+    }
+}
+
+pub enum BinOp {
+    Add
+    Sub
+    Mul
+    Div
+    FloorDiv
+    Mod
+    Pow
+    BitAnd
+    BitOr
+    BitXor
+    Shl
+    Shr
+}
+
+impl BinOp {
+    pub fn as_str(self) -> str {
+        match self {
+            Self.Add => { return "+"; }
+            Self.Sub => { return "-"; }
+            Self.Mul => { return "*"; }
+            Self.Div => { return "/"; }
+            Self.FloorDiv => { return "//"; }
+            Self.Mod => { return "%"; }
+            Self.Pow => { return "**"; }
+            Self.BitAnd => { return "&"; }
+            Self.BitOr => { return "|"; }
+            Self.BitXor => { return "^"; }
+            Self.Shl => { return "<<"; }
+            Self.Shr => { return ">>"; }
+        }
+    }
+
+    pub fn aug_as_str(self) -> str {
+        return self.as_str() + "=";
+    }
+
+    pub fn precedence(self) -> int {
+        match self {
+            Self.BitOr => { return 5; }
+            Self.BitXor => { return 6; }
+            Self.BitAnd => { return 7; }
+            Self.Shl | Self.Shr => { return 8; }
+            Self.Add | Self.Sub => { return 9; }
+            Self.Mul | Self.Div | Self.FloorDiv | Self.Mod => { return 10; }
+            Self.Pow => { return 12; }
+        }
+    }
+
+    pub fn is_right_assoc(self) -> bool {
+        return self == Self.Pow;
+    }
+}
+
+pub enum BoolOp {
+    And
+    Or
+}
+
+impl BoolOp {
+    pub fn as_str(self) -> str {
+        match self {
+            Self.And => { return "and"; }
+            Self.Or => { return "or"; }
+        }
+    }
+
+    pub fn precedence(self) -> int {
+        match self {
+            Self.Or => { return 1; }
+            Self.And => { return 2; }
+        }
+    }
+}
+
+pub enum CmpOp {
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    Is
+    IsNot
+    In
+    NotIn
+}
+
+impl CmpOp {
+    pub fn as_str(self) -> str {
+        match self {
+            Self.Eq => { return "=="; }
+            Self.Ne => { return "!="; }
+            Self.Lt => { return "<"; }
+            Self.Le => { return "<="; }
+            Self.Gt => { return ">"; }
+            Self.Ge => { return ">="; }
+            Self.Is => { return "is"; }
+            Self.IsNot => { return "is not"; }
+            Self.In => { return "in"; }
+            Self.NotIn => { return "not in"; }
+        }
+    }
+
+    pub fn precedence(self) -> int {
+        return 4;
+    }
+}
+
+# `Ok_` and `Err_` use trailing underscores because `Ok` and `Err` are keywords.
+pub enum Variant {
+    Ok_
+    Err_
+}
+
+impl Variant {
+    pub fn as_str(self) -> str {
+        match self {
+            Self.Ok_ => { return "Ok"; }
+            Self.Err_ => { return "Err"; }
+        }
+    }
+}

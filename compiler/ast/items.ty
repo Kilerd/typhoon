@@ -1,0 +1,264 @@
+# Top-level declarations, modules, imports, structs, enums/unions, traits,
+# impls, constants, and extern blocks.
+
+import diag.types as diag_types;
+
+import ast.nodes.Block;
+import ast.nodes.Expr;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+
+pub struct Module {
+    imports: list<ImportDecl>
+    items: list<Item>
+    span: tuple<int, int, int>
+}
+
+pub struct ParsedModule {
+    path: str
+    is_entry: bool
+    is_std: bool
+    native_only: bool
+    file: int
+    module: Module
+    submodules: list<str>
+}
+
+pub enum ImportKind {
+    Unresolved
+    Module
+    Item
+    Std
+}
+
+impl ImportKind {
+    pub fn default_kind() -> Self {
+        return Self.Unresolved;
+    }
+}
+
+pub struct ImportDecl {
+    path: Path
+    alias: Ident | None
+    kind: ImportKind
+    span: tuple<int, int, int>
+}
+
+impl ImportDecl {
+    pub fn binding(self) -> Ident {
+        match self.alias {
+            None => { return self.path.last(); }
+            alias => { return alias; }
+        }
+    }
+}
+
+pub union Item {
+    Fn(FnDecl)
+    Struct(StructDecl)
+    Enum(EnumDecl)
+    Impl(ImplDecl)
+    Const(ConstDecl)
+    Trait(TraitDecl)
+    Extern(ExternDecl)
+}
+
+impl Item {
+    pub fn span(self) -> tuple<int, int, int> {
+        match self {
+            Item.Fn(d) => { return d.span; }
+            Item.Struct(d) => { return d.span; }
+            Item.Enum(d) => { return d.span; }
+            Item.Impl(d) => { return d.span; }
+            Item.Const(d) => { return d.span; }
+            Item.Trait(d) => { return d.span; }
+            Item.Extern(d) => { return d.span; }
+        }
+    }
+
+    pub fn name(self) -> Ident {
+        match self {
+            Item.Fn(d) => { return d.name; }
+            Item.Struct(d) => { return d.name; }
+            Item.Enum(d) => { return d.name; }
+            Item.Impl(d) => { return d.target_name.last(); }
+            Item.Const(d) => { return d.name; }
+            Item.Trait(d) => { return d.name; }
+            Item.Extern(d) => { return d.name; }
+        }
+    }
+}
+
+pub struct Param {
+    name: Ident
+    ty: TypeExpr | None
+    default: Expr | None
+    is_self: bool
+    mutable: bool
+    span: tuple<int, int, int>
+}
+
+pub struct FnDecl {
+    is_pub: bool
+    name: Ident
+    generics: list<GenericParam>
+    params: list<Param>
+    ret: TypeExpr | None
+    body: Block
+    span: tuple<int, int, int>
+}
+
+impl FnDecl {
+    pub fn is_method(self) -> bool {
+        if len(self.params) == 0 {
+            return False;
+        }
+        return self.params[0].is_self;
+    }
+}
+
+pub struct Field {
+    name: Ident
+    ty: TypeExpr
+    default: Expr | None
+    span: tuple<int, int, int>
+}
+
+pub struct StructDecl {
+    derives: list<Ident>
+    is_pub: bool
+    name: Ident
+    generics: list<GenericParam>
+    fields: list<Field>
+    span: tuple<int, int, int>
+}
+
+pub enum EnumKind {
+    Union
+    Pure
+}
+
+impl EnumKind {
+    pub fn noun(self) -> str {
+        match self {
+            Self.Union => { return "union"; }
+            Self.Pure => { return "enum"; }
+        }
+    }
+
+    pub fn article(self) -> str {
+        match self {
+            Self.Union => { return "a union"; }
+            Self.Pure => { return "an enum"; }
+        }
+    }
+
+    pub fn item_noun(self) -> str {
+        match self {
+            Self.Union => { return "variant"; }
+            Self.Pure => { return "member"; }
+        }
+    }
+}
+
+pub struct EnumDecl {
+    kind: EnumKind
+    is_pub: bool
+    derives: list<Ident>
+    name: Ident
+    generics: list<GenericParam>
+    backing: TypeExpr | None
+    variants: list<VariantDecl>
+    span: tuple<int, int, int>
+}
+
+pub struct VariantDecl {
+    name: Ident
+    payload: VariantPayload
+    value: Expr | None
+    span: tuple<int, int, int>
+}
+
+pub union VariantPayload {
+    Unit
+    Tuple(list<TypeExpr>)
+    Named(list<VariantField>)
+}
+
+pub struct VariantField {
+    name: Ident
+    ty: TypeExpr
+    span: tuple<int, int, int>
+}
+
+pub struct ImplDecl {
+    generics: list<GenericParam>
+    trait_name: Path | None
+    target_name: Path
+    target_args: list<TypeExpr>
+    methods: list<FnDecl>
+    span: tuple<int, int, int>
+}
+
+impl ImplDecl {
+    pub fn header_span(self) -> tuple<int, int, int> {
+        let end_sp = if len(self.target_args) > 0 {
+            self.target_args[len(self.target_args) - 1].span
+        } else {
+            self.target_name.span()
+        };
+        let file = diag_types.span_file(self.span);
+        let start = diag_types.span_start(self.span);
+        let end = max(diag_types.span_end(end_sp), start);
+        return diag_types.span_new(file, start, end);
+    }
+}
+
+pub struct TraitMethod {
+    decl: FnDecl
+    has_body: bool
+}
+
+pub struct TraitDecl {
+    is_pub: bool
+    name: Ident
+    methods: list<TraitMethod>
+    span: tuple<int, int, int>
+}
+
+pub struct ConstDecl {
+    is_pub: bool
+    name: Ident
+    ty: TypeExpr
+    value: Expr
+    span: tuple<int, int, int>
+}
+
+@derive(Eq)
+pub struct LinkAttr {
+    value: str
+    span: tuple<int, int, int>
+}
+
+pub struct ExternParam {
+    name: Ident
+    ty: TypeExpr
+}
+
+pub struct ExternFn {
+    name: Ident
+    params: list<ExternParam>
+    ret: TypeExpr | None
+    span: tuple<int, int, int>
+}
+
+pub struct ExternDecl {
+    is_pub: bool
+    keyword_span: tuple<int, int, int>
+    name: Ident
+    links: list<LinkAttr>
+    fns: list<ExternFn>
+    span: tuple<int, int, int>
+}

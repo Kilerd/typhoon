@@ -1,0 +1,143 @@
+# Identifiers, qualified paths, type expressions, generic parameters,
+# compile-time type patterns, and `const for` iterables.
+#
+# All spans are flat `(file_id, start_byte, end_byte)` tuples from `diag.types`.
+
+import diag.types as diag_types;
+import support.buf.ByteBuf;
+
+@derive(Eq)
+pub struct Ident {
+    name: str
+    span: tuple<int, int, int>
+}
+
+impl Ident {
+    pub fn new(name: str, span: tuple<int, int, int>) -> Self {
+        return Ident(name=name, span=span);
+    }
+
+    pub fn as_str(self) -> str {
+        return self.name;
+    }
+}
+
+@derive(Eq)
+pub struct Path {
+    segments: list<Ident>
+}
+
+impl Path {
+    pub fn new(segments: list<Ident>) -> Self {
+        if len(segments) == 0 {
+            let err: Result<int, str> = Err("a path has at least one segment");
+            err.expect("a path has at least one segment");
+        }
+        return Path(segments=segments);
+    }
+
+    pub fn from_ident(ident: Ident) -> Self {
+        return Path(segments=[ident]);
+    }
+
+    pub fn first(self) -> Ident {
+        return self.segments[0];
+    }
+
+    pub fn last(self) -> Ident {
+        return self.segments[len(self.segments) - 1];
+    }
+
+    pub fn as_ident(self) -> Ident | None {
+        if len(self.segments) == 1 {
+            return self.segments[0];
+        }
+        return None;
+    }
+
+    # Equivalent to Rust `Path::is` (`is` is a reserved keyword in Typhoon).
+    pub fn is_ident(self, name: str) -> bool {
+        if len(self.segments) == 1 {
+            return self.segments[0].name == name;
+        }
+        return False;
+    }
+
+    pub fn span(self) -> tuple<int, int, int> {
+        return diag_types.span_merge(self.first().span, self.last().span);
+    }
+
+    pub fn text(self) -> str {
+        let out = ByteBuf.new();
+        let n = len(self.segments);
+        let mut i = 0;
+        while i < n {
+            if i > 0 {
+                out.push_byte(0x2E);
+            }
+            out.push_str(self.segments[i].name);
+            i += 1;
+        }
+        return out.to_str();
+    }
+}
+
+pub struct GenericParam {
+    name: Ident
+    bounds: list<Path>
+    span: tuple<int, int, int>
+}
+
+pub struct TypeExpr {
+    kind: TypeExprKind
+    span: tuple<int, int, int>
+}
+
+impl TypeExpr {
+    pub fn new(kind: TypeExprKind, span: tuple<int, int, int>) -> Self {
+        return TypeExpr(kind=kind, span=span);
+    }
+}
+
+# `None_` uses a trailing underscore because `None` is a reserved keyword.
+pub union TypeExprKind {
+    Named(name: Path, args: list<TypeExpr>)
+    Union(list<TypeExpr>)
+    None_
+    Error
+}
+
+pub struct TypePattern {
+    kind: TypePatternKind
+    span: tuple<int, int, int>
+}
+
+impl TypePattern {
+    pub fn new(kind: TypePatternKind, span: tuple<int, int, int>) -> Self {
+        return TypePattern(kind=kind, span=span);
+    }
+}
+
+pub union TypePatternKind {
+    Wildcard
+    Struct
+    Union
+    Enum
+    Tuple
+    List(TypePattern)
+    Set(TypePattern)
+    Dict(TypePattern, TypePattern)
+    Result(TypePattern, TypePattern)
+    Optional(TypePattern)
+    Binder(Ident)
+    Type(TypeExpr)
+    Error
+}
+
+pub union ConstIter {
+    Fields(TypeExpr)
+    TupleFields(TypeExpr)
+    Variants(TypeExpr)
+    VariantFields(Ident)
+    Members(TypeExpr)
+}
