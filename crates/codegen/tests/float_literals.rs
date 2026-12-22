@@ -22,8 +22,28 @@ fn short_decimals_and_scientific_stay_readable() {
     assert_eq!(format_float_literal(1e300), "1.0e300");
     assert_eq!(format_float_literal(1e-300), "1.0e-300");
     assert_eq!(format_float_literal(1.5e20), "1.5e20");
-    // 15 significant digits stays in decimal form.
+    assert_eq!(format_float_literal(1e16), "1.0e16");
+    // 15 counted mantissa digits stay in decimal form (including `1e13` -> "10000000000000.0").
+    assert_eq!(format_float_literal(1e13), "10000000000000.0");
     assert_eq!(format_float_literal(1.23456789012345), "1.23456789012345");
+}
+
+#[test]
+fn nan_values_are_normalized_to_canonical_quiet_nan() {
+    for nan in [
+        f64::NAN,
+        -f64::NAN,
+        f64::from_bits(0x7FF8_0000_0000_0001),
+        f64::from_bits(0x7FF8_0000_0000_0042),
+        f64::from_bits(0xFFF8_0000_0000_0001),
+    ] {
+        assert_eq!(
+            format_float_literal(nan),
+            "0x7FF8000000000000",
+            "for bits {:#018x}",
+            nan.to_bits()
+        );
+    }
 }
 
 const TIE_SAMPLE: &str = "-2227059643032627.25";
@@ -35,13 +55,14 @@ fn tie_value() -> f64 {
 #[test]
 fn non_finite_and_long_significant_digits_use_hex() {
     for value in [
-        f64::NAN,
         f64::INFINITY,
         f64::NEG_INFINITY,
-        std::f64::consts::PI,       // 16 significant digits
-        0.1 + 0.2,                  // 17 significant digits (0.30000000000000004)
-        tie_value(),                // 17 significant digits, exact half-way tie
-        1.234_567_890_123_456,      // 16 significant digits
+        1e14,                  // 16 counted digits due to trailing `.0` in "100000000000000.0"
+        123_456_789_012_345.0, // 16 counted digits due to trailing `.0`
+        std::f64::consts::PI,  // 16 significant digits
+        0.1 + 0.2,             // 17 significant digits (0.30000000000000004)
+        tie_value(),           // 17 significant digits, exact half-way tie
+        1.234_567_890_123_456, // 16 significant digits
         1.000_000_000_000_000_2e20, // 17 significant digits in scientific form
     ] {
         let want = format!("0x{:016X}", value.to_bits());
@@ -85,8 +106,15 @@ fn clang_roundtrips_every_formatted_float_bit_for_bit() {
         1e300,
         1e-300,
         1.5e20,
+        1e13,
+        1e14,
+        123_456_789_012_345.0,
+        1e16,
         1.234_567_890_123_45,
         f64::NAN,
+        -f64::NAN,
+        f64::from_bits(0x7FF8_0000_0000_0042),
+        f64::from_bits(0xFFF8_0000_0000_0001),
         f64::INFINITY,
         f64::NEG_INFINITY,
         std::f64::consts::PI,
@@ -98,7 +126,11 @@ fn clang_roundtrips_every_formatted_float_bit_for_bit() {
     let mut ir = String::from("define i32 @main() {\nentry:\n");
     for (idx, &val) in samples.iter().enumerate() {
         let lit = format_float_literal(val);
-        let bits = val.to_bits() as i64;
+        let bits = if val.is_nan() {
+            0x7FF8_0000_0000_0000u64 as i64
+        } else {
+            val.to_bits() as i64
+        };
         let _ = writeln!(ir, "  %v{idx} = bitcast double {lit} to i64");
         let _ = writeln!(ir, "  %ok{idx} = icmp eq i64 %v{idx}, {bits}");
         let _ = writeln!(ir, "  br i1 %ok{idx}, label %next{idx}, label %fail");

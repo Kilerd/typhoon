@@ -942,8 +942,9 @@ fn escape(bytes: &[u8]) -> String {
     out
 }
 
-/// Counts the significant decimal digits of a formatted finite float
-/// (excluding sign, decimal point, leading zeros, and exponent).
+/// Counts the decimal digits of a formatted finite float's mantissa after
+/// stripping sign, decimal point, leading zeros, and exponent (trailing zeros,
+/// including `.0` on `1e14..1e16` integers, are counted).
 fn significant_digits(text: &str) -> usize {
     let mantissa = text
         .trim_start_matches(['+', '-'])
@@ -959,11 +960,14 @@ fn significant_digits(text: &str) -> usize {
 
 /// Formats a `f64` so that LLVM parses it back bit for bit.
 ///
-/// Non-finite values and values needing 16+ significant decimal digits are
-/// emitted as exact 64-bit hexadecimal bit patterns so different decimal
-/// formatters cannot disagree on tie-breaking. Shorter finite values keep
-/// readable decimal notation with a `.` (LLVM reads `1e300` as an integer).
+/// Any NaN is normalized to canonical quiet NaN (`0x7FF8000000000000`). Other
+/// non-finite values and finite floats with >=16 counted mantissa digits
+/// (including trailing `.0` zeros on `1e14..1e16` integers) emit `0x{:016X}`;
+/// shorter decimals stay readable with a `.` (LLVM reads `1e300` as an int).
 pub(crate) fn float_literal(value: f64) -> String {
+    if value.is_nan() {
+        return "0x7FF8000000000000".to_string();
+    }
     if !value.is_finite() {
         return format!("0x{:016X}", value.to_bits());
     }

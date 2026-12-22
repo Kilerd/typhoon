@@ -57,7 +57,9 @@
 //! Files above [`CURRENT_MILESTONE`] are reported as *ignored* rather than
 //! failed, so the suite can carry the test cases for future milestones from
 //! day one. Set `TYPHOON_MILESTONE=M1` to raise the bar without editing this
-//! file.
+//! file. Set `TYPHOON_COMPILER=<path>` (optionally with `TYPHOON_RUNTIME_LIB`)
+//! to drive the native suite through an external compiler binary instead of
+//! the in-process driver.
 
 mod common;
 #[path = "golden/directives.rs"]

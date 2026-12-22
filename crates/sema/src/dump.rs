@@ -36,11 +36,7 @@ pub fn dump_program(program: &Program) -> String {
 fn dump_types(out: &mut String, program: &Program) {
     for (idx, info) in program.types.classes().iter().enumerate() {
         let name = program.types.qualified_struct_name(StructId(idx as u32));
-        let module = if info.path.module.is_empty() {
-            "<entry>"
-        } else {
-            info.path.module.as_str()
-        };
+        let module = format_module(&info.path.module);
         let fields: Vec<String> = info
             .fields
             .iter()
@@ -61,11 +57,7 @@ fn dump_types(out: &mut String, program: &Program) {
         let name = program
             .types
             .qualified_nominal_name(Nominal::Enum(EnumId(idx as u32)));
-        let module = if info.path.module.is_empty() {
-            "<entry>"
-        } else {
-            info.path.module.as_str()
-        };
+        let module = format_module(&info.path.module);
         let layout = format_enum_layout(&info.layout, info.is_recursive);
         let _ = writeln!(out, "{kind} #{idx} {name} [mod={module}, layout={layout}]");
     }
@@ -94,23 +86,9 @@ fn format_enum_layout(layout: &EnumLayout, is_recursive: bool) -> String {
     }
 }
 
-/// Extracts the declaring module identifier from a mangled HIR function symbol.
-fn symbol_module(symbol: &str) -> String {
-    if symbol.starts_with("ty_builtin_") {
-        return "<builtin>".to_string();
-    }
-    let body = if let Some(rest) = symbol.strip_prefix("ty_method_") {
-        let head = rest.split(".L").next().unwrap_or(rest);
-        head.rsplit_once('.').map_or(head, |(owner, _)| owner)
-    } else if let Some(rest) = symbol.strip_prefix("ty_user_") {
-        rest.split(".L").next().unwrap_or(rest)
-    } else {
-        return "<entry>".to_string();
-    };
-    match body.rsplit_once('$') {
-        Some((module, _)) => module.replace('$', "."),
-        None => "<entry>".to_string(),
-    }
+/// Renders a declaring module path, spelling the entry module as `<entry>`.
+fn format_module(module: &str) -> &str {
+    if module.is_empty() { "<entry>" } else { module }
 }
 
 /// Formats a non-canonical argument evaluation order suffix, or empty when
@@ -137,7 +115,7 @@ fn dump_function(out: &mut String, program: &Program, idx: usize, func: &Functio
             format!("{}: {}", func.slot_name(*id), program.types.name(local.ty))
         })
         .collect();
-    let module = symbol_module(&func.symbol);
+    let module = format_module(&func.module);
     let _ = writeln!(
         out,
         "fn {}({}) -> {} [id={idx}, sym={}, mod={module}]",

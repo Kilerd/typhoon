@@ -154,3 +154,71 @@ fn dump_includes_struct_union_and_enum_layout_tiers() {
         "{dump}"
     );
 }
+
+#[test]
+fn dump_reports_declaring_module_for_cross_module_impls_and_defaults() {
+    let dump = check_files(
+        &[
+            (
+                "geo.ty",
+                concat!(
+                    "pub trait Shape {\n",
+                    "    fn area(self) -> float;\n",
+                    "    fn describe(self) -> str {\n",
+                    "        return \"shape\";\n",
+                    "    }\n",
+                    "}\n\n",
+                    "@derive(Repr)\n",
+                    "pub struct Circle {\n    r: float\n}\n\n",
+                    "impl Shape for Circle {\n",
+                    "    fn area(self) -> float {\n",
+                    "        return 3.14 * self.r * self.r;\n",
+                    "    }\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "main.ty",
+                concat!(
+                    "import geo.Circle;\n",
+                    "import geo.Shape;\n\n",
+                    "trait Perimeter {\n    fn perimeter(self) -> float;\n}\n\n",
+                    "impl Perimeter for Circle {\n",
+                    "    fn perimeter(self) -> float {\n",
+                    "        return 2.0 * 3.14 * self.r;\n",
+                    "    }\n",
+                    "}\n\n",
+                    "struct Square {\n    side: float\n}\n\n",
+                    "impl Shape for Square {\n",
+                    "    fn area(self) -> float {\n",
+                    "        return self.side * self.side;\n",
+                    "    }\n",
+                    "}\n\n",
+                    "fn main() {\n",
+                    "    let c = Circle(r=1.0);\n",
+                    "    print(c, c.describe(), c.perimeter(), Square(side=2.0).describe());\n",
+                    "}\n",
+                ),
+            ),
+        ],
+        "main.ty",
+    );
+
+    // Local trait implemented for a foreign struct: declared in `<entry>`.
+    assert!(
+        dump.contains("fn geo.Circle.perimeter(self: geo.Circle) -> float")
+            && dump.contains("sym=ty_method_geo$Circle.perimeter, mod=<entry>]"),
+        "{dump}"
+    );
+    // Foreign trait default method instantiated on a local struct: declared in `geo`.
+    assert!(
+        dump.contains("fn Square.describe(self: Square) -> str")
+            && dump.contains("sym=ty_method_Square.describe, mod=geo]"),
+        "{dump}"
+    );
+    // Compiler-synthesized `@derive(Repr)` helper is marked `<builtin>`.
+    assert!(
+        dump.contains("sym=ty_method_geo$Circle.__repr__, mod=<builtin>]"),
+        "{dump}"
+    );
+}

@@ -523,6 +523,7 @@ impl Checker<'_> {
         hir::Function {
             name,
             symbol,
+            module: "<builtin>".to_string(),
             params,
             ret: ret_ty,
             locals,
