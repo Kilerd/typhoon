@@ -513,9 +513,9 @@ impl Checker<'_> {
             }
             SynthKind::KeyProbe => self.key_probe_body(ty, &mut locals, span),
             SynthKind::Sort => self.sort_body(ty, &mut locals, span),
-            SynthKind::EnumName | SynthKind::EnumValues | SynthKind::EnumFromName => {
-                self.pure_enum_synth_body(job.kind, ty, span)
-            }
+            SynthKind::EnumName => self.pure_enum_name_body(ty, span),
+            SynthKind::EnumValues => self.pure_enum_values_body(ty, span),
+            SynthKind::EnumFromName => self.pure_enum_from_name_body(ty, span),
         };
         self.modules.exempt = exempt;
         hir::Function {

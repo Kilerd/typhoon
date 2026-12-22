@@ -118,6 +118,11 @@ impl Checker<'_> {
         structs: &StructNames,
     ) -> Option<Builtin> {
         let text = name.as_str();
+        let derivable_note = if decl.enum_kind() == Some(ast::EnumKind::Pure) {
+            "only `Ord` can be derived on an `enum` (`Eq`, `Hash` and `Repr` are built in)"
+        } else {
+            "only `Eq`, `Ord`, `Hash` and `Repr` can be derived"
+        };
         if let Some(id) = self.trait_of(name) {
             if let Some(builtin) = Builtin::of_id(id).filter(|b| b.derivable()) {
                 return Some(builtin);
@@ -137,7 +142,7 @@ impl Checker<'_> {
                 Diagnostic::error(format!("the trait `{text}` cannot be derived"))
                     .with_label(name.span, "not derivable")
                     .with_help(hint)
-                    .with_note("only `Eq`, `Ord`, `Hash` and `Repr` can be derived"),
+                    .with_note(derivable_note),
             );
             return None;
         }
@@ -148,7 +153,7 @@ impl Checker<'_> {
             Diagnostic::error(format!("cannot find trait `{text}` in this scope"))
                 .with_label(name.span, "not a known trait")
         };
-        self.error(diag.with_help("only `Eq`, `Ord`, `Hash` and `Repr` can be derived"));
+        self.error(diag.with_help(derivable_note));
         None
     }
 }

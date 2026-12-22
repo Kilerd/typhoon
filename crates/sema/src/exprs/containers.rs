@@ -228,9 +228,10 @@ impl Checker<'_> {
             return self.check_variant_value(id, attr, span);
         }
         let obj = self.check_expr(base);
-        if let Some(prop) = self.check_pure_enum_property(&obj, attr, span) {
-            return prop;
-        }
+        let obj = match self.check_pure_enum_property(obj, attr, span) {
+            Ok(prop) => return prop,
+            Err(obj) => obj,
+        };
         let Some((class, field)) = self.resolve_field(&obj, attr) else {
             return self.error_expr(span);
         };

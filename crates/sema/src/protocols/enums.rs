@@ -7,7 +7,7 @@ use typhoon_diag::Span;
 use super::build::{HASH_SEED, and, boolean, expr, int, int_cmp, local, mix, ret, when};
 use crate::check::Checker;
 use crate::hir;
-use crate::traits::{Builtin, SynthKind};
+use crate::traits::Builtin;
 use crate::types::{EnumId, Type, TypeId, VariantShape};
 
 /// `self` and `other`, the parameters of a derived method.
@@ -205,28 +205,18 @@ impl Checker<'_> {
         expr(hir::ExprKind::FString(parts), TypeId::STR, span)
     }
 
-    /// The body of a lazily synthesized pure `enum` built-in helper:
-    /// `.name`, `E.values()`, or `E.from_name(name)` (RFC-0018 §4.6 #2).
-    pub(super) fn pure_enum_synth_body(
-        &mut self,
-        kind: SynthKind,
-        ty: TypeId,
-        span: Span,
-    ) -> Vec<hir::Stmt> {
-        let Type::Enum(id) = self.types.get(ty) else {
-            return Vec::new();
-        };
-        match kind {
-            SynthKind::EnumName => self.pure_enum_name_body(id, ty, span),
-            SynthKind::EnumValues => self.pure_enum_values_body(id, ty, span),
-            SynthKind::EnumFromName => self.pure_enum_from_name_body(id, ty, span),
-            _ => Vec::new(),
+    /// Extracts the [`EnumId`] of a pure `enum` helper's target type.
+    fn pure_enum_id(&self, ty: TypeId) -> EnumId {
+        match self.types.get(ty) {
+            Type::Enum(id) => id,
+            _ => unreachable!("pure enum helpers are only synthesized for `Type::Enum`"),
         }
     }
 
     /// `(self: E) -> str`: `Stmt::Switch` on `EnumTag(self)` with cases `0..N-2`
     /// and `default` returning the last member's name (RFC-0018 §4.6 #2).
-    fn pure_enum_name_body(&self, id: EnumId, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+    pub(super) fn pure_enum_name_body(&self, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+        let id = self.pure_enum_id(ty);
         let names: Vec<String> = self
             .types
             .enum_info(id)
@@ -266,7 +256,8 @@ impl Checker<'_> {
 
     /// `() -> list<E>`: fresh `ListNew` of all members in declaration order
     /// (RFC-0018 §4.6 #2).
-    fn pure_enum_values_body(&mut self, id: EnumId, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+    pub(super) fn pure_enum_values_body(&mut self, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+        let id = self.pure_enum_id(ty);
         let count = self.types.enum_info(id).variants.len();
         let list_ty = self.types.list_of(ty);
         let items = (0..count as u32)
@@ -293,7 +284,8 @@ impl Checker<'_> {
     /// `(name: str) -> E | None`: flat sequential `N` `Stmt::If` statements
     /// (constant block nesting depth 1), ending with `return None`
     /// (RFC-0018 §4.6 #2).
-    fn pure_enum_from_name_body(&mut self, id: EnumId, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+    pub(super) fn pure_enum_from_name_body(&mut self, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+        let id = self.pure_enum_id(ty);
         let names: Vec<String> = self
             .types
             .enum_info(id)

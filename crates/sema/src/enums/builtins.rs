@@ -10,7 +10,7 @@ use crate::traits::{Builtin, SynthKind};
 use crate::types::{EnumId, EnumKind, Nominal, Type, TypeId};
 
 /// The six reserved built-in member names on every pure `enum` (RFC-0018 §4.5 #4).
-pub(crate) const PURE_ENUM_RESERVED: [&str; 6] = [
+const PURE_ENUM_RESERVED: [&str; 6] = [
     "name",
     "ordinal",
     "value",
@@ -120,29 +120,29 @@ impl Checker<'_> {
     }
 
     /// Lowers a built-in property read (`e.name`, `e.ordinal`, `e.value`) on a
-    /// pure `enum` value; `None` when `obj` is not a pure `enum` or `attr` is
-    /// not a built-in property (RFC-0018 §4.6, §4.8 #16).
+    /// pure `enum` value; returns `Err(obj)` unchanged when `obj` is not a
+    /// pure `enum` or `attr` is not a built-in property (RFC-0018 §4.6, §4.8 #16).
     pub(crate) fn check_pure_enum_property(
         &mut self,
-        obj: &hir::Expr,
+        obj: hir::Expr,
         attr: &ast::Ident,
         span: Span,
-    ) -> Option<hir::Expr> {
+    ) -> Result<hir::Expr, hir::Expr> {
         let Type::Enum(id) = self.types.get(obj.ty) else {
-            return None;
+            return Err(obj);
         };
         if self.types.enum_info(id).kind != EnumKind::Pure {
-            return None;
+            return Err(obj);
         }
         match attr.as_str() {
-            "ordinal" => Some(hir::Expr {
-                kind: hir::ExprKind::EnumTag(Box::new(obj.clone())),
+            "ordinal" => Ok(hir::Expr {
+                kind: hir::ExprKind::EnumTag(Box::new(obj)),
                 ty: TypeId::INT,
                 span,
             }),
             "name" => {
                 let func = self.synth_fn(SynthKind::EnumName, obj.ty, span);
-                Some(self.call_fn(func, vec![obj.clone()], vec![0], span))
+                Ok(self.call_fn(func, vec![obj], vec![0], span))
             }
             "value" => {
                 let enum_name = self.types.nominal_name(Nominal::Enum(id));
@@ -153,9 +153,9 @@ impl Checker<'_> {
                     .with_label(attr.span, "no backing type on this enum")
                     .with_help("use `.ordinal` for the 0-based index"),
                 );
-                Some(self.error_expr(span))
+                Ok(self.error_expr(span))
             }
-            _ => None,
+            _ => Err(obj),
         }
     }
 

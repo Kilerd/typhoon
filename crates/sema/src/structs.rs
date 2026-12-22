@@ -64,7 +64,7 @@ impl TypeDecl {
         }
     }
 
-    pub(super) fn derives(&self) -> &[ast::Ident] {
+    fn derives(&self) -> &[ast::Ident] {
         match self {
             TypeDecl::Struct(decl) => &decl.derives,
             TypeDecl::Enum(decl) => &decl.derives,
@@ -79,7 +79,7 @@ impl TypeDecl {
         }
     }
 
-    pub(super) fn enum_kind(&self) -> Option<ast::EnumKind> {
+    fn enum_kind(&self) -> Option<ast::EnumKind> {
         match self {
             TypeDecl::Enum(decl) => Some(decl.kind),
             TypeDecl::Struct(_) => None,
@@ -116,7 +116,7 @@ pub(crate) struct Method {
 
 /// Where a member of a struct comes from, for the namespace check.
 #[derive(Clone, Copy)]
-pub(super) enum Origin {
+enum Origin {
     Field,
     Variant,
     Derived(Builtin),
@@ -136,18 +136,18 @@ pub(super) enum Origin {
 }
 
 /// One name in a struct's member namespace.
-pub(super) struct Member {
-    pub(super) name: String,
+struct Member {
+    name: String,
     /// The definition, or what introduced it for a derived or adopted
     /// method.
-    pub(super) span: Span,
-    pub(super) origin: Origin,
+    span: Span,
+    origin: Origin,
 }
 
 /// A struct being assembled from its declaration and its `impl` blocks.
-pub(super) struct Pending {
-    pub(super) def: TypeDef,
-    pub(super) members: Vec<Member>,
+struct Pending {
+    def: TypeDef,
+    members: Vec<Member>,
     /// The `impl Trait for S` blocks seen so far, by trait, with their
     /// header spans.
     trait_impls: Vec<(TraitId, Span)>,
@@ -159,7 +159,7 @@ type ImplParams = Rc<[ast::GenericParam]>;
 
 /// The structs and enums of the module by name: an index into the
 /// declaration list, and [`TypeDecl::kind`].
-pub(super) type StructNames = HashMap<String, (usize, &'static str)>;
+type StructNames = HashMap<String, (usize, &'static str)>;
 
 impl Checker<'_> {
     /// Merges every `struct` and `enum` of `module`, in module order, with
@@ -700,7 +700,7 @@ impl Checker<'_> {
 
     /// Adds a member to the struct's namespace, reporting a name that is
     /// taken already (RFC-0001 §4.5.3). Returns whether it was added.
-    pub(super) fn add_member(&mut self, pending: &mut Pending, member: Member) -> bool {
+    fn add_member(&mut self, pending: &mut Pending, member: Member) -> bool {
         if pending.def.decl.enum_kind() == Some(ast::EnumKind::Pure)
             && is_pure_enum_reserved(member.name.as_str())
         {

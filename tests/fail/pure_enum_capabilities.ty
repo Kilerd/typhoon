@@ -3,7 +3,7 @@
 # `@derive(...)` attribute, and forbidden overrides via `impl Trait for E` or
 # inherent `fn __eq__` / `__hash__` / `__repr__`.
 # milestone: M4
-# errors: 9
+# errors: 11
 # error: pure `enum` `Single` already implements `Eq` by default
 # error: pure `enum` `AllThree` already implements `Eq`, `Hash`, `Repr` by default
 # error: pure `enum` `Mixed` already implements `Eq`, `Repr` by default
@@ -14,6 +14,9 @@
 # error: cannot override built-in `Eq` on pure `enum` `OverrideInherent`
 # error: cannot override built-in `Hash` on pure `enum` `OverrideInherent`
 # error: cannot override built-in `Repr` on pure `enum` `OverrideInherent`
+# error: the trait `Add` cannot be derived
+# error: cannot find trait `UnknownTrait` in this scope
+# error: only `Ord` can be derived on an `enum` (`Eq`, `Hash` and `Repr` are built in)
 
 @derive(Eq)
 enum Single {
@@ -54,6 +57,16 @@ impl OverrideInherent {
     fn __eq__(self, other: Self) -> bool { True }
     fn __hash__(self) -> int { 0 }
     fn __repr__(self) -> str { "A" }
+}
+
+@derive(Add)
+enum BadDeriveBuiltin {
+    A
+}
+
+@derive(UnknownTrait)
+enum BadDeriveUnknown {
+    A
 }
 
 fn main() {}

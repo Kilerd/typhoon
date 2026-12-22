@@ -4,7 +4,7 @@
 # functions on instances, positional-only `from_name`, arity/type mismatches,
 # and `enum`/`member` diagnostic wording.
 # milestone: M4
-# errors: 23
+# errors: 26
 # error: `is` cannot test enum members; use `match` or `==`
 # error: `is` cannot compare enum values
 # error: cannot assign to built-in property `name` of enum `Color`
@@ -25,6 +25,9 @@
 # error: mismatched types: expected `str`, found `int`
 # error: no ordering for enum values
 # error: enum member `Color.Red` has no payload
+# error: the earlier arm binds a variable named `Red` instead of matching a member; did you mean `Color.Red`?
+# error: an `enum` needs `__lt__` (`@derive(Ord)` or `impl Ord`)
+# error: pure enums with `__lt__` (derive or implement `Ord`)
 # error: the member `A` is declared twice
 # error: member `A` conflicts with member `A` of enum `Dup`
 
@@ -77,4 +80,12 @@ fn main() {
         Color.Red(_) => {}
         _ => {}
     }
+
+    match c {
+        Red => {}
+        Color.Green => {}
+    }
+
+    let _ = min(c, d);
+    let _ = sorted(Color.values());
 }

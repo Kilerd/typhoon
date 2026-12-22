@@ -17,6 +17,7 @@
 # expect: eq=True hash=True repr=Color.Red ord=True
 # expect: enum:Color union:ReservedUnion
 # expect: ReservedUnion.name ok
+# expect: nested=ok-red,pair-green
 
 @derive(Ord)
 enum Color {
@@ -148,4 +149,17 @@ fn main() {
     );
     print(classify(Color.Red), classify(ReservedUnion.name));
     print(ReservedUnion.name, ReservedUnion.name.tag_ok());
+
+    let res: Result<Color, str> = Ok(Color.Red);
+    let r_tag = match res {
+        Ok(Color.Red) => { "ok-red" }
+        Ok(_) => { "ok-other" }
+        Err(_) => { "err" }
+    };
+    let pair = (Color.Green, 7);
+    let p_tag = match pair {
+        (Color.Green, _) => { "pair-green" }
+        _ => { "pair-other" }
+    };
+    print(f"nested={r_tag},{p_tag}");
 }
