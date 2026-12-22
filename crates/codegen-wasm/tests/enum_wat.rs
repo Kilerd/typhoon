@@ -398,3 +398,29 @@ fn enum_dict_keys_three_tiers_wasm32_descriptors_and_reentrancy() {
     let plain_wat = common::wat("fn main() { let d = {1: 2}; print(d[1]); }");
     assert!(!plain_wat.contains("ty_dict_probe_key_ptr"), "{plain_wat}");
 }
+
+#[test]
+fn pure_enum_dict_key_uses_key_i32_without_derive() {
+    let src = "\
+enum Color {
+    Red
+    Blue
+}
+
+fn lookup(c: Color) -> int {
+    let d = {Color.Red: 1};
+    return d[c];
+}
+
+fn main() {
+    print(lookup(Color.Red));
+}
+";
+    let wat = wat(src);
+    let body = fn_body(&wat, "lookup");
+    assert!(body.contains("i64.const 6"), "{body}");
+    assert!(body.contains("call $ty_dict_find"), "{body}");
+    assert!(body.contains("call $ty_dict_key_missing"), "{body}");
+    assert!(!body.contains("call $ty_dict_get"), "{body}");
+    assert!(!wat.contains("ty_dict_probe"), "{wat}");
+}

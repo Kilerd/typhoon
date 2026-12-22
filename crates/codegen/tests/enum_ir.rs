@@ -443,3 +443,32 @@ fn enum_dict_keys_three_tiers_descriptors_and_probes() {
         "{ir}"
     );
 }
+
+#[test]
+fn pure_enum_dict_key_uses_key_i32_without_derive() {
+    let src = "\
+enum Color {
+    Red
+    Blue
+}
+
+fn lookup(c: Color) -> int {
+    let d = {Color.Red: 1};
+    return d[c];
+}
+
+fn main() {
+    print(lookup(Color.Red));
+}
+";
+    let ir = ir(src);
+    let body = fn_body(&ir, "lookup");
+    assert!(
+        body.contains("@ty_dict_new(i64 6, i64 8, i64 8, i8 1)"),
+        "{body}"
+    );
+    assert!(body.contains("@ty_dict_find("), "{body}");
+    assert!(body.contains("@ty_dict_key_missing("), "{body}");
+    assert!(!body.contains("@ty_dict_get("), "{body}");
+    assert!(!ir.contains("@ty_dict_probe"), "{ir}");
+}

@@ -1,0 +1,17 @@
+# Missing-key panic on a pure `enum` (`KEY_I32 = 6`) uses its built-in
+# `__repr__` via `ty_dict_key_missing` (RFC-0008 §4.6 #3, RFC-0018 §4.5 #1).
+# milestone: M4
+# expect: 1
+# exit: 101
+# stderr: key not found: Color.Blue
+
+enum Color {
+    Red
+    Blue
+}
+
+fn main() {
+    let d = {Color.Red: 1};
+    print(d[Color.Red]);
+    print(d[Color.Blue]);
+}
