@@ -1,0 +1,196 @@
+# Arm-by-arm `match` lowering reuses `match.done` and hoisted `match.tag`
+# locals per nesting depth. Exercise sequential and nested fallbacks, multi-tag
+# tuple patterns (both `int` enum tags and `bool` Optional/Result tags), loop
+# `break`/`continue`, `return`, and `match` expressions on both backends.
+# milestone: M4
+# expect: nested=101,102,103,210,220,300
+# expect: multi=1,2,3,4,5,6
+# expect: loop=120
+# expect: expr=11,22,33,44
+
+enum Color {
+    Red
+    Green
+    Blue
+    Yellow
+}
+
+enum Kind {
+    A
+    B
+    C
+}
+
+fn force_fallback_nested(c: Color, d: Color) -> int {
+    # Six pairs of `bool` columns (`T > 8 * c`) force every `match` below into
+    # arm-by-arm lowering, so outer depth-0 and inner depth-1 fallbacks must
+    # keep distinct `match.done` and `match.tag` locals while sequential inner
+    # matches share depth-1 locals.
+    let f6 = (False, False, False, False, False, False, False, False, False, False, False, False, False);
+    let mut out = 0;
+    match (f6, c) {
+        ((True, True, True, _, _, _, _, _, _, _, _, _, _), _) => { out = -1; }
+        ((True, _, _, True, True, _, _, _, _, _, _, _, _), _) => { out = -2; }
+        ((True, _, _, _, _, True, True, _, _, _, _, _, _), _) => { out = -3; }
+        ((True, _, _, _, _, _, _, True, True, _, _, _, _), _) => { out = -4; }
+        ((True, _, _, _, _, _, _, _, _, True, True, _, _), _) => { out = -5; }
+        ((True, _, _, _, _, _, _, _, _, _, _, True, True), _) => { out = -6; }
+        (_, Color.Red | Color.Green) => {
+            out = 100;
+            match (f6, d) {
+                ((True, True, True, _, _, _, _, _, _, _, _, _, _), _) => { out = -1; }
+                ((True, _, _, True, True, _, _, _, _, _, _, _, _), _) => { out = -2; }
+                ((True, _, _, _, _, True, True, _, _, _, _, _, _), _) => { out = -3; }
+                ((True, _, _, _, _, _, _, True, True, _, _, _, _), _) => { out = -4; }
+                ((True, _, _, _, _, _, _, _, _, True, True, _, _), _) => { out = -5; }
+                ((True, _, _, _, _, _, _, _, _, _, _, True, True), _) => { out = -6; }
+                (_, Color.Red | Color.Green) => { out = out + 1; }
+                (_, Color.Blue) => { out = out + 2; }
+                (_, Color.Yellow) => { out = out + 3; }
+            }
+        }
+        (_, Color.Blue) => {
+            out = 200;
+            match (f6, d) {
+                ((True, True, True, _, _, _, _, _, _, _, _, _, _), _) => { out = -1; }
+                ((True, _, _, True, True, _, _, _, _, _, _, _, _), _) => { out = -2; }
+                ((True, _, _, _, _, True, True, _, _, _, _, _, _), _) => { out = -3; }
+                ((True, _, _, _, _, _, _, True, True, _, _, _, _), _) => { out = -4; }
+                ((True, _, _, _, _, _, _, _, _, True, True, _, _), _) => { out = -5; }
+                ((True, _, _, _, _, _, _, _, _, _, _, True, True), _) => { out = -6; }
+                (_, Color.Red | Color.Blue) => { out = out + 10; }
+                (_, Color.Green | Color.Yellow) => { out = out + 20; }
+            }
+        }
+        (_, Color.Yellow) => { out = 300; }
+    }
+    return out;
+}
+
+fn force_fallback_multi(
+    k: int,
+    c: Color,
+    kind: Kind,
+    opt: int | None,
+    res: Result<int, int>,
+) -> int {
+    let f6 = (False, False, False, False, False, False, False, False, False, False, False, False, False);
+    let mut tag_result = 0;
+    match (f6, c, kind, opt, res) {
+        ((True, True, True, _, _, _, _, _, _, _, _, _, _), _, _, _, _) => { tag_result = -1; }
+        ((True, _, _, True, True, _, _, _, _, _, _, _, _), _, _, _, _) => { tag_result = -2; }
+        ((True, _, _, _, _, True, True, _, _, _, _, _, _), _, _, _, _) => { tag_result = -3; }
+        ((True, _, _, _, _, _, _, True, True, _, _, _, _), _, _, _, _) => { tag_result = -4; }
+        ((True, _, _, _, _, _, _, _, _, True, True, _, _), _, _, _, _) => { tag_result = -5; }
+        ((True, _, _, _, _, _, _, _, _, _, _, True, True), _, _, _, _) => { tag_result = -6; }
+        (_, Color.Red | Color.Green, Kind.A, None, Ok(_)) => { tag_result = 1; }
+        (_, Color.Red | Color.Green, Kind.B, 1, Err(_)) => { tag_result = 2; }
+        (_, Color.Blue, Kind.A | Kind.B, None, Err(_)) => { tag_result = 3; }
+        (_, Color.Blue, Kind.C, 2, Ok(_)) => { tag_result = 4; }
+        (_, Color.Yellow, Kind.A, _, Ok(_)) => { tag_result = 5; }
+        _ => { tag_result = 6; }
+    }
+    # Sequential fallback match at depth 0 reuses both `match.done` and `match.tag` slots.
+    match (f6, c, kind) {
+        ((True, True, True, _, _, _, _, _, _, _, _, _, _), _, _) => { tag_result = -10; }
+        ((True, _, _, True, True, _, _, _, _, _, _, _, _), _, _) => { tag_result = -20; }
+        ((True, _, _, _, _, True, True, _, _, _, _, _, _), _, _) => { tag_result = -30; }
+        ((True, _, _, _, _, _, _, True, True, _, _, _, _), _, _) => { tag_result = -40; }
+        ((True, _, _, _, _, _, _, _, _, True, True, _, _), _, _) => { tag_result = -50; }
+        ((True, _, _, _, _, _, _, _, _, _, _, True, True), _, _) => { tag_result = -60; }
+        (_, Color.Red, Kind.A) => { tag_result = tag_result + 0; }
+        (_, Color.Green, Kind.B) => { tag_result = tag_result + 0; }
+        _ => { tag_result = tag_result + 0; }
+    }
+    if k < 0 {
+        return -tag_result;
+    }
+    return tag_result;
+}
+
+fn force_fallback_expr(c: Color, d: Color) -> int {
+    let f6 = (False, False, False, False, False, False, False, False, False, False, False, False, False);
+    # Nested fallback `match` expressions stored via `store_match`.
+    let v = match (f6, c) {
+        ((True, True, True, _, _, _, _, _, _, _, _, _, _), _) => { -1 }
+        ((True, _, _, True, True, _, _, _, _, _, _, _, _), _) => { -2 }
+        ((True, _, _, _, _, True, True, _, _, _, _, _, _), _) => { -3 }
+        ((True, _, _, _, _, _, _, True, True, _, _, _, _), _) => { -4 }
+        ((True, _, _, _, _, _, _, _, _, True, True, _, _), _) => { -5 }
+        ((True, _, _, _, _, _, _, _, _, _, _, True, True), _) => { -6 }
+        (_, Color.Red | Color.Green) => {
+            match (f6, d) {
+                ((True, True, True, _, _, _, _, _, _, _, _, _, _), _) => { -1 }
+                ((True, _, _, True, True, _, _, _, _, _, _, _, _), _) => { -2 }
+                ((True, _, _, _, _, True, True, _, _, _, _, _, _), _) => { -3 }
+                ((True, _, _, _, _, _, _, True, True, _, _, _, _), _) => { -4 }
+                ((True, _, _, _, _, _, _, _, _, True, True, _, _), _) => { -5 }
+                ((True, _, _, _, _, _, _, _, _, _, _, True, True), _) => { -6 }
+                (_, Color.Red) => { 11 }
+                (_, Color.Green) => { 22 }
+                _ => { 33 }
+            }
+        }
+        _ => { 44 }
+    };
+    return v;
+}
+
+fn force_fallback_loop() -> int {
+    let f6 = (False, False, False, False, False, False, False, False, False, False, False, False, False);
+    let mut sum = 0;
+    let mut i = 0;
+    while i < 6 {
+        i = i + 1;
+        match (f6, i) {
+            ((True, True, True, _, _, _, _, _, _, _, _, _, _), _) => { sum = -1; }
+            ((True, _, _, True, True, _, _, _, _, _, _, _, _), _) => { sum = -2; }
+            ((True, _, _, _, _, True, True, _, _, _, _, _, _), _) => { sum = -3; }
+            ((True, _, _, _, _, _, _, True, True, _, _, _, _), _) => { sum = -4; }
+            ((True, _, _, _, _, _, _, _, _, True, True, _, _), _) => { sum = -5; }
+            ((True, _, _, _, _, _, _, _, _, _, _, True, True), _) => { sum = -6; }
+            (_, 2) => { continue; }
+            (_, 5) => { break; }
+            (_, n) => { sum = sum + n * 10; }
+        }
+        # Sequential fallback match at depth 0 inside the loop.
+        match (f6, i) {
+            ((True, True, True, _, _, _, _, _, _, _, _, _, _), _) => { sum = -1; }
+            ((True, _, _, True, True, _, _, _, _, _, _, _, _), _) => { sum = -2; }
+            ((True, _, _, _, _, True, True, _, _, _, _, _, _), _) => { sum = -3; }
+            ((True, _, _, _, _, _, _, True, True, _, _, _, _), _) => { sum = -4; }
+            ((True, _, _, _, _, _, _, _, _, True, True, _, _), _) => { sum = -5; }
+            ((True, _, _, _, _, _, _, _, _, _, _, True, True), _) => { sum = -6; }
+            (_, 1 | 3) => { sum = sum + 10; }
+            _ => { sum = sum + 20; }
+        }
+    }
+    return sum;
+}
+
+fn main() {
+    let n1 = force_fallback_nested(Color.Red, Color.Green);
+    let n2 = force_fallback_nested(Color.Green, Color.Blue);
+    let n3 = force_fallback_nested(Color.Red, Color.Yellow);
+    let n4 = force_fallback_nested(Color.Blue, Color.Red);
+    let n5 = force_fallback_nested(Color.Blue, Color.Yellow);
+    let n6 = force_fallback_nested(Color.Yellow, Color.Red);
+    print(f"nested={n1},{n2},{n3},{n4},{n5},{n6}");
+
+    let m1 = force_fallback_multi(1, Color.Red, Kind.A, None, Ok(1));
+    let m2 = force_fallback_multi(1, Color.Green, Kind.B, 1, Err(2));
+    let m3 = force_fallback_multi(1, Color.Blue, Kind.B, None, Err(3));
+    let m4 = force_fallback_multi(1, Color.Blue, Kind.C, 2, Ok(4));
+    let m5 = force_fallback_multi(1, Color.Yellow, Kind.A, 9, Ok(5));
+    let m6 = force_fallback_multi(1, Color.Yellow, Kind.C, None, Err(6));
+    print(f"multi={m1},{m2},{m3},{m4},{m5},{m6}");
+
+    # i=1: +10+10=20; i=2: continue; i=3: +30+10=40; i=4: +40+20=60; i=5: break => 120
+    print(f"loop={force_fallback_loop()}");
+
+    let e1 = force_fallback_expr(Color.Red, Color.Red);
+    let e2 = force_fallback_expr(Color.Green, Color.Green);
+    let e3 = force_fallback_expr(Color.Red, Color.Yellow);
+    let e4 = force_fallback_expr(Color.Blue, Color.Red);
+    print(f"expr={e1},{e2},{e3},{e4}");
+}

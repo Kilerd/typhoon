@@ -36,31 +36,58 @@ fn programs(dir: &Path) -> Vec<PathBuf> {
 fn every_tree_of_the_golden_programs_takes_no_more_wasm_locals_than_counted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut functions = 0;
+    let mut wrong = Vec::new();
     for path in [root.join("tests/run"), root.join("examples")]
         .iter()
         .flat_map(|dir| programs(dir))
     {
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
-        let Ok(modules) =
-            typhoon_loader::load(&typhoon_loader::FsProvider, &path, &mut sources, &mut diags)
-        else {
-            continue;
+        let modules = match typhoon_loader::load(
+            &typhoon_loader::FsProvider,
+            &path,
+            &mut sources,
+            &mut diags,
+        ) {
+            Ok(modules) => modules,
+            Err(err) => {
+                wrong.push(format!("{}: does not load: {err}", path.display()));
+                continue;
+            }
         };
         if diags.has_errors() {
+            wrong.push(format!(
+                "{}:\n{}",
+                path.display(),
+                render_all(&diags, &sources, false)
+            ));
             continue;
         }
         let Some(program) = typhoon_sema::check_program(&modules, &mut diags) else {
+            wrong.push(format!(
+                "{}:\n{}",
+                path.display(),
+                render_all(&diags, &sources, false)
+            ));
             continue;
         };
+        if diags.has_errors() {
+            wrong.push(format!(
+                "{}:\n{}",
+                path.display(),
+                render_all(&diags, &sources, false)
+            ));
+            continue;
+        }
         // Native-only programs do not compile to wasm.
-        if diags.has_errors() || !program.native_only_uses.is_empty() {
+        if !program.native_only_uses.is_empty() {
             continue;
         }
         let trees = typhoon_codegen_wasm::tree_locals(&program)
             .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
         functions += trees.len();
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     eprintln!("{functions} functions with trees");
     // 62 when this was written: the check must not pass by finding none.
     assert!(functions >= 50, "only {functions} functions with trees");
@@ -200,4 +227,182 @@ fn seventy_two_wide_trees_after_a_generic_stay_a_valid_module() {
         panic!("{}", diagnostics.join("\n"));
     }
     assert_eq!(main_trees(&src), Some((32 * 256, 32 * 256)));
+}
+
+/// `(declared_locals, control_blocks)` of each defined function body in `wasm`
+/// (`Block`, `If`, and `Loop` opening instructions).
+fn wasm_body_stats(wasm: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        let payload = payload.expect("valid wasm payload");
+        if let wasmparser::Payload::CodeSectionEntry(body) = payload {
+            let mut locals = 0usize;
+            for local in body.get_locals_reader().expect("locals reader") {
+                let (n, _) = local.expect("local entry");
+                locals += n as usize;
+            }
+            let mut blocks = 0usize;
+            let ops = body.get_operators_reader().expect("operators reader");
+            for op in ops {
+                if matches!(
+                    op.expect("operator"),
+                    wasmparser::Operator::Block { .. }
+                        | wasmparser::Operator::If { .. }
+                        | wasmparser::Operator::Loop { .. }
+                ) {
+                    blocks += 1;
+                }
+            }
+            out.push((locals, blocks));
+        }
+    }
+    out
+}
+
+#[test]
+fn shared_arm_h2_matches_bound_wasm_control_blocks_and_locals() {
+    // 2,048 copies of `match k { 0 | 1 => {} 2 | 3 => {} _ => {} }`.
+    // Secondary shared-arm dispatch adds 7 excess nodes per tree, so at most
+    // 585 build trees (`10` blocks each) and the remaining 1,463 fall back
+    // (`6` blocks each, sharing one `match.done`): 14,628 blocks and 3,804
+    // declared locals — strictly below both full-charge (15,016 / 5,460) and
+    // uncharged secondary dispatch (20,480 / 8,192).
+    let one = "    match k {\n        0 | 1 => {}\n        2 | 3 => {}\n        _ => {}\n    }\n";
+    let src = format!(
+        "fn f(k: int) {{\n{}}}\n\nfn main() {{\n    f(1);\n}}\n",
+        one.repeat(2_048)
+    );
+    let wasm = typhoon_codegen_wasm::compile_to_wasm("h2.ty", &src)
+        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
+    let (locals, blocks) = wasm_body_stats(&wasm)[0];
+    assert!(
+        blocks <= 15_016,
+        "expected <= 15016 wasm blocks, got {blocks}"
+    );
+    assert!(
+        locals <= 4_096,
+        "expected <= 4096 declared locals, got {locals}"
+    );
+}
+
+#[test]
+fn mixed_prefix_with_shared_arm_tail_does_not_inflate_wasm_blocks() {
+    // Mixed prefix: 64 spreads (`0 => {}`, `1 | ... | 63 | _ => {}`) plus
+    // 31 wide-tuple matches (`256` ints) followed by 2,048 shared-arm matches.
+    // Charging secondary dispatch prevents the tail from building 2,048 trees
+    // (which would inflate control blocks to 24,896).
+    let spread_alts = (1..=63)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let spread = format!(
+        "    match k {{\n        0 => {{ return 0; }}\n        {spread_alts} | _ => {{}}\n    }}\n"
+    );
+    let ints = (0..256)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let wide = "    match (w, 0) {\n        (x, _) => {}\n    }\n";
+    let h2 = "    match k {\n        0 | 1 => {}\n        2 | 3 => {}\n        _ => {}\n    }\n";
+    let src = format!(
+        "fn f(k: int) -> int {{\n{}    let w = ({ints});\n{}{}    return -1;\n}}\n\nfn main() {{\n    print(f(1));\n}}\n",
+        spread.repeat(64),
+        wide.repeat(31),
+        h2.repeat(2_048),
+    );
+    let wasm = typhoon_codegen_wasm::compile_to_wasm("h2_mixed.ty", &src)
+        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
+    let (locals, blocks) = wasm_body_stats(&wasm)[0];
+    assert!(
+        blocks <= 16_788,
+        "expected <= 16788 wasm blocks, got {blocks}"
+    );
+    assert!(
+        locals <= 35_000,
+        "expected <= 35000 declared locals, got {locals}"
+    );
+}
+
+#[test]
+fn wide_tuples_with_bool_and_enum_fallbacks_stay_below_wasm_local_limit() {
+    // 78 wide-tuple matches (`256` ints) plus 1,500 2-arm bool matches used
+    // to exceed 50,000 locals (`50,140`) when fallback `match.done` locals
+    // were not shared. Even when the function excess budget is exhausted
+    // beforehand so all 1,500 bool or 4-arm enum matches fall back, sharing
+    // `match.done` and `match.tag` by depth keeps total locals below 50,000.
+    let ints = (0..256)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let wide = "    match (w, 0) {\n        (x, _) => {}\n    }\n";
+    let bool_m = "    match b {\n        True => {}\n        _ => {}\n    }\n";
+    let bool_src = format!(
+        "fn main() {{\n    let w = ({ints});\n    let b = True;\n{}{}}}\n",
+        wide.repeat(78),
+        bool_m.repeat(1_500),
+    );
+    let wasm = typhoon_codegen_wasm::compile_to_wasm("wide_bool.ty", &bool_src)
+        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
+    let (locals, _) = wasm_body_stats(&wasm)[0];
+    assert!(locals <= 49_965, "expected <= 49965 locals, got {locals}");
+
+    // Forced enum fallback: 64 spreads exhaust the 4,096 excess budget, then
+    // 1,500 3-arm unit-enum matches with `|` (`excess = 5`) all fall back and
+    // hoist `match.tag` + `match.done`, adding only 2 shared locals total
+    // instead of 3,000.
+    let spread_alts = (1..=58)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let spread = format!(
+        "    match k {{\n        0 => {{ return; }}\n        {spread_alts} | _ => {{}}\n    }}\n"
+    );
+    let enum_m =
+        "    match c {\n        C.A | C.B => {}\n        C.C => {}\n        C.D => {}\n    }\n";
+    let enum_src = format!(
+        "enum C {{ A, B, C, D }}\n\nfn f(k: int, c: C) {{\n{}{}    let w = ({ints});\n{}}}\n\nfn main() {{\n    f(1, C.A);\n}}\n",
+        spread.repeat(64),
+        enum_m.repeat(1_500),
+        wide.repeat(78),
+    );
+    let enum_wasm = typhoon_codegen_wasm::compile_to_wasm("wide_enum.ty", &enum_src)
+        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
+    let (enum_locals, _) = wasm_body_stats(&enum_wasm)[0];
+    assert!(
+        enum_locals < 44_000,
+        "expected shared match.done/match.tag to keep enum fallbacks well below 50,000, got {enum_locals}"
+    );
+}
+
+#[test]
+fn compact_tree_smaller_than_linear_shapes_keep_their_trees() {
+    // 128 copies of `(100, 100)` + 64 `(i, j)` arms + `_` (`tree < linear`):
+    // each tree has zero excess and stays a decision tree rather than falling
+    // back to linear arm-by-arm testing.
+    let mut arms = String::from("        (100, 100) => { n = n + 1; }\n");
+    for i in 0..8 {
+        for j in 0..8 {
+            arms.push_str(&format!(
+                "        ({i}, {j}) => {{ n = n + {}; }}\n",
+                i * 8 + j
+            ));
+        }
+    }
+    let one = format!("    match p {{\n{arms}        _ => {{}}\n    }}\n");
+    let src = format!(
+        "fn f(p: tuple<int, int>) -> int {{\n    let mut n = 0;\n{}    return n;\n}}\n\nfn main() {{\n    print(f((3, 4)));\n}}\n",
+        one.repeat(128)
+    );
+    let wasm = typhoon_codegen_wasm::compile_to_wasm("pairs.ty", &src)
+        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
+    let trees = typhoon_codegen_wasm::tree_locals_of("pairs.ty", &src)
+        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
+    assert_eq!(trees.len(), 1);
+    assert!(trees[0].counted > 0 && trees[0].taken <= trees[0].counted);
+    // Compact trees emit far fewer blocks than 128 linear 65-arm chains.
+    let (_, blocks) = wasm_body_stats(&wasm)[0];
+    assert!(
+        blocks < 16_000,
+        "expected compact trees, got {blocks} blocks"
+    );
 }

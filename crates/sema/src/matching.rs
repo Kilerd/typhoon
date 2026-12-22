@@ -20,6 +20,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 pub use self::arm_by_arm::{ArmByArm, arm_by_arm};
 use self::lower::ArmLowering;
+pub(crate) use self::lower::MatchScratch;
 use self::patterns::{ArmPattern, Pat, PatBinding};
 use self::tree::{MAX_DECISION_DEPTH, MAX_FUNCTION_TREE_NODES, MAX_TREE_SLOTS, Room, Tree};
 use self::usefulness::{Checked, Usefulness};
@@ -259,6 +260,7 @@ impl Checker<'_> {
         let mut values = Vec::with_capacity(arms.len());
         let mut branches = Vec::with_capacity(arms.len());
         let mut join = ArmJoin::new();
+        self.fn_state.match_scratch.depth += 1;
         for (arm, (pattern, types)) in arms.iter().zip(patterns) {
             self.fn_state.assigned = entry.clone();
             self.fn_state.narrowed = entry_narrow.clone();
@@ -276,6 +278,7 @@ impl Checker<'_> {
                 body,
             });
         }
+        self.fn_state.match_scratch.depth -= 1;
         let flow = self.join_arms(join, entry, entry_narrow);
         (values, branches, flow)
     }
@@ -284,6 +287,7 @@ impl Checker<'_> {
     /// `sink`: the trees in the arms first, then that of the `match`.
     pub(crate) fn store_match(&mut self, tail: MatchTail, sink: Sink) -> hir::Stmt {
         let outer_depth = std::mem::replace(&mut self.fn_state.tree_depth, tail.nested);
+        self.fn_state.match_scratch.depth += 1;
         let arms = tail
             .arms
             .into_iter()
@@ -297,6 +301,7 @@ impl Checker<'_> {
                 }
             })
             .collect();
+        self.fn_state.match_scratch.depth -= 1;
         let stmt = self.lower_match(tail.subject, arms, tail.keyword);
         self.fn_state.tree_depth = self.fn_state.tree_depth.max(outer_depth);
         stmt

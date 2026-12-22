@@ -144,13 +144,16 @@ pub(crate) struct FnState {
     /// The wasm locals the decision trees of this function take
     /// (RFC-0008 §4.8 #2).
     pub(crate) tree_slots: usize,
-    /// The nodes the decision trees of this function cost (RFC-0008 §4.8
-    /// #2).
+    /// The superlinear excess nodes the decision trees of this function cost
+    /// past their arm-by-arm lowering (RFC-0008 §4.8 #2).
     pub(crate) tree_nodes: usize,
     /// How many tests the decision trees lowered so far add to a path, past
     /// the first of each, along the deepest chain of `match`es nested in
     /// arms (RFC-0008 §4.8 #2).
     pub(crate) tree_depth: usize,
+    /// Reusable `match.done` and `match.tag` locals for arm-by-arm lowering,
+    /// indexed by `match` nesting depth (RFC-0008 §4.8 #2).
+    pub(crate) match_scratch: crate::matching::MatchScratch,
     /// Per-function compile-time reflection state (RFC-0016).
     pub(crate) reflect: crate::reflect::ReflectFnState,
 }
@@ -172,6 +175,7 @@ impl FnState {
             tree_slots: 0,
             tree_nodes: 0,
             tree_depth: 0,
+            match_scratch: crate::matching::MatchScratch::default(),
             reflect: crate::reflect::ReflectFnState::default(),
         }
     }

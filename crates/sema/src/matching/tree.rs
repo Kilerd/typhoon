@@ -85,16 +85,25 @@ const MAX_DECISION_WORK: usize = 1 << 20;
 /// tests build. Past it, a `match` is lowered arm by arm.
 pub(crate) const MAX_TREE_SLOTS: usize = 8192;
 
-/// The most nodes the trees of one function may cost together, counted as
-/// the cost limit counts a tree: every node but the jump-table entries no
-/// case takes, which add to a table and open no block. Each tree is within
-/// its own bounds, but a wasm engine compiles a function in memory that
-/// grows with its locals times its blocks, so many trees in one function
-/// would take far more than the arm-by-arm code of the same `match`es.
-/// It is what one tree may have, so the first tree of a function always
-/// fits; past what the trees before it left, a `match` is lowered arm by
-/// arm.
+/// The most superlinear excess nodes the trees of one function may cost
+/// together past what their arms cost one by one ([`linear_cost`]). Each tree
+/// counts its nodes apart from jump-table holes—including the secondary
+/// `Stmt::Switch` dispatch on `match.arm` for shared arms—and pays only
+/// `excess = tests.saturating_sub(linear)` from the function budget. Trees
+/// whose node count does not exceed their linear cost pay 0 here (while still
+/// obeying the other five bounds). Each tree is checked in real time while
+/// building, and the first tree of a function always fits; past what earlier
+/// trees left, a `match` is lowered arm by arm.
 pub(crate) const MAX_FUNCTION_TREE_NODES: usize = MAX_DECISION_NODES;
+
+/// Extra nodes charged once when a tree first shares an arm across multiple
+/// leaves: initializing `match.arm = -1`, the trailing `Stmt::Switch`, and
+/// its empty default.
+const SHARED_DISPATCH_BASE: usize = 3;
+
+/// Extra nodes charged for each arm reached by multiple leaves: its case in
+/// the trailing `Stmt::Switch` and dispatching its leaves through `match.arm`.
+const SHARED_ARM_COST: usize = 2;
 
 /// The pattern of a field that no pattern names.
 static WILD: Pat = Pat {
@@ -119,7 +128,7 @@ pub(crate) struct Tree {
     leaves: Vec<usize>,
     /// The wasm value slots the tree takes, toward [`MAX_TREE_SLOTS`].
     pub(crate) slots: usize,
-    /// The nodes it costs, toward [`MAX_FUNCTION_TREE_NODES`].
+    /// The superlinear excess nodes it costs, toward [`MAX_FUNCTION_TREE_NODES`].
     pub(crate) nodes: usize,
     /// The most tests on one path through it.
     pub(crate) depth: usize,
@@ -207,6 +216,8 @@ struct Spent {
 struct Limits {
     /// The most `nodes - holes` may reach.
     cost: usize,
+    /// What testing the arms one by one costs ([`linear_cost`]).
+    linear: usize,
     room: Room,
 }
 
@@ -255,6 +266,7 @@ impl Tree {
             spent: Spent::default(),
             limits: Limits {
                 cost: linear.saturating_mul(MAX_COST_RATIO).max(least),
+                linear,
                 room,
             },
         };
@@ -269,12 +281,13 @@ impl Tree {
             })
             .collect();
         let root = builder.node(&[0], rows, 0)?;
+        let tests = builder.spent.nodes.saturating_sub(builder.spent.holes);
         Some(Tree {
             root,
             occurrences: builder.occurrences,
             leaves: builder.leaves,
             slots: builder.spent.slots,
-            nodes: builder.spent.nodes.saturating_sub(builder.spent.holes),
+            nodes: tests.saturating_sub(linear),
             depth: builder.spent.depth,
         })
     }
@@ -287,7 +300,8 @@ impl<'t> Builder<'t> {
     fn fits(&self, nodes: usize, holes: usize) -> bool {
         let total = self.spent.nodes.saturating_add(nodes);
         let tests = total.saturating_sub(self.spent.holes.saturating_add(holes));
-        total <= MAX_DECISION_NODES && tests <= self.limits.cost && tests <= self.limits.room.nodes
+        let excess = tests.saturating_sub(self.limits.linear);
+        total <= MAX_DECISION_NODES && tests <= self.limits.cost && excess <= self.limits.room.nodes
     }
 
     /// Counts `count` more nodes, `holes` of them jump-table entries;
@@ -454,11 +468,19 @@ impl<'t> Builder<'t> {
             }
         }
         self.leaves[row.arm] += 1;
-        // The first arm two leaves reach takes the hidden `match.arm`, and
-        // the `int` local the `Stmt::Switch` on it is held in.
-        if self.leaves[row.arm] == 2 && !self.spent.shared {
-            self.spent.shared = true;
-            self.add_slots(2)?;
+        // When an arm is first reached by a second leaf, `emit_tree` routes
+        // it through a trailing `Stmt::Switch` on `match.arm`. Charge its
+        // secondary dispatch nodes (and, for the first shared arm, the switch
+        // boilerplate and two wasm locals) immediately so the function excess
+        // budget sees the extra control blocks in real time.
+        if self.leaves[row.arm] == 2 {
+            let mut extra = SHARED_ARM_COST;
+            if !self.spent.shared {
+                self.spent.shared = true;
+                self.add_slots(2)?;
+                extra += SHARED_DISPATCH_BASE;
+            }
+            self.add_nodes(extra, 0)?;
         }
         Some(Node::Leaf {
             arm: row.arm,

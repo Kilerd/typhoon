@@ -64,6 +64,28 @@ struct Hoist {
     reads: usize,
 }
 
+/// Per-`match` counters for hoisted `match.tag` locals of each type so two
+/// hoisted tags within the same `match` never alias while sequential `match`es
+/// at the same depth reuse the same slots.
+#[derive(Default)]
+struct TagSlots {
+    int: usize,
+    bool_: usize,
+}
+
+impl TagSlots {
+    fn next(&mut self, ty: TypeId) -> usize {
+        let counter = if ty == TypeId::INT {
+            &mut self.int
+        } else {
+            &mut self.bool_
+        };
+        let slot = *counter;
+        *counter += 1;
+        slot
+    }
+}
+
 /// How the constructors of a type are told apart.
 enum Tag {
     /// By the tag of an enum.
@@ -115,7 +137,8 @@ impl Checker<'_> {
     pub(super) fn hoist_parts(&mut self, parts: &mut Parts) -> Vec<hir::Stmt> {
         let plan = self.plan(parts);
         let mut stmts = Vec::new();
-        self.hoist(parts, &plan, SUBJECT, &mut stmts);
+        let mut tag_slots = TagSlots::default();
+        self.hoist(parts, &plan, SUBJECT, &mut tag_slots, &mut stmts);
         stmts
     }
 
@@ -313,13 +336,21 @@ impl Checker<'_> {
 
     /// Reads, into `out`, what `plan` reads before the arms at `at` and
     /// below, and sets the value each part below `at` is read as.
-    fn hoist(&mut self, parts: &mut Parts, plan: &[Hoist], at: PartId, out: &mut Vec<hir::Stmt>) {
+    fn hoist(
+        &mut self,
+        parts: &mut Parts,
+        plan: &[Hoist],
+        at: PartId,
+        tag_slots: &mut TagSlots,
+        out: &mut Vec<hir::Stmt>,
+    ) {
         let span = parts.value(at).span;
         if plan[at].tag
             && let Some(tag) = self.tag_of(parts.value(at))
         {
             let ty = tag.ty;
-            let id = self.declare_hidden("match.tag", ty, span);
+            let slot = tag_slots.next(ty);
+            let id = self.match_tag_local(ty, slot, span);
             out.push(hir::Stmt::Assign {
                 local: id,
                 value: tag,
@@ -351,7 +382,7 @@ impl Checker<'_> {
                 } else {
                     read
                 };
-                self.hoist(parts, plan, field, &mut stmts);
+                self.hoist(parts, plan, field, tag_slots, &mut stmts);
             }
             if stmts.is_empty() {
                 continue;

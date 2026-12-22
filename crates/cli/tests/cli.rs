@@ -943,3 +943,41 @@ fn run_maps_child_signal_death_to_128_plus_signal() {
     assert!(out.stderr.is_empty(), "{}", stderr(&out));
     let _ = std::fs::remove_dir_all(&pipe_root);
 }
+
+#[test]
+fn build_wasm_reports_formal_diagnostic_on_local_overflow() {
+    let mut body = String::new();
+    for i in 0..50_005 {
+        body.push_str(&format!("    let x{i} = 0;\n"));
+    }
+    let src = format!("fn huge() {{\n{body}}}\n\nfn main() {{\n    huge();\n}}\n");
+    let root = temp_program("wasm-local-overflow", &[("main.ty", &src)]);
+    let out_dir = root.join("out-wasm");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_typhoon"))
+        .args(["build", "--target", "wasm", "-o"])
+        .arg(&out_dir)
+        .arg(root.join("main.ty"))
+        .current_dir(repo_root())
+        .output()
+        .expect("run typhoon build --target wasm");
+
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(!err.contains("internal error"), "got:\n{err}");
+    assert!(
+        err.contains(
+            "function `huge` requires 50005 WebAssembly locals, exceeding the limit of 50000"
+        ),
+        "got:\n{err}"
+    );
+    assert!(
+        err.contains("help: split this function into smaller helper functions"),
+        "got:\n{err}"
+    );
+    assert!(
+        !out_dir.exists(),
+        "failed build must not create output directory"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
