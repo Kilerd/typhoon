@@ -278,15 +278,23 @@ fn an_unknown_meta_primitive_is_reported() {
     );
     assert_eq!(primary(&src, &diags[0]), "@foo");
     assert_eq!(primary(&src, &diags[1]), "@sizeof");
-    // Above a declaration, it says where attributes go.
-    let (_, diags) = body_diags("@repr(C)\nstruct S {}");
-    assert_eq!(diags[0].message, "unknown compile-time primitive `@repr`");
-    assert!(has_help(
-        &diags[0],
-        "attributes are only allowed at the top level, on the line above a `struct`, an `enum` \
-         or an `extern` block"
-    ));
-    assert_eq!(diags[1].message, "nested structs are not supported");
+    // Above a declaration, `pub` or not, it says where attributes go.
+    for stmts in ["@repr(C)\nstruct S {}", "@repr(C)\npub struct S {}"] {
+        let (_, diags) = body_diags(stmts);
+        assert_eq!(diags[0].message, "unknown compile-time primitive `@repr`");
+        assert!(
+            has_help(
+                &diags[0],
+                "attributes are only allowed at the top level, on the line above a `struct`, an \
+                 `enum` or an `extern` block"
+            ),
+            "{stmts}"
+        );
+        assert_eq!(
+            diags.last().map(|d| d.message.as_str()),
+            Some("nested structs are not supported")
+        );
+    }
 }
 
 #[test]
@@ -334,6 +342,14 @@ fn broken_const_match_headers_and_arms_are_reported_once() {
             "expected `,` between the type arguments, found `>`",
         ),
         (
+            "const match T {\n    list<1> => {}\n}",
+            "expected a type pattern, found `1`",
+        ),
+        (
+            "const match T {\n    dict<1, V> => {}\n}",
+            "expected a type pattern, found `1`",
+        ),
+        (
             "const match T {\n    struct {}\n}",
             "expected `=>` after the pattern, found `{`",
         ),
@@ -362,6 +378,41 @@ fn broken_const_match_headers_and_arms_are_reported_once() {
         ["reflect", "let"]
     );
     assert_eq!(body_kinds("const match x as v {\n}\nlet y = 1;"), ["let"]);
+}
+
+#[test]
+fn a_type_pattern_argument_is_one_level_deep() {
+    // `_ | None` is no `type_pat_arg` (RFC-0016 §4.4 #2). It is reported
+    // once, and what follows it is still parsed.
+    for (pattern, message) in [
+        (
+            "list<_ | None>",
+            "expected `>` to close the type pattern, found `|`",
+        ),
+        (
+            "dict<_ | None, V>",
+            "expected `,` between the type arguments, found `|`",
+        ),
+        (
+            "Result<O, _ | None>",
+            "expected `>` to close the type pattern, found `|`",
+        ),
+    ] {
+        let stmts =
+            format!("const match T {{\n    {pattern} => {{}}\n    _ => {{}}\n}}\nlet y = 1;");
+        let (_, diags) = body_diags(&stmts);
+        assert_eq!(diags.len(), 1, "{stmts}: {diags:#?}");
+        assert_eq!(diags[0].message, message, "{stmts}");
+        assert!(
+            has_help(
+                &diags[0],
+                "a type pattern is one level deep: bind the type argument, as in `list<E>`, and \
+                 match it with a nested `const match E { ... }`"
+            ),
+            "{stmts}"
+        );
+        assert_eq!(body_kinds(&stmts), ["reflect", "let"]);
+    }
 }
 
 #[test]
@@ -413,6 +464,8 @@ fn a_const_header_follows_the_brace_layout_rules() {
         "const for f in @fields(T)\n{\n}",
         "const match x as v(p)\n{\n}",
         "const match T\n{\n}",
+        "let a = const build T for f\n{\n    0\n};",
+        "let a = const build v\n{};",
     ] {
         assert_eq!(
             body_messages(stmts),
@@ -420,6 +473,21 @@ fn a_const_header_follows_the_brace_layout_rules() {
             "{stmts}"
         );
     }
+}
+
+#[test]
+fn braces_around_a_const_statement_are_a_block_expression() {
+    // A `const` where a statement starts inside `{ ... }` makes it a block
+    // (RFC-0015 §4.8 #1). A `const if` that parses as the element of a set
+    // literal is a misplaced value instead.
+    assert_eq!(
+        body_messages("let x = { const for f in @fields(T) {} };\nlet z = 2;"),
+        ["block expressions are not supported"]
+    );
+    assert_eq!(
+        body_messages("let x = { const if c { 1 } else { 2 } };"),
+        ["a `const if` expression cannot be used here"]
+    );
 }
 
 #[test]

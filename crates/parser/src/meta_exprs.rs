@@ -161,14 +161,16 @@ impl Parser<'_> {
 
     /// Reports `@name` at the start of a statement where `name` is neither
     /// a meta-primitive nor `derive` or `link`, and skips its line, plus a
-    /// block that follows it.
+    /// block that follows it. Above a `struct`, an `enum` or an `extern`
+    /// block, `pub` or not, it says where attributes go.
     fn reject_unknown_primitive_stmt(&mut self) {
         let name = self.kind_at(1).ident_name().unwrap_or_default().to_string();
         let span = self.skip_unknown_primitive();
         self.recover_from_broken_header();
         let mut diag = unknown_primitive(&name, span);
+        let decl = usize::from(self.at(&TokenKind::Pub));
         if matches!(
-            self.kind(),
+            self.kind_at(decl),
             TokenKind::Struct | TokenKind::Enum | TokenKind::Extern
         ) {
             diag = diag.with_help(

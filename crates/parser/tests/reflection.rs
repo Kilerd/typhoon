@@ -91,7 +91,8 @@ fn a_const_match_on_a_type_reads_every_kind_of_type_pattern() {
          Result<None, E> => { 7 }\n    U | None => { 8 }\n    int | None => { 9 }\n    \
          _ | None => { 10 }\n    tuple<int, str> => { 11 }\n    User => { 12 }\n    \
          geo.Point => { 13 }\n    list<int | None> => { 14 }\n    list<list<E>> => { 15 }\n    \
-         None | None => { 16 }\n    dict<K, Pair<int, str>> => { 17 }\n    _ => { 0 }\n}",
+         None | None => { 16 }\n    dict<K, Pair<int, str>> => { 17 }\n    \
+         tuple.Pair => { 18 }\n    _ => { 0 }\n}",
     );
     let ConstMatchKind::Type { subject, .. } = &dispatch.kind else {
         panic!("expected a type dispatch");
@@ -117,6 +118,7 @@ fn a_const_match_on_a_type_reads_every_kind_of_type_pattern() {
             "list<list<E>>",
             "None?",
             "dict<$K,Pair<int,str>>",
+            "tuple.Pair",
             "_",
         ]
     );
@@ -157,6 +159,30 @@ fn a_constructor_pattern_before_none_is_a_concrete_optional_type() {
         "const match T {\n    list<E> | None => {}\n    dict<str, int> | None => {}\n}",
     );
     assert_eq!(arm_patterns(&dispatch), ["list<E>?", "dict<str,int>?"]);
+}
+
+#[test]
+fn an_optional_type_argument_of_a_constructor_pattern_is_concrete() {
+    // Inside a constructor pattern, a plain name followed by `|` starts the
+    // concrete `User | None`; the binders next to it stay binders.
+    let dispatch = const_match(
+        "const match T {\n    list<User | None> => {}\n    set<T | None> => {}\n    \
+         dict<K, User | None> => {}\n    dict<User | None, V> => {}\n    \
+         Result<User | None, E> => {}\n    Result<O, geo.Point | None> => {}\n    \
+         list<User | None> | None => {}\n}",
+    );
+    assert_eq!(
+        arm_patterns(&dispatch),
+        [
+            "list<User|None>",
+            "set<T|None>",
+            "dict<$K,User|None>",
+            "dict<User|None,$V>",
+            "Result<User|None,$E>",
+            "Result<$O,geo.Point|None>",
+            "list<User|None>?",
+        ]
+    );
 }
 
 #[test]

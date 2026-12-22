@@ -204,9 +204,10 @@ impl<'a> Parser<'a> {
     /// Whether the `{ ... }` at `cp` holds, at its own nesting level, a `;`
     /// or a keyword that starts a statement (RFC-0015 §4.8 #1): `let`,
     /// `return`, `break`, `continue`, `while`, `match`, or, where a
-    /// statement starts, `if` or `for`, which a comprehension and an `if`
-    /// expression use too. Braces are counted apart from `(` and `[`, so an
-    /// unclosed `(` inside never carries the scan past the closing `}`.
+    /// statement starts, `if`, `for` or `const`, which a comprehension, an
+    /// `if` expression and compile-time reflection (RFC-0016) use too.
+    /// Braces are counted apart from `(` and `[`, so an unclosed `(` inside
+    /// never carries the scan past the closing `}`.
     pub(crate) fn braces_hold_statement(&self, cp: Checkpoint) -> bool {
         let (mut braces, mut inner) = (0usize, 0usize);
         // The token starts a statement: the first one inside the braces, or
@@ -240,7 +241,7 @@ impl<'a> Parser<'a> {
                 {
                     return true;
                 }
-                TokenKind::If | TokenKind::For if at_start => return true,
+                TokenKind::If | TokenKind::For | TokenKind::Const if at_start => return true,
                 TokenKind::Eof => return false,
                 _ => {}
             }

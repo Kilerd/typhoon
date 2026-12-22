@@ -12,7 +12,8 @@
 //! Patterns are one level deep: a constructor pattern takes `type_pat_arg`s
 //! only, and so does `| None`. A plain name is a fresh binder only as a
 //! `type_pat_arg`, and only when it is no built-in type; at the top of an
-//! arm, `User` is the type `User`.
+//! arm, `User` is the type `User`, and inside a constructor pattern,
+//! `User | None` is the type `User | None`.
 
 use typhoon_ast::{Ident, TypePattern, TypePatternKind};
 use typhoon_lexer::TokenKind;
@@ -30,7 +31,11 @@ impl Parser<'_> {
         let shape = match self.kind() {
             TokenKind::Struct => Some(TypePatternKind::Struct),
             TokenKind::Enum => Some(TypePatternKind::Enum),
-            TokenKind::Ident(name) if name == "tuple" && self.kind_at(1) != &TokenKind::Lt => {
+            // Not `tuple<int, str>`, nor a module named `tuple`.
+            TokenKind::Ident(name)
+                if name == "tuple"
+                    && !matches!(self.kind_at(1), TokenKind::Lt | TokenKind::Dot) =>
+            {
                 Some(TypePatternKind::Tuple)
             }
             _ => None,
@@ -40,10 +45,14 @@ impl Parser<'_> {
             return TypePattern::new(kind, start);
         }
         if self.at_ctor_pattern() {
-            // `list<E> | None` is the concrete `list<E>`, made optional.
+            // `list<E> | None` is the concrete `list<E>`, made optional; a
+            // broken constructor pattern was reported, whatever follows it.
             let cp = self.checkpoint();
             let pattern = self.parse_ctor_pattern();
-            if !self.at(&TokenKind::Pipe) {
+            if matches!(pattern.kind, TypePatternKind::Error)
+                || self.diag_count() != cp.diag_count()
+                || !self.at(&TokenKind::Pipe)
+            {
                 return pattern;
             }
             self.rewind(cp);
@@ -76,18 +85,26 @@ impl Parser<'_> {
     /// `list<P>`, `set<P>`, `dict<P1, P2>` or `Result<P1, P2>`, at the name.
     fn parse_ctor_pattern(&mut self) -> TypePattern {
         let start = self.span();
+        let kind = self.parse_ctor_args().unwrap_or(TypePatternKind::Error);
+        TypePattern::new(kind, self.span_from(start))
+    }
+
+    /// The name and the `<...>` of a constructor pattern; `None` after
+    /// reporting a broken one, once.
+    fn parse_ctor_args(&mut self) -> Option<TypePatternKind> {
         let name = self.kind().ident_name().unwrap_or_default().to_string();
         self.bump(); // the name
         self.bump(); // `<`
-        let first = Box::new(self.parse_type_pat_arg(false));
+        let first = Box::new(self.parse_ctor_arg()?);
         let kind = match name.as_str() {
             "list" => TypePatternKind::List(first),
             "set" => TypePatternKind::Set(first),
             _ => {
-                if !self.expect(&TokenKind::Comma, "`,` between the type arguments") {
-                    return TypePattern::new(TypePatternKind::Error, self.span_from(start));
+                if !self.eat(&TokenKind::Comma) {
+                    self.expected_in_ctor("`,` between the type arguments");
+                    return None;
                 }
-                let second = Box::new(self.parse_type_pat_arg(false));
+                let second = Box::new(self.parse_ctor_arg()?);
                 if name == "Result" {
                     TypePatternKind::Result(first, second)
                 } else {
@@ -96,15 +113,38 @@ impl Parser<'_> {
             }
         };
         if !self.eat_type_args_close() {
-            self.expected("`>` to close the type pattern");
-            return TypePattern::new(TypePatternKind::Error, self.span_from(start));
+            self.expected_in_ctor("`>` to close the type pattern");
+            return None;
         }
-        TypePattern::new(kind, self.span_from(start))
+        Some(kind)
     }
 
-    /// A `type_pat_arg`: `_`, a binder, or a concrete type. At the `top` of
-    /// an arm, where it is followed by `| None` or is the whole pattern, a
-    /// plain name is a binder only before `| None`.
+    /// A `type_pat_arg` of a constructor pattern; `None` when it is broken,
+    /// which was reported.
+    fn parse_ctor_arg(&mut self) -> Option<TypePattern> {
+        let arg = self.parse_type_pat_arg(false);
+        (!matches!(arg.kind, TypePatternKind::Error)).then_some(arg)
+    }
+
+    /// Reports a missing `what` in a constructor pattern. A `|` there makes
+    /// an argument a second level, as in `list<_ | None>`, which type
+    /// patterns do not have.
+    fn expected_in_ctor(&mut self, what: &str) {
+        if self.at(&TokenKind::Pipe) {
+            self.expected_with_help(
+                what,
+                "a type pattern is one level deep: bind the type argument, as in `list<E>`, and \
+                 match it with a nested `const match E { ... }`",
+            );
+        } else {
+            self.expected(what);
+        }
+    }
+
+    /// A `type_pat_arg`: `_`, a binder, or a concrete type. A plain name is
+    /// a binder at the `top` of an arm only before `| None`, and inside a
+    /// constructor pattern unless a `|` follows it: `list<User | None>`
+    /// holds the concrete `User | None`.
     fn parse_type_pat_arg(&mut self, top: bool) -> TypePattern {
         let span = self.span();
         let (name, next) = match (self.kind(), self.kind_at(1)) {
@@ -117,7 +157,7 @@ impl Parser<'_> {
         }
         let plain = !matches!(next, TokenKind::Dot | TokenKind::Lt)
             && !BUILTIN_TYPES.contains(&name.as_str());
-        if !plain || (top && next != TokenKind::Pipe) {
+        if !plain || (next == TokenKind::Pipe) != top {
             return self.parse_concrete_pattern(top);
         }
         self.bump();
