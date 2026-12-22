@@ -728,3 +728,77 @@ fn program_wide_step_budget_persists_across_definition_rollbacks() {
     let err = res.expect_err("definition-time rollbacks must not reset program step budget");
     assert!(err.contains("262144-step expansion budget"), "{err}");
 }
+
+#[test]
+fn program_wide_step_budget_reports_in_main_after_must_use_pass_exhaustion() {
+    let mut fields = String::new();
+    for i in 0..63 {
+        fields.push_str(&format!("    f{i}: int\n"));
+    }
+    // 66 uncalled unbounded templates run in `must_use_pass` (63 * 64 = 4,032 steps each,
+    // total 266,112 > 262,144). Diagnostics during `must_use_pass` are discarded, so
+    // `program_limit_reported` must stay false and fire when `main` hits reflection.
+    let mut templates = String::new();
+    for i in 0..66 {
+        templates.push_str(&format!(
+            "fn t{i}<T>(x: T) {{\n\
+                 let _ = x;\n\
+                 const for a in @fields(Big) {{\n\
+                     const for b in @fields(Big) {{}}\n\
+                 }}\n\
+             }}\n"
+        ));
+    }
+    let src = format!(
+        "struct Big {{\n{fields}}}\n\
+         {templates}\n\
+         fn main() {{\n\
+             let mut n = 0;\n\
+             const for f in @fields(Big) {{\n\
+                 n += f.index;\n\
+             }}\n\
+             print(n);\n\
+         }}\n"
+    );
+    let src: &'static str = Box::leak(src.into_boxed_str());
+    let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
+    let err = res.expect_err("main must report 262144-step budget after must_use_pass exhaustion");
+    assert!(err.contains("262144-step expansion budget"), "{err}");
+}
+
+#[test]
+fn nested_const_build_does_not_clobber_outer_diverging_build_type() {
+    let src = r#"
+struct Inner {
+    v: int
+}
+
+struct Outer {
+    a: int
+    n: int
+}
+
+fn check(flag: bool) -> int {
+    if flag {
+        let o = const build Outer for f {
+            const if f.index == 0 {
+                return 7;
+            } else {
+                let inner = const build Inner for g {
+                    g.index + 1
+                };
+                inner.v
+            }
+        };
+        return o.n;
+    }
+    0
+}
+
+fn main() {
+    print(check(True));
+}
+"#;
+    let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
+    res.expect("outer diverging const build must retain Outer type across nested Inner build");
+}

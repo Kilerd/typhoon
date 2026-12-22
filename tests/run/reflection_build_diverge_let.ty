@@ -4,6 +4,11 @@
 # milestone: M4
 # expect: 7
 # expect: 9
+# expect: 11
+
+struct Inner {
+    v: int
+}
 
 struct Pair {
     a: int
@@ -32,7 +37,22 @@ fn early_tuple() -> int {
     x + y
 }
 
+fn early_nested_build() -> int {
+    let outer = const build Pair for f {
+        const if f.index == 0 {
+            return 11;
+        } else {
+            let inner = const build Inner for g {
+                g.index + 1
+            };
+            inner.v
+        }
+    };
+    outer.b
+}
+
 fn main() {
     print(early_struct());
     print(early_tuple());
+    print(early_nested_build());
 }

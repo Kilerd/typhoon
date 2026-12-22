@@ -59,7 +59,6 @@ impl Checker<'_> {
                 return Checked::bare(Outcome::reported(build.keyword));
             }
         };
-        self.fn_state.reflect.last_build_ty = Some(target_ty);
         if fields.is_empty() {
             let ctor = build_ctor_expr(target, target_ty, Vec::new(), span);
             let outcome = self.adapt_build_outcome(expr, ctor, ctx);
@@ -76,6 +75,7 @@ impl Checker<'_> {
             return Checked::bare(Outcome::reported(build.keyword));
         };
         if flow.diverges() {
+            self.fn_state.reflect.last_build_ty = Some(target_ty);
             return Checked {
                 block: hir::Block { stmts },
                 outcome: Outcome::Diverges,

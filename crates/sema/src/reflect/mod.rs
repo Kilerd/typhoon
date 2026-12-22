@@ -269,7 +269,7 @@ impl Checker<'_> {
             return false;
         }
         if self.generics.reflect.program_steps >= MAX_PROGRAM_CONST_STEPS {
-            if !self.generics.reflect.program_limit_reported {
+            if !self.generics.must_use.in_pass && !self.generics.reflect.program_limit_reported {
                 self.generics.reflect.program_limit_reported = true;
                 self.error(
                     Diagnostic::error(format!(
