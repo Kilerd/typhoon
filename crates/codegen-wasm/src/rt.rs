@@ -157,6 +157,8 @@ define_rt! {
     DictProbe => "ty_dict_probe",
     /// `ty_dict_probe_key(table, pos) -> key`.
     DictProbeKey => "ty_dict_probe_key",
+    /// `ty_dict_probe_key_ptr(table, pos) -> ptr` (`KEY_VALUE` inline key slot).
+    DictProbeKeyPtr => "ty_dict_probe_key_ptr",
     /// `ty_dict_probe_slot(table, hash, pos) -> slot or 0`.
     DictProbeSlot => "ty_dict_probe_slot",
     /// `ty_dict_probe_insert(table, key, hash, pos) -> slot`.
@@ -295,7 +297,7 @@ impl Rt {
             Rt::ListSorted => (&[I, L], &[I]),
             Rt::StrSlice => (&[I, L, L], &[I]),
             Rt::DictProbe => (&[I, L, L], &[L]),
-            Rt::DictProbeKey => (&[I, L], &[I]),
+            Rt::DictProbeKey | Rt::DictProbeKeyPtr => (&[I, L], &[I]),
             Rt::DictProbeSlot | Rt::DictProbeRemove => (&[I, L, L], &[I]),
             Rt::DictProbeInsert => (&[I, L, L, L], &[I]),
             Rt::DictKeyMissing | Rt::PrintIoError => (&[I], &[]),

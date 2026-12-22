@@ -349,6 +349,11 @@ impl Checker<'_> {
                 .insert(name.clone(), def.derived.clone());
             self.traits.template_declared.insert(name, list);
         } else if let Some(id) = self.nominal_by_key(&name) {
+            if let Nominal::Enum(enum_id) = id {
+                let derived =
+                    def.derived.contains(&Builtin::Eq) && def.derived.contains(&Builtin::Hash);
+                self.types.set_enum_derived_eq_hash(enum_id, derived);
+            }
             self.traits.derived.insert(id, def.derived.clone());
             self.traits.declared.insert(id, list);
         }
@@ -472,6 +477,14 @@ impl Checker<'_> {
 
     /// Queues the conformance check of a new instance of `template`.
     pub(crate) fn queue_conformance(&mut self, class: Nominal, template: &str) {
+        if let Nominal::Enum(enum_id) = class {
+            let derived = self
+                .traits
+                .template_derived
+                .get(template)
+                .is_some_and(|list| list.contains(&Builtin::Eq) && list.contains(&Builtin::Hash));
+            self.types.set_enum_derived_eq_hash(enum_id, derived);
+        }
         if self.traits.template_declared.contains_key(template) {
             let stack = self.generics.stack.clone();
             self.traits.conformance.push_back((class, stack));
@@ -758,7 +771,11 @@ impl Checker<'_> {
                         "`Hash` is what a dict key needs, and a `T | None` or a tuple holding \
                          a struct cannot be a key yet",
                     ),
-                    Type::Struct(_) => {
+                    Type::Struct(_) | Type::Enum(_) => {
+                        let article = match self.types.get(arg) {
+                            Type::Enum(e) => self.types.enum_info(e).kind.article(),
+                            _ => "a struct",
+                        };
                         let derivable = Builtin::of_id(id).is_some_and(Builtin::derivable);
                         let list = if Builtin::of_id(id).is_some_and(Builtin::requires_eq) {
                             format!("Eq, {trait_name}")
@@ -771,7 +788,7 @@ impl Checker<'_> {
                             format!("`impl {trait_name} for {ty} {{ ... }}`")
                         };
                         diag.with_help(format!(
-                            "a struct implements a trait only when it says so: {how}"
+                            "{article} implements a trait only when it says so: {how}"
                         ))
                     }
                     _ => diag,

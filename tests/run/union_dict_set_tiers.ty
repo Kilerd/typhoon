@@ -1,0 +1,214 @@
+# All three runtime key tiers for `union` dict keys and set elements
+# (RFC-0008 §4.6 #3–#4):
+# - Tier 1 derived (`KEY_I32 = 6`)
+# - Tier 1 hand-written `Eq`/`Hash` (`KEY_VALUE = 7`, 4 B, forced collisions)
+# - Tier 2 pointer-free (`KEY_VALUE = 7`, atomic) and pointer-bearing (GC-scanned)
+# - Tier 3 recursive (`KEY_CLASS = 5`)
+# - Generic union instances and `T: Hash` / `T: Hash + Eq` checked generics
+# milestone: M4
+# expect: tier1: 3 10 20 99 True False
+# expect: tier1_order: [Color.Green, Color.Red, Color.Blue] [Color.Red, Color.Green, Color.Blue]
+# expect: tier1_items: [(Color.Green, 20), (Color.Red, 10), (Color.Blue, 30)]
+# expect: tier1_pop: 10 2 [Color.Green, Color.Blue] -1
+# expect: tier1_set: 2 True False {Color.Blue, Color.Red}
+# expect: tier1_hand: 3 1 2 3 True False
+# expect: tier1_hand_after: 2 100 [Parity.Odd, Parity.Zero]
+# expect: tier2_num: 3 1 2 3 True
+# expect: tier2_num_sorted: [NumKey.Zero, NumKey.Small(1), NumKey.Pair(1, 2)]
+# expect: tier2_ptr: 80 0 79 40
+# expect: tier2_ptr_items: 40 True True
+# expect: tier3: 3 10 20 30 True
+# expect: tier3_sorted: [Expr.Zero, Expr.Num(1), Expr.Neg(Expr.Num(1))]
+# expect: generic: 3 10 20 30 2
+# expect: bounded: 3 2 3 3
+# expect: comp: 3 2
+
+@derive(Eq, Ord, Hash, Repr)
+union Color {
+    Red
+    Green
+    Blue
+}
+
+@derive(Repr)
+union Parity {
+    Zero
+    Even
+    Odd
+}
+
+impl Eq for Parity {
+    fn __eq__(self, other: Parity) -> bool {
+        match (self, other) {
+            (Parity.Zero, Parity.Zero) => { return True; }
+            (Parity.Even, Parity.Even) => { return True; }
+            (Parity.Odd, Parity.Odd) => { return True; }
+            _ => { return False; }
+        }
+    }
+}
+
+impl Hash for Parity {
+    fn __hash__(self) -> int {
+        # Force all variants onto the same hash bucket to stress collision probing.
+        return 7;
+    }
+}
+
+@derive(Eq, Ord, Hash, Repr)
+union NumKey {
+    Zero
+    Small(int)
+    Pair(int, int)
+}
+
+@derive(Eq, Ord, Hash, Repr)
+union TokenKey {
+    Eof
+    Ident(str)
+    Named(kind: str, tag: Color)
+}
+
+@derive(Eq, Ord, Hash, Repr)
+union Expr {
+    Zero
+    Num(int)
+    Neg(Expr)
+}
+
+@derive(Eq, Hash, Repr)
+union Either<L, R> {
+    Left(L)
+    Right(R)
+}
+
+@derive(Eq, Hash, Repr)
+union Phantom<T> {
+    A
+    B
+}
+
+fn count_unique_hash<T: Hash>(xs: list<T>) -> int {
+    let mut s: set<T> = set();
+    for x in xs {
+        s.add(x);
+    }
+    return len(s);
+}
+
+fn count_unique_hash_eq<T: Hash + Eq>(xs: list<T>) -> int {
+    let mut d: dict<T, int> = {};
+    for x in xs {
+        d[x] = d.get(x, 0) + 1;
+    }
+    return len(d);
+}
+
+fn main() {
+    # 1. Tier 1 derived (`KEY_I32 = 6`)
+    let mut d1: dict<Color, int> = {};
+    d1[Color.Green] = 20;
+    d1[Color.Red] = 10;
+    d1[Color.Blue] = 30;
+    print(
+        f"tier1: {len(d1)} {d1[Color.Red]} {d1[Color.Green]} {d1.get(Color.Blue, 0) + 69}",
+        Color.Red in d1,
+        Color.Red not in d1,
+    );
+    print(f"tier1_order: {d1.keys()} {sorted(d1)}");
+    print(f"tier1_items: {d1.items()}");
+    let p1 = d1.pop(Color.Red);
+    let p2 = d1.pop(Color.Red, -1);
+    print(f"tier1_pop: {p1} {len(d1)} {d1.keys()} {p2}");
+
+    let mut s1: set<Color> = {Color.Blue, Color.Green, Color.Red};
+    s1.remove(Color.Green);
+    s1.discard(Color.Green);
+    print(f"tier1_set: {len(s1)}", Color.Blue in s1, Color.Green in s1, s1);
+
+    # 2. Tier 1 hand-written `Eq`/`Hash` (`KEY_VALUE = 7`, 4 B, collisions)
+    let mut dh: dict<Parity, int> = {Parity.Even: 1, Parity.Odd: 2, Parity.Zero: 3};
+    print(
+        f"tier1_hand: {len(dh)} {dh[Parity.Even]} {dh[Parity.Odd]} {dh[Parity.Zero]}",
+        Parity.Odd in dh,
+        Parity.Even not in dh,
+    );
+    dh[Parity.Odd] = 100;
+    let _ = dh.pop(Parity.Even);
+    print(f"tier1_hand_after: {len(dh)} {dh[Parity.Odd]} {dh.keys()}");
+
+    # 3. Tier 2 pointer-free (`KEY_VALUE = 7`, atomic)
+    let mut dn: dict<NumKey, int> = {
+        NumKey.Pair(1, 2): 3,
+        NumKey.Zero: 1,
+        NumKey.Small(1): 2,
+    };
+    print(
+        f"tier2_num: {len(dn)} {dn[NumKey.Zero]} {dn[NumKey.Small(1)]} {dn[NumKey.Pair(1, 2)]}",
+        NumKey.Pair(1, 2) in dn,
+    );
+    print(f"tier2_num_sorted: {sorted(dn)}");
+
+    # 4. Tier 2 with pointers (`KEY_VALUE = 7`, GC-scanned) under rehash & deletion
+    let mut dp: dict<TokenKey, str> = {};
+    for i in range(80) {
+        let k = if i % 2 == 0 {
+            TokenKey.Ident(f"id_{i}")
+        } else {
+            TokenKey.Named(kind=f"kw_{i}", tag=Color.Green)
+        };
+        dp[k] = f"val_{i}";
+    }
+    let k0 = dp[TokenKey.Ident("id_0")];
+    let k79 = dp[TokenKey.Named(kind="kw_79", tag=Color.Green)];
+    for i in range(0, 80, 2) {
+        let _ = dp.pop(TokenKey.Ident(f"id_{i}"));
+    }
+    let ok0 = if k0 == "val_0" { 0 } else { -1 };
+    let ok79 = if k79 == "val_79" { 79 } else { -1 };
+    print(f"tier2_ptr: 80 {ok0} {ok79} {len(dp)}");
+    let ks = dp.keys();
+    let its = dp.items();
+    let first_pair = its[0];
+    let last_key = ks[len(ks) - 1];
+    print(
+        f"tier2_ptr_items: {len(its)}",
+        first_pair[0] == TokenKey.Named(kind="kw_1", tag=Color.Green) and first_pair[1] == "val_1",
+        last_key == TokenKey.Named(kind="kw_79", tag=Color.Green),
+    );
+
+    # 5. Tier 3 recursive (`KEY_CLASS = 5`)
+    let e0 = Expr.Zero;
+    let e1 = Expr.Num(1);
+    let e2 = Expr.Neg(Expr.Num(1));
+    let mut de: dict<Expr, int> = {e2: 30, e0: 10, e1: 20};
+    print(
+        f"tier3: {len(de)} {de[Expr.Zero]} {de[Expr.Num(1)]} {de[Expr.Neg(Expr.Num(1))]}",
+        Expr.Neg(Expr.Num(1)) in de,
+    );
+    print(f"tier3_sorted: {sorted(de)}");
+
+    # 6. Generic union instances (Tier 2 `Either<int, str>` and Tier 1 `Phantom<int>`)
+    let mut dg: dict<Either<int, str>, int> = {
+        Either.Left(1): 10,
+        Either.Right("x"): 20,
+    };
+    dg[Either.Left(2)] = 30;
+    let mut sp: set<Phantom<int>> = {Phantom<int>.A, Phantom.B, Phantom.A};
+    let vx = dg[Either.Right("x")];
+    print(
+        f"generic: {len(dg)} {dg[Either.Left(1)]} {vx} {dg[Either.Left(2)]} {len(sp)}",
+    );
+
+    # 7. Checked generics `T: Hash` and `T: Hash + Eq`
+    let c1 = count_unique_hash([Color.Red, Color.Blue, Color.Red, Color.Green]);
+    let c2 = count_unique_hash_eq([Parity.Even, Parity.Odd, Parity.Even]);
+    let c3 = count_unique_hash_eq([TokenKey.Eof, TokenKey.Ident("a"), TokenKey.Ident("a"), TokenKey.Named(kind="b", tag=Color.Red)]);
+    let c4 = count_unique_hash([Expr.Zero, Expr.Num(1), Expr.Num(1), Expr.Neg(Expr.Zero)]);
+    print(f"bounded: {c1} {c2} {c3} {c4}");
+
+    # 8. Dict and set comprehensions
+    let dc = {c: i for c in [Color.Red, Color.Green, Color.Blue] for i in [1]};
+    let sc = {NumKey.Small(x % 2) for x in range(6)};
+    print(f"comp: {len(dc)} {len(sc)}");
+}

@@ -1,0 +1,17 @@
+# Missing-key panic on Tier 1 derived (`KEY_I32`) without `__repr__` (RFC-0008 §4.6 #3).
+# milestone: M4
+# expect: 1
+# exit: 101
+# stderr: key not found: <Flag object>
+
+@derive(Eq, Hash)
+union Flag {
+    On
+    Off
+}
+
+fn main() {
+    let mut s = {Flag.On};
+    print(len(s));
+    s.remove(Flag.Off);
+}

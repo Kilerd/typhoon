@@ -296,19 +296,21 @@ pub unsafe extern "C" fn ty_dict_probe(d: *const TyDict, h: i64, after: i64) -> 
     }
 }
 
-/// The key of the entry at `pos`, a position [`ty_dict_probe`] just returned:
-/// the instance the generated code hands to `__eq__`.
+/// The address of the key slot of the entry at `pos`, a position
+/// [`ty_dict_probe`] just returned, for [`KEY_VALUE`](super::KEY_VALUE) tables
+/// whose keys are stored inline inside each entry without dereferencing a
+/// pointer (RFC-0008 §4.6 #3).
 ///
 /// # Safety
 ///
 /// As for [`ty_dict_probe`]. `pos` may be any value: one that does not
-/// reference a live entry panics instead of being read.
+/// reference a live entry panics instead of returning an invalid address.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ty_dict_probe_key(d: *const TyDict, pos: i64) -> *const u8 {
+pub unsafe extern "C" fn ty_dict_probe_key_ptr(d: *const TyDict, pos: i64) -> *const u8 {
     // SAFETY: `d` is a live header, only read; the index is read only at a
     // checked `pos`. A slot past the panic check holds `i + 1` for a live
-    // entry `i < used` (index invariant), whose key is the instance address
-    // `store_key` wrote; `ty_panic` gets a static message and never returns.
+    // entry `i < used` (index invariant), whose `key_size`-byte key begins at
+    // `ENTRY_HASH`; `ty_panic` gets a static message and never returns.
     unsafe {
         let d = &*d;
         let slot = if pos >= 0 && !d.index.is_null() && pos as u64 <= d.mask {
@@ -323,8 +325,23 @@ pub unsafe extern "C" fn ty_dict_probe_key(d: *const TyDict, pos: i64) -> *const
             let msg = b"dict changed during a key lookup";
             ty_panic(msg.as_ptr(), msg.len());
         }
-        read_ptr(d.entry(idx as usize - 1).add(ENTRY_HASH))
+        d.entry(idx as usize - 1).add(ENTRY_HASH)
     }
+}
+
+/// The key of the entry at `pos`, a position [`ty_dict_probe`] just returned:
+/// the instance the generated code hands to `__eq__`.
+///
+/// # Safety
+///
+/// As for [`ty_dict_probe`]. `pos` may be any value: one that does not
+/// reference a live entry panics instead of being read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ty_dict_probe_key(d: *const TyDict, pos: i64) -> *const u8 {
+    // SAFETY: `ty_dict_probe_key_ptr` validates `pos` and returns the key
+    // slot of a live entry, holding the instance address `store_key` wrote for
+    // a `KEY_CLASS` table.
+    unsafe { read_ptr(ty_dict_probe_key_ptr(d, pos)) }
 }
 
 /// The value slot of the entry at `pos` — the position whose key `__eq__`

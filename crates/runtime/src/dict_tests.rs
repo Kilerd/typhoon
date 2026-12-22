@@ -267,3 +267,126 @@ fn the_hash_spreads_short_keys() {
     assert_ne!(hash_bytes(&[0; 17]), hash_bytes(&[0; 18]));
     assert_ne!(hash_int(1), hash_int(2));
 }
+
+#[test]
+fn key_i32_hashes_compares_and_collects_4_bytes() {
+    let shape = KeyShape::of(KEY_I32);
+    assert_eq!((shape.size, shape.align, shape.len()), (4, 4, 1));
+    assert!(!shape.has_pointers);
+
+    // Pack two distinct 4-byte tags into adjacent words so an 8-byte read would
+    // observe the second word and spuriously mismatch.
+    let mut buf_a = [0u32, 0xDEAD_BEEFu32];
+    let mut buf_b = [0u32, 0x1234_5678u32];
+    unsafe {
+        let d = ty_dict_new(KEY_I32 as i64, 8, 8, 1);
+        for tag in [2u32, 0, 5, 1] {
+            buf_a[0] = tag;
+            write_i64(
+                ty_dict_insert(d, buf_a.as_ptr() as usize as i64),
+                i64::from(tag) * 10,
+            );
+        }
+        assert_eq!((*d).len, 4);
+        assert_ne!((*d).flags & FLAG_ENTRIES_ATOMIC, 0);
+
+        for tag in [2u32, 0, 5, 1] {
+            buf_b[0] = tag;
+            let slot = ty_dict_find(d, buf_b.as_ptr() as usize as i64);
+            assert!(!slot.is_null());
+            assert_eq!(read_i64(slot), i64::from(tag) * 10);
+        }
+        buf_b[0] = 9;
+        assert!(ty_dict_find(d, buf_b.as_ptr() as usize as i64).is_null());
+
+        let keys = ty_dict_keys(d);
+        assert_eq!((*keys).len, 4);
+        let tags: Vec<u32> = (0..4)
+            .map(|i| std::ptr::read_unaligned((*keys).data.add(i * 4) as *const u32))
+            .collect();
+        assert_eq!(tags, vec![2, 0, 5, 1]);
+
+        let items = ty_dict_items(d);
+        assert_eq!((*items).len, 4);
+        // `{ i32, i64 }` pair: tag at 0, value at 8, pair size 16.
+        for (i, want) in [2u32, 0, 5, 1].into_iter().enumerate() {
+            let pair = (*items).data.add(i * 16);
+            assert_eq!(std::ptr::read_unaligned(pair as *const u32), want);
+            assert_eq!(read_i64(pair.add(8)), i64::from(want) * 10);
+        }
+    }
+}
+
+#[test]
+fn key_value_unpacks_shape_and_probes_by_ptr() {
+    #[repr(C)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct InlineKey {
+        tag: u32,
+        payload: i64,
+    }
+    let desc_atomic = KEY_VALUE | (16u64 << 4) | (8u64 << 12);
+    let shape_atomic = KeyShape::of(desc_atomic);
+    assert_eq!(
+        (shape_atomic.size, shape_atomic.align, shape_atomic.len()),
+        (16, 8, 1)
+    );
+    assert!(!shape_atomic.has_pointers);
+
+    let desc_ptr = KEY_VALUE | (16u64 << 4) | (8u64 << 12) | (1u64 << 16);
+    let shape_ptr = KeyShape::of(desc_ptr);
+    assert_eq!(
+        (shape_ptr.size, shape_ptr.align, shape_ptr.len()),
+        (16, 8, 1)
+    );
+    assert!(shape_ptr.has_pointers);
+
+    unsafe {
+        let d_atomic = ty_dict_new(desc_atomic as i64, 8, 8, 1);
+        assert_ne!((*d_atomic).flags & FLAG_ENTRIES_ATOMIC, 0);
+        let d_ptr = ty_dict_new(desc_ptr as i64, 8, 8, 1);
+        assert_eq!((*d_ptr).flags & FLAG_ENTRIES_ATOMIC, 0);
+
+        let find_val = |d: *const TyDict, key: InlineKey, h: i64| -> i64 {
+            let mut pos = ty_dict_probe(d, h, -1);
+            while pos >= 0 {
+                let stored =
+                    std::ptr::read_unaligned(ty_dict_probe_key_ptr(d, pos) as *const InlineKey);
+                if stored == key {
+                    return pos;
+                }
+                pos = ty_dict_probe(d, h, pos);
+            }
+            -1
+        };
+
+        // Insert keys with colliding hashes into `d_atomic`.
+        for i in 0..40i64 {
+            let k = InlineKey {
+                tag: (i % 3) as u32,
+                payload: i * 100,
+            };
+            let h = i & 3;
+            let pos = find_val(d_atomic, k, h);
+            assert_eq!(pos, -1);
+            let slot = ty_dict_probe_insert(d_atomic, (&raw const k) as usize as i64, h, pos);
+            write_i64(slot, i + 1);
+        }
+        assert_eq!((*d_atomic).len, 40);
+        for i in 0..40i64 {
+            let k = InlineKey {
+                tag: (i % 3) as u32,
+                payload: i * 100,
+            };
+            let h = i & 3;
+            let pos = find_val(d_atomic, k, h);
+            assert!(pos >= 0);
+            assert_eq!(read_i64(ty_dict_probe_slot(d_atomic, h, pos)), i + 1);
+        }
+
+        let keys = ty_dict_keys(d_atomic);
+        assert_eq!((*keys).len, 40);
+        let first = std::ptr::read_unaligned((*keys).data as *const InlineKey);
+        assert_eq!(first, InlineKey { tag: 0, payload: 0 });
+    }
+}

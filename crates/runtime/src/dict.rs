@@ -101,11 +101,12 @@ pub(crate) mod slice_keys;
 pub use ffi::{
     ty_dict_find, ty_dict_get, ty_dict_insert, ty_dict_items, ty_dict_key_missing, ty_dict_keys,
     ty_dict_new, ty_dict_pop, ty_dict_probe, ty_dict_probe_insert, ty_dict_probe_key,
-    ty_dict_probe_remove, ty_dict_probe_slot, ty_dict_remove, ty_dict_values, ty_key_buf,
+    ty_dict_probe_key_ptr, ty_dict_probe_remove, ty_dict_probe_slot, ty_dict_remove,
+    ty_dict_values, ty_key_buf,
 };
 pub use key_shape::{
-    KEY_BOOL, KEY_CLASS, KEY_FLOAT, KEY_INT, KEY_STR, KeyShape, MAX_KEY_FIELDS, hash_bytes,
-    hash_int,
+    KEY_BOOL, KEY_CLASS, KEY_FLOAT, KEY_I32, KEY_INT, KEY_STR, KEY_VALUE, KeyShape, MAX_KEY_FIELDS,
+    hash_bytes, hash_int,
 };
 
 // ---------------------------------------------------------------------------

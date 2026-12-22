@@ -23,7 +23,7 @@
 use std::fmt::Write;
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{StructId, Type, TypeId};
+use typhoon_sema::types::{EnumLayout, Nominal, TargetLayout, Type, TypeId};
 
 use super::dict_slice::TableOp;
 use super::{Emitter, Tbaa};
@@ -34,15 +34,20 @@ impl<'p> Emitter<'p> {
     /// The runtime descriptor of the key type `ty`.
     fn desc_of(&self, ty: TypeId) -> u64 {
         self.types
-            .table_key_desc(ty)
+            .table_key_desc(ty, TargetLayout::PTR64)
             .expect("sema only lets hashable types through")
     }
 
-    /// The class of a class key, whose operations go through its `__hash__`
-    /// and probe function.
-    fn class_key(&self, ty: TypeId) -> Option<StructId> {
+    /// The nominal type of a key whose table operations go through its
+    /// `__hash__` and probe function (structs, Tier 3 `KEY_CLASS`, Tier 2 and
+    /// hand-written Tier 1 `KEY_VALUE`). Derived Tier 1 (`KEY_I32`) hashes and
+    /// compares in the runtime without callbacks.
+    fn probe_key(&self, ty: TypeId) -> Option<Nominal> {
         match self.types.get(ty) {
-            Type::Struct(class) => Some(class),
+            Type::Struct(class) => Some(Nominal::Struct(class)),
+            Type::Enum(id) if !self.types.enum_info(id).is_derived_unit() => {
+                Some(Nominal::Enum(id))
+            }
             _ => None,
         }
     }
@@ -57,6 +62,11 @@ impl<'p> Emitter<'p> {
                 out
             }
             Type::Str | Type::Struct(_) => {
+                let out = self.fresh();
+                self.emit(&format!("{out} = ptrtoint ptr {value} to i64"));
+                out
+            }
+            Type::Enum(id) if self.types.enum_info(id).layout == EnumLayout::Heap => {
                 let out = self.fresh();
                 self.emit(&format!("{out} = ptrtoint ptr {value} to i64"));
                 out
@@ -112,55 +122,68 @@ impl<'p> Emitter<'p> {
         key_ty: TypeId,
         key: &str,
     ) -> String {
-        let Some(class) = self.class_key(key_ty) else {
-            let word = self.key_word(key_ty, key);
-            return self.table_call(op, table, &word);
-        };
-        let (h, pos) = self.class_probe(class, table, key_ty, key);
-        let slot = self.fresh();
-        match op {
-            TableOp::Insert => {
-                let word = self.key_word(key_ty, key);
-                self.decls
-                    .insert("declare ptr @ty_dict_probe_insert(ptr, i64, i64, i64) nounwind");
-                self.emit(&format!(
-                    "{slot} = call ptr @ty_dict_probe_insert(ptr {table}, i64 {word}, i64 {h}, i64 {pos})"
-                ));
+        if let Some(nominal) = self.probe_key(key_ty) {
+            let (h, pos) = self.class_probe(nominal, table, key_ty, key);
+            let slot = self.fresh();
+            match op {
+                TableOp::Insert => {
+                    let word = self.key_word(key_ty, key);
+                    self.decls
+                        .insert("declare ptr @ty_dict_probe_insert(ptr, i64, i64, i64) nounwind");
+                    self.emit(&format!(
+                        "{slot} = call ptr @ty_dict_probe_insert(ptr {table}, i64 {word}, i64 {h}, i64 {pos})"
+                    ));
+                }
+                TableOp::Remove | TableOp::Pop => {
+                    self.decls
+                        .insert("declare ptr @ty_dict_probe_remove(ptr, i64, i64) nounwind");
+                    self.emit(&format!(
+                        "{slot} = call ptr @ty_dict_probe_remove(ptr {table}, i64 {h}, i64 {pos})"
+                    ));
+                }
+                TableOp::Find | TableOp::Get => {
+                    self.decls
+                        .insert("declare ptr @ty_dict_probe_slot(ptr, i64, i64) nounwind");
+                    self.emit(&format!(
+                        "{slot} = call ptr @ty_dict_probe_slot(ptr {table}, i64 {h}, i64 {pos})"
+                    ));
+                }
             }
-            TableOp::Remove | TableOp::Pop => {
-                self.decls
-                    .insert("declare ptr @ty_dict_probe_remove(ptr, i64, i64) nounwind");
-                self.emit(&format!(
-                    "{slot} = call ptr @ty_dict_probe_remove(ptr {table}, i64 {h}, i64 {pos})"
-                ));
+            if matches!(op, TableOp::Get | TableOp::Pop) {
+                self.missing_class_key(&slot, nominal, key_ty, key);
             }
-            TableOp::Find | TableOp::Get => {
-                self.decls
-                    .insert("declare ptr @ty_dict_probe_slot(ptr, i64, i64) nounwind");
-                self.emit(&format!(
-                    "{slot} = call ptr @ty_dict_probe_slot(ptr {table}, i64 {h}, i64 {pos})"
-                ));
-            }
+            return slot;
         }
-        if matches!(op, TableOp::Get | TableOp::Pop) {
-            self.missing_class_key(&slot, class, key_ty, key);
+        let word = self.key_word(key_ty, key);
+        if let Type::Enum(id) = self.types.get(key_ty) {
+            let raw_op = match op {
+                TableOp::Get => TableOp::Find,
+                TableOp::Pop => TableOp::Remove,
+                other => other,
+            };
+            let slot = self.table_call(raw_op, table, &word);
+            if matches!(op, TableOp::Get | TableOp::Pop) {
+                self.missing_class_key(&slot, Nominal::Enum(id), key_ty, key);
+            }
+            return slot;
         }
-        slot
+        self.table_call(op, table, &word)
     }
 
-    /// `(hash, position)` of a class key: its `__hash__`, then the probe
+    /// `(hash, position)` of a probed key: its `__hash__`, then the probe
     /// function, whose position is -1 when the key is absent.
     fn class_probe(
         &mut self,
-        class: StructId,
+        nominal: Nominal,
         table: &str,
         key_ty: TypeId,
         key: &str,
     ) -> (String, String) {
         let protocols = &self.program.protocols;
-        let (Some(hash_fn), Some(probe_fn)) = (protocols.hash_of(class), protocols.probe_of(class))
+        let (Some(hash_fn), Some(probe_fn)) =
+            (protocols.hash_of(nominal), protocols.probe_of(nominal))
         else {
-            panic!("sema registers the probe of every key class");
+            panic!("sema registers the probe of every probed key type");
         };
         let probe = self.program.function(probe_fn);
         let table_ty = probe.locals[probe.params[0].index()].ty;
@@ -173,17 +196,17 @@ impl<'p> Emitter<'p> {
     }
 
     /// Panics with `key not found: <repr>` when `slot` is null: the key's
-    /// `__repr__`, or `<Name object>` for a class without one.
-    fn missing_class_key(&mut self, slot: &str, class: StructId, key_ty: TypeId, key: &str) {
+    /// `__repr__`, or `<Name object>` for a nominal without one.
+    fn missing_class_key(&mut self, slot: &str, nominal: Nominal, key_ty: TypeId, key: &str) {
         let missing = self.binop("icmp eq", "ptr", slot, "null");
         let fail = self.fresh_label("key.missing");
         let found = self.fresh_label("key.found");
         self.cond_br(&missing, &fail, &found);
         self.start_block(&fail);
-        let text = match self.program.protocols.repr_of(class) {
+        let text = match self.program.protocols.repr_of(nominal) {
             Some(repr) => self.call_protocol(repr, &[(key_ty, key)]),
             None => {
-                let name = format!("<{} object>", self.types.class(class).name);
+                let name = format!("<{} object>", self.types.nominal_bare_name(nominal));
                 self.string_literal(&name)
             }
         };
@@ -216,22 +239,33 @@ impl<'p> Emitter<'p> {
         out
     }
 
-    /// `ty_dict_probe_key(table, pos)`: the key a probe step stopped at.
+    /// `ty_dict_probe_key(table, pos)` for reference keys, or
+    /// `ty_dict_probe_key_ptr(table, pos)` + load for `KEY_VALUE` value keys.
     pub(super) fn table_key(
         &mut self,
         func: &'p hir::Function,
         table: &hir::Expr,
         pos: &hir::Expr,
+        key_ty: TypeId,
     ) -> String {
         let t = self.expr(func, table);
         let p = self.expr(func, pos);
+        if self.types.is_reference(key_ty) {
+            self.decls
+                .insert("declare ptr @ty_dict_probe_key(ptr, i64) nounwind");
+            let out = self.fresh();
+            self.emit(&format!(
+                "{out} = call ptr @ty_dict_probe_key(ptr {t}, i64 {p})"
+            ));
+            return out;
+        }
         self.decls
-            .insert("declare ptr @ty_dict_probe_key(ptr, i64) nounwind");
-        let out = self.fresh();
+            .insert("declare ptr @ty_dict_probe_key_ptr(ptr, i64) nounwind");
+        let ptr = self.fresh();
         self.emit(&format!(
-            "{out} = call ptr @ty_dict_probe_key(ptr {t}, i64 {p})"
+            "{ptr} = call ptr @ty_dict_probe_key_ptr(ptr {t}, i64 {p})"
         ));
-        out
+        self.load_value_slot(&ptr, key_ty)
     }
 
     /// Loads a value of type `ty` from a dict value slot. The access is left
@@ -436,8 +470,8 @@ impl<'p> Emitter<'p> {
             return self.binop(pred, "ptr", &slot, "null");
         }
         let k = self.expr(func, key);
-        if let Some(class) = self.class_key(key.ty) {
-            let (_, pos) = self.class_probe(class, &t, key.ty, &k);
+        if let Some(nominal) = self.probe_key(key.ty) {
+            let (_, pos) = self.class_probe(nominal, &t, key.ty, &k);
             let pred = if negated { "icmp slt" } else { "icmp sge" };
             return self.binop(pred, "i64", &pos, "0");
         }

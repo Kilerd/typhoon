@@ -65,14 +65,15 @@ impl Checker<'_> {
     }
 
     /// Whether `ty` may be a dict key or a set element: a type the runtime
-    /// hashes itself (`int`, `bool`, `str`, a flat tuple of those), or a class
-    /// that implements `Hash` — and with it `Eq` — DESIGN §3.11. A type
-    /// parameter qualifies when it is bounded by `Hash`.
+    /// hashes itself (`int`, `bool`, `str`, a flat tuple of those), or a
+    /// struct, union or enum that implements `Hash` — and with it `Eq` —
+    /// DESIGN §3.11, RFC-0008 §4.6 #3. A type parameter qualifies when it is
+    /// bounded by `Hash`.
     pub(crate) fn is_key_type(&mut self, ty: TypeId) -> bool {
         if self.types.is_hashable(ty) {
             return true;
         }
-        matches!(self.types.get(ty), Type::Struct(_))
+        matches!(self.types.get(ty), Type::Struct(_) | Type::Enum(_))
             && self.satisfies(ty, Builtin::Hash.id())
             && self.satisfies(ty, Builtin::Eq.id())
     }
@@ -95,7 +96,7 @@ impl Checker<'_> {
             .with_label(span, format!("`{name}` is not hashable"))
             .with_help(
                 "keys must be `int`, `bool`, `str`, a tuple of those, \
-                 or a struct that implements `Eq` and `Hash`",
+                 or a struct, union or enum that implements `Eq` and `Hash`",
             );
         diag = match self.types.get(ty) {
             Type::Struct(class) if self.is_opaque(class) => diag.with_note(format!(
@@ -105,6 +106,13 @@ impl Checker<'_> {
                 "`{name}` does not implement `Hash`; derive it on the struct, \
                  e.g. `@derive(Eq, Hash)` above `struct {name}`, see DESIGN.md section 3.11"
             )),
+            Type::Enum(id) => {
+                let kind = self.types.enum_info(id).kind.noun();
+                diag.with_note(format!(
+                    "`{name}` does not implement `Hash`; derive it on the {kind}, \
+                     e.g. `@derive(Eq, Hash)` above `{kind} {name}`, see DESIGN.md section 3.11"
+                ))
+            }
             Type::Tuple(id)
                 if self
                     .types
@@ -113,6 +121,15 @@ impl Checker<'_> {
                     .any(|m| self.types.class_of(*m).is_some()) =>
             {
                 diag.with_note("a tuple key cannot contain a struct instance yet")
+            }
+            Type::Tuple(id)
+                if self
+                    .types
+                    .tuple_members(id)
+                    .iter()
+                    .any(|m| self.types.enum_of(*m).is_some()) =>
+            {
+                diag.with_note("a tuple key cannot contain a union or enum value yet")
             }
             Type::Optional(_) => diag.with_note("a `T | None` key is not supported"),
             Type::Float => diag.with_note("`float` keys are not supported; use an `int` key"),

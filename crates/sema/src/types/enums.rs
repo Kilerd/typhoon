@@ -115,6 +115,30 @@ pub struct InlineLayout {
 /// The canonical inline size up to which an enum is Tier 2.
 const MAX_INLINE_BYTES: u64 = 32;
 
+/// Target pointer layout passed to [`TypeTable::table_key_desc`], so a
+/// `KEY_VALUE` descriptor packs the key's exact byte size and alignment on
+/// the target backend (RFC-0008 §4.6 #3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetLayout {
+    /// Size of a pointer in bytes (`8` on 64-bit native, `4` on wasm32).
+    pub ptr_size: u8,
+    /// Alignment of a pointer in bytes (`8` on 64-bit native, `4` on wasm32).
+    pub ptr_align: u8,
+}
+
+impl TargetLayout {
+    /// 64-bit native targets (LLVM backend).
+    pub const PTR64: Self = Self {
+        ptr_size: 8,
+        ptr_align: 8,
+    };
+    /// 32-bit WebAssembly target (`wasm32`).
+    pub const WASM32: Self = Self {
+        ptr_size: 4,
+        ptr_align: 4,
+    };
+}
+
 /// The layout and variants of one enum or tagged union.
 #[derive(Debug, Clone)]
 pub struct EnumInfo {
@@ -129,8 +153,21 @@ pub struct EnumInfo {
     /// Whether the type contains itself by value, directly or through other
     /// unions (RFC-0008 §4.2 #3).
     pub is_recursive: bool,
+    /// Whether both `Eq` and `Hash` are compiler-derived for this type
+    /// (allowing Tier 1 unit keys to use the zero-callback `KEY_I32 = 6`
+    /// fast path, RFC-0008 §4.6 #3).
+    pub derived_eq_hash: bool,
     /// The tier, frozen by [`TypeTable::freeze_layouts`]; `Heap` until then.
     pub layout: EnumLayout,
+}
+
+impl EnumInfo {
+    /// Whether this enum qualifies for the zero-callback `KEY_I32 = 6`
+    /// table fast path: Tier 1 (`EnumLayout::Unit`) with compiler-derived
+    /// `Eq` and `Hash` (including pure `enum`, RFC-0008 §4.6 #3, RFC-0018 §4.5 #1).
+    pub fn is_derived_unit(&self) -> bool {
+        self.layout == EnumLayout::Unit && (self.derived_eq_hash || self.kind == EnumKind::Pure)
+    }
 }
 
 /// A type being measured by [`TypeTable::leaf_count`]: the types whose
@@ -153,6 +190,7 @@ impl TypeTable {
             path,
             variants: Vec::new(),
             is_recursive: false,
+            derived_eq_hash: false,
             layout: EnumLayout::Heap,
         });
         let ty = self.intern(Type::Enum(id));
@@ -162,6 +200,35 @@ impl TypeTable {
     /// Sets the [`EnumKind`] of an enum declared by [`TypeTable::declare_enum`].
     pub fn set_enum_kind(&mut self, id: EnumId, kind: EnumKind) {
         self.enums[id.index()].kind = kind;
+    }
+
+    /// Records whether both `Eq` and `Hash` are compiler-derived on `id`.
+    pub fn set_enum_derived_eq_hash(&mut self, id: EnumId, derived: bool) {
+        self.enums[id.index()].derived_eq_hash = derived;
+    }
+
+    /// The `ty_dict_new` descriptor for the enum `id` on `target`
+    /// (RFC-0008 §4.6 #3):
+    /// * Tier 1 with compiler-derived `Eq` and `Hash` -> `KEY_I32 = 6`,
+    /// * Tier 3 (`Heap`) -> `KEY_CLASS = 5`,
+    /// * Tier 2 (`Inline`) or Tier 1 with hand-written `Eq`/`Hash` ->
+    ///   `KEY_VALUE = 7` packed with target `size`, `align`, and `has_pointers`.
+    pub(super) fn enum_table_key_desc(&self, id: EnumId, target: TargetLayout) -> u64 {
+        const KEY_CLASS: u64 = 5;
+        const KEY_I32: u64 = 6;
+        const KEY_VALUE: u64 = 7;
+
+        let info = self.enum_info(id);
+        match &info.layout {
+            EnumLayout::Unit if info.is_derived_unit() => KEY_I32,
+            EnumLayout::Unit => KEY_VALUE | (4u64 << 4) | (4u64 << 12),
+            EnumLayout::Heap => KEY_CLASS,
+            EnumLayout::Inline(inline) => {
+                let (size, align) = inline_target_size_align(inline, target);
+                let has_pointers = u64::from(inline.slots.contains(&SlotClass::Ptr));
+                KEY_VALUE | (u64::from(size) << 4) | (u64::from(align) << 12) | (has_pointers << 16)
+            }
+        }
     }
 
     /// Fills in the variants of an enum declared by
@@ -574,4 +641,22 @@ fn canonical_size(slots: &[SlotClass]) -> u64 {
         size = size.div_ceil(n) * n + n;
     }
     size.div_ceil(align) * align
+}
+
+/// The byte size and alignment of a Tier 2 inline enum on `target`.
+fn inline_target_size_align(inline: &InlineLayout, target: TargetLayout) -> (u8, u8) {
+    let mut size = 4u32;
+    let mut align = 4u32;
+    for slot in &inline.slots {
+        let (s, a) = match slot {
+            SlotClass::I8 => (1, 1),
+            SlotClass::I32 => (4, 4),
+            SlotClass::Ptr => (u32::from(target.ptr_size), u32::from(target.ptr_align)),
+            SlotClass::I64 | SlotClass::F64 => (8, 8),
+        };
+        align = align.max(a);
+        size = size.div_ceil(a) * a + s;
+    }
+    size = size.div_ceil(align) * align;
+    (size as u8, align as u8)
 }
