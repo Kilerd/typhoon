@@ -23,3 +23,4 @@ Major language changes—syntax, type system and semantics, data model, error ha
 | [0015](0015-semicolons-and-block-values.md) | Semicolon-Terminated Statements and Block Values | Accepted | [#119](https://github.com/Kilerd/typhoon/pull/119) |
 | [0016](0016-compile-time-reflection.md) | Compile-Time Reflection | Accepted | [#129](https://github.com/Kilerd/typhoon/pull/129) |
 | [0017](0017-std-process.md) | Subprocess Execution (`std.process`) and Driver Filesystem Primitives | Accepted | [#131](https://github.com/Kilerd/typhoon/pull/131) |
+| [0018](0018-tagged-unions-and-pure-enums.md) | Tagged Unions and Pure Enums | Accepted | [#142](https://github.com/Kilerd/typhoon/pull/142) |
