@@ -25,6 +25,8 @@ pub enum StdFn {
     EnvArgs,
     /// `std.env.get(name: str) -> str | None` (RFC-0010 §4.6).
     EnvGet,
+    /// `std.env.current_exe() -> Result<str, std.io.IoError>` (native only, RFC-0017 §4.8 #6).
+    EnvCurrentExe,
     /// `std.io.read_stdin() -> Result<str, std.io.IoError>`.
     IoReadStdin,
     /// `std.io.read_stdin_bytes() -> Result<bytes, std.io.IoError>` (RFC-0010 §4.10).
@@ -53,10 +55,22 @@ pub enum StdFn {
     FsIsFile,
     /// `std.fs.is_dir(path: str) -> bool` (RFC-0010 §4.9 #4).
     FsIsDir,
+    /// `std.fs.create_dir_all(path: str) -> Result<None, std.io.IoError>` (native only, RFC-0017 §4.8 #1).
+    FsCreateDirAll,
+    /// `std.fs.remove_file(path: str) -> Result<None, std.io.IoError>` (native only, RFC-0017 §4.8 #2).
+    FsRemoveFile,
+    /// `std.fs.remove_dir_all(path: str) -> Result<None, std.io.IoError>` (native only, RFC-0017 §4.8 #3).
+    FsRemoveDirAll,
+    /// `std.fs.make_temp_dir(prefix: str) -> Result<str, std.io.IoError>` (native only, RFC-0017 §4.8 #4).
+    FsMakeTempDir,
+    /// `std.fs.canonicalize(path: str) -> Result<str, std.io.IoError>` (native only, RFC-0017 §4.8 #5).
+    FsCanonicalize,
     /// `std.io.IoError.message(self) -> str`.
     IoErrorMessage,
     /// `std.io.IoError.would_block(self) -> bool` (RFC-0013 §4.1).
     IoErrorWouldBlock,
+    /// `std.io.IoError.not_found(self) -> bool` (RFC-0017 §4.7 #4).
+    IoErrorNotFound,
     /// A `std.net` free function or opaque method (native only, RFC-0013 §4.1).
     Net(NetFn),
     /// A `std.process` subprocess function or opaque method (native only, RFC-0017 §4.1).
@@ -81,7 +95,7 @@ impl StdFn {
     /// The module path that owns this function (or its receiver type).
     pub fn module(self) -> &'static str {
         match self {
-            StdFn::EnvArgs | StdFn::EnvGet => "std.env",
+            StdFn::EnvArgs | StdFn::EnvGet | StdFn::EnvCurrentExe => "std.env",
             StdFn::IoReadStdin
             | StdFn::IoReadStdinBytes
             | StdFn::IoReadLine
@@ -89,7 +103,8 @@ impl StdFn {
             | StdFn::IoWriteErr
             | StdFn::IoFlush
             | StdFn::IoErrorMessage
-            | StdFn::IoErrorWouldBlock => "std.io",
+            | StdFn::IoErrorWouldBlock
+            | StdFn::IoErrorNotFound => "std.io",
             StdFn::Net(_) => "std.net",
             StdFn::FsReadText
             | StdFn::FsReadBytes
@@ -98,7 +113,12 @@ impl StdFn {
             | StdFn::FsListDir
             | StdFn::FsExists
             | StdFn::FsIsFile
-            | StdFn::FsIsDir => "std.fs",
+            | StdFn::FsIsDir
+            | StdFn::FsCreateDirAll
+            | StdFn::FsRemoveFile
+            | StdFn::FsRemoveDirAll
+            | StdFn::FsMakeTempDir
+            | StdFn::FsCanonicalize => "std.fs",
             StdFn::Process(_) | StdFn::ProcessExit => "std.process",
             StdFn::SignalCatchShutdown | StdFn::SignalShutdownRequested => "std.signal",
             StdFn::TimeTime | StdFn::TimeTimeNs | StdFn::TimeMonotonic | StdFn::TimeMonotonicNs => {
@@ -112,6 +132,7 @@ impl StdFn {
         match self {
             StdFn::EnvArgs => "args",
             StdFn::EnvGet => "get",
+            StdFn::EnvCurrentExe => "current_exe",
             StdFn::IoReadStdin => "read_stdin",
             StdFn::IoReadStdinBytes => "read_stdin_bytes",
             StdFn::IoReadLine => "read_line",
@@ -126,8 +147,14 @@ impl StdFn {
             StdFn::FsExists => "exists",
             StdFn::FsIsFile => "is_file",
             StdFn::FsIsDir => "is_dir",
+            StdFn::FsCreateDirAll => "create_dir_all",
+            StdFn::FsRemoveFile => "remove_file",
+            StdFn::FsRemoveDirAll => "remove_dir_all",
+            StdFn::FsMakeTempDir => "make_temp_dir",
+            StdFn::FsCanonicalize => "canonicalize",
             StdFn::IoErrorMessage => "message",
             StdFn::IoErrorWouldBlock => "would_block",
+            StdFn::IoErrorNotFound => "not_found",
             StdFn::Net(f) => f.name(),
             StdFn::Process(f) => f.name(),
             StdFn::ProcessExit => "exit",
@@ -145,6 +172,7 @@ impl StdFn {
         match self {
             StdFn::EnvArgs => "std.env.args",
             StdFn::EnvGet => "std.env.get",
+            StdFn::EnvCurrentExe => "std.env.current_exe",
             StdFn::IoReadStdin => "std.io.read_stdin",
             StdFn::IoReadStdinBytes => "std.io.read_stdin_bytes",
             StdFn::IoReadLine => "std.io.read_line",
@@ -159,8 +187,14 @@ impl StdFn {
             StdFn::FsExists => "std.fs.exists",
             StdFn::FsIsFile => "std.fs.is_file",
             StdFn::FsIsDir => "std.fs.is_dir",
+            StdFn::FsCreateDirAll => "std.fs.create_dir_all",
+            StdFn::FsRemoveFile => "std.fs.remove_file",
+            StdFn::FsRemoveDirAll => "std.fs.remove_dir_all",
+            StdFn::FsMakeTempDir => "std.fs.make_temp_dir",
+            StdFn::FsCanonicalize => "std.fs.canonicalize",
             StdFn::IoErrorMessage => "std.io.IoError.message",
             StdFn::IoErrorWouldBlock => "std.io.IoError.would_block",
+            StdFn::IoErrorNotFound => "std.io.IoError.not_found",
             StdFn::Net(f) => f.qualified_name(),
             StdFn::Process(f) => f.qualified_name(),
             StdFn::ProcessExit => "std.process.exit",
@@ -182,6 +216,7 @@ impl StdFn {
         match self {
             StdFn::EnvArgs => (Vec::new(), types.list_of(TypeId::STR)),
             StdFn::EnvGet => (vec![TypeId::STR], types.optional_of(TypeId::STR)),
+            StdFn::EnvCurrentExe => (Vec::new(), io_res(types, TypeId::STR)),
             StdFn::IoReadStdin => (Vec::new(), io_res(types, TypeId::STR)),
             StdFn::IoReadStdinBytes => (Vec::new(), io_res(types, TypeId::BYTES)),
             StdFn::IoReadLine => {
@@ -190,7 +225,9 @@ impl StdFn {
             }
             StdFn::IoWrite | StdFn::IoWriteErr => (vec![TypeId::BYTES], TypeId::UNIT),
             StdFn::IoFlush => (Vec::new(), TypeId::UNIT),
-            StdFn::FsReadText => (vec![TypeId::STR], io_res(types, TypeId::STR)),
+            StdFn::FsReadText | StdFn::FsMakeTempDir | StdFn::FsCanonicalize => {
+                (vec![TypeId::STR], io_res(types, TypeId::STR))
+            }
             StdFn::FsReadBytes => (vec![TypeId::STR], io_res(types, TypeId::BYTES)),
             StdFn::FsWriteText => (vec![TypeId::STR, TypeId::STR], io_res(types, TypeId::UNIT)),
             StdFn::FsWriteBytes => (
@@ -202,8 +239,13 @@ impl StdFn {
                 (vec![TypeId::STR], io_res(types, names))
             }
             StdFn::FsExists | StdFn::FsIsFile | StdFn::FsIsDir => (vec![TypeId::STR], TypeId::BOOL),
+            StdFn::FsCreateDirAll | StdFn::FsRemoveFile | StdFn::FsRemoveDirAll => {
+                (vec![TypeId::STR], io_res(types, TypeId::UNIT))
+            }
             StdFn::IoErrorMessage => (vec![types.opaque_ty(OpaqueKind::IoError)], TypeId::STR),
-            StdFn::IoErrorWouldBlock => (vec![types.opaque_ty(OpaqueKind::IoError)], TypeId::BOOL),
+            StdFn::IoErrorWouldBlock | StdFn::IoErrorNotFound => {
+                (vec![types.opaque_ty(OpaqueKind::IoError)], TypeId::BOOL)
+            }
             StdFn::Net(f) => f.signature(types),
             StdFn::Process(f) => f.signature(types),
             StdFn::ProcessExit => (vec![TypeId::INT], TypeId::UNIT),
@@ -261,6 +303,12 @@ pub(crate) const STD_ITEMS: &[StdItem] = &[
         name: "get",
         kind: StdItemKind::Fn(StdFn::EnvGet),
         targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.env",
+        name: "current_exe",
+        kind: StdItemKind::Fn(StdFn::EnvCurrentExe),
+        targets: Targets::NativeOnly,
     },
     StdItem {
         module: "std.io",
@@ -351,6 +399,36 @@ pub(crate) const STD_ITEMS: &[StdItem] = &[
         name: "is_dir",
         kind: StdItemKind::Fn(StdFn::FsIsDir),
         targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "create_dir_all",
+        kind: StdItemKind::Fn(StdFn::FsCreateDirAll),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "remove_file",
+        kind: StdItemKind::Fn(StdFn::FsRemoveFile),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "remove_dir_all",
+        kind: StdItemKind::Fn(StdFn::FsRemoveDirAll),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "make_temp_dir",
+        kind: StdItemKind::Fn(StdFn::FsMakeTempDir),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.fs",
+        name: "canonicalize",
+        kind: StdItemKind::Fn(StdFn::FsCanonicalize),
+        targets: Targets::NativeOnly,
     },
     StdItem {
         module: "std.net",
@@ -810,6 +888,7 @@ fn lookup_opaque_method(kind: OpaqueKind, name: &str) -> Option<StdFn> {
         OpaqueKind::IoError => match name {
             "message" => Some(StdFn::IoErrorMessage),
             "would_block" => Some(StdFn::IoErrorWouldBlock),
+            "not_found" => Some(StdFn::IoErrorNotFound),
             _ => None,
         },
         OpaqueKind::TcpListener

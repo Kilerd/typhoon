@@ -1,0 +1,14 @@
+# Native-only std.env.current_exe() (RFC-0017 §4.8 #6, §4.11 #1).
+# milestone: M4
+# wasm: error this `std.env` function is only available on the native target
+# expect: True True
+
+import std.env;
+import std.fs;
+import std.io;
+
+fn main() -> Result<None, io.IoError> {
+    let exe = env.current_exe()?;
+    print(len(exe) > 0, fs.is_file(exe));
+    return Ok(None);
+}

@@ -1,0 +1,23 @@
+# IoError.not_found() is portable (Targets::Both) and distinguishes NotFound
+# from other IoError kinds on both native and WebAssembly (RFC-0017 §4.7 #4).
+# milestone: M4
+# expect: True False
+# expect: False False
+# expect: True False
+
+import std.fs;
+import std.io;
+
+fn show(r: Result<str, io.IoError>) {
+    if r is Err {
+        print(r.not_found(), r.would_block());
+    } else {
+        print("UNEXPECTED_OK");
+    }
+}
+
+fn main() {
+    show(fs.read_text("missing.txt"));
+    show(fs.read_text("."));
+    show(fs.read_text(""));
+}

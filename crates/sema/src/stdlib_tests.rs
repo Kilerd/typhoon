@@ -35,7 +35,16 @@ fn std_items_belong_to_known_modules_without_duplicates() {
         );
         let expected_target = if matches!(item.module, "std.net" | "std.signal")
             || (item.module == "std.process" && item.name != "exit")
-        {
+            || (item.module == "std.env" && item.name == "current_exe")
+            || (item.module == "std.fs"
+                && matches!(
+                    item.name,
+                    "create_dir_all"
+                        | "remove_file"
+                        | "remove_dir_all"
+                        | "make_temp_dir"
+                        | "canonicalize"
+                )) {
             Targets::NativeOnly
         } else {
             Targets::Both
@@ -46,6 +55,7 @@ fn std_items_belong_to_known_modules_without_duplicates() {
     assert!(is_native_only_module("std.signal"));
     assert!(!is_native_only_module("std.process"));
     assert!(!is_native_only_module("std.fs"));
+    assert!(!is_native_only_module("std.env"));
     assert!(!is_native_only_module("std.os"));
 }
 
@@ -185,4 +195,18 @@ fn process_lookups_match_table() {
         Some(OpaqueKind::ExitStatus)
     );
     assert_eq!(lookup_type("std.process.command"), None);
+}
+
+#[test]
+fn driver_fs_env_lookups_match_table() {
+    for (path, expected) in [
+        ("std.env.current_exe", StdFn::EnvCurrentExe),
+        ("std.fs.create_dir_all", StdFn::FsCreateDirAll),
+        ("std.fs.remove_file", StdFn::FsRemoveFile),
+        ("std.fs.remove_dir_all", StdFn::FsRemoveDirAll),
+        ("std.fs.make_temp_dir", StdFn::FsMakeTempDir),
+        ("std.fs.canonicalize", StdFn::FsCanonicalize),
+    ] {
+        assert_eq!(lookup_fn(path), Some(expected), "{path}");
+    }
 }

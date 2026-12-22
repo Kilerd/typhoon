@@ -656,5 +656,11 @@ pub extern "C" fn ty_float_pow(base: f64, exp: f64) -> f64 {
 mod net;
 #[cfg(not(target_arch = "wasm32"))]
 mod process_spawn;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod env_native;
+#[cfg(not(target_arch = "wasm32"))]
+mod fs_native;
+
 #[cfg(test)]
 mod tests;

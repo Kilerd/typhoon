@@ -384,8 +384,13 @@ impl<'p> Emitter<'p> {
     ) -> String {
         match plan_std_call(std_fn) {
             StdCallPlan::IoWrite { stderr } => self.std_io_write(func, &args[0], stderr),
-            StdCallPlan::IoErrorWouldBlock => self.std_io_error_would_block(func, &args[0]),
+            StdCallPlan::IoErrorKindEq(expected) => {
+                self.std_io_error_kind_eq(func, &args[0], expected)
+            }
             StdCallPlan::Void { decl, symbol } => self.std_void_call(func, args, decl, symbol),
+            StdCallPlan::FallibleUnit { decl, symbol } => {
+                self.std_fallible_unit_call(func, args, ty, decl, symbol)
+            }
             StdCallPlan::Bool { decl, symbol } => {
                 self.decls.insert(decl);
                 let raw = self.fresh();
@@ -455,13 +460,19 @@ impl<'p> Emitter<'p> {
         r1
     }
 
-    /// Inline `IoError.would_block()`: loads `TyIoError.kind` at offset 0 and
-    /// compares with kind `7` (RFC-0013 §4.9 #1).
-    fn std_io_error_would_block(&mut self, func: &'p hir::Function, err_arg: &hir::Expr) -> String {
+    /// Inline `IoError.would_block()` / `IoError.not_found()`: loads
+    /// `TyIoError.kind` at offset 0 and compares with `expected`
+    /// (RFC-0013 §4.9 #1, RFC-0017 §4.7 #4).
+    fn std_io_error_kind_eq(
+        &mut self,
+        func: &'p hir::Function,
+        err_arg: &hir::Expr,
+        expected: i64,
+    ) -> String {
         let err = self.expr(func, err_arg);
         let kind = self.fresh();
         self.emit(&format!("{kind} = load i64, ptr {err}, align 8"));
-        self.binop("icmp eq", "i64", &kind, "7")
+        self.binop("icmp eq", "i64", &kind, &expected.to_string())
     }
 
     pub(super) fn std_void_call(
@@ -705,8 +716,12 @@ enum StdCallPlan {
     IoWrite {
         stderr: bool,
     },
-    IoErrorWouldBlock,
+    IoErrorKindEq(i64),
     Void {
+        decl: &'static str,
+        symbol: &'static str,
+    },
+    FallibleUnit {
         decl: &'static str,
         symbol: &'static str,
     },
@@ -733,12 +748,18 @@ enum StdCallPlan {
 
 const DECL_ENV_ARGS: &str = "declare ptr @ty_env_args() nounwind";
 const DECL_ENV_GET: &str = "declare ptr @ty_env_get(ptr nocapture readonly) nounwind";
+const DECL_ENV_CURRENT_EXE: &str = "declare ptr @ty_env_current_exe(ptr) nounwind";
 const DECL_IO_READ_STDIN: &str = "declare ptr @ty_io_read_stdin(ptr) nounwind";
 const DECL_IO_READ_STDIN_BYTES: &str = "declare ptr @ty_io_read_stdin_bytes(ptr) nounwind";
 const DECL_IO_READ_LINE: &str = "declare ptr @ty_io_read_line(ptr) nounwind";
 const DECL_FS_READ_TEXT: &str = "declare ptr @ty_fs_read_text(ptr, ptr) nounwind";
 const DECL_FS_READ_BYTES: &str = "declare ptr @ty_fs_read_bytes(ptr, ptr) nounwind";
 const DECL_FS_LIST_DIR: &str = "declare ptr @ty_fs_list_dir(ptr, ptr) nounwind";
+const DECL_FS_CREATE_DIR_ALL: &str = "declare ptr @ty_fs_create_dir_all(ptr) nounwind";
+const DECL_FS_REMOVE_FILE: &str = "declare ptr @ty_fs_remove_file(ptr) nounwind";
+const DECL_FS_REMOVE_DIR_ALL: &str = "declare ptr @ty_fs_remove_dir_all(ptr) nounwind";
+const DECL_FS_MAKE_TEMP_DIR: &str = "declare ptr @ty_fs_make_temp_dir(ptr, ptr) nounwind";
+const DECL_FS_CANONICALIZE: &str = "declare ptr @ty_fs_canonicalize(ptr, ptr) nounwind";
 const DECL_IO_ERROR_MESSAGE: &str = "declare ptr @ty_io_error_message(ptr) nounwind";
 const DECL_FLUSH_STDOUT: &str = "declare void @ty_rt_flush_stdout() nounwind";
 const DECL_SIGNAL_CATCH: &str = "declare void @ty_signal_catch_shutdown() nounwind";
@@ -753,6 +774,7 @@ fn plan_std_call(std_fn: hir::StdFn) -> StdCallPlan {
         uses_env_args: false,
     };
     let void = |decl, symbol| StdCallPlan::Void { decl, symbol };
+    let unit = |decl, symbol| StdCallPlan::FallibleUnit { decl, symbol };
     match std_fn {
         hir::StdFn::IoWrite => StdCallPlan::IoWrite { stderr: false },
         hir::StdFn::IoWriteErr => StdCallPlan::IoWrite { stderr: true },
@@ -766,6 +788,11 @@ fn plan_std_call(std_fn: hir::StdFn) -> StdCallPlan {
         hir::StdFn::FsExists => StdCallPlan::FsKind(FsKindCmp::Exists),
         hir::StdFn::FsIsFile => StdCallPlan::FsKind(FsKindCmp::IsFile),
         hir::StdFn::FsIsDir => StdCallPlan::FsKind(FsKindCmp::IsDir),
+        hir::StdFn::FsCreateDirAll => unit(DECL_FS_CREATE_DIR_ALL, "ty_fs_create_dir_all"),
+        hir::StdFn::FsRemoveFile => unit(DECL_FS_REMOVE_FILE, "ty_fs_remove_file"),
+        hir::StdFn::FsRemoveDirAll => unit(DECL_FS_REMOVE_DIR_ALL, "ty_fs_remove_dir_all"),
+        hir::StdFn::FsMakeTempDir => ptr(DECL_FS_MAKE_TEMP_DIR, "ty_fs_make_temp_dir", true),
+        hir::StdFn::FsCanonicalize => ptr(DECL_FS_CANONICALIZE, "ty_fs_canonicalize", true),
         hir::StdFn::TimeTime => StdCallPlan::TimeSecs(0),
         hir::StdFn::TimeMonotonic => StdCallPlan::TimeSecs(1),
         hir::StdFn::TimeTimeNs => StdCallPlan::TimeNs(0),
@@ -778,6 +805,7 @@ fn plan_std_call(std_fn: hir::StdFn) -> StdCallPlan {
             uses_env_args: true,
         },
         hir::StdFn::EnvGet => ptr(DECL_ENV_GET, "ty_env_get", false),
+        hir::StdFn::EnvCurrentExe => ptr(DECL_ENV_CURRENT_EXE, "ty_env_current_exe", true),
         hir::StdFn::IoReadStdin => ptr(DECL_IO_READ_STDIN, "ty_io_read_stdin", true),
         hir::StdFn::IoReadStdinBytes => {
             ptr(DECL_IO_READ_STDIN_BYTES, "ty_io_read_stdin_bytes", true)
@@ -787,7 +815,8 @@ fn plan_std_call(std_fn: hir::StdFn) -> StdCallPlan {
         hir::StdFn::FsReadBytes => ptr(DECL_FS_READ_BYTES, "ty_fs_read_bytes", true),
         hir::StdFn::FsListDir => ptr(DECL_FS_LIST_DIR, "ty_fs_list_dir", true),
         hir::StdFn::IoErrorMessage => ptr(DECL_IO_ERROR_MESSAGE, "ty_io_error_message", false),
-        hir::StdFn::IoErrorWouldBlock => StdCallPlan::IoErrorWouldBlock,
+        hir::StdFn::IoErrorWouldBlock => StdCallPlan::IoErrorKindEq(7),
+        hir::StdFn::IoErrorNotFound => StdCallPlan::IoErrorKindEq(1),
         hir::StdFn::Net(net_fn) => StdCallPlan::Net(net_fn),
         hir::StdFn::Process(proc_fn) => StdCallPlan::Process(proc_fn),
     }

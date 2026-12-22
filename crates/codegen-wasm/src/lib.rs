@@ -136,6 +136,20 @@ pub(crate) fn native_only_help(
                 .to_string()
         }
         (
+            hir::NativeOnlyKind::StdVirtual,
+            module @ ("std.fs" | "std.env"),
+            NativeOnlyContext::Cli { entry },
+        ) => format!(
+            "this `{module}` function is only available on the native target; build a native binary with `typhoon build {entry}`"
+        ),
+        (
+            hir::NativeOnlyKind::StdVirtual,
+            module @ ("std.fs" | "std.env"),
+            NativeOnlyContext::Playground,
+        ) => format!(
+            "the playground runs WebAssembly; use the command-line compiler for native `{module}` operations"
+        ),
+        (
             hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
             module,
             NativeOnlyContext::Cli { entry },

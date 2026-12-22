@@ -1,0 +1,18 @@
+# All six driver fs/env primitives return Result and cannot be discarded (RFC-0017 §4.1 #6).
+# milestone: M4
+# error: unused `Result` value
+# errors: 6
+
+import std.env;
+import std.fs;
+
+fn discard_all() {
+    fs.create_dir_all("a");
+    fs.remove_file("a");
+    fs.remove_dir_all("a");
+    fs.make_temp_dir("p");
+    fs.canonicalize("a");
+    env.current_exe();
+}
+
+fn main() {}

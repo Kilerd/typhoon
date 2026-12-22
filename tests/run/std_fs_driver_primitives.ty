@@ -1,0 +1,103 @@
+# Native-only driver filesystem primitives (RFC-0017 §4.8 #1-#5, §4.11 #1).
+# milestone: M4
+# wasm: error this `std.fs` function is only available on the native target
+# expect: True True
+# expect: create_dir file.txt: other error False
+# expect: create_dir file.txt/sub: not found True
+# expect: False
+# expect: remove missing.txt: not found True
+# expect: remove a: is a directory False
+# expect: remove_dir a/b/.: other error False
+# expect: remove_dir a/b/..: other error False
+# expect: False
+# expect: remove_dir a: not found True
+# expect: True False
+# expect: make_temp_dir bad/slash: other error False
+# expect: make_temp_dir bad..dots: other error False
+# expect: True True
+# expect: canonicalize no/such/file: not found True
+# expect: True True True True True
+
+import std.fs;
+import std.io;
+
+fn show_unit_err(r: Result<None, io.IoError>) {
+    if r is Err {
+        print(r.message(), r.not_found());
+    } else {
+        print("UNEXPECTED_OK");
+    }
+}
+
+fn show_str_err(r: Result<str, io.IoError>) {
+    if r is Err {
+        print(r.message(), r.not_found());
+    } else {
+        print("UNEXPECTED_OK");
+    }
+}
+
+fn is_nf_unit(r: Result<None, io.IoError>) -> bool {
+    if r is Err {
+        return r.not_found();
+    }
+    return False;
+}
+
+fn is_nf_str(r: Result<str, io.IoError>) -> bool {
+    if r is Err {
+        return r.not_found();
+    }
+    return False;
+}
+
+fn main() -> Result<None, io.IoError> {
+    # create_dir_all: nested, idempotent with trailing slash, file conflict, non-dir parent.
+    fs.create_dir_all("a/b/c")?;
+    fs.create_dir_all("a/b/c/")?;
+    print(fs.is_dir("a/b/c"), fs.is_dir("a/b"));
+
+    fs.write_text("file.txt", "hi")?;
+    show_unit_err(fs.create_dir_all("file.txt"));
+    show_unit_err(fs.create_dir_all("file.txt/sub"));
+
+    # remove_file: existing file, missing path, directory target.
+    fs.remove_file("file.txt")?;
+    print(fs.exists("file.txt"));
+    show_unit_err(fs.remove_file("missing.txt"));
+    show_unit_err(fs.remove_file("a"));
+
+    # remove_dir_all: fixture-scoped dot/dotdot rejected, nested tree removed, missing fails.
+    show_unit_err(fs.remove_dir_all("a/b/."));
+    show_unit_err(fs.remove_dir_all("a/b/.."));
+    fs.write_text("a/b/c/leaf.txt", "x")?;
+    fs.remove_dir_all("a")?;
+    print(fs.exists("a"));
+    show_unit_err(fs.remove_dir_all("a"));
+
+    # make_temp_dir: valid prefix and invalid prefixes.
+    let tmp = fs.make_temp_dir("ty-golden-")?;
+    let existed = fs.is_dir(tmp);
+    fs.remove_dir_all(tmp)?;
+    print(existed, fs.exists(tmp));
+    show_str_err(fs.make_temp_dir("bad/slash"));
+    show_str_err(fs.make_temp_dir("bad..dots"));
+
+    # canonicalize: deterministic equality and missing path.
+    fs.create_dir_all("canon/sub")?;
+    fs.write_text("canon/file.txt", "ok")?;
+    let c1 = fs.canonicalize("canon/file.txt")?;
+    let c2 = fs.canonicalize("./canon/sub/../file.txt")?;
+    print(c1 == c2, c1.endswith("/canon/file.txt"));
+    show_str_err(fs.canonicalize("no/such/file"));
+
+    # Empty and NUL paths map to NotFound without touching host.
+    print(
+        is_nf_unit(fs.create_dir_all("")),
+        is_nf_unit(fs.remove_file("")),
+        is_nf_unit(fs.remove_dir_all("")),
+        is_nf_str(fs.canonicalize("")),
+        is_nf_unit(fs.remove_file("x\x00y")),
+    );
+    return Ok(None);
+}

@@ -1,0 +1,21 @@
+# Argument type and arity checks for PR B primitives and IoError.not_found() (RFC-0017 §4.1).
+# milestone: M4
+# error: mismatched types
+# error: takes 0 arguments but 1 was supplied
+# errors: 7
+
+import std.env;
+import std.fs;
+import std.io;
+
+fn check(e: io.IoError) {
+    let _ = fs.create_dir_all(1);
+    let _ = fs.remove_file(1);
+    let _ = fs.remove_dir_all(1);
+    let _ = fs.make_temp_dir(1);
+    let _ = fs.canonicalize(1);
+    let _ = env.current_exe("extra");
+    let _ = e.not_found(1);
+}
+
+fn main() {}

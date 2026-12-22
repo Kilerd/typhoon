@@ -431,17 +431,26 @@ impl<'p> Emitter<'p> {
             hir::StdFn::SignalCatchShutdown
             | hir::StdFn::SignalShutdownRequested
             | hir::StdFn::Net(_)
-            | hir::StdFn::Process(_) => {
+            | hir::StdFn::Process(_)
+            | hir::StdFn::FsCreateDirAll
+            | hir::StdFn::FsRemoveFile
+            | hir::StdFn::FsRemoveDirAll
+            | hir::StdFn::FsMakeTempDir
+            | hir::StdFn::FsCanonicalize
+            | hir::StdFn::EnvCurrentExe => {
                 self.record_native_only_std_error(std_fn, ty);
             }
             hir::StdFn::IoErrorMessage => self.std_ptr_call(func, args, Rt::IoErrorMessage, false),
-            hir::StdFn::IoErrorWouldBlock => {
-                self.expr(func, &args[0]);
-                self.ins(Instruction::I64Load(IO_ERROR_KIND));
-                self.ins(Instruction::I64Const(7));
-                self.ins(Instruction::I64Eq);
-            }
+            hir::StdFn::IoErrorWouldBlock => self.std_io_error_kind_eq(func, &args[0], 7),
+            hir::StdFn::IoErrorNotFound => self.std_io_error_kind_eq(func, &args[0], 1),
         }
+    }
+
+    fn std_io_error_kind_eq(&mut self, func: &'p hir::Function, err_arg: &hir::Expr, kind: i64) {
+        self.expr(func, err_arg);
+        self.ins(Instruction::I64Load(IO_ERROR_KIND));
+        self.ins(Instruction::I64Const(kind));
+        self.ins(Instruction::I64Eq);
     }
 
     fn std_fs_write(
