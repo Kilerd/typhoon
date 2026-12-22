@@ -1,0 +1,324 @@
+# Token definitions, keyword lookup, and token descriptions.
+
+import lexer.format.format_float_debug;
+
+pub union RawFStringPart {
+    Literal(value: str, span: tuple<int, int, int>)
+    Expr(
+        text: str,
+        span: tuple<int, int, int>,
+        spec: str | None,
+        spec_span: tuple<int, int, int> | None,
+        full_span: tuple<int, int, int>,
+    )
+}
+
+pub union TokenKind {
+    Ident(str)
+
+    # Keywords
+    Fn
+    Struct
+    Union
+    Enum
+    Impl
+    Trait
+    Let
+    Mut
+    Const
+    Pub
+    Extern
+    If
+    Elif
+    Else
+    While
+    For
+    In
+    Not
+    And
+    Or
+    Return
+    Break
+    Continue
+    Pass
+    KwTrue
+    KwFalse
+    KwNone
+    KwOk
+    KwErr
+    Is
+    Import
+    From
+    Try
+    Except
+    Finally
+    Raise
+    Match
+    Case
+    As
+
+    # Literals
+    Int(int)
+    IntMinMagnitude
+    Float(float)
+    Str(str)
+    Bytes(bytes)
+    FString(list<RawFStringPart>)
+
+    # Operators and punctuation
+    Plus
+    Minus
+    Star
+    Slash
+    SlashSlash
+    Percent
+    StarStar
+    EqEq
+    BangEq
+    Lt
+    LtEq
+    Gt
+    GtEq
+    Eq
+    Colon
+    Comma
+    Dot
+    DotDot
+    LParen
+    RParen
+    LBracket
+    RBracket
+    LBrace
+    RBrace
+    Arrow
+    FatArrow
+    Pipe
+    Amp
+    Caret
+    Tilde
+    LtLt
+    GtGt
+    PlusEq
+    MinusEq
+    StarEq
+    SlashEq
+    SlashSlashEq
+    PercentEq
+    StarStarEq
+    AmpEq
+    PipeEq
+    CaretEq
+    LtLtEq
+    GtGtEq
+    Semi
+    At
+    Question
+
+    # Layout
+    Eof
+}
+
+pub struct Token {
+    kind: TokenKind
+    span: tuple<int, int, int>
+    line_start: bool
+}
+
+impl Token {
+    pub fn new(kind: TokenKind, span: tuple<int, int, int>) -> Self {
+        return Token(kind=kind, span=span, line_start=False);
+    }
+
+    pub fn with_line_start(self, line_start: bool) -> Self {
+        return Token(kind=self.kind, span=self.span, line_start=line_start);
+    }
+
+    pub fn describe(self) -> str {
+        return describe_token_kind(self.kind);
+    }
+}
+
+pub fn lookup_keyword(text: str) -> TokenKind | None {
+    match text {
+        "fn" => { return TokenKind.Fn; }
+        "struct" => { return TokenKind.Struct; }
+        "union" => { return TokenKind.Union; }
+        "enum" => { return TokenKind.Enum; }
+        "impl" => { return TokenKind.Impl; }
+        "trait" => { return TokenKind.Trait; }
+        "let" => { return TokenKind.Let; }
+        "mut" => { return TokenKind.Mut; }
+        "const" => { return TokenKind.Const; }
+        "pub" => { return TokenKind.Pub; }
+        "extern" => { return TokenKind.Extern; }
+        "if" => { return TokenKind.If; }
+        "elif" => { return TokenKind.Elif; }
+        "else" => { return TokenKind.Else; }
+        "while" => { return TokenKind.While; }
+        "for" => { return TokenKind.For; }
+        "in" => { return TokenKind.In; }
+        "not" => { return TokenKind.Not; }
+        "and" => { return TokenKind.And; }
+        "or" => { return TokenKind.Or; }
+        "return" => { return TokenKind.Return; }
+        "break" => { return TokenKind.Break; }
+        "continue" => { return TokenKind.Continue; }
+        "pass" => { return TokenKind.Pass; }
+        "True" => { return TokenKind.KwTrue; }
+        "False" => { return TokenKind.KwFalse; }
+        "None" => { return TokenKind.KwNone; }
+        "Ok" => { return TokenKind.KwOk; }
+        "Err" => { return TokenKind.KwErr; }
+        "is" => { return TokenKind.Is; }
+        "import" => { return TokenKind.Import; }
+        "from" => { return TokenKind.From; }
+        "try" => { return TokenKind.Try; }
+        "except" => { return TokenKind.Except; }
+        "finally" => { return TokenKind.Finally; }
+        "raise" => { return TokenKind.Raise; }
+        "match" => { return TokenKind.Match; }
+        "case" => { return TokenKind.Case; }
+        "as" => { return TokenKind.As; }
+        _ => { return None; }
+    }
+}
+
+pub fn keyword_text(kind: TokenKind) -> str | None {
+    match kind {
+        TokenKind.Fn => { return "fn"; }
+        TokenKind.Struct => { return "struct"; }
+        TokenKind.Union => { return "union"; }
+        TokenKind.Enum => { return "enum"; }
+        TokenKind.Impl => { return "impl"; }
+        TokenKind.Trait => { return "trait"; }
+        TokenKind.Let => { return "let"; }
+        TokenKind.Mut => { return "mut"; }
+        TokenKind.Const => { return "const"; }
+        TokenKind.Pub => { return "pub"; }
+        TokenKind.Extern => { return "extern"; }
+        TokenKind.If => { return "if"; }
+        TokenKind.Elif => { return "elif"; }
+        TokenKind.Else => { return "else"; }
+        TokenKind.While => { return "while"; }
+        TokenKind.For => { return "for"; }
+        TokenKind.In => { return "in"; }
+        TokenKind.Not => { return "not"; }
+        TokenKind.And => { return "and"; }
+        TokenKind.Or => { return "or"; }
+        TokenKind.Return => { return "return"; }
+        TokenKind.Break => { return "break"; }
+        TokenKind.Continue => { return "continue"; }
+        TokenKind.Pass => { return "pass"; }
+        TokenKind.KwTrue => { return "True"; }
+        TokenKind.KwFalse => { return "False"; }
+        TokenKind.KwNone => { return "None"; }
+        TokenKind.KwOk => { return "Ok"; }
+        TokenKind.KwErr => { return "Err"; }
+        TokenKind.Is => { return "is"; }
+        TokenKind.Import => { return "import"; }
+        TokenKind.From => { return "from"; }
+        TokenKind.Try => { return "try"; }
+        TokenKind.Except => { return "except"; }
+        TokenKind.Finally => { return "finally"; }
+        TokenKind.Raise => { return "raise"; }
+        TokenKind.Match => { return "match"; }
+        TokenKind.Case => { return "case"; }
+        TokenKind.As => { return "as"; }
+        _ => { return None; }
+    }
+}
+
+fn operator_text(kind: TokenKind) -> str | None {
+    match kind {
+        TokenKind.Plus => { return "+"; }
+        TokenKind.Minus => { return "-"; }
+        TokenKind.Star => { return "*"; }
+        TokenKind.Slash => { return "/"; }
+        TokenKind.SlashSlash => { return "//"; }
+        TokenKind.Percent => { return "%"; }
+        TokenKind.StarStar => { return "**"; }
+        TokenKind.EqEq => { return "=="; }
+        TokenKind.BangEq => { return "!="; }
+        TokenKind.Lt => { return "<"; }
+        TokenKind.LtEq => { return "<="; }
+        TokenKind.Gt => { return ">"; }
+        TokenKind.GtEq => { return ">="; }
+        TokenKind.Eq => { return "="; }
+        TokenKind.Colon => { return ":"; }
+        TokenKind.Comma => { return ","; }
+        TokenKind.Dot => { return "."; }
+        TokenKind.DotDot => { return ".."; }
+        TokenKind.LParen => { return "("; }
+        TokenKind.RParen => { return ")"; }
+        TokenKind.LBracket => { return "["; }
+        TokenKind.RBracket => { return "]"; }
+        TokenKind.LBrace => { return "{"; }
+        TokenKind.RBrace => { return "}"; }
+        TokenKind.Arrow => { return "->"; }
+        TokenKind.FatArrow => { return "=>"; }
+        TokenKind.Pipe => { return "|"; }
+        TokenKind.Amp => { return "&"; }
+        TokenKind.Caret => { return "^"; }
+        TokenKind.Tilde => { return "~"; }
+        TokenKind.LtLt => { return "<<"; }
+        TokenKind.GtGt => { return ">>"; }
+        TokenKind.PlusEq => { return "+="; }
+        TokenKind.MinusEq => { return "-="; }
+        TokenKind.StarEq => { return "*="; }
+        TokenKind.SlashEq => { return "/="; }
+        TokenKind.SlashSlashEq => { return "//="; }
+        TokenKind.PercentEq => { return "%="; }
+        TokenKind.StarStarEq => { return "**="; }
+        TokenKind.AmpEq => { return "&="; }
+        TokenKind.PipeEq => { return "|="; }
+        TokenKind.CaretEq => { return "^="; }
+        TokenKind.LtLtEq => { return "<<="; }
+        TokenKind.GtGtEq => { return ">>="; }
+        TokenKind.Semi => { return ";"; }
+        TokenKind.At => { return "@"; }
+        TokenKind.Question => { return "?"; }
+        _ => { return None; }
+    }
+}
+
+pub fn fixed_text(kind: TokenKind) -> str | None {
+    let kw = keyword_text(kind);
+    if kw is not None {
+        return kw;
+    }
+    return operator_text(kind);
+}
+
+pub fn is_keyword(kind: TokenKind) -> bool {
+    return keyword_text(kind) is not None;
+}
+
+pub fn ident_name(kind: TokenKind) -> str | None {
+    match kind {
+        TokenKind.Ident(name) => { return name; }
+        _ => { return None; }
+    }
+}
+
+pub fn describe_token_kind(kind: TokenKind) -> str {
+    match kind {
+        TokenKind.Ident(name) => { return f"`{name}`"; }
+        TokenKind.Int(v) => { return f"`{v}`"; }
+        TokenKind.Float(v) => {
+            let formatted = format_float_debug(v);
+            return f"`{formatted}`";
+        }
+        TokenKind.Str(_) => { return "string literal"; }
+        TokenKind.Bytes(_) => { return "bytes literal"; }
+        TokenKind.FString(_) => { return "f-string"; }
+        TokenKind.IntMinMagnitude => { return "`9223372036854775808`"; }
+        TokenKind.Eof => { return "end of file"; }
+        _ => {
+            let text = fixed_text(kind);
+            if text is not None {
+                return f"`{text}`";
+            }
+            return "token";
+        }
+    }
+}

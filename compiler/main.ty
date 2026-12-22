@@ -1,10 +1,13 @@
 # Typhoon self-hosted compiler entry point (stage1 skeleton and self-test).
 
 import std.env;
+import std.fs;
 import std.process;
 
 import diag.render;
 import diag.types;
+import lexer.mod as lexer_mod;
+import lexer.tests as lexer_tests;
 import support.buf;
 import support.checked;
 import support.keys;
@@ -476,8 +479,29 @@ fn run_self_test() {
     test_lists_sets_keys();
     test_diag_spans_and_lines();
     test_diag_bag();
+    lexer_tests.run_lexer_self_test();
     render.run_render_self_test();
     print("bootstrap self-test ok");
+}
+
+fn run_dump_tokens(file_path: str) {
+    let content = fs.read_text(file_path);
+    if content is Err {
+        eprint(f"error: {content.message()}");
+        process.exit(2);
+    }
+    let diags = types.DiagnosticBag.new();
+    let tokens = lexer_mod.tokenize(0, content, diags);
+    if diags.has_errors() {
+        for d in diags.items {
+            eprint(f"error: {d.message}");
+        }
+        process.exit(1);
+    }
+    let text = lexer_mod.dump_tokens(tokens);
+    if len(text) > 0 {
+        print(text);
+    }
 }
 
 fn main() {
@@ -486,8 +510,16 @@ fn main() {
         run_self_test();
         return;
     }
+    if len(args) >= 1 and args[0] == "dump-tokens" {
+        if len(args) != 2 {
+            eprint("usage: typhoon-stage1 dump-tokens <path>");
+            process.exit(2);
+        }
+        run_dump_tokens(args[1]);
+        return;
+    }
     if len(args) == 0 {
-        print("usage: typhoon-stage1 [--self-test]");
+        print("usage: typhoon-stage1 [--self-test | dump-tokens <path>]");
         return;
     }
     eprint(f"unknown argument: {args[0]}");

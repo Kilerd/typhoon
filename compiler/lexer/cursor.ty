@@ -1,0 +1,199 @@
+# Scanner cursor state, UTF-8 stepping, and shared character classifiers.
+
+import diag.types;
+import lexer.format.utf8_decode_at;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+
+const U32_MAX: int = 4294967295;
+
+pub fn is_ascii_alpha(cp: int) -> bool {
+    return (cp >= 0x41 and cp <= 0x5A) or (cp >= 0x61 and cp <= 0x7A);
+}
+
+pub fn is_ascii_digit(cp: int) -> bool {
+    return cp >= 0x30 and cp <= 0x39;
+}
+
+pub fn is_ident_start(cp: int) -> bool {
+    return cp == 0x5F or is_ascii_alpha(cp);
+}
+
+pub fn is_ident_continue(cp: int) -> bool {
+    return cp == 0x5F or is_ascii_alpha(cp) or is_ascii_digit(cp);
+}
+
+pub fn digit_for_radix(cp: int, radix: int) -> int {
+    let mut val = -1;
+    if cp >= 0x30 and cp <= 0x39 {
+        val = cp - 0x30;
+    } else if cp >= 0x41 and cp <= 0x46 {
+        val = 10 + (cp - 0x41);
+    } else if cp >= 0x61 and cp <= 0x66 {
+        val = 10 + (cp - 0x61);
+    }
+    if val >= 0 and val < radix {
+        return val;
+    }
+    return -1;
+}
+
+pub fn ends_an_operand(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Ident(_)
+            | TokenKind.Int(_)
+            | TokenKind.IntMinMagnitude
+            | TokenKind.Question
+            | TokenKind.Float(_)
+            | TokenKind.Str(_)
+            | TokenKind.Bytes(_)
+            | TokenKind.FString(_)
+            | TokenKind.KwTrue
+            | TokenKind.KwFalse
+            | TokenKind.KwNone
+            | TokenKind.RParen
+            | TokenKind.RBracket
+            | TokenKind.RBrace => {
+            return True;
+        }
+        _ => {
+            return False;
+        }
+    }
+}
+
+pub struct Scanner {
+    raw: bytes
+    pos: int
+    file_id: int
+    base: int
+    tokens: list<Token>
+    at_line_start: bool
+    diags: types.DiagnosticBag
+}
+
+impl Scanner {
+    pub fn new(file_id: int, src: str, base_offset: int, diags: types.DiagnosticBag) -> Self {
+        let tokens: list<Token> = [];
+        return Scanner(
+            raw=src.encode(),
+            pos=0,
+            file_id=file_id,
+            base=base_offset,
+            tokens=tokens,
+            at_line_start=True,
+            diags=diags,
+        );
+    }
+
+    pub fn at_eof(self) -> bool {
+        return self.pos >= len(self.raw);
+    }
+
+    pub fn byte_at(self, at: int) -> int {
+        if at < 0 or at >= len(self.raw) {
+            return -1;
+        }
+        return self.raw[at];
+    }
+
+    pub fn peek_byte(self) -> int {
+        if self.pos >= len(self.raw) {
+            return -1;
+        }
+        return self.raw[self.pos];
+    }
+
+    pub fn peek_char(self) -> int {
+        if self.pos >= len(self.raw) {
+            return -1;
+        }
+        let (cp, _) = utf8_decode_at(self.raw, self.pos);
+        return cp;
+    }
+
+    pub fn peek_nth_char(self, n: int) -> int {
+        let total = len(self.raw);
+        let mut cur = self.pos;
+        let mut idx = 0;
+        while cur < total {
+            let (cp, width) = utf8_decode_at(self.raw, cur);
+            if idx == n {
+                return cp;
+            }
+            cur += width;
+            idx += 1;
+        }
+        return -1;
+    }
+
+    pub fn bump_char(self) -> int {
+        if self.pos >= len(self.raw) {
+            return -1;
+        }
+        let (cp, width) = utf8_decode_at(self.raw, self.pos);
+        self.pos += width;
+        return cp;
+    }
+
+    pub fn eat_byte(self, expected: int) -> bool {
+        if self.pos < len(self.raw) and self.raw[self.pos] == expected {
+            self.pos += 1;
+            return True;
+        }
+        return False;
+    }
+
+    pub fn at_line_break(self) -> bool {
+        let b = self.byte_at(self.pos);
+        if b == 0x0A {
+            return True;
+        }
+        if b == 0x0D and self.byte_at(self.pos + 1) == 0x0A {
+            return True;
+        }
+        return False;
+    }
+
+    pub fn skip_line_break(self) {
+        if self.byte_at(self.pos) == 0x0D and self.byte_at(self.pos + 1) == 0x0A {
+            self.pos += 2;
+        } else if self.byte_at(self.pos) == 0x0A {
+            self.pos += 1;
+        }
+    }
+
+    pub fn abs_offset(self, offset: int) -> int {
+        let mut off = offset;
+        if off > U32_MAX {
+            off = U32_MAX;
+        }
+        let mut base = self.base;
+        if base > U32_MAX {
+            base = U32_MAX;
+        }
+        if off >= U32_MAX - base {
+            return U32_MAX;
+        }
+        return base + off;
+    }
+
+    pub fn span(self, start: int, end: int) -> tuple<int, int, int> {
+        return types.span_new(self.file_id, self.abs_offset(start), self.abs_offset(end));
+    }
+
+    pub fn slice_str(self, start: int, end: int) -> str {
+        return self.raw[start:end].decode().expect("lexer: invalid UTF-8 slice");
+    }
+
+    pub fn error(self, diag: types.Diagnostic) {
+        self.diags.emit(diag);
+    }
+
+    pub fn emit(self, kind: TokenKind, start: int, end: int) {
+        let sp = self.span(start, end);
+        let line_start = self.at_line_start;
+        self.at_line_start = False;
+        self.tokens.append(Token.new(kind, sp).with_line_start(line_start));
+    }
+}
