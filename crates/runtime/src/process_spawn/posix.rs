@@ -56,11 +56,12 @@ pub(super) fn decode_exit_code(raw: i32) -> i64 {
 #[cfg(target_os = "linux")]
 fn current_environ() -> *const *const c_char {
     unsafe extern "C" {
-        static environ: *const *const c_char;
+        static mut environ: *const *const c_char;
     }
-    // SAFETY: `environ` is the libc process environment pointer; Typhoon
-    // programs are single-threaded and never call `setenv`/`putenv`.
-    unsafe { environ }
+    // SAFETY: `environ` is the libc process environment pointer. Typhoon's
+    // runtime never mutates `environ`; any `@link` C code is responsible for
+    // not mutating `environ` concurrently with `std.process` calls.
+    unsafe { (&raw const environ).read() }
 }
 
 #[cfg(target_os = "macos")]
@@ -125,14 +126,8 @@ pub(super) fn build_envp(inherit_env: bool, overrides: &[(Vec<u8>, Vec<u8>)]) ->
         line.push(b'=');
         line.extend_from_slice(val);
         line.push(0);
-        if let Some(pos) = entries
-            .iter()
-            .position(|existing| env_key(existing) == name.as_slice())
-        {
-            entries[pos] = line;
-        } else {
-            entries.push(line);
-        }
+        entries.retain(|existing| env_key(existing) != name.as_slice());
+        entries.push(line);
     }
     let mut ptrs: Vec<*mut c_char> = entries
         .iter()
@@ -145,10 +140,11 @@ pub(super) fn build_envp(inherit_env: bool, overrides: &[(Vec<u8>, Vec<u8>)]) ->
     }
 }
 
-fn env_key(entry: &[u8]) -> &[u8] {
-    match entry.iter().position(|&b| b == b'=') {
-        Some(idx) => &entry[..idx],
-        None => entry,
+pub(super) fn env_key(entry: &[u8]) -> &[u8] {
+    let bytes = entry.strip_suffix(&[0]).unwrap_or(entry);
+    match bytes.iter().position(|&b| b == b'=') {
+        Some(idx) => &bytes[..idx],
+        None => bytes,
     }
 }
 
@@ -179,7 +175,7 @@ pub(super) fn create_process_pipe(parent_is_write: bool) -> Result<(OwnedFd, Own
 
 /// Creates a pipe `(parent_fd, child_fd)` on macOS where both ends carry
 /// `FD_CLOEXEC` and **only** `parent_fd` has `O_NONBLOCK` set.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
 pub(super) fn create_process_pipe(parent_is_write: bool) -> Result<(OwnedFd, OwnedFd), IoErrKind> {
     let mut fds = [-1 as c_int; 2];
     // SAFETY: `fds` is a valid writable 2-element `c_int` array.
@@ -260,7 +256,10 @@ impl SpawnAttr {
         if rc != 0 {
             return Err(IoErrKind::from_errno(rc));
         }
-        // SAFETY: `sigset_t` is a POD struct initialized via `sigemptyset`/`sigaddset`.
+        // SAFETY: `attr.raw` was initialized by `posix_spawnattr_init` above,
+        // and `sigset_t` is a POD C struct initialized via `sigemptyset` /
+        // `sigaddset` before being passed to `posix_spawnattr_setsigdefault`
+        // and `posix_spawnattr_setsigmask`.
         unsafe {
             let mut sigdef: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut sigdef);
@@ -313,6 +312,9 @@ impl FileActions {
         target: c_int,
         parent_fd: Option<c_int>,
     ) -> Result<(), IoErrKind> {
+        // RFC-0017 §4.5 #2: `init_process()` ensures standard fds 0..=2 are
+        // open, so every runtime-created pipe or `/dev/null` descriptor is > 2.
+        debug_assert!(child_fd > 2 && parent_fd.is_none_or(|p| p > 2));
         // SAFETY: `self.raw` is initialized; `child_fd` and `target` are valid fd numbers.
         let rc = unsafe { libc::posix_spawn_file_actions_adddup2(&mut self.raw, child_fd, target) };
         if rc != 0 {

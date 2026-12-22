@@ -5,7 +5,7 @@ use std::os::fd::AsRawFd;
 
 use super::posix::{
     EnvStorage, PollIoError, build_envp, checked_append, create_process_pipe, decode_code,
-    decode_exit_code, decode_signal, decode_success, poll_io,
+    decode_exit_code, decode_signal, decode_success, env_key, poll_io,
 };
 use super::validate_and_prepare;
 use crate::io::IoErrKind;
@@ -129,7 +129,9 @@ fn build_envp_clear_and_override_last_write_wins() {
         let s = unsafe { CStr::from_ptr(p) }.to_str().expect("utf8");
         rendered.push(s.to_string());
     }
-    assert_eq!(rendered, vec!["A=3", "B=2"]);
+    assert_eq!(rendered, vec!["B=2", "A=3"]);
+    assert_eq!(env_key(b"FOO=bar\0"), b"FOO");
+    assert_eq!(env_key(b"BARE_KEY\0"), b"BARE_KEY");
 }
 
 #[test]

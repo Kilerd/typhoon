@@ -61,16 +61,55 @@ fn run_bin(
 #[test]
 fn deadlock_stress_1mib_stdin_stdout_stderr() {
     let scratch = Scratch::new("proc-deadlock");
-    let helper_src = r#"
-import std.io;
-
-fn main() -> Result<None, io.IoError> {
-    let mut data = io.read_stdin_bytes()?;
-    io.write(data);
-    io.write_err(data);
-    return Ok(None);
+    // Streaming child: reads 4 KiB chunks from stdin and writes each chunk
+    // immediately to both stdout and stderr before reading the next chunk,
+    // forcing true concurrent 3-way pipe multiplexing over >16x OS pipe buffers.
+    let helper_c = scratch.join("stream_both.c");
+    std::fs::write(
+        &helper_c,
+        r#"
+#include <errno.h>
+#include <unistd.h>
+static int write_all(int fd, const char *buf, ssize_t len) {
+    ssize_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, (size_t)(len - off));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        off += n;
+    }
+    return 0;
 }
-"#;
+int main(void) {
+    char buf[4096];
+    for (;;) {
+        ssize_t n = read(0, buf, sizeof(buf));
+        if (n == 0) return 0;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return 1;
+        }
+        if (write_all(1, buf, n) != 0) return 2;
+        if (write_all(2, buf, n) != 0) return 3;
+    }
+}
+"#,
+    )
+    .expect("write stream_both.c");
+    let helper_bin = scratch.join("stream_both");
+    let clang = std::env::var("TYPHOON_CLANG").unwrap_or_else(|_| "clang".to_string());
+    let cc = Command::new(clang)
+        .args([
+            helper_c.to_str().unwrap(),
+            "-o",
+            helper_bin.to_str().unwrap(),
+        ])
+        .status()
+        .expect("compile stream_both.c");
+    assert!(cc.success(), "clang failed to compile stream_both.c");
+
     let parent_src = r#"
 import std.env;
 import std.io;
@@ -92,7 +131,6 @@ fn main() -> Result<None, io.IoError> {
     return Ok(None);
 }
 "#;
-    let helper_bin = compile_native("echo_both", helper_src, scratch.path());
     let parent_bin = compile_native("stress_parent", parent_src, scratch.path());
     let helper_str = helper_bin.to_str().expect("utf8 path");
     let (code, stdout, stderr) = run_bin(&parent_bin, &[helper_str], &[]);
@@ -469,22 +507,7 @@ fn main() {
 }
 
 #[cfg(unix)]
-#[test]
-fn path_enoexec_and_unsearchable_dir() {
-    let scratch = Scratch::new("proc-path-edge");
-    let bin_dir = scratch.join("bin");
-    std::fs::create_dir(&bin_dir).expect("mkdir bin");
-    let no_shebang = bin_dir.join("ty_no_shebang");
-    std::fs::write(&no_shebang, "printf 'FALLBACK'\n").expect("write no_shebang");
-    std::fs::set_permissions(&no_shebang, std::fs::Permissions::from_mode(0o755))
-        .expect("chmod no_shebang");
-
-    let locked_dir = scratch.join("locked");
-    std::fs::create_dir(&locked_dir).expect("mkdir locked");
-    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000))
-        .expect("chmod locked 000");
-
-    let src = r#"
+const PATH_EDGE_SRC: &str = r#"
 import std.env;
 import std.process;
 
@@ -497,8 +520,22 @@ fn main() {
     }
 }
 "#;
-    let bin = compile_native("path_edge", src, scratch.path());
+
+#[cfg(unix)]
+#[test]
+fn path_enoexec_direct_and_bare_name() {
+    let scratch = Scratch::new("proc-path-enoexec");
+    let bin_dir = scratch.join("bin");
+    std::fs::create_dir(&bin_dir).expect("mkdir bin");
+    let no_shebang = bin_dir.join("ty_no_shebang");
+    std::fs::write(&no_shebang, "printf 'FALLBACK'\n").expect("write no_shebang");
+    std::fs::set_permissions(&no_shebang, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod no_shebang");
+
+    let bin = compile_native("path_enoexec", PATH_EDGE_SRC, scratch.path());
     let path_str = format!("{}:/bin:/usr/bin", bin_dir.display());
+
+    // Direct path (contains '/', uses `posix_spawn`): ENOEXEC -> `other error` on both OSes.
     let (code, stdout, stderr) = run_bin(
         &bin,
         &[no_shebang.to_str().unwrap()],
@@ -510,6 +547,32 @@ fn main() {
         "direct path without shebang must fail with ENOEXEC/other error, got: {stdout}"
     );
 
+    // Bare name (no '/', uses `posix_spawnp`): Linux returns ENOEXEC (`other error`),
+    // while macOS Darwin falls back to `/bin/sh` and executes the script (RFC-0017 §4.11 #3, §7 #3).
+    let (code, stdout, stderr) = run_bin(&bin, &["ty_no_shebang"], &[("PATH", Some(&path_str))]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    #[cfg(target_os = "linux")]
+    assert_eq!(stdout, "err run ty_no_shebang: other error\n");
+    #[cfg(target_os = "macos")]
+    assert_eq!(stdout, "ok FALLBACK\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn path_unsearchable_dir_errno_parity() {
+    // Root bypasses `000` directory permissions via `CAP_DAC_SEARCH`, so exact
+    // `EACCES` vs `ENOENT` parity can only be asserted when running non-root.
+    // SAFETY: `geteuid()` has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let scratch = Scratch::new("proc-path-000");
+    let locked_dir = scratch.join("locked");
+    std::fs::create_dir(&locked_dir).expect("mkdir locked");
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000))
+        .expect("chmod locked 000");
+
+    let bin = compile_native("path_locked", PATH_EDGE_SRC, scratch.path());
     let locked_path = locked_dir.to_str().unwrap().to_string();
     let (code, stdout, stderr) = run_bin(
         &bin,
@@ -518,10 +581,11 @@ fn main() {
     );
     let _ = std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755));
     assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(
-        stdout.contains("err"),
-        "expected error searching 000 PATH dir, got: {stdout}"
-    );
+    // RFC-0017 §4.11 #3, §7 #3(d): glibc reports `EACCES`, macOS reports `ENOENT`.
+    #[cfg(target_os = "linux")]
+    assert_eq!(stdout, "err run nonexistent_probe_xyz: permission denied\n");
+    #[cfg(target_os = "macos")]
+    assert_eq!(stdout, "err run nonexistent_probe_xyz: not found\n");
 }
 
 // -- 8. Wasm CLI diagnostics, mixed-target portability, & binary deps -------

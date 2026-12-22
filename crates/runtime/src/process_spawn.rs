@@ -268,7 +268,7 @@ fn run_output_impl(
     let mut actions = FileActions::new()?;
     let attr = SpawnAttr::new()?;
 
-    let (parent_stdin, _child_stdin, _dev_null) = if stdin_bytes.is_empty() {
+    let (parent_stdin, child_stdin, dev_null) = if stdin_bytes.is_empty() {
         let dev_null = open_dev_null_readonly()?;
         actions.add_redirect(dev_null.as_raw_fd(), 0, None)?;
         (None, None, Some(dev_null))
@@ -284,8 +284,8 @@ fn run_output_impl(
 
     ty_rt_flush_stdout();
     let pid = spawn_with_prepared(prepared, &actions, &attr)?;
-    drop(_child_stdin);
-    drop(_dev_null);
+    drop(child_stdin);
+    drop(dev_null);
     drop(child_stdout);
     drop(child_stderr);
 
@@ -317,7 +317,7 @@ fn run_status_impl(
     let mut actions = FileActions::new()?;
     let attr = SpawnAttr::new()?;
 
-    let (parent_stdin, _child_stdin, _dev_null) = if !stdin_set {
+    let (parent_stdin, child_stdin, dev_null) = if !stdin_set {
         (None, None, None)
     } else if stdin_bytes.is_empty() {
         let dev_null = open_dev_null_readonly()?;
@@ -329,11 +329,11 @@ fn run_status_impl(
         (Some(parent), Some(child), None)
     };
 
-    let sigint_guard = SigintGuard::install()?;
     ty_rt_flush_stdout();
+    let sigint_guard = SigintGuard::install()?;
     let pid = spawn_with_prepared(prepared, &actions, &attr)?;
-    drop(_child_stdin);
-    drop(_dev_null);
+    drop(child_stdin);
+    drop(dev_null);
 
     if parent_stdin.is_some()
         && let Err(err) = poll_io(parent_stdin, stdin_bytes, None, None)
@@ -465,6 +465,10 @@ pub unsafe extern "C" fn ty_process_cmd_env(
     val: *mut u8,
 ) -> *mut TyCommand {
     // SAFETY: Caller guarantees `cmd`, `name`, and `val` are valid.
+    // `env_names` and `env_vals` are parallel lists of identical length
+    // maintained by `ty_process_command`, `ty_process_cmd_env`, and
+    // `ty_process_cmd_env_clear`, so `pos < (*(*cmd).env_vals).len` holds
+    // whenever `pos` is found in `names`.
     unsafe {
         let target = str_bytes(name);
         let names = ptr_list_slice((*cmd).env_names);
