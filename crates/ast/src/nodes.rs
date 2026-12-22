@@ -632,15 +632,26 @@ pub enum FStringPart {
 /// The parts of an [`ExprKind::AssocCall`], `Stack<int>.empty()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssocCall {
-    /// The struct the function belongs to, possibly qualified:
-    /// `collections.Stack` (RFC-0005).
+    /// The struct or enum the function or variant belongs to, possibly
+    /// qualified: `collections.Stack` (RFC-0005).
     pub target: Path,
     /// The type arguments written on `target`; never empty.
     pub type_args: Vec<TypeExpr>,
-    /// The associated function.
+    /// The associated function or variant.
     pub method: Ident,
     /// The arguments, in source order.
     pub args: Vec<Arg>,
+}
+
+/// The parts of an [`ExprKind::AssocValue`], `Opt<int>.Empty` (RFC-0008 §4.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssocValue {
+    /// The enum the variant belongs to, possibly qualified: `m.Opt`.
+    pub target: Path,
+    /// The type arguments written on `target`; never empty.
+    pub type_args: Vec<TypeExpr>,
+    /// The variant name.
+    pub member: Ident,
 }
 
 /// One argument at a call site.
@@ -761,12 +772,17 @@ pub enum ExprKind {
         /// The arguments, in source order.
         args: Vec<Arg>,
     },
-    /// `Name<T, ...>.method(args)`: an associated function called on an
-    /// explicitly instantiated generic struct, e.g. `Stack<int>.empty()`
-    /// (RFC-0001). `Point.origin()` and `Stack.empty()`, without type
-    /// arguments, stay a [`ExprKind::Call`] of an [`ExprKind::Attribute`].
-    /// Boxed so that the rare call does not widen every expression node.
+    /// `Name<T, ...>.method(args)`: an associated function or payload variant
+    /// called on an explicitly instantiated generic struct or enum, e.g.
+    /// `Stack<int>.empty()` or `Either<int, str>.Left(1)` (RFC-0001, RFC-0008).
+    /// `Point.origin()` and `Stack.empty()`, without type arguments, stay a
+    /// [`ExprKind::Call`] of an [`ExprKind::Attribute`]. Boxed so that the
+    /// rare call does not widen every expression node.
     AssocCall(Box<AssocCall>),
+    /// `Name<T, ...>.Variant`: a unit variant of an explicitly instantiated
+    /// generic enum, e.g. `Opt<int>.Empty` or `mod.Opt<int>.Empty`
+    /// (RFC-0008 §4.1 #2).
+    AssocValue(Box<AssocValue>),
     /// `base[index]`.
     Index {
         /// The indexed expression.
