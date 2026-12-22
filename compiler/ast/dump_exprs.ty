@@ -1,0 +1,744 @@
+# Canonical AST dumping for expressions, statements, blocks, patterns, and reflection nodes.
+
+import diag.types as diag_types;
+
+import ast.dump_state.Dumper;
+import ast.dump_state.bool_node;
+import ast.nodes.Arg;
+import ast.nodes.AssocCall;
+import ast.nodes.AssocValue;
+import ast.nodes.Block;
+import ast.nodes.CompClause;
+import ast.nodes.CompareTail;
+import ast.nodes.ConstBuild;
+import ast.nodes.ConstFor;
+import ast.nodes.ConstIf;
+import ast.nodes.ConstMatch;
+import ast.nodes.ConstMatchKind;
+import ast.nodes.DictEntry;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.FStringPart;
+import ast.nodes.MatchArm;
+import ast.nodes.MetaExpr;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import ast.ops.Variant;
+import ast.patterns.LetElem;
+import ast.patterns.LetPattern;
+import ast.patterns.Pattern;
+import ast.patterns.PatternKind;
+import ast.patterns.VariantPatArgs;
+import ast.types.ConstIter;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+
+pub trait DumpExprs {
+    fn dump_block(self, label: str, block: Block);
+    fn dump_stmt(self, stmt: Stmt);
+    fn dump_expr(self, label: str, expr: Expr);
+}
+
+fn push_let_elem(d: Dumper, elem: LetElem) {
+    if elem.mutable {
+        d.buf.push_str("mut ");
+    }
+    d.buf.push_byte(0x60);
+    d.buf.push_str(elem.name.name);
+    d.buf.push_byte(0x60);
+}
+
+fn push_let_pattern(d: Dumper, pattern: LetPattern) {
+    match pattern {
+        LetPattern.Single(elem) => {
+            push_let_elem(d, elem);
+        }
+        LetPattern.Tuple(elems) => {
+            d.buf.push_byte(0x28);
+            let n = len(elems);
+            let mut i = 0;
+            while i < n {
+                if i > 0 {
+                    d.buf.push_str(", ");
+                }
+                push_let_elem(d, elems[i]);
+                i += 1;
+            }
+            if n == 1 {
+                d.buf.push_byte(0x2C);
+            }
+            d.buf.push_byte(0x29);
+        }
+    }
+}
+
+fn dump_elif_branches(d: Dumper, elifs: list<ElifBranch>) {
+    for elif_branch in elifs {
+        d.line("elif", "ElifBranch", elif_branch.span);
+        d.push_indent();
+        d.dump_expr("cond", elif_branch.cond);
+        d.dump_block("body", elif_branch.body);
+        d.pop_indent();
+    }
+}
+
+fn dump_if_chain(
+    d: Dumper,
+    label: str,
+    kind: str,
+    sp: tuple<int, int, int>,
+    cond: Expr,
+    then: Block,
+    elifs: list<ElifBranch>,
+    else_: Block | None,
+) {
+    d.line(label, kind, sp);
+    d.push_indent();
+    d.dump_expr("cond", cond);
+    d.dump_block("then", then);
+    dump_elif_branches(d, elifs);
+    if else_ is not None {
+        d.dump_block("else", else_);
+    }
+    d.pop_indent();
+}
+
+fn dump_variant_pattern(
+    d: Dumper,
+    label: str,
+    sp: tuple<int, int, int>,
+    type_path: Path,
+    variant: Ident,
+    args: VariantPatArgs,
+) {
+    let ptext = type_path.text();
+    match args {
+        VariantPatArgs.Unit => {
+            d.line_two_quoted(label, "Variant ", ptext, ".", variant.name, "", sp);
+        }
+        VariantPatArgs.Tuple(items) => {
+            d.line_two_quoted(label, "Variant ", ptext, ".", variant.name, " (tuple)", sp);
+            d.push_indent();
+            for item in items {
+                dump_pattern(d, "", item);
+            }
+            d.pop_indent();
+        }
+        VariantPatArgs.Named(fields=fields, rest=rest) => {
+            let suffix = if rest { " (named, ..)" } else { " (named)" };
+            d.line_two_quoted(label, "Variant ", ptext, ".", variant.name, suffix, sp);
+            d.push_indent();
+            for field in fields {
+                dump_pattern(d, f"`{field.name.name}`", field.pattern);
+            }
+            d.pop_indent();
+        }
+    }
+}
+
+fn dump_pattern(d: Dumper, label: str, pattern: Pattern) {
+    let sp = pattern.span;
+    match pattern.kind {
+        PatternKind.Wildcard => { d.line(label, "Wildcard", sp); }
+        PatternKind.Binding(name=name, mutable=mutable) => {
+            let prefix = if mutable { "Binding mut " } else { "Binding " };
+            d.line_quoted(label, prefix, name.name, "", sp);
+        }
+        PatternKind.Int(v) => { d.line_int(label, "Int ", v, sp); }
+        PatternKind.Bool(v) => { d.line(label, bool_node(v), sp); }
+        PatternKind.Str(v) => { d.line_str_debug(label, "Str ", v, sp); }
+        PatternKind.None_ => { d.line(label, "None", sp); }
+        PatternKind.Result(variant=variant, inner=inner) => {
+            d.begin_line(label);
+            d.buf.push_str("Result ");
+            d.buf.push_str(variant.as_str());
+            d.end_line(sp);
+            d.push_indent();
+            dump_pattern(d, "", inner);
+            d.pop_indent();
+        }
+        PatternKind.Tuple(items) => {
+            d.line(label, "Tuple", sp);
+            d.push_indent();
+            for item in items {
+                dump_pattern(d, "", item);
+            }
+            d.pop_indent();
+        }
+        PatternKind.Variant(type_path=type_path, variant=variant, args=args) => {
+            dump_variant_pattern(d, label, sp, type_path, variant, args);
+        }
+        PatternKind.Or(alternatives) => {
+            d.line(label, "Or", sp);
+            d.push_indent();
+            for alt in alternatives {
+                dump_pattern(d, "", alt);
+            }
+            d.pop_indent();
+        }
+        PatternKind.Error => { d.line(label, "Error", sp); }
+    }
+}
+
+fn dump_match_node(
+    d: Dumper,
+    label: str,
+    kind: str,
+    sp: tuple<int, int, int>,
+    keyword: tuple<int, int, int>,
+    subject: Expr,
+    arms: list<MatchArm>,
+) {
+    d.line(label, kind, sp);
+    d.push_indent();
+    d.line("keyword", "`match`", keyword);
+    d.dump_expr("subject", subject);
+    for arm in arms {
+        d.line("arm", "MatchArm", arm.span);
+        d.push_indent();
+        dump_pattern(d, "pattern", arm.pattern);
+        d.dump_block("body", arm.body);
+        d.pop_indent();
+    }
+    d.pop_indent();
+}
+
+fn dump_const_match(
+    d: Dumper,
+    label: str,
+    kind: str,
+    dispatch: ConstMatch,
+    sp: tuple<int, int, int>,
+) {
+    match dispatch.kind {
+        ConstMatchKind.Type(subject=subject, arms=arms) => {
+            d.line(label, kind, sp);
+            d.push_indent();
+            d.line("keyword", "`const match`", dispatch.keyword);
+            d.dump_ty("subject", subject);
+            for arm in arms {
+                d.line("arm", "ConstMatchArm", arm.span);
+                d.push_indent();
+                d.dump_type_pattern("pattern", arm.pattern);
+                d.dump_block("body", arm.body);
+                d.pop_indent();
+            }
+            d.pop_indent();
+        }
+        ConstMatchKind.Variant(subject=subject, variant=variant, payload=payload, body=body) => {
+            d.begin_line(label);
+            d.buf.push_str(kind);
+            d.buf.push_str(" (variant)");
+            d.end_line(sp);
+            d.push_indent();
+            d.line("keyword", "`const match`", dispatch.keyword);
+            d.dump_expr("subject", subject);
+            d.line_quoted("variant", "", variant.name, "", variant.span);
+            d.line_quoted("payload", "", payload.name, "", payload.span);
+            d.dump_block("body", body);
+            d.pop_indent();
+        }
+    }
+}
+
+fn dump_const_if(d: Dumper, label: str, kind: str, chain: ConstIf, sp: tuple<int, int, int>) {
+    d.line(label, kind, sp);
+    d.push_indent();
+    d.line("keyword", "`const if`", chain.keyword);
+    d.dump_expr("cond", chain.cond);
+    d.dump_block("then", chain.then);
+    dump_elif_branches(d, chain.elifs);
+    let else_blk = chain.else_;
+    if else_blk is not None {
+        d.dump_block("else", else_blk);
+    }
+    d.pop_indent();
+}
+
+fn dump_iterable(d: Dumper, kind: str, ty: TypeExpr, sp: tuple<int, int, int>) {
+    d.line("iter", kind, sp);
+    d.push_indent();
+    d.dump_ty("", ty);
+    d.pop_indent();
+}
+
+fn dump_const_for(d: Dumper, unrolled: ConstFor, sp: tuple<int, int, int>) {
+    d.line_quoted("", "ConstFor ", unrolled.var.name, "", sp);
+    d.push_indent();
+    d.line("keyword", "`const for`", unrolled.keyword);
+    let iter_sp = unrolled.iter_span;
+    match unrolled.iter {
+        ConstIter.Fields(ty) => { dump_iterable(d, "Fields", ty, iter_sp); }
+        ConstIter.TupleFields(ty) => { dump_iterable(d, "TupleFields", ty, iter_sp); }
+        ConstIter.Variants(ty) => { dump_iterable(d, "Variants", ty, iter_sp); }
+        ConstIter.VariantFields(variant) => {
+            d.line_quoted("iter", "VariantFields ", variant.name, "", iter_sp);
+        }
+        ConstIter.Members(ty) => { dump_iterable(d, "Members", ty, iter_sp); }
+    }
+    d.dump_block("body", unrolled.body);
+    d.pop_indent();
+}
+
+fn dump_const_build(d: Dumper, label: str, build: ConstBuild, sp: tuple<int, int, int>) {
+    d.line(label, "ConstBuild", sp);
+    d.push_indent();
+    d.line("keyword", "`const build`", build.keyword);
+    d.dump_ty("target", build.target);
+    let fields = build.fields;
+    if fields is not None {
+        d.line_quoted("for", "", fields.var.name, "", fields.var.span);
+        d.dump_block("body", fields.body);
+    }
+    d.pop_indent();
+}
+
+fn dump_meta(d: Dumper, label: str, meta: MetaExpr, sp: tuple<int, int, int>) {
+    match meta {
+        MetaExpr.Field(target=target, desc=desc) => {
+            d.line(label, "Meta `@field`", sp);
+            d.push_indent();
+            d.dump_expr("target", target);
+            d.line_quoted("desc", "", desc.name, "", desc.span);
+            d.pop_indent();
+        }
+        MetaExpr.TypeName(ty) => {
+            d.line(label, "Meta `@type_name`", sp);
+            d.push_indent();
+            d.dump_ty("", ty);
+            d.pop_indent();
+        }
+        MetaExpr.UnionTag(value) => {
+            d.line(label, "Meta `@union_tag`", sp);
+            d.push_indent();
+            d.dump_expr("", value);
+            d.pop_indent();
+        }
+        MetaExpr.CompileError(message) => {
+            d.line(label, "Meta `@compile_error`", sp);
+            d.push_indent();
+            d.dump_expr("", message);
+            d.pop_indent();
+        }
+    }
+}
+
+fn dump_reflect_stmt(d: Dumper, stmt: ReflectStmt, sp: tuple<int, int, int>) {
+    match stmt {
+        ReflectStmt.ConstMatch(dispatch) => { dump_const_match(d, "", "ConstMatch", dispatch, sp); }
+        ReflectStmt.ConstIf(chain) => { dump_const_if(d, "", "ConstIf", chain, sp); }
+        ReflectStmt.ConstFor(unrolled) => { dump_const_for(d, unrolled, sp); }
+    }
+}
+
+fn dump_reflect_expr(d: Dumper, label: str, expr: ReflectExpr, sp: tuple<int, int, int>) {
+    match expr {
+        ReflectExpr.ConstMatch(dispatch) => {
+            dump_const_match(d, label, "ConstMatchExpr", dispatch, sp);
+        }
+        ReflectExpr.ConstIf(chain) => { dump_const_if(d, label, "ConstIfExpr", chain, sp); }
+        ReflectExpr.ConstBuild(build) => { dump_const_build(d, label, build, sp); }
+        ReflectExpr.Meta(meta) => { dump_meta(d, label, meta, sp); }
+    }
+}
+
+fn dump_fstring(d: Dumper, label: str, parts: list<FStringPart>, sp: tuple<int, int, int>) {
+    d.line(label, "FString", sp);
+    d.push_indent();
+    for part in parts {
+        match part {
+            FStringPart.Literal(value=value, span=psp) => {
+                d.line_str_debug("literal", "", value, psp);
+            }
+            FStringPart.Expr(expr=e, spec=spec, spec_span=spec_span, span=psp) => {
+                d.line("hole", "Hole", psp);
+                d.push_indent();
+                d.dump_expr("", e);
+                if spec is not None {
+                    let ssp = if spec_span is not None {
+                        spec_span
+                    } else {
+                        diag_types.span_dummy()
+                    };
+                    d.line_str_debug("spec", "", spec, ssp);
+                }
+                d.pop_indent();
+            }
+        }
+    }
+    d.pop_indent();
+}
+
+fn dump_args(d: Dumper, args: list<Arg>) {
+    for arg in args {
+        let name = arg.name;
+        if name is not None {
+            d.line_quoted("arg", "", name.name, "=", arg.span);
+        } else {
+            d.line("arg", "positional", arg.span);
+        }
+        d.push_indent();
+        d.dump_expr("", arg.value);
+        d.pop_indent();
+    }
+}
+
+fn dump_comp_clauses(d: Dumper, clauses: list<CompClause>) {
+    for clause in clauses {
+        match clause {
+            CompClause.For(var=var, iter=iter, span=csp) => {
+                d.line_quoted("for", "", var.name, "", csp);
+                d.push_indent();
+                d.dump_expr("in", iter);
+                d.pop_indent();
+            }
+            CompClause.If(cond=cond, span=csp) => {
+                d.line("if", "If", csp);
+                d.push_indent();
+                d.dump_expr("", cond);
+                d.pop_indent();
+            }
+        }
+    }
+}
+
+fn dump_call(
+    d: Dumper,
+    label: str,
+    callee: Expr,
+    type_args: list<TypeExpr> | None,
+    args: list<Arg>,
+    sp: tuple<int, int, int>,
+) {
+    d.line(label, "Call", sp);
+    d.push_indent();
+    d.dump_expr("callee", callee);
+    if type_args is not None {
+        for ty in type_args {
+            d.dump_ty("typearg", ty);
+        }
+    }
+    dump_args(d, args);
+    d.pop_indent();
+}
+
+fn dump_assoc_call(d: Dumper, label: str, call: AssocCall, sp: tuple<int, int, int>) {
+    d.line_two_quoted(label, "AssocCall ", call.target.text(), ".", call.method.name, "", sp);
+    d.push_indent();
+    for ty in call.type_args {
+        d.dump_ty("typearg", ty);
+    }
+    dump_args(d, call.args);
+    d.pop_indent();
+}
+
+fn dump_assoc_value(d: Dumper, label: str, value: AssocValue, sp: tuple<int, int, int>) {
+    d.line_two_quoted(label, "AssocValue ", value.target.text(), ".", value.member.name, "", sp);
+    d.push_indent();
+    for ty in value.type_args {
+        d.dump_ty("typearg", ty);
+    }
+    d.pop_indent();
+}
+
+fn dump_binary_like(
+    d: Dumper,
+    label: str,
+    prefix: str,
+    op_text: str,
+    op_span: tuple<int, int, int>,
+    lhs: Expr,
+    rhs: Expr,
+    sp: tuple<int, int, int>,
+) {
+    d.begin_line(label);
+    d.buf.push_str(prefix);
+    d.buf.push_str(op_text);
+    d.end_line(sp);
+    d.push_indent();
+    d.line("op", "Op", op_span);
+    d.dump_expr("lhs", lhs);
+    d.dump_expr("rhs", rhs);
+    d.pop_indent();
+}
+
+fn dump_items(d: Dumper, label: str, kind: str, items: list<Expr>, sp: tuple<int, int, int>) {
+    d.line(label, kind, sp);
+    d.push_indent();
+    for item in items {
+        d.dump_expr("", item);
+    }
+    d.pop_indent();
+}
+
+fn dump_comp(
+    d: Dumper,
+    label: str,
+    kind: str,
+    elem: Expr,
+    clauses: list<CompClause>,
+    sp: tuple<int, int, int>,
+) {
+    d.line(label, kind, sp);
+    d.push_indent();
+    d.dump_expr("elem", elem);
+    dump_comp_clauses(d, clauses);
+    d.pop_indent();
+}
+
+fn dump_dict(d: Dumper, label: str, entries: list<DictEntry>, sp: tuple<int, int, int>) {
+    d.line(label, "Dict", sp);
+    d.push_indent();
+    for entry in entries {
+        d.dump_expr("key", entry.key);
+        d.dump_expr("value", entry.value);
+    }
+    d.pop_indent();
+}
+
+fn dump_compare(
+    d: Dumper,
+    label: str,
+    left: Expr,
+    tail: list<CompareTail>,
+    sp: tuple<int, int, int>,
+) {
+    d.line(label, "Compare", sp);
+    d.push_indent();
+    d.dump_expr("left", left);
+    for t in tail {
+        d.line_quoted("cmp", "", t.op.as_str(), "", t.op_span);
+        d.push_indent();
+        d.dump_expr("", t.rhs);
+        d.pop_indent();
+    }
+    d.pop_indent();
+}
+
+fn dump_is_variant(
+    d: Dumper,
+    label: str,
+    value: Expr,
+    variant: Variant,
+    negated: bool,
+    sp: tuple<int, int, int>,
+) {
+    let op = if negated { "is not" } else { "is" };
+    d.begin_line(label);
+    d.buf.push_str("IsVariant `");
+    d.buf.push_str(op);
+    d.buf.push_str("` ");
+    d.buf.push_str(variant.as_str());
+    d.end_line(sp);
+    d.push_indent();
+    d.dump_expr("", value);
+    d.pop_indent();
+}
+
+fn dump_expr_compound(d: Dumper, label: str, kind: ExprKind, sp: tuple<int, int, int>) {
+    match kind {
+        ExprKind.Unary(op=op, op_span=op_span, expr=operand) => {
+            d.begin_line(label);
+            d.buf.push_str("Unary ");
+            d.buf.push_str(op.as_str());
+            d.end_line(sp);
+            d.push_indent();
+            d.line("op", "Op", op_span);
+            d.dump_expr("", operand);
+            d.pop_indent();
+        }
+        ExprKind.Binary(op=op, op_span=op_span, lhs=lhs, rhs=rhs) => {
+            dump_binary_like(d, label, "Binary ", op.as_str(), op_span, lhs, rhs, sp);
+        }
+        ExprKind.BoolOp(op=op, op_span=op_span, lhs=lhs, rhs=rhs) => {
+            dump_binary_like(d, label, "BoolOp ", op.as_str(), op_span, lhs, rhs, sp);
+        }
+        ExprKind.Compare(left=left, tail=tail) => { dump_compare(d, label, left, tail, sp); }
+        ExprKind.List(items) => { dump_items(d, label, "List", items, sp); }
+        ExprKind.ListComp(elem=elem, clauses=clauses) => {
+            dump_comp(d, label, "ListComp", elem, clauses, sp);
+        }
+        ExprKind.Dict(entries) => { dump_dict(d, label, entries, sp); }
+        ExprKind.Set(items) => { dump_items(d, label, "Set", items, sp); }
+        ExprKind.DictComp(key=key, value=value, clauses=clauses) => {
+            d.line(label, "DictComp", sp);
+            d.push_indent();
+            d.dump_expr("key", key);
+            d.dump_expr("value", value);
+            dump_comp_clauses(d, clauses);
+            d.pop_indent();
+        }
+        ExprKind.SetComp(elem=elem, clauses=clauses) => {
+            dump_comp(d, label, "SetComp", elem, clauses, sp);
+        }
+        ExprKind.Tuple(items) => { dump_items(d, label, "Tuple", items, sp); }
+        ExprKind.ResultCtor(variant=variant, value=value) => {
+            d.begin_line(label);
+            d.buf.push_str("ResultCtor ");
+            d.buf.push_str(variant.as_str());
+            d.end_line(sp);
+            d.push_indent();
+            d.dump_expr("", value);
+            d.pop_indent();
+        }
+        ExprKind.Propagate(value) => {
+            d.line(label, "Propagate", sp);
+            d.push_indent();
+            d.dump_expr("", value);
+            d.pop_indent();
+        }
+        ExprKind.IsVariant(value=value, variant=variant, negated=negated) => {
+            dump_is_variant(d, label, value, variant, negated, sp);
+        }
+        ExprKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+            dump_if_chain(d, label, "IfExpr", sp, cond, then, elifs, else_);
+        }
+        ExprKind.Match(subject=subject, arms=arms, span=keyword) => {
+            dump_match_node(d, label, "MatchExpr", sp, keyword, subject, arms);
+        }
+        ExprKind.Reflect(reflect) => { dump_reflect_expr(d, label, reflect, sp); }
+        ExprKind.Error => { d.line(label, "Error", sp); }
+        _ => {}
+    }
+}
+
+impl DumpExprs for Dumper {
+    fn dump_block(self, label: str, block: Block) {
+        let header = if block.open_end { "Block (open end)" } else { "Block" };
+        self.line(label, header, block.span);
+        self.push_indent();
+        for stmt in block.stmts {
+            self.dump_stmt(stmt);
+        }
+        let tail = block.tail;
+        if tail is not None {
+            self.dump_expr("tail", tail);
+        }
+        self.pop_indent();
+    }
+
+    fn dump_stmt(self, stmt: Stmt) {
+        let sp = stmt.span;
+        match stmt.kind {
+            StmtKind.Expr(e) => {
+                self.line("", "ExprStmt", sp);
+                self.push_indent();
+                self.dump_expr("", e);
+                self.pop_indent();
+            }
+            StmtKind.Assign(target=target, value=value) => {
+                self.line("", "Assign", sp);
+                self.push_indent();
+                self.dump_expr("target", target);
+                self.dump_expr("value", value);
+                self.pop_indent();
+            }
+            StmtKind.AugAssign(target=target, op=op, op_span=op_span, value=value) => {
+                self.begin_line("");
+                self.buf.push_str("AugAssign ");
+                self.buf.push_str(op.aug_as_str());
+                self.end_line(sp);
+                self.push_indent();
+                self.line("op", "Op", op_span);
+                self.dump_expr("target", target);
+                self.dump_expr("value", value);
+                self.pop_indent();
+            }
+            StmtKind.Let(pattern=pattern, ty=ty, value=value) => {
+                self.begin_line("");
+                self.buf.push_str("Let ");
+                push_let_pattern(self, pattern);
+                self.end_line(sp);
+                self.push_indent();
+                if ty is not None {
+                    self.dump_ty("type", ty);
+                }
+                if value is not None {
+                    self.dump_expr("value", value);
+                }
+                self.pop_indent();
+            }
+            StmtKind.Return(value) => {
+                self.line("", "Return", sp);
+                if value is not None {
+                    self.push_indent();
+                    self.dump_expr("", value);
+                    self.pop_indent();
+                }
+            }
+            StmtKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+                dump_if_chain(self, "", "If", sp, cond, then, elifs, else_);
+            }
+            StmtKind.While(cond=cond, body=body) => {
+                self.line("", "While", sp);
+                self.push_indent();
+                self.dump_expr("cond", cond);
+                self.dump_block("body", body);
+                self.pop_indent();
+            }
+            StmtKind.For(var=var, mutable=mutable, iter=iter, body=body) => {
+                let prefix = if mutable { "For mut " } else { "For " };
+                self.line_quoted("", prefix, var.name, "", sp);
+                self.push_indent();
+                self.dump_expr("iter", iter);
+                self.dump_block("body", body);
+                self.pop_indent();
+            }
+            StmtKind.Break => { self.line("", "Break", sp); }
+            StmtKind.Continue => { self.line("", "Continue", sp); }
+            StmtKind.Match(subject=subject, arms=arms, span=keyword) => {
+                dump_match_node(self, "", "Match", sp, keyword, subject, arms);
+            }
+            StmtKind.Reflect(reflect) => { dump_reflect_stmt(self, reflect, sp); }
+        }
+    }
+
+    fn dump_expr(self, label: str, expr: Expr) {
+        let sp = expr.span;
+        match expr.kind {
+            ExprKind.Int(v) => { self.line_int(label, "Int ", v, sp); }
+            ExprKind.Float(v) => { self.line_float(label, "Float ", v, sp); }
+            ExprKind.Str(v) => { self.line_str_debug(label, "Str ", v, sp); }
+            ExprKind.Bytes(v) => { self.line_bytes_debug(label, "Bytes ", v, sp); }
+            ExprKind.FString(parts) => { dump_fstring(self, label, parts, sp); }
+            ExprKind.Bool(v) => { self.line(label, bool_node(v), sp); }
+            ExprKind.None_ => { self.line(label, "None", sp); }
+            ExprKind.Name(name) => { self.line_quoted(label, "Name ", name.name, "", sp); }
+            ExprKind.Attribute(base=base, attr=attr) => {
+                self.line_quoted(label, "Attribute ", attr.name, "", sp);
+                self.push_indent();
+                self.dump_expr("base", base);
+                self.pop_indent();
+            }
+            ExprKind.Call(callee=callee, type_args=type_args, args=args) => {
+                dump_call(self, label, callee, type_args, args, sp);
+            }
+            ExprKind.AssocCall(call) => { dump_assoc_call(self, label, call, sp); }
+            ExprKind.AssocValue(value) => { dump_assoc_value(self, label, value, sp); }
+            ExprKind.Index(base=base, index=index) => {
+                self.line(label, "Index", sp);
+                self.push_indent();
+                self.dump_expr("base", base);
+                self.dump_expr("index", index);
+                self.pop_indent();
+            }
+            ExprKind.Slice(base=base, start=start, stop=stop) => {
+                self.line(label, "Slice", sp);
+                self.push_indent();
+                self.dump_expr("base", base);
+                if start is not None {
+                    self.dump_expr("start", start);
+                }
+                if stop is not None {
+                    self.dump_expr("stop", stop);
+                }
+                self.pop_indent();
+            }
+            other => { dump_expr_compound(self, label, other, sp); }
+        }
+    }
+}

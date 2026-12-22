@@ -1,0 +1,358 @@
+# Canonical AST dumping for modules, top-level items, type expressions, and type patterns.
+
+import diag.types as diag_types;
+
+import ast.dump_exprs;
+import ast.dump_state.Dumper;
+import ast.items.ConstDecl;
+import ast.items.EnumDecl;
+import ast.items.ExternDecl;
+import ast.items.FnDecl;
+import ast.items.ImplDecl;
+import ast.items.ImportDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.StructDecl;
+import ast.items.TraitDecl;
+import ast.items.VariantDecl;
+import ast.items.VariantPayload;
+import ast.nodes.Expr;
+import ast.nodes.Stmt;
+import ast.types.GenericParam;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import ast.types.TypePattern;
+import ast.types.TypePatternKind;
+
+pub trait DumpItems {
+    fn dump_module(self, module: Module);
+    fn dump_item(self, item: Item);
+    fn dump_ty(self, label: str, ty: TypeExpr);
+    fn dump_type_pattern(self, label: str, pattern: TypePattern);
+}
+
+fn dump_generic_params(d: Dumper, generics: list<GenericParam>) {
+    for g in generics {
+        d.line_quoted("generic", "", g.name.name, "", g.span);
+        d.push_indent();
+        for bound in g.bounds {
+            d.line_quoted("bound", "", bound.text(), "", bound.span());
+        }
+        d.pop_indent();
+    }
+}
+
+fn dump_import_decl(d: Dumper, imp: ImportDecl) {
+    let alias = imp.alias;
+    if alias is not None {
+        d.line_two_quoted("", "ImportDecl ", imp.path.text(), " as ", alias.name, "", imp.span);
+    } else {
+        d.line_quoted("", "ImportDecl ", imp.path.text(), "", imp.span);
+    }
+}
+
+fn dump_fn_decl(d: Dumper, label: str, decl: FnDecl) {
+    d.line_vis_quoted(label, decl.is_pub, "FnDecl", decl.name.name, decl.span);
+    d.push_indent();
+    dump_generic_params(d, decl.generics);
+    for p in decl.params {
+        let prefix = if p.mutable { "mut " } else { "" };
+        let suffix = if p.is_self { " (self)" } else { "" };
+        d.line_quoted("param", prefix, p.name.name, suffix, p.span);
+        d.push_indent();
+        let ty = p.ty;
+        if ty is not None {
+            d.dump_ty("type", ty);
+        }
+        let default = p.default;
+        if default is not None {
+            d.dump_expr("default", default);
+        }
+        d.pop_indent();
+    }
+    let ret = decl.ret;
+    if ret is not None {
+        d.dump_ty("ret", ret);
+    }
+    d.dump_block("body", decl.body);
+    d.pop_indent();
+}
+
+fn dump_struct_decl(d: Dumper, decl: StructDecl) {
+    d.line_vis_quoted("", decl.is_pub, "StructDecl", decl.name.name, decl.span);
+    d.push_indent();
+    for t in decl.derives {
+        d.line_quoted("derive", "", t.name, "", t.span);
+    }
+    dump_generic_params(d, decl.generics);
+    for f in decl.fields {
+        d.line_quoted("field", "", f.name.name, "", f.span);
+        d.push_indent();
+        d.dump_ty("type", f.ty);
+        let default = f.default;
+        if default is not None {
+            d.dump_expr("default", default);
+        }
+        d.pop_indent();
+    }
+    d.pop_indent();
+}
+
+fn dump_variant_decl(d: Dumper, decl: VariantDecl) {
+    let name = decl.name.name;
+    match decl.payload {
+        VariantPayload.Unit => {
+            d.line_quoted("variant", "", name, "", decl.span);
+            let value = decl.value;
+            if value is not None {
+                d.push_indent();
+                d.dump_expr("value", value);
+                d.pop_indent();
+            }
+        }
+        VariantPayload.Tuple(fields) => {
+            d.line_quoted("variant", "", name, " (tuple)", decl.span);
+            d.push_indent();
+            for ty in fields {
+                d.dump_ty("field", ty);
+            }
+            d.pop_indent();
+        }
+        VariantPayload.Named(fields) => {
+            d.line_quoted("variant", "", name, " (named)", decl.span);
+            d.push_indent();
+            for f in fields {
+                d.line_quoted("field", "", f.name.name, "", f.span);
+                d.push_indent();
+                d.dump_ty("type", f.ty);
+                d.pop_indent();
+            }
+            d.pop_indent();
+        }
+    }
+}
+
+fn dump_enum_decl(d: Dumper, decl: EnumDecl) {
+    d.line_vis_quoted("", decl.is_pub, "EnumDecl", decl.name.name, decl.span);
+    d.push_indent();
+    for t in decl.derives {
+        d.line_quoted("derive", "", t.name, "", t.span);
+    }
+    dump_generic_params(d, decl.generics);
+    let backing = decl.backing;
+    if backing is not None {
+        d.dump_ty("backing", backing);
+    }
+    for v in decl.variants {
+        dump_variant_decl(d, v);
+    }
+    d.pop_indent();
+}
+
+fn dump_impl_decl(d: Dumper, decl: ImplDecl) {
+    let trait_name = decl.trait_name;
+    if trait_name is not None {
+        d.line_two_quoted(
+            "",
+            "ImplDecl ",
+            trait_name.text(),
+            " for ",
+            decl.target_name.text(),
+            "",
+            decl.span,
+        );
+    } else {
+        d.line_quoted("", "ImplDecl ", decl.target_name.text(), "", decl.span);
+    }
+    d.push_indent();
+    dump_generic_params(d, decl.generics);
+    for arg in decl.target_args {
+        d.dump_ty("targetarg", arg);
+    }
+    for m in decl.methods {
+        dump_fn_decl(d, "fn", m);
+    }
+    d.pop_indent();
+}
+
+fn dump_const_decl(d: Dumper, decl: ConstDecl) {
+    d.line_vis_quoted("", decl.is_pub, "ConstDecl", decl.name.name, decl.span);
+    d.push_indent();
+    d.dump_ty("type", decl.ty);
+    d.dump_expr("value", decl.value);
+    d.pop_indent();
+}
+
+fn dump_trait_decl(d: Dumper, decl: TraitDecl) {
+    d.line_vis_quoted("", decl.is_pub, "TraitDecl", decl.name.name, decl.span);
+    d.push_indent();
+    for m in decl.methods {
+        let label = if m.has_body { "default" } else { "required" };
+        dump_fn_decl(d, label, m.decl);
+    }
+    d.pop_indent();
+}
+
+fn dump_extern_decl(d: Dumper, decl: ExternDecl) {
+    d.line_vis_quoted("", decl.is_pub, "ExternDecl", decl.name.name, decl.span);
+    d.push_indent();
+    for link in decl.links {
+        d.line_str_debug("link", "", link.value, link.span);
+    }
+    for func in decl.fns {
+        d.line_quoted("fn", "", func.name.name, "", func.span);
+        d.push_indent();
+        for p in func.params {
+            let param_sp = diag_types.span_merge(p.name.span, p.ty.span);
+            d.line_quoted("param", "", p.name.name, "", param_sp);
+            d.push_indent();
+            d.dump_ty("type", p.ty);
+            d.pop_indent();
+        }
+        let ret = func.ret;
+        if ret is not None {
+            d.dump_ty("ret", ret);
+        }
+        d.pop_indent();
+    }
+    d.pop_indent();
+}
+
+fn dump_unary_type_pattern(
+    d: Dumper,
+    label: str,
+    kind: str,
+    inner: TypePattern,
+    sp: tuple<int, int, int>,
+) {
+    d.line(label, kind, sp);
+    d.push_indent();
+    d.dump_type_pattern("", inner);
+    d.pop_indent();
+}
+
+fn dump_binary_type_pattern(
+    d: Dumper,
+    label: str,
+    kind: str,
+    first_slot: str,
+    first: TypePattern,
+    second_slot: str,
+    second: TypePattern,
+    sp: tuple<int, int, int>,
+) {
+    d.line(label, kind, sp);
+    d.push_indent();
+    d.dump_type_pattern(first_slot, first);
+    d.dump_type_pattern(second_slot, second);
+    d.pop_indent();
+}
+
+impl DumpItems for Dumper {
+    fn dump_module(self, module: Module) {
+        self.line("", "Module", module.span);
+        self.push_indent();
+        for imp in module.imports {
+            dump_import_decl(self, imp);
+        }
+        for item in module.items {
+            self.dump_item(item);
+        }
+        self.pop_indent();
+    }
+
+    fn dump_item(self, item: Item) {
+        match item {
+            Item.Fn(decl) => { dump_fn_decl(self, "", decl); }
+            Item.Struct(decl) => { dump_struct_decl(self, decl); }
+            Item.Enum(decl) => { dump_enum_decl(self, decl); }
+            Item.Impl(decl) => { dump_impl_decl(self, decl); }
+            Item.Const(decl) => { dump_const_decl(self, decl); }
+            Item.Trait(decl) => { dump_trait_decl(self, decl); }
+            Item.Extern(decl) => { dump_extern_decl(self, decl); }
+        }
+    }
+
+    fn dump_ty(self, label: str, ty: TypeExpr) {
+        let sp = ty.span;
+        match ty.kind {
+            TypeExprKind.Named(name=name, args=args) => {
+                self.line_quoted(label, "Named ", name.text(), "", sp);
+                self.push_indent();
+                for arg in args {
+                    self.dump_ty("arg", arg);
+                }
+                self.pop_indent();
+            }
+            TypeExprKind.Union(members) => {
+                self.line(label, "Union", sp);
+                self.push_indent();
+                for m in members {
+                    self.dump_ty("", m);
+                }
+                self.pop_indent();
+            }
+            TypeExprKind.None_ => { self.line(label, "NoneType", sp); }
+            TypeExprKind.Error => { self.line(label, "ErrorType", sp); }
+        }
+    }
+
+    fn dump_type_pattern(self, label: str, pattern: TypePattern) {
+        let sp = pattern.span;
+        match pattern.kind {
+            TypePatternKind.Wildcard => { self.line(label, "Wildcard", sp); }
+            TypePatternKind.Struct => { self.line(label, "Struct", sp); }
+            TypePatternKind.Union => { self.line(label, "Union", sp); }
+            TypePatternKind.Enum => { self.line(label, "Enum", sp); }
+            TypePatternKind.Tuple => { self.line(label, "Tuple", sp); }
+            TypePatternKind.List(elem) => { dump_unary_type_pattern(self, label, "List", elem, sp); }
+            TypePatternKind.Set(elem) => { dump_unary_type_pattern(self, label, "Set", elem, sp); }
+            TypePatternKind.Dict(key, value) => {
+                dump_binary_type_pattern(self, label, "Dict", "key", key, "value", value, sp);
+            }
+            TypePatternKind.Result(ok, err) => {
+                dump_binary_type_pattern(self, label, "Result", "ok", ok, "err", err, sp);
+            }
+            TypePatternKind.Optional(inner) => {
+                dump_unary_type_pattern(self, label, "Optional", inner, sp);
+            }
+            TypePatternKind.Binder(name) => { self.line_quoted(label, "Binder ", name.name, "", sp); }
+            TypePatternKind.Type(ty) => { self.dump_ty(label, ty); }
+            TypePatternKind.Error => { self.line(label, "Error", sp); }
+        }
+    }
+}
+
+pub fn dump_module(module: Module) -> str {
+    let d = Dumper.new();
+    d.dump_module(module);
+    return d.finish();
+}
+
+pub fn dump(module: Module) -> str {
+    return dump_module(module);
+}
+
+pub fn dump_item(item: Item) -> str {
+    let d = Dumper.new();
+    d.dump_item(item);
+    return d.finish();
+}
+
+pub fn dump_stmt(stmt: Stmt) -> str {
+    let d = Dumper.new();
+    d.dump_stmt(stmt);
+    return d.finish();
+}
+
+pub fn dump_expr(expr: Expr) -> str {
+    let d = Dumper.new();
+    d.dump_expr("", expr);
+    return d.finish();
+}
+
+pub fn dump_type(ty: TypeExpr) -> str {
+    let d = Dumper.new();
+    d.dump_ty("", ty);
+    return d.finish();
+}

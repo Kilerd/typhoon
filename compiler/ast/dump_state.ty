@@ -1,0 +1,157 @@
+# Core dumper state and low-level line formatting helpers for canonical AST dumps.
+
+import diag.types as diag_types;
+import lexer.format as lex_format;
+import support.buf.ByteBuf;
+
+pub fn bool_node(value: bool) -> str {
+    if value {
+        return "Bool True";
+    }
+    return "Bool False";
+}
+
+pub struct Dumper {
+    buf: ByteBuf
+    indent: int
+}
+
+impl Dumper {
+    pub fn new() -> Self {
+        return Dumper(buf=ByteBuf.new(), indent=0);
+    }
+
+    pub fn finish(self) -> str {
+        let raw = self.buf.to_bytes();
+        let mut end = len(raw);
+        while end > 0 and raw[end - 1] == 0x0A {
+            end -= 1;
+        }
+        return raw[0:end].decode().expect("ast dump: invalid UTF-8");
+    }
+
+    pub fn push_indent(self) {
+        self.indent += 1;
+    }
+
+    pub fn pop_indent(self) {
+        self.indent -= 1;
+    }
+
+    pub fn begin_line(self, label: str) {
+        let mut i = 0;
+        while i < self.indent {
+            self.buf.push_str("  ");
+            i += 1;
+        }
+        if len(label) > 0 {
+            self.buf.push_str(label);
+            self.buf.push_byte(0x20);
+        }
+    }
+
+    pub fn end_line(self, sp: tuple<int, int, int>) {
+        if diag_types.span_is_dummy(sp) {
+            self.buf.push_str(" @?");
+        } else {
+            self.buf.push_str(" @");
+            self.buf.push_int(diag_types.span_start(sp));
+            self.buf.push_str("..");
+            self.buf.push_int(diag_types.span_end(sp));
+        }
+        self.buf.push_byte(0x0A);
+    }
+
+    pub fn line(self, label: str, body: str, sp: tuple<int, int, int>) {
+        self.begin_line(label);
+        self.buf.push_str(body);
+        self.end_line(sp);
+    }
+
+    pub fn line_vis_quoted(
+        self,
+        label: str,
+        is_pub: bool,
+        kind: str,
+        name: str,
+        sp: tuple<int, int, int>,
+    ) {
+        self.begin_line(label);
+        if is_pub {
+            self.buf.push_str("pub ");
+        }
+        self.buf.push_str(kind);
+        self.buf.push_str(" `");
+        self.buf.push_str(name);
+        self.buf.push_byte(0x60);
+        self.end_line(sp);
+    }
+
+    pub fn line_quoted(
+        self,
+        label: str,
+        prefix: str,
+        name: str,
+        suffix: str,
+        sp: tuple<int, int, int>,
+    ) {
+        self.begin_line(label);
+        self.buf.push_str(prefix);
+        self.buf.push_byte(0x60);
+        self.buf.push_str(name);
+        self.buf.push_byte(0x60);
+        self.buf.push_str(suffix);
+        self.end_line(sp);
+    }
+
+    pub fn line_two_quoted(
+        self,
+        label: str,
+        prefix: str,
+        first: str,
+        mid: str,
+        second: str,
+        suffix: str,
+        sp: tuple<int, int, int>,
+    ) {
+        self.begin_line(label);
+        self.buf.push_str(prefix);
+        self.buf.push_byte(0x60);
+        self.buf.push_str(first);
+        self.buf.push_byte(0x60);
+        self.buf.push_str(mid);
+        self.buf.push_byte(0x60);
+        self.buf.push_str(second);
+        self.buf.push_byte(0x60);
+        self.buf.push_str(suffix);
+        self.end_line(sp);
+    }
+
+    pub fn line_int(self, label: str, prefix: str, value: int, sp: tuple<int, int, int>) {
+        self.begin_line(label);
+        self.buf.push_str(prefix);
+        self.buf.push_int(value);
+        self.end_line(sp);
+    }
+
+    pub fn line_float(self, label: str, prefix: str, value: float, sp: tuple<int, int, int>) {
+        self.begin_line(label);
+        self.buf.push_str(prefix);
+        self.buf.push_str(lex_format.format_float_debug(value));
+        self.end_line(sp);
+    }
+
+    pub fn line_str_debug(self, label: str, prefix: str, value: str, sp: tuple<int, int, int>) {
+        self.begin_line(label);
+        self.buf.push_str(prefix);
+        lex_format.push_escaped_str(self.buf, value);
+        self.end_line(sp);
+    }
+
+    pub fn line_bytes_debug(self, label: str, prefix: str, value: bytes, sp: tuple<int, int, int>) {
+        self.begin_line(label);
+        self.buf.push_str(prefix);
+        lex_format.push_bytes_debug(self.buf, value);
+        self.end_line(sp);
+    }
+}
