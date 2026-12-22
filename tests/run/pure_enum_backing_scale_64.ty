@@ -1,0 +1,83 @@
+# Large backed pure `enum` (64 members each) scale & Wasm nesting-depth test
+# (RFC-0018 §4.6, §7): exercises dense `: int` (`br_table`), sparse `: int`
+# (including `i64::MIN`, negative, `9_000_000_000`, `i64::MAX`), and `: str`
+# (flat sequential `if`s, block depth 1) across `.value`, `from_value()`,
+# `.name`, `.ordinal`, `values()`, `match`, `==`, `hash`, and `print`.
+# milestone: M4
+# expect: dense 64 100 131 163 None
+# expect: sparse 64 -9223372036854775808 9000000000 9223372036854775807 None
+# expect: str 64 "" s31 s63 None
+# expect: True True True 64
+
+enum Dense64: int {
+    D00 = 100, D01 = 101, D02 = 102, D03 = 103, D04 = 104, D05 = 105, D06 = 106, D07 = 107
+    D08 = 108, D09 = 109, D10 = 110, D11 = 111, D12 = 112, D13 = 113, D14 = 114, D15 = 115
+    D16 = 116, D17 = 117, D18 = 118, D19 = 119, D20 = 120, D21 = 121, D22 = 122, D23 = 123
+    D24 = 124, D25 = 125, D26 = 126, D27 = 127, D28 = 128, D29 = 129, D30 = 130, D31 = 131
+    D32 = 132, D33 = 133, D34 = 134, D35 = 135, D36 = 136, D37 = 137, D38 = 138, D39 = 139
+    D40 = 140, D41 = 141, D42 = 142, D43 = 143, D44 = 144, D45 = 145, D46 = 146, D47 = 147
+    D48 = 148, D49 = 149, D50 = 150, D51 = 151, D52 = 152, D53 = 153, D54 = 154, D55 = 155
+    D56 = 156, D57 = 157, D58 = 158, D59 = 159, D60 = 160, D61 = 161, D62 = 162, D63 = 163
+}
+
+enum Sparse64: int {
+    S00 = -9223372036854775808, S01 = -10000, S02 = -9000, S03 = -8000, S04 = -7000, S05 = -6000, S06 = -5000, S07 = -4000
+    S08 = -3000, S09 = -2000, S10 = -1000, S11 = -500, S12 = -100, S13 = -10, S14 = -1, S15 = 0
+    S16 = 1000, S17 = 2000, S18 = 3000, S19 = 4000, S20 = 5000, S21 = 6000, S22 = 7000, S23 = 8000
+    S24 = 9000, S25 = 10000, S26 = 11000, S27 = 12000, S28 = 13000, S29 = 14000, S30 = 15000, S31 = 9_000_000_000
+    S32 = 32000, S33 = 33000, S34 = 34000, S35 = 35000, S36 = 36000, S37 = 37000, S38 = 38000, S39 = 39000
+    S40 = 40000, S41 = 41000, S42 = 42000, S43 = 43000, S44 = 44000, S45 = 45000, S46 = 46000, S47 = 47000
+    S48 = 48000, S49 = 49000, S50 = 50000, S51 = 51000, S52 = 52000, S53 = 53000, S54 = 54000, S55 = 55000
+    S56 = 56000, S57 = 57000, S58 = 58000, S59 = 59000, S60 = 60000, S61 = 61000, S62 = 62000, S63 = 9223372036854775807
+}
+
+enum Str64: str {
+    K00 = "", K01 = "s01", K02 = "s02", K03 = "s03", K04 = "s04", K05 = "s05", K06 = "s06", K07 = "s07"
+    K08 = "s08", K09 = "s09", K10 = "s10", K11 = "s11", K12 = "s12", K13 = "s13", K14 = "s14", K15 = "s15"
+    K16 = "s16", K17 = "s17", K18 = "s18", K19 = "s19", K20 = "s20", K21 = "s21", K22 = "s22", K23 = "s23"
+    K24 = "s24", K25 = "s25", K26 = "s26", K27 = "s27", K28 = "s28", K29 = "s29", K30 = "s30", K31 = "s31"
+    K32 = "s32", K33 = "s33", K34 = "s34", K35 = "s35", K36 = "s36", K37 = "s37", K38 = "s38", K39 = "s39"
+    K40 = "s40", K41 = "s41", K42 = "s42", K43 = "s43", K44 = "s44", K45 = "s45", K46 = "s46", K47 = "s47"
+    K48 = "s48", K49 = "s49", K50 = "s50", K51 = "s51", K52 = "s52", K53 = "s53", K54 = "s54", K55 = "s55"
+    K56 = "s56", K57 = "s57", K58 = "s58", K59 = "s59", K60 = "s60", K61 = "s61", K62 = "s62", K63 = "s63"
+}
+
+fn main() {
+    let ds = Dense64.values();
+    let mut i = 0;
+    while i < len(ds) {
+        if Dense64.from_value(ds[i].value) != ds[i] {
+            panic("dense roundtrip failed");
+        }
+        i += 1;
+    }
+    print("dense", len(ds), ds[0].value, ds[31].value, ds[63].value, Dense64.from_value(999));
+
+    let sp = Sparse64.values();
+    i = 0;
+    while i < len(sp) {
+        if Sparse64.from_value(sp[i].value) != sp[i] {
+            panic("sparse roundtrip failed");
+        }
+        i += 1;
+    }
+    print("sparse", len(sp), sp[0].value, sp[31].value, sp[63].value, Sparse64.from_value(777));
+
+    let st = Str64.values();
+    i = 0;
+    while i < len(st) {
+        if Str64.from_value(st[i].value) != st[i] {
+            panic("str roundtrip failed");
+        }
+        i += 1;
+    }
+    print("str", len(st), f"\"{st[0].value}\"", st[31].value, st[63].value, Str64.from_value("missing"));
+
+    st.clear();
+    print(
+        Dense64.from_value(100) == Dense64.D00,
+        hash(Sparse64.S31) == hash(Sparse64.S31),
+        Str64.K00.name == "K00",
+        len(Str64.values()),
+    );
+}

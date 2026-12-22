@@ -4,7 +4,7 @@
 use typhoon_diag::{Diagnostics, SourceMap, render_all};
 use typhoon_sema::check_module;
 use typhoon_sema::hir::Program;
-use typhoon_sema::types::{EnumInfo, EnumKind, EnumLayout, InlineLayout, SlotClass};
+use typhoon_sema::types::{EnumBacking, EnumInfo, EnumKind, EnumLayout, InlineLayout, SlotClass};
 
 /// Type-checks `src`, panicking with the rendered diagnostics on failure.
 #[track_caller]
@@ -286,5 +286,62 @@ fn pure_enum_is_tier_1_and_lazy_synthesizes_builtins() {
         used_symbols
             .iter()
             .any(|s| s.contains("ty_builtin_enum_from_name"))
+    );
+}
+
+#[test]
+fn backed_pure_enum_is_tier_1_and_lazy_synthesizes_value_helpers() {
+    let unused = ok(concat!(
+        "const BASE: int = 500;\n",
+        "enum Status: int {\n",
+        "    Success = 200\n",
+        "    ServerError = BASE\n",
+        "}\n",
+        "enum Method: str {\n",
+        "    Get = \"GET\"\n",
+        "    Empty = \"\"\n",
+        "}\n",
+        "fn main() {\n",
+        "    print(Status.Success, Method.Get.ordinal);\n",
+        "}\n",
+    ));
+    let status = info(&unused, "Status");
+    assert_eq!(status.kind, EnumKind::Pure);
+    assert_eq!(status.layout, EnumLayout::Unit);
+    assert_eq!(status.backing, Some(EnumBacking::Int(vec![200, 500])));
+    let method = info(&unused, "Method");
+    assert_eq!(method.kind, EnumKind::Pure);
+    assert_eq!(method.layout, EnumLayout::Unit);
+    assert_eq!(
+        method.backing,
+        Some(EnumBacking::Str(vec!["GET".to_string(), String::new()]))
+    );
+    let unused_syms: Vec<&str> = unused.functions.iter().map(|f| f.symbol.as_str()).collect();
+    assert!(
+        unused_syms
+            .iter()
+            .all(|s| !s.contains("ty_builtin_enum_value")
+                && !s.contains("ty_builtin_enum_from_value")),
+        "unused `.value` / `from_value` helpers must not be emitted: {unused_syms:?}"
+    );
+
+    let used = ok(concat!(
+        "enum Status: int { Success = 200, NotFound = 404 }\n",
+        "enum Method: str { Get = \"GET\", Post = \"POST\" }\n",
+        "fn main() {\n",
+        "    print(Status.Success.value, Status.from_value(404));\n",
+        "    print(Method.Get.value, Method.from_value(\"POST\"));\n",
+        "}\n",
+    ));
+    let used_syms: Vec<&str> = used.functions.iter().map(|f| f.symbol.as_str()).collect();
+    assert!(
+        used_syms
+            .iter()
+            .any(|s| s.contains("ty_builtin_enum_value"))
+    );
+    assert!(
+        used_syms
+            .iter()
+            .any(|s| s.contains("ty_builtin_enum_from_value"))
     );
 }

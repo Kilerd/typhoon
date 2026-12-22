@@ -1,0 +1,4 @@
+pub enum Code: int {
+    Start = 10
+    Stop = 20
+}

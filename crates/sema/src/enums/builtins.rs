@@ -145,13 +145,20 @@ impl Checker<'_> {
                 Ok(self.call_fn(func, vec![obj], vec![0], span))
             }
             "value" => {
+                if self.types.enum_info(id).backing_type().is_some() {
+                    let func = self.synth_fn(SynthKind::EnumValue, obj.ty, span);
+                    return Ok(self.call_fn(func, vec![obj], vec![0], span));
+                }
                 let enum_name = self.types.nominal_name(Nominal::Enum(id));
                 self.error(
                     Diagnostic::error(format!(
                         "enum `{enum_name}` has no backing type, so `.value` is not available"
                     ))
                     .with_label(attr.span, "no backing type on this enum")
-                    .with_help("use `.ordinal` for the 0-based index"),
+                    .with_help(format!(
+                        "use `.ordinal` for the 0-based index, or declare a backing type such as \
+                         `enum {enum_name}: int` or `enum {enum_name}: str`"
+                    )),
                 );
                 Ok(self.error_expr(span))
             }
@@ -209,13 +216,16 @@ impl Checker<'_> {
     ) {
         let enum_name = self.types.nominal_name(Nominal::Enum(id));
         let prop = name.as_str();
-        let recv = base_name.unwrap_or("value");
+        let help = match base_name {
+            Some(recv) => format!("write `{recv}.{prop}` without `()`"),
+            None => format!("remove `()` to read `.{prop}`"),
+        };
         self.error(
             Diagnostic::error(format!(
                 "`{prop}` is a property of enum `{enum_name}`, not a method"
             ))
             .with_label(name.span, "not a method")
-            .with_help(format!("write `{recv}.{prop}` without `()`")),
+            .with_help(help),
         );
     }
 
@@ -239,19 +249,15 @@ impl Checker<'_> {
         }
         match text {
             "values" => Some(self.check_enum_values_call(id, args, span)),
-            "from_name" => Some(self.check_enum_from_name_call(id, name, args, span)),
-            "from_value" => {
-                let enum_name = self.types.nominal_name(Nominal::Enum(id));
-                self.error(
-                    Diagnostic::error(format!(
-                        "enum `{enum_name}` has no backing type, so `{enum_name}.from_value` is \
-                         not available"
-                    ))
-                    .with_label(name.span, "no backing type on this enum")
-                    .with_help(format!("use `{enum_name}.from_name(...)`")),
-                );
-                Some(self.discard_call(args, span))
-            }
+            "from_name" => Some(self.check_enum_lookup_call(
+                id,
+                name,
+                args,
+                TypeId::STR,
+                SynthKind::EnumFromName,
+                span,
+            )),
+            "from_value" => Some(self.check_enum_from_value_call(id, name, args, span)),
             _ => None,
         }
     }
@@ -274,21 +280,55 @@ impl Checker<'_> {
         self.call_fn(func, Vec::new(), Vec::new(), span)
     }
 
-    fn check_enum_from_name_call(
+    fn check_enum_from_value_call(
         &mut self,
         id: EnumId,
         name: &ast::Ident,
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
-        let enum_name = self.types.nominal_name(Nominal::Enum(id));
-        if let Some(kw) = args.iter().find(|a| a.name.is_some()) {
+        let Some(want_ty) = self.types.enum_info(id).backing_type() else {
+            let enum_name = self.types.nominal_name(Nominal::Enum(id));
             self.error(
                 Diagnostic::error(format!(
-                    "`{enum_name}.from_name` takes a positional argument only"
+                    "enum `{enum_name}` has no backing type, so `{enum_name}.from_value` is \
+                     not available"
+                ))
+                .with_label(name.span, "no backing type on this enum")
+                .with_help(format!(
+                    "use `{enum_name}.from_name(...)` or declare a backing type such as \
+                     `enum {enum_name}: int` or `enum {enum_name}: str`"
+                )),
+            );
+            return self.discard_call(args, span);
+        };
+        self.check_enum_lookup_call(id, name, args, want_ty, SynthKind::EnumFromValue, span)
+    }
+
+    fn check_enum_lookup_call(
+        &mut self,
+        id: EnumId,
+        name: &ast::Ident,
+        args: &[ast::Arg],
+        want_ty: TypeId,
+        kind: SynthKind,
+        span: Span,
+    ) -> hir::Expr {
+        let enum_name = self.types.nominal_name(Nominal::Enum(id));
+        let fn_name = name.as_str();
+        let want_name = self.types.name(want_ty);
+        if let Some(kw) = args.iter().find(|a| a.name.is_some()) {
+            let example = if want_ty == TypeId::STR {
+                "\"...\""
+            } else {
+                "..."
+            };
+            self.error(
+                Diagnostic::error(format!(
+                    "`{enum_name}.{fn_name}` takes a positional argument only"
                 ))
                 .with_label(kw.span, "unexpected keyword argument")
-                .with_help(format!("write `{enum_name}.from_name(\"...\")`")),
+                .with_help(format!("write `{enum_name}.{fn_name}({example})`")),
             );
             return self.discard_call(args, span);
         }
@@ -296,24 +336,24 @@ impl Checker<'_> {
             let at = args.get(1).map_or(name.span, |a| a.span);
             self.error(
                 Diagnostic::error(format!(
-                    "`{enum_name}.from_name` takes 1 argument but {} {} supplied",
+                    "`{enum_name}.{fn_name}` takes 1 argument but {} {} supplied",
                     args.len(),
                     if args.len() == 1 { "was" } else { "were" }
                 ))
-                .with_label(at, "expected 1 argument (`str`)"),
+                .with_label(at, format!("expected 1 argument (`{want_name}`)")),
             );
             return self.discard_call(args, span);
         }
-        let arg = self.check_expr_hint(&args[0].value, Some(TypeId::STR));
+        let arg = self.check_expr_hint(&args[0].value, Some(want_ty));
         if arg.ty == TypeId::ERROR {
             return self.error_expr(span);
         }
-        if arg.ty != TypeId::STR {
-            self.mismatch(arg.span, TypeId::STR, arg.ty);
+        if arg.ty != want_ty {
+            self.mismatch(arg.span, want_ty, arg.ty);
             return self.error_expr(span);
         }
         let ty = self.types.enum_ty(id);
-        let func = self.synth_fn(SynthKind::EnumFromName, ty, span);
+        let func = self.synth_fn(kind, ty, span);
         self.call_fn(func, vec![arg], vec![0], span)
     }
 }

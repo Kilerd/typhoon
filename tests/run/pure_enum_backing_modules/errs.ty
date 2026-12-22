@@ -1,0 +1,5 @@
+pub const NOT_FOUND: int = 404;
+pub const BASE_ERR: int = 500;
+pub const NEG_CODE: int = -17;
+pub const PREFIX: str = "err:";
+pub const GET_VERB: str = "GET";

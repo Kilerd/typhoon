@@ -100,10 +100,14 @@ pub(crate) enum SynthKind {
     Sort,
     /// `e.name` on a pure `enum`: `(self: E) -> str` (RFC-0018 §4.6 #2).
     EnumName,
+    /// `e.value` on a backed pure `enum`: `(self: E) -> B` (RFC-0018 §4.6 #2).
+    EnumValue,
     /// `E.values()` on a pure `enum`: `() -> list<E>` (RFC-0018 §4.6 #2).
     EnumValues,
     /// `E.from_name(name: str)` on a pure `enum`: `(str) -> E | None` (RFC-0018 §4.6 #2).
     EnumFromName,
+    /// `E.from_value(value: B)` on a backed pure `enum`: `(B) -> E | None` (RFC-0018 §4.6 #2).
+    EnumFromValue,
 }
 
 /// Everything the checker knows about traits.

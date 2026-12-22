@@ -424,32 +424,28 @@ fn pure_enum_parses_with_commas_newlines_pub_and_derive() {
 }
 
 #[test]
-fn pure_enum_syntax_and_pr2_backing_diagnostics() {
-    // PR 2 -> PR 3 transitional backing type diagnostic (RFC-0018 §4.3 #3).
-    let (module, diags) = module_with_diags(
-        "enum Status: int {\n    Success = 200\n    NotFound = 404\n}\nfn main() {}\n",
-    );
-    let found: Vec<_> = diags.iter().collect();
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(
-        found[0].message,
-        "backing types on `enum` are not supported yet"
-    );
-    assert_eq!(
-        found[0].help,
-        [
-            "remove `: ...` for a pure-label `enum`; `: int` and `: str` backing types arrive in a follow-up PR"
-        ]
-    );
-    assert_eq!(module.items.len(), 2);
-    let Item::Enum(decl) = &module.items[0] else {
-        panic!("expected enum");
-    };
-    assert_eq!(decl.kind, typhoon_ast::EnumKind::Pure);
-    assert!(decl.backing.is_some());
-    assert_eq!(decl.variants.len(), 2);
-    assert!(decl.variants[0].value.is_some());
-    assert!(decl.variants[1].value.is_some());
+fn pure_enum_backing_parses_and_syntax_errors_report_once() {
+    // `: int` and `: str` backing types with explicit `= expr` values parse cleanly (RFC-0018 §4.2 #2).
+    for (src, backing_name) in [
+        (
+            "enum Status: int {\n    Success = 200\n    NotFound = 404\n}\n",
+            "int",
+        ),
+        (
+            "enum Method: str { Get = \"GET\", Post = \"POST\" }\n",
+            "str",
+        ),
+    ] {
+        let decl = only_enum(src);
+        assert_eq!(decl.kind, typhoon_ast::EnumKind::Pure, "{src:?}");
+        assert_eq!(
+            decl.backing.as_ref().map(stype).as_deref(),
+            Some(backing_name),
+            "{src:?}"
+        );
+        assert_eq!(decl.variants.len(), 2, "{src:?}");
+        assert!(decl.variants.iter().all(|v| v.value.is_some()), "{src:?}");
+    }
 
     // Missing backing type (`enum E: { ... }`), legacy colon header, empty, generics, payloads, pub.
     for (src, needle) in [

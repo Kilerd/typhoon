@@ -433,10 +433,20 @@ impl Checker<'_> {
                 ("sorted", vec![("xs", list)], list)
             }
             SynthKind::EnumName => ("enum_name", vec![("self", ty)], TypeId::STR),
+            SynthKind::EnumValue => (
+                "enum_value",
+                vec![("self", ty)],
+                self.pure_enum_backing_ty(ty),
+            ),
             SynthKind::EnumValues => ("enum_values", Vec::new(), self.types.list_of(ty)),
             SynthKind::EnumFromName => (
                 "enum_from_name",
                 vec![("name", TypeId::STR)],
+                self.types.optional_of(ty),
+            ),
+            SynthKind::EnumFromValue => (
+                "enum_from_value",
+                vec![("value", self.pure_enum_backing_ty(ty))],
                 self.types.optional_of(ty),
             ),
             SynthKind::Derive(_) => unreachable!("derived methods use `register_derived`"),
@@ -514,8 +524,10 @@ impl Checker<'_> {
             SynthKind::KeyProbe => self.key_probe_body(ty, &mut locals, span),
             SynthKind::Sort => self.sort_body(ty, &mut locals, span),
             SynthKind::EnumName => self.pure_enum_name_body(ty, span),
+            SynthKind::EnumValue => self.pure_enum_value_body(ty, span),
             SynthKind::EnumValues => self.pure_enum_values_body(ty, span),
             SynthKind::EnumFromName => self.pure_enum_from_name_body(ty, span),
+            SynthKind::EnumFromValue => self.pure_enum_from_value_body(ty, span),
         };
         self.modules.exempt = exempt;
         hir::Function {

@@ -1,0 +1,32 @@
+# Cross-module same-named pure `enum`s (`alpha.Code: int`, `beta.Code: str`,
+# and entry-module unbacked `Code`): verifies synthesized helper symbols
+# (`name`, `value`, `values`, `from_name`, `from_value`) never collide across
+# modules on either backend (RFC-0018 §4.6).
+# milestone: M4
+# expect: Code.Start Start 0 10 Code.Stop
+# expect: Code.Start Start 0 START Code.Stop
+# expect: Code.Local Local 0 [Code.Local, Code.Other] Code.Other
+# expect: 2 2 True True
+
+import alpha;
+import beta;
+
+enum Code {
+    Local
+    Other
+}
+
+fn main() {
+    let a = alpha.Code.Start;
+    let b = beta.Code.Start;
+    let c = Code.Local;
+    print(a, a.name, a.ordinal, a.value, alpha.Code.from_value(20));
+    print(b, b.name, b.ordinal, b.value, beta.Code.from_value("STOP"));
+    print(c, c.name, c.ordinal, Code.values(), Code.from_name("Other"));
+    print(
+        len(alpha.Code.values()),
+        len(beta.Code.values()),
+        alpha.Code.from_name("Start") == alpha.Code.Start,
+        beta.Code.from_name("Stop") == beta.Code.Stop,
+    );
+}

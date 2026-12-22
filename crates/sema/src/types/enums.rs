@@ -115,11 +115,33 @@ pub struct InlineLayout {
 /// The canonical inline size up to which an enum is Tier 2.
 const MAX_INLINE_BYTES: u64 = 32;
 
+/// Compile-time backing values of a backed pure `enum`
+/// (RFC-0018 §4.4 #2, §4.9 #1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnumBacking {
+    /// `: int` backing values, one per member in declaration order.
+    Int(Vec<i64>),
+    /// `: str` backing values, one per member in declaration order.
+    Str(Vec<String>),
+}
+
+impl EnumBacking {
+    /// The backing value [`TypeId`] (`int` or `str`).
+    pub fn ty(&self) -> TypeId {
+        match self {
+            EnumBacking::Int(_) => TypeId::INT,
+            EnumBacking::Str(_) => TypeId::STR,
+        }
+    }
+}
+
 /// The layout and variants of one enum or tagged union.
 #[derive(Debug, Clone)]
 pub struct EnumInfo {
     /// Whether this was declared with `union` or `enum` (RFC-0018).
     pub kind: EnumKind,
+    /// Optional compile-time backing values of a pure `enum` (RFC-0018 §4.4 #2).
+    pub backing: Option<EnumBacking>,
     /// The name as run-time text spells it: always bare (RFC-0005 §4.3 #7).
     pub name: String,
     /// Where it is declared.
@@ -131,6 +153,13 @@ pub struct EnumInfo {
     pub is_recursive: bool,
     /// The tier, frozen by [`TypeTable::freeze_layouts`]; `Heap` until then.
     pub layout: EnumLayout,
+}
+
+impl EnumInfo {
+    /// The backing value type (`TypeId::INT` or `TypeId::STR`), if backed.
+    pub fn backing_type(&self) -> Option<TypeId> {
+        self.backing.as_ref().map(EnumBacking::ty)
+    }
 }
 
 /// A type being measured by [`TypeTable::leaf_count`]: the types whose
@@ -149,6 +178,7 @@ impl TypeTable {
         let id = EnumId(self.enums.len() as u32);
         self.enums.push(EnumInfo {
             kind: EnumKind::Union,
+            backing: None,
             name: path.base.clone(),
             path,
             variants: Vec::new(),
@@ -162,6 +192,11 @@ impl TypeTable {
     /// Sets the [`EnumKind`] of an enum declared by [`TypeTable::declare_enum`].
     pub fn set_enum_kind(&mut self, id: EnumId, kind: EnumKind) {
         self.enums[id.index()].kind = kind;
+    }
+
+    /// Sets the optional [`EnumBacking`] of a pure `enum`.
+    pub fn set_enum_backing(&mut self, id: EnumId, backing: Option<EnumBacking>) {
+        self.enums[id.index()].backing = backing;
     }
 
     /// Fills in the variants of an enum declared by

@@ -16,7 +16,8 @@ mod enums;
 mod opaque;
 
 pub use enums::{
-    EnumId, EnumInfo, EnumKind, EnumLayout, InlineLayout, SlotClass, VariantInfo, VariantShape,
+    EnumBacking, EnumId, EnumInfo, EnumKind, EnumLayout, InlineLayout, SlotClass, VariantInfo,
+    VariantShape,
 };
 pub use opaque::OpaqueKind;
 
