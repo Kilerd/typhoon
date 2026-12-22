@@ -1,0 +1,87 @@
+# Concrete list helpers for common compiler element types.
+
+import support.buf.ByteBuf;
+
+fn clamp_bounds(n: int, start: int, end: int) -> tuple<int, int> {
+    let lo = max(0, min(start, n));
+    let hi = max(lo, min(end, n));
+    return (lo, hi);
+}
+
+pub fn slice_int(xs: list<int>, start: int, end: int) -> list<int> {
+    let (lo, hi) = clamp_bounds(len(xs), start, end);
+    let out: list<int> = [];
+    let mut i = lo;
+    while i < hi {
+        out.append(xs[i]);
+        i += 1;
+    }
+    return out;
+}
+
+pub fn slice_str(xs: list<str>, start: int, end: int) -> list<str> {
+    let (lo, hi) = clamp_bounds(len(xs), start, end);
+    let out: list<str> = [];
+    let mut i = lo;
+    while i < hi {
+        out.append(xs[i]);
+        i += 1;
+    }
+    return out;
+}
+
+pub fn extend_int(dst: list<int>, src: list<int>) {
+    let n = len(src);
+    let mut i = 0;
+    while i < n {
+        dst.append(src[i]);
+        i += 1;
+    }
+}
+
+pub fn extend_str(dst: list<str>, src: list<str>) {
+    let n = len(src);
+    let mut i = 0;
+    while i < n {
+        dst.append(src[i]);
+        i += 1;
+    }
+}
+
+pub fn reverse_int(xs: list<int>) {
+    let mut lo = 0;
+    let mut hi = len(xs) - 1;
+    while lo < hi {
+        let tmp = xs[lo];
+        xs[lo] = xs[hi];
+        xs[hi] = tmp;
+        lo += 1;
+        hi -= 1;
+    }
+}
+
+pub fn reverse_str(xs: list<str>) {
+    let mut lo = 0;
+    let mut hi = len(xs) - 1;
+    while lo < hi {
+        let tmp = xs[lo];
+        xs[lo] = xs[hi];
+        xs[hi] = tmp;
+        lo += 1;
+        hi -= 1;
+    }
+}
+
+pub fn join_ints(xs: list<int>, sep: str) -> str {
+    let out = ByteBuf.new();
+    let n = len(xs);
+    let mut i = 0;
+    while i < n {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_int(xs[i]);
+        i += 1;
+    }
+    return out.to_str();
+}

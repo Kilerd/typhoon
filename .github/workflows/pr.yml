@@ -253,3 +253,52 @@ jobs:
             --summary-file "$GITHUB_STEP_SUMMARY" \
             --base "$base_dir/target/wasm32-unknown-unknown/wasm-release/typhoon_runtime.wasm" \
             --head "target/wasm32-unknown-unknown/wasm-release/typhoon_runtime.wasm"
+
+  # Compiles the self-hosted compiler skeleton with the stage0 Rust compiler
+  # and runs its `--self-test` under both normal and GC stress modes.
+  bootstrap:
+    name: bootstrap
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TYPHOON_REQUIRE_WASM: "0"
+      TYPHOON_SKIP_WASM_RUNTIME: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bootstrap
+
+      - name: Install clang and Boehm GC (Linux)
+        run: sudo apt-get update && sudo apt-get install -y clang llvm libgc-dev
+
+      - name: Build stage0 compiler and runtime (release)
+        run: cargo build --release --locked -p typhoon -p typhoon-runtime
+
+      - name: Compile stage1 compiler skeleton
+        shell: bash
+        run: |
+          set -euo pipefail
+          start_ns="$(date +%s%N)"
+          timeout 120 target/release/typhoon build compiler/main.ty -o /tmp/typhoon-stage1
+          end_ns="$(date +%s%N)"
+          elapsed_ms="$(( (end_ns - start_ns) / 1000000 ))"
+          size_bytes="$(stat -c %s /tmp/typhoon-stage1)"
+          echo "stage1 build succeeded in ${elapsed_ms} ms (${size_bytes} bytes)"
+
+      - name: Run stage1 self-test
+        env:
+          GC_MAXIMUM_HEAP_SIZE: "2G"
+        run: timeout 60 /tmp/typhoon-stage1 --self-test
+
+      - name: Run stage1 self-test under GC stress
+        env:
+          GC_MAXIMUM_HEAP_SIZE: "2G"
+          TYPHOON_GC_STRESS: "16,poison"
+        run: timeout 60 /tmp/typhoon-stage1 --self-test

@@ -1,0 +1,27 @@
+# Mutual recursion across sibling modules via extension traits on a concrete
+# receiver type without cyclic imports (RFC-0005 4.4 #3 and 4.5 #4): `left` and
+# `right` each import only `state.Checker` and declare a `pub trait` implemented
+# for `Checker`; methods and private helpers in either module call methods from
+# the other module directly on concrete `Checker` values.
+# milestone: M3
+# expect: 50 0 L(0,4), R(1,3), L(2,2), R(3,1), L(4,0)
+# expect: 45 0 R(0,3), L(1,2), R(2,1), L(3,0)
+# expect: 324 0 L(0,3), R(1,2), L(2,1), R(3,0)
+
+import state.Checker;
+import left;
+import right;
+
+fn main() {
+    let c1 = Checker.new();
+    let r1 = c1.step_left(4);
+    print(r1, c1.depth, ", ".join(c1.trace));
+
+    let c2 = Checker.new();
+    let r2 = c2.step_right(3);
+    print(r2, c2.depth, ", ".join(c2.trace));
+
+    let c3 = Checker.new();
+    let r3 = c3.step_left(3);
+    print(r3, c3.depth, ", ".join(c3.trace));
+}

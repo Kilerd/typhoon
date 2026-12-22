@@ -1,0 +1,121 @@
+# Pure-string POSIX path utilities.
+
+import support.buf.ByteBuf;
+
+fn trim_trailing_slashes_bytes(raw: bytes) -> bytes {
+    let mut end = len(raw);
+    while end > 1 and raw[end - 1] == 0x2F {
+        end -= 1;
+    }
+    return raw[0:end];
+}
+
+fn find_last_byte(raw: bytes, target: int) -> int {
+    let mut i = len(raw) - 1;
+    while i >= 0 {
+        if raw[i] == target {
+            return i;
+        }
+        i -= 1;
+    }
+    return -1;
+}
+
+pub fn is_absolute(p: str) -> bool {
+    return p.startswith("/");
+}
+
+pub fn join(a: str, b: str) -> str {
+    if b == "" {
+        return a;
+    }
+    if is_absolute(b) or a == "" {
+        return b;
+    }
+    let out = ByteBuf.new();
+    out.push_str(a);
+    if not a.endswith("/") {
+        out.push_byte(0x2F);
+    }
+    out.push_str(b);
+    return out.to_str();
+}
+
+pub fn parent(p: str) -> str {
+    let trimmed = trim_trailing_slashes_bytes(p.encode());
+    let n = len(trimmed);
+    if n == 0 or (n == 1 and trimmed[0] == 0x2F) {
+        return "";
+    }
+    let slash = find_last_byte(trimmed, 0x2F);
+    if slash < 0 {
+        return "";
+    }
+    if slash == 0 {
+        return "/";
+    }
+    let dir = trim_trailing_slashes_bytes(trimmed[0:slash]);
+    return dir.decode().expect("path: valid UTF-8");
+}
+
+pub fn file_name(p: str) -> str {
+    let trimmed = trim_trailing_slashes_bytes(p.encode());
+    let n = len(trimmed);
+    if n == 0 or (n == 1 and trimmed[0] == 0x2F) {
+        return "";
+    }
+    let slash = find_last_byte(trimmed, 0x2F);
+    let base = trimmed[slash + 1:n];
+    let name = base.decode().expect("path: valid UTF-8");
+    if name == "." or name == ".." {
+        return "";
+    }
+    return name;
+}
+
+pub fn file_stem(p: str) -> str {
+    let name = file_name(p);
+    if name == "" {
+        return "";
+    }
+    let raw = name.encode();
+    let dot = find_last_byte(raw, 0x2E);
+    if dot <= 0 {
+        return name;
+    }
+    return raw[0:dot].decode().expect("path: valid UTF-8");
+}
+
+pub fn extension(p: str) -> str {
+    let name = file_name(p);
+    if name == "" {
+        return "";
+    }
+    let raw = name.encode();
+    let dot = find_last_byte(raw, 0x2E);
+    if dot <= 0 {
+        return "";
+    }
+    return raw[dot + 1:len(raw)].decode().expect("path: valid UTF-8");
+}
+
+pub fn with_extension(p: str, ext: str) -> str {
+    let trimmed = trim_trailing_slashes_bytes(p.encode()).decode().expect("path: valid UTF-8");
+    let name = file_name(trimmed);
+    if name == "" {
+        return p;
+    }
+    let stem = file_stem(trimmed);
+    let dir = parent(trimmed);
+    let out = ByteBuf.new();
+    out.push_str(stem);
+    if ext != "" {
+        out.push_byte(0x2E);
+        out.push_str(ext);
+    }
+    let new_name = out.to_str();
+    if dir == "" {
+        return new_name;
+    }
+    return join(dir, new_name);
+}

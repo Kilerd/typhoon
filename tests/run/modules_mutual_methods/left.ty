@@ -1,0 +1,31 @@
+import state.Checker;
+
+fn format_left(depth: int, n: int) -> str {
+    return f"L({depth},{n})";
+}
+
+fn call_right_helper(c: Checker, n: int) -> int {
+    return c.step_right(n);
+}
+
+pub trait LeftCheck {
+    fn step_left(self, n: int) -> int;
+}
+
+impl LeftCheck for Checker {
+    fn step_left(self, n: int) -> int {
+        self.trace.append(format_left(self.depth, n));
+        if n <= 0 {
+            return self.depth;
+        }
+        self.depth += 1;
+        let mut sub = 0;
+        if n % 2 == 0 {
+            sub = self.step_right(n - 1);
+        } else {
+            sub = call_right_helper(self, n - 1);
+        }
+        self.depth -= 1;
+        return sub + n;
+    }
+}
