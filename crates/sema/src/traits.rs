@@ -769,7 +769,7 @@ impl Checker<'_> {
                     }
                     Type::Optional(_) | Type::Tuple(_) if hash => diag.with_help(
                         "`Hash` is what a dict key needs, and a `T | None` or a tuple holding \
-                         a struct cannot be a key yet",
+                         a struct, union or enum cannot be a key yet",
                     ),
                     Type::Struct(_) | Type::Enum(_) => {
                         let article = match self.types.get(arg) {

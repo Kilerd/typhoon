@@ -296,9 +296,7 @@ fn generic_enum_field_allocations_hold_in_either_declaration_order_and_box() {
     }
 }
 
-#[test]
-fn enum_dict_keys_three_tiers_wasm32_descriptors_and_reentrancy() {
-    let src = "\
+const ENUM_DICT_WASM_SRC: &str = r#"
 @derive(Eq, Hash, Repr)
 union Color {
     Red
@@ -346,16 +344,19 @@ fn use_tier3() -> dict<Tree, int> {
 
 fn main() {
     let dp: dict<PtrVal, int> = {};
-    insert_tier2_ptr(dp, PtrVal.Text(\"a\"));
+    insert_tier2_ptr(dp, PtrVal.Text("a"));
     print(
         use_tier1_derived(Color.Red),
-        lookup_tier2_ptr(dp, PtrVal.Text(\"a\")),
+        lookup_tier2_ptr(dp, PtrVal.Text("a")),
         len(use_tier2_flat()),
         len(use_tier3()),
     );
 }
-";
-    let wat = wat(src);
+"#;
+
+#[test]
+fn enum_dict_keys_three_tiers_wasm32_descriptors_and_reentrancy() {
+    let wat = wat(ENUM_DICT_WASM_SRC);
     // Tier 1 derived: KEY_I32 = 6, uses `$ty_dict_find` + `$ty_dict_key_missing`, never `$ty_dict_get`.
     let t1 = fn_body(&wat, "use_tier1_derived");
     assert!(t1.contains("i64.const 6"), "{t1}");
@@ -364,10 +365,10 @@ fn main() {
     assert!(!t1.contains("call $ty_dict_get"), "{t1}");
     assert!(!t1.contains("call $ty_dict_probe"), "{t1}");
 
-    // Tier 2 with pointer `{ i32, ptr }` on wasm32: size=8, align=4, has_ptrs=1 ->
-    // 7 | (8 << 4) | (4 << 12) | (1 << 16) = 82055.
-    let main_wat = fn_body(&wat, "main");
-    assert!(main_wat.contains("i64.const 82055"), "{main_wat}");
+    // wasm32 packed descriptors: PtrVal = 82055 (8 B align 4 ptr), FlatVal = 33031, Tree = 5.
+    assert!(fn_body(&wat, "main").contains("i64.const 82055"));
+    assert!(fn_body(&wat, "use_tier2_flat").contains("i64.const 33031"));
+    assert!(fn_body(&wat, "use_tier3").contains("i64.const 5"));
 
     // Lookup path on KEY_VALUE MUST NEVER touch `$ty_key_buf` (RFC-0008 §4.6 #3).
     let lookup_wat = fn_body(&wat, "lookup_tier2_ptr");
@@ -377,18 +378,23 @@ fn main() {
         "{lookup_wat}"
     );
 
-    // Tier 2 pointer-free `{ i32, i64 }` on wasm32: size=16, align=8, has_ptrs=0 -> 33031.
-    let flat_wat = fn_body(&wat, "use_tier2_flat");
-    assert!(flat_wat.contains("i64.const 33031"), "{flat_wat}");
+    // Insert path on KEY_VALUE calls `$ty_key_buf` exactly once, after probing and before insert.
+    let insert_wat = fn_body(&wat, "insert_tier2_ptr");
+    assert_eq!(
+        insert_wat.matches("call $ty_key_buf").count(),
+        1,
+        "{insert_wat}"
+    );
+    let probe_pos = insert_wat
+        .find("call $ty_builtin_probe")
+        .expect("probe call");
+    let buf_pos = insert_wat.find("call $ty_key_buf").expect("key_buf call");
+    let ins_pos = insert_wat
+        .find("call $ty_dict_probe_insert")
+        .expect("probe_insert call");
+    assert!(probe_pos < buf_pos && buf_pos < ins_pos, "{insert_wat}");
 
-    // Tier 3 recursive: KEY_CLASS = 5.
-    let t3 = fn_body(&wat, "use_tier3");
-    assert!(t3.contains("i64.const 5"), "{t3}");
-
-    // `ty_dict_probe_key_ptr` is imported for KEY_VALUE.
     assert!(wat.contains("\"ty_dict_probe_key_ptr\""), "{wat}");
-
-    // A program without `KEY_VALUE` enum keys must NOT import `ty_dict_probe_key_ptr`.
     let plain_wat = common::wat("fn main() { let d = {1: 2}; print(d[1]); }");
     assert!(!plain_wat.contains("ty_dict_probe_key_ptr"), "{plain_wat}");
 }

@@ -325,9 +325,7 @@ fn generic_enum_field_allocations_hold_in_either_declaration_order_and_box() {
     }
 }
 
-#[test]
-fn enum_dict_keys_three_tiers_descriptors_and_probes() {
-    let src = "\
+const ENUM_DICT_TIERS_SRC: &str = r#"
 @derive(Eq, Hash, Repr)
 union Color {
     Red
@@ -390,7 +388,7 @@ fn use_tier2_flat(v: FlatVal) -> int {
 }
 
 fn use_tier2_ptr(v: PtrVal) -> int {
-    let d = {PtrVal.Text(\"a\"): 1};
+    let d = {PtrVal.Text("a"): 1};
     return d[v];
 }
 
@@ -404,14 +402,17 @@ fn main() {
         use_tier1_derived(Color.Red),
         use_tier1_hand(HandUnit.A),
         use_tier2_flat(FlatVal.Num(1)),
-        use_tier2_ptr(PtrVal.Text(\"a\")),
+        use_tier2_ptr(PtrVal.Text("a")),
         use_tier3(Tree.Leaf),
     );
 }
-";
-    let ir = ir(src);
+"#;
+
+#[test]
+fn enum_dict_keys_three_tiers_descriptors_and_probes() {
+    let ir = ir(ENUM_DICT_TIERS_SRC);
+    // Tier 1 derived: KEY_I32 = 6, zero callbacks, non-panicking find + key_missing.
     let t1 = fn_body(&ir, "use_tier1_derived");
-    // Tier 1 derived: KEY_I32 = 6, zero callbacks, non-panicking `ty_dict_find` + `ty_dict_key_missing`.
     assert!(
         t1.contains("@ty_dict_new(i64 6, i64 8, i64 8, i8 1)"),
         "{t1}"
@@ -421,36 +422,18 @@ fn main() {
     assert!(!t1.contains("@ty_dict_get("), "{t1}");
     assert!(!t1.contains("@ty_dict_probe"), "{t1}");
 
-    // Tier 1 hand-written: KEY_VALUE = 7 | (4 << 4) | (4 << 12) = 16455.
-    let t1h = fn_body(&ir, "use_tier1_hand");
-    assert!(
-        t1h.contains("@ty_dict_new(i64 16455, i64 8, i64 8, i8 1)"),
-        "{t1h}"
-    );
-    assert!(t1h.contains("@ty_dict_probe_slot("), "{t1h}");
-
-    // Tier 2 pointer-free `{ i32, i64 }`: 7 | (16 << 4) | (8 << 12) = 33031.
-    let t2f = fn_body(&ir, "use_tier2_flat");
-    assert!(
-        t2f.contains("@ty_dict_new(i64 33031, i64 8, i64 8, i8 1)"),
-        "{t2f}"
-    );
-
-    // Tier 2 with pointer `{ i32, ptr }` on 64-bit: 7 | (16 << 4) | (8 << 12) | (1 << 16) = 98567.
-    let t2p = fn_body(&ir, "use_tier2_ptr");
-    assert!(
-        t2p.contains("@ty_dict_new(i64 98567, i64 8, i64 8, i8 1)"),
-        "{t2p}"
-    );
-
-    // Tier 3 recursive: KEY_CLASS = 5.
-    let t3 = fn_body(&ir, "use_tier3");
-    assert!(
-        t3.contains("@ty_dict_new(i64 5, i64 8, i64 8, i8 1)"),
-        "{t3}"
-    );
-
-    // Both `ty_dict_probe_key_ptr` (for KEY_VALUE) and `ty_dict_probe_key` (for KEY_CLASS) are used.
+    // Tier 1 hand (16455), Tier 2 flat (33031), Tier 2 ptr 64-bit (98567), Tier 3 (5).
+    for (name, desc) in [
+        ("use_tier1_hand", 16455u64),
+        ("use_tier2_flat", 33031u64),
+        ("use_tier2_ptr", 98567u64),
+        ("use_tier3", 5u64),
+    ] {
+        let body = fn_body(&ir, name);
+        let want = format!("@ty_dict_new(i64 {desc}, i64 8, i64 8, i8 1)");
+        assert!(body.contains(&want), "{name}: {body}");
+        assert!(body.contains("@ty_dict_probe_slot("), "{name}: {body}");
+    }
     assert!(
         ir.contains("declare ptr @ty_dict_probe_key_ptr(ptr, i64)"),
         "{ir}"

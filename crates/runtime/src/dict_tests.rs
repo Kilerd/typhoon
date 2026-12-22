@@ -390,3 +390,57 @@ fn key_value_unpacks_shape_and_probes_by_ptr() {
         assert_eq!(first, InlineKey { tag: 0, payload: 0 });
     }
 }
+
+#[test]
+fn key_value_ptr_table_collects_keys_and_items_scanned() {
+    #[repr(C)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct PtrInlineKey {
+        tag: u32,
+        text: *const u8,
+    }
+    let key_size = size_of::<PtrInlineKey>() as u64;
+    let key_align = align_of::<PtrInlineKey>() as u64;
+    let desc_ptr = KEY_VALUE | (key_size << 4) | (key_align << 12) | (1u64 << 16);
+    let shape = KeyShape::of(desc_ptr);
+    assert!(shape.has_pointers);
+    assert_eq!(
+        (shape.size, shape.align),
+        (key_size as usize, key_align as usize)
+    );
+
+    unsafe {
+        let d = ty_dict_new(desc_ptr as i64, 8, 8, 1);
+        assert_eq!((*d).flags & FLAG_ENTRIES_ATOMIC, 0);
+        let s0 = str_new(b"alpha");
+        let s1 = str_new(b"beta");
+        let k0 = PtrInlineKey { tag: 1, text: s0 };
+        let k1 = PtrInlineKey { tag: 2, text: s1 };
+        write_i64(
+            ty_dict_probe_insert(d, (&raw const k0) as usize as i64, 11, -1),
+            100,
+        );
+        write_i64(
+            ty_dict_probe_insert(d, (&raw const k1) as usize as i64, 22, -1),
+            200,
+        );
+        let keys = ty_dict_keys(d);
+        assert_eq!((*keys).len, 2);
+        let got0 = std::ptr::read_unaligned((*keys).data as *const PtrInlineKey);
+        let got1 = std::ptr::read_unaligned((*keys).data.add(shape.size) as *const PtrInlineKey);
+        assert_eq!((got0, got1), (k0, k1));
+
+        let items = ty_dict_items(d);
+        assert_eq!((*items).len, 2);
+        let val_off = shape.size.next_multiple_of(8);
+        let pair_size = (val_off + 8).next_multiple_of(shape.align.max(8));
+        for (i, (want_k, want_v)) in [(k0, 100i64), (k1, 200i64)].into_iter().enumerate() {
+            let pair = (*items).data.add(i * pair_size);
+            assert_eq!(
+                std::ptr::read_unaligned(pair as *const PtrInlineKey),
+                want_k
+            );
+            assert_eq!(read_i64(pair.add(val_off)), want_v);
+        }
+    }
+}

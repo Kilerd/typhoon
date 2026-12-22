@@ -10,6 +10,7 @@
 # expect: pop: 300 3 False
 # expect: set: 3 True False
 # expect: unit_reentrant: 2 11 22
+# expect: rhs_reentrant: 2 16 17 4 19 20
 
 @derive(Eq, Hash, Repr)
 union InnerTag {
@@ -136,4 +137,17 @@ fn main() {
     du[ReentrantUnit.First] = 11;
     du[ReentrantUnit.Second] = 22;
     print(f"unit_reentrant: {len(du)} {du[ReentrantUnit.First]} {du[ReentrantUnit.Second]}");
+
+    # `d[k] = f()` where the RHS `f()` mutates other `dict`s (covering both
+    # `KEY_I32` and `KEY_VALUE` on insert miss and update hit).
+    let mut di: dict<InnerTag, int> = {};
+    di[InnerTag.Alpha] = touch_other_dicts(6, "rhs_i32_a");
+    di[InnerTag.Beta] = touch_other_dicts(7, "rhs_i32_b");
+    d[ReentrantKey.Item(id=5, name="five")] = touch_other_dicts(9, "rhs_val_ins");
+    let v_ins = d[ReentrantKey.Item(id=5, name="five")];
+    d[ReentrantKey.Item(id=5, name="five")] = touch_other_dicts(10, "rhs_val_upd");
+    let v_upd = d[ReentrantKey.Item(id=5, name="five")];
+    print(
+        f"rhs_reentrant: {len(di)} {di[InnerTag.Alpha]} {di[InnerTag.Beta]} {len(d)} {v_ins} {v_upd}",
+    );
 }

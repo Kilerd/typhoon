@@ -291,11 +291,7 @@ fn sorted_over_an_ord_class_is_a_synthesized_merge_sort() {
     assert!(!dump.contains("sorted(["), "{dump}");
 }
 
-#[test]
-fn enum_keys_select_three_tiers_and_keep_scalar_predicates_false() {
-    use typhoon_sema::types::{EnumId, TargetLayout, Type, TypeId};
-
-    let program = ok(r#"
+const ENUM_KEYS_SRC: &str = r#"
 @derive(Eq, Hash, Repr)
 union Color {
     Red
@@ -338,89 +334,72 @@ fn main() {
     let _d2 = {PtrVal.Text("x"): 1};
     let _d3 = {Tree.Leaf: 1};
 }
-"#);
+"#;
 
-    let find = |name: &str| -> (EnumId, TypeId) {
-        let idx = program
-            .types
-            .enums()
-            .iter()
-            .position(|e| e.name == name)
-            .unwrap_or_else(|| panic!("missing enum {name}"));
-        let id = EnumId(idx as u32);
-        let ty = (0..program.types.len() as u32)
-            .map(TypeId)
-            .find(|&t| program.types.get(t) == Type::Enum(id))
-            .expect("interned enum type");
-        (id, ty)
-    };
+fn find_enum(
+    program: &typhoon_sema::hir::Program,
+    name: &str,
+) -> (typhoon_sema::types::EnumId, typhoon_sema::types::TypeId) {
+    use typhoon_sema::types::{EnumId, Type, TypeId};
+    let idx = program
+        .types
+        .enums()
+        .iter()
+        .position(|e| e.name == name)
+        .unwrap_or_else(|| panic!("missing enum {name}"));
+    let id = EnumId(idx as u32);
+    let ty = (0..program.types.len() as u32)
+        .map(TypeId)
+        .find(|&t| program.types.get(t) == Type::Enum(id))
+        .expect("interned enum type");
+    (id, ty)
+}
 
-    let (color_id, color_ty) = find("Color");
-    let (hand_id, hand_ty) = find("HandUnit");
-    let (ptr_id, ptr_ty) = find("PtrVal");
-    let (tree_id, tree_ty) = find("Tree");
+#[test]
+fn enum_keys_select_three_tiers_and_keep_scalar_predicates_false() {
+    use typhoon_sema::types::TargetLayout;
 
-    // Scalar predicates stay None / false for every enum tier (RFC-0008 §4.2 #3).
-    for ty in [color_ty, hand_ty, ptr_ty, tree_ty] {
-        assert_eq!(program.types.key_desc(ty), None);
-        assert!(!program.types.is_hashable(ty));
-        assert!(!program.types.is_sortable(ty));
+    let program = ok(ENUM_KEYS_SRC);
+    let cases = [
+        ("Color", 6u64, 6u64, false),
+        (
+            "HandUnit",
+            7 | (4 << 4) | (4 << 12),
+            7 | (4 << 4) | (4 << 12),
+            true,
+        ),
+        (
+            "PtrVal",
+            7 | (16 << 4) | (8 << 12) | (1 << 16),
+            7 | (8 << 4) | (4 << 12) | (1 << 16),
+            true,
+        ),
+        ("Tree", 5, 5, true),
+    ];
+    for (name, want64, want32, probed) in cases {
+        let (id, ty) = find_enum(&program, name);
+        assert_eq!(program.types.key_desc(ty), None, "{name}");
+        assert!(!program.types.is_hashable(ty), "{name}");
+        assert!(!program.types.is_sortable(ty), "{name}");
+        assert_eq!(
+            program.types.table_key_desc(ty, TargetLayout::PTR64),
+            Some(want64),
+            "{name} ptr64"
+        );
+        assert_eq!(
+            program.types.table_key_desc(ty, TargetLayout::WASM32),
+            Some(want32),
+            "{name} wasm32"
+        );
+        assert_eq!(program.protocols.hash_of(id).is_some(), probed, "{name}");
+        assert_eq!(program.protocols.probe_of(id).is_some(), probed, "{name}");
+        assert!(program.protocols.repr_of(id).is_some(), "{name}");
     }
+}
 
-    // Tier 1 derived -> KEY_I32 = 6; zero probe/hash callbacks, __repr__ still registered.
-    assert_eq!(
-        program.types.table_key_desc(color_ty, TargetLayout::PTR64),
-        Some(6)
-    );
-    assert_eq!(
-        program.types.table_key_desc(color_ty, TargetLayout::WASM32),
-        Some(6)
-    );
-    assert!(program.protocols.hash_of(color_id).is_none());
-    assert!(program.protocols.probe_of(color_id).is_none());
-    assert!(program.protocols.repr_of(color_id).is_some());
-
-    // Tier 1 hand-written -> KEY_VALUE (4 B, align 4, no ptrs) on both targets.
-    let want_hand = 7u64 | (4 << 4) | (4 << 12);
-    assert_eq!(
-        program.types.table_key_desc(hand_ty, TargetLayout::PTR64),
-        Some(want_hand)
-    );
-    assert_eq!(
-        program.types.table_key_desc(hand_ty, TargetLayout::WASM32),
-        Some(want_hand)
-    );
-    assert!(program.protocols.hash_of(hand_id).is_some());
-    assert!(program.protocols.probe_of(hand_id).is_some());
-
-    // Tier 2 `{ i32, ptr }`: 16 B align 8 on 64-bit, 8 B align 4 on wasm32, has_pointers = 1.
-    let want_ptr64 = 7u64 | (16 << 4) | (8 << 12) | (1 << 16);
-    let want_wasm32 = 7u64 | (8 << 4) | (4 << 12) | (1 << 16);
-    assert_eq!(
-        program.types.table_key_desc(ptr_ty, TargetLayout::PTR64),
-        Some(want_ptr64)
-    );
-    assert_eq!(
-        program.types.table_key_desc(ptr_ty, TargetLayout::WASM32),
-        Some(want_wasm32)
-    );
-    assert!(program.protocols.hash_of(ptr_id).is_some());
-    assert!(program.protocols.probe_of(ptr_id).is_some());
-
-    // Tier 3 -> KEY_CLASS = 5.
-    assert_eq!(
-        program.types.table_key_desc(tree_ty, TargetLayout::PTR64),
-        Some(5)
-    );
-    assert_eq!(
-        program.types.table_key_desc(tree_ty, TargetLayout::WASM32),
-        Some(5)
-    );
-    assert!(program.protocols.hash_of(tree_id).is_some());
-    assert!(program.protocols.probe_of(tree_id).is_some());
-
-    // Probe function of KEY_VALUE (PtrVal) uses `__eq__` directly without `is`;
-    // probe function of KEY_CLASS (Tree) keeps the `stored is key` short-circuit.
+#[test]
+fn enum_key_probe_skips_ref_eq_for_value_keys() {
+    let program = ok(ENUM_KEYS_SRC);
     let dump = dump_program(&program);
     assert!(!dump.contains("stored:PtrVal is key:PtrVal"), "{dump}");
     assert!(

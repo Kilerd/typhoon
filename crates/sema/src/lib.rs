@@ -291,20 +291,31 @@ fn check_modules_run(
     // RFC-0008 §4.6 #3); building it may instantiate a derived method or a
     // nested table key in turn.
     let mut seen_keys = HashSet::new();
+    register_all_key_protocols(&mut checker, &mut seen_keys, &mut functions, whole_file);
+    let main = checker.check_entry_point(&fn_decls, whole_file);
+    // The `Repr` of the error type of a `main` returning `Result` may be a
+    // derived or generic method still to build — and its body may introduce
+    // another key type.
+    checker.check_instances(&mut functions);
+    register_all_key_protocols(&mut checker, &mut seen_keys, &mut functions, whole_file);
+    finish_checked_program(checker, functions, main, errors_before)
+}
+
+fn register_all_key_protocols(
+    checker: &mut Checker<'_>,
+    seen_keys: &mut HashSet<crate::types::Nominal>,
+    functions: &mut Vec<hir::Function>,
+    whole_file: Span,
+) {
     loop {
         checker.modules.exempt = true;
-        let added = checker.register_class_keys(&mut seen_keys, whole_file);
+        let added = checker.register_class_keys(seen_keys, whole_file);
         checker.modules.exempt = false;
         if !added {
             break;
         }
-        checker.check_instances(&mut functions);
+        checker.check_instances(functions);
     }
-    let main = checker.check_entry_point(&fn_decls, whole_file);
-    // The `Repr` of the error type of a `main` returning `Result` may be a
-    // derived method still to build.
-    checker.check_instances(&mut functions);
-    finish_checked_program(checker, functions, main, errors_before)
 }
 
 fn finish_checked_program(

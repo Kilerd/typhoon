@@ -560,7 +560,7 @@ impl Checker<'_> {
         stmts
     }
 
-    /// The probe function of the key class `class_ty` (see
+    /// The probe function of the probed key type `class_ty` (see
     /// [`hir::Protocols::key_probe`] and `crates/runtime/src/dict.rs`):
     ///
     /// ```text
@@ -568,13 +568,14 @@ impl Checker<'_> {
     ///     pos = probe(table, hash, -1)
     ///     while pos >= 0:
     ///         stored = key_at(table, pos)
-    ///         if stored is key or stored == key: return pos
+    ///         if [stored is key or] stored == key: return pos
     ///         pos = probe(table, hash, pos)
     ///     return -1
     /// ```
     ///
-    /// The stored key is the receiver of `__eq__`, and the same instance
-    /// matches without calling it, as in CPython.
+    /// The stored key is the receiver of `__eq__`. Reference keys (`struct`
+    /// and Tier 3 `union`) short-circuit on pointer identity (`stored is key`)
+    /// before calling `__eq__`; value keys (`KEY_VALUE`) compare directly.
     fn key_probe_body(
         &mut self,
         class_ty: TypeId,

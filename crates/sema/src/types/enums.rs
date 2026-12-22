@@ -203,7 +203,7 @@ impl TypeTable {
     }
 
     /// Records whether both `Eq` and `Hash` are compiler-derived on `id`.
-    pub fn set_enum_derived_eq_hash(&mut self, id: EnumId, derived: bool) {
+    pub(crate) fn set_enum_derived_eq_hash(&mut self, id: EnumId, derived: bool) {
         self.enums[id.index()].derived_eq_hash = derived;
     }
 

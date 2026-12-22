@@ -19,10 +19,13 @@ use super::ExprKind;
 /// has the canonical signature: `__eq__(self, other: C) -> bool`,
 /// `__repr__(self) -> str` and `__hash__(self) -> int`.
 ///
-/// A class used as a `dict` key or a `set` element has an entry in both
+/// Every probed key type (`struct`, Tier 3 `KEY_CLASS` union, and Tier 2 /
+/// hand-written Tier 1 `KEY_VALUE` union) has an entry in both
 /// [`Protocols::hash`] and [`Protocols::key_probe`]: every table operation on
 /// such a key calls `__hash__`, then the probe function, then one
-/// `ty_dict_probe_*` runtime call (see `crates/runtime/src/dict.rs`).
+/// `ty_dict_probe_*` runtime call (see `crates/runtime/src/dict.rs`). Derived
+/// Tier 1 unit keys (`KEY_I32`) hash and compare in the runtime with zero
+/// callbacks and only register [`Protocols::repr`] when available.
 #[derive(Debug, Clone, Default)]
 pub struct Protocols {
     /// `__eq__` per class.

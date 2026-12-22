@@ -9,16 +9,17 @@
 //! zero-byte values.
 //!
 //! A key crosses the C ABI as one `i64` **key word**: an `int` is itself, a
-//! `bool` is zero-extended, a `str` is its address, and a tuple is the address
-//! of a stack slot holding it (laid out exactly like a tuple in a list).
-//! The key type is described to the runtime by the descriptor
-//! [`typhoon_sema::types::TypeTable::table_key_desc`] computes.
+//! `bool` is zero-extended, a `str` / `struct` / Tier 3 `union` is its
+//! address, and a tuple, `KEY_I32`, or `KEY_VALUE` key is the address of an
+//! entry-block stack slot holding it. The key type is described to the runtime
+//! by [`typhoon_sema::types::TypeTable::table_key_desc`].
 //!
-//! A class key (DESIGN §3.11) is hashed and compared by generated code: every
-//! operation calls the class's `__hash__`, then the probe function sema wrote
-//! for the class ([`hir::Protocols::key_probe`]), which finds the matching
-//! entry's index position, then one `ty_dict_probe_*` call that turns the
-//! position into a value slot (see `crates/runtime/src/dict.rs`).
+//! Probed keys (`struct`, Tier 3 `KEY_CLASS`, and Tier 2 / hand-written Tier 1
+//! `KEY_VALUE`, DESIGN §3.11, RFC-0008 §4.6 #3) call `__hash__`, then the
+//! synthesized probe function ([`hir::Protocols::key_probe`]), then one
+//! `ty_dict_probe_*` call; derived Tier 1 (`KEY_I32`) hashes and compares in
+//! the runtime with zero callbacks and reports missing keys inline via
+//! `ty_dict_key_missing`.
 
 use std::fmt::Write;
 

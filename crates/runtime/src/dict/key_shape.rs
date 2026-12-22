@@ -312,7 +312,10 @@ pub(super) unsafe fn hash_fields(shape: &KeyShape, p: *const u8) -> u64 {
             // SAFETY: a class member is one pointer, read but not followed.
             KEY_CLASS => hash_int(unsafe { read_ptr(field) } as usize as u64),
             // Never reached through a table (generated code hashes `KEY_VALUE`).
-            KEY_VALUE => 0,
+            KEY_VALUE => {
+                debug_assert!(false, "KEY_VALUE keys must use ty_dict_probe*");
+                0
+            }
             // SAFETY: the kinds left are `KEY_INT` and `KEY_FLOAT`, 8 bytes.
             _ => hash_int(unsafe { read_u64(field) }),
         };
@@ -336,7 +339,10 @@ pub(super) unsafe fn fields_equal(shape: &KeyShape, a: *const u8, b: *const u8) 
             KEY_I32 => read_u32(x) == read_u32(y),
             KEY_STR => str_bytes(read_ptr(x)) == str_bytes(read_ptr(y)),
             KEY_CLASS => read_ptr(x) == read_ptr(y),
-            KEY_VALUE => false,
+            KEY_VALUE => {
+                debug_assert!(false, "KEY_VALUE keys must use ty_dict_probe*");
+                false
+            }
             _ => read_u64(x) == read_u64(y),
         }
     })

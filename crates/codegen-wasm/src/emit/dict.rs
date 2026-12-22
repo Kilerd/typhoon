@@ -6,15 +6,18 @@
 //! runtime's table header; `len` is read inline and everything else is a
 //! `ty_dict_*` call that returns the address of a value slot.
 //!
-//! The key word is an `i64`: an `int` as is, a `bool` or a `str` address
-//! zero-extended, and a tuple as the address of [`Rt::KeyBuf`] — the runtime's
-//! static key buffer — after its members have been stored there. The native
-//! backend uses a stack slot instead; wasm has no addressable stack, and the
-//! buffer is filled immediately before the one call that reads it.
+//! The key word is an `i64`: an `int` as is, a `bool` or reference address
+//! (`str`, `struct`, Tier 3 `union`) zero-extended, and a tuple, `KEY_I32`, or
+//! `KEY_VALUE` key as the address of [`Rt::KeyBuf`] after its bytes have been
+//! stored there immediately before the single runtime call that reads it.
 //!
-//! A class key (DESIGN §3.11) goes through the class's `__hash__`, the probe
-//! function sema wrote for it and one `ty_dict_probe_*` call, exactly like the
-//! native backend.
+//! Probed keys (`struct`, Tier 3 `KEY_CLASS`, and Tier 2 / hand-written Tier 1
+//! `KEY_VALUE`, DESIGN §3.11, RFC-0008 §4.6 #3) call `__hash__` and the
+//! synthesized probe function in wasm locals without touching [`Rt::KeyBuf`];
+//! `KEY_VALUE` writes [`Rt::KeyBuf`] only on an insert miss immediately before
+//! `ty_dict_probe_insert`. Derived Tier 1 (`KEY_I32`) hashes and compares in
+//! the runtime with zero callbacks and reports missing keys inline via
+//! `ty_dict_key_missing`.
 
 use typhoon_sema::hir;
 use typhoon_sema::types::{EnumLayout, Nominal, TargetLayout, Type, TypeId};

@@ -10,15 +10,18 @@
 # expect: tier1_order: [Color.Green, Color.Red, Color.Blue] [Color.Red, Color.Green, Color.Blue]
 # expect: tier1_items: [(Color.Green, 20), (Color.Red, 10), (Color.Blue, 30)]
 # expect: tier1_pop: 10 2 [Color.Green, Color.Blue] -1
-# expect: tier1_set: 2 True False {Color.Blue, Color.Red}
+# expect: tier1_extra: [20, 30] [Color.Green, Color.Blue] {Color.Green: 20, Color.Blue: 30}
+# expect: tier1_set: 2 True False {Color.Blue, Color.Red} [Color.Blue, Color.Red]
 # expect: tier1_hand: 3 1 2 3 True False
-# expect: tier1_hand_after: 2 100 [Parity.Odd, Parity.Zero]
+# expect: tier1_hand_after: 2 100 [Parity.Odd, Parity.Zero] [(Parity.Odd, 100), (Parity.Zero, 3)] {Parity.Odd: 100, Parity.Zero: 3}
 # expect: tier2_num: 3 1 2 3 True
 # expect: tier2_num_sorted: [NumKey.Zero, NumKey.Small(1), NumKey.Pair(1, 2)]
+# expect: tier2_num_extra: [NumKey.Pair(1, 2), NumKey.Zero, NumKey.Small(1)] [3, 1, 2] [(NumKey.Pair(1, 2), 3), (NumKey.Zero, 1), (NumKey.Small(1), 2)] {NumKey.Pair(1, 2): 3, NumKey.Zero: 1, NumKey.Small(1): 2}
 # expect: tier2_ptr: 80 0 79 40
-# expect: tier2_ptr_items: 40 True True
+# expect: tier2_ptr_items: 40 True True 40 {TokenKey.Eof: "end"}
 # expect: tier3: 3 10 20 30 True
 # expect: tier3_sorted: [Expr.Zero, Expr.Num(1), Expr.Neg(Expr.Num(1))]
+# expect: tier3_extra: [Expr.Neg(Expr.Num(1)), Expr.Zero, Expr.Num(1)] [30, 10, 20] [(Expr.Neg(Expr.Num(1)), 30), (Expr.Zero, 10), (Expr.Num(1), 20)] {Expr.Neg(Expr.Num(1)): 30, Expr.Zero: 10, Expr.Num(1): 20}
 # expect: generic: 3 10 20 30 2
 # expect: bounded: 3 2 3 3
 # expect: comp: 3 2
@@ -120,11 +123,20 @@ fn main() {
     let p1 = d1.pop(Color.Red);
     let p2 = d1.pop(Color.Red, -1);
     print(f"tier1_pop: {p1} {len(d1)} {d1.keys()} {p2}");
+    let mut d1_seen: list<Color> = [];
+    for k in d1 {
+        d1_seen.append(k);
+    }
+    print("tier1_extra:", d1.values(), d1_seen, d1);
 
     let mut s1: set<Color> = {Color.Blue, Color.Green, Color.Red};
     s1.remove(Color.Green);
     s1.discard(Color.Green);
-    print(f"tier1_set: {len(s1)}", Color.Blue in s1, Color.Green in s1, s1);
+    let mut s1_seen: list<Color> = [];
+    for x in s1 {
+        s1_seen.append(x);
+    }
+    print(f"tier1_set: {len(s1)}", Color.Blue in s1, Color.Green in s1, s1, s1_seen);
 
     # 2. Tier 1 hand-written `Eq`/`Hash` (`KEY_VALUE = 7`, 4 B, collisions)
     let mut dh: dict<Parity, int> = {Parity.Even: 1, Parity.Odd: 2, Parity.Zero: 3};
@@ -135,7 +147,7 @@ fn main() {
     );
     dh[Parity.Odd] = 100;
     let _ = dh.pop(Parity.Even);
-    print(f"tier1_hand_after: {len(dh)} {dh[Parity.Odd]} {dh.keys()}");
+    print(f"tier1_hand_after: {len(dh)} {dh[Parity.Odd]}", dh.keys(), dh.items(), dh);
 
     # 3. Tier 2 pointer-free (`KEY_VALUE = 7`, atomic)
     let mut dn: dict<NumKey, int> = {
@@ -148,6 +160,7 @@ fn main() {
         NumKey.Pair(1, 2) in dn,
     );
     print(f"tier2_num_sorted: {sorted(dn)}");
+    print("tier2_num_extra:", dn.keys(), dn.values(), dn.items(), dn);
 
     # 4. Tier 2 with pointers (`KEY_VALUE = 7`, GC-scanned) under rehash & deletion
     let mut dp: dict<TokenKey, str> = {};
@@ -171,10 +184,13 @@ fn main() {
     let its = dp.items();
     let first_pair = its[0];
     let last_key = ks[len(ks) - 1];
+    let dp_small: dict<TokenKey, str> = {TokenKey.Eof: "end"};
     print(
         f"tier2_ptr_items: {len(its)}",
         first_pair[0] == TokenKey.Named(kind="kw_1", tag=Color.Green) and first_pair[1] == "val_1",
         last_key == TokenKey.Named(kind="kw_79", tag=Color.Green),
+        len(dp.values()),
+        dp_small,
     );
 
     # 5. Tier 3 recursive (`KEY_CLASS = 5`)
@@ -187,6 +203,7 @@ fn main() {
         Expr.Neg(Expr.Num(1)) in de,
     );
     print(f"tier3_sorted: {sorted(de)}");
+    print("tier3_extra:", de.keys(), de.values(), de.items(), de);
 
     # 6. Generic union instances (Tier 2 `Either<int, str>` and Tier 1 `Phantom<int>`)
     let mut dg: dict<Either<int, str>, int> = {
