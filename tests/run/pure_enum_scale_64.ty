@@ -1,0 +1,53 @@
+# Large pure `enum` (64 members) scale & Wasm nesting-depth test (RFC-0018 §4.6, §7).
+# Exercises `.name`, `.ordinal`, `values()` (and fresh-list isolation),
+# `from_name()` (flat sequential `if`s, block depth 1), `match`, `==`, `hash`,
+# `print`, and `@derive(Ord)`.
+# milestone: M4
+# expect: 64 M00 0 M31 31 M63 63
+# expect: Big64.M00 Big64.M31 Big64.M63 None
+# expect: True True True 64
+# expect: first middle last other
+
+@derive(Ord)
+enum Big64 {
+    M00, M01, M02, M03, M04, M05, M06, M07
+    M08, M09, M10, M11, M12, M13, M14, M15
+    M16, M17, M18, M19, M20, M21, M22, M23
+    M24, M25, M26, M27, M28, M29, M30, M31
+    M32, M33, M34, M35, M36, M37, M38, M39
+    M40, M41, M42, M43, M44, M45, M46, M47
+    M48, M49, M50, M51, M52, M53, M54, M55
+    M56, M57, M58, M59, M60, M61, M62, M63
+}
+
+fn bucket(x: Big64) -> str {
+    match x {
+        Big64.M00 => { "first" }
+        Big64.M31 => { "middle" }
+        Big64.M63 => { "last" }
+        _ => { "other" }
+    }
+}
+
+fn main() {
+    let all = Big64.values();
+    let mut i = 0;
+    while i < len(all) {
+        if all[i].ordinal != i {
+            panic("ordinal mismatch");
+        }
+        let back = Big64.from_name(all[i].name);
+        if back is None {
+            panic("from_name failed");
+        }
+        if back != all[i] {
+            panic("roundtrip mismatch");
+        }
+        i += 1;
+    }
+    print(len(all), all[0].name, all[0].ordinal, all[31].name, all[31].ordinal, all[63].name, all[63].ordinal);
+    print(Big64.from_name("M00"), Big64.from_name("M31"), Big64.from_name("M63"), Big64.from_name("M64"));
+    all.clear();
+    print(Big64.M00 < Big64.M63, hash(Big64.M31) == hash(Big64.M31), Big64.M63 == Big64.M63, len(Big64.values()));
+    print(bucket(Big64.M00), bucket(Big64.M31), bucket(Big64.M63), bucket(Big64.M15));
+}

@@ -22,6 +22,8 @@
 //! `Ord` / `Hash` prerequisite on `Eq`, field-wise derivation — stays with
 //! the conformance check in `traits.rs`.
 
+mod derives;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -29,6 +31,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::Checker;
+use crate::enums::{is_pure_enum_builtin_trait, is_pure_enum_reserved};
 use crate::generics::is_builtin_type;
 use crate::traits::{Builtin, TraitId};
 
@@ -117,6 +120,8 @@ enum Origin {
     Field,
     Variant,
     Derived(Builtin),
+    /// Built-in `Eq` / `Hash` / `Repr` automatically implemented by a pure `enum`.
+    Builtin(Builtin),
     /// A method or associated function of an inherent `impl S`.
     Inherent {
         has_receiver: bool,
@@ -226,6 +231,16 @@ impl Checker<'_> {
                 .collect(),
         };
         for (name, origin) in names {
+            if decl.enum_kind() == Some(ast::EnumKind::Pure) && is_pure_enum_reserved(name.as_str())
+            {
+                self.report_pure_enum_reserved(
+                    decl.name().as_str(),
+                    name.as_str(),
+                    name.span,
+                    "pick another member name",
+                );
+                continue;
+            }
             // A repeated field or variant is reported when the types are
             // resolved.
             if !pending.members.iter().any(|m| m.name == name.name) {
@@ -236,78 +251,11 @@ impl Checker<'_> {
                 });
             }
         }
-        for name in decl.derives() {
-            let Some(builtin) = self.derivable(name, decl, structs) else {
-                continue;
-            };
-            if let Some((_, first)) = pending
-                .def
-                .traits
-                .iter()
-                .find(|(id, _)| *id == builtin.id())
-            {
-                let first = *first;
-                self.error(
-                    Diagnostic::error(format!("`{}` is derived twice", builtin.name()))
-                        .with_label(name.span, "listed again here")
-                        .with_secondary(first, "first listed here"),
-                );
-                continue;
-            }
-            let member = Member {
-                name: builtin.method().to_string(),
-                span: name.span,
-                origin: Origin::Derived(builtin),
-            };
-            if self.add_member(&mut pending, member) {
-                pending.def.traits.push((builtin.id(), name.span));
-                pending.def.derived.push(builtin);
-            }
+        if decl.enum_kind() == Some(ast::EnumKind::Pure) {
+            self.add_pure_enum_builtins(&mut pending, decl.name());
         }
+        self.add_decl_derives(&mut pending, decl, structs);
         pending
-    }
-
-    /// The builtin trait a name in `@derive(...)` derives, or `None` after
-    /// reporting a name that cannot be derived (RFC-0001 §4.5.5).
-    fn derivable(
-        &mut self,
-        name: &ast::Ident,
-        decl: &TypeDecl,
-        structs: &StructNames,
-    ) -> Option<Builtin> {
-        let text = name.as_str();
-        if let Some(id) = self.trait_of(name) {
-            if let Some(builtin) = Builtin::of_id(id).filter(|b| b.derivable()) {
-                return Some(builtin);
-            }
-            let hint = match Builtin::of_id(id) {
-                Some(builtin) => format!(
-                    "implement it by hand: `impl {text} for {} {{ fn {}(...) }}`",
-                    decl.name().as_str(),
-                    builtin.method()
-                ),
-                None => format!(
-                    "implement it by hand: `impl {text} for {} {{ ... }}`",
-                    decl.name().as_str()
-                ),
-            };
-            self.error(
-                Diagnostic::error(format!("the trait `{text}` cannot be derived"))
-                    .with_label(name.span, "not derivable")
-                    .with_help(hint)
-                    .with_note("only `Eq`, `Ord`, `Hash` and `Repr` can be derived"),
-            );
-            return None;
-        }
-        let diag = if let Some((_, kind)) = structs.get(&self.key_of(name)) {
-            Diagnostic::error(format!("`{text}` is {kind}, not a trait"))
-                .with_label(name.span, "not a trait")
-        } else {
-            Diagnostic::error(format!("cannot find trait `{text}` in this scope"))
-                .with_label(name.span, "not a known trait")
-        };
-        self.error(diag.with_help("only `Eq`, `Ord`, `Hash` and `Repr` can be derived"));
-        None
     }
 
     /// The struct an `impl` block is for, or `None` after reporting a target
@@ -515,6 +463,9 @@ impl Checker<'_> {
                 if self.reject_reserved_aug_dunder(&method.name) {
                     continue;
                 }
+                if self.reject_pure_enum_inherent_override(pending, method) {
+                    continue;
+                }
                 let has_receiver = method.is_method();
                 if !has_receiver && Builtin::from_method(method.name.as_str()).is_some() {
                     self.operator_needs_self(method);
@@ -665,6 +616,17 @@ impl Checker<'_> {
         }
         let derived = Builtin::of_id(id).filter(|b| pending.def.derived.contains(b));
         if let Some(builtin) = derived {
+            if pending.def.decl.enum_kind() == Some(ast::EnumKind::Pure)
+                && is_pure_enum_builtin_trait(builtin)
+            {
+                self.report_pure_enum_builtin_override(
+                    struct_name,
+                    builtin.name(),
+                    trait_ident.span,
+                    Some(pending.def.decl.name().span),
+                );
+                return None;
+            }
             let derive_span = pending
                 .def
                 .traits
@@ -739,12 +701,33 @@ impl Checker<'_> {
     /// Adds a member to the struct's namespace, reporting a name that is
     /// taken already (RFC-0001 §4.5.3). Returns whether it was added.
     fn add_member(&mut self, pending: &mut Pending, member: Member) -> bool {
+        if pending.def.decl.enum_kind() == Some(ast::EnumKind::Pure)
+            && is_pure_enum_reserved(member.name.as_str())
+        {
+            let enum_name = self.display_item(&self.decl_key(pending.def.decl.name()), member.span);
+            self.report_pure_enum_reserved(
+                &enum_name,
+                member.name.as_str(),
+                member.span,
+                "pick another method name",
+            );
+            return false;
+        }
         let Some(previous) = pending.members.iter().find(|m| m.name == member.name) else {
             pending.members.push(member);
             return true;
         };
         // Named as the module of the later member reads it (RFC-0005 §4.3 #7).
         let struct_name = self.display_item(&self.decl_key(pending.def.decl.name()), member.span);
+        if let Origin::Builtin(builtin) = previous.origin {
+            self.report_pure_enum_builtin_override(
+                &struct_name,
+                builtin.name(),
+                member.span,
+                Some(previous.span),
+            );
+            return false;
+        }
         let enum_kind = pending.def.decl.enum_kind();
         let diag = self.member_conflict(&struct_name, enum_kind, previous, &member);
         self.error(diag);
@@ -790,8 +773,11 @@ impl Checker<'_> {
             _ => {
                 let mut diag =
                     Diagnostic::error(format!("`{struct_name}` has two members named `{name}`"))
-                        .with_label(later.span, self.describe(later, struct_name))
-                        .with_secondary(earlier.span, self.describe(earlier, struct_name))
+                        .with_label(later.span, self.describe(later, struct_name, enum_kind))
+                        .with_secondary(
+                            earlier.span,
+                            self.describe(earlier, struct_name, enum_kind),
+                        )
                         .with_note(
                             "the fields, methods, associated functions and trait methods of a \
                      struct share one namespace",
@@ -827,12 +813,21 @@ impl Checker<'_> {
     }
 
     /// How a member reads in a namespace diagnostic.
-    fn describe(&self, member: &Member, struct_name: &str) -> String {
+    fn describe(
+        &self,
+        member: &Member,
+        struct_name: &str,
+        enum_kind: Option<ast::EnumKind>,
+    ) -> String {
         let name = member.name.as_str();
         match member.origin {
             Origin::Field => format!("the field `{name}`"),
-            Origin::Variant => format!("the variant `{name}`"),
+            Origin::Variant => {
+                let item_noun = enum_kind.map_or("variant", ast::EnumKind::item_noun);
+                format!("the {item_noun} `{name}`")
+            }
             Origin::Derived(builtin) => format!("`@derive({})` defines `{name}`", builtin.name()),
+            Origin::Builtin(builtin) => format!("built-in `{}` defines `{name}`", builtin.name()),
             Origin::Inherent { has_receiver: true } => format!("the method `{name}`"),
             Origin::Inherent {
                 has_receiver: false,

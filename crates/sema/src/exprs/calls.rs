@@ -46,7 +46,13 @@ impl Checker<'_> {
                 self.error_expr(span)
             }
             Type::Struct(class) => self.struct_method_call(class, recv, name, args, span),
-            Type::Enum(id) => self.enum_method_call(id, recv, name, args, span),
+            Type::Enum(id) => {
+                let base_name = match &base.kind {
+                    ast::ExprKind::Name(n) => Some(n.as_str()),
+                    _ => None,
+                };
+                self.enum_method_call(id, recv, base_name, name, args, span)
+            }
             Type::List(elem) => self.check_list_method(recv, elem, name, args, span),
             Type::Str => self.check_str_method(recv, name, args, span),
             Type::Bytes => self.check_bytes_method(recv, name, args, span),
@@ -574,12 +580,21 @@ impl Checker<'_> {
                     return self.error_expr(span);
                 }
                 let found = self.types.name(other);
+                let help = match self.types.get(other) {
+                    Type::Enum(id)
+                        if self.types.enum_info(id).kind == crate::types::EnumKind::Pure =>
+                    {
+                        "an `enum` needs `__lt__` (`@derive(Ord)` or `impl Ord`)"
+                    }
+                    Type::Enum(_) => "a `union` needs `__lt__` and `__eq__` (`@derive(Eq, Ord)`)",
+                    _ => "a struct needs `__lt__` and `__eq__` (`@derive(Eq, Ord)`)",
+                };
                 self.error(
                     Diagnostic::error(format!(
                         "`{builtin}` cannot be applied to values of type `{found}`"
                     ))
                     .with_label(span, "expected an `Ord` type such as `int` or `float`")
-                    .with_help("a struct needs `__lt__` and `__eq__` (`@derive(Eq, Ord)`)"),
+                    .with_help(help),
                 );
                 return self.error_expr(span);
             }

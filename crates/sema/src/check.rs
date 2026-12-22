@@ -480,6 +480,10 @@ impl<'a> Checker<'a> {
         value: &ast::Expr,
     ) -> Option<hir::Stmt> {
         let obj = self.check_expr(base);
+        if self.reject_pure_enum_prop_assign(&obj, attr) {
+            self.check_expr(value);
+            return None;
+        }
         let Some((class, field)) = self.resolve_field(&obj, attr) else {
             self.check_expr(value);
             return None;
@@ -582,6 +586,9 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Name(name) => self.assign_checked_name(name, target.span, value),
             ast::ExprKind::Attribute { base, attr } => {
                 let obj = self.check_expr(base);
+                if self.reject_pure_enum_prop_assign(&obj, attr) {
+                    return None;
+                }
                 let (class, field) = self.resolve_field(&obj, attr)?;
                 let declared = self.types.class(class).fields[field as usize].ty;
                 if !self.assignable(declared, value.ty) {

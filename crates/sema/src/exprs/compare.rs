@@ -264,7 +264,7 @@ impl Checker<'_> {
             Diagnostic::error(format!("`c_ptr` values cannot be compared with `{op}`"))
                 .with_label(entry.op_span, "`c_ptr` implements neither `Eq` nor `Ord`")
         } else {
-            let name = crate::types::type_name(other).to_string();
+            let name = self.types.type_kind_name(other).to_string();
             let name = if name == "list" || name == "tuple" {
                 self.types.name(ty)
             } else {

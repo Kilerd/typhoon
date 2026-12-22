@@ -1,0 +1,165 @@
+# Pure `enum` core lifecycle (RFC-0018 §4.4–§4.6): default `Eq`, `Hash`,
+# `Repr`; opt-in `@derive(Ord)` without `Eq`; custom `impl Ord`; `impl` methods
+# and associated functions with `Self`; user trait; `.name`, `.ordinal`,
+# `E.values()`, `E.from_name(str)`; `E | None`; `match` statements and
+# expressions; generic trait bounds `Eq`/`Hash`/`Repr`/`Ord`; `const match`
+# `enum =>` vs `union =>`; and confirming `union` does not reserve the 6 names.
+# milestone: M4
+# expect: Color.Green Green 1 True True True
+# expect: Color.Green [Color.Red, Color.Green, Color.Blue]
+# expect: True False
+# expect: True True False
+# expect: [Color.Red, Color.Green, Color.Blue]
+# expect: ["0:Red", "1:Green", "2:Blue"]
+# expect: found blue True None None
+# expect: True True [Priority.High, Priority.Mid, Priority.Low]
+# expect: color:Green primary=False
+# expect: eq=True hash=True repr=Color.Red ord=True
+# expect: enum:Color union:ReservedUnion
+# expect: ReservedUnion.name ok
+# expect: nested=ok-red,pair-green
+
+@derive(Ord)
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+impl Color {
+    fn is_primary(self) -> bool {
+        match self {
+            Self.Red | Self.Blue => { True }
+            Self.Green => { False }
+        }
+    }
+
+    fn count() -> int {
+        len(Self.values())
+    }
+
+    fn parse(s: str) -> Self | None {
+        Self.from_name(s)
+    }
+
+    fn tag_str(self) -> str {
+        f"{self.ordinal}:{self.name}"
+    }
+}
+
+trait Describe {
+    fn describe(self) -> str;
+}
+
+impl Describe for Color {
+    fn describe(self) -> str {
+        f"color:{self.name} primary={self.is_primary()}"
+    }
+}
+
+# Custom `impl Ord` (reverse declaration order).
+enum Priority {
+    Low
+    Mid
+    High
+}
+
+impl Ord for Priority {
+    fn __lt__(self, other: Self) -> bool {
+        self.ordinal > other.ordinal
+    }
+}
+
+# Tagged `union` does not reserve `name`/`ordinal`/`value`/`values`/`from_name`/`from_value`.
+@derive(Eq, Repr)
+union ReservedUnion {
+    name
+    ordinal
+    value
+    values
+    from_name
+    from_value
+}
+
+impl ReservedUnion {
+    fn tag_ok(self) -> str {
+        match self {
+            ReservedUnion.name => { "ok" }
+            _ => { "other" }
+        }
+    }
+}
+
+fn check_eq<T: Eq>(a: T, b: T) -> bool {
+    a == b
+}
+
+fn check_hash<T: Hash>(a: T, b: T) -> bool {
+    hash(a) == hash(b)
+}
+
+fn check_repr<T: Repr>(x: T) -> str {
+    f"{x}"
+}
+
+fn check_ord<T: Ord>(a: T, b: T) -> bool {
+    a < b
+}
+
+fn classify<T>(x: T) -> str {
+    const match T {
+        enum => { "enum:" + @type_name(T) }
+        union => { "union:" + @type_name(T) }
+        _ => { "other:" + @type_name(T) }
+    }
+}
+
+fn main() {
+    let c = Color.Green;
+    print(c, c.name, c.ordinal, c == Color.Green, c != Color.Red, Color.count() == 3);
+    print(str(c), Color.values());
+    print(hash(c) == hash(Color.Green), hash(Color.Red) == hash(Color.Blue));
+    print(Color.Red < Color.Blue, Color.Green <= Color.Green, Color.Blue < Color.Red);
+    print(sorted([Color.Blue, Color.Red, Color.Green]));
+
+    let mut labels: list<str> = [];
+    for item in Color.values() {
+        labels.append(item.tag_str());
+    }
+    print(labels);
+
+    let parsed: Color | None = Color.parse("Blue");
+    let found = match parsed {
+        Color.Blue => { "found blue" }
+        _ => { "other" }
+    };
+    let miss1 = Color.from_name("Yellow");
+    let miss2 = Color.from_name("blue");
+    print(found, Color.Blue.is_primary(), miss1, miss2);
+
+    print(
+        Priority.High < Priority.Low,
+        min(Priority.Low, Priority.High) == Priority.High,
+        sorted([Priority.Low, Priority.High, Priority.Mid])
+    );
+
+    print(c.describe());
+    print(
+        f"eq={check_eq(Color.Red, Color.Red)} hash={check_hash(Color.Red, Color.Red)} repr={check_repr(Color.Red)} ord={check_ord(Color.Red, Color.Blue)}"
+    );
+    print(classify(Color.Red), classify(ReservedUnion.name));
+    print(ReservedUnion.name, ReservedUnion.name.tag_ok());
+
+    let res: Result<Color, str> = Ok(Color.Red);
+    let r_tag = match res {
+        Ok(Color.Red) => { "ok-red" }
+        Ok(_) => { "ok-other" }
+        Err(_) => { "err" }
+    };
+    let pair = (Color.Green, 7);
+    let p_tag = match pair {
+        (Color.Green, _) => { "pair-green" }
+        _ => { "pair-other" }
+    };
+    print(f"nested={r_tag},{p_tag}");
+}

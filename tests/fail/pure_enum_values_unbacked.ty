@@ -1,0 +1,28 @@
+# Unbacked pure `enum` value errors in PR 2 (RFC-0018 §4.8 #10, #16, #17):
+# `= expr` without a backing type, `.value`, and `E.from_value(...)`. In PR 2
+# help texts omit `: int` / `: str` suggestions.
+# milestone: M4
+# errors: 4
+# error: member `A` cannot have a value without a backing type
+# error: member `B` cannot have a value without a backing type
+# error: remove `= ...`
+# error: enum `Color` has no backing type, so `.value` is not available
+# error: use `.ordinal` for the 0-based index
+# error: enum `Color` has no backing type, so `Color.from_value` is not available
+# error: use `Color.from_name(...)`
+
+enum Bad {
+    A = 1
+    B = "x"
+}
+
+enum Color {
+    Red
+    Green
+}
+
+fn main() {
+    let c = Color.Red;
+    let _ = c.value;
+    let _ = Color.from_value(1);
+}

@@ -1,0 +1,63 @@
+# The six reserved built-in member names on pure `enum` (RFC-0018 §4.5 #4,
+# §4.8 #6): rejected as declared members, inherent methods/associated
+# functions, and trait methods (written, default, or required — without
+# cascading missing-method diagnostics).
+# milestone: M4
+# errors: 15
+# error: `name` is a reserved built-in member of pure `enum` `BadMembers`
+# error: `ordinal` is a reserved built-in member of pure `enum` `BadMembers`
+# error: `value` is a reserved built-in member of pure `enum` `BadMembers`
+# error: `values` is a reserved built-in member of pure `enum` `BadMembers`
+# error: `from_name` is a reserved built-in member of pure `enum` `BadMembers`
+# error: `from_value` is a reserved built-in member of pure `enum` `BadMembers`
+# error: `name` is a reserved built-in member of pure `enum` `Clean`
+# error: `ordinal` is a reserved built-in member of pure `enum` `Clean`
+# error: `value` is a reserved built-in member of pure `enum` `Clean`
+# error: `values` is a reserved built-in member of pure `enum` `Clean`
+# error: `from_name` is a reserved built-in member of pure `enum` `Clean`
+# error: `from_value` is a reserved built-in member of pure `enum` `Clean`
+
+enum BadMembers {
+    name
+    ordinal
+    value
+    values
+    from_name
+    from_value
+    Valid
+}
+
+enum Clean {
+    Alpha
+}
+
+impl Clean {
+    fn name(self) -> str { "a" }
+    fn ordinal(self) -> int { 0 }
+    fn value(self) -> int { 0 }
+    fn values() -> int { 0 }
+    fn from_name(s: str) -> int { 0 }
+    fn from_value(n: int) -> int { 0 }
+}
+
+trait HasName {
+    fn name(self) -> str;
+}
+
+impl HasName for Clean {
+    fn name(self) -> str { "a" }
+}
+
+trait HasOrdinal {
+    fn ordinal(self) -> int { 0 }
+}
+
+impl HasOrdinal for Clean {}
+
+trait HasValue {
+    fn value(self) -> int;
+}
+
+impl HasValue for Clean {}
+
+fn main() {}

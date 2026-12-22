@@ -1,0 +1,91 @@
+# Pure `enum` access discipline and kind-aware diagnostics (RFC-0018 §4.3 #2,
+# §4.6 #1, §4.8 #15, #18, #19): `is` rejection, read-only properties, calling
+# properties as methods, reading properties on the type, calling associated
+# functions on instances, positional-only `from_name`, arity/type mismatches,
+# and `enum`/`member` diagnostic wording.
+# milestone: M4
+# errors: 26
+# error: `is` cannot test enum members; use `match` or `==`
+# error: `is` cannot compare enum values
+# error: cannot assign to built-in property `name` of enum `Color`
+# error: cannot assign to built-in property `ordinal` of enum `Color`
+# error: cannot assign to built-in property `value` of enum `Color`
+# error: `name` is a property of enum `Color`, not a method
+# error: write `c.name` without `()`
+# error: `ordinal` is a property of enum `Color`, not a method
+# error: `value` is a property of enum `Color`, not a method
+# error: property `name` must be accessed on a value of enum `Color`, not the type
+# error: property `ordinal` must be accessed on a value of enum `Color`, not the type
+# error: property `value` must be accessed on a value of enum `Color`, not the type
+# error: `values` is an associated function of `Color`, not a method
+# error: `from_name` is an associated function of `Color`, not a method
+# error: `from_value` is an associated function of `Color`, not a method
+# error: `Color.values` takes 0 arguments but 1 was supplied
+# error: `Color.from_name` takes a positional argument only
+# error: mismatched types: expected `str`, found `int`
+# error: no ordering for enum values
+# error: enum member `Color.Red` has no payload
+# error: the earlier arm binds a variable named `Red` instead of matching a member; did you mean `Color.Red`?
+# error: an `enum` needs `__lt__` (`@derive(Ord)` or `impl Ord`)
+# error: pure enums with `__lt__` (derive or implement `Ord`)
+# error: the member `A` is declared twice
+# error: member `A` conflicts with member `A` of enum `Dup`
+
+enum Color {
+    Red
+    Green
+}
+
+enum Dup {
+    A
+    A
+}
+
+impl Dup {
+    fn A(self) -> int { 0 }
+}
+
+fn main() {
+    let c = Color.Red;
+    let d = Color.Green;
+
+    let _ = c is Color.Red;
+    let _ = c is d;
+
+    c.name = "x";
+    c.ordinal = 1;
+    c.value = 1;
+    c.ordinal += 1;
+
+    let _ = c.name();
+    let _ = c.ordinal();
+    let _ = c.value();
+
+    let _ = Color.name;
+    let _ = Color.ordinal;
+    let _ = Color.value;
+    let _ = Color.name();
+
+    let _ = c.values();
+    let _ = c.from_name("Red");
+    let _ = c.from_value(1);
+
+    let _ = Color.values(1);
+    let _ = Color.from_name(name="Red");
+    let _ = Color.from_name(42);
+
+    let _ = c < d;
+
+    match c {
+        Color.Red(_) => {}
+        _ => {}
+    }
+
+    match c {
+        Red => {}
+        Color.Green => {}
+    }
+
+    let _ = min(c, d);
+    let _ = sorted(Color.values());
+}

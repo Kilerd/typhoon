@@ -1,0 +1,35 @@
+# Cross-module `pub enum` (RFC-0018 §4.4–§4.6): accessed via both module alias
+# (`palette.Color`) and imported name (`Color`), with built-in `.name`,
+# `.ordinal`, `values()`, `from_name()`, `Eq`/`Hash`/`Repr`/`Ord`, bare repr
+# name, `match`, `pub` methods, and orphan-rule local trait `impl`.
+# milestone: M4
+# expect: Color.Red Red 0 True
+# expect: [Color.Red, Color.Green, Color.Blue] Color.Green None
+# expect: True True True
+# expect: label=Blue warm=False
+
+import palette;
+import palette.Color;
+
+trait Label {
+    fn label(self) -> str;
+}
+
+impl Label for palette.Color {
+    fn label(self) -> str {
+        f"label={self.name}"
+    }
+}
+
+fn main() {
+    let r = palette.Color.first();
+    print(r, r.name, r.ordinal, r.is_warm());
+    print(palette.Color.values(), Color.from_name("Green"), palette.Color.from_name("None"));
+    print(r == Color.Red, hash(r) == hash(palette.Color.Red), Color.Red < palette.Color.Blue);
+    let b = palette.Color.Blue;
+    let warm = match b {
+        palette.Color.Red => { True }
+        Color.Green | Color.Blue => { False }
+    };
+    print(b.label(), f"warm={warm}");
+}
