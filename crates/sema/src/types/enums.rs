@@ -115,6 +115,26 @@ pub struct InlineLayout {
 /// The canonical inline size up to which an enum is Tier 2.
 const MAX_INLINE_BYTES: u64 = 32;
 
+/// Compile-time backing values of a backed pure `enum`
+/// (RFC-0018 §4.4 #2, §4.9 #1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnumBacking {
+    /// `: int` backing values, one per member in declaration order.
+    Int(Vec<i64>),
+    /// `: str` backing values, one per member in declaration order.
+    Str(Vec<String>),
+}
+
+impl EnumBacking {
+    /// The backing value [`TypeId`] (`int` or `str`).
+    pub fn ty(&self) -> TypeId {
+        match self {
+            EnumBacking::Int(_) => TypeId::INT,
+            EnumBacking::Str(_) => TypeId::STR,
+        }
+    }
+}
+
 /// Target pointer layout passed to [`TypeTable::table_key_desc`], so a
 /// `KEY_VALUE` descriptor packs the key's exact byte size and alignment on
 /// the target backend (RFC-0008 §4.6 #3).
@@ -144,6 +164,11 @@ impl TargetLayout {
 pub struct EnumInfo {
     /// Whether this was declared with `union` or `enum` (RFC-0018).
     pub kind: EnumKind,
+    /// Optional compile-time backing values of a pure `enum` (RFC-0018 §4.4 #2).
+    pub backing: Option<EnumBacking>,
+    /// Whether a `: <type>` backing annotation was written but failed validation,
+    /// suppressing cascading "has no backing type" diagnostics on `.value` / `from_value`.
+    pub backing_invalid: bool,
     /// The name as run-time text spells it: always bare (RFC-0005 §4.3 #7).
     pub name: String,
     /// Where it is declared.
@@ -162,6 +187,11 @@ pub struct EnumInfo {
 }
 
 impl EnumInfo {
+    /// The backing value type (`TypeId::INT` or `TypeId::STR`), if backed.
+    pub fn backing_type(&self) -> Option<TypeId> {
+        self.backing.as_ref().map(EnumBacking::ty)
+    }
+
     /// Whether this enum qualifies for the zero-callback `KEY_I32 = 6`
     /// table fast path: Tier 1 (`EnumLayout::Unit`) with compiler-derived
     /// `Eq` and `Hash` (including pure `enum`, RFC-0008 §4.6 #3, RFC-0018 §4.5 #1).
@@ -186,6 +216,8 @@ impl TypeTable {
         let id = EnumId(self.enums.len() as u32);
         self.enums.push(EnumInfo {
             kind: EnumKind::Union,
+            backing: None,
+            backing_invalid: false,
             name: path.base.clone(),
             path,
             variants: Vec::new(),
@@ -200,6 +232,16 @@ impl TypeTable {
     /// Sets the [`EnumKind`] of an enum declared by [`TypeTable::declare_enum`].
     pub fn set_enum_kind(&mut self, id: EnumId, kind: EnumKind) {
         self.enums[id.index()].kind = kind;
+    }
+
+    /// Sets the optional [`EnumBacking`] of a pure `enum`.
+    pub fn set_enum_backing(&mut self, id: EnumId, backing: Option<EnumBacking>) {
+        self.enums[id.index()].backing = backing;
+    }
+
+    /// Marks a pure `enum` whose `: <type>` backing annotation failed validation.
+    pub(crate) fn set_enum_backing_invalid(&mut self, id: EnumId) {
+        self.enums[id.index()].backing_invalid = true;
     }
 
     /// Records whether both `Eq` and `Hash` are compiler-derived on `id`.

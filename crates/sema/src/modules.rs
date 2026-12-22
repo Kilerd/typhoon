@@ -31,6 +31,7 @@ mod coherence;
 mod imports;
 mod interface;
 mod qualify;
+mod qualify_native_only;
 mod qualify_reflect;
 mod std_diag;
 mod visibility;

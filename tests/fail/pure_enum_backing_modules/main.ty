@@ -1,0 +1,41 @@
+# Cross-module pure `enum` backing errors: private/missing cross-module
+# constants, module alias used as backing type or member value, no cascading
+# #16/#17 after invalid backing header, and bare enum name in #16/#17 help.
+# milestone: M4
+# errors: 6
+# error: constant `SECRET` is private to module `errs`
+# error: module `errs` has no item `NO_SUCH`
+# error: module `errs` is not a type
+# error: module `errs` is not a value
+# error: enum `errs.Unbacked` has no backing type, so `.value` is not available
+# error: declare a backing type such as `enum Unbacked: int` or `enum Unbacked: str`
+# error: enum `errs.Unbacked` has no backing type, so `errs.Unbacked.from_value` is not available
+# error: use `errs.Unbacked.from_name(...)` or declare a backing type such as `enum Unbacked: int` or `enum Unbacked: str`
+
+import errs;
+
+enum PrivRef: int {
+    A = errs.SECRET
+}
+
+enum MissingRef: int {
+    A = errs.NO_SUCH
+}
+
+enum ModAsType: errs {
+    A = 1
+}
+
+enum ModAsVal: int {
+    A = errs
+}
+
+fn main() {
+    # `ModAsType` already errored on its header; `.value` / `from_value` stay quiet.
+    let _ = ModAsType.A.value;
+    let _ = ModAsType.from_value(1);
+
+    let u = errs.Unbacked.A;
+    let _ = u.value;
+    let _ = errs.Unbacked.from_value(1);
+}
