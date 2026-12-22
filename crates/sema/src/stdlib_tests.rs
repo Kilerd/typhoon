@@ -35,7 +35,16 @@ fn std_items_belong_to_known_modules_without_duplicates() {
         );
         let expected_target = if matches!(item.module, "std.net" | "std.signal")
             || (item.module == "std.process" && item.name != "exit")
-        {
+            || (item.module == "std.env" && item.name == "current_exe")
+            || (item.module == "std.fs"
+                && matches!(
+                    item.name,
+                    "create_dir_all"
+                        | "remove_file"
+                        | "remove_dir_all"
+                        | "make_temp_dir"
+                        | "canonicalize"
+                )) {
             Targets::NativeOnly
         } else {
             Targets::Both
@@ -46,6 +55,7 @@ fn std_items_belong_to_known_modules_without_duplicates() {
     assert!(is_native_only_module("std.signal"));
     assert!(!is_native_only_module("std.process"));
     assert!(!is_native_only_module("std.fs"));
+    assert!(!is_native_only_module("std.env"));
     assert!(!is_native_only_module("std.os"));
 }
 
@@ -82,6 +92,7 @@ fn no_std_item_collides_with_a_submodule() {
 fn lookups_and_suggestions_match_table() {
     assert_eq!(lookup_fn("std.env.args"), Some(StdFn::EnvArgs));
     assert_eq!(lookup_fn("std.env.get"), Some(StdFn::EnvGet));
+    assert_eq!(lookup_fn("std.env.current_exe"), Some(StdFn::EnvCurrentExe));
     assert_eq!(lookup_fn("std.io.read_stdin"), Some(StdFn::IoReadStdin));
     assert_eq!(
         lookup_fn("std.io.read_stdin_bytes"),
@@ -99,6 +110,23 @@ fn lookups_and_suggestions_match_table() {
     assert_eq!(lookup_fn("std.fs.exists"), Some(StdFn::FsExists));
     assert_eq!(lookup_fn("std.fs.is_file"), Some(StdFn::FsIsFile));
     assert_eq!(lookup_fn("std.fs.is_dir"), Some(StdFn::FsIsDir));
+    assert_eq!(
+        lookup_fn("std.fs.create_dir_all"),
+        Some(StdFn::FsCreateDirAll)
+    );
+    assert_eq!(lookup_fn("std.fs.remove_file"), Some(StdFn::FsRemoveFile));
+    assert_eq!(
+        lookup_fn("std.fs.remove_dir_all"),
+        Some(StdFn::FsRemoveDirAll)
+    );
+    assert_eq!(
+        lookup_fn("std.fs.make_temp_dir"),
+        Some(StdFn::FsMakeTempDir)
+    );
+    assert_eq!(
+        lookup_fn("std.fs.canonicalize"),
+        Some(StdFn::FsCanonicalize)
+    );
     assert_eq!(lookup_fn("std.net.listen"), Some(StdFn::Net(NetFn::Listen)));
     assert_eq!(
         lookup_fn("std.net.connect"),

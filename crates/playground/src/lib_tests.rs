@@ -779,3 +779,71 @@ fn playground_rejects_std_process_subprocess_and_keeps_exit_portable() {
         "got:\n{dead_diags}"
     );
 }
+
+#[test]
+fn playground_rejects_native_fs_and_env_and_keeps_not_found_portable() {
+    let portable = "\
+import std.env;
+import std.fs;
+
+fn main() {
+    let _ = env.get(\"HOME\");
+    let r = fs.read_text(\"missing.txt\");
+    if r is Err {
+        print(r.not_found());
+    }
+}
+";
+    let ok_out = compile_playground(portable);
+    assert!(
+        ok_out.ok,
+        "portable std.fs/std.env/not_found must compile: {:?}",
+        ok_out.diagnostics
+    );
+    let ok_wasm = compile_wasm_playground(portable);
+    assert!(
+        ok_wasm.ok,
+        "portable std.fs/std.env/not_found wasm must compile: {:?}",
+        ok_wasm.diagnostics
+    );
+
+    let fs_src = "import std.fs;\n\nfn main() {\n    let _ = fs.create_dir_all(\"a\");\n}\n";
+    let fs_out = compile_playground(fs_src);
+    assert!(!fs_out.ok);
+    assert!(fs_out.llvm_ir.is_none());
+    let fs_diags = all_diagnostics(&fs_out);
+    assert!(
+        fs_diags.contains("`fs.create_dir_all` is only available on the native target"),
+        "got:\n{fs_diags}"
+    );
+    assert!(
+        fs_diags.contains(
+            "the playground runs WebAssembly; use the command-line compiler for native `std.fs` operations"
+        ),
+        "got:\n{fs_diags}"
+    );
+    let fs_wasm = compile_wasm_playground(fs_src);
+    assert!(!fs_wasm.ok);
+    assert!(fs_wasm.wasm.is_none());
+    assert_eq!(fs_wasm.diagnostics, fs_out.diagnostics);
+
+    let env_src = "import std.env;\n\nfn main() {\n    let _ = env.current_exe();\n}\n";
+    let env_out = compile_playground(env_src);
+    assert!(!env_out.ok);
+    assert!(env_out.llvm_ir.is_none());
+    let env_diags = all_diagnostics(&env_out);
+    assert!(
+        env_diags.contains("`env.current_exe` is only available on the native target"),
+        "got:\n{env_diags}"
+    );
+    assert!(
+        env_diags.contains(
+            "the playground runs WebAssembly; use the command-line compiler for native `std.env` operations"
+        ),
+        "got:\n{env_diags}"
+    );
+    let env_wasm = compile_wasm_playground(env_src);
+    assert!(!env_wasm.ok);
+    assert!(env_wasm.wasm.is_none());
+    assert_eq!(env_wasm.diagnostics, env_out.diagnostics);
+}
