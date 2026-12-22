@@ -17,6 +17,9 @@
 # expect: Status.NotFound 404
 # expect: 200 1 Status.ServerError 2 Method.Utf8 3
 # expect: 3 3
+# expect: 201 LaterConst.Created
+# expect: ok-200 True 2 {Status.Success, Status.NotFound}
+# expect: 2 True 2 {Method.Empty, Method.Utf8}
 
 const BASE_ERR: int = 500;
 const API_PREFIX: str = "/api";
@@ -71,6 +74,12 @@ enum OneInt: int {
 enum OneStr: str {
     Blank = ""
 }
+
+enum LaterConst: int {
+    Created = LATER_CODE
+}
+
+const LATER_CODE: int = 201;
 
 @derive(Ord)
 enum DeclOrder: int {
@@ -210,4 +219,18 @@ fn main() {
     xs.clear();
     let n2 = len(Status.values());
     print(n1, n2);
+
+    # Backing value referencing a `const` declared later in the file
+    print(LaterConst.Created.value, LaterConst.from_value(201));
+
+    # Integration with RFC-0008 part 5: backed `: int` and `: str` pure enums
+    # work out of the box as `dict` keys and `set` elements (`KEY_I32 = 6`).
+    let labels: dict<Status, str> = {Status.Success: "ok", Status.NotFound: "miss"};
+    labels[Status.Success] = "ok-200";
+    let seen_st: set<Status> = {Status.Success, Status.NotFound, Status.Success};
+    print(labels[Status.Success], Status.NotFound in labels, len(seen_st), seen_st);
+
+    let counts: dict<Method, int> = {Method.Empty: 1, Method.Utf8: 2};
+    let seen_m: set<Method> = {Method.Empty, Method.Utf8, Method.Empty};
+    print(counts[Method.Utf8], Method.Empty in counts, len(seen_m), seen_m);
 }

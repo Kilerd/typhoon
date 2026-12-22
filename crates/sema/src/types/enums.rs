@@ -166,6 +166,9 @@ pub struct EnumInfo {
     pub kind: EnumKind,
     /// Optional compile-time backing values of a pure `enum` (RFC-0018 §4.4 #2).
     pub backing: Option<EnumBacking>,
+    /// Whether a `: <type>` backing annotation was written but failed validation,
+    /// suppressing cascading "has no backing type" diagnostics on `.value` / `from_value`.
+    pub backing_invalid: bool,
     /// The name as run-time text spells it: always bare (RFC-0005 §4.3 #7).
     pub name: String,
     /// Where it is declared.
@@ -214,6 +217,7 @@ impl TypeTable {
         self.enums.push(EnumInfo {
             kind: EnumKind::Union,
             backing: None,
+            backing_invalid: false,
             name: path.base.clone(),
             path,
             variants: Vec::new(),
@@ -233,6 +237,11 @@ impl TypeTable {
     /// Sets the optional [`EnumBacking`] of a pure `enum`.
     pub fn set_enum_backing(&mut self, id: EnumId, backing: Option<EnumBacking>) {
         self.enums[id.index()].backing = backing;
+    }
+
+    /// Marks a pure `enum` whose `: <type>` backing annotation failed validation.
+    pub(crate) fn set_enum_backing_invalid(&mut self, id: EnumId) {
+        self.enums[id.index()].backing_invalid = true;
     }
 
     /// Records whether both `Eq` and `Hash` are compiler-derived on `id`.

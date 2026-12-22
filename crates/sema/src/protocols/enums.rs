@@ -247,7 +247,7 @@ impl Checker<'_> {
         self.types
             .enum_info(id)
             .backing_type()
-            .unwrap_or(TypeId::ERROR)
+            .unwrap_or_else(|| unreachable!("backing helpers require a backed pure `enum`"))
     }
 
     /// `(self: E) -> str`: `Stmt::Switch` on `EnumTag(self)` with cases `0..N-2`
@@ -286,7 +286,7 @@ impl Checker<'_> {
                 let fallback = expr(hir::ExprKind::Str(String::new()), TypeId::STR, span);
                 pure_enum_tag_switch_body(subject, values, fallback)
             }
-            None => Vec::new(),
+            None => unreachable!("`.value` helper is only synthesized for backed pure `enum`"),
         }
     }
 
@@ -343,26 +343,13 @@ impl Checker<'_> {
                 let cases = vals
                     .into_iter()
                     .enumerate()
-                    .map(|(idx, val)| {
-                        let ctor = expr(
-                            hir::ExprKind::EnumCtor {
-                                enum_id: id,
-                                variant_idx: idx as u32,
-                                args: Vec::new(),
-                                eval_order: Vec::new(),
-                            },
-                            ty,
-                            span,
-                        );
-                        let some = expr(hir::ExprKind::OptionalSome(Box::new(ctor)), opt_ty, span);
-                        (val, vec![ret(some)])
-                    })
+                    .map(|(idx, val)| (val, vec![ret(some_enum_ctor(id, idx, ty, opt_ty, span))]))
                     .collect();
                 let default = vec![ret(expr(hir::ExprKind::NoneRef, opt_ty, span))];
                 vec![switch(local(THIS, TypeId::INT, span), cases, default)]
             }
             Some(EnumBacking::Str(vals)) => self.pure_enum_str_lookup_body(id, ty, vals, span),
-            None => Vec::new(),
+            None => unreachable!("`from_value` helper is only synthesized for backed pure `enum`"),
         }
     }
 
@@ -387,22 +374,29 @@ impl Checker<'_> {
                 TypeId::BOOL,
                 span,
             );
-            let ctor = expr(
-                hir::ExprKind::EnumCtor {
-                    enum_id: id,
-                    variant_idx: idx as u32,
-                    args: Vec::new(),
-                    eval_order: Vec::new(),
-                },
-                ty,
-                span,
-            );
-            let some = expr(hir::ExprKind::OptionalSome(Box::new(ctor)), opt_ty, span);
-            stmts.push(when(cond, vec![ret(some)]));
+            stmts.push(when(
+                cond,
+                vec![ret(some_enum_ctor(id, idx, ty, opt_ty, span))],
+            ));
         }
         stmts.push(ret(expr(hir::ExprKind::NoneRef, opt_ty, span)));
         stmts
     }
+}
+
+/// `OptionalSome(EnumCtor(id, idx))` typed as `opt_ty` (`E | None`).
+fn some_enum_ctor(id: EnumId, idx: usize, ty: TypeId, opt_ty: TypeId, span: Span) -> hir::Expr {
+    let ctor = expr(
+        hir::ExprKind::EnumCtor {
+            enum_id: id,
+            variant_idx: idx as u32,
+            args: Vec::new(),
+            eval_order: Vec::new(),
+        },
+        ty,
+        span,
+    );
+    expr(hir::ExprKind::OptionalSome(Box::new(ctor)), opt_ty, span)
 }
 
 /// `Stmt::Switch` on `EnumTag(self)` returning `values[0..N-1]` in cases and

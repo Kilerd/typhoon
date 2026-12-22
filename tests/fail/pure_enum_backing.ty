@@ -5,7 +5,7 @@
 # no implicit conversion to/from `int`/`str`, keyword/arity/type errors on
 # `from_value`, and read-only/property misuse on backed enums.
 # milestone: M4
-# errors: 37
+# errors: 39
 # error: invalid backing type `float` for enum `BadFloat`
 # error: an `enum` backing type must be `int` or `str`
 # error: invalid backing type `bool` for enum `BadBool`
@@ -13,6 +13,7 @@
 # error: invalid backing type `Point` for enum `BadStruct`
 # error: invalid backing type `int | None` for enum `BadOpt`
 # error: invalid backing type `None` for enum `BadNone`
+# error: cannot find type `NoSuchType` in this scope
 # error: enum `MissingInt` has backing type `int`, so member `B` must specify a value
 # error: write `B = <int>`
 # error: enum `MissingStr` has backing type `str`, so member `B` must specify a value
@@ -54,6 +55,7 @@ enum BadBytes: bytes { A = b"a" }
 enum BadStruct: Point { A = 1 }
 enum BadOpt: int | None { A = 1 }
 enum BadNone: None { A = 1 }
+enum BadUnknown: NoSuchType { A = 1 }
 
 enum MissingInt: int {
     A = 1
@@ -126,8 +128,16 @@ fn main() {
     let cur = Status.Success;
     cur.value = 1;
     cur.value += 1;
+    let mut other = 0;
+    cur.value, other = 1, 2;
     let _ = cur.value();
     let _ = Status.Success.value();
     let _ = Status.value;
     let _ = cur.from_value(200);
+
+    # Invalid/unresolved backing headers must not cascade into #16/#17 errors.
+    let _ = BadFloat.A.value;
+    let _ = BadFloat.from_value(1.0);
+    let _ = BadUnknown.A.value;
+    let _ = BadUnknown.from_value(1);
 }

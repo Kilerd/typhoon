@@ -73,8 +73,7 @@ impl Checker<'_> {
         let variants = self.resolve_enum_variants(decl);
         self.types.set_variants(id, variants);
         if decl.kind == ast::EnumKind::Pure {
-            let backing = self.resolve_pure_enum_backing(decl);
-            self.types.set_enum_backing(id, backing);
+            self.resolve_pure_enum_backing(id, decl);
         }
     }
 
@@ -117,7 +116,7 @@ impl Checker<'_> {
 
     /// Validates optional `: int` / `: str` backing type and explicit constant
     /// member values on a pure `enum` (RFC-0018 §4.4 #2, §4.8 #8–#12).
-    fn resolve_pure_enum_backing(&mut self, decl: &ast::EnumDecl) -> Option<EnumBacking> {
+    fn resolve_pure_enum_backing(&mut self, id: EnumId, decl: &ast::EnumDecl) {
         let enum_name = decl.name.as_str();
         let Some(backing_expr) = &decl.backing else {
             for variant in &decl.variants {
@@ -135,15 +134,16 @@ impl Checker<'_> {
                     );
                 }
             }
-            return None;
+            return;
         };
         let backing_ty = self.resolve_type(backing_expr);
         if backing_ty == TypeId::ERROR {
-            return None;
+            self.types.set_enum_backing_invalid(id);
+            return;
         }
-        match backing_ty {
-            TypeId::INT => Some(self.eval_int_backing(decl)),
-            TypeId::STR => Some(self.eval_str_backing(decl)),
+        let backing = match backing_ty {
+            TypeId::INT => self.eval_int_backing(decl),
+            TypeId::STR => self.eval_str_backing(decl),
             _ => {
                 let ty_name = self.types.name(backing_ty);
                 self.error(
@@ -153,9 +153,11 @@ impl Checker<'_> {
                     .with_label(backing_expr.span, "expected `int` or `str`")
                     .with_help("an `enum` backing type must be `int` or `str`"),
                 );
-                None
+                self.types.set_enum_backing_invalid(id);
+                return;
             }
-        }
+        };
+        self.types.set_enum_backing(id, Some(backing));
     }
 
     /// Evaluates and checks uniqueness of `: int` backing values.

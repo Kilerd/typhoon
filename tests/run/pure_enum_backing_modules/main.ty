@@ -7,6 +7,7 @@
 # expect: HttpErr.NotFound HttpErr.Unavailable HttpErr.Custom None
 # expect: GET GET_ALL err:io
 # expect: Verb.Get Verb.GetAll Verb.ErrIo None
+# expect: 200 404 RemoteCode.OkCode None
 
 import errs;
 import errs.GET_VERB;
@@ -37,5 +38,11 @@ fn main() {
         Verb.from_value("GET_ALL"),
         Verb.from_value("err:io"),
         Verb.from_value("POST"),
+    );
+    print(
+        errs.RemoteCode.OkCode.value,
+        errs.RemoteCode.ErrCode.value,
+        errs.RemoteCode.from_value(200),
+        errs.RemoteCode.from_value(500),
     );
 }

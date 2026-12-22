@@ -145,11 +145,16 @@ impl Checker<'_> {
                 Ok(self.call_fn(func, vec![obj], vec![0], span))
             }
             "value" => {
-                if self.types.enum_info(id).backing_type().is_some() {
+                let info = self.types.enum_info(id);
+                if info.backing_type().is_some() {
                     let func = self.synth_fn(SynthKind::EnumValue, obj.ty, span);
                     return Ok(self.call_fn(func, vec![obj], vec![0], span));
                 }
+                if info.backing_invalid {
+                    return Ok(self.error_expr(span));
+                }
                 let enum_name = self.types.nominal_name(Nominal::Enum(id));
+                let bare_name = self.types.nominal_bare_name(Nominal::Enum(id)).to_string();
                 self.error(
                     Diagnostic::error(format!(
                         "enum `{enum_name}` has no backing type, so `.value` is not available"
@@ -157,7 +162,7 @@ impl Checker<'_> {
                     .with_label(attr.span, "no backing type on this enum")
                     .with_help(format!(
                         "use `.ordinal` for the 0-based index, or declare a backing type such as \
-                         `enum {enum_name}: int` or `enum {enum_name}: str`"
+                         `enum {bare_name}: int` or `enum {bare_name}: str`"
                     )),
                 );
                 Ok(self.error_expr(span))
@@ -287,8 +292,13 @@ impl Checker<'_> {
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
-        let Some(want_ty) = self.types.enum_info(id).backing_type() else {
+        let info = self.types.enum_info(id);
+        let Some(want_ty) = info.backing_type() else {
+            if info.backing_invalid {
+                return self.discard_call(args, span);
+            }
             let enum_name = self.types.nominal_name(Nominal::Enum(id));
+            let bare_name = self.types.nominal_bare_name(Nominal::Enum(id)).to_string();
             self.error(
                 Diagnostic::error(format!(
                     "enum `{enum_name}` has no backing type, so `{enum_name}.from_value` is \
@@ -297,7 +307,7 @@ impl Checker<'_> {
                 .with_label(name.span, "no backing type on this enum")
                 .with_help(format!(
                     "use `{enum_name}.from_name(...)` or declare a backing type such as \
-                     `enum {enum_name}: int` or `enum {enum_name}: str`"
+                     `enum {bare_name}: int` or `enum {bare_name}: str`"
                 )),
             );
             return self.discard_call(args, span);
