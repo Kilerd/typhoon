@@ -1,0 +1,83 @@
+# Parser facade importing all P1 parser modules and exposing entry points.
+
+import ast.items.ImportDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.types.TypeExpr;
+import ast.types.TypePattern;
+import diag.types as diag_types;
+import lexer.mod as lexer_mod;
+import lexer.token.TokenKind;
+import parser.body_stub;
+import parser.cursor;
+import parser.enum_decl;
+import parser.extern_block;
+import parser.imports;
+import parser.imports.TopDecl;
+import parser.items;
+import parser.items_decl;
+import parser.recovery;
+import parser.state.Parser;
+import parser.type_patterns;
+import parser.types;
+
+pub fn parse_source_p1(file_id: int, text: str, diags: diag_types.DiagnosticBag) -> Module {
+    let tokens = lexer_mod.tokenize(file_id, text, diags);
+    let parser = Parser.new(file_id, tokens, diags);
+    let imports_list: list<ImportDecl> = [];
+    let items_list: list<Item> = [];
+    while not parser.at_eof() {
+        if parser.at(TokenKind.Semi) {
+            parser.reject_stray_semi();
+            continue;
+        }
+        let before = parser.pos;
+        let decl = parser.parse_top_decl();
+        if decl is not None {
+            match decl {
+                TopDecl.Import(imp) => {
+                    if len(items_list) > 0 {
+                        parser.import_after_item(imp.span, items_list[0].span());
+                    }
+                    imports_list.append(imp);
+                }
+                TopDecl.Item(item) => {
+                    items_list.append(item);
+                }
+            }
+        }
+        if parser.pos == before {
+            let _ = parser.bump();
+        }
+    }
+    let byte_len = len(text.encode());
+    return Module(
+        imports=imports_list,
+        items=items_list,
+        span=diag_types.span_new(file_id, 0, byte_len),
+    );
+}
+
+pub fn parse_type_p1(file_id: int, text: str, diags: diag_types.DiagnosticBag) -> TypeExpr {
+    let tokens = lexer_mod.tokenize(file_id, text, diags);
+    let parser = Parser.new(file_id, tokens, diags);
+    let ty = parser.parse_type();
+    if not parser.at_eof() and not diags.has_errors() {
+        let _ = parser.expected("end of input");
+    }
+    return ty;
+}
+
+pub fn parse_type_pattern_p1(
+    file_id: int,
+    text: str,
+    diags: diag_types.DiagnosticBag,
+) -> TypePattern {
+    let tokens = lexer_mod.tokenize(file_id, text, diags);
+    let parser = Parser.new(file_id, tokens, diags);
+    let pat = parser.parse_type_pattern();
+    if not parser.at_eof() and not diags.has_errors() {
+        let _ = parser.expected("end of input");
+    }
+    return pat;
+}

@@ -1,0 +1,317 @@
+# Token cursor accessors, patching, and expected-token diagnostics.
+
+import ast.types.Ident;
+import diag.types as diag_types;
+import lexer.token;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+import parser.state.Checkpoint;
+import parser.state.Parser;
+import parser.state.PatchEntry;
+import parser.state.diag_primary_span;
+import parser.state.token_kind_eq;
+
+pub trait TokenCursor {
+    fn peek(self) -> Token;
+    fn peek_kind(self) -> TokenKind;
+    fn peek_at(self, n: int) -> TokenKind;
+    fn span(self) -> tuple<int, int, int>;
+    fn line_start(self) -> bool;
+    fn line_start_at(self, n: int) -> bool;
+    fn prev_kind(self) -> TokenKind | None;
+    fn prev_span(self) -> tuple<int, int, int>;
+    fn consumed_token_after(self, offset: int, kind: TokenKind) -> tuple<int, int, int> | None;
+    fn braces_hold_statement(self, cp: Checkpoint) -> bool;
+    fn span_from(self, start: tuple<int, int, int>) -> tuple<int, int, int>;
+    fn at(self, kind: TokenKind) -> bool;
+    fn at_eof(self) -> bool;
+    fn bump(self) -> Token;
+    fn eat(self, kind: TokenKind) -> bool;
+    fn expect(self, kind: TokenKind, what: str) -> bool;
+    fn expect_ident(self, what: str) -> Ident | None;
+    fn patch(self, kind: TokenKind, sp: tuple<int, int, int>);
+    fn error_span(self) -> tuple<int, int, int>;
+    fn expected(self, what: str) -> tuple<int, int, int>;
+    fn expected_with_help(self, what: str, help: str) -> tuple<int, int, int>;
+    fn report_retired_elif(self);
+    fn report_retired_class(self);
+    fn report_retired_pass(self);
+    fn at_line_start(self) -> bool;
+    fn current_token_reported(self) -> bool;
+}
+
+fn build_expected_diag(p: Parser, what: str, sp: tuple<int, int, int>) -> diag_types.Diagnostic {
+    let found = p.peek_kind();
+    let desc = token.describe_token_kind(found);
+    let d = diag_types.Diagnostic.error(f"expected {what}, found {desc}");
+    d.add_label(sp, f"expected {what}");
+    if token_kind_eq(found, TokenKind.Enum) {
+        d.add_note("`enum` is a reserved keyword since RFC-0008; rename the identifier");
+    } else if token_kind_eq(found, TokenKind.Union) {
+        d.add_note("`union` is a reserved keyword since RFC-0018; rename the identifier");
+    }
+    return d;
+}
+
+fn scan_braces_hold_stmt(p: Parser, start_pos: int) -> bool {
+    let mut braces = 0;
+    let mut inner = 0;
+    let mut starts = False;
+    let total = len(p.tokens);
+    let mut i = start_pos;
+    while i < total {
+        let top = braces == 1 and inner == 0;
+        let at_start = starts and top;
+        starts = False;
+        match p.tokens[i].kind {
+            TokenKind.LBrace => {
+                braces += 1;
+                starts = braces == 1;
+            }
+            TokenKind.RBrace => {
+                if braces > 0 {
+                    braces -= 1;
+                }
+                if braces == 0 {
+                    return False;
+                }
+                starts = braces == 1 and inner == 0;
+            }
+            TokenKind.LParen | TokenKind.LBracket => {
+                inner += 1;
+            }
+            TokenKind.RParen | TokenKind.RBracket => {
+                if inner > 0 {
+                    inner -= 1;
+                }
+            }
+            TokenKind.Let
+                | TokenKind.Return
+                | TokenKind.Break
+                | TokenKind.Continue
+                | TokenKind.While
+                | TokenKind.Match
+                | TokenKind.Semi => {
+                if top {
+                    return True;
+                }
+            }
+            TokenKind.If | TokenKind.For | TokenKind.Const => {
+                if at_start {
+                    return True;
+                }
+            }
+            TokenKind.Eof => {
+                return False;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    return False;
+}
+
+impl TokenCursor for Parser {
+    fn peek(self) -> Token {
+        return self.tokens[self.pos];
+    }
+
+    fn peek_kind(self) -> TokenKind {
+        return self.tokens[self.pos].kind;
+    }
+
+    fn peek_at(self, n: int) -> TokenKind {
+        let last = len(self.tokens) - 1;
+        let idx = min(self.pos + n, last);
+        return self.tokens[idx].kind;
+    }
+
+    fn span(self) -> tuple<int, int, int> {
+        return self.tokens[self.pos].span;
+    }
+
+    fn line_start(self) -> bool {
+        return self.tokens[self.pos].line_start;
+    }
+
+    fn line_start_at(self, n: int) -> bool {
+        let last = len(self.tokens) - 1;
+        let idx = min(self.pos + n, last);
+        return self.tokens[idx].line_start;
+    }
+
+    fn prev_kind(self) -> TokenKind | None {
+        if self.pos == 0 {
+            return None;
+        }
+        return self.tokens[self.pos - 1].kind;
+    }
+
+    fn prev_span(self) -> tuple<int, int, int> {
+        if self.pos == 0 {
+            return self.tokens[0].span;
+        }
+        return self.tokens[self.pos - 1].span;
+    }
+
+    fn consumed_token_after(self, offset: int, kind: TokenKind) -> tuple<int, int, int> | None {
+        let mut i = 0;
+        while i < self.pos {
+            let tok = self.tokens[i];
+            if diag_types.span_start(tok.span) >= offset and token_kind_eq(tok.kind, kind) {
+                return tok.span;
+            }
+            i += 1;
+        }
+        return None;
+    }
+
+    fn braces_hold_statement(self, cp: Checkpoint) -> bool {
+        return scan_braces_hold_stmt(self, cp.pos);
+    }
+
+    fn span_from(self, start: tuple<int, int, int>) -> tuple<int, int, int> {
+        return diag_types.span_merge(start, self.prev_span());
+    }
+
+    fn at(self, kind: TokenKind) -> bool {
+        return token_kind_eq(self.tokens[self.pos].kind, kind);
+    }
+
+    fn at_eof(self) -> bool {
+        match self.tokens[self.pos].kind {
+            TokenKind.Eof => { return True; }
+            _ => { return False; }
+        }
+    }
+
+    fn bump(self) -> Token {
+        let tok = self.tokens[self.pos];
+        if self.pos + 1 < len(self.tokens) {
+            self.pos += 1;
+        }
+        return tok;
+    }
+
+    fn eat(self, kind: TokenKind) -> bool {
+        if self.at(kind) {
+            let _ = self.bump();
+            return True;
+        }
+        return False;
+    }
+
+    fn expect(self, kind: TokenKind, what: str) -> bool {
+        if self.eat(kind) {
+            return True;
+        }
+        let _ = self.expected(what);
+        return False;
+    }
+
+    fn expect_ident(self, what: str) -> Ident | None {
+        match self.peek_kind() {
+            TokenKind.Ident(name) => {
+                let sp = self.span();
+                let _ = self.bump();
+                return Ident.new(name, sp);
+            }
+            TokenKind.Elif => {
+                self.report_retired_elif();
+                return None;
+            }
+            TokenKind.Pass => {
+                self.report_retired_pass();
+                return None;
+            }
+            TokenKind.Enum => {
+                let sp = self.span();
+                let _ = self.expected(what);
+                let _ = self.bump();
+                return Ident.new("enum", sp);
+            }
+            TokenKind.Union => {
+                let sp = self.span();
+                let _ = self.expected(what);
+                let _ = self.bump();
+                return Ident.new("union", sp);
+            }
+            _ => {
+                let _ = self.expected(what);
+                return None;
+            }
+        }
+    }
+
+    fn patch(self, kind: TokenKind, sp: tuple<int, int, int>) {
+        let idx = self.pos;
+        let old = self.tokens[idx];
+        self.patches.append(PatchEntry(index=idx, token=old));
+        self.tokens[idx] = Token.new(kind, sp);
+    }
+
+    fn error_span(self) -> tuple<int, int, int> {
+        return self.span();
+    }
+
+    fn expected(self, what: str) -> tuple<int, int, int> {
+        let sp = self.error_span();
+        self.report(build_expected_diag(self, what, sp));
+        return sp;
+    }
+
+    fn expected_with_help(self, what: str, help: str) -> tuple<int, int, int> {
+        let sp = self.error_span();
+        let d = build_expected_diag(self, what, sp);
+        d.add_help(help);
+        self.report(d);
+        return sp;
+    }
+
+    fn report_retired_elif(self) {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("unknown keyword `elif`");
+        d.add_label(sp, "`elif` is not a typhoon keyword");
+        d.add_help("use `else if` instead");
+        self.report(d);
+    }
+
+    fn report_retired_class(self) {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("unknown keyword `class`");
+        d.add_label(sp, "`class` is not a typhoon keyword");
+        d.add_help("use `struct` to declare a data type; typhoon has no inheritance");
+        self.report(d);
+    }
+
+    fn report_retired_pass(self) {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("unknown keyword `pass`");
+        d.add_label(sp, "`pass` is not a typhoon keyword");
+        d.add_help("use an empty block `{}` instead");
+        self.report(d);
+    }
+
+    fn at_line_start(self) -> bool {
+        if self.line_start() {
+            return True;
+        }
+        let prev = self.prev_kind();
+        if prev is not None {
+            return token_kind_eq(prev, TokenKind.RBrace);
+        }
+        return False;
+    }
+
+    fn current_token_reported(self) -> bool {
+        let n = len(self.diags.items);
+        if n == 0 {
+            return False;
+        }
+        let sp = diag_primary_span(self.diags.items[n - 1]);
+        if sp is None {
+            return False;
+        }
+        return sp == self.span();
+    }
+}

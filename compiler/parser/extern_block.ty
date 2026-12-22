@@ -1,0 +1,303 @@
+# `extern` block and `@link(...)` attribute parsing.
+
+import ast.items.ExternDecl;
+import ast.items.ExternFn;
+import ast.items.ExternParam;
+import ast.items.LinkAttr;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+
+pub trait ExternParse {
+    fn parse_link_attr(self, at: tuple<int, int, int>) -> LinkAttr | None;
+    fn parse_extern_decl(
+        self,
+        links: list<LinkAttr>,
+        attr_start: tuple<int, int, int> | None,
+    ) -> ExternDecl | None;
+}
+
+fn parse_link_attr_arg(p: Parser) -> str | None {
+    let mut value: str | None = None;
+    match p.peek_kind() {
+        TokenKind.Str(text) => {
+            let _ = p.bump();
+            value = text;
+        }
+        TokenKind.FString(_) => {
+            let sp = p.span();
+            let d = diag_types.Diagnostic.error("`@link(...)` requires a plain string literal");
+            d.add_label(sp, "f-strings cannot be used in `@link`");
+            d.add_help("write a plain string literal, e.g. `@link(\"helper.c\")`");
+            p.report(d);
+            let _ = p.bump();
+        }
+        TokenKind.RParen => {
+            let sp = p.error_span();
+            let d = diag_types.Diagnostic.error("`@link(...)` requires one string argument");
+            d.add_label(sp, "expected a string literal");
+            d.add_help("name a C file, archive, object or system library, e.g. `@link(\"helper.c\")`");
+            p.report(d);
+        }
+        _ => {
+            let _ = p.expected("a string literal");
+            let _ = p.bump();
+        }
+    }
+    if p.eat(TokenKind.Comma) and not p.at(TokenKind.RParen) {
+        let extra = p.span();
+        let d = diag_types.Diagnostic.error("`@link(...)` takes exactly one string literal");
+        d.add_label(extra, "unexpected second argument");
+        d.add_help("put each input on its own `@link(\"...\")` line");
+        p.report(d);
+        while not p.at(TokenKind.RParen)
+            and not p.at(TokenKind.LBrace)
+            and not p.at(TokenKind.RBrace)
+            and not p.at_eof() {
+            let _ = p.bump();
+        }
+    }
+    if not p.expect(TokenKind.RParen, "`)`") {
+        while not p.at(TokenKind.LBrace) and not p.at(TokenKind.RBrace) and not p.at_eof() {
+            let _ = p.bump();
+        }
+    }
+    return value;
+}
+
+fn parse_extern_param(p: Parser) -> ExternParam | None {
+    let mut_span = p.span();
+    let mutable = p.eat(TokenKind.Mut);
+    let name = p.expect_ident("a parameter name");
+    if name is None {
+        return None;
+    }
+    if name.as_str() == "self" {
+        let d = diag_types.Diagnostic.error("a C function has no `self`");
+        d.add_label(name.span, "unexpected `self` parameter");
+        p.report(d);
+        if p.eat(TokenKind.Colon) {
+            let _ = p.parse_type();
+        }
+        return None;
+    }
+    if mutable {
+        let d = diag_types.Diagnostic.error(
+            f"the parameter `{name.as_str()}` of an `extern` function cannot be `mut`",
+        );
+        d.add_label(mut_span, "remove this `mut`");
+        p.report(d);
+    }
+    if not p.expect(TokenKind.Colon, "`:` after the parameter name") {
+        return None;
+    }
+    let ty = p.parse_type();
+    if p.at(TokenKind.Eq) {
+        let eq_span = p.span();
+        let _ = p.bump();
+        let default_val = p.parse_expr();
+        let d = diag_types.Diagnostic.error("C function parameters cannot have default values");
+        d.add_label(diag_types.span_merge(eq_span, default_val.span), "unexpected default value");
+        p.report(d);
+    }
+    return ExternParam(name=name, ty=ty);
+}
+
+fn parse_extern_params(p: Parser) -> list<ExternParam> {
+    let params: list<ExternParam> = [];
+    if not p.expect(TokenKind.LParen, "`(` after the function name") {
+        return params;
+    }
+    while True {
+        match p.peek_kind() {
+            TokenKind.RParen
+                | TokenKind.LBrace
+                | TokenKind.RBrace
+                | TokenKind.Arrow
+                | TokenKind.Eof => {
+                break;
+            }
+            _ => {}
+        }
+        let before = p.pos;
+        let param = parse_extern_param(p);
+        if param is not None {
+            params.append(param);
+        }
+        if p.pos == before {
+            let _ = p.bump();
+        }
+        if not p.eat(TokenKind.Comma) {
+            break;
+        }
+    }
+    let _ = p.expect(TokenKind.RParen, "`)`");
+    return params;
+}
+
+fn parse_extern_fn(p: Parser) -> ExternFn | None {
+    let start = p.span();
+    let _ = p.bump();
+    let name = p.expect_ident("a C function name");
+    if name is None {
+        p.recover_from_broken_header();
+        return None;
+    }
+    if p.at(TokenKind.Lt) {
+        let sp = p.span();
+        let d = diag_types.Diagnostic.error("C functions cannot be generic");
+        d.add_label(sp, "generic parameters are not allowed on a C function");
+        p.report(d);
+        let _ = p.parse_generic_params();
+    }
+    let params = parse_extern_params(p);
+    let mut ret: TypeExpr | None = None;
+    if p.eat(TokenKind.Arrow) {
+        ret = p.parse_type();
+    }
+    if p.at(TokenKind.LBrace) or p.at(TokenKind.Colon) {
+        let body_span = p.span();
+        let d = diag_types.Diagnostic.error("a function in an `extern` block has no body");
+        d.add_label(body_span, "unexpected function body");
+        d.add_help("write it in C and link the file with `@link(\"file.c\")`");
+        p.report(d);
+        if p.at(TokenKind.LBrace) {
+            p.skip_block();
+            let _ = p.eat(TokenKind.Semi);
+        } else {
+            p.skip_stmt_rest();
+        }
+        return ExternFn(name=name, params=params, ret=ret, span=p.span_from(start));
+    }
+    let sp = p.span_from(start);
+    p.expect_terminator("an extern function signature");
+    return ExternFn(name=name, params=params, ret=ret, span=sp);
+}
+
+fn parse_extern_body(p: Parser, fns: list<ExternFn>) -> tuple<int, int, int> {
+    while not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let before = p.pos;
+        if p.at(TokenKind.Pub) and token_kind_eq(p.peek_at(1), TokenKind.Fn) {
+            let sp = p.span();
+            let d = diag_types.Diagnostic.error(
+                "functions in an `extern` block take the visibility of their block",
+            );
+            d.add_label(sp, "remove this `pub`");
+            d.add_help("write `pub extern ...` to expose the whole block");
+            p.report(d);
+            let _ = p.bump();
+            let func = parse_extern_fn(p);
+            if func is not None {
+                fns.append(func);
+            }
+        } else if p.at(TokenKind.Fn) {
+            let func = parse_extern_fn(p);
+            if func is not None {
+                fns.append(func);
+            }
+        } else if p.at(TokenKind.Semi) {
+            p.reject_stray_semi();
+        } else {
+            let sp = p.span();
+            let d = diag_types.Diagnostic.error("an `extern` block contains only `fn` signatures");
+            d.add_label(sp, "expected a `fn` signature");
+            p.report(d);
+            p.recover_from_stray_header();
+        }
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}` to close the extern block");
+    return p.prev_span();
+}
+
+impl ExternParse for Parser {
+    fn parse_link_attr(self, at: tuple<int, int, int>) -> LinkAttr | None {
+        let _ = self.bump();
+        if not self.at(TokenKind.LParen) {
+            let _ = self.expected("`(` after `@link`");
+            self.skip_stmt_rest();
+            return None;
+        }
+        let _ = self.bump();
+        let value = parse_link_attr_arg(self);
+        let attr_span = diag_types.span_merge(at, self.prev_span());
+        if not self.line_start() {
+            match self.peek_kind() {
+                TokenKind.Eof | TokenKind.At => {}
+                TokenKind.Extern | TokenKind.Pub => {
+                    let sp = self.span();
+                    let d = diag_types.Diagnostic.error("`@link(...)` must be on a line of its own");
+                    d.add_label(sp, "start a new line before `extern`");
+                    self.report(d);
+                }
+                _ => {
+                    let _ = self.expected("end of line after `@link(...)`");
+                    self.skip_stmt_rest();
+                }
+            }
+        }
+        if value is not None {
+            return LinkAttr(value=value, span=attr_span);
+        }
+        return None;
+    }
+
+    fn parse_extern_decl(
+        self,
+        links: list<LinkAttr>,
+        attr_start: tuple<int, int, int> | None,
+    ) -> ExternDecl | None {
+        let keyword_span = self.span();
+        let start = if attr_start is not None { attr_start } else { keyword_span };
+        let _ = self.bump();
+        match self.peek_kind() {
+            TokenKind.Str(_) => {
+                let sp = self.span();
+                let d = diag_types.Diagnostic.error(
+                    "an `extern` block needs a name, as in `extern libc { ... }`",
+                );
+                d.add_label(sp, "unexpected ABI string");
+                d.add_note("the C ABI is the only one, so no ABI string is written");
+                self.report(d);
+                let _ = self.bump();
+                if self.at(TokenKind.LBrace) {
+                    self.skip_block();
+                } else {
+                    self.sync_to_item();
+                }
+                return None;
+            }
+            _ => {}
+        }
+        let name = self.expect_ident("an extern block name");
+        if name is None {
+            self.sync_to_item();
+            return None;
+        }
+        let fns: list<ExternFn> = [];
+        if not self.expect_lbrace("the extern block header", True) {
+            return ExternDecl(
+                is_pub=False,
+                keyword_span=keyword_span,
+                name=name,
+                links=links,
+                fns=fns,
+                span=diag_types.span_merge(start, self.prev_span()),
+            );
+        }
+        let end = parse_extern_body(self, fns);
+        self.end_decl();
+        return ExternDecl(
+            is_pub=False,
+            keyword_span=keyword_span,
+            name=name,
+            links=links,
+            fns=fns,
+            span=diag_types.span_merge(start, end),
+        );
+    }
+}

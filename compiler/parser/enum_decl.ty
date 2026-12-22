@@ -1,0 +1,465 @@
+# Tagged `union` and pure `enum` declaration parsing.
+
+import ast.items.EnumDecl;
+import ast.items.EnumKind;
+import ast.items.VariantDecl;
+import ast.items.VariantField;
+import ast.items.VariantPayload;
+import ast.nodes.Expr;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+
+pub trait EnumDeclParse {
+    fn parse_enum_decl(
+        self,
+        derives: list<Ident>,
+        attr_start: tuple<int, int, int> | None,
+    ) -> EnumDecl | None;
+    fn parse_pure_enum_decl(
+        self,
+        derives: list<Ident>,
+        attr_start: tuple<int, int, int> | None,
+    ) -> EnumDecl | None;
+}
+
+fn is_variant_field_name(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Ident(_) | TokenKind.Enum | TokenKind.Union => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn written_type(ty: TypeExpr) -> str {
+    match ty.kind {
+        TypeExprKind.Named(name=name, args=args) => {
+            if len(args) == 0 {
+                return name.text();
+            }
+            let parts: list<str> = [];
+            for a in args {
+                parts.append(written_type(a));
+            }
+            let joined = ", ".join(parts);
+            return f"{name.text()}<{joined}>";
+        }
+        TypeExprKind.Union(members) => {
+            let parts: list<str> = [];
+            for m in members {
+                parts.append(written_type(m));
+            }
+            return " | ".join(parts);
+        }
+        TypeExprKind.None_ => { return "None"; }
+        TypeExprKind.Error => { return "_"; }
+    }
+}
+
+fn reject_pure_enum_generics(p: Parser, name: Ident) {
+    let gen_start = p.span();
+    let params = p.parse_generic_params();
+    let gen_span = diag_types.span_merge(gen_start, p.prev_span());
+    let param_names: list<str> = [];
+    for param in params {
+        param_names.append(param.name.as_str());
+    }
+    let param_list = ", ".join(param_names);
+    let help = if len(param_list) == 0 {
+        f"use `union {name.as_str()}<T>` for generic tagged sum types"
+    } else {
+        f"use `union {name.as_str()}<{param_list}>` for generic tagged sum types"
+    };
+    let d = diag_types.Diagnostic.error("pure `enum` declarations cannot have generic parameters");
+    d.add_label(gen_span, "generic parameters are not allowed on `enum`");
+    d.add_help(help);
+    p.report(d);
+}
+
+fn parse_pure_enum_backing(p: Parser) -> TypeExpr | None {
+    if not p.at(TokenKind.Colon) or p.line_start_at(1) {
+        return None;
+    }
+    let colon = p.span();
+    let _ = p.bump();
+    if p.at(TokenKind.LBrace) {
+        let d = diag_types.Diagnostic.error("expected a backing type after `:` in `enum` header");
+        d.add_label(colon, "missing backing type");
+        d.add_help("remove `:` for a pure-label enum, or write `: int` or `: str` before `{`");
+        p.report(d);
+        return TypeExpr.new(TypeExprKind.Error, colon);
+    }
+    return p.parse_type();
+}
+
+fn reject_pub_member(p: Parser) {
+    let sp = p.span();
+    let d = diag_types.Diagnostic.error("members take the visibility of their enum");
+    d.add_label(sp, "a member has no visibility of its own");
+    d.add_help("remove `pub`; every member of a `pub enum` is public");
+    p.report(d);
+    let _ = p.bump();
+}
+
+fn reject_pure_enum_payload(p: Parser, enum_name: Ident) {
+    let open = p.span();
+    if p.at(TokenKind.LBrace) {
+        p.skip_block();
+    } else {
+        let _ = p.bump();
+        let mut depth = 1;
+        while depth > 0 {
+            if p.at_eof() or p.at(TokenKind.RBrace) {
+                break;
+            }
+            if p.at(TokenKind.LParen) {
+                depth += 1;
+                let _ = p.bump();
+            } else if p.at(TokenKind.RParen) {
+                depth -= 1;
+                let _ = p.bump();
+            } else {
+                let _ = p.bump();
+            }
+        }
+    }
+    let payload_span = diag_types.span_merge(open, p.prev_span());
+    let d = diag_types.Diagnostic.error("pure `enum` members cannot carry payloads");
+    d.add_label(payload_span, "payloads are not allowed on `enum` members");
+    d.add_help(f"use `union` for variants with payloads: `union {enum_name.as_str()} {{ ... }}`");
+    p.report(d);
+}
+
+fn parse_pure_enum_member(p: Parser, enum_name: Ident) -> VariantDecl | None {
+    if p.at(TokenKind.Pub) {
+        reject_pub_member(p);
+    }
+    let name = p.expect_ident("a member name");
+    if name is None {
+        return None;
+    }
+    if not p.line_start() and (p.at(TokenKind.LParen) or p.at(TokenKind.LBrace)) {
+        reject_pure_enum_payload(p, enum_name);
+    }
+    let mut value: Expr | None = None;
+    if p.eat(TokenKind.Eq) {
+        value = p.parse_decl_expr();
+    }
+    let sp = diag_types.span_merge(name.span, p.prev_span());
+    return VariantDecl(name=name, payload=VariantPayload.Unit, value=value, span=sp);
+}
+
+fn parse_pure_member_group(p: Parser, enum_name: Ident, members: list<VariantDecl>) {
+    while True {
+        let member = parse_pure_enum_member(p, enum_name);
+        if member is None {
+            p.skip_stmt_rest();
+            return;
+        }
+        members.append(member);
+        if not p.eat(TokenKind.Comma) {
+            p.expect_line_break("a member declaration", "`,` or a line break between members");
+            return;
+        }
+        if p.at(TokenKind.RBrace) or p.at_eof() {
+            return;
+        }
+    }
+}
+
+fn parse_pure_enum_body(
+    p: Parser,
+    enum_name: Ident,
+    members: list<VariantDecl>,
+) -> tuple<int, int, int> {
+    while not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let before = p.pos;
+        parse_pure_member_group(p, enum_name, members);
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}` to close the enum body");
+    return p.prev_span();
+}
+
+fn reject_pub_variant(p: Parser) {
+    let sp = p.span();
+    let d = diag_types.Diagnostic.error("variants take the visibility of their union");
+    d.add_label(sp, "a variant has no visibility of its own");
+    d.add_help("remove `pub`; every variant of a `pub union` is public");
+    p.report(d);
+    let _ = p.bump();
+}
+
+fn at_named_field(p: Parser) -> bool {
+    let at = if p.at(TokenKind.Pub) { 1 } else { 0 };
+    return is_variant_field_name(p.peek_at(at))
+        and token_kind_eq(p.peek_at(at + 1), TokenKind.Colon);
+}
+
+fn parse_variant_field(p: Parser) -> VariantField | None {
+    let start = p.span();
+    let name = p.expect_ident("a field name");
+    if name is None {
+        return None;
+    }
+    let _ = p.expect(TokenKind.Colon, "`:` after the field name");
+    let ty = p.parse_type();
+    if p.at(TokenKind.Eq) {
+        let eq = p.span();
+        let _ = p.bump();
+        let value = p.parse_expr();
+        let d = diag_types.Diagnostic.error("union variant fields cannot have default values");
+        d.add_label(diag_types.span_merge(eq, value.span), "remove the default value");
+        p.report(d);
+    }
+    let sp = p.span_from(start);
+    return VariantField(name=name, ty=ty, span=sp);
+}
+
+fn parse_payload_item(
+    p: Parser,
+    named: bool,
+    types: list<TypeExpr>,
+    fields: list<VariantField>,
+) {
+    if p.at(TokenKind.Pub) {
+        reject_pub_variant(p);
+    }
+    let is_named = at_named_field(p);
+    if is_named != named {
+        let sp = p.span();
+        let d = diag_types.Diagnostic.error("cannot mix positional and named fields in a variant");
+        d.add_label(sp, "every field must be positional, or every one named");
+        p.report(d);
+    }
+    if is_named {
+        let field = parse_variant_field(p);
+        if named {
+            if field is not None {
+                fields.append(field);
+            }
+        }
+    } else {
+        let ty = p.parse_type();
+        if not named {
+            types.append(ty);
+        }
+    }
+}
+
+fn parse_variant_payload(p: Parser, name: Ident) -> VariantPayload {
+    let open = p.span();
+    let _ = p.bump();
+    if p.eat(TokenKind.RParen) {
+        let parens = diag_types.span_merge(open, p.prev_span());
+        let d = diag_types.Diagnostic.error("unit variants do not take parentheses");
+        d.add_label(parens, "remove `()`");
+        d.add_help(f"write `{name.name}` without `()`");
+        p.report(d);
+        return VariantPayload.Unit;
+    }
+    let named = at_named_field(p);
+    let types: list<TypeExpr> = [];
+    let fields: list<VariantField> = [];
+    while not p.at(TokenKind.RParen) and not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let before = p.pos;
+        parse_payload_item(p, named, types, fields);
+        if p.pos == before {
+            let _ = p.bump();
+        }
+        if not p.eat(TokenKind.Comma) {
+            break;
+        }
+    }
+    let _ = p.expect(TokenKind.RParen, "`)` to close the variant payload");
+    if named {
+        return VariantPayload.Named(fields);
+    }
+    return VariantPayload.Tuple(types);
+}
+
+fn reject_brace_variant(p: Parser, name: Ident) -> VariantPayload {
+    let open = p.span();
+    let _ = p.bump();
+    let fields: list<VariantField> = [];
+    let empty = p.at(TokenKind.RBrace);
+    while is_variant_field_name(p.peek_kind()) and token_kind_eq(p.peek_at(1), TokenKind.Colon) {
+        let field = parse_variant_field(p);
+        if field is None {
+            break;
+        }
+        fields.append(field);
+        if not p.eat(TokenKind.Comma) {
+            break;
+        }
+    }
+    let mut label = "a unit variant takes no braces";
+    let mut help = f"write `{name.name}` without `{{}}`";
+    if not empty {
+        let written: list<str> = [];
+        for f in fields {
+            written.append(f"{f.name.name}: {written_type(f.ty)}");
+        }
+        if len(written) == 0 {
+            written.append("field: T");
+        }
+        let joined = ", ".join(written);
+        label = "named fields go in parentheses";
+        help = f"use parentheses for named fields: `{name.name}({joined})`";
+    }
+    let d = diag_types.Diagnostic.error("brace-style union variants are not supported");
+    d.add_label(open, label);
+    d.add_help(help);
+    p.report(d);
+    p.skip_remaining_braces();
+    if empty {
+        return VariantPayload.Unit;
+    }
+    return VariantPayload.Named(fields);
+}
+
+fn parse_variant(p: Parser) -> VariantDecl | None {
+    if p.at(TokenKind.Pub) {
+        reject_pub_variant(p);
+    }
+    let name = p.expect_ident("a variant name");
+    if name is None {
+        return None;
+    }
+    let mut payload = VariantPayload.Unit;
+    if not p.line_start() {
+        if p.at(TokenKind.LParen) {
+            payload = parse_variant_payload(p, name);
+        } else if p.at(TokenKind.LBrace) {
+            payload = reject_brace_variant(p, name);
+        }
+    }
+    let sp = diag_types.span_merge(name.span, p.prev_span());
+    return VariantDecl(name=name, payload=payload, value=None, span=sp);
+}
+
+fn parse_variant_group(p: Parser, variants: list<VariantDecl>) {
+    while True {
+        let variant = parse_variant(p);
+        if variant is None {
+            p.skip_stmt_rest();
+            return;
+        }
+        variants.append(variant);
+        if not p.eat(TokenKind.Comma) {
+            p.expect_line_break("a variant declaration", "`,` or a line break between variants");
+            return;
+        }
+        if p.at(TokenKind.RBrace) or p.at_eof() {
+            return;
+        }
+    }
+}
+
+fn parse_enum_body(p: Parser, variants: list<VariantDecl>) -> tuple<int, int, int> {
+    while not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let before = p.pos;
+        parse_variant_group(p, variants);
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}` to close the union body");
+    return p.prev_span();
+}
+
+impl EnumDeclParse for Parser {
+    fn parse_enum_decl(
+        self,
+        derives: list<Ident>,
+        attr_start: tuple<int, int, int> | None,
+    ) -> EnumDecl | None {
+        let start = if attr_start is not None { attr_start } else { self.span() };
+        let _ = self.bump();
+        let name = self.expect_ident("a union name");
+        if name is None {
+            self.sync_to_item();
+            return None;
+        }
+        let generics = self.parse_generic_params();
+        let variants: list<VariantDecl> = [];
+        let decl = EnumDecl(
+            kind=EnumKind.Union,
+            is_pub=False,
+            derives=derives,
+            name=name,
+            generics=generics,
+            backing=None,
+            variants=variants,
+            span=start,
+        );
+        if not self.expect_lbrace("the union header", True) {
+            decl.span = diag_types.span_merge(start, self.prev_span());
+            return decl;
+        }
+        let open = self.prev_span();
+        let errors = self.diag_count();
+        let end = parse_enum_body(self, decl.variants);
+        if len(decl.variants) == 0 and self.diag_count() == errors {
+            let d = diag_types.Diagnostic.error("a `union` must declare at least one variant");
+            d.add_label(diag_types.span_merge(open, end), "no variants");
+            d.add_secondary(decl.name.span, "union declared here");
+            self.report(d);
+        }
+        self.end_decl();
+        decl.span = diag_types.span_merge(start, end);
+        return decl;
+    }
+
+    fn parse_pure_enum_decl(
+        self,
+        derives: list<Ident>,
+        attr_start: tuple<int, int, int> | None,
+    ) -> EnumDecl | None {
+        let start = if attr_start is not None { attr_start } else { self.span() };
+        let _ = self.bump();
+        let name = self.expect_ident("an enum name");
+        if name is None {
+            self.sync_to_item();
+            return None;
+        }
+        if self.at(TokenKind.Lt) and not self.line_start() {
+            reject_pure_enum_generics(self, name);
+        }
+        let backing = parse_pure_enum_backing(self);
+        let generics: list<GenericParam> = [];
+        let variants: list<VariantDecl> = [];
+        let decl = EnumDecl(
+            kind=EnumKind.Pure,
+            is_pub=False,
+            derives=derives,
+            name=name,
+            generics=generics,
+            backing=backing,
+            variants=variants,
+            span=start,
+        );
+        if not self.expect_lbrace("the enum header", True) {
+            decl.span = diag_types.span_merge(start, self.prev_span());
+            return decl;
+        }
+        let open = self.prev_span();
+        let errors = self.diag_count();
+        let end = parse_pure_enum_body(self, decl.name, decl.variants);
+        if len(decl.variants) == 0 and self.diag_count() == errors {
+            let d = diag_types.Diagnostic.error("an `enum` must declare at least one member");
+            d.add_label(diag_types.span_merge(open, end), "no members");
+            d.add_secondary(decl.name.span, "enum declared here");
+            self.report(d);
+        }
+        self.end_decl();
+        decl.span = diag_types.span_merge(start, end);
+        return decl;
+    }
+}

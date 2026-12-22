@@ -1,0 +1,497 @@
+# Comprehensive self-tests for the P1 parser modules.
+
+import std.process;
+
+import ast.items.EnumKind;
+import ast.items.ImportKind;
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.VariantPayload;
+import ast.nodes.ExprKind;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import ast.types.TypePattern;
+import ast.types.TypePatternKind;
+import diag.types as diag_types;
+import parser.mod as parser_mod;
+import support.buf.ByteBuf;
+
+fn fail(msg: str) {
+    eprint(f"parser p1 self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_true(cond: bool, label: str) {
+    if not cond {
+        fail(label);
+    }
+}
+
+fn check_eq_int(actual: int, expected: int, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {actual}, expected {expected}");
+    }
+}
+
+fn check_eq_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+fn parse_ok(src: str, label: str) -> Module {
+    let diags = diag_types.DiagnosticBag.new();
+    let m = parser_mod.parse_source_p1(0, src, diags);
+    if diags.has_errors() {
+        fail(f"{label}: unexpected error: {diags.items[0].message}");
+    }
+    return m;
+}
+
+fn parse_err_first(src: str, expected_msg: str, label: str) -> diag_types.Diagnostic {
+    let diags = diag_types.DiagnosticBag.new();
+    let _ = parser_mod.parse_source_p1(0, src, diags);
+    check_true(diags.error_count() >= 1, f"{label}: expected at least 1 error");
+    check_eq_str(diags.items[0].message, expected_msg, f"{label}: first error msg");
+    return diags.items[0];
+}
+
+fn parse_pat_ok(src: str, label: str) -> TypePattern {
+    let diags = diag_types.DiagnosticBag.new();
+    let pat = parser_mod.parse_type_pattern_p1(0, src, diags);
+    if diags.has_errors() {
+        fail(f"{label}: unexpected pattern error: {diags.items[0].message}");
+    }
+    return pat;
+}
+
+fn parse_ty_ok(src: str, label: str) -> TypeExpr {
+    let diags = diag_types.DiagnosticBag.new();
+    let ty = parser_mod.parse_type_p1(0, src, diags);
+    if diags.has_errors() {
+        fail(f"{label}: unexpected type error: {diags.items[0].message}");
+    }
+    return ty;
+}
+
+fn test_imports() {
+    let m = parse_ok("import a.b;\nimport a.b.C as D;\n", "imports ok");
+    check_eq_int(len(m.imports), 2, "import count");
+    check_eq_str(m.imports[0].path.text(), "a.b", "imp0 path");
+    check_true(m.imports[0].alias is None, "imp0 no alias");
+    check_eq_str(m.imports[0].binding().name, "b", "imp0 binding");
+    check_true(m.imports[0].kind == ImportKind.Unresolved, "imp0 kind");
+    check_eq_str(m.imports[1].path.text(), "a.b.C", "imp1 path");
+    check_eq_str(m.imports[1].binding().name, "D", "imp1 alias binding");
+
+    let d_pub = parse_err_first("pub import a.b;\n", "re-exports are not supported", "pub import");
+    check_eq_int(diag_types.span_start(d_pub.labels[0].span), 0, "pub import span start");
+    check_eq_int(diag_types.span_end(d_pub.labels[0].span), 3, "pub import span end");
+
+    let d_from = parse_err_first(
+        "from a.b import c;\n",
+        "`from ... import` is not supported",
+        "from import",
+    );
+    check_eq_str(
+        d_from.helps[0],
+        "write `import a.b.c`, or `import a.b` and use `b.c`",
+        "from import help",
+    );
+    let _ = parse_err_first("import .a;\n", "relative imports are not supported", "rel import");
+    let _ = parse_err_first("import a.*;\n", "wildcard imports are not supported", "wild import");
+    let _ = parse_err_first("import a, b;\n", "an `import` declaration takes one path", "comma imp");
+
+    let diags = diag_types.DiagnosticBag.new();
+    let m_after = parser_mod.parse_source_p1(0, "fn f() {}\nimport a.b;\n", diags);
+    check_eq_int(diags.error_count(), 1, "import after item err count");
+    check_eq_str(diags.items[0].message, "imports must come before other declarations", "imp after");
+    check_eq_int(len(m_after.imports), 1, "import after item still recorded");
+}
+
+fn test_types() {
+    let t1 = parse_ty_ok("dict<str, list<int>>", "nested >> split");
+    match t1.kind {
+        TypeExprKind.Named(name=name, args=args) => {
+            check_eq_str(name.text(), "dict", "dict name");
+            check_eq_int(len(args), 2, "dict arity");
+            match args[1].kind {
+                TypeExprKind.Named(name=n2, args=a2) => {
+                    check_eq_str(n2.text(), "list", "inner list");
+                    check_eq_int(len(a2), 1, "inner list arity");
+                }
+                _ => { fail("expected inner Named"); }
+            }
+        }
+        _ => { fail("expected outer Named"); }
+    }
+    let t2 = parse_ty_ok("geo.Point<int,> | None", "qualified union trailing comma");
+    match t2.kind {
+        TypeExprKind.Union(members) => {
+            check_eq_int(len(members), 2, "union len");
+            match members[0].kind {
+                TypeExprKind.Named(name=name, args=args) => {
+                    check_eq_str(name.text(), "geo.Point", "qualified type name");
+                    check_eq_int(len(args), 1, "trailing comma arg count");
+                }
+                _ => { fail("expected Named member"); }
+            }
+            match members[1].kind {
+                TypeExprKind.None_ => {}
+                _ => { fail("expected None_ member"); }
+            }
+        }
+        _ => { fail("expected Union type"); }
+    }
+    let diags = diag_types.DiagnosticBag.new();
+    let bad = parser_mod.parse_type_p1(0, "+", diags);
+    check_eq_int(diags.error_count(), 1, "bad type err");
+    check_eq_str(diags.items[0].message, "expected a type, found `+`", "bad type msg");
+    match bad.kind {
+        TypeExprKind.Error => {}
+        _ => { fail("expected TypeExprKind.Error"); }
+    }
+}
+
+fn check_pat_kind_tag(pat: TypePattern) -> str {
+    match pat.kind {
+        TypePatternKind.Wildcard => { return "Wildcard"; }
+        TypePatternKind.Struct => { return "Struct"; }
+        TypePatternKind.Union => { return "Union"; }
+        TypePatternKind.Enum => { return "Enum"; }
+        TypePatternKind.Tuple => { return "Tuple"; }
+        TypePatternKind.List(_) => { return "List"; }
+        TypePatternKind.Set(_) => { return "Set"; }
+        TypePatternKind.Dict(_, _) => { return "Dict"; }
+        TypePatternKind.Result(_, _) => { return "Result"; }
+        TypePatternKind.Optional(_) => { return "Optional"; }
+        TypePatternKind.Binder(id) => { return f"Binder({id.name})"; }
+        TypePatternKind.Type(_) => { return "Type"; }
+        TypePatternKind.Error => { return "Error"; }
+    }
+}
+
+fn test_type_patterns() {
+    check_eq_str(check_pat_kind_tag(parse_pat_ok("_", "tp wild")), "Wildcard", "tp _");
+    check_eq_str(check_pat_kind_tag(parse_pat_ok("struct", "tp struct")), "Struct", "tp struct");
+    check_eq_str(check_pat_kind_tag(parse_pat_ok("union", "tp union")), "Union", "tp union");
+    check_eq_str(check_pat_kind_tag(parse_pat_ok("enum", "tp enum")), "Enum", "tp enum");
+    check_eq_str(check_pat_kind_tag(parse_pat_ok("tuple", "tp tuple")), "Tuple", "tp tuple");
+    check_eq_str(check_pat_kind_tag(parse_pat_ok("tuple<int, str>", "tp ctuple")), "Type", "tp ctuple");
+    check_eq_str(check_pat_kind_tag(parse_pat_ok("int", "tp int")), "Type", "tp int");
+    check_eq_str(check_pat_kind_tag(parse_pat_ok("User", "tp User")), "Type", "tp User");
+
+    match parse_pat_ok("list<E>", "tp list").kind {
+        TypePatternKind.List(inner) => {
+            check_eq_str(check_pat_kind_tag(inner), "Binder(E)", "list binder");
+        }
+        _ => { fail("expected List pattern"); }
+    }
+    match parse_pat_ok("set<int>", "tp set").kind {
+        TypePatternKind.Set(inner) => {
+            check_eq_str(check_pat_kind_tag(inner), "Type", "set builtin");
+        }
+        _ => { fail("expected Set pattern"); }
+    }
+    match parse_pat_ok("dict<K, V>", "tp dict").kind {
+        TypePatternKind.Dict(k, v) => {
+            check_eq_str(check_pat_kind_tag(k), "Binder(K)", "dict K");
+            check_eq_str(check_pat_kind_tag(v), "Binder(V)", "dict V");
+        }
+        _ => { fail("expected Dict pattern"); }
+    }
+    match parse_pat_ok("Result<T, E>", "tp Result").kind {
+        TypePatternKind.Result(ok_p, err_p) => {
+            check_eq_str(check_pat_kind_tag(ok_p), "Binder(T)", "Result T");
+            check_eq_str(check_pat_kind_tag(err_p), "Binder(E)", "Result E");
+        }
+        _ => { fail("expected Result pattern"); }
+    }
+    match parse_pat_ok("T | None", "tp opt").kind {
+        TypePatternKind.Optional(inner) => {
+            check_eq_str(check_pat_kind_tag(inner), "Binder(T)", "opt binder");
+        }
+        _ => { fail("expected Optional pattern"); }
+    }
+    match parse_pat_ok("list<User | None>", "tp list opt").kind {
+        TypePatternKind.List(inner) => {
+            check_eq_str(check_pat_kind_tag(inner), "Type", "list concrete optional");
+        }
+        _ => { fail("expected List(Type)"); }
+    }
+
+    let d1 = diag_types.DiagnosticBag.new();
+    let _ = parser_mod.parse_type_pattern_p1(0, "T | int", d1);
+    check_eq_str(
+        d1.items[0].message,
+        "expected `None` after `|` in a type pattern, found `int`",
+        "opt bad rhs",
+    );
+
+    let d2 = diag_types.DiagnosticBag.new();
+    let _ = parser_mod.parse_type_pattern_p1(0, "list<_ | None>", d2);
+    check_true(d2.error_count() >= 1, "nested | in ctor error");
+    check_true(len(d2.items[0].helps) >= 1, "nested | in ctor help");
+}
+
+fn test_fn_struct_const_items() {
+    let src = "pub const LIMIT: int = 1 << 8;\n"
+        + "@derive(Eq, Hash)\n"
+        + "pub struct Box<T: Eq + geo.Show> {\n"
+        + "    value: T\n"
+        + "    count: int = 0\n"
+        + "}\n"
+        + "pub fn make<T>(mut x: T, xs: list<list<int>>=[]) -> Box<T> | None {\n"
+        + "    return None;\n"
+        + "}\n";
+    let m = parse_ok(src, "fn struct const");
+    check_eq_int(len(m.items), 3, "3 items");
+    match m.items[0] {
+        Item.Const(c) => {
+            check_true(c.is_pub, "const pub");
+            check_eq_str(c.name.name, "LIMIT", "const name");
+        }
+        _ => { fail("expected Const"); }
+    }
+    match m.items[1] {
+        Item.Struct(s) => {
+            check_true(s.is_pub, "struct pub");
+            check_eq_int(len(s.derives), 2, "struct derives");
+            check_eq_int(len(s.generics), 1, "struct generics");
+            check_eq_int(len(s.generics[0].bounds), 2, "struct bounds");
+            check_eq_str(s.generics[0].bounds[1].text(), "geo.Show", "qualified bound");
+            check_eq_int(len(s.fields), 2, "struct fields");
+            check_true(s.fields[1].default is not None, "field default");
+        }
+        _ => { fail("expected Struct"); }
+    }
+    match m.items[2] {
+        Item.Fn(f) => {
+            check_true(f.is_pub, "fn pub");
+            check_eq_int(len(f.params), 2, "fn params");
+            check_true(f.params[0].mutable, "param0 mut");
+            check_true(f.params[1].default is not None, ">>= split default");
+            check_true(f.ret is not None, "fn ret");
+        }
+        _ => { fail("expected Fn"); }
+    }
+
+    let _ = parse_err_first("fn f(mut self) {}\n", "`self` cannot be marked `mut`", "mut self");
+    let _ = parse_err_first("struct S { pub x: int }\n", "fields take the visibility of their struct", "pub field");
+    let _ = parse_err_first("struct S { fn m(self) {} }\n", "methods cannot be declared inside a `struct` body", "fn in struct");
+    let _ = parse_err_first("struct S(Base) {}\n", "a `struct` header does not take a trait or base-class list", "struct parens");
+    let _ = parse_err_first("@derive()\nstruct S {}\n", "`@derive()` lists no traits", "empty derive");
+    let _ = parse_err_first("@derive(Eq) struct S {}\n", "`@derive(...)` must be on a line of its own", "inline derive");
+    let _ = parse_err_first("pub @derive(Eq)\nstruct S {}\n", "attributes come before `pub`", "pub before attr");
+    let _ = parse_err_first("X: int = 1;\n", "expected `const` before top-level constant `X`", "missing const");
+    let _ = parse_err_first("let x = 1;\n", "top-level `let` declarations are not allowed", "top let");
+    let _ = parse_err_first("def f() {}\n", "unknown keyword `def`", "retired def");
+    let _ = parse_err_first("class Foo {}\n", "unknown keyword `class`", "retired class");
+}
+
+fn test_trait_and_impl() {
+    let src = "pub trait Show {\n"
+        + "    fn show(self) -> str;\n"
+        + "    fn tag(self) -> str { return \"\"; }\n"
+        + "}\n"
+        + "impl<T> Box<T> {\n"
+        + "    pub fn get(self) -> T { return self.v; }\n"
+        + "}\n"
+        + "impl<T> geo.Show for Box<T> {\n"
+        + "    fn show(self) -> str { return \"\"; }\n"
+        + "}\n";
+    let m = parse_ok(src, "trait and impl");
+    check_eq_int(len(m.items), 3, "trait+2 impls");
+    match m.items[0] {
+        Item.Trait(tr) => {
+            check_true(tr.is_pub, "trait pub");
+            check_eq_int(len(tr.methods), 2, "trait methods");
+            check_true(not tr.methods[0].has_body, "req method");
+            check_true(tr.methods[1].has_body, "default method");
+            check_true(tr.methods[0].decl.is_method(), "is_method self");
+        }
+        _ => { fail("expected Trait"); }
+    }
+    match m.items[2] {
+        Item.Impl(im) => {
+            let tn = im.trait_name;
+            check_true(tn is not None, "trait impl has trait_name");
+            if tn is not None {
+                check_eq_str(tn.text(), "geo.Show", "impl trait_name");
+            }
+            check_eq_str(im.target_name.text(), "Box", "impl target");
+            check_eq_int(len(im.target_args), 1, "impl target_args");
+        }
+        _ => { fail("expected Impl"); }
+    }
+
+    let _ = parse_err_first("trait Bad<T> {}\n", "generic traits are not supported", "gen trait");
+    let _ = parse_err_first("trait T { pub fn f(self); }\n", "trait methods take the visibility of their trait", "pub trait fn");
+    let _ = parse_err_first("trait T { fn f(mut x: int); }\n", "the parameter `x` of a required method cannot be `mut`", "mut req param");
+    let _ = parse_err_first("pub impl S {}\n", "an `impl` block has no visibility", "pub impl");
+    let _ = parse_err_first("impl Into<int> for S {}\n", "generic traits are not supported", "gen trait impl");
+    let _ = parse_err_first("impl S { x: int }\n", "fields cannot be declared in an `impl` block", "field in impl");
+}
+
+fn test_union_and_pure_enum() {
+    let src = "@derive(Eq)\n"
+        + "pub union Shape<T> {\n"
+        + "    Empty\n"
+        + "    Circle(float)\n"
+        + "    Rect(w: T, h: T)\n"
+        + "}\n"
+        + "pub enum Code: int {\n"
+        + "    Success = 200\n"
+        + "    Fail = -1\n"
+        + "}\n"
+        + "enum Color: str {\n"
+        + "    Red = \"red\", Blue = \"blue\"\n"
+        + "}\n"
+        + "enum Dir { North, South }\n";
+    let m = parse_ok(src, "union and pure enum");
+    check_eq_int(len(m.items), 4, "4 enum/union items");
+    match m.items[0] {
+        Item.Enum(e) => {
+            check_true(e.kind == EnumKind.Union, "Shape is Union");
+            check_true(e.is_pub, "Shape pub");
+            check_eq_int(len(e.variants), 3, "Shape 3 variants");
+            match e.variants[0].payload {
+                VariantPayload.Unit => {}
+                _ => { fail("Empty unit"); }
+            }
+            match e.variants[1].payload {
+                VariantPayload.Tuple(ts) => { check_eq_int(len(ts), 1, "Circle 1 arg"); }
+                _ => { fail("Circle tuple"); }
+            }
+            match e.variants[2].payload {
+                VariantPayload.Named(fs) => { check_eq_int(len(fs), 2, "Rect 2 fields"); }
+                _ => { fail("Rect named"); }
+            }
+        }
+        _ => { fail("expected Union"); }
+    }
+    match m.items[1] {
+        Item.Enum(e) => {
+            check_true(e.kind == EnumKind.Pure, "Code is Pure");
+            check_true(e.backing is not None, "Code backing");
+            check_eq_int(len(e.variants), 2, "Code 2 members");
+            check_true(e.variants[0].value is not None, "Ok value");
+            check_true(e.variants[1].value is not None, "Fail value");
+        }
+        _ => { fail("expected Code enum"); }
+    }
+    match m.items[2] {
+        Item.Enum(e) => {
+            check_true(e.kind == EnumKind.Pure, "Color is Pure");
+            check_eq_int(len(e.variants), 2, "Color 2 members");
+            let val0 = e.variants[0].value;
+            check_true(val0 is not None, "Red str value");
+            if val0 is not None {
+                match val0.kind {
+                    ExprKind.Str(s) => { check_eq_str(s, "red", "Red value text"); }
+                    _ => { fail("expected Str expr"); }
+                }
+            }
+        }
+        _ => { fail("expected Color enum"); }
+    }
+    match m.items[3] {
+        Item.Enum(e) => {
+            check_true(e.kind == EnumKind.Pure, "Dir Pure");
+            check_true(e.backing is None, "Dir no backing");
+            check_eq_int(len(e.variants), 2, "Dir 2 members");
+        }
+        _ => { fail("expected Dir enum"); }
+    }
+}
+
+fn test_union_and_enum_errors() {
+    let _ = parse_err_first("union Empty {}\n", "a `union` must declare at least one variant", "empty union");
+    let _ = parse_err_first("union U { A() }\n", "unit variants do not take parentheses", "unit parens");
+    let d_br = parse_err_first("union U { A { x: int } }\n", "brace-style union variants are not supported", "brace var");
+    check_eq_str(d_br.helps[0], "use parentheses for named fields: `A(x: int)`", "brace var help");
+    let _ = parse_err_first("union U { A(int, x: str) }\n", "cannot mix positional and named fields in a variant", "mix var");
+    let _ = parse_err_first("union U { A(x: int = 1) }\n", "union variant fields cannot have default values", "var default");
+    let _ = parse_err_first("union U { pub A }\n", "variants take the visibility of their union", "pub var");
+    let _ = parse_err_first("enum Empty {}\n", "an `enum` must declare at least one member", "empty enum");
+    let _ = parse_err_first("enum Bad<T> { A }\n", "pure `enum` declarations cannot have generic parameters", "gen enum");
+    let _ = parse_err_first("enum Bad: { A }\n", "expected a backing type after `:` in `enum` header", "colon brace enum");
+    let _ = parse_err_first("enum Old:\n    A\n", "expected `{` after the enum header, found `:`", "legacy enum");
+    let _ = parse_err_first("enum Bad { A(int) }\n", "pure `enum` members cannot carry payloads", "enum payload");
+    let _ = parse_err_first("enum Bad { pub A }\n", "members take the visibility of their enum", "pub member");
+}
+
+fn test_extern_blocks() {
+    let src = "@link(\"helper.c\")\n@link(\"m\")\npub extern libc {\n    fn puts(s: c_ptr) -> int;\n    fn noop();\n}\n";
+    let m = parse_ok(src, "extern ok");
+    check_eq_int(len(m.items), 1, "1 extern");
+    match m.items[0] {
+        Item.Extern(ex) => {
+            check_true(ex.is_pub, "extern pub");
+            check_eq_str(ex.name.name, "libc", "extern name");
+            check_eq_int(len(ex.links), 2, "extern links");
+            check_eq_str(ex.links[0].value, "helper.c", "link0");
+            check_eq_str(ex.links[1].value, "m", "link1");
+            check_eq_int(diag_types.span_start(ex.keyword_span), 33, "extern kw start");
+            check_eq_int(diag_types.span_end(ex.keyword_span), 39, "extern kw end");
+            check_eq_int(len(ex.fns), 2, "extern fns");
+            check_eq_str(ex.fns[0].name.name, "puts", "fn0 name");
+            check_eq_int(len(ex.fns[0].params), 1, "fn0 params");
+            check_true(ex.fns[0].ret is not None, "fn0 ret");
+            check_true(ex.fns[1].ret is None, "fn1 no ret");
+        }
+        _ => { fail("expected Extern"); }
+    }
+
+    let _ = parse_err_first("extern \"C\" { fn f(); }\n", "an `extern` block needs a name, as in `extern libc { ... }`", "extern abi");
+    let _ = parse_err_first("@link(f\"a.c\")\nextern c {}\n", "`@link(...)` requires a plain string literal", "link fstr");
+    let _ = parse_err_first("@link()\nextern c {}\n", "`@link(...)` requires one string argument", "link empty");
+    let _ = parse_err_first("@link(\"a\", \"b\")\nextern c {}\n", "`@link(...)` takes exactly one string literal", "link two");
+    let _ = parse_err_first("@link(\"a\")\nstruct S {}\n", "`@link(...)` can only be applied to an `extern` block", "link on struct");
+    let _ = parse_err_first("@derive(Eq)\nextern c {}\n", "`@derive(...)` can only be applied to a `struct`, `union`, or `enum`, found `extern`", "derive on extern");
+    let _ = parse_err_first("extern c { pub fn f(); }\n", "functions in an `extern` block take the visibility of their block", "pub extern fn");
+    let _ = parse_err_first("extern c { fn f<T>(); }\n", "C functions cannot be generic", "gen extern fn");
+    let _ = parse_err_first("extern c { fn f() {} }\n", "a function in an `extern` block has no body", "body extern fn");
+    let _ = parse_err_first("extern c { fn f(self); }\n", "a C function has no `self`", "extern self");
+    let _ = parse_err_first("extern c { fn f(mut x: int); }\n", "the parameter `x` of an `extern` function cannot be `mut`", "extern mut");
+    let _ = parse_err_first("extern c { fn f(x: int = 1); }\n", "C function parameters cannot have default values", "extern default");
+}
+
+fn test_nesting_and_stray_semi() {
+    let b = ByteBuf.new();
+    b.push_str("fn deep() ");
+    let mut i = 0;
+    while i < 140 {
+        b.push_str("{ ");
+        i += 1;
+    }
+    i = 0;
+    while i < 140 {
+        b.push_str("} ");
+        i += 1;
+    }
+    let diags = diag_types.DiagnosticBag.new();
+    let _ = parser_mod.parse_source_p1(0, b.to_str(), diags);
+    check_eq_int(diags.error_count(), 1, "nesting limit reported once");
+    check_eq_str(diags.items[0].message, "this input is nested too deeply", "nesting msg");
+    check_eq_str(
+        diags.items[0].notes[0],
+        "expressions and blocks may be nested at most 128 levels deep",
+        "nesting note",
+    );
+
+    let _ = parse_err_first(";fn f() {}\n", "unnecessary `;`", "leading semi");
+    let _ = parse_err_first("fn f() {};\n", "unnecessary `;`", "trailing semi");
+}
+
+pub fn run_parser_p1_self_test() {
+    test_imports();
+    test_types();
+    test_type_patterns();
+    test_fn_struct_const_items();
+    test_trait_and_impl();
+    test_union_and_pure_enum();
+    test_union_and_enum_errors();
+    test_extern_blocks();
+    test_nesting_and_stray_semi();
+}

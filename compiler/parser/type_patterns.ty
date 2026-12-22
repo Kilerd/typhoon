@@ -1,0 +1,192 @@
+# Compile-time type patterns for `const match T` arms.
+
+import ast.types.Ident;
+import ast.types.TypePattern;
+import ast.types.TypePatternKind;
+import diag.types as diag_types;
+import lexer.token;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+
+pub trait TypePatternParse {
+    fn parse_type_pattern(self) -> TypePattern;
+}
+
+fn is_builtin_type(name: str) -> bool {
+    return name == "int"
+        or name == "float"
+        or name == "bool"
+        or name == "str"
+        or name == "bytes"
+        or name == "c_ptr";
+}
+
+fn is_error_pattern(pat: TypePattern) -> bool {
+    match pat.kind {
+        TypePatternKind.Error => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_dot_or_lt(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Dot | TokenKind.Lt => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn match_shape_pattern(p: Parser) -> TypePatternKind | None {
+    match p.peek_kind() {
+        TokenKind.Struct => { return TypePatternKind.Struct; }
+        TokenKind.Union => { return TypePatternKind.Union; }
+        TokenKind.Enum => { return TypePatternKind.Enum; }
+        TokenKind.Ident(name) => {
+            if name == "tuple" and not is_dot_or_lt(p.peek_at(1)) {
+                return TypePatternKind.Tuple;
+            }
+            return None;
+        }
+        _ => { return None; }
+    }
+}
+
+fn at_ctor_pattern(p: Parser) -> bool {
+    let name = token.ident_name(p.peek_kind());
+    if name is None {
+        return False;
+    }
+    let is_ctor = name == "list" or name == "set" or name == "dict" or name == "Result";
+    return is_ctor and token_kind_eq(p.peek_at(1), TokenKind.Lt);
+}
+
+fn expected_in_ctor(p: Parser, what: str) {
+    if p.at(TokenKind.Pipe) {
+        let _ = p.expected_with_help(
+            what,
+            "a type pattern is one level deep: bind the type argument, as in `list<E>`, and match it with a nested `const match E { ... }`",
+        );
+    } else {
+        let _ = p.expected(what);
+    }
+}
+
+fn parse_concrete_pattern(p: Parser, top: bool) -> TypePattern {
+    let start = p.span();
+    let cp = p.save_checkpoint();
+    let ty = if top { p.try_parse_type_atom() } else { p.try_parse_type() };
+    if ty is not None {
+        return TypePattern.new(TypePatternKind.Type(ty), p.span_from(start));
+    }
+    p.restore_checkpoint(cp);
+    let _ = p.expected("a type pattern");
+    return TypePattern.new(TypePatternKind.Error, start);
+}
+
+fn parse_type_pat_arg(p: Parser, top: bool) -> TypePattern {
+    let sp = p.span();
+    let name = token.ident_name(p.peek_kind());
+    if name is None {
+        return parse_concrete_pattern(p, top);
+    }
+    if name == "_" {
+        let _ = p.bump();
+        return TypePattern.new(TypePatternKind.Wildcard, sp);
+    }
+    let next = p.peek_at(1);
+    let plain = not is_dot_or_lt(next) and not is_builtin_type(name);
+    let next_is_pipe = token_kind_eq(next, TokenKind.Pipe);
+    if not plain or next_is_pipe != top {
+        return parse_concrete_pattern(p, top);
+    }
+    let _ = p.bump();
+    return TypePattern.new(TypePatternKind.Binder(Ident.new(name, sp)), sp);
+}
+
+fn parse_ctor_arg(p: Parser) -> TypePattern | None {
+    let arg = parse_type_pat_arg(p, False);
+    if is_error_pattern(arg) {
+        return None;
+    }
+    return arg;
+}
+
+fn parse_ctor_args(p: Parser) -> TypePatternKind | None {
+    let raw_name = token.ident_name(p.peek_kind());
+    let name = if raw_name is not None { raw_name } else { "" };
+    let _ = p.bump();
+    let _ = p.bump();
+    let first = parse_ctor_arg(p);
+    if first is None {
+        return None;
+    }
+    let mut kind = TypePatternKind.Error;
+    if name == "list" {
+        kind = TypePatternKind.List(first);
+    } else if name == "set" {
+        kind = TypePatternKind.Set(first);
+    } else {
+        if not p.eat(TokenKind.Comma) {
+            expected_in_ctor(p, "`,` between the type arguments");
+            return None;
+        }
+        let second = parse_ctor_arg(p);
+        if second is None {
+            return None;
+        }
+        if name == "Result" {
+            kind = TypePatternKind.Result(first, second);
+        } else {
+            kind = TypePatternKind.Dict(first, second);
+        }
+    }
+    if not p.eat_type_args_close() {
+        expected_in_ctor(p, "`>` to close the type pattern");
+        return None;
+    }
+    return kind;
+}
+
+fn parse_ctor_pattern(p: Parser) -> TypePattern {
+    let start = p.span();
+    let kind = parse_ctor_args(p);
+    if kind is not None {
+        return TypePattern.new(kind, p.span_from(start));
+    }
+    return TypePattern.new(TypePatternKind.Error, p.span_from(start));
+}
+
+impl TypePatternParse for Parser {
+    fn parse_type_pattern(self) -> TypePattern {
+        let start = self.span();
+        let shape = match_shape_pattern(self);
+        if shape is not None {
+            let _ = self.bump();
+            return TypePattern.new(shape, start);
+        }
+        if at_ctor_pattern(self) {
+            let cp = self.save_checkpoint();
+            let pat = parse_ctor_pattern(self);
+            if is_error_pattern(pat)
+                or self.diag_count() != cp.diag_count
+                or not self.at(TokenKind.Pipe) {
+                return pat;
+            }
+            self.restore_checkpoint(cp);
+        }
+        let first = parse_type_pat_arg(self, True);
+        if not self.at(TokenKind.Pipe) or is_error_pattern(first) {
+            return first;
+        }
+        let _ = self.bump();
+        if not self.eat(TokenKind.KwNone) {
+            let sp = self.expected_with_help(
+                "`None` after `|` in a type pattern",
+                "an optional type is matched with `P | None`",
+            );
+            return TypePattern.new(TypePatternKind.Error, diag_types.span_merge(start, sp));
+        }
+        let sp = diag_types.span_merge(start, self.prev_span());
+        return TypePattern.new(TypePatternKind.Optional(first), sp);
+    }
+}

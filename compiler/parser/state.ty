@@ -1,0 +1,238 @@
+# Parser state, checkpoints, nesting guard, and shared token/span utilities.
+
+import ast.nodes.Expr;
+import diag.types as diag_types;
+import lexer.token;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+
+# Maximum expression/block nesting depth before the parser gives up.
+pub const MAX_NESTING: int = 128;
+
+pub struct PatchEntry {
+    index: int
+    token: Token
+}
+
+pub struct Checkpoint {
+    pos: int
+    patches: int
+    diag_count: int
+    silence: int
+    depth_exceeded: bool
+}
+
+pub struct Parser {
+    file_id: int
+    tokens: list<Token>
+    pos: int
+    patches: list<PatchEntry>
+    bare_tuple: bool
+    pending_tail: Expr | None
+    silence: int
+    nesting: int
+    depth_exceeded: bool
+    diags: diag_types.DiagnosticBag
+}
+
+impl Parser {
+    pub fn new(file_id: int, tokens: list<Token>, diags: diag_types.DiagnosticBag) -> Self {
+        let toks = tokens;
+        if len(toks) == 0 {
+            toks.append(Token.new(TokenKind.Eof, diag_types.span_new(file_id, 0, 0)));
+        }
+        let patches: list<PatchEntry> = [];
+        return Parser(
+            file_id=file_id,
+            tokens=toks,
+            pos=0,
+            patches=patches,
+            bare_tuple=False,
+            pending_tail=None,
+            silence=0,
+            nesting=0,
+            depth_exceeded=False,
+            diags=diags,
+        );
+    }
+
+    pub fn diag_count(self) -> int {
+        return self.diags.len();
+    }
+
+    pub fn is_silenced(self) -> bool {
+        return self.silence > 0;
+    }
+
+    pub fn enter_bare_tuple(self) -> bool {
+        let saved = self.bare_tuple;
+        self.bare_tuple = True;
+        return saved;
+    }
+
+    pub fn enter_brackets(self) -> bool {
+        let saved = self.bare_tuple;
+        self.bare_tuple = False;
+        return saved;
+    }
+
+    pub fn restore_bare_tuple(self, saved: bool) {
+        self.bare_tuple = saved;
+    }
+
+    pub fn comma_ended_line(self) -> bool {
+        return self.bare_tuple and self.tokens[self.pos].line_start;
+    }
+
+    pub fn enter_speculate(self) {
+        self.silence += 1;
+    }
+
+    pub fn leave_speculate(self) {
+        self.silence -= 1;
+    }
+
+    pub fn save_checkpoint(self) -> Checkpoint {
+        return Checkpoint(
+            pos=self.pos,
+            patches=len(self.patches),
+            diag_count=self.diags.len(),
+            silence=self.silence,
+            depth_exceeded=self.depth_exceeded,
+        );
+    }
+
+    pub fn restore_checkpoint(self, cp: Checkpoint) {
+        while len(self.patches) > cp.patches {
+            let entry = self.patches.pop();
+            self.tokens[entry.index] = entry.token;
+        }
+        self.pos = cp.pos;
+        while len(self.diags.items) > cp.diag_count {
+            let _ = self.diags.items.pop();
+        }
+        self.silence = cp.silence;
+        self.depth_exceeded = cp.depth_exceeded;
+    }
+
+    pub fn enter_nesting(self) -> bool {
+        if self.nesting >= MAX_NESTING {
+            if not self.depth_exceeded {
+                self.depth_exceeded = True;
+                let sp = self.tokens[self.pos].span;
+                let d = diag_types.Diagnostic.error("this input is nested too deeply");
+                d.add_label(sp, "the parser gave up here");
+                d.add_note(f"expressions and blocks may be nested at most {MAX_NESTING} levels deep");
+                self.report(d);
+                self.silence += 1;
+            }
+            return False;
+        }
+        self.nesting += 1;
+        return True;
+    }
+
+    pub fn leave_nesting(self) {
+        self.nesting -= 1;
+    }
+
+    pub fn report(self, diag: diag_types.Diagnostic) {
+        if self.silence == 0 {
+            self.diags.emit(diag);
+        }
+    }
+
+    pub fn error(self, diag: diag_types.Diagnostic) {
+        self.report(diag);
+    }
+}
+
+pub fn span_shrink_to_start(sp: tuple<int, int, int>) -> tuple<int, int, int> {
+    return (sp[0], sp[1], sp[1]);
+}
+
+pub fn span_shrink_to_end(sp: tuple<int, int, int>) -> tuple<int, int, int> {
+    return (sp[0], sp[2], sp[2]);
+}
+
+pub fn diag_primary_span(d: diag_types.Diagnostic) -> tuple<int, int, int> | None {
+    for lbl in d.labels {
+        if lbl.style == diag_types.LabelStyle.Primary {
+            return lbl.span;
+        }
+    }
+    if len(d.labels) > 0 {
+        return d.labels[0].span;
+    }
+    return None;
+}
+
+fn bytes_equal(a: bytes, b: bytes) -> bool {
+    if len(a) != len(b) {
+        return False;
+    }
+    let mut i = 0;
+    while i < len(a) {
+        if a[i] != b[i] {
+            return False;
+        }
+        i += 1;
+    }
+    return True;
+}
+
+pub fn token_kind_eq(a: TokenKind, b: TokenKind) -> bool {
+    let ta = token.fixed_text(a);
+    let tb = token.fixed_text(b);
+    if ta is not None or tb is not None {
+        if ta is not None and tb is not None {
+            return ta == tb;
+        }
+        return False;
+    }
+    match a {
+        TokenKind.Eof => {
+            match b {
+                TokenKind.Eof => { return True; }
+                _ => { return False; }
+            }
+        }
+        TokenKind.IntMinMagnitude => {
+            match b {
+                TokenKind.IntMinMagnitude => { return True; }
+                _ => { return False; }
+            }
+        }
+        TokenKind.Ident(sa) => {
+            match b {
+                TokenKind.Ident(sb) => { return sa == sb; }
+                _ => { return False; }
+            }
+        }
+        TokenKind.Int(va) => {
+            match b {
+                TokenKind.Int(vb) => { return va == vb; }
+                _ => { return False; }
+            }
+        }
+        TokenKind.Str(sa) => {
+            match b {
+                TokenKind.Str(sb) => { return sa == sb; }
+                _ => { return False; }
+            }
+        }
+        TokenKind.Float(fa) => {
+            match b {
+                TokenKind.Float(fb) => { return fa == fb; }
+                _ => { return False; }
+            }
+        }
+        TokenKind.Bytes(ba) => {
+            match b {
+                TokenKind.Bytes(bb) => { return bytes_equal(ba, bb); }
+                _ => { return False; }
+            }
+        }
+        _ => { return False; }
+    }
+}

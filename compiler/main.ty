@@ -10,6 +10,7 @@ import diag.render;
 import diag.types;
 import lexer.mod as lexer_mod;
 import lexer.tests as lexer_tests;
+import parser.p1_tests;
 import support.buf;
 import support.checked;
 import support.keys;
@@ -485,6 +486,7 @@ fn run_self_test() {
     self_test.run_ast_self_test();
     dump_test.run_ast_dump_self_test();
     render.run_render_self_test();
+    p1_tests.run_parser_p1_self_test();
     print("bootstrap self-test ok");
 }
 

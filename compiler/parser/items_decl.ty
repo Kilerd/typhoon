@@ -1,0 +1,460 @@
+# Struct, impl, trait, and field declaration parsing.
+
+import ast.items.Field;
+import ast.items.FnDecl;
+import ast.items.ImplDecl;
+import ast.items.StructDecl;
+import ast.items.TraitDecl;
+import ast.items.TraitMethod;
+import ast.nodes.Block;
+import ast.nodes.Expr;
+import ast.nodes.Stmt;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+
+pub trait ItemDeclParse {
+    fn parse_struct_decl(
+        self,
+        derives: list<Ident>,
+        attr_start: tuple<int, int, int> | None,
+    ) -> StructDecl | None;
+    fn parse_field_group(self, fields: list<Field>);
+    fn parse_impl_decl(self) -> ImplDecl | None;
+    fn parse_trait_decl(self) -> TraitDecl | None;
+}
+
+struct ImplTarget {
+    name: Path
+    args: list<TypeExpr>
+}
+
+struct ImplHeader {
+    trait_name: Path | None
+    target_name: Path
+    target_args: list<TypeExpr>
+}
+
+fn is_field_name_token(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Ident(_) | TokenKind.Enum | TokenKind.Union => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn reject_method_in_struct(p: Parser, name: Ident) {
+    let sp = p.span();
+    let d = diag_types.Diagnostic.error("methods cannot be declared inside a `struct` body");
+    d.add_label(sp, "a `fn` inside a struct body");
+    d.add_help(f"move methods into an `impl {name.as_str()} {{ ... }}` block");
+    p.report(d);
+    p.recover_from_stray_header();
+}
+
+fn parse_field(p: Parser) -> Field | None {
+    let start = p.span();
+    let name = p.expect_ident("a field name");
+    if name is None {
+        return None;
+    }
+    let _ = p.expect(TokenKind.Colon, "`:` after the field name");
+    let ty = p.parse_type();
+    let mut default_val: Expr | None = None;
+    if p.eat(TokenKind.Eq) {
+        default_val = p.parse_decl_expr();
+    }
+    let sp = p.span_from(start);
+    return Field(name=name, ty=ty, default=default_val, span=sp);
+}
+
+fn parse_struct_body(p: Parser, name: Ident, fields: list<Field>) -> tuple<int, int, int> {
+    while not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let before = p.pos;
+        let k = p.peek_kind();
+        if token_kind_eq(k, TokenKind.Pub)
+            and is_field_name_token(p.peek_at(1))
+            and token_kind_eq(p.peek_at(2), TokenKind.Colon) {
+            p.reject_pub_field();
+            p.parse_field_group(fields);
+        } else if token_kind_eq(k, TokenKind.Pub) and token_kind_eq(p.peek_at(1), TokenKind.Fn) {
+            let _ = p.bump();
+            reject_method_in_struct(p, name);
+        } else if token_kind_eq(k, TokenKind.Fn) {
+            reject_method_in_struct(p, name);
+        } else if token_kind_eq(k, TokenKind.Pass) {
+            p.reject_retired_pass();
+        } else if is_field_name_token(k) and token_kind_eq(p.peek_at(1), TokenKind.Colon) {
+            p.parse_field_group(fields);
+        } else {
+            let sp = p.span();
+            let d = diag_types.Diagnostic.error("expected a field declaration");
+            d.add_label(sp, "not a field (`name: T`)");
+            d.add_help("a struct body contains only fields");
+            p.report(d);
+            p.recover_from_stray_header();
+        }
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}` to close the struct body");
+    return p.prev_span();
+}
+
+fn parse_impl_target(p: Parser) -> ImplTarget | None {
+    let ty = p.parse_type();
+    match ty.kind {
+        TypeExprKind.Named(name=name, args=args) => {
+            return ImplTarget(name=name, args=args);
+        }
+        TypeExprKind.Error => { return None; }
+        _ => {
+            let d = diag_types.Diagnostic.error("expected a struct name");
+            d.add_label(ty.span, "an `impl` block is for a struct");
+            d.add_help("write `impl Name { ... }` or `impl Trait for Name { ... }`");
+            p.report(d);
+            return None;
+        }
+    }
+}
+
+fn parse_impl_header(p: Parser) -> ImplHeader | None {
+    let first = parse_impl_target(p);
+    if first is None {
+        return None;
+    }
+    if not p.at(TokenKind.For) {
+        return ImplHeader(
+            trait_name=None,
+            target_name=first.name,
+            target_args=first.args,
+        );
+    }
+    if len(first.args) > 0 {
+        let last = first.args[len(first.args) - 1];
+        let d = diag_types.Diagnostic.error("generic traits are not supported");
+        d.add_label(
+            diag_types.span_merge(first.name.span(), last.span),
+            "a trait takes no type parameters",
+        );
+        d.add_note("see DESIGN.md section 3.11");
+        p.report(d);
+    }
+    let _ = p.bump();
+    let target = parse_impl_target(p);
+    if target is None {
+        return None;
+    }
+    return ImplHeader(
+        trait_name=first.name,
+        target_name=target.name,
+        target_args=target.args,
+    );
+}
+
+fn parse_impl_body_item(p: Parser, decl: ImplDecl) {
+    let k = p.peek_kind();
+    if token_kind_eq(k, TokenKind.Pub) and token_kind_eq(p.peek_at(1), TokenKind.Fn) {
+        let is_pub = decl.trait_name is None;
+        let start = p.span();
+        if is_pub {
+            let _ = p.bump();
+        } else {
+            p.reject_pub_trait_method();
+        }
+        let method = p.parse_fn_decl(False);
+        if method is not None {
+            if is_pub {
+                method.is_pub = True;
+                method.span = diag_types.span_merge(start, method.span);
+            }
+            decl.methods.append(method);
+        }
+        return;
+    }
+    if token_kind_eq(k, TokenKind.Fn) {
+        let method = p.parse_fn_decl(False);
+        if method is not None {
+            decl.methods.append(method);
+        }
+        return;
+    }
+    if token_kind_eq(k, TokenKind.Pass) {
+        p.reject_retired_pass();
+        return;
+    }
+    if token_kind_eq(k, TokenKind.Semi) {
+        p.reject_stray_semi();
+        return;
+    }
+    match k {
+        TokenKind.Ident(_) => {
+            if token_kind_eq(p.peek_at(1), TokenKind.Colon) {
+                let sp = p.span();
+                let d = diag_types.Diagnostic.error("fields cannot be declared in an `impl` block");
+                d.add_label(sp, "a field declaration");
+                d.add_help(f"declare fields in `struct {decl.target_name.text()} {{ ... }}`");
+                p.report(d);
+                p.recover_from_stray_header();
+                return;
+            }
+        }
+        _ => {}
+    }
+    let sp = p.span();
+    let d = diag_types.Diagnostic.error("expected a method declaration");
+    d.add_label(sp, "an `impl` block contains only `fn` declarations");
+    p.report(d);
+    p.recover_from_stray_header();
+}
+
+fn parse_impl_body(p: Parser, decl: ImplDecl) -> tuple<int, int, int> {
+    while not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let before = p.pos;
+        parse_impl_body_item(p, decl);
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}` to close the impl block");
+    return p.prev_span();
+}
+
+fn parse_trait_method(p: Parser) -> TraitMethod | None {
+    let start = p.span();
+    let _ = p.bump();
+    let name = p.expect_ident("a method name");
+    if name is None {
+        p.recover_from_broken_header();
+        return None;
+    }
+    let generics = p.parse_generic_params();
+    let params = p.parse_params();
+    let mut ret: TypeExpr | None = None;
+    if p.eat(TokenKind.Arrow) {
+        ret = p.parse_type();
+    }
+    if p.at(TokenKind.LBrace) or p.at(TokenKind.Colon) {
+        let (body, opened) = p.parse_body_checked("the method header", False);
+        if opened {
+            p.end_decl();
+        }
+        let sp = diag_types.span_merge(start, body.span);
+        let decl = FnDecl(
+            is_pub=False,
+            name=name,
+            generics=generics,
+            params=params,
+            ret=ret,
+            body=body,
+            span=sp,
+        );
+        return TraitMethod(decl=decl, has_body=True);
+    }
+    let sp = p.span_from(start);
+    p.expect_terminator("a required method signature");
+    for param in params {
+        if param.mutable {
+            let d = diag_types.Diagnostic.error(
+                f"the parameter `{param.name.as_str()}` of a required method cannot be `mut`",
+            );
+            d.add_label(param.span, "`mut` in a signature without a body");
+            d.add_help(
+                "remove `mut` from the trait signature; implementations may mark local parameters `mut` independently",
+            );
+            p.report(d);
+        }
+    }
+    let empty_stmts: list<Stmt> = [];
+    let decl = FnDecl(
+        is_pub=False,
+        name=name,
+        generics=generics,
+        params=params,
+        ret=ret,
+        body=Block.new(empty_stmts, sp),
+        span=sp,
+    );
+    return TraitMethod(decl=decl, has_body=False);
+}
+
+impl ItemDeclParse for Parser {
+    fn parse_struct_decl(
+        self,
+        derives: list<Ident>,
+        attr_start: tuple<int, int, int> | None,
+    ) -> StructDecl | None {
+        let start = if attr_start is not None { attr_start } else { self.span() };
+        let _ = self.bump();
+        let name = self.expect_ident("a struct name");
+        if name is None {
+            self.sync_to_item();
+            return None;
+        }
+        let generics = self.parse_generic_params();
+        if self.at(TokenKind.LParen) {
+            let list_start = self.span();
+            let _ = self.parse_paren_ident_list("a trait name");
+            let d = diag_types.Diagnostic.error(
+                "a `struct` header does not take a trait or base-class list",
+            );
+            d.add_label(diag_types.span_merge(list_start, self.prev_span()), "remove this list");
+            d.add_help(
+                f"use `@derive(...)` for derivable traits or `impl Trait for {name.as_str()} {{ ... }}` for trait implementations",
+            );
+            self.report(d);
+        }
+        let fields: list<Field> = [];
+        if not self.expect_lbrace("the struct header", True) {
+            return StructDecl(
+                derives=derives,
+                is_pub=False,
+                name=name,
+                generics=generics,
+                fields=fields,
+                span=diag_types.span_merge(start, self.prev_span()),
+            );
+        }
+        let end = parse_struct_body(self, name, fields);
+        self.end_decl();
+        return StructDecl(
+            derives=derives,
+            is_pub=False,
+            name=name,
+            generics=generics,
+            fields=fields,
+            span=diag_types.span_merge(start, end),
+        );
+    }
+
+    fn parse_field_group(self, fields: list<Field>) {
+        while True {
+            let before = self.pos;
+            let field = parse_field(self);
+            if field is not None {
+                fields.append(field);
+            }
+            if self.eat(TokenKind.Comma) {
+                if self.line_start() {
+                    match self.peek_kind() {
+                        TokenKind.Ident(_) => {
+                            if token_kind_eq(self.peek_at(1), TokenKind.Colon) {
+                                continue;
+                            }
+                        }
+                        _ => {}
+                    }
+                    break;
+                }
+                if self.at(TokenKind.RBrace) or self.at_eof() or self.at(TokenKind.Fn) {
+                    break;
+                }
+                if self.pos == before {
+                    let _ = self.bump();
+                }
+                continue;
+            }
+            self.expect_line_break("a field declaration", "`,` or a line break between fields");
+            break;
+        }
+    }
+
+    fn parse_impl_decl(self) -> ImplDecl | None {
+        let start = self.span();
+        let _ = self.bump();
+        let generics = self.parse_generic_params();
+        let hdr = parse_impl_header(self);
+        if hdr is None {
+            self.sync_to_item();
+            return None;
+        }
+        let header_label = if hdr.trait_name is not None {
+            "the `impl ... for` header"
+        } else {
+            "the `impl` header"
+        };
+        let methods: list<FnDecl> = [];
+        let decl = ImplDecl(
+            generics=generics,
+            trait_name=hdr.trait_name,
+            target_name=hdr.target_name,
+            target_args=hdr.target_args,
+            methods=methods,
+            span=start,
+        );
+        if not self.expect_lbrace(header_label, True) {
+            decl.span = diag_types.span_merge(start, self.prev_span());
+            return decl;
+        }
+        let end = parse_impl_body(self, decl);
+        self.end_decl();
+        decl.span = diag_types.span_merge(start, end);
+        return decl;
+    }
+
+    fn parse_trait_decl(self) -> TraitDecl | None {
+        let start = self.span();
+        let _ = self.bump();
+        let name = self.expect_ident("a trait name");
+        if name is None {
+            self.sync_to_item();
+            return None;
+        }
+        if self.at(TokenKind.Lt) {
+            let sp = self.span();
+            let d = diag_types.Diagnostic.error("generic traits are not supported");
+            d.add_label(sp, "a trait takes no type parameters");
+            d.add_note("see DESIGN.md section 3.11");
+            self.report(d);
+            let _ = self.parse_generic_params();
+        }
+        let methods: list<TraitMethod> = [];
+        if not self.expect_lbrace("the trait header", True) {
+            return TraitDecl(
+                is_pub=False,
+                name=name,
+                methods=methods,
+                span=diag_types.span_merge(start, self.prev_span()),
+            );
+        }
+        while not self.at(TokenKind.RBrace) and not self.at_eof() {
+            let before = self.pos;
+            if self.at(TokenKind.Pub) and token_kind_eq(self.peek_at(1), TokenKind.Fn) {
+                self.reject_pub_trait_method();
+                let m = parse_trait_method(self);
+                if m is not None { methods.append(m); }
+            } else if self.at(TokenKind.Fn) {
+                let m = parse_trait_method(self);
+                if m is not None { methods.append(m); }
+            } else if self.at(TokenKind.Pass) {
+                self.reject_retired_pass();
+            } else if self.at(TokenKind.Semi) {
+                self.reject_stray_semi();
+            } else {
+                let sp = self.span();
+                let d = diag_types.Diagnostic.error("expected a method declaration");
+                d.add_label(sp, "a trait contains only `fn` signatures");
+                d.add_help("traits have no fields; declare them on the structs");
+                self.report(d);
+                self.recover_from_stray_header();
+            }
+            if self.pos == before {
+                let _ = self.bump();
+            }
+        }
+        let _ = self.expect(TokenKind.RBrace, "`}` to close the trait body");
+        let end = self.prev_span();
+        self.end_decl();
+        return TraitDecl(
+            is_pub=False,
+            name=name,
+            methods=methods,
+            span=diag_types.span_merge(start, end),
+        );
+    }
+}
