@@ -1,0 +1,60 @@
+# External generic encoder/decoder module reflecting private unions and pure
+# enums from caller modules on the active instantiation stack (Option V1).
+
+pub fn dump<T>(x: T) -> str {
+    const match T {
+        int => { f"{x}" }
+        str => { x }
+        union => {
+            let t = @union_tag(x);
+            const match x as v(p) {
+                const if v.is_unit {
+                    f"{v.name}#{t}"
+                } else {
+                    let mut out = f"{v.name}#{t}(";
+                    const for f in @variant_fields(v) {
+                        const if f.index > 0 {
+                            out += ",";
+                        }
+                        out += dump<f.Type>(@field(p, f));
+                    }
+                    out + ")"
+                }
+            }
+        }
+        enum => {
+            let mut out = "";
+            const for m in @members(T) {
+                if x.ordinal == m.ordinal {
+                    out = f"{m.name}@{m.ordinal}";
+                }
+            }
+            out
+        }
+        _ => { @compile_error("unsupported: " + @type_name(T)) }
+    }
+}
+
+pub fn first_of<T>() -> T {
+    const match T {
+        union => {
+            const for v in @variants(T) {
+                const if v.tag == 0 {
+                    let built: T = const build v {};
+                    return built;
+                }
+            }
+            panic("unreachable");
+        }
+        enum => {
+            const for m in @members(T) {
+                const if m.ordinal == 0 {
+                    let built: T = const build m {};
+                    return built;
+                }
+            }
+            panic("unreachable");
+        }
+        _ => { @compile_error("unsupported: " + @type_name(T)) }
+    }
+}

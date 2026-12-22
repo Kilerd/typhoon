@@ -802,3 +802,5 @@ fn main() {
     let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
     res.expect("outer diverging const build must retain Outer type across nested Inner build");
 }
+
+mod union_enum;

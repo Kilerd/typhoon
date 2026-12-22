@@ -1,0 +1,64 @@
+# GC stress test for `const build v for f` on Tier 2 (Inline) and Tier 3 (Heap)
+# unions with early `?` and `return` exits after allocating heap payloads in
+# earlier fields (RFC-0016 §4.8 #2, §7).
+# milestone: M4
+# expect: errs=200 ok=200
+
+union HeapNode {
+    Empty
+    Big(a: str, b: list<str>, c: str, d: list<int>, e: str)
+}
+
+fn make_str(idx: int, fail_at: int) -> Result<str, str> {
+    if idx == fail_at {
+        return Err(f"fail-{idx}");
+    }
+    Ok(f"heap-str-{idx}-payload")
+}
+
+fn build_big<T>(fail_at: int) -> Result<T, str> {
+    const for v in @variants(T) {
+        const if v.is_named {
+            let built: T = const build v for f {
+                const match f.Type {
+                    str => { make_str(f.index, fail_at)? }
+                    list<str> => {
+                        if f.index == fail_at {
+                            return Err("early-list-str");
+                        }
+                        [f"s-{f.index}-a", f"s-{f.index}-b"]
+                    }
+                    list<int> => {
+                        if f.index == fail_at {
+                            return Err("early-list-int");
+                        }
+                        [f.index, f.index + 1, f.index + 2]
+                    }
+                    _ => { @compile_error("unexpected field type") }
+                }
+            };
+            return Ok(built);
+        }
+    }
+    Err("no named variant")
+}
+
+fn main() {
+    let mut errs = 0;
+    let mut oks = 0;
+    for i in range(200) {
+        match build_big<HeapNode>(i % 5) {
+            Err(_) => { errs += 1; }
+            Ok(_) => {}
+        }
+        match build_big<HeapNode>(99) {
+            Ok(HeapNode.Big(a=_, b=bs, c=_, d=ds, e=_)) => {
+                if len(bs) == 2 and len(ds) == 3 {
+                    oks += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    print(f"errs={errs} ok={oks}");
+}

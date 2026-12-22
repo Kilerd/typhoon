@@ -68,14 +68,14 @@ impl Checker<'_> {
     pub(super) fn defer_block_with(
         &mut self,
         block: &ast::Block,
-        desc: Option<&ast::Ident>,
+        descs: &[&ast::Ident],
         binders: &[String],
         in_value: bool,
     ) {
         self.fn_state.reflect.saw_deferred_const = true;
         self.register_deferred_must_use_block(block);
         if self.generics.validating && !self.generics.must_use.in_pass {
-            self.precheck_deferred_block(block, desc, binders, in_value);
+            self.precheck_deferred_block(block, descs, binders, in_value);
         }
         #[cfg(test)]
         self.record_std_deferred_in_block(block);
@@ -318,10 +318,16 @@ impl Checker<'_> {
 
     #[cfg(test)]
     fn record_std_deferred_in_const_match(&mut self, dispatch: &ast::ConstMatch) {
-        if let ast::ConstMatchKind::Type { arms, .. } = &dispatch.kind {
-            for arm in arms {
-                self.record_std_deferred_arm(arm.body.span);
-                self.record_std_deferred_in_block(&arm.body);
+        match &dispatch.kind {
+            ast::ConstMatchKind::Type { arms, .. } => {
+                for arm in arms {
+                    self.record_std_deferred_arm(arm.body.span);
+                    self.record_std_deferred_in_block(&arm.body);
+                }
+            }
+            ast::ConstMatchKind::Variant { body, .. } => {
+                self.record_std_deferred_arm(body.span);
+                self.record_std_deferred_in_block(body);
             }
         }
     }

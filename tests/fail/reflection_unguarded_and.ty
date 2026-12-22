@@ -1,0 +1,37 @@
+# Unguarded `and` does NOT guard conditional descriptor properties (RFC-0018
+# §4.7 #3, §4.8 #21): `const if m.has_value and m.ValueType == int`,
+# `const if m.has_value and m.value == 200`, and `const if v.is_named and
+# f.name == "x"` must fail and suggest a nested `const if`.
+# milestone: M4
+# errors: 3
+# error: pure `enum` `Color` has no backing type, so `m.ValueType` is not available
+# error: pure `enum` `Color` has no backing type, so `m.value` is not available
+# error: tuple variant field descriptor `f` has no `.name` property
+# error: guard with a nested `const if m.has_value { ... }`
+# error: guard with a nested `const if v.is_named { ... }`
+
+enum Color {
+    Red
+}
+
+union Shape {
+    Circle(int)
+}
+
+fn main() {
+    const for m in @members(Color) {
+        const if m.has_value and m.ValueType == int {
+            print("int");
+        }
+        const if m.has_value and m.value == 200 {
+            print("200");
+        }
+    }
+    const for v in @variants(Shape) {
+        const for f in @variant_fields(v) {
+            const if v.is_named and f.name == "x" {
+                print("named");
+            }
+        }
+    }
+}

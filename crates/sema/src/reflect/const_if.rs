@@ -117,11 +117,11 @@ impl Checker<'_> {
         let in_value = !matches!(ctx, Context::Discard(_));
         for (_, body, _) in remaining {
             self.record_std_deferred_arm(body.span);
-            self.defer_block_with(body, None, &[], in_value);
+            self.defer_block_with(body, &[], &[], in_value);
         }
         if let Some(else_block) = else_ {
             self.record_std_deferred_arm(else_block.span);
-            self.defer_block_with(else_block, None, &[], in_value);
+            self.defer_block_with(else_block, &[], &[], in_value);
         }
         self.assume_const_if_ran(chain);
         self.deferred_value_checked(ctx, chain.keyword)

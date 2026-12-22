@@ -8,7 +8,7 @@
 //! still qualified (Option P1a).
 
 use typhoon_ast as ast;
-use typhoon_diag::{Diagnostic, Span};
+use typhoon_diag::Diagnostic;
 
 use super::Binding;
 use super::qualify::Qualify;
@@ -17,7 +17,7 @@ use super::qualify::Qualify;
 /// §4.3 #4, §4.4 #2).
 #[derive(Default)]
 pub(super) struct QualifyReflect {
-    /// Active compile-time descriptors (`f`, `m`).
+    /// Active compile-time descriptors (`f`, `m`, `v`, `payload`).
     descriptors: Vec<String>,
     /// Active `const match` type-pattern binders (`E`, `K`, `V`, `U`).
     type_binders: Vec<String>,
@@ -49,8 +49,17 @@ impl Qualify<'_, '_> {
         path.segments.len() == 2 && self.is_descriptor(path.segments[0].as_str())
     }
 
-    /// Qualifies a reflection statement, rejecting enum-only forms left for
-    /// PR 3.
+    /// Whether `ty` is a bare active descriptor identifier (e.g., `v` in
+    /// `const build v for f { ... }` or `const build v {}`).
+    fn is_bare_descriptor_type(&self, ty: &ast::TypeExpr) -> bool {
+        matches!(
+            &ty.kind,
+            ast::TypeExprKind::Named { name, args }
+                if args.is_empty() && name.as_ident().is_some_and(|id| self.is_descriptor(id.as_str()))
+        )
+    }
+
+    /// Qualifies a reflection statement.
     pub(super) fn reflect_stmt(&mut self, stmt: &mut ast::ReflectStmt) {
         match stmt {
             ast::ReflectStmt::ConstMatch(dispatch) => self.qualify_const_match(dispatch),
@@ -59,14 +68,13 @@ impl Qualify<'_, '_> {
         }
     }
 
-    /// Qualifies a reflection expression, rejecting enum-only forms left for
-    /// PR 3.
-    pub(super) fn reflect_expr(&mut self, expr: &mut ast::ReflectExpr, span: Span) {
+    /// Qualifies a reflection expression.
+    pub(super) fn reflect_expr(&mut self, expr: &mut ast::ReflectExpr) {
         match expr {
             ast::ReflectExpr::ConstMatch(dispatch) => self.qualify_const_match(dispatch),
             ast::ReflectExpr::ConstIf(chain) => self.qualify_const_if(chain),
             ast::ReflectExpr::ConstBuild(build) => self.qualify_const_build(build),
-            ast::ReflectExpr::Meta(meta) => self.qualify_meta_expr(meta, span),
+            ast::ReflectExpr::Meta(meta) => self.qualify_meta_expr(meta),
         }
     }
 
@@ -85,9 +93,22 @@ impl Qualify<'_, '_> {
                     self.reflect.type_binders.truncate(binder_mark);
                 }
             }
-            ast::ConstMatchKind::Variant { .. } => {
-                self.checker
-                    .reject_enum_reflection("`const match ... as v(payload)`", dispatch.keyword);
+            ast::ConstMatchKind::Variant {
+                subject,
+                variant,
+                payload,
+                body,
+            } => {
+                self.expr(subject);
+                let desc_mark = self.reflect.descriptors.len();
+                let saved_shadowed = self.shadowed.clone();
+                let saved_locals = self.locals.clone();
+                self.declare_descriptor(variant);
+                self.declare_descriptor(payload);
+                self.block(body);
+                self.locals = saved_locals;
+                self.shadowed = saved_shadowed;
+                self.reflect.descriptors.truncate(desc_mark);
             }
         }
     }
@@ -106,37 +127,27 @@ impl Qualify<'_, '_> {
 
     fn qualify_const_for(&mut self, unrolled: &mut ast::ConstFor) {
         match &mut unrolled.iter {
-            ast::ConstIter::Fields(ty) | ast::ConstIter::TupleFields(ty) => {
-                self.ty(ty);
-                let desc_mark = self.reflect.descriptors.len();
-                let saved_shadowed = self.shadowed.clone();
-                self.declare_descriptor(&unrolled.var);
-                self.block(&mut unrolled.body);
-                self.shadowed = saved_shadowed;
-                self.reflect.descriptors.truncate(desc_mark);
-            }
-            ast::ConstIter::Variants(_) => {
-                self.checker
-                    .reject_enum_reflection("`@variants`", unrolled.iter_span);
-            }
-            ast::ConstIter::VariantFields(_) => {
-                self.checker
-                    .reject_enum_reflection("`@variant_fields`", unrolled.iter_span);
-            }
-            ast::ConstIter::Members(_) => {
-                self.checker
-                    .reject_enum_reflection("`@members`", unrolled.iter_span);
-            }
+            ast::ConstIter::Fields(ty)
+            | ast::ConstIter::TupleFields(ty)
+            | ast::ConstIter::Variants(ty)
+            | ast::ConstIter::Members(ty) => self.ty(ty),
+            ast::ConstIter::VariantFields(_) => {}
         }
+        let desc_mark = self.reflect.descriptors.len();
+        let saved_shadowed = self.shadowed.clone();
+        self.declare_descriptor(&unrolled.var);
+        self.block(&mut unrolled.body);
+        self.shadowed = saved_shadowed;
+        self.reflect.descriptors.truncate(desc_mark);
     }
 
     fn qualify_const_build(&mut self, build: &mut ast::ConstBuild) {
         let Some(fields) = &mut build.fields else {
-            self.checker
-                .reject_enum_reflection("`const build v {}`", build.keyword);
             return;
         };
-        self.ty(&mut build.target);
+        if !self.is_bare_descriptor_type(&build.target) {
+            self.ty(&mut build.target);
+        }
         let desc_mark = self.reflect.descriptors.len();
         let saved_shadowed = self.shadowed.clone();
         self.declare_descriptor(&fields.var);
@@ -145,14 +156,13 @@ impl Qualify<'_, '_> {
         self.reflect.descriptors.truncate(desc_mark);
     }
 
-    fn qualify_meta_expr(&mut self, meta: &mut ast::MetaExpr, span: Span) {
+    fn qualify_meta_expr(&mut self, meta: &mut ast::MetaExpr) {
         match meta {
-            ast::MetaExpr::Field { target, .. } => self.expr(target),
+            ast::MetaExpr::Field { target, .. } | ast::MetaExpr::UnionTag(target) => {
+                self.expr(target);
+            }
             ast::MetaExpr::TypeName(ty) => self.ty(ty),
             ast::MetaExpr::CompileError(msg) => self.expr(msg),
-            ast::MetaExpr::UnionTag(_) => {
-                self.checker.reject_enum_reflection("`@union_tag`", span);
-            }
         }
     }
 

@@ -1,5 +1,6 @@
-//! Meta-primitives: `@field` (read and struct write), `@type_name`, and
-//! `@compile_error` (RFC-0016 §4.6 #3, §4.9, §4.14 #13–#14, #20).
+//! Meta-primitives: `@field` (read and struct write), `@type_name`,
+//! `@union_tag`, and `@compile_error` (RFC-0016 §4.6 #3, §4.9, §4.14 #13–#14,
+//! #20, RFC-0018 §4.7 #2, §4.8 #20).
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
@@ -7,11 +8,11 @@ use typhoon_diag::{Diagnostic, Span};
 use super::ConstDescriptor;
 use crate::check::{Checker, ConstValue};
 use crate::hir;
-use crate::types::{Type, TypeId};
+use crate::types::{EnumId, EnumKind, Type, TypeId};
 
 impl Checker<'_> {
     /// Checks a meta-primitive expression (`@field`, `@type_name`,
-    /// `@compile_error`, or placeholder `@union_tag`).
+    /// `@union_tag`, `@compile_error`).
     pub(super) fn check_meta_expr(&mut self, meta: &ast::MetaExpr, span: Span) -> hir::Expr {
         match meta {
             ast::MetaExpr::Field { target, desc } => self.check_field_read(target, desc, span),
@@ -20,8 +21,61 @@ impl Checker<'_> {
                 self.check_compile_error(msg, span);
                 self.error_expr(span)
             }
-            // Already reported by Qualify.
-            ast::MetaExpr::UnionTag(_) => self.error_expr(span),
+            ast::MetaExpr::UnionTag(target) => self.check_union_tag(target, span),
+        }
+    }
+
+    /// `@union_tag(x)` -> `hir::ExprKind::EnumTag` (`TypeId::INT`, RFC-0018
+    /// §4.7 #2, §4.8 #20).
+    fn check_union_tag(&mut self, target: &ast::Expr, span: Span) -> hir::Expr {
+        let obj = self.check_expr(target);
+        if self.generics.validating && self.contains_opaque_param(obj.ty) {
+            return hir::Expr {
+                kind: hir::ExprKind::Int(0),
+                ty: TypeId::INT,
+                span,
+            };
+        }
+        if obj.ty == TypeId::ERROR {
+            return self.error_expr(span);
+        }
+        match self.types.get(obj.ty) {
+            Type::Enum(eid) if self.types.enum_info(eid).kind == EnumKind::Union => {
+                self.check_reflect_enum_visibility(eid, span);
+                hir::Expr {
+                    kind: hir::ExprKind::EnumTag(Box::new(obj)),
+                    ty: TypeId::INT,
+                    span,
+                }
+            }
+            Type::Enum(_) => {
+                let found = self.types.name(obj.ty);
+                let recv = match &target.kind {
+                    ast::ExprKind::Name(id) => id.as_str(),
+                    _ => "x",
+                };
+                self.error(
+                    Diagnostic::error(format!(
+                        "`@union_tag(...)` requires a `union` value, found `enum` `{found}`"
+                    ))
+                    .with_label(
+                        target.span,
+                        format!("expected a `union`, found pure `enum` `{found}`"),
+                    )
+                    .with_help(format!("use `{recv}.ordinal` on a pure `enum`")),
+                );
+                self.error_expr(span)
+            }
+            _ => {
+                let found = self.types.name(obj.ty);
+                self.error(
+                    Diagnostic::error(format!(
+                        "`@union_tag(...)` requires a `union` value, found `{found}`"
+                    ))
+                    .with_label(target.span, format!("expected a `union`, found `{found}`")),
+                );
+                self.error_expr(span)
+            }
         }
     }
 
@@ -80,6 +134,14 @@ impl Checker<'_> {
         desc_ident: &ast::Ident,
         span: Span,
     ) -> hir::Expr {
+        if let Some((local, enum_id, variant_idx)) = self.payload_handle_of(target) {
+            return self.check_payload_field_read(
+                (local, enum_id, variant_idx),
+                target.span,
+                desc_ident,
+                span,
+            );
+        }
         let obj = self.check_expr(target);
         let Some((desc, _)) = self.fn_state.reflect.bindings.get(desc_ident.as_str()) else {
             self.report_not_a_descriptor(desc_ident);
@@ -126,25 +188,117 @@ impl Checker<'_> {
                 }
             }
             (Type::Enum(id), _) => {
-                let diag = match self.types.enum_info(id).kind {
-                    crate::types::EnumKind::Union => Diagnostic::error(
-                        "`@field` on a union requires a payload handle from \
-                         `const match ... as v(payload)`",
-                    )
-                    .with_label(target.span, "this is a union value, not a payload handle"),
-                    crate::types::EnumKind::Pure => {
-                        let name = self.types.name(obj.ty);
-                        Diagnostic::error(format!(
-                            "`@field` cannot be used on pure `enum` `{name}`"
-                        ))
-                        .with_label(target.span, "pure enums have no payload fields")
-                    }
-                };
-                self.error(diag);
+                self.report_enum_field_read(id, obj.ty, target.span);
                 self.error_expr(span)
             }
             _ => {
                 self.report_field_mismatch(desc_ident, desc, obj.ty, span);
+                self.error_expr(span)
+            }
+        }
+    }
+
+    fn report_enum_field_read(&mut self, id: EnumId, ty: TypeId, target_span: Span) {
+        let diag = match self.types.enum_info(id).kind {
+            EnumKind::Union => Diagnostic::error(
+                "`@field` on a union requires a payload handle from \
+                 `const match ... as v(payload)`",
+            )
+            .with_label(target_span, "this is a union value, not a payload handle"),
+            EnumKind::Pure => {
+                let name = self.types.name(ty);
+                Diagnostic::error(format!("`@field` cannot be used on pure `enum` `{name}`"))
+                    .with_label(target_span, "pure enums have no payload fields")
+            }
+        };
+        self.error(diag);
+    }
+
+    fn payload_handle_of(&self, target: &ast::Expr) -> Option<(hir::LocalId, EnumId, u32)> {
+        let ast::ExprKind::Name(ident) = &target.kind else {
+            return None;
+        };
+        match self.fn_state.reflect.bindings.get(ident.as_str()) {
+            Some((
+                ConstDescriptor::VariantPayload {
+                    local,
+                    enum_id,
+                    variant_idx,
+                },
+                _,
+            )) => Some((local, enum_id, variant_idx)),
+            _ => None,
+        }
+    }
+
+    fn check_payload_field_read(
+        &mut self,
+        (local, enum_id, variant_idx): (hir::LocalId, EnumId, u32),
+        target_span: Span,
+        desc_ident: &ast::Ident,
+        span: Span,
+    ) -> hir::Expr {
+        let Some((desc, _)) = self.fn_state.reflect.bindings.get(desc_ident.as_str()) else {
+            self.report_not_a_descriptor(desc_ident);
+            return self.error_expr(span);
+        };
+        match desc {
+            ConstDescriptor::VariantField {
+                enum_id: f_eid,
+                variant_idx: f_vidx,
+                field_idx,
+            } if f_eid == enum_id && f_vidx == variant_idx => {
+                let subj_ty = self.types.enum_ty(enum_id);
+                let field_ty = self.descriptor_ty(desc);
+                hir::Expr {
+                    kind: hir::ExprKind::EnumField {
+                        value: Box::new(hir::Expr {
+                            kind: hir::ExprKind::Local(local),
+                            ty: subj_ty,
+                            span: target_span,
+                        }),
+                        enum_id,
+                        variant_idx,
+                        field_idx,
+                    },
+                    ty: field_ty,
+                    span,
+                }
+            }
+            ConstDescriptor::VariantField {
+                enum_id: f_eid,
+                variant_idx: f_vidx,
+                ..
+            } => {
+                let f_var = self.variant_display(f_eid, f_vidx);
+                let p_var = self.variant_display(enum_id, variant_idx);
+                self.error(
+                    Diagnostic::error(format!(
+                        "`@field` descriptor `{}` belongs to variant `{f_var}`, not active \
+                         variant `{p_var}`",
+                        desc_ident.as_str()
+                    ))
+                    .with_label(span, format!("active payload belongs to `{p_var}`")),
+                );
+                self.error_expr(span)
+            }
+            ConstDescriptor::EnumVariant { .. }
+            | ConstDescriptor::VariantPayload { .. }
+            | ConstDescriptor::EnumMember { .. } => {
+                self.report_non_field_descriptor(desc_ident, desc);
+                self.error_expr(span)
+            }
+            _ => {
+                let active = self.variant_display(enum_id, variant_idx);
+                let owner = self.descriptor_owner_display(desc);
+                self.error(
+                    Diagnostic::error(format!(
+                        "`@field` descriptor `{}` belongs to `{owner}`, not active variant \
+                         `{active}`",
+                        desc_ident.as_str()
+                    ))
+                    .with_label(span, format!("active payload belongs to `{active}`")),
+                );
                 self.error_expr(span)
             }
         }
@@ -162,6 +316,14 @@ impl Checker<'_> {
             self.check_expr(value);
             return None;
         };
+        if self.payload_handle_of(target).is_some() {
+            self.error(
+                Diagnostic::error("cannot assign to a union variant payload field via `@field`")
+                    .with_label(target_span, "union variant payloads are immutable"),
+            );
+            self.check_expr(value);
+            return None;
+        }
         let obj = self.check_expr(target);
         let Some((desc_val, _)) = self.fn_state.reflect.bindings.get(desc.as_str()) else {
             self.report_not_a_descriptor(desc);
@@ -178,6 +340,11 @@ impl Checker<'_> {
                     Diagnostic::error("cannot assign to a tuple member via `@field`")
                         .with_label(target_span, "tuple members are immutable"),
                 );
+                self.check_expr(value);
+                None
+            }
+            (Type::Enum(id), _) => {
+                self.report_enum_field_write(id, obj.ty, target_span);
                 self.check_expr(value);
                 None
             }
@@ -211,6 +378,44 @@ impl Checker<'_> {
         }
     }
 
+    fn variant_display(&self, enum_id: EnumId, variant_idx: u32) -> String {
+        let info = self.types.enum_info(enum_id);
+        format!("{}.{}", info.name, info.variants[variant_idx as usize].name)
+    }
+
+    fn descriptor_owner_display(&self, desc: ConstDescriptor) -> String {
+        match desc {
+            ConstDescriptor::StructField { struct_id, .. } => self.types.struct_name(struct_id),
+            ConstDescriptor::TupleMember { tuple_id, .. } => {
+                let members: Vec<String> = self
+                    .types
+                    .tuple_members(tuple_id)
+                    .iter()
+                    .map(|&m| self.types.name(m))
+                    .collect();
+                format!("tuple<{}>", members.join(", "))
+            }
+            ConstDescriptor::EnumVariant {
+                enum_id,
+                variant_idx,
+            }
+            | ConstDescriptor::VariantField {
+                enum_id,
+                variant_idx,
+                ..
+            }
+            | ConstDescriptor::VariantPayload {
+                enum_id,
+                variant_idx,
+                ..
+            } => self.variant_display(enum_id, variant_idx),
+            ConstDescriptor::EnumMember {
+                enum_id,
+                member_idx,
+            } => self.variant_display(enum_id, member_idx),
+        }
+    }
+
     fn report_not_a_descriptor(&mut self, ident: &ast::Ident) {
         self.error(
             Diagnostic::error(format!(
@@ -224,6 +429,41 @@ impl Checker<'_> {
         );
     }
 
+    fn report_enum_field_write(&mut self, id: EnumId, ty: TypeId, target_span: Span) {
+        let diag = match self.types.enum_info(id).kind {
+            EnumKind::Union => {
+                Diagnostic::error("cannot assign to a union variant payload field via `@field`")
+                    .with_label(target_span, "union variant payloads are immutable")
+            }
+            EnumKind::Pure => {
+                let name = self.types.name(ty);
+                Diagnostic::error(format!("`@field` cannot be used on pure `enum` `{name}`"))
+                    .with_label(target_span, "pure enums have no payload fields")
+            }
+        };
+        self.error(diag);
+    }
+
+    fn report_non_field_descriptor(&mut self, ident: &ast::Ident, desc: ConstDescriptor) {
+        let kind = match desc {
+            ConstDescriptor::EnumVariant { .. } => "a union variant descriptor",
+            ConstDescriptor::VariantPayload { .. } => "a variant payload handle",
+            ConstDescriptor::EnumMember { .. } => "a pure `enum` member descriptor",
+            _ => "not a field descriptor",
+        };
+        self.error(
+            Diagnostic::error(format!(
+                "`{}` is {kind}, not a field descriptor",
+                ident.as_str()
+            ))
+            .with_label(
+                ident.span,
+                "expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, \
+                 `@variant_fields(...)`, or `const build`",
+            ),
+        );
+    }
+
     fn report_field_mismatch(
         &mut self,
         desc_ident: &ast::Ident,
@@ -231,18 +471,16 @@ impl Checker<'_> {
         found_ty: TypeId,
         span: Span,
     ) {
-        let owner = match desc {
-            ConstDescriptor::StructField { struct_id, .. } => self.types.struct_name(struct_id),
-            ConstDescriptor::TupleMember { tuple_id, .. } => {
-                let members: Vec<String> = self
-                    .types
-                    .tuple_members(tuple_id)
-                    .iter()
-                    .map(|&m| self.types.name(m))
-                    .collect();
-                format!("tuple<{}>", members.join(", "))
-            }
-        };
+        if matches!(
+            desc,
+            ConstDescriptor::EnumVariant { .. }
+                | ConstDescriptor::VariantPayload { .. }
+                | ConstDescriptor::EnumMember { .. }
+        ) {
+            self.report_non_field_descriptor(desc_ident, desc);
+            return;
+        }
+        let owner = self.descriptor_owner_display(desc);
         let found = self.types.name(found_ty);
         self.error(
             Diagnostic::error(format!(

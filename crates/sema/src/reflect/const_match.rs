@@ -1,10 +1,10 @@
 //! `const match T` compile-time type dispatch (RFC-0016 §4.4, §4.14 #8–#11).
 //!
-//! `const match x as v(payload)` is enum reflection (PR 3) and was already
-//! reported by `Qualify`; here it is treated as diverging recovery.
+//! `const match x as v(payload)` dispatches to [`super::variant_match`].
 
 use typhoon_ast as ast;
 
+use super::variant_match::VariantMatchParts;
 use crate::block_values::{
     Branch, Checked, Construct, Context, Discarded, Outcome, Sink, into_stmt,
 };
@@ -31,16 +31,34 @@ impl Checker<'_> {
         dispatch: &ast::ConstMatch,
         ctx: Context,
     ) -> Checked {
-        let ast::ConstMatchKind::Type { subject, arms } = &dispatch.kind else {
-            // Enum variant dispatch was already reported by Qualify.
-            self.assume_const_match_ran(dispatch);
-            let outcome = if matches!(ctx, Context::Discard(_)) {
-                Outcome::Diverges
-            } else {
-                Outcome::reported(dispatch.keyword)
-            };
-            return Checked::bare(outcome);
+        let (subject, arms) = match &dispatch.kind {
+            ast::ConstMatchKind::Type { subject, arms } => (subject, arms),
+            ast::ConstMatchKind::Variant {
+                subject,
+                variant,
+                payload,
+                body,
+            } => {
+                let parts = VariantMatchParts {
+                    dispatch,
+                    subject,
+                    variant,
+                    payload,
+                    body,
+                };
+                return self.check_const_variant_match(parts, ctx);
+            }
         };
+        self.check_const_type_match(dispatch, subject, arms, ctx)
+    }
+
+    fn check_const_type_match(
+        &mut self,
+        dispatch: &ast::ConstMatch,
+        subject: &ast::TypeExpr,
+        arms: &[ast::ConstMatchArm],
+        ctx: Context,
+    ) -> Checked {
         let subject_ty = self.resolve_type(subject);
         let resolved = self.resolve_type_patterns(dispatch.keyword, arms);
         if self.generics.validating && self.contains_opaque_param(subject_ty) {
@@ -107,7 +125,7 @@ impl Checker<'_> {
             let mut binders = Vec::new();
             collect_pat_binders(&arm.pattern, &mut binders);
             self.record_std_deferred_arm(arm.body.span);
-            self.defer_block_with(&arm.body, None, &binders, in_value);
+            self.defer_block_with(&arm.body, &[], &binders, in_value);
         }
         self.assume_const_match_ran(dispatch);
         self.deferred_value_checked(ctx, dispatch.keyword)

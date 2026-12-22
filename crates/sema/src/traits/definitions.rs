@@ -47,8 +47,10 @@ impl Checker<'_> {
             for (method, decl) in defaults {
                 let before = self.generics.errors;
                 let name = format!("{trait_name}.{}", decl.name.as_str());
+                let saved_flag = std::mem::replace(&mut self.generics.validating, true);
                 self.check_at_definition(&decl, class, vec![("Self".to_string(), self_ty)], name);
                 let _ = self.drain_queues();
+                self.generics.validating = saved_flag;
                 if self.generics.errors != before {
                     failed.push(method);
                 }
@@ -76,10 +78,12 @@ impl Checker<'_> {
             let decl = Rc::clone(&template.decl);
             let mark = self.mark();
             let before = self.generics.errors;
+            let saved_flag = std::mem::replace(&mut self.generics.validating, true);
             let args = self.opaque_params(&decl.generics);
             let env = bind(&decl.generics, &args);
             self.check_at_definition(&decl, None, env, decl.name.name.clone());
             let _ = self.drain_queues();
+            self.generics.validating = saved_flag;
             self.rollback(mark);
             if self.generics.errors != before {
                 self.generics.templates[index].poisoned = true;

@@ -1,0 +1,20 @@
+import codec;
+
+union MidUnion {
+    Empty
+    Val(int)
+}
+
+enum MidEnum {
+    Alpha
+    Beta
+}
+
+pub fn relay<T>(x: T) -> str {
+    let a = codec.dump(x);
+    let b = codec.dump(MidUnion.Val(7));
+    let c = codec.dump(MidEnum.Beta);
+    let d = codec.dump(codec.first_of<MidUnion>());
+    let e = codec.dump(codec.first_of<MidEnum>());
+    f"{a}|{b}|{c}|{d}|{e}"
+}

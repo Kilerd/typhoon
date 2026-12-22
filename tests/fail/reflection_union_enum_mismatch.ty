@@ -1,0 +1,63 @@
+# Reflection union/enum kind mismatch diagnostics (RFC-0018 §4.8 #20,
+# RFC-0016 §4.14 #15): `@variants` on pure enum, `@members` on union,
+# `const match x as v(p)` on pure enum and scalar, `@union_tag` on pure enum
+# and scalar, `@variant_fields` on pure enum member and non-descriptor.
+# milestone: M4
+# errors: 10
+# error: `@variants(...)` requires a `union` type, found `enum` `Color`
+# error: use `@members(Color)` for a pure `enum`
+# error: `@variants(...)` requires a `union` type, found `int`
+# error: `@members(...)` requires a pure `enum` type, found `union` `Shape`
+# error: use `@variants(Shape)` for a `union`
+# error: `@members(...)` requires a pure `enum` type, found `int`
+# error: `const match ... as v(payload)` requires a `union` value, found `enum` `Color`
+# error: `const match ... as v(payload)` requires a `union` value, found `int`
+# error: `@union_tag(...)` requires a `union` value, found `enum` `Color`
+# error: use `c.ordinal` on a pure `enum`
+# error: `@union_tag(...)` requires a `union` value, found `int`
+# error: `@variant_fields(...)` requires a union variant descriptor, found pure `enum` member descriptor `m`
+# error: `not_a_desc` is not a union variant descriptor
+
+union Shape {
+    Dot
+    Circle(float)
+}
+
+enum Color {
+    Red
+    Blue
+}
+
+fn main() {
+    const for v in @variants(Color) {
+        let _ = v.name;
+    }
+    const for v in @variants(int) {
+        let _ = v.name;
+    }
+    const for m in @members(Shape) {
+        let _ = m.name;
+    }
+    const for m in @members(int) {
+        let _ = m.name;
+    }
+    let c = Color.Red;
+    const match c as v(p) {
+        let _ = v.tag;
+    }
+    const match 42 as v(p) {
+        let _ = v.tag;
+    }
+    let _ = @union_tag(c);
+    let _ = @union_tag(42);
+    const for m in @members(Color) {
+        const for f in @variant_fields(m) {
+            let _ = f.index;
+        }
+    }
+    let not_a_desc = 1;
+    const for f in @variant_fields(not_a_desc) {
+        let _ = f.index;
+    }
+    let _ = not_a_desc;
+}

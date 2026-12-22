@@ -1,0 +1,270 @@
+# Control flow, single subject evaluation, value positions, definite assignment
+# and narrowing joins, single-variant switch, break/continue, and loop
+# narrowing invalidation for union & pure enum reflection (RFC-0016 §4.6-§4.7).
+# milestone: M4
+# expect: single_eval=1:10
+# expect: mut_rebind=42
+# expect: join=100:200
+# expect: narrow_join=7
+# expect: loop_ctl=11
+# expect: single_variant=99
+# expect: ret_pos=One:7
+# expect: all_diverge=North|payload:z
+# expect: loop_narrow=10,20,30,40,50
+
+union Val {
+    Zero
+    One(int)
+    Pair(a: int, b: int)
+}
+
+union Single {
+    Only(int)
+}
+
+union Dir {
+    North
+    South
+}
+
+enum Flag {
+    Off
+    On
+}
+
+struct Counter {
+    hits: int
+}
+
+fn next_val(c: Counter) -> Val {
+    c.hits += 1;
+    Val.One(10)
+}
+
+fn check_single_eval() -> str {
+    let c = Counter(hits=0);
+    let res = const match next_val(c) as v(p) {
+        const if v.is_unit {
+            0
+        } else const if v.is_tuple {
+            let mut sum = 0;
+            const for f in @variant_fields(v) {
+                sum += @field(p, f);
+            }
+            sum
+        } else {
+            let mut sum = 0;
+            const for f in @variant_fields(v) {
+                sum += @field(p, f);
+            }
+            sum
+        }
+    };
+    f"single_eval={c.hits}:{res}"
+}
+
+fn check_mut_rebind() -> int {
+    let mut u = Val.One(42);
+    const match u as v(p) {
+        u = Val.Zero;
+        const if v.is_tuple {
+            let mut out = 0;
+            const for f in @variant_fields(v) {
+                out = @field(p, f);
+            }
+            out
+        } else {
+            0
+        }
+    }
+}
+
+fn check_assigned_join(u: Val) -> int {
+    let out: int;
+    const match u as v(p) {
+        const if v.is_unit {
+            return 100;
+        } else {
+            let mut acc = 0;
+            const for f in @variant_fields(v) {
+                acc += @field(p, f);
+            }
+            out = acc;
+        }
+    }
+    out
+}
+
+fn check_narrow_join(u: Val, opt: int | None) -> int {
+    const match u as v(p) {
+        const if v.is_unit {
+            return 0;
+        } else {
+            if opt is None {
+                return -1;
+            }
+            let _ = v.tag;
+        }
+    }
+    opt
+}
+
+fn check_loop_break_continue() -> int {
+    let items = [Val.Zero, Val.One(5), Val.Pair(a=2, b=4), Val.Zero];
+    let mut sum = 0;
+    for item in items {
+        const match item as v(p) {
+            const if v.is_unit {
+                if sum > 0 {
+                    break;
+                }
+                continue;
+            } else {
+                const for f in @variant_fields(v) {
+                    sum += @field(p, f);
+                }
+            }
+        }
+    }
+    sum
+}
+
+fn check_single_variant(s: Single) -> int {
+    let mut out = 0;
+    out = const match s as v(p) {
+        let mut x = 0;
+        const for f in @variant_fields(v) {
+            x = @field(p, f);
+        }
+        x
+    };
+    out
+}
+
+fn check_return_const_match(u: Val) -> str {
+    return const match u as v(p) {
+        const if v.is_unit {
+            v.name
+        } else {
+            let mut sum = 0;
+            const for f in @variant_fields(v) {
+                sum += @field(p, f);
+            }
+            f"{v.name}:{sum}"
+        }
+    };
+}
+
+fn check_all_diverge_entry_preserved<T>(x: T, other: str) -> str {
+    const match x as v(p) {
+        const if v.is_unit {
+            return v.name;
+        }
+    }
+    "payload:" + other
+}
+
+fn check_loop_narrow_variant_match() -> int {
+    let mut opt: int | None = 10;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            if opt is not None {
+                sum += opt;
+            }
+            const match Val.Zero as _(_) {
+                opt = None;
+            }
+        }
+    }
+    sum
+}
+
+fn check_loop_narrow_variants() -> int {
+    let mut opt: int | None = 20;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            if opt is not None {
+                sum += opt;
+            }
+            const for _ in @variants(Val) {
+                opt = None;
+            }
+        }
+    }
+    sum
+}
+
+fn check_loop_narrow_variant_fields() -> int {
+    let mut opt: int | None = 30;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            if opt is not None {
+                sum += opt;
+            }
+            const for v in @variants(Val) {
+                const for _ in @variant_fields(v) {
+                    opt = None;
+                }
+            }
+        }
+    }
+    sum
+}
+
+fn check_loop_narrow_members() -> int {
+    let mut opt: int | None = 40;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            if opt is not None {
+                sum += opt;
+            }
+            const for _ in @members(Flag) {
+                opt = None;
+            }
+        }
+    }
+    sum
+}
+
+fn check_loop_narrow_build_variant() -> int {
+    let mut opt: int | None = 50;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            if opt is not None {
+                sum += opt;
+            }
+            const for v in @variants(Single) {
+                let _: Single = const build v for _ {
+                    opt = None;
+                    1
+                };
+            }
+        }
+    }
+    sum
+}
+
+fn main() {
+    print(check_single_eval());
+    print(f"mut_rebind={check_mut_rebind()}");
+    print(f"join={check_assigned_join(Val.Zero)}:{check_assigned_join(Val.Pair(a=80, b=120))}");
+    print(f"narrow_join={check_narrow_join(Val.One(1), 7)}");
+    print(f"loop_ctl={check_loop_break_continue()}");
+    print(f"single_variant={check_single_variant(Single.Only(99))}");
+    print(f"ret_pos={check_return_const_match(Val.One(7))}");
+    let d0 = check_all_diverge_entry_preserved(Dir.North, "z");
+    let d1 = check_all_diverge_entry_preserved(Val.One(1), "z");
+    print(f"all_diverge={d0}|{d1}");
+    print(
+        f"loop_narrow={check_loop_narrow_variant_match()},"
+        + f"{check_loop_narrow_variants()},"
+        + f"{check_loop_narrow_variant_fields()},"
+        + f"{check_loop_narrow_members()},"
+        + f"{check_loop_narrow_build_variant()}",
+    );
+}

@@ -1,0 +1,29 @@
+# Cross-module Option V1 visibility for private `union` and pure `enum`:
+# both `main`'s private types and `helper`'s own private types reflect cleanly
+# through `codec` because their declaring modules are on `generics.stack`
+# (RFC-0016 §4.10, RFC-0018 §4.7).
+# milestone: M4
+# expect: Leaf#1(42)|Val#1(7)|Beta@1|Empty#0|Alpha@0
+# expect: Green@1 Zero#0 Red@0
+
+import codec;
+import helper;
+
+union SecretExpr {
+    Zero
+    Leaf(int)
+}
+
+enum SecretColor {
+    Red
+    Green
+}
+
+fn main() {
+    print(helper.relay(SecretExpr.Leaf(42)));
+    print(
+        codec.dump(SecretColor.Green),
+        codec.dump(codec.first_of<SecretExpr>()),
+        codec.dump(codec.first_of<SecretColor>()),
+    );
+}
