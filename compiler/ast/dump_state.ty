@@ -134,6 +134,8 @@ impl Dumper {
         self.end_line(sp);
     }
 
+    # Reuses `lexer.format.format_float_debug`; inherits the known runtime
+    # `str(float)` scope limitation on 20 powers-of-two finite values.
     pub fn line_float(self, label: str, prefix: str, value: float, sp: tuple<int, int, int>) {
         self.begin_line(label);
         self.buf.push_str(prefix);
@@ -141,6 +143,8 @@ impl Dumper {
         self.end_line(sp);
     }
 
+    # Reuses `lexer.format.push_escaped_str`; inherits the known shared
+    # `lexer.unicode_table` scope limitation for unassigned (`Cn`) scalars.
     pub fn line_str_debug(self, label: str, prefix: str, value: str, sp: tuple<int, int, int>) {
         self.begin_line(label);
         self.buf.push_str(prefix);

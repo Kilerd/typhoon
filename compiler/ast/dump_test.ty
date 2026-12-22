@@ -5,6 +5,7 @@ import std.process;
 import diag.types as diag_types;
 
 import ast.dump;
+import ast.dump_test_edges;
 import ast.items;
 import ast.nodes;
 import ast.ops;
@@ -948,4 +949,5 @@ pub fn run_ast_dump_self_test() {
     test_reflection_type_patterns();
     test_reflection_if_and_for();
     test_reflection_build_and_meta();
+    dump_test_edges.run_ast_dump_edge_tests();
 }

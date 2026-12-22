@@ -539,71 +539,96 @@ fn dump_is_variant(
     d.pop_indent();
 }
 
-fn dump_expr_compound(d: Dumper, label: str, kind: ExprKind, sp: tuple<int, int, int>) {
-    match kind {
-        ExprKind.Unary(op=op, op_span=op_span, expr=operand) => {
-            d.begin_line(label);
-            d.buf.push_str("Unary ");
-            d.buf.push_str(op.as_str());
-            d.end_line(sp);
-            d.push_indent();
-            d.line("op", "Op", op_span);
-            d.dump_expr("", operand);
-            d.pop_indent();
-        }
-        ExprKind.Binary(op=op, op_span=op_span, lhs=lhs, rhs=rhs) => {
-            dump_binary_like(d, label, "Binary ", op.as_str(), op_span, lhs, rhs, sp);
-        }
-        ExprKind.BoolOp(op=op, op_span=op_span, lhs=lhs, rhs=rhs) => {
-            dump_binary_like(d, label, "BoolOp ", op.as_str(), op_span, lhs, rhs, sp);
-        }
-        ExprKind.Compare(left=left, tail=tail) => { dump_compare(d, label, left, tail, sp); }
-        ExprKind.List(items) => { dump_items(d, label, "List", items, sp); }
-        ExprKind.ListComp(elem=elem, clauses=clauses) => {
-            dump_comp(d, label, "ListComp", elem, clauses, sp);
-        }
-        ExprKind.Dict(entries) => { dump_dict(d, label, entries, sp); }
-        ExprKind.Set(items) => { dump_items(d, label, "Set", items, sp); }
-        ExprKind.DictComp(key=key, value=value, clauses=clauses) => {
-            d.line(label, "DictComp", sp);
-            d.push_indent();
-            d.dump_expr("key", key);
-            d.dump_expr("value", value);
-            dump_comp_clauses(d, clauses);
-            d.pop_indent();
-        }
-        ExprKind.SetComp(elem=elem, clauses=clauses) => {
-            dump_comp(d, label, "SetComp", elem, clauses, sp);
-        }
-        ExprKind.Tuple(items) => { dump_items(d, label, "Tuple", items, sp); }
-        ExprKind.ResultCtor(variant=variant, value=value) => {
-            d.begin_line(label);
-            d.buf.push_str("ResultCtor ");
-            d.buf.push_str(variant.as_str());
-            d.end_line(sp);
-            d.push_indent();
-            d.dump_expr("", value);
-            d.pop_indent();
-        }
-        ExprKind.Propagate(value) => {
-            d.line(label, "Propagate", sp);
-            d.push_indent();
-            d.dump_expr("", value);
-            d.pop_indent();
-        }
-        ExprKind.IsVariant(value=value, variant=variant, negated=negated) => {
-            dump_is_variant(d, label, value, variant, negated, sp);
-        }
-        ExprKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
-            dump_if_chain(d, label, "IfExpr", sp, cond, then, elifs, else_);
-        }
-        ExprKind.Match(subject=subject, arms=arms, span=keyword) => {
-            dump_match_node(d, label, "MatchExpr", sp, keyword, subject, arms);
-        }
-        ExprKind.Reflect(reflect) => { dump_reflect_expr(d, label, reflect, sp); }
-        ExprKind.Error => { d.line(label, "Error", sp); }
-        _ => {}
+fn dump_attribute(d: Dumper, label: str, base: Expr, attr: Ident, sp: tuple<int, int, int>) {
+    d.line_quoted(label, "Attribute ", attr.name, "", sp);
+    d.push_indent();
+    d.dump_expr("base", base);
+    d.pop_indent();
+}
+
+fn dump_index(d: Dumper, label: str, base: Expr, index: Expr, sp: tuple<int, int, int>) {
+    d.line(label, "Index", sp);
+    d.push_indent();
+    d.dump_expr("base", base);
+    d.dump_expr("index", index);
+    d.pop_indent();
+}
+
+fn dump_slice(
+    d: Dumper,
+    label: str,
+    base: Expr,
+    start: Expr | None,
+    stop: Expr | None,
+    sp: tuple<int, int, int>,
+) {
+    d.line(label, "Slice", sp);
+    d.push_indent();
+    d.dump_expr("base", base);
+    if start is not None {
+        d.dump_expr("start", start);
     }
+    if stop is not None {
+        d.dump_expr("stop", stop);
+    }
+    d.pop_indent();
+}
+
+fn dump_unary(
+    d: Dumper,
+    label: str,
+    op_text: str,
+    op_span: tuple<int, int, int>,
+    operand: Expr,
+    sp: tuple<int, int, int>,
+) {
+    d.begin_line(label);
+    d.buf.push_str("Unary ");
+    d.buf.push_str(op_text);
+    d.end_line(sp);
+    d.push_indent();
+    d.line("op", "Op", op_span);
+    d.dump_expr("", operand);
+    d.pop_indent();
+}
+
+fn dump_dict_comp(
+    d: Dumper,
+    label: str,
+    key: Expr,
+    value: Expr,
+    clauses: list<CompClause>,
+    sp: tuple<int, int, int>,
+) {
+    d.line(label, "DictComp", sp);
+    d.push_indent();
+    d.dump_expr("key", key);
+    d.dump_expr("value", value);
+    dump_comp_clauses(d, clauses);
+    d.pop_indent();
+}
+
+fn dump_result_ctor(
+    d: Dumper,
+    label: str,
+    variant: Variant,
+    value: Expr,
+    sp: tuple<int, int, int>,
+) {
+    d.begin_line(label);
+    d.buf.push_str("ResultCtor ");
+    d.buf.push_str(variant.as_str());
+    d.end_line(sp);
+    d.push_indent();
+    d.dump_expr("", value);
+    d.pop_indent();
+}
+
+fn dump_propagate(d: Dumper, label: str, value: Expr, sp: tuple<int, int, int>) {
+    d.line(label, "Propagate", sp);
+    d.push_indent();
+    d.dump_expr("", value);
+    d.pop_indent();
 }
 
 impl DumpExprs for Dumper {
@@ -708,37 +733,46 @@ impl DumpExprs for Dumper {
             ExprKind.Bool(v) => { self.line(label, bool_node(v), sp); }
             ExprKind.None_ => { self.line(label, "None", sp); }
             ExprKind.Name(name) => { self.line_quoted(label, "Name ", name.name, "", sp); }
-            ExprKind.Attribute(base=base, attr=attr) => {
-                self.line_quoted(label, "Attribute ", attr.name, "", sp);
-                self.push_indent();
-                self.dump_expr("base", base);
-                self.pop_indent();
-            }
+            ExprKind.Attribute(base=base, attr=attr) => { dump_attribute(self, label, base, attr, sp); }
             ExprKind.Call(callee=callee, type_args=type_args, args=args) => {
                 dump_call(self, label, callee, type_args, args, sp);
             }
             ExprKind.AssocCall(call) => { dump_assoc_call(self, label, call, sp); }
             ExprKind.AssocValue(value) => { dump_assoc_value(self, label, value, sp); }
-            ExprKind.Index(base=base, index=index) => {
-                self.line(label, "Index", sp);
-                self.push_indent();
-                self.dump_expr("base", base);
-                self.dump_expr("index", index);
-                self.pop_indent();
+            ExprKind.Index(base=base, index=index) => { dump_index(self, label, base, index, sp); }
+            ExprKind.Slice(base=base, start=start, stop=stop) => { dump_slice(self, label, base, start, stop, sp); }
+            ExprKind.Unary(op=op, op_span=op_span, expr=operand) => {
+                dump_unary(self, label, op.as_str(), op_span, operand, sp);
             }
-            ExprKind.Slice(base=base, start=start, stop=stop) => {
-                self.line(label, "Slice", sp);
-                self.push_indent();
-                self.dump_expr("base", base);
-                if start is not None {
-                    self.dump_expr("start", start);
-                }
-                if stop is not None {
-                    self.dump_expr("stop", stop);
-                }
-                self.pop_indent();
+            ExprKind.Binary(op=op, op_span=op_span, lhs=lhs, rhs=rhs) => {
+                dump_binary_like(self, label, "Binary ", op.as_str(), op_span, lhs, rhs, sp);
             }
-            other => { dump_expr_compound(self, label, other, sp); }
+            ExprKind.BoolOp(op=op, op_span=op_span, lhs=lhs, rhs=rhs) => {
+                dump_binary_like(self, label, "BoolOp ", op.as_str(), op_span, lhs, rhs, sp);
+            }
+            ExprKind.Compare(left=left, tail=tail) => { dump_compare(self, label, left, tail, sp); }
+            ExprKind.List(items) => { dump_items(self, label, "List", items, sp); }
+            ExprKind.ListComp(elem=elem, clauses=clauses) => { dump_comp(self, label, "ListComp", elem, clauses, sp); }
+            ExprKind.Dict(entries) => { dump_dict(self, label, entries, sp); }
+            ExprKind.Set(items) => { dump_items(self, label, "Set", items, sp); }
+            ExprKind.DictComp(key=key, value=value, clauses=clauses) => {
+                dump_dict_comp(self, label, key, value, clauses, sp);
+            }
+            ExprKind.SetComp(elem=elem, clauses=clauses) => { dump_comp(self, label, "SetComp", elem, clauses, sp); }
+            ExprKind.Tuple(items) => { dump_items(self, label, "Tuple", items, sp); }
+            ExprKind.ResultCtor(variant=variant, value=value) => { dump_result_ctor(self, label, variant, value, sp); }
+            ExprKind.Propagate(value) => { dump_propagate(self, label, value, sp); }
+            ExprKind.IsVariant(value=value, variant=variant, negated=negated) => {
+                dump_is_variant(self, label, value, variant, negated, sp);
+            }
+            ExprKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+                dump_if_chain(self, label, "IfExpr", sp, cond, then, elifs, else_);
+            }
+            ExprKind.Match(subject=subject, arms=arms, span=keyword) => {
+                dump_match_node(self, label, "MatchExpr", sp, keyword, subject, arms);
+            }
+            ExprKind.Reflect(reflect) => { dump_reflect_expr(self, label, reflect, sp); }
+            ExprKind.Error => { self.line(label, "Error", sp); }
         }
     }
 }
