@@ -2,10 +2,11 @@
 
 - **RFC Number**: 0018
 - **Title**: Tagged Unions and Pure Enums
-- **Status**: Draft
+- **Status**: Accepted
 - **Start Date**: 2026-12-22
+- **Decision Date**: 2026-12-22
 - **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0002 (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60)), RFC-0008 (Accepted, [#72](https://github.com/Kilerd/typhoon/pull/72)), RFC-0015 (Accepted, [#119](https://github.com/Kilerd/typhoon/pull/119)), RFC-0016 (Accepted, [#129](https://github.com/Kilerd/typhoon/pull/129))
-- **Partially Supersedes**: `RFC-0008` naming and syntax (`enum` → `union`, §4.1–§4.3, §4.6, §4.8 #5); `RFC-0016` enum reflection naming and `const build` targets (`enum =>`, `@enum_tag`, §4.2–§4.4, §4.6–§4.9, §4.14 #17). Exact mapping in §4.1; historical RFC texts receive cross-reference notes when PR 1 lands, not in this draft PR.
+- **Partially Supersedes**: `RFC-0008` naming and syntax (`enum` → `union`, §4.1–§4.3, §4.6, §4.8 #5); `RFC-0016` enum reflection naming and `const build` targets (`enum =>`, `@enum_tag`, §4.2–§4.4, §4.6–§4.9, §4.14). Exact mapping in §4.1; historical RFC texts receive cross-reference notes when PR 1 lands, not in this RFC PR.
 - **Related**: RFC-0006 (Standard Library I/O, Accepted, [#69](https://github.com/Kilerd/typhoon/pull/69)), RFC-0010 (Standard Library Services, Accepted, [#75](https://github.com/Kilerd/typhoon/pull/75)), RFC-0013 (Standard Library Networking, Accepted, [#84](https://github.com/Kilerd/typhoon/pull/84)), RFC-0014 (Source-Written Standard Libraries: `std.json` and `std.http`, Accepted, [#85](https://github.com/Kilerd/typhoon/pull/85)), RFC-0017 (Subprocess Execution and Driver Filesystem Primitives, Accepted, [#131](https://github.com/Kilerd/typhoon/pull/131))
 - **Implementation Order**: Scheduled in milestone `B1` (`docs/DESIGN.md` §8) under migration path P2 (§4.9). `RFC-0008` part 4 (generic `enum`, [#140](https://github.com/Kilerd/typhoon/pull/140)) has already merged into `master` (`005763f`), so implementation can start immediately upon acceptance. Splits into **PR 1** (pure mechanical `enum` → `union` rename + optional-type terminology), **PR 2** (pure `enum` core), **PR 3** (optional `: int` / `: str` backing values, removable from the `B1` critical path), and coordinated integration with `RFC-0008` part 5 (`dict`/`set` keys) and `RFC-0016` part 3 (`union` and `enum` reflection).
 - **Tracking**: [#142](https://github.com/Kilerd/typhoon/pull/142)
@@ -21,7 +22,7 @@ This RFC separates Typhoon's data-carrying algebraic sum types from pure enumera
 5. **Revisions to `RFC-0016` compile-time reflection**: `const match T` distinguishes `union =>` (`EnumKind::Union`) from `enum =>` (`EnumKind::Pure`). Tagged unions use `@variants(T)`, `@variant_fields(v)`, `const match x as v(payload)`, `const build v`, and `@union_tag(x)` (renaming `@enum_tag(x)`). Pure enums use `@members(T)` yielding `EnumMember` descriptors (`m.name`, `m.ordinal`, `m.has_value`, `m.value`, `m.ValueType`) and construct member values uniformly with `const build m {}` (§4.7).
 6. **Surface-only internal representation and 4-PR path P2**: Internally retains existing Rust `Enum*` identifiers and differentiates declarations via `EnumKind::{Union, Pure}` (plus `backing: Option<EnumBacking>`), avoiding ~660 mechanical Rust renames across ~110 files and shipping cleanly in 4 PRs on top of `master` (`005763f`, with [#140](https://github.com/Kilerd/typhoon/pull/140) already merged) (§4.9).
 
-Design alternatives are compared in §6; review points and empirical implementation checks are listed in §7.
+Design alternatives are compared in §6; resolved questions and implementation verification items are in §7, and the decision record is in §8.
 
 ## 2. Motivation
 
@@ -361,14 +362,14 @@ Every error below is diagnosed at compile time (§4.8):
 | `RFC-0015` §4.3–§4.4, §4.7 (`;` terminators, line-break rules, `match` expressions) | **Kept.** `union` and `enum` declarations have no trailing `;`; members/variants keep `,` or `LINE_BREAK` separators; `match` expressions work identically on both. |
 | `RFC-0016` §4.2–§4.4, §4.6–§4.9, §4.14 (`enum =>`, `@enum_tag`, `@variants`, `const match x as v(p)`, `const build v {}` in §4.8 #1, invalid target diagnostic in §4.14 #17) | **Revised (§4.7).** `const match T` adds `union =>` alongside `enum =>`; `@enum_tag` is renamed to `@union_tag`; `@variants`/`@variant_fields`/`const match x as v(payload)`/`const build v` apply to `union` only; pure `enum` gains `@members(T)` and extends `const build v {}` (`RFC-0016` §4.8 #1) to `const build m {}`, updating `RFC-0016` §4.14 #17 accordingly. |
 
-Historical RFC texts (`0008-enums-and-match.md` and `0016-compile-time-reflection.md`) are **not** modified by this draft PR; PR 1 (§4.9) adds short `Partially superseded by RFC-0018` notes to their headers and updates `docs/DESIGN.md`, `README.md`, and `web/`.
+Historical RFC texts (`0008-enums-and-match.md` and `0016-compile-time-reflection.md`) are **not** modified by this RFC PR; PR 1 (§4.9) adds short `Partially superseded by RFC-0018` notes to their headers and updates `docs/DESIGN.md`, `README.md`, and `web/`.
 
 ### 4.2 Lexical changes, grammar, and `T | None` optional-type terminology
 
 1. **New hard keyword `TokenKind::Union` (`"union"`)**:
    - Added to `crates/lexer/src/token.rs` in `TokenKind`, `keyword()` (`:286-327`), `keyword_text()` (`:392-434`), and `is_keyword()` (`:437-481`), bringing the hard keyword count from 38 to 39. Follows `token.rs:76-78`'s day-one reservation policy.
    - `TokenKind::Enum` (`"enum"`) stays a hard keyword.
-   - **Migration diagnostic when `union` is used as an identifier**: Mirrors `RFC-0008` §4.1 #1 at `crates/parser/src/parser.rs:304-309` and `:435-438`. Wherever an identifier is expected (`expect_ident`), encountering `TokenKind::Union` emits `expected <what>, found \`union\`` with note:
+   - **Migration diagnostic when `union` is used as an identifier**: Mirrors `RFC-0008` §4.1 #1 at `crates/parser/src/parser.rs:298-303` and `:429-432`. Wherever an identifier is expected (`expect_ident`), encountering `TokenKind::Union` emits `expected <what>, found \`union\`` with note:
      `` `union` is a reserved keyword since RFC-0018; rename the identifier ``
      and recovers by consuming the token as `Ident::new("union", span)` so the rest of the declaration parses cleanly (including `union: T` in `struct_body` at `items.rs:521` and named variant fields at `enum_decl.rs:211, 223`).
    - **Parser dispatch & recovery sites**: `TokenKind::Union` joins `TokenKind::Enum` in `parse_item`, `parse_attributed_item`, `parse_pub_item`, `parse_derive_attr` line-break check, `reject_nested_decl`, `reject_unknown_primitive_stmt`, `parse_type_pattern`, `sync_to_item`, AND the three expression/pattern recovery sites: `crates/parser/src/exprs.rs:628` (expression position), `crates/parser/src/match_stmt.rs:177` (pattern position), and `crates/parser/src/match_stmt.rs:441` (named pattern field).
@@ -480,10 +481,10 @@ meta_expr         ::= '@' 'field' '(' expr ',' IDENT ')'
      - Error: ``pure `enum` is not supported yet``
      - Help: ``use `union` for tagged sum types; pure `enum` arrives in the follow-up PR``
      Removed when PR 2 lands.
-   - **PR 2 → PR 3**: Because PR 3 (backing values) can move off the `B1` critical path, PR 2 MUST detect `: ...` after `enum Name` (when not a colon-header newline or `: {`) and emit a dedicated transitional diagnostic:
+   - **PR 2 → PR 3**: Because PR 3 (backing values) can move off the `B1` critical path, PR 2 already parses `= expr` on pure `enum` members (so `enum Color { Red = 1 }` reports §4.8 #10 directly) and detects `: ...` after `enum Name` (when not a colon-header newline or `: {`) to emit a dedicated transitional diagnostic:
      - Error: ``backing types on `enum` are not supported yet``
      - Help: ``remove `: ...` for a pure-label `enum`; `: int` and `: str` backing types arrive in a follow-up PR``
-     Additionally, in PR 2 (before PR 3 lands), §4.8 #10, #16, and #17 help texts omit suggestions to declare `: int` / `: str` (suggesting `.ordinal` / `from_name` only); PR 3 restores the `: int` / `: str` help text.
+     When the enum header has already emitted this transitional diagnostic, `sema` suppresses per-member §4.8 #10 errors on that declaration so `enum S: int { A = 1, B = 2 }` reports a single error rather than cascading per member. Additionally, in PR 2 (before PR 3 lands), §4.8 #10, #16, and #17 help texts omit suggestions to declare `: int` / `: str` (suggesting `.ordinal` / `from_name` only); PR 3 restores the `: int` / `: str` help text.
 
 ### 4.4 Pure `enum` declarations, backing values, and runtime representation
 
@@ -693,12 +694,12 @@ meta_expr         ::= '@' 'field' '(' expr ',' IDENT ')'
      - **Hard verification gate**: Repository-wide grep confirms **zero** remaining mis-worded `"enum"`/`"variant"` user-facing strings; programs with no `enum`/`union` have **0 diff**; every renamed `enum` → `union` program produces **byte-identical** LLVM IR and **byte-identical** user `.wasm`; `typhoon_rt.wasm` is **+0 B**.
 
    - **PR 2 — Pure `enum` core (~350–500 non-test Rust lines)**:
-     - Enable `enum Name { ... }` (`EnumKind::Pure`), rejecting payloads, generics, empty bodies, misplaced `pub`, and reserved built-in names (§4.4–§4.5), and emitting the PR 2 → PR 3 transitional diagnostic on `enum Name: ...` (§4.3 #3).
+     - Enable `enum Name { ... }` (`EnumKind::Pure`), parsing `= expr` on members (reporting §4.8 #10 on unbacked members), rejecting payloads, generics, empty bodies, misplaced `pub`, and reserved built-in names (§4.4–§4.5), and emitting the PR 2 → PR 3 transitional diagnostic on `enum Name: ...` while suppressing cascading per-member §4.8 #10 errors (§4.3 #3).
      - Wire default `Eq`, `Hash`, `Repr`, opt-in `@derive(Ord)`, coalesced redundant-derive rejection, built-in override rejection, `impl E` / `impl Trait for E`, and lazy HIR synthesis for `.name`, `.ordinal`, `E.values()`, and `E.from_name(name)` (§4.5–§4.6).
      - Confirm Maranget `match` works identically on pure `enum`; add dual-backend golden tests (native + `wasmtime` + `TYPHOON_GC_STRESS=16,poison`), `tests/fail/` coverage for all diagnostics, `E.values()` fresh-list mutation isolation test, and migrate suitable unit-only tests back from `union` to `enum`. Verify `typhoon_rt.wasm` **+0 B**.
 
    - **PR 3 — Pure `enum` optional `: int` / `: str` backing values (~200–300 non-test Rust lines; removable from `B1` critical path)**:
-     - Parse optional `: type_expr` (with `enum Color: {` diagnostic, §4.2 #2) and per-member `= expr`, remove PR 2's transitional diagnostic, and update §4.8 #10/#16/#17 help texts.
+     - Enable optional `: type_expr` (with `enum Color: {` diagnostic, §4.2 #2) and backing-value semantics for the `= expr` member initializers already parsed in PR 2, remove PR 2's transitional diagnostic, and update §4.8 #10/#16/#17 help texts.
      - Update `ast::Item::Enum(decl)` in `crates/sema/src/modules/qualify.rs:104-120` (extracting helper if needed to stay under 1,000 lines) to qualify `decl.backing` and every member's `= value` expression so module-qualified constants (`import errs; ... = errs.CODE`) resolve cleanly; add multi-module golden tests for both `import errs.CODE` and `import errs; ... = errs.CODE`.
      - Validate backing type (`int`/`str`), all-or-nothing explicit values, `eval_const` + `Checker::mismatch`, and uniqueness (quoted `: str` duplicates, §4.8 #12).
      - Synthesize lazy HIR for `.value` and `E.from_value(value)` (`Stmt::Switch` for `: int`, flat sequential `if` for `: str`).
@@ -798,11 +799,11 @@ meta_expr         ::= '@' 'field' '(' expr ',' IDENT ')'
 
 ## 7. Unresolved questions
 
-The 10 high-level design directions (`K1`, `O1`, `U1`, `A1`, `D1`, `M1`, `R1`, `L0`, new `RFC-0018`, Path `P2`) and the three supporting design details below are ready for final acceptance sign-off:
+All questions below—along with the 10 high-level design directions (`K1`, `O1`, `U1`, `A1`, `D1`, `M1`, `R1`, `L0`, new `RFC-0018`, Path `P2`)—were resolved on 2026-12-22 (see §8; trade-offs in §6):
 
 1. **Redundant `@derive(Eq | Hash | Repr)` on pure `enum` (§4.5 #3, §6.10)**: Compile-time error, coalesced to one diagnostic per `@derive(...)` attribute (recommended; relaxing later is purely additive).
 2. **Built-in `Repr` override on pure `enum` (§4.5 #3, §6.10)**: Forbid `impl Repr for E` in v1 uniformly with `Eq`/`Hash` (recommended; relaxing later is purely additive).
-3. **Pure `enum` reflection construction primitive & backing-type projection (§4.7 #3, §6.7)**: `const build m {}` + `m.ValueType` with explicit nested-`const if` guarding rule (revising `RFC-0016` §4.8 #1 and §4.14 #17; zero new grammar).
+3. **Pure `enum` reflection construction primitive & backing-type projection (§4.7 #3, §6.7)**: `const build m {}` + `m.ValueType` with explicit nested-`const if` guarding rule (revising `RFC-0016` §4.8 #1 and §4.14; zero new grammar).
 
 **To verify during implementation.** The implementation PRs (§4.9) must empirically measure and report the following items; any finding contradicting this RFC reopens the corresponding detail:
 
@@ -811,3 +812,12 @@ The 10 high-level design directions (`K1`, `O1`, `U1`, `A1`, `D1`, `M1`, `R1`, `
 3. **`E.values()` fresh-list isolation**: Verify on both native LLVM and WebAssembly (`wasmtime`) that mutating the `list<E>` returned by `E.values()` (`.append()`, `.pop()`, `.clear()`) does not affect subsequent `E.values()` calls.
 4. **Large pure `enum` (60+ members) scale and GC safety**: Measure compile time, Wasm local count, and block nesting depth for `E.name`, `E.value`, `E.values()`, `E.from_name()`, and `E.from_value()` (both dense/sparse `: int` including negative/`i64::MIN`/large values, and `: str`) on a 60+ member pure `enum`, and run native golden tests under `TYPHOON_GC_STRESS=16,poison`.
 5. **CI regressions and compile-time budget**: Confirm `bench/compile_time.py --check`, `deps::check_binary_deps`, module-size headroom, and `0 ignored` golden test summary on both Linux and macOS CI across every PR.
+
+## 8. Decision record
+
+| Field | Value |
+|---|---|
+| **Date** | 2026-12-22 |
+| **Status** | Accepted |
+| **Outcome** | Accepted with all 10 core design decisions and all three §7 supporting rules: (1) hard keyword `TokenKind::Union` for tagged sum types (`K1`, §6.1); (2) unify `T \| None` terminology as "optional type" across all diagnostics, snapshots, and documentation (`O1`, §6.2); (3) allow payload-free `union` declarations so PR 1 is 100% mechanical (`U1`, §6.3); (4) pure `enum` supports pure labels plus optional `: int` / `: str` fixed backing values, specified together and shipped across PR 2 and PR 3 (`A1`, §6.4); (5) pure `enum` provides built-in `Eq`, `Hash`, and `Repr`, with opt-in `@derive(Ord)` (`D1`, §6.5); (6) built-in read-only properties `.name`, `.ordinal`, `.value` and associated functions `values()`, `from_name()`, `from_value()` lazily synthesized into existing HIR with +0 B runtime cost (`M1`, §6.6); (7) compile-time reflection splits `const match T` into `union =>` and `enum =>`, renames `@enum_tag` to `@union_tag`, and adds `@members(T)` with `m.ValueType` and `const build m {}` (`R1`, §6.7); (8) surface-only internal rename via `EnumKind::{Union, Pure}` and `backing: Option<EnumBacking>` (`L0`, §6.8); (9) standalone `RFC-0018` preserving `RFC-0008` and `RFC-0016` as historical records; (10) 4-PR rollout under Path `P2` on top of `master` (`005763f`, with [#140](https://github.com/Kilerd/typhoon/pull/140) already merged, §6.9). Finalized §7 details: (a) redundant `@derive(Eq \| Hash \| Repr)` on a pure `enum` is a compile-time error, coalesced to one diagnostic per `@derive(...)` attribute; (b) built-in `Eq`, `Hash`, and `Repr` cannot be overridden in v1 (relaxing `impl Repr for E` later is purely additive); (c) pure `enum` reflection uses `const build m {}` + `m.ValueType` (revising `RFC-0016` §4.8 #1 and §4.14) and requires nested `const if` guards rather than short-circuit `and`/`or`. |
+| **Decision rationale** | Approved by the maintainer on 2026-12-22. Separating `union` (tagged sum types) from pure `enum` aligns Typhoon's ergonomics with Python/Java enumerations while preserving Rust-level strong typing, exhaustive Maranget `match`, and three-tier layout at zero backend or runtime cost (`typhoon_rt.wasm` +0 B). The empirical checks under *To verify during implementation* in §7 remain open for PR 1–PR 4 to report; any finding contradicting this RFC reopens the corresponding detail. |
