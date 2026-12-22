@@ -1,0 +1,87 @@
+# Loop narrowing with compile-time reflection (RFC-0016 §4.6 #4):
+# reassigning a narrowed `T | None` local inside `const for`, `const match`,
+# `const if`, or `const build` inside a runtime loop invalidates narrowing on
+# subsequent iterations so safe re-checks work without unsound dereferences.
+# milestone: M4
+# expect: 10 20 30 40
+
+struct One {
+    x: int
+}
+
+fn run_const_for<T>() -> int {
+    let mut opt: int | None = 10;
+    let mut sum = 0;
+    if opt is not None {
+        let mut i = 0;
+        while i < 2 {
+            if opt is not None {
+                sum += opt;
+            }
+            const for _ in @fields(T) {
+                opt = None;
+            }
+            i += 1;
+        }
+    }
+    sum
+}
+
+fn run_const_match<T>() -> int {
+    let mut opt: int | None = 20;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            if opt is not None {
+                sum += opt;
+            }
+            const match T {
+                struct => { opt = None; }
+                _ => {}
+            }
+        }
+    }
+    sum
+}
+
+fn run_const_if() -> int {
+    let mut opt: int | None = 30;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            if opt is not None {
+                sum += opt;
+            }
+            const if True {
+                opt = None;
+            }
+        }
+    }
+    sum
+}
+
+fn run_const_build<T>() -> int {
+    let mut opt: int | None = 40;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            if opt is not None {
+                sum += opt;
+            }
+            let _: T = const build T for _ {
+                opt = None;
+                0
+            };
+        }
+    }
+    sum
+}
+
+fn main() {
+    print(
+        run_const_for<One>(),
+        run_const_match<One>(),
+        run_const_if(),
+        run_const_build<One>(),
+    );
+}

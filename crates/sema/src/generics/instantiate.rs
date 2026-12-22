@@ -132,6 +132,7 @@ impl Checker<'_> {
         self.generics.env = saved_env;
 
         self.types.set_fields(id, fields);
+        self.defaults_by_struct.insert(id, defaults.clone());
         // Keyed by the instance name, which is not an identifier, so no
         // source name can ever look it up; the constructor finds its field
         // defaults here.

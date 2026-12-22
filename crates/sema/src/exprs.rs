@@ -186,39 +186,11 @@ impl Checker<'_> {
 
     pub(crate) fn check_name(&mut self, name: &ast::Ident) -> hir::Expr {
         let span = name.span;
+        if let Some(err) = self.check_descriptor_name(name) {
+            return err;
+        }
         if let Some(id) = self.fn_state.scope.get(name.as_str()) {
-            let ty = self.fn_state.locals[id.index()].ty;
-            if ty == TypeId::ERROR {
-                // The declaration was already rejected.
-                return self.error_expr(span);
-            }
-            if !self.fn_state.assigned.is_definite(id) {
-                let decl = self.fn_state.locals[id.index()].span;
-                self.error(
-                    Diagnostic::error(format!(
-                        "use of possibly-uninitialized variable `{}`",
-                        name.as_str()
-                    ))
-                    .with_label(
-                        span,
-                        format!("`{}` may be uninitialized here", name.as_str()),
-                    )
-                    .with_secondary(decl, "it is only assigned on some paths")
-                    .with_note(
-                        "every path reaching a read must assign the variable, \
-                         see DESIGN.md section 3.4",
-                    ),
-                );
-                return self.error_expr(span);
-            }
-            let read = hir::Expr {
-                kind: hir::ExprKind::Local(id),
-                ty,
-                span,
-            };
-            // A narrowed local reads as its payload (DESIGN §3.8, RFC-0004
-            // §4.3 #5).
-            return self.narrowed_read(id, read);
+            return self.check_local_read(id, name);
         }
         if let Some(entry) = self.consts.get(&self.key_of(name)) {
             return entry.value.to_expr(span);
@@ -261,6 +233,42 @@ impl Checker<'_> {
             .with_label(span, "not found in this scope"),
         );
         self.error_expr(span)
+    }
+
+    fn check_local_read(&mut self, id: hir::LocalId, name: &ast::Ident) -> hir::Expr {
+        let span = name.span;
+        let ty = self.fn_state.locals[id.index()].ty;
+        if ty == TypeId::ERROR {
+            return self.error_expr(span);
+        }
+        if !self.fn_state.assigned.is_definite(id)
+            && !(self.generics.validating && self.fn_state.reflect.saw_deferred_const)
+        {
+            let decl = self.fn_state.locals[id.index()].span;
+            self.error(
+                Diagnostic::error(format!(
+                    "use of possibly-uninitialized variable `{}`",
+                    name.as_str()
+                ))
+                .with_label(
+                    span,
+                    format!("`{}` may be uninitialized here", name.as_str()),
+                )
+                .with_secondary(decl, "it is only assigned on some paths")
+                .with_note(
+                    "every path reaching a read must assign the variable, \
+                     see DESIGN.md section 3.4",
+                ),
+            );
+            return self.error_expr(span);
+        }
+        let read = hir::Expr {
+            kind: hir::ExprKind::Local(id),
+            ty,
+            span,
+        };
+        // A narrowed local reads as its payload (DESIGN §3.8, RFC-0004 §4.3 #5).
+        self.narrowed_read(id, read)
     }
 }
 

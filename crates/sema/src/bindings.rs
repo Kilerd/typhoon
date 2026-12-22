@@ -244,6 +244,14 @@ impl Checker<'_> {
         if !is_param {
             self.reserved_name(name, span);
         }
+        let ty = if !is_param
+            && binding.kind != BindingKind::Hidden
+            && self.check_local_shadows_descriptor(name, span)
+        {
+            TypeId::ERROR
+        } else {
+            ty
+        };
         let local = hir::Local {
             name: name.to_string(),
             ty,

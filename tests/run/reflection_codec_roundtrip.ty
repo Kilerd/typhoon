@@ -1,0 +1,286 @@
+# End-to-end generic encode/decode round-trip covering scalars, containers,
+# T | None, tuple, defaulted structs (including str | None = None), nested
+# const build, recursive structs, and mutually recursive structs (RFC-0016).
+# milestone: M4
+# expect: {"name":"ada","scores":[10,20],"meta":(1,true),"bio":null,"extra":{"k":7}}
+# expect: ada 2 1 True None 7
+# expect: tree=1+2+3
+# expect: mutual=5
+
+enum Val {
+    Null
+    Bool(bool)
+    Int(int)
+    Str(str)
+    Arr(list<Val>)
+    Obj(dict<str, Val>)
+}
+
+struct Profile {
+    name: str
+    scores: list<int>
+    meta: tuple<int, bool>
+    bio: str | None = None
+    extra: dict<str, int>
+}
+
+struct Node {
+    v: int
+    next: Node | None = None
+}
+
+struct StmtNode {
+    expr: ExprNode | None = None
+}
+
+struct ExprNode {
+    v: int
+    inner: StmtNode | None = None
+}
+
+fn encode_json<T>(x: T) -> str {
+    const match T {
+        bool => { if x { "true" } else { "false" } }
+        int => { f"{x}" }
+        str => { f"\"{x}\"" }
+        U | None => {
+            if x is None {
+                "null"
+            } else {
+                encode_json<U>(x)
+            }
+        }
+        list<E> => {
+            let mut out = "[";
+            let mut i = 0;
+            for item in x {
+                if i > 0 {
+                    out += ",";
+                }
+                out += encode_json<E>(item);
+                i += 1;
+            }
+            out + "]"
+        }
+        dict<K, V> => {
+            const if K == str {
+                let mut out = "{";
+                let mut i = 0;
+                for pair in x.items() {
+                    let (k, v) = pair;
+                    if i > 0 {
+                        out += ",";
+                    }
+                    out += f"\"{k}\":{encode_json<V>(v)}";
+                    i += 1;
+                }
+                out + "}"
+            } else {
+                @compile_error("dict key must be str")
+            }
+        }
+        tuple => {
+            let mut out = "(";
+            const for m in @tuple_fields(T) {
+                const if m.index > 0 {
+                    out += ",";
+                }
+                out += encode_json<m.Type>(@field(x, m));
+            }
+            out + ")"
+        }
+        struct => {
+            let mut out = "{";
+            const for f in @fields(T) {
+                const if f.index > 0 {
+                    out += ",";
+                }
+                out += f"\"{f.name}\":{encode_json<f.Type>(@field(x, f))}";
+            }
+            out + "}"
+        }
+        _ => { @compile_error("unsupported type: " + @type_name(T)) }
+    }
+}
+
+fn to_val<T>(x: T) -> Val {
+    const match T {
+        bool => { Val.Bool(x) }
+        int => { Val.Int(x) }
+        str => { Val.Str(x) }
+        U | None => {
+            if x is None {
+                Val.Null
+            } else {
+                to_val<U>(x)
+            }
+        }
+        list<E> => {
+            let out: list<Val> = [];
+            for item in x {
+                out.append(to_val<E>(item));
+            }
+            Val.Arr(out)
+        }
+        dict<K, V> => {
+            const if K == str {
+                let out: dict<str, Val> = {};
+                for pair in x.items() {
+                    let (k, v) = pair;
+                    out[k] = to_val<V>(v);
+                }
+                Val.Obj(out)
+            } else {
+                @compile_error("dict key must be str")
+            }
+        }
+        tuple => {
+            let out: list<Val> = [];
+            const for m in @tuple_fields(T) {
+                out.append(to_val<m.Type>(@field(x, m)));
+            }
+            Val.Arr(out)
+        }
+        struct => {
+            let out: dict<str, Val> = {};
+            const for f in @fields(T) {
+                out[f.name] = to_val<f.Type>(@field(x, f));
+            }
+            Val.Obj(out)
+        }
+        _ => { @compile_error("unsupported type: " + @type_name(T)) }
+    }
+}
+
+fn from_val<T>(v: Val) -> Result<T, str> {
+    const match T {
+        bool => {
+            match v {
+                Val.Bool(b) => { return Ok(b); }
+                _ => { return Err("expected bool"); }
+            }
+        }
+        int => {
+            match v {
+                Val.Int(n) => { return Ok(n); }
+                _ => { return Err("expected int"); }
+            }
+        }
+        str => {
+            match v {
+                Val.Str(s) => { return Ok(s); }
+                _ => { return Err("expected str"); }
+            }
+        }
+        U | None => {
+            match v {
+                Val.Null => { return Ok(None); }
+                other => {
+                    let inner = from_val<U>(other)?;
+                    return Ok(inner);
+                }
+            }
+        }
+        list<E> => {
+            match v {
+                Val.Arr(items) => {
+                    let out: list<E> = [];
+                    for item in items {
+                        out.append(from_val<E>(item)?);
+                    }
+                    return Ok(out);
+                }
+                _ => { return Err("expected array"); }
+            }
+        }
+        dict<K, V> => {
+            const if K == str {
+                match v {
+                    Val.Obj(map) => {
+                        let out: dict<str, V> = {};
+                        for pair in map.items() {
+                            let (k, val) = pair;
+                            out[k] = from_val<V>(val)?;
+                        }
+                        return Ok(out);
+                    }
+                    _ => { return Err("expected object"); }
+                }
+            } else {
+                @compile_error("dict key must be str")
+            }
+        }
+        tuple => {
+            match v {
+                Val.Arr(elems) => {
+                    let built: T = const build T for m {
+                        from_val<m.Type>(elems[m.index])?
+                    };
+                    return Ok(built);
+                }
+                _ => { return Err("expected array for tuple"); }
+            }
+        }
+        struct => {
+            match v {
+                Val.Obj(map) => {
+                    let built: T = const build T for f {
+                        if f.name in map {
+                            from_val<f.Type>(map[f.name])?
+                        } else {
+                            const if f.has_default {
+                                f.default
+                            } else {
+                                return Err("missing field " + f.name);
+                            }
+                        }
+                    };
+                    return Ok(built);
+                }
+                _ => { return Err("expected object"); }
+            }
+        }
+        _ => { @compile_error("unsupported type: " + @type_name(T)) }
+    }
+}
+
+fn sum_ints<T>(x: T) -> int {
+    const match T {
+        int => { x }
+        U | None => {
+            if x is None { 0 } else { sum_ints<U>(x) }
+        }
+        struct => {
+            let mut total = 0;
+            const for f in @fields(T) {
+                total += sum_ints<f.Type>(@field(x, f));
+            }
+            total
+        }
+        _ => { 0 }
+    }
+}
+
+fn main() -> Result<None, str> {
+    let p = Profile(
+        name="ada",
+        scores=[10, 20],
+        meta=(1, True),
+        extra={"k": 7},
+    );
+    print(encode_json(p));
+    let encoded = to_val(p);
+    let decoded = from_val<Profile>(encoded)?;
+    let (m0, m1) = decoded.meta;
+    let bio_opt = decoded.bio;
+    let bio = if bio_opt is None { "None" } else { bio_opt };
+    print(decoded.name, len(decoded.scores), m0, m1, bio, decoded.extra["k"]);
+
+    let list_node = Node(v=1, next=Node(v=2, next=Node(v=3)));
+    let tree_msg = if sum_ints(list_node) == 6 { "tree=1+2+3" } else { "bad" };
+    print(tree_msg);
+
+    let mutual = StmtNode(expr=ExprNode(v=2, inner=StmtNode(expr=ExprNode(v=3))));
+    print(f"mutual={sum_ints(mutual)}");
+    Ok(None)
+}

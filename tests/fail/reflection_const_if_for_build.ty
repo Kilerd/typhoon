@@ -1,0 +1,40 @@
+# `const if`, `const for`, `@field`, `const build`, and `@compile_error`
+# diagnostics (RFC-0016 §4.6 #2, §4.14 #12-#14, #17, #20).
+# milestone: M4
+# error: a `const if` used as a value must have an `else` branch
+# error: `break` outside of a loop
+# error: `const for` is unrolled at compile time and is not a loop target
+# error: `@field` descriptor `f` belongs to `A`, not `B`
+# error: cannot assign to a tuple member via `@field`
+# error: `const build` requires a `struct`, `tuple`, or enum variant descriptor, found `int`
+# error: boom: int
+
+struct A { x: int }
+struct B { x: int }
+
+fn fail_on<T>() {
+    @compile_error("boom: " + @type_name(T));
+}
+
+fn main() {
+    let _: int = const if True { 1 };
+
+    const for f in @fields(A) {
+        let _ = f.index;
+        break;
+    }
+
+    let b = B(x=1);
+    const for f in @fields(A) {
+        let _ = @field(b, f);
+    }
+
+    let tup = (1, "a");
+    const for m in @tuple_fields(tuple<int, str>) {
+        @field(tup, m) = 2;
+    }
+
+    let _: int = const build int for f { 0 };
+
+    fail_on<int>();
+}

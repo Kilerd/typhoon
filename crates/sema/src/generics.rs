@@ -122,6 +122,9 @@ pub(crate) struct Generics {
     /// The must-use rule's view of generic code (RFC-0004 §4.5 #3).
     pub(crate) must_use: crate::must_use::MustUse,
     pub(crate) aug: crate::aug_assign::AugGenerics,
+    /// Program-wide compile-time reflection budgets and coverage state
+    /// (RFC-0016 §4.11 #4, §4.12 #2).
+    pub(crate) reflect: crate::reflect::ProgramReflect,
 }
 
 /// What [`Generics::snapshot`] records, so that the definition-time check of
@@ -131,6 +134,8 @@ pub(crate) struct GenericsMark {
     /// The queued bodies, set aside so that the check only drains its own.
     pending: VecDeque<Pending>,
     count: usize,
+    reflect_steps: usize,
+    reflect_limit_reported: bool,
 }
 
 impl Generics {
@@ -141,6 +146,8 @@ impl Generics {
             templates: self.templates.len(),
             pending: std::mem::take(&mut self.pending),
             count: self.count,
+            reflect_steps: self.reflect.program_steps,
+            reflect_limit_reported: self.reflect.program_limit_reported,
         }
     }
 
@@ -159,6 +166,8 @@ impl Generics {
         }
         self.origins.retain(|class, _| class.index() < classes);
         (self.pending, self.count) = (mark.pending, mark.count);
+        self.reflect.program_steps = mark.reflect_steps;
+        self.reflect.program_limit_reported = mark.reflect_limit_reported;
     }
 
     /// The record of reported diagnostics, which a pass whose diagnostics

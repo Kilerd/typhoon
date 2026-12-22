@@ -1,0 +1,220 @@
+# Core compile-time reflection (RFC-0016 part 2): scalars, containers,
+# T | None, Result<O, E>, Result<None, E>, tuple, empty/defaulted/generic
+# structs, enum type-pattern match, const match/if statement & value positions,
+# @field read & struct write, and @type_name.
+# milestone: M4
+# expect: Point
+# expect: int=42
+# expect: float=3.5
+# expect: bool=True
+# expect: str=hi
+# expect: bytes=3
+# expect: opt=None
+# expect: opt=9
+# expect: list=[1,2]
+# expect: set=2
+# expect: dict=a:10
+# expect: result-none=ok
+# expect: result-val=7
+# expect: enum=Color
+# expect: tuple=(1,ok)
+# expect: empty=Empty{}
+# expect: struct=Point{x=10,y=20}
+# expect: generic=Box<int>{val=99}
+# expect: mutated=Point{x=100,y=200}
+# expect: defaults=User{name=ada,age=30,bio=None}
+# expect: built_tuple=(5,hi,True)
+
+const POINT_NAME: str = @type_name(Point);
+
+struct Empty {}
+
+struct Point {
+    x: int
+    y: int = 0
+}
+
+struct User {
+    name: str
+    age: int = 30
+    bio: str | None = None
+}
+
+struct Box<T> {
+    val: T
+}
+
+enum Color {
+    Red
+    Blue
+}
+
+fn describe<T>(x: T) -> str {
+    const match T {
+        int => { f"int={x}" }
+        float => { f"float={x}" }
+        bool => { f"bool={x}" }
+        str => { f"str={x}" }
+        bytes => { f"bytes={len(x)}" }
+        U | None => {
+            if x is None {
+                "opt=None"
+            } else {
+                f"opt={x}"
+            }
+        }
+        list<E> => {
+            let mut out = "list=[";
+            let mut i = 0;
+            for item in x {
+                if i > 0 {
+                    out += ",";
+                }
+                const match E {
+                    int => { out += f"{item}"; }
+                    _ => { out += "?"; }
+                }
+                i += 1;
+            }
+            out + "]"
+        }
+        set<E> => {
+            let _ = @type_name(E);
+            f"set={len(x)}"
+        }
+        dict<K, V> => {
+            const if K == str {
+                let mut out = "dict=";
+                for pair in x.items() {
+                    let (k, v) = pair;
+                    out += f"{k}:{v}";
+                }
+                out
+            } else {
+                @compile_error("expected str key")
+            }
+        }
+        Result<None, E> => {
+            match x {
+                Ok(_) => { "result-none=ok" }
+                Err(_) => { "result-none=err" }
+            }
+        }
+        Result<O, E> => {
+            match x {
+                Ok(v) => { f"result-val={v}" }
+                Err(_) => { "result-val=err" }
+            }
+        }
+        enum => { f"enum={@type_name(T)}" }
+        tuple => {
+            let mut out = "tuple=(";
+            const for m in @tuple_fields(T) {
+                const if m.index > 0 {
+                    out += ",";
+                }
+                out += f"{@field(x, m)}";
+            }
+            out + ")"
+        }
+        Empty => { f"empty={@type_name(T)}{{}}" }
+        struct => {
+            let mut prefix = "struct=";
+            const if @type_name(T) == "Box<int>" {
+                prefix = "generic=";
+            }
+            let mut out = f"{prefix}{@type_name(T)}{{";
+            const for f in @fields(T) {
+                const if f.index > 0 {
+                    out += ",";
+                }
+                const match f.Type {
+                    U | None => {
+                        let v = @field(x, f);
+                        if v is None {
+                            out += f"{f.name}=None";
+                        } else {
+                            out += f"{f.name}={v}";
+                        }
+                    }
+                    _ => {
+                        out += f"{f.name}={@field(x, f)}";
+                    }
+                }
+            }
+            out + "}"
+        }
+        _ => { @compile_error("unsupported: " + @type_name(T)) }
+    }
+}
+
+fn scale_ints<T>(x: T, factor: int) {
+    const for f in @fields(T) {
+        const if f.Type == int {
+            @field(x, f) = @field(x, f) * factor;
+        }
+    }
+}
+
+fn build_with_defaults<T>(name_val: str) -> T {
+    return const build T for f {
+        const if f.has_default {
+            f.default
+        } else {
+            const if f.Type == str {
+                name_val
+            } else {
+                @compile_error("cannot default " + f.name)
+            }
+        }
+    };
+}
+
+fn main() {
+    print(POINT_NAME);
+    print(describe(42));
+    print(describe(3.5));
+    print(describe(True));
+    print(describe("hi"));
+    print(describe(b"abc"));
+    let none_opt: int | None = None;
+    let some_opt: int | None = 9;
+    print(describe(none_opt));
+    print(describe(some_opt));
+    print(describe([1, 2]));
+    let s: set<int> = {1, 2};
+    print(describe(s));
+    let d: dict<str, int> = {"a": 10};
+    print(describe(d));
+    let r_none: Result<None, str> = Ok(None);
+    let r_val: Result<int, str> = Ok(7);
+    print(describe(r_none));
+    print(describe(r_val));
+    print(describe(Color.Red));
+    print(describe((1, "ok")));
+    let e: Empty = const build Empty for _ { 0 };
+    print(describe(e));
+    let p = Point(x=10, y=20);
+    print(describe(p));
+    let b = Box<int>(val=99);
+    print(describe(b));
+    scale_ints(p, 10);
+    let mut label = "";
+    label = const if True { "mutated=" } else { "bad" };
+    print(f"{label}Point{{x={p.x},y={p.y}}}");
+    let u = build_with_defaults<User>("ada");
+    let u_bio = u.bio;
+    let bio_str = if u_bio is None { "None" } else { u_bio };
+    print(f"defaults=User{{name={u.name},age={u.age},bio={bio_str}}}");
+    let tup: tuple<int, str, bool> = const build tuple<int, str, bool> for m {
+        const if m.index == 0 {
+            5
+        } else const if m.index == 1 {
+            "hi"
+        } else {
+            True
+        }
+    };
+    let (t0, t1, t2) = tup;
+    print(f"built_tuple=({t0},{t1},{t2})");
+}

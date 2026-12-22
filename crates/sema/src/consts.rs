@@ -94,11 +94,13 @@ impl ConstValue {
 
 impl Checker<'_> {
     /// Evaluates `expr` as a constant, reporting why it is not one. An error
-    /// node, or compile-time reflection, which `Qualify` reported, is no
-    /// constant without a diagnostic of its own.
+    /// node is no constant without a diagnostic of its own.
     pub(crate) fn eval_const(&mut self, expr: &ast::Expr) -> Option<ConstValue> {
+        if let Some(value) = self.try_eval_reflect_const(expr) {
+            return value;
+        }
         match &expr.kind {
-            ast::ExprKind::Error | ast::ExprKind::Reflect(_) => None,
+            ast::ExprKind::Error => None,
             // `None` is only a usable constant as the default of a `C | None`
             // field or parameter; every other use is rejected by the type check
             // that follows.
@@ -116,65 +118,16 @@ impl Checker<'_> {
             },
             ast::ExprKind::Unary {
                 op, expr: inner, ..
-            } => {
-                let value = self.eval_const(inner)?;
-                match (op, &value) {
-                    (ast::UnaryOp::Neg, ConstValue::Int(v)) => {
-                        Some(ConstValue::Int(v.wrapping_neg()))
-                    }
-                    (ast::UnaryOp::Neg, ConstValue::Float(v)) => Some(ConstValue::Float(-v)),
-                    (ast::UnaryOp::Pos, ConstValue::Int(_) | ConstValue::Float(_)) => Some(value),
-                    (ast::UnaryOp::BitNot, ConstValue::Int(v)) => Some(ConstValue::Int(!v)),
-                    (ast::UnaryOp::Not, ConstValue::Bool(v)) => Some(ConstValue::Bool(!v)),
-                    _ => {
-                        self.const_type_error(expr.span, op.as_str(), &value, &value);
-                        None
-                    }
-                }
-            }
+            } => self.eval_const_unary(*op, inner, expr.span),
             ast::ExprKind::Binary { op, lhs, rhs, .. } => {
                 let a = self.eval_const(lhs)?;
                 let b = self.eval_const(rhs)?;
                 self.const_binary(*op, &a, &b, is_literal_or_const_name(rhs), expr.span)
             }
             ast::ExprKind::BoolOp { op, lhs, rhs, .. } => {
-                let a = self.eval_const(lhs)?;
-                // `False and x` / `True or x` never evaluate `x`, as at run time.
-                let decided = matches!(
-                    (op, &a),
-                    (ast::BoolOp::And, ConstValue::Bool(false))
-                        | (ast::BoolOp::Or, ConstValue::Bool(true))
-                );
-                let b = self.eval_const_reached(rhs, !decided)?;
-                match (&a, &b) {
-                    (ConstValue::Bool(x), ConstValue::Bool(y)) => {
-                        Some(ConstValue::Bool(match op {
-                            ast::BoolOp::And => *x && *y,
-                            ast::BoolOp::Or => *x || *y,
-                        }))
-                    }
-                    _ => {
-                        self.const_type_error(expr.span, op.as_str(), &a, &b);
-                        None
-                    }
-                }
+                self.eval_const_bool_op(*op, lhs, rhs, expr.span)
             }
-            ast::ExprKind::Compare { left, tail } => {
-                // A chain holds when every link does, and stops at the first
-                // link that does not (DESIGN §3.6): the operands after it are
-                // checked but never evaluated, as at run time.
-                let mut lhs = self.eval_const(left)?;
-                let mut holds = true;
-                for link in tail {
-                    let rhs = self.eval_const_reached(&link.rhs, holds)?;
-                    match self.const_compare(link.op, &lhs, &rhs, expr.span)? {
-                        ConstValue::Bool(value) => holds = holds && value,
-                        other => return Some(other),
-                    }
-                    lhs = rhs;
-                }
-                Some(ConstValue::Bool(holds))
-            }
+            ast::ExprKind::Compare { left, tail } => self.eval_const_compare(left, tail, expr.span),
             _ if self.is_extern_call_expr(expr) => {
                 self.error(
                     Diagnostic::error("a C function cannot be called in a constant initializer")
@@ -187,6 +140,77 @@ impl Checker<'_> {
                 None
             }
         }
+    }
+
+    fn eval_const_unary(
+        &mut self,
+        op: ast::UnaryOp,
+        inner: &ast::Expr,
+        span: Span,
+    ) -> Option<ConstValue> {
+        let value = self.eval_const(inner)?;
+        match (op, &value) {
+            (ast::UnaryOp::Neg, ConstValue::Int(v)) => Some(ConstValue::Int(v.wrapping_neg())),
+            (ast::UnaryOp::Neg, ConstValue::Float(v)) => Some(ConstValue::Float(-v)),
+            (ast::UnaryOp::Pos, ConstValue::Int(_) | ConstValue::Float(_)) => Some(value),
+            (ast::UnaryOp::BitNot, ConstValue::Int(v)) => Some(ConstValue::Int(!v)),
+            (ast::UnaryOp::Not, ConstValue::Bool(v)) => Some(ConstValue::Bool(!v)),
+            _ => {
+                self.const_type_error(span, op.as_str(), &value, &value);
+                None
+            }
+        }
+    }
+
+    fn eval_const_bool_op(
+        &mut self,
+        op: ast::BoolOp,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        span: Span,
+    ) -> Option<ConstValue> {
+        let a = self.eval_const(lhs)?;
+        // `False and x` / `True or x` never evaluate `x`, as at run time.
+        let decided = matches!(
+            (op, &a),
+            (ast::BoolOp::And, ConstValue::Bool(false)) | (ast::BoolOp::Or, ConstValue::Bool(true))
+        );
+        let b = self.eval_const_reached(rhs, !decided)?;
+        match (&a, &b) {
+            (ConstValue::Bool(x), ConstValue::Bool(y)) => Some(ConstValue::Bool(match op {
+                ast::BoolOp::And => *x && *y,
+                ast::BoolOp::Or => *x || *y,
+            })),
+            _ => {
+                self.const_type_error(span, op.as_str(), &a, &b);
+                None
+            }
+        }
+    }
+
+    fn eval_const_compare(
+        &mut self,
+        left: &ast::Expr,
+        tail: &[ast::CompareTail],
+        span: Span,
+    ) -> Option<ConstValue> {
+        if let Some(value) = self.try_eval_type_compare(left, tail, span) {
+            return value;
+        }
+        // A chain holds when every link does, and stops at the first link that
+        // does not (DESIGN §3.6): the operands after it are checked but never
+        // evaluated, as at run time.
+        let mut lhs = self.eval_const(left)?;
+        let mut holds = true;
+        for link in tail {
+            let rhs = self.eval_const_reached(&link.rhs, holds)?;
+            match self.const_compare(link.op, &lhs, &rhs, span)? {
+                ConstValue::Bool(value) => holds = holds && value,
+                other => return Some(other),
+            }
+            lhs = rhs;
+        }
+        Some(ConstValue::Bool(holds))
     }
 
     /// Evaluates `expr`, or — when a short-circuit means it is never reached

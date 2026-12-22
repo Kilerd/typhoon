@@ -83,6 +83,9 @@ pub(crate) struct Checker<'a> {
     pub(crate) consts: HashMap<String, ConstEntry>,
     /// Every struct by name (DESIGN §3.8).
     pub(crate) classes: HashMap<String, StructEntry>,
+    /// Evaluated field defaults indexed by [`StructId`] for compile-time
+    /// reflection `f.default` (RFC-0016 §4.8 #3).
+    pub(crate) defaults_by_struct: HashMap<StructId, Vec<Option<ConstValue>>>,
     /// Every enum by name (RFC-0008).
     pub(crate) enums: crate::enums::Enums,
     /// `(type, name)` to the function a method or associated function was
@@ -148,6 +151,8 @@ pub(crate) struct FnState {
     /// the first of each, along the deepest chain of `match`es nested in
     /// arms (RFC-0008 §4.8 #2).
     pub(crate) tree_depth: usize,
+    /// Per-function compile-time reflection state (RFC-0016).
+    pub(crate) reflect: crate::reflect::ReflectFnState,
 }
 
 impl FnState {
@@ -167,6 +172,7 @@ impl FnState {
             tree_slots: 0,
             tree_nodes: 0,
             tree_depth: 0,
+            reflect: crate::reflect::ReflectFnState::default(),
         }
     }
 }
@@ -195,6 +201,7 @@ impl<'a> Checker<'a> {
             fn_index: HashMap::new(),
             consts: HashMap::new(),
             classes: HashMap::new(),
+            defaults_by_struct: HashMap::new(),
             enums: crate::enums::Enums::default(),
             methods: HashMap::new(),
             poisoned: HashSet::new(),
@@ -329,6 +336,9 @@ impl<'a> Checker<'a> {
     /// Reports the use of a possibly-`None` value where a `T` is required, and
     /// how to narrow it.
     pub(crate) fn require_narrowed(&mut self, span: Span, ty: TypeId) {
+        if self.generics.validating && self.fn_state.reflect.saw_deferred_const {
+            return;
+        }
         let name = self.types.name(ty);
         let class = match self.types.get(ty) {
             Type::Optional(inner) => self.types.name(inner),
@@ -397,20 +407,28 @@ impl<'a> Checker<'a> {
             } => self.check_for(var, *mutable, iter, body),
             ast::StmtKind::Break => {
                 if self.fn_state.loop_depth == 0 {
-                    self.error(
-                        Diagnostic::error("`break` outside of a loop")
-                            .with_label(stmt.span, "not inside a `while` or `for` loop"),
-                    );
+                    let mut diag = Diagnostic::error("`break` outside of a loop")
+                        .with_label(stmt.span, "not inside a `while` or `for` loop");
+                    if self.fn_state.reflect.const_for_depth > 0 {
+                        diag = diag.with_note(
+                            "`const for` is unrolled at compile time and is not a loop target",
+                        );
+                    }
+                    self.error(diag);
                     return (None, Flow::Falls);
                 }
                 (Some(hir::Stmt::Break), Flow::Diverges)
             }
             ast::StmtKind::Continue => {
                 if self.fn_state.loop_depth == 0 {
-                    self.error(
-                        Diagnostic::error("`continue` outside of a loop")
-                            .with_label(stmt.span, "not inside a `while` or `for` loop"),
-                    );
+                    let mut diag = Diagnostic::error("`continue` outside of a loop")
+                        .with_label(stmt.span, "not inside a `while` or `for` loop");
+                    if self.fn_state.reflect.const_for_depth > 0 {
+                        diag = diag.with_note(
+                            "`const for` is unrolled at compile time and is not a loop target",
+                        );
+                    }
+                    self.error(diag);
                     return (None, Flow::Falls);
                 }
                 (Some(hir::Stmt::Continue), Flow::Diverges)
@@ -425,16 +443,23 @@ impl<'a> Checker<'a> {
                 keyword: *span,
                 span: stmt.span,
             }),
-            ast::StmtKind::Reflect(reflect) => self.check_reflect_stmt(reflect),
+            ast::StmtKind::Reflect(reflect) => self.check_reflect_stmt(reflect, stmt.span),
         }
     }
 
     fn check_assign(&mut self, target: &ast::Expr, value: &ast::Expr) -> (Option<hir::Stmt>, Flow) {
+        if self.reject_descriptor_assign(target) {
+            self.check_expr(value);
+            return (None, Flow::Falls);
+        }
         let stmt = match &target.kind {
             ast::ExprKind::Name(name) => return self.check_name_assign(target.span, name, value),
             ast::ExprKind::Attribute { base, attr } => self.check_field_assign(base, attr, value),
             ast::ExprKind::Index { base, index } => self.check_index_assign(base, index, value),
             ast::ExprKind::Tuple(items) => self.check_unpack_assign(items, value, target.span),
+            ast::ExprKind::Reflect(reflect) => {
+                self.check_reflect_assign(reflect, target.span, value)
+            }
             // The parser has already reported an invalid target.
             _ => {
                 self.check_expr(value);

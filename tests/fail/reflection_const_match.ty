@@ -1,0 +1,36 @@
+# `const match T` diagnostics (RFC-0016 §4.14 #8-#11): no matching arm,
+# unreachable subsumed arm, impossible optional `None | None`, type pattern
+# binder shadowing visible type, and duplicate type pattern binder.
+# milestone: M4
+# error: `const match` on type `float` has no matching arm
+# error: unreachable `const match` arm
+# error: invalid optional type pattern `None | None`
+# error: type pattern binding `Pair` shadows type `Pair` in scope
+# error: duplicate type binding `K` in pattern
+
+struct Pair {
+    a: int
+}
+
+fn no_match<T>(x: T) {
+    const match T {
+        int => { print(x); }
+        str => { print(x); }
+    }
+}
+
+fn bad_patterns<T>() {
+    const match T {
+        struct => {}
+        Pair => {}
+        None | None => {}
+        list<Pair> => {}
+        dict<K, K> => {}
+        _ => {}
+    }
+}
+
+fn main() {
+    no_match(1.5);
+    bad_patterns<int>();
+}

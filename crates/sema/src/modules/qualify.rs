@@ -34,16 +34,22 @@ struct NativeOnlyCallHit {
 
 /// The walk over one module's tree.
 pub(crate) struct Qualify<'q, 'a> {
-    checker: &'q mut Checker<'a>,
+    pub(super) checker: &'q mut Checker<'a>,
     module: ModuleId,
     /// Module aliases or extern block names a local of the function being
     /// walked was declared with; that was reported, and the name reads as the
     /// local from then on.
-    shadowed: HashSet<String>,
+    pub(super) shadowed: HashSet<String>,
     /// Local variable and parameter names currently in scope inside a function
     /// body, so local variables shadowing imported `std` items do not count as
     /// name-resolvable native-only calls (RFC-0012 §4.6 #3).
-    locals: HashSet<String>,
+    pub(super) locals: HashSet<String>,
+    /// Active compile-time descriptors (`f`, `m`) in enclosing reflection
+    /// scopes (RFC-0016 §4.2 #2, §4.3 #4).
+    pub(super) descriptors: Vec<String>,
+    /// Active `const match` type-pattern binders (`E`, `K`, `V`, `U`) in
+    /// enclosing arm scopes (RFC-0016 §4.4 #2).
+    pub(super) type_binders: Vec<String>,
     /// Whether the walk is currently inside a function or method body, where
     /// C calls count as native-only uses (RFC-0007 §4.10 #1).
     in_fn_body: bool,
@@ -56,6 +62,8 @@ impl<'q, 'a> Qualify<'q, 'a> {
             module,
             shadowed: HashSet::new(),
             locals: HashSet::new(),
+            descriptors: Vec::new(),
+            type_binders: Vec::new(),
             in_fn_body: false,
         }
     }
@@ -121,23 +129,21 @@ impl<'q, 'a> Qualify<'q, 'a> {
     }
 
     /// The module alias or failed import `name` stands for in this module,
-    /// unless a local shadows it.
-    fn alias(&self, name: &ast::Ident) -> Option<&Binding> {
-        if self.shadowed.contains(name.as_str()) {
+    /// unless a local, descriptor, or type binder shadows it.
+    pub(super) fn alias(&self, name: &ast::Ident) -> Option<&Binding> {
+        let text = name.as_str();
+        if self.shadowed.contains(text) || self.is_descriptor(text) || self.is_type_binder(text) {
             return None;
         }
-        let binding = self
-            .checker
-            .modules
-            .get(self.module)
-            .bindings
-            .get(name.as_str())?;
+        let binding = self.checker.modules.get(self.module).bindings.get(text)?;
         matches!(binding, Binding::Module { .. } | Binding::Poisoned { .. }).then_some(binding)
     }
 
     fn function(&mut self, decl: &mut ast::FnDecl) {
         self.shadowed.clear();
         self.locals.clear();
+        self.descriptors.clear();
+        self.type_binders.clear();
         self.generics(&mut decl.generics);
         for param in &mut decl.params {
             if !param.is_self {
@@ -159,6 +165,8 @@ impl<'q, 'a> Qualify<'q, 'a> {
         self.in_fn_body = saved;
         self.shadowed.clear();
         self.locals.clear();
+        self.descriptors.clear();
+        self.type_binders.clear();
     }
 
     fn generics(&mut self, generics: &mut [ast::GenericParam]) {
@@ -204,7 +212,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
 
     /// The bare name of the extern block bound to `name` in `self.module`
     /// (declared here or imported as an item), unless shadowed in this scope.
-    fn local_extern_block(&self, name: &ast::Ident) -> Option<String> {
+    pub(super) fn local_extern_block(&self, name: &ast::Ident) -> Option<String> {
         let text = name.as_str();
         if self.shadowed.contains(text) {
             return None;
@@ -241,7 +249,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
         self.local_extern_block(ident)
     }
 
-    fn block(&mut self, block: &mut ast::Block) {
+    pub(super) fn block(&mut self, block: &mut ast::Block) {
         let saved_locals = self.locals.clone();
         for stmt in &mut block.stmts {
             self.stmt(stmt);
@@ -309,8 +317,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
             }
             ast::StmtKind::Return(None) | ast::StmtKind::Break | ast::StmtKind::Continue => {}
             ast::StmtKind::Match { subject, arms, .. } => self.match_parts(subject, arms),
-            // Not checked yet, so neither walked (RFC-0016).
-            ast::StmtKind::Reflect(reflect) => self.checker.reject_reflection_stmt(reflect),
+            ast::StmtKind::Reflect(reflect) => self.reflect_stmt(reflect),
         }
     }
 
@@ -364,7 +371,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
         }
     }
 
-    fn expr(&mut self, expr: &mut ast::Expr) {
+    pub(super) fn expr(&mut self, expr: &mut ast::Expr) {
         if let Some(kind) = self.qualified(expr) {
             expr.kind = kind;
             return;
@@ -434,7 +441,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
             | ast::ExprKind::DictComp { .. }
             | ast::ExprKind::If { .. }
             | ast::ExprKind::Match { .. } => self.qualify_composite(expr),
-            ast::ExprKind::Reflect(reflect) => self.checker.reject_reflection_expr(reflect, span),
+            ast::ExprKind::Reflect(reflect) => self.reflect_expr(reflect, span),
             ast::ExprKind::Int(_)
             | ast::ExprKind::Float(_)
             | ast::ExprKind::Str(_)
@@ -843,11 +850,14 @@ impl<'q, 'a> Qualify<'q, 'a> {
         Some(self.checker.modules.key(module, name.as_str()))
     }
 
-    fn ty(&mut self, ty: &mut ast::TypeExpr) {
+    pub(super) fn ty(&mut self, ty: &mut ast::TypeExpr) {
         match &mut ty.kind {
             ast::TypeExprKind::Named { name, args } => {
                 for arg in args.iter_mut() {
                     self.ty(arg);
+                }
+                if self.is_descriptor_type_proj(name) {
+                    return;
                 }
                 let resolved = match name.as_ident() {
                     Some(ident) => self.plain_type(ident),
@@ -870,7 +880,10 @@ impl<'q, 'a> Qualify<'q, 'a> {
     /// resolves before any name of the module (§4.3 #3), or a name that is
     /// neither a module alias, which is reported, nor a failed import.
     fn plain_type(&mut self, name: &ast::Ident) -> bool {
-        if is_builtin_type(name.as_str()) || name.as_str() == "Result" {
+        if is_builtin_type(name.as_str())
+            || name.as_str() == "Result"
+            || self.is_type_binder(name.as_str())
+        {
             return true;
         }
         match self.alias(name) {

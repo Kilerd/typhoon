@@ -1,0 +1,31 @@
+# Unused `Result` inside deferred reflection arms must still be reported at
+# concrete instantiation for both bounded and unbounded generics
+# (RFC-0016 §4.11 #3).
+# milestone: M4
+# errors: 2
+# error: unused `Result` value
+
+fn work() -> Result<int, str> {
+    Ok(1)
+}
+
+fn unbounded<T>(x: T) {
+    const match T {
+        int => { work(); }
+        _ => {}
+    }
+}
+
+fn bounded<T: Eq>(x: T) {
+    const match T {
+        int => { work(); }
+        _ => {}
+    }
+}
+
+fn main() {
+    unbounded(1);
+    unbounded(2);
+    bounded(1);
+    bounded(2);
+}

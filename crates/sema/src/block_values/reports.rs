@@ -30,10 +30,13 @@ impl Checker<'_> {
         let ret = self.fn_state.ret_ty;
         if let Outcome::NoValue(missing) = &mut checked.outcome {
             let missing = std::mem::replace(missing, NoValue::Plain);
+            let deferred = self.generics.validating && self.fn_state.reflect.saw_deferred_const;
             match missing {
-                NoValue::Semi(semi) if ret == TypeId::ERROR => self.report_unused(*semi),
+                NoValue::Semi(semi) if ret == TypeId::ERROR || deferred => {
+                    self.report_unused(*semi)
+                }
                 // A body that returns `None` is in discard context.
-                _ if ret == TypeId::ERROR || ret == TypeId::UNIT => {}
+                _ if ret == TypeId::ERROR || ret == TypeId::UNIT || deferred => {}
                 NoValue::Semi(semi) => self.report_missing_return(name, Some(*semi)),
                 NoValue::Plain => self.report_missing_return(name, None),
             }
@@ -212,6 +215,9 @@ fn discarded_name(by: Discarded) -> &'static str {
         Discarded::While => "`while` body",
         Discarded::For => "`for` body",
         Discarded::MatchArm => "match arm",
+        Discarded::ConstMatch => "`const match` arm",
+        Discarded::ConstIf => "`const if`",
+        Discarded::ConstFor => "`const for` body",
     }
 }
 
