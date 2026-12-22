@@ -95,8 +95,9 @@ impl Checker<'_> {
             return diag;
         };
         let enum_name = self.enum_display(id);
+        let item_noun = self.types.enum_info(id).kind.item_noun();
         diag.with_help(format!(
-            "the earlier arm binds a variable named `{name}` instead of matching a variant; \
+            "the earlier arm binds a variable named `{name}` instead of matching a {item_noun}; \
              did you mean `{enum_name}.{name}`?"
         ))
     }

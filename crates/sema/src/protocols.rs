@@ -434,6 +434,13 @@ impl Checker<'_> {
                 let list = self.types.list_of(ty);
                 ("sorted", vec![("xs", list)], list)
             }
+            SynthKind::EnumName => ("enum_name", vec![("self", ty)], TypeId::STR),
+            SynthKind::EnumValues => ("enum_values", Vec::new(), self.types.list_of(ty)),
+            SynthKind::EnumFromName => (
+                "enum_from_name",
+                vec![("name", TypeId::STR)],
+                self.types.optional_of(ty),
+            ),
             SynthKind::Derive(_) => unreachable!("derived methods use `register_derived`"),
         };
         let display = format!("{label}<{name}>");
@@ -492,26 +499,8 @@ impl Checker<'_> {
                 self.derived_enum_body(builtin, id, ty, span)
             }
             SynthKind::Derive(builtin) => self.derived_body(builtin, ty, span),
-            SynthKind::TupleOrder(op) => {
-                let (a, b) = (hir::LocalId(0), hir::LocalId(1));
-                let members = self.types.as_tuple(ty).unwrap_or_default().to_vec();
-                let pairs = members
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| (member(a, ty, i, *m, span), member(b, ty, i, *m, span)))
-                    .collect();
-                self.lexicographic(op, pairs, span)
-            }
-            SynthKind::TupleHash => {
-                let x = hir::LocalId(0);
-                let members = self.types.as_tuple(ty).unwrap_or_default().to_vec();
-                let mut acc = int(HASH_SEED, span);
-                for (i, m) in members.iter().enumerate() {
-                    let value = self.hash_value(member(x, ty, i, *m, span), span);
-                    acc = mix(acc, value);
-                }
-                vec![ret(acc)]
-            }
+            SynthKind::TupleOrder(op) => self.tuple_order_body(op, ty, span),
+            SynthKind::TupleHash => self.tuple_hash_body(ty, span),
             SynthKind::Min | SynthKind::Max => {
                 let a = local(hir::LocalId(0), ty, span);
                 let b = local(hir::LocalId(1), ty, span);
@@ -526,6 +515,9 @@ impl Checker<'_> {
             }
             SynthKind::KeyProbe => self.key_probe_body(ty, &mut locals, span),
             SynthKind::Sort => self.sort_body(ty, &mut locals, span),
+            SynthKind::EnumName => self.pure_enum_name_body(ty, span),
+            SynthKind::EnumValues => self.pure_enum_values_body(ty, span),
+            SynthKind::EnumFromName => self.pure_enum_from_name_body(ty, span),
         };
         self.modules.exempt = exempt;
         hir::Function {
@@ -538,6 +530,28 @@ impl Checker<'_> {
             span,
             tree_slots: 0,
         }
+    }
+
+    fn tuple_order_body(&mut self, op: hir::CmpOp, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+        let (a, b) = (hir::LocalId(0), hir::LocalId(1));
+        let members = self.types.as_tuple(ty).unwrap_or_default().to_vec();
+        let pairs = members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (member(a, ty, i, *m, span), member(b, ty, i, *m, span)))
+            .collect();
+        self.lexicographic(op, pairs, span)
+    }
+
+    fn tuple_hash_body(&mut self, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+        let x = hir::LocalId(0);
+        let members = self.types.as_tuple(ty).unwrap_or_default().to_vec();
+        let mut acc = int(HASH_SEED, span);
+        for (i, m) in members.iter().enumerate() {
+            let value = self.hash_value(member(x, ty, i, *m, span), span);
+            acc = mix(acc, value);
+        }
+        vec![ret(acc)]
     }
 
     /// `for each pair: if a != b: return a op b`, then whether `op` holds for

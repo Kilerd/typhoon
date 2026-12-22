@@ -814,14 +814,21 @@ impl Checker<'_> {
                 return self.error_expr(span);
             }
             let name = self.types.name(elem);
+            let help = match self.types.get(elem) {
+                Type::Enum(id) if self.types.enum_info(id).kind == crate::types::EnumKind::Pure => {
+                    "`sorted` orders `int`, `float`, `bool`, `str`, tuples, and pure enums with \
+                     `__lt__` (derive or implement `Ord`)"
+                }
+                _ => {
+                    "`sorted` orders `int`, `float`, `bool`, `str`, tuples, and \
+                     structs, unions and enums with `__lt__` and `__eq__` (derive `Eq` and \
+                     `Ord`)"
+                }
+            };
             self.error(
                 Diagnostic::error(format!("`sorted` cannot order `{name}` values"))
                     .with_label(value.span, format!("the elements are `{name}`"))
-                    .with_help(
-                        "`sorted` orders `int`, `float`, `bool`, `str`, tuples, and \
-                         structs, unions and enums with `__lt__` and `__eq__` (derive `Eq` and \
-                         `Ord`)",
-                    )
+                    .with_help(help)
                     .with_note("see DESIGN.md section 3.11"),
             );
             return self.error_expr(span);

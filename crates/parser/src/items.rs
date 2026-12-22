@@ -389,11 +389,12 @@ impl Parser<'_> {
         attr_start: Option<Span>,
         is_pub: bool,
     ) -> Option<Item> {
-        if self.at(&TokenKind::Enum) {
-            self.reject_pure_enum_decl();
-            return None;
-        }
-        self.parse_enum_decl(derives, attr_start).map(|mut decl| {
+        let decl = if self.at(&TokenKind::Enum) {
+            self.parse_pure_enum_decl(derives, attr_start)
+        } else {
+            self.parse_enum_decl(derives, attr_start)
+        };
+        decl.map(|mut decl| {
             decl.is_pub = is_pub;
             Item::Enum(decl)
         })

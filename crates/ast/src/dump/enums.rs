@@ -18,6 +18,9 @@ impl Dumper {
                 d.line("derive", &format!("`{}`", t.name), t.span);
             }
             d.generic_params(&decl.generics);
+            if let Some(backing) = &decl.backing {
+                d.ty("backing", backing);
+            }
             for v in &decl.variants {
                 d.variant_decl(v);
             }
@@ -27,7 +30,12 @@ impl Dumper {
     fn variant_decl(&mut self, decl: &VariantDecl) {
         let name = &decl.name.name;
         match &decl.payload {
-            VariantPayload::Unit => self.line("variant", &format!("`{name}`"), decl.span),
+            VariantPayload::Unit => {
+                self.line("variant", &format!("`{name}`"), decl.span);
+                if let Some(value) = &decl.value {
+                    self.nested(|d| d.expr("value", value));
+                }
+            }
             VariantPayload::Tuple(fields) => {
                 self.line("variant", &format!("`{name}` (tuple)"), decl.span);
                 self.nested(|d| {

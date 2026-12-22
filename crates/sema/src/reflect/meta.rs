@@ -125,14 +125,22 @@ impl Checker<'_> {
                     span,
                 }
             }
-            (Type::Enum(_), _) => {
-                self.error(
-                    Diagnostic::error(
+            (Type::Enum(id), _) => {
+                let diag = match self.types.enum_info(id).kind {
+                    crate::types::EnumKind::Union => Diagnostic::error(
                         "`@field` on a union requires a payload handle from \
                          `const match ... as v(payload)`",
                     )
                     .with_label(target.span, "this is a union value, not a payload handle"),
-                );
+                    crate::types::EnumKind::Pure => {
+                        let name = self.types.name(obj.ty);
+                        Diagnostic::error(format!(
+                            "`@field` cannot be used on pure `enum` `{name}`"
+                        ))
+                        .with_label(target.span, "pure enums have no payload fields")
+                    }
+                };
+                self.error(diag);
                 self.error_expr(span)
             }
             _ => {

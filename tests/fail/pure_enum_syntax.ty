@@ -1,0 +1,30 @@
+# Pure `enum` syntax restrictions (RFC-0018 §4.8 #3, #4, #5, #7): empty enum,
+# generic parameters, member payloads (tuple, named, empty parens, braces), and
+# per-member `pub`.
+# milestone: M4
+# errors: 7
+# error: an `enum` must declare at least one member
+# error: pure `enum` declarations cannot have generic parameters
+# error: use `union Gen<T>` for generic tagged sum types
+# error: pure `enum` members cannot carry payloads
+# error: use `union` for variants with payloads: `union Pay { ... }`
+# error: members take the visibility of their enum
+
+enum Empty {}
+
+enum Gen<T> {
+    A
+}
+
+enum Pay {
+    Tuple(int)
+    Named(w: float)
+    EmptyParen()
+    Braced { x: int }
+}
+
+enum Vis {
+    pub A
+}
+
+fn main() {}

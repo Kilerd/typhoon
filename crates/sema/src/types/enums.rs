@@ -242,6 +242,15 @@ impl TypeTable {
         &self.enums[id.index()]
     }
 
+    /// Kind-aware display name of `ty`: `"union"` or `"enum"` for `Type::Enum`,
+    /// otherwise [`super::type_name`] (RFC-0018 §4.3 #2).
+    pub fn type_kind_name(&self, ty: Type) -> &'static str {
+        match ty {
+            Type::Enum(id) => self.enum_info(id).kind.noun(),
+            other => super::type_name(other),
+        }
+    }
+
     /// Every declared enum, in declaration order.
     pub fn enums(&self) -> &[EnumInfo] {
         &self.enums
