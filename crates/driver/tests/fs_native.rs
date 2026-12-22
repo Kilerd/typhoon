@@ -167,13 +167,13 @@ fn main() -> Result<None, io.IoError> {
     std::fs::create_dir_all(child.join("inner")).expect("mkdir victim/inner");
     std::fs::write(child.join("inner/f.txt"), "data").expect("write inner file");
     std::fs::set_permissions(&dropbox, std::fs::Permissions::from_mode(0o300)).expect("chmod 0300");
-    let _restore = RestoreModeGuard {
+    let restore = RestoreModeGuard {
         path: dropbox.clone(),
         mode: 0o700,
     };
 
     let (code, stdout, stderr) = run_bin(&bin, &[child.to_str().unwrap()], None);
-    drop(_restore);
+    drop(restore);
     assert_eq!(code, 0, "stderr={stderr}");
     assert_eq!(stdout, "ok\n");
     assert!(

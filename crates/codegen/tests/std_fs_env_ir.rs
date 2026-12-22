@@ -24,7 +24,7 @@ fn main() {
         let Some((reg, rhs)) = w[0].split_once(" = load i64, ptr ") else {
             return false;
         };
-        rhs.ends_with(", align 8") && w[1].contains(&format!("= icmp eq i64 {reg}, 1"))
+        rhs.ends_with(", align 8") && w[1].ends_with(&format!("= icmp eq i64 {reg}, 1"))
     });
     assert!(
         has_inline_pair,

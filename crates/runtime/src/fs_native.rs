@@ -437,21 +437,19 @@ fn remove_dir_tree_unix(pfd: libc::c_int, c_target: Vec<u8>) -> Result<(), IoErr
             let dirfd = frame.dirfd;
             let st = match fstatat_nofollow(dirfd, &child_name) {
                 Ok(st) => st,
-                Err(libc::ENOENT) => {
-                    frame.made_progress = true;
-                    continue;
-                }
+                Err(libc::ENOENT) => continue,
                 Err(errno) => return Err(IoErrKind::from_errno(errno)),
             };
             if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
                 match open_dir_frame(dirfd, child_name) {
                     Ok(child) => stack.push(child),
-                    Err(libc::ENOENT) => frame.made_progress = true,
+                    Err(libc::ENOENT) => {}
                     Err(errno) => return Err(map_child_open_errno(errno)),
                 }
             } else {
                 match unlinkat_raw(dirfd, &child_name, 0) {
-                    Ok(()) | Err(libc::ENOENT) => frame.made_progress = true,
+                    Ok(()) => frame.made_progress = true,
+                    Err(libc::ENOENT) => {}
                     Err(errno) => return Err(IoErrKind::from_errno(errno)),
                 }
             }
@@ -466,9 +464,6 @@ fn remove_dir_tree_unix(pfd: libc::c_int, c_target: Vec<u8>) -> Result<(), IoErr
             }
             Err(libc::ENOENT) if is_child => {
                 stack.pop();
-                if let Some(parent) = stack.last_mut() {
-                    parent.made_progress = true;
-                }
             }
             Err(errno)
                 if (errno == libc::ENOTEMPTY || errno == libc::EEXIST) && frame.made_progress =>
