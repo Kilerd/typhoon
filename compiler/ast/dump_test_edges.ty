@@ -1,0 +1,277 @@
+# Edge-case self-tests for optional branches and literal boundaries in canonical AST dumps.
+
+import std.process;
+
+import diag.types as diag_types;
+
+import ast.dump;
+import ast.items;
+import ast.nodes;
+import ast.ops;
+import ast.patterns;
+import ast.types;
+
+fn fail(msg: str) {
+    eprint(f"ast dump edge self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_eq_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}:\n--- actual ---\n{actual}\n--- expected ---\n{expected}");
+    }
+}
+
+fn sp(start: int, end: int) -> tuple<int, int, int> {
+    return diag_types.span_new(0, start, end);
+}
+
+fn mk_id(name: str, start: int, end: int) -> types.Ident {
+    return types.Ident.new(name, sp(start, end));
+}
+
+fn mk_path(name: str, start: int, end: int) -> types.Path {
+    return types.Path.from_ident(mk_id(name, start, end));
+}
+
+fn mk_ty(name: str, start: int, end: int) -> types.TypeExpr {
+    let args: list<types.TypeExpr> = [];
+    return types.TypeExpr.new(
+        types.TypeExprKind.Named(name=mk_path(name, start, end), args=args),
+        sp(start, end),
+    );
+}
+
+fn mk_name(name: str, start: int, end: int) -> nodes.Expr {
+    return nodes.Expr.new(nodes.ExprKind.Name(mk_id(name, start, end)), sp(start, end));
+}
+
+fn mk_int(v: int, start: int, end: int) -> nodes.Expr {
+    return nodes.Expr.new(nodes.ExprKind.Int(v), sp(start, end));
+}
+
+fn mk_empty_blk(start: int, end: int) -> nodes.Block {
+    let stmts: list<nodes.Stmt> = [];
+    return nodes.Block.new(stmts, sp(start, end));
+}
+
+fn test_let_single_and_for_immut() {
+    let s_let_mut = nodes.Stmt.new(
+        nodes.StmtKind.Let(
+            pattern=patterns.LetPattern.Single(patterns.LetElem(name=mk_id("x", 8, 9), mutable=True)),
+            ty=None,
+            value=None,
+        ),
+        sp(0, 10),
+    );
+    check_eq_str(dump.dump_stmt(s_let_mut), "Let mut `x` @0..10", "let single mut");
+
+    let s_let_immut = nodes.Stmt.new(
+        nodes.StmtKind.Let(
+            pattern=patterns.LetPattern.Single(patterns.LetElem(name=mk_id("y", 4, 5), mutable=False)),
+            ty=None,
+            value=None,
+        ),
+        sp(0, 6),
+    );
+    check_eq_str(dump.dump_stmt(s_let_immut), "Let `y` @0..6", "let single immut");
+
+    let s_for = nodes.Stmt.new(
+        nodes.StmtKind.For(
+            var=mk_id("x", 4, 5),
+            mutable=False,
+            iter=mk_name("xs", 9, 11),
+            body=mk_empty_blk(12, 14),
+        ),
+        sp(0, 14),
+    );
+    check_eq_str(
+        dump.dump_stmt(s_for),
+        "For `x` @0..14\n  iter Name `xs` @9..11\n  body Block @12..14",
+        "for immutable",
+    );
+}
+
+fn test_import_kinds_and_optional_item_parts() {
+    let imp_unresolved = items.ImportDecl(
+        path=types.Path.new([mk_id("pkg", 7, 10), mk_id("mod", 11, 14)]),
+        alias=None,
+        kind=items.ImportKind.Unresolved,
+        span=sp(0, 15),
+    );
+    let imp_item = items.ImportDecl(
+        path=types.Path.new([mk_id("pkg", 23, 26), mk_id("item", 27, 31)]),
+        alias=mk_id("it", 35, 37),
+        kind=items.ImportKind.Item,
+        span=sp(16, 38),
+    );
+    let empty_derives: list<types.Ident> = [];
+    let empty_gens: list<types.GenericParam> = [];
+    let st = items.Item.Struct(items.StructDecl(
+        derives=empty_derives,
+        is_pub=False,
+        name=mk_id("Pt", 46, 48),
+        generics=empty_gens,
+        fields=[items.Field(name=mk_id("x", 51, 52), ty=mk_ty("int", 54, 57), default=None, span=sp(51, 57))],
+        span=sp(39, 59),
+    ));
+    let empty_links: list<items.LinkAttr> = [];
+    let empty_ext_params: list<items.ExternParam> = [];
+    let ext = items.Item.Extern(items.ExternDecl(
+        is_pub=False,
+        keyword_span=sp(60, 66),
+        name=mk_id("c_io", 67, 71),
+        links=empty_links,
+        fns=[items.ExternFn(name=mk_id("flush", 77, 82), params=empty_ext_params, ret=None, span=sp(74, 85))],
+        span=sp(60, 87),
+    ));
+    let m = items.Module(imports=[imp_unresolved, imp_item], items=[st, ext], span=sp(0, 87));
+    let expected = "\n".join([
+        "Module @0..87",
+        "  ImportDecl `pkg.mod` @0..15",
+        "  ImportDecl `pkg.item` as `it` @16..38",
+        "  StructDecl `Pt` @39..59",
+        "    field `x` @51..57",
+        "      type Named `int` @54..57",
+        "  ExternDecl `c_io` @60..87",
+        "    fn `flush` @74..85",
+    ]);
+    check_eq_str(dump.dump_module(m), expected, "import kinds, field without default, extern without ret");
+}
+
+fn test_empty_literals_and_special_floats() {
+    check_eq_str(dump.dump_expr(nodes.Expr.new(nodes.ExprKind.Str(""), sp(0, 2))), "Str \"\" @0..2", "empty str");
+    check_eq_str(dump.dump_expr(nodes.Expr.new(nodes.ExprKind.Bytes(b""), sp(0, 3))), "Bytes [] @0..3", "empty bytes");
+    check_eq_str(
+        dump.dump_expr(nodes.Expr.new(nodes.ExprKind.Float(-0.0), sp(0, 4))),
+        "Float -0.0 @0..4",
+        "float negative zero",
+    );
+    check_eq_str(
+        dump.dump_expr(nodes.Expr.new(nodes.ExprKind.Float(0.0 / 0.0), sp(0, 3))),
+        "Float NaN @0..3",
+        "float NaN",
+    );
+    check_eq_str(
+        dump.dump_expr(nodes.Expr.new(nodes.ExprKind.Float(1.0 / 0.0), sp(0, 3))),
+        "Float inf @0..3",
+        "float +inf",
+    );
+    check_eq_str(
+        dump.dump_expr(nodes.Expr.new(nodes.ExprKind.Float(-1.0 / 0.0), sp(0, 4))),
+        "Float -inf @0..4",
+        "float -inf",
+    );
+}
+
+fn test_fstring_calls_slices_and_is_variant() {
+    let fstr_no_spec = nodes.Expr.new(
+        nodes.ExprKind.FString([
+            nodes.FStringPart.Expr(expr=mk_name("x", 3, 4), spec=None, spec_span=None, span=sp(2, 5)),
+        ]),
+        sp(0, 6),
+    );
+    check_eq_str(
+        dump.dump_expr(fstr_no_spec),
+        "FString @0..6\n  hole Hole @2..5\n    Name `x` @3..4",
+        "fstring spec none omits spec line",
+    );
+
+    let empty_args: list<nodes.Arg> = [];
+    let call_none = nodes.Expr.new(
+        nodes.ExprKind.Call(callee=mk_name("f", 0, 1), type_args=None, args=empty_args),
+        sp(0, 3),
+    );
+    let empty_tys: list<types.TypeExpr> = [];
+    let call_empty = nodes.Expr.new(
+        nodes.ExprKind.Call(callee=mk_name("f", 0, 1), type_args=empty_tys, args=empty_args),
+        sp(0, 3),
+    );
+    check_eq_str(dump.dump_expr(call_none), "Call @0..3\n  callee Name `f` @0..1", "call type_args None");
+    check_eq_str(dump.dump_expr(call_empty), "Call @0..3\n  callee Name `f` @0..1", "call type_args empty");
+
+    let sl_no_start = nodes.Expr.new(nodes.ExprKind.Slice(base=mk_name("a", 0, 1), start=None, stop=mk_int(2, 3, 4)), sp(0, 5));
+    let sl_no_stop = nodes.Expr.new(nodes.ExprKind.Slice(base=mk_name("a", 0, 1), start=mk_int(1, 2, 3), stop=None), sp(0, 5));
+    let sl_neither = nodes.Expr.new(nodes.ExprKind.Slice(base=mk_name("a", 0, 1), start=None, stop=None), sp(0, 4));
+    check_eq_str(dump.dump_expr(sl_no_start), "Slice @0..5\n  base Name `a` @0..1\n  stop Int 2 @3..4", "slice no start");
+    check_eq_str(dump.dump_expr(sl_no_stop), "Slice @0..5\n  base Name `a` @0..1\n  start Int 1 @2..3", "slice no stop");
+    check_eq_str(dump.dump_expr(sl_neither), "Slice @0..4\n  base Name `a` @0..1", "slice no bounds");
+
+    let is_ok = nodes.Expr.new(
+        nodes.ExprKind.IsVariant(value=mk_name("r", 0, 1), variant=ops.Variant.Ok_, negated=False),
+        sp(0, 7),
+    );
+    let is_err = nodes.Expr.new(
+        nodes.ExprKind.IsVariant(value=mk_name("r", 0, 1), variant=ops.Variant.Err_, negated=False),
+        sp(0, 8),
+    );
+    check_eq_str(dump.dump_expr(is_ok), "IsVariant `is` Ok @0..7\n  Name `r` @0..1", "is Ok positive");
+    check_eq_str(dump.dump_expr(is_err), "IsVariant `is` Err @0..8\n  Name `r` @0..1", "is Err positive");
+}
+
+fn test_type_pattern_inner_span_and_const_if_elif() {
+    let tp = types.TypePattern.new(types.TypePatternKind.Type(mk_ty("int", 10, 13)), sp(5, 20));
+    let cm = nodes.Stmt.new(
+        nodes.StmtKind.Reflect(nodes.ReflectStmt.ConstMatch(nodes.ConstMatch(
+            kind=nodes.ConstMatchKind.Type(
+                subject=mk_ty("T", 12, 13),
+                arms=[nodes.ConstMatchArm(pattern=tp, body=mk_empty_blk(24, 26), span=sp(5, 26))],
+            ),
+            keyword=sp(0, 11),
+        ))),
+        sp(0, 28),
+    );
+    let expected_cm = "\n".join([
+        "ConstMatch @0..28",
+        "  keyword `const match` @0..11",
+        "  subject Named `T` @12..13",
+        "  arm ConstMatchArm @5..26",
+        "    pattern Named `int` @10..13",
+        "    body Block @24..26",
+    ]);
+    check_eq_str(dump.dump_stmt(cm), expected_cm, "TypePattern.Type uses inner TypeExpr span");
+
+    let cif = nodes.ConstIf(
+        cond=mk_name("a", 9, 10),
+        then=mk_empty_blk(11, 13),
+        elifs=[nodes.ElifBranch(cond=mk_name("b", 25, 26), body=mk_empty_blk(27, 29), span=sp(14, 29))],
+        else_=None,
+        keyword=sp(0, 8),
+    );
+    let expected_stmt = "\n".join([
+        "ConstIf @0..30",
+        "  keyword `const if` @0..8",
+        "  cond Name `a` @9..10",
+        "  then Block @11..13",
+        "  elif ElifBranch @14..29",
+        "    cond Name `b` @25..26",
+        "    body Block @27..29",
+    ]);
+    let expected_expr = "\n".join([
+        "ConstIfExpr @0..30",
+        "  keyword `const if` @0..8",
+        "  cond Name `a` @9..10",
+        "  then Block @11..13",
+        "  elif ElifBranch @14..29",
+        "    cond Name `b` @25..26",
+        "    body Block @27..29",
+    ]);
+    check_eq_str(
+        dump.dump_stmt(nodes.Stmt.new(nodes.StmtKind.Reflect(nodes.ReflectStmt.ConstIf(cif)), sp(0, 30))),
+        expected_stmt,
+        "const if stmt with elif",
+    );
+    check_eq_str(
+        dump.dump_expr(nodes.Expr.new(nodes.ExprKind.Reflect(nodes.ReflectExpr.ConstIf(cif)), sp(0, 30))),
+        expected_expr,
+        "const if expr with elif",
+    );
+}
+
+pub fn run_ast_dump_edge_tests() {
+    test_let_single_and_for_immut();
+    test_import_kinds_and_optional_item_parts();
+    test_empty_literals_and_special_floats();
+    test_fstring_calls_slices_and_is_variant();
+    test_type_pattern_inner_span_and_const_if_elif();
+}
