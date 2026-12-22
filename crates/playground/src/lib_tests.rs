@@ -725,3 +725,57 @@ fn entry_points_record_no_limit_hit_for_programs_that_fit() {
     assert!(run.ok, "diagnostics: {:?}", run.diagnostics);
     assert_eq!(memory_limit_hit(), 0);
 }
+
+#[test]
+fn playground_rejects_std_process_subprocess_and_keeps_exit_portable() {
+    let portable = "import std.process;\n\nfn main() {\n    process.exit(0);\n}\n";
+    let ok_out = compile_playground(portable);
+    assert!(
+        ok_out.ok,
+        "process.exit must stay portable: {:?}",
+        ok_out.diagnostics
+    );
+    let ok_wasm = compile_wasm_playground(portable);
+    assert!(
+        ok_wasm.ok,
+        "process.exit wasm must stay portable: {:?}",
+        ok_wasm.diagnostics
+    );
+
+    let call_src =
+        "import std.process;\n\nfn main() {\n    let _ = process.command(\"echo\");\n}\n";
+    let out = compile_playground(call_src);
+    assert!(!out.ok);
+    assert!(out.llvm_ir.is_none());
+    let diags = all_diagnostics(&out);
+    assert!(
+        diags.contains("`process.command` is only available on the native target"),
+        "got:\n{diags}"
+    );
+    assert!(
+        diags.contains(
+            "the playground runs WebAssembly; use the command-line compiler to run subprocesses"
+        ),
+        "got:\n{diags}"
+    );
+
+    let dead_src = "import std.process;\n\nfn helper(c: process.Command) {\n    c.arg(\"x\");\n}\n\nfn main() {}\n";
+    let dead_out = compile_wasm_playground(dead_src);
+    assert!(!dead_out.ok);
+    assert!(dead_out.wasm.is_none());
+    let dead_diags = dead_out.diagnostics.join("\n");
+    assert!(
+        dead_diags.contains("`process.Command` is only available on the native target"),
+        "got:\n{dead_diags}"
+    );
+    assert!(
+        dead_diags.contains("native-only standard library type"),
+        "got:\n{dead_diags}"
+    );
+    assert!(
+        dead_diags.contains(
+            "the playground runs WebAssembly; use the command-line compiler to run subprocesses"
+        ),
+        "got:\n{dead_diags}"
+    );
+}

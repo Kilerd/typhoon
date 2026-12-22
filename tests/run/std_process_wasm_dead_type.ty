@@ -1,0 +1,18 @@
+# Dead type annotation and opaque method on std.process.Command still rejected on wasm (RFC-0017 §4.9 #2).
+# milestone: M4
+# wasm: error only available on the native target
+# expect: ok
+
+import std.process;
+
+struct Holder {
+    cmd: process.Command,
+}
+
+fn unused_helper(c: process.Command) -> process.Command {
+    return c.arg("x");
+}
+
+fn main() {
+    print("ok");
+}

@@ -397,6 +397,7 @@ impl<'p> Emitter<'p> {
             StdCallPlan::TimeSecs(clock) => self.std_time_secs(clock),
             StdCallPlan::TimeNs(clock) => self.std_time_ns(clock),
             StdCallPlan::Net(net_fn) => self.emit_net_call(func, net_fn, args, ty),
+            StdCallPlan::Process(proc_fn) => self.emit_process_call(func, proc_fn, args, ty),
             // Invariant: sema lowers `std.process.exit` exclusively to
             // `hir::Stmt::ProcessExit` (`sema/src/stdlib.rs`), never to
             // `hir::ExprKind::StdCall`; return empty without panicking.
@@ -718,6 +719,7 @@ enum StdCallPlan {
     TimeSecs(i32),
     TimeNs(i32),
     Net(hir::NetFn),
+    Process(hir::ProcessFn),
     /// Unreachable in `ExprKind::StdCall`: sema lowers `std.process.exit`
     /// exclusively to `hir::Stmt::ProcessExit`.
     NoValue,
@@ -787,6 +789,7 @@ fn plan_std_call(std_fn: hir::StdFn) -> StdCallPlan {
         hir::StdFn::IoErrorMessage => ptr(DECL_IO_ERROR_MESSAGE, "ty_io_error_message", false),
         hir::StdFn::IoErrorWouldBlock => StdCallPlan::IoErrorWouldBlock,
         hir::StdFn::Net(net_fn) => StdCallPlan::Net(net_fn),
+        hir::StdFn::Process(proc_fn) => StdCallPlan::Process(proc_fn),
     }
 }
 

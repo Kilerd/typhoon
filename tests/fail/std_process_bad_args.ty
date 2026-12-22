@@ -1,0 +1,14 @@
+# Command.arg and Command.stdin accept only bytes or str (RFC-0017 §4.2 #2).
+# milestone: M4
+# error: expected `bytes` or `str`, found `int`
+# error: expected `bytes` or `str`, found `bool`
+# errors: 2
+
+import std.process;
+
+fn bad(cmd: process.Command) {
+    let _ = cmd.arg(1);
+    let _ = cmd.stdin(True);
+}
+
+fn main() {}

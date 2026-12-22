@@ -126,6 +126,15 @@ pub(crate) fn native_only_help(
             "the playground runs WebAssembly; use the command-line compiler to use network sockets"
                 .to_string()
         }
+        (hir::NativeOnlyKind::StdVirtual, "std.process", NativeOnlyContext::Cli { entry }) => {
+            format!(
+                "subprocesses cannot be started in a WebAssembly program; build a native binary with `typhoon build {entry}`"
+            )
+        }
+        (hir::NativeOnlyKind::StdVirtual, "std.process", NativeOnlyContext::Playground) => {
+            "the playground runs WebAssembly; use the command-line compiler to run subprocesses"
+                .to_string()
+        }
         (
             hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
             module,
@@ -162,6 +171,10 @@ pub fn native_only_diagnostic(
             hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
             hir::NativeOnlyForm::ItemImport,
         ) => "native-only standard library item",
+        (
+            hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
+            hir::NativeOnlyForm::TypeRef,
+        ) => "native-only standard library type",
         (
             hir::NativeOnlyKind::StdVirtual | hir::NativeOnlyKind::StdSource,
             hir::NativeOnlyForm::Call,

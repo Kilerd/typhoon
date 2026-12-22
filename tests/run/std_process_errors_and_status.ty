@@ -1,0 +1,32 @@
+# std.process ExitStatus exit codes, signal death, and Command.status() (RFC-0017).
+# milestone: M4
+# wasm: error only available on the native target
+# expect: False 42 None 42
+# expect: False None 15 143
+# expect: from-status
+# expect: True 0
+# expect: status-stdin:ok
+# expect: True 0
+
+import std.io;
+import std.process;
+
+fn main() -> Result<None, io.IoError> {
+    let nz = process.command("/bin/sh").args(["-c", "exit 42"]).output()?;
+    let nz_st = nz.status();
+    print(nz_st.success(), nz_st.code(), nz_st.signal(), nz_st.exit_code());
+
+    let killed = process.command("/bin/sh").args(["-c", "kill -TERM $$"]).output()?;
+    let k_st = killed.status();
+    print(k_st.success(), k_st.code(), k_st.signal(), k_st.exit_code());
+
+    let st1 = process.command("/bin/sh").args(["-c", "printf 'from-status\\n'"]).status()?;
+    print(st1.success(), st1.exit_code());
+
+    let st2 = process.command("/bin/sh")
+        .args(["-c", "IFS= read -r line; printf 'status-stdin:%s\\n' \"$line\""])
+        .stdin("ok\n")
+        .status()?;
+    print(st2.success(), st2.exit_code());
+    return Ok(None);
+}
