@@ -1,0 +1,37 @@
+# Descriptor diagnostics (RFC-0016 §4.14 #4-#7): escape to runtime,
+# unavailable properties, `f.Type` as value, and descriptor shadowing.
+# milestone: M4
+# errors: 6
+# error: compile-time descriptor `f` cannot be used as a runtime value
+# error: tuple member descriptor `m` has no `.name` property
+# error: field `a` of `Pair` has no default value
+# error: `f.Type` is a type, not a value
+# error: compile-time descriptor `outer` shadows an existing `outer` in scope
+# error: local variable `f` cannot shadow compile-time descriptor `f`
+
+struct Pair {
+    a: int
+    b: str = "ok"
+}
+
+fn main() {
+    const for f in @fields(Pair) {
+        let _ = f;
+        let _ = f.Type;
+        const if f.index == 0 {
+            let _ = f.default;
+        }
+        let f = 1;
+        let _ = f;
+    }
+
+    const for m in @tuple_fields(tuple<int, str>) {
+        let _ = m.name;
+    }
+
+    let outer = 1;
+    const for outer in @fields(Pair) {
+        let _ = outer.index;
+    }
+    let _ = outer;
+}

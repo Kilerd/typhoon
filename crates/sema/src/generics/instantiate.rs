@@ -131,6 +131,7 @@ impl Checker<'_> {
 
         self.types.set_fields(id, fields);
         self.types.end_instantiation();
+        self.defaults_by_struct.insert(id, defaults.clone());
         // Keyed by the instance name, which is not an identifier, so no
         // source name can ever look it up; the constructor finds its field
         // defaults here.
@@ -348,6 +349,15 @@ impl Checker<'_> {
             self.generics.errors += 1;
         }
         if !self.generics.validating && self.generics.stack.is_empty() {
+            if self.fn_state.reflect.depth > 0
+                && !self
+                    .fn_state
+                    .reflect
+                    .seen_diags
+                    .insert((diag.message.clone(), diag.span()))
+            {
+                return None;
+            }
             return Some(diag);
         }
         if !self

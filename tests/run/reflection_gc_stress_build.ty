@@ -1,0 +1,63 @@
+# GC safety on early `?` and `return` exits inside `const build`
+# (RFC-0016 §4.8 #2, §7): fields 0..k-1 allocate heap strings and lists, then
+# field k exits early via `?` or `return`, exercising TYPHOON_GC_STRESS=16,poison.
+# milestone: M4
+# expect: errs=200 ok=200
+
+struct Payload {
+    a: str
+    b: list<str>
+    c: str
+    d: list<int>
+}
+
+fn make_field(idx: int, fail_at: int) -> Result<str, str> {
+    if idx == fail_at {
+        return Err(f"fail-{idx}");
+    }
+    Ok(f"alloc-str-{idx}-payload")
+}
+
+fn build_maybe<T>(fail_at: int) -> Result<T, str> {
+    let built: T = const build T for f {
+        const match f.Type {
+            str => { make_field(f.index, fail_at)? }
+            list<str> => {
+                if f.index == fail_at {
+                    return Err("early-return");
+                }
+                [f"item-{f.index}-a", f"item-{f.index}-b"]
+            }
+            list<int> => {
+                if f.index == fail_at {
+                    return Err("early-return-ints");
+                }
+                [f.index, f.index + 1, f.index + 2]
+            }
+            _ => { @compile_error("unexpected field type") }
+        }
+    };
+    Ok(built)
+}
+
+fn main() {
+    let mut errs = 0;
+    let mut oks = 0;
+    for i in range(200) {
+        let r = build_maybe<Payload>(i % 4);
+        match r {
+            Err(_) => { errs += 1; }
+            Ok(_) => {}
+        }
+        let ok_r = build_maybe<Payload>(99);
+        match ok_r {
+            Ok(p) => {
+                if len(p.b) == 2 and len(p.d) == 3 {
+                    oks += 1;
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    print(f"errs={errs} ok={oks}");
+}

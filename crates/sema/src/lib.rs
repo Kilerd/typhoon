@@ -179,12 +179,72 @@ pub fn check_program_single_file_with_std_sources(
     check_modules(modules, ImportMode::SingleFile, std_sources, diags)
 }
 
+/// Runs `check_program_with_std_sources` and also returns the `is_std`
+/// deferred reflection branch-coverage report (RFC-0016 §4.11 #4).
+#[cfg(test)]
+pub(crate) fn check_program_with_reflect_coverage(
+    modules: &[ast::ParsedModule],
+    std_sources: StdSources,
+    diags: &mut Diagnostics,
+) -> (Option<hir::Program>, reflect::StdReflectCoverage) {
+    let mut coverage = reflect::StdReflectCoverage::default();
+    let program = check_modules_with_coverage(
+        modules,
+        ImportMode::Program,
+        std_sources,
+        diags,
+        Some(&mut coverage),
+    );
+    (program, coverage)
+}
+
 fn check_modules(
     modules: &[ast::ParsedModule],
     mode: ImportMode,
     std_sources: StdSources,
     diags: &mut Diagnostics,
 ) -> Option<hir::Program> {
+    #[cfg(test)]
+    {
+        check_modules_with_coverage(modules, mode, std_sources, diags, None)
+    }
+    #[cfg(not(test))]
+    {
+        check_modules_inner(modules, mode, std_sources, diags)
+    }
+}
+
+#[cfg(test)]
+fn check_modules_with_coverage(
+    modules: &[ast::ParsedModule],
+    mode: ImportMode,
+    std_sources: StdSources,
+    diags: &mut Diagnostics,
+    coverage: Option<&mut reflect::StdReflectCoverage>,
+) -> Option<hir::Program> {
+    let (program, report) = check_modules_run(modules, mode, std_sources, diags);
+    if let Some(out) = coverage {
+        *out = report;
+    }
+    program
+}
+
+#[cfg(not(test))]
+fn check_modules_inner(
+    modules: &[ast::ParsedModule],
+    mode: ImportMode,
+    std_sources: StdSources,
+    diags: &mut Diagnostics,
+) -> Option<hir::Program> {
+    check_modules_run(modules, mode, std_sources, diags).0
+}
+
+fn check_modules_run(
+    modules: &[ast::ParsedModule],
+    mode: ImportMode,
+    std_sources: StdSources,
+    diags: &mut Diagnostics,
+) -> (Option<hir::Program>, CheckReflectReport) {
     let errors_before = diags.iter().filter(|d| d.is_error()).count();
     let mut checker = Checker::new(diags, std_sources);
     checker.modules = Modules::new(modules);
@@ -236,25 +296,51 @@ fn check_modules(
     // The `Repr` of the error type of a `main` returning `Result` may be a
     // derived method still to build.
     checker.check_instances(&mut functions);
+    finish_checked_program(checker, functions, main, errors_before)
+}
 
+fn finish_checked_program(
+    mut checker: Checker<'_>,
+    functions: Vec<hir::Function>,
+    main: Option<hir::FuncId>,
+    errors_before: usize,
+) -> (Option<hir::Program>, CheckReflectReport) {
     checker.types.set_display_module("");
+    #[cfg(test)]
+    let report = reflect::StdReflectCoverage {
+        deferred: std::mem::take(&mut checker.generics.reflect.std_deferred_arms),
+        entered: std::mem::take(&mut checker.generics.reflect.std_entered_arms),
+    };
+    #[cfg(not(test))]
+    let report = ();
     let types = checker.types.clone();
     let protocols = checker.protocols();
     let links = std::mem::take(&mut checker.ffi.links);
     let native_only_uses = take_sorted_native_only_uses(&mut checker);
-    let errors_after = diags.iter().filter(|d| d.is_error()).count();
+    let errors_after = checker.diags.iter().filter(|d| d.is_error()).count();
     if errors_after > errors_before {
-        return None;
+        return (None, report);
     }
-    Some(hir::Program {
-        types,
-        functions,
-        main: main?,
-        protocols,
-        links,
-        native_only_uses,
-    })
+    let Some(main) = main else {
+        return (None, report);
+    };
+    (
+        Some(hir::Program {
+            types,
+            functions,
+            main,
+            protocols,
+            links,
+            native_only_uses,
+        }),
+        report,
+    )
 }
+
+#[cfg(test)]
+type CheckReflectReport = reflect::StdReflectCoverage;
+#[cfg(not(test))]
+type CheckReflectReport = ();
 
 /// Qualifies every module in load order, checks public interfaces, and flattens
 /// all items into one program-wide AST module (RFC-0005 §4.3).
@@ -472,6 +558,7 @@ impl<'a> Checker<'a> {
             defaults.push(default);
         }
         self.types.set_fields(id, fields);
+        self.defaults_by_struct.insert(id, defaults.clone());
         if let Some(entry) = self.classes.get_mut(&key) {
             entry.defaults = defaults;
         }

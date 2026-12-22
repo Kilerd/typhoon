@@ -17,6 +17,15 @@ impl Checker<'_> {
             ast::TypeExprKind::Union(members) => self.resolve_union(members, ty.span),
             ast::TypeExprKind::Named { name, args } => {
                 let args: Vec<TypeId> = args.iter().map(|a| self.resolve_type(a)).collect();
+                if name.segments.len() == 2
+                    && self
+                        .fn_state
+                        .reflect
+                        .bindings
+                        .contains(name.segments[0].as_str())
+                {
+                    return self.resolve_descriptor_type(name, &args, ty.span);
+                }
                 self.resolve_named(name.last(), &args, ty.span)
             }
         }

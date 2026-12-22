@@ -1,0 +1,11 @@
+import codec;
+
+struct Tag {
+    label: str
+}
+
+pub fn relay<T>(x: T) -> str {
+    let _ = codec.show(x);
+    let t = Tag(label="internal");
+    codec.show(t)
+}

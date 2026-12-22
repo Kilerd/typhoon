@@ -217,6 +217,9 @@ impl Checker<'_> {
         attr: &ast::Ident,
         span: Span,
     ) -> hir::Expr {
+        if let Some(expr) = self.check_descriptor_attr(base, attr, span) {
+            return expr;
+        }
         if let Some(err) = self.extern_fn_as_value(base, attr, span) {
             return err;
         }

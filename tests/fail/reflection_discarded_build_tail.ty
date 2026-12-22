@@ -1,0 +1,27 @@
+# A `const build` expression in discard context must report an unused value
+# or disallowed return value (RFC-0015 §4.10 #4, RFC-0016 §4.14 #2).
+# milestone: M4
+# errors: 4
+# error: cannot return a value from function `ret_none`, which returns no value
+# error: the value of this `while` body is not used
+# error: the value of this `const for` body is not used
+# error: cannot return a value from function `main`, which returns no value
+
+struct P {
+    x: int
+}
+
+fn ret_none() {
+    return const build P for f { 1 };
+}
+
+fn main() {
+    while False {
+        const build P for f { 1 }
+    }
+    const for _ in @fields(P) {
+        const build P for f { 1 }
+    }
+    ret_none();
+    const build P for f { 1 }
+}

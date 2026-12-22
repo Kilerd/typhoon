@@ -1,0 +1,28 @@
+# Cross-module Option V1 caller-stack visibility, private field defaults
+# evaluated in the declaring module, transitive helper reflecting its own
+# private struct, and `ast_types.Type` coexisting with `f.Type` (RFC-0016).
+# milestone: M4
+# expect: User(name=ada,bio=secret-default,kind=7)
+# expect: User(name=grace,bio=secret-default,kind=7)
+# expect: Tag(label=internal)
+
+import ast_types;
+import codec;
+import helper;
+
+const SECRET_BIO: str = "secret-default";
+
+struct User {
+    name: str
+    bio: str = SECRET_BIO
+    kind: ast_types.Type
+}
+
+fn main() {
+    let t: ast_types.Type = ast_types.Type(code=7);
+    let u = User(name="ada", kind=t);
+    print(codec.show(u));
+    let built = codec.make_user_like<User>("grace", t);
+    print(codec.show(built));
+    print(helper.relay(u));
+}
