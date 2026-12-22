@@ -11,7 +11,7 @@
 # expect: [(Rank.Ace, 9), (Rank.Two, 4), (Rank.Two, 8)]
 
 @derive(Eq, Ord, Repr)
-enum Level {
+union Level {
     Low
     Mid
     High
@@ -19,7 +19,7 @@ enum Level {
 
 # `Ord` written by hand: the largest size first.
 @derive(Eq, Repr)
-enum Size {
+union Size {
     Small
     Medium
     Large
@@ -45,7 +45,7 @@ impl Ord for Size {
 
 # No `Ord`: `__lt__` only in the inherent `impl`, the highest card first.
 @derive(Eq, Hash, Repr)
-enum Rank {
+union Rank {
     Two
     King
     Ace

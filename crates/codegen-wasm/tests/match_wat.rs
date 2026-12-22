@@ -13,7 +13,7 @@ use common::{assert_contains, wat};
 #[test]
 fn an_enum_match_is_one_br_table_on_the_tag() {
     let wat = wat("\
-enum Dir {
+union Dir {
     North
     East
     South

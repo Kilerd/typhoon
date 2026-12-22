@@ -2,9 +2,9 @@
 # only the single placeholder diagnostic without a cascading `cannot infer`.
 # milestone: M4
 # errors: 1
-# error: compile-time enum reflection is not supported yet
+# error: compile-time union/enum reflection is not supported yet
 
-enum Color {
+union Color {
     Red
     Blue
 }

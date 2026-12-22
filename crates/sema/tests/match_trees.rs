@@ -77,7 +77,7 @@ fn matching(param: &str, arms: &str) -> String {
 #[test]
 fn an_enum_is_dispatched_by_one_switch_on_its_tag() {
     let program = ok(concat!(
-        "enum Dir {\n    North\n    East\n    South\n    West\n}\n\n",
+        "union Dir {\n    North\n    East\n    South\n    West\n}\n\n",
         "fn f(d: Dir) {\n    match d {\n        Dir.North => { print(\"n\"); }\n",
         "        Dir.East => { print(\"e\"); }\n        Dir.South => { print(\"s\"); }\n",
         "        Dir.West => { print(\"w\"); }\n    }\n}\n\nfn main() {}\n",
@@ -94,7 +94,7 @@ fn an_arm_several_paths_reach_runs_once_after_the_tree() {
     // `(_, Color.Green)` and `(x, y)` are each reached from `Color.Green`
     // and from `Color.Blue` in the first column.
     let program = ok(concat!(
-        "enum Color {\n    Red\n    Green\n    Blue\n}\n\n",
+        "union Color {\n    Red\n    Green\n    Blue\n}\n\n",
         "fn keep(a: Color, b: Color) {}\n\n",
         "fn f(a: Color, b: Color) {\n    match (a, b) {\n",
         "        (Color.Red, _) => { print(\"red\"); }\n",
@@ -183,7 +183,7 @@ fn alternatives_the_arms_are_not_tested_for_one_by_one_buy_no_tree() {
         format!("({first}, E.V{})", k % 8)
     });
     let union = format!(
-        "enum E {{ V0, V1, V2, V3, V4, V5, V6, V7 }}\n\nfn f(t: tuple<bool, E>) -> int {{\n    match t {{\n        {alternatives} => {{ return 2; }}\n    }}\n}}\n\nfn main() {{}}\n"
+        "union E {{ V0, V1, V2, V3, V4, V5, V6, V7 }}\n\nfn f(t: tuple<bool, E>) -> int {{\n    match t {{\n        {alternatives} => {{ return 2; }}\n    }}\n}}\n\nfn main() {{}}\n"
     );
     let dump = dump_program(&ok(&union));
     assert!(!dump.contains("match.tree"), "{dump}");
@@ -219,7 +219,7 @@ fn a_jump_table_the_default_mostly_takes_counts_toward_the_node_budget() {
     let last_variant = |n: usize| {
         let variants = join(n, "\n", |i| format!("    V{i}"));
         format!(
-            "enum E {{\n{variants}\n}}\n\nfn f(e: E) -> int {{\n    match e {{\n        E.V{} => {{ return 1; }}\n        _ => {{ return 0; }}\n    }}\n}}\n\nfn main() {{}}\n",
+            "union E {{\n{variants}\n}}\n\nfn f(e: E) -> int {{\n    match e {{\n        E.V{} => {{ return 1; }}\n        _ => {{ return 0; }}\n    }}\n}}\n\nfn main() {{}}\n",
             n - 1
         )
     };
@@ -593,7 +593,7 @@ fn a_function_is_charged_only_the_nodes_of_the_trees_built() {
     // `spread_of(57)` (`excess = 62`) fits right after it.
     let variants = join(4_000, "\n", |i| format!("    V{i}"));
     let src = format!(
-        "enum E {{\n{variants}\n}}\n\nfn f(e: E, k: int) -> int {{\n    match e {{\n        E.V3999 => {{ return 1; }}\n        _ => {{}}\n    }}\n{}{}{}    return -1;\n}}\n\nfn main() {{}}\n",
+        "union E {{\n{variants}\n}}\n\nfn f(e: E, k: int) -> int {{\n    match e {{\n        E.V3999 => {{ return 1; }}\n        _ => {{}}\n    }}\n{}{}{}    return -1;\n}}\n\nfn main() {{}}\n",
         spread_of(59).repeat(63),
         spread_of(58),
         spread_of(57)
@@ -688,7 +688,7 @@ fn arm_by_arm_reuses_match_done_and_match_tag_by_nesting_depth() {
     // reuse one `match.done` and one `int` `match.tag`, while nested matches
     // inside an arm get distinct depth-1 locals shared across sequential inner
     // matches.
-    let enum_def = "enum C {\n    R\n    G\n    B\n    Y\n}\n\n";
+    let enum_def = "union C {\n    R\n    G\n    B\n    Y\n}\n\n";
     let inner = "                match c {\n                    C.R | C.G => { n = n + 1; }\n                    C.B => { n = n + 2; }\n                    C.Y => { n = n + 3; }\n                }\n";
     let nested = format!(
         "    match c {{\n        C.R | C.G => {{\n{inner}{inner}        }}\n        C.B => {{\n{inner}        }}\n        C.Y => {{ n = n + 6; }}\n    }}\n"

@@ -213,15 +213,16 @@ impl Checker<'_> {
                 );
                 self.error_expr(span)
             }
-            crate::types::Type::Enum(_) => {
+            crate::types::Type::Enum(id) => {
                 let name = self.types.name(lhs.ty);
+                let kind = self.types.enum_info(id).kind.noun();
                 self.error(
                     Diagnostic::error(format!(
                         "`{name}` values cannot be compared with `{}`",
                         entry.op.as_str()
                     ))
-                    .with_label(entry.op_span, "no equality for enum values")
-                    .with_help("derive or implement `Eq` for the enum")
+                    .with_label(entry.op_span, format!("no equality for {kind} values"))
+                    .with_help(format!("derive or implement `Eq` for the {kind}"))
                     .with_note("see DESIGN.md section 3.11"),
                 );
                 self.error_expr(span)
@@ -370,13 +371,8 @@ impl Checker<'_> {
             }
             (Some(a), Some(b)) if a == b => self.ref_eq(lhs, rhs, negated, span),
             // RFC-0008 §4.2 #1: a tier is not an identity.
-            _ if self
-                .types
-                .enum_of(lhs.ty)
-                .or(self.types.enum_of(rhs.ty))
-                .is_some() =>
-            {
-                self.is_on_enums(op_span);
+            _ if let Some(id) = self.types.enum_of(lhs.ty).or(self.types.enum_of(rhs.ty)) => {
+                self.is_on_enums(id, op_span);
                 self.error_expr(span)
             }
             _ => {

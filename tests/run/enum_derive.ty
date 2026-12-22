@@ -18,7 +18,7 @@
 # expect: True True
 
 @derive(Eq, Ord, Hash, Repr)
-enum Level {
+union Level {
     Low
     Mid
     High
@@ -26,7 +26,7 @@ enum Level {
 
 # Tier 2, with a Tier 1 enum in an `i32` slot. A `float` has no `Hash`.
 @derive(Eq, Ord, Repr)
-enum Score {
+union Score {
     Points(int)
     Ratio(float)
     Named(who: str, level: Level)
@@ -35,20 +35,20 @@ enum Score {
 
 # Tier 2 again, hashable.
 @derive(Eq, Hash)
-enum Key {
+union Key {
     Id(int)
     Tag(str, Level)
     Nothing
 }
 
 @derive(Eq, Hash)
-enum Pair {
+union Pair {
     Nil
     Two(int, int)
 }
 
 @derive(Eq, Ord, Hash, Repr)
-enum Chain {
+union Chain {
     End
     Link(int, Chain)
 }

@@ -44,7 +44,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 - **不支持猴子补丁**：struct、方法、函数在编译期定型，运行时不可替换。
 - **不支持元类（metaclass）与 `__getattr__` / `__setattr__` 拦截。**
 - **不支持运行时给对象增删属性**：对象布局编译期固定，字段访问编译为常量偏移。
-- **不做运行时反射**：不提供 Go `reflect` 式的运行时类型描述符与动态字段访问（这需要类似 `Any` 的装箱，违背 1.2 节的静态分发承诺，也增加单二进制体积）。编译期反射（在编译期遍历 struct 字段与 enum 变体、经单态化展开）另由将来的 RFC 规定。
+- **不做运行时反射**：不提供 Go `reflect` 式的运行时类型描述符与动态字段访问（这需要类似 `Any` 的装箱，违背 1.2 节的静态分发承诺，也增加单二进制体积）。编译期反射（在编译期遍历 struct 字段、union 变体与 enum 成员、经单态化展开）见 RFC-0016 与 RFC-0018。
 - **不做 CPython C 扩展（CPython ABI）互操作**：numpy / pandas 不能直接用。普通 C FFI 是另一回事，见 [RFC-0007](rfcs/0007-c-ffi.md)（仅原生后端支持，wasm 与 playground 在编译期拒绝调用 C 的程序）。
 - **`int` 不是大整数**：`int` 就是 64 位有符号整数，溢出回绕。需要任意精度时用库类型（未来）。
 
@@ -111,12 +111,12 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 
 ### 3.1 词法与块结构
 
-- 全语言统一使用 `{ ... }` 划分块结构（`fn`、`if` / `else if` / `else`、`while`、`for`、`match`、`struct`、`enum`、`impl`、`trait`），开花括号 `{` 须与块头的最后一个 token 位于同一行；不支持独立块语句 `{ ... }`。空块直接写作 `{}`（不再有 `pass` 关键字），多条语句与多个声明都可以写在同一行（如 `if x < 0 { return 0; }`、`let a = 1; let b = 2;`）。
+- 全语言统一使用 `{ ... }` 划分块结构（`fn`、`if` / `else if` / `else`、`while`、`for`、`match`、`struct`、`union`、`enum`、`impl`、`trait`），开花括号 `{` 须与块头的最后一个 token 位于同一行；不支持独立块语句 `{ ... }`。空块直接写作 `{}`（不再有 `pass` 关键字），多条语句与多个声明都可以写在同一行（如 `if x < 0 { return 0; }`、`let a = 1; let b = 2;`）。
 - 缩进无语法语义，空格与水平制表符 `\t` 均作为普通空白处理（风格约定为 4 空格）。
 - 注释用 `#`，到行尾结束。没有块注释。
-- 语句（`let`、赋值、复合赋值、表达式语句、`return`、`break`、`continue`）与无体声明（`import`、`const`、必需的 trait 方法签名、`extern` 函数签名）以 `;` 结束（RFC-0015 §4.3）；`if` / `while` / `for` / `match` 语句与带体的声明（`fn`、`struct`、`enum`、`impl`、`trait`、`extern`）不需要 `;`，块语句后可以多写一个 `;`，其他位置多余的 `;` 报 ``unnecessary `;` ``。冒号 `:` 仅保留在类型标注、泛型约束、字典字面量/推导式、字符串切片与 f-string 格式说明符中。
+- 语句（`let`、赋值、复合赋值、表达式语句、`return`、`break`、`continue`）与无体声明（`import`、`const`、必需的 trait 方法签名、`extern` 函数签名）以 `;` 结束（RFC-0015 §4.3）；`if` / `while` / `for` / `match` 语句与带体的声明（`fn`、`struct`、`union`、`enum`、`impl`、`trait`、`extern`）不需要 `;`，块语句后可以多写一个 `;`，其他位置多余的 `;` 报 ``unnecessary `;` ``。冒号 `:` 仅保留在类型标注、泛型约束、字典字面量/推导式、字符串切片与 f-string 格式说明符中。
 - **块值与尾表达式**（RFC-0015 §4.5、§4.8）：块内最后一个不带 `;` 的表达式称为该块的**尾表达式（tail）**，它产出块的值——函数体、`if` / `else` 分支与 `match` 分支均可通过尾表达式产出值（见 3.2、3.5、3.10）；块末尾不带 `;` 的 `if` / `match` 同样可作为开放块的尾表达式。没有尾表达式的块**没有值**，不会隐式变成 `None`（即使期望类型为 `T | None`）；在期望 `T | None` 的位置，除字面量 `None` 外的其他 `None` 类型尾表达式（例如返回 unit 的调用 `log()`）同样报错（RFC-0015 §4.5 #4–#5）。不支持裸块表达式 `{ ... }`：表达式位置的 `{` 始终是 `dict` / `set` 字面量或推导式，`{}` 是空 `dict`。
-- 换行是空白（RFC-0015 §4.4）：任意 token 之间都可以换行，行首的二元运算符与 `.` 方法链继续上一行的表达式（如 `s\n    .strip()`），`}` 与 `else` 可以分行。换行只在以下七条规则中有意义：(1) 缺 `;` 且下一个 token 位于行首时，在上一行行尾报 ``expected `;` after ...``，并把下一行当作下一条语句；(2) `return` 的值须从 `return` 所在行开始；(3) `struct` 字段与 `enum` 变体以 `,` 或换行分隔，`match` 分支以换行分隔；(4) 块的 `{` 须与块头同行；(5) 后缀 `?`、调用的 `(` 与下标的 `[` 须与其操作数同行（行首的 `(` / `[` 开启新的操作数，泛型调用 `a<b>(c)` 的 `(` 也须与 `>` 同行）；(6) `@derive(...)` 与 `@link(...)` 独占一行；(7) 不带括号的元组在行尾的 `,` 处结束，多行元组须加括号。
+- 换行是空白（RFC-0015 §4.4）：任意 token 之间都可以换行，行首的二元运算符与 `.` 方法链继续上一行的表达式（如 `s\n    .strip()`），`}` 与 `else` 可以分行。换行只在以下七条规则中有意义：(1) 缺 `;` 且下一个 token 位于行首时，在上一行行尾报 ``expected `;` after ...``，并把下一行当作下一条语句；(2) `return` 的值须从 `return` 所在行开始；(3) `struct` 字段与 `union` 变体 / `enum` 成员以 `,` 或换行分隔，`match` 分支以换行分隔；(4) 块的 `{` 须与块头同行；(5) 后缀 `?`、调用的 `(` 与下标的 `[` 须与其操作数同行（行首的 `(` / `[` 开启新的操作数，泛型调用 `a<b>(c)` 的 `(` 也须与 `>` 同行）；(6) `@derive(...)` 与 `@link(...)` 独占一行；(7) 不带括号的元组在行尾的 `,` 处结束，多行元组须加括号。
 - **丢弃值的表达式语句必须为调用表达式**（或其后跟 `?` 的调用，如 `validate(x)?;`，RFC-0004），其他带 `;` 的裸表达式语句在编译期报 `value is not used`，help 说明哪些表达式可以单独成句，以及如何保留它（`let _ = ...;`，或对含 `?` 的 `None` 类型表达式显式检查）或删掉它（RFC-0015 §4.9 #1）。块的尾表达式不走 `value is not used`，而是按所在块的求值上下文检查（RFC-0015 §4.5 #3、§4.9 #2）：在丢弃上下文（返回 unit 的函数体、循环体、语句位 `if` / `match` 分支）里产出非 `None` 值会报错（`Result` 报 ``unused `Result` value``，其余类型提示补 `;` 或删去）。
 - **`Result` 不能被静默丢弃**（RFC-0004、RFC-0015 §4.9 #3）：顶层类型为 `Result<T, E>` 的表达式语句或丢弃上下文尾表达式报 ``unused `Result` value``，要么用 `?` 传播、用 `if r is Err { ... }` 或 `match` 处理、用 `.expect("...")` 断言，要么写 `let _ = f();` 显式丢弃（`_` 是普通名字）。只看顶层类型：`Result<T, E> | None` 与含 `Result` 的 tuple 不算。表达式语句在泛型条目中按代入前的类型判断，类型参数永远不触发：检查型泛型在定义处判断一次，模板泛型由一遍只保留该诊断的定义处检查判断，实例只重判那一遍定不了类型的语句；丢弃上下文的尾表达式则按代入后的具体类型检查，因此模板泛型实例化出 `Result` 尾表达式时同样报 ``unused `Result` value``。
 
@@ -166,8 +166,8 @@ fn main() {
 ### 3.3 程序结构与入口
 
 - 每个程序必须有 `fn main()`，它是入口；不带参数（命令行参数经 `std.env.args()` 获取，RFC-0006）；不写返回类型（返回 unit），或写成 `fn main() -> Result<None, E>`（RFC-0004，`E` 须实现 `Repr`），其他返回类型报 `` `main` must return nothing or `Result<None, E>` ``。后一种写法让 `?` 一直传播到顶层：返回 `Ok(None)` 时退出码为 0，与不写返回类型时相同；返回 `Err(e)` 时先刷新 stdout，再向 stderr 写 `error: <repr(e)>` 并以退出码 1 退出，与 panic（`panic: <msg>`、退出码 101）区分开，两个后端一致。返回 unit 的 `main` 里不能用 `?`。
-- **顶层只允许声明**：`fn`、`struct` 与 `enum`（都可带一行 `@derive(...)`，`enum` 见 RFC-0008）、`impl`、`trait`、`import`、`const`，以及 `extern` 块（可带一行或多行 `@link("...")`，RFC-0007）。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用），也不允许顶层 `let` / `let mut`：没有可变的模块级全局状态。
-- **`import` 在最前，条目默认私有**（RFC-0005）：一个程序由入口文件与它（传递地）导入的模块组成，`import` 必须写在其他声明之前。顶层的 `fn`、`struct`、`enum`、`trait`、`const`、`extern` 块与固有 `impl` 里的函数默认只在本模块可见，加 `pub` 才能被其他模块使用；`pub struct` 连同它的全部字段与关键字构造器一起公开，`pub enum` 连同它的全部变体与载荷字段一起公开（没有私有变体；变体不能单独 `import`，要 `import geo.Shape` 再写 `Shape.Circle`），`impl` 块与 trait 方法没有自己的可见性。模块的规则见 3.10。
+- **顶层只允许声明**：`fn`、`struct`、`union` 与 `enum`（都可带一行 `@derive(...)`，见 RFC-0008、RFC-0018）、`impl`、`trait`、`import`、`const`，以及 `extern` 块（可带一行或多行 `@link("...")`，RFC-0007）。**不允许顶层语句**（没有 `if __name__ == "__main__"` 这种东西，也不存在模块级副作用），也不允许顶层 `let` / `let mut`：没有可变的模块级全局状态。
+- **`import` 在最前，条目默认私有**（RFC-0005）：一个程序由入口文件与它（传递地）导入的模块组成，`import` 必须写在其他声明之前。顶层的 `fn`、`struct`、`union`、`enum`、`trait`、`const`、`extern` 块与固有 `impl` 里的函数默认只在本模块可见，加 `pub` 才能被其他模块使用；`pub struct` 连同它的全部字段与关键字构造器一起公开，`pub union` / `pub enum` 连同它的全部变体/成员与载荷字段一起公开（没有私有变体；变体/成员不能单独 `import`，要 `import geo.Shape` 再写 `Shape.Circle`），`impl` 块与 trait 方法没有自己的可见性。模块的规则见 3.10。
 - **入口是入口模块的 `main`**：只在入口文件里找 `fn main()`，缺失时的诊断指向入口文件，导入的 `main` 不算。其他模块里的 `main` 是普通函数，可见性照常，也不受上面的签名规则约束，所以任何一个模块都可以直接当作入口文件编译运行，运行的是它自己的 `main`。
 
 ```typhoon
@@ -278,7 +278,7 @@ fn main() {
 |---|---|
 | 算术 | `+` `-` `*` `/` `//` `%` `**` |
 | 比较 | `==` `!=` `<` `<=` `>` `>=` |
-| 身份 | `is` `is not`（用于 `None`、`struct` 与 `bytes` 引用相等，RFC-0009 §4.1 #6；`enum` 值没有身份，`is` 报错并提示用 `==` 或 `match`，`x is Color.Red` 也不测变体，RFC-0008）；变体测试 `r is Ok` / `r is not Err`（RFC-0004） |
+| 身份 | `is` `is not`（用于 `None`、`struct` 与 `bytes` 引用相等，RFC-0009 §4.1 #6；`union` / `enum` 值没有身份，`is` 报错并提示用 `==` 或 `match`，`x is Color.Red` 也不测变体/成员，RFC-0008、RFC-0018）；变体测试 `r is Ok` / `r is not Err`（RFC-0004） |
 | 错误传播 | 后缀 `?`（RFC-0004） |
 | 逻辑 | `and` `or` `not`（短路求值，操作数必须是 `bool`） |
 | 成员 | `in` `not in`（`list` / `dict` / `set` / `str`） |
@@ -364,7 +364,7 @@ fn main() {
 - 方法不能有自己的类型参数（`fn f<U>`），`self` 只能是第一个参数；运算符 dunder（`__add__` 等）必须是方法。
 - 没有 `__init__` 自定义钩子；需要校验逻辑时写关联函数 `fn new(...) -> Self { ... }`。
 - 实例是引用类型，分配在 GC 堆上；字段全是标量时用 `ty_alloc_atomic` 分配，GC 不扫描该块。
-- **`enum`**（RFC-0008）：变体写作 `Color.Red`、`Token.Int(42)`（位置实参）、`Shape.Circle(r=1.0)`（关键字实参，顺序无关），单元变体不带 `()`；变体只能经由 enum 类型访问，载荷字段不是成员（取出要等 `match`）。`impl E { ... }` 与 `impl Trait for E { ... }` 的规则与 struct 相同，`impl` 里可以写 `Self.Red`；变体名与字段、方法、关联函数一样进入扁平命名空间，与方法重名报错。enum 是值类型，没有字段赋值，见 4.1、4.2。
+- **`union`**（RFC-0008、RFC-0018）：变体写作 `Color.Red`、`Token.Int(42)`（位置实参）、`Shape.Circle(r=1.0)`（关键字实参，顺序无关），单元变体不带 `()`；变体只能经由 union 类型访问，载荷字段不是成员（取出要等 `match`）。`impl U { ... }` 与 `impl Trait for U { ... }` 的规则与 struct 相同，`impl` 里可以写 `Self.Red`；变体名与字段、方法、关联函数一样进入扁平命名空间，与方法重名报错。union 是值类型，没有字段赋值，见 4.1、4.2。
 
 **M2 提前放开的可空 struct 引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 struct 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`（前面可以有任意个 `not`）：`if x is None { ... } else { ... }` 与 `if x is None { return; }` 之后的早返回形式都能收窄——`if` 的各分支合并时只保留所有**不发散**的分支都成立的收窄，以 `return`、`break`、`continue` 或 `panic(...)` 结束的分支不参与合并；`while` 的条件收窄循环体，推导式的 `if` 子句收窄其后的子句与元素；`and` / `or` 的操作数之间不收窄。循环体若给该局部重新赋值（含嵌套块；循环体里用 `let` 或 `for` 遮蔽的同名新变量不算，RFC-0003）会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。
 
@@ -425,12 +425,12 @@ fn main() {
 | 特性 | 语法 | 里程碑 |
 |---|---|---|
 | 推导式 | `[x * x for x in xs if x > 0]`、dict/set 推导式 | M3 |
-| 可空类型 | `T \| None`，配合 `is None` / `is not None` 做流敏感收窄 | M3 |
+| 可选类型 | `T \| None`，配合 `is None` / `is not None` 做流敏感收窄 | M3 |
 | 比较链 | `a < b < c` | M3 |
 | 错误处理 | `Result<T, E>`、`Ok(x)` / `Err(e)`、后缀 `?`、`is Ok` / `is Err`（RFC-0004，取代 `try` / `except E as e` / `finally` / `raise`，这四个词仍是保留字） | M4（已提前实现） |
 | 模块 | `import a.b`（绑定 `b`）、`import a.b as x`、`import a.b.Item`（导入一个 `pub` 条目）；`from foo import bar` 写作 `import foo.bar`（RFC-0005） | M4（已提前实现） |
 | C FFI | `@link("...")` 与 `extern Name { fn ... }` 具名外部块，调用写作 `Name.f(...)`（RFC-0007，仅原生后端） | M4（已实现） |
-| `enum` 与模式匹配 | `enum E { A, B(int), C(x: int) }`、`match x { P => { ... } }`（语句与整句位置表达式，RFC-0008、RFC-0015 §4.7）；`enum` 是保留字，`case` 保留并报 `` `case` is not used in `match` `` | B1（实现中：非泛型与泛型 `enum` 及 `match` 语句/表达式已实现，见 3.4、3.11、4.1 与 4.5；`dict`/`set` 枚举键待后续合入） |
+| `union`、`enum` 与模式匹配 | `union U { A, B(int), C(x: int) }`（带标签和类型）、`enum E { Red, Green }`（纯枚举，RFC-0018）、`match x { P => { ... } }`（语句与整句位置表达式，RFC-0008、RFC-0015 §4.7）；`union` 与 `enum` 是硬关键字，`case` 保留并报 `` `case` is not used in `match` `` | B1（实现中：非泛型与泛型 `union` 及 `match` 语句/表达式已实现，见 3.4、3.11、4.1 与 4.5；纯 `enum` 与 `dict`/`set` 键待后续 PR 合入） |
 
 ```typhoon
 # M3
@@ -454,8 +454,8 @@ fn main() {
 ```
 
 ```typhoon
-# B1 (`enum` and `match` expressions: RFC-0008 + RFC-0015 §4.7)
-enum Shape {
+# B1 (`union` and `match` expressions: RFC-0008 + RFC-0015 §4.7 + RFC-0018)
+union Shape {
     Point
     Circle(float)
     Rect(w: float, h: float)
@@ -486,7 +486,7 @@ fn main() {
 
 **M3 已落地的语义。**
 
-- **`T | None`**：任何 `T` 都可以写成 `T | None`（`T | None | None` 即 `T | None`），除此之外的联合类型一律报错。表示不装箱：引用类型（`str`、`list<T>`、struct）用空指针表示 `None`，与 `T` 同一布局；值类型（`int`、`float`、`bool`、tuple）是按值传递的 `{ tag: i8, T }` 对（wasm 上展开为标签加载荷的局部变量）。`T` 隐式加宽为 `T | None`，`None` 可赋给 `T | None`；收窄规则沿用 3.8 节（`if` 内与早返回形式，`and` / `or` 与循环不泄漏，重新赋值即丢弃），推导式的 `if` 子句同样收窄其后的子句与元素。未收窄就当 `T` 用是编译错误；`x == None` 报错并提示改用 `is None`；`T | None` 与 `T` 之间的 `==` 会先加宽 `T`。`print` / f-string 打印值或 `None`。
+- **可选类型 `T | None`**（RFC-0018 §4.2 #4）：任何 `T` 都可以写成 `T | None`（`T | None | None` 即 `T | None`），`|` 仅用于构造可选类型，除此之外的写法一律报错（其他和类型请声明名义 `union`）。表示不装箱：引用类型（`str`、`list<T>`、struct）用空指针表示 `None`，与 `T` 同一布局；值类型（`int`、`float`、`bool`、tuple）是按值传递的 `{ tag: i8, T }` 对（wasm 上展开为标签加载荷的局部变量）。`T` 隐式加宽为 `T | None`，`None` 可赋给 `T | None`；收窄规则沿用 3.8 节（`if` 内与早返回形式，`and` / `or` 与循环不泄漏，重新赋值即丢弃），推导式的 `if` 子句同样收窄其后的子句与元素。未收窄就当 `T` 用是编译错误；`x == None` 报错并提示改用 `is None`；`T | None` 与 `T` 之间的 `==` 会先加宽 `T`。`print` / f-string 打印值或 `None`。
 - **比较链**：`a < b < c` 即 `a < b and b < c`，但中间操作数只求值一次（必要时存入隐藏临时变量），从左到右短路；每一环按单个比较的规则检查（`==` `!=` `<` `<=` `>` `>=` `is` `is not` `in` `not in`），整条链不收窄。与 Python 一致，`x in y` / `x not in y` 先求值 `x` 再求值 `y`（单独使用或作为链中一环都如此）。`a < b > (c)` 仍按 3.9 节第 3 条读作泛型调用。
 - **列表推导式**：`[expr for x in it if cond ...]`，`for` / `if` 子句任意多个，可迭代对象与 `for` 语句相同（`range(...)`、`list<T>`、`str`、`bytes`、`dict`、`set`）。推导式变量与 `for` 的循环变量一样是不可变的新绑定（不能写 `mut`），作用域限于推导式本身：与外层变量或常量同名时只在推导式内部遮蔽它，外层绑定的值不受影响，推导式结束后名字恢复指向外层变量。降低为普通的循环加 `append`；只有一个 `for` 子句、没有 `if`，且遍历 `list`、`str`、`bytes` 或步长为字面量的 `range` 时，结果按最终长度一次分配。
 - **`dict<K, V>` 与 `set<T>`**：key（以及 set 的元素）是 `int`、`bool`、`str`、由它们组成的扁平 tuple，或实现了 3.11 的 `Hash`（因而也实现 `Eq`）的 struct——struct 必须用 `@derive(Hash)` 或 `impl Hash for S` **实现** `Hash`，只在固有 `impl` 里写了 dunder 方法不算，泛型实例与带 `T: Hash` 约束的类型参数同样可以。`float` 不实现 `Hash`；含 struct 成员的 tuple 与 `T | None` 作 key 在 M3 报错。迭代顺序就是插入顺序（CPython 3.7+ 的紧凑 dict），两个后端逐字节一致：覆盖已有 key 保留原位置，删除后再插入排到末尾。`{}` 是空 dict、`set()` 是空 set，两者都需要期望类型（与 `[]` 相同）；`dict()` 等同 `{}`。`d[k]` 缺 key 时 panic（`key not found: <key 的 repr>`；没有 `__repr__` 的 struct key 写作 `<Point object>`），`k in d`、`len`、`d.get(k, default)`、`d.pop(k)` / `d.pop(k, default)`、`keys()` / `values()` / `items()`（返回新的 `list`）；`d.get(k)` 即 `d.get(k, None)`，默认值只能放进 `V | None` 时结果类型为 `V | None`，需要收窄。`set` 有 `add` / `remove`（缺失 panic）/ `discard`。`for k in d`、`for x in s` 与 `sorted(d)` 遍历 key 的快照，循环体内修改容器是良定义的。`print`、f-string 与 `str(x)` 输出 `{"a": 1}`、`{1, 2}`，空 set 输出 `set()`。dict / set 的 `==` 暂不支持。**与 Python 的已知差异**：`d[k] = v` 先求值 `d`、`k` 再求值 `v`（与 `xs[i] = v` 相同），Python 是先求值 `v`。
@@ -614,13 +614,13 @@ fn main() {
 | `Neg` | `__neg__(self) -> Self` | 一元 `-x` |
 
 - **在具体类型上，运算符只看 dunder 方法是否存在**（写在固有 `impl` 还是 `impl Add for S` 里都行）：`a + b`（`a` 是 struct）直接编译成对 `a.__add__(b)` 的调用，`b` 按方法的参数类型检查，所以 `fn __mul__(self, k: float) -> Vec` 可以支持 `v * 2.0`、`fn __eq__(self, other: float) -> bool` 可以支持 `c == 40.0`。比较的改写保持操作数从左到右求值，而且只用于 struct：内建类型上的 `<=` / `>=` 直接比较，tuple 像 Python 一样由第一对不相等的成员决定（全部相等时 `<=` / `>=` 成立），所以成员里有 NaN 时也不会把 `a <= b` 算成 `not (b < a)`；比较链 `a < b < c` 照常只求值中间操作数一次。没有反射运算符：`2.0 * v` 是类型错误（不会去找 `__rmul__`）。在内建类型上以方法调用语法写 dunder，`(3).__lt__(4)`、`"a".__hash__()`，等同于对应的运算符 / 内建函数，这样带约束的泛型里 `x.__hash__()` 对每个满足约束的类型都成立。
-- **容器里的 struct**：`print` / `==` / `in` 穿过 `list`、tuple、`dict` 的值与 `T | None` 到达元素时，使用元素 struct 的 `__repr__` / `__eq__`，比较元素时与 CPython 一样先看是不是同一个实例（`x is y` 成立就不调用 `__eq__`；单独写的 `a == b` 仍然直接调用 `__eq__`）；enum 元素同样如此，只是没有身份，总是调用 `__eq__`；这要求方法是标准签名（`__eq__(self, other: C) -> bool`、`__repr__(self) -> str`），写在哪个 `impl` 里都行。没有 `__repr__` 的 struct `print` 仍报 `cannot print`，没有 `__eq__` 的 struct 写 `==` 仍报错并提示用 `is`。
-- **派生**：`struct` 上一行写 `@derive(Eq, Ord, Hash, Repr)`（任选其中几个，顺序无关），编译器按字段逐个生成对应方法，要求每个字段的类型都**实现**该 trait（struct 字段须派生或实现它），否则逐个字段报错：`Eq` 逐字段 `==`（没有字段时为 `True`）；`Ord` 与 tuple 相同的字典序，按字段声明顺序取第一个不相等的字段比 `<`；`Hash` 用 FNV 式的乘法混合组合各字段哈希（确定性，但不承诺跨版本稳定）；`Repr` 输出 dataclass 风格的 `Point(x=1, y=2)`，`str` 字段像在容器里一样带引号，泛型 struct 实例用模板名（`Box(item=1)`）；派生的 `Repr` 不检测循环，经由字段指回自身的对象（`a.next = a`）打印时会一直递归到栈溢出，不像 Python 的 dataclass 那样输出 `...`。派生出的方法是普通方法，也可以直接调用（`p.__eq__(q)`）。`enum` 同样可以派生这四个 trait（RFC-0008 §4.6），要求每个变体的每个载荷字段都实现它，报错时指明变体与字段：`Eq` 先比变体再逐字段比；`Ord` 先按变体的声明顺序，同一变体再按字段的字典序；`Hash` 混合变体序号与各字段的哈希；`Repr` 输出构造语法 `Color.Red`、`Token.Int(42)`、`Shape.Circle(r=1.0)`（用裸 enum 名）。只有这四个 trait 可以派生（`@derive(Add)` 报错并提示写 `impl Add for S`），同一个 trait 不能写两次；派生与手写互斥：`@derive(Eq)` 与 `impl Eq for S`、或固有 `impl` 里的 `__eq__` 同时出现都报错。不派生也不实现就没有默认实现——这正是 M2 拒绝给 `print(obj)` / `obj == obj` 一个隐式默认值的原因，现在改为显式选择加入。
-- **内建类型的实现**（约束检查用）：`int` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`、`Sub`、`Mul`、`FloorDiv`、`Mod`、`Neg`（不实现 `Div`：`int / int` 是 `float`，不是 `Self`）；`float` 实现 `Eq`、`Ord`、`Repr` 与全部六个算术 trait，不实现 `Hash`（NaN 无法满足哈希一致性）；`bool` 实现 `Eq`、`Ord`（`False < True`）、`Hash`、`Repr`；`str` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`；`tuple` 在所有元素都满足时实现 `Eq`、`Ord`（字典序）、`Repr`，只有由 `int`、`bool`、`str` 组成的扁平 tuple 实现 `Hash`；`list` 在元素满足时实现 `Eq`、`Repr`（可变，不实现 `Hash`），并实现 `Add`（拼接）；`dict` / `set` 在元素满足时实现 `Repr`（它们还没有 `==`，见 3.10）；`T | None` 在 `T` 满足时实现 `Eq`、`Repr`；`Result<T, E>` 在 `T`、`E` 都满足时实现 `Eq`（先比标签，再比活跃的载荷）、`Repr`（`Ok(...)` / `Err(...)`，载荷按容器内的形式），`None` 载荷视为两者都满足，不实现 `Ord`、`Hash`（RFC-0004）。`Hash` 恰好是 dict 的 key 与 set 的元素所需要的，所以它跟着 3.10 的 key 规则走：`T | None`、`Result<T, E>` 与含 struct 成员的 tuple 暂不实现 `Hash`（`hash(x)`、`T: Hash` 约束与派生的 `Hash` 都拒绝它们），等它们能作 key 时再一起放开。用户 trait 只能由写了 `impl Trait for S` 的 struct 或 enum 实现。
+- **容器里的 struct**：`print` / `==` / `in` 穿过 `list`、tuple、`dict` 的值与 `T | None` 到达元素时，使用元素 struct 的 `__repr__` / `__eq__`，比较元素时与 CPython 一样先看是不是同一个实例（`x is y` 成立就不调用 `__eq__`；单独写的 `a == b` 仍然直接调用 `__eq__`）；union / enum 元素同样如此，只是没有身份，总是调用 `__eq__`；这要求方法是标准签名（`__eq__(self, other: C) -> bool`、`__repr__(self) -> str`），写在哪个 `impl` 里都行。没有 `__repr__` 的 struct `print` 仍报 `cannot print`，没有 `__eq__` 的 struct 写 `==` 仍报错并提示用 `is`。
+- **派生**：`struct` 上一行写 `@derive(Eq, Ord, Hash, Repr)`（任选其中几个，顺序无关），编译器按字段逐个生成对应方法，要求每个字段的类型都**实现**该 trait（struct 字段须派生或实现它），否则逐个字段报错：`Eq` 逐字段 `==`（没有字段时为 `True`）；`Ord` 与 tuple 相同的字典序，按字段声明顺序取第一个不相等的字段比 `<`；`Hash` 用 FNV 式的乘法混合组合各字段哈希（确定性，但不承诺跨版本稳定）；`Repr` 输出 dataclass 风格的 `Point(x=1, y=2)`，`str` 字段像在容器里一样带引号，泛型 struct 实例用模板名（`Box(item=1)`）；派生的 `Repr` 不检测循环，经由字段指回自身的对象（`a.next = a`）打印时会一直递归到栈溢出，不像 Python 的 dataclass 那样输出 `...`。派生出的方法是普通方法，也可以直接调用（`p.__eq__(q)`）。`union` 同样可以派生这四个 trait（RFC-0008 §4.6、RFC-0018），要求每个变体的每个载荷字段都实现它，报错时指明变体与字段：`Eq` 先比变体再逐字段比；`Ord` 先按变体的声明顺序，同一变体再按字段的字典序；`Hash` 混合变体序号与各字段的哈希；`Repr` 输出构造语法 `Color.Red`、`Token.Int(42)`、`Shape.Circle(r=1.0)`（用裸 union 名）。只有这四个 trait 可以派生（`@derive(Add)` 报错并提示写 `impl Add for S`），同一个 trait 不能写两次；派生与手写互斥：`@derive(Eq)` 与 `impl Eq for S`、或固有 `impl` 里的 `__eq__` 同时出现都报错。不派生也不实现就没有默认实现——这正是 M2 拒绝给 `print(obj)` / `obj == obj` 一个隐式默认值的原因，现在改为显式选择加入。
+- **内建类型的实现**（约束检查用）：`int` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`、`Sub`、`Mul`、`FloorDiv`、`Mod`、`Neg`（不实现 `Div`：`int / int` 是 `float`，不是 `Self`）；`float` 实现 `Eq`、`Ord`、`Repr` 与全部六个算术 trait，不实现 `Hash`（NaN 无法满足哈希一致性）；`bool` 实现 `Eq`、`Ord`（`False < True`）、`Hash`、`Repr`；`str` 实现 `Eq`、`Ord`、`Hash`、`Repr`、`Add`；`tuple` 在所有元素都满足时实现 `Eq`、`Ord`（字典序）、`Repr`，只有由 `int`、`bool`、`str` 组成的扁平 tuple 实现 `Hash`；`list` 在元素满足时实现 `Eq`、`Repr`（可变，不实现 `Hash`），并实现 `Add`（拼接）；`dict` / `set` 在元素满足时实现 `Repr`（它们还没有 `==`，见 3.10）；`T | None` 在 `T` 满足时实现 `Eq`、`Repr`；`Result<T, E>` 在 `T`、`E` 都满足时实现 `Eq`（先比标签，再比活跃的载荷）、`Repr`（`Ok(...)` / `Err(...)`，载荷按容器内的形式），`None` 载荷视为两者都满足，不实现 `Ord`、`Hash`（RFC-0004）。`Hash` 恰好是 dict 的 key 与 set 的元素所需要的，所以它跟着 3.10 的 key 规则走：`T | None`、`Result<T, E>` 与含 struct 成员的 tuple 暂不实现 `Hash`（`hash(x)`、`T: Hash` 约束与派生的 `Hash` 都拒绝它们），等它们能作 key 时再一起放开。用户 trait 只能由写了 `impl Trait for S` 的 struct、union 或 enum 实现。
 - `is` 仍然比较身份，与 `Eq` 无关。
 - 新增内建函数 `repr(x)`（`x` 在容器里会被打印成的文本，作为 `str`）与 `hash(x)`（`int`；接受的正是能作 key 的类型，见上；`int` 的哈希是它自己，`str` 与 dict 的 key 用同一个哈希函数）。
 
-**struct 作为 key**（`dict` 的 key、`set` 的元素；enum 作为 key 尚未实现，RFC-0008 §4.6 #3，暂报与其他不能作 key 的类型相同的诊断）：struct 必须**实现** `Hash`（于是也实现了 `Eq`），派生的与手写的都行；泛型 struct 实例在字段满足时可以，检查型泛型里带 `T: Hash` 约束的 `T` 也可以（如 `struct Counter<T: Hash> { counts: dict<T, int> }`）。所有 dict / set 操作——`d[k]`、`d[k] = v`、`in`、`get`、`pop`、`add` / `remove` / `discard`、字面量与推导式——都可用，迭代、`keys()` / `values()` / `items()`、`sorted(d)` 与打印照常（打印用 key struct 的 `__repr__`）。
+**struct 作为 key**（`dict` 的 key、`set` 的元素；union / enum 作为 key 尚未实现，RFC-0008 §4.6 #3，暂报与其他不能作 key 的类型相同的诊断）：struct 必须**实现** `Hash`（于是也实现了 `Eq`），派生的与手写的都行；泛型 struct 实例在字段满足时可以，检查型泛型里带 `T: Hash` 约束的 `T` 也可以（如 `struct Counter<T: Hash> { counts: dict<T, int> }`）。所有 dict / set 操作——`d[k]`、`d[k] = v`、`in`、`get`、`pop`、`add` / `remove` / `discard`、字面量与推导式——都可用，迭代、`keys()` / `values()` / `items()`、`sorted(d)` 与打印照常（打印用 key struct 的 `__repr__`）。
 - **不回调**：运行时从不调用用户代码（wasm 上运行时是另一个模块，没有共享函数表）。每个操作由生成代码先调用 key 的 `__hash__`，再调用 sema 为该 struct 写的**探测函数**（HIR，对 codegen 只是普通函数）：它用 `ty_dict_probe(table, hash, after)` 逐个取出 64 位哈希相等的候选位置、用 `ty_dict_probe_key` 取出存着的 key，以 `stored is key or stored.__eq__(key)` 确认（与 CPython 一样，存着的 key 是接收者，同一个实例不调用 `__eq__` 就算命中），返回命中的位置或 -1；最后一次 `ty_dict_probe_slot` / `_insert` / `_remove` 把位置变成 value 槽位（未命中的 `d[k]` 由生成代码调用 `__repr__` 后 `ty_dict_key_missing` panic）。`__eq__` 是直接调用、可内联；探测状态在调用方的局部变量里，所以 `__eq__` 内对同一张表的查找互不干扰。`int` / `bool` / `str` / tuple key 的快速路径与生成代码完全不变。
 - **哈希的混合**：运行时把 `__hash__` 的结果像 `int` key 一样再混合一次（`hash_int`）再取槽位，所以 `return self.x` 这样的弱哈希也分布均匀，只有 64 位哈希相等的条目才会调用 `__eq__`。
 - **哈希一致性**：`a == b` 必须蕴含 `hash(a) == hash(b)`。派生的 `Hash` 与派生的 `Eq` 逐字段对应——每个字段的哈希都与该字段的 `==` 一致（`int` 是自身、`str` 按内容、struct 字段用它自己实现的 `Hash` / `Eq`）——所以两者都派生时自动一致；手写 `__hash__` 或 `__eq__` 时由程序员保证。违反这条规则、把 key 放进表之后修改它的字段、或在 `__eq__` 里修改正在查找的表，结果都可能找不到已有的 key 或插入重复的 key，但不会破坏内存安全：运行时在使用前重新校验生成代码交回的每个位置。
@@ -652,7 +652,7 @@ fn main() {
 | `set<T>` | 哈希集合 | 引用类型，同一张表，value 为零字节 |
 | `tuple<A, B, ...>` | 定长异构元组 | **值类型**，按字段展开 |
 | `Result<T, E>` | `{ i8, T, E }` | **值类型**（RFC-0004）：标签 0 为 `Ok`、1 为 `Err`，两个载荷不重叠，`None` 载荷不占位，非活跃一侧填零；wasm 上展开为标签加两侧载荷 |
-| `enum`（RFC-0008） | 按变体分三档 | **值类型**。第 1 档：只有单元变体，值就是 `i32` 标签。第 2 档：不递归，且载荷的叶子按类别（`i8`、`i32`、指针、`i64`、`f64`）各取所需最多的变体的槽数、连同标签合计不超过 32 字节时，内联为 `{ i32 标签, 槽位... }`，各变体的载荷叠在同类槽上，非活跃槽填零；wasm 上展开为标签加各槽位。第 3 档（递归或更大）：指向按本变体大小分配的堆对象 `{ i32 标签, 字段... }` 的指针，单元变体是只读的共享单例（原生是常量，wasm 由 `_start` 与字符串字面量一并写入）。`E \| None` 在第 3 档走空指针 niche，其余两档在值旁边加标签 |
+| `union` / `enum`（RFC-0008、RFC-0018） | 按变体分三档 | **值类型**。第 1 档：纯 `enum` 或只有单元变体的 `union`，值就是 `i32` 标签。第 2 档：不递归，且载荷的叶子按类别（`i8`、`i32`、指针、`i64`、`f64`）各取所需最多的变体的槽数、连同标签合计不超过 32 字节时，内联为 `{ i32 标签, 槽位... }`，各变体的载荷叠在同类槽上，非活跃槽填零；wasm 上展开为标签加各槽位。第 3 档（递归或更大）：指向按本变体大小分配的堆对象 `{ i32 标签, 字段... }` 的指针，单元变体是只读的共享单例（原生是常量，wasm 由 `_start` 与字符串字面量一并写入）。`U \| None` 在第 3 档走空指针 niche，其余两档在值旁边加标签 |
 | `std.io.IoError` | 不透明引用 | 指向运行时记录 `{ kind, message }` 的 GC 指针（RFC-0006、RFC-0013、RFC-0017）；无字段、无构造器、只实现 `Repr` 并提供 `message() -> str`、`would_block() -> bool` 与 `not_found() -> bool`；`IoError \| None` 走空指针 niche |
 | `std.net.{TcpListener, TcpStream, Poller, PollEvent}` | 不透明引用 | 仅原生目标（RFC-0013）；非阻塞 TCP 句柄与 `poll(2)` 事件循环类型，无字段、无构造器、不实现任何 trait，`T \| None` 走空指针 niche，需显式 `close()` |
 | `c_ptr` | 不透明非空指针 | C `void *`（原生 8 字节 `ptr`、wasm 4 字节 `i32`，RFC-0007）；仅由 `extern` 函数产出与消费，无运算符与 trait，`c_ptr \| None` 走空指针 niche，GC 不扫描 |
@@ -664,13 +664,13 @@ fn main() {
 
 | 分类 | 类型 | 赋值/传参行为 |
 |---|---|---|
-| 值 | `int` `float` `bool`、定宽数值、`tuple`、`Result<T, E>`、`enum` | 复制 |
+| 值 | `int` `float` `bool`、定宽数值、`tuple`、`Result<T, E>`、`union`、`enum` | 复制 |
 | 不可变引用 | `str`、`std.io.IoError` | 共享指针，内容不可变，语义上等价于值 |
 | 可变引用 | `struct` 实例、`list` `bytes` `dict` `set` | 共享指针，一处修改处处可见 |
 
 这条划分和 Python 直觉一致（改 list 会影响调用方，改 int 不会），但**原因不同**：Python 是「一切皆对象 + 不可变性」，typhoon 是「小的定长数据按值，堆上容器按引用」。
 
-`bool` 在寄存器与局部变量槽中是 `i1`，在 struct 字段、list 元素与 tuple 成员中存储为 `i8`（存入 `zext`、取出 `trunc`）；这样容器元素有确定的字节大小，同时布尔运算仍在一位上完成。`tuple` 作为 LLVM 的一等聚合值（first-class aggregate）按值传参与返回，成员用 `insertvalue` / `extractvalue` 访问，不经过内存；`Result<T, E>` 同样如此。`Result<T, E>` 只有在两个载荷都不含指针时才不含指针，所以 `list<Result<int, int>>` 走 `ty_alloc_atomic`，`list<Result<int, str>>` 交给 GC 扫描。`enum`（RFC-0008）没有字段赋值，所以第 3 档共享同一个堆对象也是值语义；第 1 档与没有指针槽的第 2 档不含指针，第 3 档对象只在有含指针的字段时交给 GC 扫描。
+`bool` 在寄存器与局部变量槽中是 `i1`，在 struct 字段、list 元素与 tuple 成员中存储为 `i8`（存入 `zext`、取出 `trunc`）；这样容器元素有确定的字节大小，同时布尔运算仍在一位上完成。`tuple` 作为 LLVM 的一等聚合值（first-class aggregate）按值传参与返回，成员用 `insertvalue` / `extractvalue` 访问，不经过内存；`Result<T, E>` 同样如此。`Result<T, E>` 只有在两个载荷都不含指针时才不含指针，所以 `list<Result<int, int>>` 走 `ty_alloc_atomic`，`list<Result<int, str>>` 交给 GC 扫描。`union`（RFC-0008、RFC-0018）没有字段赋值，所以第 3 档共享同一个堆对象也是值语义；第 1 档与没有指针槽的第 2 档不含指针，第 3 档对象只在有含指针的字段时交给 GC 扫描。
 
 ### 4.3 数值语义
 
@@ -699,7 +699,7 @@ fn main() {
 
 ### 4.5 泛型的实现：单态化
 
-每个 `(泛型函数/结构体/枚举, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct/enum 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。入口模块的条目保持这些裸名字；非入口模块 `a.b` 的条目在符号里凡是出现条目名的地方都写作 `a$b$Name`（RFC-0005）：`ty_user_geo$area`、`ty_method_geo$shapes$Circle.area`、类型实参里的 `ty_user_first.Lgeo$Point.G`。`$` 可以出现在不加引号的 LLVM 标识符里，却不会出现在 Typhoon 标识符里，所以限定的符号之间、与裸符号之间都不会冲突，单文件程序的输出也不变。泛型 `enum`（RFC-0008）按同样的记忆化与深度/实例数上限单态化，支持变体构造双向推断、显式类型实参（含无括号单元变体 `Opt<int>.Empty`）、`impl<T>` 与 `@derive(Eq, Ord, Hash, Repr)`；其三档布局在收集结束与函数体检查期按批经 Tarjan SCC 冻结后再计算依赖它的 `StructInfo.has_pointers`，使档位与 GC 扫描判定不受声明顺序影响。`extern` 块里的函数不改名，原样使用其 C 符号名；`main`、`GC_*`、`__*` 与 `_[A-Z]*` 在所有模块禁止声明，`ty_*` 仅保留给 `std` 模块（RFC-0007 §4.6 #3–#4）。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
+每个 `(泛型函数/结构体/union, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct/union/enum 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。入口模块的条目保持这些裸名字；非入口模块 `a.b` 的条目在符号里凡是出现条目名的地方都写作 `a$b$Name`（RFC-0005）：`ty_user_geo$area`、`ty_method_geo$shapes$Circle.area`、类型实参里的 `ty_user_first.Lgeo$Point.G`。`$` 可以出现在不加引号的 LLVM 标识符里，却不会出现在 Typhoon 标识符里，所以限定的符号之间、与裸符号之间都不会冲突，单文件程序的输出也不变。泛型 `union`（RFC-0008、RFC-0018）按同样的记忆化与深度/实例数上限单态化，支持变体构造双向推断、显式类型实参（含无括号单元变体 `Opt<int>.Empty`）、`impl<T>` 与 `@derive(Eq, Ord, Hash, Repr)`；其三档布局在收集结束与函数体检查期按批经 Tarjan SCC 冻结后再计算依赖它的 `StructInfo.has_pointers`，使档位与 GC 扫描判定不受声明顺序影响。`extern` 块里的函数不改名，原样使用其 C 符号名；`main`、`GC_*`、`__*` 与 `_[A-Z]*` 在所有模块禁止声明，`ty_*` 仅保留给 `std` 模块（RFC-0007 §4.6 #3–#4）。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
 
 ### 4.6 内建函数与输出格式
 
@@ -743,7 +743,7 @@ MVP 提供的内建：`print`、`len`、`range`、`float` / `int` / 定宽转换
 | `Result` | `Ok(<载荷>)` / `Err(<载荷>)`，载荷按容器内的形式输出（`str` 带引号，`None` 载荷写作 `None`） |
 | `std.io.IoError` | `IoError("<message>")`，顶层与容器内格式一致，`<message>` 按容器内 `str` 转义 |
 | struct 实例 | `__repr__` 的结果（`@derive(Repr)` 生成 dataclass 风格的 `Point(x=1, y=2)`，见 3.11）；没有 `__repr__` 时 `print` 报 `cannot print` |
-| `enum` 值 | `__repr__` 的结果（`@derive(Repr)` 生成构造语法 `Color.Red`、`Token.Name("x")`、`Shape.Circle(r=1.0)`，RFC-0008）；没有 `__repr__` 时 `print` 报 `cannot print` |
+| `union` / `enum` 值 | `__repr__` 的结果（`@derive(Repr)` 生成构造语法 `Color.Red`、`Token.Name("x")`、`Shape.Circle(r=1.0)`，RFC-0008、RFC-0018）；没有 `__repr__` 时 `print` 报 `cannot print` |
 
 `print` 接受多个实参时以单个空格分隔，末尾换行。
 
@@ -974,7 +974,7 @@ fn main() {
 | H1 运行时服务 | `bytes` 与可增长缓冲区（[RFC-0009](rfcs/0009-bytes-and-buffers.md)，已实现）、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件类型查询，[RFC-0010](rfcs/0010-standard-library-services.md)，已实现）、复合赋值 `+=`（[RFC-0011](rfcs/0011-compound-assignment.md)，已实现） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
 | H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载（[RFC-0012](rfcs/0012-source-std-modules.md)，已实现）、原生 TCP 与 `poll` 事件循环（`std.net`，[RFC-0013](rfcs/0013-std-net.md)，已实现）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.json`、`std.http.proto`、`std.http`，[RFC-0014](rfcs/0014-std-json-http.md)，已实现） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
 | H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志，已实现）、distroless 镜像与 CI 构建（已实现）、压测与浸泡测试（已通过）；已上线 <https://typhoon.kilerd.me> | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |
-| B1 自举前置 | 带数据的 `enum` + `match`、`std.process`、编译期反射（均需 RFC）；多模块 `sema` 结构试排（排不通时另提模块组织 RFC）；实测 `clang -O2` 编译约 3 万行程序的耗时与内存 | `enum` + `match`、`std.process` 与编译期反射均有 golden 覆盖；`sema` 模块结构试排有结论；`clang -O2` 编译约 3 万行程序的耗时与内存有实测数据 |
+| B1 自举前置 | 带标签 `union`、纯 `enum` + `match`（RFC-0008、RFC-0018）、`std.process`（RFC-0017）、编译期反射（RFC-0016）；多模块 `sema` 结构试排（排不通时另提模块组织 RFC）；实测 `clang -O2` 编译约 3 万行程序的耗时与内存 | `union` / `enum` + `match`、`std.process` 与编译期反射均有 golden 覆盖；`sema` 模块结构试排有结论；`clang -O2` 编译约 3 万行程序的耗时与内存有实测数据 |
 | B2 前端移植 | 用 Typhoon 重写 `lexer`、`parser`、`ast`；规范化 token / AST dump 差分 | 全部 golden 源码的规范化 token 与 AST dump 与 Rust 版编译器一致 |
 | B3 sema 移植 | 用 Typhoon 重写 `loader` 与 `sema`；规范化 HIR dump 与诊断差分 | 全部 golden 的规范化 HIR dump 与 Rust 版一致，全部 fail 用例的诊断子串匹配 |
 | B4 后端与驱动 | 用 Typhoon 重写原生 `codegen`、`diag`、`driver`、`cli`（runtime 保留 Rust，不含 wasm 后端与 playground）；golden harness 支持外部编译器模式 | stage1 通过全部原生 golden 测试 |
@@ -996,5 +996,5 @@ fn main() {
 4. ~~**运算符重载**~~ **已决定（2026-10-12）**：允许，dunder 方法、静态分派，见 3.11。反射运算符（`__radd__`）尚未决定。
 5. **`str` 的索引语义**（**部分决定，M3 + RFC-0009**）：**切片 `s[a:b]`**：偏移以**码点**为单位，与 `len(s)`、`s.find(sub)` 的单位一致（`s[s.find(x):]` 即字面意思）；沿用 Python 语义：负偏移从末尾数，越界偏移截断到 `[0, len]` 而不是报错，省略的界即开头 / 结尾，空区间得到空串；不支持步长（`s[a:b:c]` 报错）；`bytes[a:b]` 采用同样规则但按字节偏移，list 切片暂不支持。码点偏移天然落在 UTF-8 边界上，不会切开字符。代价：纯 ASCII 串（`byte_len == char_len`）是 O(b − a) 的拷贝，非 ASCII 串需要一次 O(n) 扫描；单个 ASCII 字符的切片取自 runtime 的静态表，整串切片返回原串，两者都不分配。**字节访问（RFC-0009 §4.5）**：`s.byte_len()` 返回 O(1) UTF-8 字节长度，`s.encode()` 返回拷贝的 `bytes`。**仍未决定**：`s[i]` 本身依旧报错并提示改用迭代、切片、`find` / `split` 或 `s.encode()[i]`。
 6. **debug 模式整数溢出 trap**：release 回绕已定；debug 下是否插入溢出检查并 panic（Rust 模型）？
-7. ~~**`match` / `case`**~~ **已决定（2026-12-13，RFC-0008；2026-12-15，RFC-0015）**：`match x { P => { ... } }` 与带数据的 `enum` 一并纳入，RFC-0015 §4.7 进一步支持整句位置的表达式级 `match`（分支块尾作为值）；编译期用 Maranget 有用性矩阵检查穷尽与可达（漏掉的情形和走不到的分支都是错误），`T | None` 与 `Result<T, E>` 保持内建，由 `match` 直接匹配（`None` / `v`、`Ok(p)` / `Err(p)`）；`case` 保留并报迁移诊断。守卫、`if let`、`Pat => expr,` 简写与嵌套表达式 `match` 留给后续 RFC。
+7. ~~**`match` / `case`**~~ **已决定（2026-12-13，RFC-0008；2026-12-15，RFC-0015；2026-12-22，RFC-0018）**：`match x { P => { ... } }` 与带标签 `union` / 纯 `enum` 一并纳入，RFC-0015 §4.7 进一步支持整句位置的表达式级 `match`（分支块尾作为值）；编译期用 Maranget 有用性矩阵检查穷尽与可达（漏掉的情形和走不到的分支都是错误），`T | None`（可选类型）与 `Result<T, E>` 保持内建，由 `match` 直接匹配（`None` / `v`、`Ok(p)` / `Err(p)`）；`case` 保留并报迁移诊断。守卫、`if let`、`Pat => expr,` 简写与嵌套表达式 `match` 留给后续 RFC。
 8. **Python 互操作**：是否永远不做？还是将来提供一个「用 CPython 作为外部进程/嵌入解释器」的桥接层，以便复用 numpy 之类的生态？目前立场是不做，但这是最容易被市场压力推翻的一条。

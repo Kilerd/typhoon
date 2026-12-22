@@ -29,8 +29,8 @@
 //! * a function with a return type returns on every path;
 //! * a struct constructor is called with keyword arguments only, naming every
 //!   field that has no default exactly once (DESIGN §3.8);
-//! * a `T | None` is narrowed by `is None` before it is used as a `T`, and
-//!   `T | None` is the only union;
+//! * a `T | None` optional type is narrowed by `is None` before it is used as
+//!   a `T`, and `|` only forms optional types `T | None`;
 //! * a struct's `impl` blocks give it methods and associated functions, and
 //!   every member of a struct has its own name (RFC-0001);
 //! * generic functions and structs are monomorphized: every instance is

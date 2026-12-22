@@ -38,7 +38,7 @@ impl Checker<'_> {
                     }
                     Some(Some(ConstValue::Str(self.bare_type_name(ty))))
                 }
-                ast::ReflectExpr::Meta(ast::MetaExpr::EnumTag(_)) => Some(None),
+                ast::ReflectExpr::Meta(ast::MetaExpr::UnionTag(_)) => Some(None),
                 _ => {
                     self.error(
                         Diagnostic::error("expected a constant expression")

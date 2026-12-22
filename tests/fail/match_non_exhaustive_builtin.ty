@@ -14,7 +14,7 @@
 # error: missing pattern: `Ok(False)`
 # error: missing patterns: `("\0", False)`, `(_, _)`
 
-enum Color {
+union Color {
     Red
     Green
     Blue

@@ -11,7 +11,7 @@
 # error: `log(...)` returns no value, so it cannot be the value of this block
 # error: the value of this match arm is not used
 
-enum Color {
+union Color {
     Red
     Green
 }

@@ -191,7 +191,9 @@ impl Checker<'_> {
     fn precheck_const_for(&mut self, unrolled: &ast::ConstFor, env: &mut PrecheckEnv) {
         if matches!(
             unrolled.iter,
-            ast::ConstIter::Variants(_) | ast::ConstIter::VariantFields(_)
+            ast::ConstIter::Variants(_)
+                | ast::ConstIter::VariantFields(_)
+                | ast::ConstIter::Members(_)
         ) {
             return;
         }
@@ -261,6 +263,7 @@ impl Checker<'_> {
         match &pat.kind {
             ast::TypePatternKind::Wildcard => ResolvedTypePat::Wildcard,
             ast::TypePatternKind::Struct => ResolvedTypePat::Struct,
+            ast::TypePatternKind::Union => ResolvedTypePat::Union,
             ast::TypePatternKind::Enum => ResolvedTypePat::Enum,
             ast::TypePatternKind::Tuple => ResolvedTypePat::Tuple,
             ast::TypePatternKind::List(inner) => {

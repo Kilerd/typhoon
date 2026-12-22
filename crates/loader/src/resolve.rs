@@ -242,7 +242,7 @@ impl Loader<'_> {
 /// §4.3 #2).
 fn variant_import_help(owner: &str, ty: &str, variant: &str) -> String {
     format!(
-        "variants cannot be imported individually; import the enum with \
+        "variants/members cannot be imported individually; import the union or enum with \
          `import {owner}.{ty}` and write `{ty}.{variant}`"
     )
 }

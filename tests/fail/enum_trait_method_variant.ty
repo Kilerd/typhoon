@@ -3,9 +3,9 @@
 # error, and the method is not reported missing as well (RFC-0008 4.2 #4).
 # milestone: M4
 # errors: 3
-# error: member `Blue` conflicts with variant `Blue` of enum `Color`
-# error: member `Green` conflicts with variant `Green` of enum `Shade`
-# error: member `Light` conflicts with variant `Light` of enum `Shade`
+# error: member `Blue` conflicts with variant `Blue` of union `Color`
+# error: member `Green` conflicts with variant `Green` of union `Shade`
+# error: member `Light` conflicts with variant `Light` of union `Shade`
 
 trait Pick {
     fn Blue(self) -> int;
@@ -21,7 +21,7 @@ trait Glow {
     }
 }
 
-enum Color {
+union Color {
     Red
     Blue
 }
@@ -32,7 +32,7 @@ impl Pick for Color {
     }
 }
 
-enum Shade {
+union Shade {
     Light
     Green
 }

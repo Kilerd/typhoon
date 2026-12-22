@@ -1,0 +1,36 @@
+# `union` is a hard keyword since RFC-0018 (§4.2 #1): every place that wants a
+# name reports it once, with a note, and parsing goes on.
+# milestone: M4
+# errors: 8
+# error: expected a module name after `import`, found `union`
+# error: expected a function name, found `union`
+# error: expected a parameter name, found `union`
+# error: expected a struct name, found `union`
+# error: expected a field name, found `union`
+# error: expected a variable name, found `union`
+# error: expected an expression, found `union`
+# error: expected an attribute name, found `union`
+# error: `union` is a reserved keyword since RFC-0018; rename the identifier
+
+import union;
+
+fn union() {}
+
+fn take(union: int) -> int {
+    return 1;
+}
+
+struct union {}
+
+struct Holder {
+    union: int
+}
+
+fn read(h: Holder) {
+    print(h.union);
+}
+
+fn main() {
+    let union = 1;
+    print(union);
+}

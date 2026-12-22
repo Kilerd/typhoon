@@ -442,7 +442,7 @@ fn a_semicolon_that_ends_no_statement_is_unnecessary() {
         "import geo;;\n".to_string(),
         "fn main() {};\n".to_string(),
         "struct S {\n    x: int\n};\n".to_string(),
-        "enum E {\n    A\n};\n".to_string(),
+        "union E {\n    A\n};\n".to_string(),
         "struct S {}\nimpl S {};\n".to_string(),
         "struct S {}\nimpl S {\n    fn f(self) {};\n}\n".to_string(),
         "trait T {\n    fn f(self) {};\n}\n".to_string(),
@@ -467,8 +467,8 @@ fn a_semicolon_between_fields_variants_or_arms_is_rejected() {
     for (src, between) in [
         ("struct S {\n    x: int;\n}\n", "fields"),
         ("struct S {\n    x: int, y: int;\n}\n", "fields"),
-        ("enum E {\n    A;\n}\n", "variants"),
-        ("enum E {\n    A(int);\n    B\n}\n", "variants"),
+        ("union E {\n    A;\n}\n", "variants"),
+        ("union E {\n    A(int);\n    B\n}\n", "variants"),
     ] {
         reports(
             src,

@@ -293,13 +293,20 @@ impl<'a> Parser<'a> {
                 self.report_retired_pass();
                 None
             }
-            // RFC-0008 §4.1 #1: reported, then read as the name it was meant
-            // to be, so the rest of the declaration still parses.
+            // RFC-0008 §4.1 #1 / RFC-0018 §4.2 #1: reported, then read as the
+            // name it was meant to be, so the rest of the declaration still
+            // parses.
             TokenKind::Enum => {
                 let span = self.span();
                 self.expected(what);
                 self.bump();
                 Some(Ident::new("enum", span))
+            }
+            TokenKind::Union => {
+                let span = self.span();
+                self.expected(what);
+                self.bump();
+                Some(Ident::new("union", span))
             }
             _ => {
                 self.expected(what);
@@ -429,6 +436,10 @@ impl<'a> Parser<'a> {
         if *found == TokenKind::Enum {
             return diag
                 .with_note("`enum` is a reserved keyword since RFC-0008; rename the identifier");
+        }
+        if *found == TokenKind::Union {
+            return diag
+                .with_note("`union` is a reserved keyword since RFC-0018; rename the identifier");
         }
         diag
     }
@@ -646,9 +657,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Ends a declaration with a body (`fn`, `struct`, `enum`, `impl`,
-    /// `trait`, `extern`) after its closing `}`: it takes no `;`, so every
-    /// `;` right after it is reported (RFC-0015 §4.10 #2). Another
+    /// Ends a declaration with a body (`fn`, `struct`, `union`, `enum`,
+    /// `impl`, `trait`, `extern`) after its closing `}`: it takes no `;`, so
+    /// every `;` right after it is reported (RFC-0015 §4.10 #2). Another
     /// declaration may follow on the same line.
     pub(crate) fn end_decl(&mut self) {
         while self.at(&TokenKind::Semi) {
@@ -767,8 +778,8 @@ impl<'a> Parser<'a> {
     }
 
     /// Skips forward to the next plausible top-level item at the start of a
-    /// line and at brace depth `<= 0`: `fn`, `struct`, `enum`, `impl`, `trait`,
-    /// `const`, an `@` attribute, or a declaration that gets its own
+    /// line and at brace depth `<= 0`: `fn`, `struct`, `union`, `enum`, `impl`,
+    /// `trait`, `const`, an `@` attribute, or a declaration that gets its own
     /// diagnostic: a top-level `let`, a constant `NAME :` without `const`, or
     /// a legacy `def` / `class Name` (so that a file full of them gets one
     /// diagnostic each).
@@ -787,6 +798,7 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Fn
                 | TokenKind::Struct
+                | TokenKind::Union
                 | TokenKind::Enum
                 | TokenKind::Impl
                 | TokenKind::Trait

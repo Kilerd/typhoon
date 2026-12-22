@@ -5,11 +5,11 @@
 # error: the name `Result` is reserved for the builtin type
 # error: the name `bytes` is reserved for the builtin type
 
-enum Result {
+union Result {
     A
 }
 
-enum bytes {
+union bytes {
     B
 }
 

@@ -4,10 +4,10 @@
 //!
 //! All reflection constructs expand completely during `sema` monomorphization
 //! into existing HIR nodes (`Stmt::Group`, `GetField`, `TupleGet`, `SetField`,
-//! `New`, `TupleNew`, literals), with zero backend or runtime changes. Enum
-//! reflection (`@variants`, `@variant_fields`, `const match x as v(payload)`,
-//! `const build v {}`, `@enum_tag`) stays rejected with a placeholder
-//! diagnostic until generic enums land.
+//! `New`, `TupleNew`, literals), with zero backend or runtime changes.
+//! Union/enum reflection (`@variants`, `@variant_fields`, `@members`,
+//! `const match x as v(payload)`, `const build d {}`, `@union_tag`) stays
+//! rejected with a placeholder diagnostic until reflection part 3 lands.
 
 mod const_build;
 mod const_eval;
@@ -44,8 +44,8 @@ pub(crate) const MAX_CONST_DEPTH: usize = 16;
 /// entire program (RFC-0016 §4.12 #2).
 pub(crate) const MAX_PROGRAM_CONST_STEPS: usize = 262_144;
 
-/// Placeholder message for enum reflection constructs deferred to part 3.
-const ENUM_REFLECTION_UNSUPPORTED: &str = "compile-time enum reflection is not supported yet";
+/// Placeholder message for union/enum reflection constructs deferred to part 3.
+const ENUM_REFLECTION_UNSUPPORTED: &str = "compile-time union/enum reflection is not supported yet";
 
 /// A compile-time-only descriptor handle bound inside `const for` or
 /// `const build` (RFC-0016 §4.3).
@@ -196,12 +196,17 @@ impl<'a> ReflectValue<'a> {
 }
 
 impl Checker<'_> {
-    /// Reports an enum reflection construct that belongs to RFC-0016 part 3.
+    /// Reports a union/enum reflection construct that belongs to RFC-0016 part 3.
     pub(crate) fn reject_enum_reflection(&mut self, what: &str, span: Span) {
         self.error(
             Diagnostic::error(ENUM_REFLECTION_UNSUPPORTED)
-                .with_label(span, format!("{what} is compile-time enum reflection"))
-                .with_note("compile-time enum reflection (RFC-0016) will land after generic enums"),
+                .with_label(
+                    span,
+                    format!("{what} is compile-time union/enum reflection"),
+                )
+                .with_note(
+                    "compile-time union/enum reflection (RFC-0016, RFC-0018) is not supported yet",
+                ),
         );
     }
 

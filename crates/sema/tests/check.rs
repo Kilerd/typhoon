@@ -696,7 +696,7 @@ fn later_milestones_are_named_in_the_diagnostic() {
 
     rejects(
         "fn f(a: int) -> int | str {\n    return a;\n}\n\nfn main() {}\n",
-        ["the union `int | str` is not supported"].as_slice(),
+        ["`int | str` is not a valid optional type"].as_slice(),
     );
     rejects(
         "fn f(self) -> int {\n    return 1;\n}\n\nfn main() {}\n",
@@ -1525,18 +1525,22 @@ fn the_only_union_is_t_or_none() {
     rejects_main(
         "let x: int | str = 1;",
         [
-            "the union `int | str` is not supported",
-            "only `T | None` may be written as a union",
+            "`int | str` is not a valid optional type",
+            "only `T | None` is allowed with `|`",
         ]
         .as_slice(),
     );
     rejects(
         "fn f(a: int | float | None) -> int {\n    return 1;\n}\n\nfn main() {}\n",
-        ["the union `int | float` is not supported"].as_slice(),
+        ["`int | float` is not a valid optional type"].as_slice(),
     );
     rejects_main(
         "let x: None | None = None;",
-        ["`None | None` is not a type"].as_slice(),
+        [
+            "`None | None` is not a type",
+            "an optional type needs a member besides `None`",
+        ]
+        .as_slice(),
     );
 }
 

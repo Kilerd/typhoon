@@ -9,14 +9,14 @@
 # expect: True True False True False
 
 @derive(Eq, Repr)
-enum Inner {
+union Inner {
     P(int)
     Q(bool)
 }
 
 # Tier 2: `{ i32, i8, i8, i32, ptr, i64 }`, 32 bytes.
 @derive(Eq, Repr)
-enum Mixed {
+union Mixed {
     Opt(int | None)
     Res(Result<int, str>)
     Tup(tuple<bool, int>)
@@ -26,7 +26,7 @@ enum Mixed {
 
 # Tier 3: the same payloads, and recursive.
 @derive(Eq, Repr)
-enum Heavy {
+union Heavy {
     Opt(int | None)
     Res(Result<int, str>)
     Tup(tuple<bool, int>)

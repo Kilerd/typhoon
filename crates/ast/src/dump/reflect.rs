@@ -95,6 +95,7 @@ impl Dumper {
                     let body = format!("VariantFields `{}`", variant.name);
                     d.line("iter", &body, iter_span);
                 }
+                ConstIter::Members(ty) => d.iterable("Members", ty, iter_span),
             }
             d.block("body", &unrolled.body);
         });
@@ -131,8 +132,8 @@ impl Dumper {
                 self.line(label, "Meta `@type_name`", span);
                 self.nested(|d| d.ty("", ty));
             }
-            MetaExpr::EnumTag(value) => {
-                self.line(label, "Meta `@enum_tag`", span);
+            MetaExpr::UnionTag(value) => {
+                self.line(label, "Meta `@union_tag`", span);
                 self.nested(|d| d.expr("", value));
             }
             MetaExpr::CompileError(message) => {
@@ -148,6 +149,7 @@ impl Dumper {
         match &pattern.kind {
             TypePatternKind::Wildcard => self.line(label, "Wildcard", span),
             TypePatternKind::Struct => self.line(label, "Struct", span),
+            TypePatternKind::Union => self.line(label, "Union", span),
             TypePatternKind::Enum => self.line(label, "Enum", span),
             TypePatternKind::Tuple => self.line(label, "Tuple", span),
             TypePatternKind::List(elem) => {

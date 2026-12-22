@@ -1,6 +1,6 @@
 //! Top-level declarations: `fn`, `struct`, `impl`, `trait` and `const`
-//! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001, RFC-0003); `enum` is in
-//! `enum_decl.rs`.
+//! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001, RFC-0003); `union` and `enum` are
+//! in `enum_decl.rs`.
 
 use typhoon_ast::{
     Block, ConstDecl, Field, FnDecl, Ident, ImplDecl, Item, LinkAttr, Param, Path, StructDecl,
@@ -17,7 +17,7 @@ impl Parser<'_> {
         match self.kind() {
             TokenKind::Fn => self.parse_fn_decl(true).map(Item::Fn),
             TokenKind::Struct => self.parse_struct_decl(Vec::new(), None).map(Item::Struct),
-            TokenKind::Enum => self.parse_enum_decl(Vec::new(), None).map(Item::Enum),
+            TokenKind::Union | TokenKind::Enum => self.parse_enum_item(Vec::new(), None, false),
             TokenKind::Impl => self.parse_impl_decl().map(Item::Impl),
             TokenKind::Trait => self.parse_trait_decl().map(Item::Trait),
             TokenKind::Const => {
@@ -119,7 +119,7 @@ impl Parser<'_> {
             Diagnostic::error("top-level statements are not allowed")
                 .with_label(
                     span,
-                    "only `fn`, `struct`, `enum`, `impl`, `trait` and `const` \
+                    "only `fn`, `struct`, `union`, `enum`, `impl`, `trait` and `const` \
                      declarations may appear here",
                 )
                 .with_help("put code in `fn main() {}`"),
@@ -264,8 +264,9 @@ impl Parser<'_> {
     }
 
     /// The `@derive(...)` or `@link(...)` line(s) above an item, then the item.
-    /// `@derive` applies to a `struct` (RFC-0001) or an `enum` (RFC-0008) and
-    /// `@link` applies to an `extern` block (RFC-0007).
+    /// `@derive` applies to a `struct` (RFC-0001), a `union` (RFC-0018), or an
+    /// `enum` (RFC-0008, RFC-0018) and `@link` applies to an `extern` block
+    /// (RFC-0007).
     fn parse_attributed_item(&mut self) -> Option<Item> {
         let start = self.span();
         let (derives, first_derive, links) = self.parse_item_attributes();
@@ -273,12 +274,15 @@ impl Parser<'_> {
         let is_pub = self.at(&TokenKind::Pub)
             && matches!(
                 self.kind_at(1),
-                TokenKind::Struct | TokenKind::Enum | TokenKind::Extern
+                TokenKind::Struct | TokenKind::Union | TokenKind::Enum | TokenKind::Extern
             );
         if is_pub {
             self.bump(); // `pub`
         }
-        if matches!(self.kind(), TokenKind::Struct | TokenKind::Enum) {
+        if matches!(
+            self.kind(),
+            TokenKind::Struct | TokenKind::Union | TokenKind::Enum
+        ) {
             if let Some(first_link) = links.first() {
                 self.report(
                     Diagnostic::error("`@link(...)` can only be applied to an `extern` block")
@@ -286,11 +290,8 @@ impl Parser<'_> {
                         .with_secondary(first_link.span, "attribute written here"),
                 );
             }
-            if self.at(&TokenKind::Enum) {
-                return self.parse_enum_decl(derives, Some(start)).map(|mut decl| {
-                    decl.is_pub = is_pub;
-                    Item::Enum(decl)
-                });
+            if matches!(self.kind(), TokenKind::Union | TokenKind::Enum) {
+                return self.parse_enum_item(derives, Some(start), is_pub);
             }
             return self
                 .parse_struct_decl(derives, Some(start))
@@ -303,10 +304,10 @@ impl Parser<'_> {
             if let Some(first) = first_derive {
                 self.report(
                     Diagnostic::error(
-                        "`@derive(...)` can only be applied to a `struct` or `enum`, \
+                        "`@derive(...)` can only be applied to a `struct`, `union`, or `enum`, \
                          found `extern`",
                     )
-                    .with_label(self.span(), "expected `struct` or `enum` here")
+                    .with_label(self.span(), "expected `struct`, `union`, or `enum` here")
                     .with_secondary(first, "attribute written here"),
                 );
             }
@@ -381,17 +382,34 @@ impl Parser<'_> {
         (derives, first_derive, links)
     }
 
+    /// Dispatches a top-level `union` or `enum` declaration (RFC-0018 §4.2–§4.3).
+    fn parse_enum_item(
+        &mut self,
+        derives: Vec<Ident>,
+        attr_start: Option<Span>,
+        is_pub: bool,
+    ) -> Option<Item> {
+        if self.at(&TokenKind::Enum) {
+            self.reject_pure_enum_decl();
+            return None;
+        }
+        self.parse_enum_decl(derives, attr_start).map(|mut decl| {
+            decl.is_pub = is_pub;
+            Item::Enum(decl)
+        })
+    }
+
     /// Reports `@derive` / `@link` attributes that precede neither `struct`,
-    /// `enum` nor `extern`.
+    /// `union`, `enum` nor `extern`.
     fn report_misplaced_attrs(&mut self, first_derive: Option<Span>, links: &[LinkAttr]) {
         if let Some(first) = first_derive {
             let span = self.error_span();
             let found = self.kind().describe();
             self.report(
                 Diagnostic::error(format!(
-                    "`@derive(...)` can only be applied to a `struct` or `enum`, found {found}"
+                    "`@derive(...)` can only be applied to a `struct`, `union`, or `enum`, found {found}"
                 ))
-                .with_label(span, "expected `struct` or `enum` here")
+                .with_label(span, "expected `struct`, `union`, or `enum` here")
                 .with_secondary(first, "attribute written here"),
             );
         }
@@ -428,7 +446,7 @@ impl Parser<'_> {
             _ if self.line_start() => {}
             TokenKind::Eof | TokenKind::At => {}
             // `@derive(Eq) struct P {}`: report, then parse the item anyway.
-            TokenKind::Struct | TokenKind::Enum | TokenKind::Pub => {
+            TokenKind::Struct | TokenKind::Union | TokenKind::Enum | TokenKind::Pub => {
                 let span = self.span();
                 let item = self.kind().describe();
                 self.report(
@@ -505,8 +523,10 @@ impl Parser<'_> {
             let before = self.pos();
             match self.kind() {
                 TokenKind::Pub
-                    if matches!(self.kind_at(1), TokenKind::Ident(_))
-                        && matches!(self.kind_at(2), TokenKind::Colon) =>
+                    if matches!(
+                        self.kind_at(1),
+                        TokenKind::Ident(_) | TokenKind::Enum | TokenKind::Union
+                    ) && matches!(self.kind_at(2), TokenKind::Colon) =>
                 {
                     self.reject_pub_field();
                     self.parse_field_group(fields);
@@ -517,8 +537,8 @@ impl Parser<'_> {
                 }
                 TokenKind::Fn => self.reject_method_in_struct(name),
                 TokenKind::Pass => self.reject_retired_pass(),
-                // `enum: T` is reported by the field parser (RFC-0008 §4.1 #1).
-                TokenKind::Ident(_) | TokenKind::Enum
+                // `enum: T` / `union: T` are reported by the field parser.
+                TokenKind::Ident(_) | TokenKind::Enum | TokenKind::Union
                     if matches!(self.kind_at(1), TokenKind::Colon) =>
                 {
                     self.parse_field_group(fields);

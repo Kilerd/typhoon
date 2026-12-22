@@ -1,0 +1,28 @@
+# Transitional PR 1 diagnostic for top-level `enum` declarations before pure
+# `enum` lands in the follow-up PR (RFC-0018 §4.3 #3): clean recovery skips the
+# declaration body without cascading errors.
+# milestone: M4
+# errors: 3
+# error: pure `enum` is not supported yet
+# error: use `union` for tagged sum types; pure `enum` arrives in the follow-up PR
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+pub enum Dir {
+    North
+    South
+}
+
+@derive(Eq)
+enum Flag {
+    On
+    Off
+}
+
+fn main() {
+    print(1);
+}

@@ -436,7 +436,7 @@ fn an_attribute_shares_its_line_with_no_other_attribute_or_item() {
     // At the end of the file only the missing item is reported.
     assert_eq!(
         messages("@derive(Eq)"),
-        ["`@derive(...)` can only be applied to a `struct` or `enum`, found end of file"]
+        ["`@derive(...)` can only be applied to a `struct`, `union`, or `enum`, found end of file"]
     );
 }
 

@@ -4,7 +4,7 @@
 use typhoon_diag::{Diagnostics, SourceMap, render_all};
 use typhoon_sema::check_module;
 use typhoon_sema::hir::Program;
-use typhoon_sema::types::{EnumInfo, EnumLayout, InlineLayout, SlotClass};
+use typhoon_sema::types::{EnumInfo, EnumKind, EnumLayout, InlineLayout, SlotClass};
 
 /// Type-checks `src`, panicking with the rendered diagnostics on failure.
 #[track_caller]
@@ -39,14 +39,35 @@ fn inline<'p>(program: &'p Program, name: &str) -> &'p InlineLayout {
 
 #[test]
 fn unit_only_enums_are_tier_1() {
-    let program = ok("enum Color {\n    Red\n    Green\n}\n\nfn main() {}\n");
-    assert_eq!(info(&program, "Color").layout, EnumLayout::Unit);
+    let program = ok("union Color {\n    Red\n    Green\n}\n\nfn main() {}\n");
+    let color = info(&program, "Color");
+    assert_eq!(color.kind, EnumKind::Union);
+    assert_eq!(color.layout, EnumLayout::Unit);
+}
+
+#[test]
+fn const_match_union_and_enum_arms_are_disjoint() {
+    let program = ok(concat!(
+        "union Dir { North, South }\n\n",
+        "fn classify<T>(x: T) -> str {\n",
+        "    const match T {\n",
+        "        enum => { @compile_error(\"enum arm must not match union\"); }\n",
+        "        union => { \"union\" }\n",
+        "        _ => { \"other\" }\n",
+        "    }\n",
+        "}\n\n",
+        "fn main() {\n",
+        "    print(classify(Dir.North));\n",
+        "}\n",
+    ));
+    let dumped = typhoon_sema::dump_program(&program);
+    assert!(dumped.contains("\"union\""), "{dumped}");
 }
 
 #[test]
 fn slots_are_shared_by_class_between_variants() {
     let program = ok(concat!(
-        "enum Mid {\n    A(int, float)\n    B(int, int)\n    C\n}\n\n",
+        "union Mid {\n    A(int, float)\n    B(int, int)\n    C\n}\n\n",
         "fn main() {}\n",
     ));
     let mid = inline(&program, "Mid");
@@ -61,8 +82,8 @@ fn slots_are_shared_by_class_between_variants() {
 #[test]
 fn aggregate_payloads_spread_over_slots_leaf_by_leaf() {
     let program = ok(concat!(
-        "enum Inner {\n    P(int)\n    Q(bool)\n}\n\n",
-        "enum Mixed {\n    Opt(int | None)\n    Res(Result<int, str>)\n",
+        "union Inner {\n    P(int)\n    Q(bool)\n}\n\n",
+        "union Mixed {\n    Opt(int | None)\n    Res(Result<int, str>)\n",
         "    Tup(tuple<bool, int>)\n    Nest(Inner)\n    Two(bool, bool)\n}\n\n",
         "fn main() {}\n",
     ));
@@ -89,8 +110,8 @@ fn aggregate_payloads_spread_over_slots_leaf_by_leaf() {
 #[test]
 fn more_than_32_bytes_is_tier_3() {
     let program = ok(concat!(
-        "enum Big {\n    Wide(int, int, int, int, int)\n    Small\n}\n\n",
-        "enum Edge {\n    Four(int, int, int)\n    Flag(bool)\n}\n\n",
+        "union Big {\n    Wide(int, int, int, int, int)\n    Small\n}\n\n",
+        "union Edge {\n    Four(int, int, int)\n    Flag(bool)\n}\n\n",
         "fn main() {}\n",
     ));
     let big = info(&program, "Big");
@@ -103,7 +124,7 @@ fn more_than_32_bytes_is_tier_3() {
 #[test]
 fn containment_through_a_container_is_not_recursion() {
     let program = ok(concat!(
-        "enum Json {\n    Null\n    Bool(bool)\n    Num(float)\n    Str(str)\n",
+        "union Json {\n    Null\n    Bool(bool)\n    Num(float)\n    Str(str)\n",
         "    Arr(list<Json>)\n    Obj(dict<str, Json>)\n}\n\n",
         "fn main() {}\n",
     ));
@@ -118,9 +139,9 @@ fn containment_through_a_container_is_not_recursion() {
 #[test]
 fn value_recursion_through_other_enums_is_tier_3() {
     let program = ok(concat!(
-        "enum Expr {\n    Lit(int)\n    Call(Stmt)\n}\n\n",
-        "enum Stmt {\n    Eval(Expr)\n    Pair(tuple<Expr, int>)\n    Opt(Expr | None)\n}\n\n",
-        "enum Leaf {\n    Holds(Expr)\n}\n\n",
+        "union Expr {\n    Lit(int)\n    Call(Stmt)\n}\n\n",
+        "union Stmt {\n    Eval(Expr)\n    Pair(tuple<Expr, int>)\n    Opt(Expr | None)\n}\n\n",
+        "union Leaf {\n    Holds(Expr)\n}\n\n",
         "fn main() {}\n",
     ));
     for name in ["Expr", "Stmt"] {
@@ -136,7 +157,7 @@ fn value_recursion_through_other_enums_is_tier_3() {
 #[test]
 fn generic_tuple_variant_too_few_args_points_to_call_site() {
     let src = concat!(
-        "enum Either<L, R> {\n",
+        "union Either<L, R> {\n",
         "    Left(L)\n",
         "    Right(R)\n",
         "}\n",
@@ -171,12 +192,12 @@ fn generic_tuple_variant_too_few_args_points_to_call_site() {
 #[test]
 fn on_demand_batch_freezes_generic_cycle_and_pair_tier_2() {
     let program = ok(concat!(
-        "enum Pair<T> {\n    Both(T, T)\n}\n\n",
-        "enum WithStr {\n    Text(str)\n    Flag\n}\n\n",
-        "enum OnlyScalar {\n    Num(int)\n    Flag\n}\n\n",
+        "union Pair<T> {\n    Both(T, T)\n}\n\n",
+        "union WithStr {\n    Text(str)\n    Flag\n}\n\n",
+        "union OnlyScalar {\n    Num(int)\n    Flag\n}\n\n",
         "struct Holder<T> {\n    p: Pair<T>\n}\n\n",
-        "enum Ping<T> {\n    Stop(T)\n    ToPong(Pong<T>)\n}\n\n",
-        "enum Pong<T> {\n    Leaf(T)\n    ToPing(Ping<T>)\n}\n\n",
+        "union Ping<T> {\n    Stop(T)\n    ToPong(Pong<T>)\n}\n\n",
+        "union Pong<T> {\n    Leaf(T)\n    ToPing(Ping<T>)\n}\n\n",
         "fn main() {\n",
         "    let _: Pair<WithStr> = Pair.Both(WithStr.Text(\"a\"), WithStr.Flag);\n",
         "    let _: Pair<OnlyScalar> = Pair.Both(OnlyScalar.Num(1), OnlyScalar.Flag);\n",

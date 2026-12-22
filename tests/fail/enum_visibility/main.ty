@@ -4,7 +4,7 @@
 # milestone: M4
 # errors: 2
 # error: private struct `Secret` in the public interface of `Leaky`
-# error: enum `Private` is private to module `shapes`
+# error: union `Private` is private to module `shapes`
 
 import shapes;
 

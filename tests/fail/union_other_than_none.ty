@@ -1,8 +1,10 @@
-# `T | None` is the only union; anything else is rejected by name
-# (DESIGN 3.10).
+# `T | None` is the only optional type formed with `|`; anything else is
+# rejected by name (DESIGN 3.10, RFC-0018 §4.2 #4).
 # milestone: M3
-# error: the union `int | str` is not supported
-# error: only `T | None` may be written as a union
+# error: `int | str` is not a valid optional type
+# error: only `T | None` is allowed with `|`
+# error: use `T | None` for an optional value, or declare a `union` for other sum types
+# error: `|` only forms optional types `T | None`; see DESIGN.md section 3.10
 
 fn parse(text: str) -> int | str {
     return text;

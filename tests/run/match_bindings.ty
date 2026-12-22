@@ -22,7 +22,7 @@ struct Box {
     n: int
 }
 
-enum Pair {
+union Pair {
     Both(int, int)
 }
 

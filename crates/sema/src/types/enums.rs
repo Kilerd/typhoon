@@ -7,6 +7,8 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+pub use typhoon_ast::EnumKind;
+
 use super::{FieldInfo, Nominal, StructPath, Type, TypeId, TypeTable};
 
 /// A handle to one enum inside a [`TypeTable`].
@@ -113,18 +115,19 @@ pub struct InlineLayout {
 /// The canonical inline size up to which an enum is Tier 2.
 const MAX_INLINE_BYTES: u64 = 32;
 
-/// The layout and variants of one enum.
+/// The layout and variants of one enum or tagged union.
 #[derive(Debug, Clone)]
 pub struct EnumInfo {
-    /// The enum name as run-time text spells it: always bare (RFC-0005
-    /// §4.3 #7).
+    /// Whether this was declared with `union` or `enum` (RFC-0018).
+    pub kind: EnumKind,
+    /// The name as run-time text spells it: always bare (RFC-0005 §4.3 #7).
     pub name: String,
-    /// Where the enum is declared.
+    /// Where it is declared.
     pub path: StructPath,
-    /// The variants, in declaration order.
+    /// The variants or members, in declaration order.
     pub variants: Vec<VariantInfo>,
-    /// Whether the enum contains itself by value, directly or through other
-    /// enums (RFC-0008 §4.2 #3).
+    /// Whether the type contains itself by value, directly or through other
+    /// unions (RFC-0008 §4.2 #3).
     pub is_recursive: bool,
     /// The tier, frozen by [`TypeTable::freeze_layouts`]; `Heap` until then.
     pub layout: EnumLayout,
@@ -145,6 +148,7 @@ impl TypeTable {
     pub fn declare_enum(&mut self, path: StructPath) -> (EnumId, TypeId) {
         let id = EnumId(self.enums.len() as u32);
         self.enums.push(EnumInfo {
+            kind: EnumKind::Union,
             name: path.base.clone(),
             path,
             variants: Vec::new(),
@@ -153,6 +157,11 @@ impl TypeTable {
         });
         let ty = self.intern(Type::Enum(id));
         (id, ty)
+    }
+
+    /// Sets the [`EnumKind`] of an enum declared by [`TypeTable::declare_enum`].
+    pub fn set_enum_kind(&mut self, id: EnumId, kind: EnumKind) {
+        self.enums[id.index()].kind = kind;
     }
 
     /// Fills in the variants of an enum declared by

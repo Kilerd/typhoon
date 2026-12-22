@@ -62,7 +62,7 @@ fn counts_are_pluralized() {
 #[test]
 fn generic_enum_uninferrable_type_arg_help_matches_rfc() {
     let src = "\
-enum Either<L, R> {
+union Either<L, R> {
     Left(L)
     Right(R)
 }

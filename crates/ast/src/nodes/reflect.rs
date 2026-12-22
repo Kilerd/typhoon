@@ -46,7 +46,7 @@ pub enum ReflectExpr {
     ConstIf(ConstIf),
     /// `const build ...`.
     ConstBuild(ConstBuild),
-    /// `@field(...)`, `@type_name(...)`, `@enum_tag(...)` or
+    /// `@field(...)`, `@type_name(...)`, `@union_tag(...)` or
     /// `@compile_error(...)`.
     Meta(MetaExpr),
 }
@@ -132,7 +132,9 @@ pub enum TypePatternKind {
     Wildcard,
     /// `struct`, which matches every struct type.
     Struct,
-    /// `enum`, which matches every enum type.
+    /// `union`, which matches every tagged union type.
+    Union,
+    /// `enum`, which matches every pure enum type.
     Enum,
     /// `tuple`, which matches every tuple type.
     Tuple,
@@ -206,10 +208,12 @@ pub enum ConstIter {
     Fields(TypeExpr),
     /// `@tuple_fields(T)`: the members of a tuple.
     TupleFields(TypeExpr),
-    /// `@variants(T)`: the variants of an enum.
+    /// `@variants(T)`: the variants of a tagged union.
     Variants(TypeExpr),
     /// `@variant_fields(v)`: the payload fields of the variant descriptor `v`.
     VariantFields(Ident),
+    /// `@members(T)`: the members of a pure enum.
+    Members(TypeExpr),
 }
 
 /// `const build T for f { ... }`, `const build v for f { ... }`, or `const
@@ -247,8 +251,8 @@ pub enum MetaExpr {
     },
     /// `@type_name(T)`: the name of a type, as a `str`.
     TypeName(TypeExpr),
-    /// `@enum_tag(x)`: the tag of an enum value, as an `int`.
-    EnumTag(Expr),
+    /// `@union_tag(x)`: the tag of a tagged union value, as an `int`.
+    UnionTag(Expr),
     /// `@compile_error(msg)`: a compile error with the constant message.
     CompileError(Expr),
 }

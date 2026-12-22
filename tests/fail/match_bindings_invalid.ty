@@ -18,7 +18,7 @@
 
 const LIMIT: int = 10;
 
-enum Pair {
+union Pair {
     Both(int, int)
 }
 

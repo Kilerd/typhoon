@@ -41,19 +41,19 @@ fn the_dump_shows_a_type_dispatch_and_its_patterns() {
 
 #[test]
 fn the_dump_shows_a_variant_dispatch_as_a_value() {
-    insta::assert_snapshot!(stmts_dump("let n = const match x as v(p) { @enum_tag(x) };"), @r"
-    Module @0..66
-      FnDecl `main` @0..65
-        body Block @10..65
-          Let `n` @16..62
-            value ConstMatchExpr (variant) @24..62
+    insta::assert_snapshot!(stmts_dump("let n = const match x as v(p) { @union_tag(x) };"), @r"
+    Module @0..67
+      FnDecl `main` @0..66
+        body Block @10..66
+          Let `n` @16..63
+            value ConstMatchExpr (variant) @24..63
               keyword `const match` @24..35
               subject Name `x` @36..37
               variant `v` @41..42
               payload `p` @43..44
-              body Block @46..62
-                tail Meta `@enum_tag` @48..60
-                  Name `x` @58..59
+              body Block @46..63
+                tail Meta `@union_tag` @48..61
+                  Name `x` @59..60
     ");
 }
 

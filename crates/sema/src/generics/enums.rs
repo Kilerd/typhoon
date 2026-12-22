@@ -766,8 +766,8 @@ impl Checker<'_> {
             .and_then(|t| t.decl.variants.first())
             .map_or("Name", |v| v.name.as_str());
         self.error(
-            Diagnostic::error(format!("enum `{display}` cannot be called"))
-                .with_label(name.span, "an enum is a type, not a function")
+            Diagnostic::error(format!("union `{display}` cannot be called"))
+                .with_label(name.span, "a union is a type, not a function")
                 .with_help(format!("construct a variant such as `{display}.{first}`")),
         );
         self.error_expr(span)

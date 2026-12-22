@@ -491,13 +491,15 @@ impl Checker<'_> {
         }
         let shown = type_path.text();
         let label = match param {
-            Some(_) if text != "Self" => "a type parameter, not an enum",
-            Some(_) | None => "not an enum",
+            Some(_) if text != "Self" => "a type parameter, not a union or enum",
+            Some(_) | None => "not a union or enum",
         };
         self.error(
-            Diagnostic::error(format!("cannot find enum `{shown}`"))
+            Diagnostic::error(format!("cannot find union or enum `{shown}`"))
                 .with_label(type_path.span(), label)
-                .with_help("a variant pattern is written `Enum.Variant`"),
+                .with_help(
+                    "a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+                ),
         );
         None
     }

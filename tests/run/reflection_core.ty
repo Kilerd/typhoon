@@ -44,7 +44,7 @@ struct Box<T> {
     val: T
 }
 
-enum Color {
+union Color {
     Red
     Blue
 }
@@ -106,7 +106,7 @@ fn describe<T>(x: T) -> str {
                 Err(_) => { "result-val=err" }
             }
         }
-        enum => { f"enum={@type_name(T)}" }
+        union => { f"enum={@type_name(T)}" }
         tuple => {
             let mut out = "tuple=(";
             const for m in @tuple_fields(T) {

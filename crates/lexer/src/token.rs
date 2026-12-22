@@ -87,7 +87,9 @@ pub enum TokenKind {
     Fn,
     /// `struct` (RFC-0001)
     Struct,
-    /// `enum` (RFC-0008)
+    /// `union` (RFC-0018)
+    Union,
+    /// `enum` (RFC-0008, RFC-0018)
     Enum,
     /// `impl` (RFC-0001)
     Impl,
@@ -286,6 +288,7 @@ impl TokenKind {
         let kind = match text {
             "fn" => TokenKind::Fn,
             "struct" => TokenKind::Struct,
+            "union" => TokenKind::Union,
             "enum" => TokenKind::Enum,
             "impl" => TokenKind::Impl,
             "trait" => TokenKind::Trait,
@@ -392,6 +395,7 @@ impl TokenKind {
         let text = match self {
             TokenKind::Fn => "fn",
             TokenKind::Struct => "struct",
+            TokenKind::Union => "union",
             TokenKind::Enum => "enum",
             TokenKind::Impl => "impl",
             TokenKind::Trait => "trait",
@@ -439,6 +443,7 @@ impl TokenKind {
             self,
             TokenKind::Fn
                 | TokenKind::Struct
+                | TokenKind::Union
                 | TokenKind::Enum
                 | TokenKind::Impl
                 | TokenKind::Trait

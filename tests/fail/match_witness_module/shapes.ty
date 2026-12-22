@@ -1,4 +1,4 @@
-pub enum Kind {
+pub union Kind {
     Circle
     Square
     Line

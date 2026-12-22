@@ -31,7 +31,7 @@ impl Checker<'_> {
         }
     }
 
-    /// `T | None`, the only union typhoon has (DESIGN §3.8, §3.10).
+    /// `T | None`, the optional type formed with `|` (DESIGN §3.8, §3.10; RFC-0018 §4.2 #4).
     fn resolve_union(&mut self, members: &[ast::TypeExpr], span: Span) -> TypeId {
         let resolved: Vec<TypeId> = members.iter().map(|m| self.resolve_type(m)).collect();
         if resolved.contains(&TypeId::ERROR) {
@@ -61,22 +61,22 @@ impl Checker<'_> {
         let (message, label) = if others.is_empty() {
             (
                 "`None | None` is not a type".to_string(),
-                "a union needs a member besides `None`",
+                "an optional type needs a member besides `None`",
             )
         } else {
             (
-                format!("the union `{}` is not supported", written.join(" | ")),
-                "only `T | None` may be written as a union",
+                format!("`{}` is not a valid optional type", written.join(" | ")),
+                "only `T | None` is allowed with `|`",
             )
         };
         self.error(
             Diagnostic::error(message)
                 .with_label(span, label)
                 .with_help(
-                    "use `T | None` for a value that may be absent, \
-                     or a struct to hold the alternatives",
+                    "use `T | None` for an optional value, \
+                     or declare a `union` for other sum types",
                 )
-                .with_note("typhoon's only union is `T | None`, see DESIGN.md section 3.10"),
+                .with_note("`|` only forms optional types `T | None`; see DESIGN.md section 3.10"),
         );
         TypeId::ERROR
     }

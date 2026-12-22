@@ -1,7 +1,8 @@
-//! `enum` declarations (RFC-0008 §4.1).
+//! Tagged `union` declarations and PR 1 `enum` transitional rejection
+//! (RFC-0008 §4.1, RFC-0018 §4.2–§4.3).
 
 use typhoon_ast::{
-    EnumDecl, Ident, TypeExpr, TypeExprKind, VariantDecl, VariantField, VariantPayload,
+    EnumDecl, EnumKind, Ident, TypeExpr, TypeExprKind, VariantDecl, VariantField, VariantPayload,
 };
 use typhoon_diag::{Diagnostic, Span};
 use typhoon_lexer::TokenKind;
@@ -9,7 +10,7 @@ use typhoon_lexer::TokenKind;
 use crate::parser::Parser;
 
 impl Parser<'_> {
-    /// `enum Name<T> { variants }`, at `enum`, with the traits of the
+    /// `union Name<T> { variants }`, at `union`, with the traits of the
     /// `@derive(...)` line above it; `attr_start` is where the attribute (or
     /// `pub`) starts.
     pub(crate) fn parse_enum_decl(
@@ -18,13 +19,14 @@ impl Parser<'_> {
         attr_start: Option<Span>,
     ) -> Option<EnumDecl> {
         let start = attr_start.unwrap_or_else(|| self.span());
-        self.bump(); // `enum`
-        let Some(name) = self.expect_ident("an enum name") else {
+        self.bump(); // `union`
+        let Some(name) = self.expect_ident("a union name") else {
             self.sync_to_item();
             return None;
         };
         let generics = self.parse_generic_params();
         let mut decl = EnumDecl {
+            kind: EnumKind::Union,
             is_pub: false,
             derives,
             name,
@@ -32,7 +34,7 @@ impl Parser<'_> {
             variants: Vec::new(),
             span: start,
         };
-        if !self.expect_lbrace("the enum header", true) {
+        if !self.expect_lbrace("the union header", true) {
             decl.span = start.merge(self.prev_span());
             return Some(decl);
         }
@@ -40,11 +42,11 @@ impl Parser<'_> {
         let errors = self.diag_count();
         let end = self.parse_enum_body(&mut decl.variants);
         if decl.variants.is_empty() && self.diag_count() == errors {
-            // RFC-0008 §4.2 #1.
+            // RFC-0008 §4.2 #1, RFC-0018 §4.8 #3.
             self.report(
-                Diagnostic::error("an `enum` must declare at least one variant")
+                Diagnostic::error("a `union` must declare at least one variant")
                     .with_label(open.merge(end), "no variants")
-                    .with_secondary(decl.name.span, "enum declared here"),
+                    .with_secondary(decl.name.span, "union declared here"),
             );
         }
         self.end_decl();
@@ -52,7 +54,30 @@ impl Parser<'_> {
         Some(decl)
     }
 
-    /// The `{ ... }` of an `enum`, after its `{`: variants separated by
+    /// Reports a top-level `enum` declaration during PR 1 before pure `enum`
+    /// arrives (RFC-0018 §4.3 #3), at `enum`, and skips past its body cleanly.
+    pub(crate) fn reject_pure_enum_decl(&mut self) {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("pure `enum` is not supported yet")
+                .with_label(span, "pure `enum` is not supported yet")
+                .with_help(
+                    "use `union` for tagged sum types; pure `enum` arrives in the follow-up PR",
+                ),
+        );
+        self.bump(); // `enum`
+        while !matches!(self.kind(), TokenKind::LBrace | TokenKind::Eof) && !self.line_start() {
+            self.bump();
+        }
+        if self.at(&TokenKind::LBrace) {
+            self.skip_block();
+            self.eat(&TokenKind::Semi);
+        } else {
+            self.sync_to_item();
+        }
+    }
+
+    /// The `{ ... }` of a `union`, after its `{`: variants separated by
     /// line breaks, commas or both. Returns the span of the closing `}`.
     fn parse_enum_body(&mut self, variants: &mut Vec<VariantDecl>) -> Span {
         loop {
@@ -65,7 +90,7 @@ impl Parser<'_> {
                 self.bump();
             }
         }
-        self.expect(&TokenKind::RBrace, "`}` to close the enum body");
+        self.expect(&TokenKind::RBrace, "`}` to close the union body");
         self.prev_span()
     }
 
@@ -196,7 +221,7 @@ impl Parser<'_> {
             self.bump(); // `=`
             let value = self.parse_expr();
             self.report(
-                Diagnostic::error("enum variant fields cannot have default values")
+                Diagnostic::error("union variant fields cannot have default values")
                     .with_label(eq.merge(value.span), "remove the default value"),
             );
         }
@@ -205,11 +230,13 @@ impl Parser<'_> {
     }
 
     /// Whether the current payload item is `name: T`, past a stray `pub`;
-    /// `enum:` counts, so `expect_ident` reports the keyword once.
+    /// `enum:` and `union:` count, so `expect_ident` reports the keyword once.
     fn at_named_field(&self) -> bool {
         let at = usize::from(self.at(&TokenKind::Pub));
-        matches!(self.kind_at(at), TokenKind::Ident(_) | TokenKind::Enum)
-            && self.kind_at(at + 1) == &TokenKind::Colon
+        matches!(
+            self.kind_at(at),
+            TokenKind::Ident(_) | TokenKind::Enum | TokenKind::Union
+        ) && self.kind_at(at + 1) == &TokenKind::Colon
     }
 
     /// Reports a Rust-style `Name { field: T }` variant, at `{`, and reads
@@ -220,8 +247,10 @@ impl Parser<'_> {
         self.bump(); // `{`
         let mut fields = Vec::new();
         let empty = self.at(&TokenKind::RBrace);
-        while matches!(self.kind(), TokenKind::Ident(_) | TokenKind::Enum)
-            && self.kind_at(1) == &TokenKind::Colon
+        while matches!(
+            self.kind(),
+            TokenKind::Ident(_) | TokenKind::Enum | TokenKind::Union
+        ) && self.kind_at(1) == &TokenKind::Colon
         {
             let Some(field) = self.parse_variant_field() else {
                 break;
@@ -252,7 +281,7 @@ impl Parser<'_> {
             ("named fields go in parentheses", help)
         };
         self.report(
-            Diagnostic::error("brace-style enum variants are not supported")
+            Diagnostic::error("brace-style union variants are not supported")
                 .with_label(open, label)
                 .with_help(help),
         );
@@ -270,9 +299,9 @@ impl Parser<'_> {
     fn reject_pub_variant(&mut self) {
         let span = self.span();
         self.report(
-            Diagnostic::error("variants take the visibility of their enum")
+            Diagnostic::error("variants take the visibility of their union")
                 .with_label(span, "a variant has no visibility of its own")
-                .with_help("remove `pub`; every variant of a `pub enum` is public"),
+                .with_help("remove `pub`; every variant of a `pub union` is public"),
         );
         self.bump(); // `pub`
     }

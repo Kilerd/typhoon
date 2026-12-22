@@ -18,7 +18,7 @@ use common::{assert_contains, ir};
 fn tier_1_is_an_i32_tag() {
     let ir = ir("\
 @derive(Repr)
-enum Color {
+union Color {
     Red
     Green
     Blue
@@ -51,7 +51,7 @@ fn main() {
 fn tier_2_is_an_inline_aggregate_with_zeroed_slots() {
     let ir = ir("\
 @derive(Eq)
-enum Token {
+union Token {
     Int(int)
     Flag(bool)
     End
@@ -86,7 +86,7 @@ fn main() {
 #[test]
 fn tier_3_is_a_heap_object_singleton_or_null() {
     let ir = ir("\
-enum Expr {
+union Expr {
     Num(int)
     Neg(Expr)
     Zero
@@ -137,12 +137,12 @@ struct Named {
     t: Text
 }
 
-enum Num {
+union Num {
     Int(int)
     Flag(bool)
 }
 
-enum Text {
+union Text {
     Str(str)
     Flag(bool)
 }
@@ -171,16 +171,16 @@ struct BeforeFlat {
     p: Pair<OnlyScalar>
 }
 
-enum Pair<T> {
+union Pair<T> {
     Both(T, T)
 }
 
-enum WithStr {
+union WithStr {
     Text(str)
     Flag
 }
 
-enum OnlyScalar {
+union OnlyScalar {
     Num(int)
     Flag
 }
@@ -201,12 +201,12 @@ struct Holder<T> {
     p: Pair<T>
 }
 
-enum Ping<T> {
+union Ping<T> {
     Stop(T)
     ToPong(Pong<T>)
 }
 
-enum Pong<T> {
+union Pong<T> {
     Leaf(T)
     ToPing(Ping<T>)
 }

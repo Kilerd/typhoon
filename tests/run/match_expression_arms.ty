@@ -22,7 +22,7 @@
 
 import std.process as proc;
 
-enum Color {
+union Color {
     Red
     Green
     Blue

@@ -17,12 +17,12 @@ struct SBefore {
 }
 
 @derive(Eq, Repr)
-enum Pair<T> {
+union Pair<T> {
     Both(T, T)
 }
 
 @derive(Eq, Repr)
-enum B {
+union B {
     Text(str)
     Flag(bool)
 }
@@ -37,13 +37,13 @@ struct Box<T> {
 }
 
 @derive(Eq, Repr)
-enum A {
+union A {
     Leaf(int)
     Node(Pair<A>)
 }
 
 @derive(Eq, Repr)
-enum Tree<T> {
+union Tree<T> {
     Empty
     Leaf(T)
     Branch(left: Tree<T>, value: T, right: Tree<T>)

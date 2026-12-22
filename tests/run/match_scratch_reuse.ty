@@ -8,14 +8,14 @@
 # expect: loop=120
 # expect: expr=11,22,33,44
 
-enum Color {
+union Color {
     Red
     Green
     Blue
     Yellow
 }
 
-enum Kind {
+union Kind {
     A
     B
     C

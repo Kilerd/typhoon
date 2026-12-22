@@ -18,7 +18,7 @@
 # expect: Light.Green Light.Red
 # expect: overlapping 2
 
-enum Dir {
+union Dir {
     North
     East
     South
@@ -26,7 +26,7 @@ enum Dir {
 }
 
 @derive(Repr)
-enum Token {
+union Token {
     Plus
     Minus
     Num(int)
@@ -34,23 +34,23 @@ enum Token {
     Pair(a: int, b: int)
 }
 
-enum Inner {
+union Inner {
     Leaf(Dir)
     Many(count: int, dir: Dir)
 }
 
-enum Wrap {
+union Wrap {
     One(Inner)
     Two(Inner, Inner)
 }
 
-enum Tree {
+union Tree {
     Leaf(int)
     Node(left: Tree, right: Tree)
 }
 
 @derive(Repr)
-enum Light {
+union Light {
     Red
     Amber
     Green

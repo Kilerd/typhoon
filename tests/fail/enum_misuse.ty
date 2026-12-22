@@ -3,9 +3,9 @@
 # members, and each payload shape takes its own argument form.
 # milestone: M4
 # errors: 10
-# error: enum `Color` is a type, not a value
+# error: union `Color` is a type, not a value
 # error: variant `Red` must be accessed on the type `Color`, not a value
-# error: cannot access variant field `r` directly on enum `Shape`
+# error: cannot access variant field `r` directly on union `Shape`
 # error: unit variant `Color.Red` takes no arguments
 # error: write `Color.Red` without `()`
 # error: tuple variant `Shape.Square` takes positional arguments only
@@ -13,15 +13,15 @@
 # error: variant `Shape.Square` requires arguments
 # error: `Color` has no variant `Purple`
 # error: `Shape.Square` takes 1 argument but 2 were supplied
-# error: enum `Color` cannot be called
+# error: union `Color` cannot be called
 # error: construct a variant such as `Color.Red`
 
-enum Color {
+union Color {
     Red
     Green
 }
 
-enum Shape {
+union Shape {
     Circle(r: float)
     Square(int)
 }

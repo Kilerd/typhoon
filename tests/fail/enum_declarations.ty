@@ -6,15 +6,15 @@
 # error: the variant `Red` is declared twice
 # error: the field `x` is declared twice
 # error: a payload field cannot have type `None`
-# error: member `Green` conflicts with variant `Green` of enum `Color`
+# error: member `Green` conflicts with variant `Green` of union `Color`
 
-enum Color {
+union Color {
     Red
     Green
     Red
 }
 
-enum Point {
+union Point {
     At(x: int, x: int)
     Nothing(None)
 }

@@ -28,7 +28,7 @@
 
 # Tier 1: every variant is a unit.
 @derive(Eq, Repr)
-enum Color {
+union Color {
     Red
     Green
     Blue
@@ -36,7 +36,7 @@ enum Color {
 
 # Tier 2: `{ i32, i8, ptr, i64, double }`, 32 bytes.
 @derive(Eq, Repr)
-enum Token {
+union Token {
     Int(int)
     Float(float)
     Flag(bool)
@@ -47,7 +47,7 @@ enum Token {
 
 # Tier 3: value-recursive.
 @derive(Eq, Repr)
-enum Expr {
+union Expr {
     Num(int)
     Neg(Expr)
     Add(lhs: Expr, rhs: Expr)
@@ -55,7 +55,7 @@ enum Expr {
 
 # Tier 3: five `int`s are more than 32 bytes.
 @derive(Eq, Repr)
-enum Big {
+union Big {
     Wide(int, int, int, int, int)
     Small
 }

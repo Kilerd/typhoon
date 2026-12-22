@@ -107,6 +107,9 @@ impl Parser<'_> {
             TokenKind::Else => self.reject_stray_else(),
             TokenKind::Fn => self.reject_nested_decl("functions", "a `fn`", "function"),
             TokenKind::Struct => self.reject_nested_decl("structs", "a `struct`", "struct"),
+            TokenKind::Union => {
+                self.reject_nested_decl("`union` declarations", "a `union`", "`union`")
+            }
             TokenKind::Enum => {
                 self.reject_nested_decl("`enum` declarations", "an `enum`", "`enum`")
             }
@@ -410,16 +413,20 @@ impl Parser<'_> {
     pub(crate) fn reject_nested_attribute(&mut self) -> Option<Stmt> {
         let span = self.span();
         self.report(
-            Diagnostic::error("attributes are only allowed on top-level structs and enums")
+            Diagnostic::error("attributes are only allowed on top-level structs, unions and enums")
                 .with_label(span, "an attribute inside a function")
-                .with_help("write `@derive(...)` on the line above a top-level `struct` or `enum`"),
+                .with_help(
+                    "write `@derive(...)` on the line above a top-level `struct`, `union`, or \
+                     `enum`",
+                ),
         );
         self.recover_from_stray_header();
         None
     }
 
-    /// Reports a disallowed nested declaration (`fn`, `struct`, `enum`,
-    /// `impl` or `trait`) inside a function body and recovers past its block.
+    /// Reports a disallowed nested declaration (`fn`, `struct`, `union`,
+    /// `enum`, `impl` or `trait`) inside a function body and recovers past its
+    /// block.
     fn reject_nested_decl(&mut self, plural: &str, subject: &str, singular: &str) -> Option<Stmt> {
         let span = self.span();
         self.report(

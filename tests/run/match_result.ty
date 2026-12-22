@@ -10,7 +10,7 @@
 # expect: small big parse error: invalid digit
 
 @derive(Repr)
-enum Token {
+union Token {
     Plus
     Num(int)
     Word(str)

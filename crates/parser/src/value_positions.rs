@@ -187,7 +187,7 @@ impl Parser<'_> {
                 self.report_misplaced(Construct::ConstBuild, build.keyword, evaluation);
             }
             ReflectExpr::Meta(MetaExpr::Field { target: e, .. })
-            | ReflectExpr::Meta(MetaExpr::EnumTag(e) | MetaExpr::CompileError(e)) => {
+            | ReflectExpr::Meta(MetaExpr::UnionTag(e) | MetaExpr::CompileError(e)) => {
                 pending.push((e, evaluation));
             }
             ReflectExpr::Meta(MetaExpr::TypeName(_)) => {}

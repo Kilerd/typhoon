@@ -11,7 +11,7 @@
 # expect: kept 5
 # expect: loop 3 3
 
-enum Op {
+union Op {
     Keep(int)
     Double(int)
     Skip

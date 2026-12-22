@@ -213,8 +213,8 @@ impl Checker<'_> {
                 let found = self.types.name(ty);
                 self.error(
                     Diagnostic::error(format!(
-                        "`const build` requires a `struct`, `tuple`, or enum variant descriptor, \
-                         found `{found}`"
+                        "`const build` requires a `struct`, `tuple`, union variant, or enum \
+                         member descriptor, found `{found}`"
                     ))
                     .with_label(
                         build.target.span,

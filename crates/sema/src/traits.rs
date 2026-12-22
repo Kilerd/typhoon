@@ -686,7 +686,11 @@ impl Checker<'_> {
                         param.name.as_str()
                     ))
             } else if self.enum_by_key(&key).is_some() || self.generics.has_enum(&key) {
-                Diagnostic::error(format!("`{text}` is an enum, not a trait"))
+                let article = self
+                    .enum_by_key(&key)
+                    .map(|id| self.types.enum_info(id).kind.article())
+                    .unwrap_or("a union");
+                Diagnostic::error(format!("`{text}` is {article}, not a trait"))
                     .with_label(bound.span, "a bound must be a trait")
                     .with_help(format!(
                         "declare a trait for what `{}` needs, and implement it on `{text}`",

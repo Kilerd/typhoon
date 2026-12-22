@@ -146,7 +146,7 @@ impl Checker<'_> {
         if item.is_pub
             || !matches!(
                 item.kind,
-                ItemKind::Struct | ItemKind::Enum | ItemKind::Trait
+                ItemKind::Struct | ItemKind::Enum(_) | ItemKind::Trait
             )
         {
             return;

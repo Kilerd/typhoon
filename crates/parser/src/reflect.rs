@@ -405,7 +405,8 @@ impl Parser<'_> {
         if !descriptor {
             self.expected_with_help(
                 "`for` after the `const build` type",
-                "only a variant descriptor is built with `{}`: `const build v {}`",
+                "only a variant or enum member descriptor is built with `{}`: `const build v {}` \
+                 or `const build m {}`",
             );
             return None;
         }
@@ -415,8 +416,8 @@ impl Parser<'_> {
         if !self.eat(&TokenKind::RBrace) {
             self.expected_with_help(
                 "`}`",
-                "`const build v {}` builds a unit variant; give a payload with `const build v \
-                 for f { ... }`",
+                "`const build d {}` builds a unit variant or pure enum member; give a payload \
+                 with `const build v for f { ... }`",
             );
             self.skip_remaining_braces();
         }

@@ -1,5 +1,5 @@
 @derive(Eq, Hash, Repr)
-pub enum Rank {
+pub union Rank {
     Two
     Ace
 }

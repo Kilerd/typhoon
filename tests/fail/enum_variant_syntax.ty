@@ -4,26 +4,26 @@
 # error: unit variants do not take parentheses
 # error: write `Red` without `()`
 # error: cannot mix positional and named fields in a variant
-# error: brace-style enum variants are not supported
+# error: brace-style union variants are not supported
 # error: use parentheses for named fields: `Bin(op: Op)`
-# error: enum variant fields cannot have default values
-# error: variants take the visibility of their enum
-# error: remove `pub`; every variant of a `pub enum` is public
+# error: union variant fields cannot have default values
+# error: variants take the visibility of their union
+# error: remove `pub`; every variant of a `pub union` is public
 
-enum Op { Add }
+union Op { Add }
 
-enum Color {
+union Color {
     Red()
     Green
 }
 
-enum Bad {
+union Bad {
     Mixed(int, y: str)
     Bin { op: Op }
     Defaulted(op: Op = Op.Add)
 }
 
-pub enum Shown {
+pub union Shown {
     pub Visible
     Field(pub x: int)
 }

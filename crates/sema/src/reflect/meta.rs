@@ -11,7 +11,7 @@ use crate::types::{Type, TypeId};
 
 impl Checker<'_> {
     /// Checks a meta-primitive expression (`@field`, `@type_name`,
-    /// `@compile_error`, or placeholder `@enum_tag`).
+    /// `@compile_error`, or placeholder `@union_tag`).
     pub(super) fn check_meta_expr(&mut self, meta: &ast::MetaExpr, span: Span) -> hir::Expr {
         match meta {
             ast::MetaExpr::Field { target, desc } => self.check_field_read(target, desc, span),
@@ -21,7 +21,7 @@ impl Checker<'_> {
                 self.error_expr(span)
             }
             // Already reported by Qualify.
-            ast::MetaExpr::EnumTag(_) => self.error_expr(span),
+            ast::MetaExpr::UnionTag(_) => self.error_expr(span),
         }
     }
 
@@ -128,10 +128,10 @@ impl Checker<'_> {
             (Type::Enum(_), _) => {
                 self.error(
                     Diagnostic::error(
-                        "`@field` on an enum requires a payload handle from \
+                        "`@field` on a union requires a payload handle from \
                          `const match ... as v(payload)`",
                     )
-                    .with_label(target.span, "this is an enum value, not a payload handle"),
+                    .with_label(target.span, "this is a union value, not a payload handle"),
                 );
                 self.error_expr(span)
             }

@@ -8,7 +8,7 @@ use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::Checker;
 use crate::hir;
-use crate::types::{EnumId, Nominal, Type, TypeId, VariantShape};
+use crate::types::{EnumId, EnumKind, Nominal, Type, TypeId, VariantShape};
 
 impl Checker<'_> {
     /// The enum `expr` names when it is the bare name of an enum, or `Self`
@@ -70,8 +70,12 @@ impl Checker<'_> {
             .clone();
         let checked = match shape {
             VariantShape::Unit => {
+                let msg = match self.types.enum_info(id).kind {
+                    EnumKind::Union => format!("unit variant `{path}` takes no arguments"),
+                    EnumKind::Pure => format!("enum member `{path}` takes no arguments"),
+                };
                 self.error(
-                    Diagnostic::error(format!("unit variant `{path}` takes no arguments"))
+                    Diagnostic::error(msg)
                         .with_label(span, "called with `()`")
                         .with_help(format!("write `{path}` without `()`")),
                 );
@@ -105,16 +109,21 @@ impl Checker<'_> {
     /// type, and a value is one of its variants (RFC-0008 §4.3 #1).
     pub(crate) fn enum_called(&mut self, id: EnumId, callee_span: Span, span: Span) -> hir::Expr {
         let enum_name = self.types.nominal_name(Nominal::Enum(id));
-        let first = self
-            .types
-            .enum_info(id)
+        let info = self.types.enum_info(id);
+        let kind = info.kind.noun();
+        let article = info.kind.article();
+        let first = info
             .variants
             .first()
             .map_or_else(|| "Name".to_string(), |v| v.name.clone());
+        let help = match info.kind {
+            EnumKind::Union => format!("construct a variant such as `{enum_name}.{first}`"),
+            EnumKind::Pure => format!("access a member such as `{enum_name}.{first}`"),
+        };
         self.error(
-            Diagnostic::error(format!("enum `{enum_name}` cannot be called"))
-                .with_label(callee_span, "an enum is a type, not a function")
-                .with_help(format!("construct a variant such as `{enum_name}.{first}`")),
+            Diagnostic::error(format!("{kind} `{enum_name}` cannot be called"))
+                .with_label(callee_span, format!("{article} is a type, not a function"))
+                .with_help(help),
         );
         self.error_expr(span)
     }
@@ -196,9 +205,10 @@ impl Checker<'_> {
     /// Reports `E.name` where `E` has no variant `name`.
     pub(crate) fn no_variant(&mut self, id: EnumId, name: &ast::Ident) {
         let enum_name = self.types.nominal_name(Nominal::Enum(id));
+        let item_noun = self.types.enum_info(id).kind.item_noun();
         let text = name.as_str();
-        let mut diag = Diagnostic::error(format!("`{enum_name}` has no variant `{text}`"))
-            .with_label(name.span, "unknown variant");
+        let mut diag = Diagnostic::error(format!("`{enum_name}` has no {item_noun} `{text}`"))
+            .with_label(name.span, format!("unknown {item_noun}"));
         if self
             .methods
             .contains_key(&(Nominal::Enum(id), text.to_string()))
@@ -224,19 +234,21 @@ impl Checker<'_> {
         let enum_name = self.types.nominal_name(Nominal::Enum(id));
         let text = name.as_str();
         let info = self.types.enum_info(id);
+        let kind_noun = info.kind.noun();
+        let item_noun = info.kind.item_noun();
         let is_variant = info.variants.iter().any(|v| v.name == text);
         let is_field = info.variants.iter().any(
             |v| matches!(&v.shape, VariantShape::Named(fields) if fields.iter().any(|f| f.name == text)),
         );
         let diag = if is_variant {
             Diagnostic::error(format!(
-                "variant `{text}` must be accessed on the type `{enum_name}`, not a value"
+                "{item_noun} `{text}` must be accessed on the type `{enum_name}`, not a value"
             ))
             .with_label(name.span, "accessed on a value")
             .with_help(format!("write `{enum_name}.{text}`"))
         } else if is_field {
             Diagnostic::error(format!(
-                "cannot access variant field `{text}` directly on enum `{enum_name}`"
+                "cannot access variant field `{text}` directly on {kind_noun} `{enum_name}`"
             ))
             .with_label(name.span, "a payload field of one variant")
             .with_help("extract it with `match`")
@@ -297,39 +309,47 @@ impl Checker<'_> {
         op_span: Span,
         span: Span,
     ) -> Option<hir::Expr> {
-        let is_variant = |e: &ast::Expr| self.is_enum_variant_expr(e);
-        let variants = [is_variant(left), is_variant(right)];
-        if variants == [false, false] {
-            return None;
-        }
-        for (operand, variant) in [left, right].into_iter().zip(variants) {
-            if !variant {
+        let kinds = [
+            self.enum_variant_expr_kind(left),
+            self.enum_variant_expr_kind(right),
+        ];
+        let kind = kinds[0].or(kinds[1])?;
+        for (operand, variant) in [left, right].into_iter().zip(kinds) {
+            if variant.is_none() {
                 self.check_expr(operand);
             }
         }
+        let msg = match kind {
+            EnumKind::Union => "`is` cannot test union variants; use `match` or `==`",
+            EnumKind::Pure => "`is` cannot test enum members; use `match` or `==`",
+        };
         self.error(
-            Diagnostic::error("`is` cannot test enum variants; use `match` or `==`")
+            Diagnostic::error(msg)
                 .with_label(op_span, "`is` compares struct and `bytes` references"),
         );
         Some(self.error_expr(span))
     }
 
-    /// Whether `expr` is written as an enum variant (`E.V`, `E.V(...)`,
-    /// `E<T>.V`, `E<T>.V(...)`).
-    fn is_enum_variant_expr(&self, expr: &ast::Expr) -> bool {
+    /// The [`EnumKind`] when `expr` is written as a union variant or enum
+    /// member (`E.V`, `E.V(...)`, `E<T>.V`, `E<T>.V(...)`).
+    fn enum_variant_expr_kind(&self, expr: &ast::Expr) -> Option<EnumKind> {
         match &expr.kind {
-            ast::ExprKind::AssocValue(val) => {
-                self.template_has_variant(val.target.last(), &val.member)
-            }
-            ast::ExprKind::AssocCall(call) => {
-                self.template_has_variant(call.target.last(), &call.method)
-            }
-            _ => variant_path(expr).is_some_and(|(base, attr)| {
-                self.enum_named_by(base)
-                    .is_some_and(|id| self.types.variant_index(id, attr.as_str()).is_some())
-                    || matches!(&base.kind, ast::ExprKind::Name(name)
-                        if !self.fn_state.scope.contains(name.as_str())
-                            && self.template_has_variant(name, attr))
+            ast::ExprKind::AssocValue(val) => self
+                .template_has_variant(val.target.last(), &val.member)
+                .then_some(EnumKind::Union),
+            ast::ExprKind::AssocCall(call) => self
+                .template_has_variant(call.target.last(), &call.method)
+                .then_some(EnumKind::Union),
+            _ => variant_path(expr).and_then(|(base, attr)| {
+                if let Some(id) = self.enum_named_by(base)
+                    && self.types.variant_index(id, attr.as_str()).is_some()
+                {
+                    return Some(self.types.enum_info(id).kind);
+                }
+                matches!(&base.kind, ast::ExprKind::Name(name)
+                    if !self.fn_state.scope.contains(name.as_str())
+                        && self.template_has_variant(name, attr))
+                .then_some(EnumKind::Union)
             }),
         }
     }
@@ -346,11 +366,14 @@ impl Checker<'_> {
             })
     }
 
-    /// Reports `is` between enum values (RFC-0008 §4.2 #1).
-    pub(crate) fn is_on_enums(&mut self, op_span: Span) {
+    /// Reports `is` between union or enum values (RFC-0008 §4.2 #1, RFC-0018 §4.8 #15).
+    pub(crate) fn is_on_enums(&mut self, id: EnumId, op_span: Span) {
+        let info = self.types.enum_info(id);
+        let kind = info.kind.noun();
+        let article = info.kind.article();
         self.error(
-            Diagnostic::error("`is` cannot compare enum values")
-                .with_label(op_span, "an enum value has no identity")
+            Diagnostic::error(format!("`is` cannot compare {kind} values"))
+                .with_label(op_span, format!("{article} value has no identity"))
                 .with_help("use `==` or `match` instead"),
         );
     }

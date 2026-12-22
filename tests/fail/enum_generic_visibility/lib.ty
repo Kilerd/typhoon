@@ -6,11 +6,11 @@ trait PrivateTrait {
     fn tag(self) -> int;
 }
 
-pub enum LeakPayload<T> {
+pub union LeakPayload<T> {
     Item(T)
     Hidden(Secret)
 }
 
-pub enum LeakBound<T: PrivateTrait> {
+pub union LeakBound<T: PrivateTrait> {
     One(T)
 }

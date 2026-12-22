@@ -7,7 +7,7 @@
 # error: `const for` is unrolled at compile time and is not a loop target
 # error: `@field` descriptor `f` belongs to `A`, not `B`
 # error: cannot assign to a tuple member via `@field`
-# error: `const build` requires a `struct`, `tuple`, or enum variant descriptor, found `int`
+# error: `const build` requires a `struct`, `tuple`, union variant, or enum member descriptor, found `int`
 # error: boom: int
 
 struct A { x: int }

@@ -103,7 +103,7 @@ fn spat(p: &Pattern) -> String {
 #[test]
 fn all_three_payload_shapes_in_one_enum() {
     let decl =
-        only_enum("enum Shape {\n    Point\n    Circle(float)\n    Rect(w: float, h: float)\n}\n");
+        only_enum("union Shape {\n    Point\n    Circle(float)\n    Rect(w: float, h: float)\n}\n");
     assert_eq!(decl.name.name, "Shape");
     assert!(!decl.is_pub);
     assert!(decl.derives.is_empty());
@@ -116,11 +116,11 @@ fn all_three_payload_shapes_in_one_enum() {
 #[test]
 fn variants_separated_by_commas_newlines_or_both() {
     for src in [
-        "enum BinOp { Add, Sub, Mul }\n",
-        "enum BinOp { Add, Sub, Mul, }\n",
-        "enum BinOp {\n    Add\n    Sub\n    Mul\n}\n",
-        "enum BinOp {\n    Add,\n    Sub,\n    Mul,\n}\n",
-        "enum BinOp {\n    Add, Sub\n\n    Mul\n}\n",
+        "union BinOp { Add, Sub, Mul }\n",
+        "union BinOp { Add, Sub, Mul, }\n",
+        "union BinOp {\n    Add\n    Sub\n    Mul\n}\n",
+        "union BinOp {\n    Add,\n    Sub,\n    Mul,\n}\n",
+        "union BinOp {\n    Add, Sub\n\n    Mul\n}\n",
     ] {
         assert_eq!(variants(&only_enum(src)), ["Add", "Sub", "Mul"], "{src:?}");
     }
@@ -129,7 +129,7 @@ fn variants_separated_by_commas_newlines_or_both() {
 #[test]
 fn payloads_may_span_lines_and_end_in_a_comma() {
     let decl = only_enum(
-        "enum Expr {\n    Bin(\n        op: BinOp,\n        lhs: Expr,\n    )\n    Pair(int,\n        list<str>,)\n}\n",
+        "union Expr {\n    Bin(\n        op: BinOp,\n        lhs: Expr,\n    )\n    Pair(int,\n        list<str>,)\n}\n",
     );
     assert_eq!(
         variants(&decl),
@@ -140,7 +140,7 @@ fn payloads_may_span_lines_and_end_in_a_comma() {
 #[test]
 fn generic_pub_and_derived_enums() {
     let decl =
-        only_enum("@derive(Eq, Repr)\npub enum Either<L, R> {\n    Left(L)\n    Right(R)\n}\n");
+        only_enum("@derive(Eq, Repr)\npub union Either<L, R> {\n    Left(L)\n    Right(R)\n}\n");
     assert!(decl.is_pub);
     let derives: Vec<&str> = decl.derives.iter().map(|d| d.as_str()).collect();
     assert_eq!(derives, ["Eq", "Repr"]);
@@ -148,14 +148,14 @@ fn generic_pub_and_derived_enums() {
     assert_eq!(generics, ["L", "R"]);
     assert_eq!(variants(&decl), ["Left(L)", "Right(R)"]);
 
-    let decl = only_enum("pub enum Color { Red }\n");
+    let decl = only_enum("pub union Color { Red }\n");
     assert!(decl.is_pub);
     assert_eq!(variants(&decl), ["Red"]);
 }
 
 #[test]
 fn generic_parameters_may_have_bounds() {
-    let decl = only_enum("enum Boxed<T: Repr> {\n    Full(T)\n    Empty\n}\n");
+    let decl = only_enum("union Boxed<T: Repr> {\n    Full(T)\n    Empty\n}\n");
     let [param] = decl.generics.as_slice() else {
         panic!("expected one generic parameter");
     };
@@ -167,7 +167,7 @@ fn generic_parameters_may_have_bounds() {
 
 #[test]
 fn an_enum_span_covers_its_attribute_and_body() {
-    let src = "@derive(Eq)\nenum Color { Red }\n";
+    let src = "@derive(Eq)\nunion Color { Red }\n";
     let decl = only_enum(src);
     assert_eq!(decl.span.start, 0);
     assert_eq!(decl.span.end as usize, src.len() - 1);
@@ -328,7 +328,7 @@ fn enum_is_reported_once_where_a_name_is_expected() {
             "expected a name after `mut`, found `enum`",
         ),
         (
-            "enum E {\n    V(enum: int)\n}\n",
+            "union E {\n    V(enum: int)\n}\n",
             "expected a field name, found `enum`",
         ),
         (
@@ -346,6 +346,100 @@ fn enum_is_reported_once_where_a_name_is_expected() {
             "{src:?}"
         );
     }
+}
+
+#[test]
+fn union_is_reported_once_where_a_name_is_expected() {
+    for (src, needle) in [
+        (
+            "fn main() {\n    let union = 1;\n}\n",
+            "expected a variable name, found `union`",
+        ),
+        (
+            "fn f(union: int) {}\n",
+            "expected a parameter name, found `union`",
+        ),
+        ("fn union() {}\n", "expected a function name, found `union`"),
+        ("struct union {}\n", "expected a struct name, found `union`"),
+        (
+            "struct S {\n    union: int\n}\n",
+            "expected a field name, found `union`",
+        ),
+        (
+            "import union;\n",
+            "expected a module name after `import`, found `union`",
+        ),
+        (
+            "fn main() {\n    print(union);\n}\n",
+            "expected an expression, found `union`",
+        ),
+        (
+            "fn main() {\n    print(s.union);\n}\n",
+            "expected an attribute name, found `union`",
+        ),
+        (
+            "fn main() {\n    match x {\n        union => {}\n    }\n}\n",
+            "expected a pattern, found `union`",
+        ),
+        (
+            "fn main() {\n    match x {\n        mut union => {}\n    }\n}\n",
+            "expected a name after `mut`, found `union`",
+        ),
+        (
+            "union E {\n    V(union: int)\n}\n",
+            "expected a field name, found `union`",
+        ),
+        (
+            "fn main() {\n    match x {\n        E.V(union=1) => {}\n    }\n}\n",
+            "expected a field name, found `union`",
+        ),
+    ] {
+        let (_, diags) = module_with_diags(src);
+        let found: Vec<_> = diags.iter().collect();
+        assert_eq!(found.len(), 1, "{src:?}: {found:?}");
+        assert!(found[0].message.contains(needle), "{src:?}: {found:?}");
+        assert_eq!(
+            found[0].notes,
+            ["`union` is a reserved keyword since RFC-0018; rename the identifier"],
+            "{src:?}"
+        );
+    }
+}
+
+#[test]
+fn top_level_enum_reports_pr1_transitional_diagnostic_and_recovers() {
+    for src in [
+        "enum Color { Red, Blue }\nfn main() {}\n",
+        "pub enum Color {\n    Red\n}\nfn main() {}\n",
+        "@derive(Eq)\nenum Color {\n    Red\n}\nfn main() {}\n",
+        "enum E: int { A = 1 }\nfn main() {}\n",
+        "enum E {}\nfn main() {}\n",
+        "enum E:\n    A\nfn main() {}\n",
+    ] {
+        let (module, diags) = module_with_diags(src);
+        let found: Vec<_> = diags.iter().collect();
+        assert_eq!(found.len(), 1, "{src:?}: {found:?}");
+        assert_eq!(found[0].message, "pure `enum` is not supported yet");
+        assert_eq!(
+            found[0].help,
+            ["use `union` for tagged sum types; pure `enum` arrives in the follow-up PR"]
+        );
+        assert_eq!(module.items.len(), 1, "{src:?}");
+        assert!(matches!(module.items[0], Item::Fn(_)), "{src:?}");
+    }
+
+    let src = "@derive(Eq) enum E {}\nfn main() {}\n";
+    let (module, diags) = module_with_diags(src);
+    let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "`@derive(...)` must be on a line of its own",
+            "pure `enum` is not supported yet",
+        ]
+    );
+    assert_eq!(module.items.len(), 1);
+    assert!(matches!(module.items[0], Item::Fn(_)));
 }
 
 #[test]
@@ -382,17 +476,17 @@ fn match_and_case_are_no_longer_unsupported_keywords() {
 fn brace_variant_help_fits_what_was_written() {
     for (src, help, variant) in [
         (
-            "enum E {\n    Empty {}\n}\n",
+            "union E {\n    Empty {}\n}\n",
             "write `Empty` without `{}`",
             "Empty",
         ),
         (
-            "enum E {\n    Bin { op: Op, lhs: Expr }\n}\n",
+            "union E {\n    Bin { op: Op, lhs: Expr }\n}\n",
             "use parentheses for named fields: `Bin(op: Op, lhs: Expr)`",
             "Bin(op: Op, lhs: Expr)",
         ),
         (
-            "enum E {\n    V { int }\n}\n",
+            "union E {\n    V { int }\n}\n",
             "use parentheses for named fields: `V(field: T)`",
             "V()",
         ),
@@ -401,12 +495,12 @@ fn brace_variant_help_fits_what_was_written() {
         let found: Vec<_> = diags.iter().collect();
         assert_eq!(found.len(), 1, "{src:?}: {found:?}");
         assert_eq!(
-            found[0].message, "brace-style enum variants are not supported",
+            found[0].message, "brace-style union variants are not supported",
             "{src:?}"
         );
         assert_eq!(found[0].help, [help], "{src:?}");
         let Item::Enum(decl) = &module.items[0] else {
-            panic!("expected an enum");
+            panic!("expected a union");
         };
         assert_eq!(variants(decl), [variant], "{src:?}");
     }
@@ -414,11 +508,11 @@ fn brace_variant_help_fits_what_was_written() {
 
 #[test]
 fn recovery_after_a_broken_item_resumes_at_enum() {
-    let (module, diags) = module_with_diags("enum 1 { A }\nenum E { B }\n");
+    let (module, diags) = module_with_diags("union 1 { A }\nunion E { B }\n");
     let found: Vec<_> = diags.iter().collect();
     assert_eq!(found.len(), 1, "{found:?}");
     let [Item::Enum(decl)] = module.items.as_slice() else {
-        panic!("expected only `enum E`, got {:?}", module.items);
+        panic!("expected only `union E`, got {:?}", module.items);
     };
     assert_eq!(decl.name.name, "E");
     assert_eq!(variants(decl), ["B"]);
@@ -428,7 +522,7 @@ fn recovery_after_a_broken_item_resumes_at_enum() {
 fn layout_and_placement_errors_are_reported_once() {
     for (src, needle) in [
         (
-            "enum E\n{\n    A\n}\n",
+            "union E\n{\n    A\n}\n",
             "opening `{` must be on the same line as the header",
         ),
         (
@@ -436,7 +530,7 @@ fn layout_and_placement_errors_are_reported_once() {
             "opening `{` must be on the same line as the header",
         ),
         (
-            "pub @derive(Eq)\nenum E { A }\n",
+            "pub @derive(Eq)\nunion E { A }\n",
             "attributes come before `pub`",
         ),
         (
@@ -470,6 +564,6 @@ fn layout_and_placement_errors_are_reported_once() {
 #[test]
 fn enum_and_match_snapshot() {
     insta::assert_snapshot!(typhoon_ast::dump(&module(
-        "@derive(Eq, Repr)\npub enum Expr<T> {\n    Int(int)\n    Bin(op: BinOp, lhs: Expr<T>)\n    Empty\n}\n\nfn eval(e: Expr<int>) -> int {\n    match e {\n        Expr.Int(mut n) | Expr.Empty => { return 0; }\n        Expr.Bin(op=BinOp.Add, ..) => {}\n        _ => {}\n    }\n    return 1;\n}\n"
+        "@derive(Eq, Repr)\npub union Expr<T> {\n    Int(int)\n    Bin(op: BinOp, lhs: Expr<T>)\n    Empty\n}\n\nfn eval(e: Expr<int>) -> int {\n    match e {\n        Expr.Int(mut n) | Expr.Empty => { return 0; }\n        Expr.Bin(op=BinOp.Add, ..) => {}\n        _ => {}\n    }\n    return 1;\n}\n"
     )));
 }

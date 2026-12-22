@@ -2,7 +2,7 @@
 
 - **RFC Number**: 0008
 - **Title**: Enums and Pattern Matching
-- **Status**: Accepted
+- **Status**: Accepted *(partially superseded by [RFC-0018](0018-tagged-unions-and-pure-enums.md): tagged sum types renamed from `enum` to `union`; `enum` reserved for pure enumerations)*
 - **Start Date**: 2026-12-13
 - **Decision Date**: 2026-12-13
 - **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0002 (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60))

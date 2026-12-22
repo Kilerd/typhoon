@@ -1,7 +1,7 @@
 //! The type patterns of `const match T` arms (RFC-0016 §4.2 #2, §4.4 #2).
 //!
 //! ```text
-//! type_pattern ::= '_' | 'struct' | 'enum' | 'tuple'
+//! type_pattern ::= '_' | 'struct' | 'union' | 'enum' | 'tuple'
 //!                | 'list' '<' type_pat_arg '>' | 'set' '<' type_pat_arg '>'
 //!                | 'dict' '<' type_pat_arg ',' type_pat_arg '>'
 //!                | 'Result' '<' type_pat_arg ',' type_pat_arg '>'
@@ -30,6 +30,7 @@ impl Parser<'_> {
         let start = self.span();
         let shape = match self.kind() {
             TokenKind::Struct => Some(TypePatternKind::Struct),
+            TokenKind::Union => Some(TypePatternKind::Union),
             TokenKind::Enum => Some(TypePatternKind::Enum),
             // Not `tuple<int, str>`, nor a module named `tuple`.
             TokenKind::Ident(name)

@@ -1,4 +1,4 @@
-pub enum Shape {
+pub union Shape {
     Circle
     Square
 }
