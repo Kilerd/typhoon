@@ -1,0 +1,273 @@
+# Lightweight body and constant-expression stub for standalone parser P1
+# compilation and testing (replaced by full expression/statement parsers later).
+
+import ast.nodes.Arg;
+import ast.nodes.Block;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.Stmt;
+import ast.ops.BinOp;
+import ast.ops.UnaryOp;
+import ast.types.Ident;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import support.checked;
+
+pub trait BodyParse {
+    fn parse_block(self) -> Block;
+    fn parse_expr(self) -> Expr;
+    fn parse_body_checked(self, header: str, top_level: bool) -> tuple<Block, bool>;
+    fn parse_decl_expr(self) -> Expr;
+}
+
+fn parse_opened_block(p: Parser, lbrace_span: tuple<int, int, int>) -> Block {
+    let empty: list<Stmt> = [];
+    if not p.enter_nesting() {
+        p.skip_remaining_braces();
+        return Block.new(empty, diag_types.span_merge(lbrace_span, p.prev_span()));
+    }
+    while not p.at(TokenKind.RBrace) and not p.at_eof() {
+        if p.at(TokenKind.LBrace) {
+            let inner_open = p.span();
+            let _ = p.bump();
+            let _ = parse_opened_block(p, inner_open);
+        } else {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}`");
+    p.leave_nesting();
+    return Block.new(empty, diag_types.span_merge(lbrace_span, p.prev_span()));
+}
+
+fn stub_binop(kind: TokenKind) -> BinOp | None {
+    match kind {
+        TokenKind.Plus => { return BinOp.Add; }
+        TokenKind.Minus => { return BinOp.Sub; }
+        TokenKind.Star => { return BinOp.Mul; }
+        TokenKind.Slash => { return BinOp.Div; }
+        TokenKind.SlashSlash => { return BinOp.FloorDiv; }
+        TokenKind.Percent => { return BinOp.Mod; }
+        TokenKind.Amp => { return BinOp.BitAnd; }
+        TokenKind.Pipe => { return BinOp.BitOr; }
+        TokenKind.Caret => { return BinOp.BitXor; }
+        TokenKind.LtLt => { return BinOp.Shl; }
+        TokenKind.GtGt => { return BinOp.Shr; }
+        _ => { return None; }
+    }
+}
+
+fn parse_stub_list_expr(p: Parser, start: tuple<int, int, int>) -> Expr {
+    let _ = p.bump();
+    let elems: list<Expr> = [];
+    while not p.at(TokenKind.RBracket) and not p.at_eof() {
+        let before = p.pos;
+        elems.append(p.parse_expr());
+        if p.pos == before {
+            let _ = p.bump();
+        }
+        if not p.eat(TokenKind.Comma) {
+            break;
+        }
+    }
+    let _ = p.expect(TokenKind.RBracket, "`]`");
+    return Expr.new(ExprKind.List(elems), p.span_from(start));
+}
+
+fn parse_stub_paren_expr(p: Parser, start: tuple<int, int, int>) -> Expr {
+    let _ = p.bump();
+    if p.eat(TokenKind.RParen) {
+        let empty: list<Expr> = [];
+        return Expr.new(ExprKind.Tuple(empty), p.span_from(start));
+    }
+    let first = p.parse_expr();
+    if not p.eat(TokenKind.Comma) {
+        let _ = p.expect(TokenKind.RParen, "`)`");
+        return first;
+    }
+    let items: list<Expr> = [first];
+    while not p.at(TokenKind.RParen) and not p.at_eof() {
+        let before = p.pos;
+        items.append(p.parse_expr());
+        if p.pos == before {
+            let _ = p.bump();
+        }
+        if not p.eat(TokenKind.Comma) {
+            break;
+        }
+    }
+    let _ = p.expect(TokenKind.RParen, "`)`");
+    return Expr.new(ExprKind.Tuple(items), p.span_from(start));
+}
+
+fn parse_stub_primary(p: Parser) -> Expr {
+    let start = p.span();
+    match p.peek_kind() {
+        TokenKind.Int(v) => {
+            let _ = p.bump();
+            return Expr.new(ExprKind.Int(v), start);
+        }
+        TokenKind.Float(v) => {
+            let _ = p.bump();
+            return Expr.new(ExprKind.Float(v), start);
+        }
+        TokenKind.Str(s) => {
+            let _ = p.bump();
+            return Expr.new(ExprKind.Str(s), start);
+        }
+        TokenKind.Bytes(b) => {
+            let _ = p.bump();
+            return Expr.new(ExprKind.Bytes(b), start);
+        }
+        TokenKind.KwTrue => {
+            let _ = p.bump();
+            return Expr.new(ExprKind.Bool(True), start);
+        }
+        TokenKind.KwFalse => {
+            let _ = p.bump();
+            return Expr.new(ExprKind.Bool(False), start);
+        }
+        TokenKind.KwNone => {
+            let _ = p.bump();
+            return Expr.new(ExprKind.None_, start);
+        }
+        TokenKind.Ident(name) => {
+            let _ = p.bump();
+            return Expr.new(ExprKind.Name(Ident.new(name, start)), start);
+        }
+        TokenKind.LParen => { return parse_stub_paren_expr(p, start); }
+        TokenKind.LBracket => { return parse_stub_list_expr(p, start); }
+        _ => {
+            let _ = p.expected("an expression");
+            return Expr.new(ExprKind.Error, start);
+        }
+    }
+}
+
+fn parse_stub_postfix(p: Parser) -> Expr {
+    let mut expr = parse_stub_primary(p);
+    while True {
+        if p.eat(TokenKind.Dot) {
+            let attr = p.expect_ident("an attribute name after `.`");
+            if attr is None {
+                break;
+            }
+            let sp = diag_types.span_merge(expr.span, attr.span);
+            expr = Expr.new(ExprKind.Attribute(base=expr, attr=attr), sp);
+            continue;
+        }
+        if p.at(TokenKind.LParen) and not p.line_start() {
+            let _ = p.bump();
+            let args: list<Arg> = [];
+            while not p.at(TokenKind.RParen) and not p.at_eof() {
+                let arg_start = p.span();
+                let before = p.pos;
+                let val = p.parse_expr();
+                if p.pos == before {
+                    let _ = p.bump();
+                }
+                args.append(Arg(name=None, value=val, span=p.span_from(arg_start)));
+                if not p.eat(TokenKind.Comma) {
+                    break;
+                }
+            }
+            let _ = p.expect(TokenKind.RParen, "`)`");
+            let sp = diag_types.span_merge(expr.span, p.prev_span());
+            expr = Expr.new(ExprKind.Call(callee=expr, type_args=None, args=args), sp);
+            continue;
+        }
+        break;
+    }
+    return expr;
+}
+
+fn parse_stub_unary(p: Parser) -> Expr {
+    let op_span = p.span();
+    match p.peek_kind() {
+        TokenKind.Minus => {
+            let _ = p.bump();
+            if p.at(TokenKind.IntMinMagnitude) {
+                let _ = p.bump();
+                return Expr.new(ExprKind.Int(checked.INT_MIN), p.span_from(op_span));
+            }
+            let rhs = parse_stub_unary(p);
+            return Expr.new(
+                ExprKind.Unary(op=UnaryOp.Neg, op_span=op_span, expr=rhs),
+                diag_types.span_merge(op_span, rhs.span),
+            );
+        }
+        TokenKind.Plus => {
+            let _ = p.bump();
+            let rhs = parse_stub_unary(p);
+            return Expr.new(
+                ExprKind.Unary(op=UnaryOp.Pos, op_span=op_span, expr=rhs),
+                diag_types.span_merge(op_span, rhs.span),
+            );
+        }
+        TokenKind.Not => {
+            let _ = p.bump();
+            let rhs = parse_stub_unary(p);
+            return Expr.new(
+                ExprKind.Unary(op=UnaryOp.Not, op_span=op_span, expr=rhs),
+                diag_types.span_merge(op_span, rhs.span),
+            );
+        }
+        TokenKind.Tilde => {
+            let _ = p.bump();
+            let rhs = parse_stub_unary(p);
+            return Expr.new(
+                ExprKind.Unary(op=UnaryOp.BitNot, op_span=op_span, expr=rhs),
+                diag_types.span_merge(op_span, rhs.span),
+            );
+        }
+        _ => { return parse_stub_postfix(p); }
+    }
+}
+
+impl BodyParse for Parser {
+    fn parse_block(self) -> Block {
+        if self.at(TokenKind.LBrace) {
+            let open = self.span();
+            let _ = self.bump();
+            return parse_opened_block(self, open);
+        }
+        return parse_opened_block(self, self.prev_span());
+    }
+
+    fn parse_body_checked(self, header: str, top_level: bool) -> tuple<Block, bool> {
+        if not self.expect_lbrace(header, top_level) {
+            let empty: list<Stmt> = [];
+            return (Block.new(empty, self.prev_span()), False);
+        }
+        let lbrace_span = self.prev_span();
+        return (parse_opened_block(self, lbrace_span), True);
+    }
+
+    fn parse_expr(self) -> Expr {
+        if not self.enter_nesting() {
+            return Expr.new(ExprKind.Error, self.span());
+        }
+        let mut lhs = parse_stub_unary(self);
+        while True {
+            let op = stub_binop(self.peek_kind());
+            if op is None {
+                break;
+            }
+            let op_span = self.span();
+            let _ = self.bump();
+            let rhs = parse_stub_unary(self);
+            let sp = diag_types.span_merge(lhs.span, rhs.span);
+            lhs = Expr.new(
+                ExprKind.Binary(op=op, op_span=op_span, lhs=lhs, rhs=rhs),
+                sp,
+            );
+        }
+        self.leave_nesting();
+        return lhs;
+    }
+
+    fn parse_decl_expr(self) -> Expr {
+        return self.parse_expr();
+    }
+}

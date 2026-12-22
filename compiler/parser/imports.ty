@@ -1,0 +1,387 @@
+# Import declarations, `pub` visibility handling, and qualified paths.
+
+import ast.items.ImportDecl;
+import ast.items.ImportKind;
+import ast.items.Item;
+import ast.types.Ident;
+import ast.types.Path;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.span_shrink_to_start;
+import parser.state.token_kind_eq;
+
+pub union TopDecl {
+    Import(ImportDecl)
+    Item(Item)
+}
+
+pub trait ImportParse {
+    fn parse_top_decl(self) -> TopDecl | None;
+    fn import_after_item(self, import_span: tuple<int, int, int>, first_item: tuple<int, int, int>);
+    fn parse_path(self, what: str) -> Path | None;
+    fn reject_from(self);
+    fn parse_pub_item(self) -> Item | None;
+    fn reject_pub_trait_method(self);
+    fn reject_pub_field(self);
+    fn reject_pub_in_body(self);
+}
+
+fn expect_quiet_ident(p: Parser) -> Ident | None {
+    match p.peek_kind() {
+        TokenKind.Ident(name) => {
+            let sp = p.span();
+            let _ = p.bump();
+            return Ident.new(name, sp);
+        }
+        _ => { return None; }
+    }
+}
+
+fn parse_import_path(p: Parser) -> Path | None {
+    let first = p.expect_ident("a module name after `import`");
+    if first is None {
+        return None;
+    }
+    let segments: list<Ident> = [first];
+    while p.at(TokenKind.Dot) {
+        let _ = p.bump();
+        if p.at(TokenKind.Star) {
+            let sp = p.span();
+            let d = diag_types.Diagnostic.error("wildcard imports are not supported");
+            d.add_label(sp, "every imported name is written out");
+            d.add_help("import the module, or each item");
+            p.report(d);
+            return None;
+        }
+        let seg = p.expect_ident("a name after `.`");
+        if seg is None {
+            return None;
+        }
+        segments.append(seg);
+    }
+    return Path.new(segments);
+}
+
+fn parse_import_decl(p: Parser) -> ImportDecl | None {
+    let start = p.span();
+    let _ = p.bump();
+    if p.at(TokenKind.Dot) {
+        let sp = p.span();
+        let d = diag_types.Diagnostic.error("relative imports are not supported");
+        d.add_label(sp, "a path cannot start with `.`");
+        d.add_help("write the path from the root, the directory of the entry file");
+        p.report(d);
+        p.skip_stmt_rest();
+        return None;
+    }
+    let errors = p.diag_count();
+    let path = parse_import_path(p);
+    if path is None {
+        p.skip_stmt_rest();
+        return None;
+    }
+    if p.diag_count() != errors {
+        p.skip_stmt_rest();
+        return None;
+    }
+    let mut alias: Ident | None = None;
+    if p.eat(TokenKind.As) {
+        let a = p.expect_ident("a name after `as`");
+        if a is None {
+            p.skip_stmt_rest();
+            return None;
+        }
+        alias = a;
+    }
+    let sp = p.span_from(start);
+    if p.at(TokenKind.Comma) {
+        let comma = p.span();
+        let d = diag_types.Diagnostic.error("an `import` declaration takes one path");
+        d.add_label(comma, "a second path starts here");
+        d.add_help("write one `import` per line");
+        p.report(d);
+        p.skip_stmt_rest();
+    } else {
+        p.expect_terminator("an `import` declaration");
+    }
+    return ImportDecl(
+        path=path,
+        alias=alias,
+        kind=ImportKind.Unresolved,
+        span=sp,
+    );
+}
+
+fn speculate_from_path(p: Parser) -> Path | None {
+    p.enter_speculate();
+    let first = expect_quiet_ident(p);
+    if first is None {
+        p.leave_speculate();
+        return None;
+    }
+    let segments: list<Ident> = [first];
+    while p.eat(TokenKind.Dot) {
+        let next = expect_quiet_ident(p);
+        if next is None {
+            p.leave_speculate();
+            return None;
+        }
+        segments.append(next);
+    }
+    p.leave_speculate();
+    return Path.new(segments);
+}
+
+fn apply_pub_after_attr(item: Item | None) -> Item | None {
+    if item is None {
+        return None;
+    }
+    match item {
+        Item.Struct(decl) => {
+            decl.is_pub = True;
+            return Item.Struct(decl);
+        }
+        Item.Enum(decl) => {
+            decl.is_pub = True;
+            return Item.Enum(decl);
+        }
+        Item.Extern(decl) => {
+            decl.is_pub = True;
+            return Item.Extern(decl);
+        }
+        other => { return other; }
+    }
+}
+
+fn report_pub_on_impl(p: Parser, start: tuple<int, int, int>) -> Item | None {
+    let d = diag_types.Diagnostic.error("an `impl` block has no visibility");
+    d.add_label(start, "remove this `pub`");
+    d.add_help("mark individual methods `pub`");
+    p.report(d);
+    let decl = p.parse_impl_decl();
+    if decl is not None {
+        return Item.Impl(decl);
+    }
+    return None;
+}
+
+fn report_pub_before_attr(p: Parser, start: tuple<int, int, int>) -> Item | None {
+    let d = diag_types.Diagnostic.error("attributes come before `pub`");
+    d.add_label(start, "`pub` written before the attribute");
+    d.add_help("write `@derive(...)` on its own line above `pub struct`");
+    p.report(d);
+    return apply_pub_after_attr(p.parse_item());
+}
+
+impl ImportParse for Parser {
+    fn parse_top_decl(self) -> TopDecl | None {
+        match self.peek_kind() {
+            TokenKind.Import => {
+                let imp = parse_import_decl(self);
+                if imp is not None {
+                    return TopDecl.Import(imp);
+                }
+                return None;
+            }
+            TokenKind.Pub => {
+                if token_kind_eq(self.peek_at(1), TokenKind.Import) {
+                    let sp = self.span();
+                    let d = diag_types.Diagnostic.error("re-exports are not supported");
+                    d.add_label(sp, "an `import` binds a name for this module only");
+                    d.add_help(
+                        "import the item from the module that declares it, or wrap it in a `pub fn` of this module",
+                    );
+                    self.report(d);
+                    let _ = self.bump();
+                    let imp = parse_import_decl(self);
+                    if imp is not None {
+                        return TopDecl.Import(imp);
+                    }
+                    return None;
+                }
+                let item = self.parse_item();
+                if item is not None {
+                    return TopDecl.Item(item);
+                }
+                return None;
+            }
+            TokenKind.From => {
+                self.reject_from();
+                return None;
+            }
+            _ => {
+                let item = self.parse_item();
+                if item is not None {
+                    return TopDecl.Item(item);
+                }
+                return None;
+            }
+        }
+    }
+
+    fn import_after_item(self, import_span: tuple<int, int, int>, first_item: tuple<int, int, int>) {
+        let d = diag_types.Diagnostic.error("imports must come before other declarations");
+        d.add_label(import_span, "this `import` follows a declaration");
+        d.add_secondary(span_shrink_to_start(first_item), "the first declaration is here");
+        d.add_help("move every `import` to the top of the file");
+        self.report(d);
+    }
+
+    fn parse_path(self, what: str) -> Path | None {
+        let first = self.expect_ident(what);
+        if first is None {
+            return None;
+        }
+        let segments: list<Ident> = [first];
+        while self.at(TokenKind.Dot) {
+            match self.peek_at(1) {
+                TokenKind.Ident(_) => {
+                    let _ = self.bump();
+                    let next = self.expect_ident(what);
+                    if next is None {
+                        return None;
+                    }
+                    segments.append(next);
+                }
+                _ => { break; }
+            }
+        }
+        return Path.new(segments);
+    }
+
+    fn reject_from(self) {
+        let start = self.span();
+        let _ = self.bump();
+        let path = speculate_from_path(self);
+        let mut first: Ident | None = None;
+        if path is not None and self.eat(TokenKind.Import) {
+            self.enter_speculate();
+            first = expect_quiet_ident(self);
+            self.leave_speculate();
+        }
+        while not self.at(TokenKind.Semi)
+            and not self.at(TokenKind.RBrace)
+            and not self.at_eof()
+            and not self.line_start() {
+            let _ = self.bump();
+        }
+        let sp = diag_types.span_merge(start, self.prev_span());
+        let mut help = "write `import path.Name` for each name";
+        if path is not None {
+            let ptxt = path.text();
+            if first is not None {
+                let last = path.last().as_str();
+                let nm = first.as_str();
+                help = f"write `import {ptxt}.{nm}`, or `import {ptxt}` and use `{last}.{nm}`";
+            } else {
+                help = f"write `import {ptxt}`, or `import {ptxt}.Name`";
+            }
+        }
+        let d = diag_types.Diagnostic.error("`from ... import` is not supported");
+        d.add_label(sp, "typhoon has one import form, `import path [as name]`");
+        d.add_help(help);
+        self.report(d);
+        let _ = self.eat(TokenKind.Semi);
+    }
+
+    fn parse_pub_item(self) -> Item | None {
+        let start = self.span();
+        let _ = self.bump();
+        match self.peek_kind() {
+            TokenKind.Fn => {
+                let decl = self.parse_fn_decl(True);
+                if decl is None {
+                    return None;
+                }
+                decl.is_pub = True;
+                decl.span = diag_types.span_merge(start, decl.span);
+                return Item.Fn(decl);
+            }
+            TokenKind.Struct => {
+                let decl = self.parse_struct_decl([], start);
+                if decl is None {
+                    return None;
+                }
+                decl.is_pub = True;
+                return Item.Struct(decl);
+            }
+            TokenKind.Union => {
+                let decl = self.parse_enum_decl([], start);
+                if decl is None {
+                    return None;
+                }
+                decl.is_pub = True;
+                return Item.Enum(decl);
+            }
+            TokenKind.Enum => {
+                let decl = self.parse_pure_enum_decl([], start);
+                if decl is None {
+                    return None;
+                }
+                decl.is_pub = True;
+                return Item.Enum(decl);
+            }
+            TokenKind.Trait => {
+                let decl = self.parse_trait_decl();
+                if decl is None {
+                    return None;
+                }
+                decl.is_pub = True;
+                decl.span = diag_types.span_merge(start, decl.span);
+                return Item.Trait(decl);
+            }
+            TokenKind.Const => {
+                let _ = self.bump();
+                let decl = self.parse_const_decl(start);
+                if decl is None {
+                    return None;
+                }
+                decl.is_pub = True;
+                return Item.Const(decl);
+            }
+            TokenKind.Extern => {
+                let decl = self.parse_extern_decl([], start);
+                if decl is None {
+                    return None;
+                }
+                decl.is_pub = True;
+                return Item.Extern(decl);
+            }
+            TokenKind.Impl => { return report_pub_on_impl(self, start); }
+            TokenKind.At => { return report_pub_before_attr(self, start); }
+            _ => {
+                let _ = self.expected("`fn`, `struct`, `union`, `enum`, `trait` or `const` after `pub`");
+                self.sync_to_item();
+                return None;
+            }
+        }
+    }
+
+    fn reject_pub_trait_method(self) {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("trait methods take the visibility of their trait");
+        d.add_label(sp, "remove this `pub`");
+        d.add_help("make the trait `pub` to expose its methods");
+        self.report(d);
+        let _ = self.bump();
+    }
+
+    fn reject_pub_field(self) {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("fields take the visibility of their struct");
+        d.add_label(sp, "a field has no visibility of its own");
+        d.add_help("remove `pub`; every field of a `pub struct` is public");
+        self.report(d);
+        let _ = self.bump();
+    }
+
+    fn reject_pub_in_body(self) {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("`pub` cannot be used inside a function body");
+        d.add_label(sp, "a local has no visibility");
+        d.add_help("remove `pub`");
+        self.report(d);
+        let _ = self.bump();
+    }
+}

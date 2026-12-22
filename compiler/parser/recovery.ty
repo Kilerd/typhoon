@@ -1,0 +1,424 @@
+# Statement/declaration terminators, block headers, and error recovery.
+
+import diag.types as diag_types;
+import lexer.token;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.span_shrink_to_end;
+import parser.state.token_kind_eq;
+
+pub trait Recovery {
+    fn expect_lbrace(self, after: str, top_level: bool) -> bool;
+    fn expect_terminator(self, after: str);
+    fn missing_semi_without_note(self, after: str) -> diag_types.Diagnostic;
+    fn end_block_stmt(self, keyword: TokenKind);
+    fn end_statement_block(self, article: str, keyword: str, help: str | None);
+    fn end_decl(self);
+    fn reject_stray_semi(self);
+    fn expect_line_break(self, after: str, between: str);
+    fn skip_stmt_rest(self);
+    fn skip_stmt(self);
+    fn skip_block(self);
+    fn skip_remaining_braces(self);
+    fn sync_to_item(self);
+    fn recover_from_stray_header(self);
+    fn recover_from_broken_header(self);
+    fn reject_retired_pass(self);
+    fn unsupported_keyword(self);
+    fn report_case(self);
+}
+
+fn is_always_terminated(after: str) -> bool {
+    return after == "a `let` declaration"
+        or after == "an assignment"
+        or after == "`return`"
+        or after == "`break`"
+        or after == "`continue`";
+}
+
+fn line_break_note(p: Parser) -> str | None {
+    if not p.line_start() {
+        return None;
+    }
+    let prev = p.prev_kind();
+    if prev is not None {
+        if token_kind_eq(prev, TokenKind.Comma) {
+            return "a tuple without parentheses ends at the end of its line; write `(...)` for a multi-line tuple";
+        }
+    }
+    match p.peek_kind() {
+        TokenKind.LParen | TokenKind.LBracket => {
+            return "a call's `(` and an index's `[` must be on the line of the expression they apply to";
+        }
+        _ => { return None; }
+    }
+}
+
+fn build_missing_semi(p: Parser, after: str) -> diag_types.Diagnostic {
+    let d = p.missing_semi_without_note(after);
+    let note = line_break_note(p);
+    if note is not None {
+        d.add_note(note);
+    }
+    return d;
+}
+
+fn continues_block_stmt(p: Parser) -> bool {
+    match p.peek_kind() {
+        TokenKind.Question => { return not p.line_start(); }
+        TokenKind.Dot
+            | TokenKind.Eq
+            | TokenKind.PlusEq
+            | TokenKind.MinusEq
+            | TokenKind.StarEq
+            | TokenKind.SlashEq
+            | TokenKind.SlashSlashEq
+            | TokenKind.PercentEq
+            | TokenKind.StarStarEq
+            | TokenKind.AmpEq
+            | TokenKind.PipeEq
+            | TokenKind.CaretEq
+            | TokenKind.LtLtEq
+            | TokenKind.GtGtEq
+            | TokenKind.Star
+            | TokenKind.Slash
+            | TokenKind.SlashSlash
+            | TokenKind.Percent
+            | TokenKind.StarStar
+            | TokenKind.EqEq
+            | TokenKind.BangEq
+            | TokenKind.Lt
+            | TokenKind.LtEq
+            | TokenKind.Gt
+            | TokenKind.GtEq
+            | TokenKind.And
+            | TokenKind.Or
+            | TokenKind.In
+            | TokenKind.Is
+            | TokenKind.Pipe
+            | TokenKind.Amp
+            | TokenKind.Caret
+            | TokenKind.LtLt
+            | TokenKind.GtGt => {
+            return True;
+        }
+        _ => { return False; }
+    }
+}
+
+fn skip_to_stmt_end(p: Parser, start_first: bool) {
+    let mut first = start_first;
+    let mut depth = 0;
+    let mut after_block = False;
+    while True {
+        if depth == 0 {
+            match p.peek_kind() {
+                TokenKind.Eof | TokenKind.RBrace => { return; }
+                TokenKind.Semi => {
+                    let _ = p.bump();
+                    return;
+                }
+                TokenKind.Else => {
+                    if not after_block and p.line_start() and not first {
+                        return;
+                    }
+                }
+                _ => {
+                    if p.line_start() and not first {
+                        return;
+                    }
+                }
+            }
+        } else if p.at_eof() {
+            return;
+        }
+        first = False;
+        after_block = False;
+        match p.peek_kind() {
+            TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace => {
+                depth += 1;
+            }
+            TokenKind.RParen | TokenKind.RBracket => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+            }
+            TokenKind.RBrace => {
+                depth -= 1;
+                after_block = depth == 0;
+            }
+            _ => {}
+        }
+        let _ = p.bump();
+    }
+}
+
+fn starts_item_ident(p: Parser, name: str) -> bool {
+    match p.peek_at(1) {
+        TokenKind.Colon => { return True; }
+        TokenKind.Ident(_) => {
+            if name == "class" {
+                return True;
+            }
+            return name == "def";
+        }
+        _ => { return name == "def"; }
+    }
+}
+
+fn is_sync_item_keyword(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Fn
+            | TokenKind.Struct
+            | TokenKind.Union
+            | TokenKind.Enum
+            | TokenKind.Impl
+            | TokenKind.Trait
+            | TokenKind.Const
+            | TokenKind.Extern
+            | TokenKind.Let
+            | TokenKind.At
+            | TokenKind.Pub
+            | TokenKind.Import
+            | TokenKind.From => {
+            return True;
+        }
+        _ => { return False; }
+    }
+}
+
+impl Recovery for Parser {
+    fn expect_lbrace(self, after: str, top_level: bool) -> bool {
+        if self.at(TokenKind.LBrace) {
+            if self.line_start() {
+                let sp = self.span();
+                let d = diag_types.Diagnostic.error("opening `{` must be on the same line as the header");
+                d.add_label(sp, "move this `{` onto the previous line");
+                d.add_help("move `{` to the end of the previous line");
+                self.report(d);
+            }
+            let _ = self.bump();
+            return True;
+        }
+        if self.at(TokenKind.Colon) {
+            let _ = self.expected_with_help(
+                f"`{{` after {after}",
+                "typhoon uses brace blocks `{ ... }`, not `:` and indentation",
+            );
+            let _ = self.bump();
+        } else {
+            let _ = self.expected(f"`{{` after {after}");
+        }
+        if top_level {
+            self.sync_to_item();
+        } else {
+            self.skip_stmt_rest();
+        }
+        return False;
+    }
+
+    fn expect_terminator(self, after: str) {
+        if self.eat(TokenKind.Semi) {
+            return;
+        }
+        if not self.current_token_reported() {
+            self.report(build_missing_semi(self, after));
+        }
+        if not self.line_start() {
+            self.skip_stmt_rest();
+        }
+    }
+
+    fn missing_semi_without_note(self, after: str) -> diag_types.Diagnostic {
+        let found = self.peek_kind();
+        let desc = token.describe_token_kind(found);
+        let d = diag_types.Diagnostic.error(f"expected `;` after {after}, found {desc}");
+        if self.line_start() {
+            d.add_label(span_shrink_to_end(self.prev_span()), "add `;` here");
+        } else {
+            d.add_label(self.span(), "expected `;`");
+        }
+        if token_kind_eq(found, TokenKind.RBrace) and is_always_terminated(after) {
+            d.add_help("assignments, `let`, `return`, `break` and `continue` always end with `;`");
+        }
+        return d;
+    }
+
+    fn end_block_stmt(self, keyword: TokenKind) {
+        let desc = token.describe_token_kind(keyword);
+        match keyword {
+            TokenKind.If => {
+                self.end_statement_block(
+                    "an",
+                    desc,
+                    "to use its value, bind it first: `let v = if ... { ... } else { ... };`",
+                );
+            }
+            TokenKind.Match => {
+                self.end_statement_block(
+                    "a",
+                    desc,
+                    "to use its value, bind it first: `let v = match ... { ... };`",
+                );
+            }
+            _ => {
+                self.end_statement_block("a", desc, None);
+            }
+        }
+    }
+
+    fn end_statement_block(self, article: str, keyword: str, help: str | None) {
+        if self.eat(TokenKind.Semi) or not continues_block_stmt(self) {
+            return;
+        }
+        let sp = self.span();
+        let desc = token.describe_token_kind(self.peek_kind());
+        let d = diag_types.Diagnostic.error(f"{article} {keyword} statement cannot be continued with {desc}");
+        d.add_label(sp, f"the {keyword} statement ended at the `}}` before this");
+        if help is not None {
+            d.add_help(help);
+        }
+        self.report(d);
+        self.skip_stmt();
+    }
+
+    fn end_decl(self) {
+        while self.at(TokenKind.Semi) {
+            self.reject_stray_semi();
+        }
+    }
+
+    fn reject_stray_semi(self) {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("unnecessary `;`");
+        d.add_label(sp, "this `;` does not end a statement");
+        d.add_help("remove it");
+        self.report(d);
+        let _ = self.bump();
+    }
+
+    fn expect_line_break(self, after: str, between: str) {
+        if self.line_start() or self.at(TokenKind.RBrace) or self.at_eof() {
+            return;
+        }
+        if self.at(TokenKind.Semi) {
+            let _ = self.expected(between);
+            let _ = self.bump();
+            return;
+        }
+        let _ = self.expected(f"end of line after {after}");
+        self.skip_stmt_rest();
+    }
+
+    fn skip_stmt_rest(self) {
+        skip_to_stmt_end(self, False);
+    }
+
+    fn skip_stmt(self) {
+        skip_to_stmt_end(self, True);
+    }
+
+    fn skip_block(self) {
+        if not self.eat(TokenKind.LBrace) {
+            return;
+        }
+        self.skip_remaining_braces();
+    }
+
+    fn skip_remaining_braces(self) {
+        let mut depth = 1;
+        while depth > 0 {
+            match self.peek_kind() {
+                TokenKind.Eof => { return; }
+                TokenKind.LBrace => {
+                    depth += 1;
+                    let _ = self.bump();
+                }
+                TokenKind.RBrace => {
+                    depth -= 1;
+                    let _ = self.bump();
+                }
+                _ => {
+                    let _ = self.bump();
+                }
+            }
+        }
+    }
+
+    fn sync_to_item(self) {
+        let mut depth = 0;
+        while True {
+            let k = self.peek_kind();
+            match k {
+                TokenKind.Eof => { return; }
+                TokenKind.LBrace => {
+                    depth += 1;
+                    let _ = self.bump();
+                }
+                TokenKind.RBrace => {
+                    depth -= 1;
+                    let _ = self.bump();
+                }
+                TokenKind.Ident(name) => {
+                    if depth <= 0 and self.at_line_start() and starts_item_ident(self, name) {
+                        return;
+                    }
+                    let _ = self.bump();
+                }
+                _ => {
+                    if depth <= 0 and self.at_line_start() and is_sync_item_keyword(k) {
+                        return;
+                    }
+                    let _ = self.bump();
+                }
+            }
+        }
+    }
+
+    fn recover_from_stray_header(self) {
+        self.skip_stmt();
+        if self.at(TokenKind.LBrace) {
+            self.skip_block();
+        }
+    }
+
+    fn recover_from_broken_header(self) {
+        self.skip_stmt_rest();
+        if self.at(TokenKind.LBrace) {
+            self.skip_block();
+        }
+    }
+
+    fn reject_retired_pass(self) {
+        self.report_retired_pass();
+        let _ = self.bump();
+        if not self.eat(TokenKind.Semi)
+            and not self.line_start()
+            and not self.at(TokenKind.RBrace)
+            and not self.at_eof() {
+            self.skip_stmt_rest();
+        }
+    }
+
+    fn unsupported_keyword(self) {
+        let sp = self.span();
+        let ft = token.fixed_text(self.peek_kind());
+        let text = if ft is not None { ft } else { "this keyword" };
+        let d = diag_types.Diagnostic.error(f"`{text}` is not supported yet");
+        d.add_label(sp, f"`{text}` is reserved but has no meaning yet");
+        d.add_note("typhoon handles recoverable errors with `Result<T, E>` and `?`, see RFC-0004");
+        if self.at(TokenKind.Raise) {
+            d.add_help("return `Err(error)` instead");
+        }
+        self.report(d);
+        self.recover_from_stray_header();
+    }
+
+    fn report_case(self) {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("`case` is not used in `match`");
+        d.add_label(sp, "write `Pattern => { ... }` instead of `case Pattern`");
+        d.add_help("remove `case` and follow the pattern with `=> { ... }`");
+        self.report(d);
+    }
+}

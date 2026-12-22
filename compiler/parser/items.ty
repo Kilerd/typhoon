@@ -1,0 +1,536 @@
+# Top-level item dispatch, attributes, functions, parameters, and constants.
+
+import ast.items.ConstDecl;
+import ast.items.FnDecl;
+import ast.items.Item;
+import ast.items.LinkAttr;
+import ast.items.Param;
+import ast.nodes.Expr;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import lexer.token;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+
+pub trait ItemParse {
+    fn parse_item(self) -> Item | None;
+    fn parse_fn_decl(self, top_level: bool) -> FnDecl | None;
+    fn parse_const_decl(self, start: tuple<int, int, int>) -> ConstDecl | None;
+    fn parse_params(self) -> list<Param>;
+    fn parse_paren_ident_list(self, what: str) -> list<Ident>;
+}
+
+struct ParsedAttrs {
+    derives: list<Ident>
+    first_derive: tuple<int, int, int> | None
+    links: list<LinkAttr>
+}
+
+fn reject_top_level_stmt(p: Parser) -> Item | None {
+    let sp = p.span();
+    let d = diag_types.Diagnostic.error("top-level statements are not allowed");
+    d.add_label(
+        sp,
+        "only `fn`, `struct`, `union`, `enum`, `impl`, `trait` and `const` declarations may appear here",
+    );
+    d.add_help("put code in `fn main() {}`");
+    p.report(d);
+    let _ = p.bump();
+    p.sync_to_item();
+    return None;
+}
+
+fn reject_top_level_let(p: Parser) -> Item | None {
+    let sp = p.span();
+    let d = diag_types.Diagnostic.error("top-level `let` declarations are not allowed");
+    d.add_label(sp, "a `let` outside of a function");
+    d.add_help(
+        "declare a compile-time constant with `const NAME: T = ...` or move `let` inside `fn main() {}`",
+    );
+    p.report(d);
+    let _ = p.bump();
+    p.sync_to_item();
+    return None;
+}
+
+fn parse_ident_item(p: Parser, name: str) -> Item | None {
+    if name == "def" {
+        let sp = p.span();
+        let d = diag_types.Diagnostic.error("unknown keyword `def`");
+        d.add_label(sp, "`def` is not a typhoon keyword");
+        d.add_help("use `fn` to declare a function");
+        p.report(d);
+        let _ = p.bump();
+        p.sync_to_item();
+        return None;
+    }
+    if name == "class" {
+        match p.peek_at(1) {
+            TokenKind.Ident(_) => {
+                p.report_retired_class();
+                let _ = p.bump();
+                p.sync_to_item();
+                return None;
+            }
+            _ => {}
+        }
+    }
+    if token_kind_eq(p.peek_at(1), TokenKind.Colon) {
+        let sp = p.span();
+        let d = diag_types.Diagnostic.error(f"expected `const` before top-level constant `{name}`");
+        d.add_label(sp, "a constant without `const`");
+        d.add_help(f"write `const {name}: T = ...`");
+        p.report(d);
+        let decl = p.parse_const_decl(sp);
+        if decl is not None {
+            return Item.Const(decl);
+        }
+        return None;
+    }
+    return reject_top_level_stmt(p);
+}
+
+fn parse_enum_item(
+    p: Parser,
+    derives: list<Ident>,
+    attr_start: tuple<int, int, int> | None,
+    is_pub: bool,
+) -> Item | None {
+    let decl = if p.at(TokenKind.Enum) {
+        p.parse_pure_enum_decl(derives, attr_start)
+    } else {
+        p.parse_enum_decl(derives, attr_start)
+    };
+    if decl is None {
+        return None;
+    }
+    decl.is_pub = is_pub;
+    return Item.Enum(decl);
+}
+
+fn parse_param(p: Parser) -> Param | None {
+    let start = p.span();
+    let mut_span = p.span();
+    let mutable = p.eat(TokenKind.Mut);
+    let name = p.expect_ident("a parameter name");
+    if name is None {
+        return None;
+    }
+    let is_self = name.name == "self" and not p.at(TokenKind.Colon);
+    if is_self and mutable {
+        let d = diag_types.Diagnostic.error("`self` cannot be marked `mut`");
+        d.add_label(mut_span, "remove this `mut`");
+        d.add_help(
+            "heap struct fields can be modified through `self` directly; to rebind a local copy, use `let mut cur = self`",
+        );
+        p.report(d);
+    }
+    let mut ty: TypeExpr | None = None;
+    if not is_self {
+        if p.expect(TokenKind.Colon, "`:` after the parameter name") {
+            ty = p.parse_type();
+        } else {
+            let d = diag_types.Diagnostic.error(f"parameter `{name.name}` needs a type annotation");
+            d.add_label(name.span, "add `: T` here");
+            d.add_note("parameter types are always explicit, see DESIGN.md section 3.2");
+            p.report(d);
+        }
+    }
+    let mut default_val: Expr | None = None;
+    if p.eat(TokenKind.Eq) {
+        default_val = p.parse_decl_expr();
+    }
+    return Param(
+        name=name,
+        ty=ty,
+        default=default_val,
+        is_self=is_self,
+        mutable=mutable and not is_self,
+        span=p.span_from(start),
+    );
+}
+
+fn parse_derive_attr_body(p: Parser, at: tuple<int, int, int>) -> list<Ident> | None {
+    let _ = p.bump();
+    if not p.at(TokenKind.LParen) {
+        let _ = p.expected("`(` after `@derive`");
+        p.skip_stmt_rest();
+        return None;
+    }
+    let traits = p.parse_paren_ident_list("a trait name");
+    if len(traits) == 0 {
+        let d = diag_types.Diagnostic.error("`@derive()` lists no traits");
+        d.add_label(diag_types.span_merge(at, p.prev_span()), "nothing to derive");
+        d.add_help("name the traits to derive, e.g. `@derive(Eq, Repr)`, or remove it");
+        p.report(d);
+    }
+    if not p.line_start() {
+        match p.peek_kind() {
+            TokenKind.Eof | TokenKind.At => {}
+            TokenKind.Struct | TokenKind.Union | TokenKind.Enum | TokenKind.Pub => {
+                let sp = p.span();
+                let item_desc = token.describe_token_kind(p.peek_kind());
+                let d = diag_types.Diagnostic.error("`@derive(...)` must be on a line of its own");
+                d.add_label(sp, f"start a new line before {item_desc}");
+                p.report(d);
+            }
+            _ => {
+                let _ = p.expected("end of line after `@derive(...)`");
+                p.skip_stmt_rest();
+            }
+        }
+    }
+    return traits;
+}
+
+fn parse_item_attributes(p: Parser) -> ParsedAttrs {
+    let derives: list<Ident> = [];
+    let mut first_derive: tuple<int, int, int> | None = None;
+    let links: list<LinkAttr> = [];
+    while p.at(TokenKind.At) {
+        let attr_start = p.span();
+        let prev = p.prev_kind();
+        let mut prev_is_pub = False;
+        if prev is not None {
+            prev_is_pub = token_kind_eq(prev, TokenKind.Pub);
+        }
+        let own_line = p.line_start() or prev_is_pub;
+        let _ = p.bump();
+        let name = token.ident_name(p.peek_kind());
+        if name is None {
+            let _ = p.expected("an attribute name after `@`");
+            p.skip_stmt_rest();
+            continue;
+        }
+        if not own_line and (name == "derive" or name == "link") {
+            let d = diag_types.Diagnostic.error(f"`@{name}(...)` must be on a line of its own");
+            d.add_label(attr_start, f"start a new line before `@{name}`");
+            p.report(d);
+        }
+        let attr = diag_types.span_merge(attr_start, p.span());
+        if name == "derive" {
+            let traits = parse_derive_attr_body(p, attr_start);
+            if traits is not None {
+                let sp = diag_types.span_merge(attr_start, p.prev_span());
+                if first_derive is not None {
+                    let d = diag_types.Diagnostic.error("only one `@derive(...)` may precede a struct");
+                    d.add_label(sp, "second `@derive` attribute");
+                    d.add_secondary(first_derive, "first `@derive` attribute");
+                    d.add_help("list every trait in a single `@derive(...)`");
+                    p.report(d);
+                } else {
+                    first_derive = sp;
+                }
+                for tr in traits {
+                    derives.append(tr);
+                }
+            }
+        } else if name == "link" {
+            let link = p.parse_link_attr(attr_start);
+            if link is not None {
+                links.append(link);
+            }
+        } else {
+            let d = diag_types.Diagnostic.error(f"unknown attribute `@{name}`");
+            d.add_label(attr, "not a typhoon attribute");
+            d.add_help("attributes are `@derive(...)` above a `struct` and `@link(\"...\")` above an `extern` block");
+            p.report(d);
+            p.skip_stmt_rest();
+        }
+    }
+    return ParsedAttrs(derives=derives, first_derive=first_derive, links=links);
+}
+
+fn report_misplaced_attrs(
+    p: Parser,
+    first_derive: tuple<int, int, int> | None,
+    links: list<LinkAttr>,
+) {
+    if first_derive is not None {
+        let sp = p.error_span();
+        let found = token.describe_token_kind(p.peek_kind());
+        let d = diag_types.Diagnostic.error(
+            f"`@derive(...)` can only be applied to a `struct`, `union`, or `enum`, found {found}",
+        );
+        d.add_label(sp, "expected `struct`, `union`, or `enum` here");
+        d.add_secondary(first_derive, "attribute written here");
+        p.report(d);
+    }
+    if len(links) > 0 {
+        let sp = p.error_span();
+        let d = diag_types.Diagnostic.error("`@link(...)` can only be applied to an `extern` block");
+        d.add_label(sp, "expected `extern` here");
+        d.add_secondary(links[0].span, "attribute written here");
+        p.report(d);
+    }
+}
+
+fn is_attr_target_after_pub(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Struct | TokenKind.Union | TokenKind.Enum | TokenKind.Extern => {
+            return True;
+        }
+        _ => { return False; }
+    }
+}
+
+fn parse_attributed_item(p: Parser) -> Item | None {
+    let start = p.span();
+    let attrs = parse_item_attributes(p);
+    let is_pub = p.at(TokenKind.Pub) and is_attr_target_after_pub(p.peek_at(1));
+    if is_pub {
+        let _ = p.bump();
+    }
+    if p.at(TokenKind.Struct) or p.at(TokenKind.Union) or p.at(TokenKind.Enum) {
+        if len(attrs.links) > 0 {
+            let d = diag_types.Diagnostic.error("`@link(...)` can only be applied to an `extern` block");
+            d.add_label(p.span(), "expected `extern` here");
+            d.add_secondary(attrs.links[0].span, "attribute written here");
+            p.report(d);
+        }
+        if p.at(TokenKind.Union) or p.at(TokenKind.Enum) {
+            return parse_enum_item(p, attrs.derives, start, is_pub);
+        }
+        let decl = p.parse_struct_decl(attrs.derives, start);
+        if decl is None {
+            return None;
+        }
+        decl.is_pub = is_pub;
+        return Item.Struct(decl);
+    }
+    if p.at(TokenKind.Extern) {
+        let first_d = attrs.first_derive;
+        if first_d is not None {
+            let d = diag_types.Diagnostic.error(
+                "`@derive(...)` can only be applied to a `struct`, `union`, or `enum`, found `extern`",
+            );
+            d.add_label(p.span(), "expected `struct`, `union`, or `enum` here");
+            d.add_secondary(first_d, "attribute written here");
+            p.report(d);
+        }
+        let decl = p.parse_extern_decl(attrs.links, start);
+        if decl is None {
+            return None;
+        }
+        decl.is_pub = is_pub;
+        return Item.Extern(decl);
+    }
+    report_misplaced_attrs(p, attrs.first_derive, attrs.links);
+    if p.at_eof() {
+        return None;
+    }
+    return p.parse_item();
+}
+
+fn parse_item_decl_keyword(p: Parser) -> Item | None {
+    match p.peek_kind() {
+        TokenKind.Fn => {
+            let d = p.parse_fn_decl(True);
+            if d is not None { return Item.Fn(d); }
+            return None;
+        }
+        TokenKind.Struct => {
+            let d = p.parse_struct_decl([], None);
+            if d is not None { return Item.Struct(d); }
+            return None;
+        }
+        TokenKind.Union | TokenKind.Enum => { return parse_enum_item(p, [], None, False); }
+        TokenKind.Impl => {
+            let d = p.parse_impl_decl();
+            if d is not None { return Item.Impl(d); }
+            return None;
+        }
+        TokenKind.Trait => {
+            let d = p.parse_trait_decl();
+            if d is not None { return Item.Trait(d); }
+            return None;
+        }
+        TokenKind.Const => {
+            let start = p.span();
+            let _ = p.bump();
+            let d = p.parse_const_decl(start);
+            if d is not None { return Item.Const(d); }
+            return None;
+        }
+        TokenKind.Extern => {
+            let d = p.parse_extern_decl([], None);
+            if d is not None { return Item.Extern(d); }
+            return None;
+        }
+        _ => { return None; }
+    }
+}
+
+impl ItemParse for Parser {
+    fn parse_item(self) -> Item | None {
+        match self.peek_kind() {
+            TokenKind.Fn
+                | TokenKind.Struct
+                | TokenKind.Union
+                | TokenKind.Enum
+                | TokenKind.Impl
+                | TokenKind.Trait
+                | TokenKind.Const
+                | TokenKind.Extern => {
+                return parse_item_decl_keyword(self);
+            }
+            TokenKind.Let => { return reject_top_level_let(self); }
+            TokenKind.At => { return parse_attributed_item(self); }
+            TokenKind.Pub => { return self.parse_pub_item(); }
+            TokenKind.Ident(name) => { return parse_ident_item(self, name); }
+            TokenKind.Elif => {
+                self.report_retired_elif();
+                let _ = self.bump();
+                self.sync_to_item();
+                return None;
+            }
+            TokenKind.Pass => {
+                self.report_retired_pass();
+                let _ = self.bump();
+                self.sync_to_item();
+                return None;
+            }
+            TokenKind.Import | TokenKind.From => {
+                let sp = self.span();
+                let d = diag_types.Diagnostic.error("expected a declaration after the attribute");
+                d.add_label(sp, "an attribute applies to a `struct`");
+                self.report(d);
+                self.sync_to_item();
+                return None;
+            }
+            TokenKind.Try | TokenKind.Except | TokenKind.Finally | TokenKind.Raise => {
+                self.unsupported_keyword();
+                return None;
+            }
+            TokenKind.Case => {
+                self.report_case();
+                self.sync_to_item();
+                return None;
+            }
+            _ => { return reject_top_level_stmt(self); }
+        }
+    }
+
+    fn parse_fn_decl(self, top_level: bool) -> FnDecl | None {
+        let start = self.span();
+        let _ = self.bump();
+        let name = self.expect_ident("a function name");
+        if name is None {
+            if top_level {
+                self.sync_to_item();
+            } else {
+                self.recover_from_broken_header();
+            }
+            return None;
+        }
+        let generics = self.parse_generic_params();
+        let params = self.parse_params();
+        let mut ret: TypeExpr | None = None;
+        if self.eat(TokenKind.Arrow) {
+            ret = self.parse_type();
+        }
+        let (body, opened) = self.parse_body_checked("the function header", top_level);
+        if opened {
+            self.end_decl();
+        }
+        let sp = diag_types.span_merge(start, body.span);
+        return FnDecl(
+            is_pub=False,
+            name=name,
+            generics=generics,
+            params=params,
+            ret=ret,
+            body=body,
+            span=sp,
+        );
+    }
+
+    fn parse_const_decl(self, start: tuple<int, int, int>) -> ConstDecl | None {
+        let name = self.expect_ident("a constant name");
+        if name is None {
+            return None;
+        }
+        let _ = self.expect(TokenKind.Colon, "`:` after the constant name");
+        let ty = self.parse_type();
+        if not self.expect(TokenKind.Eq, "`=` after the constant type") {
+            self.sync_to_item();
+            return None;
+        }
+        let value = self.parse_decl_expr();
+        let sp = self.span_from(start);
+        self.expect_terminator("a constant declaration");
+        return ConstDecl(
+            is_pub=False,
+            name=name,
+            ty=ty,
+            value=value,
+            span=sp,
+        );
+    }
+
+    fn parse_params(self) -> list<Param> {
+        let params: list<Param> = [];
+        if not self.expect(TokenKind.LParen, "`(` after the function name") {
+            return params;
+        }
+        while True {
+            match self.peek_kind() {
+                TokenKind.RParen
+                    | TokenKind.LBrace
+                    | TokenKind.RBrace
+                    | TokenKind.Arrow
+                    | TokenKind.Eof => {
+                    break;
+                }
+                _ => {}
+            }
+            let before = self.pos;
+            let param = parse_param(self);
+            if param is not None {
+                params.append(param);
+            }
+            if self.pos == before {
+                let _ = self.bump();
+            }
+            if not self.eat(TokenKind.Comma) {
+                break;
+            }
+        }
+        let _ = self.expect(TokenKind.RParen, "`)`");
+        return params;
+    }
+
+    fn parse_paren_ident_list(self, what: str) -> list<Ident> {
+        let names: list<Ident> = [];
+        let _ = self.bump();
+        while True {
+            match self.peek_kind() {
+                TokenKind.RParen | TokenKind.LBrace | TokenKind.RBrace | TokenKind.Eof => {
+                    break;
+                }
+                _ => {}
+            }
+            let before = self.pos;
+            let name = self.expect_ident(what);
+            if name is not None {
+                names.append(name);
+            } else if self.pos == before {
+                let _ = self.bump();
+            }
+            if not self.eat(TokenKind.Comma) {
+                break;
+            }
+        }
+        if not self.expect(TokenKind.RParen, "`)`") {
+            while not self.at(TokenKind.LBrace)
+                and not self.at(TokenKind.RBrace)
+                and not self.at_eof()
+                and not self.line_start() {
+                let _ = self.bump();
+            }
+        }
+        return names;
+    }
+}

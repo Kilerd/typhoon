@@ -8,6 +8,7 @@ import ast.self_test;
 import diag.types;
 import lexer.mod as lexer_mod;
 import lexer.tests as lexer_tests;
+import parser.p1_tests;
 import support.buf;
 import support.checked;
 import support.keys;
@@ -481,6 +482,7 @@ fn run_self_test() {
     test_diag_bag();
     lexer_tests.run_lexer_self_test();
     self_test.run_ast_self_test();
+    p1_tests.run_parser_p1_self_test();
     print("bootstrap self-test ok");
 }
 

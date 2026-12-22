@@ -1,0 +1,226 @@
+# Type expression and generic parameter parsing.
+
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+
+pub trait TypeParse {
+    fn parse_type(self) -> TypeExpr;
+    fn try_parse_type(self) -> TypeExpr | None;
+    fn try_parse_type_atom(self) -> TypeExpr | None;
+    fn eat_type_args_close(self) -> bool;
+    fn parse_generic_params(self) -> list<GenericParam>;
+}
+
+fn parse_qualified_type_segments(p: Parser, first_name: str, first_span: tuple<int, int, int>) -> Path {
+    let segments: list<Ident> = [Ident.new(first_name, first_span)];
+    while p.at(TokenKind.Dot) {
+        match p.peek_at(1) {
+            TokenKind.Ident(next) => {
+                let _ = p.bump();
+                segments.append(Ident.new(next, p.span()));
+                let _ = p.bump();
+            }
+            _ => { break; }
+        }
+    }
+    return Path.new(segments);
+}
+
+fn try_parse_type_args_list(p: Parser) -> list<TypeExpr> | None {
+    let args: list<TypeExpr> = [];
+    while True {
+        let ty = p.try_parse_type();
+        if ty is None {
+            return None;
+        }
+        args.append(ty);
+        if p.eat(TokenKind.Comma) {
+            if p.comma_ended_line() {
+                return None;
+            }
+            if p.eat_type_args_close() {
+                break;
+            }
+            continue;
+        }
+        if p.eat_type_args_close() {
+            break;
+        }
+        return None;
+    }
+    if len(args) == 0 {
+        return None;
+    }
+    return args;
+}
+
+fn parse_one_generic_param(p: Parser) -> GenericParam | None {
+    let name = p.expect_ident("a generic parameter name");
+    if name is None {
+        return None;
+    }
+    let bounds: list<Path> = [];
+    if p.eat(TokenKind.Colon) {
+        while True {
+            let bound = p.parse_path("a trait name");
+            if bound is None {
+                break;
+            }
+            bounds.append(bound);
+            if not p.eat(TokenKind.Plus) {
+                break;
+            }
+        }
+    }
+    let sp = if len(bounds) > 0 {
+        diag_types.span_merge(name.span, bounds[len(bounds) - 1].span())
+    } else {
+        name.span
+    };
+    return GenericParam(name=name, bounds=bounds, span=sp);
+}
+
+impl TypeParse for Parser {
+    fn parse_type(self) -> TypeExpr {
+        let cp = self.save_checkpoint();
+        let ty = self.try_parse_type();
+        if ty is not None {
+            return ty;
+        }
+        self.restore_checkpoint(cp);
+        let sp = self.span();
+        let _ = self.expected("a type");
+        return TypeExpr.new(TypeExprKind.Error, sp);
+    }
+
+    fn try_parse_type(self) -> TypeExpr | None {
+        let first = self.try_parse_type_atom();
+        if first is None {
+            return None;
+        }
+        if not self.at(TokenKind.Pipe) {
+            return first;
+        }
+        let members: list<TypeExpr> = [first];
+        while self.eat(TokenKind.Pipe) {
+            let next = self.try_parse_type_atom();
+            if next is None {
+                return None;
+            }
+            members.append(next);
+        }
+        let sp = diag_types.span_merge(members[0].span, members[len(members) - 1].span);
+        return TypeExpr.new(TypeExprKind.Union(members), sp);
+    }
+
+    fn try_parse_type_atom(self) -> TypeExpr | None {
+        let start = self.span();
+        match self.peek_kind() {
+            TokenKind.KwNone => {
+                let _ = self.bump();
+                return TypeExpr.new(TypeExprKind.None_, start);
+            }
+            TokenKind.Ident(name) => {
+                let _ = self.bump();
+                let path = parse_qualified_type_segments(self, name, start);
+                let mut args: list<TypeExpr> = [];
+                if self.eat(TokenKind.Lt) {
+                    let parsed = try_parse_type_args_list(self);
+                    if parsed is None {
+                        return None;
+                    }
+                    args = parsed;
+                }
+                return TypeExpr.new(
+                    TypeExprKind.Named(name=path, args=args),
+                    self.span_from(start),
+                );
+            }
+            _ => { return None; }
+        }
+    }
+
+    fn eat_type_args_close(self) -> bool {
+        match self.peek_kind() {
+            TokenKind.Gt => {
+                let _ = self.bump();
+                return True;
+            }
+            TokenKind.GtGt => {
+                let sp = self.span();
+                let rest = diag_types.span_new(
+                    self.file_id,
+                    diag_types.span_start(sp) + 1,
+                    diag_types.span_end(sp),
+                );
+                self.patch(TokenKind.Gt, rest);
+                return True;
+            }
+            TokenKind.GtEq => {
+                let sp = self.span();
+                let rest = diag_types.span_new(
+                    self.file_id,
+                    diag_types.span_start(sp) + 1,
+                    diag_types.span_end(sp),
+                );
+                self.patch(TokenKind.Eq, rest);
+                return True;
+            }
+            TokenKind.GtGtEq => {
+                let sp = self.span();
+                let rest = diag_types.span_new(
+                    self.file_id,
+                    diag_types.span_start(sp) + 1,
+                    diag_types.span_end(sp),
+                );
+                self.patch(TokenKind.GtEq, rest);
+                return True;
+            }
+            _ => { return False; }
+        }
+    }
+
+    fn parse_generic_params(self) -> list<GenericParam> {
+        let generics: list<GenericParam> = [];
+        if not self.eat(TokenKind.Lt) {
+            return generics;
+        }
+        while True {
+            if self.eat_type_args_close() {
+                break;
+            }
+            match self.peek_kind() {
+                TokenKind.Eof | TokenKind.LBrace | TokenKind.RBrace | TokenKind.LParen => {
+                    let _ = self.expected("`>`");
+                    break;
+                }
+                _ => {}
+            }
+            let before = self.pos;
+            let param = parse_one_generic_param(self);
+            if param is not None {
+                generics.append(param);
+            } else {
+                if self.pos == before {
+                    let _ = self.bump();
+                }
+                continue;
+            }
+            if self.eat(TokenKind.Comma) {
+                continue;
+            }
+            if self.eat_type_args_close() {
+                break;
+            }
+            let _ = self.expected("`,` or `>`");
+            break;
+        }
+        return generics;
+    }
+}
