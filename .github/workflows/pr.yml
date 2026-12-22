@@ -259,7 +259,7 @@ jobs:
   bootstrap:
     name: bootstrap
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
     env:
@@ -293,9 +293,12 @@ jobs:
           echo "stage1 build succeeded in ${elapsed_ms} ms (${size_bytes} bytes)"
 
       - name: Run stage1 self-test
+        env:
+          GC_MAXIMUM_HEAP_SIZE: "2G"
         run: timeout 60 /tmp/typhoon-stage1 --self-test
 
       - name: Run stage1 self-test under GC stress
         env:
+          GC_MAXIMUM_HEAP_SIZE: "2G"
           TYPHOON_GC_STRESS: "16,poison"
         run: timeout 60 /tmp/typhoon-stage1 --self-test

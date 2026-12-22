@@ -70,7 +70,13 @@ fn check_eq_str_list(actual: list<str>, expected: list<str>, label: str) {
     }
 }
 
-fn test_buf() {
+fn check_line_col(sf: types.SourceFile, offset: int, exp_line: int, exp_col: int, label: str) {
+    let (line, col) = types.line_col(sf, offset);
+    check_eq_int(line, exp_line, f"{label} line");
+    check_eq_int(col, exp_col, f"{label} col");
+}
+
+fn test_buf_bytes() {
     let b = buf.ByteBuf.new();
     check_true(b.is_empty(), "ByteBuf empty initially");
     check_eq_int(b.len(), 0, "ByteBuf initial len");
@@ -117,10 +123,25 @@ fn test_buf() {
     check_eq_str(
         b.to_str(),
         "a\\22b\\5Cc\\0Ad\\00\\7F\\C3\\A9\\E4\\B8\\AD",
-        "ByteBuf IR byte escaping",
+        "ByteBuf IR str escaping",
     );
 
-    # Radix integer parsing and overflow checks.
+    b.clear();
+    b.push_ir_escaped_raw_bytes(b"a\x80b");
+    check_eq_str(b.to_str(), "a\\80b", "ByteBuf IR raw bytes non-utf8");
+
+    b.clear();
+    b.push_ir_escaped_raw_bytes(b"\x00\"\\\x7F\xFF");
+    check_eq_str(b.to_str(), "\\00\\22\\5C\\7F\\FF", "ByteBuf IR raw bytes specials");
+
+    check_eq_str(buf.pad_zero(0, 4), "0000", "pad_zero 0");
+    check_eq_str(buf.pad_zero(42, 5), "00042", "pad_zero 42");
+    check_eq_str(buf.pad_zero(12345, 3), "12345", "pad_zero wider");
+    check_eq_str(buf.pad_zero(-7, 4), "-007", "pad_zero negative");
+    check_eq_str(buf.pad_zero(checked.INT_MIN, 4), "-9223372036854775808", "pad_zero INT_MIN");
+}
+
+fn test_buf_radix() {
     check_eq_opt_int(buf.parse_hex_int("0"), 0, "hex 0");
     check_eq_opt_int(buf.parse_hex_int("0x1a_2B"), 0x1A2B, "hex prefix underscore");
     check_eq_opt_int(buf.parse_hex_int("0x00000000000000000000000000000001"), 1, "hex leading zeros");
@@ -151,8 +172,9 @@ fn test_buf() {
     check_eq_opt_int(buf.parse_oct_int("1000000000000000000000"), None, "oct overflow");
     check_eq_opt_int(buf.parse_oct_int("0o"), None, "oct empty after prefix");
     check_eq_opt_int(buf.parse_oct_int("0o8"), None, "oct invalid digit");
+}
 
-    # Float LLVM IR canonical formatting.
+fn test_buf_float() {
     check_eq_str(buf.format_float_ir(0.0), "0.0", "float 0.0");
     check_eq_str(buf.format_float_ir(-0.0), "-0.0", "float -0.0");
     check_eq_str(buf.format_float_ir(5.0), "5.0", "float 5.0");
@@ -160,8 +182,14 @@ fn test_buf() {
     check_eq_str(buf.format_float_ir(0.0001), "0.0001", "float 0.0001");
     check_eq_str(buf.format_float_ir(1e16), "1.0e16", "float 1e16");
     check_eq_str(buf.format_float_ir(1.5e20), "1.5e20", "float 1.5e20");
-    check_eq_str(buf.format_float_ir(1e-5), "1.0e-05", "float 1e-5");
-    check_eq_str(buf.format_float_ir(0.0 / 0.0), "0x7FF8000000000000", "float NaN");
+    check_eq_str(buf.format_float_ir(1e-5), "1.0e-5", "float 1e-5");
+    check_eq_str(buf.format_float_ir(1.23e-5), "1.23e-5", "float 1.23e-5");
+    check_eq_str(buf.format_float_ir(-1.5e-7), "-1.5e-7", "float -1.5e-7");
+    check_eq_str(buf.format_float_ir(1e-9), "1.0e-9", "float 1e-9");
+    check_eq_str(buf.format_float_ir(1e-10), "1.0e-10", "float 1e-10");
+    check_eq_str(buf.format_float_ir(0.0 / 0.0), "0x7FF8000000000000", "float +NaN");
+    check_eq_str(buf.format_float_ir(-(0.0 / 0.0)), "0x7FF8000000000000", "float -NaN");
+    check_eq_str(buf.format_float_ir(float.from_bits(-1)), "0x7FF8000000000000", "float neg payload NaN");
     check_eq_str(buf.format_float_ir(1.0 / 0.0), "0x7FF0000000000000", "float +Inf");
     check_eq_str(buf.format_float_ir(-1.0 / 0.0), "0xFFF0000000000000", "float -Inf");
     check_eq_str(
@@ -174,16 +202,11 @@ fn test_buf() {
         "0x400921FB54442D18",
         "float 16-digit pi",
     );
-    let tie_val = -2227059643032627.25;
-    let tie_ir = buf.format_float_ir(tie_val);
-    check_true(tie_ir.startswith("0x") and len(tie_ir) == 18, "float 17-digit tie uses hex");
-
-    # Zero-padded integer formatting.
-    check_eq_str(buf.pad_zero(0, 4), "0000", "pad_zero 0");
-    check_eq_str(buf.pad_zero(42, 5), "00042", "pad_zero 42");
-    check_eq_str(buf.pad_zero(12345, 3), "12345", "pad_zero wider");
-    check_eq_str(buf.pad_zero(-7, 4), "-007", "pad_zero negative");
-    check_eq_str(buf.pad_zero(checked.INT_MIN, 4), "-9223372036854775808", "pad_zero INT_MIN");
+    check_eq_str(
+        buf.format_float_ir(-2227059643032627.25),
+        "0xC31FA5FEEBAA90CD",
+        "float 17-digit tie exact hex",
+    );
 }
 
 fn test_path() {
@@ -349,11 +372,15 @@ fn test_lists_sets_keys() {
     let k_zero = keys.encode_int_list_key([0]);
     let k_multi = keys.encode_int_list_key([1, -5, 42]);
     check_true(k_empty != k_zero, "encode_int_list_key empty vs [0]");
+    check_true(
+        keys.encode_int_list_key([1, 23]) != keys.encode_int_list_key([12, 3]),
+        "encode_int_list_key [1, 23] vs [12, 3]",
+    );
     check_eq_str(k_multi, "1,-5,42", "encode_int_list_key multi");
     check_eq_str(keys.encode_tagged_int_list_key(7, [3, 4]), "7:3,4", "encode_tagged_int_list_key");
 }
 
-fn test_diag() {
+fn test_diag_spans_and_lines() {
     let s1 = types.span_new(0, 10, 4);
     check_eq_int(types.span_file(s1), 0, "span_file");
     check_eq_int(types.span_start(s1), 4, "span_start normalized");
@@ -375,38 +402,40 @@ fn test_diag() {
     check_true(types.span_merge(dum, other_file) == other_file, "span_merge dummy lhs");
     check_true(types.span_merge(other_file, dum) == other_file, "span_merge dummy rhs");
 
-    # Flat span tuple usable directly as dict key.
     let span_tags: dict<tuple<int, int, int>, str> = {};
     span_tags[s1] = "file0";
     span_tags[other_file] = "file1";
     check_eq_str(span_tags[s1], "file0", "span dict key 0");
     check_eq_str(span_tags[other_file], "file1", "span dict key 1");
 
-    # Line and column lookup across ASCII, UTF-8 multi-byte chars, and boundaries.
+    # UTF-8 multi-byte chars, exact newline/line-start, and EOF without trailing newline.
     let sf = types.SourceFile.new(0, "main.ty", "ab\né中x\nz");
-    let (l1, c1) = types.line_col(sf, 0);
-    check_eq_int(l1, 1, "line_col start line");
-    check_eq_int(c1, 1, "line_col start col");
+    check_line_col(sf, -5, 1, 1, "line_col neg clamped");
+    check_line_col(sf, 0, 1, 1, "line_col start");
+    check_line_col(sf, 2, 1, 3, "line_col on newline byte");
+    check_line_col(sf, 3, 2, 1, "line_col exact line 2 start");
+    check_line_col(sf, 4, 2, 1, "line_col mid-utf8 snaps down");
+    check_line_col(sf, 8, 2, 3, "line_col after multi-byte");
+    check_line_col(sf, 10, 3, 1, "line_col exact line 3 start");
+    check_line_col(sf, 11, 3, 2, "line_col eof no trailing nl");
+    check_line_col(sf, 100, 3, 2, "line_col clamped eof");
 
-    # Line 2 starts at byte 3 ("é" is 2 bytes [3..5], "中" is 3 bytes [5..8], "x" is byte 8).
-    let (l2, c2) = types.line_col(sf, 4);
-    check_eq_int(l2, 2, "line_col mid-utf8 line");
-    check_eq_int(c2, 1, "line_col mid-utf8 snaps to char start");
+    # CRLF and EOF with trailing newline.
+    let sf_crlf = types.SourceFile.new(1, "crlf.ty", "ab\r\ncd\r\n");
+    check_line_col(sf_crlf, 2, 1, 3, "crlf on cr");
+    check_line_col(sf_crlf, 3, 1, 4, "crlf on lf");
+    check_line_col(sf_crlf, 4, 2, 1, "crlf line 2 start");
+    check_line_col(sf_crlf, 8, 3, 1, "crlf eof after trailing nl");
 
-    let (l3, c3) = types.line_col(sf, 8);
-    check_eq_int(l3, 2, "line_col after multi-byte line");
-    check_eq_int(c3, 3, "line_col after multi-byte col");
+    # Empty file boundaries.
+    let sf_empty = types.SourceFile.new(2, "empty.ty", "");
+    check_line_col(sf_empty, 0, 1, 1, "empty 0");
+    check_line_col(sf_empty, 10, 1, 1, "empty past eof");
+}
 
-    let (l4, c4) = types.line_col(sf, 100);
-    check_eq_int(l4, 3, "line_col clamped eof line");
-    check_eq_int(c4, 2, "line_col clamped eof col");
-
-    let sf_empty = types.SourceFile.new(1, "empty.ty", "");
-    let (le, ce) = types.line_col(sf_empty, 0);
-    check_eq_int(le, 1, "line_col empty line");
-    check_eq_int(ce, 1, "line_col empty col");
-
-    # DiagnosticBag insertion order, counting, and clearing.
+fn test_diag_bag() {
+    let s1 = types.span_new(0, 4, 10);
+    let other_file = types.span_new(1, 0, 5);
     let bag = types.DiagnosticBag.new();
     check_true(bag.is_empty(), "bag empty");
     check_true(not bag.has_errors(), "bag no errors initially");
@@ -438,11 +467,14 @@ fn test_diag() {
 }
 
 fn run_self_test() {
-    test_buf();
+    test_buf_bytes();
+    test_buf_radix();
+    test_buf_float();
     test_path();
     test_checked();
     test_lists_sets_keys();
-    test_diag();
+    test_diag_spans_and_lines();
+    test_diag_bag();
     print("bootstrap self-test ok");
 }
 

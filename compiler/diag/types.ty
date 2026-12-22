@@ -123,6 +123,7 @@ pub struct SourceFile {
     id: int
     name: str
     text: str
+    raw: bytes
     line_starts: list<int>
 }
 
@@ -138,12 +139,12 @@ impl SourceFile {
             }
             i += 1;
         }
-        return SourceFile(id=id, name=name, text=text, line_starts=line_starts);
+        return SourceFile(id=id, name=name, text=text, raw=raw, line_starts=line_starts);
     }
 }
 
 pub fn line_col(sf: SourceFile, offset: int) -> tuple<int, int> {
-    let raw = sf.text.encode();
+    let raw = sf.raw;
     let text_len = len(raw);
     let mut off = offset;
     if off < 0 {
