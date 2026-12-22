@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use typhoon_ast::{
-    AssocCall, CompClause, Expr, ExprKind, FStringPart, MetaExpr, Module, ReflectExpr, TypeExpr,
-    TypeExprKind,
+    AssocCall, AssocValue, CompClause, Expr, ExprKind, FStringPart, MetaExpr, Module, ReflectExpr,
+    TypeExpr, TypeExprKind,
 };
 use typhoon_diag::{Diagnostics, FileId, SourceMap, render_all};
 
@@ -170,6 +170,15 @@ pub fn sexpr(e: &Expr) -> String {
             }
             out.push(')');
             out
+        }
+        ExprKind::AssocValue(val) => {
+            let AssocValue {
+                target,
+                type_args,
+                member,
+            } = &**val;
+            let list: Vec<String> = type_args.iter().map(stype).collect();
+            format!("(assoc-val {}<{}>.{})", target, list.join(","), member.name)
         }
         ExprKind::List(items) => format!("(list{})", items_str(items)),
         ExprKind::ListComp { elem, clauses } => {

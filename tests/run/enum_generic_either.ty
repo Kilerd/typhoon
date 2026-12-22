@@ -1,0 +1,90 @@
+# Generic `enum`: `Either<L, R>` bidirectional construction inference across
+# every expected-type context, explicit type arguments, `impl<L, R>` with
+# `Self`, `@derive(Eq, Ord, Hash, Repr)`, and Tier 1 generic unit enums
+# (RFC-0008 §3.2, §4.2 #2, §4.6).
+# milestone: M4
+# expect: Either.Left(42) True Either.Right("ok") Either.Left(7)
+# expect: Either.Left(10) Either.Right("next")
+# expect: True True True False
+# expect: True False
+# expect: [Either.Left(1), Either.Left(2), Either.Right("a"), Either.Right("z")]
+# expect: True True
+# expect: Phantom.A Phantom.B True True
+
+@derive(Eq, Ord, Hash, Repr)
+enum Either<L, R> {
+    Left(L)
+    Right(R)
+}
+
+impl<L, R> Either<L, R> {
+    fn from_left(v: L) -> Self {
+        return Self.Left(v);
+    }
+
+    fn is_left(self) -> bool {
+        match self {
+            Self.Left(_) => { return True; }
+            Self.Right(_) => { return False; }
+        }
+    }
+}
+
+@derive(Eq, Ord, Hash, Repr)
+enum Phantom<T> {
+    A
+    B
+}
+
+fn parse_tag(s: str) -> Either<int, str> {
+    let n = int.parse(s);
+    if n is Ok {
+        return Either.Left(n);
+    }
+    return Either.Right(s);
+}
+
+fn take_either(e: Either<int, str>) -> Either<int, str> {
+    return e;
+}
+
+fn main() {
+    let a = parse_tag("42");
+    let b: Either<int, str> = Either.Right("ok");
+    let c = Either<int, str>.Left(7);
+    print(a, a.is_left(), b, c);
+
+    # Parameter and assignment target inference.
+    let mut e = take_either(Either.Left(10));
+    let first = e;
+    e = Either.Right("next");
+    print(first, e);
+
+    # `==` / `!=` inference in both operand orders.
+    print(
+        a == Either.Left(42),
+        Either.Left(42) == a,
+        Either.Right("next") == e,
+        Either.Left(99) == a,
+    );
+
+    # Container element & `in` inference.
+    let xs: list<Either<int, str>> = [
+        Either.Right("z"),
+        Either.Left(2),
+        Either.Right("a"),
+        Either.Left(1),
+    ];
+    print(Either.Left(2) in xs, Either.Right("missing") in xs);
+    print(sorted(xs));
+
+    # Associated function + hash equality.
+    let d: Either<int, str> = Either.from_left(42);
+    print(d == a, hash(d) == hash(a));
+
+    # Tier 1 unit-only generic enum + optional.
+    let p1 = Phantom<int>.A;
+    let p2: Phantom<int> = Phantom.B;
+    let po: Phantom<int> | None = Phantom.A;
+    print(p1, p2, p1 < p2, po == p1);
+}

@@ -1,0 +1,21 @@
+# Unresolvable type arguments on generic enum variant construction report
+# the exact RFC-0008 §4.2 #2 diagnostic and help.
+# milestone: M4
+# errors: 2
+# error: cannot infer type argument `R` for `Either.Left`
+# error: cannot infer type argument `T` for `Opt.Empty`
+
+enum Either<L, R> {
+    Left(L)
+    Right(R)
+}
+
+enum Opt<T> {
+    Empty
+    Some(T)
+}
+
+fn main() {
+    let a = Either.Left(42);
+    let b = Opt.Empty;
+}

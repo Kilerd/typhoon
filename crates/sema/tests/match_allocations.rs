@@ -200,7 +200,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/patterns.rs", "named_fields", 9, PATTERN),
     ("matching/patterns.rs", "none_pattern", 1, PATTERN),
     ("matching/patterns.rs", "or_pattern", 4, PATTERN),
-    ("matching/patterns.rs", "pattern_enum", 1, PATTERN),
+    ("matching/patterns.rs", "pattern_enum", 2, PATTERN),
     ("matching/patterns.rs", "pattern_mismatch", 2, PATTERN),
     ("matching/patterns.rs", "pattern_of", 1, PATTERN),
     ("matching/patterns.rs", "payload_ignored", 2, PATTERN),

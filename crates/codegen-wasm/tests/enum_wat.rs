@@ -138,3 +138,107 @@ fn main() {
     let scanned = main.find("call $ty_alloc\n").expect("Named is scanned");
     assert!(atomic < scanned, "{main}");
 }
+
+#[test]
+fn generic_enum_field_allocations_hold_in_either_declaration_order_and_box() {
+    let wat = wat("\
+struct BeforePtr {
+    p: Pair<WithStr>
+}
+
+struct BeforeFlat {
+    p: Pair<OnlyScalar>
+}
+
+enum Pair<T> {
+    One(T)
+    Two(T)
+}
+
+enum WithStr {
+    Text(str)
+    Flag(bool)
+}
+
+enum OnlyScalar {
+    Num(int)
+    Flag(bool)
+}
+
+struct AfterPtr {
+    p: Pair<WithStr>
+}
+
+struct AfterFlat {
+    p: Pair<OnlyScalar>
+}
+
+struct Box<T> {
+    item: T
+}
+
+fn make_before_ptr(s: str) -> BeforePtr {
+    return BeforePtr(p=Pair.One(WithStr.Text(s)));
+}
+
+fn make_after_ptr(s: str) -> AfterPtr {
+    return AfterPtr(p=Pair.One(WithStr.Text(s)));
+}
+
+fn make_box_ptr(s: str) -> Box<Pair<WithStr>> {
+    return Box(item=Pair.One(WithStr.Text(s)));
+}
+
+fn make_before_flat(n: int) -> BeforeFlat {
+    return BeforeFlat(p=Pair.One(OnlyScalar.Num(n)));
+}
+
+fn make_after_flat(n: int) -> AfterFlat {
+    return AfterFlat(p=Pair.One(OnlyScalar.Num(n)));
+}
+
+fn make_box_flat(n: int) -> Box<Pair<OnlyScalar>> {
+    return Box(item=Pair.One(OnlyScalar.Num(n)));
+}
+
+fn main() {
+    let _ = make_before_ptr(\"a\");
+    let _ = make_after_ptr(\"b\");
+    let _ = make_box_ptr(\"c\");
+    let _ = make_before_flat(1);
+    let _ = make_after_flat(2);
+    let _ = make_box_flat(3);
+}
+");
+    let body = |name: &str| {
+        let marker = format!("(func $ty_user_{name} ");
+        let start = wat
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let rest = &wat[start..];
+        let end = rest.find("\n  )\n").map_or(rest.len(), |i| i + 5);
+        &rest[..end]
+    };
+    for name in ["make_before_ptr", "make_after_ptr", "make_box_ptr"] {
+        let fn_wat = body(name);
+        assert!(
+            fn_wat.contains("call $ty_alloc\n"),
+            "{name} must use scanned ty_alloc:\n{fn_wat}"
+        );
+        assert!(
+            !fn_wat.contains("call $ty_alloc_atomic"),
+            "{name} must not use ty_alloc_atomic:\n{fn_wat}"
+        );
+    }
+    for name in ["make_before_flat", "make_after_flat", "make_box_flat"] {
+        let fn_wat = body(name);
+        assert!(
+            fn_wat.contains("call $ty_alloc_atomic"),
+            "{name} must use ty_alloc_atomic:\n{fn_wat}"
+        );
+        assert!(
+            !fn_wat.contains("call $ty_alloc\n"),
+            "{name} must not use scanned ty_alloc:\n{fn_wat}"
+        );
+    }
+}
