@@ -5,7 +5,7 @@ use typhoon_diag::Span;
 use super::{Block, Ident, Path};
 use crate::ops::Variant;
 
-/// One `pattern => { ... }` arm of a `match` statement.
+/// One `pattern => { ... }` arm of a `match`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MatchArm {
     /// The pattern; `p1 | p2` at the top is a [`PatternKind::Or`].

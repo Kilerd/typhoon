@@ -108,7 +108,7 @@ pub fn sexpr(e: &Expr) -> String {
         ExprKind::None => "None".to_string(),
         ExprKind::Name(n) => n.name.clone(),
         ExprKind::Error => "<error>".to_string(),
-        ExprKind::If { .. } => sif(e),
+        ExprKind::If { .. } | ExprKind::Match { .. } => sif(e),
         ExprKind::ResultCtor { variant, value } => format!("({variant} {})", sexpr(value)),
         ExprKind::Propagate(value) => format!("(? {})", sexpr(value)),
         ExprKind::IsVariant {
@@ -240,8 +240,16 @@ fn scompare(e: &Expr) -> String {
     out
 }
 
-/// `(if c {1} elif d {...} else {})` for an `if` expression.
+/// `(if c {1} elif d {...} else {})` for an `if` expression, and
+/// `(match x {1} {...})`, the arm bodies in order, for a `match` one.
 fn sif(e: &Expr) -> String {
+    if let ExprKind::Match { subject, arms, .. } = &e.kind {
+        let bodies: String = arms
+            .iter()
+            .map(|arm| format!(" {}", sblock(&arm.body)))
+            .collect();
+        return format!("(match {}{bodies})", sexpr(subject));
+    }
     let ExprKind::If {
         cond,
         then,
@@ -249,7 +257,7 @@ fn sif(e: &Expr) -> String {
         else_,
     } = &e.kind
     else {
-        panic!("expected an `if` expression, got {e:?}");
+        panic!("expected an `if` or `match` expression, got {e:?}");
     };
     let mut out = format!("(if {} {}", sexpr(cond), sblock(then));
     for elif in elifs {

@@ -1,0 +1,58 @@
+# A `match` is a value only as a whole `let` initializer, the value assigned
+# to a name, a `return` operand, or a block's tail (RFC-0015 §4.6 #1, §4.7
+# #2, §4.10 #14): in an operand, an argument, a receiver, an element, an
+# f-string hole, a `?` operand, a header, a compound assignment, an
+# assignment to a field, an index, or a tuple, a declaration's expression
+# (it is not a constant expression either), and a statement of its own in
+# parentheses, it is reported, and the rest of the statement is still
+# parsed.
+# milestone: M4
+# errors: 25
+# error: a `match` expression cannot be used here
+# error: a `match` can be a value only as a whole `let` initializer, the value assigned to a variable, a `return` value, or the last expression of a block
+# error: help: bind it first: `let v = match ... { ... };`
+
+const K: int = match 1 { _ => { 1 } };
+
+struct Point {
+    x: int = match 1 { _ => { 1 } }
+}
+
+fn f(n: int = match 1 { _ => { 1 } }) -> int {
+    n
+}
+
+fn g(r: Result<int, str>, c: bool) -> Result<int, str> {
+    let v = (match c { _ => { r } })?;
+    return Ok(v);
+}
+
+fn main() {
+    let c = True;
+    let mut x = 1;
+    let mut xs = [1];
+    let p = Point(x=1);
+    let a = 1 + match c { _ => { 1 } };
+    let b = -match c { _ => { 1 } };
+    let n = not match c { _ => { True } };
+    print(f(match c { _ => { 1 } }));
+    let r = Ok(match c { _ => { 1 } });
+    let s = (match c { _ => { "a" } }).upper();
+    xs.append(match c { _ => { 1 } });
+    let l = [match c { _ => { 1 } }];
+    let d = {"k": match c { _ => { 1 } }};
+    let t = (1, match c { _ => { 1 } });
+    let m = f"{match c { _ => { 1 } }}";
+    if (match c { _ => { True } }) {}
+    while (match c { _ => { False } }) {}
+    for i in (match c { _ => { [1] } }) {}
+    match (match c { _ => { 1 } }) {
+        _ => {}
+    }
+    x += match c { _ => { 1 } };
+    p.x = match c { _ => { 1 } };
+    xs[0] = match c { _ => { 1 } };
+    a, b = match c { _ => { (1, 2) } };
+    (a, b) = match c { _ => { (1, 2) } };
+    (match c { _ => { 1 } });
+}

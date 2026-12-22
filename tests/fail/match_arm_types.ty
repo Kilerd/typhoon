@@ -1,0 +1,32 @@
+# Without an expected type, every arm with a value must have the type of
+# the first one; with one, each arm must be assignable to it (RFC-0015
+# §4.7 #3, §4.10 #6). A `None` arm suggests an annotation.
+# milestone: M4
+# errors: 4
+# error: `match` arms have incompatible types
+# error: expected `int`, found `str`
+# error: this branch is `int`
+# error: help: annotate the type, e.g. `let x: int | None = match ...`
+# error: mismatched types: expected `int`, found `str`
+
+fn main() {
+    let n = 1;
+    let a = match n {
+        1 => { 1 }
+        _ => { "one" }
+    };
+    let b = match n {
+        1 => { None }
+        _ => { 2 }
+    };
+    let d: int = match n {
+        1 => { 1 }
+        _ => { "two" }
+    };
+    let e = match n {
+        1 => { 1 }
+        2 => { 2 }
+        _ => { 3.0 }
+    };
+    print(a, b, d, e);
+}

@@ -1,12 +1,13 @@
-# The error rows of the table in RFC-0015 §4.5 #7, step 1: in a function
-# returning `int | None`, a body without a value reports `missing return`
-# (with the "remove this `;`" label only for a value that could be
-# returned), a `None`-typed call is not a `None` result, and an `if` tail
-# needs an `else` and a value in each branch; a value-producing match arm is
-# unused in step 1. In a function returning `None`, a value cannot be
-# returned and a `Result` is unused.
+# The error rows of the table in RFC-0015 §4.5 #7 that step 1 adds: in a
+# function returning `int | None`, a body without a value reports `missing
+# return` (with the "remove this `;`" label only for a value that could be
+# returned), a `None`-typed call is not a `None` result, an `if` tail needs
+# an `else` and a value in each branch, and a final `match` without an arm
+# value is a statement. In a function returning `None`, a value cannot be
+# returned and a `Result` is unused. `match_value` is valid from step 2 on;
+# the step-2 rows are in `match_values_table.ty`.
 # milestone: M4
-# errors: 20
+# errors: 19
 # error: missing return in function `empty` returning `int | None`
 # error: missing return in function `logged` returning `int | None`
 # error: missing return in function `in_while` returning `int | None`
@@ -21,7 +22,6 @@
 # error: this `else` branch has no value
 # error: this `if` branch has no value
 # error: help: end the branch with `None`
-# error: the value of this match arm is not used
 # error: missing return in function `match_empty` returning `int | None`
 # error: cannot return a value from function `unit_int`, which returns no value
 # error: cannot return a value from function `unit_pop`, which returns no value

@@ -3,8 +3,8 @@
 //!
 //! - *optional*: the `;` followed a block statement. No diagnostic, and the
 //!   same AST, except that the block becomes open-ended when the statement
-//!   is an `if` and the block's last item (§4.5 #1); after `while`, `for`,
-//!   and a step-1 `match`, nothing changes.
+//!   is an `if` or a `match` and the block's last item (§4.5 #1, §4.7 #2);
+//!   after `while` and `for`, nothing changes.
 //! - *becomes a tail*: the `;` ended its block's last expression statement,
 //!   which is now the tail, alone or joined with a tail that starts with `-`
 //!   or `+`. No diagnostic.
@@ -174,7 +174,7 @@ fn block_semis(block: &Block, tokens: &[Token], out: &mut HashMap<u32, Expected>
             block_semis(nested, tokens, out);
         }
     }
-    for nested in block.tail.as_deref().map(if_blocks).unwrap_or_default() {
+    for nested in block.tail.as_deref().map(value_blocks).unwrap_or_default() {
         block_semis(nested, tokens, out);
     }
 }
@@ -188,10 +188,8 @@ fn expected(stmt: &Stmt, last: bool, block: &Block, tokens: &[Token]) -> Expecte
         .as_deref()
         .is_some_and(|tail| starts_with_sign(tail, tokens));
     match &stmt.kind {
-        StmtKind::If { .. } => Expected::Optional { opens: final_item },
-        StmtKind::While { .. } | StmtKind::For { .. } | StmtKind::Match { .. } => {
-            Expected::Optional { opens: false }
-        }
+        StmtKind::If { .. } | StmtKind::Match { .. } => Expected::Optional { opens: final_item },
+        StmtKind::While { .. } | StmtKind::For { .. } => Expected::Optional { opens: false },
         StmtKind::Expr(_) if final_item || (last && signed_tail) => Expected::Tail,
         StmtKind::Expr(_) => Expected::Missing("an expression statement"),
         StmtKind::Let { .. } => Expected::Missing("a `let` declaration"),
@@ -223,12 +221,13 @@ fn nested_blocks(stmt: &Stmt) -> Vec<&Block> {
             value: Some(value), ..
         }
         | StmtKind::Return(Some(value))
-        | StmtKind::Assign { value, .. } => if_blocks(value),
+        | StmtKind::Assign { value, .. } => value_blocks(value),
         _ => Vec::new(),
     }
 }
 
-fn if_blocks(expr: &Expr) -> Vec<&Block> {
+/// The blocks of an `if` or `match` expression.
+fn value_blocks(expr: &Expr) -> Vec<&Block> {
     match &expr.kind {
         ExprKind::If {
             then, elifs, else_, ..
@@ -236,6 +235,7 @@ fn if_blocks(expr: &Expr) -> Vec<&Block> {
             .chain(elifs.iter().map(|elif| &elif.body))
             .chain(else_.as_deref())
             .collect(),
+        ExprKind::Match { arms, .. } => arms.iter().map(|arm| &arm.body).collect(),
         _ => Vec::new(),
     }
 }
@@ -437,6 +437,19 @@ fn nested_blocks_and_else_chains_give_one_of_three_results() {
     ]);
     assert!(
         counts.opens >= 1 && counts.tail >= 3 && counts.missing >= 4,
+        "{counts:?}"
+    );
+}
+
+#[test]
+fn match_values_and_final_match_statements_give_one_of_three_results() {
+    let counts = gate_cases(&[
+        "fn f(x: int) -> int {\n    let n = match x {\n        0 => {\n            g();\n            1\n        }\n        _ => { 2 }\n    };\n    return match n {\n        _ => {\n            h();\n            n\n        }\n    };\n}\n",
+        "fn f(x: int) {\n    match x {\n        _ => {\n            h();\n        }\n    };\n}\n",
+    ]);
+    assert_eq!(
+        (counts.opens, counts.tail, counts.missing),
+        (1, 1, 4),
         "{counts:?}"
     );
 }

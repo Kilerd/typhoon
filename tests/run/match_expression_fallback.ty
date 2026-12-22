@@ -1,0 +1,86 @@
+# A `match` used as a value whose decision tree would cost more than eight
+# times its arms (`tests/run/match_decision_tree.ty`) is lowered arm by arm,
+# as a statement is: the value is stored in each arm, and an arm that
+# stores it sets the flag the arms after it test (RFC-0015 §4.7 #4,
+# RFC-0008 §4.8 #2).
+# milestone: M4
+# expect: -1 5 1 2 -1 -1
+# expect: none p5 p1
+# expect: -1 5 1
+
+fn on(cols: list<int>, c: int) -> bool {
+    for col in cols {
+        if col == c {
+            return True;
+        }
+    }
+    return False;
+}
+
+fn six(cols: list<int>) -> tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool> {
+    return (
+        not on(cols, -1),
+        on(cols, 0),
+        on(cols, 1),
+        on(cols, 2),
+        on(cols, 3),
+        on(cols, 4),
+        on(cols, 5),
+        on(cols, 6),
+        on(cols, 7),
+        on(cols, 8),
+        on(cols, 9),
+        on(cols, 10),
+        on(cols, 11),
+    );
+}
+
+fn past_ratio(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
+    match t {
+        (True, True, True, _, _, _, _, _, _, _, _, _, _) => { 0 }
+        (True, _, _, True, True, _, _, _, _, _, _, _, _) => { 1 }
+        (True, _, _, _, _, True, True, _, _, _, _, _, _) => { 2 }
+        (True, _, _, _, _, _, _, True, True, _, _, _, _) => { 3 }
+        (True, _, _, _, _, _, _, _, _, True, True, _, _) => { 4 }
+        (True, _, _, _, _, _, _, _, _, _, _, True, True) => { 5 }
+        _ => { -1 }
+    }
+}
+
+fn noted(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> str {
+    let note = match t {
+        (True, True, True, _, _, _, _, _, _, _, _, _, _) => { "p0" }
+        (True, _, _, True, True, _, _, _, _, _, _, _, _) => { "p1" }
+        (True, _, _, _, _, True, True, _, _, _, _, _, _) => { "p2" }
+        (True, _, _, _, _, _, _, True, True, _, _, _, _) => { "p3" }
+        (True, _, _, _, _, _, _, _, _, True, True, _, _) => { "p4" }
+        (True, _, _, _, _, _, _, _, _, _, _, True, True) => { "p5" }
+        _ => { "none" }
+    };
+    note
+}
+
+fn returned(t: tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>) -> int {
+    return match t {
+        (True, True, True, _, _, _, _, _, _, _, _, _, _) => { 0 }
+        (True, _, _, True, True, _, _, _, _, _, _, _, _) => { 1 }
+        (True, _, _, _, _, True, True, _, _, _, _, _, _) => { 2 }
+        (True, _, _, _, _, _, _, True, True, _, _, _, _) => { 3 }
+        (True, _, _, _, _, _, _, _, _, True, True, _, _) => { 4 }
+        (True, _, _, _, _, _, _, _, _, _, _, True, True) => { return 5; }
+        _ => { -1 }
+    };
+}
+
+fn main() {
+    print(
+        past_ratio(six([])),
+        past_ratio(six([10, 11])),
+        past_ratio(six([2, 3, 10, 11])),
+        past_ratio(six([4, 5])),
+        past_ratio(six([0, 3, 4])),
+        past_ratio(six([-1, 0, 1])),
+    );
+    print(noted(six([])), noted(six([10, 11])), noted(six([2, 3, 10, 11])));
+    print(returned(six([])), returned(six([10, 11])), returned(six([2, 3])));
+}

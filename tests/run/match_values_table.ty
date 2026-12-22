@@ -1,0 +1,71 @@
+# The valid step-2 rows of the table in RFC-0015 §4.5 #7: in a function
+# returning `int | None`, a final `match` whose arms end in an `int` or the
+# literal `None`, or diverge, is the function's value; in a function
+# returning `None`, the arms of a final `match` may end in a `None`-typed
+# tail or a statement (RFC-0015 §4.7 #2).
+# milestone: M4
+# expect: 1 2
+# expect: 1 None
+# expect: 1
+# expect: log
+# expect: log
+# expect: done
+
+enum Color {
+    Red
+    Green
+}
+
+fn log() {
+    print("log");
+}
+
+fn match_value(v: Color) -> int | None {
+    match v {
+        _ => { 1 }
+    }
+}
+
+fn match_int(v: Color) -> int {
+    match v {
+        Color.Red => { 1 }
+        Color.Green => { 2 }
+    }
+}
+
+fn int_or_none(v: Color) -> int | None {
+    match v {
+        Color.Red => { 1 }
+        Color.Green => { None }
+    }
+}
+
+fn exits(v: Color) -> int | None {
+    match v {
+        Color.Red => { return 1; }
+        Color.Green => { panic("x") }
+    }
+}
+
+fn log_tail(v: Color) {
+    match v {
+        _ => { log() }
+    }
+}
+
+fn log_statement(v: Color) -> None {
+    match v {
+        _ => {
+            log();
+        }
+    }
+}
+
+fn main() {
+    print(match_value(Color.Red), match_int(Color.Green));
+    print(int_or_none(Color.Red), int_or_none(Color.Green));
+    print(exits(Color.Red));
+    log_tail(Color.Red);
+    log_statement(Color.Green);
+    print("done");
+}

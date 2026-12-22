@@ -1,0 +1,171 @@
+# A `match` is a value as the whole initializer of a `let`, the value
+# assigned to a name, the operand of `return`, and a block's tail, with
+# parentheses around the whole `match`, `match` tails in arms and `if`
+# branches, and tuple patterns (RFC-0015 §4.7 #2). The `;` after
+# `let n = match v { ... }` ends the `let` (§4.7 #2). A deferred local
+# assigned in every arm is initialized afterwards (§4.7 #3).
+# milestone: M4
+# expect: point 0.00
+# expect: solid 12.57
+# expect: solid 9.00
+# expect: 1
+# expect: zero one many
+# expect: 3 -3
+# expect: 10 20
+# expect: low high
+# expect: odd
+# expect: red green
+# expect: big
+# expect: 7 seven
+# expect: 2 two
+# expect: 1 5
+# expect: None 2
+# expect: [1, 2]
+
+enum Shape {
+    Point
+    Circle(float)
+    Rect(w: float, h: float)
+}
+
+impl Shape {
+    fn area(self) -> float {
+        match self {
+            Shape.Point => { 0.0 }
+            Shape.Circle(r) => { 3.14159 * r * r }
+            Shape.Rect(w=w, h=h) => { w * h }
+        }
+    }
+}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+fn count_word(n: int) -> str {
+    return match n {
+        0 => { "zero" }
+        1 => { "one" }
+        _ => { "many" }
+    };
+}
+
+fn parity(n: int) -> str {
+    (match n % 2 {
+        0 => { "even" }
+        _ => { "odd" }
+    })
+}
+
+fn name(c: Color) -> str {
+    ((match c {
+        Color.Red => { "red" }
+        Color.Green => { "green" }
+        Color.Blue => { "blue" }
+    }))
+}
+
+fn nested(c: Color, big: bool) -> str {
+    match c {
+        Color.Red => {
+            match big {
+                True => { "big" }
+                False => { "small" }
+            }
+        }
+        _ => {
+            if big { "large" } else { "little" }
+        }
+    }
+}
+
+fn main() {
+    let shapes = [Shape.Point, Shape.Circle(2.0), Shape.Rect(w=3.0, h=3.0)];
+    for s in shapes {
+        let kind = match s {
+            Shape.Point => { "point" }
+            _ => { "solid" }
+        };
+        print(f"{kind} {s.area():.2f}");
+    }
+
+    let n = match 1 { _ => { 1 } };
+    print(n);
+    print(count_word(0), count_word(1), count_word(5));
+
+    let (a, b) = match n {
+        1 => { (3, -3) }
+        _ => { (0, 0) }
+    };
+    print(a, b);
+    let (mut x, y): tuple<int, int> = match a > 0 {
+        True => { (10, 20) }
+        False => { (0, 0) }
+    };
+    print(x, y);
+
+    let low: str = match x {
+        10 => { "low" }
+        _ => { "high" }
+    };
+    let high = match (x, y) {
+        (10, 20) => { "high" }
+        (_, _) => { "low" }
+    };
+    print(low, high);
+    print(parity(3));
+    print(name(Color.Red), name(Color.Green));
+    print(nested(Color.Red, True));
+
+    x = match y {
+        20 => { 7 }
+        _ => { 8 }
+    };
+    let mut word = "none";
+    (word) = match x {
+        2 => { "two" }
+        7 => { "seven" }
+        _ => { "other" }
+    };
+    print(x, word);
+    x = match word {
+        "seven" => { 2 }
+        _ => { 0 }
+    };
+    word = match x {
+        2 => { "two" }
+        _ => { "other" }
+    };
+    print(x, word);
+
+    let deferred: int;
+    let picked = match x {
+        2 => {
+            deferred = 1;
+            5
+        }
+        _ => {
+            deferred = 2;
+            6
+        }
+    };
+    print(deferred, picked);
+
+    let maybe: int | None = match x {
+        2 => { None }
+        _ => { 1 }
+    };
+    let some: int | None = match maybe {
+        None => { 2 }
+        v => { v }
+    };
+    print(maybe, some);
+
+    let xs: list<int> = match n {
+        1 => { [1, 2] }
+        _ => { [] }
+    };
+    print(xs);
+}

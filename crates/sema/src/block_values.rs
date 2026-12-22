@@ -3,8 +3,10 @@
 //! the block is and stored afterwards by the [`Sink`] its position chooses:
 //! dropped, returned, or assigned to a local. Every sink produces HIR
 //! statements that exist already (`Stmt::Expr`, `Stmt::Return`,
-//! `Stmt::Assign`, `Stmt::If`); no node is added.
+//! `Stmt::Assign`, `Stmt::If`, and the decision trees of a `match`); no node
+//! is added.
 
+mod branches;
 mod if_values;
 mod reports;
 mod stores;
@@ -14,8 +16,10 @@ use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::{Checker, Flow};
 use crate::hir;
+use crate::matching::MatchTail;
 use crate::types::TypeId;
 
+pub(crate) use branches::{Branch, Branching, Construct};
 pub(crate) use if_values::IfParts;
 
 /// Where the value of a block goes (RFC-0015 §4.5 #3).
@@ -28,7 +32,8 @@ pub(crate) enum Context {
     /// reported as that of `return`.
     Target { ty: TypeId, returns: bool },
     /// The first branch with a value fixes the type: the branches of an
-    /// `if` that initializes a `let` without an annotation.
+    /// `if`, or the arms of a `match`, that initializes a `let` without an
+    /// annotation.
     NoTarget,
 }
 
@@ -44,7 +49,7 @@ pub(crate) enum Discarded {
     While,
     /// A `for` body.
     For,
-    /// A `match` arm, which cannot produce a value yet (§4.7 #1).
+    /// An arm of a `match` statement.
     MatchArm,
 }
 
@@ -74,9 +79,6 @@ pub(crate) enum NoValue {
     Plain,
     /// The statement `e;`, which could have been the value (§4.5 #6).
     Semi(Box<SemiStmt>),
-    /// A `match` whose arms end in values, already reported as unused
-    /// (§4.7 #1).
-    MatchArms,
 }
 
 /// The last statement `e;` of a block in a value context.
@@ -106,6 +108,9 @@ pub(crate) enum Tail {
         else_: Box<Checked>,
         span: Span,
     },
+    /// A `match` expression, whose arms store their own values; its
+    /// decision tree is built once the store is known (§4.7 #4).
+    Match(Box<MatchTail>),
 }
 
 /// Where the value of a block is stored (RFC-0015 §4.11 #2).
@@ -129,7 +134,7 @@ impl Outcome {
     }
 
     /// A value that a diagnostic already explains.
-    fn reported(span: Span) -> Outcome {
+    pub(crate) fn reported(span: Span) -> Outcome {
         let error = hir::Expr {
             kind: hir::ExprKind::Unit,
             ty: TypeId::ERROR,
@@ -141,20 +146,11 @@ impl Outcome {
 
 impl Checked {
     /// A block with no statements, whose result is `outcome`.
-    fn bare(outcome: Outcome) -> Checked {
+    pub(crate) fn bare(outcome: Outcome) -> Checked {
         Checked {
             block: hir::Block::default(),
             outcome,
         }
-    }
-
-    /// The statements of the block with its value stored by `sink`.
-    pub(crate) fn store(self, sink: Sink) -> hir::Block {
-        let mut block = self.block;
-        if let Outcome::Value(tail, _) = self.outcome {
-            tail.store(sink, &mut block.stmts);
-        }
-        block
     }
 }
 
@@ -164,12 +160,25 @@ impl Tail {
         match self {
             Tail::Expr(value) => value.span,
             Tail::If { span, .. } => *span,
+            Tail::Match(tail) => tail.span,
         }
     }
+}
 
-    /// Appends the statements that store the value by `sink` to `out`.
-    fn store(self, sink: Sink, out: &mut Vec<hir::Stmt>) {
-        match self {
+impl Checker<'_> {
+    /// The statements of `checked` with its value stored by `sink`.
+    pub(crate) fn store(&mut self, checked: Checked, sink: Sink) -> hir::Block {
+        let mut block = checked.block;
+        if let Outcome::Value(tail, _) = checked.outcome {
+            self.store_tail(tail, sink, &mut block.stmts);
+        }
+        block
+    }
+
+    /// Appends the statements that store the value `tail` by `sink` to
+    /// `out`.
+    fn store_tail(&mut self, tail: Tail, sink: Sink, out: &mut Vec<hir::Stmt>) {
+        match tail {
             Tail::Expr(value) => match sink {
                 // The unit constant does nothing.
                 Sink::Discard if matches!(value.kind, hir::ExprKind::Unit) => {}
@@ -179,11 +188,16 @@ impl Tail {
             },
             Tail::If {
                 cond, then, else_, ..
-            } => out.push(hir::Stmt::If {
-                cond,
-                then: then.store(sink),
-                else_: Some(else_.store(sink)),
-            }),
+            } => {
+                let then = self.store(*then, sink);
+                let else_ = self.store(*else_, sink);
+                out.push(hir::Stmt::If {
+                    cond,
+                    then,
+                    else_: Some(else_),
+                });
+            }
+            Tail::Match(tail) => out.push(self.store_match(*tail, sink)),
         }
     }
 }
@@ -203,14 +217,11 @@ enum Last<'a> {
     Stmt,
     /// The tail expression.
     Tail(&'a ast::Expr),
-    /// The last `if` of an open-ended block, when it is the block's tail
-    /// (RFC-0015 §4.6 #2).
-    OpenIf(IfParts<'a>),
+    /// The last `if` or `match` of an open-ended block, when it is the
+    /// block's tail (RFC-0015 §4.6 #2, §4.7 #2).
+    Open(Branching<'a>),
     /// The statement `e;` in a value context (§4.5 #6).
     Semi(&'a ast::Stmt, &'a ast::Expr),
-    /// A `match` statement whose arms end in values, in a value context:
-    /// step 1 drops them (§4.7 #1).
-    ValueMatch(&'a ast::Stmt),
 }
 
 impl<'a> Last<'a> {
@@ -225,23 +236,18 @@ impl<'a> Last<'a> {
         let Some(stmt) = block.stmts.last() else {
             return Last::Stmt;
         };
-        if let Some(parts) = IfParts::of(stmt).filter(|_| block.has_value_tail()) {
-            return Last::OpenIf(parts);
+        if let Some(parts) = Branching::of(stmt).filter(|_| block.has_value_tail()) {
+            return Last::Open(parts);
         }
         match &stmt.kind {
             ast::StmtKind::Expr(expr) => Last::Semi(stmt, expr),
-            ast::StmtKind::Match { arms, .. }
-                if stmt.semi.is_none() && arms.iter().any(|arm| arm.body.has_value_tail()) =>
-            {
-                Last::ValueMatch(stmt)
-            }
             _ => Last::Stmt,
         }
     }
 
     /// Whether the item is checked apart from the statements before it.
     fn is_apart(&self) -> bool {
-        matches!(self, Last::OpenIf(_) | Last::Semi(..) | Last::ValueMatch(_))
+        matches!(self, Last::Open(_) | Last::Semi(..))
     }
 }
 
@@ -251,7 +257,7 @@ impl Checker<'_> {
     pub(crate) fn check_block(&mut self, block: &ast::Block, by: Discarded) -> (hir::Block, Flow) {
         let checked = self.check_block_in(block, Context::Discard(by));
         let flow = checked.outcome.flow();
-        (checked.store(Sink::Discard), flow)
+        (self.store(checked, Sink::Discard), flow)
     }
 
     /// Checks a block in `ctx`, in a scope of its own (RFC-0003 §4.2).
@@ -303,8 +309,8 @@ impl Checker<'_> {
         match last {
             Last::Stmt => (Vec::new(), Outcome::NoValue(NoValue::Plain)),
             Last::Tail(expr) => self.check_tail(expr, ctx),
-            Last::OpenIf(parts) => {
-                let checked = self.check_if_value(parts, ctx);
+            Last::Open(parts) => {
+                let checked = self.check_branching(parts, ctx);
                 (checked.block.stmts, checked.outcome)
             }
             Last::Semi(stmt, expr) => {
@@ -322,19 +328,6 @@ impl Checker<'_> {
                 };
                 (stmts, Outcome::NoValue(NoValue::Semi(Box::new(semi))))
             }
-            Last::ValueMatch(stmt) => {
-                let before = self.fn_state.unused_tails;
-                let (lowered, flow) = self.check_stmt(stmt);
-                let stmts = lowered.into_iter().collect();
-                let outcome = if flow.diverges() {
-                    Outcome::Diverges
-                } else if self.fn_state.unused_tails > before {
-                    Outcome::NoValue(NoValue::MatchArms)
-                } else {
-                    Outcome::NoValue(NoValue::Plain)
-                };
-                (stmts, outcome)
-            }
         }
     }
 
@@ -351,8 +344,8 @@ impl Checker<'_> {
         if let Some(stmt) = diverging {
             return (stmt.into_iter().collect(), Outcome::Diverges);
         }
-        if let Some(parts) = IfParts::of_expr(expr) {
-            let checked = self.check_if_value(parts, ctx);
+        if let Some(parts) = Branching::of_expr(expr) {
+            let checked = self.check_branching(parts, ctx);
             return (checked.block.stmts, checked.outcome);
         }
         let outcome = match ctx {

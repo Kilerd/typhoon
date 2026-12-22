@@ -332,15 +332,7 @@ fn assigned_names<'a>(
                 assigned_names(body, shadowed, out);
                 shadowed.pop();
             }
-            // RFC-0008 §4.4 #4: an arm body sees its pattern's bindings.
-            ast::StmtKind::Match { arms, .. } => {
-                for arm in arms {
-                    let arm_mark = shadowed.len();
-                    pattern_names(&arm.pattern, shadowed);
-                    assigned_names(&arm.body, shadowed, out);
-                    shadowed.truncate(arm_mark);
-                }
-            }
+            ast::StmtKind::Match { arms, .. } => arm_names(arms, shadowed, out),
             _ => {}
         }
     }
@@ -367,15 +359,31 @@ fn branch_names<'a>(
     }
 }
 
-/// The names a value assigns, for [`assigned_names`]: only an `if`
-/// expression, the whole value of its statement, holds statements
+/// The names the arms of a `match` assign, for [`assigned_names`]: an arm
+/// body sees its pattern's bindings (RFC-0008 §4.4 #4).
+fn arm_names<'a>(
+    arms: &'a [ast::MatchArm],
+    shadowed: &mut Vec<&'a str>,
+    out: &mut HashSet<&'a str>,
+) {
+    for arm in arms {
+        let arm_mark = shadowed.len();
+        pattern_names(&arm.pattern, shadowed);
+        assigned_names(&arm.body, shadowed, out);
+        shadowed.truncate(arm_mark);
+    }
+}
+
+/// The names a value assigns, for [`assigned_names`]: only an `if` or a
+/// `match` expression, the whole value of its statement, holds statements
 /// (RFC-0015 §4.6 #1, #6).
 fn value_names<'a>(value: &'a ast::Expr, shadowed: &mut Vec<&'a str>, out: &mut HashSet<&'a str>) {
-    if let ast::ExprKind::If {
-        then, elifs, else_, ..
-    } = &value.kind
-    {
-        branch_names(then, elifs, else_.as_deref(), shadowed, out);
+    match &value.kind {
+        ast::ExprKind::If {
+            then, elifs, else_, ..
+        } => branch_names(then, elifs, else_.as_deref(), shadowed, out),
+        ast::ExprKind::Match { arms, .. } => arm_names(arms, shadowed, out),
+        _ => {}
     }
 }
 

@@ -1,0 +1,144 @@
+# A loop forgets the narrowing of a local that its body may assign, also
+# inside the arms of a `match` expression: in a `let` initializer, an
+# assignment value, a `return` operand, and a nested tail (RFC-0015 §4.6
+# #6, §4.7 #3). An arm whose pattern binds the name, or that first shadows
+# the local with `let`, assigns only the shadow, so the narrowing is kept.
+# milestone: M4
+# expect: 1 None None
+# expect: -1 None
+# expect: 2 after
+# expect: 1 None
+# expect: 5 6 7
+# expect: 8
+# expect: 5 [1, 2]
+
+fn in_let() {
+    let mut x: int | None = 1;
+    if x is None {
+        return;
+    }
+    let mut i = 0;
+    let mut seen: list<str> = [];
+    while i < 2 {
+        seen.append(f"{x}");
+        let _step = match i {
+            0 => {
+                x = None;
+                1
+            }
+            _ => { 2 }
+        };
+        i += 1;
+    }
+    print(seen[0], seen[1], x);
+}
+
+fn in_assignment() {
+    let mut x: int | None = 1;
+    if x is not None {
+        let mut out = 0;
+        for i in range(2) {
+            out = match x {
+                None => { -1 }
+                v => {
+                    x = None;
+                    v
+                }
+            };
+        }
+        print(out, x);
+    }
+}
+
+fn in_return(limit: int) -> int | None {
+    let mut x: int | None = 2;
+    if x is None {
+        return None;
+    }
+    let mut i = 0;
+    while i < limit {
+        if i == 5 {
+            return match True {
+                True => {
+                    x = None;
+                    x
+                }
+                False => { None }
+            };
+        }
+        i += 1;
+    }
+    print(x, "after");
+    x
+}
+
+fn in_nested_tail() {
+    let mut x: int | None = 1;
+    if x is None {
+        return;
+    }
+    let mut last = 0;
+    for i in range(2) {
+        last = match i {
+            0 => {
+                match True {
+                    True => {
+                        x = None;
+                        1
+                    }
+                    False => { 2 }
+                }
+            }
+            _ => { 3 }
+        };
+    }
+    print(last - 2, x);
+}
+
+fn shadowed() {
+    let x: int | None = 5;
+    if x is not None {
+        let mut i = 0;
+        let mut out: list<int> = [];
+        while i < 2 {
+            let y = match i {
+                0 => {
+                    let mut x = 0;
+                    x = 1;
+                    x
+                }
+                _ => { 2 }
+            };
+            out.append(x + y);
+            i += 1;
+        }
+        print(x, out[0], out[1]);
+        print(x + 3);
+    }
+}
+
+fn bound_by_the_pattern() {
+    let x: int | None = 5;
+    if x is not None {
+        let mut out: list<int> = [];
+        for i in range(2) {
+            let y = match i + 1 {
+                mut x => {
+                    x = x * 1;
+                    x
+                }
+            };
+            out.append(y);
+        }
+        print(x + 0, out);
+    }
+}
+
+fn main() {
+    in_let();
+    in_assignment();
+    let _ = in_return(1);
+    in_nested_tail();
+    shadowed();
+    bound_by_the_pattern();
+}

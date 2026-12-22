@@ -34,7 +34,6 @@ impl Checker<'_> {
                 NoValue::Semi(semi) if ret == TypeId::ERROR => self.report_unused(*semi),
                 // A body that returns `None` is in discard context.
                 _ if ret == TypeId::ERROR || ret == TypeId::UNIT => {}
-                NoValue::MatchArms => {}
                 NoValue::Semi(semi) => self.report_missing_return(name, Some(*semi)),
                 NoValue::Plain => self.report_missing_return(name, None),
             }
@@ -43,7 +42,7 @@ impl Checker<'_> {
             TypeId::UNIT => Sink::Discard,
             _ => Sink::Return,
         };
-        checked.store(sink)
+        self.store(checked, sink)
     }
 
     /// `` missing return in function `f` returning `T` ``; when the body
@@ -124,7 +123,6 @@ impl Checker<'_> {
         if ty == TypeId::UNIT || ty == TypeId::ERROR {
             return;
         }
-        self.fn_state.unused_tails += 1;
         let result = self.types.as_result(ty).is_some();
         let must_use = &mut self.generics.must_use;
         if (must_use.in_pass && !result) || !must_use.reported.insert(value.span) {
@@ -156,16 +154,12 @@ impl Checker<'_> {
                     Discarded::If => "use the `if` as a value, or remove this expression",
                     _ => "remove this expression",
                 };
-                let diag = Diagnostic::error(format!(
+                Diagnostic::error(format!(
                     "the value of this {} is not used",
                     discarded_name(by)
                 ))
                 .with_label(value.span, format!("this `{ty_name}` value ends the block"))
-                .with_help(help);
-                match by {
-                    Discarded::MatchArm => diag.with_note("`match` cannot produce a value yet"),
-                    _ => diag,
-                }
+                .with_help(help)
             }
         };
         self.error(diag);

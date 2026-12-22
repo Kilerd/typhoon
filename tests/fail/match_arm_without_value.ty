@@ -1,0 +1,60 @@
+# An arm of a `match` used as a value must end in a value (RFC-0015 §4.5 #4,
+# §4.7 #3, §4.10 #7): the help names the type the arm needs, `None` for a
+# `T | None`, the "remove this `;`" fix when the last statement could be the
+# value (replacing its `value is not used`, §4.9 #4), or, without a type to
+# name, a value of one type or a `match` statement.
+# milestone: M4
+# errors: 7
+# error: this match arm has no value
+# error: the branch can reach its end without a value
+# error: help: end the branch with `None`
+# error: help: end the branch with an expression of type `int`
+# error: help: remove this `;`
+# error: help: give the arms a value of one type that a variable can hold, or use a `match` statement
+
+fn log() {}
+
+fn optional(n: int) -> int | None {
+    match n {
+        0 => { log(); }
+        _ => { 1 }
+    }
+}
+
+fn empty_arm(n: int) -> int {
+    match n {
+        0 => { 1 }
+        _ => {}
+    }
+}
+
+fn semicolon(n: int) -> int {
+    match n {
+        0 => { 1 + 1; }
+        _ => { 2 }
+    }
+}
+
+fn main() {
+    let n = 1;
+    let v = match n {
+        0 => { 1 }
+        1 => { log(); }
+        _ => { 3 }
+    };
+    let w: str = match n {
+        0 => { "w" }
+        _ => {
+            log();
+        }
+    };
+    let u = match n {
+        0 => { None }
+        _ => { log(); }
+    };
+    let t = match n {
+        0 => { log(); }
+        _ => { return; }
+    };
+    print(optional(n), empty_arm(n), semicolon(n), v, w, u, t);
+}

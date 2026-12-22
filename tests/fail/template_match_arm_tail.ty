@@ -1,0 +1,40 @@
+# The value an arm of a `match` statement drops is reported once across
+# the instances of a template and the types a `trait` default method is
+# copied into, also when it is a `Result` (RFC-0015 §4.9 #3).
+# milestone: M4
+# errors: 2
+# error: unused `Result` value
+# error: the value of this match arm is not used
+
+fn drop_last<T>(xs: list<T>) {
+    match len(xs) {
+        0 => {}
+        _ => { xs.pop() }
+    }
+}
+
+trait Counted {
+    fn count(self) {
+        match 1 {
+            _ => { 2 }
+        }
+    }
+}
+
+struct A {}
+
+struct B {}
+
+impl Counted for A {}
+
+impl Counted for B {}
+
+fn main() {
+    let rs: list<Result<int, str>> = [Ok(1)];
+    drop_last(rs);
+    let ss: list<Result<str, str>> = [Ok("a")];
+    drop_last(ss);
+    drop_last([1]);
+    A().count();
+    B().count();
+}

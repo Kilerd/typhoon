@@ -247,3 +247,12 @@ fn an_import_binds_its_alias_or_its_last_segment() {
     import.alias = Some(Ident::new("sh", sp(21, 23)));
     assert_eq!(import.binding().as_str(), "sh");
 }
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn an_expression_node_stays_small() {
+    // The parts of an `if` or a `match` used as a value are boxed or in a
+    // `Vec`, so the rare one does not widen every expression node.
+    assert_eq!(std::mem::size_of::<ExprKind>(), 56);
+    assert_eq!(std::mem::size_of::<Expr>(), 72);
+}

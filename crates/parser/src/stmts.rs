@@ -35,7 +35,7 @@ impl Parser<'_> {
 
     /// The statements and the tail of a block, through its `}` (RFC-0015
     /// §4.5 #1): an expression with no `;` before the `}` is the tail, and
-    /// an `if` statement with none is the block's open end.
+    /// an `if` or `match` statement with none is the block's open end.
     fn parse_block_inner(&mut self, lbrace_span: Span) -> Block {
         let mut stmts = Vec::new();
         let mut tail = None;
@@ -52,11 +52,11 @@ impl Parser<'_> {
             let before = self.pos();
             if let Some(mut stmt) = self.parse_stmt() {
                 stmt.semi = self.semi_after(stmt.span);
-                self.check_if_positions(&stmt);
+                self.check_value_positions(&stmt);
                 stmts.push(stmt);
             }
             if let Some(expr) = self.pending_tail.take() {
-                self.check_value_ifs(&expr);
+                self.check_value_root(&expr);
                 tail = Some(Box::new(expr));
             }
             if self.pos() == before {
@@ -64,9 +64,9 @@ impl Parser<'_> {
             }
         }
         let open_end = tail.is_none()
-            && stmts
-                .last()
-                .is_some_and(|s: &Stmt| matches!(s.kind, StmtKind::If { .. }) && s.semi.is_none());
+            && stmts.last().is_some_and(|s: &Stmt| {
+                matches!(s.kind, StmtKind::If { .. } | StmtKind::Match { .. }) && s.semi.is_none()
+            });
         self.expect(&TokenKind::RBrace, "`}`");
         let span = lbrace_span.merge(self.prev_span());
         Block {
@@ -670,7 +670,7 @@ impl Parser<'_> {
 
     /// An `if` in expression position, at `if` (RFC-0015 §4.6 #1). Where
     /// it may stand is checked once the statement around it is parsed
-    /// ([`Parser::check_if_positions`]).
+    /// ([`Parser::check_value_positions`]).
     pub(crate) fn parse_if_expr(&mut self) -> Expr {
         let chain = self.parse_if_chain();
         let kind = ExprKind::If {

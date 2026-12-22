@@ -1,0 +1,14 @@
+# Storing a value of a `match` expression into a `T | None` local does not
+# narrow it, whichever arm ran (RFC-0015 §4.6 #5, §4.7 #3).
+# milestone: M4
+# errors: 1
+# error: `int | None` may be `None` here
+
+fn main() {
+    let n = 1;
+    let x: int | None = match n {
+        1 => { 1 }
+        _ => { 2 }
+    };
+    print(x + 1);
+}

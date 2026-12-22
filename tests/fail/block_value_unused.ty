@@ -1,7 +1,8 @@
 # A block whose value is dropped may end in a `None`-typed tail only
 # (RFC-0015 §4.5 #3, §4.10 #4): a function returning `None` cannot return a
 # value, a `Result` is an unused `Result`, and the body of an `if` statement,
-# a loop, or a match arm reports its unused value.
+# a loop, or a match arm reports its unused value. The arms of a `match`
+# statement stay in discard context once `match` can be a value (§4.7 #2).
 # milestone: M4
 # errors: 9
 # error: cannot return a value from function `body_value`, which returns no value
@@ -17,7 +18,6 @@
 # error: the value of this `for` body is not used
 # error: help: remove this expression
 # error: the value of this match arm is not used
-# error: note: `match` cannot produce a value yet
 
 fn number() -> int {
     1

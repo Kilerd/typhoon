@@ -1,0 +1,64 @@
+# A `match` whose arms all exit still assigns its target: an immutable local,
+# a parameter, `self`, a loop variable, or a pattern binding cannot be
+# assigned one (RFC-0015 §4.7 #3, RFC-0003 §4.4 #3).
+# milestone: M4
+# errors: 5
+# error: cannot assign twice to immutable variable `x`
+# error: cannot assign to immutable parameter `y`
+# error: cannot assign to `self`
+# error: cannot assign to immutable loop variable `z`
+# error: cannot assign twice to immutable variable `n`
+
+struct P {
+    x: int
+}
+
+impl P {
+    fn reset(self, c: bool) -> int {
+        self = match c {
+            True => { return 1; }
+            False => { return 2; }
+        };
+        0
+    }
+}
+
+fn local(c: bool) -> int {
+    let x = 1;
+    x = match c {
+        True => { return 1; }
+        False => { return 2; }
+    };
+    0
+}
+
+fn parameter(y: int, c: bool) -> int {
+    y = match c {
+        True => { return 1; }
+        False => { return 2; }
+    };
+    0
+}
+
+fn loop_variable(zs: list<int>, c: bool) {
+    for z in zs {
+        z = match c {
+            True => { break; }
+            False => { continue; }
+        };
+    }
+}
+
+fn pattern_binding(v: int, c: bool) -> int {
+    match v {
+        n => {
+            n = match c {
+                True => { return 1; }
+                False => { return 2; }
+            };
+        }
+    }
+    0
+}
+
+fn main() {}

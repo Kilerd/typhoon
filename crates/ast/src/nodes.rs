@@ -460,9 +460,10 @@ pub struct Block {
     /// The last expression of the block when no `;` follows it: the block's
     /// value.
     pub tail: Option<Box<Expr>>,
-    /// Whether the block ends in an `if` statement without a `;` after it,
-    /// which stays the last element of `stmts`; whether that `if` is the
-    /// block's value is for sema to say (RFC-0015 §4.6 #2).
+    /// Whether the block ends in an `if` or `match` statement without a `;`
+    /// after it, which stays the last element of `stmts`; whether that
+    /// statement is the block's value is for sema to say (RFC-0015 §4.6 #2,
+    /// §4.7 #2).
     pub open_end: bool,
     /// Span covering the block body.
     pub span: Span,
@@ -481,23 +482,22 @@ impl Block {
 
     /// Whether the block has a value tail, decided from the syntax alone
     /// (RFC-0015 §4.6 #2): a tail expression, or an open end whose last `if`
-    /// has a branch with a value tail.
+    /// has a branch, or whose last `match` an arm, with a value tail.
     pub fn has_value_tail(&self) -> bool {
         if self.tail.is_some() {
             return true;
         }
-        let Some(Stmt {
-            kind: StmtKind::If {
+        match self.stmts.last().filter(|_| self.open_end).map(|s| &s.kind) {
+            Some(StmtKind::If {
                 then, elifs, else_, ..
-            },
-            ..
-        }) = self.stmts.last().filter(|_| self.open_end)
-        else {
-            return false;
-        };
-        then.has_value_tail()
-            || elifs.iter().any(|elif| elif.body.has_value_tail())
-            || else_.as_ref().is_some_and(Block::has_value_tail)
+            }) => {
+                then.has_value_tail()
+                    || elifs.iter().any(|elif| elif.body.has_value_tail())
+                    || else_.as_ref().is_some_and(Block::has_value_tail)
+            }
+            Some(StmtKind::Match { arms, .. }) => arms.iter().any(|arm| arm.body.has_value_tail()),
+            _ => false,
+        }
     }
 }
 
@@ -928,6 +928,17 @@ pub enum ExprKind {
         elifs: Vec<ElifBranch>,
         /// The `else` body, which a value needs.
         else_: Option<Box<Block>>,
+    },
+    /// `match subject { ... }` used as a value, in the positions of an `if`
+    /// expression (RFC-0015 §4.7 #2). A `match` that starts a statement is
+    /// a [`StmtKind::Match`] instead.
+    Match {
+        /// The matched expression, evaluated once.
+        subject: Box<Expr>,
+        /// The arms, tested in source order.
+        arms: Vec<MatchArm>,
+        /// Span of the `match` keyword, where exhaustiveness errors point.
+        span: Span,
     },
     /// A placeholder produced by parser error recovery. A diagnostic has
     /// already been reported; later phases should ignore these nodes.

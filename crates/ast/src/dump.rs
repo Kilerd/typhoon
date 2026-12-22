@@ -347,7 +347,7 @@ impl Dumper {
                 subject,
                 arms,
                 span,
-            } => self.match_stmt(stmt.span, *span, subject, arms),
+            } => self.match_node("", "Match", stmt.span, (*span, subject, arms)),
         }
     }
 
@@ -443,6 +443,11 @@ impl Dumper {
                 elifs,
                 else_,
             } => self.if_chain(label, "IfExpr", span, (cond, then, elifs, else_.as_deref())),
+            ExprKind::Match {
+                subject,
+                arms,
+                span: keyword,
+            } => self.match_node(label, "MatchExpr", span, (*keyword, subject, arms)),
             ExprKind::Error => self.line(label, "Error", span),
         }
     }

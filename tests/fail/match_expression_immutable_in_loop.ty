@@ -1,0 +1,15 @@
+# A `match` expression in a loop may assign its immutable deferred local on
+# every iteration (RFC-0015 §4.6 #6, §4.7 #3, RFC-0003 §4.4).
+# milestone: M4
+# errors: 1
+# error: cannot initialize outer immutable variable `x` inside a loop
+
+fn main() {
+    let x: int;
+    for i in range(2) {
+        x = match i {
+            0 => { i }
+            _ => { 0 }
+        };
+    }
+}

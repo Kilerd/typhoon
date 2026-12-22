@@ -1,0 +1,161 @@
+# The arms of a `match` used as a value: `|` alternatives and overlapping
+# patterns that reach one arm on several paths run its body, and store its
+# value, once (RFC-0015 §4.7 #4); an arm that leaves through `return`,
+# `break`, `continue`, `panic`, or `std.process.exit` reached through a
+# module alias diverges, so the other arms alone give the `match` its type
+# (§4.5 #2, §4.7 #3); `return match ...;` returns from each arm, and in a
+# function that returns `None` the arms are in discard context and the
+# paths that fall through return afterwards (§4.11 #2). A `match` on a
+# call that returns a `Result` uses it (RFC-0008 §4.4 #1).
+# milestone: M4
+# expect: warm cool warm none
+# expect: 8 ends mid ends rest
+# expect: 9
+# expect: 12
+# expect: 2 -1
+# expect: parsed 42 bad
+# expect: logged a
+# expect: logged b
+# expect: kept 1
+# expect: exiting
+# exit: 3
+
+import std.process as proc;
+
+enum Color {
+    Red
+    Green
+    Blue
+    Gray
+}
+
+fn temperature(c: Color) -> str {
+    let kind = match c {
+        Color.Red | Color.Green => {
+            let word = "warm";
+            word
+        }
+        Color.Blue => { "cool" }
+        Color.Gray => { "none" }
+    };
+    kind
+}
+
+fn grid(a: Color, b: Color, c: Color) -> str {
+    match (a, b, c) {
+        (Color.Red, _, Color.Red) => { "ends" }
+        (_, Color.Green, _) | (_, Color.Gray, _) => { "mid" }
+        (Color.Blue | Color.Green, _, Color.Blue) => { "cool" }
+        (x, Color.Red, z) => { f"red:{temperature(x)}{temperature(z)}" }
+        (_, _, _) => { "rest" }
+    }
+}
+
+fn odd_sum(limit: int) -> int {
+    let mut i = 0;
+    let mut sum = 0;
+    while True {
+        i += 1;
+        let step = match (i > limit, i % 2) {
+            (True, _) => { break; }
+            (False, 0) => { continue; }
+            (False, _) => { i }
+        };
+        sum += step;
+    }
+    sum
+}
+
+fn even_sum(xs: list<int>) -> int {
+    let mut sum = 0;
+    for x in xs {
+        sum = match x % 2 {
+            1 => { continue; }
+            _ => { sum + x }
+        };
+    }
+    sum
+}
+
+fn second(xs: list<int>) -> int {
+    return match len(xs) {
+        0 | 1 => { return -1; }
+        _ => { xs[1] }
+    };
+}
+
+fn parse(s: str) -> str {
+    match int.parse(s) {
+        Ok(n) => { f"parsed {n}" }
+        Err(_) => { "bad" }
+    }
+}
+
+fn log_written(c: bool) -> None {
+    return match c {
+        True => { print("logged a") }
+        False => { print("logged b") }
+    };
+}
+
+fn log_omitted(c: bool) {
+    return match c {
+        True => { print("never"); }
+        False => {
+            print("logged b");
+        }
+    };
+}
+
+fn checked(n: int) -> int {
+    match n >= 0 {
+        True => { n }
+        False => { panic("negative") }
+    }
+}
+
+fn main() {
+    print(
+        temperature(Color.Red),
+        temperature(Color.Blue),
+        temperature(Color.Green),
+        temperature(Color.Gray),
+    );
+    let colors = [Color.Red, Color.Green, Color.Blue, Color.Gray];
+    let mut cells = 0;
+    for b in colors {
+        for c in colors {
+            let mid = match grid(Color.Blue, b, c) {
+                "mid" => { 1 }
+                _ => { 0 }
+            };
+            cells += mid;
+        }
+    }
+    print(
+        cells,
+        grid(Color.Red, Color.Blue, Color.Red),
+        grid(Color.Gray, Color.Gray, Color.Red),
+        grid(Color.Red, Color.Red, Color.Red),
+        grid(Color.Gray, Color.Blue, Color.Gray),
+    );
+    print(odd_sum(5));
+    print(even_sum([1, 2, 3, 4, 6]));
+    print(second([1, 2, 3]), second([1]));
+    print(parse("42"), parse("x"));
+    log_written(True);
+    log_omitted(False);
+    let kept: int = match True {
+        True => { checked(1) }
+        False => { panic("unreachable") }
+    };
+    print("kept", kept);
+    let code: int = match kept > 5 {
+        True => { 0 }
+        False => {
+            print("exiting");
+            proc.exit(3)
+        }
+    };
+    print("never", code);
+}
