@@ -14,7 +14,7 @@
 
 ### 1.2 我们要做的事
 
-- **Python 式易写语法 + 统一 `{}` 大括号块**：全语言统一使用 `{ ... }` 划分块结构（无显著缩进、无块头 `:`），语句以 `;` 结束（RFC-0015），同时保留无括号控制流头、`for x in ...`、推导式、f-string、局部类型推断等 Python 式可读性。
+- **Python 式易写语法 + 统一 `{}` 大括号块**：全语言统一使用 `{ ... }` 划分块结构（无显著缩进、无块头 `:`），语句以 `;` 结束、块尾表达式作为块的值（RFC-0015），同时保留无括号控制流头、`for x in ...`、推导式、f-string、局部类型推断等 Python 式可读性。
 - **静态强类型**：所有类型在编译期确定。函数签名必须显式标注，函数体内的局部变量由编译器推断。没有 `Any`，没有由运行时类型驱动的动态分发。
 - **AOT 编译为原生单二进制**：`typhoon build main.ty` 产出原生可执行文件：runtime、GC 以及程序通过 `@link` 链接的 C 代码一律静态链接进产物，二进制唯一的动态依赖是 runtime 本身已链接的系统库，驱动在每次原生构建结束时校验动态依赖白名单（RFC-0007 §4.5）。部署时不需要解释器、不需要虚拟机、不需要 `site-packages`。
 - **性能对标 Go**：单线程基准与 Go 打平，详见第 2 节。
@@ -29,7 +29,7 @@
 | Codon | 重新实现 Python 语义的静态编译器，追求源码基本兼容 | 兼容性长尾无穷无尽，语义偏差长期咬人 |
 | Mojo | Python 超集 + 系统级新语法 | 同时背负 CPython 互操作与一整套新语义两份复杂度 |
 | Nim | Python 风味缩进语法 + 完全自有的静态语义 | 与 Python 生态不互通，生态要自己长 |
-| **typhoon** | **统一 `{}` 大括号块 + `;` 结束的语句 + Python 式表达式 + 自有静态语义** | **不兼容 Python 生态，但语法与语义从第一天起就为性能、可读性与静态检查设计** |
+| **typhoon** | **统一 `{}` 大括号块 + `;` 结束的语句与块值 + Python 式表达式 + 自有静态语义** | **不兼容 Python 生态，但语法与语义从第一天起就为性能、可读性与静态检查设计** |
 
 typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，统一大括号块，不借动态语义，也不借生态。**
 
@@ -111,13 +111,14 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 
 ### 3.1 词法与块结构
 
-- 全语言统一使用 `{ ... }` 划分块结构（`fn`、`if` / `else if` / `else`、`while`、`for`、`struct`、`impl`、`trait`），开花括号 `{` 须与块头的最后一个 token 位于同一行；不支持独立块语句 `{ ... }`。空块直接写作 `{}`（不再有 `pass` 关键字），多条语句与多个声明都可以写在同一行（如 `if x < 0 { return 0; }`、`let a = 1; let b = 2;`）。
+- 全语言统一使用 `{ ... }` 划分块结构（`fn`、`if` / `else if` / `else`、`while`、`for`、`match`、`struct`、`enum`、`impl`、`trait`），开花括号 `{` 须与块头的最后一个 token 位于同一行；不支持独立块语句 `{ ... }`。空块直接写作 `{}`（不再有 `pass` 关键字），多条语句与多个声明都可以写在同一行（如 `if x < 0 { return 0; }`、`let a = 1; let b = 2;`）。
 - 缩进无语法语义，空格与水平制表符 `\t` 均作为普通空白处理（风格约定为 4 空格）。
 - 注释用 `#`，到行尾结束。没有块注释。
 - 语句（`let`、赋值、复合赋值、表达式语句、`return`、`break`、`continue`）与无体声明（`import`、`const`、必需的 trait 方法签名、`extern` 函数签名）以 `;` 结束（RFC-0015 §4.3）；`if` / `while` / `for` / `match` 语句与带体的声明（`fn`、`struct`、`enum`、`impl`、`trait`、`extern`）不需要 `;`，块语句后可以多写一个 `;`，其他位置多余的 `;` 报 ``unnecessary `;` ``。冒号 `:` 仅保留在类型标注、泛型约束、字典字面量/推导式、字符串切片与 f-string 格式说明符中。
-- 换行是空白（RFC-0015 §4.4）：任意 token 之间都可以换行，行首的二元运算符与 `.` 方法链继续上一行的表达式（如 `s\n    .strip()`），`}` 与 `else` 可以分行。换行只在以下位置有意义：缺 `;` 且下一个 token 位于行首时，在上一行行尾报 ``expected `;` after ...``，并把下一行当作下一条语句；`return` 的值须从 `return` 所在行开始；`struct` 字段与 `enum` 变体以 `,` 或换行分隔，`match` 分支以换行分隔；块的 `{` 须与块头同行；后缀 `?`、调用的 `(` 与下标的 `[` 须与其操作数同行（行首的 `(` / `[` 开启新的操作数，泛型调用 `a<b>(c)` 的 `(` 也须与 `>` 同行）；`@derive(...)` 与 `@link(...)` 独占一行；不带括号的元组在行尾的 `,` 处结束，多行元组须加括号。
-- **丢弃值的表达式语句必须为调用表达式**（或其后跟 `?` 的调用，如 `validate(x)?;`，RFC-0004），其他裸表达式语句在编译期报 `value is not used`，help 说明哪些表达式可以单独成句，以及如何保留它（`let _ = ...;`，或对含 `?` 的 `None` 类型表达式显式检查）或删掉它（RFC-0015 §4.9 #1）。
-- **`Result` 不能被静默丢弃**（RFC-0004）：顶层类型为 `Result<T, E>` 的表达式语句报 ``unused `Result` value``，要么用 `?` 传播、用 `if r is Err { ... }` 处理、用 `.expect("...")` 断言，要么写 `let _ = f();` 显式丢弃（`_` 是普通名字）。只看顶层类型：`Result<T, E> | None` 与含 `Result` 的 tuple 不算。泛型条目按代入前的类型判断，类型参数永远不触发：检查型泛型在定义处判断一次，模板泛型由一遍只保留该诊断的定义处检查判断，实例只重判那一遍定不了类型的语句。
+- **块值与尾表达式**（RFC-0015 §4.5、§4.8）：块内最后一个不带 `;` 的表达式称为该块的**尾表达式（tail）**，它产出块的值——函数体、`if` / `else` 分支与 `match` 分支均可通过尾表达式产出值（见 3.2、3.5、3.10）；块末尾不带 `;` 的 `if` / `match` 同样可作为开放块的尾表达式。没有尾表达式的块**没有值**，不会隐式变成 `None`（即使期望类型为 `T | None`）；在期望 `T | None` 的位置，除字面量 `None` 外的其他 `None` 类型尾表达式（例如返回 unit 的调用 `log()`）同样报错（RFC-0015 §4.5 #4–#5）。不支持裸块表达式 `{ ... }`：表达式位置的 `{` 始终是 `dict` / `set` 字面量或推导式，`{}` 是空 `dict`。
+- 换行是空白（RFC-0015 §4.4）：任意 token 之间都可以换行，行首的二元运算符与 `.` 方法链继续上一行的表达式（如 `s\n    .strip()`），`}` 与 `else` 可以分行。换行只在以下七条规则中有意义：(1) 缺 `;` 且下一个 token 位于行首时，在上一行行尾报 ``expected `;` after ...``，并把下一行当作下一条语句；(2) `return` 的值须从 `return` 所在行开始；(3) `struct` 字段与 `enum` 变体以 `,` 或换行分隔，`match` 分支以换行分隔；(4) 块的 `{` 须与块头同行；(5) 后缀 `?`、调用的 `(` 与下标的 `[` 须与其操作数同行（行首的 `(` / `[` 开启新的操作数，泛型调用 `a<b>(c)` 的 `(` 也须与 `>` 同行）；(6) `@derive(...)` 与 `@link(...)` 独占一行；(7) 不带括号的元组在行尾的 `,` 处结束，多行元组须加括号。
+- **丢弃值的表达式语句必须为调用表达式**（或其后跟 `?` 的调用，如 `validate(x)?;`，RFC-0004），其他带 `;` 的裸表达式语句在编译期报 `value is not used`，help 说明哪些表达式可以单独成句，以及如何保留它（`let _ = ...;`，或对含 `?` 的 `None` 类型表达式显式检查）或删掉它（RFC-0015 §4.9 #1）。块的尾表达式不走 `value is not used`，而是按所在块的求值上下文检查（RFC-0015 §4.5 #3、§4.9 #2）：在丢弃上下文（返回 unit 的函数体、循环体、语句位 `if` / `match` 分支）里产出非 `None` 值会报错（`Result` 报 ``unused `Result` value``，其余类型提示补 `;` 或删去）。
+- **`Result` 不能被静默丢弃**（RFC-0004、RFC-0015 §4.9 #3）：顶层类型为 `Result<T, E>` 的表达式语句或丢弃上下文尾表达式报 ``unused `Result` value``，要么用 `?` 传播、用 `if r is Err { ... }` 或 `match` 处理、用 `.expect("...")` 断言，要么写 `let _ = f();` 显式丢弃（`_` 是普通名字）。只看顶层类型：`Result<T, E> | None` 与含 `Result` 的 tuple 不算。表达式语句在泛型条目中按代入前的类型判断，类型参数永远不触发：检查型泛型在定义处判断一次，模板泛型由一遍只保留该诊断的定义处检查判断，实例只重判那一遍定不了类型的语句；丢弃上下文的尾表达式则按代入后的具体类型检查，因此模板泛型实例化出 `Result` 尾表达式时同样报 ``unused `Result` value``。
 
 ```typhoon
 # this is a comment
@@ -136,7 +137,7 @@ fn main() {
 
 ```typhoon
 fn add(a: int, b: int) -> int {
-    return a + b;
+    a + b
 }
 
 # no `->` means the function returns unit (None)
@@ -146,7 +147,7 @@ fn log(message: str) {
 
 # default argument
 fn scale(x: float, factor: float = 1.0) -> float {
-    return x * factor;
+    x * factor
 }
 
 fn main() {
@@ -158,7 +159,7 @@ fn main() {
 
 - 参数类型**必须**标注（MVP 不做参数类型推断）。
 - 参数默认是**不可变**绑定；写成 `fn f(mut x: T)` 才能在函数体内给 `x` 重新赋值。`mut` 只属于函数体内的这个局部绑定，不是函数签名的一部分（不影响调用方，也不参与 `impl Trait for S` 与 trait 签名的比较），没有方法体的 trait 必需方法上不能写 `mut`。`self` 恒为不可变绑定，不能写成 `mut self`（字段经 `self.x = ...` 直接可改）。（RFC-0003 以此取代了参数可随意重新赋值的早期设计。）
-- 返回类型省略即返回 unit；unit 的值写作 `None`。
+- **函数返回值（RFC-0015 §4.5）**：带返回类型的函数返回其函数体的尾表达式（包括末尾不带 `;` 的 `if` / `match` 表达式）；`return` 用于提前返回，末尾显式写 `return x;` 同样合法。省略返回类型（或写 `-> None`）即返回 unit（值写作 `None`），函数体处于丢弃上下文，不能以非 `None` 表达式作尾值；带返回类型的函数若无尾表达式且控制流可到达末尾，一律报 `missing return`（即使返回 `T | None` 也必须显式写尾表达式 `None` 或 `return None;`）。
 - 默认值必须是编译期常量表达式。
 - 关键字实参在调用点按名字匹配形参，求值顺序仍是书写顺序。
 
@@ -173,7 +174,7 @@ fn main() {
 const PI: float = 3.14159;
 
 fn area(r: float) -> float {
-    return PI * r * r;
+    PI * r * r
 }
 
 fn main() {
@@ -190,20 +191,24 @@ fn main() {
     let x = 1;              # immutable; infers `int`
     let y: float = 2.0;     # explicit annotation
     let mut total = 0;      # `let mut` may be assigned again
-    total = total + x;
-    # x = 2                # error: cannot assign twice to immutable variable `x`
-    # count = 1            # error: cannot assign to undeclared variable `count`
+    total += x;
+    # x = 2;               # error: cannot assign twice to immutable variable `x`
+    # count = 1;           # error: cannot assign to undeclared variable `count`
 
-    let label: str;         # deferred: assigned exactly once on every path
+    # `if` expression initializes a `let` directly
+    let sign = if total > 0 { "positive" } else { "other" };
+
+    # deferred initialization: assigned exactly once on every path
+    let label: str;
     if total > 0 {
-        label = "positive";
+        label = f"{sign}:{total}";
     } else {
-        label = "other";
+        label = sign;
     }
 
     let x = x + 1;          # shadowing: a new `x`, initialized from the old one
     let (q, mut r) = (7 // 2, 7 % 2);
-    r = r + q;
+    r += q;
     print(x, y, total, label, r);
 }
 ```
@@ -215,8 +220,8 @@ fn main() {
 - **块作用域**：函数体、`if` / `else if` / `else`、`while`、`for` 与 `match` 每个分支的 `{ ... }` 都是一个词法作用域，块内声明的变量在 `}` 之后不可见。独立的块语句 `{ ... }` 仍不支持（与字典 / 集合字面量冲突）。
 - **遮蔽（shadowing）**：`let` 可以在同一块或内层块里遮蔽已有的局部变量、参数或顶层常量，类型与可变性都可以不同；初值在遮蔽之前求值，`let x = x + 1` 读的是旧的 `x`。常见用法：`let acc = acc` 冻结一个 `let mut`、`let n = len(s)` 这类变换类型的管道、`let hit = hit` 把已经收窄的 `T | None` 锁定为 `T`。
 - **绑定级不可变**：`let` 冻结的是变量的绑定槽位及其内联内容——标量、不可变的 `str`、`tuple` 的结构与 `T | None` 槽位。对默认的 GC 堆引用（`struct`、`list`、`bytes`、`dict`、`set`），`let` 只保证变量始终指向同一个对象，对象内容仍可原地修改（`p.x = 1`、`xs[0] = 2`、`b[0] = 65`、`xs.append(3)`、`b.append(66)`、`d[k] = v`、`p.translate(...)`），经 tuple 成员或字段取到的堆对象也一样。没有借用检查器的 GC 语言里，这是编译器能如实兑现的承诺；将来的内联 `@value struct` 会沿用同一条规则冻结其直接字段。
-- **延迟初始化与定值分析（definite assignment）**：带类型标注的 `let [mut] x: T` 可以省略初值。编译器保证变量在所有到达其读取点的路径上都已赋值，否则报 `use of possibly-uninitialized variable`——这替代了 Python 的 `UnboundLocalError` 运行时异常；对不可变的 `let` 还保证至多赋值一次：在某条路径可能已经赋过值之后再次赋值，或在循环里初始化循环外声明的不可变变量（循环可能执行多次），都是编译错误。分支汇合时，以 `return` / `break` / `continue` 结束的分支不参与汇合。
-- **`match` 分支（RFC-0008 §4.4 #2、#4）**：模式绑定（`x`、`mut x`）是只属于该分支的新局部变量，默认不可变，可以遮蔽外层变量，但不能遮蔽可见的顶层常量（`` pattern binding `LIMIT` shadows constant `LIMIT` ``，同名局部变量已经遮蔽了该常量时除外）。每个分支都从 `match` 之前的定值状态出发，因此各分支可以各自初始化同一个延迟声明的 `let x: T`；汇合规则与 `if` 相同：所有不发散的分支都赋过值才算已赋值，以 `return` / `break` / `continue` / `panic(...)` 结束的分支不参与汇合，全部分支都发散时整个 `match` 发散。外层变量的 `is None` / `is Ok` 收窄也按同样规则在分支之间求交；循环里分支绑定的同名变量被赋值，不会让外层已收窄的变量失效。
+- **延迟初始化与定值分析（definite assignment）**：按分支计算单一值时，可以直接用 `if` 或 `match` 表达式初始化绑定（如 `let v = if c { a } else { b };`、`let v = match x { ... };`，见 3.5、3.10，RFC-0015）。需要跨分支同时初始化多个变量或先执行更复杂控制流时，仍可写带类型标注的 `let [mut] x: T;` 省略初值。编译器保证变量在所有到达其读取点的路径上都已赋值，否则报 `use of possibly-uninitialized variable`——这替代了 Python 的 `UnboundLocalError` 运行时异常；对不可变的 `let` 还保证至多赋值一次：在某条路径可能已经赋过值之后再次赋值，或在循环里初始化循环外声明的不可变变量（循环可能执行多次），都是编译错误。分支汇合时，以 `return` / `break` / `continue` / `panic(...)` / `std.process.exit(...)` 结束的分支不参与汇合。
+- **`match` 分支（RFC-0008 §4.4 #2、#4，RFC-0015 §4.7）**：模式绑定（`x`、`mut x`）是只属于该分支的新局部变量，默认不可变，可以遮蔽外层变量，但不能遮蔽可见的顶层常量（`` pattern binding `LIMIT` shadows constant `LIMIT` ``，同名局部变量已经遮蔽了该常量时除外）。每个分支都从 `match` 之前的定值状态出发，因此各分支既可以直接通过尾表达式为 `let v = match x { ... };` 产出值，也可以各自初始化同一个延迟声明的 `let x: T;`；汇合规则与 `if` 相同：所有不发散的分支都赋过值才算已赋值，以 `return` / `break` / `continue` / `panic(...)` / `std.process.exit(...)` 结束的分支不参与汇合，全部分支都发散时整个 `match` 发散。外层变量的 `is None` / `is Ok` 收窄也按同样规则在分支之间求交；循环里分支绑定的同名变量被赋值，不会让外层已收窄的变量失效。
 - **元组解构**：声明新变量写 `let (a, mut b) = pair`——必须带括号，每个名字可以单独加 `mut`，可以整体标注 `: tuple<A, B>`，单元素写 `let (a,) = t`，可以跨行；同一模式里不能出现两次同一个名字。更新已有的 `let mut` 变量（或 `list` / `bytes` / `dict` 索引、`struct` 字段目标）仍用同时赋值 `a, b = b, a`，它从不声明新变量：右值先完整求值一次并存入临时值，再从左到右逐个处理目标（RFC-0009 §4.3 #3 依赖这一顺序）。
 - **复合赋值（RFC-0011）**：支持语句级的 `+=`、`-=`、`*=`、`/=`、`//=`、`%=`、`**=`、`&=`、`|=`、`^=`、`<<=`、`>>=`（不含逻辑复合运算符，也不能作为表达式或与元组解包混用）。变量目标遵循与普通赋值相同的 `let mut` / `mut` 参数 / `for mut` 与定值初始化规则；指向堆对象的不可变 `let` 绑定允许字段与索引复合赋值（`p.x += 1`、`xs[i] += 1`、`b[i] += 1`、`d[k] += 1`，其中 `bytes` 元素写回超出 `0..256` 时 panic）。目标子表达式按从左到右**精确求值一次**，再读取旧值、求值右操作数并写回。具体 `list<T>` 与 `bytes` 目标的 `+=` 在 v1 报错并提示改用 `.append` / `.extend` 或 `a = a + b`；带 trait 约束的泛型（`<T: Add>`）按分配并重新绑定语义执行。
 
@@ -225,18 +230,18 @@ fn main() {
 ```typhoon
 fn classify(n: int) -> str {
     if n < 0 {
-        return "negative";
+        "negative"
     } else if n == 0 {
-        return "zero";
+        "zero"
     } else {
-        return "positive";
+        "positive"
     }
 }
 
 fn main() {
     let mut i = 0;
     while i < 5 {
-        i = i + 1;
+        i += 1;
     }
 
     for i2 in range(10) {       # 0..9
@@ -255,8 +260,13 @@ fn main() {
     for item in ["a", "b"] {    # iterate any iterable
         print(item);
     }
+
+    let label = if i == 5 { classify(i) } else { "other" };
+    print(label);
 }
 ```
+
+**`if` 表达式（RFC-0015 §4.6）**：`if` 既可以作语句，也可以在四个整句位置作为表达式求值——完整的 `let` 初值（`let x = if ...;`）、单变量赋值右值（`x = if ...;`）、`return` 操作数（`return if ...;`），以及块的尾表达式（包括块末尾不带 `;` 的 `if`，如上面的 `classify`）。`if` 表达式不能嵌套在其他表达式内（如函数实参、运算符操作数或条件头；需要先用 `let` 绑定），且作语句的 `if` 后不能接 `.`、`?` 或二元运算符。作为值使用的 `if` 必须有 `else` 分支；有期望类型 `E` 时（函数体尾、带类型标注的 `let`、赋给已有变量、`return`），每个产出值的分支须可赋给 `E`（允许 `T` 加宽为 `T | None`，并遵守 3.1 的非字面量 `None` 规则）；无期望类型时（无标注 `let`），所有产出值的分支必须类型完全相同。以 `return`、`break`、`continue`、内建 `panic(...)` 或 `std.process.exit(...)` 结束的发散分支可与任意值类型并存（无期望类型的 `let` 若全部分支发散则报错）；没有尾表达式的分支不产生值，从不隐式视为 `None`。
 
 `for x in it { ... }` 的循环变量是只属于循环体的新绑定：默认不可变，写成 `for mut x in it` 才能在本轮迭代里给它重新赋值，而重新赋值不影响迭代本身（下一轮照常取下一个值）；循环结束后它不再可见，外层同名变量不受影响，相邻的两个循环可以各自使用 `i`（RFC-0003 以此取代了循环变量属于函数作用域、循环结束后仍可读取的早期设计）。
 
@@ -325,16 +335,16 @@ struct Point {
 
 impl Point {
     fn origin() -> Self {               # associated function: no `self`
-        return Self(x=0.0, y=0.0);
+        Self(x=0.0, y=0.0)
     }
 
     fn dist(self) -> float {
-        return (self.x * self.x + self.y * self.y) ** 0.5;
+        (self.x * self.x + self.y * self.y) ** 0.5
     }
 
     fn translate(self, dx: float, dy: float) {
-        self.x = self.x + dx;
-        self.y = self.y + dy;
+        self.x += dx;
+        self.y += dy;
     }
 }
 
@@ -356,7 +366,7 @@ fn main() {
 - 实例是引用类型，分配在 GC 堆上；字段全是标量时用 `ty_alloc_atomic` 分配，GC 不扫描该块。
 - **`enum`**（RFC-0008）：变体写作 `Color.Red`、`Token.Int(42)`（位置实参）、`Shape.Circle(r=1.0)`（关键字实参，顺序无关），单元变体不带 `()`；变体只能经由 enum 类型访问，载荷字段不是成员（取出要等 `match`）。`impl E { ... }` 与 `impl Trait for E { ... }` 的规则与 struct 相同，`impl` 里可以写 `Self.Red`；变体名与字段、方法、关联函数一样进入扁平命名空间，与方法重名报错。enum 是值类型，没有字段赋值，见 4.1、4.2。
 
-**M2 提前放开的可空 struct 引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 struct 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`（前面可以有任意个 `not`）：`if x is None { ... } else { ... }` 与 `if x is None { return }` 之后的早返回形式都能收窄——`if` 的各分支合并时只保留所有**不发散**的分支都成立的收窄，以 `return`、`break`、`continue` 或 `panic(...)` 结束的分支不参与合并；`while` 的条件收窄循环体，推导式的 `if` 子句收窄其后的子句与元素；`and` / `or` 的操作数之间不收窄。循环体若给该局部重新赋值（含嵌套块；循环体里用 `let` 或 `for` 遮蔽的同名新变量不算，RFC-0003）会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。
+**M2 提前放开的可空 struct 引用。** 第 3.10 节把 `T | None` 排在 M3，但没有它就写不出自引用的数据结构（binary-trees 的 `Node`），所以 M2 提前实现了它的一个切片：**仅 struct 类型**可以写成 `C | None`，可出现在字段、参数、返回值与局部变量上，表示一个可能为空的指针；`None` 字面量可以赋给它，`C` 可以隐式加宽为 `C | None`（两者都是一个指针）。收窄靠 `is None` / `is not None`（前面可以有任意个 `not`）：`if x is None { ... } else { ... }` 与 `if x is None { return; }` 之后的早返回形式都能收窄——`if` 的各分支合并时只保留所有**不发散**的分支都成立的收窄，以 `return`、`break`、`continue` 或 `panic(...)` 结束的分支不参与合并；`while` 的条件收窄循环体，推导式的 `if` 子句收窄其后的子句与元素；`and` / `or` 的操作数之间不收窄。循环体若给该局部重新赋值（含嵌套块；循环体里用 `let` 或 `for` 遮蔽的同名新变量不算，RFC-0003）会丢弃收窄结果，而且循环条件、循环体与循环之后三处都按丢弃后的状态检查——条件在每轮之后重新求值，循环体也可能执行零次或多次。未收窄就把 `C | None` 当 `C` 用是编译错误。
 
 **`is Ok` / `is Err` 收窄（RFC-0004）。** 同一套机制也作用于 `Result<T, E>`：声明类型为 `Result<T, E>` 的局部（参数、`let`、`for` 变量、推导式变量）在 `r is Ok` 成立的区域里读作 `T`，在 `r is Err` 成立的区域里读作 `E`（作方法接收者时也一样），`is not` 与 `not` 交换两边。一个局部同时只有一种收窄状态（非 `None`、`Ok`、`Err` 之一），而且只作用于局部**声明类型**的最外一层：`Result<T, E> | None` 经 `is not None` 后读作 `Result<T, E>`，要再测它的变体须先绑定新局部（`let inner = x`）再测；对已收窄的局部写 `is None` / `is Ok` 测的仍是声明的那一层，失败时诊断会给出这条提示。字段、索引与调用可以测试，但不收窄；任何赋值都丢弃收窄。M3 起任何 `T` 都可以写成 `T | None`（`int | None` 等，见 3.10），除此之外的联合类型一律报错。
 
@@ -368,10 +378,7 @@ fn main() {
 
 ```typhoon
 fn max<T>(a: T, b: T) -> T {
-    if a > b {
-        return a;
-    }
-    return b;
+    if a > b { a } else { b }
 }
 
 struct Stack<T> {
@@ -380,7 +387,7 @@ struct Stack<T> {
 
 impl<T> Stack<T> {
     fn empty() -> Self {
-        return Self(items=[]);
+        Self(items=[])
     }
 
     fn push(self, value: T) {
@@ -388,7 +395,7 @@ impl<T> Stack<T> {
     }
 
     fn pop(self) -> T {
-        return self.items.pop();
+        self.items.pop()
     }
 }
 
@@ -423,7 +430,7 @@ fn main() {
 | 错误处理 | `Result<T, E>`、`Ok(x)` / `Err(e)`、后缀 `?`、`is Ok` / `is Err`（RFC-0004，取代 `try` / `except E as e` / `finally` / `raise`，这四个词仍是保留字） | M4（已提前实现） |
 | 模块 | `import a.b`（绑定 `b`）、`import a.b as x`、`import a.b.Item`（导入一个 `pub` 条目）；`from foo import bar` 写作 `import foo.bar`（RFC-0005） | M4（已提前实现） |
 | C FFI | `@link("...")` 与 `extern Name { fn ... }` 具名外部块，调用写作 `Name.f(...)`（RFC-0007，仅原生后端） | M4（已实现） |
-| `enum` 与模式匹配 | `enum E { A, B(int), C(x: int) }`、`match x { P => { ... } }`（RFC-0008）；`enum` 是保留字，`case` 保留并报 `` `case` is not used in `match` `` | B1（实现中：非泛型 `enum` 与 `match` 语句已实现，见 3.4、3.11 与 4.1；泛型 `enum` 暂报 `not supported yet`） |
+| `enum` 与模式匹配 | `enum E { A, B(int), C(x: int) }`、`match x { P => { ... } }`（语句与整句位置表达式，RFC-0008、RFC-0015 §4.7）；`enum` 是保留字，`case` 保留并报 `` `case` is not used in `match` `` | B1（实现中：非泛型 `enum` 与 `match` 语句/表达式已实现，见 3.4、3.11 与 4.1；泛型 `enum` 暂报 `not supported yet`） |
 
 ```typhoon
 # M3
@@ -433,7 +440,7 @@ fn find(xs: list<int>, target: int) -> int | None {
             return i;
         }
     }
-    return None;
+    None
 }
 
 fn main() {
@@ -446,6 +453,37 @@ fn main() {
 }
 ```
 
+```typhoon
+# B1 (`enum` and `match` expressions: RFC-0008 + RFC-0015 §4.7)
+enum Shape {
+    Point
+    Circle(float)
+    Rect(w: float, h: float)
+}
+
+impl Shape {
+    fn area(self) -> float {
+        match self {
+            Shape.Point => { 0.0 }
+            Shape.Circle(r) => { 3.14159 * r * r }
+            Shape.Rect(w=w, h=h) => { w * h }
+        }
+    }
+}
+
+fn main() {
+    for s in [Shape.Point, Shape.Circle(2.0), Shape.Rect(w=3.0, h=3.0)] {
+        let kind = match s {
+            Shape.Point => { "point" }
+            _ => { "solid" }
+        };
+        print(f"{kind} {s.area():.2f}");
+    }
+}
+```
+
+**`match` 表达式（RFC-0015 §4.7）**：`match` 除作语句外，也可在 3.5 节列出的同一组整句位置（`let` 初值、单变量赋值、`return` 操作数与块尾）作为表达式求值：各分支体 `Pattern => { ... }` 的尾表达式即该分支的值。在 `let kind = match s { ... };` 中，末尾 `;` 结束外层 `let`；作语句时位于块末尾且不带 `;` 的 `match` 继承块的求值上下文（如上面的 `Shape.area`）。类型检查、发散分支、穷尽性与可达性、收窄与定值汇合规则均与 `if` 表达式一致；分支简写 `Pat => expr,` 与嵌套在其他表达式内的 `match` 留给后续 RFC。
+
 **M3 已落地的语义。**
 
 - **`T | None`**：任何 `T` 都可以写成 `T | None`（`T | None | None` 即 `T | None`），除此之外的联合类型一律报错。表示不装箱：引用类型（`str`、`list<T>`、struct）用空指针表示 `None`，与 `T` 同一布局；值类型（`int`、`float`、`bool`、tuple）是按值传递的 `{ tag: i8, T }` 对（wasm 上展开为标签加载荷的局部变量）。`T` 隐式加宽为 `T | None`，`None` 可赋给 `T | None`；收窄规则沿用 3.8 节（`if` 内与早返回形式，`and` / `or` 与循环不泄漏，重新赋值即丢弃），推导式的 `if` 子句同样收窄其后的子句与元素。未收窄就当 `T` 用是编译错误；`x == None` 报错并提示改用 `is None`；`T | None` 与 `T` 之间的 `==` 会先加宽 `T`。`print` / f-string 打印值或 `None`。
@@ -455,7 +493,7 @@ fn main() {
 - **dict / set 推导式**：`{k: v for x in it if cond ...}` 与 `{e for x in it ...}`，子句、作用域与遮蔽规则与列表推导式完全相同；元素 / key 必须满足上面的 key 规则，dict 推导式先求值 key 再求值 value，重复的 key 保留最后一个 value。所有推导式与 `for` 语句一样可以遍历 dict（key）与 set。
 - **`sorted(xs)`**：返回新 list，稳定排序；元素为 `int`、`float`、`bool`、`str` 或它们的扁平 tuple（按成员逐个比较，由运行时排序），或任何其他实现了 `Ord` 的类型——有 `__lt__` / `__eq__` 的 struct、含这种 struct 的 tuple（见 3.11，单态化的归并排序，只调用 `__lt__`）；也接受 set 与 dict（排序其 key）。`float` 按 `<` 排序，NaN 排在最后。
 - **`str` 切片 `s[a:b]`**：见第 9 节第 5 条。
-- **`Result<T, E>` 与 `?`（RFC-0004）**：内建的值类型，两个类型实参都可以是 `None`；`Result` 这个名字保留给它，用作值报 `` `Result` is a type, not a value ``。`Ok(x)` / `Err(e)` 只接受一个位置实参，按期望的 `Result<T, E>` 检查载荷（标注、赋值、参数、`return`、容器元素、`==` 的另一侧、`in` 的左侧、`?` 的操作数），没有期望类型时报 ``cannot infer the error type of `Ok(...)` ``（与 `[]` 相同）；它们不是常量表达式。`T` 不会隐式包装成 `Result<T, E>`（`return 5` 提示 ``wrap it: `return Ok(5)` ``）。`expr?` 作用于 `Result<T, E>` 时要求所在函数返回 `Result<U, E>` 且 `E` 完全相同，`Err` 原样返回；作用于 `T | None` 时要求函数返回 `U | None`，`None` 原样返回；两者之间从不自动转换。`?` 经由普通的返回路径退出，没有展开（unwinding），在比较链与推导式里同样可用（推导式里的 `?` 从外层函数返回）。内建方法 `is_ok` / `is_err` / `unwrap` / `expect(msg)` / `unwrap_or(default)` / `unwrap_err`，后三种失败时 panic，消息带另一侧载荷的 `repr`（因此要求它实现 `Repr`）。`None` 载荷不能绑定到变量（``cannot declare `x` with type `None` ``），只能作表达式语句或返回 unit 的函数里 `return` 的操作数——此时操作数会被求值。
+- **`Result<T, E>` 与 `?`（RFC-0004）**：内建的值类型，两个类型实参都可以是 `None`；`Result` 这个名字保留给它，用作值报 `` `Result` is a type, not a value ``。`Ok(x)` / `Err(e)` 只接受一个位置实参，按期望的 `Result<T, E>` 检查载荷（标注、赋值、参数、`return`、容器元素、`==` 的另一侧、`in` 的左侧、`?` 的操作数），没有期望类型时报 ``cannot infer the error type of `Ok(...)` ``（与 `[]` 相同）；它们不是常量表达式。`T` 不会隐式包装成 `Result<T, E>`（`return 5;` 提示 ``wrap it: `return Ok(5);` ``）。`expr?` 作用于 `Result<T, E>` 时要求所在函数返回 `Result<U, E>` 且 `E` 完全相同，`Err` 原样返回；作用于 `T | None` 时要求函数返回 `U | None`，`None` 原样返回；两者之间从不自动转换。`?` 经由普通的返回路径退出，没有展开（unwinding），在比较链与推导式里同样可用（推导式里的 `?` 从外层函数返回）。内建方法 `is_ok` / `is_err` / `unwrap` / `expect(msg)` / `unwrap_or(default)` / `unwrap_err`，后三种失败时 panic，消息带另一侧载荷的 `repr`（因此要求它实现 `Repr`）。`None` 载荷不能绑定到变量（``cannot declare `x` with type `None` ``），只能作表达式语句或返回 unit 的函数里 `return` 的操作数——此时操作数会被求值。
 
 **模块与 `import`（RFC-0005，M4 已提前实现）。**
 
@@ -467,7 +505,7 @@ pub struct Point {
 }
 
 pub fn norm(p: Point) -> float {
-    return (p.x * p.x + p.y * p.y) ** 0.5;
+    (p.x * p.x + p.y * p.y) ** 0.5
 }
 ```
 
@@ -498,7 +536,7 @@ fn main() {
 trait Shape {
     fn area(self) -> float;                # required: no body
     fn describe(self) -> str {            # default implementation, may be overridden
-        return f"area {self.area()}";
+        f"area {self.area()}"
     }
 }
 
@@ -508,16 +546,16 @@ struct Circle {                           # pure data: behavior lives in `impl` 
 
 impl Shape for Circle {
     fn area(self) -> float {
-        return 3.14159 * self.r * self.r;
+        3.14159 * self.r * self.r
     }
 }
 
 fn total_area<T: Shape>(xs: list<T>) -> float {  # checked once, here
     let mut s = 0.0;
     for x in xs {
-        s = s + x.area();
+        s += x.area();
     }
-    return s;
+    s
 }
 
 @derive(Eq, Ord, Hash, Repr)               # no method written -> derived field-wise
@@ -534,7 +572,7 @@ struct Vec {
 
 impl Vec {
     fn __mul__(self, k: float) -> Vec {    # `v * 2.0`; the operand follows the signature
-        return Vec(x=self.x * k, y=self.y * k);
+        Vec(x=self.x * k, y=self.y * k)
     }
 }
 
@@ -549,7 +587,7 @@ fn main() {
 }
 ```
 
-（这个例子原样收在 `tests/run/traits_design_example.ty`，两个后端都跑。）
+（等效的完整用例收在 `tests/run/traits_design_example.ty`，两个后端都跑。）
 
 **trait 与实现**
 
@@ -958,5 +996,5 @@ fn main() {
 4. ~~**运算符重载**~~ **已决定（2026-10-12）**：允许，dunder 方法、静态分派，见 3.11。反射运算符（`__radd__`）尚未决定。
 5. **`str` 的索引语义**（**部分决定，M3 + RFC-0009**）：**切片 `s[a:b]`**：偏移以**码点**为单位，与 `len(s)`、`s.find(sub)` 的单位一致（`s[s.find(x):]` 即字面意思）；沿用 Python 语义：负偏移从末尾数，越界偏移截断到 `[0, len]` 而不是报错，省略的界即开头 / 结尾，空区间得到空串；不支持步长（`s[a:b:c]` 报错）；`bytes[a:b]` 采用同样规则但按字节偏移，list 切片暂不支持。码点偏移天然落在 UTF-8 边界上，不会切开字符。代价：纯 ASCII 串（`byte_len == char_len`）是 O(b − a) 的拷贝，非 ASCII 串需要一次 O(n) 扫描；单个 ASCII 字符的切片取自 runtime 的静态表，整串切片返回原串，两者都不分配。**字节访问（RFC-0009 §4.5）**：`s.byte_len()` 返回 O(1) UTF-8 字节长度，`s.encode()` 返回拷贝的 `bytes`。**仍未决定**：`s[i]` 本身依旧报错并提示改用迭代、切片、`find` / `split` 或 `s.encode()[i]`。
 6. **debug 模式整数溢出 trap**：release 回绕已定；debug 下是否插入溢出检查并 panic（Rust 模型）？
-7. ~~**`match` / `case`**~~ **已决定（2026-12-13，RFC-0008）**：语句级 `match x { P => { ... } }`，与带数据的 `enum` 一并纳入；编译期用 Maranget 有用性矩阵检查穷尽与可达（漏掉的情形和走不到的分支都是错误），`T | None` 与 `Result<T, E>` 保持内建，由 `match` 直接匹配（`None` / `v`、`Ok(p)` / `Err(p)`）；`case` 保留并报迁移诊断。守卫、`if let` 与表达式 `match` 留给后续 RFC。
+7. ~~**`match` / `case`**~~ **已决定（2026-12-13，RFC-0008；2026-12-15，RFC-0015）**：`match x { P => { ... } }` 与带数据的 `enum` 一并纳入，RFC-0015 §4.7 进一步支持整句位置的表达式级 `match`（分支块尾作为值）；编译期用 Maranget 有用性矩阵检查穷尽与可达（漏掉的情形和走不到的分支都是错误），`T | None` 与 `Result<T, E>` 保持内建，由 `match` 直接匹配（`None` / `v`、`Ok(p)` / `Err(p)`）；`case` 保留并报迁移诊断。守卫、`if let`、`Pat => expr,` 简写与嵌套表达式 `match` 留给后续 RFC。
 8. **Python 互操作**：是否永远不做？还是将来提供一个「用 CPython 作为外部进程/嵌入解释器」的桥接层，以便复用 numpy 之类的生态？目前立场是不做，但这是最容易被市场压力推翻的一条。

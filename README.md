@@ -1,9 +1,10 @@
 # Typhoon
 
 **Pythonic readability with brace blocks, Go/Nim's semantics, a Rust toolchain, one self-contained binary out.**
-Typhoon pairs uniform `{ ... }` blocks and `;`-terminated statements with the
-parts of Python that make code pleasant to read — unparenthesized control-flow
-headers, `for x in ...`, comprehensions, f-strings, local type inference — and
+Typhoon pairs uniform `{ ... }` blocks, `;`-terminated statements, and
+expression-oriented blocks (`fn`, `if`, `match`) with the parts of Python that
+make code pleasant to read — unparenthesized control-flow headers,
+`for x in ...`, comprehensions, f-strings, local type inference — and
 puts entirely static semantics underneath them. Every type is fixed at compile
 time, function signatures are explicit, local variables are inferred, and there
 is no `Any`, no `eval`, no monkey-patching and no runtime type dispatch.
@@ -32,7 +33,7 @@ pub struct Counter<K: Hash + Ord> {
 
 impl<K: Hash + Ord> Counter<K> {
     pub fn empty() -> Self {
-        return Self(counts={});
+        Self(counts={})
     }
 
     pub fn add(self, key: K) {
@@ -41,8 +42,10 @@ impl<K: Hash + Ord> Counter<K> {
 }
 ```
 
-Locals are `let` or `let mut`, and errors are values: a `Result` is returned,
-propagated with `?`, and a `main` that returns `Err` exits with code 1.
+Locals are `let` or `let mut`, the last expression of a block is its value
+(`fn`, `if`, and `match`), and errors are values: a `Result` is returned,
+propagated with `?`, or matched with `match`, and a `main` that returns `Err`
+exits with code 1.
 
 ```typhoon
 # main.ty — `typhoon run main.ty` compiles stats.ty along with it
@@ -55,7 +58,17 @@ fn parse(line: str) -> Result<tuple<Route, int>, str> {
         return Err(f"expected 3 fields: `{line}`");
     }
     let status = int.parse(parts[2])?;
-    return Ok((Route(method=parts[0], path=parts[1]), status));
+    Ok((Route(method=parts[0], path=parts[1]), status))
+}
+
+fn status_class(code: int) -> str {
+    if code < 400 {
+        "ok"
+    } else if code < 500 {
+        "client-err"
+    } else {
+        "server-err"
+    }
 }
 
 fn main() -> Result<None, str> {
@@ -64,19 +77,23 @@ fn main() -> Result<None, str> {
     for line in ["GET /users 200", "POST /orders 503", "GET /users 404"] {
         let (route, status) = parse(line)?;
         hits.add(route);
-        if 500 <= status <= 599 {
-            failed = failed + 1;
+        if status_class(status) == "server-err" {
+            failed += 1;
         }
     }
     print(hits.counts, f"{failed} failed");
-    print(parse("GET /users 2xx"));    # Err("invalid digit")
-    return Ok(None);
+    let summary = match parse("GET /users 2xx") {
+        Ok(_) => { "parsed" }
+        Err(msg) => { f"bad line: {msg}" }
+    };
+    print(summary);
+    Ok(None)
 }
 ```
 
 ```text
 {Route(method="GET", path="/users"): 2, Route(method="POST", path="/orders"): 1} 1 failed
-Err("invalid digit")
+bad line: invalid digit
 ```
 
 [`examples/prototype/`](examples/prototype/) puts the whole language together:
@@ -233,16 +250,17 @@ M4 adds error handling ([RFC-0004](docs/rfcs/0004-error-handling.md)):
 fn port(raw: str) -> Result<int, str> {
     let n = int.parse(raw)?;
     if n < 1 or n > 65535 {
-        return Err("port out of range");
+        Err("port out of range")
+    } else {
+        Ok(n)
     }
-    return Ok(n);
 }
 
 fn main() -> Result<None, str> {
     print(port("8080"), port("x"));    # Ok(8080) Err("invalid digit")
     let p = port("443")?;
     print(p + 1);
-    return Ok(None);
+    Ok(None)
 }
 ```
 
@@ -274,7 +292,7 @@ pub struct Point {
 }
 
 pub fn norm(p: Point) -> float {
-    return (p.x * p.x + p.y * p.y) ** 0.5;
+    (p.x * p.x + p.y * p.y) ** 0.5
 }
 ```
 
@@ -295,6 +313,11 @@ a lexical scope, `let` may shadow an outer name, a typed `let x: T` may be
 initialized later as long as every path assigns it exactly once, and
 parameters and `for` variables are immutable unless written `mut`. Assigning
 to an undeclared name is a compile-time error rather than a new variable.
+Statements end with `;`, and a block's final expression without `;` is its
+value ([RFC-0015](docs/rfcs/0015-semicolons-and-block-values.md)): function
+bodies, `if` / `else`, and `match` arms produce values in whole-statement
+positions (`let`, assignment, `return`, and block tails), while a block
+without a tail has no value and never widens silently to `None`.
 
 The hot paths are emitted inline, never as a runtime call per element: the
 bounds check, element load and store, `len`, the `append` fast path, field
