@@ -256,3 +256,11 @@ fn an_expression_node_stays_small() {
     assert_eq!(std::mem::size_of::<ExprKind>(), 56);
     assert_eq!(std::mem::size_of::<Expr>(), 72);
 }
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn compile_time_reflection_widens_no_statement() {
+    // RFC-0016 boxes its constructs at the start of a statement too.
+    assert_eq!(std::mem::size_of::<StmtKind>(), 192);
+    assert_eq!(std::mem::size_of::<Stmt>(), 224);
+}

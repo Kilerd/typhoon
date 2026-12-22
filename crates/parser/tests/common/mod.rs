@@ -2,7 +2,8 @@
 #![allow(dead_code)]
 
 use typhoon_ast::{
-    AssocCall, CompClause, Expr, ExprKind, FStringPart, Module, TypeExpr, TypeExprKind,
+    AssocCall, CompClause, Expr, ExprKind, FStringPart, MetaExpr, Module, ReflectExpr, TypeExpr,
+    TypeExprKind,
 };
 use typhoon_diag::{Diagnostics, FileId, SourceMap, render_all};
 
@@ -103,12 +104,12 @@ pub fn sexpr(e: &Expr) -> String {
         ExprKind::Float(v) => format!("{v:?}"),
         ExprKind::Str(v) => format!("{v:?}"),
         ExprKind::Bytes(v) => format!("b{v:?}"),
-        ExprKind::Bool(true) => "True".to_string(),
-        ExprKind::Bool(false) => "False".to_string(),
+        ExprKind::Bool(v) => (if *v { "True" } else { "False" }).to_string(),
         ExprKind::None => "None".to_string(),
         ExprKind::Name(n) => n.name.clone(),
         ExprKind::Error => "<error>".to_string(),
         ExprKind::If { .. } | ExprKind::Match { .. } => sif(e),
+        ExprKind::Reflect(reflect) => sreflect(reflect),
         ExprKind::ResultCtor { variant, value } => format!("({variant} {})", sexpr(value)),
         ExprKind::Propagate(value) => format!("(? {})", sexpr(value)),
         ExprKind::IsVariant {
@@ -272,6 +273,26 @@ fn sif(e: &Expr) -> String {
     }
     out.push(')');
     out
+}
+
+/// `(@field x f)`, `(@type_name T)`, `(const-if c {...})`, ... for
+/// compile-time reflection; a `const match` shows only its kind.
+fn sreflect(reflect: &ReflectExpr) -> String {
+    match reflect {
+        ReflectExpr::ConstMatch(_) => "(const-match)".to_string(),
+        ReflectExpr::ConstIf(chain) => {
+            format!("(const-if {} {})", sexpr(&chain.cond), sblock(&chain.then))
+        }
+        ReflectExpr::ConstBuild(build) => format!("(const-build {})", stype(&build.target)),
+        ReflectExpr::Meta(MetaExpr::Field { target, desc }) => {
+            format!("(@field {} {})", sexpr(target), desc.name)
+        }
+        ReflectExpr::Meta(MetaExpr::TypeName(ty)) => format!("(@type_name {})", stype(ty)),
+        ReflectExpr::Meta(MetaExpr::EnumTag(value)) => format!("(@enum_tag {})", sexpr(value)),
+        ReflectExpr::Meta(MetaExpr::CompileError(message)) => {
+            format!("(@compile_error {})", sexpr(message))
+        }
+    }
 }
 
 /// `{...}` for a block with statements, `{tail}` for a block with only a

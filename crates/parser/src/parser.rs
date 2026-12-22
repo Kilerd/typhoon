@@ -570,10 +570,6 @@ impl<'a> Parser<'a> {
     /// as `.` or `*`, is reported and the rest of the statement skipped
     /// (§4.3 #4, §4.10 #13). Any other token starts the next statement.
     pub(crate) fn end_block_stmt(&mut self, keyword: &TokenKind) {
-        if self.eat(&TokenKind::Semi) || !self.continues_block_stmt() {
-            return;
-        }
-        let span = self.span();
         let (article, help) = match keyword {
             TokenKind::If => (
                 "an",
@@ -585,7 +581,17 @@ impl<'a> Parser<'a> {
             ),
             _ => ("a", None),
         };
-        let keyword = keyword.describe();
+        self.end_statement_block(article, &keyword.describe(), help);
+    }
+
+    /// [`Parser::end_block_stmt`] for the statement that `keyword` names,
+    /// such as `` `const if` ``, after `article`; `help` says how to use its
+    /// value, if it has one.
+    pub(crate) fn end_statement_block(&mut self, article: &str, keyword: &str, help: Option<&str>) {
+        if self.eat(&TokenKind::Semi) || !self.continues_block_stmt() {
+            return;
+        }
+        let span = self.span();
         let mut diag = Diagnostic::error(format!(
             "{article} {keyword} statement cannot be continued with {}",
             self.kind().describe()

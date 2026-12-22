@@ -188,6 +188,28 @@ impl Checker<'_> {
             assigned_names(&arm.body, &mut shadowed, &mut names);
             shadowed.clear();
         }
+        self.assume_assigned(names);
+    }
+
+    /// The state after a compile-time reflection statement that was
+    /// rejected without being checked, as after [`Checker::assume_arms_ran`].
+    pub(crate) fn assume_reflection_stmt_ran(&mut self, stmt: &ast::ReflectStmt) {
+        let mut names = HashSet::new();
+        reflect_stmt_names(stmt, &mut Vec::new(), &mut names);
+        self.assume_assigned(names);
+    }
+
+    /// The state after a compile-time reflection expression that was
+    /// rejected without being checked, as after [`Checker::assume_arms_ran`].
+    pub(crate) fn assume_reflection_expr_ran(&mut self, expr: &ast::ReflectExpr) {
+        let mut names = HashSet::new();
+        reflect_expr_names(expr, &mut Vec::new(), &mut names);
+        self.assume_assigned(names);
+    }
+
+    /// Counts every local of `names` as assigned, and forgets its
+    /// narrowing.
+    fn assume_assigned(&mut self, names: HashSet<&str>) {
         for name in names {
             if let Some(id) = self.fn_state.scope.get(name) {
                 self.fn_state.narrowed.remove(&id);
@@ -333,6 +355,7 @@ fn assigned_names<'a>(
                 shadowed.pop();
             }
             ast::StmtKind::Match { arms, .. } => arm_names(arms, shadowed, out),
+            ast::StmtKind::Reflect(reflect) => reflect_stmt_names(reflect, shadowed, out),
             _ => {}
         }
     }
@@ -383,7 +406,76 @@ fn value_names<'a>(value: &'a ast::Expr, shadowed: &mut Vec<&'a str>, out: &mut 
             then, elifs, else_, ..
         } => branch_names(then, elifs, else_.as_deref(), shadowed, out),
         ast::ExprKind::Match { arms, .. } => arm_names(arms, shadowed, out),
+        ast::ExprKind::Reflect(reflect) => reflect_expr_names(reflect, shadowed, out),
         _ => {}
+    }
+}
+
+/// The names a compile-time reflection statement assigns, for
+/// [`assigned_names`]: in every arm, branch and body, whichever ones an
+/// instance takes or unrolls (RFC-0016 §4.6 #4). Descriptors and type
+/// binders are no runtime locals, so they shadow nothing.
+fn reflect_stmt_names<'a>(
+    stmt: &'a ast::ReflectStmt,
+    shadowed: &mut Vec<&'a str>,
+    out: &mut HashSet<&'a str>,
+) {
+    match stmt {
+        ast::ReflectStmt::ConstMatch(dispatch) => dispatch_names(dispatch, shadowed, out),
+        ast::ReflectStmt::ConstIf(chain) => {
+            branch_names(
+                &chain.then,
+                &chain.elifs,
+                chain.else_.as_ref(),
+                shadowed,
+                out,
+            );
+        }
+        ast::ReflectStmt::ConstFor(unrolled) => assigned_names(&unrolled.body, shadowed, out),
+    }
+}
+
+/// The names a compile-time reflection value assigns, as
+/// [`reflect_stmt_names`]; a meta-primitive holds no block.
+fn reflect_expr_names<'a>(
+    expr: &'a ast::ReflectExpr,
+    shadowed: &mut Vec<&'a str>,
+    out: &mut HashSet<&'a str>,
+) {
+    match expr {
+        ast::ReflectExpr::ConstMatch(dispatch) => dispatch_names(dispatch, shadowed, out),
+        ast::ReflectExpr::ConstIf(chain) => {
+            branch_names(
+                &chain.then,
+                &chain.elifs,
+                chain.else_.as_ref(),
+                shadowed,
+                out,
+            );
+        }
+        ast::ReflectExpr::ConstBuild(build) => {
+            if let Some(fields) = &build.fields {
+                assigned_names(&fields.body, shadowed, out);
+            }
+        }
+        ast::ReflectExpr::Meta(_) => {}
+    }
+}
+
+/// The names the arms of a `const match T`, or the body of a `const match x
+/// as v(payload)`, assign.
+fn dispatch_names<'a>(
+    dispatch: &'a ast::ConstMatch,
+    shadowed: &mut Vec<&'a str>,
+    out: &mut HashSet<&'a str>,
+) {
+    match &dispatch.kind {
+        ast::ConstMatchKind::Type { arms, .. } => {
+            for arm in arms {
+                assigned_names(&arm.body, shadowed, out);
+            }
+        }
+        ast::ConstMatchKind::Variant { body, .. } => assigned_names(body, shadowed, out),
     }
 }
 

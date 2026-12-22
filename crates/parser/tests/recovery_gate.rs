@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use typhoon_ast::{Block, Expr, ExprKind, ImportDecl, Item, Module, Stmt, StmtKind};
+use typhoon_ast::{Block, Expr, ExprKind, ImportDecl, Item, Module, ReflectStmt, Stmt, StmtKind};
 use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 use typhoon_lexer::{Token, TokenKind};
 
@@ -190,6 +190,10 @@ fn expected(stmt: &Stmt, last: bool, block: &Block, tokens: &[Token]) -> Expecte
     match &stmt.kind {
         StmtKind::If { .. } | StmtKind::Match { .. } => Expected::Optional { opens: final_item },
         StmtKind::While { .. } | StmtKind::For { .. } => Expected::Optional { opens: false },
+        // RFC-0016 §4.2 #2: like `if` and `match`, except `const for`.
+        StmtKind::Reflect(reflect) => Expected::Optional {
+            opens: final_item && !matches!(**reflect, ReflectStmt::ConstFor(_)),
+        },
         StmtKind::Expr(_) if final_item || (last && signed_tail) => Expected::Tail,
         StmtKind::Expr(_) => Expected::Missing("an expression statement"),
         StmtKind::Let { .. } => Expected::Missing("a `let` declaration"),

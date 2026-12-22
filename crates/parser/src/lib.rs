@@ -29,9 +29,12 @@ mod extern_block;
 mod imports;
 mod items;
 mod match_stmt;
+mod meta_exprs;
 mod parser;
+mod reflect;
 mod results;
 mod stmts;
+mod type_patterns;
 mod types;
 mod value_positions;
 

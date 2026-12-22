@@ -1,0 +1,15 @@
+# Inside a function, `@` starts a compile-time primitive; any other name
+# after it is reported, and one above a declaration says where attributes
+# go (RFC-0016 §4.2 #2).
+# milestone: M4
+# errors: 3
+# error: unknown compile-time primitive `@size_of`
+# error: unknown compile-time primitive `@repr`
+# error: help: attributes are only allowed at the top level, on the line above a `struct`, an `enum` or an `extern` block
+# error: nested structs are not supported
+
+fn main() {
+    let n = @size_of(int);
+    @repr(C)
+    struct Packed {}
+}

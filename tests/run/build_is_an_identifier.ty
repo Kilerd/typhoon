@@ -1,0 +1,25 @@
+# `build` is a keyword only right after `const` inside a function body: a
+# constant, a field, a function, and a local may all be named `build`
+# (RFC-0016 §4.2 #1).
+# milestone: M4
+# expect: 1
+# expect: 3
+# expect: 6
+
+const build: int = 1;
+
+struct Recipe {
+    build: int
+}
+
+fn build_twice(build: int) -> int {
+    build * 2
+}
+
+fn main() {
+    print(build);
+    let build = build + 2;
+    let recipe = Recipe(build=build);
+    print(recipe.build);
+    print(build_twice(recipe.build));
+}

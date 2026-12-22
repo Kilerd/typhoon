@@ -309,6 +309,8 @@ impl<'q, 'a> Qualify<'q, 'a> {
             }
             ast::StmtKind::Return(None) | ast::StmtKind::Break | ast::StmtKind::Continue => {}
             ast::StmtKind::Match { subject, arms, .. } => self.match_parts(subject, arms),
+            // Not checked yet, so neither walked (RFC-0016).
+            ast::StmtKind::Reflect(reflect) => self.checker.reject_reflection_stmt(reflect),
         }
     }
 
@@ -432,6 +434,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
             | ast::ExprKind::DictComp { .. }
             | ast::ExprKind::If { .. }
             | ast::ExprKind::Match { .. } => self.qualify_composite(expr),
+            ast::ExprKind::Reflect(reflect) => self.checker.reject_reflection_expr(reflect, span),
             ast::ExprKind::Int(_)
             | ast::ExprKind::Float(_)
             | ast::ExprKind::Str(_)

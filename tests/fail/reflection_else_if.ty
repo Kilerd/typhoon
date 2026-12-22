@@ -1,0 +1,21 @@
+# After `else`, a `const if` chain takes `const if` or a block: an `else
+# if` would be a runtime branch, so it is reported, and the rest of the
+# chain is still parsed (RFC-0016 §4.2 #2, §4.14 #1).
+# milestone: M4
+# errors: 1
+# error: expected `{` or `const if` after `else` in `const if`, found `if`
+# error: help: write `else const if` for a compile-time branch, or `else { if ... { ... } }` for a runtime branch
+
+fn describe<T>() -> str {
+    const if T == int {
+        "int"
+    } else if T == str {
+        "str"
+    } else {
+        "other"
+    }
+}
+
+fn main() {
+    print(describe<int>());
+}
