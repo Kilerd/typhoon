@@ -6,7 +6,7 @@
 # generic unions (Either<L, R>, Opt<T>), pure enum (@members, const build m {}),
 # and @union_tag (RFC-0016 §4.6-§4.9, §4.16 #3, RFC-0018 §3.4, §4.7).
 # milestone: M4
-# expect: {"dir":"East","shape":{"Rect":{"w":3.0,"h":4.0}},"big":{"Large":{"a":1,"b":2,"c":3,"d":4,"e":"hi"}},"expr":{"Add":{"lhs":{"Opt":{"Pos":[10,"Blue"]}},"rhs":{"Opt":null}}},"stmt":{"Block":[{"Assign":{"name":"x","val":{"Val":6}}},{"Block":[{"Assign":{"name":"y","val":{"Val":7}}}]}]},"either":{"Right":"ok"},"opt":{"Some":9},"color":"Green","items":[1,2],"meta":{"k":"v"},"tag":[5,"Red"],"note":null,"count":42}
+# expect: {"dir":"East","shape":{"Rect":{"w":3.0,"h":4.0}},"big":{"Large":{"a":1,"b":2,"c":3,"d":4,"e":"hi"}},"expr":{"Add":{"lhs":{"Opt":{"Pos":[10,"Blue"]}},"rhs":{"Opt":null}}},"stmt":{"Block":[{"Assign":{"name":"x","val":{"Val":6}}},{"Block":[{"Assign":{"name":"y","val":{"Val":7}}}]}]},"either":{"Right":"ok"},"opt":{"Some":9},"color":"Green","status":200,"method":"POST","items":[1,2],"meta":{"k":"v"},"tag":[5,"Red"],"note":null,"count":42}
 # expect: roundtrip=True defaults_ok=True
 # expect: res_ok={"ok":null} res_err={"err":"boom"}
 # expect: tags=1,2,1,4,0,1
@@ -38,6 +38,16 @@ enum Color {
     Red
     Green
     Blue
+}
+
+enum Status: int {
+    Success = 200
+    NotFound = 404
+}
+
+enum Method: str {
+    Get = "GET"
+    Post = "POST"
 }
 
 @derive(Eq, Repr)
@@ -84,6 +94,8 @@ struct Bundle {
     either: Either<int, str>
     opt: Opt<int>
     color: Color
+    status: Status
+    method: Method
     items: list<int>
     meta: dict<str, str>
     tag: tuple<int, Color>
@@ -199,7 +211,11 @@ fn encode_into<T>(w: JsonWriter, x: T) -> Result<None, str> {
             const for m in @members(T) {
                 const if m.ordinal == 0 {
                     const if m.has_value {
-                        w.str("backed");
+                        const if m.ValueType == int {
+                            w.int(x.value);
+                        } else {
+                            w.str(x.value);
+                        }
                     } else {
                         w.str(x.name);
                     }
@@ -286,7 +302,23 @@ fn to_jval<T>(x: T) -> JVal {
                 }
             }
         }
-        enum => { JVal.Str(x.name) }
+        enum => {
+            let mut out = JVal.Null;
+            const for m in @members(T) {
+                const if m.ordinal == 0 {
+                    const if m.has_value {
+                        const if m.ValueType == int {
+                            out = JVal.Int(x.value);
+                        } else {
+                            out = JVal.Str(x.value);
+                        }
+                    } else {
+                        out = JVal.Str(x.name);
+                    }
+                }
+            }
+            out
+        }
         _ => { @compile_error("unsupported to_jval type `" + @type_name(T) + "`") }
     }
 }
@@ -446,9 +478,11 @@ fn decode<T>(val: JVal) -> Result<T, str> {
                 JVal.Str(s) => {
                     const for m in @members(T) {
                         const if m.has_value {
-                            if s == "backed" {
-                                let built: T = const build m {};
-                                return Ok(built);
+                            const if m.ValueType == str {
+                                if s == m.value {
+                                    let built: T = const build m {};
+                                    return Ok(built);
+                                }
                             }
                         } else {
                             if s == m.name {
@@ -459,7 +493,20 @@ fn decode<T>(val: JVal) -> Result<T, str> {
                     }
                     return Err("unknown enum member " + s);
                 }
-                _ => { return Err("expected enum string"); }
+                JVal.Int(n) => {
+                    const for m in @members(T) {
+                        const if m.has_value {
+                            const if m.ValueType == int {
+                                if n == m.value {
+                                    let built: T = const build m {};
+                                    return Ok(built);
+                                }
+                            }
+                        }
+                    }
+                    return Err(f"unknown enum int {n}");
+                }
+                _ => { return Err("expected enum string or int"); }
             }
         }
         _ => { @compile_error("unsupported decode type `" + @type_name(T) + "`"); }
@@ -496,6 +543,8 @@ fn main() -> Result<None, str> {
         either=Either.Right("ok"),
         opt=Opt.Some(9),
         color=Color.Green,
+        status=Status.Success,
+        method=Method.Post,
         items=[1, 2],
         meta={"k": "v"},
         tag=(5, Color.Red),

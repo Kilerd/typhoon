@@ -54,10 +54,14 @@ pub fn describe<T>(x: T) -> str {
             let mut out = "";
             const for m in @members(T) {
                 if x.ordinal == m.ordinal {
-                    const if m.ordinal == 0 {
-                        out = f"{m.name}:first:{m.has_value}";
+                    const if m.has_value {
+                        const if m.ValueType == int {
+                            out = f"{m.name}={m.value}";
+                        } else {
+                            out = f"{m.name}:{m.value}";
+                        }
                     } else {
-                        out = f"{m.name}#{m.ordinal}:{m.has_value}";
+                        out = f"{m.name}#{m.ordinal}";
                     }
                 }
             }
@@ -181,15 +185,21 @@ import std.ue_reflect;
 union Mixed { Empty, Pair(int, str), Rec(a: int, b: str) }
 union FirstPayload { Wrap(int) }
 enum Color { Red, Blue }
+enum Status: int { Success = 200 }
+enum Method: str { Get = "GET" }
 fn main() {
     let _ = ue_reflect.make_first<Mixed>();
     let _ = ue_reflect.make_first<FirstPayload>();
     let c = ue_reflect.make_first<Color>();
+    let st = ue_reflect.make_first<Status>();
+    let mt = ue_reflect.make_first<Method>();
     print(
         ue_reflect.describe(Mixed.Empty),
         ue_reflect.describe(Mixed.Pair(1, "x")),
         ue_reflect.describe(Mixed.Rec(a=2, b="y")),
         ue_reflect.describe(c),
+        ue_reflect.describe(st),
+        ue_reflect.describe(mt),
         ue_reflect.make_first<str>(),
     );
 }

@@ -1,0 +1,235 @@
+# Backed pure `enum` compile-time reflection (RFC-0018 §3.4 & §4.7):
+# `encode_into<T>` and `decode_pure_enum<T>` across unbacked `Color`,
+# `: int` `Status` (including negative, `i64::MIN`, and `9_000_000_000`),
+# and `: str` `Method` (including `""` and UTF-8), exercising `m.has_value`,
+# `m.value`, `m.ValueType` (type comparison, type annotation, `@type_name`,
+# `const match`), `const build m {}`, and `dict` with pure `enum` & `union` keys.
+# milestone: M4
+# expect: enc=Green,200,-1,-9223372036854775808,9000000000,"GET","","café🚀"
+# expect: dec_ok=True
+# expect: meta=Color:False|Status:True:int:int|Method:True:str:str
+# expect: dict_keys=Red=1,Green=2|200=ok,-1=neg|Dot=10,Tag=20
+
+import std.json.JsonWriter;
+
+const I64_MIN: int = -9223372036854775807 - 1;
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+enum Status: int {
+    Neg = -1
+    Min = I64_MIN
+    Success = 200
+    Huge = 9000000000
+}
+
+enum Method: str {
+    Get = "GET"
+    Empty = ""
+    Utf8 = "café🚀"
+}
+
+@derive(Eq, Hash, Repr)
+union KeyTag {
+    Dot
+    Tag(int)
+}
+
+union JVal {
+    Int(int)
+    Str(str)
+}
+
+fn encode_into<T>(w: JsonWriter, x: T) -> Result<None, str> {
+    const match T {
+        enum => {
+            const for m in @members(T) {
+                const if m.ordinal == 0 {
+                    const if m.has_value {
+                        const if m.ValueType == int {
+                            w.int(x.value);
+                        } else {
+                            w.str(x.value);
+                        }
+                    } else {
+                        w.str(x.name);
+                    }
+                }
+            }
+        }
+        _ => { @compile_error("expected pure enum, got `" + @type_name(T) + "`"); }
+    }
+    Ok(None)
+}
+
+fn decode_pure_enum<T>(val: JVal) -> Result<T, str> {
+    const match T {
+        enum => {
+            match val {
+                JVal.Str(s) => {
+                    const for m in @members(T) {
+                        const if m.has_value {
+                            const if m.ValueType == str {
+                                let expected: m.ValueType = m.value;
+                                if s == expected {
+                                    let built: T = const build m {};
+                                    return Ok(built);
+                                }
+                            }
+                        } else {
+                            if s == m.name {
+                                let built: T = const build m {};
+                                return Ok(built);
+                            }
+                        }
+                    }
+                    Err("unknown str member: " + s)
+                }
+                JVal.Int(n) => {
+                    const for m in @members(T) {
+                        const if m.has_value {
+                            const if m.ValueType == int {
+                                let expected: m.ValueType = m.value;
+                                if n == expected {
+                                    let built: T = const build m {};
+                                    return Ok(built);
+                                }
+                            }
+                        }
+                    }
+                    Err(f"unknown int member: {n}")
+                }
+            }
+        }
+        _ => { @compile_error("expected pure enum, got `" + @type_name(T) + "`"); }
+    }
+}
+
+fn inspect_backing<T>() -> str {
+    let mut out = @type_name(T);
+    const for m in @members(T) {
+        const if m.ordinal == 0 {
+            const if m.has_value {
+                let kind = const match m.ValueType {
+                    int => { "int" }
+                    str => { "str" }
+                    _ => { "other" }
+                };
+                out += f":{m.has_value}:{@type_name(m.ValueType)}:{kind}";
+            } else {
+                out += f":{m.has_value}";
+            }
+        }
+    }
+    out
+}
+
+fn format_key<K>(k: K) -> str {
+    const match K {
+        enum => {
+            let mut res = "";
+            const for m in @members(K) {
+                const if m.ordinal == 0 {
+                    const if m.has_value {
+                        const if m.ValueType == int {
+                            res = f"{k.value}";
+                        } else {
+                            res = k.value;
+                        }
+                    } else {
+                        res = k.name;
+                    }
+                }
+            }
+            res
+        }
+        union => {
+            const match k as v(p) {
+                let _ = v.tag;
+                v.name
+            }
+        }
+        _ => { @compile_error("unsupported key type") }
+    }
+}
+
+fn dump_dict<T>(d: T) -> str {
+    const match T {
+        dict<K, V> => {
+            let mut out = "";
+            let mut i = 0;
+            for pair in d.items() {
+                let (k, v) = pair;
+                if i > 0 {
+                    out += ",";
+                }
+                let val_s = const match V {
+                    int => { f"{v}" }
+                    str => { v }
+                    _ => { @compile_error("unsupported value") }
+                };
+                out += f"{format_key<K>(k)}={val_s}";
+                i += 1;
+            }
+            out
+        }
+        _ => { @compile_error("expected dict") }
+    }
+}
+
+fn encode_one<T>(x: T) -> Result<str, str> {
+    let w = JsonWriter.new();
+    encode_into(w, x)?;
+    Ok(w.to_str())
+}
+
+fn main() -> Result<None, str> {
+    let e_color = encode_one(Color.Green)?;
+    let e_ok = encode_one(Status.Success)?;
+    let e_neg = encode_one(Status.Neg)?;
+    let e_min = encode_one(Status.Min)?;
+    let e_huge = encode_one(Status.Huge)?;
+    let e_get = encode_one(Method.Get)?;
+    let e_empty = encode_one(Method.Empty)?;
+    let e_utf8 = encode_one(Method.Utf8)?;
+    # Color encodes as JSON string `"Green"`; trim quotes for concise check.
+    let color_ok = e_color == "\"Green\"";
+    print(f"enc=Green,{e_ok},{e_neg},{e_min},{e_huge},{e_get},{e_empty},{e_utf8}");
+
+    let d_color = decode_pure_enum<Color>(JVal.Str("Green"))?;
+    let d_ok = decode_pure_enum<Status>(JVal.Int(200))?;
+    let d_neg = decode_pure_enum<Status>(JVal.Int(-1))?;
+    let d_min = decode_pure_enum<Status>(JVal.Int(I64_MIN))?;
+    let d_huge = decode_pure_enum<Status>(JVal.Int(9000000000))?;
+    let d_get = decode_pure_enum<Method>(JVal.Str("GET"))?;
+    let d_empty = decode_pure_enum<Method>(JVal.Str(""))?;
+    let d_utf8 = decode_pure_enum<Method>(JVal.Str("café🚀"))?;
+    let bad_status = decode_pure_enum<Status>(JVal.Int(999));
+    let bad_color = decode_pure_enum<Color>(JVal.Int(0));
+    let all_ok = color_ok
+        and d_color == Color.Green
+        and d_ok == Status.Success
+        and d_neg == Status.Neg
+        and d_min == Status.Min
+        and d_huge == Status.Huge
+        and d_get == Method.Get
+        and d_empty == Method.Empty
+        and d_utf8 == Method.Utf8
+        and bad_status is Err
+        and bad_color is Err;
+    print(f"dec_ok={all_ok}");
+
+    print(
+        f"meta={inspect_backing<Color>()}|{inspect_backing<Status>()}|{inspect_backing<Method>()}",
+    );
+
+    let dc: dict<Color, int> = {Color.Red: 1, Color.Green: 2};
+    let ds: dict<Status, str> = {Status.Success: "ok", Status.Neg: "neg"};
+    let du: dict<KeyTag, int> = {KeyTag.Dot: 10, KeyTag.Tag(3): 20};
+    print(f"dict_keys={dump_dict(dc)}|{dump_dict(ds)}|{dump_dict(du)}");
+    Ok(None)
+}

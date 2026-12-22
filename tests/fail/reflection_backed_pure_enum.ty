@@ -1,0 +1,32 @@
+# Backed pure `enum` negative reflection tests (RFC-0018 §4.7 #3, §4.8 #8):
+# 1. `m.ValueType` on a backed pure `enum` is still rejected in runtime value
+#    position.
+# 2. Reflecting on a pure `enum` with an invalid backing type (`backing_invalid`)
+#    recovers cleanly with zero panics and zero cascading "has no backing type"
+#    diagnostics.
+# milestone: M4
+# errors: 2
+# error: `m.ValueType` is a type, not a value
+# error: invalid backing type `float` for enum `Bad`
+
+enum Status: int {
+    Success = 200
+}
+
+enum Bad: float {
+    A = 1.0
+}
+
+fn main() {
+    const for m in @members(Status) {
+        let _ = m.ValueType;
+    }
+    const for m in @members(Bad) {
+        let _ = m.has_value;
+        let _ = m.value;
+        let _: m.ValueType = 1;
+        const if m.ValueType == int {
+            print("int");
+        }
+    }
+}

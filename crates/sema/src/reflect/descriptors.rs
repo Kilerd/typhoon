@@ -9,7 +9,7 @@ use super::ConstDescriptor;
 use crate::check::{Checker, ConstValue};
 use crate::generics::is_builtin_type;
 use crate::hir;
-use crate::types::{EnumId, TypeId, VariantShape};
+use crate::types::{EnumBacking, EnumId, TypeId, VariantShape};
 
 impl Checker<'_> {
     /// Checks whether binding descriptor `ident` would shadow an enclosing
@@ -280,23 +280,24 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether pure `enum` `enum_id` declares a backing type (`: int` / `: str`).
-    /// Always returns `false` until pure `enum` backing values land (RFC-0018 part 3).
+    /// Whether pure `enum` `enum_id` declares a valid backing type (`: int` / `: str`).
     pub(super) fn enum_member_has_value(&self, enum_id: EnumId) -> bool {
-        self.enum_member_value_type(enum_id).is_some()
+        self.types.enum_info(enum_id).backing.is_some()
     }
 
-    /// Backing [`TypeId`] of pure `enum` `enum_id`, or `None` when unbacked.
-    /// Always returns `None` until pure `enum` backing values land (RFC-0018 part 3).
-    pub(super) fn enum_member_value_type(&self, _enum_id: EnumId) -> Option<TypeId> {
-        None
+    /// Backing [`TypeId`] of pure `enum` `enum_id` (`int` or `str`), or `None`
+    /// when unbacked or when its backing annotation failed validation.
+    pub(super) fn enum_member_value_type(&self, enum_id: EnumId) -> Option<TypeId> {
+        self.types.enum_info(enum_id).backing_type()
     }
 
     /// Backing [`ConstValue`] of pure `enum` member `(enum_id, member_idx)`,
-    /// or `None` when unbacked. Always returns `None` until pure `enum`
-    /// backing values land (RFC-0018 part 3).
-    fn enum_member_value(&self, _enum_id: EnumId, _member_idx: u32) -> Option<ConstValue> {
-        None
+    /// or `None` when unbacked or out of bounds.
+    fn enum_member_value(&self, enum_id: EnumId, member_idx: u32) -> Option<ConstValue> {
+        match self.types.enum_info(enum_id).backing.as_ref()? {
+            EnumBacking::Int(vals) => vals.get(member_idx as usize).copied().map(ConstValue::Int),
+            EnumBacking::Str(vals) => vals.get(member_idx as usize).cloned().map(ConstValue::Str),
+        }
     }
 
     /// Checks a descriptor attribute read in runtime expression position
@@ -537,7 +538,8 @@ impl Checker<'_> {
     }
 
     /// Reports RFC-0018 §4.8 #21 when `m.value` or `m.ValueType` is read on
-    /// an unbacked pure `enum`.
+    /// an unbacked pure `enum`. Suppressed when the enum's backing annotation
+    /// itself failed validation (`backing_invalid`).
     pub(super) fn report_unbacked_enum_member_prop(
         &mut self,
         enum_id: EnumId,
@@ -545,7 +547,11 @@ impl Checker<'_> {
         prop: &str,
         span: Span,
     ) {
-        let enum_name = self.types.enum_info(enum_id).name.clone();
+        let info = self.types.enum_info(enum_id);
+        if info.backing_invalid {
+            return;
+        }
+        let enum_name = info.name.clone();
         self.error(
             Diagnostic::error(format!(
                 "pure `enum` `{enum_name}` has no backing type, so `{desc_name}.{prop}` is not \
