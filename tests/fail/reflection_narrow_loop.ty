@@ -1,0 +1,74 @@
+# Reassigning a narrowed `T | None` outer local inside any reflection
+# construct inside a loop must invalidate narrowing (RFC-0016 §4.6 #4).
+# milestone: M4
+# errors: 4
+# error: `int | None` may be `None` here
+
+struct One {
+    x: int
+}
+
+fn bad_const_for<T>() -> int {
+    let mut opt: int | None = 1;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            sum += opt;
+            const for _ in @fields(T) {
+                opt = None;
+            }
+        }
+    }
+    sum
+}
+
+fn bad_const_match<T>() -> int {
+    let mut opt: int | None = 1;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            sum += opt;
+            const match T {
+                struct => { opt = None; }
+                _ => {}
+            }
+        }
+    }
+    sum
+}
+
+fn bad_const_if() -> int {
+    let mut opt: int | None = 1;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            sum += opt;
+            const if True {
+                opt = None;
+            }
+        }
+    }
+    sum
+}
+
+fn bad_const_build<T>() -> int {
+    let mut opt: int | None = 1;
+    let mut sum = 0;
+    if opt is not None {
+        for _ in range(2) {
+            sum += opt;
+            let _: T = const build T for _ {
+                opt = None;
+                0
+            };
+        }
+    }
+    sum
+}
+
+fn main() {
+    let _ = bad_const_for<One>();
+    let _ = bad_const_match<One>();
+    let _ = bad_const_if();
+    let _ = bad_const_build<One>();
+}

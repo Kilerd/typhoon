@@ -1,0 +1,26 @@
+# `@compile_error` inside an unannotated `let = const match ...` arm must
+# suppress cascading `cannot infer` diagnostics (RFC-0016 §3.1, §4.9 #3).
+# milestone: M4
+# errors: 1
+# error: unsupported field type `float`
+
+struct P {
+    a: int
+    b: float
+}
+
+fn show<T>(x: T) -> str {
+    let mut out = "";
+    const for f in @fields(T) {
+        let text = const match f.Type {
+            int => { f"{@field(x, f)}" }
+            _ => { @compile_error("unsupported field type `" + @type_name(f.Type) + "`") }
+        };
+        out += text;
+    }
+    out
+}
+
+fn main() {
+    print(show(P(a=1, b=2.0)));
+}

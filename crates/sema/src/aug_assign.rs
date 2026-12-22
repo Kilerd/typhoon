@@ -175,6 +175,10 @@ impl Checker<'_> {
         value: &ast::Expr,
         stmt_span: Span,
     ) -> Option<hir::Stmt> {
+        if self.reject_descriptor_assign(target) {
+            self.check_expr(value);
+            return None;
+        }
         let aug = AugOp {
             op,
             op_span,

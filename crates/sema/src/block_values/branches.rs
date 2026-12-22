@@ -9,28 +9,34 @@ use typhoon_diag::{Diagnostic, Span};
 use super::{Checked, Context, IfParts, NoValue, Outcome, SemiStmt};
 use crate::check::Checker;
 use crate::matching::MatchParts;
+use crate::reflect::ReflectValue;
 use crate::types::TypeId;
 
-/// An `if` or a `match` whose value is used.
+/// An `if`, `match`, or compile-time reflection construct whose value is used.
 #[derive(Clone, Copy)]
 pub(crate) enum Branching<'a> {
     If(IfParts<'a>),
     Match(MatchParts<'a>),
+    Reflect(ReflectValue<'a>),
 }
 
 impl<'a> Branching<'a> {
-    /// The parts of `stmt` when it is an `if` or a `match` statement.
+    /// The parts of `stmt` when it is an `if`, `match`, `const if`, or
+    /// `const match` statement.
     pub(crate) fn of(stmt: &'a ast::Stmt) -> Option<Branching<'a>> {
         IfParts::of(stmt)
             .map(Branching::If)
             .or_else(|| MatchParts::of(stmt).map(Branching::Match))
+            .or_else(|| ReflectValue::of_stmt(stmt).map(Branching::Reflect))
     }
 
-    /// The parts of `expr` when it is an `if` or a `match` expression.
+    /// The parts of `expr` when it is an `if`, `match`, `const if`,
+    /// `const match`, or `const build` expression.
     pub(crate) fn of_expr(expr: &'a ast::Expr) -> Option<Branching<'a>> {
         IfParts::of_expr(expr)
             .map(Branching::If)
             .or_else(|| MatchParts::of_expr(expr).map(Branching::Match))
+            .or_else(|| ReflectValue::of_expr(expr).map(Branching::Reflect))
     }
 
     /// From the keyword to the end of the last block.
@@ -38,6 +44,7 @@ impl<'a> Branching<'a> {
         match self {
             Branching::If(parts) => parts.span,
             Branching::Match(parts) => parts.span,
+            Branching::Reflect(parts) => parts.span(),
         }
     }
 
@@ -45,23 +52,32 @@ impl<'a> Branching<'a> {
         match self {
             Branching::If(_) => Construct::If,
             Branching::Match(_) => Construct::Match,
+            Branching::Reflect(ReflectValue::Match(..)) => Construct::ConstMatch,
+            Branching::Reflect(ReflectValue::If(..)) => Construct::ConstIf,
+            Branching::Reflect(ReflectValue::Build(..)) => Construct::ConstBuild,
         }
     }
 }
 
-/// Which of the two a diagnostic is about.
+/// Which construct a diagnostic is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Construct {
     If,
     Match,
+    ConstMatch,
+    ConstIf,
+    ConstBuild,
 }
 
 impl Construct {
-    /// `if` or `match`.
+    /// The keyword spelling of the construct.
     fn keyword(self) -> &'static str {
         match self {
             Construct::If => "if",
             Construct::Match => "match",
+            Construct::ConstMatch => "const match",
+            Construct::ConstIf => "const if",
+            Construct::ConstBuild => "const build",
         }
     }
 }
@@ -119,12 +135,13 @@ pub(crate) fn first_value(branches: &[Branch]) -> Option<(TypeId, Span)> {
 }
 
 impl Checker<'_> {
-    /// Checks the `if` or `match` expression `parts`, whose branches are in
-    /// `ctx`.
+    /// Checks the `if`, `match`, or reflection expression `parts`, whose
+    /// branches are in `ctx`.
     pub(crate) fn check_branching(&mut self, parts: Branching<'_>, ctx: Context) -> Checked {
         match parts {
             Branching::If(parts) => self.check_if_value(parts, ctx),
             Branching::Match(parts) => self.check_match_value(parts, ctx),
+            Branching::Reflect(parts) => self.check_reflect_value(parts, ctx),
         }
     }
 
@@ -195,6 +212,9 @@ impl Checker<'_> {
         let message = match construct {
             Construct::If => "`if` and `else` have incompatible types",
             Construct::Match => "`match` arms have incompatible types",
+            Construct::ConstMatch => "`const match` arms have incompatible types",
+            Construct::ConstIf => "`const if` branches have incompatible types",
+            Construct::ConstBuild => "`const build` body has an incompatible type",
         };
         let mut diag = Diagnostic::error(message)
             .with_label(span, format!("expected `{want}`, found `{got}`"))
@@ -273,6 +293,15 @@ impl Checker<'_> {
                     "give the arms a value of one type that a variable can hold, or use a \
                      `match` statement"
                 }
+                Construct::ConstMatch => {
+                    "give the matched arm a value that a variable can hold, or use a \
+                     `const match` statement"
+                }
+                Construct::ConstIf => {
+                    "give the taken branch a value that a variable can hold, or use a \
+                     `const if` statement"
+                }
+                Construct::ConstBuild => "end the `const build` body with a value for the field",
             }
             .to_string(),
         };
@@ -315,8 +344,16 @@ impl Checker<'_> {
         let (part, statement) = match parts.construct() {
             Construct::If => ("branch", "an `if` statement"),
             Construct::Match => ("arm", "a `match` statement"),
+            Construct::ConstMatch => ("arm", "a `const match` statement"),
+            Construct::ConstIf => ("branch", "a `const if` statement"),
+            Construct::ConstBuild => ("field", "an explicit type annotation"),
         };
         let keyword = parts.construct().keyword();
+        let help = if matches!(parts.construct(), Construct::ConstBuild) {
+            "annotate the variable type explicitly".to_string()
+        } else {
+            format!("use {statement}, or annotate the type")
+        };
         self.error(
             Diagnostic::error(format!(
                 "cannot infer the type of this `{keyword}`: every branch exits"
@@ -325,7 +362,7 @@ impl Checker<'_> {
                 parts.span(),
                 format!("no {part} of this `{keyword}` produces a value"),
             )
-            .with_help(format!("use {statement}, or annotate the type")),
+            .with_help(help),
         );
     }
 }

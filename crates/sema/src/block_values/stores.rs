@@ -56,6 +56,18 @@ impl Checker<'_> {
         let ty = match (declared, outcome) {
             (Some(ty), _) => ty,
             (None, Outcome::Value(_, ty)) => *ty,
+            (None, Outcome::Diverges)
+                if matches!(
+                    parts,
+                    Branching::Reflect(crate::reflect::ReflectValue::Build(..))
+                ) =>
+            {
+                self.fn_state
+                    .reflect
+                    .last_build_ty
+                    .take()
+                    .unwrap_or(TypeId::ERROR)
+            }
             (None, _) => {
                 self.report_uninferred(parts);
                 return None;
@@ -92,6 +104,14 @@ impl Checker<'_> {
         let tuple_ty = match (declared, &checked.outcome) {
             (Some((ty_span, ty)), _) => self.is_tuple_of(ty, elems.len(), ty_span).then_some(ty),
             (None, Outcome::Value(_, ty)) => Some(*ty),
+            (None, Outcome::Diverges)
+                if matches!(
+                    parts,
+                    Branching::Reflect(crate::reflect::ReflectValue::Build(..))
+                ) =>
+            {
+                self.fn_state.reflect.last_build_ty.take()
+            }
             (None, _) => {
                 self.report_uninferred(parts);
                 None

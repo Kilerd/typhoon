@@ -42,6 +42,14 @@ pub(crate) struct MustUse {
     pub(crate) kept: HashSet<(String, Option<Span>)>,
 }
 
+impl MustUse {
+    /// Marks the expression statement at `span` to be judged at concrete
+    /// instantiation (RFC-0016 §4.11 #3).
+    pub(crate) fn add_recheck(&mut self, span: Span) {
+        self.recheck.insert(span);
+    }
+}
+
 /// A checked expression statement.
 pub(crate) struct ExprStmt {
     /// What it lowers to.
@@ -70,6 +78,15 @@ impl Checker<'_> {
     /// statement of a block may get a diagnostic that replaces it
     /// (RFC-0015 §4.9 #4).
     pub(crate) fn check_expr_stmt_parts(&mut self, expr: &ast::Expr) -> ExprStmt {
+        if let Some(msg) = self.compile_error_arg(expr) {
+            self.check_compile_error(msg, expr.span);
+            return ExprStmt {
+                stmt: None,
+                flow: Flow::Diverges,
+                ty: TypeId::ERROR,
+                unused: None,
+            };
+        }
         let diverging = if let Some(args) = self.builtin_panic_args(expr) {
             Some(self.check_panic(args, expr.span))
         } else {
@@ -292,10 +309,13 @@ pub(crate) fn contains(expr: &ast::Expr, pred: &dyn Fn(&ast::Expr) -> bool) -> b
         | K::Bool(_)
         | K::None
         | K::Name(_)
-        // Compile-time reflection has the error type for now, so it never
-        // reaches the must-use rule (RFC-0016).
-        | K::Reflect(_)
         | K::Error => false,
+        K::Reflect(reflect) => match reflect.as_ref() {
+            ast::ReflectExpr::Meta(ast::MetaExpr::Field { target, .. })
+            | ast::ReflectExpr::Meta(ast::MetaExpr::EnumTag(target))
+            | ast::ReflectExpr::Meta(ast::MetaExpr::CompileError(target)) => contains(target, pred),
+            _ => false,
+        },
         K::FString(parts) => parts.iter().any(
             |part| matches!(part, ast::FStringPart::Expr { expr, .. } if contains(expr, pred)),
         ),

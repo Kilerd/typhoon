@@ -1,0 +1,33 @@
+import ast_types;
+
+pub fn show<T>(x: T) -> str {
+    let mut out = @type_name(T) + "(";
+    const for f in @fields(T) {
+        const if f.index > 0 {
+            out += ",";
+        }
+        const match f.Type {
+            str => { out += f"{f.name}={@field(x, f)}"; }
+            ast_types.Type => {
+                let val: f.Type = @field(x, f);
+                out += f"{f.name}={val.code}";
+            }
+            _ => { @compile_error("unexpected field") }
+        }
+    }
+    out + ")"
+}
+
+pub fn make_user_like<T>(name_val: str, kind_val: ast_types.Type) -> T {
+    const build T for f {
+        const if f.has_default {
+            f.default
+        } else {
+            const match f.Type {
+                str => { name_val }
+                ast_types.Type => { kind_val }
+                _ => { @compile_error("unexpected field") }
+            }
+        }
+    }
+}

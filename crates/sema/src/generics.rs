@@ -122,10 +122,17 @@ pub(crate) struct Generics {
     /// The must-use rule's view of generic code (RFC-0004 §4.5 #3).
     pub(crate) must_use: crate::must_use::MustUse,
     pub(crate) aug: crate::aug_assign::AugGenerics,
+    /// Program-wide compile-time reflection budgets and coverage state
+    /// (RFC-0016 §4.11 #4, §4.12 #2).
+    pub(crate) reflect: crate::reflect::ProgramReflect,
 }
 
 /// What [`Generics::snapshot`] records, so that the definition-time check of
 /// a bounded item leaves no instance behind (DESIGN §3.11).
+///
+/// `reflect.program_steps` is intentionally NOT rolled back so the
+/// program-wide expansion budget stays strictly monotonic across definition
+/// checks and concrete instantiations (RFC-0016 §4.12 #2).
 pub(crate) struct GenericsMark {
     templates: usize,
     /// The queued bodies, set aside so that the check only drains its own.

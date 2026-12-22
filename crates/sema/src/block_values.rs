@@ -51,6 +51,12 @@ pub(crate) enum Discarded {
     For,
     /// An arm of a `match` statement.
     MatchArm,
+    /// An arm of a `const match` statement.
+    ConstMatch,
+    /// A branch of a `const if` statement.
+    ConstIf,
+    /// A `const for` body.
+    ConstFor,
 }
 
 /// A checked block whose value has not been stored yet.
@@ -334,7 +340,12 @@ impl Checker<'_> {
     /// Checks the tail `expr` of a block in `ctx` (RFC-0015 §4.5).
     fn check_tail(&mut self, expr: &ast::Expr, ctx: Context) -> (Vec<hir::Stmt>, Outcome) {
         // §4.5 #2: a call of the built-in `panic` or of `std.process.exit`,
-        // known by what its callee resolves to, diverges.
+        // known by what its callee resolves to, diverges; so does
+        // `@compile_error(...)` (RFC-0016 §4.9 #3).
+        if let Some(msg) = self.compile_error_arg(expr) {
+            self.check_compile_error(msg, expr.span);
+            return (Vec::new(), Outcome::Diverges);
+        }
         let diverging = if let Some(args) = self.builtin_panic_args(expr) {
             Some(self.check_panic(args, expr.span).0)
         } else {

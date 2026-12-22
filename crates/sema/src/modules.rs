@@ -31,11 +31,13 @@ mod coherence;
 mod imports;
 mod interface;
 mod qualify;
+mod qualify_reflect;
 mod std_diag;
 mod visibility;
 
 pub(crate) use imports::ImportMode;
 pub(crate) use qualify::Qualify;
+pub(crate) use std_diag::STD_INTERNAL_NOTE;
 
 use std::collections::{HashMap, HashSet};
 
