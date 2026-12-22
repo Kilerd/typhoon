@@ -13,12 +13,31 @@
 
 mod parts;
 
+use typhoon_diag::Span;
+
 use self::parts::{PartId, Parts, SUBJECT};
 use super::patterns::{Ctor, Pat, PatKind};
 use crate::check::Checker;
 use crate::hir;
 use crate::protocols::build::{and, boolean, expr, int, int_cmp, local, not, or};
 use crate::types::TypeId;
+
+/// Reusable hidden locals for arm-by-arm `match` lowering, indexed by
+/// enclosing `match` arm nesting depth so nested `match`es never clobber an
+/// enclosing `match`, while sequential `match`es at the same depth share one
+/// set of locals.
+#[derive(Default)]
+pub(crate) struct MatchScratch {
+    /// Current nesting depth of enclosing `match` arm bodies.
+    pub(crate) depth: usize,
+    /// Shared `match.done` (`bool`) local at each nesting depth.
+    done: Vec<Option<hir::LocalId>>,
+    /// Shared `match.tag` (`int`) locals at each `(depth, slot)` for enum tags.
+    int_tags: Vec<Vec<hir::LocalId>>,
+    /// Shared `match.tag` (`bool`) locals at each `(depth, slot)` for
+    /// `T | None` and `Result` tags.
+    bool_tags: Vec<Vec<hir::LocalId>>,
+}
 
 /// One arm, checked, ready to be lowered.
 pub(crate) struct ArmLowering {
@@ -48,7 +67,7 @@ impl Checker<'_> {
         let mut parts = self.count_parts(subject, &arms);
         let mut stmts = self.hoist_parts(&mut parts);
         let falls = arms.iter().take(last).any(|arm| arm.falls);
-        let done = falls.then(|| self.declare_hidden("match.done", TypeId::BOOL, span));
+        let done = falls.then(|| self.match_done_local(span));
         let mut fell = false;
         if let Some(done) = done {
             stmts.push(hir::Stmt::Assign {
@@ -92,6 +111,50 @@ impl Checker<'_> {
             }
         }
         hir::Block { stmts }
+    }
+
+    /// The shared `match.done` (`bool`) local for the current `match` nesting
+    /// depth, declaring it on first use at that depth.
+    fn match_done_local(&mut self, span: Span) -> hir::LocalId {
+        let depth = self.fn_state.match_scratch.depth;
+        if self.fn_state.match_scratch.done.len() <= depth {
+            self.fn_state.match_scratch.done.resize(depth + 1, None);
+        }
+        if let Some(id) = self.fn_state.match_scratch.done[depth] {
+            return id;
+        }
+        let id = self.declare_hidden("match.done", TypeId::BOOL, span);
+        self.fn_state.match_scratch.done[depth] = Some(id);
+        id
+    }
+
+    /// The shared `match.tag` local of type `ty` (`int` for enum tags, `bool`
+    /// for `T | None` / `Result` tags) at `(depth, slot)`, declaring it on
+    /// first use.
+    pub(super) fn match_tag_local(&mut self, ty: TypeId, slot: usize, span: Span) -> hir::LocalId {
+        let depth = self.fn_state.match_scratch.depth;
+        let existing = {
+            let pool = if ty == TypeId::INT {
+                &mut self.fn_state.match_scratch.int_tags
+            } else {
+                &mut self.fn_state.match_scratch.bool_tags
+            };
+            if pool.len() <= depth {
+                pool.resize_with(depth + 1, Vec::new);
+            }
+            pool[depth].get(slot).copied()
+        };
+        if let Some(id) = existing {
+            return id;
+        }
+        let id = self.declare_hidden("match.tag", ty, span);
+        let pool = if ty == TypeId::INT {
+            &mut self.fn_state.match_scratch.int_tags
+        } else {
+            &mut self.fn_state.match_scratch.bool_tags
+        };
+        pool[depth].push(id);
+        id
     }
 
     /// The assignments of the bindings of `arm` when it matches the subject.

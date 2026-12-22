@@ -148,8 +148,9 @@ pub fn compile_path_to_ir_with_std_sources(
 ///
 /// # Errors
 ///
-/// As [`check_path`], and [`DriverError::Compile`] with an internal error
-/// when the module fails validation.
+/// As [`check_path`], and [`DriverError::Compile`] with a formal diagnostic
+/// when a function exceeds the WebAssembly local limit (or an internal error
+/// if validation fails unexpectedly).
 pub fn compile_path_to_wasm(entry: &Path) -> Result<Vec<u8>, DriverError> {
     compile_path_to_wasm_with_std_sources(entry, StdSources::production())
 }
@@ -183,7 +184,8 @@ fn compile_path_to_wasm_from(
     if let Some(diag) = typhoon_codegen_wasm::native_only_diagnostic(&program, ctx) {
         return Err(DriverError::Compile(vec![render(&diag, &sources, false)]));
     }
-    typhoon_codegen_wasm::emit_program(&program).map_err(|err| DriverError::Compile(vec![err]))
+    typhoon_codegen_wasm::emit_program_with_sources(&program, &sources)
+        .map_err(DriverError::Compile)
 }
 
 /// Compiles the program whose entry file is `entry`, with every module it

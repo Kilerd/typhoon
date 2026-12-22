@@ -184,6 +184,8 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/lower.rs", "ctor_field_types", 1, LOWERING),
     ("matching/lower.rs", "ctor_test", 8, LOWERING),
     ("matching/lower.rs", "lower_arms_linear", 7, LOWERING),
+    ("matching/lower.rs", "match_done_local", 1, LOWERING),
+    ("matching/lower.rs", "match_tag_local", 2, LOWERING),
     ("matching/lower.rs", "pattern_test", 5, LOWERING),
     ("matching/lower.rs", "present_value", 4, LOWERING),
     ("matching/lower/parts.rs", "count_parts", 4, LOWERING),

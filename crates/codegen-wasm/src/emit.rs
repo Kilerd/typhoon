@@ -50,6 +50,7 @@ use wasm_encoder::{
 };
 
 use crate::layout::{Layout, STR_CHAR_LEN_OFFSET, STR_HEADER};
+use crate::limits::{EmitError, check_function_locals};
 use crate::rt::Rt;
 
 mod bytes;
@@ -74,14 +75,14 @@ const PARSE_CELL: u32 = u32::MAX;
 /// The name the entry point is exported under.
 pub const START_EXPORT: &str = "_start";
 
-/// Emits the whole program as one binary wasm module, returning an error if a
-/// native-only `ExternCall` node reaches wasm emission.
-pub fn emit_module(program: &hir::Program) -> Result<Vec<u8>, String> {
+/// Emits the whole program as one binary wasm module.
+pub(crate) fn emit_module(program: &hir::Program) -> Result<Vec<u8>, EmitError> {
     let mut emitter = Emitter::new(program);
     emitter.emit_program();
     if let Some(err) = emitter.native_only_error {
-        return Err(err);
+        return Err(EmitError::NativeOnly(err));
     }
+    check_function_locals(&emitter.bodies, program).map_err(EmitError::TooManyLocals)?;
     Ok(emitter.finish())
 }
 
@@ -117,16 +118,18 @@ impl Literal {
 }
 
 /// One emitted function body, before call indices are resolved.
-struct Body {
+pub(crate) struct Body {
     /// The locals *after* the parameters, in declaration order.
-    locals: Vec<ValType>,
+    pub(crate) locals: Vec<ValType>,
+    /// How many wasm parameters precede `locals`.
+    pub(crate) n_params: u32,
     /// The instruction stream, still carrying placeholder call indices.
     code: Vec<Instruction<'static>>,
     /// The module type index of the function's signature.
     type_index: u32,
     /// The name recorded in the emitted `name` custom section — nothing reads
     /// it programmatically, but it makes a WAT dump readable.
-    name: String,
+    pub(crate) name: String,
 }
 
 /// Emitter state: the module tables plus the function being emitted.
@@ -570,6 +573,7 @@ impl<'p> Emitter<'p> {
 
         let body = Body {
             locals: self.locals[self.n_params as usize..].to_vec(),
+            n_params: self.n_params,
             code: std::mem::take(&mut self.code),
             type_index,
             name: func.symbol.clone(),
@@ -620,6 +624,7 @@ impl<'p> Emitter<'p> {
         let type_index = self.signature_index(&[], &[]);
         let body = Body {
             locals: self.locals.clone(),
+            n_params: 0,
             code: std::mem::take(&mut self.code),
             type_index,
             name: START_EXPORT.to_string(),

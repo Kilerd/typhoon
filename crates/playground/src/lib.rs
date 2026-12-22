@@ -340,7 +340,7 @@ pub fn compile_wasm_playground_with_std_sources(
             compile_ms: millis(started),
         };
     }
-    let compiled = typhoon_codegen_wasm::emit_program(&program).map_err(|e| vec![e]);
+    let compiled = typhoon_codegen_wasm::emit_program_with_sources(&program, &sources);
     let compile_ms = millis(started);
 
     match compiled {

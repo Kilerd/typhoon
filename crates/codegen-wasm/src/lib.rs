@@ -40,10 +40,12 @@
 
 mod emit;
 mod layout;
+mod limits;
 mod rt;
 mod tree_locals;
 
 pub use emit::START_EXPORT;
+pub use limits::MAX_WASM_LOCALS;
 #[doc(hidden)]
 pub use tree_locals::{TreeLocals, tree_locals};
 
@@ -232,8 +234,9 @@ pub fn native_only_diagnostic(
 ///
 /// # Errors
 ///
-/// An error message if the program has native-only uses (RFC-0007 §4.10 #2)
-/// or if the emitted module fails validation.
+/// An error message if the program has native-only uses (RFC-0007 §4.10 #2),
+/// if a function exceeds [`MAX_WASM_LOCALS`], or if the emitted module fails
+/// validation.
 pub fn emit_program(program: &hir::Program) -> Result<Vec<u8>, String> {
     if let Some(first) = program.native_only_uses.first() {
         let help = native_only_help(
@@ -246,7 +249,32 @@ pub fn emit_program(program: &hir::Program) -> Result<Vec<u8>, String> {
             first.display,
         ));
     }
-    let wasm = emit::emit_module(program)?;
+    let wasm = emit::emit_module(program).map_err(limits::EmitError::into_message)?;
+    validate_emitted(wasm)
+}
+
+/// Like [`emit_program`], rendering compile-time wasm diagnostics (such as
+/// functions exceeding [`MAX_WASM_LOCALS`]) with source spans from `sources`.
+///
+/// # Errors
+///
+/// Rendered diagnostics when the program cannot be lowered to WebAssembly, or
+/// a single `internal error` string if validation fails unexpectedly.
+pub fn emit_program_with_sources(
+    program: &hir::Program,
+    sources: &SourceMap,
+) -> Result<Vec<u8>, Vec<String>> {
+    if let Some(diag) = native_only_diagnostic(program, NativeOnlyContext::Cli { entry: "<file>" })
+    {
+        return Err(vec![render(&diag, sources, false)]);
+    }
+    let wasm = emit::emit_module(program).map_err(|err| err.render_all(Some(sources)))?;
+    validate_emitted(wasm).map_err(|err| vec![err])
+}
+
+/// Validates a freshly emitted wasm module and wraps unexpected failures as
+/// internal errors.
+fn validate_emitted(wasm: Vec<u8>) -> Result<Vec<u8>, String> {
     match validate(&wasm) {
         Ok(()) => Ok(wasm),
         Err(message) => Err(format!(
@@ -281,8 +309,8 @@ pub fn compile_to_wasm_with_std_sources(
     source: &str,
     std_sources: StdSources,
 ) -> Result<Vec<u8>, Vec<String>> {
-    let program = check_for_wasm(file_name, source, std_sources)?;
-    emit_program(&program).map_err(|e| vec![e])
+    let (program, sources) = check_for_wasm(file_name, source, std_sources)?;
+    emit_program_with_sources(&program, &sources)
 }
 
 /// What the wasm backend takes for the decision trees of each function of
@@ -294,17 +322,17 @@ pub fn compile_to_wasm_with_std_sources(
 /// As [`compile_to_wasm`], or the message of [`tree_locals`].
 #[doc(hidden)]
 pub fn tree_locals_of(file_name: &str, source: &str) -> Result<Vec<TreeLocals>, Vec<String>> {
-    let program = check_for_wasm(file_name, source, StdSources::production())?;
+    let (program, _) = check_for_wasm(file_name, source, StdSources::production())?;
     tree_locals(&program).map_err(|e| vec![e])
 }
 
-/// Loads and checks one source file for wasm: the program, or the rendered
-/// diagnostics, a native-only use among them.
+/// Loads and checks one source file for wasm: the program and its source map,
+/// or the rendered diagnostics, a native-only use among them.
 fn check_for_wasm(
     file_name: &str,
     source: &str,
     std_sources: StdSources,
-) -> Result<hir::Program, Vec<String>> {
+) -> Result<(hir::Program, SourceMap), Vec<String>> {
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
 
@@ -331,7 +359,7 @@ fn check_for_wasm(
                 diags.push(diag);
                 return Err(render_all(&diags, &sources));
             }
-            Ok(program)
+            Ok((program, sources))
         }
         _ => Err(render_all(&diags, &sources)),
     }

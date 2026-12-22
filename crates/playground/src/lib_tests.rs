@@ -847,3 +847,45 @@ fn main() {
     assert!(env_wasm.wasm.is_none());
     assert_eq!(env_wasm.diagnostics, env_out.diagnostics);
 }
+
+#[test]
+fn playground_wasm_reports_formal_diagnostic_on_local_overflow() {
+    let mut body = String::new();
+    for i in 0..50_005 {
+        body.push_str(&format!("    let x{i} = 0;\n"));
+    }
+    let src = format!("fn huge() {{\n{body}}}\n\nfn main() {{\n    huge();\n}}\n");
+
+    // LLVM IR compilation has no 50,000-local cap.
+    let ir_out = compile_playground(&src);
+    assert!(
+        ir_out.ok,
+        "unexpected IR diagnostics: {:?}",
+        ir_out.diagnostics
+    );
+
+    // WebAssembly compilation must return a formal diagnostic, never an internal error.
+    let wasm_out = compile_wasm_playground(&src);
+    assert!(!wasm_out.ok);
+    assert!(wasm_out.wasm.is_none());
+    assert_eq!(wasm_out.diagnostics.len(), 1, "{:?}", wasm_out.diagnostics);
+    let diag = &wasm_out.diagnostics[0];
+    assert!(!diag.contains("internal error"), "got:\n{diag}");
+    assert!(
+        diag.contains(
+            "function `huge` requires 50005 WebAssembly locals, exceeding the limit of 50000"
+        ),
+        "got:\n{diag}"
+    );
+    assert!(diag.contains("--> playground.ty:1:1"), "got:\n{diag}");
+    assert!(
+        diag.contains("help: split this function into smaller helper functions"),
+        "got:\n{diag}"
+    );
+
+    // JSON entry point returns the exact same structured diagnostic.
+    let parsed: WasmOutput = serde_json::from_str(&compile_wasm(&src)).expect("valid JSON");
+    assert!(!parsed.ok);
+    assert!(parsed.wasm.is_none());
+    assert_eq!(parsed.diagnostics, wasm_out.diagnostics);
+}

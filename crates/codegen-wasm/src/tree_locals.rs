@@ -40,8 +40,12 @@ pub fn tree_locals(program: &hir::Program) -> Result<Vec<TreeLocals>, String> {
     for func in &mut bare.functions {
         trees.push(strip_trees(func)?);
     }
-    let with = function_locals(&emit::emit_module(program)?)?;
-    let without = function_locals(&emit::emit_module(&bare)?)?;
+    let with = function_locals(
+        &emit::emit_module(program).map_err(crate::limits::EmitError::into_message)?,
+    )?;
+    let without = function_locals(
+        &emit::emit_module(&bare).map_err(crate::limits::EmitError::into_message)?,
+    )?;
     let mut out = Vec::with_capacity(program.functions.len());
     for (index, func) in program.functions.iter().enumerate() {
         let (Some(&all), Some(&rest)) = (with.get(index), without.get(index)) else {
