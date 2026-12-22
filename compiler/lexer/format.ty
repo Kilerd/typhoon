@@ -1,0 +1,313 @@
+# Formatting, escaping, UTF-8 decoding, and whitespace helpers for the lexer.
+
+import lexer.unicode_table.is_non_printable_unicode;
+import support.buf.ByteBuf;
+import support.checked;
+
+fn hex_lower(nibble: int) -> int {
+    if nibble < 10 {
+        return 48 + nibble;
+    }
+    return 87 + nibble;
+}
+
+fn push_hex_lower_trimmed(out: ByteBuf, cp: int) {
+    let mut started = False;
+    let mut shift = 20;
+    while shift >= 0 {
+        let nib = (cp >> shift) & 0xF;
+        if nib != 0 or started or shift == 0 {
+            out.push_byte(hex_lower(nib));
+            started = True;
+        }
+        shift -= 4;
+    }
+}
+
+pub fn utf8_decode_at(raw: bytes, pos: int) -> tuple<int, int> {
+    let b0 = raw[pos];
+    if b0 < 0x80 {
+        return (b0, 1);
+    }
+    if b0 < 0xE0 {
+        let b1 = raw[pos + 1];
+        let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
+        return (cp, 2);
+    }
+    if b0 < 0xF0 {
+        let b1 = raw[pos + 1];
+        let b2 = raw[pos + 2];
+        let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+        return (cp, 3);
+    }
+    let b1 = raw[pos + 1];
+    let b2 = raw[pos + 2];
+    let b3 = raw[pos + 3];
+    let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+    return (cp, 4);
+}
+
+pub fn is_unicode_whitespace(cp: int) -> bool {
+    if cp == 0x20 or (cp >= 0x09 and cp <= 0x0D) {
+        return True;
+    }
+    if cp == 0x85 or cp == 0xA0 or cp == 0x1680 {
+        return True;
+    }
+    if cp >= 0x2000 and cp <= 0x200A {
+        return True;
+    }
+    if cp == 0x2028 or cp == 0x2029 or cp == 0x202F or cp == 0x205F or cp == 0x3000 {
+        return True;
+    }
+    return False;
+}
+
+pub fn escape_debug_char(out: ByteBuf, cp: int, escape_single: bool, escape_double: bool) {
+    if cp == 0x00 {
+        out.push_str("\\0");
+        return;
+    }
+    if cp == 0x09 {
+        out.push_str("\\t");
+        return;
+    }
+    if cp == 0x0D {
+        out.push_str("\\r");
+        return;
+    }
+    if cp == 0x0A {
+        out.push_str("\\n");
+        return;
+    }
+    if cp == 0x5C {
+        out.push_str("\\\\");
+        return;
+    }
+    if cp == 0x27 {
+        if escape_single {
+            out.push_str("\\'");
+        } else {
+            out.push_byte(0x27);
+        }
+        return;
+    }
+    if cp == 0x22 {
+        if escape_double {
+            out.push_str("\\\"");
+        } else {
+            out.push_byte(0x22);
+        }
+        return;
+    }
+    if cp >= 0x20 and cp <= 0x7E {
+        out.push_byte(cp);
+        return;
+    }
+    if cp < 0x20 or cp == 0x7F or (cp >= 0x80 and cp <= 0x9F) or is_non_printable_unicode(cp) {
+        out.push_str("\\u{");
+        push_hex_lower_trimmed(out, cp);
+        out.push_byte(0x7D);
+        return;
+    }
+    out.push_char(cp);
+}
+
+pub fn escape_char_debug(cp: int) -> str {
+    let out = ByteBuf.new();
+    escape_debug_char(out, cp, True, True);
+    return out.to_str();
+}
+
+pub fn quoted_char(cp: int) -> str {
+    let out = ByteBuf.new();
+    out.push_byte(0x60);
+    escape_debug_char(out, cp, True, True);
+    out.push_byte(0x60);
+    return out.to_str();
+}
+
+pub fn push_escaped_str(out: ByteBuf, s: str) {
+    let raw = s.encode();
+    let n = len(raw);
+    out.push_byte(0x22);
+    let mut i = 0;
+    while i < n {
+        let (cp, width) = utf8_decode_at(raw, i);
+        escape_debug_char(out, cp, False, True);
+        i += width;
+    }
+    out.push_byte(0x22);
+}
+
+pub fn push_bytes_debug(out: ByteBuf, data: bytes) {
+    out.push_byte(0x5B);
+    let n = len(data);
+    let mut i = 0;
+    while i < n {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_int(data[i]);
+        i += 1;
+    }
+    out.push_byte(0x5D);
+}
+
+fn is_exact_halfway_tie(v: float, digits: int, p: int) -> bool {
+    let bits = v.to_bits() & 0x7FFFFFFFFFFFFFFF;
+    if bits == 0 {
+        return False;
+    }
+    let biased = (bits >> 52) & 0x7FF;
+    let frac = bits & 0xFFFFFFFFFFFFF;
+    let mut m = frac;
+    let mut e = -1074;
+    if biased > 0 {
+        m = (1 << 52) | frac;
+        e = biased - 1075;
+    }
+    while (m & 1) == 0 {
+        m = m >> 1;
+        e += 1;
+    }
+    if e != p - 1 {
+        return False;
+    }
+    let target = digits * 2 + 1;
+    if p >= 0 {
+        let mut rhs = target;
+        let mut k = 0;
+        while k < p {
+            let next = checked.checked_mul(rhs, 5);
+            if next is None {
+                return False;
+            }
+            rhs = next;
+            k += 1;
+        }
+        return m == rhs;
+    }
+    let mut lhs = m;
+    let mut k = 0;
+    let steps = -p;
+    while k < steps {
+        let next = checked.checked_mul(lhs, 5);
+        if next is None {
+            return False;
+        }
+        lhs = next;
+        k += 1;
+    }
+    return lhs == target;
+}
+
+fn parse_mantissa_digits(raw: bytes, start: int, last_sig: int) -> int | None {
+    let mut digits = 0;
+    let mut j = start;
+    while j <= last_sig {
+        let b = raw[j];
+        if b >= 0x30 and b <= 0x39 {
+            let mul = checked.checked_mul(digits, 10);
+            if mul is None {
+                return None;
+            }
+            let added = checked.checked_add(mul, b - 0x30);
+            if added is None {
+                return None;
+            }
+            digits = added;
+        }
+        j += 1;
+    }
+    return digits;
+}
+
+fn adjust_rust_float_tie(v: float, text: str) -> str {
+    let raw = text.encode();
+    let n = len(raw);
+    let mut i = 0;
+    if i < n and raw[i] == 0x2D {
+        i += 1;
+    }
+    let mut dot_pos = -1;
+    let mut e_pos = n;
+    let mut last_sig = -1;
+    let mut k = i;
+    while k < n {
+        let b = raw[k];
+        if b == 0x2E {
+            dot_pos = k;
+        } else if b == 0x65 or b == 0x45 {
+            e_pos = k;
+            break;
+        } else if b >= 0x31 and b <= 0x39 {
+            last_sig = k;
+        }
+        k += 1;
+    }
+    if last_sig < 0 or ((raw[last_sig] - 0x30) & 1) != 0 {
+        return text;
+    }
+    let digits = parse_mantissa_digits(raw, i, last_sig);
+    if digits is None {
+        return text;
+    }
+    let mut p = 0;
+    if e_pos < n {
+        let parsed = int.parse(raw[e_pos + 1:n].decode().expect("exp"));
+        if parsed is Err {
+            return text;
+        }
+        p = parsed;
+    }
+    if dot_pos < 0 {
+        p += e_pos - 1 - last_sig;
+    } else if last_sig < dot_pos {
+        p += dot_pos - 1 - last_sig;
+    } else {
+        p -= last_sig - dot_pos;
+    }
+    if not is_exact_halfway_tie(v, digits, p) {
+        return text;
+    }
+    let out = raw[:];
+    out[last_sig] = out[last_sig] + 1;
+    return out.decode().expect("float text");
+}
+
+pub fn format_float_debug(v: float) -> str {
+    if v != v {
+        return "NaN";
+    }
+    let text = str(v);
+    let raw = text.encode();
+    let n = len(raw);
+    let mut e_pos = -1;
+    let mut i = 0;
+    while i < n {
+        if raw[i] == 0x65 or raw[i] == 0x45 {
+            e_pos = i;
+            break;
+        }
+        i += 1;
+    }
+    if e_pos < 0 {
+        return adjust_rust_float_tie(v, text);
+    }
+    let out = ByteBuf.new();
+    out.data.extend(raw[0:e_pos]);
+    out.push_byte(0x65);
+    let mut exp_start = e_pos + 1;
+    if exp_start < n and raw[exp_start] == 0x2B {
+        exp_start += 1;
+    } else if exp_start < n and raw[exp_start] == 0x2D {
+        out.push_byte(0x2D);
+        exp_start += 1;
+    }
+    while exp_start + 1 < n and raw[exp_start] == 0x30 {
+        exp_start += 1;
+    }
+    out.data.extend(raw[exp_start:n]);
+    return adjust_rust_float_tie(v, out.to_str());
+}
