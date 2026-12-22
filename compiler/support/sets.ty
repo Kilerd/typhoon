@@ -1,0 +1,74 @@
+# Deterministic set and map helpers.
+
+pub fn sorted_unique_str(xs: list<str>) -> list<str> {
+    let ordered = sorted(xs);
+    let out: list<str> = [];
+    let n = len(ordered);
+    let mut i = 0;
+    while i < n {
+        let item = ordered[i];
+        if i == 0 or item != ordered[i - 1] {
+            out.append(item);
+        }
+        i += 1;
+    }
+    return out;
+}
+
+pub fn dict_str_int_eq(a: dict<str, int>, b: dict<str, int>) -> bool {
+    if len(a) != len(b) {
+        return False;
+    }
+    for k in a {
+        if k not in b {
+            return False;
+        }
+        if b[k] != a[k] {
+            return False;
+        }
+    }
+    return True;
+}
+
+pub fn set_str_eq(a: set<str>, b: set<str>) -> bool {
+    if len(a) != len(b) {
+        return False;
+    }
+    for x in a {
+        if x not in b {
+            return False;
+        }
+    }
+    return True;
+}
+
+pub fn set_str_union(a: set<str>, b: set<str>) -> set<str> {
+    let out: set<str> = set();
+    for x in a {
+        out.add(x);
+    }
+    for x in b {
+        out.add(x);
+    }
+    return out;
+}
+
+pub fn set_str_intersection(a: set<str>, b: set<str>) -> set<str> {
+    let out: set<str> = set();
+    for x in a {
+        if x in b {
+            out.add(x);
+        }
+    }
+    return out;
+}
+
+pub fn set_str_difference(a: set<str>, b: set<str>) -> set<str> {
+    let out: set<str> = set();
+    for x in a {
+        if x not in b {
+            out.add(x);
+        }
+    }
+    return out;
+}

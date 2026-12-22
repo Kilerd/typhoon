@@ -1,0 +1,86 @@
+# Overflow-checked 64-bit signed integer arithmetic matching Rust's `i64::checked_*`.
+
+pub const INT_MAX: int = 9223372036854775807;
+pub const INT_MIN: int = -9223372036854775807 - 1;
+
+fn trunc_div_unchecked(a: int, b: int) -> int {
+    let q = a // b;
+    let r = a % b;
+    if r != 0 and ((a < 0) != (b < 0)) {
+        return q + 1;
+    }
+    return q;
+}
+
+pub fn checked_add(a: int, b: int) -> int | None {
+    if b > 0 and a > INT_MAX - b {
+        return None;
+    }
+    if b < 0 and a < INT_MIN - b {
+        return None;
+    }
+    return a + b;
+}
+
+pub fn checked_sub(a: int, b: int) -> int | None {
+    if b < 0 and a > INT_MAX + b {
+        return None;
+    }
+    if b > 0 and a < INT_MIN + b {
+        return None;
+    }
+    return a - b;
+}
+
+pub fn checked_mul(a: int, b: int) -> int | None {
+    if a == 0 or b == 0 {
+        return 0;
+    }
+    if (a == INT_MIN and b == -1) or (b == INT_MIN and a == -1) {
+        return None;
+    }
+    let p = a * b;
+    if trunc_div_unchecked(p, a) != b {
+        return None;
+    }
+    return p;
+}
+
+pub fn checked_div(a: int, b: int) -> int | None {
+    if b == 0 or (a == INT_MIN and b == -1) {
+        return None;
+    }
+    return trunc_div_unchecked(a, b);
+}
+
+pub fn checked_rem(a: int, b: int) -> int | None {
+    if b == 0 or (a == INT_MIN and b == -1) {
+        return None;
+    }
+    let r = a % b;
+    if r != 0 and ((a < 0) != (b < 0)) {
+        return r - b;
+    }
+    return r;
+}
+
+pub fn checked_neg(a: int) -> int | None {
+    if a == INT_MIN {
+        return None;
+    }
+    return -a;
+}
+
+pub fn checked_shl(a: int, b: int) -> int | None {
+    if b < 0 or b >= 64 {
+        return None;
+    }
+    return a << b;
+}
+
+pub fn checked_shr(a: int, b: int) -> int | None {
+    if b < 0 or b >= 64 {
+        return None;
+    }
+    return a >> b;
+}

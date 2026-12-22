@@ -1,0 +1,461 @@
+# Typhoon self-hosted compiler entry point (stage1 skeleton and self-test).
+
+import std.env;
+import std.process;
+
+import diag.types;
+import support.buf;
+import support.checked;
+import support.keys;
+import support.lists;
+import support.path;
+import support.sets;
+
+fn fail(msg: str) {
+    eprint(f"self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_true(cond: bool, label: str) {
+    if not cond {
+        fail(label);
+    }
+}
+
+fn check_eq_int(actual: int, expected: int, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {actual}, expected {expected}");
+    }
+}
+
+fn check_eq_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+fn check_eq_opt_int(actual: int | None, expected: int | None, label: str) {
+    if actual is None and expected is None {
+        return;
+    }
+    if actual is not None and expected is not None and actual == expected {
+        return;
+    }
+    fail(f"{label}: got {actual}, expected {expected}");
+}
+
+fn check_eq_int_list(actual: list<int>, expected: list<int>, label: str) {
+    if len(actual) != len(expected) {
+        fail(f"{label}: length {len(actual)} != {len(expected)}");
+    }
+    let mut i = 0;
+    while i < len(actual) {
+        if actual[i] != expected[i] {
+            fail(f"{label}: index {i} got {actual[i]}, expected {expected[i]}");
+        }
+        i += 1;
+    }
+}
+
+fn check_eq_str_list(actual: list<str>, expected: list<str>, label: str) {
+    if len(actual) != len(expected) {
+        fail(f"{label}: length {len(actual)} != {len(expected)}");
+    }
+    let mut i = 0;
+    while i < len(actual) {
+        if actual[i] != expected[i] {
+            fail(f"{label}: index {i} got {repr(actual[i])}, expected {repr(expected[i])}");
+        }
+        i += 1;
+    }
+}
+
+fn test_buf() {
+    let b = buf.ByteBuf.new();
+    check_true(b.is_empty(), "ByteBuf empty initially");
+    check_eq_int(b.len(), 0, "ByteBuf initial len");
+
+    b.push_str("v=");
+    b.push_int(checked.INT_MIN);
+    b.push_byte(0x2C);
+    b.push_int(checked.INT_MAX);
+    b.push_byte(0x2C);
+    b.push_char(0x41);
+    b.push_char(0xE9);
+    b.push_char(0x4E2D);
+    check_true(not b.is_empty(), "ByteBuf non-empty");
+    check_eq_str(
+        b.to_str(),
+        "v=-9223372036854775808,9223372036854775807,Aé中",
+        "ByteBuf int and char pushes",
+    );
+
+    b.clear();
+    check_true(b.is_empty(), "ByteBuf clear");
+    b.push_hex_byte_upper(0x00);
+    b.push_hex_byte_upper(0x0A);
+    b.push_hex_byte_upper(0xAF);
+    b.push_hex_byte_upper(0x1FF);
+    check_eq_str(b.to_str(), "000AAFFF", "ByteBuf hex bytes");
+
+    b.clear();
+    b.push_hex_u64(0);
+    b.push_byte(0x20);
+    b.push_hex_u64(-1);
+    b.push_byte(0x20);
+    b.push_hex_u64(checked.INT_MIN);
+    b.push_byte(0x20);
+    b.push_hex_u64(0x0123456789ABCDEF);
+    check_eq_str(
+        b.to_str(),
+        "0000000000000000 FFFFFFFFFFFFFFFF 8000000000000000 0123456789ABCDEF",
+        "ByteBuf hex u64",
+    );
+
+    b.clear();
+    b.push_ir_escaped_bytes("a\"b\\c\nd" + chr(0) + chr(0x7F) + "é中");
+    check_eq_str(
+        b.to_str(),
+        "a\\22b\\5Cc\\0Ad\\00\\7F\\C3\\A9\\E4\\B8\\AD",
+        "ByteBuf IR byte escaping",
+    );
+
+    # Radix integer parsing and overflow checks.
+    check_eq_opt_int(buf.parse_hex_int("0"), 0, "hex 0");
+    check_eq_opt_int(buf.parse_hex_int("0x1a_2B"), 0x1A2B, "hex prefix underscore");
+    check_eq_opt_int(buf.parse_hex_int("0x00000000000000000000000000000001"), 1, "hex leading zeros");
+    check_eq_opt_int(buf.parse_hex_int("7fff_ffff_ffff_ffff"), checked.INT_MAX, "hex INT_MAX");
+    check_eq_opt_int(buf.parse_hex_int("0x8000000000000000"), None, "hex overflow");
+    check_eq_opt_int(buf.parse_hex_int("0x"), None, "hex empty after prefix");
+    check_eq_opt_int(buf.parse_hex_int(""), None, "hex empty");
+    check_eq_opt_int(buf.parse_hex_int("-1"), None, "hex negative");
+    check_eq_opt_int(buf.parse_hex_int("__"), None, "hex underscores only");
+    check_eq_opt_int(buf.parse_hex_int("0x1g"), None, "hex invalid digit");
+
+    check_eq_opt_int(buf.parse_bin_int("0b1010_0101"), 165, "bin basic");
+    check_eq_opt_int(
+        buf.parse_bin_int("111111111111111111111111111111111111111111111111111111111111111"),
+        checked.INT_MAX,
+        "bin INT_MAX",
+    );
+    check_eq_opt_int(
+        buf.parse_bin_int("1000000000000000000000000000000000000000000000000000000000000000"),
+        None,
+        "bin overflow",
+    );
+    check_eq_opt_int(buf.parse_bin_int("0b"), None, "bin empty after prefix");
+    check_eq_opt_int(buf.parse_bin_int("0b102"), None, "bin invalid digit");
+
+    check_eq_opt_int(buf.parse_oct_int("0o755"), 493, "oct basic");
+    check_eq_opt_int(buf.parse_oct_int("777777777777777777777"), checked.INT_MAX, "oct INT_MAX");
+    check_eq_opt_int(buf.parse_oct_int("1000000000000000000000"), None, "oct overflow");
+    check_eq_opt_int(buf.parse_oct_int("0o"), None, "oct empty after prefix");
+    check_eq_opt_int(buf.parse_oct_int("0o8"), None, "oct invalid digit");
+
+    # Float LLVM IR canonical formatting.
+    check_eq_str(buf.format_float_ir(0.0), "0.0", "float 0.0");
+    check_eq_str(buf.format_float_ir(-0.0), "-0.0", "float -0.0");
+    check_eq_str(buf.format_float_ir(5.0), "5.0", "float 5.0");
+    check_eq_str(buf.format_float_ir(-3.5), "-3.5", "float -3.5");
+    check_eq_str(buf.format_float_ir(0.0001), "0.0001", "float 0.0001");
+    check_eq_str(buf.format_float_ir(1e16), "1.0e16", "float 1e16");
+    check_eq_str(buf.format_float_ir(1.5e20), "1.5e20", "float 1.5e20");
+    check_eq_str(buf.format_float_ir(1e-5), "1.0e-05", "float 1e-5");
+    check_eq_str(buf.format_float_ir(0.0 / 0.0), "0x7FF8000000000000", "float NaN");
+    check_eq_str(buf.format_float_ir(1.0 / 0.0), "0x7FF0000000000000", "float +Inf");
+    check_eq_str(buf.format_float_ir(-1.0 / 0.0), "0xFFF0000000000000", "float -Inf");
+    check_eq_str(
+        buf.format_float_ir(1.7976931348623157e308),
+        "0x7FEFFFFFFFFFFFFF",
+        "float 17-digit max finite",
+    );
+    check_eq_str(
+        buf.format_float_ir(3.141592653589793),
+        "0x400921FB54442D18",
+        "float 16-digit pi",
+    );
+    let tie_val = -2227059643032627.25;
+    let tie_ir = buf.format_float_ir(tie_val);
+    check_true(tie_ir.startswith("0x") and len(tie_ir) == 18, "float 17-digit tie uses hex");
+
+    # Zero-padded integer formatting.
+    check_eq_str(buf.pad_zero(0, 4), "0000", "pad_zero 0");
+    check_eq_str(buf.pad_zero(42, 5), "00042", "pad_zero 42");
+    check_eq_str(buf.pad_zero(12345, 3), "12345", "pad_zero wider");
+    check_eq_str(buf.pad_zero(-7, 4), "-007", "pad_zero negative");
+    check_eq_str(buf.pad_zero(checked.INT_MIN, 4), "-9223372036854775808", "pad_zero INT_MIN");
+}
+
+fn test_path() {
+    check_true(path.is_absolute("/a/b"), "is_absolute /a/b");
+    check_true(path.is_absolute("/"), "is_absolute /");
+    check_true(not path.is_absolute("a/b"), "is_absolute relative");
+    check_true(not path.is_absolute(""), "is_absolute empty");
+
+    check_eq_str(path.join("a", "b"), "a/b", "join simple");
+    check_eq_str(path.join("a/", "b"), "a/b", "join trailing slash");
+    check_eq_str(path.join("a", "/b"), "/b", "join absolute rhs");
+    check_eq_str(path.join("", "b"), "b", "join empty lhs");
+    check_eq_str(path.join("a", ""), "a", "join empty rhs");
+    check_eq_str(path.join("/", "b"), "/b", "join root");
+
+    check_eq_str(path.parent("/a/b/c"), "/a/b", "parent deep");
+    check_eq_str(path.parent("/a/b/"), "/a", "parent trailing slash");
+    check_eq_str(path.parent("/a"), "/", "parent root child");
+    check_eq_str(path.parent("/"), "", "parent root");
+    check_eq_str(path.parent("a/b"), "a", "parent relative");
+    check_eq_str(path.parent("a"), "", "parent single");
+    check_eq_str(path.parent(""), "", "parent empty");
+    check_eq_str(path.parent("a//b"), "a", "parent double slash");
+
+    check_eq_str(path.file_name("/a/b/c.ty"), "c.ty", "file_name basic");
+    check_eq_str(path.file_name("/a/b/c/"), "c", "file_name trailing slash");
+    check_eq_str(path.file_name("/"), "", "file_name root");
+    check_eq_str(path.file_name("a/.."), "", "file_name dotdot");
+    check_eq_str(path.file_name("/tmp/文档/main.ty"), "main.ty", "file_name utf8");
+
+    check_eq_str(path.file_stem("foo.ty"), "foo", "file_stem basic");
+    check_eq_str(path.file_stem("a/b/foo.tar.gz"), "foo.tar", "file_stem multi dot");
+    check_eq_str(path.file_stem(".gitignore"), ".gitignore", "file_stem dotfile");
+    check_eq_str(path.file_stem(".foo.bar"), ".foo", "file_stem dotfile ext");
+    check_eq_str(path.file_stem("dir/foo"), "foo", "file_stem no ext");
+
+    check_eq_str(path.extension("foo.ty"), "ty", "extension basic");
+    check_eq_str(path.extension("a/b/foo.tar.gz"), "gz", "extension multi dot");
+    check_eq_str(path.extension(".gitignore"), "", "extension dotfile");
+    check_eq_str(path.extension(".foo.bar"), "bar", "extension dotfile ext");
+    check_eq_str(path.extension("foo"), "", "extension none");
+
+    check_eq_str(path.with_extension("a/b/foo.ty", "ll"), "a/b/foo.ll", "with_extension replace");
+    check_eq_str(path.with_extension("foo", "ll"), "foo.ll", "with_extension add");
+    check_eq_str(path.with_extension("/foo.ty", "ll"), "/foo.ll", "with_extension root");
+    check_eq_str(path.with_extension("/a/b/foo.tar.gz", ""), "/a/b/foo.tar", "with_extension strip");
+    check_eq_str(path.with_extension(".bashrc", "bak"), ".bashrc.bak", "with_extension dotfile");
+}
+
+fn test_checked() {
+    let imax = checked.INT_MAX;
+    let imin = checked.INT_MIN;
+
+    check_eq_opt_int(checked.checked_add(10, 20), 30, "add basic");
+    check_eq_opt_int(checked.checked_add(imax, 1), None, "add INT_MAX+1");
+    check_eq_opt_int(checked.checked_add(imin, -1), None, "add INT_MIN-1");
+    check_eq_opt_int(checked.checked_add(imax, imin), -1, "add INT_MAX+INT_MIN");
+
+    check_eq_opt_int(checked.checked_sub(10, 20), -10, "sub basic");
+    check_eq_opt_int(checked.checked_sub(imin, 1), None, "sub INT_MIN-1");
+    check_eq_opt_int(checked.checked_sub(imax, -1), None, "sub INT_MAX-(-1)");
+    check_eq_opt_int(checked.checked_sub(0, imin), None, "sub 0-INT_MIN");
+    check_eq_opt_int(checked.checked_sub(-1, imin), imax, "sub -1-INT_MIN");
+    check_eq_opt_int(checked.checked_sub(imin, imin), 0, "sub INT_MIN-INT_MIN");
+
+    check_eq_opt_int(checked.checked_mul(0, imin), 0, "mul 0*INT_MIN");
+    check_eq_opt_int(checked.checked_mul(imin, 1), imin, "mul INT_MIN*1");
+    check_eq_opt_int(checked.checked_mul(imin, -1), None, "mul INT_MIN*-1");
+    check_eq_opt_int(checked.checked_mul(-1, imin), None, "mul -1*INT_MIN");
+    check_eq_opt_int(checked.checked_mul(imax, -1), imin + 1, "mul INT_MAX*-1");
+    check_eq_opt_int(checked.checked_mul(2, 1 << 62), None, "mul 2*2^62 overflow");
+    check_eq_opt_int(checked.checked_mul(2, -(1 << 62)), imin, "mul 2*-2^62");
+    check_eq_opt_int(checked.checked_mul(1 << 32, 1 << 32), None, "mul 2^32*2^32");
+    check_eq_opt_int(checked.checked_mul(-3, 7), -21, "mul -3*7");
+
+    check_eq_opt_int(checked.checked_div(7, 2), 3, "div 7/2");
+    check_eq_opt_int(checked.checked_div(-7, 2), -3, "div -7/2");
+    check_eq_opt_int(checked.checked_div(7, -2), -3, "div 7/-2");
+    check_eq_opt_int(checked.checked_div(-7, -2), 3, "div -7/-2");
+    check_eq_opt_int(checked.checked_div(1, 0), None, "div by zero");
+    check_eq_opt_int(checked.checked_div(imin, -1), None, "div INT_MIN/-1");
+    check_eq_opt_int(checked.checked_div(imin, 3), -3074457345618258602, "div INT_MIN/3");
+    check_eq_opt_int(checked.checked_div(1, imin), 0, "div 1/INT_MIN");
+
+    check_eq_opt_int(checked.checked_rem(7, 2), 1, "rem 7%2");
+    check_eq_opt_int(checked.checked_rem(-7, 2), -1, "rem -7%2");
+    check_eq_opt_int(checked.checked_rem(7, -2), 1, "rem 7%-2");
+    check_eq_opt_int(checked.checked_rem(-7, -2), -1, "rem -7%-2");
+    check_eq_opt_int(checked.checked_rem(1, 0), None, "rem by zero");
+    check_eq_opt_int(checked.checked_rem(imin, -1), None, "rem INT_MIN%-1");
+    check_eq_opt_int(checked.checked_rem(imin, 3), -2, "rem INT_MIN%3");
+    check_eq_opt_int(checked.checked_rem(1, imin), 1, "rem 1%INT_MIN");
+
+    check_eq_opt_int(checked.checked_neg(0), 0, "neg 0");
+    check_eq_opt_int(checked.checked_neg(42), -42, "neg 42");
+    check_eq_opt_int(checked.checked_neg(imax), imin + 1, "neg INT_MAX");
+    check_eq_opt_int(checked.checked_neg(imin), None, "neg INT_MIN");
+
+    check_eq_opt_int(checked.checked_shl(1, 63), imin, "shl 1<<63");
+    check_eq_opt_int(checked.checked_shl(1, 64), None, "shl 64");
+    check_eq_opt_int(checked.checked_shl(1, -1), None, "shl -1");
+
+    check_eq_opt_int(checked.checked_shr(-8, 1), -4, "shr -8>>1");
+    check_eq_opt_int(checked.checked_shr(imin, 63), -1, "shr INT_MIN>>63");
+    check_eq_opt_int(checked.checked_shr(1, 64), None, "shr 64");
+    check_eq_opt_int(checked.checked_shr(1, -1), None, "shr -1");
+}
+
+fn test_lists_sets_keys() {
+    let nums: list<int> = [10, 20, 30, 40];
+    check_eq_int_list(lists.slice_int(nums, 1, 3), [20, 30], "slice_int mid");
+    check_eq_int_list(lists.slice_int(nums, -5, 2), [10, 20], "slice_int clamp lo");
+    check_eq_int_list(lists.slice_int(nums, 3, 2), [], "slice_int inverted");
+
+    let words: list<str> = ["a", "b", "c"];
+    check_eq_str_list(lists.slice_str(words, 1, 10), ["b", "c"], "slice_str clamp hi");
+
+    let dst_i: list<int> = [1, 2];
+    lists.extend_int(dst_i, dst_i);
+    check_eq_int_list(dst_i, [1, 2, 1, 2], "extend_int self");
+
+    let dst_s: list<str> = ["x"];
+    lists.extend_str(dst_s, ["y", "z"]);
+    check_eq_str_list(dst_s, ["x", "y", "z"], "extend_str");
+
+    lists.reverse_int(dst_i);
+    check_eq_int_list(dst_i, [2, 1, 2, 1], "reverse_int");
+    lists.reverse_str(dst_s);
+    check_eq_str_list(dst_s, ["z", "y", "x"], "reverse_str");
+
+    check_eq_str(lists.join_ints([1, -2, 30], ", "), "1, -2, 30", "join_ints");
+    check_eq_str(lists.join_ints([], ","), "", "join_ints empty");
+
+    check_eq_str_list(
+        sets.sorted_unique_str(["b", "a", "c", "a", "b"]),
+        ["a", "b", "c"],
+        "sorted_unique_str",
+    );
+    check_true(
+        sets.dict_str_int_eq({"a": 1, "b": 2}, {"b": 2, "a": 1}),
+        "dict_str_int_eq equal",
+    );
+    check_true(
+        not sets.dict_str_int_eq({"a": 1, "b": 2}, {"a": 1, "b": 3}),
+        "dict_str_int_eq diff value",
+    );
+    check_true(sets.set_str_eq({"x", "y"}, {"y", "x"}), "set_str_eq equal");
+    check_true(not sets.set_str_eq({"x"}, {"x", "y"}), "set_str_eq diff len");
+    check_true(
+        sets.set_str_eq(sets.set_str_union({"a"}, {"b"}), {"a", "b"}),
+        "set_str_union",
+    );
+    check_true(
+        sets.set_str_eq(sets.set_str_intersection({"a", "b"}, {"b", "c"}), {"b"}),
+        "set_str_intersection",
+    );
+    check_true(
+        sets.set_str_eq(sets.set_str_difference({"a", "b"}, {"b", "c"}), {"a"}),
+        "set_str_difference",
+    );
+
+    let k_empty = keys.encode_int_list_key([]);
+    let k_zero = keys.encode_int_list_key([0]);
+    let k_multi = keys.encode_int_list_key([1, -5, 42]);
+    check_true(k_empty != k_zero, "encode_int_list_key empty vs [0]");
+    check_eq_str(k_multi, "1,-5,42", "encode_int_list_key multi");
+    check_eq_str(keys.encode_tagged_int_list_key(7, [3, 4]), "7:3,4", "encode_tagged_int_list_key");
+}
+
+fn test_diag() {
+    let s1 = types.span_new(0, 10, 4);
+    check_eq_int(types.span_file(s1), 0, "span_file");
+    check_eq_int(types.span_start(s1), 4, "span_start normalized");
+    check_eq_int(types.span_end(s1), 10, "span_end normalized");
+    check_true(not types.span_is_dummy(s1), "span not dummy");
+
+    let dum = types.span_dummy();
+    check_true(types.span_is_dummy(dum), "span_dummy");
+
+    let s2 = types.span_new(0, 8, 20);
+    let merged = types.span_merge(s1, s2);
+    check_eq_int(types.span_start(merged), 4, "span_merge start");
+    check_eq_int(types.span_end(merged), 20, "span_merge end");
+
+    let other_file = types.span_new(1, 0, 5);
+    let cross = types.span_merge(s1, other_file);
+    check_eq_int(types.span_file(cross), 0, "span_merge cross-file keeps lhs");
+    check_eq_int(types.span_end(cross), 10, "span_merge cross-file end");
+    check_true(types.span_merge(dum, other_file) == other_file, "span_merge dummy lhs");
+    check_true(types.span_merge(other_file, dum) == other_file, "span_merge dummy rhs");
+
+    # Flat span tuple usable directly as dict key.
+    let span_tags: dict<tuple<int, int, int>, str> = {};
+    span_tags[s1] = "file0";
+    span_tags[other_file] = "file1";
+    check_eq_str(span_tags[s1], "file0", "span dict key 0");
+    check_eq_str(span_tags[other_file], "file1", "span dict key 1");
+
+    # Line and column lookup across ASCII, UTF-8 multi-byte chars, and boundaries.
+    let sf = types.SourceFile.new(0, "main.ty", "ab\né中x\nz");
+    let (l1, c1) = types.line_col(sf, 0);
+    check_eq_int(l1, 1, "line_col start line");
+    check_eq_int(c1, 1, "line_col start col");
+
+    # Line 2 starts at byte 3 ("é" is 2 bytes [3..5], "中" is 3 bytes [5..8], "x" is byte 8).
+    let (l2, c2) = types.line_col(sf, 4);
+    check_eq_int(l2, 2, "line_col mid-utf8 line");
+    check_eq_int(c2, 1, "line_col mid-utf8 snaps to char start");
+
+    let (l3, c3) = types.line_col(sf, 8);
+    check_eq_int(l3, 2, "line_col after multi-byte line");
+    check_eq_int(c3, 3, "line_col after multi-byte col");
+
+    let (l4, c4) = types.line_col(sf, 100);
+    check_eq_int(l4, 3, "line_col clamped eof line");
+    check_eq_int(c4, 2, "line_col clamped eof col");
+
+    let sf_empty = types.SourceFile.new(1, "empty.ty", "");
+    let (le, ce) = types.line_col(sf_empty, 0);
+    check_eq_int(le, 1, "line_col empty line");
+    check_eq_int(ce, 1, "line_col empty col");
+
+    # DiagnosticBag insertion order, counting, and clearing.
+    let bag = types.DiagnosticBag.new();
+    check_true(bag.is_empty(), "bag empty");
+    check_true(not bag.has_errors(), "bag no errors initially");
+
+    let w = types.Diagnostic.warning("unused binding");
+    w.add_label(s1, "declared here");
+    w.add_note("prefix with `_` to silence");
+    bag.emit(w);
+    check_eq_int(bag.len(), 1, "bag len after warning");
+    check_eq_int(bag.error_count(), 0, "bag error_count warning only");
+    check_true(not bag.has_errors(), "bag has_errors warning only");
+
+    let e = types.Diagnostic.error("type mismatch");
+    e.add_label(other_file, "expected `int`");
+    e.add_secondary(s1, "defined here");
+    e.add_help("convert with `int(...)`");
+    bag.emit(e);
+    check_eq_int(bag.len(), 2, "bag len after error");
+    check_eq_int(bag.error_count(), 1, "bag error_count 1");
+    check_true(bag.has_errors(), "bag has_errors true");
+    check_eq_str(bag.items[0].message, "unused binding", "bag order 0");
+    check_eq_str(bag.items[1].message, "type mismatch", "bag order 1");
+    check_true(bag.items[1].labels[0].style == types.LabelStyle.Primary, "label primary");
+    check_true(bag.items[1].labels[1].style == types.LabelStyle.Secondary, "label secondary");
+
+    bag.clear();
+    check_true(bag.is_empty(), "bag cleared");
+    check_eq_int(bag.error_count(), 0, "bag cleared error_count");
+}
+
+fn run_self_test() {
+    test_buf();
+    test_path();
+    test_checked();
+    test_lists_sets_keys();
+    test_diag();
+    print("bootstrap self-test ok");
+}
+
+fn main() {
+    let args = env.args();
+    if len(args) == 1 and args[0] == "--self-test" {
+        run_self_test();
+        return;
+    }
+    if len(args) == 0 {
+        print("usage: typhoon-stage1 [--self-test]");
+        return;
+    }
+    eprint(f"unknown argument: {args[0]}");
+    process.exit(2);
+}

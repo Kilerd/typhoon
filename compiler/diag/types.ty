@@ -1,0 +1,228 @@
+# Core diagnostic and source location data structures.
+#
+# Spans are flat `(file_id, start_byte, end_byte)` value tuples so they can be
+# copied cheaply and used directly as `dict` / `set` keys.
+
+pub const DUMMY_FILE_ID: int = -1;
+
+pub fn span_new(file: int, start: int, end: int) -> tuple<int, int, int> {
+    if start <= end {
+        return (file, start, end);
+    }
+    return (file, end, start);
+}
+
+pub fn span_dummy() -> tuple<int, int, int> {
+    return (DUMMY_FILE_ID, 0, 0);
+}
+
+pub fn span_file(sp: tuple<int, int, int>) -> int {
+    return sp[0];
+}
+
+pub fn span_start(sp: tuple<int, int, int>) -> int {
+    return sp[1];
+}
+
+pub fn span_end(sp: tuple<int, int, int>) -> int {
+    return sp[2];
+}
+
+pub fn span_is_dummy(sp: tuple<int, int, int>) -> bool {
+    return sp[0] == DUMMY_FILE_ID;
+}
+
+pub fn span_merge(a: tuple<int, int, int>, b: tuple<int, int, int>) -> tuple<int, int, int> {
+    if span_is_dummy(a) {
+        return b;
+    }
+    if span_is_dummy(b) or a[0] != b[0] {
+        return a;
+    }
+    return (a[0], min(a[1], b[1]), max(a[2], b[2]));
+}
+
+pub enum Severity {
+    Error
+    Warning
+}
+
+pub enum LabelStyle {
+    Primary
+    Secondary
+}
+
+pub struct Label {
+    span: tuple<int, int, int>
+    message: str
+    style: LabelStyle
+}
+
+impl Label {
+    pub fn primary(span: tuple<int, int, int>, message: str) -> Self {
+        return Label(span=span, message=message, style=LabelStyle.Primary);
+    }
+
+    pub fn secondary(span: tuple<int, int, int>, message: str) -> Self {
+        return Label(span=span, message=message, style=LabelStyle.Secondary);
+    }
+}
+
+pub struct Diagnostic {
+    severity: Severity
+    message: str
+    labels: list<Label>
+    notes: list<str>
+    helps: list<str>
+}
+
+impl Diagnostic {
+    pub fn new(severity: Severity, message: str) -> Self {
+        let labels: list<Label> = [];
+        let notes: list<str> = [];
+        let helps: list<str> = [];
+        return Diagnostic(
+            severity=severity,
+            message=message,
+            labels=labels,
+            notes=notes,
+            helps=helps,
+        );
+    }
+
+    pub fn error(message: str) -> Self {
+        return Diagnostic.new(Severity.Error, message);
+    }
+
+    pub fn warning(message: str) -> Self {
+        return Diagnostic.new(Severity.Warning, message);
+    }
+
+    pub fn add_label(self, span: tuple<int, int, int>, message: str) {
+        self.labels.append(Label.primary(span, message));
+    }
+
+    pub fn add_secondary(self, span: tuple<int, int, int>, message: str) {
+        self.labels.append(Label.secondary(span, message));
+    }
+
+    pub fn add_note(self, note: str) {
+        self.notes.append(note);
+    }
+
+    pub fn add_help(self, help: str) {
+        self.helps.append(help);
+    }
+
+    pub fn is_error(self) -> bool {
+        return self.severity == Severity.Error;
+    }
+}
+
+pub struct SourceFile {
+    id: int
+    name: str
+    text: str
+    line_starts: list<int>
+}
+
+impl SourceFile {
+    pub fn new(id: int, name: str, text: str) -> Self {
+        let line_starts: list<int> = [0];
+        let raw = text.encode();
+        let n = len(raw);
+        let mut i = 0;
+        while i < n {
+            if raw[i] == 0x0A {
+                line_starts.append(i + 1);
+            }
+            i += 1;
+        }
+        return SourceFile(id=id, name=name, text=text, line_starts=line_starts);
+    }
+}
+
+pub fn line_col(sf: SourceFile, offset: int) -> tuple<int, int> {
+    let raw = sf.text.encode();
+    let text_len = len(raw);
+    let mut off = offset;
+    if off < 0 {
+        off = 0;
+    } else if off > text_len {
+        off = text_len;
+    }
+
+    # Binary search for the last line start <= off.
+    let mut lo = 0;
+    let mut hi = len(sf.line_starts);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) // 2;
+        if sf.line_starts[mid] <= off {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let line_start = sf.line_starts[lo];
+
+    # Snap down to a UTF-8 character boundary if off fell inside a multi-byte sequence.
+    while off > line_start and off < text_len and (raw[off] & 0xC0) == 0x80 {
+        off -= 1;
+    }
+
+    let mut col = 1;
+    let mut k = line_start;
+    while k < off {
+        if (raw[k] & 0xC0) != 0x80 {
+            col += 1;
+        }
+        k += 1;
+    }
+    return (lo + 1, col);
+}
+
+pub struct DiagnosticBag {
+    items: list<Diagnostic>
+}
+
+impl DiagnosticBag {
+    pub fn new() -> Self {
+        let items: list<Diagnostic> = [];
+        return DiagnosticBag(items=items);
+    }
+
+    pub fn emit(self, diag: Diagnostic) {
+        self.items.append(diag);
+    }
+
+    pub fn error_count(self) -> int {
+        let mut count = 0;
+        for d in self.items {
+            if d.is_error() {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    pub fn has_errors(self) -> bool {
+        for d in self.items {
+            if d.is_error() {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    pub fn len(self) -> int {
+        return len(self.items);
+    }
+
+    pub fn is_empty(self) -> bool {
+        return len(self.items) == 0;
+    }
+
+    pub fn clear(self) {
+        self.items.clear();
+    }
+}

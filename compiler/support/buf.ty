@@ -1,0 +1,251 @@
+# Linear-time byte output buffer, radix integer parsing, and LLVM IR formatting helpers.
+
+const INT_MAX: int = 9223372036854775807;
+
+fn hex_upper(nibble: int) -> int {
+    if nibble < 10 {
+        return 48 + nibble;
+    }
+    return 55 + nibble;
+}
+
+fn is_finite_float(v: float) -> bool {
+    return ((v.to_bits() >> 52) & 0x7FF) != 0x7FF;
+}
+
+fn digit_value(b: int, radix: int) -> int {
+    let mut val = -1;
+    if b >= 0x30 and b <= 0x39 {
+        val = b - 0x30;
+    } else if b >= 0x41 and b <= 0x46 {
+        val = 10 + (b - 0x41);
+    } else if b >= 0x61 and b <= 0x66 {
+        val = 10 + (b - 0x61);
+    }
+    if val >= 0 and val < radix {
+        return val;
+    }
+    return -1;
+}
+
+fn parse_radix_int(s: str, radix: int, prefix_lo: int, prefix_hi: int) -> int | None {
+    let raw = s.encode();
+    let n = len(raw);
+    let mut i = 0;
+    if n >= 2 and raw[0] == 0x30 and (raw[1] == prefix_lo or raw[1] == prefix_hi) {
+        i = 2;
+    }
+    let mut acc = 0;
+    let mut seen_digit = False;
+    while i < n {
+        let b = raw[i];
+        if b == 0x5F {
+            i += 1;
+            continue;
+        }
+        let d = digit_value(b, radix);
+        if d < 0 {
+            return None;
+        }
+        seen_digit = True;
+        if acc > (INT_MAX - d) // radix {
+            return None;
+        }
+        acc = acc * radix + d;
+        i += 1;
+    }
+    if not seen_digit {
+        return None;
+    }
+    return acc;
+}
+
+fn count_significant_digits(raw: bytes) -> int {
+    let n = len(raw);
+    let mut i = 0;
+    let mut started = False;
+    let mut count = 0;
+    while i < n {
+        let b = raw[i];
+        if b == 0x65 or b == 0x45 {
+            break;
+        }
+        if b >= 0x30 and b <= 0x39 {
+            if b != 0x30 {
+                started = True;
+            }
+            if started {
+                count += 1;
+            }
+        }
+        i += 1;
+    }
+    return count;
+}
+
+pub struct ByteBuf {
+    data: bytes
+}
+
+impl ByteBuf {
+    pub fn new() -> Self {
+        return ByteBuf(data=bytes());
+    }
+
+    pub fn push_str(self, s: str) {
+        self.data.extend(s);
+    }
+
+    pub fn push_byte(self, b: int) {
+        self.data.append(b);
+    }
+
+    pub fn push_int(self, n: int) {
+        self.data.extend(f"{n}");
+    }
+
+    pub fn push_char(self, cp: int) {
+        self.data.extend(chr(cp));
+    }
+
+    pub fn push_hex_byte_upper(self, b: int) {
+        let masked = b & 0xFF;
+        self.data.append(hex_upper((masked >> 4) & 0xF));
+        self.data.append(hex_upper(masked & 0xF));
+    }
+
+    pub fn push_hex_u64(self, n: int) {
+        let mut shift = 60;
+        while shift >= 0 {
+            self.data.append(hex_upper((n >> shift) & 0xF));
+            shift -= 4;
+        }
+    }
+
+    pub fn push_ir_escaped_bytes(self, s: str) {
+        let raw = s.encode();
+        let n = len(raw);
+        let mut run = 0;
+        let mut i = 0;
+        while i < n {
+            let b = raw[i];
+            if b == 0x22 or b == 0x5C or b < 0x20 or b >= 0x7F {
+                if i > run {
+                    self.data.extend(raw[run:i]);
+                }
+                self.data.append(0x5C);
+                self.push_hex_byte_upper(b);
+                run = i + 1;
+            }
+            i += 1;
+        }
+        if run < n {
+            self.data.extend(raw[run:n]);
+        }
+    }
+
+    pub fn len(self) -> int {
+        return len(self.data);
+    }
+
+    pub fn is_empty(self) -> bool {
+        return len(self.data) == 0;
+    }
+
+    pub fn clear(self) {
+        self.data.clear();
+    }
+
+    pub fn to_bytes(self) -> bytes {
+        return self.data[:];
+    }
+
+    pub fn to_str(self) -> str {
+        return self.data.decode().expect("ByteBuf: invalid UTF-8");
+    }
+}
+
+pub fn parse_hex_int(s: str) -> int | None {
+    return parse_radix_int(s, 16, 0x78, 0x58);
+}
+
+pub fn parse_bin_int(s: str) -> int | None {
+    return parse_radix_int(s, 2, 0x62, 0x42);
+}
+
+pub fn parse_oct_int(s: str) -> int | None {
+    return parse_radix_int(s, 8, 0x6F, 0x4F);
+}
+
+pub fn format_float_ir(v: float) -> str {
+    if not is_finite_float(v) {
+        let buf = ByteBuf.new();
+        buf.push_str("0x");
+        buf.push_hex_u64(v.to_bits());
+        return buf.to_str();
+    }
+    let text = str(v);
+    let raw = text.encode();
+    if count_significant_digits(raw) >= 16 {
+        let buf = ByteBuf.new();
+        buf.push_str("0x");
+        buf.push_hex_u64(v.to_bits());
+        return buf.to_str();
+    }
+    let n = len(raw);
+    let mut e_pos = -1;
+    let mut has_dot = False;
+    let mut i = 0;
+    while i < n {
+        let b = raw[i];
+        if b == 0x2E {
+            has_dot = True;
+        } else if b == 0x65 or b == 0x45 {
+            e_pos = i;
+            break;
+        }
+        i += 1;
+    }
+    let out = ByteBuf.new();
+    if e_pos < 0 {
+        out.push_str(text);
+        if not has_dot {
+            out.push_str(".0");
+        }
+        return out.to_str();
+    }
+    out.data.extend(raw[0:e_pos]);
+    if not has_dot {
+        out.push_str(".0");
+    }
+    out.push_byte(0x65);
+    let mut exp_start = e_pos + 1;
+    if exp_start < n and raw[exp_start] == 0x2B {
+        exp_start += 1;
+    }
+    out.data.extend(raw[exp_start:n]);
+    return out.to_str();
+}
+
+pub fn pad_zero(n: int, width: int) -> str {
+    let text = str(n);
+    let raw = text.encode();
+    let total = len(raw);
+    if total >= width {
+        return text;
+    }
+    let pad = width - total;
+    let out = ByteBuf.new();
+    let mut start = 0;
+    if total > 0 and raw[0] == 0x2D {
+        out.push_byte(0x2D);
+        start = 1;
+    }
+    let mut i = 0;
+    while i < pad {
+        out.push_byte(0x30);
+        i += 1;
+    }
+    out.data.extend(raw[start:total]);
+    return out.to_str();
+}

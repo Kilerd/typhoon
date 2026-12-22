@@ -1,0 +1,33 @@
+# Deterministic key encoding for dictionary/set lookups on composite keys.
+
+import support.buf.ByteBuf;
+
+pub fn encode_int_list_key(xs: list<int>) -> str {
+    let out = ByteBuf.new();
+    let n = len(xs);
+    let mut i = 0;
+    while i < n {
+        if i > 0 {
+            out.push_byte(0x2C);
+        }
+        out.push_int(xs[i]);
+        i += 1;
+    }
+    return out.to_str();
+}
+
+pub fn encode_tagged_int_list_key(tag: int, xs: list<int>) -> str {
+    let out = ByteBuf.new();
+    out.push_int(tag);
+    out.push_byte(0x3A);
+    let n = len(xs);
+    let mut i = 0;
+    while i < n {
+        if i > 0 {
+            out.push_byte(0x2C);
+        }
+        out.push_int(xs[i]);
+        i += 1;
+    }
+    return out.to_str();
+}

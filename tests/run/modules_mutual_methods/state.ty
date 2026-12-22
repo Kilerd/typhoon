@@ -1,0 +1,11 @@
+pub struct Checker {
+    depth: int
+    trace: list<str>
+}
+
+impl Checker {
+    pub fn new() -> Self {
+        let trace: list<str> = [];
+        return Self(depth=0, trace=trace);
+    }
+}
