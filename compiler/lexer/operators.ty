@@ -73,7 +73,7 @@ fn scan_bang(s: cursor.Scanner, start: int) -> TokenKind | None {
     return None;
 }
 
-fn scan_simple_operator(s: cursor.Scanner, cp: int, start: int) -> TokenKind | None {
+fn scan_simple_operator(s: cursor.Scanner, cp: int) -> TokenKind | None {
     if cp == 0x2B {
         return pick_eq(s, TokenKind.PlusEq, TokenKind.Plus);
     }
@@ -120,7 +120,7 @@ pub fn scan_operator(s: cursor.Scanner) {
         }
         return;
     }
-    let simple = scan_simple_operator(s, cp, start);
+    let simple = scan_simple_operator(s, cp);
     if simple is not None {
         s.emit(simple, start, s.pos);
         return;

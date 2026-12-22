@@ -146,6 +146,118 @@ fn test_strings_bytes_fstrings() {
     assert_eq_int(types.span_end(frag[0].span), 10, "fragment span end");
 }
 
+fn test_unicode_escape_debug() {
+    assert_eq_str(
+        lex_dump_ok("\"\\u{2764}\\u{fe0f}\" \"e\\u{301}\" \"\\u{e34}\" \"\\u{ff9e}\\u{ff9f}\"", "unicode debug"),
+        "Str \"❤\\u{fe0f}\" @0..18 line_start\nStr \"e\\u{301}\" @19..29\nStr \"\\u{e34}\" @30..39\nStr \"ﾞﾟ\" @40..58\nEof @58..58",
+        "unicode debug dump",
+    );
+    let heart_src = "\"\u{2764}\u{fe0f}\"";
+    assert_eq_str(
+        lex_dump_ok(heart_src, "literal heart emoji"),
+        "Str \"❤\\u{fe0f}\" @0..8 line_start\nEof @8..8",
+        "literal heart emoji dump",
+    );
+    assert_lex_error("\u{301}", "unknown character `\\u{301}`", "bare combining accent");
+    assert_lex_error("\u{e34}", "unknown character `\\u{e34}`", "bare thai mark");
+    assert_lex_error("\"\\\u{301}\"", "unknown character escape `\\\\u{301}`", "escaped combining accent");
+}
+
+fn assert_diag_fields(
+    src: str,
+    msg: str,
+    sp_start: int,
+    sp_end: int,
+    label_msg: str,
+    help_msg: str | None,
+    note_msg: str | None,
+    label: str,
+) {
+    let diags = types.DiagnosticBag.new();
+    lexer_mod.tokenize(0, src, diags);
+    assert_eq_int(diags.error_count(), 1, f"{label}: error count");
+    let d = diags.items[0];
+    assert_eq_str(d.message, msg, f"{label}: message");
+    assert_true(len(d.labels) >= 1, f"{label}: has primary label");
+    assert_eq_int(types.span_start(d.labels[0].span), sp_start, f"{label}: span start");
+    assert_eq_int(types.span_end(d.labels[0].span), sp_end, f"{label}: span end");
+    assert_eq_str(d.labels[0].message, label_msg, f"{label}: label msg");
+    if help_msg is not None {
+        assert_eq_int(len(d.helps), 1, f"{label}: help count");
+        assert_eq_str(d.helps[0], help_msg, f"{label}: help");
+    } else {
+        assert_eq_int(len(d.helps), 0, f"{label}: no help");
+    }
+    if note_msg is not None {
+        assert_eq_int(len(d.notes), 1, f"{label}: note count");
+        assert_eq_str(d.notes[0], note_msg, f"{label}: note");
+    } else {
+        assert_eq_int(len(d.notes), 0, f"{label}: no note");
+    }
+}
+
+fn test_detailed_diagnostics() {
+    assert_diag_fields(
+        "!",
+        "unknown character `!`",
+        0,
+        1,
+        "not a typhoon operator",
+        "use `not` for logical negation, `!=` for inequality",
+        None,
+        "diag bang",
+    );
+    assert_diag_fields(
+        "9223372036854775808",
+        "integer literal is too large for `int`",
+        0,
+        19,
+        "does not fit in a 64-bit signed integer",
+        None,
+        "`int` is a 64-bit signed integer, see DESIGN 1.4",
+        "diag int overflow",
+    );
+    assert_diag_fields(
+        "x = 'oops",
+        "unterminated string literal",
+        4,
+        5,
+        "this string is never closed",
+        "add a closing `'`",
+        "typhoon string literals may not span multiple lines",
+        "diag unterm str",
+    );
+    assert_diag_fields(
+        "\"a\\qb\"",
+        "unknown character escape `\\q`",
+        2,
+        4,
+        "unknown escape sequence",
+        "write `\\\\` for a literal backslash",
+        None,
+        "diag unknown esc",
+    );
+    assert_diag_fields(
+        "b\"é\"",
+        "non-ASCII character in a bytes literal",
+        2,
+        4,
+        "not ASCII",
+        "write its UTF-8 bytes as `\\xNN` escapes, or use `\"...\".encode()`",
+        None,
+        "diag non-ascii bytes",
+    );
+    let diags = types.DiagnosticBag.new();
+    lexer_mod.tokenize(0, "f\"{x\"", diags);
+    assert_eq_int(diags.error_count(), 1, "diag nested quote count");
+    let d = diags.items[0];
+    assert_eq_int(len(d.labels), 2, "diag nested quote labels");
+    assert_true(d.labels[1].style == types.LabelStyle.Secondary, "diag nested quote secondary");
+    assert_eq_int(types.span_start(d.labels[1].span), 2, "diag nested quote sec start");
+    assert_eq_int(types.span_end(d.labels[1].span), 3, "diag nested quote sec end");
+    assert_eq_str(d.labels[1].message, "inside this hole", "diag nested quote sec msg");
+}
+
 fn test_lexical_errors() {
     assert_lex_error("!", "unknown character `!`", "lone bang");
     assert_lex_error("$", "unknown character `$`", "dollar");
@@ -178,5 +290,7 @@ pub fn run_lexer_self_test() {
     test_operators_and_layout();
     test_numbers();
     test_strings_bytes_fstrings();
+    test_unicode_escape_debug();
+    test_detailed_diagnostics();
     test_lexical_errors();
 }

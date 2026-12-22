@@ -1,5 +1,6 @@
 # Formatting, escaping, UTF-8 decoding, and whitespace helpers for the lexer.
 
+import lexer.unicode_table.is_non_printable_unicode;
 import support.buf.ByteBuf;
 import support.checked;
 
@@ -21,25 +22,6 @@ fn push_hex_lower_trimmed(out: ByteBuf, cp: int) {
         }
         shift -= 4;
     }
-}
-
-fn is_non_printable_unicode(cp: int) -> bool {
-    if cp == 0x00A0 or cp == 0x00AD or cp == 0x034F or cp == 0x061C or cp == 0x1680 {
-        return True;
-    }
-    if (cp >= 0x2000 and cp <= 0x200F) or (cp >= 0x2028 and cp <= 0x202F) {
-        return True;
-    }
-    if (cp >= 0x205F and cp <= 0x206F) or cp == 0x3000 or cp == 0xFEFF {
-        return True;
-    }
-    if (cp >= 0xFFF9 and cp <= 0xFFFB) or (cp >= 0xE000 and cp <= 0xF8FF) {
-        return True;
-    }
-    if cp >= 0xF0000 and cp <= 0x10FFFF {
-        return True;
-    }
-    return False;
 }
 
 pub fn utf8_decode_at(raw: bytes, pos: int) -> tuple<int, int> {

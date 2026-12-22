@@ -111,15 +111,25 @@ fn non_keyword_variant_name(kind: TokenKind) -> str {
         TokenKind.At => { return "At"; }
         TokenKind.Question => { return "Question"; }
         TokenKind.Eof => { return "Eof"; }
-        _ => { return "Unknown"; }
+        TokenKind.Fn | TokenKind.Struct | TokenKind.Union | TokenKind.Enum | TokenKind.Impl
+            | TokenKind.Trait | TokenKind.Let | TokenKind.Mut | TokenKind.Const | TokenKind.Pub
+            | TokenKind.Extern | TokenKind.If | TokenKind.Elif | TokenKind.Else | TokenKind.While
+            | TokenKind.For | TokenKind.In | TokenKind.Not | TokenKind.And | TokenKind.Or
+            | TokenKind.Return | TokenKind.Break | TokenKind.Continue | TokenKind.Pass
+            | TokenKind.KwTrue | TokenKind.KwFalse | TokenKind.KwNone | TokenKind.KwOk
+            | TokenKind.KwErr | TokenKind.Is | TokenKind.Import | TokenKind.From | TokenKind.Try
+            | TokenKind.Except | TokenKind.Finally | TokenKind.Raise | TokenKind.Match
+            | TokenKind.Case | TokenKind.As => {
+            let kw = keyword_variant_name(kind);
+            if kw is not None {
+                return kw;
+            }
+            return "Eof";
+        }
     }
 }
 
 pub fn variant_name(kind: TokenKind) -> str {
-    let kw = keyword_variant_name(kind);
-    if kw is not None {
-        return kw;
-    }
     return non_keyword_variant_name(kind);
 }
 

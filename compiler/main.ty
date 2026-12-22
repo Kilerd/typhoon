@@ -485,7 +485,7 @@ fn run_self_test() {
 fn run_dump_tokens(file_path: str) {
     let content = fs.read_text(file_path);
     if content is Err {
-        eprint(f"error: cannot read `{file_path}`: {content.message()}");
+        eprint(f"error: {content.message()}");
         process.exit(2);
     }
     let diags = types.DiagnosticBag.new();
