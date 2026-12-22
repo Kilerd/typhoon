@@ -108,7 +108,7 @@ fn mkdir_retry_eintr(path: &[u8]) -> Result<(), libc::c_int> {
 #[cfg(unix)]
 fn stat_is_dir(path: &[u8]) -> bool {
     let c_path = to_c_path(path);
-    // SAFETY: `libc::stat` is a POD C struct written by `libc::stat`.
+    // SAFETY: An all-zero bit pattern is a valid representation for `libc::stat`.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `c_path` is NUL-terminated with no interior NULs and `st` is writable.
     if unsafe { libc::stat(c_path.as_ptr().cast(), &mut st) } != 0 {
@@ -194,7 +194,7 @@ fn remove_file_unix(path: &[u8]) -> Result<(), IoErrKind> {
     let errno = crate::errno::get();
     #[cfg(target_os = "macos")]
     if errno == libc::EPERM {
-        // SAFETY: `libc::stat` is a POD C struct written by `libc::lstat`.
+        // SAFETY: An all-zero bit pattern is a valid representation for `libc::stat`.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: `c_path` is NUL-terminated and `st` is writable.
         if unsafe { libc::lstat(c_path.as_ptr().cast(), &mut st) } == 0
@@ -316,7 +316,7 @@ fn open_parent_for_remove(
 
 #[cfg(unix)]
 fn fstatat_nofollow(dirfd: libc::c_int, c_name: &[u8]) -> Result<libc::stat, libc::c_int> {
-    // SAFETY: `libc::stat` is a POD C struct written by `libc::fstatat`.
+    // SAFETY: An all-zero bit pattern is a valid representation for `libc::stat`.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `dirfd` is `AT_FDCWD` or an open directory fd, `c_name` is
     // NUL-terminated, and `st` is writable.
@@ -346,7 +346,10 @@ fn unlinkat_raw(dirfd: libc::c_int, c_name: &[u8], flags: libc::c_int) -> Result
 }
 
 #[cfg(unix)]
-fn open_dir_frame(parent_fd: libc::c_int, name_in_parent: Vec<u8>) -> Result<DirFrame, IoErrKind> {
+fn open_dir_frame(
+    parent_fd: libc::c_int,
+    name_in_parent: Vec<u8>,
+) -> Result<DirFrame, libc::c_int> {
     let fd = loop {
         // SAFETY: `parent_fd` is `AT_FDCWD` or an open directory fd, and
         // `name_in_parent` is NUL-terminated with no interior NULs.
@@ -362,7 +365,7 @@ fn open_dir_frame(parent_fd: libc::c_int, name_in_parent: Vec<u8>) -> Result<Dir
         }
         let errno = crate::errno::get();
         if errno != libc::EINTR {
-            return Err(IoErrKind::from_errno(errno));
+            return Err(errno);
         }
     };
     let fd_guard = RawFdGuard(fd);
@@ -371,7 +374,7 @@ fn open_dir_frame(parent_fd: libc::c_int, name_in_parent: Vec<u8>) -> Result<Dir
     if dirp.is_null() {
         let errno = crate::errno::get();
         drop(fd_guard);
-        return Err(IoErrKind::from_errno(errno));
+        return Err(errno);
     }
     let _ = fd_guard.into_raw();
     let dir_guard = DirGuard(dirp);
@@ -411,23 +414,57 @@ fn next_dir_entry(dirp: *mut libc::DIR) -> Result<Option<Vec<u8>>, IoErrKind> {
 }
 
 #[cfg(unix)]
+fn map_child_open_errno(errno: libc::c_int) -> IoErrKind {
+    // A child directory swapped to a non-directory or symlink mid-traversal
+    // must not misreport top-level `NotFound` while leaving a partial tree.
+    if errno == libc::ENOTDIR || errno == libc::ELOOP {
+        IoErrKind::Other
+    } else {
+        IoErrKind::from_errno(errno)
+    }
+}
+
+#[cfg(unix)]
 fn remove_dir_tree_unix(pfd: libc::c_int, c_target: Vec<u8>) -> Result<(), IoErrKind> {
-    let mut stack = vec![open_dir_frame(pfd, c_target)?];
-    while let Some(frame) = stack.last_mut() {
+    let root = open_dir_frame(pfd, c_target).map_err(IoErrKind::from_errno)?;
+    let mut stack = vec![root];
+    while !stack.is_empty() {
+        let is_child = stack.len() > 1;
+        let Some(frame) = stack.last_mut() else {
+            break;
+        };
         if let Some(child_name) = next_dir_entry(frame.dirp.0)? {
             let dirfd = frame.dirfd;
-            let st = fstatat_nofollow(dirfd, &child_name).map_err(IoErrKind::from_errno)?;
+            let st = match fstatat_nofollow(dirfd, &child_name) {
+                Ok(st) => st,
+                Err(libc::ENOENT) => {
+                    frame.made_progress = true;
+                    continue;
+                }
+                Err(errno) => return Err(IoErrKind::from_errno(errno)),
+            };
             if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
-                let child = open_dir_frame(dirfd, child_name)?;
-                stack.push(child);
+                match open_dir_frame(dirfd, child_name) {
+                    Ok(child) => stack.push(child),
+                    Err(libc::ENOENT) => frame.made_progress = true,
+                    Err(errno) => return Err(map_child_open_errno(errno)),
+                }
             } else {
-                unlinkat_raw(dirfd, &child_name, 0).map_err(IoErrKind::from_errno)?;
-                frame.made_progress = true;
+                match unlinkat_raw(dirfd, &child_name, 0) {
+                    Ok(()) | Err(libc::ENOENT) => frame.made_progress = true,
+                    Err(errno) => return Err(IoErrKind::from_errno(errno)),
+                }
             }
             continue;
         }
         match unlinkat_raw(frame.parent_fd, &frame.name_in_parent, libc::AT_REMOVEDIR) {
             Ok(()) => {
+                stack.pop();
+                if let Some(parent) = stack.last_mut() {
+                    parent.made_progress = true;
+                }
+            }
+            Err(libc::ENOENT) if is_child => {
                 stack.pop();
                 if let Some(parent) = stack.last_mut() {
                     parent.made_progress = true;
@@ -526,7 +563,8 @@ pub unsafe extern "C" fn ty_fs_make_temp_dir(
     ty_rt_flush_stdout();
     // SAFETY: Caller guarantees `prefix` is a well-formed `str` value.
     let prefix_bytes = unsafe { str_bytes(prefix) };
-    // SAFETY: `"TMPDIR\0"` is a static NUL-terminated key; Typhoon is single-threaded.
+    // SAFETY: `"TMPDIR\0"` is a static NUL-terminated key; this runtime never
+    // calls `setenv`/`putenv`, so the pointer stays valid until copied below.
     let raw_env = unsafe { libc::getenv(c"TMPDIR".as_ptr()) };
     let raw_tmpdir = if raw_env.is_null() {
         None
@@ -548,7 +586,12 @@ pub unsafe extern "C" fn ty_fs_make_temp_dir(
     match str_from_utf8(&template[..path_len]) {
         // SAFETY: `out` is this function's own argument, a writable pointer slot.
         Some(s) => unsafe { succeed(out, s) },
-        None => io_error_with_verb("make_temp_dir", IoErrKind::InvalidUtf8, &base),
+        None => {
+            // SAFETY: `template` is NUL-terminated and names the directory just
+            // created by `mkdtemp`; remove it so no empty directory leaks on error.
+            unsafe { libc::rmdir(template.as_ptr().cast()) };
+            io_error_with_verb("make_temp_dir", IoErrKind::InvalidUtf8, &base)
+        }
     }
 }
 

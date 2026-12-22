@@ -19,9 +19,16 @@ fn main() {
         !ir.contains("not_found"),
         "not_found must be inlined with no runtime declaration:\n{ir}"
     );
+    let lines: Vec<&str> = ir.lines().map(str::trim).collect();
+    let has_inline_pair = lines.windows(2).any(|w| {
+        let Some((reg, rhs)) = w[0].split_once(" = load i64, ptr ") else {
+            return false;
+        };
+        rhs.ends_with(", align 8") && w[1].contains(&format!("= icmp eq i64 {reg}, 1"))
+    });
     assert!(
-        ir.contains("load i64, ptr") && ir.contains("icmp eq i64") && ir.contains(", 1"),
-        "expected inline load i64 + icmp eq ..., 1:\n{ir}"
+        has_inline_pair,
+        "expected adjacent `load i64, ptr ..., align 8` + `icmp eq i64 %reg, 1`:\n{ir}"
     );
 }
 

@@ -20,13 +20,19 @@ fn main() {
         !wat.contains("not_found"),
         "not_found must not import any runtime function:\n{wat}"
     );
-    let main_idx = wat.find("$ty_user_main").expect("main func");
-    let main_body = &wat[main_idx..];
+    let main_start = wat.find("(func $ty_user_main").expect("main func");
+    let after_start = &wat[main_start + 1..];
+    let main_end = after_start
+        .find("\n  (func ")
+        .map_or(wat.len(), |off| main_start + 1 + off);
+    let main_body = &wat[main_start..main_end];
+    let main_lines: Vec<&str> = main_body.lines().map(str::trim).collect();
+    let has_inline_seq = main_lines
+        .windows(3)
+        .any(|w| w[0].starts_with("i64.load") && w[1] == "i64.const 1" && w[2] == "i64.eq");
     assert!(
-        main_body.contains("i64.load")
-            && main_body.contains("i64.const 1")
-            && main_body.contains("i64.eq"),
-        "expected inline i64.load / i64.const 1 / i64.eq:\n{main_body}"
+        has_inline_seq,
+        "expected consecutive `i64.load` / `i64.const 1` / `i64.eq` in $ty_user_main:\n{main_body}"
     );
 }
 

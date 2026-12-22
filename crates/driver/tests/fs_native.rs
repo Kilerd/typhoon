@@ -15,7 +15,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -129,6 +129,19 @@ fn main() -> Result<None, io.IoError> {
 // -- 2. remove_dir_all under write+search-only (-wx / 0300) parent -----------
 
 #[cfg(unix)]
+struct RestoreModeGuard {
+    path: PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl Drop for RestoreModeGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn remove_dir_all_succeeds_inside_wx_only_parent_dir() {
     // Root bypasses directory mode bits via CAP_DAC_OVERRIDE.
@@ -154,14 +167,74 @@ fn main() -> Result<None, io.IoError> {
     std::fs::create_dir_all(child.join("inner")).expect("mkdir victim/inner");
     std::fs::write(child.join("inner/f.txt"), "data").expect("write inner file");
     std::fs::set_permissions(&dropbox, std::fs::Permissions::from_mode(0o300)).expect("chmod 0300");
+    let _restore = RestoreModeGuard {
+        path: dropbox.clone(),
+        mode: 0o700,
+    };
 
     let (code, stdout, stderr) = run_bin(&bin, &[child.to_str().unwrap()], None);
-    let _ = std::fs::set_permissions(&dropbox, std::fs::Permissions::from_mode(0o700));
+    drop(_restore);
     assert_eq!(code, 0, "stderr={stderr}");
     assert_eq!(stdout, "ok\n");
     assert!(
         !child.exists(),
         "victim dir must be removed under 0300 parent"
+    );
+}
+
+// -- 2b. remove_dir_all on large flat + nested tree (RFC-0017 §7 #4(d)) ------
+
+#[cfg(unix)]
+#[test]
+fn remove_dir_all_large_flat_and_nested_tree() {
+    let scratch = Scratch::new("fs-large-tree");
+    let src = r#"
+import std.env;
+import std.fs;
+import std.io;
+
+fn main() -> Result<None, io.IoError> {
+    fs.remove_dir_all(env.args()[0])?;
+    print("ok");
+    return Ok(None);
+}
+"#;
+    let bin = compile_native("rm_large", src, scratch.path());
+    let sentinel_dir = scratch.join("sentinel_target");
+    std::fs::create_dir(&sentinel_dir).expect("mkdir sentinel_target");
+    let sentinel_file = sentinel_dir.join("keep.txt");
+    std::fs::write(&sentinel_file, "intact").expect("write sentinel");
+
+    let tree = scratch.join("large_tree");
+    let flat = tree.join("flat");
+    let nested = tree.join("nested");
+    std::fs::create_dir_all(&flat).expect("mkdir flat");
+    std::fs::create_dir_all(&nested).expect("mkdir nested");
+
+    for i in 0..5000 {
+        std::fs::File::create(flat.join(format!("f_{i:04}"))).expect("create flat file");
+    }
+    symlink(&sentinel_dir, flat.join("link_a")).expect("symlink flat link_a");
+    symlink(&sentinel_dir, flat.join("link_b")).expect("symlink flat link_b");
+
+    for d in 0..100 {
+        let sub = nested.join(format!("d_{d:03}"));
+        std::fs::create_dir(&sub).expect("mkdir sub");
+        for j in 0..20 {
+            std::fs::File::create(sub.join(format!("e_{j:02}"))).expect("create nested file");
+        }
+        if d % 25 == 0 {
+            symlink(&sentinel_dir, sub.join("link_sub")).expect("symlink nested");
+        }
+    }
+
+    let (code, stdout, stderr) = run_bin(&bin, &[tree.to_str().unwrap()], None);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(stdout, "ok\n");
+    assert!(!tree.exists(), "large tree must be completely removed");
+    assert_eq!(
+        std::fs::read_to_string(&sentinel_file).expect("sentinel readable"),
+        "intact"
     );
 }
 
