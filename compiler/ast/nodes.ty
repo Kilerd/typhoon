@@ -1,0 +1,362 @@
+# Mutually recursive AST core: expressions, statements, blocks, match arms,
+# and compile-time reflection statements and expressions.
+#
+# Co-located in one module because Typhoon enforces an acyclic module import
+# graph while `Expr`, `Block`, `Stmt`, `MatchArm`, `ElifBranch`, and reflection
+# nodes reference each other recursively.
+
+import ast.ops.BinOp;
+import ast.ops.BoolOp;
+import ast.ops.CmpOp;
+import ast.ops.UnaryOp;
+import ast.ops.Variant;
+import ast.patterns.LetPattern;
+import ast.patterns.Pattern;
+import ast.types.ConstIter;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypePattern;
+
+# ---- Expressions ----
+
+pub union FStringPart {
+    Literal(value: str, span: tuple<int, int, int>)
+    Expr(
+        expr: Expr,
+        spec: str | None,
+        spec_span: tuple<int, int, int> | None,
+        span: tuple<int, int, int>,
+    )
+}
+
+pub struct AssocCall {
+    target: Path
+    type_args: list<TypeExpr>
+    method: Ident
+    args: list<Arg>
+}
+
+pub struct AssocValue {
+    target: Path
+    type_args: list<TypeExpr>
+    member: Ident
+}
+
+pub struct Arg {
+    name: Ident | None
+    value: Expr
+    span: tuple<int, int, int>
+}
+
+pub struct CompareTail {
+    op: CmpOp
+    op_span: tuple<int, int, int>
+    rhs: Expr
+}
+
+pub struct DictEntry {
+    key: Expr
+    value: Expr
+}
+
+pub union CompClause {
+    For(var: Ident, iter: Expr, span: tuple<int, int, int>)
+    If(cond: Expr, span: tuple<int, int, int>)
+}
+
+pub struct Expr {
+    kind: ExprKind
+    span: tuple<int, int, int>
+}
+
+impl Expr {
+    pub fn new(kind: ExprKind, span: tuple<int, int, int>) -> Self {
+        return Expr(kind=kind, span=span);
+    }
+
+    pub fn is_aug_assign_target(self) -> bool {
+        match self.kind {
+            ExprKind.Name(_) => { return True; }
+            ExprKind.Attribute(..) => { return True; }
+            ExprKind.Index(..) => { return True; }
+            _ => { return False; }
+        }
+    }
+
+    pub fn is_assign_target(self) -> bool {
+        if self.is_aug_assign_target() {
+            return True;
+        }
+        match self.kind {
+            ExprKind.Tuple(items) => {
+                if len(items) == 0 {
+                    return False;
+                }
+                for item in items {
+                    if not item.is_assign_target() {
+                        return False;
+                    }
+                }
+                return True;
+            }
+            _ => { return False; }
+        }
+    }
+}
+
+# `None_` uses a trailing underscore because `None` is a reserved keyword.
+pub union ExprKind {
+    Int(int)
+    Float(float)
+    Str(str)
+    Bytes(bytes)
+    FString(list<FStringPart>)
+    Bool(bool)
+    None_
+    Name(Ident)
+    Attribute(base: Expr, attr: Ident)
+    Call(callee: Expr, type_args: list<TypeExpr> | None, args: list<Arg>)
+    AssocCall(AssocCall)
+    AssocValue(AssocValue)
+    Index(base: Expr, index: Expr)
+    Slice(base: Expr, start: Expr | None, stop: Expr | None)
+    Unary(op: UnaryOp, op_span: tuple<int, int, int>, expr: Expr)
+    Binary(op: BinOp, op_span: tuple<int, int, int>, lhs: Expr, rhs: Expr)
+    BoolOp(op: BoolOp, op_span: tuple<int, int, int>, lhs: Expr, rhs: Expr)
+    Compare(left: Expr, tail: list<CompareTail>)
+    List(list<Expr>)
+    ListComp(elem: Expr, clauses: list<CompClause>)
+    Dict(list<DictEntry>)
+    Set(list<Expr>)
+    DictComp(key: Expr, value: Expr, clauses: list<CompClause>)
+    SetComp(elem: Expr, clauses: list<CompClause>)
+    Tuple(list<Expr>)
+    ResultCtor(variant: Variant, value: Expr)
+    Propagate(Expr)
+    IsVariant(value: Expr, variant: Variant, negated: bool)
+    If(cond: Expr, then: Block, elifs: list<ElifBranch>, else_: Block | None)
+    Match(subject: Expr, arms: list<MatchArm>, span: tuple<int, int, int>)
+    Reflect(ReflectExpr)
+    Error
+}
+
+# ---- Blocks, statements, and match arms ----
+
+pub struct Block {
+    stmts: list<Stmt>
+    tail: Expr | None
+    open_end: bool
+    span: tuple<int, int, int>
+}
+
+fn elifs_have_value_tail(elifs: list<ElifBranch>) -> bool {
+    for elif_branch in elifs {
+        if elif_branch.body.has_value_tail() {
+            return True;
+        }
+    }
+    return False;
+}
+
+fn opt_block_has_value_tail(blk: Block | None) -> bool {
+    match blk {
+        None => { return False; }
+        b => { return b.has_value_tail(); }
+    }
+}
+
+impl Block {
+    pub fn new(stmts: list<Stmt>, span: tuple<int, int, int>) -> Self {
+        return Block(stmts=stmts, tail=None, open_end=False, span=span);
+    }
+
+    pub fn has_value_tail(self) -> bool {
+        if self.tail is not None {
+            return True;
+        }
+        if not self.open_end or len(self.stmts) == 0 {
+            return False;
+        }
+        let last = self.stmts[len(self.stmts) - 1];
+        match last.kind {
+            StmtKind.If(then=then, elifs=elifs, else_=else_, ..) => {
+                if then.has_value_tail() {
+                    return True;
+                }
+                if elifs_have_value_tail(elifs) {
+                    return True;
+                }
+                return opt_block_has_value_tail(else_);
+            }
+            StmtKind.Match(arms=arms, ..) => {
+                for arm in arms {
+                    if arm.body.has_value_tail() {
+                        return True;
+                    }
+                }
+                return False;
+            }
+            StmtKind.Reflect(stmt) => {
+                return stmt.has_value_tail();
+            }
+            _ => { return False; }
+        }
+    }
+}
+
+pub struct Stmt {
+    kind: StmtKind
+    span: tuple<int, int, int>
+    semi: tuple<int, int, int> | None
+}
+
+impl Stmt {
+    pub fn new(kind: StmtKind, span: tuple<int, int, int>) -> Self {
+        return Stmt(kind=kind, span=span, semi=None);
+    }
+
+    pub fn with_semi(
+        kind: StmtKind,
+        span: tuple<int, int, int>,
+        semi: tuple<int, int, int> | None,
+    ) -> Self {
+        return Stmt(kind=kind, span=span, semi=semi);
+    }
+
+    pub fn has_semi(self) -> bool {
+        return self.semi is not None;
+    }
+}
+
+pub struct ElifBranch {
+    cond: Expr
+    body: Block
+    span: tuple<int, int, int>
+}
+
+pub struct MatchArm {
+    pattern: Pattern
+    body: Block
+    span: tuple<int, int, int>
+}
+
+pub union StmtKind {
+    Expr(Expr)
+    Assign(target: Expr, value: Expr)
+    AugAssign(target: Expr, op: BinOp, op_span: tuple<int, int, int>, value: Expr)
+    Let(pattern: LetPattern, ty: TypeExpr | None, value: Expr | None)
+    Return(Expr | None)
+    If(cond: Expr, then: Block, elifs: list<ElifBranch>, else_: Block | None)
+    While(cond: Expr, body: Block)
+    For(var: Ident, mutable: bool, iter: Expr, body: Block)
+    Break
+    Continue
+    Match(subject: Expr, arms: list<MatchArm>, span: tuple<int, int, int>)
+    Reflect(ReflectStmt)
+}
+
+# ---- Compile-time reflection ----
+
+pub union ReflectStmt {
+    ConstMatch(ConstMatch)
+    ConstIf(ConstIf)
+    ConstFor(ConstFor)
+}
+
+impl ReflectStmt {
+    pub fn has_value_tail(self) -> bool {
+        match self {
+            ReflectStmt.ConstMatch(dispatch) => { return dispatch.has_value_tail(); }
+            ReflectStmt.ConstIf(chain) => { return chain.has_value_tail(); }
+            ReflectStmt.ConstFor(_) => { return False; }
+        }
+    }
+}
+
+pub union ReflectExpr {
+    ConstMatch(ConstMatch)
+    ConstIf(ConstIf)
+    ConstBuild(ConstBuild)
+    Meta(MetaExpr)
+}
+
+pub struct ConstMatch {
+    kind: ConstMatchKind
+    keyword: tuple<int, int, int>
+}
+
+impl ConstMatch {
+    pub fn has_value_tail(self) -> bool {
+        match self.kind {
+            ConstMatchKind.Type(arms=arms, ..) => {
+                for arm in arms {
+                    if arm.body.has_value_tail() {
+                        return True;
+                    }
+                }
+                return False;
+            }
+            ConstMatchKind.Variant(body=body, ..) => {
+                return body.has_value_tail();
+            }
+        }
+    }
+}
+
+pub union ConstMatchKind {
+    Type(subject: TypeExpr, arms: list<ConstMatchArm>)
+    Variant(subject: Expr, variant: Ident, payload: Ident, body: Block)
+}
+
+pub struct ConstMatchArm {
+    pattern: TypePattern
+    body: Block
+    span: tuple<int, int, int>
+}
+
+pub struct ConstIf {
+    cond: Expr
+    then: Block
+    elifs: list<ElifBranch>
+    else_: Block | None
+    keyword: tuple<int, int, int>
+}
+
+impl ConstIf {
+    pub fn has_value_tail(self) -> bool {
+        if self.then.has_value_tail() {
+            return True;
+        }
+        if elifs_have_value_tail(self.elifs) {
+            return True;
+        }
+        return opt_block_has_value_tail(self.else_);
+    }
+}
+
+pub struct ConstFor {
+    var: Ident
+    iter: ConstIter
+    iter_span: tuple<int, int, int>
+    body: Block
+    keyword: tuple<int, int, int>
+}
+
+pub struct ConstBuild {
+    target: TypeExpr
+    fields: BuildFields | None
+    keyword: tuple<int, int, int>
+}
+
+pub struct BuildFields {
+    var: Ident
+    body: Block
+}
+
+pub union MetaExpr {
+    Field(target: Expr, desc: Ident)
+    TypeName(TypeExpr)
+    UnionTag(Expr)
+    CompileError(Expr)
+}

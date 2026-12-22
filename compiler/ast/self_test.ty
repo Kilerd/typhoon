@@ -1,0 +1,765 @@
+# Self-tests for the `compiler/ast/` data model and helper methods.
+
+import std.process;
+
+import diag.types as diag_types;
+
+import ast.items;
+import ast.nodes;
+import ast.ops;
+import ast.patterns;
+import ast.types;
+
+fn fail(msg: str) {
+    eprint(f"ast self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_true(cond: bool, label: str) {
+    if not cond {
+        fail(label);
+    }
+}
+
+fn check_eq_int(actual: int, expected: int, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {actual}, expected {expected}");
+    }
+}
+
+fn check_eq_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+fn sp(start: int, end: int) -> tuple<int, int, int> {
+    return diag_types.span_new(0, start, end);
+}
+
+fn mk_ident(name: str, start: int, end: int) -> types.Ident {
+    return types.Ident.new(name, sp(start, end));
+}
+
+fn mk_name_expr(name: str) -> nodes.Expr {
+    let id = mk_ident(name, 0, len(name));
+    return nodes.Expr.new(nodes.ExprKind.Name(id), id.span);
+}
+
+fn mk_named_ty(name: str) -> types.TypeExpr {
+    let p = types.Path.from_ident(mk_ident(name, 0, len(name)));
+    let empty_args: list<types.TypeExpr> = [];
+    return types.TypeExpr.new(types.TypeExprKind.Named(name=p, args=empty_args), p.span());
+}
+
+fn mk_empty_block() -> nodes.Block {
+    let stmts: list<nodes.Stmt> = [];
+    return nodes.Block.new(stmts, sp(0, 0));
+}
+
+fn test_ops() {
+    check_eq_str(ops.UnaryOp.Neg.as_str(), "-", "UnaryOp.Neg");
+    check_eq_str(ops.UnaryOp.Pos.as_str(), "+", "UnaryOp.Pos");
+    check_eq_str(ops.UnaryOp.Not.as_str(), "not", "UnaryOp.Not");
+    check_eq_str(ops.UnaryOp.BitNot.as_str(), "~", "UnaryOp.BitNot");
+    check_true(ops.UnaryOp.Not.precedence() < ops.UnaryOp.Neg.precedence(), "unary prec");
+
+    let bin_ops: list<ops.BinOp> = [
+        ops.BinOp.Add, ops.BinOp.Sub, ops.BinOp.Mul, ops.BinOp.Div,
+        ops.BinOp.FloorDiv, ops.BinOp.Mod, ops.BinOp.Pow, ops.BinOp.BitAnd,
+        ops.BinOp.BitOr, ops.BinOp.BitXor, ops.BinOp.Shl, ops.BinOp.Shr,
+    ];
+    let bin_strs: list<str> = ["+", "-", "*", "/", "//", "%", "**", "&", "|", "^", "<<", ">>"];
+    let mut i = 0;
+    while i < len(bin_ops) {
+        check_eq_str(bin_ops[i].as_str(), bin_strs[i], f"BinOp {i}");
+        check_eq_str(bin_ops[i].aug_as_str(), bin_strs[i] + "=", f"BinOp aug {i}");
+        i += 1;
+    }
+    check_true(ops.BinOp.Pow.is_right_assoc(), "Pow right assoc");
+    check_true(not ops.BinOp.Add.is_right_assoc(), "Add left assoc");
+    check_true(ops.BinOp.BitOr.precedence() < ops.BinOp.BitXor.precedence(), "| < ^");
+    check_true(ops.BinOp.BitXor.precedence() < ops.BinOp.BitAnd.precedence(), "^ < &");
+    check_true(ops.BinOp.BitAnd.precedence() < ops.BinOp.Shl.precedence(), "& < <<");
+    check_true(ops.BinOp.Shl.precedence() < ops.BinOp.Add.precedence(), "<< < +");
+    check_true(ops.BinOp.Add.precedence() < ops.BinOp.Mul.precedence(), "+ < *");
+    check_true(ops.BinOp.Mul.precedence() < ops.BinOp.Pow.precedence(), "* < **");
+
+    check_eq_str(ops.BoolOp.And.as_str(), "and", "BoolOp.And");
+    check_eq_str(ops.BoolOp.Or.as_str(), "or", "BoolOp.Or");
+    check_true(ops.BoolOp.Or.precedence() < ops.BoolOp.And.precedence(), "or < and");
+
+    let cmp_ops: list<ops.CmpOp> = [
+        ops.CmpOp.Eq, ops.CmpOp.Ne, ops.CmpOp.Lt, ops.CmpOp.Le, ops.CmpOp.Gt,
+        ops.CmpOp.Ge, ops.CmpOp.Is, ops.CmpOp.IsNot, ops.CmpOp.In, ops.CmpOp.NotIn,
+    ];
+    let cmp_strs: list<str> = ["==", "!=", "<", "<=", ">", ">=", "is", "is not", "in", "not in"];
+    i = 0;
+    while i < len(cmp_ops) {
+        check_eq_str(cmp_ops[i].as_str(), cmp_strs[i], f"CmpOp {i}");
+        check_eq_int(cmp_ops[i].precedence(), 4, f"CmpOp prec {i}");
+        i += 1;
+    }
+
+    check_eq_str(ops.Variant.Ok_.as_str(), "Ok", "Variant.Ok_");
+    check_eq_str(ops.Variant.Err_.as_str(), "Err", "Variant.Err_");
+}
+
+fn test_types_and_paths() {
+    let id = mk_ident("total", 0, 5);
+    check_eq_str(id.as_str(), "total", "Ident.as_str");
+    check_true(id.span == sp(0, 5), "Ident.span");
+
+    let qual = types.Path.new([
+        mk_ident("geo", 0, 3),
+        mk_ident("shapes", 4, 10),
+        mk_ident("Circle", 11, 17),
+    ]);
+    check_eq_str(qual.text(), "geo.shapes.Circle", "Path.text");
+    check_eq_str(qual.first().as_str(), "geo", "Path.first");
+    check_eq_str(qual.last().as_str(), "Circle", "Path.last");
+    check_true(qual.span() == sp(0, 17), "Path.span");
+    check_true(qual.as_ident() is None, "Path.as_ident multi");
+    check_true(not qual.is_ident("Circle"), "Path.is_ident multi");
+
+    let plain = types.Path.from_ident(mk_ident("Point", 2, 7));
+    check_true(plain.is_ident("Point"), "Path.is_ident plain");
+    check_true(plain.as_ident() is not None, "Path.as_ident plain");
+
+    let int_ty = mk_named_ty("int");
+    let none_ty = types.TypeExpr.new(types.TypeExprKind.None_, sp(6, 10));
+    let opt_ty = types.TypeExpr.new(types.TypeExprKind.Union([int_ty, none_ty]), sp(0, 10));
+    let err_ty = types.TypeExpr.new(types.TypeExprKind.Error, sp(0, 1));
+    let ty_list: list<types.TypeExpr> = [int_ty, opt_ty, none_ty, err_ty];
+    check_eq_int(len(ty_list), 4, "TypeExprKind count");
+
+    let gp = types.GenericParam(name=mk_ident("T", 0, 1), bounds=[plain], span=sp(0, 8));
+    check_eq_str(gp.name.as_str(), "T", "GenericParam name");
+
+    let tp_w = types.TypePattern.new(types.TypePatternKind.Wildcard, sp(0, 1));
+    let tp_b = types.TypePattern.new(types.TypePatternKind.Binder(mk_ident("E", 0, 1)), sp(0, 1));
+    let all_tp: list<types.TypePattern> = [
+        tp_w,
+        types.TypePattern.new(types.TypePatternKind.Struct, sp(0, 6)),
+        types.TypePattern.new(types.TypePatternKind.Union, sp(0, 5)),
+        types.TypePattern.new(types.TypePatternKind.Enum, sp(0, 4)),
+        types.TypePattern.new(types.TypePatternKind.Tuple, sp(0, 5)),
+        types.TypePattern.new(types.TypePatternKind.List(tp_b), sp(0, 7)),
+        types.TypePattern.new(types.TypePatternKind.Set(tp_b), sp(0, 6)),
+        types.TypePattern.new(types.TypePatternKind.Dict(tp_b, tp_w), sp(0, 10)),
+        types.TypePattern.new(types.TypePatternKind.Result(tp_b, tp_w), sp(0, 12)),
+        types.TypePattern.new(types.TypePatternKind.Optional(tp_b), sp(0, 8)),
+        tp_b,
+        types.TypePattern.new(types.TypePatternKind.Type(int_ty), sp(0, 3)),
+        types.TypePattern.new(types.TypePatternKind.Error, sp(0, 1)),
+    ];
+    check_eq_int(len(all_tp), 13, "TypePatternKind count");
+
+    let iters: list<types.ConstIter> = [
+        types.ConstIter.Fields(int_ty),
+        types.ConstIter.TupleFields(int_ty),
+        types.ConstIter.Variants(int_ty),
+        types.ConstIter.VariantFields(mk_ident("v", 0, 1)),
+        types.ConstIter.Members(int_ty),
+    ];
+    check_eq_int(len(iters), 5, "ConstIter count");
+}
+
+fn test_patterns() {
+    let p_wild = patterns.Pattern.new(patterns.PatternKind.Wildcard, sp(0, 1));
+    let p_bind = patterns.Pattern.new(
+        patterns.PatternKind.Binding(name=mk_ident("x", 0, 1), mutable=True),
+        sp(0, 5),
+    );
+    let p_int = patterns.Pattern.new(patterns.PatternKind.Int(-7), sp(0, 2));
+    let p_bool = patterns.Pattern.new(patterns.PatternKind.Bool(True), sp(0, 4));
+    let p_str = patterns.Pattern.new(patterns.PatternKind.Str("hi"), sp(0, 4));
+    let p_none = patterns.Pattern.new(patterns.PatternKind.None_, sp(0, 4));
+    let p_res = patterns.Pattern.new(
+        patterns.PatternKind.Result(variant=ops.Variant.Ok_, inner=p_bind),
+        sp(0, 8),
+    );
+    let p_tup = patterns.Pattern.new(patterns.PatternKind.Tuple([p_int, p_str]), sp(0, 9));
+    let enum_path = types.Path.from_ident(mk_ident("Node", 0, 4));
+    let p_var_unit = patterns.Pattern.new(
+        patterns.PatternKind.Variant(
+            type_path=enum_path,
+            variant=mk_ident("Empty", 5, 10),
+            args=patterns.VariantPatArgs.Unit,
+        ),
+        sp(0, 10),
+    );
+    let p_var_tup = patterns.Pattern.new(
+        patterns.PatternKind.Variant(
+            type_path=enum_path,
+            variant=mk_ident("Num", 5, 8),
+            args=patterns.VariantPatArgs.Tuple([p_int]),
+        ),
+        sp(0, 12),
+    );
+    let nf = patterns.NamedPatField(name=mk_ident("lhs", 0, 3), pattern=p_wild);
+    let p_var_named = patterns.Pattern.new(
+        patterns.PatternKind.Variant(
+            type_path=enum_path,
+            variant=mk_ident("Bin", 5, 8),
+            args=patterns.VariantPatArgs.Named(fields=[nf], rest=True),
+        ),
+        sp(0, 20),
+    );
+    let p_or = patterns.Pattern.new(patterns.PatternKind.Or([p_var_unit, p_var_tup]), sp(0, 25));
+    let p_err = patterns.Pattern.new(patterns.PatternKind.Error, sp(0, 1));
+    let all_pats: list<patterns.Pattern> = [
+        p_wild, p_bind, p_int, p_bool, p_str, p_none, p_res,
+        p_tup, p_var_unit, p_var_tup, p_var_named, p_or, p_err,
+    ];
+    check_eq_int(len(all_pats), 13, "all pattern variants");
+
+    match p_var_named.kind {
+        patterns.PatternKind.Variant(args=patterns.VariantPatArgs.Named(fields=fs, rest=r), ..) => {
+            check_true(r, "named variant rest");
+            check_eq_str(fs[0].name.as_str(), "lhs", "named variant field");
+        }
+        _ => { fail("expected named variant pattern"); }
+    }
+
+    let e1 = patterns.LetElem(name=mk_ident("a", 0, 1), mutable=False);
+    let e2 = patterns.LetElem(name=mk_ident("b", 3, 4), mutable=True);
+    let lp_single = patterns.LetPattern.Single(e1);
+    let lp_tuple = patterns.LetPattern.Tuple([e1, e2]);
+    check_eq_int(len(lp_single.elems()), 1, "LetPattern.Single elems");
+    check_eq_int(len(lp_tuple.elems()), 2, "LetPattern.Tuple elems");
+    check_true(lp_tuple.elems()[1].mutable, "LetPattern mutable");
+}
+
+fn test_expr_targets_and_nesting() {
+    let x = mk_name_expr("x");
+    let attr = nodes.Expr.new(
+        nodes.ExprKind.Attribute(base=mk_name_expr("p"), attr=mk_ident("x", 2, 3)),
+        sp(0, 3),
+    );
+    let idx = nodes.Expr.new(
+        nodes.ExprKind.Index(
+            base=mk_name_expr("xs"),
+            index=nodes.Expr.new(nodes.ExprKind.Int(0), sp(3, 4)),
+        ),
+        sp(0, 5),
+    );
+    let num = nodes.Expr.new(nodes.ExprKind.Int(1), sp(0, 1));
+    let empty_args: list<nodes.Arg> = [];
+    let call = nodes.Expr.new(
+        nodes.ExprKind.Call(callee=mk_name_expr("f"), type_args=None, args=empty_args),
+        sp(0, 3),
+    );
+    let tup_ok = nodes.Expr.new(nodes.ExprKind.Tuple([x, attr, idx]), sp(0, 9));
+    let tup_nested = nodes.Expr.new(nodes.ExprKind.Tuple([x, tup_ok]), sp(0, 12));
+    let tup_bad = nodes.Expr.new(nodes.ExprKind.Tuple([x, call]), sp(0, 8));
+    let empty_exprs: list<nodes.Expr> = [];
+    let tup_empty = nodes.Expr.new(nodes.ExprKind.Tuple(empty_exprs), sp(0, 2));
+
+    check_true(x.is_assign_target() and x.is_aug_assign_target(), "name target");
+    check_true(attr.is_assign_target() and attr.is_aug_assign_target(), "attr target");
+    check_true(idx.is_assign_target() and idx.is_aug_assign_target(), "index target");
+    check_true(not num.is_assign_target() and not num.is_aug_assign_target(), "int not target");
+    check_true(not call.is_assign_target() and not call.is_aug_assign_target(), "call not target");
+    check_true(tup_ok.is_assign_target() and not tup_ok.is_aug_assign_target(), "tuple target");
+    check_true(tup_nested.is_assign_target(), "nested tuple target");
+    check_true(not tup_bad.is_assign_target(), "bad tuple target");
+    check_true(not tup_empty.is_assign_target(), "empty tuple target");
+
+    # Deep nested binary expression (depth 16) to exercise recursive Tier-3 GC layout.
+    let mut deep = nodes.Expr.new(nodes.ExprKind.Int(0), sp(0, 1));
+    let mut k = 1;
+    while k <= 16 {
+        let rhs = nodes.Expr.new(nodes.ExprKind.Int(k), sp(k, k + 1));
+        deep = nodes.Expr.new(
+            nodes.ExprKind.Binary(op=ops.BinOp.Add, op_span=sp(k, k + 1), lhs=deep, rhs=rhs),
+            sp(0, k + 1),
+        );
+        k += 1;
+    }
+    let mut depth = 0;
+    let mut cur = deep;
+    while True {
+        match cur.kind {
+            nodes.ExprKind.Binary(lhs=lhs, ..) => {
+                depth += 1;
+                cur = lhs;
+            }
+            _ => { break; }
+        }
+    }
+    check_eq_int(depth, 16, "deep nested expr depth");
+}
+
+fn test_expr_all_variants() {
+    let e_int = nodes.Expr.new(nodes.ExprKind.Int(42), sp(0, 2));
+    let e_flt = nodes.Expr.new(nodes.ExprKind.Float(3.5), sp(0, 3));
+    let e_str = nodes.Expr.new(nodes.ExprKind.Str("ok"), sp(0, 4));
+    let e_bytes = nodes.Expr.new(nodes.ExprKind.Bytes(b"\x01\x02"), sp(0, 6));
+    let e_fstr = nodes.Expr.new(
+        nodes.ExprKind.FString([
+            nodes.FStringPart.Literal(value="v=", span=sp(2, 4)),
+            nodes.FStringPart.Expr(expr=e_int, spec="d", spec_span=sp(7, 8), span=sp(4, 9)),
+        ]),
+        sp(0, 10),
+    );
+    let e_bool = nodes.Expr.new(nodes.ExprKind.Bool(False), sp(0, 5));
+    let e_none = nodes.Expr.new(nodes.ExprKind.None_, sp(0, 4));
+    let arg_kw = nodes.Arg(name=mk_ident("x", 0, 1), value=e_int, span=sp(0, 4));
+    let p_stack = types.Path.from_ident(mk_ident("Stack", 0, 5));
+    let e_acall = nodes.Expr.new(
+        nodes.ExprKind.AssocCall(nodes.AssocCall(
+            target=p_stack,
+            type_args=[mk_named_ty("int")],
+            method=mk_ident("empty", 11, 16),
+            args=[arg_kw],
+        )),
+        sp(0, 22),
+    );
+    let e_aval = nodes.Expr.new(
+        nodes.ExprKind.AssocValue(nodes.AssocValue(
+            target=p_stack,
+            type_args=[mk_named_ty("int")],
+            member=mk_ident("Empty", 11, 16),
+        )),
+        sp(0, 16),
+    );
+    let e_slice = nodes.Expr.new(nodes.ExprKind.Slice(base=e_str, start=e_int, stop=None), sp(0, 8));
+    let e_un = nodes.Expr.new(
+        nodes.ExprKind.Unary(op=ops.UnaryOp.Neg, op_span=sp(0, 1), expr=e_int),
+        sp(0, 3),
+    );
+    let e_bop = nodes.Expr.new(
+        nodes.ExprKind.BoolOp(op=ops.BoolOp.And, op_span=sp(2, 5), lhs=e_bool, rhs=e_bool),
+        sp(0, 9),
+    );
+    let e_cmp = nodes.Expr.new(
+        nodes.ExprKind.Compare(
+            left=e_int,
+            tail=[nodes.CompareTail(op=ops.CmpOp.Lt, op_span=sp(3, 4), rhs=e_int)],
+        ),
+        sp(0, 7),
+    );
+    let clauses: list<nodes.CompClause> = [
+        nodes.CompClause.For(var=mk_ident("i", 0, 1), iter=e_int, span=sp(0, 8)),
+        nodes.CompClause.If(cond=e_bool, span=sp(9, 17)),
+    ];
+    let exprs_a: list<nodes.Expr> = [
+        e_int, e_flt, e_str, e_bytes, e_fstr, e_bool, e_none, e_acall, e_aval,
+        e_slice, e_un, e_bop, e_cmp,
+        nodes.Expr.new(nodes.ExprKind.List([e_int]), sp(0, 3)),
+        nodes.Expr.new(nodes.ExprKind.ListComp(elem=e_int, clauses=clauses), sp(0, 20)),
+        nodes.Expr.new(nodes.ExprKind.Dict([nodes.DictEntry(key=e_str, value=e_int)]), sp(0, 9)),
+        nodes.Expr.new(nodes.ExprKind.Set([e_int]), sp(0, 3)),
+        nodes.Expr.new(nodes.ExprKind.DictComp(key=e_str, value=e_int, clauses=clauses), sp(0, 24)),
+        nodes.Expr.new(nodes.ExprKind.SetComp(elem=e_int, clauses=clauses), sp(0, 20)),
+        nodes.Expr.new(nodes.ExprKind.ResultCtor(variant=ops.Variant.Err_, value=e_str), sp(0, 9)),
+        nodes.Expr.new(nodes.ExprKind.Propagate(e_int), sp(0, 3)),
+        nodes.Expr.new(
+            nodes.ExprKind.IsVariant(value=e_int, variant=ops.Variant.Ok_, negated=True),
+            sp(0, 12),
+        ),
+        nodes.Expr.new(nodes.ExprKind.Error, sp(0, 1)),
+    ];
+    check_eq_int(len(exprs_a), 23, "expr variant batch");
+}
+
+fn mk_tail_block(val: nodes.Expr) -> nodes.Block {
+    let empty_stmts: list<nodes.Stmt> = [];
+    return nodes.Block(stmts=empty_stmts, tail=val, open_end=False, span=sp(0, 3));
+}
+
+fn test_stmts_and_blocks() {
+    let e_one = nodes.Expr.new(nodes.ExprKind.Int(1), sp(0, 1));
+    let tail_blk = mk_tail_block(e_one);
+    check_true(tail_blk.has_value_tail(), "Block explicit tail");
+
+    let empty_blk = mk_empty_block();
+    check_true(not empty_blk.has_value_tail(), "Block empty no tail");
+
+    let elif_b = nodes.ElifBranch(cond=mk_name_expr("c"), body=tail_blk, span=sp(0, 8));
+    let if_stmt = nodes.Stmt.new(
+        nodes.StmtKind.If(cond=mk_name_expr("a"), then=empty_blk, elifs=[elif_b], else_=None),
+        sp(0, 12),
+    );
+    let open_blk = nodes.Block(stmts=[if_stmt], tail=None, open_end=True, span=sp(0, 12));
+    check_true(open_blk.has_value_tail(), "Block open_end if elif tail");
+    let closed_blk = nodes.Block(stmts=[if_stmt], tail=None, open_end=False, span=sp(0, 12));
+    check_true(not closed_blk.has_value_tail(), "Block closed_end if no tail");
+
+    let arm = nodes.MatchArm(
+        pattern=patterns.Pattern.new(patterns.PatternKind.Wildcard, sp(0, 1)),
+        body=tail_blk,
+        span=sp(0, 6),
+    );
+    let m_stmt = nodes.Stmt.new(
+        nodes.StmtKind.Match(subject=e_one, arms=[arm], span=sp(0, 5)),
+        sp(0, 15),
+    );
+    let open_match = nodes.Block(stmts=[m_stmt], tail=None, open_end=True, span=sp(0, 15));
+    check_true(open_match.has_value_tail(), "Block open_end match tail");
+
+    let semi_stmt = nodes.Stmt.with_semi(nodes.StmtKind.Expr(e_one), sp(0, 1), sp(1, 2));
+    check_true(semi_stmt.has_semi(), "Stmt.has_semi true");
+    check_true(not if_stmt.has_semi(), "Stmt.has_semi false");
+
+    let e_if = nodes.Expr.new(
+        nodes.ExprKind.If(cond=mk_name_expr("c"), then=tail_blk, elifs=[elif_b], else_=tail_blk),
+        sp(0, 20),
+    );
+    let e_match = nodes.Expr.new(
+        nodes.ExprKind.Match(subject=e_one, arms=[arm], span=sp(0, 5)),
+        sp(0, 20),
+    );
+    let other_stmts: list<nodes.Stmt> = [
+        nodes.Stmt.new(nodes.StmtKind.Assign(target=mk_name_expr("x"), value=e_if), sp(0, 10)),
+        nodes.Stmt.new(
+            nodes.StmtKind.AugAssign(target=mk_name_expr("x"), op=ops.BinOp.Add, op_span=sp(2, 4), value=e_match),
+            sp(0, 12),
+        ),
+        nodes.Stmt.new(
+            nodes.StmtKind.Let(
+                pattern=patterns.LetPattern.Single(patterns.LetElem(name=mk_ident("y", 4, 5), mutable=False)),
+                ty=mk_named_ty("int"),
+                value=e_one,
+            ),
+            sp(0, 15),
+        ),
+        nodes.Stmt.new(nodes.StmtKind.Return(e_one), sp(0, 8)),
+        nodes.Stmt.new(nodes.StmtKind.While(cond=mk_name_expr("c"), body=empty_blk), sp(0, 10)),
+        nodes.Stmt.new(
+            nodes.StmtKind.For(var=mk_ident("i", 4, 5), mutable=True, iter=mk_name_expr("xs"), body=empty_blk),
+            sp(0, 14),
+        ),
+        nodes.Stmt.new(nodes.StmtKind.Break, sp(0, 5)),
+        nodes.Stmt.new(nodes.StmtKind.Continue, sp(0, 8)),
+    ];
+    check_eq_int(len(other_stmts), 8, "other StmtKind variants");
+}
+
+fn test_reflect_nodes() {
+    let e_one = nodes.Expr.new(nodes.ExprKind.Int(1), sp(0, 1));
+    let tail_blk = mk_tail_block(e_one);
+    let empty_blk = mk_empty_block();
+    let cm_type = nodes.ConstMatch(
+        kind=nodes.ConstMatchKind.Type(
+            subject=mk_named_ty("T"),
+            arms=[nodes.ConstMatchArm(
+                pattern=types.TypePattern.new(types.TypePatternKind.Struct, sp(0, 6)),
+                body=tail_blk,
+                span=sp(0, 10),
+            )],
+        ),
+        keyword=sp(0, 11),
+    );
+    let cm_var = nodes.ConstMatch(
+        kind=nodes.ConstMatchKind.Variant(
+            subject=mk_name_expr("u"),
+            variant=mk_ident("v", 0, 1),
+            payload=mk_ident("p", 2, 3),
+            body=empty_blk,
+        ),
+        keyword=sp(0, 11),
+    );
+    let empty_elifs: list<nodes.ElifBranch> = [];
+    let cif = nodes.ConstIf(
+        cond=mk_name_expr("k"),
+        then=empty_blk,
+        elifs=empty_elifs,
+        else_=tail_blk,
+        keyword=sp(0, 8),
+    );
+    let cfor = nodes.ConstFor(
+        var=mk_ident("f", 0, 1),
+        iter=types.ConstIter.Fields(mk_named_ty("S")),
+        iter_span=sp(4, 14),
+        body=tail_blk,
+        keyword=sp(0, 9),
+    );
+    let r_cm = nodes.ReflectStmt.ConstMatch(cm_type);
+    let r_cif = nodes.ReflectStmt.ConstIf(cif);
+    let r_cfor = nodes.ReflectStmt.ConstFor(cfor);
+    check_true(r_cm.has_value_tail(), "ConstMatch Type tail");
+    check_true(not nodes.ReflectStmt.ConstMatch(cm_var).has_value_tail(), "ConstMatch Var no tail");
+    check_true(r_cif.has_value_tail(), "ConstIf else tail");
+    check_true(not r_cfor.has_value_tail(), "ConstFor never tail");
+
+    let open_ref = nodes.Block(
+        stmts=[nodes.Stmt.new(nodes.StmtKind.Reflect(r_cm), sp(0, 20))],
+        tail=None,
+        open_end=True,
+        span=sp(0, 20),
+    );
+    check_true(open_ref.has_value_tail(), "Block open_end reflect tail");
+
+    let cbuild_fields = nodes.ConstBuild(
+        target=mk_named_ty("Point"),
+        fields=nodes.BuildFields(var=mk_ident("f", 0, 1), body=tail_blk),
+        keyword=sp(0, 11),
+    );
+    let cbuild_unit = nodes.ConstBuild(target=mk_named_ty("v"), fields=None, keyword=sp(0, 11));
+    let metas: list<nodes.ReflectExpr> = [
+        nodes.ReflectExpr.ConstMatch(cm_type),
+        nodes.ReflectExpr.ConstIf(cif),
+        nodes.ReflectExpr.ConstBuild(cbuild_fields),
+        nodes.ReflectExpr.ConstBuild(cbuild_unit),
+        nodes.ReflectExpr.Meta(nodes.MetaExpr.Field(target=mk_name_expr("s"), desc=mk_ident("f", 0, 1))),
+        nodes.ReflectExpr.Meta(nodes.MetaExpr.TypeName(mk_named_ty("int"))),
+        nodes.ReflectExpr.Meta(nodes.MetaExpr.UnionTag(mk_name_expr("u"))),
+        nodes.ReflectExpr.Meta(nodes.MetaExpr.CompileError(nodes.Expr.new(nodes.ExprKind.Str("bad"), sp(0, 5)))),
+    ];
+    let e_ref = nodes.Expr.new(nodes.ExprKind.Reflect(metas[2]), sp(0, 20));
+    check_eq_int(len(metas), 8, "ReflectExpr variants");
+    check_true(not e_ref.is_assign_target(), "ReflectExpr not assign target");
+}
+
+fn mk_sample_fn(name: str, is_method: bool) -> items.FnDecl {
+    let empty_gen: list<types.GenericParam> = [];
+    let mut params: list<items.Param> = [];
+    if is_method {
+        params.append(items.Param(
+            name=mk_ident("self", 0, 4),
+            ty=None,
+            default=None,
+            is_self=True,
+            mutable=False,
+            span=sp(0, 4),
+        ));
+    }
+    return items.FnDecl(
+        is_pub=True,
+        name=mk_ident(name, 3, 3 + len(name)),
+        generics=empty_gen,
+        params=params,
+        ret=mk_named_ty("int"),
+        body=mk_empty_block(),
+        span=sp(0, 20),
+    );
+}
+
+fn test_imports_and_enums() {
+    let p_mod = types.Path.new([mk_ident("geo", 7, 10), mk_ident("shapes", 11, 17)]);
+    let imp_bare = items.ImportDecl(
+        path=p_mod,
+        alias=None,
+        kind=items.ImportKind.default_kind(),
+        span=sp(0, 17),
+    );
+    check_true(imp_bare.kind == items.ImportKind.Unresolved, "ImportKind default");
+    check_eq_str(imp_bare.binding().as_str(), "shapes", "ImportDecl binding bare");
+
+    let imp_alias = items.ImportDecl(
+        path=p_mod,
+        alias=mk_ident("sh", 21, 23),
+        kind=items.ImportKind.Module,
+        span=sp(0, 23),
+    );
+    check_eq_str(imp_alias.binding().as_str(), "sh", "ImportDecl binding alias");
+    check_true(items.ImportKind.Item != items.ImportKind.Std, "ImportKind distinct");
+
+    check_eq_str(items.EnumKind.Union.noun(), "union", "EnumKind.Union.noun");
+    check_eq_str(items.EnumKind.Union.article(), "a union", "EnumKind.Union.article");
+    check_eq_str(items.EnumKind.Union.item_noun(), "variant", "EnumKind.Union.item_noun");
+    check_eq_str(items.EnumKind.Pure.noun(), "enum", "EnumKind.Pure.noun");
+    check_eq_str(items.EnumKind.Pure.article(), "an enum", "EnumKind.Pure.article");
+    check_eq_str(items.EnumKind.Pure.item_noun(), "member", "EnumKind.Pure.item_noun");
+
+    let empty_derives: list<types.Ident> = [];
+    let empty_gen: list<types.GenericParam> = [];
+    let en_pure = items.EnumDecl(
+        kind=items.EnumKind.Pure,
+        is_pub=True,
+        derives=empty_derives,
+        name=mk_ident("Code", 5, 9),
+        generics=empty_gen,
+        backing=mk_named_ty("int"),
+        variants=[items.VariantDecl(
+            name=mk_ident("OkCode", 18, 24),
+            payload=items.VariantPayload.Unit,
+            value=nodes.Expr.new(nodes.ExprKind.Int(200), sp(27, 30)),
+            span=sp(18, 30),
+        )],
+        span=sp(0, 32),
+    );
+    let en_union = items.EnumDecl(
+        kind=items.EnumKind.Union,
+        is_pub=False,
+        derives=empty_derives,
+        name=mk_ident("Val", 6, 9),
+        generics=empty_gen,
+        backing=None,
+        variants=[
+            items.VariantDecl(
+                name=mk_ident("Num", 12, 15),
+                payload=items.VariantPayload.Tuple([mk_named_ty("int")]),
+                value=None,
+                span=sp(12, 20),
+            ),
+            items.VariantDecl(
+                name=mk_ident("Pair", 22, 26),
+                payload=items.VariantPayload.Named([
+                    items.VariantField(name=mk_ident("a", 27, 28), ty=mk_named_ty("int"), span=sp(27, 33)),
+                ]),
+                value=None,
+                span=sp(22, 34),
+            ),
+        ],
+        span=sp(0, 36),
+    );
+    check_true(en_pure.backing is not None, "pure enum backing");
+    check_true(en_pure.variants[0].value is not None, "pure enum member value");
+    check_eq_int(len(en_union.variants), 2, "union variants");
+}
+
+fn test_impl_and_extern() {
+    let fn_m = mk_sample_fn("area", True);
+    let fn_free = mk_sample_fn("free", False);
+    check_true(fn_m.is_method(), "FnDecl.is_method true");
+    check_true(not fn_free.is_method(), "FnDecl.is_method false");
+
+    let empty_gen: list<types.GenericParam> = [];
+    let empty_args: list<types.TypeExpr> = [];
+    let im_plain = items.ImplDecl(
+        generics=empty_gen,
+        trait_name=None,
+        target_name=types.Path.from_ident(mk_ident("Stack", 8, 13)),
+        target_args=empty_args,
+        methods=[fn_m],
+        span=sp(0, 30),
+    );
+    check_true(im_plain.header_span() == sp(0, 13), "ImplDecl.header_span plain");
+
+    let im_gen = items.ImplDecl(
+        generics=empty_gen,
+        trait_name=types.Path.from_ident(mk_ident("Shape", 5, 10)),
+        target_name=types.Path.from_ident(mk_ident("Stack", 15, 20)),
+        target_args=[types.TypeExpr.new(
+            types.TypeExprKind.Named(name=types.Path.from_ident(mk_ident("T", 21, 22)), args=empty_args),
+            sp(21, 22),
+        )],
+        methods=[fn_m],
+        span=sp(0, 35),
+    );
+    check_true(im_gen.header_span() == sp(0, 22), "ImplDecl.header_span generic");
+
+    let ex_d = items.ExternDecl(
+        is_pub=True,
+        keyword_span=sp(15, 21),
+        name=mk_ident("libc", 22, 26),
+        links=[items.LinkAttr(value="c", span=sp(0, 10))],
+        fns=[items.ExternFn(
+            name=mk_ident("puts", 30, 34),
+            params=[items.ExternParam(name=mk_ident("s", 35, 36), ty=mk_named_ty("str"))],
+            ret=mk_named_ty("int"),
+            span=sp(27, 48),
+        )],
+        span=sp(0, 50),
+    );
+    check_true(ex_d.keyword_span == sp(15, 21), "ExternDecl.keyword_span");
+    check_eq_str(ex_d.links[0].value, "c", "LinkAttr.value");
+}
+
+fn mk_sample_items() -> list<items.Item> {
+    let fn_m = mk_sample_fn("area", True);
+    let empty_gen: list<types.GenericParam> = [];
+    let empty_args: list<types.TypeExpr> = [];
+    let empty_derives: list<types.Ident> = [];
+    let empty_vars: list<items.VariantDecl> = [];
+    let empty_links: list<items.LinkAttr> = [];
+    let empty_efns: list<items.ExternFn> = [];
+    let st_d = items.StructDecl(
+        derives=[mk_ident("Eq", 8, 10)],
+        is_pub=True,
+        name=mk_ident("Pt", 20, 22),
+        generics=empty_gen,
+        fields=[items.Field(name=mk_ident("x", 25, 26), ty=mk_named_ty("int"), default=None, span=sp(25, 31))],
+        span=sp(0, 33),
+    );
+    let en_d = items.EnumDecl(
+        kind=items.EnumKind.Pure,
+        is_pub=False,
+        derives=empty_derives,
+        name=mk_ident("Tag", 5, 8),
+        generics=empty_gen,
+        backing=None,
+        variants=empty_vars,
+        span=sp(0, 12),
+    );
+    let im_d = items.ImplDecl(
+        generics=empty_gen,
+        trait_name=None,
+        target_name=types.Path.from_ident(mk_ident("Stack", 8, 13)),
+        target_args=empty_args,
+        methods=[fn_m],
+        span=sp(0, 30),
+    );
+    let tr_d = items.TraitDecl(
+        is_pub=True,
+        name=mk_ident("Shape", 10, 15),
+        methods=[items.TraitMethod(decl=fn_m, has_body=False)],
+        span=sp(0, 25),
+    );
+    let cn_d = items.ConstDecl(
+        is_pub=True,
+        name=mk_ident("MAX", 10, 13),
+        ty=mk_named_ty("int"),
+        value=nodes.Expr.new(nodes.ExprKind.Int(100), sp(21, 24)),
+        span=sp(0, 24),
+    );
+    let ex_d = items.ExternDecl(
+        is_pub=True,
+        keyword_span=sp(15, 21),
+        name=mk_ident("libc", 22, 26),
+        links=empty_links,
+        fns=empty_efns,
+        span=sp(0, 50),
+    );
+    return [
+        items.Item.Fn(fn_m),
+        items.Item.Struct(st_d),
+        items.Item.Enum(en_d),
+        items.Item.Impl(im_d),
+        items.Item.Const(cn_d),
+        items.Item.Trait(tr_d),
+        items.Item.Extern(ex_d),
+    ];
+}
+
+fn test_items_and_modules() {
+    let all_items = mk_sample_items();
+    check_eq_str(all_items[0].name().as_str(), "area", "Item.Fn name");
+    check_eq_str(all_items[1].name().as_str(), "Pt", "Item.Struct name");
+    check_eq_str(all_items[2].name().as_str(), "Tag", "Item.Enum name");
+    check_eq_str(all_items[3].name().as_str(), "Stack", "Item.Impl name");
+    check_eq_str(all_items[4].name().as_str(), "MAX", "Item.Const name");
+    check_eq_str(all_items[5].name().as_str(), "Shape", "Item.Trait name");
+    check_eq_str(all_items[6].name().as_str(), "libc", "Item.Extern name");
+    check_true(all_items[6].span() == sp(0, 50), "Item.Extern span");
+
+    let empty_imports: list<items.ImportDecl> = [];
+    let m = items.Module(imports=empty_imports, items=all_items, span=sp(0, 100));
+    let pm = items.ParsedModule(
+        path="demo",
+        is_entry=True,
+        is_std=False,
+        native_only=False,
+        file=0,
+        module=m,
+        submodules=["sub"],
+    );
+    check_eq_str(pm.path, "demo", "ParsedModule.path");
+    check_eq_int(len(pm.module.items), 7, "Module items len");
+}
+
+pub fn run_ast_self_test() {
+    test_ops();
+    test_types_and_paths();
+    test_patterns();
+    test_expr_targets_and_nesting();
+    test_expr_all_variants();
+    test_stmts_and_blocks();
+    test_reflect_nodes();
+    test_imports_and_enums();
+    test_impl_and_extern();
+    test_items_and_modules();
+}
