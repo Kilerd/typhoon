@@ -155,7 +155,11 @@ impl Checker<'_> {
 
     /// Runs `f` as the declaration-time validation of a template, with `env`
     /// binding its type parameters.
-    fn with_validation(&mut self, env: Vec<(String, TypeId)>, f: impl FnOnce(&mut Self)) {
+    pub(super) fn with_validation(
+        &mut self,
+        env: Vec<(String, TypeId)>,
+        f: impl FnOnce(&mut Self),
+    ) {
         let saved_env = std::mem::replace(&mut self.generics.env, env);
         let saved_stack = std::mem::take(&mut self.generics.stack);
         let saved_flag = std::mem::replace(&mut self.generics.validating, true);
@@ -167,7 +171,7 @@ impl Checker<'_> {
 
     /// The declaration-time checks of a signature that do not depend on the
     /// type arguments (the counterpart of `collect_fn`).
-    fn validate_signature(&mut self, decl: &ast::FnDecl) {
+    pub(super) fn validate_signature(&mut self, decl: &ast::FnDecl) {
         let mut seen: Vec<&str> = Vec::new();
         let mut first_default: Option<usize> = None;
         for (index, param) in decl.params.iter().enumerate() {

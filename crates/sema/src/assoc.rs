@@ -22,19 +22,21 @@ use crate::types::{EnumId, Nominal, StructId, Type, TypeId};
 enum Target {
     /// One struct: a non-generic one, an explicit instance, or `Self`.
     Struct(StructId),
-    /// An enum, or `Self` standing for one (RFC-0008 §4.3 #1).
+    /// An enum, an explicit generic enum instance, or `Self` standing for one (RFC-0008 §4.3 #1).
     Enum(EnumId),
     /// A generic struct whose type arguments the call infers.
     Template,
+    /// A generic enum whose type arguments the call infers.
+    EnumTemplate,
     /// Nothing more to check: an error was reported, or `Self` is still
     /// unknown because a generic template is being validated.
     Error,
 }
 
 impl Checker<'_> {
-    /// Checks `expr` when it calls a type rather than a function or a
-    /// method — `Self(...)`, `Point.origin()`, `Stack.empty()` or
-    /// `Stack<int>.empty()` — and `None` when it does not.
+    /// Checks `expr` when it calls a type or constructs a generic enum variant
+    /// — `Self(...)`, `Point.origin()`, `Stack.empty()`, `Stack<int>.empty()`,
+    /// `Opt<int>.Empty`, `Opt.Empty` — and `None` when it does not.
     pub(crate) fn check_struct_call(
         &mut self,
         expr: &ast::Expr,
@@ -56,6 +58,15 @@ impl Checker<'_> {
                 expected,
                 expr.span,
             )),
+            ast::ExprKind::AssocValue(val) => Some(self.check_assoc_value(
+                val.target.last(),
+                &val.type_args,
+                &val.member,
+                expr.span,
+            )),
+            _ if let Some((target, attr)) = self.generic_enum_attr(expr) => {
+                Some(self.infer_enum_unit_variant(target, attr, expected, expr.span))
+            }
             _ => None,
         }
     }
@@ -81,7 +92,8 @@ impl Checker<'_> {
             && (name.as_str() == "Self"
                 || self.classes.contains_key(&key)
                 || self.enum_by_key(&key).is_some()
-                || self.generics.has_class(&key))
+                || self.generics.has_class(&key)
+                || self.generics.has_enum(&key))
     }
 
     /// `Self(...)` or `Name.f(...)`, once [`Checker::is_type_call`] said so.
@@ -104,7 +116,9 @@ impl Checker<'_> {
                     );
                     self.discard_call(args, span)
                 }
-                Target::Template | Target::Error => self.discard_call(args, span),
+                Target::Template | Target::EnumTemplate | Target::Error => {
+                    self.discard_call(args, span)
+                }
             },
             ast::ExprKind::Attribute { base, attr } => match &base.kind {
                 ast::ExprKind::Name(target) => {
@@ -132,7 +146,38 @@ impl Checker<'_> {
             Target::Struct(class) => self.call_assoc(Nominal::Struct(class), method, args, span),
             Target::Enum(id) => self.check_enum_call(id, method, args, span),
             Target::Template => self.infer_assoc_call(target, method, args, expected, span),
+            Target::EnumTemplate => {
+                self.infer_enum_assoc_call(target, method, args, expected, span)
+            }
             Target::Error => self.discard_call(args, span),
+        }
+    }
+
+    /// `Name<T>.Variant` without `()`: explicit generic unit variant
+    /// (RFC-0008 §4.1 #2).
+    fn check_assoc_value(
+        &mut self,
+        target: &ast::Ident,
+        type_args: &[ast::TypeExpr],
+        member: &ast::Ident,
+        span: Span,
+    ) -> hir::Expr {
+        match self.assoc_target(target, Some(type_args)) {
+            Target::Enum(id) => self.check_variant_value(id, member, span),
+            Target::Struct(class) => {
+                let struct_name = self.types.struct_name(class);
+                let name = member.as_str();
+                let mut diag = Diagnostic::error(format!(
+                    "`{struct_name}` is a struct, not an enum, and has no variant `{name}`"
+                ))
+                .with_label(member.span, "not an enum variant");
+                if self.is_generic_method(Nominal::Struct(class), name) {
+                    diag = diag.with_help(format!("`{name}` is a function; call it with `()`"));
+                }
+                self.error(diag);
+                self.error_expr(span)
+            }
+            Target::Template | Target::EnumTemplate | Target::Error => self.error_expr(span),
         }
     }
 
@@ -164,12 +209,20 @@ impl Checker<'_> {
             "`Self`".to_string()
         } else if self.classes.contains_key(&key) || self.has_template(name) {
             format!("struct `{text}`")
-        } else if self.enum_by_key(&key).is_some() {
+        } else if self.enum_by_key(&key).is_some() || self.generics.has_enum(&key) {
             // RFC-0008 §4.3 #1.
             let first = self
                 .enum_by_key(&key)
                 .and_then(|id| self.types.enum_info(id).variants.first())
-                .map_or("Name", |v| v.name.as_str());
+                .map(|v| v.name.as_str())
+                .or_else(|| {
+                    self.generics
+                        .enums
+                        .get(&key)
+                        .and_then(|t| t.decl.variants.first())
+                        .map(|v| v.name.as_str())
+                })
+                .unwrap_or("Name");
             self.error(
                 Diagnostic::error(format!("enum `{text}` is a type, not a value"))
                     .with_label(name.span, "a type cannot be used as a value")
@@ -233,15 +286,25 @@ impl Checker<'_> {
             }
             return Target::Struct(class);
         }
-        if self.has_template(target) {
+        if self.has_template(target) || self.has_enum_template(target) {
+            let is_enum = self.has_enum_template(target);
             let Some(written_args) = type_args else {
-                return Target::Template;
+                return if is_enum {
+                    Target::EnumTemplate
+                } else {
+                    Target::Template
+                };
             };
             let resolved: Vec<TypeId> = written_args.iter().map(|t| self.resolve_type(t)).collect();
             let at = written.map_or(target.span, |span| target.span.merge(span));
-            let ty = self.resolve_generic_class(target, &resolved, at);
+            let ty = if is_enum {
+                self.resolve_generic_enum(target, &resolved, at)
+            } else {
+                self.resolve_generic_class(target, &resolved, at)
+            };
             return match self.types.get(ty) {
                 Type::Struct(class) => Target::Struct(class),
+                Type::Enum(id) => Target::Enum(id),
                 _ => Target::Error,
             };
         }
@@ -293,12 +356,9 @@ impl Checker<'_> {
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
-        // The functions of a generic struct are instantiated on first call.
+        // The functions of a generic struct or enum are instantiated on first call.
         let func = self.class_method(class, method.as_str(), method.span);
-        let generic = match class {
-            Nominal::Struct(id) => self.is_generic_method(id, method.as_str()),
-            Nominal::Enum(_) => false,
-        };
+        let generic = self.is_generic_method(class, method.as_str());
         match func {
             Some(func) if self.sigs[func.index()].has_receiver => {
                 let struct_name = self.types.nominal_name(class);
@@ -320,10 +380,11 @@ impl Checker<'_> {
         }
     }
 
-    /// `Stack.empty()` on a generic struct: the type arguments come from the
-    /// arguments and the expected type, as for a generic function (DESIGN
-    /// §4.4), `Self` in the signature standing for the instance inferred.
-    fn infer_assoc_call(
+    /// `Stack.empty()` or `Opt.empty()` on a generic struct or enum: the type
+    /// arguments come from the arguments and the expected type, as for a
+    /// generic function (DESIGN §4.4), `Self` in the signature standing for
+    /// the instance inferred.
+    pub(crate) fn infer_assoc_call(
         &mut self,
         target: &ast::Ident,
         method: &ast::Ident,
@@ -405,27 +466,29 @@ impl Checker<'_> {
         }
     }
 
-    /// The associated function `method` of the generic struct `name`, or
-    /// `None` after reporting why there is none to call.
+    /// The associated function `method` of the generic struct or enum `name`,
+    /// or `None` after reporting why there is none to call.
     fn template_assoc_fn(
         &mut self,
         name: &str,
         method: &ast::Ident,
         args: &[ast::Arg],
     ) -> Option<Method> {
-        // A poisoned template was reported when it was declared.
-        let template = self.generics.classes.get(name).filter(|t| !t.poisoned)?;
-        let found = template
-            .methods
-            .iter()
-            .find(|m| m.decl.name.name == method.name && m.decl.generics.is_empty())
-            .cloned();
-        let Some(found) = found else {
-            let is_field = template
-                .decl
-                .fields
-                .iter()
-                .any(|f| f.name.name == method.name);
+        let poisoned = self
+            .generics
+            .classes
+            .get(name)
+            .map(|t| t.poisoned)
+            .or_else(|| self.generics.enums.get(name).map(|t| t.poisoned))?;
+        if poisoned {
+            return None;
+        }
+        let Some(found) = self.template_method(name, method.as_str()) else {
+            let is_field = self
+                .generics
+                .classes
+                .get(name)
+                .is_some_and(|t| t.decl.fields.iter().any(|f| f.name.name == method.name));
             self.no_assoc_fn(name, method, is_field);
             return None;
         };
@@ -437,7 +500,7 @@ impl Checker<'_> {
     }
 
     /// The associated function `method` of the instance of the generic
-    /// struct `name` at `bindings`.
+    /// struct or enum `name` at `bindings`.
     fn assoc_instance(
         &mut self,
         name: &str,
@@ -445,11 +508,13 @@ impl Checker<'_> {
         method: &ast::Ident,
         span: Span,
     ) -> Option<hir::FuncId> {
-        let ty = self.instantiate_class(name, bindings, span);
-        let Type::Struct(class) = self.types.get(ty) else {
-            return None;
+        let ty = if self.generics.has_enum(name) {
+            self.instantiate_enum(name, bindings, span)
+        } else {
+            self.instantiate_class(name, bindings, span)
         };
-        self.instantiate_method(class, method)
+        let nominal = self.types.nominal_of(ty)?;
+        self.instantiate_method(nominal, method)
     }
 
     /// Reports an associated function called on an instance, `p.origin()`
@@ -648,7 +713,7 @@ impl Checker<'_> {
     }
 
     /// Reports the fields of `class_name` a constructor left out.
-    fn missing_fields(&mut self, class_name: &str, missing: &[String], span: Span) {
+    pub(crate) fn missing_fields(&mut self, class_name: &str, missing: &[String], span: Span) {
         let list = missing
             .iter()
             .map(|m| format!("`{m}`"))

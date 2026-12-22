@@ -31,6 +31,7 @@
 
 mod calls;
 mod collect;
+mod enums;
 mod infer;
 mod instantiate;
 
@@ -43,16 +44,16 @@ use typhoon_diag::Span;
 use crate::hir;
 use crate::structs::Method;
 use crate::symbols::symbol_safe;
-use crate::types::{StructId, TypeId};
+use crate::types::{EnumId, Nominal, StructId, TypeId};
 
 use infer::{count, shorten};
 
-/// A generic function, or a method of one instance of a generic class.
+/// A generic function, or a method of one instance of a generic struct or enum.
 pub(crate) struct FnTemplate {
     pub(crate) decl: Rc<ast::FnDecl>,
-    /// The class instance a method belongs to; `None` for a free function.
-    pub(crate) class: Option<StructId>,
-    /// The bindings of the enclosing class's type parameters.
+    /// The struct or enum instance a method belongs to; `None` for a free function.
+    pub(crate) class: Option<Nominal>,
+    /// The bindings of the enclosing type's type parameters.
     outer: Vec<(String, TypeId)>,
     /// The display name before type arguments: `max`, `Stack<int>.push`.
     name: String,
@@ -71,6 +72,16 @@ pub(crate) struct StructTemplate {
     /// The declaration was rejected; every use is silently an error.
     pub(crate) poisoned: bool,
     instances: HashMap<Vec<TypeId>, StructId>,
+}
+
+/// A generic enum (RFC-0008 §4.2 #2).
+pub(crate) struct EnumTemplate {
+    pub(crate) decl: Rc<ast::EnumDecl>,
+    /// Its methods and associated functions, from every `impl` block.
+    pub(crate) methods: Vec<Method>,
+    /// The declaration was rejected; every use is silently an error.
+    pub(crate) poisoned: bool,
+    pub(crate) instances: HashMap<Vec<TypeId>, EnumId>,
 }
 
 /// One frame of the instantiation stack.
@@ -97,13 +108,16 @@ pub(crate) struct Generics {
     /// Generic free functions by name, as indices into `templates`.
     fns: HashMap<String, usize>,
     pub(crate) templates: Vec<FnTemplate>,
-    /// Method templates of generic class instances, created on first call.
-    methods: HashMap<(StructId, String), usize>,
+    /// Method templates of generic struct and enum instances, created on first call.
+    methods: HashMap<(Nominal, String), usize>,
     pub(crate) classes: HashMap<String, StructTemplate>,
     /// Generic classes in declaration order, so diagnostics are stable.
     pub(crate) class_order: Vec<String>,
-    /// The template and type arguments every class instance came from.
-    pub(crate) origins: HashMap<StructId, (String, Vec<TypeId>)>,
+    pub(crate) enums: HashMap<String, EnumTemplate>,
+    /// Generic enums in declaration order, so diagnostics are stable.
+    pub(crate) enum_order: Vec<String>,
+    /// The template and type arguments every struct or enum instance came from.
+    pub(crate) origins: HashMap<Nominal, (String, Vec<TypeId>)>,
     /// The type parameters in scope and what they stand for.
     pub(crate) env: Vec<(String, TypeId)>,
     /// The instantiation stack of the code being checked.
@@ -131,6 +145,9 @@ pub(crate) struct GenericsMark {
     /// The queued bodies, set aside so that the check only drains its own.
     pending: VecDeque<Pending>,
     count: usize,
+    poisoned_templates: Vec<bool>,
+    poisoned_classes: Vec<(String, bool)>,
+    poisoned_enums: Vec<(String, bool)>,
 }
 
 impl Generics {
@@ -141,23 +158,54 @@ impl Generics {
             templates: self.templates.len(),
             pending: std::mem::take(&mut self.pending),
             count: self.count,
+            poisoned_templates: self.templates.iter().map(|t| t.poisoned).collect(),
+            poisoned_classes: self
+                .classes
+                .iter()
+                .map(|(k, v)| (k.clone(), v.poisoned))
+                .collect(),
+            poisoned_enums: self
+                .enums
+                .iter()
+                .map(|(k, v)| (k.clone(), v.poisoned))
+                .collect(),
         }
     }
 
     /// Forgets every instance, method template and queued body created since
-    /// `mark`; `sigs` and `classes` are the sizes of the signature and class
-    /// tables at that point.
-    pub(crate) fn restore(&mut self, mark: GenericsMark, sigs: usize, classes: usize) {
+    /// `mark`; `sigs`, `classes` and `enums` are the sizes of the signature,
+    /// class and enum tables at that point.
+    pub(crate) fn restore(
+        &mut self,
+        mark: GenericsMark,
+        sigs: usize,
+        classes: usize,
+        enums: usize,
+    ) {
+        let kept = |class: Nominal| match class {
+            Nominal::Struct(id) => id.index() < classes,
+            Nominal::Enum(id) => id.index() < enums,
+        };
         self.templates.truncate(mark.templates);
-        for template in &mut self.templates {
+        for (template, poisoned) in self.templates.iter_mut().zip(mark.poisoned_templates) {
+            template.poisoned = poisoned;
             template.instances.retain(|_, id| id.index() < sigs);
         }
         self.methods
-            .retain(|(class, _), index| class.index() < classes && *index < mark.templates);
-        for template in self.classes.values_mut() {
-            template.instances.retain(|_, id| id.index() < classes);
+            .retain(|(class, _), index| kept(*class) && *index < mark.templates);
+        for (key, poisoned) in mark.poisoned_classes {
+            if let Some(template) = self.classes.get_mut(&key) {
+                template.poisoned = poisoned;
+                template.instances.retain(|_, id| id.index() < classes);
+            }
         }
-        self.origins.retain(|class, _| class.index() < classes);
+        for (key, poisoned) in mark.poisoned_enums {
+            if let Some(template) = self.enums.get_mut(&key) {
+                template.poisoned = poisoned;
+                template.instances.retain(|_, id| id.index() < enums);
+            }
+        }
+        self.origins.retain(|class, _| kept(*class));
         (self.pending, self.count) = (mark.pending, mark.count);
     }
 
@@ -182,12 +230,18 @@ impl Generics {
         self.classes.contains_key(name)
     }
 
-    /// Where the generic function or class `name` is declared.
+    /// Whether `name` is a generic enum.
+    pub(crate) fn has_enum(&self, name: &str) -> bool {
+        self.enums.contains_key(name)
+    }
+
+    /// Where the generic function, class or enum `name` is declared.
     pub(crate) fn name_span(&self, name: &str) -> Option<Span> {
         self.fns
             .get(name)
             .map(|t| self.templates[*t].decl.name.span)
             .or_else(|| self.classes.get(name).map(|c| c.decl.name.span))
+            .or_else(|| self.enums.get(name).map(|e| e.decl.name.span))
     }
 }
 

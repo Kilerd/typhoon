@@ -234,9 +234,17 @@ pub struct TypeTable {
     tuple_index: HashMap<Vec<TypeId>, TupleId>,
     classes: Vec<StructInfo>,
     enums: Vec<EnumInfo>,
-    /// Whether the enum layouts are frozen ([`TypeTable::freeze_layouts`]);
-    /// until then a struct's `has_pointers` waits for them.
+    /// Whether the collection-batch enum layouts are frozen
+    /// ([`TypeTable::freeze_layouts`]); until then a struct's `has_pointers`
+    /// waits for them.
     frozen: bool,
+    /// Prefix of `enums` whose layouts are already frozen (RFC-0008 §4.2 #3).
+    frozen_enums: usize,
+    /// Prefix of `classes` whose `has_pointers` is already computed.
+    frozen_structs: usize,
+    /// Nesting depth of active generic struct/enum instantiations; on-demand
+    /// batches freeze when this returns to 0 after collection has ended.
+    batch_depth: u32,
     /// The module whose classes [`TypeTable::name`] spells bare, besides
     /// the entry module's.
     display: String,
@@ -259,6 +267,9 @@ impl TypeTable {
             classes: Vec::new(),
             enums: Vec::new(),
             frozen: false,
+            frozen_enums: 0,
+            frozen_structs: 0,
+            batch_depth: 0,
             display: String::new(),
         };
         for ty in [
@@ -491,12 +502,16 @@ impl TypeTable {
     /// Fills in the fields of a class declared by [`TypeTable::declare_class`].
     ///
     /// Whether a field holds a pointer may depend on an enum's tier, so
-    /// before [`TypeTable::freeze_layouts`] `has_pointers` is left for it to
-    /// compute (RFC-0008 §4.2 #3).
+    /// before [`TypeTable::freeze_layouts`] — or while an instantiation batch
+    /// is open — `has_pointers` is left for the batch freeze to compute
+    /// (RFC-0008 §4.2 #3).
     pub fn set_fields(&mut self, id: StructId, fields: Vec<FieldInfo>) {
         self.classes[id.index()].fields = fields;
-        if self.frozen {
+        if self.frozen && self.batch_depth == 0 {
             self.update_has_pointers(id.index());
+            if id.index() >= self.frozen_structs {
+                self.frozen_structs = id.index() + 1;
+            }
         }
     }
 
@@ -728,6 +743,23 @@ impl TypeTable {
             Type::Struct(id) => Some(Nominal::Struct(id)),
             Type::Enum(id) => Some(Nominal::Enum(id)),
             _ => None,
+        }
+    }
+
+    /// The nominal type `ty` (or the `T` of `T | None`) is, if it is one.
+    pub fn nominal_or_optional(&self, ty: TypeId) -> Option<Nominal> {
+        let inner = self.as_optional(ty).unwrap_or(ty);
+        self.nominal_of(inner)
+    }
+
+    /// The display name of an enum as a pattern writes it — module-qualified
+    /// outside its declaring module, without generic type arguments.
+    pub fn enum_pattern_name(&self, id: EnumId) -> String {
+        let path = &self.enum_info(id).path;
+        if path.module.is_empty() || path.module == self.display {
+            path.base.clone()
+        } else {
+            format!("{}.{}", path.module, path.base)
         }
     }
 

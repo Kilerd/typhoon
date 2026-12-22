@@ -8,7 +8,7 @@ use typhoon_diag::{Diagnostic, Span};
 use super::{Frame, Pending, bind, count, shorten, symbol_safe};
 use crate::check::{Checker, FnSig, ParamSig, StructEntry};
 use crate::hir;
-use crate::types::{StructId, TypeId};
+use crate::types::{Nominal, TypeId};
 
 /// How deep a chain of instantiations may get before it is treated as
 /// polymorphic recursion.
@@ -107,6 +107,7 @@ impl Checker<'_> {
 
         // Register the instance before resolving its fields, so that a
         // self-referential field (`next: Node<T> | None`) finds it.
+        self.types.begin_instantiation();
         let (id, ty) = self
             .types
             .declare_struct(self.instance_path(template, &args));
@@ -116,22 +117,20 @@ impl Checker<'_> {
         }
         self.generics
             .origins
-            .insert(id, (template.to_string(), args.clone()));
+            .insert(Nominal::Struct(id), (template.to_string(), args.clone()));
 
         let env = bind(&decl.generics, &args);
         let saved_env = std::mem::replace(&mut self.generics.env, env);
-        self.generics.stack.push(Frame {
-            what: what.clone(),
-            at,
-        });
+        self.generics.stack.push(Frame { what, at });
         let (fields, defaults) = self.resolve_fields(&decl);
         // The instance's trait conformance is checked once checking bodies
         // is safe, since it may instantiate methods (DESIGN §3.11).
-        self.queue_conformance(id, template);
+        self.queue_conformance(Nominal::Struct(id), template);
         self.generics.stack.pop();
         self.generics.env = saved_env;
 
         self.types.set_fields(id, fields);
+        self.types.end_instantiation();
         // Keyed by the instance name, which is not an identifier, so no
         // source name can ever look it up; the constructor finds its field
         // defaults here.
@@ -139,7 +138,6 @@ impl Checker<'_> {
             self.types.struct_key(id),
             StructEntry {
                 id,
-                ty,
                 name_span: decl.name.span,
                 defaults,
             },
@@ -187,9 +185,9 @@ impl Checker<'_> {
         }
 
         env.extend(bind(&decl.generics, &args));
-        // Inside a method, `Self` is the class instance (DESIGN §3.11).
+        // Inside a method, `Self` is the struct or enum instance (DESIGN §3.11).
         if let Some(class) = class {
-            env.push(("Self".to_string(), self.types.class_ty(class)));
+            env.push(("Self".to_string(), self.types.nominal_ty(class)));
         }
         let saved_env = std::mem::replace(&mut self.generics.env, env.clone());
         self.generics.stack.push(Frame {
@@ -220,14 +218,14 @@ impl Checker<'_> {
     pub(crate) fn instance_sig(
         &mut self,
         decl: &ast::FnDecl,
-        class: Option<StructId>,
+        class: Option<Nominal>,
         name: String,
         symbol: String,
     ) -> FnSig {
         let mut params = Vec::with_capacity(decl.params.len());
         for param in &decl.params {
             let ty = match (&param.ty, param.is_self, class) {
-                (None, true, Some(class)) => self.types.class_ty(class),
+                (None, true, Some(class)) => self.types.nominal_ty(class),
                 (Some(ty), _, _) => self.resolve_type(ty),
                 _ => TypeId::ERROR,
             };
@@ -258,13 +256,13 @@ impl Checker<'_> {
             params,
             ret,
             name_span: decl.name.span,
-            self_ty: class.map(|class| self.types.class_ty(class)),
+            self_ty: class.map(|class| self.types.nominal_ty(class)),
             has_receiver: decl.is_method(),
         }
     }
 
     /// Rejects `None` as a type argument: it has no values to store.
-    fn check_type_args(&mut self, what: &str, args: &[TypeId], at: Span) -> bool {
+    pub(super) fn check_type_args(&mut self, what: &str, args: &[TypeId], at: Span) -> bool {
         if !args.contains(&TypeId::UNIT) {
             return true;
         }
@@ -277,7 +275,7 @@ impl Checker<'_> {
     }
 
     /// Enforces [`MAX_DEPTH`] and [`MAX_INSTANCES`].
-    fn within_limits(&mut self, what: &str, at: Span) -> bool {
+    pub(super) fn within_limits(&mut self, what: &str, at: Span) -> bool {
         if self.generics.stack.len() < MAX_DEPTH && self.generics.count < MAX_INSTANCES {
             return true;
         }

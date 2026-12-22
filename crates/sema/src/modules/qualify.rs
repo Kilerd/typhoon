@@ -382,14 +382,6 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 type_args,
                 args,
             } => self.qualify_call(callee, type_args, args, span),
-            ast::ExprKind::AssocCall(call) => {
-                self.record_native_only_assoc_call(call, span);
-                self.path(&mut call.target);
-                for ty in &mut call.type_args {
-                    self.ty(ty);
-                }
-                self.args(&mut call.args);
-            }
             ast::ExprKind::FString(parts) => {
                 for part in parts {
                     if let ast::FStringPart::Expr { expr, .. } = part {
@@ -428,7 +420,9 @@ impl<'q, 'a> Qualify<'q, 'a> {
                     self.expr(item);
                 }
             }
-            ast::ExprKind::Dict(_)
+            ast::ExprKind::AssocCall(_)
+            | ast::ExprKind::AssocValue(_)
+            | ast::ExprKind::Dict(_)
             | ast::ExprKind::ListComp { .. }
             | ast::ExprKind::SetComp { .. }
             | ast::ExprKind::DictComp { .. }
@@ -445,10 +439,25 @@ impl<'q, 'a> Qualify<'q, 'a> {
         }
     }
 
-    /// Qualifies dict literals, comprehension expressions, and `if` and
-    /// `match` expressions.
+    /// Qualifies associated type-arg expressions, dict literals,
+    /// comprehensions, and `if` / `match` expressions.
     fn qualify_composite(&mut self, expr: &mut ast::Expr) {
+        let span = expr.span;
         match &mut expr.kind {
+            ast::ExprKind::AssocCall(call) => {
+                self.record_native_only_assoc_call(call, span);
+                self.path(&mut call.target);
+                for ty in &mut call.type_args {
+                    self.ty(ty);
+                }
+                self.args(&mut call.args);
+            }
+            ast::ExprKind::AssocValue(val) => {
+                self.path(&mut val.target);
+                for ty in &mut val.type_args {
+                    self.ty(ty);
+                }
+            }
             ast::ExprKind::Dict(pairs) => {
                 for (key, value) in pairs {
                     self.expr(key);

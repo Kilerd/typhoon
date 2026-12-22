@@ -17,7 +17,7 @@ use typhoon_diag::{Diagnostic, Span};
 use crate::check::{Checker, Flow};
 use crate::generics::bind;
 use crate::hir;
-use crate::types::{Type, TypeId};
+use crate::types::{Nominal, Type, TypeId};
 
 /// The message of the must-use diagnostic.
 pub(crate) const UNUSED_RESULT: &str = "unused `Result` value";
@@ -191,7 +191,44 @@ impl Checker<'_> {
                     let mut env = bind(&method.params, &args);
                     env.push(("Self".to_string(), ty));
                     let display = format!("{class_name}.{}", method.decl.name.as_str());
-                    checker.check_at_definition(&method.decl, Some(class), env, display);
+                    checker.check_at_definition(
+                        &method.decl,
+                        Some(Nominal::Struct(class)),
+                        env,
+                        display,
+                    );
+                }
+            });
+        }
+        for name in self.generics.enum_order.clone() {
+            let Some(template) = self.generics.enums.get(&name) else {
+                continue;
+            };
+            if template.poisoned
+                || template.methods.is_empty()
+                || has_bounds(&template.decl.generics)
+            {
+                continue;
+            }
+            let decl = Rc::clone(&template.decl);
+            let methods = template.methods.clone();
+            self.must_use_pass(|checker| {
+                let args = checker.opaque_params(&decl.generics);
+                let ty = checker.instantiate_enum(&name, args.clone(), decl.name.span);
+                let Type::Enum(id) = checker.types.get(ty) else {
+                    return;
+                };
+                let enum_name = checker.types.enum_info(id).name.clone();
+                for method in methods.iter().filter(|m| m.decl.generics.is_empty()) {
+                    let mut env = bind(&method.params, &args);
+                    env.push(("Self".to_string(), ty));
+                    let display = format!("{enum_name}.{}", method.decl.name.as_str());
+                    checker.check_at_definition(
+                        &method.decl,
+                        Some(Nominal::Enum(id)),
+                        env,
+                        display,
+                    );
                 }
             });
         }
@@ -292,6 +329,7 @@ pub(crate) fn contains(expr: &ast::Expr, pred: &dyn Fn(&ast::Expr) -> bool) -> b
         | K::Bool(_)
         | K::None
         | K::Name(_)
+        | K::AssocValue(_)
         // Compile-time reflection has the error type for now, so it never
         // reaches the must-use rule (RFC-0016).
         | K::Reflect(_)

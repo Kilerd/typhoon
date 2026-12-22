@@ -242,6 +242,58 @@ impl Checker<'_> {
         }
     }
 
+    /// [`Checker::class_compare`] when `rhs` has already been checked (for
+    /// example `Either.Left(1) == x`, which checked `x` first to infer `Either`).
+    pub(crate) fn class_compare_checked(
+        &mut self,
+        ast_op: ast::CmpOp,
+        op: hir::CmpOp,
+        op_span: Span,
+        lhs: hir::Expr,
+        rhs: hir::Expr,
+        span: Span,
+    ) -> hir::Expr {
+        if lhs.ty == TypeId::ERROR || rhs.ty == TypeId::ERROR {
+            return self.error_expr(span);
+        }
+        if matches!(op, hir::CmpOp::Gt | hir::CmpOp::Le) {
+            return self.reversed_compare(ast_op, op, op_span, lhs, rhs, span);
+        }
+        let Some(class) = self.types.nominal_of(lhs.ty) else {
+            return self.error_expr(span);
+        };
+        let equality = matches!(op, hir::CmpOp::Eq | hir::CmpOp::Ne);
+        let method = if equality { "__eq__" } else { "__lt__" };
+        let Some(func) = self.class_method(class, method, op_span) else {
+            self.cannot_compare(lhs.ty, ast_op, op_span);
+            return self.error_expr(span);
+        };
+        self.check_member(func, op_span);
+        let Some(param) = self.operand_param(func, ast_op.as_str(), op_span) else {
+            return self.error_expr(span);
+        };
+        if !self.assignable(param, rhs.ty) {
+            self.mismatch(rhs.span, param, rhs.ty);
+            return self.error_expr(span);
+        }
+        if !self.returns_bool(func, op_span) {
+            return self.error_expr(span);
+        }
+        let rhs = self.coerce(rhs, param);
+        if equality {
+            let call = self.call_fn(func, vec![lhs, rhs], vec![0, 1], span);
+            if op == hir::CmpOp::Ne {
+                return hir::Expr {
+                    kind: hir::ExprKind::Not(Box::new(call)),
+                    ty: TypeId::BOOL,
+                    span,
+                };
+            }
+            return call;
+        }
+        self.ordered_call(func, op, lhs, rhs, span)
+    }
+
     /// `a > b` / `a <= b` through `b.__lt__(a)`, with both operands checked.
     pub(crate) fn reversed_compare(
         &mut self,

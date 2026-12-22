@@ -134,7 +134,7 @@ impl Checker<'_> {
     /// parameter type when that is now known. Otherwise an `Ok(...)` /
     /// `Err(...)` for a parameter `Result<T, E>` infers its own side from
     /// its payload (RFC-0004 §4.2 #2), and anything else infers what it can.
-    fn check_deferred_arg(
+    pub(super) fn check_deferred_arg(
         &mut self,
         declared: Option<&ast::TypeExpr>,
         arg: &ast::Expr,
@@ -354,7 +354,10 @@ impl Checker<'_> {
 
     /// Whether an argument can only be checked once its expected type is
     /// known, so inference should look at the other arguments first.
-    fn needs_hint(&self, expr: &ast::Expr) -> bool {
+    pub(super) fn needs_hint(&self, expr: &ast::Expr) -> bool {
+        if self.enum_ctor_needs_hint(expr) {
+            return true;
+        }
         match &expr.kind {
             ast::ExprKind::List(items) => {
                 items.is_empty() || items.iter().all(|item| self.needs_hint(item))
@@ -368,6 +371,40 @@ impl Checker<'_> {
             } => self.is_generic_call(callee, false),
             _ => false,
         }
+    }
+
+    /// Instantiates a generic struct or enum template as a best-effort hint
+    /// during [`Checker::subst`].
+    fn subst_template(
+        &mut self,
+        key: &str,
+        args: &[ast::TypeExpr],
+        generics: &[&str],
+        bindings: &[Option<TypeId>],
+        span: Span,
+    ) -> Option<TypeId> {
+        let (params, is_enum) = if let Some(t) = self.generics.classes.get(key) {
+            (t.decl.generics.clone(), false)
+        } else {
+            let t = self.generics.enums.get(key)?;
+            (t.decl.generics.clone(), true)
+        };
+        if args.len() != params.len() {
+            return None;
+        }
+        let mut targs = Vec::with_capacity(args.len());
+        for arg in args {
+            targs.push(self.subst(arg, generics, bindings)?);
+        }
+        if !self.bounds_hold(&params, &targs) {
+            return None;
+        }
+        let ty = if is_enum {
+            self.instantiate_enum(key, targs, span)
+        } else {
+            self.instantiate_class(key, targs, span)
+        };
+        (ty != TypeId::ERROR).then_some(ty)
     }
 
     /// The type a parameter type of a template denotes once the type
@@ -440,25 +477,12 @@ impl Checker<'_> {
                         let err = self.subst(&args[1], generics, bindings)?;
                         Some(self.types.result_of(ok, err))
                     }
-                    _ if self.generics.has_class(&key) => {
-                        let wanted = self.generics.classes[&key].decl.generics.len();
-                        if args.len() != wanted {
-                            return None;
-                        }
-                        let mut targs = Vec::with_capacity(args.len());
-                        for arg in args {
-                            targs.push(self.subst(arg, generics, bindings)?);
-                        }
-                        // Only a hint: an argument that breaks a bound is
-                        // reported where the instance is really requested.
-                        let params = self.generics.classes[&key].decl.generics.clone();
-                        if !self.bounds_hold(&params, &targs) {
-                            return None;
-                        }
-                        let ty = self.instantiate_class(&key, targs, te.span);
-                        (ty != TypeId::ERROR).then_some(ty)
+                    _ if self.generics.has_class(&key) || self.generics.has_enum(&key) => {
+                        self.subst_template(&key, args, generics, bindings, te.span)
                     }
-                    _ if args.is_empty() => self.classes.get(&key).map(|c| c.ty),
+                    _ if args.is_empty() => {
+                        self.nominal_by_key(&key).map(|n| self.types.nominal_ty(n))
+                    }
                     _ => None,
                 }
             }
@@ -509,12 +533,12 @@ impl Checker<'_> {
                             }
                         }
                     }
-                    // An instance of a generic class, or the `| None` of one.
+                    // An instance of a generic struct or enum, or `| None` of one.
                     _ => {
-                        let Some(class) = self.types.class_of(ty) else {
+                        let Some(nominal) = self.types.nominal_or_optional(ty) else {
                             return;
                         };
-                        let Some((origin, targs)) = self.generics.origins.get(&class) else {
+                        let Some((origin, targs)) = self.generics.origins.get(&nominal) else {
                             return;
                         };
                         if *origin == key && targs.len() == args.len() {
@@ -560,7 +584,7 @@ impl Checker<'_> {
 }
 
 /// Whether the type expression `te` mentions the type parameter `name`.
-fn mentions(te: &ast::TypeExpr, name: &str) -> bool {
+pub(super) fn mentions(te: &ast::TypeExpr, name: &str) -> bool {
     match &te.kind {
         ast::TypeExprKind::Named { name: n, args } => {
             n.is(name) || args.iter().any(|a| mentions(a, name))

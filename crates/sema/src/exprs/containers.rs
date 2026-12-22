@@ -170,7 +170,7 @@ impl Checker<'_> {
                     if self
                         .methods
                         .contains_key(&(Nominal::Struct(class), name.name.clone()))
-                        || self.is_generic_method(class, name.as_str())
+                        || self.is_generic_method(Nominal::Struct(class), name.as_str())
                     {
                         diag = diag.with_help(format!("`{}` is a method; call it", name.as_str()));
                     } else if !known.is_empty() {

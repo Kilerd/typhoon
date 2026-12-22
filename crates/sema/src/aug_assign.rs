@@ -9,15 +9,15 @@ use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::{Checker, a_type};
 use crate::hir;
-use crate::types::{StructId, Type, TypeId};
+use crate::types::{Nominal, Type, TypeId};
 
 /// Generic-checking state for compound assignment (RFC-0011 §4.5 #3).
 #[derive(Default)]
 pub(crate) struct AugGenerics {
     /// `true` while checking a non-definition-check instance of a bounded generic.
     pub(crate) in_checked_instance: bool,
-    /// Opaque class instance currently under `check_definitions`, if any.
-    pub(crate) def_check_class: Option<StructId>,
+    /// Opaque struct or enum instance currently under `check_definitions`, if any.
+    pub(crate) def_check_class: Option<Nominal>,
 }
 
 impl AugGenerics {
@@ -151,7 +151,7 @@ impl Checker<'_> {
     /// instantiation of a bounded generic template (RFC-0011 §4.5 #3).
     pub(crate) fn is_checked_generic_instance(
         &self,
-        class: Option<StructId>,
+        class: Option<Nominal>,
         decl: &ast::FnDecl,
     ) -> bool {
         let has_bounds = match class {
@@ -159,11 +159,22 @@ impl Checker<'_> {
                 .generics
                 .origins
                 .get(&c)
-                .and_then(|(template, _)| self.generics.classes.get(template))
-                .is_some_and(|t| t.decl.generics.iter().any(|g| !g.bounds.is_empty())),
+                .is_some_and(|(template, _)| self.template_has_bounds(template)),
             None => decl.generics.iter().any(|g| !g.bounds.is_empty()),
         };
         has_bounds && (class.is_none() || class != self.generics.aug.def_check_class)
+    }
+
+    fn template_has_bounds(&self, template: &str) -> bool {
+        self.generics
+            .classes
+            .get(template)
+            .is_some_and(|t| t.decl.generics.iter().any(|g| !g.bounds.is_empty()))
+            || self
+                .generics
+                .enums
+                .get(template)
+                .is_some_and(|t| t.decl.generics.iter().any(|g| !g.bounds.is_empty()))
     }
 
     /// Checks and lowers `target op= value` (RFC-0011 §4.2–§4.6).
