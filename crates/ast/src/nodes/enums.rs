@@ -2,7 +2,7 @@
 
 use typhoon_diag::Span;
 
-use super::{GenericParam, Ident, TypeExpr};
+use super::{Expr, GenericParam, Ident, TypeExpr};
 
 /// Whether an [`EnumDecl`] was declared with `union` or `enum` (RFC-0018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,8 @@ pub struct EnumDecl {
     pub name: Ident,
     /// Generic parameters, empty for a non-generic declaration.
     pub generics: Vec<GenericParam>,
+    /// Optional backing type (`: int` / `: str`) on a pure `enum` (RFC-0018 §4.2).
+    pub backing: Option<TypeExpr>,
     /// Variants or members, in declaration order; their index is their tag.
     pub variants: Vec<VariantDecl>,
     /// Span from the `@derive` attribute (or `pub` / keyword when there is
@@ -71,6 +73,8 @@ pub struct VariantDecl {
     pub name: Ident,
     /// What the variant carries.
     pub payload: VariantPayload,
+    /// Optional explicit backing value (`= expr`) on a pure `enum` member (RFC-0018 §4.2).
+    pub value: Option<Expr>,
     /// Span from the name to the closing `)` of its payload, if any.
     pub span: Span,
 }

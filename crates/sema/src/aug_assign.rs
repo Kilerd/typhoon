@@ -314,6 +314,10 @@ impl Checker<'_> {
         aug: AugOp<'_>,
     ) -> Option<hir::Stmt> {
         let obj = self.check_expr(base);
+        if self.reject_pure_enum_prop_assign(&obj, attr) {
+            self.check_expr(aug.value);
+            return None;
+        }
         let Some((class, field)) = self.resolve_field(&obj, attr) else {
             self.check_expr(aug.value);
             return None;

@@ -1,0 +1,59 @@
+# Pure `enum` default capability rules (RFC-0018 §4.5 #3, §4.8 #13–#14):
+# redundant `@derive(Eq | Hash | Repr)` coalesced into one diagnostic per
+# `@derive(...)` attribute, and forbidden overrides via `impl Trait for E` or
+# inherent `fn __eq__` / `__hash__` / `__repr__`.
+# milestone: M4
+# errors: 9
+# error: pure `enum` `Single` already implements `Eq` by default
+# error: pure `enum` `AllThree` already implements `Eq`, `Hash`, `Repr` by default
+# error: pure `enum` `Mixed` already implements `Eq`, `Repr` by default
+# error: only `Ord` needs to be derived on an `enum`
+# error: cannot override built-in `Eq` on pure `enum` `OverrideTrait`
+# error: cannot override built-in `Hash` on pure `enum` `OverrideTrait`
+# error: cannot override built-in `Repr` on pure `enum` `OverrideTrait`
+# error: cannot override built-in `Eq` on pure `enum` `OverrideInherent`
+# error: cannot override built-in `Hash` on pure `enum` `OverrideInherent`
+# error: cannot override built-in `Repr` on pure `enum` `OverrideInherent`
+
+@derive(Eq)
+enum Single {
+    A
+}
+
+@derive(Eq, Hash, Repr)
+enum AllThree {
+    A
+}
+
+@derive(Eq, Ord, Repr)
+enum Mixed {
+    A
+}
+
+enum OverrideTrait {
+    A
+}
+
+impl Eq for OverrideTrait {
+    fn __eq__(self, other: Self) -> bool { True }
+}
+
+impl Hash for OverrideTrait {
+    fn __hash__(self) -> int { 0 }
+}
+
+impl Repr for OverrideTrait {
+    fn __repr__(self) -> str { "A" }
+}
+
+enum OverrideInherent {
+    A
+}
+
+impl OverrideInherent {
+    fn __eq__(self, other: Self) -> bool { True }
+    fn __hash__(self) -> int { 0 }
+    fn __repr__(self) -> str { "A" }
+}
+
+fn main() {}

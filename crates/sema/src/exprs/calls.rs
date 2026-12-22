@@ -46,7 +46,13 @@ impl Checker<'_> {
                 self.error_expr(span)
             }
             Type::Struct(class) => self.struct_method_call(class, recv, name, args, span),
-            Type::Enum(id) => self.enum_method_call(id, recv, name, args, span),
+            Type::Enum(id) => {
+                let base_name = match &base.kind {
+                    ast::ExprKind::Name(n) => Some(n.as_str()),
+                    _ => None,
+                };
+                self.enum_method_call(id, recv, base_name, name, args, span)
+            }
             Type::List(elem) => self.check_list_method(recv, elem, name, args, span),
             Type::Str => self.check_str_method(recv, name, args, span),
             Type::Bytes => self.check_bytes_method(recv, name, args, span),

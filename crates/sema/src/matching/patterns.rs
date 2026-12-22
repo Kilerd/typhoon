@@ -543,9 +543,17 @@ impl Checker<'_> {
             (
                 VariantShape::Unit,
                 ast::VariantPatArgs::Tuple(_) | ast::VariantPatArgs::Named { .. },
-            ) => Diagnostic::error(format!("unit variant `{path}` has no payload"))
-                .with_label(span, "this variant carries nothing")
-                .with_help(format!("write `{path}` without `(...)`")),
+            ) => {
+                let (head, label) = match self.types.enum_info(id).kind {
+                    crate::types::EnumKind::Union => {
+                        ("unit variant", "this variant carries nothing")
+                    }
+                    crate::types::EnumKind::Pure => ("enum member", "this member carries nothing"),
+                };
+                Diagnostic::error(format!("{head} `{path}` has no payload"))
+                    .with_label(span, label)
+                    .with_help(format!("write `{path}` without `(...)`"))
+            }
             (VariantShape::Tuple(_), ast::VariantPatArgs::Named { fields, .. })
                 if fields.is_empty() =>
             {

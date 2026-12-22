@@ -1,28 +1,31 @@
-# Transitional PR 1 diagnostic for top-level `enum` declarations before pure
-# `enum` lands in the follow-up PR (RFC-0018 §4.3 #3): clean recovery skips the
-# declaration body without cascading errors.
+# PR 2 -> PR 3 transitional backing-type diagnostic on `enum Name: <type>`
+# (RFC-0018 §4.3 #3), plus `enum Name: {` (§4.2 #2) and legacy `enum Name:\n`
+# (RFC-0002 §4.5). Importantly, when the header reports the transitional error,
+# `sema` suppresses per-member §4.8 #10 errors so `Status` and `Method` report
+# exactly 1 error each instead of cascading per member.
 # milestone: M4
-# errors: 3
-# error: pure `enum` is not supported yet
-# error: use `union` for tagged sum types; pure `enum` arrives in the follow-up PR
+# errors: 4
+# error: backing types on `enum` are not supported yet
+# error: remove `: ...` for a pure-label `enum`; `: int` and `: str` backing types arrive in a follow-up PR
+# error: expected a backing type after `:` in `enum` header
+# error: expected `{` after the enum header, found `:`
 
-enum Color {
-    Red
-    Green
-    Blue
+enum Status: int {
+    Success = 200
+    NotFound = 404
+    ServerError = 500
 }
 
-pub enum Dir {
-    North
-    South
+enum Method: str {
+    Get = "GET"
+    Post = "POST"
 }
 
-@derive(Eq)
-enum Flag {
-    On
-    Off
+enum MissingType: {
+    A
 }
 
-fn main() {
-    print(1);
-}
+enum Legacy:
+    A
+
+fn main() {}

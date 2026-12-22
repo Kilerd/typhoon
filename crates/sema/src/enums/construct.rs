@@ -7,6 +7,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::Checker;
+use crate::enums::{is_pure_enum_assoc, is_pure_enum_property};
 use crate::hir;
 use crate::types::{EnumId, EnumKind, Nominal, Type, TypeId, VariantShape};
 
@@ -36,6 +37,10 @@ impl Checker<'_> {
         name: &ast::Ident,
         span: Span,
     ) -> hir::Expr {
+        if self.types.enum_info(id).kind == EnumKind::Pure && is_pure_enum_property(name.as_str()) {
+            self.report_property_on_type(id, name);
+            return self.error_expr(span);
+        }
         let Some(variant) = self.types.variant_index(id, name.as_str()) else {
             self.no_variant(id, name);
             return self.error_expr(span);
@@ -61,6 +66,9 @@ impl Checker<'_> {
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
+        if let Some(expr) = self.check_pure_enum_assoc_call(id, name, args, span) {
+            return expr;
+        }
         let Some(variant) = self.types.variant_index(id, name.as_str()) else {
             return self.call_assoc(Nominal::Enum(id), name, args, span);
         };
@@ -213,6 +221,7 @@ impl Checker<'_> {
             .methods
             .contains_key(&(Nominal::Enum(id), text.to_string()))
             || self.is_generic_method(Nominal::Enum(id), text)
+            || (self.types.enum_info(id).kind == EnumKind::Pure && is_pure_enum_assoc(text))
         {
             diag = diag.with_help(format!("`{text}` is a function; call it"));
         } else {
@@ -252,6 +261,13 @@ impl Checker<'_> {
             ))
             .with_label(name.span, "a payload field of one variant")
             .with_help("extract it with `match`")
+        } else if info.kind == EnumKind::Pure && is_pure_enum_assoc(text) {
+            Diagnostic::error(format!("`{enum_name}` has no field `{text}`"))
+                .with_label(name.span, "unknown field")
+                .with_help(format!(
+                    "`{text}` is an associated function; call it on the type: \
+                     `{enum_name}.{text}(...)`"
+                ))
         } else if self
             .methods
             .contains_key(&(Nominal::Enum(id), text.to_string()))
@@ -272,11 +288,21 @@ impl Checker<'_> {
         &mut self,
         id: EnumId,
         recv: hir::Expr,
+        base_name: Option<&str>,
         name: &ast::Ident,
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
         let class = Nominal::Enum(id);
+        if self.types.enum_info(id).kind == EnumKind::Pure {
+            if is_pure_enum_property(name.as_str()) {
+                self.report_property_called(id, base_name, name);
+                return self.discard_call(args, span);
+            }
+            if is_pure_enum_assoc(name.as_str()) {
+                return self.assoc_on_instance(class, name, args, span);
+            }
+        }
         match self.class_method(class, name.as_str(), name.span) {
             Some(func) if !self.sigs[func.index()].has_receiver => {
                 self.assoc_on_instance(class, name, args, span)

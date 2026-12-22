@@ -1,0 +1,16 @@
+@derive(Ord)
+pub enum Color {
+    Red
+    Green
+    Blue
+}
+
+impl Color {
+    pub fn is_warm(self) -> bool {
+        self == Self.Red
+    }
+
+    pub fn first() -> Self {
+        Self.values()[0]
+    }
+}

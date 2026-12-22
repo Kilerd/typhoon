@@ -407,39 +407,98 @@ fn union_is_reported_once_where_a_name_is_expected() {
 }
 
 #[test]
-fn top_level_enum_reports_pr1_transitional_diagnostic_and_recovers() {
+fn pure_enum_parses_with_commas_newlines_pub_and_derive() {
     for src in [
-        "enum Color { Red, Blue }\nfn main() {}\n",
-        "pub enum Color {\n    Red\n}\nfn main() {}\n",
-        "@derive(Eq)\nenum Color {\n    Red\n}\nfn main() {}\n",
-        "enum E: int { A = 1 }\nfn main() {}\n",
-        "enum E {}\nfn main() {}\n",
-        "enum E:\n    A\nfn main() {}\n",
+        "enum Color { Red, Green, Blue }\n",
+        "enum Color { Red, Green, Blue, }\n",
+        "enum Color {\n    Red\n    Green\n    Blue\n}\n",
+        "pub enum Color { Red, Green, Blue }\n",
+        "@derive(Ord)\npub enum Color {\n    Red\n    Green\n    Blue\n}\n",
     ] {
-        let (module, diags) = module_with_diags(src);
-        let found: Vec<_> = diags.iter().collect();
-        assert_eq!(found.len(), 1, "{src:?}: {found:?}");
-        assert_eq!(found[0].message, "pure `enum` is not supported yet");
-        assert_eq!(
-            found[0].help,
-            ["use `union` for tagged sum types; pure `enum` arrives in the follow-up PR"]
-        );
-        assert_eq!(module.items.len(), 1, "{src:?}");
-        assert!(matches!(module.items[0], Item::Fn(_)), "{src:?}");
+        let decl = only_enum(src);
+        assert_eq!(decl.kind, typhoon_ast::EnumKind::Pure, "{src:?}");
+        assert!(decl.generics.is_empty(), "{src:?}");
+        assert!(decl.backing.is_none(), "{src:?}");
+        assert_eq!(variants(&decl), ["Red", "Green", "Blue"], "{src:?}");
     }
+}
 
-    let src = "@derive(Eq) enum E {}\nfn main() {}\n";
-    let (module, diags) = module_with_diags(src);
-    let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+#[test]
+fn pure_enum_syntax_and_pr2_backing_diagnostics() {
+    // PR 2 -> PR 3 transitional backing type diagnostic (RFC-0018 §4.3 #3).
+    let (module, diags) = module_with_diags(
+        "enum Status: int {\n    Success = 200\n    NotFound = 404\n}\nfn main() {}\n",
+    );
+    let found: Vec<_> = diags.iter().collect();
+    assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(
-        messages,
+        found[0].message,
+        "backing types on `enum` are not supported yet"
+    );
+    assert_eq!(
+        found[0].help,
         [
-            "`@derive(...)` must be on a line of its own",
-            "pure `enum` is not supported yet",
+            "remove `: ...` for a pure-label `enum`; `: int` and `: str` backing types arrive in a follow-up PR"
         ]
     );
-    assert_eq!(module.items.len(), 1);
-    assert!(matches!(module.items[0], Item::Fn(_)));
+    assert_eq!(module.items.len(), 2);
+    let Item::Enum(decl) = &module.items[0] else {
+        panic!("expected enum");
+    };
+    assert_eq!(decl.kind, typhoon_ast::EnumKind::Pure);
+    assert!(decl.backing.is_some());
+    assert_eq!(decl.variants.len(), 2);
+    assert!(decl.variants[0].value.is_some());
+    assert!(decl.variants[1].value.is_some());
+
+    // Missing backing type (`enum E: { ... }`), legacy colon header, empty, generics, payloads, pub.
+    for (src, needle) in [
+        (
+            "enum Color: { Red }\n",
+            "expected a backing type after `:` in `enum` header",
+        ),
+        (
+            "enum Color:\n    Red\n",
+            "expected `{` after the enum header, found `:`",
+        ),
+        (
+            "enum Empty {}\n",
+            "an `enum` must declare at least one member",
+        ),
+        (
+            "enum Generic<T> { A }\n",
+            "pure `enum` declarations cannot have generic parameters",
+        ),
+        (
+            "enum Pay1 { A(int) }\n",
+            "pure `enum` members cannot carry payloads",
+        ),
+        (
+            "enum Pay2 { A(x: int) }\n",
+            "pure `enum` members cannot carry payloads",
+        ),
+        (
+            "enum Pay3 { A() }\n",
+            "pure `enum` members cannot carry payloads",
+        ),
+        (
+            "enum Pay4 { A { x: int } }\n",
+            "pure `enum` members cannot carry payloads",
+        ),
+        (
+            "enum Vis { pub A }\n",
+            "members take the visibility of their enum",
+        ),
+    ] {
+        let msgs = messages(src);
+        assert_eq!(msgs.len(), 1, "{src:?}: {msgs:?}");
+        assert!(msgs[0].contains(needle), "{src:?}: {msgs:?}");
+    }
+
+    let (module, diags) = module_with_diags("@derive(Ord) enum E { A }\nfn main() {}\n");
+    let msgs: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(msgs, ["`@derive(...)` must be on a line of its own"]);
+    assert_eq!(module.items.len(), 2);
 }
 
 #[test]

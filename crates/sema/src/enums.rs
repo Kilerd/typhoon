@@ -5,7 +5,13 @@
 //! [`TypeTable::freeze_layouts`](crate::types::TypeTable::freeze_layouts)
 //! then fixes every enum's tier before any function body is checked.
 
+mod builtins;
 mod construct;
+
+pub(crate) use builtins::{
+    PURE_ENUM_BUILTINS, is_pure_enum_assoc, is_pure_enum_builtin_trait, is_pure_enum_property,
+    is_pure_enum_reserved,
+};
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -98,6 +104,20 @@ impl Checker<'_> {
                 name: variant.name.name.clone(),
                 shape,
             });
+        }
+        if decl.kind == ast::EnumKind::Pure && decl.backing.is_none() {
+            for variant in &decl.variants {
+                if let Some(value) = &variant.value {
+                    self.error(
+                        Diagnostic::error(format!(
+                            "member `{}` cannot have a value without a backing type",
+                            variant.name.as_str()
+                        ))
+                        .with_label(value.span, "unexpected member value")
+                        .with_help("remove `= ...`"),
+                    );
+                }
+            }
         }
         variants
     }

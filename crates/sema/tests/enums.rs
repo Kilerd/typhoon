@@ -229,3 +229,62 @@ fn on_demand_batch_freezes_generic_cycle_and_pair_tier_2() {
         .expect("Holder<str> instantiated");
     assert!(holder.has_pointers);
 }
+
+#[test]
+fn pure_enum_is_tier_1_and_lazy_synthesizes_builtins() {
+    let unused = ok(
+        "enum Color {\n    Red\n    Green\n    Blue\n}\n\nfn main() {\n    let c = Color.Green;\n    let n = c.ordinal;\n    print(n);\n}\n",
+    );
+    let color = info(&unused, "Color");
+    assert_eq!(color.kind, EnumKind::Pure);
+    assert_eq!(color.layout, EnumLayout::Unit);
+    assert!(
+        !unused.types.is_reference(
+            unused
+                .types
+                .enums()
+                .iter()
+                .position(|e| e.name == "Color")
+                .map(|i| {
+                    let mut t = unused.types.clone();
+                    t.enum_ty(typhoon_sema::types::EnumId(i as u32))
+                })
+                .expect("Color")
+        )
+    );
+    let symbols: Vec<&str> = unused.functions.iter().map(|f| f.symbol.as_str()).collect();
+    assert!(
+        symbols.iter().all(|s| !s.starts_with("ty_builtin_enum_")),
+        "unused built-in helpers must not be emitted: {symbols:?}"
+    );
+    assert_eq!(
+        unused.types.type_kind_name(typhoon_sema::types::Type::Enum(
+            typhoon_sema::types::EnumId(0)
+        )),
+        "enum"
+    );
+
+    let used = ok(concat!(
+        "enum Color { Red, Green, Blue }\n\n",
+        "fn main() {\n",
+        "    let c = Color.Green;\n",
+        "    print(c.name, len(Color.values()), Color.from_name(\"Blue\"));\n",
+        "}\n",
+    ));
+    let used_symbols: Vec<&str> = used.functions.iter().map(|f| f.symbol.as_str()).collect();
+    assert!(
+        used_symbols
+            .iter()
+            .any(|s| s.contains("ty_builtin_enum_name"))
+    );
+    assert!(
+        used_symbols
+            .iter()
+            .any(|s| s.contains("ty_builtin_enum_values"))
+    );
+    assert!(
+        used_symbols
+            .iter()
+            .any(|s| s.contains("ty_builtin_enum_from_name"))
+    );
+}

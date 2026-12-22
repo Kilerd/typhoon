@@ -1,0 +1,47 @@
+# Pure `enum` edge cases (RFC-0018 §4.6, §7):
+# 1. Single-member pure `enum` (`N == 1`): empty switch cases + default.
+# 2. `E.values()` returns a fresh `list<E>` on every call so `.append()`,
+#    `.pop()`, and `.clear()` never pollute subsequent calls.
+# milestone: M4
+# expect: Singleton.Only Only 0 True True
+# expect: [Singleton.Only] Singleton.Only None
+# expect: matched-only
+# expect: 4 3
+# expect: 2 3
+# expect: 0 3
+# expect: [Color.Red, Color.Green, Color.Blue]
+
+@derive(Ord)
+enum Singleton {
+    Only
+}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+fn main() {
+    let s = Singleton.Only;
+    print(s, s.name, s.ordinal, s == Singleton.Only, hash(s) == hash(Singleton.Only));
+    print(Singleton.values(), Singleton.from_name("Only"), Singleton.from_name("Missing"));
+    let label = match s {
+        Singleton.Only => { "matched-only" }
+    };
+    print(label);
+
+    # Mutation isolation for `E.values()`.
+    let a = Color.values();
+    a.append(Color.Red);
+    print(len(a), len(Color.values()));
+
+    let b = Color.values();
+    let _ = b.pop();
+    print(len(b), len(Color.values()));
+
+    let c = Color.values();
+    c.clear();
+    print(len(c), len(Color.values()));
+    print(Color.values());
+}

@@ -98,6 +98,12 @@ pub(crate) enum SynthKind {
     /// itself: a stable merge sort calling `__lt__`; the operand type is the
     /// element type.
     Sort,
+    /// `e.name` on a pure `enum`: `(self: E) -> str` (RFC-0018 §4.6 #2).
+    EnumName,
+    /// `E.values()` on a pure `enum`: `() -> list<E>` (RFC-0018 §4.6 #2).
+    EnumValues,
+    /// `E.from_name(name: str)` on a pure `enum`: `(str) -> E | None` (RFC-0018 §4.6 #2).
+    EnumFromName,
 }
 
 /// Everything the checker knows about traits.
@@ -151,6 +157,28 @@ pub(crate) struct Mark {
     generics: GenericsMark,
     synth_pending: VecDeque<SynthJob>,
     conformance: VecDeque<(Nominal, Vec<Frame>)>,
+}
+
+/// Help text when a nominal type fails a generic trait bound.
+fn nominal_bound_help(
+    article: &str,
+    needs_eq_in_derive: bool,
+    id: TraitId,
+    trait_name: &str,
+    ty: &str,
+) -> String {
+    let derivable = Builtin::of_id(id).is_some_and(Builtin::derivable);
+    let list = if needs_eq_in_derive && Builtin::of_id(id).is_some_and(Builtin::requires_eq) {
+        format!("Eq, {trait_name}")
+    } else {
+        trait_name.to_string()
+    };
+    let how = if derivable {
+        format!("`@derive({list})` or `impl {trait_name} for {ty} {{ ... }}`")
+    } else {
+        format!("`impl {trait_name} for {ty} {{ ... }}`")
+    };
+    format!("{article} implements a trait only when it says so: {how}")
 }
 
 /// `fn name(self, other: T) -> R`, for a diagnostic.
@@ -539,10 +567,13 @@ impl Checker<'_> {
                             self.traits.derive_failed.insert((class, b));
                         }
                     }
-                    // The variant keeps the name, and the conflict is
-                    // reported where the `impl` claims it (RFC-0008 §4.2 #4);
-                    // the method is not missing as well.
-                    (None, _) if self.is_variant_of(class, &name) => {}
+                    // The variant (or pure-enum reserved built-in) keeps the
+                    // name, and the conflict is reported where the `impl`
+                    // claims it (RFC-0008 §4.2 #4, RFC-0018 §4.5 #4); the
+                    // method is not missing as well.
+                    (None, _)
+                        if self.is_variant_of(class, &name)
+                            || self.is_pure_enum_reserved_of(class, &name) => {}
                     (None, _) => self.missing_method(class, id, &decl, span),
                 }
             }
@@ -664,6 +695,18 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether `class` is a pure `enum` and `name` is one of its six reserved
+    /// built-in member names (RFC-0018 §4.5 #4).
+    fn is_pure_enum_reserved_of(&self, class: Nominal, name: &str) -> bool {
+        match class {
+            Nominal::Enum(id) => {
+                self.types.enum_info(id).kind == crate::types::EnumKind::Pure
+                    && crate::enums::is_pure_enum_reserved(name)
+            }
+            Nominal::Struct(_) => false,
+        }
+    }
+
     // -- bounds -------------------------------------------------------------
 
     /// Checks that every bound of a type parameter names a trait.
@@ -759,20 +802,10 @@ impl Checker<'_> {
                          a struct cannot be a key yet",
                     ),
                     Type::Struct(_) => {
-                        let derivable = Builtin::of_id(id).is_some_and(Builtin::derivable);
-                        let list = if Builtin::of_id(id).is_some_and(Builtin::requires_eq) {
-                            format!("Eq, {trait_name}")
-                        } else {
-                            trait_name.to_string()
-                        };
-                        let how = if derivable {
-                            format!("`@derive({list})` or `impl {trait_name} for {ty} {{ ... }}`")
-                        } else {
-                            format!("`impl {trait_name} for {ty} {{ ... }}`")
-                        };
-                        diag.with_help(format!(
-                            "a struct implements a trait only when it says so: {how}"
-                        ))
+                        diag.with_help(nominal_bound_help("a struct", true, id, trait_name, &ty))
+                    }
+                    Type::Enum(eid) => {
+                        diag.with_help(self.enum_bound_help(eid, id, trait_name, &ty))
                     }
                     _ => diag,
                 };
@@ -781,6 +814,24 @@ impl Checker<'_> {
             }
         }
         ok
+    }
+
+    /// Help text when a union or pure `enum` fails a generic trait bound.
+    fn enum_bound_help(
+        &self,
+        eid: crate::types::EnumId,
+        id: TraitId,
+        trait_name: &str,
+        ty: &str,
+    ) -> String {
+        let kind = self.types.enum_info(eid).kind;
+        nominal_bound_help(
+            kind.article(),
+            kind == crate::types::EnumKind::Union,
+            id,
+            trait_name,
+            ty,
+        )
     }
 
     /// Whether every type argument implements its parameter's bounds, without

@@ -1,5 +1,5 @@
-//! Tagged `union` declarations and PR 1 `enum` transitional rejection
-//! (RFC-0008 §4.1, RFC-0018 §4.2–§4.3).
+//! Tagged `union` and pure `enum` declarations
+//! (RFC-0008 §4.1, RFC-0018 §4.2–§4.4).
 
 use typhoon_ast::{
     EnumDecl, EnumKind, Ident, TypeExpr, TypeExprKind, VariantDecl, VariantField, VariantPayload,
@@ -31,6 +31,7 @@ impl Parser<'_> {
             derives,
             name,
             generics,
+            backing: None,
             variants: Vec::new(),
             span: start,
         };
@@ -54,27 +55,222 @@ impl Parser<'_> {
         Some(decl)
     }
 
-    /// Reports a top-level `enum` declaration during PR 1 before pure `enum`
-    /// arrives (RFC-0018 §4.3 #3), at `enum`, and skips past its body cleanly.
-    pub(crate) fn reject_pure_enum_decl(&mut self) {
-        let span = self.span();
+    /// `enum Name { members }` (RFC-0018 §4.2–§4.4), at `enum`, with the
+    /// traits of the `@derive(...)` line above it; `attr_start` is where the
+    /// attribute (or `pub`) starts.
+    pub(crate) fn parse_pure_enum_decl(
+        &mut self,
+        derives: Vec<Ident>,
+        attr_start: Option<Span>,
+    ) -> Option<EnumDecl> {
+        let start = attr_start.unwrap_or_else(|| self.span());
+        self.bump(); // `enum`
+        let Some(name) = self.expect_ident("an enum name") else {
+            self.sync_to_item();
+            return None;
+        };
+        if self.at(&TokenKind::Lt) && !self.line_start() {
+            self.reject_pure_enum_generics(&name);
+        }
+        let backing = self.parse_pure_enum_backing();
+        let mut decl = EnumDecl {
+            kind: EnumKind::Pure,
+            is_pub: false,
+            derives,
+            name,
+            generics: Vec::new(),
+            backing,
+            variants: Vec::new(),
+            span: start,
+        };
+        if !self.expect_lbrace("the enum header", true) {
+            decl.span = start.merge(self.prev_span());
+            return Some(decl);
+        }
+        let open = self.prev_span();
+        let errors = self.diag_count();
+        let end = self.parse_pure_enum_body(&decl.name, &mut decl.variants);
+        if decl.variants.is_empty() && self.diag_count() == errors {
+            // RFC-0018 §4.4 #1, §4.8 #3.
+            self.report(
+                Diagnostic::error("an `enum` must declare at least one member")
+                    .with_label(open.merge(end), "no members")
+                    .with_secondary(decl.name.span, "enum declared here"),
+            );
+        }
+        self.end_decl();
+        decl.span = start.merge(end);
+        Some(decl)
+    }
+
+    /// Rejects `<T, ...>` on a pure `enum` header (RFC-0018 §4.8 #5).
+    fn reject_pure_enum_generics(&mut self, name: &Ident) {
+        let gen_start = self.span();
+        let params = self.parse_generic_params();
+        let gen_span = gen_start.merge(self.prev_span());
+        let param_list = params
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let help = if param_list.is_empty() {
+            format!(
+                "use `union {}<T>` for generic tagged sum types",
+                name.as_str()
+            )
+        } else {
+            format!(
+                "use `union {}<{param_list}>` for generic tagged sum types",
+                name.as_str()
+            )
+        };
         self.report(
-            Diagnostic::error("pure `enum` is not supported yet")
-                .with_label(span, "pure `enum` is not supported yet")
+            Diagnostic::error("pure `enum` declarations cannot have generic parameters")
+                .with_label(gen_span, "generic parameters are not allowed on `enum`")
+                .with_help(help),
+        );
+    }
+
+    /// Parses an optional `: type_expr` on a pure `enum` header, distinguishing
+    /// legacy `enum E:\n` (left to `expect_lbrace`), `enum E: {` (RFC-0018
+    /// §4.2 #2), and the PR 2 -> PR 3 transitional `: <type>` diagnostic
+    /// (RFC-0018 §4.3 #3).
+    fn parse_pure_enum_backing(&mut self) -> Option<TypeExpr> {
+        if !self.at(&TokenKind::Colon) || self.line_start_at(1) {
+            return None;
+        }
+        let colon = self.span();
+        self.bump(); // `:`
+        if self.at(&TokenKind::LBrace) {
+            self.report(
+                Diagnostic::error("expected a backing type after `:` in `enum` header")
+                    .with_label(colon, "missing backing type")
+                    .with_help(
+                        "remove `:` for a pure-label enum, or write `: int` or `: str` before `{`",
+                    ),
+            );
+            return Some(TypeExpr::new(TypeExprKind::Error, colon));
+        }
+        let ty = self.parse_type();
+        let span = colon.merge(ty.span);
+        self.report(
+            Diagnostic::error("backing types on `enum` are not supported yet")
+                .with_label(span, "backing types are not supported yet")
                 .with_help(
-                    "use `union` for tagged sum types; pure `enum` arrives in the follow-up PR",
+                    "remove `: ...` for a pure-label `enum`; `: int` and `: str` backing types \
+                     arrive in a follow-up PR",
                 ),
         );
-        self.bump(); // `enum`
-        while !matches!(self.kind(), TokenKind::LBrace | TokenKind::Eof) && !self.line_start() {
-            self.bump();
+        Some(ty)
+    }
+
+    /// The `{ ... }` of a pure `enum`, after its `{`: members separated by
+    /// line breaks, commas or both. Returns the span of the closing `}`.
+    fn parse_pure_enum_body(&mut self, enum_name: &Ident, members: &mut Vec<VariantDecl>) -> Span {
+        loop {
+            if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
+                break;
+            }
+            let before = self.pos();
+            self.parse_pure_member_group(enum_name, members);
+            if self.pos() == before {
+                self.bump();
+            }
         }
+        self.expect(&TokenKind::RBrace, "`}` to close the enum body");
+        self.prev_span()
+    }
+
+    /// `member (',' member)* ','?`, through the end of its line.
+    fn parse_pure_member_group(&mut self, enum_name: &Ident, members: &mut Vec<VariantDecl>) {
+        loop {
+            let Some(member) = self.parse_pure_enum_member(enum_name) else {
+                self.skip_stmt_rest();
+                return;
+            };
+            members.push(member);
+            if !self.eat(&TokenKind::Comma) {
+                self.expect_line_break(
+                    "a member declaration",
+                    "`,` or a line break between members",
+                );
+                return;
+            }
+            if matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
+                return;
+            }
+        }
+    }
+
+    /// One pure `enum` member: `Name` or `Name = expr`, rejecting `pub` and
+    /// same-line `(...)` / `{...}` payloads (RFC-0018 §4.2 #2, §4.8 #4, #7).
+    fn parse_pure_enum_member(&mut self, enum_name: &Ident) -> Option<VariantDecl> {
+        if self.at(&TokenKind::Pub) {
+            self.reject_pub_member();
+        }
+        let name = self.expect_ident("a member name")?;
+        if !self.line_start() && matches!(self.kind(), TokenKind::LParen | TokenKind::LBrace) {
+            self.reject_pure_enum_payload(enum_name);
+        }
+        let value = if self.eat(&TokenKind::Eq) {
+            Some(self.parse_decl_expr())
+        } else {
+            None
+        };
+        let span = name.span.merge(self.prev_span());
+        Some(VariantDecl {
+            name,
+            payload: VariantPayload::Unit,
+            value,
+            span,
+        })
+    }
+
+    /// Rejects `(...)` or `{...}` payloads on a pure `enum` member (RFC-0018 §4.8 #4).
+    fn reject_pure_enum_payload(&mut self, enum_name: &Ident) {
+        let open = self.span();
         if self.at(&TokenKind::LBrace) {
             self.skip_block();
-            self.eat(&TokenKind::Semi);
         } else {
-            self.sync_to_item();
+            self.bump(); // `(`
+            let mut depth = 1usize;
+            while depth > 0 {
+                match self.kind() {
+                    TokenKind::Eof | TokenKind::RBrace => break,
+                    TokenKind::LParen => {
+                        depth += 1;
+                        self.bump();
+                    }
+                    TokenKind::RParen => {
+                        depth -= 1;
+                        self.bump();
+                    }
+                    _ => {
+                        self.bump();
+                    }
+                }
+            }
         }
+        let payload_span = open.merge(self.prev_span());
+        self.report(
+            Diagnostic::error("pure `enum` members cannot carry payloads")
+                .with_label(payload_span, "payloads are not allowed on `enum` members")
+                .with_help(format!(
+                    "use `union` for variants with payloads: `union {} {{ ... }}`",
+                    enum_name.as_str()
+                )),
+        );
+    }
+
+    /// Reports `pub` on a pure `enum` member (RFC-0018 §4.8 #7), at `pub`.
+    fn reject_pub_member(&mut self) {
+        let span = self.span();
+        self.report(
+            Diagnostic::error("members take the visibility of their enum")
+                .with_label(span, "a member has no visibility of its own")
+                .with_help("remove `pub`; every member of a `pub enum` is public"),
+        );
+        self.bump(); // `pub`
     }
 
     /// The `{ ... }` of a `union`, after its `{`: variants separated by
@@ -133,6 +329,7 @@ impl Parser<'_> {
         Some(VariantDecl {
             name,
             payload,
+            value: None,
             span,
         })
     }

@@ -7,8 +7,8 @@ use typhoon_diag::Span;
 use super::build::{HASH_SEED, and, boolean, expr, int, int_cmp, local, mix, ret, when};
 use crate::check::Checker;
 use crate::hir;
-use crate::traits::Builtin;
-use crate::types::{EnumId, TypeId, VariantShape};
+use crate::traits::{Builtin, SynthKind};
+use crate::types::{EnumId, Type, TypeId, VariantShape};
 
 /// `self` and `other`, the parameters of a derived method.
 const THIS: hir::LocalId = hir::LocalId(0);
@@ -203,6 +203,131 @@ impl Checker<'_> {
         text.push(')');
         parts.push(hir::FStringPart::Literal(text));
         expr(hir::ExprKind::FString(parts), TypeId::STR, span)
+    }
+
+    /// The body of a lazily synthesized pure `enum` built-in helper:
+    /// `.name`, `E.values()`, or `E.from_name(name)` (RFC-0018 §4.6 #2).
+    pub(super) fn pure_enum_synth_body(
+        &mut self,
+        kind: SynthKind,
+        ty: TypeId,
+        span: Span,
+    ) -> Vec<hir::Stmt> {
+        let Type::Enum(id) = self.types.get(ty) else {
+            return Vec::new();
+        };
+        match kind {
+            SynthKind::EnumName => self.pure_enum_name_body(id, ty, span),
+            SynthKind::EnumValues => self.pure_enum_values_body(id, ty, span),
+            SynthKind::EnumFromName => self.pure_enum_from_name_body(id, ty, span),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `(self: E) -> str`: `Stmt::Switch` on `EnumTag(self)` with cases `0..N-2`
+    /// and `default` returning the last member's name (RFC-0018 §4.6 #2).
+    fn pure_enum_name_body(&self, id: EnumId, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+        let names: Vec<String> = self
+            .types
+            .enum_info(id)
+            .variants
+            .iter()
+            .map(|v| v.name.clone())
+            .collect();
+        let Some((last, head)) = names.split_last() else {
+            return vec![ret(expr(
+                hir::ExprKind::Str(String::new()),
+                TypeId::STR,
+                span,
+            ))];
+        };
+        let subject = Subject { id, ty, span };
+        let cases = head
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                (
+                    i as i64,
+                    vec![ret(expr(
+                        hir::ExprKind::Str(name.clone()),
+                        TypeId::STR,
+                        span,
+                    ))],
+                )
+            })
+            .collect();
+        let default = vec![ret(expr(
+            hir::ExprKind::Str(last.clone()),
+            TypeId::STR,
+            span,
+        ))];
+        vec![switch(subject.tag(THIS), cases, default)]
+    }
+
+    /// `() -> list<E>`: fresh `ListNew` of all members in declaration order
+    /// (RFC-0018 §4.6 #2).
+    fn pure_enum_values_body(&mut self, id: EnumId, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+        let count = self.types.enum_info(id).variants.len();
+        let list_ty = self.types.list_of(ty);
+        let items = (0..count as u32)
+            .map(|variant_idx| {
+                expr(
+                    hir::ExprKind::EnumCtor {
+                        enum_id: id,
+                        variant_idx,
+                        args: Vec::new(),
+                        eval_order: Vec::new(),
+                    },
+                    ty,
+                    span,
+                )
+            })
+            .collect();
+        vec![ret(expr(
+            hir::ExprKind::ListNew { elem: ty, items },
+            list_ty,
+            span,
+        ))]
+    }
+
+    /// `(name: str) -> E | None`: flat sequential `N` `Stmt::If` statements
+    /// (constant block nesting depth 1), ending with `return None`
+    /// (RFC-0018 §4.6 #2).
+    fn pure_enum_from_name_body(&mut self, id: EnumId, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+        let names: Vec<String> = self
+            .types
+            .enum_info(id)
+            .variants
+            .iter()
+            .map(|v| v.name.clone())
+            .collect();
+        let opt_ty = self.types.optional_of(ty);
+        let mut stmts = Vec::with_capacity(names.len() + 1);
+        for (idx, name) in names.into_iter().enumerate() {
+            let cond = expr(
+                hir::ExprKind::StrCmp {
+                    op: hir::CmpOp::Eq,
+                    lhs: Box::new(local(THIS, TypeId::STR, span)),
+                    rhs: Box::new(expr(hir::ExprKind::Str(name), TypeId::STR, span)),
+                },
+                TypeId::BOOL,
+                span,
+            );
+            let ctor = expr(
+                hir::ExprKind::EnumCtor {
+                    enum_id: id,
+                    variant_idx: idx as u32,
+                    args: Vec::new(),
+                    eval_order: Vec::new(),
+                },
+                ty,
+                span,
+            );
+            let some = expr(hir::ExprKind::OptionalSome(Box::new(ctor)), opt_ty, span);
+            stmts.push(when(cond, vec![ret(some)]));
+        }
+        stmts.push(ret(expr(hir::ExprKind::NoneRef, opt_ty, span)));
+        stmts
     }
 }
 
