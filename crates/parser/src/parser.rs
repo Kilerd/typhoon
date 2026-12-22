@@ -168,12 +168,6 @@ impl<'a> Parser<'a> {
         self.tokens[self.pos].line_start
     }
 
-    /// Whether the token `n` places after the current one starts a line.
-    pub(crate) fn line_start_at(&self, n: usize) -> bool {
-        let last = self.tokens.len().saturating_sub(1);
-        self.tokens[(self.pos + n).min(last)].line_start
-    }
-
     /// The kind of the last consumed token, if any.
     pub(crate) fn prev_kind(&self) -> Option<&TokenKind> {
         self.pos

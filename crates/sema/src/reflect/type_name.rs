@@ -1,11 +1,11 @@
 //! Canonical bare display names for `@type_name(T)` (RFC-0016 §4.9 #1).
 //!
-//! Uses bare runtime display spellings matching `StructInfo.name`,
-//! `EnumInfo.name`, and `OpaqueKind::name` — never module-qualified and never
-//! `$`-mangled — so native LLVM and WebAssembly produce byte-identical strings.
+//! Uses bare canonical display spellings (`Box<int>`, `Either<int, str>`,
+//! `OpaqueKind::name`) — never module-qualified and never `$`-mangled — so
+//! native LLVM and WebAssembly produce byte-identical strings.
 
 use crate::check::Checker;
-use crate::types::{Type, TypeId};
+use crate::types::{Nominal, Type, TypeId};
 
 impl Checker<'_> {
     /// Returns the canonical bare type name of `ty` for `@type_name(T)`.
@@ -46,7 +46,7 @@ impl Checker<'_> {
                 )
             }
             Type::Struct(id) => self.types.class(id).name.clone(),
-            Type::Enum(id) => self.types.enum_info(id).name.clone(),
+            Type::Enum(id) => self.types.bare_nominal_text(Nominal::Enum(id)),
             Type::Opaque(kind) => kind.name().to_string(),
         }
     }

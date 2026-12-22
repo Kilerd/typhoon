@@ -157,6 +157,7 @@ impl Checker<'_> {
             }
             // Handled by `check_expr_hint`, with the expected type.
             ast::ExprKind::AssocCall(_)
+            | ast::ExprKind::AssocValue(_)
             | ast::ExprKind::List(_)
             | ast::ExprKind::Tuple(_)
             | ast::ExprKind::ListComp { .. }

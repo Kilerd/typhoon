@@ -133,9 +133,9 @@ pub(crate) struct Traits {
     pub(crate) pending: VecDeque<SynthJob>,
     /// Classes a trait could not be derived for; the error was reported.
     pub(crate) derive_failed: HashSet<(Nominal, Builtin)>,
-    /// Generic class instances whose conformance is still to be checked, with
-    /// the instantiation stack that created them.
-    conformance: VecDeque<(StructId, Vec<Frame>)>,
+    /// Generic struct or enum instances whose conformance is still to be
+    /// checked, with the instantiation stack that created them.
+    conformance: VecDeque<(Nominal, Vec<Frame>)>,
     /// The `(class, trait)` pairs [`Checker::satisfies`] is deciding, so that
     /// a self-referential class does not recurse forever.
     satisfying: HashSet<(Nominal, Builtin)>,
@@ -150,7 +150,7 @@ pub(crate) struct Mark {
     enums: usize,
     generics: GenericsMark,
     synth_pending: VecDeque<SynthJob>,
-    conformance: VecDeque<(StructId, Vec<Frame>)>,
+    conformance: VecDeque<(Nominal, Vec<Frame>)>,
 }
 
 /// `fn name(self, other: T) -> R`, for a diagnostic.
@@ -410,12 +410,9 @@ impl Checker<'_> {
             .is_some_and(|(t, m)| self.traits.list[t.0].methods[*m].poisoned)
     }
 
-    /// The generic struct `class` is an instance of, if it is one.
+    /// The generic struct or enum `class` is an instance of, if it is one.
     fn template_of(&self, class: Nominal) -> Option<&str> {
-        match class {
-            Nominal::Struct(id) => self.generics.origins.get(&id).map(|(t, _)| t.as_str()),
-            Nominal::Enum(_) => None,
-        }
+        self.generics.origins.get(&class).map(|(t, _)| t.as_str())
     }
 
     /// The traits `class` implements: its own list, or its template's.
@@ -474,18 +471,17 @@ impl Checker<'_> {
     }
 
     /// Queues the conformance check of a new instance of `template`.
-    pub(crate) fn queue_conformance(&mut self, class: StructId, template: &str) {
+    pub(crate) fn queue_conformance(&mut self, class: Nominal, template: &str) {
         if self.traits.template_declared.contains_key(template) {
             let stack = self.generics.stack.clone();
             self.traits.conformance.push_back((class, stack));
         }
     }
 
-    /// Runs the queued conformance checks of generic class instances.
+    /// Runs the queued conformance checks of generic struct and enum instances.
     pub(crate) fn run_conformance_queue(&mut self) {
         while let Some((class, stack)) = self.traits.conformance.pop_front() {
             let saved = std::mem::replace(&mut self.generics.stack, stack);
-            let class = Nominal::Struct(class);
             let list = self.declared_of(class);
             self.check_class_conformance(class, &list);
             self.generics.stack = saved;
@@ -525,12 +521,9 @@ impl Checker<'_> {
                 let found = match self.methods.get(&(class, name.clone())).copied() {
                     Some(func) => Some(func),
                     // A generic instance instantiates it now.
-                    None if generic => match class {
-                        Nominal::Struct(id) => {
-                            self.instantiate_method(id, &ast::Ident::new(name.clone(), span))
-                        }
-                        Nominal::Enum(_) => None,
-                    },
+                    None if generic => {
+                        self.instantiate_method(class, &ast::Ident::new(name.clone(), span))
+                    }
                     None => None,
                 };
                 match (found, builtin) {
@@ -692,6 +685,13 @@ impl Checker<'_> {
                         "declare a trait for what `{}` needs, and implement it on `{text}`",
                         param.name.as_str()
                     ))
+            } else if self.enum_by_key(&key).is_some() || self.generics.has_enum(&key) {
+                Diagnostic::error(format!("`{text}` is an enum, not a trait"))
+                    .with_label(bound.span, "a bound must be a trait")
+                    .with_help(format!(
+                        "declare a trait for what `{}` needs, and implement it on `{text}`",
+                        param.name.as_str()
+                    ))
             } else {
                 Diagnostic::error(format!("cannot find trait `{text}` in this scope"))
                     .with_label(bound.span, "not a known trait")
@@ -813,10 +813,16 @@ impl Checker<'_> {
                     _ => true,
                 }
             }
-            Type::Enum(e) => self
-                .declared_of(Nominal::Enum(e))
-                .iter()
-                .any(|(t, _)| *t == id),
+            Type::Enum(e) => {
+                let class = Nominal::Enum(e);
+                if !self.declared_of(class).iter().any(|(t, _)| *t == id) {
+                    return false;
+                }
+                match Builtin::of_id(id) {
+                    Some(b) if self.derived_lazily(class, b) => self.fields_satisfy(class, b),
+                    _ => true,
+                }
+            }
             _ => match Builtin::of_id(id) {
                 Some(builtin) => self.builtin_satisfies(ty, builtin),
                 None => false,
@@ -824,7 +830,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether `class` is an instance of a generic struct that derives
+    /// Whether `class` is an instance of a generic struct or enum that derives
     /// `builtin`, so that the method is derived on first use.
     fn derived_lazily(&self, class: Nominal, builtin: Builtin) -> bool {
         let Some(template) = self.template_of(class) else {
@@ -832,11 +838,7 @@ impl Checker<'_> {
         };
         builtin.derivable()
             && self.template_derives(template, builtin.method())
-            && !self.generics.classes.get(template).is_some_and(|t| {
-                t.methods
-                    .iter()
-                    .any(|m| m.decl.name.as_str() == builtin.method())
-            })
+            && !self.template_has_method(template, builtin.method())
     }
 
     /// Whether every field of `class` implements `builtin`, silently. A cycle

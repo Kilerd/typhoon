@@ -10,7 +10,7 @@ use super::{Builtin, Mark, TraitId};
 use crate::check::{Checker, FnSig, ParamSig};
 use crate::generics::bind;
 use crate::hir;
-use crate::types::{Nominal, StructId, Type, TypeId};
+use crate::types::{Nominal, Type, TypeId};
 
 impl Checker<'_> {
     /// Checks every trait default, every generic item with a bound, and every
@@ -21,6 +21,7 @@ impl Checker<'_> {
         self.check_trait_default_definitions();
         self.check_generic_fn_definitions();
         self.check_generic_class_definitions();
+        self.check_generic_enum_definitions();
     }
 
     fn check_trait_default_definitions(&mut self) {
@@ -41,7 +42,7 @@ impl Checker<'_> {
             let trait_name = self.traits.list[index].name.clone();
             let mark = self.mark();
             let self_ty = self.opaque_param("Self", &[TraitId(index)]);
-            let class = self.types.class_of(self_ty);
+            let class = self.types.class_of(self_ty).map(Nominal::Struct);
             let mut failed = Vec::new();
             for (method, decl) in defaults {
                 let before = self.generics.errors;
@@ -113,11 +114,11 @@ impl Checker<'_> {
             let ty = self.instantiate_class(&name, args, decl.name.span);
             let saved_def_check = std::mem::replace(
                 &mut self.generics.aug.def_check_class,
-                self.types.class_of(ty),
+                self.types.nominal_of(ty),
             );
             if let Type::Struct(class) = self.types.get(ty) {
                 for method in &methods {
-                    self.instantiate_method(class, method);
+                    self.instantiate_method(Nominal::Struct(class), method);
                 }
             }
             let _ = self.drain_queues();
@@ -132,11 +133,57 @@ impl Checker<'_> {
         }
     }
 
+    fn check_generic_enum_definitions(&mut self) {
+        for name in self.generics.enum_order.clone() {
+            let Some(template) = self.generics.enums.get(&name) else {
+                continue;
+            };
+            let in_std = self
+                .modules
+                .get(self.module_of(template.decl.name.span))
+                .is_std;
+            if template.poisoned
+                || (!in_std && template.decl.generics.iter().all(|g| g.bounds.is_empty()))
+            {
+                continue;
+            }
+            let decl = Rc::clone(&template.decl);
+            let methods: Vec<ast::Ident> = template
+                .methods
+                .iter()
+                .map(|m| m.decl.name.clone())
+                .collect();
+            let mark = self.mark();
+            let before = self.generics.errors;
+            let saved_flag = std::mem::replace(&mut self.generics.validating, true);
+            let args = self.opaque_params(&decl.generics);
+            let ty = self.instantiate_enum(&name, args, decl.name.span);
+            let saved_def_check = std::mem::replace(
+                &mut self.generics.aug.def_check_class,
+                self.types.nominal_of(ty),
+            );
+            if let Type::Enum(id) = self.types.get(ty) {
+                for method in &methods {
+                    self.instantiate_method(Nominal::Enum(id), method);
+                }
+            }
+            let _ = self.drain_queues();
+            self.generics.aug.def_check_class = saved_def_check;
+            self.generics.validating = saved_flag;
+            self.rollback(mark);
+            if self.generics.errors != before
+                && let Some(template) = self.generics.enums.get_mut(&name)
+            {
+                template.poisoned = true;
+            }
+        }
+    }
+
     /// Checks the body of `decl` once under `env`, as a throwaway function.
     pub(crate) fn check_at_definition(
         &mut self,
         decl: &ast::FnDecl,
-        class: Option<StructId>,
+        class: Option<Nominal>,
         env: Vec<(String, TypeId)>,
         name: String,
     ) {
@@ -252,7 +299,7 @@ impl Checker<'_> {
             .retain(|(class, _), func| kept(*class, classes, enums) && func.index() < sigs);
         self.classes.retain(|_, entry| entry.id.index() < classes);
         self.defaults_by_struct.retain(|id, _| id.index() < classes);
-        self.generics.restore(mark.generics, sigs, classes);
+        self.generics.restore(mark.generics, sigs, classes, enums);
         let traits = &mut self.traits;
         traits
             .eq_fns

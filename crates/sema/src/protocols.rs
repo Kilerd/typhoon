@@ -40,7 +40,7 @@ impl Checker<'_> {
     // -- method lookup --------------------------------------------------------
 
     /// The method `name` of `class`, instantiating (or deriving) it when the
-    /// class is an instance of a generic class.
+    /// struct or enum is an instance of a generic template.
     pub(crate) fn class_method(
         &mut self,
         class: Nominal,
@@ -50,12 +50,10 @@ impl Checker<'_> {
         if let Some(func) = self.methods.get(&(class, name.to_string())) {
             return Some(*func);
         }
-        match class {
-            Nominal::Struct(id) if self.generics.origins.contains_key(&id) => {
-                self.instantiate_method(id, &typhoon_ast::Ident::new(name, at))
-            }
-            Nominal::Struct(_) | Nominal::Enum(_) => None,
+        if self.generics.origins.contains_key(&class) {
+            return self.instantiate_method(class, &typhoon_ast::Ident::new(name, at));
         }
+        None
     }
 
     /// The dunder of the builtin trait `builtin` on `class`, when it has the
@@ -843,7 +841,7 @@ impl Checker<'_> {
                 || self
                     .generics
                     .origins
-                    .get(&class)
+                    .get(&key)
                     .and_then(|(template, _)| self.generics.classes.get(template))
                     .is_some_and(|t| t.methods.iter().any(|m| m.decl.name.as_str() == repr));
             if (written || self.satisfies(class_ty, Builtin::Repr.id()))
@@ -912,7 +910,7 @@ impl Checker<'_> {
                 // `Point(x=1, y=2)`, named after the template for an instance
                 // of a generic class, like Python's dataclasses, and never
                 // qualified by its module (RFC-0005 §4.3 #7).
-                let name = match self.generics.origins.get(&class) {
+                let name = match self.generics.origins.get(&Nominal::Struct(class)) {
                     Some((template, _)) => crate::modules::bare(template).to_string(),
                     None => self.types.class(class).name.clone(),
                 };

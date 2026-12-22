@@ -71,11 +71,42 @@ fn associated_calls_without_type_arguments_stay_method_calls() {
 
 #[test]
 fn comparisons_are_not_mistaken_for_associated_calls() {
-    // Not followed by `.name(`: a comparison chain.
+    // Not followed by `.name`: a comparison chain.
+    assert_eq!(expr("a < b > c"), "(cmp a < b > c)");
     assert_eq!(expr("a < b > c.d"), "(cmp a < b > (. c d))");
     assert_eq!(expr("a < b > c.d()"), "(cmp a < b > (call (. c d)))");
+    assert_eq!(expr("a < b > 0.5"), "(cmp a < b > 0.5)");
     // Only a bare name takes `<...>.f()`.
     assert_eq!(expr("(a) < b > (c)"), "(cmp a < b > c)");
+}
+
+#[test]
+fn explicit_generic_unit_variants_and_postfix_chaining() {
+    // RFC-0008 §4.1 #2: `Opt<int>.Empty` and `m.Opt<int>.Empty` without `(`.
+    assert_eq!(expr("Opt<int>.Empty"), "(assoc-val Opt<int>.Empty)");
+    assert_eq!(expr("m.Opt<int>.Empty"), "(assoc-val m.Opt<int>.Empty)");
+    assert_eq!(
+        expr("Opt<list<int>>.Empty"),
+        "(assoc-val Opt<list<int>>.Empty)"
+    );
+    assert_eq!(
+        expr("Either<int, str>.Left(1)"),
+        "(assoc Either<int,str>.Left 1)"
+    );
+    assert_eq!(
+        expr("m.Either<int, str>.Left(1)"),
+        "(assoc m.Either<int,str>.Left 1)"
+    );
+    assert_eq!(
+        expr("Opt<int>.Empty.is_empty()"),
+        "(call (. (assoc-val Opt<int>.Empty) is_empty))"
+    );
+    // A `(` on the next line starts a new operand, not call arguments.
+    let m = module("fn main() {\n    let a = Opt<int>.Empty;\n    (1 + 2);\n}\n");
+    let Item::Fn(main) = &m.items[0] else {
+        panic!("expected `fn main`");
+    };
+    assert_eq!(main.body.stmts.len(), 2);
 }
 
 #[test]

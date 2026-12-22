@@ -52,8 +52,8 @@ impl Checker<'_> {
     }
 
     /// Whether `ident` names a visible type in the current scope (builtin,
-    /// `Result`, active type parameter, struct, enum, generic struct, or
-    /// imported opaque stdlib type).
+    /// `Result`, active type parameter, struct, enum, generic struct, generic
+    /// enum, or imported opaque stdlib type).
     pub(super) fn names_visible_type(&self, ident: &ast::Ident) -> bool {
         let name = ident.as_str();
         if is_builtin_type(name) || name == "Result" || self.type_param(name).is_some() {
@@ -61,7 +61,7 @@ impl Checker<'_> {
         }
         let key = self.key_of(ident);
         self.nominal_by_key(&key).is_some()
-            || self.has_template(ident)
+            || self.has_type_template(ident)
             || crate::stdlib::lookup_type(&key).is_some()
     }
 

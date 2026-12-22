@@ -1,0 +1,40 @@
+# Generic `enum` across modules: `m.Opt<int>.Empty`, `Opt<int>.Empty`,
+# inferred `m.Opt.Empty`, explicit `m.Either<int, str>.Left(7)`, and `match`
+# patterns with qualified and imported generic enum names (RFC-0008 §4.1 #2,
+# §4.2 #2, §4.3 #2).
+# milestone: M4
+# expect: Opt.Empty True Opt.Empty Opt.Some(5) False
+# expect: True True
+# expect: Either.Left(7) Either.Right("hi")
+# expect: 0 5 7
+
+import opt;
+import opt.Opt;
+
+fn unwrap_or(x: opt.Opt<int>, fallback: int) -> int {
+    match x {
+        opt.Opt.Empty => { return fallback; }
+        Opt.Some(v) => { return v; }
+    }
+}
+
+fn pick_left(e: opt.Either<int, str>) -> int {
+    match e {
+        opt.Either.Left(n) => { return n; }
+        opt.Either.Right(_) => { return -1; }
+    }
+}
+
+fn main() {
+    let e1 = opt.Opt<int>.Empty;
+    let e2 = Opt<int>.Empty;
+    let e3: Opt<int> = opt.Opt.Empty;
+    let s = opt.Opt.Some(5);
+    print(e1, e1.is_empty(), e3, s, s.is_empty());
+    print(e1 == e2, opt.Opt.Empty == e2);
+
+    let l = opt.Either<int, str>.Left(7);
+    let r: opt.Either<int, str> = opt.Either.Right("hi");
+    print(l, r);
+    print(unwrap_or(e1, 0), unwrap_or(s, 0), pick_left(l));
+}

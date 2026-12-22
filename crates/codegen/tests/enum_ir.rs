@@ -161,3 +161,166 @@ fn main() {
     let scanned = main.find("@ty_alloc(i64 16)").expect("Named is scanned");
     assert!(atomic < scanned, "{main}");
 }
+
+const GENERIC_ENUM_ALLOC_SRC: &str = "\
+struct BeforePtr {
+    p: Pair<WithStr>
+}
+
+struct BeforeFlat {
+    p: Pair<OnlyScalar>
+}
+
+enum Pair<T> {
+    Both(T, T)
+}
+
+enum WithStr {
+    Text(str)
+    Flag
+}
+
+enum OnlyScalar {
+    Num(int)
+    Flag
+}
+
+struct AfterPtr {
+    p: Pair<WithStr>
+}
+
+struct AfterFlat {
+    p: Pair<OnlyScalar>
+}
+
+struct Box<T> {
+    item: T
+}
+
+struct Holder<T> {
+    p: Pair<T>
+}
+
+enum Ping<T> {
+    Stop(T)
+    ToPong(Pong<T>)
+}
+
+enum Pong<T> {
+    Leaf(T)
+    ToPing(Ping<T>)
+}
+
+fn make_before_ptr(s: str) -> BeforePtr {
+    return BeforePtr(p=Pair.Both(WithStr.Text(s), WithStr.Flag));
+}
+
+fn make_after_ptr(s: str) -> AfterPtr {
+    return AfterPtr(p=Pair.Both(WithStr.Text(s), WithStr.Flag));
+}
+
+fn make_before_flat(n: int) -> BeforeFlat {
+    return BeforeFlat(p=Pair.Both(OnlyScalar.Num(n), OnlyScalar.Flag));
+}
+
+fn make_after_flat(n: int) -> AfterFlat {
+    return AfterFlat(p=Pair.Both(OnlyScalar.Num(n), OnlyScalar.Flag));
+}
+
+fn make_box_ptr(s: str) -> bool {
+    let b: Box<Pair<WithStr>> = Box(item=Pair.Both(WithStr.Text(s), WithStr.Flag));
+    return b is b;
+}
+
+fn make_box_flat(n: int) -> bool {
+    let b: Box<Pair<OnlyScalar>> = Box(item=Pair.Both(OnlyScalar.Num(n), OnlyScalar.Flag));
+    return b is b;
+}
+
+fn make_holder_str(s: str) -> bool {
+    let h: Holder<str> = Holder(p=Pair.Both(s, s));
+    return h is h;
+}
+
+fn make_ping_cycle(n: int) -> bool {
+    let p: Ping<int> = Ping.Stop(n);
+    return match p {
+        Ping.Stop(_) => { True }
+        Ping.ToPong(_) => { False }
+    };
+}
+
+fn make_pong_cycle(n: int) -> bool {
+    let q: Pong<int> = Pong.Leaf(n);
+    return match q {
+        Pong.Leaf(_) => { True }
+        Pong.ToPing(_) => { False }
+    };
+}
+
+fn main() {
+    let _ = make_before_ptr(\"a\");
+    let _ = make_after_ptr(\"b\");
+    let _ = make_before_flat(1);
+    let _ = make_after_flat(2);
+    print(
+        make_box_ptr(\"c\"),
+        make_box_flat(3),
+        make_holder_str(\"d\"),
+        make_ping_cycle(4),
+        make_pong_cycle(5),
+    );
+}
+";
+
+fn fn_body<'a>(ir: &'a str, name: &str) -> &'a str {
+    let needle = format!("@ty_user_{name}(");
+    let start = ir
+        .match_indices(&needle)
+        .find_map(|(pos, _)| {
+            let line_start = ir[..pos].rfind('\n').map_or(0, |i| i + 1);
+            ir[line_start..pos]
+                .starts_with("define ")
+                .then_some(line_start)
+        })
+        .unwrap_or_else(|| panic!("missing definition for {name}"));
+    let rest = &ir[start..];
+    let end = rest.find("\n}\n").map_or(rest.len(), |i| i + 3);
+    &rest[..end]
+}
+
+fn assert_alloc(ir: &str, name: &str, scanned: bool) {
+    let fn_ir = fn_body(ir, name);
+    let (want, forbid) = if scanned {
+        ("@ty_alloc(", "@ty_alloc_atomic(")
+    } else {
+        ("@ty_alloc_atomic(", "@ty_alloc(")
+    };
+    assert!(fn_ir.contains(want), "{name} must call {want}:\n{fn_ir}");
+    assert!(
+        !fn_ir.contains(forbid),
+        "{name} must not call {forbid}:\n{fn_ir}"
+    );
+}
+
+#[test]
+fn generic_enum_field_allocations_hold_in_either_declaration_order_and_box() {
+    let ir = ir(GENERIC_ENUM_ALLOC_SRC);
+    for name in [
+        "make_before_ptr",
+        "make_after_ptr",
+        "make_box_ptr",
+        "make_holder_str",
+    ] {
+        assert_alloc(&ir, name, true);
+    }
+    for name in [
+        "make_before_flat",
+        "make_after_flat",
+        "make_box_flat",
+        "make_ping_cycle",
+        "make_pong_cycle",
+    ] {
+        assert_alloc(&ir, name, false);
+    }
+}
