@@ -670,7 +670,7 @@ fn main() {
 
 这条划分和 Python 直觉一致（改 list 会影响调用方，改 int 不会），但**原因不同**：Python 是「一切皆对象 + 不可变性」，typhoon 是「小的定长数据按值，堆上容器按引用」。
 
-`bool` 在寄存器与局部变量槽中是 `i1`，在 struct 字段、list 元素与 tuple 成员中存储为 `i8`（存入 `zext`、取出 `trunc`）；这样容器元素有确定的字节大小，同时布尔运算仍在一位上完成。`tuple` 作为 LLVM 的一等聚合值（first-class aggregate）按值传参与返回，成员用 `insertvalue` / `extractvalue` 访问，不经过内存；`Result<T, E>` 同样如此。`Result<T, E>` 只有在两个载荷都不含指针时才不含指针，所以 `list<Result<int, int>>` 走 `ty_alloc_atomic`，`list<Result<int, str>>` 交给 GC 扫描。`enum`（RFC-0008）没有字段赋值，所以第 3 档共享同一个堆对象也是值语义；第 1 档与没有指针槽的第 2 档不含指针，第 3 档对象只在有含指针的字段时交给 GC 扫描。
+`bool` 在寄存器与局部变量槽中是 `i1`，在 struct 字段、list 元素与 tuple 成员中存储为 `i8`（存入 `zext`、取出 `trunc`）；这样容器元素有确定的字节大小，同时布尔运算仍在一位上完成。`tuple` 作为 LLVM 的一等聚合值（first-class aggregate）按值传参与返回，成员用 `insertvalue` / `extractvalue` 访问，不经过内存；`Result<T, E>` 同样如此。`Result<T, E>` 只有在两个载荷都不含指针时才不含指针，所以 `list<Result<int, int>>` 走 `ty_alloc_atomic`，`list<Result<int, str>>` 交给 GC 扫描。`union`（RFC-0008、RFC-0018）没有字段赋值，所以第 3 档共享同一个堆对象也是值语义；第 1 档与没有指针槽的第 2 档不含指针，第 3 档对象只在有含指针的字段时交给 GC 扫描。
 
 ### 4.3 数值语义
 
@@ -699,7 +699,7 @@ fn main() {
 
 ### 4.5 泛型的实现：单态化
 
-每个 `(泛型函数/结构体/union, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct/enum 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。入口模块的条目保持这些裸名字；非入口模块 `a.b` 的条目在符号里凡是出现条目名的地方都写作 `a$b$Name`（RFC-0005）：`ty_user_geo$area`、`ty_method_geo$shapes$Circle.area`、类型实参里的 `ty_user_first.Lgeo$Point.G`。`$` 可以出现在不加引号的 LLVM 标识符里，却不会出现在 Typhoon 标识符里，所以限定的符号之间、与裸符号之间都不会冲突，单文件程序的输出也不变。泛型 `union`（RFC-0008、RFC-0018）按同样的记忆化与深度/实例数上限单态化，支持变体构造双向推断、显式类型实参（含无括号单元变体 `Opt<int>.Empty`）、`impl<T>` 与 `@derive(Eq, Ord, Hash, Repr)`；其三档布局在收集结束与函数体检查期按批经 Tarjan SCC 冻结后再计算依赖它的 `StructInfo.has_pointers`，使档位与 GC 扫描判定不受声明顺序影响。`extern` 块里的函数不改名，原样使用其 C 符号名；`main`、`GC_*`、`__*` 与 `_[A-Z]*` 在所有模块禁止声明，`ty_*` 仅保留给 `std` 模块（RFC-0007 §4.6 #3–#4）。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
+每个 `(泛型函数/结构体/union, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct/union/enum 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。入口模块的条目保持这些裸名字；非入口模块 `a.b` 的条目在符号里凡是出现条目名的地方都写作 `a$b$Name`（RFC-0005）：`ty_user_geo$area`、`ty_method_geo$shapes$Circle.area`、类型实参里的 `ty_user_first.Lgeo$Point.G`。`$` 可以出现在不加引号的 LLVM 标识符里，却不会出现在 Typhoon 标识符里，所以限定的符号之间、与裸符号之间都不会冲突，单文件程序的输出也不变。泛型 `union`（RFC-0008、RFC-0018）按同样的记忆化与深度/实例数上限单态化，支持变体构造双向推断、显式类型实参（含无括号单元变体 `Opt<int>.Empty`）、`impl<T>` 与 `@derive(Eq, Ord, Hash, Repr)`；其三档布局在收集结束与函数体检查期按批经 Tarjan SCC 冻结后再计算依赖它的 `StructInfo.has_pointers`，使档位与 GC 扫描判定不受声明顺序影响。`extern` 块里的函数不改名，原样使用其 C 符号名；`main`、`GC_*`、`__*` 与 `_[A-Z]*` 在所有模块禁止声明，`ty_*` 仅保留给 `std` 模块（RFC-0007 §4.6 #3–#4）。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
 
 ### 4.6 内建函数与输出格式
 
