@@ -148,8 +148,9 @@ pub fn compile_path_to_ir_with_std_sources(
 ///
 /// # Errors
 ///
-/// As [`check_path`], and [`DriverError::Compile`] with an internal error
-/// when the module fails validation.
+/// As [`check_path`], and [`DriverError::Compile`] with a formal diagnostic
+/// when a function exceeds the WebAssembly local limit (or an internal error
+/// if validation fails unexpectedly).
 pub fn compile_path_to_wasm(entry: &Path) -> Result<Vec<u8>, DriverError> {
     compile_path_to_wasm_with_std_sources(entry, StdSources::production())
 }

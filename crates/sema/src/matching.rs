@@ -260,25 +260,25 @@ impl Checker<'_> {
         let mut values = Vec::with_capacity(arms.len());
         let mut branches = Vec::with_capacity(arms.len());
         let mut join = ArmJoin::new();
-        self.fn_state.match_scratch.depth += 1;
-        for (arm, (pattern, types)) in arms.iter().zip(patterns) {
-            self.fn_state.assigned = entry.clone();
-            self.fn_state.narrowed = entry_narrow.clone();
-            let (locals, mut body) = self.in_scope(|checker| {
-                let locals = checker.declare_pattern_bindings(&pattern.bindings, &types);
-                (locals, checker.check_block_in(&arm.body, ctx))
-            });
-            branches.push(Branch::of("match arm", &arm.body, &mut body));
-            let assigned = std::mem::take(&mut self.fn_state.assigned);
-            let narrowed = std::mem::take(&mut self.fn_state.narrowed);
-            join.add(body.outcome.flow(), assigned, narrowed, visible);
-            values.push(ArmValue {
-                pat: pattern.pat,
-                locals,
-                body,
-            });
-        }
-        self.fn_state.match_scratch.depth -= 1;
+        self.in_match_arm(|checker| {
+            for (arm, (pattern, types)) in arms.iter().zip(patterns) {
+                checker.fn_state.assigned = entry.clone();
+                checker.fn_state.narrowed = entry_narrow.clone();
+                let (locals, mut body) = checker.in_scope(|checker| {
+                    let locals = checker.declare_pattern_bindings(&pattern.bindings, &types);
+                    (locals, checker.check_block_in(&arm.body, ctx))
+                });
+                branches.push(Branch::of("match arm", &arm.body, &mut body));
+                let assigned = std::mem::take(&mut checker.fn_state.assigned);
+                let narrowed = std::mem::take(&mut checker.fn_state.narrowed);
+                join.add(body.outcome.flow(), assigned, narrowed, visible);
+                values.push(ArmValue {
+                    pat: pattern.pat,
+                    locals,
+                    body,
+                });
+            }
+        });
         let flow = self.join_arms(join, entry, entry_narrow);
         (values, branches, flow)
     }
@@ -287,24 +287,32 @@ impl Checker<'_> {
     /// `sink`: the trees in the arms first, then that of the `match`.
     pub(crate) fn store_match(&mut self, tail: MatchTail, sink: Sink) -> hir::Stmt {
         let outer_depth = std::mem::replace(&mut self.fn_state.tree_depth, tail.nested);
-        self.fn_state.match_scratch.depth += 1;
-        let arms = tail
-            .arms
-            .into_iter()
-            .map(|arm| {
-                let falls = !arm.body.outcome.flow().diverges();
-                ArmLowering {
-                    pat: arm.pat,
-                    locals: arm.locals,
-                    body: self.store(arm.body, sink),
-                    falls,
-                }
-            })
-            .collect();
-        self.fn_state.match_scratch.depth -= 1;
+        let arms = self.in_match_arm(|checker| {
+            tail.arms
+                .into_iter()
+                .map(|arm| {
+                    let falls = !arm.body.outcome.flow().diverges();
+                    ArmLowering {
+                        pat: arm.pat,
+                        locals: arm.locals,
+                        body: checker.store(arm.body, sink),
+                        falls,
+                    }
+                })
+                .collect()
+        });
         let stmt = self.lower_match(tail.subject, arms, tail.keyword);
         self.fn_state.tree_depth = self.fn_state.tree_depth.max(outer_depth);
         stmt
+    }
+
+    /// Runs `f` with `match_scratch.depth` incremented by one and restores it
+    /// unconditionally before returning.
+    fn in_match_arm<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.fn_state.match_scratch.depth += 1;
+        let out = f(self);
+        self.fn_state.match_scratch.depth -= 1;
+        out
     }
 
     /// Checks the pattern of each of `arms` against the subject type `ty`,

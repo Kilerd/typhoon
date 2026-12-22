@@ -260,28 +260,29 @@ fn wasm_body_stats(wasm: &[u8]) -> Vec<(usize, usize)> {
 }
 
 #[test]
-fn shared_arm_h2_matches_bound_wasm_control_blocks_and_locals() {
+fn shared_arm_matches_bound_wasm_control_blocks_and_locals() {
     // 2,048 copies of `match k { 0 | 1 => {} 2 | 3 => {} _ => {} }`.
-    // Secondary shared-arm dispatch adds 7 excess nodes per tree, so at most
-    // 585 build trees (`10` blocks each) and the remaining 1,463 fall back
-    // (`6` blocks each, sharing one `match.done`): 14,628 blocks and 3,804
-    // declared locals — strictly below both full-charge (15,016 / 5,460) and
-    // uncharged secondary dispatch (20,480 / 8,192).
+    // Each tree opens 10 wasm blocks vs 6 arm-by-arm (`block_excess = 4`), so
+    // at most 1,024 build trees and the remaining 1,024 fall back (sharing
+    // one `match.done`): 16,384 blocks (at most +4,096 over arm-by-arm's
+    // 12,288) and 5,121 declared locals.
     let one = "    match k {\n        0 | 1 => {}\n        2 | 3 => {}\n        _ => {}\n    }\n";
     let src = format!(
         "fn f(k: int) {{\n{}}}\n\nfn main() {{\n    f(1);\n}}\n",
         one.repeat(2_048)
     );
-    let wasm = typhoon_codegen_wasm::compile_to_wasm("h2.ty", &src)
+    let wasm = typhoon_codegen_wasm::compile_to_wasm("shared_arm.ty", &src)
         .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
     let (locals, blocks) = wasm_body_stats(&wasm)[0];
+    let linear_blocks = 2_048 * 6;
     assert!(
-        blocks <= 15_016,
-        "expected <= 15016 wasm blocks, got {blocks}"
+        blocks <= linear_blocks + 4_096,
+        "expected <= {} wasm blocks, got {blocks}",
+        linear_blocks + 4_096
     );
     assert!(
-        locals <= 4_096,
-        "expected <= 4096 declared locals, got {locals}"
+        locals <= 5_460,
+        "expected <= 5460 declared locals, got {locals}"
     );
 }
 
@@ -289,8 +290,8 @@ fn shared_arm_h2_matches_bound_wasm_control_blocks_and_locals() {
 fn mixed_prefix_with_shared_arm_tail_does_not_inflate_wasm_blocks() {
     // Mixed prefix: 64 spreads (`0 => {}`, `1 | ... | 63 | _ => {}`) plus
     // 31 wide-tuple matches (`256` ints) followed by 2,048 shared-arm matches.
-    // Charging secondary dispatch prevents the tail from building 2,048 trees
-    // (which would inflate control blocks to 24,896).
+    // Charging control-block excess prevents the tail from building 2,048
+    // trees (which would inflate control blocks to 24,896).
     let spread_alts = (1..=63)
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
@@ -303,14 +304,15 @@ fn mixed_prefix_with_shared_arm_tail_does_not_inflate_wasm_blocks() {
         .collect::<Vec<_>>()
         .join(", ");
     let wide = "    match (w, 0) {\n        (x, _) => {}\n    }\n";
-    let h2 = "    match k {\n        0 | 1 => {}\n        2 | 3 => {}\n        _ => {}\n    }\n";
+    let shared_arm =
+        "    match k {\n        0 | 1 => {}\n        2 | 3 => {}\n        _ => {}\n    }\n";
     let src = format!(
         "fn f(k: int) -> int {{\n{}    let w = ({ints});\n{}{}    return -1;\n}}\n\nfn main() {{\n    print(f(1));\n}}\n",
         spread.repeat(64),
         wide.repeat(31),
-        h2.repeat(2_048),
+        shared_arm.repeat(2_048),
     );
-    let wasm = typhoon_codegen_wasm::compile_to_wasm("h2_mixed.ty", &src)
+    let wasm = typhoon_codegen_wasm::compile_to_wasm("shared_arm_mixed.ty", &src)
         .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
     let (locals, blocks) = wasm_body_stats(&wasm)[0];
     assert!(
@@ -318,18 +320,90 @@ fn mixed_prefix_with_shared_arm_tail_does_not_inflate_wasm_blocks() {
         "expected <= 16788 wasm blocks, got {blocks}"
     );
     assert!(
-        locals <= 35_000,
-        "expected <= 35000 declared locals, got {locals}"
+        locals <= 22_000,
+        "expected <= 22000 declared locals, got {locals}"
+    );
+}
+
+#[test]
+fn single_column_str_matches_bound_wasm_control_block_excess() {
+    // Single-column `str` match of 64 returning arms repeated 128 times:
+    // arm-by-arm opens `128 * 64 = 8,192` blocks; each tree opens `193`
+    // (`block_excess = 129`), so trees add at most `4,096` extra blocks.
+    let arms64 = (0..64)
+        .map(|i| format!("        \"s{i}\" => {{ return {i}; }}\n"))
+        .collect::<String>();
+    let one64 = format!("    match s {{\n{arms64}        _ => {{}}\n    }}\n");
+    let src64 = format!(
+        "fn f(s: str) -> int {{\n{}    return -1;\n}}\n\nfn main() {{\n    print(f(\"s0\"));\n}}\n",
+        one64.repeat(128)
+    );
+    let wasm64 = typhoon_codegen_wasm::compile_to_wasm("str64.ty", &src64)
+        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
+    let (_, blocks64) = wasm_body_stats(&wasm64)[0];
+    assert!(
+        blocks64 <= 128 * 64 + 4_096,
+        "expected <= {} wasm blocks for str64 x 128, got {blocks64}",
+        128 * 64 + 4_096
+    );
+
+    // Single-column `str` match of 32 returning arms repeated 1,024 times:
+    // arm-by-arm opens `1,024 * 32 = 32,768` blocks; trees add at most `4,096`.
+    let arms32 = (0..32)
+        .map(|i| format!("        \"s{i}\" => {{ return {i}; }}\n"))
+        .collect::<String>();
+    let one32 = format!("    match s {{\n{arms32}        _ => {{}}\n    }}\n");
+    let src32 = format!(
+        "fn f(s: str) -> int {{\n{}    return -1;\n}}\n\nfn main() {{\n    print(f(\"s0\"));\n}}\n",
+        one32.repeat(1_024)
+    );
+    let wasm32 = typhoon_codegen_wasm::compile_to_wasm("str32.ty", &src32)
+        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
+    let (_, blocks32) = wasm_body_stats(&wasm32)[0];
+    assert!(
+        blocks32 <= 1_024 * 32 + 4_096,
+        "expected <= {} wasm blocks for str32 x 1024, got {blocks32}",
+        1_024 * 32 + 4_096
+    );
+}
+
+#[test]
+fn returning_int_or_matches_bound_wasm_control_block_excess() {
+    // Returning `int` match with `|` (`tests = 12 <= linear_cost = 17`, so
+    // node excess is 0) opens 15 wasm blocks vs 10 arm-by-arm (`block_excess = 5`).
+    // Over 2,048 copies, trees add at most `4,096` blocks over `2,048 * 10 = 20,480`.
+    let one = concat!(
+        "    match k {\n",
+        "        0 | 6 | 2 | 1 => { return 0; }\n",
+        "        8 => { return 8; }\n",
+        "        9 => { return 9; }\n",
+        "        7 => { return 7; }\n",
+        "        3 => { return 3; }\n",
+        "        4 => { return 4; }\n",
+        "        5 => { return 5; }\n",
+        "        _ => {}\n",
+        "    }\n",
+    );
+    let src = format!(
+        "fn f(k: int) -> int {{\n{}    return -1;\n}}\n\nfn main() {{\n    print(f(1));\n}}\n",
+        one.repeat(2_048)
+    );
+    let wasm = typhoon_codegen_wasm::compile_to_wasm("int_or_return.ty", &src)
+        .unwrap_or_else(|diags| panic!("{}", diags.join("\n")));
+    let (_, blocks) = wasm_body_stats(&wasm)[0];
+    assert!(
+        blocks <= 2_048 * 10 + 4_096,
+        "expected <= {} wasm blocks, got {blocks}",
+        2_048 * 10 + 4_096
     );
 }
 
 #[test]
 fn wide_tuples_with_bool_and_enum_fallbacks_stay_below_wasm_local_limit() {
     // 78 wide-tuple matches (`256` ints) plus 1,500 2-arm bool matches used
-    // to exceed 50,000 locals (`50,140`) when fallback `match.done` locals
-    // were not shared. Even when the function excess budget is exhausted
-    // beforehand so all 1,500 bool or 4-arm enum matches fall back, sharing
-    // `match.done` and `match.tag` by depth keeps total locals below 50,000.
+    // to exceed 50,000 locals (`50,140`) under full-node charging. With
+    // superlinear excess budgeting, the bool matches cost only `1` excess
+    // each and all stay trees (49,962 declared locals, well within 50,000).
     let ints = (0..256)
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
@@ -346,11 +420,12 @@ fn wide_tuples_with_bool_and_enum_fallbacks_stay_below_wasm_local_limit() {
     let (locals, _) = wasm_body_stats(&wasm)[0];
     assert!(locals <= 49_965, "expected <= 49965 locals, got {locals}");
 
-    // Forced enum fallback: 64 spreads exhaust the 4,096 excess budget, then
-    // 1,500 3-arm unit-enum matches with `|` (`excess = 5`) all fall back and
-    // hoist `match.tag` + `match.done`, adding only 2 shared locals total
-    // instead of 3,000.
-    let spread_alts = (1..=58)
+    // Forced enum fallback verifies depth-scoped `match.done`/`match.tag`
+    // reuse: 64 spreads exhaust the 4,096 excess budget, then 1,500 3-arm
+    // unit-enum matches with `|` (`block_excess > 0`) all fall back and hoist
+    // `match.tag` + `match.done`, adding only 2 shared locals total instead
+    // of 3,000.
+    let spread_alts = (1..=59)
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
         .join(" | ");

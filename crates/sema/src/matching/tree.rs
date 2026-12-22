@@ -19,8 +19,9 @@
 //! - [`MAX_DECISION_WORK`] bounds the rows and text building it copies;
 //! - [`MAX_TREE_SLOTS`] bounds the wasm locals the trees of one function
 //!   take;
-//! - [`MAX_FUNCTION_TREE_NODES`] bounds the nodes the trees of one function
-//!   cost together.
+//! - [`MAX_FUNCTION_TREE_NODES`] bounds the superlinear excess nodes and
+//!   wasm control blocks the trees of one function add past arm-by-arm
+//!   lowering.
 //!
 //! Building has no side effect, so dropping a tree costs only the work done
 //! on it.
@@ -85,25 +86,16 @@ const MAX_DECISION_WORK: usize = 1 << 20;
 /// tests build. Past it, a `match` is lowered arm by arm.
 pub(crate) const MAX_TREE_SLOTS: usize = 8192;
 
-/// The most superlinear excess nodes the trees of one function may cost
-/// together past what their arms cost one by one ([`linear_cost`]). Each tree
-/// counts its nodes apart from jump-table holes—including the secondary
-/// `Stmt::Switch` dispatch on `match.arm` for shared arms—and pays only
-/// `excess = tests.saturating_sub(linear)` from the function budget. Trees
-/// whose node count does not exceed their linear cost pay 0 here (while still
-/// obeying the other five bounds). Each tree is checked in real time while
-/// building, and the first tree of a function always fits; past what earlier
-/// trees left, a `match` is lowered arm by arm.
+/// The most superlinear excess nodes and wasm control blocks the trees of one
+/// function may add together past what their arms cost one by one
+/// ([`linear_cost`] and [`linear_blocks`]). Each tree tracks both its node
+/// count apart from jump-table holes (unchanged for the single-tree bounds)
+/// and the wasm control blocks it opens—including the secondary
+/// `Stmt::Switch` dispatch on `match.arm` for shared arms—and pays
+/// `excess = max(tests - linear_cost, blocks - linear_blocks)` from the
+/// function budget. Trees are checked in real time while building; past what
+/// earlier trees left, a `match` is lowered arm by arm.
 pub(crate) const MAX_FUNCTION_TREE_NODES: usize = MAX_DECISION_NODES;
-
-/// Extra nodes charged once when a tree first shares an arm across multiple
-/// leaves: initializing `match.arm = -1`, the trailing `Stmt::Switch`, and
-/// its empty default.
-const SHARED_DISPATCH_BASE: usize = 3;
-
-/// Extra nodes charged for each arm reached by multiple leaves: its case in
-/// the trailing `Stmt::Switch` and dispatching its leaves through `match.arm`.
-const SHARED_ARM_COST: usize = 2;
 
 /// The pattern of a field that no pattern names.
 static WILD: Pat = Pat {
@@ -128,7 +120,8 @@ pub(crate) struct Tree {
     leaves: Vec<usize>,
     /// The wasm value slots the tree takes, toward [`MAX_TREE_SLOTS`].
     pub(crate) slots: usize,
-    /// The superlinear excess nodes it costs, toward [`MAX_FUNCTION_TREE_NODES`].
+    /// The superlinear excess (`max(node_excess, block_excess)`) it costs,
+    /// toward [`MAX_FUNCTION_TREE_NODES`].
     pub(crate) nodes: usize,
     /// The most tests on one path through it.
     pub(crate) depth: usize,
@@ -204,6 +197,8 @@ struct Spent {
     nodes: usize,
     /// The jump-table entries among `nodes`, which test nothing.
     holes: usize,
+    /// The wasm control blocks (`block` / `if`) the emitted tree opens.
+    blocks: usize,
     work: usize,
     slots: usize,
     /// The most tests on one path so far.
@@ -218,6 +213,8 @@ struct Limits {
     cost: usize,
     /// What testing the arms one by one costs ([`linear_cost`]).
     linear: usize,
+    /// The wasm control blocks the arms open one by one ([`linear_blocks`]).
+    linear_blocks: usize,
     room: Room,
 }
 
@@ -254,6 +251,7 @@ impl Tree {
             return None;
         }
         let linear = linear_cost(types, arms, ty);
+        let linear_blocks = linear_blocks(types, arms, ty);
         // One arm is entered untested, so a tree could only add tests to it.
         let least = if arms.len() > 1 { MIN_COST_LIMIT } else { 0 };
         let mut builder = Builder {
@@ -267,6 +265,7 @@ impl Tree {
             limits: Limits {
                 cost: linear.saturating_mul(MAX_COST_RATIO).max(least),
                 linear,
+                linear_blocks,
                 room,
             },
         };
@@ -282,34 +281,52 @@ impl Tree {
             .collect();
         let root = builder.node(&[0], rows, 0)?;
         let tests = builder.spent.nodes.saturating_sub(builder.spent.holes);
+        let excess = tests
+            .saturating_sub(linear)
+            .max(builder.spent.blocks.saturating_sub(linear_blocks));
         Some(Tree {
             root,
             occurrences: builder.occurrences,
             leaves: builder.leaves,
             slots: builder.spent.slots,
-            nodes: tests.saturating_sub(linear),
+            nodes: excess,
             depth: builder.spent.depth,
         })
     }
 }
 
 impl<'t> Builder<'t> {
-    /// Whether `nodes` more nodes, `holes` of them jump-table entries, stay
-    /// within [`MAX_DECISION_NODES`], the cost limit, and what the trees
-    /// before this one left of [`MAX_FUNCTION_TREE_NODES`].
-    fn fits(&self, nodes: usize, holes: usize) -> bool {
+    /// Whether `nodes` more nodes (`holes` of them jump-table entries) and
+    /// `blocks` more wasm control blocks stay within [`MAX_DECISION_NODES`],
+    /// the cost limit, and what earlier trees left of
+    /// [`MAX_FUNCTION_TREE_NODES`].
+    fn fits(&self, nodes: usize, holes: usize, blocks: usize) -> bool {
         let total = self.spent.nodes.saturating_add(nodes);
         let tests = total.saturating_sub(self.spent.holes.saturating_add(holes));
-        let excess = tests.saturating_sub(self.limits.linear);
+        let node_excess = tests.saturating_sub(self.limits.linear);
+        let block_excess = self
+            .spent
+            .blocks
+            .saturating_add(blocks)
+            .saturating_sub(self.limits.linear_blocks);
+        let excess = node_excess.max(block_excess);
         total <= MAX_DECISION_NODES && tests <= self.limits.cost && excess <= self.limits.room.nodes
     }
 
     /// Counts `count` more nodes, `holes` of them jump-table entries;
     /// `None` past [`MAX_DECISION_NODES`], the cost limit, or the room left.
     fn add_nodes(&mut self, count: usize, holes: usize) -> Option<()> {
-        let fits = self.fits(count, holes);
+        let fits = self.fits(count, holes, 0);
         self.spent.nodes = self.spent.nodes.saturating_add(count);
         self.spent.holes = self.spent.holes.saturating_add(holes);
+        fits.then_some(())
+    }
+
+    /// Counts `count` more wasm control blocks; `None` past the excess room
+    /// left in [`MAX_FUNCTION_TREE_NODES`].
+    fn add_blocks(&mut self, count: usize) -> Option<()> {
+        let fits = self.fits(0, 0, count);
+        self.spent.blocks = self.spent.blocks.saturating_add(count);
         fits.then_some(())
     }
 
@@ -425,12 +442,14 @@ impl<'t> Builder<'t> {
         let split = self.split(&rows, col, at)?;
         let complete = ctor_count(self.types, ty) == Some(split.cases.len());
         let (compares, holes) = test_size(ty, &split.cases);
+        let blocks = test_blocks(self.types, ty, split.cases.len(), complete);
         // Each case and the default take a node at least.
         let least = split.cases.len() + usize::from(!complete);
-        if !self.fits(least + compares + holes, holes) {
+        if !self.fits(least + compares + holes, holes, blocks) {
             return None;
         }
         self.add_nodes(compares + holes, holes)?;
+        self.add_blocks(blocks)?;
         // A type of one constructor is not tested.
         if !complete || split.cases.len() > 1 {
             let taken = self.copied(ty).saturating_add(test_locals(ty));
@@ -470,17 +489,19 @@ impl<'t> Builder<'t> {
         self.leaves[row.arm] += 1;
         // When an arm is first reached by a second leaf, `emit_tree` routes
         // it through a trailing `Stmt::Switch` on `match.arm`. Charge its
-        // secondary dispatch nodes (and, for the first shared arm, the switch
-        // boilerplate and two wasm locals) immediately so the function excess
-        // budget sees the extra control blocks in real time.
+        // wasm control blocks (`+3` for the first shared arm: `$end`,
+        // `$default`, and its case; `+1` for each additional shared arm) and
+        // two wasm locals (`match.arm` and the switch temporary) without
+        // altering the single-tree node bounds.
         if self.leaves[row.arm] == 2 {
-            let mut extra = SHARED_ARM_COST;
-            if !self.spent.shared {
+            let blocks = if !self.spent.shared {
                 self.spent.shared = true;
                 self.add_slots(2)?;
-                extra += SHARED_DISPATCH_BASE;
-            }
-            self.add_nodes(extra, 0)?;
+                3
+            } else {
+                1
+            };
+            self.add_blocks(blocks)?;
         }
         Some(Node::Leaf {
             arm: row.arm,
@@ -539,7 +560,7 @@ impl<'t> Builder<'t> {
                 }
             }
         }
-        if !self.fits(cases.len(), 0) {
+        if !self.fits(cases.len(), 0, 0) {
             return None;
         }
         let mut default = Vec::new();
@@ -677,6 +698,34 @@ fn test_size(ty: TypeId, cases: &[(&Ctor, Vec<Specialized<'_>>)]) -> (usize, usi
     (0, entries.saturating_sub(cases.len()))
 }
 
+/// The wasm control blocks (`block` / `if`) a test of `ty` with `cases`
+/// explicit branches opens (`super::tree::emit`, `codegen-wasm` `emit_switch`).
+fn test_blocks(types: &TypeTable, ty: TypeId, cases: usize, complete: bool) -> usize {
+    if complete && cases <= 1 {
+        return 0;
+    }
+    match types.get(ty) {
+        Type::Str => cases.saturating_mul(3).saturating_add(1),
+        Type::Enum(_) | Type::Int => cases
+            .saturating_sub(if complete { 1 } else { 0 })
+            .saturating_add(2),
+        Type::Bool
+        | Type::Unit
+        | Type::Optional(_)
+        | Type::Result(..)
+        | Type::Tuple(_)
+        | Type::Error
+        | Type::Float
+        | Type::Bytes
+        | Type::List(_)
+        | Type::Struct(_)
+        | Type::Dict(..)
+        | Type::Set(_)
+        | Type::Opaque(_)
+        | Type::CPtr => 1,
+    }
+}
+
 /// The locals the wasm backend takes for a test of a value of `ty` besides a
 /// copy of it: the `int` local its `Stmt::Switch` holds an `int` in, and
 /// for a `str` also the hidden `match.case` that holds the index of the
@@ -727,6 +776,30 @@ pub(super) fn linear_cost(types: &TypeTable, arms: &[ArmLowering], ty: TypeId) -
             test.saturating_add(pattern_binds(types, &arm.pat, ty))
         })
         .fold(0, usize::saturating_add)
+}
+
+/// The wasm control blocks (`if`) the arms of a `match` on a subject of type
+/// `ty` open when lowered one by one ([`super::lower`]):
+/// - each arm before the last: its elementary tests (`t` tests join with
+///   `t - 1` short-circuit `if`s inside 1 arm `if`, plus 1 `and` `if` when an
+///   earlier arm can fall through);
+/// - the last arm: 1 `if` to test `!match.done` when an earlier arm can fall
+///   through, else 0.
+fn linear_blocks(types: &TypeTable, arms: &[ArmLowering], ty: TypeId) -> usize {
+    let last = arms.len().saturating_sub(1);
+    let mut fell = false;
+    let mut total = 0usize;
+    for (index, arm) in arms.iter().enumerate() {
+        let tests = if index == last {
+            0
+        } else {
+            pattern_tests(types, &arm.pat, ty)
+        };
+        let guard = if fell { 1 } else { 0 };
+        total = total.saturating_add(tests.saturating_add(guard));
+        fell |= arm.falls;
+    }
+    total
 }
 
 /// The tests the arm-by-arm lowering emits for `pat` on a value of type

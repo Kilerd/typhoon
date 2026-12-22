@@ -435,21 +435,20 @@ fn each_literal_pays_for_its_text_at_fixed_rates() {
 #[test]
 fn the_switches_and_indexes_of_a_tree_count_toward_its_wasm_locals() {
     // Each `match` tests four `int`s for `0 | 1`, then a `str`: 15 `int`
-    // switches, then on each of the 16 paths a `str` test, with its index
-    // and switch, and the two shared arms (`arm 0` and `_`), with `match.arm`
-    // and its switch. With the 5 fields, a tree takes 54 wasm locals. Its
-    // nodes including secondary dispatch are `100 + 3 + 2 * 2 = 107` against
-    // `linear_cost = 10`, so each charges `97` superlinear excess nodes: 42
-    // trees take `4,074` of the `4,096` function budget, and the 43rd falls
-    // back to arm by arm.
+    // switches (4 blocks each = 60), 16 `str` tests (4 blocks each = 64), and
+    // two shared arms (`arm 0` and `_`, 4 blocks in the trailing switch) =
+    // 128 blocks against `linear_blocks = 10` (`block_excess = 118`), and 100
+    // nodes against `linear_cost = 10` (`node_excess = 90`), so each charges
+    // `max(90, 118) = 118` excess units and takes 54 wasm locals. 34 trees
+    // take `4,012` of the `4,096` function budget, and the 35th falls back.
     let one = "    match p {\n        (0 | 1, 0 | 1, 0 | 1, 0 | 1, \"x\") => { n = n + 1; }\n        _ => {}\n    }";
     let src = format!(
         "fn f(p: tuple<int, int, int, int, str>) -> int {{\n    let mut n = 0;\n{}\n    return n;\n}}\n\nfn main() {{}}\n",
-        join(43, "\n", |_| one.to_string())
+        join(35, "\n", |_| one.to_string())
     );
     let program = ok(&src);
     let (f, trees) = trees_in(&program, "f");
-    assert_eq!((trees, f.tree_slots), (42, 42 * 54));
+    assert_eq!((trees, f.tree_slots), (34, 34 * 54));
 }
 
 /// The function `name` of `program`, and how many trees were built in it:
@@ -468,11 +467,11 @@ fn trees_in<'p>(program: &'p Program, name: &str) -> (&'p Function, usize) {
     (function, trees)
 }
 
-/// A `match` on `k` whose first arm tests `0` (`linear_cost = 2`) and whose
-/// last arm lists `1..=alts | _` (`linear_cost = 0`). The tree builds
-/// `alts + 1` explicit cases plus a default (`alts + 3` base nodes) and
-/// shares the last arm (`+5` secondary dispatch), costing `alts + 8` nodes
-/// and `alts + 6` superlinear excess.
+/// A `match` on `k` whose first arm tests `0` (`linear_cost = 2`,
+/// `linear_blocks = 1`) and whose last arm lists `1..=alts | _` (`0`). The
+/// tree has `alts + 3` nodes (`node_excess = alts + 1`) and opens `alts + 3`
+/// primary switch blocks plus `3` shared-arm switch blocks (`block_excess =
+/// alts + 5`), so its dual-metric excess is `alts + 5`.
 fn spread_of(alts: usize) -> String {
     let rest = join(alts, " | ", |i| (i + 1).to_string());
     format!("    match k {{\n        0 => {{ return 0; }}\n        {rest} | _ => {{}}\n    }}\n")
@@ -480,7 +479,8 @@ fn spread_of(alts: usize) -> String {
 
 /// A `match` of `k` on `literals` literals from `0`, whose arms return,
 /// then `_`: `literals + 2` tree nodes against `2 * literals` linear cost,
-/// so `excess = 0` for `literals >= 2`.
+/// and `literals + 2` switch blocks against `literals` linear blocks, so
+/// `excess = 2` for `literals >= 2` (or `0` when arms fall through).
 fn switch_of(literals: usize) -> String {
     let arms = join(literals, "\n", |i| {
         format!("        {i} => {{ return {i}; }}")
@@ -488,12 +488,21 @@ fn switch_of(literals: usize) -> String {
     format!("    match k {{\n{arms}\n        _ => {{}}\n    }}\n")
 }
 
-/// A function `name` of `count` spreads of `excess = 64` (`spread_of(58)`),
+/// A falling-through `match` of `k` on `literals` literals from `0` plus `_`:
+/// `literals + 2` tree nodes and `literals + 2` switch blocks against
+/// `2 * literals` linear nodes and `2 * literals` linear blocks (`excess = 0`
+/// for `literals >= 2`).
+fn falling_switch_of(literals: usize) -> String {
+    let arms = join(literals, "\n", |i| format!("        {i} => {{}}"));
+    format!("    match k {{\n{arms}\n        _ => {{}}\n    }}\n")
+}
+
+/// A function `name` of `count` spreads of `excess = 64` (`spread_of(59)`),
 /// then `last`.
 fn spreads(name: &str, count: usize, last: &str) -> String {
     format!(
         "fn {name}(k: int) -> int {{\n{}{last}    return -1;\n}}\n\n",
-        spread_of(58).repeat(count)
+        spread_of(59).repeat(count)
     )
 }
 
@@ -501,16 +510,22 @@ fn spreads(name: &str, count: usize, last: &str) -> String {
 fn the_trees_of_one_function_share_a_node_budget() {
     // 64 spreads of `excess = 64` exhaust the `4,096` function budget, so the
     // 65th spread falls back to arm by arm (`if k == 0`). Zero-excess trees
-    // (`T == c` with 2 literals + `_`, and `T < c` with 62 literals + `_`)
-    // appended after budget exhaustion still build trees, while a shared-arm
-    // `0 | 1` / `2 | 3` match (`excess = 7`) falls back. `g` starts fresh and
-    // `h` builds 100 compact switches with zero excess.
-    let eq_tree = "    match k {\n        0 => { return 0; }\n        1 => { return 1; }\n        _ => {}\n    }\n";
-    let h2_tree = "    match k {\n        0 | 1 => { return 1; }\n        2 | 3 => { return 2; }\n        _ => {}\n    }\n";
-    let tail = format!("{}{eq_tree}{}{h2_tree}", spread_of(58), switch_of(62));
+    // (`T == c, B == linear_blocks` with 2 falling literals + `_`, and
+    // `T < c, B < linear_blocks` with 62 falling literals + `_`) appended
+    // after budget exhaustion still build trees, while a shared-arm
+    // `0 | 1` / `2 | 3` match (`block_excess = 4`) falls back. `g` starts
+    // fresh and `h` builds 100 compact switches with zero excess.
+    let eq_tree = falling_switch_of(2);
+    let shared_arm_match =
+        "    match k {\n        0 | 1 => {}\n        2 | 3 => {}\n        _ => {}\n    }\n";
+    let tail = format!(
+        "{}{eq_tree}{}{shared_arm_match}",
+        spread_of(59),
+        falling_switch_of(62)
+    );
     let h = format!(
         "fn h(k: int) -> int {{\n{}    return -1;\n}}\n\n",
-        switch_of(62).repeat(100)
+        falling_switch_of(62).repeat(100)
     );
     let src = format!(
         "{}{}{}fn main() {{}}\n",
@@ -527,21 +542,22 @@ fn the_trees_of_one_function_share_a_node_budget() {
         ),
         (66, 64, 100)
     );
-    // In `f`, the 65th spread (1 `if`) and the trailing H2 match (2 `if`s)
-    // fell back; `eq_tree` and `switch_of(62)` stayed trees.
+    // In `f`, the 65th spread (1 `if`) and the trailing shared-arm match
+    // (3 `if`s, as its arms fall through) fell back; `eq_tree` and
+    // `falling_switch_of(62)` stayed trees.
     let dump = dump_program(&program);
-    assert_eq!(lines_starting(&dump, "if "), 3, "{dump}");
+    assert_eq!(lines_starting(&dump, "if "), 4, "{dump}");
 }
 
 #[test]
 fn the_trees_nested_in_the_arms_of_a_match_count_before_it() {
     // The `match` in the arm of `f`'s last is checked, and its tree built,
     // first: after 63 spreads (`4,032` excess), the inner spread takes the
-    // last `64` excess, so the outer `match` (on `100`, `excess = 1`) falls
-    // back to arm by arm (`if match == 100`). After 62 spreads, both fit.
+    // last `64` excess, so the outer `match` (on `100`, `block_excess = 2`)
+    // falls back to arm by arm (`if match == 100`). After 62 spreads, both fit.
     let nested = format!(
         "    match k {{\n        100 => {{\n{}            return 100;\n        }}\n        _ => {{}}\n    }}\n",
-        spread_of(58)
+        spread_of(59)
     );
     let src = format!(
         "{}{}fn main() {{}}\n",
@@ -569,15 +585,16 @@ fn the_trees_nested_in_the_arms_of_a_match_count_before_it() {
 
 #[test]
 fn a_function_is_charged_only_the_nodes_of_the_trees_built() {
-    // A test of the last of 4,000 tags has `T = 3`, `c = 2`, `excess = 1`:
+    // A test of the last of 4,000 tags has `T = 3, c = 2` (`node_excess = 1`)
+    // and `blocks = 3, linear_blocks = 1` (`block_excess = 2`), so `excess = 2`:
     // the 3,999 jump-table holes count toward the tree's own budget only.
-    // With 63 spreads (`63 * 64 = 4,032`) after it, `63` excess remain.
-    // `spread_of(58)` needs `64` and falls back (charging `0`), so
-    // `spread_of(57)` (`excess = 63`) fits right after it.
+    // With 63 spreads (`63 * 64 = 4,032`) after it, `62` excess remain.
+    // `spread_of(58)` needs `63` and falls back (charging `0`), so
+    // `spread_of(57)` (`excess = 62`) fits right after it.
     let variants = join(4_000, "\n", |i| format!("    V{i}"));
     let src = format!(
         "enum E {{\n{variants}\n}}\n\nfn f(e: E, k: int) -> int {{\n    match e {{\n        E.V3999 => {{ return 1; }}\n        _ => {{}}\n    }}\n{}{}{}    return -1;\n}}\n\nfn main() {{}}\n",
-        spread_of(58).repeat(63),
+        spread_of(59).repeat(63),
         spread_of(58),
         spread_of(57)
     );
@@ -590,14 +607,78 @@ fn a_function_is_charged_only_the_nodes_of_the_trees_built() {
 
 #[test]
 fn shared_arm_secondary_dispatch_charges_function_excess_budget() {
-    // `0 | 1 => {}  2 | 3 => {}  _ => {}` has `c = 6` and 6 primary tree
-    // nodes, plus `3 + 2 * 2 = 7` secondary dispatch nodes for its two shared
-    // arms (`T = 13`, `excess = 7`). `585 * 7 = 4,095` fit in `4,096`, and
-    // the 586th falls back to arm by arm rather than passing for free.
+    // `0 | 1 => {}  2 | 3 => {}  _ => {}` has `T = 6, c = 6` (`node_excess = 0`)
+    // and `blocks = 6 + 4 = 10` against `linear_blocks = 6` (`block_excess = 4`).
+    // `1,024 * 4 = 4,096` fit in the budget, and the 1,025th falls back.
     let one = "    match k {\n        0 | 1 => {}\n        2 | 3 => {}\n        _ => {}\n    }\n";
-    let src = format!("fn f(k: int) {{\n{}}}\n\nfn main() {{}}\n", one.repeat(586));
+    let src = format!(
+        "fn f(k: int) {{\n{}}}\n\nfn main() {{}}\n",
+        one.repeat(1_025)
+    );
     let program = ok(&src);
-    assert_eq!(trees_in(&program, "f").1, 585);
+    assert_eq!(trees_in(&program, "f").1, 1_024);
+}
+
+#[test]
+fn single_tree_cost_limit_is_unaffected_by_shared_arm_dispatch() {
+    // `spread_of(125)` has `c = 2`, cost limit `max(128, 16) = 128`, and
+    // `tests = 128` (secondary dispatch only counts toward control-block
+    // excess `130 <= 4,096`, not single-tree nodes). `125` builds a tree and
+    // `126` (`tests = 129 > 128`) falls back.
+    let ok_src = format!(
+        "fn f(k: int) -> int {{\n{}    return -1;\n}}\n\nfn main() {{}}\n",
+        spread_of(125)
+    );
+    let fb_src = format!(
+        "fn f(k: int) -> int {{\n{}    return -1;\n}}\n\nfn main() {{}}\n",
+        spread_of(126)
+    );
+    assert_eq!(trees_in(&ok(&ok_src), "f").1, 1);
+    assert_eq!(trees_in(&ok(&fb_src), "f").1, 0);
+}
+
+#[test]
+fn returning_str_and_int_matches_charge_control_block_excess() {
+    // Single-column `str` match of 64 returning arms: `tests = 130, c = 128`
+    // (`node_excess = 2`), but `blocks = 3 * 64 + 1 = 193` vs
+    // `linear_blocks = 64` (`block_excess = 129`). Only `4,096 / 129 = 31`
+    // copies build trees out of 32.
+    let str_arms = join(64, "\n", |i| {
+        format!("        \"s{i}\" => {{ return {i}; }}")
+    });
+    let one_str = format!("    match s {{\n{str_arms}\n        _ => {{}}\n    }}\n");
+    let str_src = format!(
+        "fn f(s: str) -> int {{\n{}    return -1;\n}}\n\nfn main() {{}}\n",
+        one_str.repeat(32)
+    );
+    assert_eq!(trees_in(&ok(&str_src), "f").1, 31);
+
+    // Returning `int` match with `|` whose node excess is 0 (`tests = 12 <= c = 17`)
+    // still opens `12 + 3 = 15` blocks vs `10` linear blocks (`block_excess = 5`),
+    // capping trees at `4,096 / 5 = 819`.
+    let one_int = concat!(
+        "    match k {\n",
+        "        0 | 6 | 2 | 1 => { return 0; }\n",
+        "        8 => { return 8; }\n",
+        "        9 => { return 9; }\n",
+        "        7 => { return 7; }\n",
+        "        3 => { return 3; }\n",
+        "        4 => { return 4; }\n",
+        "        5 => { return 5; }\n",
+        "        _ => {}\n",
+        "    }\n",
+    );
+    let int_src = format!(
+        "fn f(k: int) -> int {{\n{}    return -1;\n}}\n\nfn main() {{}}\n",
+        one_int.repeat(820)
+    );
+    assert_eq!(trees_in(&ok(&int_src), "f").1, 819);
+    // Keep `switch_of` exercised: returning 62-arm int switch has `block_excess = 2`.
+    let sw_src = format!(
+        "fn f(k: int) -> int {{\n{}    return -1;\n}}\n\nfn main() {{}}\n",
+        switch_of(62)
+    );
+    assert_eq!(trees_in(&ok(&sw_src), "f").1, 1);
 }
 
 #[test]
@@ -615,7 +696,7 @@ fn arm_by_arm_reuses_match_done_and_match_tag_by_nesting_depth() {
     let seq = "    match c {\n        C.R | C.G => { n = n + 10; }\n        C.B => { n = n + 20; }\n        C.Y => { n = n + 30; }\n    }\n";
     let src = format!(
         "{enum_def}fn f(k: int, c: C) -> int {{\n    let mut n = 0;\n{}{}{}    return n;\n}}\n\nfn main() {{}}\n",
-        spread_of(58).repeat(64),
+        spread_of(59).repeat(64),
         nested,
         seq.repeat(10),
     );
@@ -625,4 +706,27 @@ fn arm_by_arm_reuses_match_done_and_match_tag_by_nesting_depth() {
     // `match.tag`, regardless of how many sequential fallbacks follow.
     assert_eq!(hidden_locals(&dump, "match.done").len(), 2, "{dump}");
     assert_eq!(hidden_locals(&dump, "match.tag").len(), 2, "{dump}");
+}
+
+#[test]
+fn match_scratch_reuse_golden_lowers_every_match_arm_by_arm() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/run/match_scratch_reuse.ty");
+    let src = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
+    let program = ok(&src);
+    let total_trees: usize = program
+        .functions
+        .iter()
+        .map(|f| {
+            f.locals
+                .iter()
+                .filter(|l| l.name.starts_with("match.tree."))
+                .count()
+        })
+        .sum();
+    assert_eq!(
+        total_trees, 0,
+        "expected every match in tests/run/match_scratch_reuse.ty to lower arm by arm"
+    );
 }

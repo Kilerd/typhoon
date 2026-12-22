@@ -250,7 +250,7 @@ pub fn emit_program(program: &hir::Program) -> Result<Vec<u8>, String> {
         ));
     }
     let wasm = emit::emit_module(program).map_err(limits::EmitError::into_message)?;
-    validate_emitted(&wasm)
+    validate_emitted(wasm)
 }
 
 /// Like [`emit_program`], rendering compile-time wasm diagnostics (such as
@@ -269,14 +269,14 @@ pub fn emit_program_with_sources(
         return Err(vec![render(&diag, sources, false)]);
     }
     let wasm = emit::emit_module(program).map_err(|err| err.render_all(Some(sources)))?;
-    validate_emitted(&wasm).map_err(|err| vec![err])
+    validate_emitted(wasm).map_err(|err| vec![err])
 }
 
 /// Validates a freshly emitted wasm module and wraps unexpected failures as
 /// internal errors.
-fn validate_emitted(wasm: &[u8]) -> Result<Vec<u8>, String> {
-    match validate(wasm) {
-        Ok(()) => Ok(wasm.to_vec()),
+fn validate_emitted(wasm: Vec<u8>) -> Result<Vec<u8>, String> {
+    match validate(&wasm) {
+        Ok(()) => Ok(wasm),
         Err(message) => Err(format!(
             "internal error: the generated wasm module is invalid: {message}\n\
              note: this is a bug in typhoon-codegen-wasm, please report it"
