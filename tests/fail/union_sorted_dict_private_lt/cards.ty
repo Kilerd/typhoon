@@ -1,0 +1,11 @@
+@derive(Eq, Hash, Repr)
+pub union Suit {
+    Clubs
+    Spades
+}
+
+impl Suit {
+    fn __lt__(self, other: Self) -> bool {
+        return self == Suit.Clubs and other == Suit.Spades;
+    }
+}

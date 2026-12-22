@@ -16,8 +16,8 @@ mod enums;
 mod opaque;
 
 pub use enums::{
-    EnumBacking, EnumId, EnumInfo, EnumKind, EnumLayout, InlineLayout, SlotClass, VariantInfo,
-    VariantShape,
+    EnumBacking, EnumId, EnumInfo, EnumKind, EnumLayout, InlineLayout, SlotClass, TargetLayout,
+    VariantInfo, VariantShape,
 };
 pub use opaque::OpaqueKind;
 
@@ -455,12 +455,15 @@ impl TypeTable {
         true
     }
 
-    /// The descriptor `ty_dict_new` takes for the key type `ty`: its
-    /// [`TypeTable::key_desc`], or `5` (`KEY_CLASS`) for a class key, which
-    /// the generated code hashes and compares (DESIGN §3.11).
-    pub fn table_key_desc(&self, ty: TypeId) -> Option<u64> {
+    /// The descriptor `ty_dict_new` takes for the key type `ty` on `target`:
+    /// its [`TypeTable::key_desc`], `5` (`KEY_CLASS`) for a struct or Tier 3
+    /// union, `6` (`KEY_I32`) for a Tier 1 derived union/enum, or a packed `7`
+    /// (`KEY_VALUE`) descriptor for a Tier 2 or hand-written Tier 1 union
+    /// (DESIGN §3.11, RFC-0008 §4.6 #3).
+    pub fn table_key_desc(&self, ty: TypeId, target: TargetLayout) -> Option<u64> {
         match self.get(ty) {
             Type::Struct(_) => Some(5),
+            Type::Enum(id) => Some(self.enum_table_key_desc(id, target)),
             _ => self.key_desc(ty),
         }
     }

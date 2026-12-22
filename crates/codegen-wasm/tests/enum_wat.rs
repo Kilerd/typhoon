@@ -295,3 +295,132 @@ fn generic_enum_field_allocations_hold_in_either_declaration_order_and_box() {
         assert_alloc(&wat, name, false);
     }
 }
+
+const ENUM_DICT_WASM_SRC: &str = r#"
+@derive(Eq, Hash, Repr)
+union Color {
+    Red
+    Blue
+}
+
+@derive(Eq, Hash)
+union FlatVal {
+    Zero
+    Num(int)
+}
+
+@derive(Eq, Hash)
+union PtrVal {
+    Empty
+    Text(str)
+}
+
+@derive(Eq, Hash)
+union Tree {
+    Leaf
+    Node(Tree)
+}
+
+fn use_tier1_derived(c: Color) -> int {
+    let d = {Color.Red: 1};
+    return d[c];
+}
+
+fn lookup_tier2_ptr(d: dict<PtrVal, int>, k: PtrVal) -> int {
+    return d.get(k, 0);
+}
+
+fn insert_tier2_ptr(d: dict<PtrVal, int>, k: PtrVal) {
+    d[k] = 1;
+}
+
+fn use_tier2_flat() -> dict<FlatVal, int> {
+    return {FlatVal.Num(1): 1};
+}
+
+fn use_tier3() -> dict<Tree, int> {
+    return {Tree.Leaf: 1};
+}
+
+fn main() {
+    let dp: dict<PtrVal, int> = {};
+    insert_tier2_ptr(dp, PtrVal.Text("a"));
+    print(
+        use_tier1_derived(Color.Red),
+        lookup_tier2_ptr(dp, PtrVal.Text("a")),
+        len(use_tier2_flat()),
+        len(use_tier3()),
+    );
+}
+"#;
+
+#[test]
+fn enum_dict_keys_three_tiers_wasm32_descriptors_and_reentrancy() {
+    let wat = wat(ENUM_DICT_WASM_SRC);
+    // Tier 1 derived: KEY_I32 = 6, uses `$ty_dict_find` + `$ty_dict_key_missing`, never `$ty_dict_get`.
+    let t1 = fn_body(&wat, "use_tier1_derived");
+    assert!(t1.contains("i64.const 6"), "{t1}");
+    assert!(t1.contains("call $ty_dict_find"), "{t1}");
+    assert!(t1.contains("call $ty_dict_key_missing"), "{t1}");
+    assert!(!t1.contains("call $ty_dict_get"), "{t1}");
+    assert!(!t1.contains("call $ty_dict_probe"), "{t1}");
+
+    // wasm32 packed descriptors: PtrVal = 82055 (8 B align 4 ptr), FlatVal = 33031, Tree = 5.
+    assert!(fn_body(&wat, "main").contains("i64.const 82055"));
+    assert!(fn_body(&wat, "use_tier2_flat").contains("i64.const 33031"));
+    assert!(fn_body(&wat, "use_tier3").contains("i64.const 5"));
+
+    // Lookup path on KEY_VALUE MUST NEVER touch `$ty_key_buf` (RFC-0008 §4.6 #3).
+    let lookup_wat = fn_body(&wat, "lookup_tier2_ptr");
+    assert!(!lookup_wat.contains("$ty_key_buf"), "{lookup_wat}");
+    assert!(
+        lookup_wat.contains("call $ty_dict_probe_slot"),
+        "{lookup_wat}"
+    );
+
+    // Insert path on KEY_VALUE calls `$ty_key_buf` exactly once, after probing and before insert.
+    let insert_wat = fn_body(&wat, "insert_tier2_ptr");
+    assert_eq!(
+        insert_wat.matches("call $ty_key_buf").count(),
+        1,
+        "{insert_wat}"
+    );
+    let probe_pos = insert_wat
+        .find("call $ty_builtin_probe")
+        .expect("probe call");
+    let buf_pos = insert_wat.find("call $ty_key_buf").expect("key_buf call");
+    let ins_pos = insert_wat
+        .find("call $ty_dict_probe_insert")
+        .expect("probe_insert call");
+    assert!(probe_pos < buf_pos && buf_pos < ins_pos, "{insert_wat}");
+
+    assert!(wat.contains("\"ty_dict_probe_key_ptr\""), "{wat}");
+    let plain_wat = common::wat("fn main() { let d = {1: 2}; print(d[1]); }");
+    assert!(!plain_wat.contains("ty_dict_probe_key_ptr"), "{plain_wat}");
+}
+
+#[test]
+fn pure_enum_dict_key_uses_key_i32_without_derive() {
+    let src = "\
+enum Color {
+    Red
+    Blue
+}
+
+fn lookup(c: Color) -> int {
+    let d = {Color.Red: 1};
+    return d[c];
+}
+
+fn main() {
+    print(lookup(Color.Red));
+}
+";
+    let wat = wat(src);
+    let body = fn_body(&wat, "lookup");
+    assert!(body.contains("i64.const 6"), "{body}");
+    assert!(body.contains("call $ty_dict_find"), "{body}");
+    assert!(body.contains("call $ty_dict_key_missing"), "{body}");
+    assert!(!body.contains("call $ty_dict_get"), "{body}");
+    assert!(!wat.contains("ty_dict_probe"), "{wat}");
+}

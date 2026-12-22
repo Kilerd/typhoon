@@ -408,7 +408,7 @@ impl<'p> Emitter<'p> {
                 self.table_probe_expr(func, table, hash, after);
             }
             hir::ExprKind::TableKey { table, pos } => {
-                self.table_key_expr(func, table, pos);
+                self.table_key_expr(func, table, pos, expr.ty);
             }
             hir::ExprKind::Sorted(list) => self.sorted(func, list),
             hir::ExprKind::StrSlice {
@@ -468,10 +468,23 @@ impl<'p> Emitter<'p> {
         self.call_rt(Rt::DictProbe);
     }
 
-    fn table_key_expr(&mut self, func: &'p hir::Function, table: &hir::Expr, pos: &hir::Expr) {
+    fn table_key_expr(
+        &mut self,
+        func: &'p hir::Function,
+        table: &hir::Expr,
+        pos: &hir::Expr,
+        key_ty: TypeId,
+    ) {
         self.expr(func, table);
         self.expr(func, pos);
-        self.call_rt(Rt::DictProbeKey);
+        if self.types.is_reference(key_ty) {
+            self.call_rt(Rt::DictProbeKey);
+            return;
+        }
+        self.call_rt(Rt::DictProbeKeyPtr);
+        let ptr = self.scratch(ValType::I32);
+        self.ins(Instruction::LocalSet(ptr));
+        self.load_value(ptr, key_ty, 0);
     }
 
     /// Emits an expression and pops its value into fresh locals.

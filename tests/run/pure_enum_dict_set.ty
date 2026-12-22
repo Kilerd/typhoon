@@ -1,0 +1,73 @@
+# Pure `enum` works out of the box (no `@derive`) as `dict<E, V>` keys and
+# `set<E>` elements via built-in `Eq` + `Hash` + `Repr` on the zero-callback
+# `KEY_I32 = 6` fast path (RFC-0008 §4.6 #3, RFC-0018 §4.5 #1 & §4.9 PR 4).
+# milestone: M4
+# expect: dict: 3 10 20 99 True False
+# expect: order: [Color.Green, Color.Red, Color.Blue] [20, 10, 30] [(Color.Green, 20), (Color.Red, 10), (Color.Blue, 30)] {Color.Green: 20, Color.Red: 10, Color.Blue: 30}
+# expect: pop: 10 2 [Color.Green, Color.Blue] -1
+# expect: set: 2 True False {Color.Blue, Color.Red} [Color.Blue, Color.Red]
+# expect: sorted: [Priority.Low, Priority.Mid, Priority.High]
+# expect: generic_comp: 3 3 2
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+@derive(Ord)
+enum Priority {
+    Low
+    Mid
+    High
+}
+
+fn count_unique<T: Hash>(xs: list<T>) -> int {
+    let mut s: set<T> = set();
+    for x in xs {
+        s.add(x);
+    }
+    return len(s);
+}
+
+fn main() {
+    let mut d: dict<Color, int> = {};
+    d[Color.Green] = 20;
+    d[Color.Red] = 10;
+    d[Color.Blue] = 30;
+    print(
+        f"dict: {len(d)} {d[Color.Red]} {d[Color.Green]} {d.get(Color.Blue, 0) + 69}",
+        Color.Red in d,
+        Color.Red not in d,
+    );
+    print("order:", d.keys(), d.values(), d.items(), d);
+
+    let p1 = d.pop(Color.Red);
+    let p2 = d.pop(Color.Red, -1);
+    let mut seen_d: list<Color> = [];
+    for k in d {
+        seen_d.append(k);
+    }
+    print(f"pop: {p1} {len(d)}", seen_d, p2);
+
+    let mut s: set<Color> = {Color.Blue, Color.Green, Color.Red};
+    s.remove(Color.Green);
+    s.discard(Color.Green);
+    let mut seen_s: list<Color> = [];
+    for c in s {
+        seen_s.append(c);
+    }
+    print(f"set: {len(s)}", Color.Blue in s, Color.Green in s, s, seen_s);
+
+    let dp: dict<Priority, int> = {Priority.High: 3, Priority.Low: 1, Priority.Mid: 2};
+    print("sorted:", sorted(dp));
+
+    let dc = {c: c.ordinal for c in Color.values()};
+    let sc = {c for c in [Color.Red, Color.Blue, Color.Red]};
+    print(
+        "generic_comp:",
+        count_unique([Color.Red, Color.Green, Color.Red, Color.Blue]),
+        len(dc),
+        len(sc),
+    );
+}

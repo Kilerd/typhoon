@@ -1,0 +1,153 @@
+# Adversarial reentrancy test for Wasm `ty_key_buf` (RFC-0008 §4.6 #3):
+# Hand-written `__hash__` and `__eq__` on `KEY_VALUE` (Tier 2 and Tier 1)
+# unions perform nested operations on other `dict`s (including another
+# `KEY_VALUE` dict, a `KEY_I32` dict, and a tuple-keyed dict—all of which
+# write `ty_key_buf()` on Wasm). Must behave identically on native and Wasm.
+# milestone: M4
+# expect: insert: 4 100 200 300 400
+# expect: lookup: True True False 200 -1
+# expect: update: 4 999
+# expect: pop: 300 3 False
+# expect: set: 3 True False
+# expect: unit_reentrant: 2 11 22
+# expect: rhs_reentrant: 2 16 17 4 19 20
+
+@derive(Eq, Hash, Repr)
+union InnerTag {
+    Alpha
+    Beta
+}
+
+@derive(Eq, Hash, Repr)
+union InnerVal {
+    Empty
+    Pair(int, str)
+}
+
+fn touch_other_dicts(seed: int, label: str) -> int {
+    # Exercise `ty_key_buf()` with tuple keys, `KEY_I32`, and another `KEY_VALUE`.
+    let mut dt: dict<tuple<int, str>, int> = {(seed, label): seed + 1, (seed + 1, "z"): 9};
+    let mut di: dict<InnerTag, int> = {InnerTag.Alpha: 1, InnerTag.Beta: 2};
+    let mut dv: dict<InnerVal, int> = {InnerVal.Empty: 5, InnerVal.Pair(seed, label): 7};
+    let a = dt.get((seed, label), 0);
+    let b = di[InnerTag.Beta];
+    let c = dv[InnerVal.Pair(seed, label)];
+    return a + b + c;
+}
+
+@derive(Repr)
+union ReentrantKey {
+    Zero
+    Item(id: int, name: str)
+}
+
+impl Hash for ReentrantKey {
+    fn __hash__(self) -> int {
+        match self {
+            ReentrantKey.Zero => {
+                let _ = touch_other_dicts(0, "zero");
+                # Force hash collisions across all variants to trigger `__eq__` chains.
+                return 42;
+            }
+            ReentrantKey.Item(id=id, name=name) => {
+                let _ = touch_other_dicts(id, name);
+                return 42;
+            }
+        }
+    }
+}
+
+impl Eq for ReentrantKey {
+    fn __eq__(self, other: ReentrantKey) -> bool {
+        let _ = touch_other_dicts(99, "eq");
+        match (self, other) {
+            (ReentrantKey.Zero, ReentrantKey.Zero) => { return True; }
+            (ReentrantKey.Item(id=a, name=an), ReentrantKey.Item(id=b, name=bn)) => {
+                let _ = touch_other_dicts(a + b, an);
+                return a == b and an == bn;
+            }
+            _ => { return False; }
+        }
+    }
+}
+
+@derive(Repr)
+union ReentrantUnit {
+    First
+    Second
+}
+
+impl Hash for ReentrantUnit {
+    fn __hash__(self) -> int {
+        let _ = touch_other_dicts(1, "u_hash");
+        return 13;
+    }
+}
+
+impl Eq for ReentrantUnit {
+    fn __eq__(self, other: ReentrantUnit) -> bool {
+        let _ = touch_other_dicts(2, "u_eq");
+        match (self, other) {
+            (ReentrantUnit.First, ReentrantUnit.First) => { return True; }
+            (ReentrantUnit.Second, ReentrantUnit.Second) => { return True; }
+            _ => { return False; }
+        }
+    }
+}
+
+fn main() {
+    let mut d: dict<ReentrantKey, int> = {};
+    d[ReentrantKey.Zero] = 100;
+    d[ReentrantKey.Item(id=1, name="one")] = 200;
+    d[ReentrantKey.Item(id=2, name="two")] = 300;
+    d[ReentrantKey.Item(id=3, name="three")] = 400;
+    let v0 = d[ReentrantKey.Zero];
+    let v1 = d[ReentrantKey.Item(id=1, name="one")];
+    let v2 = d[ReentrantKey.Item(id=2, name="two")];
+    let v3 = d[ReentrantKey.Item(id=3, name="three")];
+    print(f"insert: {len(d)} {v0} {v1} {v2} {v3}");
+    print(
+        "lookup:",
+        ReentrantKey.Zero in d,
+        ReentrantKey.Item(id=2, name="two") in d,
+        ReentrantKey.Item(id=4, name="four") in d,
+        d.get(ReentrantKey.Item(id=1, name="one"), -1),
+        d.get(ReentrantKey.Item(id=4, name="four"), -1),
+    );
+    d[ReentrantKey.Item(id=1, name="one")] = 999;
+    let updated = d[ReentrantKey.Item(id=1, name="one")];
+    print(f"update: {len(d)} {updated}");
+    let popped = d.pop(ReentrantKey.Item(id=2, name="two"));
+    print(f"pop: {popped} {len(d)}", ReentrantKey.Item(id=2, name="two") in d);
+
+    let mut s: set<ReentrantKey> = set();
+    s.add(ReentrantKey.Zero);
+    s.add(ReentrantKey.Item(id=10, name="ten"));
+    s.add(ReentrantKey.Item(id=20, name="twenty"));
+    s.add(ReentrantKey.Item(id=10, name="ten"));
+    s.remove(ReentrantKey.Zero);
+    s.add(ReentrantKey.Item(id=30, name="thirty"));
+    print(
+        f"set: {len(s)}",
+        ReentrantKey.Item(id=30, name="thirty") in s,
+        ReentrantKey.Zero in s,
+    );
+
+    let mut du: dict<ReentrantUnit, int> = {};
+    du[ReentrantUnit.First] = 11;
+    du[ReentrantUnit.Second] = 22;
+    print(f"unit_reentrant: {len(du)} {du[ReentrantUnit.First]} {du[ReentrantUnit.Second]}");
+
+    # `d[k] = f()` where the RHS `f()` mutates other `dict`s (covering both
+    # `KEY_I32` and `KEY_VALUE` on insert miss and update hit).
+    let mut di: dict<InnerTag, int> = {};
+    di[InnerTag.Alpha] = touch_other_dicts(6, "rhs_i32_a");
+    di[InnerTag.Beta] = touch_other_dicts(7, "rhs_i32_b");
+    d[ReentrantKey.Item(id=5, name="five")] = touch_other_dicts(9, "rhs_val_ins");
+    let v_ins = d[ReentrantKey.Item(id=5, name="five")];
+    d[ReentrantKey.Item(id=5, name="five")] = touch_other_dicts(10, "rhs_val_upd");
+    let v_upd = d[ReentrantKey.Item(id=5, name="five")];
+    print(
+        f"rhs_reentrant: {len(di)} {di[InnerTag.Alpha]} {di[InnerTag.Beta]} {len(d)} {v_ins} {v_upd}",
+    );
+}

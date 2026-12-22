@@ -7,7 +7,7 @@ use typhoon_diag::Span;
 use super::build::{HASH_SEED, and, boolean, expr, int, int_cmp, local, mix, ret, when};
 use crate::check::Checker;
 use crate::hir;
-use crate::traits::Builtin;
+use crate::traits::{Builtin, SynthKind};
 use crate::types::{EnumBacking, EnumId, Type, TypeId, VariantShape};
 
 /// `self` and `other`, the parameters of a derived method.
@@ -210,6 +210,34 @@ impl Checker<'_> {
         match self.types.get(ty) {
             Type::Enum(id) => id,
             _ => unreachable!("pure enum helpers are only synthesized for `Type::Enum`"),
+        }
+    }
+
+    /// Signature `(label, params, ret)` for pure `enum` lazy built-in helpers.
+    pub(super) fn pure_enum_synth_sig(
+        &mut self,
+        kind: SynthKind,
+        ty: TypeId,
+    ) -> (&'static str, Vec<(&'static str, TypeId)>, TypeId) {
+        match kind {
+            SynthKind::EnumName => ("enum_name", vec![("self", ty)], TypeId::STR),
+            SynthKind::EnumValue => (
+                "enum_value",
+                vec![("self", ty)],
+                self.pure_enum_backing_ty(ty),
+            ),
+            SynthKind::EnumValues => ("enum_values", Vec::new(), self.types.list_of(ty)),
+            SynthKind::EnumFromName => (
+                "enum_from_name",
+                vec![("name", TypeId::STR)],
+                self.types.optional_of(ty),
+            ),
+            SynthKind::EnumFromValue => (
+                "enum_from_value",
+                vec![("value", self.pure_enum_backing_ty(ty))],
+                self.types.optional_of(ty),
+            ),
+            _ => unreachable!("only pure enum built-in kinds use `pure_enum_synth_sig`"),
         }
     }
 

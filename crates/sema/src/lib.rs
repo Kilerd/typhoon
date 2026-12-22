@@ -83,6 +83,7 @@ mod symbols;
 mod traits;
 pub mod types;
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use typhoon_ast as ast;
@@ -285,18 +286,36 @@ fn check_modules_run(
     // The instances of generic functions and methods requested so far, and
     // the ones those request in turn (DESIGN §4.5).
     checker.check_instances(&mut functions);
-    // Every struct used as a dict key or a set element gets the probe
-    // function codegen calls (DESIGN §3.11); building it may instantiate a
-    // derived `__hash__` / `__eq__` / `__repr__` in turn.
-    checker.modules.exempt = true;
-    checker.register_class_keys(whole_file);
-    checker.modules.exempt = false;
-    checker.check_instances(&mut functions);
+    // Every struct or enum used as a dict key or a set element gets the probe
+    // function (or missing-key `__repr__`) codegen calls (DESIGN §3.11,
+    // RFC-0008 §4.6 #3); building it may instantiate a derived method or a
+    // nested table key in turn.
+    let mut seen_keys = HashSet::new();
+    register_all_key_protocols(&mut checker, &mut seen_keys, &mut functions, whole_file);
     let main = checker.check_entry_point(&fn_decls, whole_file);
     // The `Repr` of the error type of a `main` returning `Result` may be a
-    // derived method still to build.
+    // derived or generic method still to build — and its body may introduce
+    // another key type.
     checker.check_instances(&mut functions);
+    register_all_key_protocols(&mut checker, &mut seen_keys, &mut functions, whole_file);
     finish_checked_program(checker, functions, main, errors_before)
+}
+
+fn register_all_key_protocols(
+    checker: &mut Checker<'_>,
+    seen_keys: &mut HashSet<crate::types::Nominal>,
+    functions: &mut Vec<hir::Function>,
+    whole_file: Span,
+) {
+    loop {
+        checker.modules.exempt = true;
+        let added = checker.register_class_keys(seen_keys, whole_file);
+        checker.modules.exempt = false;
+        if !added {
+            break;
+        }
+        checker.check_instances(functions);
+    }
 }
 
 fn finish_checked_program(
