@@ -1,0 +1,314 @@
+# UTF-8 display width, whitespace normalization, and plain 2D text buffer.
+
+import support.buf.ByteBuf;
+
+pub fn decode_utf8_at(raw: bytes, idx: int) -> tuple<int, int> {
+    let b0 = raw[idx];
+    if b0 < 0x80 {
+        return (b0, idx + 1);
+    }
+    let n = len(raw);
+    if (b0 & 0xE0) == 0xC0 and idx + 1 < n {
+        let cp = ((b0 & 0x1F) << 6) | (raw[idx + 1] & 0x3F);
+        return (cp, idx + 2);
+    }
+    if (b0 & 0xF0) == 0xE0 and idx + 2 < n {
+        let cp = ((b0 & 0x0F) << 12) | ((raw[idx + 1] & 0x3F) << 6) | (raw[idx + 2] & 0x3F);
+        return (cp, idx + 3);
+    }
+    if (b0 & 0xF8) == 0xF0 and idx + 3 < n {
+        let cp = ((b0 & 0x07) << 18)
+            | ((raw[idx + 1] & 0x3F) << 12)
+            | ((raw[idx + 2] & 0x3F) << 6)
+            | (raw[idx + 3] & 0x3F);
+        return (cp, idx + 4);
+    }
+    return (0xFFFD, idx + 1);
+}
+
+pub fn is_wide_cp(cp: int) -> bool {
+    if cp < 0x1100 {
+        return False;
+    }
+    if cp <= 0x115F or cp == 0x2329 or cp == 0x232A {
+        return True;
+    }
+    if cp >= 0x2E80 and cp <= 0xA4CF and cp != 0x303F {
+        return True;
+    }
+    if (cp >= 0xAC00 and cp <= 0xD7A3) or (cp >= 0xF900 and cp <= 0xFAFF) {
+        return True;
+    }
+    if (cp >= 0xFE10 and cp <= 0xFE19) or (cp >= 0xFE30 and cp <= 0xFE6F) {
+        return True;
+    }
+    if (cp >= 0xFF00 and cp <= 0xFF60) or (cp >= 0xFFE0 and cp <= 0xFFE6) {
+        return True;
+    }
+    if (cp >= 0x1F300 and cp <= 0x1FAFF) or (cp >= 0x20000 and cp <= 0x3FFFD) {
+        return True;
+    }
+    return False;
+}
+
+pub fn is_zero_width_cp(cp: int) -> bool {
+    if cp == 0x200B or cp == 0x200C or cp == 0x200D or cp == 0xFEFF {
+        return True;
+    }
+    if (cp >= 0x0300 and cp <= 0x036F) or (cp >= 0x1AB0 and cp <= 0x1AFF) {
+        return True;
+    }
+    if (cp >= 0x1DC0 and cp <= 0x1DFF) or (cp >= 0x20D0 and cp <= 0x20FF) {
+        return True;
+    }
+    if cp >= 0xFE20 and cp <= 0xFE2F {
+        return True;
+    }
+    return False;
+}
+
+pub fn char_width(cp: int) -> int {
+    if cp == 0x09 {
+        return 4;
+    }
+    if cp < 0x20 or cp == 0x7F {
+        return 1;
+    }
+    if (cp >= 0x202A and cp <= 0x202E) or (cp >= 0x2066 and cp <= 0x2069) {
+        return 1;
+    }
+    if is_zero_width_cp(cp) {
+        return 0;
+    }
+    if is_wide_cp(cp) {
+        return 2;
+    }
+    return 1;
+}
+
+pub fn str_width(s: str) -> int {
+    let raw = s.encode();
+    let n = len(raw);
+    let mut i = 0;
+    let mut total = 0;
+    while i < n {
+        let (cp, next_i) = decode_utf8_at(raw, i);
+        total += char_width(cp);
+        i = next_i;
+    }
+    return total;
+}
+
+pub fn is_whitespace_cp(cp: int) -> bool {
+    if cp == 0x20 or (cp >= 0x09 and cp <= 0x0D) or cp == 0x85 or cp == 0xA0 {
+        return True;
+    }
+    if cp == 0x1680 or (cp >= 0x2000 and cp <= 0x200A) {
+        return True;
+    }
+    if cp == 0x2028 or cp == 0x2029 or cp == 0x202F or cp == 0x205F or cp == 0x3000 {
+        return True;
+    }
+    return False;
+}
+
+pub fn normalize_whitespace(s: str) -> str {
+    let raw = s.encode();
+    let n = len(raw);
+    let out = ByteBuf.new();
+    let mut i = 0;
+    while i < n {
+        let (cp, next_i) = decode_utf8_at(raw, i);
+        if cp == 0x09 {
+            out.push_str("    ");
+        } else if cp < 0x20 and cp != 0x0A {
+            out.push_char(0x2400 + cp);
+        } else if cp == 0x7F {
+            out.push_char(0x2421);
+        } else if cp == 0x200D {
+            # Omit ZWJ for consistent terminal display width.
+        } else if (cp >= 0x202A and cp <= 0x202E) or (cp >= 0x2066 and cp <= 0x2069) {
+            out.push_char(0xFFFD);
+        } else {
+            out.push_char(cp);
+        }
+        i = next_i;
+    }
+    return out.to_str();
+}
+
+pub fn snap_down(raw: bytes, offset: int) -> int {
+    let n = len(raw);
+    let mut o = offset;
+    if o < 0 {
+        return 0;
+    }
+    if o > n {
+        o = n;
+    }
+    while o > 0 and o < n and (raw[o] & 0xC0) == 0x80 {
+        o -= 1;
+    }
+    return o;
+}
+
+pub fn snap_up(raw: bytes, offset: int) -> int {
+    let n = len(raw);
+    let mut o = offset;
+    if o < 0 {
+        return 0;
+    }
+    if o > n {
+        o = n;
+    }
+    while o < n and (raw[o] & 0xC0) == 0x80 {
+        o += 1;
+    }
+    return o;
+}
+
+pub fn newline_count_prefix(raw: bytes, end: int) -> int {
+    let n = min(max(end, 0), len(raw));
+    if n == 0 {
+        return 0;
+    }
+    let mut nl = 0;
+    let mut i = 0;
+    while i < n {
+        if raw[i] == 0x0A {
+            nl += 1;
+        }
+        i += 1;
+    }
+    if raw[n - 1] == 0x0A {
+        return max(0, nl - 1);
+    }
+    return nl;
+}
+
+pub fn num_decimal_digits(num: int) -> int {
+    let mut lim = 10;
+    let mut digits = 1;
+    while digits < 19 {
+        if num < lim {
+            return digits;
+        }
+        lim = lim * 10;
+        digits += 1;
+    }
+    return 19;
+}
+
+pub fn num_overlap(a_start: int, a_end: int, b_start: int, b_end: int, inclusive: bool) -> bool {
+    let extra = if inclusive { 1 } else { 0 };
+    let a_in_b = a_start >= b_start and a_start < b_end + extra;
+    let b_in_a = b_start >= a_start and b_start < a_end + extra;
+    return a_in_b or b_in_a;
+}
+
+pub struct PlainBuffer {
+    lines: list<list<int>>
+}
+
+impl PlainBuffer {
+    pub fn new() -> Self {
+        let lines: list<list<int>> = [];
+        return PlainBuffer(lines=lines);
+    }
+
+    pub fn num_lines(self) -> int {
+        return len(self.lines);
+    }
+
+    fn ensure_lines(self, line: int) {
+        while len(self.lines) <= line {
+            let empty: list<int> = [];
+            self.lines.append(empty);
+        }
+    }
+
+    pub fn putc(self, line: int, col: int, cp: int) {
+        if line < 0 or col < 0 {
+            return;
+        }
+        self.ensure_lines(line);
+        let row = self.lines[line];
+        while len(row) <= col {
+            row.append(0x20);
+        }
+        row[col] = cp;
+    }
+
+    pub fn puts(self, line: int, col: int, s: str) {
+        let raw = s.encode();
+        let n = len(raw);
+        let mut i = 0;
+        let mut offset = 0;
+        while i < n {
+            let (cp, next_i) = decode_utf8_at(raw, i);
+            self.putc(line, col + offset, cp);
+            offset += 1;
+            i = next_i;
+        }
+    }
+
+    pub fn append(self, line: int, s: str) {
+        if line >= len(self.lines) {
+            self.puts(line, 0, s);
+        } else {
+            let col = len(self.lines[line]);
+            self.puts(line, col, s);
+        }
+    }
+
+    pub fn replace(self, line: int, start: int, end: int, s: str) {
+        if start == end or line < 0 or line >= len(self.lines) {
+            return;
+        }
+        let row = self.lines[line];
+        let row_len = len(row);
+        if start < 0 or start > row_len or end < start or end > row_len {
+            return;
+        }
+        let next_row: list<int> = [];
+        let mut i = 0;
+        while i < start {
+            next_row.append(row[i]);
+            i += 1;
+        }
+        let raw = s.encode();
+        let rn = len(raw);
+        let mut j = 0;
+        while j < rn {
+            let (cp, next_j) = decode_utf8_at(raw, j);
+            next_row.append(cp);
+            j = next_j;
+        }
+        let mut k = end;
+        while k < row_len {
+            next_row.append(row[k]);
+            k += 1;
+        }
+        self.lines[line] = next_row;
+    }
+
+    pub fn to_str(self) -> str {
+        let out = ByteBuf.new();
+        let n = len(self.lines);
+        let mut i = 0;
+        while i < n {
+            let row = self.lines[i];
+            let m = len(row);
+            let mut j = 0;
+            while j < m {
+                out.push_char(row[j]);
+                j += 1;
+            }
+            if i + 1 < n {
+                out.push_byte(0x0A);
+            }
+            i += 1;
+        }
+        return out.to_str();
+    }
+}

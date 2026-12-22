@@ -1,0 +1,515 @@
+# Snippet line splitting, span-to-column mapping, multiline folding, and margin layout.
+
+import diag.text;
+import diag.types;
+
+pub const DEFAULT_TERM_WIDTH: int = 140;
+const ELLIPSIS_PADDING: int = 6;
+const LONG_WHITESPACE: int = 20;
+const LONG_WHITESPACE_PADDING: int = 4;
+
+pub struct Loc {
+    line: int
+    char_col: int
+    display: int
+    byte_off: int
+}
+
+impl Loc {
+    pub fn zero() -> Self {
+        return Loc(line=0, char_col=0, display=0, byte_off=0);
+    }
+
+    pub fn eq(self, other: Loc) -> bool {
+        return self.line == other.line
+            and self.char_col == other.char_col
+            and self.display == other.display
+            and self.byte_off == other.byte_off;
+    }
+}
+
+pub enum LineAnnKind {
+    Singleline
+    MultilineStart
+    MultilineEnd
+    MultilineLine
+}
+
+pub struct LineAnn {
+    start: Loc
+    end: Loc
+    is_primary: bool
+    label: str
+    kind: LineAnnKind
+    depth: int
+}
+
+impl LineAnn {
+    pub fn is_line(self) -> bool {
+        return self.kind == LineAnnKind.MultilineLine;
+    }
+
+    pub fn has_label(self) -> bool {
+        return self.label != "";
+    }
+
+    pub fn takes_space(self) -> bool {
+        return self.kind == LineAnnKind.MultilineStart or self.kind == LineAnnKind.MultilineEnd;
+    }
+
+    pub fn span_len(self) -> int {
+        let diff = self.end.display - self.start.display;
+        if diff < 0 {
+            return -diff;
+        }
+        return diff;
+    }
+}
+
+pub struct LineInfo {
+    line: str
+    line_index: int
+    start_byte: int
+    end_byte: int
+    end_line_size: int
+}
+
+pub struct AnnotatedLine {
+    line: str
+    line_index: int
+    annotations: list<LineAnn>
+}
+
+struct MultilineAnn {
+    depth: int
+    start: Loc
+    end: Loc
+    is_primary: bool
+    label: str
+    overlaps_exactly: bool
+}
+
+impl MultilineAnn {
+    fn same_span(self, other: MultilineAnn) -> bool {
+        return self.start.eq(other.start) and self.end.eq(other.end);
+    }
+
+    fn as_start(self) -> LineAnn {
+        let end_loc = Loc(
+            line=self.start.line,
+            char_col=self.start.char_col + 1,
+            display=self.start.display + 1,
+            byte_off=self.start.byte_off + 1,
+        );
+        return LineAnn(
+            start=self.start,
+            end=end_loc,
+            is_primary=self.is_primary,
+            label="",
+            kind=LineAnnKind.MultilineStart,
+            depth=self.depth,
+        );
+    }
+
+    fn as_end(self) -> LineAnn {
+        let start_loc = Loc(
+            line=self.end.line,
+            char_col=max(0, self.end.char_col - 1),
+            display=max(0, self.end.display - 1),
+            byte_off=max(0, self.end.byte_off - 1),
+        );
+        return LineAnn(
+            start=start_loc,
+            end=self.end,
+            is_primary=self.is_primary,
+            label=self.label,
+            kind=LineAnnKind.MultilineEnd,
+            depth=self.depth,
+        );
+    }
+
+    fn as_line(self) -> LineAnn {
+        return LineAnn(
+            start=Loc.zero(),
+            end=Loc.zero(),
+            is_primary=self.is_primary,
+            label="",
+            kind=LineAnnKind.MultilineLine,
+            depth=self.depth,
+        );
+    }
+}
+
+fn is_meaningful_line(s: str) -> bool {
+    let t = s.strip();
+    if t.startswith("//") and not (t.startswith("///") or t.startswith("//!")) {
+        return False;
+    }
+    if t == "" or t == "{" or t == "}" or t == "(" or t == ")" or t == "[" or t == "]" {
+        return False;
+    }
+    return True;
+}
+
+fn measure_prefix_cols(line: str, byte_limit: int) -> tuple<int, int> {
+    let raw = line.encode();
+    let lim = min(max(byte_limit, 0), len(raw));
+    let mut i = 0;
+    let mut char_pos = 0;
+    let mut disp_pos = 0;
+    while i < lim {
+        let (cp, next_i) = text.decode_utf8_at(raw, i);
+        char_pos += 1;
+        disp_pos += text.char_width(cp);
+        i = next_i;
+    }
+    return (char_pos, disp_pos);
+}
+
+fn sort_multiline_anns(items: list<MultilineAnn>) {
+    let n = len(items);
+    let mut i = 1;
+    while i < n {
+        let key = items[i];
+        let mut j = i - 1;
+        while j >= 0 {
+            let cur = items[j];
+            let swap = cur.start.line > key.start.line
+                or (cur.start.line == key.start.line and cur.end.line < key.end.line);
+            if not swap {
+                break;
+            }
+            items[j + 1] = cur;
+            j -= 1;
+        }
+        items[j + 1] = key;
+        i += 1;
+    }
+}
+
+fn assign_multiline_depths(anns: list<MultilineAnn>) -> int {
+    sort_multiline_anns(anns);
+    let n = len(anns);
+    let mut i = 0;
+    while i < n {
+        let ann = anns[i];
+        let mut j = 0;
+        while j < n {
+            let a = anns[j];
+            let is_overlap = not ann.same_span(a)
+                and text.num_overlap(ann.start.line, ann.end.line, a.start.line, a.end.line, True);
+            if is_overlap {
+                a.depth = a.depth + 1;
+            } else if ann.same_span(a) and i != j {
+                a.overlaps_exactly = True;
+            } else {
+                let mut p = 0;
+                while p <= i {
+                    if anns[p].is_primary and anns[p].same_span(a) {
+                        a.is_primary = True;
+                        break;
+                    }
+                    p += 1;
+                }
+                break;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    let mut max_depth = 0;
+    let mut k = 0;
+    while k < n {
+        if anns[k].depth > max_depth {
+            max_depth = anns[k].depth;
+        }
+        k += 1;
+    }
+    let mut m = 0;
+    while m < n {
+        anns[m].depth = max_depth - anns[m].depth + 1;
+        m += 1;
+    }
+    return max_depth;
+}
+
+pub struct SnippetMap {
+    lines: list<LineInfo>
+    raw: bytes
+}
+
+impl SnippetMap {
+    pub fn new(raw: bytes) -> Self {
+        let lines: list<LineInfo> = [];
+        let n = len(raw);
+        if n == 0 {
+            lines.append(LineInfo(line="", line_index=1, start_byte=0, end_byte=0, end_line_size=0));
+            return SnippetMap(lines=lines, raw=raw);
+        }
+        let mut cur = 0;
+        let mut idx = 1;
+        while cur < n {
+            let mut nl = cur;
+            while nl < n and raw[nl] != 0x0A {
+                nl += 1;
+            }
+            if nl < n {
+                let mut content_end = nl;
+                let mut end_size = 1;
+                if nl > cur and raw[nl - 1] == 0x0D {
+                    content_end = nl - 1;
+                    end_size = 2;
+                }
+                let line_str = raw[cur:content_end].decode().expect("SnippetMap: valid UTF-8");
+                lines.append(LineInfo(
+                    line=line_str,
+                    line_index=idx,
+                    start_byte=cur,
+                    end_byte=nl + 1,
+                    end_line_size=end_size,
+                ));
+                cur = nl + 1;
+            } else {
+                let line_str = raw[cur:n].decode().expect("SnippetMap: valid UTF-8");
+                lines.append(LineInfo(
+                    line=line_str,
+                    line_index=idx,
+                    start_byte=cur,
+                    end_byte=n,
+                    end_line_size=0,
+                ));
+                cur = n;
+            }
+            idx += 1;
+        }
+        return SnippetMap(lines=lines, raw=raw);
+    }
+
+    pub fn get_line(self, line_index: int) -> str {
+        let idx = line_index - 1;
+        if idx < 0 or idx >= len(self.lines) {
+            return "";
+        }
+        return self.lines[idx].line;
+    }
+
+    fn find_line_info(self, byte_off: int) -> LineInfo {
+        let n = len(self.lines);
+        let mut lo = 0;
+        let mut hi = n - 1;
+        while lo < hi {
+            let mid = lo + (hi - lo) // 2;
+            if byte_off < self.lines[mid].end_byte {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        let info = self.lines[lo];
+        if byte_off >= info.start_byte and byte_off < info.end_byte {
+            return info;
+        }
+        return self.lines[n - 1];
+    }
+
+    pub fn span_to_locations(self, start_byte: int, end_byte: int) -> tuple<Loc, Loc> {
+        let s_info = self.find_line_info(start_byte);
+        let s_off = start_byte - s_info.start_byte;
+        let s_line_len = len(s_info.line.encode());
+        let (s_char0, s_disp) = measure_prefix_cols(s_info.line, s_off);
+        let s_char = if s_off > s_line_len { s_char0 + 1 } else { s_char0 };
+        let start = Loc(line=s_info.line_index, char_col=s_char, display=s_disp, byte_off=start_byte);
+        if start_byte == end_byte {
+            return (start, start);
+        }
+        let e_info = self.find_line_info(end_byte);
+        let e_off = end_byte - e_info.start_byte;
+        let (e_char0, e_disp0) = measure_prefix_cols(e_info.line, e_off);
+        let mut e_char = e_char0;
+        let mut e_disp = e_disp0;
+        if start.line != e_info.line_index and end_byte > e_info.end_byte - e_info.end_line_size {
+            e_char += 1;
+            e_disp += 1;
+        }
+        let end = Loc(line=e_info.line_index, char_col=e_char, display=e_disp, byte_off=end_byte);
+        return (start, end);
+    }
+
+    fn add_ann_to_line(self, all_lines: list<AnnotatedLine>, line_index: int, ann: LineAnn) {
+        let idx = line_index - 1;
+        if idx >= 0 and idx < len(all_lines) {
+            all_lines[idx].annotations.append(ann);
+        }
+    }
+
+    fn attach_multiline(self, all_lines: list<AnnotatedLine>, ann: MultilineAnn) {
+        let end_ann = ann.as_end();
+        if ann.overlaps_exactly {
+            let single = LineAnn(
+                start=end_ann.start,
+                end=end_ann.end,
+                is_primary=end_ann.is_primary,
+                label=end_ann.label,
+                kind=LineAnnKind.Singleline,
+                depth=0,
+            );
+            self.add_ann_to_line(all_lines, single.end.line, single);
+            return;
+        }
+        self.add_ann_to_line(all_lines, ann.start.line, ann.as_start());
+        let middle = min(ann.start.line + 4, ann.end.line);
+        let mut until = ann.start.line;
+        let mut scan = middle - 1;
+        while scan >= ann.start.line {
+            if is_meaningful_line(self.get_line(scan)) {
+                until = scan + 1;
+                break;
+            }
+            scan -= 1;
+        }
+        let mut ln = ann.start.line + 1;
+        while ln < until {
+            self.add_ann_to_line(all_lines, ln, ann.as_line());
+            ln += 1;
+        }
+        let line_end = ann.end.line - 1;
+        if middle < line_end and is_meaningful_line(self.get_line(line_end)) {
+            self.add_ann_to_line(all_lines, line_end, ann.as_line());
+        }
+        self.add_ann_to_line(all_lines, end_ann.end.line, end_ann);
+    }
+
+    pub fn build_annotated_lines(self, labels: list<types.Label>) -> tuple<int, list<AnnotatedLine>> {
+        let all_lines: list<AnnotatedLine> = [];
+        let num_lines = len(self.lines);
+        let mut i = 0;
+        while i < num_lines {
+            let info = self.lines[i];
+            let anns: list<LineAnn> = [];
+            all_lines.append(AnnotatedLine(line=info.line, line_index=info.line_index, annotations=anns));
+            i += 1;
+        }
+        let multilines: list<MultilineAnn> = [];
+        let num_labels = len(labels);
+        let mut li = 0;
+        while li < num_labels {
+            let lbl = labels[li];
+            let start_b = text.snap_down(self.raw, types.span_start(lbl.span));
+            let end_b = text.snap_up(self.raw, max(types.span_end(lbl.span), start_b));
+            let (lo, hi0) = self.span_to_locations(start_b, end_b);
+            let is_pri = lbl.style == types.LabelStyle.Primary;
+            let mut hi = hi0;
+            if lo.display == hi.display and lo.line == hi.line {
+                hi = Loc(line=hi.line, char_col=hi.char_col, display=hi.display + 1, byte_off=hi.byte_off);
+            }
+            if lo.line == hi.line {
+                let ann = LineAnn(
+                    start=lo,
+                    end=hi,
+                    is_primary=is_pri,
+                    label=lbl.message,
+                    kind=LineAnnKind.Singleline,
+                    depth=0,
+                );
+                self.add_ann_to_line(all_lines, lo.line, ann);
+            } else {
+                multilines.append(MultilineAnn(
+                    depth=1,
+                    start=lo,
+                    end=hi,
+                    is_primary=is_pri,
+                    label=lbl.message,
+                    overlaps_exactly=False,
+                ));
+            }
+            li += 1;
+        }
+        let max_depth = assign_multiline_depths(multilines);
+        let mut mi = 0;
+        while mi < len(multilines) {
+            self.attach_multiline(all_lines, multilines[mi]);
+            mi += 1;
+        }
+        let folded: list<AnnotatedLine> = [];
+        let mut k = 0;
+        while k < num_lines {
+            if len(all_lines[k].annotations) > 0 {
+                folded.append(all_lines[k]);
+            }
+            k += 1;
+        }
+        return (max_depth, folded);
+    }
+}
+
+pub struct Margin {
+    whitespace_left: int
+    span_left: int
+    span_right: int
+    computed_left: int
+    computed_right: int
+    term_width: int
+    label_right: int
+}
+
+impl Margin {
+    pub fn compute(
+        ws_left: int,
+        sp_left: int,
+        sp_right: int,
+        lbl_right: int,
+        term_width: int,
+        max_line_len: int,
+    ) -> Self {
+        let wl = max(0, ws_left - ELLIPSIS_PADDING);
+        let sl = max(0, sp_left - ELLIPSIS_PADDING);
+        let sr = sp_right + ELLIPSIS_PADDING;
+        let lr = lbl_right + ELLIPSIS_PADDING;
+        let mut cl = 0;
+        if wl > LONG_WHITESPACE {
+            cl = wl - (LONG_WHITESPACE - LONG_WHITESPACE_PADDING);
+        }
+        let mut cr = max(max_line_len, cl);
+        if cr - cl > term_width {
+            if max(0, lr - wl) <= term_width and lr >= wl {
+                cl = wl;
+                cr = cl + term_width;
+            } else if lr - sl <= term_width {
+                let pad_left = (term_width - (lr - sl)) // 2;
+                cl = max(0, sl - pad_left);
+                cr = cl + term_width;
+            } else if sr - sl <= term_width {
+                let pad_left = ((term_width - (sr - sl)) // 5) * 2;
+                cl = max(0, sl - pad_left);
+                cr = cl + term_width;
+            } else {
+                cl = sl;
+                cr = sr;
+            }
+        }
+        return Margin(
+            whitespace_left=wl,
+            span_left=sl,
+            span_right=sr,
+            computed_left=cl,
+            computed_right=cr,
+            term_width=term_width,
+            label_right=lr,
+        );
+    }
+
+    pub fn was_cut_left(self) -> bool {
+        return self.computed_left > 0;
+    }
+
+    pub fn left(self, line_len: int) -> int {
+        return min(self.computed_left, line_len);
+    }
+
+    pub fn right(self, line_len: int) -> int {
+        if max(0, line_len - self.computed_left) <= self.term_width {
+            return line_len;
+        }
+        return min(line_len, self.computed_right);
+    }
+}

@@ -1,0 +1,434 @@
+# Plain-text rustc-style diagnostic renderer and self-tests.
+
+import std.process;
+
+import diag.engine;
+import diag.source_map;
+import diag.types;
+import support.buf.ByteBuf;
+
+pub fn render_diagnostic(diag: types.Diagnostic, sm: source_map.SourceMap) -> str {
+    return engine.render_diagnostic(diag, sm);
+}
+
+pub fn render_all(diags: list<types.Diagnostic>, sm: source_map.SourceMap) -> str {
+    return engine.render_all(diags, sm);
+}
+
+pub fn render_all_cli(diags: list<types.Diagnostic>, sm: source_map.SourceMap) -> str {
+    return engine.render_all_cli(diags, sm);
+}
+
+fn assert_eq_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        eprint(f"diag render self-test failed ({label}):");
+        eprint(f"--- actual ---\n{actual}");
+        eprint(f"--- expected ---\n{expected}");
+        process.exit(1);
+    }
+}
+
+fn assert_eq_int(actual: int, expected: int, label: str) {
+    if actual != expected {
+        eprint(f"diag render self-test failed ({label}): got {actual}, expected {expected}");
+        process.exit(1);
+    }
+}
+
+fn assert_eq_opt_str(actual: str | None, expected: str | None, label: str) {
+    if actual is None and expected is None {
+        return;
+    }
+    if actual is not None and expected is not None and actual == expected {
+        return;
+    }
+    eprint(f"diag render self-test failed ({label}): got {actual}, expected {expected}");
+    process.exit(1);
+}
+
+fn assert_true(cond: bool, label: str) {
+    if not cond {
+        eprint(f"diag render self-test failed ({label})");
+        process.exit(1);
+    }
+}
+
+fn find_bytes(haystack: str, needle: str) -> tuple<int, int> {
+    let h = haystack.encode();
+    let n = needle.encode();
+    let hlen = len(h);
+    let nlen = len(n);
+    let mut i = 0;
+    while i + nlen <= hlen {
+        let mut ok = True;
+        let mut j = 0;
+        while j < nlen {
+            if h[i + j] != n[j] {
+                ok = False;
+                break;
+            }
+            j += 1;
+        }
+        if ok {
+            return (i, i + nlen);
+        }
+        i += 1;
+    }
+    eprint(f"diag render self-test: needle not found: {needle}");
+    process.exit(1);
+    return (0, 0);
+}
+
+fn span_of(file_id: int, src: str, needle: str) -> tuple<int, int, int> {
+    let (s, e) = find_bytes(src, needle);
+    return types.span_new(file_id, s, e);
+}
+
+fn test_source_map() {
+    let sm = source_map.SourceMap.new();
+    assert_true(sm.is_empty(), "sm empty");
+    assert_eq_int(sm.len(), 0, "sm len 0");
+    assert_eq_opt_str(sm.try_name(0), None, "sm try_name missing");
+    assert_eq_opt_str(sm.try_text(-1), None, "sm try_text neg");
+
+    let f0 = sm.add("a.ty", "abc\r\ndef\nghi");
+    let f1 = sm.add("utf8.ty", "héllo\n🌀x");
+    let f2 = sm.add("empty.ty", "");
+    assert_eq_int(f0, 0, "sm id 0");
+    assert_eq_int(f1, 1, "sm id 1");
+    assert_eq_int(f2, 2, "sm id 2");
+    assert_eq_int(sm.len(), 3, "sm len 3");
+    assert_eq_str(sm.name(f0), "a.ty", "sm name");
+    assert_eq_str(sm.name(99), "", "sm oob name safe");
+    assert_eq_opt_str(sm.line_text(f0, 0), None, "sm line 0");
+    assert_eq_opt_str(sm.line_text(f0, 1), "abc", "sm line 1 crlf");
+    assert_eq_opt_str(sm.line_text(f0, 2), "def", "sm line 2 lf");
+    assert_eq_opt_str(sm.line_text(f0, 3), "ghi", "sm line 3 eof");
+    assert_eq_opt_str(sm.line_text(f0, 4), None, "sm line 4 oob");
+    assert_eq_opt_str(sm.line_text(f2, 1), "", "sm empty line 1");
+    assert_eq_opt_str(sm.line_text(f2, 2), None, "sm empty line 2");
+
+    let (l1, c1) = sm.line_col(f1, 3);
+    assert_eq_int(l1, 1, "sm utf8 line");
+    assert_eq_int(c1, 3, "sm utf8 col");
+    let (l2, c2) = sm.line_col(f1, 11);
+    assert_eq_int(l2, 2, "sm astral line");
+    assert_eq_int(c2, 2, "sm astral col");
+    let (loob, coob) = sm.line_col(99, 5);
+    assert_eq_int(loob, 1, "sm oob line_col line");
+    assert_eq_int(coob, 1, "sm oob line_col col");
+
+    assert_eq_opt_str(sm.span_text(types.span_new(f0, 0, 3)), "abc", "sm span_text ok");
+    assert_eq_opt_str(sm.span_text(types.span_new(f1, 0, 2)), None, "sm span_text mid-utf8");
+    assert_eq_opt_str(sm.span_text(types.span_new(f0, 0, 999)), None, "sm span_text oob");
+    assert_eq_opt_str(sm.span_text(types.span_dummy()), None, "sm span_text dummy");
+}
+
+fn test_basic_headers_and_single_line() {
+    let src = "fn main() {\n    total = 0;\n    for i in range(10) {\n        total = total + i;\n    }\n    print(totl);\n}\n";
+    let sm = source_map.SourceMap.new();
+    let f = sm.add("main.ty", src);
+
+    let d1 = types.Diagnostic.error("cannot find value `totl` in this scope");
+    d1.add_label(span_of(f, src, "totl"), "not found in this scope");
+    assert_eq_str(
+        render_diagnostic(d1, sm),
+        "error: cannot find value `totl` in this scope\n --> main.ty:6:11\n  |\n6 |     print(totl);\n  |           ^^^^ not found in this scope",
+        "single primary",
+    );
+
+    let d2 = types.Diagnostic.warning("unused variable `i`");
+    d2.add_label(span_of(f, src, "i in"), "never read");
+    assert_eq_str(
+        render_diagnostic(d2, sm),
+        "warning: unused variable `i`\n --> main.ty:3:9\n  |\n3 |     for i in range(10) {\n  |         ^^^^ never read",
+        "warning level",
+    );
+
+    let d3 = types.Diagnostic.error("something is wrong here");
+    d3.add_label(span_of(f, src, "range(10)"), "");
+    assert_eq_str(
+        render_diagnostic(d3, sm),
+        "error: something is wrong here\n --> main.ty:3:14\n  |\n3 |     for i in range(10) {\n  |              ^^^^^^^^^",
+        "label without message",
+    );
+
+    let end = len(src.encode());
+    let d4 = types.Diagnostic.error("unexpected end of file");
+    d4.add_label(types.span_new(f, end, end), "expected a statement");
+    assert_eq_str(
+        render_diagnostic(d4, sm),
+        "error: unexpected end of file\n --> main.ty:7:3\n  |\n7 | }\n  |  ^ expected a statement",
+        "empty span at eof",
+    );
+
+    let d5 = types.Diagnostic.error("cannot find value `totl` in this scope");
+    d5.add_label(span_of(f, src, "totl"), "not found in this scope");
+    d5.add_secondary(span_of(f, src, "total = 0"), "a similar name is declared here");
+    assert_eq_str(
+        render_diagnostic(d5, sm),
+        "error: cannot find value `totl` in this scope\n --> main.ty:6:11\n  |\n2 |     total = 0;\n  |     --------- a similar name is declared here\n...\n6 |     print(totl);\n  |           ^^^^ not found in this scope",
+        "primary and secondary ellipsis",
+    );
+}
+
+fn test_multifile_and_utf8() {
+    let sm = source_map.SourceMap.new();
+    let a = sm.add("a.ty", "fn helper() -> int {\n    return 1;\n}\n");
+    let b = sm.add("b.ty", "fn main() {\n    helper(1);\n}\n");
+    let d = types.Diagnostic.error("this function takes 0 arguments but 1 was supplied");
+    d.add_label(types.span_new(b, 23, 24), "unexpected argument");
+    d.add_secondary(types.span_new(a, 0, 18), "function defined here");
+    assert_eq_str(
+        render_diagnostic(d, sm),
+        "error: this function takes 0 arguments but 1 was supplied\n --> b.ty:2:12\n  |\n2 |     helper(1);\n  |            ^ unexpected argument\n  |\n ::: a.ty:1:1\n  |\n1 | fn helper() -> int {\n  | ------------------ function defined here",
+        "labels in two files",
+    );
+
+    let utf8_src = "fn main() {\n    s = \"héllo wörld\";\n}\n";
+    let u = sm.add("utf8.ty", utf8_src);
+    let du = types.Diagnostic.error("unknown word");
+    du.add_label(span_of(u, utf8_src, "wörld"), "here");
+    assert_eq_str(
+        render_diagnostic(du, sm),
+        "error: unknown word\n --> utf8.ty:2:16\n  |\n2 |     s = \"héllo wörld\";\n  |                ^^^^^ here",
+        "utf8 columns",
+    );
+
+    # Tabs, wide CJK characters, and CRLF line endings.
+    let tc_src = "\tlet msg = \"中文\";\r\n\tprint(msg);\r\n";
+    let tc = sm.add("tab_cjk.ty", tc_src);
+    let (ms, _) = find_bytes(tc_src, "msg);");
+    let dtc = types.Diagnostic.error("bad call");
+    dtc.add_label(types.span_new(tc, ms, ms + 3), "here");
+    dtc.add_secondary(types.span_new(tc, 12, 18), "cjk string");
+    assert_eq_str(
+        render_diagnostic(dtc, sm),
+        "error: bad call\n --> tab_cjk.ty:2:8\n  |\n1 |     let msg = \"中文\";\n  |                ---- cjk string\n2 |     print(msg);\n  |           ^^^ here",
+        "tabs cjk crlf",
+    );
+
+    # Cross-file 3-digit gutter width alignment.
+    let big_buf = ByteBuf.new();
+    let mut ln = 1;
+    while ln <= 105 {
+        big_buf.push_str(f"let v{ln} = {ln};\n");
+        ln += 1;
+    }
+    let big_src = big_buf.to_str();
+    let f_big = sm.add("lib.ty", big_src);
+    let f_main = sm.add("main.ty", "fn main() {\n    bad();\n}\n");
+    let d3 = types.Diagnostic.error("private function");
+    d3.add_label(types.span_new(f_main, 16, 19), "called here");
+    d3.add_secondary(span_of(f_big, big_src, "v102"), "defined here");
+    d3.add_note("internal helper");
+    assert_eq_str(
+        render_diagnostic(d3, sm),
+        "error: private function\n   --> main.ty:2:5\n    |\n  2 |     bad();\n    |     ^^^ called here\n    |\n   ::: lib.ty:102:5\n    |\n102 | let v102 = 102;\n    |     ---- defined here\n    |\n    = note: internal helper",
+        "cross-file 3-digit gutter",
+    );
+}
+
+fn test_multiline_and_overlaps() {
+    let sm = source_map.SourceMap.new();
+
+    # Short-start multiline span.
+    let src = "fn main() {\n    total = 0;\n    for i in range(10) {\n        total = total + i;\n    }\n    print(totl);\n}\n";
+    let f = sm.add("main.ty", src);
+    let d_ml = types.Diagnostic.error("this loop never terminates");
+    d_ml.add_label(
+        span_of(f, src, "for i in range(10) {\n        total = total + i;\n    }"),
+        "loop body",
+    );
+    assert_eq_str(
+        render_diagnostic(d_ml, sm),
+        "error: this loop never terminates\n --> main.ty:3:5\n  |\n3 | /     for i in range(10) {\n4 | |         total = total + i;\n5 | |     }\n  | |_____^ loop body",
+        "multiline short start",
+    );
+
+    # Long multiline span (> 5 lines) with `...` and `|` bridging.
+    let big = "fn big() {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n    let d = 4;\n    let e = 5;\n    let f = 6;\n    let g = 7;\n    let h = 8;\n}\n";
+    let fb = sm.add("big.ty", big);
+    let d_big = types.Diagnostic.error("block too long");
+    d_big.add_label(types.span_new(fb, 0, len(big.encode()) - 1), "entire function");
+    assert_eq_str(
+        render_diagnostic(d_big, sm),
+        "error: block too long\n  --> big.ty:1:1\n   |\n 1 | / fn big() {\n 2 | |     let a = 1;\n 3 | |     let b = 2;\n 4 | |     let c = 3;\n...  |\n 9 | |     let h = 8;\n10 | | }\n   | |_^ entire function",
+        "long multiline folding",
+    );
+
+    # Nested overlapping multiline spans (depth 2).
+    let nest = "fn outer() {\n    if true {\n        let x = 1;\n    }\n}\n";
+    let fnest = sm.add("nested.ty", nest);
+    let d_nest = types.Diagnostic.error("nested multiline");
+    d_nest.add_label(types.span_new(fnest, 17, 50), "inner block");
+    d_nest.add_secondary(types.span_new(fnest, 0, 52), "outer fn");
+    assert_eq_str(
+        render_diagnostic(d_nest, sm),
+        "error: nested multiline\n --> nested.ty:2:5\n  |\n1 | /  fn outer() {\n2 | |/     if true {\n3 | ||         let x = 1;\n4 | ||     }\n  | ||____^ inner block\n5 | |  }\n  | |__- outer fn",
+        "nested multiline depths",
+    );
+
+    # Overlapping same-line labels.
+    let ov_src = "fn foo(x: int) {\n    print(x);\n}\n";
+    let fov = sm.add("ov.ty", ov_src);
+    let d_ov = types.Diagnostic.error("overlapping spans");
+    d_ov.add_label(types.span_new(fov, 7, 13), "param");
+    d_ov.add_secondary(types.span_new(fov, 0, 14), "signature");
+    assert_eq_str(
+        render_diagnostic(d_ov, sm),
+        "error: overlapping spans\n --> ov.ty:1:8\n  |\n1 | fn foo(x: int) {\n  | -------^^^^^^-\n  | |      |\n  | |      param\n  | signature",
+        "overlapping same-line spans",
+    );
+
+    # Single gap line (delta == 2) displayed without ellipsis.
+    let gap_src = "let a = 1;\nlet b = 2;\nlet c = 3;\n";
+    let fgap = sm.add("gap.ty", gap_src);
+    let d_gap = types.Diagnostic.error("gap of one line");
+    d_gap.add_secondary(types.span_new(fgap, 4, 5), "first");
+    d_gap.add_label(types.span_new(fgap, 26, 27), "third");
+    assert_eq_str(
+        render_diagnostic(d_gap, sm),
+        "error: gap of one line\n --> gap.ty:3:5\n  |\n1 | let a = 1;\n  |     - first\n2 | let b = 2;\n3 | let c = 3;\n  |     ^ third",
+        "single gap line",
+    );
+}
+
+fn test_footers_no_label_and_boundaries() {
+    let sm = source_map.SourceMap.new();
+    let f = sm.add("m.ty", "let x = 1;\n");
+    let fe = sm.add("empty.ty", "");
+
+    # No-label diagnostic with help.
+    let d_nl = types.Diagnostic.error("no `fn main()` found in `main.ty`");
+    d_nl.add_help("every program needs an entry point");
+    assert_eq_str(
+        render_diagnostic(d_nl, sm),
+        "error: no `fn main()` found in `main.ty`\n  |\n  = help: every program needs an entry point",
+        "no labels with help",
+    );
+
+    # Dummy span renders title only; out-of-range span clamps safely.
+    let d_dum = types.Diagnostic.error("synthesized");
+    d_dum.add_label(types.span_dummy(), "nowhere");
+    assert_eq_str(render_diagnostic(d_dum, sm), "error: synthesized", "dummy span");
+
+    let d_oob = types.Diagnostic.error("bogus span");
+    d_oob.add_label(types.span_new(f, 10000, 20000), "here");
+    assert_true(render_diagnostic(d_oob, sm).startswith("error: bogus span"), "clamped oob");
+
+    # Empty file EOF span.
+    let d_emp = types.Diagnostic.error("empty source");
+    d_emp.add_label(types.span_new(fe, 0, 0), "nothing here");
+    assert_eq_str(
+        render_diagnostic(d_emp, sm),
+        "error: empty source\n --> empty.ty:1:1\n  |\n1 |\n  | ^ nothing here",
+        "empty file eof",
+    );
+
+    # Secondary-only diagnostic.
+    let d_sec = types.Diagnostic.warning("only secondary");
+    d_sec.add_secondary(types.span_new(f, 4, 5), "note here");
+    assert_eq_str(
+        render_diagnostic(d_sec, sm),
+        "warning: only secondary\n --> m.ty:1:5\n  |\n1 | let x = 1;\n  |     - note here",
+        "secondary only",
+    );
+
+    # Multiline note before help even when help added first.
+    let d_ft = types.Diagnostic.error("bad config");
+    d_ft.add_help("first help line\nsecond help line");
+    d_ft.add_note("first note line\nsecond note line");
+    d_ft.add_label(types.span_new(f, 4, 5), "here");
+    assert_eq_str(
+        render_diagnostic(d_ft, sm),
+        "error: bad config\n --> m.ty:1:5\n  |\n1 | let x = 1;\n  |     ^ here\n  |\n  = note: first note line\n          second note line\n  = help: first help line\n          second help line",
+        "multiline note and help ordering",
+    );
+}
+
+fn test_real_stage0_parity() {
+    let sm = source_map.SourceMap.new();
+
+    # Gutter 9 -> 13 with ellipsis, note + help (matches tests/fail/aug_assign_list_template.ty).
+    let s1 = "# RFC-0011 §4.5 #3: unconstrained template generic instantiated with\n# `list<int>` is rejected by Option A3 with the instantiation stack.\n# milestone: M4\n# errors: 1\n# error: `+=` is not defined for `list<int>`\n# error: in instantiation of `add_assign<list<int>>`\n\nfn add_assign<T>(mut x: T, y: T) {\n    x += y;\n}\n\nfn main() {\n    add_assign([1], [2]);\n}\n";
+    let f1 = sm.add("tests/fail/aug_assign_list_template.ty", s1);
+    let d1 = types.Diagnostic.error("`+=` is not defined for `list<int>`");
+    let (op_s, _) = find_bytes(s1, "x += y");
+    d1.add_label(types.span_new(f1, op_s + 2, op_s + 4), "`list<int>` has no `+=` operator");
+    d1.add_secondary(span_of(f1, s1, "add_assign([1], [2])"), "`add_assign<list<int>>` instantiated here");
+    d1.add_note("in instantiation of `add_assign<list<int>>`");
+    d1.add_help("use `xs.append(item)` to add one element in place, or `xs = xs + ys` to concatenate into a new list");
+    assert_eq_str(
+        render_diagnostic(d1, sm),
+        "error: `+=` is not defined for `list<int>`\n  --> tests/fail/aug_assign_list_template.ty:9:7\n   |\n 9 |     x += y;\n   |       ^^ `list<int>` has no `+=` operator\n...\n13 |     add_assign([1], [2]);\n   |     -------------------- `add_assign<list<int>>` instantiated here\n   |\n   = note: in instantiation of `add_assign<list<int>>`\n   = help: use `xs.append(item)` to add one element in place, or `xs = xs + ys` to concatenate into a new list",
+        "stage0 parity gutter 9->13",
+    );
+
+    # Mid-line multiline span (matches tests/fail/match_every_arm_exits.ty).
+    let s2 = "# Without an annotation, a `match` whose every arm exits has no type to\n# give its variable (RFC-0015 §4.5 #3, §4.10 #8).\n# milestone: M4\n# errors: 1\n# error: cannot infer the type of this `match`: every branch exits\n# error: no arm of this `match` produces a value\n# error: help: use a `match` statement, or annotate the type\n\nfn first(n: int) -> int {\n    let x = match n {\n        0 => { return 1; }\n        _ => { return 2; }\n    };\n    x\n}\n\nfn main() {\n    print(first(0));\n}\n";
+    let f2 = sm.add("tests/fail/match_every_arm_exits.ty", s2);
+    let d2 = types.Diagnostic.error("cannot infer the type of this `match`: every branch exits");
+    d2.add_label(
+        span_of(f2, s2, "match n {\n        0 => { return 1; }\n        _ => { return 2; }\n    }"),
+        "no arm of this `match` produces a value",
+    );
+    d2.add_help("use a `match` statement, or annotate the type");
+    assert_eq_str(
+        render_diagnostic(d2, sm),
+        "error: cannot infer the type of this `match`: every branch exits\n  --> tests/fail/match_every_arm_exits.ty:10:13\n   |\n10 |       let x = match n {\n   |  _____________^\n11 | |         0 => { return 1; }\n12 | |         _ => { return 2; }\n13 | |     };\n   | |_____^ no arm of this `match` produces a value\n   |\n   = help: use a `match` statement, or annotate the type",
+        "stage0 parity multiline mid-line",
+    );
+
+    # Same-line multi-label + render_all_cli (matches tests/fail/bytes_str_mismatch.ty).
+    let s3 = "# `bytes` and `str` never convert implicitly in `+`, `==`, or assignment\n# (RFC-0009 4.5 #6, 4.8 #1).\n# milestone: M4\n# errors: 3\n# error: expected `bytes`, found `str`\n# error: expected `str`, found `bytes`\n# error: convert with `s.encode()`\n# error: decode it with `b.decode()`, which returns a `Result`, or with `b.decode_lossy()`\n\nfn main() {\n    let b = b\"hi\";\n    let s = \"hi\";\n    let _ = b + s;\n    let _ = b == s;\n    let t: str = b;\n    print(t);\n}\n";
+    let f3 = sm.add("tests/fail/bytes_str_mismatch.ty", s3);
+    let (bs1, _) = find_bytes(s3, "b + s");
+    let e1 = types.Diagnostic.error("mismatched types: expected `bytes`, found `str`");
+    e1.add_label(types.span_new(f3, bs1 + 4, bs1 + 5), "expected `bytes`, found `str`");
+    e1.add_secondary(types.span_new(f3, bs1, bs1 + 1), "this is a `bytes`");
+    e1.add_help("convert with `s.encode()`");
+    let (bs2, _) = find_bytes(s3, "b == s");
+    let e2 = types.Diagnostic.error("mismatched types: expected `bytes`, found `str`");
+    e2.add_label(types.span_new(f3, bs2 + 5, bs2 + 6), "expected `bytes`, found `str`");
+    e2.add_secondary(types.span_new(f3, bs2, bs2 + 1), "this is a `bytes`");
+    e2.add_help("convert with `s.encode()`");
+    let (bs3, _) = find_bytes(s3, "let t: str = b;");
+    let e3 = types.Diagnostic.error("mismatched types: expected `str`, found `bytes`");
+    e3.add_label(types.span_new(f3, bs3 + 13, bs3 + 14), "expected `str`, found `bytes`");
+    e3.add_help("decode it with `b.decode()`, which returns a `Result`, or with `b.decode_lossy()`");
+    assert_eq_str(
+        render_all_cli([e1, e2, e3], sm),
+        "error: mismatched types: expected `bytes`, found `str`\n  --> tests/fail/bytes_str_mismatch.ty:13:17\n   |\n13 |     let _ = b + s;\n   |             -   ^ expected `bytes`, found `str`\n   |             |\n   |             this is a `bytes`\n   |\n   = help: convert with `s.encode()`\nerror: mismatched types: expected `bytes`, found `str`\n  --> tests/fail/bytes_str_mismatch.ty:14:18\n   |\n14 |     let _ = b == s;\n   |             -    ^ expected `bytes`, found `str`\n   |             |\n   |             this is a `bytes`\n   |\n   = help: convert with `s.encode()`\nerror: mismatched types: expected `str`, found `bytes`\n  --> tests/fail/bytes_str_mismatch.ty:15:18\n   |\n15 |     let t: str = b;\n   |                  ^ expected `str`, found `bytes`\n   |\n   = help: decode it with `b.decode()`, which returns a `Result`, or with `b.decode_lossy()`",
+        "stage0 parity same-line multi-label and render_all_cli",
+    );
+}
+
+fn test_render_all_variants() {
+    let src = "fn main() {\n    total = 0;\n    print(totl);\n}\n";
+    let sm = source_map.SourceMap.new();
+    let f = sm.add("main.ty", src);
+    let empty: list<types.Diagnostic> = [];
+    assert_eq_str(render_all(empty, sm), "", "render_all empty");
+    assert_eq_str(render_all_cli(empty, sm), "", "render_all_cli empty");
+
+    let first = types.Diagnostic.error("first problem");
+    first.add_label(span_of(f, src, "total = 0"), "here");
+    let second = types.Diagnostic.error("second problem");
+    second.add_label(span_of(f, src, "totl"), "and here");
+    assert_eq_str(
+        render_all([first, second], sm),
+        "error: first problem\n --> main.ty:2:5\n  |\n2 |     total = 0;\n  |     ^^^^^^^^^ here\n\nerror: second problem\n --> main.ty:3:11\n  |\n3 |     print(totl);\n  |           ^^^^ and here",
+        "render_all blank line separator",
+    );
+}
+
+pub fn run_render_self_test() {
+    test_source_map();
+    test_basic_headers_and_single_line();
+    test_multifile_and_utf8();
+    test_multiline_and_overlaps();
+    test_footers_no_label_and_boundaries();
+    test_real_stage0_parity();
+    test_render_all_variants();
+}

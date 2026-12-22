@@ -3,6 +3,7 @@
 import std.env;
 import std.process;
 
+import diag.render;
 import diag.types;
 import support.buf;
 import support.checked;
@@ -475,6 +476,7 @@ fn run_self_test() {
     test_lists_sets_keys();
     test_diag_spans_and_lines();
     test_diag_bag();
+    render.run_render_self_test();
     print("bootstrap self-test ok");
 }
 
