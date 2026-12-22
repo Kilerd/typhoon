@@ -1,0 +1,17 @@
+# Missing-key panic on Tier 2 (`KEY_VALUE`) with `__repr__` (RFC-0008 §4.6 #3).
+# milestone: M4
+# expect: 1
+# exit: 101
+# stderr: key not found: Tok.Word("z")
+
+@derive(Eq, Hash, Repr)
+union Tok {
+    End
+    Word(str)
+}
+
+fn main() {
+    let mut d = {Tok.Word("a"): 1};
+    print(d[Tok.Word("a")]);
+    let _ = d.pop(Tok.Word("z"));
+}

@@ -32,39 +32,43 @@
 //! # Keys
 //!
 //! The key type is described by a **descriptor** (see [`KeyShape`]): a `u64`
-//! holding one 4-bit field kind per tuple member, first member in the lowest
-//! nibble. The runtime derives every offset from it with the same C layout
-//! rules both code generators use, so it agrees with them on every target
-//! without being told a single offset.
+//! holding either one 4-bit field kind per member (`KEY_INT`, `KEY_BOOL`,
+//! `KEY_STR`, `KEY_CLASS`, `KEY_I32`, or a flat tuple of scalars), or a packed
+//! [`KEY_VALUE`] descriptor carrying `(size, align, has_pointers)` for inline
+//! `union` and hand-written unit `union` keys (RFC-0008 §4.6 #3).
 //!
 //! A key crosses the C ABI as one 64-bit **key word**: an `int` is itself, a
-//! `bool` is 0 / 1, a `str` is its address, and a tuple is the address of a
-//! buffer holding it laid out as a tuple (an `alloca` natively, the static
-//! [`ty_key_buf`] on wasm).
+//! `bool` is 0 / 1, a `str` or [`KEY_CLASS`] instance is its address, and a
+//! tuple, [`KEY_I32`], or [`KEY_VALUE`] key is the address of a buffer holding
+//! `key_size` initialised bytes laid out as `desc` describes (an `alloca`
+//! natively, the static [`ty_key_buf`] on wasm).
 //!
-//! # Class keys
+//! # Class and value keys
 //!
-//! A user class is a key through its `__hash__` and `__eq__` (DESIGN §3.11),
-//! and the runtime cannot call user code — on wasm it is a separate module
-//! (DESIGN §6.2.1). So a [`KEY_CLASS`] table turns the lookup inside out: the
-//! generated code calls `__hash__`, then walks the candidates the runtime
-//! hands out and confirms each with `__eq__`:
+//! A `struct` or `union` key with custom hashing/equality (DESIGN §3.11,
+//! RFC-0008 §4.6 #3) uses `__hash__` and `__eq__`, and the runtime cannot call
+//! user code — on wasm it is a separate module (DESIGN §6.2.1). So [`KEY_CLASS`]
+//! and [`KEY_VALUE`] tables turn the lookup inside out: the generated code
+//! calls `__hash__`, then walks the candidates the runtime hands out and
+//! confirms each with `__eq__`:
 //!
 //! ```text
 //! h   = key.__hash__()
 //! pos = ty_dict_probe(d, h, -1)              # first entry whose hash is h, or -1
-//! while pos >= 0 and not ty_dict_probe_key(d, pos).__eq__(key):
+//! while pos >= 0 and not key_at(d, pos).__eq__(key):
 //!     pos = ty_dict_probe(d, h, pos)         # the next one
 //! slot = ty_dict_probe_slot(d, h, pos)       # or _insert / _remove; null on a miss
 //! ```
 //!
-//! The loop is an ordinary function the checker writes (one per key class),
-//! so `__eq__` is a direct, inlinable call and nothing crosses a function
-//! pointer. Its state — `pos` — lives in the caller, not in the table, so a
-//! lookup in the same table from inside `__eq__` cannot disturb it. The user
-//! hash is mixed like an `int` before it picks a slot, so a `__hash__`
-//! returning `self.x` spreads as well as an `int` key does, and only entries
-//! with an equal 64-bit hash ever reach `__eq__`.
+//! `key_at` is [`ty_dict_probe_key`] for [`KEY_CLASS`] (returning the stored
+//! pointer) and [`ty_dict_probe_key_ptr`] + inline load for [`KEY_VALUE`].
+//! The loop is an ordinary function the checker writes (one per probed key
+//! type), so `__eq__` is a direct, inlinable call and nothing crosses a
+//! function pointer. Its state — `pos` — lives in the caller, not in the
+//! table, so a lookup in the same table from inside `__eq__` cannot disturb
+//! it. The user hash is mixed like an `int` before it picks a slot, so a
+//! `__hash__` returning `self.x` spreads as well as an `int` key does, and
+//! only entries with an equal 64-bit hash ever reach `__eq__`.
 //!
 //! An `__eq__` that mutates the table it is being looked up in gets no
 //! guarantee beyond memory safety: every `pos` handed back is re-validated
@@ -101,11 +105,12 @@ pub(crate) mod slice_keys;
 pub use ffi::{
     ty_dict_find, ty_dict_get, ty_dict_insert, ty_dict_items, ty_dict_key_missing, ty_dict_keys,
     ty_dict_new, ty_dict_pop, ty_dict_probe, ty_dict_probe_insert, ty_dict_probe_key,
-    ty_dict_probe_remove, ty_dict_probe_slot, ty_dict_remove, ty_dict_values, ty_key_buf,
+    ty_dict_probe_key_ptr, ty_dict_probe_remove, ty_dict_probe_slot, ty_dict_remove,
+    ty_dict_values, ty_key_buf,
 };
 pub use key_shape::{
-    KEY_BOOL, KEY_CLASS, KEY_FLOAT, KEY_INT, KEY_STR, KeyShape, MAX_KEY_FIELDS, hash_bytes,
-    hash_int,
+    KEY_BOOL, KEY_CLASS, KEY_FLOAT, KEY_I32, KEY_INT, KEY_STR, KEY_VALUE, KeyShape, MAX_KEY_FIELDS,
+    hash_bytes, hash_int,
 };
 
 // ---------------------------------------------------------------------------
@@ -246,9 +251,10 @@ impl TyDict {
     /// # Safety
     ///
     /// `word` must be a key word of this table's key type (module docs): a
-    /// `str` key's is a well-formed string's address, a tuple key's the
-    /// address of `key_size` initialised bytes laid out as `desc` describes.
-    /// Never called for `FAST_EXTERN` tables: generated code hashes those.
+    /// `str` key's is a well-formed string's address; a tuple or [`KEY_I32`]
+    /// key's is the address of `key_size` initialised bytes laid out as `desc`
+    /// describes. Never called for [`KEY_CLASS`] or [`KEY_VALUE`] tables:
+    /// generated code hashes those.
     #[inline(always)]
     unsafe fn hash_word(&self, word: u64) -> u64 {
         let h = match self.fast {
@@ -291,12 +297,15 @@ impl TyDict {
     /// # Safety
     ///
     /// `dst` must be valid for writing `key_size` bytes, the key slot of the
-    /// entry being appended. `word` is as for [`TyDict::hash_word`], or for a
-    /// class key the instance's address, stored as is.
+    /// entry being appended. `word` is as for [`TyDict::hash_word`], or for
+    /// [`KEY_CLASS`] the instance's address stored as is, or for [`KEY_VALUE`]
+    /// the address of `key_size` readable bytes (stack slot or [`ty_key_buf`],
+    /// non-overlapping with `dst`) copied into `dst`.
     unsafe fn store_key(&self, dst: *mut u8, word: u64) {
         // SAFETY: each arm writes the key type's width into the `key_size`
-        // bytes at `dst`, unaligned. A tuple key is copied from a stack slot
-        // or `ty_key_buf`, never a GC block, so it cannot overlap `dst`.
+        // bytes at `dst`, unaligned. A tuple, `KEY_I32`, or `KEY_VALUE` key is
+        // copied from a stack slot or `ty_key_buf`, never a GC block, so it
+        // cannot overlap `dst`.
         unsafe {
             match self.fast {
                 FAST_INT => write_u64(dst, word),

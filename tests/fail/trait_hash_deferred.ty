@@ -6,7 +6,7 @@
 # milestone: M3
 # error: the type `int | None` does not implement the trait `Hash`
 # error: the type `tuple<K, int>` does not implement the trait `Hash`
-# error: a `T | None` or a tuple holding a struct cannot be a key yet
+# error: a `T | None` or a tuple holding a struct, union or enum cannot be a key yet
 # error: `int | None` is not hashable
 # error: `tuple<K, str>` is not hashable
 # error: cannot derive `Hash` for `Link`: the field `next` has type `Link | None`

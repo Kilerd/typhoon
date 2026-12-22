@@ -377,6 +377,11 @@ impl Checker<'_> {
                 .insert(name.clone(), def.derived.clone());
             self.traits.template_declared.insert(name, list);
         } else if let Some(id) = self.nominal_by_key(&name) {
+            if let Nominal::Enum(enum_id) = id {
+                let derived =
+                    def.derived.contains(&Builtin::Eq) && def.derived.contains(&Builtin::Hash);
+                self.types.set_enum_derived_eq_hash(enum_id, derived);
+            }
             self.traits.derived.insert(id, def.derived.clone());
             self.traits.declared.insert(id, list);
         }
@@ -500,6 +505,14 @@ impl Checker<'_> {
 
     /// Queues the conformance check of a new instance of `template`.
     pub(crate) fn queue_conformance(&mut self, class: Nominal, template: &str) {
+        if let Nominal::Enum(enum_id) = class {
+            let derived = self
+                .traits
+                .template_derived
+                .get(template)
+                .is_some_and(|list| list.contains(&Builtin::Eq) && list.contains(&Builtin::Hash));
+            self.types.set_enum_derived_eq_hash(enum_id, derived);
+        }
         if self.traits.template_declared.contains_key(template) {
             let stack = self.generics.stack.clone();
             self.traits.conformance.push_back((class, stack));
@@ -799,7 +812,7 @@ impl Checker<'_> {
                     }
                     Type::Optional(_) | Type::Tuple(_) if hash => diag.with_help(
                         "`Hash` is what a dict key needs, and a `T | None` or a tuple holding \
-                         a struct cannot be a key yet",
+                         a struct, union or enum cannot be a key yet",
                     ),
                     Type::Struct(_) => {
                         diag.with_help(nominal_bound_help("a struct", true, id, trait_name, &ty))

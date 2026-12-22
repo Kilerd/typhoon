@@ -290,3 +290,124 @@ fn sorted_over_an_ord_class_is_a_synthesized_merge_sort() {
     // The runtime sort only sees scalars and flat tuples of them.
     assert!(!dump.contains("sorted(["), "{dump}");
 }
+
+const ENUM_KEYS_SRC: &str = r#"
+@derive(Eq, Hash, Repr)
+union Color {
+    Red
+    Blue
+}
+
+@derive(Repr)
+union HandUnit {
+    A
+    B
+}
+
+impl Eq for HandUnit {
+    fn __eq__(self, other: Self) -> bool {
+        return True;
+    }
+}
+
+impl Hash for HandUnit {
+    fn __hash__(self) -> int {
+        return 0;
+    }
+}
+
+@derive(Eq, Hash, Repr)
+union PtrVal {
+    Empty
+    Text(str)
+}
+
+@derive(Eq, Hash, Repr)
+union Tree {
+    Leaf
+    Node(Tree)
+}
+
+fn main() {
+    let _d1 = {Color.Red: 1};
+    let _d1h = {HandUnit.A: 1};
+    let _d2 = {PtrVal.Text("x"): 1};
+    let _d3 = {Tree.Leaf: 1};
+}
+"#;
+
+fn find_enum(
+    program: &typhoon_sema::hir::Program,
+    name: &str,
+) -> (typhoon_sema::types::EnumId, typhoon_sema::types::TypeId) {
+    use typhoon_sema::types::{EnumId, Type, TypeId};
+    let idx = program
+        .types
+        .enums()
+        .iter()
+        .position(|e| e.name == name)
+        .unwrap_or_else(|| panic!("missing enum {name}"));
+    let id = EnumId(idx as u32);
+    let ty = (0..program.types.len() as u32)
+        .map(TypeId)
+        .find(|&t| program.types.get(t) == Type::Enum(id))
+        .expect("interned enum type");
+    (id, ty)
+}
+
+#[test]
+fn enum_keys_select_three_tiers_and_keep_scalar_predicates_false() {
+    use typhoon_sema::types::TargetLayout;
+
+    let program = ok(ENUM_KEYS_SRC);
+    let cases = [
+        ("Color", 6u64, 6u64, false),
+        (
+            "HandUnit",
+            7 | (4 << 4) | (4 << 12),
+            7 | (4 << 4) | (4 << 12),
+            true,
+        ),
+        (
+            "PtrVal",
+            7 | (16 << 4) | (8 << 12) | (1 << 16),
+            7 | (8 << 4) | (4 << 12) | (1 << 16),
+            true,
+        ),
+        ("Tree", 5, 5, true),
+    ];
+    for (name, want64, want32, probed) in cases {
+        let (id, ty) = find_enum(&program, name);
+        assert_eq!(program.types.key_desc(ty), None, "{name}");
+        assert!(!program.types.is_hashable(ty), "{name}");
+        assert!(!program.types.is_sortable(ty), "{name}");
+        assert_eq!(
+            program.types.table_key_desc(ty, TargetLayout::PTR64),
+            Some(want64),
+            "{name} ptr64"
+        );
+        assert_eq!(
+            program.types.table_key_desc(ty, TargetLayout::WASM32),
+            Some(want32),
+            "{name} wasm32"
+        );
+        assert_eq!(program.protocols.hash_of(id).is_some(), probed, "{name}");
+        assert_eq!(program.protocols.probe_of(id).is_some(), probed, "{name}");
+        assert!(program.protocols.repr_of(id).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn enum_key_probe_skips_ref_eq_for_value_keys() {
+    let program = ok(ENUM_KEYS_SRC);
+    let dump = dump_program(&program);
+    assert!(!dump.contains("stored:PtrVal is key:PtrVal"), "{dump}");
+    assert!(
+        dump.contains("PtrVal.__eq__(stored:PtrVal, key:PtrVal)"),
+        "{dump}"
+    );
+    assert!(
+        dump.contains("(stored:Tree is key:Tree):bool or Tree.__eq__(stored:Tree, key:Tree)"),
+        "{dump}"
+    );
+}

@@ -324,3 +324,151 @@ fn generic_enum_field_allocations_hold_in_either_declaration_order_and_box() {
         assert_alloc(&ir, name, false);
     }
 }
+
+const ENUM_DICT_TIERS_SRC: &str = r#"
+@derive(Eq, Hash, Repr)
+union Color {
+    Red
+    Blue
+}
+
+@derive(Repr)
+union HandUnit {
+    A
+    B
+}
+
+impl Eq for HandUnit {
+    fn __eq__(self, other: Self) -> bool {
+        match (self, other) {
+            (HandUnit.A, HandUnit.A) => { return True; }
+            (HandUnit.B, HandUnit.B) => { return True; }
+            _ => { return False; }
+        }
+    }
+}
+
+impl Hash for HandUnit {
+    fn __hash__(self) -> int {
+        return 1;
+    }
+}
+
+@derive(Eq, Hash)
+union FlatVal {
+    Zero
+    Num(int)
+}
+
+@derive(Eq, Hash)
+union PtrVal {
+    Empty
+    Text(str)
+}
+
+@derive(Eq, Hash)
+union Tree {
+    Leaf
+    Node(Tree)
+}
+
+fn use_tier1_derived(c: Color) -> int {
+    let d = {Color.Red: 1};
+    return d[c];
+}
+
+fn use_tier1_hand(u: HandUnit) -> int {
+    let d = {HandUnit.A: 1};
+    return d[u];
+}
+
+fn use_tier2_flat(v: FlatVal) -> int {
+    let d = {FlatVal.Num(1): 1};
+    return d[v];
+}
+
+fn use_tier2_ptr(v: PtrVal) -> int {
+    let d = {PtrVal.Text("a"): 1};
+    return d[v];
+}
+
+fn use_tier3(t: Tree) -> int {
+    let d = {Tree.Leaf: 1};
+    return d[t];
+}
+
+fn main() {
+    print(
+        use_tier1_derived(Color.Red),
+        use_tier1_hand(HandUnit.A),
+        use_tier2_flat(FlatVal.Num(1)),
+        use_tier2_ptr(PtrVal.Text("a")),
+        use_tier3(Tree.Leaf),
+    );
+}
+"#;
+
+#[test]
+fn enum_dict_keys_three_tiers_descriptors_and_probes() {
+    let ir = ir(ENUM_DICT_TIERS_SRC);
+    // Tier 1 derived: KEY_I32 = 6, zero callbacks, non-panicking find + key_missing.
+    let t1 = fn_body(&ir, "use_tier1_derived");
+    assert!(
+        t1.contains("@ty_dict_new(i64 6, i64 8, i64 8, i8 1)"),
+        "{t1}"
+    );
+    assert!(t1.contains("@ty_dict_find("), "{t1}");
+    assert!(t1.contains("@ty_dict_key_missing("), "{t1}");
+    assert!(!t1.contains("@ty_dict_get("), "{t1}");
+    assert!(!t1.contains("@ty_dict_probe"), "{t1}");
+
+    // Tier 1 hand (16455), Tier 2 flat (33031), Tier 2 ptr 64-bit (98567), Tier 3 (5).
+    for (name, desc) in [
+        ("use_tier1_hand", 16455u64),
+        ("use_tier2_flat", 33031u64),
+        ("use_tier2_ptr", 98567u64),
+        ("use_tier3", 5u64),
+    ] {
+        let body = fn_body(&ir, name);
+        let want = format!("@ty_dict_new(i64 {desc}, i64 8, i64 8, i8 1)");
+        assert!(body.contains(&want), "{name}: {body}");
+        assert!(body.contains("@ty_dict_probe_slot("), "{name}: {body}");
+    }
+    assert!(
+        ir.contains("declare ptr @ty_dict_probe_key_ptr(ptr, i64)"),
+        "{ir}"
+    );
+    assert!(
+        ir.contains("declare ptr @ty_dict_probe_key(ptr, i64)"),
+        "{ir}"
+    );
+}
+
+#[test]
+fn pure_enum_dict_key_uses_key_i32_without_derive() {
+    let src = "\
+enum Color {
+    Red
+    Blue
+}
+
+fn lookup(c: Color) -> int {
+    let d = {Color.Red: 1};
+    return d[c];
+}
+
+fn main() {
+    print(lookup(Color.Red));
+}
+";
+    let ir = ir(src);
+    let body = fn_body(&ir, "lookup");
+    assert!(
+        body.contains("@ty_dict_new(i64 6, i64 8, i64 8, i8 1)"),
+        "{body}"
+    );
+    assert!(body.contains("@ty_dict_find("), "{body}");
+    assert!(body.contains("@ty_dict_key_missing("), "{body}");
+    assert!(!body.contains("@ty_dict_get("), "{body}");
+    assert!(!ir.contains("@ty_dict_probe"), "{ir}");
+}

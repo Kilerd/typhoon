@@ -1,0 +1,51 @@
+# GC root liveness for Tier 2 pointer-bearing (`KEY_VALUE`, has_pointers=1)
+# `d.keys()` and `d.items()` snapshots (RFC-0008 §4.6 #3, DESIGN §5.1):
+# The dict itself is created inside `build_snapshots` and becomes unreachable
+# before `main` churns the heap under `TYPHOON_GC_STRESS=16,poison`. If either
+# `ty_dict_keys` or `ty_dict_items` allocated its list buffer atomically, the
+# strings inside the Tier 2 keys would be reclaimed and poisoned.
+# milestone: M4
+# env: TYPHOON_GC_STRESS=16,poison
+# expect: 120 120 0 0
+
+@derive(Eq, Hash, Repr)
+union Tok {
+    End
+    Word(str, int)
+}
+
+fn build_snapshots() -> tuple<list<Tok>, list<tuple<Tok, str>>> {
+    let mut d: dict<Tok, str> = {};
+    for i in range(120) {
+        let k = Tok.Word(f"tok_{i}_{i * 3}", i);
+        d[k] = f"val_{i}_{i * 7}";
+    }
+    return (d.keys(), d.items());
+}
+
+fn churn(rounds: int) -> int {
+    let mut acc = 0;
+    for i in range(rounds) {
+        acc = acc + len(f"gc_churn_{i}_{i * 11}");
+    }
+    return acc;
+}
+
+fn main() {
+    let (keys, items) = build_snapshots();
+    let _ = churn(40000);
+    let mut bad_keys = 0;
+    let mut bad_items = 0;
+    for i in range(120) {
+        let want_k = Tok.Word(f"tok_{i}_{i * 3}", i);
+        let want_v = f"val_{i}_{i * 7}";
+        if keys[i] != want_k {
+            bad_keys = bad_keys + 1;
+        }
+        let pair = items[i];
+        if pair[0] != want_k or pair[1] != want_v {
+            bad_items = bad_items + 1;
+        }
+    }
+    print(len(keys), len(items), bad_keys, bad_items);
+}

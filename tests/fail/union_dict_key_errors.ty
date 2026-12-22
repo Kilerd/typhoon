@@ -1,0 +1,59 @@
+# Negative checks for `union` dict keys, set elements, and `sorted(d)`
+# (RFC-0008 §4.2 #3, §4.6 #3–#4):
+# - union without `Hash`/`Eq`
+# - union with only inherent `__hash__`/`__eq__` (no `impl Hash`/`impl Eq`)
+# - tuple containing a hashable union
+# - `U | None` optional union key
+# - `sorted(d)` on a union key without `__lt__`
+# - `T: Hash` bound rejected for a union without `Hash`
+# milestone: M4
+# errors: 7
+# error: `Plain` cannot be a dict key
+# error: `InherentOnly` cannot be a set element
+# error: `tuple<Color, int>` cannot be a dict key
+# error: a tuple key cannot contain a union or enum value yet
+# error: `Color | None` cannot be a dict key
+# error: `Color | None` cannot be a set element
+# error: `sorted` cannot order `Color` values
+# error: the type `Plain` does not implement the trait `Hash`
+
+union Plain {
+    A
+    B(int)
+}
+
+union InherentOnly {
+    X
+    Y
+}
+
+impl InherentOnly {
+    fn __eq__(self, other: Self) -> bool {
+        return True;
+    }
+
+    fn __hash__(self) -> int {
+        return 0;
+    }
+}
+
+@derive(Eq, Hash)
+union Color {
+    Red
+    Blue
+}
+
+fn takes_hash<T: Hash>(x: T) -> int {
+    return 1;
+}
+
+fn main() {
+    let _: dict<Plain, int> = {};
+    let _: set<InherentOnly> = set();
+    let _: dict<tuple<Color, int>, int> = {};
+    let _: dict<Color | None, int> = {};
+    let _: set<Color | None> = set();
+    let d: dict<Color, int> = {Color.Red: 1};
+    let _ = sorted(d);
+    let _ = takes_hash(Plain.A);
+}
