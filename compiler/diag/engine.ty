@@ -1,0 +1,474 @@
+# Plain-text rustc-style diagnostic rendering engine (annotate-snippets 0.12.16 subset).
+
+import diag.layout;
+import diag.line_draw;
+import diag.source_map;
+import diag.text;
+import diag.types;
+import support.buf.ByteBuf;
+
+struct SnippetData {
+    path: str
+    smap: layout.SnippetMap
+    lines: list<layout.AnnotatedLine>
+}
+
+fn contains_int(xs: list<int>, target: int) -> bool {
+    let n = len(xs);
+    let mut i = 0;
+    while i < n {
+        if xs[i] == target {
+            return True;
+        }
+        i += 1;
+    }
+    return False;
+}
+
+fn primary_file_id(diag: types.Diagnostic) -> int | None {
+    let n = len(diag.labels);
+    let mut i = 0;
+    while i < n {
+        if diag.labels[i].style == types.LabelStyle.Primary {
+            return types.span_file(diag.labels[i].span);
+        }
+        i += 1;
+    }
+    if n > 0 {
+        return types.span_file(diag.labels[0].span);
+    }
+    return None;
+}
+
+fn collect_snippet_files(diag: types.Diagnostic, sm: source_map.SourceMap) -> list<int> {
+    let files: list<int> = [];
+    let p_fid = primary_file_id(diag);
+    if p_fid is not None {
+        if sm.get_file(p_fid) is not None {
+            files.append(p_fid);
+        }
+    }
+    let n = len(diag.labels);
+    let mut i = 0;
+    while i < n {
+        let fid = types.span_file(diag.labels[i].span);
+        if sm.get_file(fid) is not None and not contains_int(files, fid) {
+            files.append(fid);
+        }
+        i += 1;
+    }
+    return files;
+}
+
+fn filter_file_labels(diag: types.Diagnostic, file_id: int) -> list<types.Label> {
+    let out: list<types.Label> = [];
+    let n = len(diag.labels);
+    let mut i = 0;
+    while i < n {
+        let lbl = diag.labels[i];
+        if types.span_file(lbl.span) == file_id {
+            out.append(lbl);
+        }
+        i += 1;
+    }
+    return out;
+}
+
+fn max_snapped_end(raw: bytes, labels: list<types.Label>) -> int {
+    let n = len(labels);
+    if n == 0 {
+        return len(raw);
+    }
+    let mut best = 0;
+    let mut i = 0;
+    while i < n {
+        let start_b = text.snap_down(raw, types.span_start(labels[i].span));
+        let end_b = text.snap_up(raw, max(types.span_end(labels[i].span), start_b));
+        if end_b > best {
+            best = end_b;
+        }
+        i += 1;
+    }
+    return min(best, len(raw));
+}
+
+fn spaces(count: int) -> str {
+    let b = ByteBuf.new();
+    let mut i = 0;
+    while i < count {
+        b.push_byte(0x20);
+        i += 1;
+    }
+    return b.to_str();
+}
+
+fn render_title(
+    buf: text.PlainBuffer,
+    level_str: str,
+    body_text: str,
+    max_line_num_len: int,
+    is_secondary: bool,
+) {
+    let row = buf.num_lines();
+    if is_secondary {
+        buf.puts(row, max_line_num_len + 1, "= ");
+    }
+    buf.append(row, level_str);
+    buf.append(row, ": ");
+    let label_width = len(level_str.encode()) + 2;
+    let pad_len = if is_secondary { max_line_num_len + 3 + label_width } else { label_width };
+    let pad_str = spaces(pad_len);
+    let body = if is_secondary { body_text } else { text.normalize_whitespace(body_text) };
+    let parts = body.split("\n");
+    let n = len(parts);
+    let mut i = 0;
+    while i < n {
+        if i != 0 {
+            buf.append(row + i, pad_str);
+        }
+        buf.append(row + i, parts[i]);
+        i += 1;
+    }
+}
+
+fn find_origin_loc(lines: list<layout.AnnotatedLine>, is_primary: bool) -> tuple<int, int> {
+    let n = len(lines);
+    if n == 0 {
+        return (0, 0);
+    }
+    if not is_primary {
+        let first = lines[0];
+        if len(first.annotations) == 0 {
+            return (first.line_index, 0);
+        }
+        return (first.line_index, first.annotations[0].start.char_col + 1);
+    }
+    let mut target_idx = -1;
+    let mut i = 0;
+    while i < n {
+        let anns = lines[i].annotations;
+        let mut j = 0;
+        while j < len(anns) {
+            if anns[j].is_primary {
+                target_idx = i;
+                break;
+            }
+            j += 1;
+        }
+        if target_idx >= 0 {
+            break;
+        }
+        i += 1;
+    }
+    if target_idx < 0 {
+        let mut k = 0;
+        while k < n {
+            if len(lines[k].annotations) > 0 {
+                target_idx = k;
+                break;
+            }
+            k += 1;
+        }
+    }
+    if target_idx < 0 {
+        return (0, 0);
+    }
+    let line = lines[target_idx];
+    let anns = line.annotations;
+    if len(anns) == 0 {
+        return (line.line_index, 0);
+    }
+    let mut best = anns[0];
+    let mut m = 1;
+    while m < len(anns) {
+        let cand = anns[m];
+        let better = (cand.is_primary and not best.is_primary)
+            or (cand.is_primary == best.is_primary and cand.start.char_col < best.start.char_col);
+        if better {
+            best = cand;
+        }
+        m += 1;
+    }
+    return (line.line_index, best.start.char_col + 1);
+}
+
+fn render_origin(
+    buf: text.PlainBuffer,
+    max_line_num_len: int,
+    path: str,
+    line_num: int,
+    col_num: int,
+    is_primary: bool,
+) {
+    let row = buf.num_lines();
+    let prefix = if is_primary { "--> " } else { "::: " };
+    buf.puts(row, max_line_num_len, prefix);
+    if line_num > 0 and col_num > 0 {
+        buf.append(row, f"{path}:{line_num}:{col_num}");
+    } else if line_num > 0 {
+        buf.append(row, f"{path}:{line_num}");
+    } else {
+        buf.append(row, path);
+    }
+}
+
+fn compute_snippet_margin(lines: list<layout.AnnotatedLine>, code_offset: int) -> layout.Margin {
+    let inf = 1 << 60;
+    let mut ws_margin = inf;
+    let mut sp_left = inf;
+    let mut sp_right = 0;
+    let mut lbl_right = 0;
+    let mut max_line_len = 0;
+    let n = len(lines);
+    let mut i = 0;
+    while i < n {
+        let info = lines[i];
+        let raw = info.line.encode();
+        let rn = len(raw);
+        let mut idx = 0;
+        let mut lead_ws = 0;
+        let mut has_non_ws = False;
+        while idx < rn {
+            let (cp, next_idx) = text.decode_utf8_at(raw, idx);
+            if text.is_whitespace_cp(cp) {
+                if not has_non_ws {
+                    let step = if cp == 0x09 { 4 } else { 1 };
+                    lead_ws += step;
+                }
+            } else {
+                has_non_ws = True;
+            }
+            idx = next_idx;
+        }
+        if has_non_ws and lead_ws < ws_margin {
+            ws_margin = lead_ws;
+        }
+        let lw = text.str_width(info.line);
+        if lw > max_line_len {
+            max_line_len = lw;
+        }
+        let anns = info.annotations;
+        let mut j = 0;
+        while j < len(anns) {
+            let ann = anns[j];
+            sp_left = min(sp_left, min(ann.start.display, ann.end.display));
+            sp_right = max(sp_right, max(ann.start.display, ann.end.display));
+            let lr_extra = if ann.has_label() { text.str_width(ann.label) + 1 } else { 0 };
+            lbl_right = max(lbl_right, ann.end.display + lr_extra);
+            j += 1;
+        }
+        i += 1;
+    }
+    if ws_margin == inf {
+        ws_margin = 0;
+    }
+    if sp_left == inf {
+        sp_left = 0;
+    }
+    let col_width = max(0, layout.DEFAULT_TERM_WIDTH - code_offset);
+    return layout.Margin.compute(ws_margin, sp_left, sp_right, lbl_right, col_width, max_line_len);
+}
+
+fn draw_bridge_multilines(
+    buf: text.PlainBuffer,
+    row: int,
+    width_offset: int,
+    multilines: list<int>,
+    cur_anns: list<layout.LineAnn>,
+) {
+    let mut i = 0;
+    while i < len(multilines) {
+        buf.putc(row, width_offset + multilines[i] - 1, 0x7C);
+        i += 1;
+    }
+    let mut j = 0;
+    while j < len(cur_anns) {
+        if cur_anns[j].kind == layout.LineAnnKind.MultilineStart {
+            buf.putc(row, width_offset + cur_anns[j].depth - 1, 0x7C);
+        }
+        j += 1;
+    }
+}
+
+fn toggle_multilines(active: list<int>, depths: list<int>) -> list<int> {
+    let to_add: list<int> = [];
+    let mut i = 0;
+    while i < len(depths) {
+        let d = depths[i];
+        let mut found = -1;
+        let mut j = 0;
+        while j < len(active) {
+            if active[j] == d {
+                found = j;
+                break;
+            }
+            j += 1;
+        }
+        if found >= 0 {
+            let last = len(active) - 1;
+            active[found] = active[last];
+            let _ = active.pop();
+        } else if not contains_int(to_add, d) {
+            to_add.append(d);
+        }
+        i += 1;
+    }
+    return to_add;
+}
+
+fn render_snippet(
+    buf: text.PlainBuffer,
+    snip: SnippetData,
+    max_line_num_len: int,
+    multiline_depth: int,
+    is_primary: bool,
+) {
+    if not is_primary {
+        line_draw.draw_col_sep(buf, buf.num_lines(), max_line_num_len + 1);
+    }
+    let (orig_line, orig_col) = find_origin_loc(snip.lines, is_primary);
+    render_origin(buf, max_line_num_len, snip.path, orig_line, orig_col, is_primary);
+    line_draw.draw_col_sep(buf, buf.num_lines(), max_line_num_len + 1);
+    let width_offset = 3 + max_line_num_len;
+    let code_offset = if multiline_depth == 0 {
+        width_offset
+    } else {
+        width_offset + multiline_depth + 1
+    };
+    let margin = compute_snippet_margin(snip.lines, code_offset);
+    let active_ml: list<int> = [];
+    let n = len(snip.lines);
+    let mut i = 0;
+    while i < n {
+        let prev_row = buf.num_lines();
+        let toggled = line_draw.render_source_line(
+            buf,
+            snip.lines[i],
+            width_offset,
+            code_offset,
+            max_line_num_len,
+            margin,
+        );
+        let to_add = toggle_multilines(active_ml, toggled);
+        let mut m = 0;
+        while m < len(active_ml) {
+            let col = width_offset + active_ml[m] - 1;
+            let mut r = prev_row;
+            while r < buf.num_lines() {
+                buf.putc(r, col, 0x7C);
+                r += 1;
+            }
+            m += 1;
+        }
+        if i + 1 < n {
+            let delta = snip.lines[i + 1].line_index - snip.lines[i].line_index;
+            if delta > 2 {
+                let row = buf.num_lines();
+                buf.puts(row, 0, "...");
+                draw_bridge_multilines(buf, row, width_offset, active_ml, snip.lines[i].annotations);
+            } else if delta == 2 {
+                let mid_line = snip.lines[i].line_index + 1;
+                let row = buf.num_lines();
+                let _ = line_draw.draw_line(
+                    buf,
+                    text.normalize_whitespace(snip.smap.get_line(mid_line)),
+                    mid_line,
+                    row,
+                    width_offset,
+                    code_offset,
+                    max_line_num_len,
+                    margin,
+                );
+                draw_bridge_multilines(buf, row, width_offset, active_ml, snip.lines[i].annotations);
+            }
+        }
+        let mut a = 0;
+        while a < len(to_add) {
+            active_ml.append(to_add[a]);
+            a += 1;
+        }
+        i += 1;
+    }
+}
+
+pub fn render_diagnostic(diag: types.Diagnostic, sm: source_map.SourceMap) -> str {
+    let file_ids = collect_snippet_files(diag, sm);
+    let snippets: list<SnippetData> = [];
+    let mut max_line_num = 0;
+    let mut max_depth = 0;
+    let mut fi = 0;
+    while fi < len(file_ids) {
+        let fid = file_ids[fi];
+        let sf = sm.get_file(fid);
+        if sf is not None {
+            let file_labels = filter_file_labels(diag, fid);
+            let smap = layout.SnippetMap.new(sf.raw);
+            let (depth, annotated) = smap.build_annotated_lines(file_labels);
+            let end_b = max_snapped_end(sf.raw, file_labels);
+            let file_max = 1 + text.newline_count_prefix(sf.raw, end_b);
+            if file_max > max_line_num {
+                max_line_num = file_max;
+            }
+            if depth > max_depth {
+                max_depth = depth;
+            }
+            snippets.append(SnippetData(path=sf.name, smap=smap, lines=annotated));
+        }
+        fi += 1;
+    }
+    let max_line_num_len = text.num_decimal_digits(max_line_num);
+    let buf = text.PlainBuffer.new();
+    let sev_str = if diag.severity == types.Severity.Error { "error" } else { "warning" };
+    render_title(buf, sev_str, diag.message, max_line_num_len, False);
+    let has_footers = len(diag.notes) > 0 or len(diag.helps) > 0;
+    if len(snippets) == 0 and has_footers {
+        line_draw.draw_col_sep(buf, buf.num_lines(), max_line_num_len + 1);
+    }
+    let mut si = 0;
+    while si < len(snippets) {
+        render_snippet(buf, snippets[si], max_line_num_len, max_depth, si == 0);
+        if si + 1 == len(snippets) and has_footers {
+            line_draw.draw_col_sep(buf, buf.num_lines(), max_line_num_len + 1);
+        }
+        si += 1;
+    }
+    let mut ni = 0;
+    while ni < len(diag.notes) {
+        render_title(buf, "note", diag.notes[ni], max_line_num_len, True);
+        ni += 1;
+    }
+    let mut hi = 0;
+    while hi < len(diag.helps) {
+        render_title(buf, "help", diag.helps[hi], max_line_num_len, True);
+        hi += 1;
+    }
+    return buf.to_str();
+}
+
+pub fn render_all(diags: list<types.Diagnostic>, sm: source_map.SourceMap) -> str {
+    let out = ByteBuf.new();
+    let n = len(diags);
+    let mut i = 0;
+    while i < n {
+        if i > 0 {
+            out.push_str("\n\n");
+        }
+        out.push_str(render_diagnostic(diags[i], sm));
+        i += 1;
+    }
+    return out.to_str();
+}
+
+pub fn render_all_cli(diags: list<types.Diagnostic>, sm: source_map.SourceMap) -> str {
+    let out = ByteBuf.new();
+    let n = len(diags);
+    let mut i = 0;
+    while i < n {
+        if i > 0 {
+            out.push_byte(0x0A);
+        }
+        out.push_str(render_diagnostic(diags[i], sm));
+        i += 1;
+    }
+    return out.to_str();
+}
