@@ -1,14 +1,21 @@
 //! The syntax tree: pure data, every node carries a [`Span`].
 
+mod block;
 mod enums;
 mod patterns;
+mod reflect;
 
 use std::fmt;
 
 use typhoon_diag::{FileId, Span};
 
+pub use block::Block;
 pub use enums::{EnumDecl, VariantDecl, VariantField, VariantPayload};
 pub use patterns::{MatchArm, Pattern, PatternKind, VariantPatArgs};
+pub use reflect::{
+    BuildFields, ConstBuild, ConstFor, ConstIf, ConstIter, ConstMatch, ConstMatchArm,
+    ConstMatchKind, MetaExpr, ReflectExpr, ReflectStmt, TypePattern, TypePatternKind,
+};
 
 use crate::ops::{BinOp, BoolOp, CmpOp, UnaryOp, Variant};
 
@@ -451,56 +458,6 @@ pub struct ExternDecl {
     pub span: Span,
 }
 
-/// A brace-delimited block of statements, possibly ending in a tail
-/// expression that is its value (RFC-0015 §4.5 #1).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Block {
-    /// The statements of the block.
-    pub stmts: Vec<Stmt>,
-    /// The last expression of the block when no `;` follows it: the block's
-    /// value.
-    pub tail: Option<Box<Expr>>,
-    /// Whether the block ends in an `if` or `match` statement without a `;`
-    /// after it, which stays the last element of `stmts`; whether that
-    /// statement is the block's value is for sema to say (RFC-0015 §4.6 #2,
-    /// §4.7 #2).
-    pub open_end: bool,
-    /// Span covering the block body.
-    pub span: Span,
-}
-
-impl Block {
-    /// A block of `stmts` without a tail.
-    pub fn new(stmts: Vec<Stmt>, span: Span) -> Block {
-        Block {
-            stmts,
-            tail: None,
-            open_end: false,
-            span,
-        }
-    }
-
-    /// Whether the block has a value tail, decided from the syntax alone
-    /// (RFC-0015 §4.6 #2): a tail expression, or an open end whose last `if`
-    /// has a branch, or whose last `match` an arm, with a value tail.
-    pub fn has_value_tail(&self) -> bool {
-        if self.tail.is_some() {
-            return true;
-        }
-        match self.stmts.last().filter(|_| self.open_end).map(|s| &s.kind) {
-            Some(StmtKind::If {
-                then, elifs, else_, ..
-            }) => {
-                then.has_value_tail()
-                    || elifs.iter().any(|elif| elif.body.has_value_tail())
-                    || else_.as_ref().is_some_and(Block::has_value_tail)
-            }
-            Some(StmtKind::Match { arms, .. }) => arms.iter().any(|arm| arm.body.has_value_tail()),
-            _ => false,
-        }
-    }
-}
-
 /// A statement: a [`StmtKind`] plus its span.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stmt {
@@ -614,6 +571,9 @@ pub enum StmtKind {
         /// Span of the `match` keyword, where exhaustiveness errors point.
         span: Span,
     },
+    /// `const match`, `const if` or `const for` at the start of a statement
+    /// (RFC-0016 §4.2 #2), boxed like [`ExprKind::Reflect`].
+    Reflect(Box<ReflectStmt>),
 }
 
 /// One name bound by a `let`, with its own `mut` (RFC-0003).
@@ -940,6 +900,11 @@ pub enum ExprKind {
         /// Span of the `match` keyword, where exhaustiveness errors point.
         span: Span,
     },
+    /// Compile-time reflection in expression position (RFC-0016): a `const
+    /// match` or `const if` used as a value, a `const build`, or an `@`
+    /// meta-primitive. Boxed so that the rare one does not widen every
+    /// expression node.
+    Reflect(Box<ReflectExpr>),
     /// A placeholder produced by parser error recovery. A diagnostic has
     /// already been reported; later phases should ignore these nodes.
     Error,

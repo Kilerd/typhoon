@@ -204,9 +204,10 @@ impl<'a> Parser<'a> {
     /// Whether the `{ ... }` at `cp` holds, at its own nesting level, a `;`
     /// or a keyword that starts a statement (RFC-0015 §4.8 #1): `let`,
     /// `return`, `break`, `continue`, `while`, `match`, or, where a
-    /// statement starts, `if` or `for`, which a comprehension and an `if`
-    /// expression use too. Braces are counted apart from `(` and `[`, so an
-    /// unclosed `(` inside never carries the scan past the closing `}`.
+    /// statement starts, `if`, `for` or `const`, which a comprehension, an
+    /// `if` expression and compile-time reflection (RFC-0016) use too.
+    /// Braces are counted apart from `(` and `[`, so an unclosed `(` inside
+    /// never carries the scan past the closing `}`.
     pub(crate) fn braces_hold_statement(&self, cp: Checkpoint) -> bool {
         let (mut braces, mut inner) = (0usize, 0usize);
         // The token starts a statement: the first one inside the braces, or
@@ -240,7 +241,7 @@ impl<'a> Parser<'a> {
                 {
                     return true;
                 }
-                TokenKind::If | TokenKind::For if at_start => return true,
+                TokenKind::If | TokenKind::For | TokenKind::Const if at_start => return true,
                 TokenKind::Eof => return false,
                 _ => {}
             }
@@ -570,10 +571,6 @@ impl<'a> Parser<'a> {
     /// as `.` or `*`, is reported and the rest of the statement skipped
     /// (§4.3 #4, §4.10 #13). Any other token starts the next statement.
     pub(crate) fn end_block_stmt(&mut self, keyword: &TokenKind) {
-        if self.eat(&TokenKind::Semi) || !self.continues_block_stmt() {
-            return;
-        }
-        let span = self.span();
         let (article, help) = match keyword {
             TokenKind::If => (
                 "an",
@@ -585,7 +582,17 @@ impl<'a> Parser<'a> {
             ),
             _ => ("a", None),
         };
-        let keyword = keyword.describe();
+        self.end_statement_block(article, &keyword.describe(), help);
+    }
+
+    /// [`Parser::end_block_stmt`] for the statement that `keyword` names,
+    /// such as `` `const if` ``, after `article`; `help` says how to use its
+    /// value, if it has one.
+    pub(crate) fn end_statement_block(&mut self, article: &str, keyword: &str, help: Option<&str>) {
+        if self.eat(&TokenKind::Semi) || !self.continues_block_stmt() {
+            return;
+        }
+        let span = self.span();
         let mut diag = Diagnostic::error(format!(
             "{article} {keyword} statement cannot be continued with {}",
             self.kind().describe()

@@ -19,6 +19,7 @@
 //! ```
 
 mod enums;
+mod reflect;
 
 use std::fmt::Write as _;
 
@@ -348,6 +349,7 @@ impl Dumper {
                 arms,
                 span,
             } => self.match_node("", "Match", stmt.span, (*span, subject, arms)),
+            StmtKind::Reflect(reflect) => self.reflect_stmt(reflect, stmt.span),
         }
     }
 
@@ -358,17 +360,22 @@ impl Dumper {
         self.nested(|d| {
             d.expr("cond", cond);
             d.block("then", then);
-            for elif in elifs {
-                d.line("elif", "ElifBranch", elif.span);
-                d.nested(|d| {
-                    d.expr("cond", &elif.cond);
-                    d.block("body", &elif.body);
-                });
-            }
+            d.elif_branches(elifs);
             if let Some(else_) = else_ {
                 d.block("else", else_);
             }
         });
+    }
+
+    /// The `else if` (or `else const if`) branches of an `if` chain.
+    fn elif_branches(&mut self, elifs: &[ElifBranch]) {
+        for elif in elifs {
+            self.line("elif", "ElifBranch", elif.span);
+            self.nested(|d| {
+                d.expr("cond", &elif.cond);
+                d.block("body", &elif.body);
+            });
+        }
     }
 
     fn expr(&mut self, label: &str, expr: &Expr) {
@@ -378,9 +385,7 @@ impl Dumper {
             ExprKind::Float(v) => self.line(label, &format!("Float {v:?}"), span),
             ExprKind::Str(v) => self.line(label, &format!("Str {v:?}"), span),
             ExprKind::Bytes(v) => self.line(label, &format!("Bytes {v:?}"), span),
-            ExprKind::Bool(v) => {
-                self.line(label, if *v { "Bool True" } else { "Bool False" }, span);
-            }
+            ExprKind::Bool(v) => self.line(label, bool_node(*v), span),
             ExprKind::None => self.line(label, "None", span),
             ExprKind::Name(name) => self.line(label, &format!("Name `{}`", name.name), span),
             ExprKind::FString(parts) => self.fstring(label, parts, span),
@@ -448,6 +453,7 @@ impl Dumper {
                 arms,
                 span: keyword,
             } => self.match_node(label, "MatchExpr", span, (*keyword, subject, arms)),
+            ExprKind::Reflect(reflect) => self.reflect_expr(label, reflect, span),
             ExprKind::Error => self.line(label, "Error", span),
         }
     }
@@ -747,6 +753,11 @@ impl std::fmt::Display for Module {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&dump(self))
     }
+}
+
+/// The node of the literal `True` or `False`.
+fn bool_node(value: bool) -> &'static str {
+    if value { "Bool True" } else { "Bool False" }
 }
 
 /// `pub ` for a public declaration; nothing otherwise, so that the dump of

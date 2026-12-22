@@ -1,0 +1,19 @@
+# A nested `@derive` or `@link` attribute and a nested constant keep their
+# diagnostics next to compile-time reflection: `const build: T = v` declares
+# a constant named `build` (RFC-0016 §4.2 #2).
+# milestone: M4
+# errors: 5
+# error: attributes are only allowed on top-level structs and enums
+# error: `const` declarations are only allowed at top level
+# error: help: use `let` for an immutable local variable or move `const` to top level
+
+fn main() {
+    @derive(Eq)
+    let a = 1;
+    @link("m")
+    let b = 2;
+    const X: int = 1;
+    const build: int = 2;
+    const build = 3;
+    print(a + b);
+}

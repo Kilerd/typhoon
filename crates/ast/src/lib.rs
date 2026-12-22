@@ -25,10 +25,12 @@ mod ops;
 
 pub use dump::{dump, dump_expr, dump_stmt, dump_type};
 pub use nodes::{
-    Arg, AssocCall, Block, CompClause, CompareTail, ConstDecl, ElifBranch, EnumDecl, Expr,
+    Arg, AssocCall, Block, BuildFields, CompClause, CompareTail, ConstBuild, ConstDecl, ConstFor,
+    ConstIf, ConstIter, ConstMatch, ConstMatchArm, ConstMatchKind, ElifBranch, EnumDecl, Expr,
     ExprKind, ExternDecl, ExternFn, FStringPart, Field, FnDecl, GenericParam, Ident, ImplDecl,
-    ImportDecl, ImportKind, Item, LetElem, LetPattern, LinkAttr, MatchArm, Module, Param,
-    ParsedModule, Path, Pattern, PatternKind, Stmt, StmtKind, StructDecl, TraitDecl, TraitMethod,
-    TypeExpr, TypeExprKind, VariantDecl, VariantField, VariantPatArgs, VariantPayload,
+    ImportDecl, ImportKind, Item, LetElem, LetPattern, LinkAttr, MatchArm, MetaExpr, Module, Param,
+    ParsedModule, Path, Pattern, PatternKind, ReflectExpr, ReflectStmt, Stmt, StmtKind, StructDecl,
+    TraitDecl, TraitMethod, TypeExpr, TypeExprKind, TypePattern, TypePatternKind, VariantDecl,
+    VariantField, VariantPatArgs, VariantPayload,
 };
 pub use ops::{BinOp, BoolOp, CmpOp, UnaryOp, Variant};

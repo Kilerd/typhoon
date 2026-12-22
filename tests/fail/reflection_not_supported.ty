@@ -1,0 +1,58 @@
+# Compile-time reflection parses, but it is not checked yet: every construct
+# is reported once, also in a generic function nothing instantiates, and
+# nothing it might have done is reported again (RFC-0016 §4.16 #1).
+# milestone: M4
+# errors: 8
+# error: compile-time reflection is not supported yet
+# error: `const match` is compile-time reflection
+# error: `const if` is compile-time reflection
+# error: `const for` is compile-time reflection
+# error: `const build` is compile-time reflection
+# error: `@type_name` is compile-time reflection
+# error: `@field` is compile-time reflection
+# error: `@enum_tag` is compile-time reflection
+# error: note: compile-time reflection (RFC-0016) is parsed, but not checked or compiled yet
+
+struct Point {
+    x: int
+    y: int = 0
+}
+
+enum Shape {
+    Dot
+    Circle(float)
+}
+
+const NAME: str = @type_name(Point);
+
+fn describe<T>(x: T) -> str {
+    const match T {
+        struct => { "struct" }
+        _ => { @compile_error("unsupported") }
+    }
+}
+
+fn origin() -> Point {
+    const build Point for f { 0 }
+}
+
+fn tag(s: Shape) -> int {
+    const match s as v(p) {
+        v.tag
+    }
+}
+
+fn main() {
+    let total: int;
+    const if True {
+        total = 1;
+    }
+    print(total);
+    const for f in @fields(Point) {
+        print(f.name);
+    }
+    let p = Point(x=1);
+    print(@field(p, f), NAME);
+    print(@enum_tag(Shape.Dot));
+    print(origin().x, tag(Shape.Dot));
+}

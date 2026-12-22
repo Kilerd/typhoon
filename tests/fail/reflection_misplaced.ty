@@ -1,0 +1,24 @@
+# A `const match`, a `const if`, and a `const build` are values only as
+# the whole initializer of a `let`, the value assigned to a name, the
+# operand of `return`, or a block's tail; inside an expression they are
+# reported (RFC-0016 §4.2 #2, §4.14 #2).
+# milestone: M4
+# errors: 3
+# error: a `const build` expression cannot be used here
+# error: help: bind it first: `let v = const build ...;`
+# error: a `const match` expression cannot be used here
+# error: help: bind it first: `let v = const match ... { ... };`
+# error: a `const if` expression cannot be used here
+# error: help: bind it first: `let v = const if ... { ... } else { ... };`
+
+fn wrap<T>(x: T) -> Result<T, str> {
+    return Ok(const build T for f { @field(x, f) });
+}
+
+fn main() {
+    let n = 1 + const match int {
+        int => { 1 }
+        _ => { 0 }
+    };
+    print(const if True { n } else { 0 });
+}

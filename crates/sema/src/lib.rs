@@ -73,6 +73,7 @@ mod must_use;
 mod narrow;
 mod optional;
 mod protocols;
+mod reflect;
 mod result;
 mod result_api;
 mod stdlib;

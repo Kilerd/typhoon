@@ -93,10 +93,12 @@ impl ConstValue {
 }
 
 impl Checker<'_> {
-    /// Evaluates `expr` as a constant, reporting why it is not one.
+    /// Evaluates `expr` as a constant, reporting why it is not one. An error
+    /// node, or compile-time reflection, which `Qualify` reported, is no
+    /// constant without a diagnostic of its own.
     pub(crate) fn eval_const(&mut self, expr: &ast::Expr) -> Option<ConstValue> {
         match &expr.kind {
-            ast::ExprKind::Error => None,
+            ast::ExprKind::Error | ast::ExprKind::Reflect(_) => None,
             // `None` is only a usable constant as the default of a `C | None`
             // field or parameter; every other use is rejected by the type check
             // that follows.

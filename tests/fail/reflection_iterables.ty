@@ -1,0 +1,23 @@
+# `@fields`, `@tuple_fields`, `@variants`, and `@variant_fields` are only
+# ever the iterable of a `const for`, which iterates over nothing else
+# (RFC-0016 §4.6 #1, §4.14 #3).
+# milestone: M4
+# errors: 5
+# error: `@fields(...)` can only be used as the iterable of `const for`
+# error: `@tuple_fields(...)` can only be used as the iterable of `const for`
+# error: `@variants(...)` can only be used as the iterable of `const for`
+# error: `@variant_fields(...)` can only be used as the iterable of `const for`
+# error: expected a compile-time iterable, found `xs`
+
+fn main() {
+    let fields = @fields(Point);
+    for m in @tuple_fields(tuple<int, str>) {
+        print(m);
+    }
+    print(@variants(Shape));
+    @variant_fields(v);
+    let xs = [1, 2];
+    const for f in xs {
+        print(f);
+    }
+}

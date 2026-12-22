@@ -1,9 +1,12 @@
 //! Statement and block parsing (DESIGN 3.4, 3.5).
 
-use typhoon_ast::{BinOp, Block, ElifBranch, Expr, ExprKind, LetElem, LetPattern, Stmt, StmtKind};
+use typhoon_ast::{
+    BinOp, Block, ElifBranch, Expr, ExprKind, LetElem, LetPattern, ReflectStmt, Stmt, StmtKind,
+};
 use typhoon_diag::{Diagnostic, Span};
 use typhoon_lexer::TokenKind;
 
+use crate::meta_exprs::is_field_meta;
 use crate::parser::Parser;
 
 impl Parser<'_> {
@@ -35,7 +38,8 @@ impl Parser<'_> {
 
     /// The statements and the tail of a block, through its `}` (RFC-0015
     /// §4.5 #1): an expression with no `;` before the `}` is the tail, and
-    /// an `if` or `match` statement with none is the block's open end.
+    /// an `if`, `match`, `const if` or `const match` statement with none is
+    /// the block's open end.
     fn parse_block_inner(&mut self, lbrace_span: Span) -> Block {
         let mut stmts = Vec::new();
         let mut tail = None;
@@ -64,9 +68,9 @@ impl Parser<'_> {
             }
         }
         let open_end = tail.is_none()
-            && stmts.last().is_some_and(|s: &Stmt| {
-                matches!(s.kind, StmtKind::If { .. } | StmtKind::Match { .. }) && s.semi.is_none()
-            });
+            && stmts
+                .last()
+                .is_some_and(|s: &Stmt| s.semi.is_none() && ends_open(s));
         self.expect(&TokenKind::RBrace, "`}`");
         let span = lbrace_span.merge(self.prev_span());
         Block {
@@ -90,7 +94,7 @@ impl Parser<'_> {
             TokenKind::Continue => self.parse_jump(StmtKind::Continue, "`continue`"),
             TokenKind::Return => self.parse_return(),
             TokenKind::Let => self.parse_let(),
-            TokenKind::Const => self.reject_nested_const(),
+            TokenKind::Const => self.parse_const_stmt(start),
             TokenKind::If => self.parse_if(),
             TokenKind::While => self.parse_while(),
             TokenKind::For => self.parse_for(),
@@ -111,7 +115,7 @@ impl Parser<'_> {
             }
             TokenKind::Trait => self.reject_nested_decl("traits", "a `trait`", "trait"),
             TokenKind::Extern => self.reject_nested_extern(),
-            TokenKind::At => self.reject_nested_attribute(),
+            TokenKind::At => self.parse_at_stmt(start),
             TokenKind::Ident(name)
                 if name == "class" && matches!(self.kind_at(1), TokenKind::Ident(_)) =>
             {
@@ -380,7 +384,7 @@ impl Parser<'_> {
 
     /// Reports `const` inside a function body (RFC-0003 §4.6 #4) and skips
     /// the declaration.
-    fn reject_nested_const(&mut self) -> Option<Stmt> {
+    pub(crate) fn reject_nested_const(&mut self) -> Option<Stmt> {
         let span = self.span();
         self.report(
             Diagnostic::error("`const` declarations are only allowed at top level")
@@ -403,7 +407,7 @@ impl Parser<'_> {
 
     /// Reports an `@derive(...)` line inside a function body and recovers
     /// past the struct or enum it would apply to.
-    fn reject_nested_attribute(&mut self) -> Option<Stmt> {
+    pub(crate) fn reject_nested_attribute(&mut self) -> Option<Stmt> {
         let span = self.span();
         self.report(
             Diagnostic::error("attributes are only allowed on top-level structs and enums")
@@ -491,7 +495,7 @@ impl Parser<'_> {
     /// After an expression at statement position: assignment, a legacy
     /// annotated declaration, a plain expression statement, or the block's
     /// tail.
-    fn parse_stmt_after_expr(&mut self, start: Span, expr: Expr) -> Option<Stmt> {
+    pub(crate) fn parse_stmt_after_expr(&mut self, start: Span, expr: Expr) -> Option<Stmt> {
         match self.kind() {
             TokenKind::Colon => self.parse_legacy_annotation(start, expr),
             TokenKind::Eq => {
@@ -499,7 +503,8 @@ impl Parser<'_> {
                 let value = self.parse_expr_or_bare_tuple();
                 let span = self.span_from(start);
                 self.expect_terminator("an assignment");
-                if !expr.is_assign_target() {
+                // RFC-0016 §4.6 #3: `@field(x, f) = v;` writes a field.
+                if !expr.is_assign_target() && !is_field_meta(&expr) {
                     self.report(
                         Diagnostic::error("invalid assignment target")
                             .with_label(expr.span, "cannot assign to this expression")
@@ -831,6 +836,17 @@ struct IfChain {
     span: Span,
     /// Whether the last block was opened, so that its `}` ends the chain.
     opened: bool,
+}
+
+/// Whether the statement `stmt`, last in a block and without a `;`, leaves
+/// the block open-ended (RFC-0015 §4.6 #2, §4.7 #2; RFC-0016 §4.2 #2): an
+/// `if`, a `match`, a `const if`, or a `const match`.
+fn ends_open(stmt: &Stmt) -> bool {
+    match &stmt.kind {
+        StmtKind::If { .. } | StmtKind::Match { .. } => true,
+        StmtKind::Reflect(reflect) => !matches!(**reflect, ReflectStmt::ConstFor(_)),
+        _ => false,
+    }
 }
 
 /// Maps a compound assignment operator token to its underlying binary operator
