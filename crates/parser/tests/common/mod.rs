@@ -153,33 +153,8 @@ pub fn sexpr(e: &Expr) -> String {
             out.push(')');
             out
         }
-        ExprKind::AssocCall(call) => {
-            let AssocCall {
-                target,
-                type_args,
-                method,
-                args,
-            } = &**call;
-            let list: Vec<String> = type_args.iter().map(stype).collect();
-            let mut out = format!("(assoc {}<{}>.{}", target, list.join(","), method.name);
-            for arg in args {
-                match &arg.name {
-                    Some(name) => out.push_str(&format!(" {}={}", name.name, sexpr(&arg.value))),
-                    None => out.push_str(&format!(" {}", sexpr(&arg.value))),
-                }
-            }
-            out.push(')');
-            out
-        }
-        ExprKind::AssocValue(val) => {
-            let AssocValue {
-                target,
-                type_args,
-                member,
-            } = &**val;
-            let list: Vec<String> = type_args.iter().map(stype).collect();
-            format!("(assoc-val {}<{}>.{})", target, list.join(","), member.name)
-        }
+        ExprKind::AssocCall(call) => sassoc_call(call),
+        ExprKind::AssocValue(val) => sassoc_value(val),
         ExprKind::List(items) => format!("(list{})", items_str(items)),
         ExprKind::ListComp { elem, clauses } => {
             let mut out = format!("(listcomp {}", sexpr(elem));
@@ -235,6 +210,37 @@ pub fn sexpr(e: &Expr) -> String {
             out
         }
     }
+}
+
+/// `(assoc E<T>.f ...)` for an explicit-type-argument associated call.
+fn sassoc_call(call: &AssocCall) -> String {
+    let AssocCall {
+        target,
+        type_args,
+        method,
+        args,
+    } = call;
+    let list: Vec<String> = type_args.iter().map(stype).collect();
+    let mut out = format!("(assoc {}<{}>.{}", target, list.join(","), method.name);
+    for arg in args {
+        match &arg.name {
+            Some(name) => out.push_str(&format!(" {}={}", name.name, sexpr(&arg.value))),
+            None => out.push_str(&format!(" {}", sexpr(&arg.value))),
+        }
+    }
+    out.push(')');
+    out
+}
+
+/// `(assoc-val E<T>.V)` for an explicit-type-argument associated value.
+fn sassoc_value(val: &AssocValue) -> String {
+    let AssocValue {
+        target,
+        type_args,
+        member,
+    } = val;
+    let list: Vec<String> = type_args.iter().map(stype).collect();
+    format!("(assoc-val {}<{}>.{})", target, list.join(","), member.name)
 }
 
 /// `(cmp a < b <= c)` for a comparison chain.

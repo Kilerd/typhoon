@@ -795,6 +795,12 @@ impl TypeTable {
         }
     }
 
+    /// The canonical bare display spelling of `nominal` (with bare type
+    /// arguments for generic instances), for `@type_name(T)` (RFC-0016 §4.9 #1).
+    pub fn bare_nominal_text(&self, nominal: Nominal) -> String {
+        self.render_struct(self.nominal_path(nominal), Spelling::Bare)
+    }
+
     fn nominal_path(&self, nominal: Nominal) -> &StructPath {
         match nominal {
             Nominal::Struct(id) => &self.class(id).path,

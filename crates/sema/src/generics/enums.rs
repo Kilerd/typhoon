@@ -22,12 +22,21 @@ struct VariantInference {
     checked: Vec<CheckedArg>,
 }
 
+/// Call-site metadata for inferring a generic enum variant constructor.
+struct VariantCall<'a> {
+    key: &'a str,
+    target_span: Span,
+    method_span: Span,
+    span: Span,
+}
+
 /// The variant being inferred for [`Checker::solve_variant_args`].
 struct VariantSite<'a> {
     display: &'a str,
     variant: &'a ast::VariantDecl,
     params: &'a [ast::GenericParam],
     field_tys: &'a [&'a ast::TypeExpr],
+    callee_span: Span,
     span: Span,
 }
 
@@ -277,6 +286,9 @@ impl Checker<'_> {
         else {
             return self.infer_assoc_call(target, method, args, expected, span);
         };
+        if expected == Some(TypeId::ERROR) {
+            return self.discard_call(args, span);
+        }
         if let Some(targs) = expected.and_then(|ty| self.enum_instance_args_of(&key, ty)) {
             let ty = self.instantiate_enum(&key, targs, span);
             return match self.types.get(ty) {
@@ -284,64 +296,146 @@ impl Checker<'_> {
                 _ => self.discard_call(args, span),
             };
         }
-        self.infer_variant_call(&key, target, &decl, v_idx, args, span)
+        let call = VariantCall {
+            key: &key,
+            target_span: target.span,
+            method_span: method.span,
+            span,
+        };
+        let initial = vec![None; decl.generics.len()];
+        self.infer_variant_call(&call, &decl, v_idx, args, &initial)
+    }
+
+    /// A generic enum variant constructor `E.V(args)` passed where the
+    /// declared parameter or field type is `E<A, B>` (or `E<A, B> | None`)
+    /// with only part of its type arguments known yet (RFC-0008 §4.2 #2):
+    /// substitutes the known arguments as initial bindings for
+    /// [`Checker::solve_variant_args`] and unifies the resolved instance back
+    /// into the enclosing call's `bindings`.
+    pub(super) fn deferred_enum_ctor(
+        &mut self,
+        declared: &ast::TypeExpr,
+        arg: &ast::Expr,
+        generics: &[&str],
+        bindings: &mut [Option<TypeId>],
+        origin: &mut [Option<Span>],
+    ) -> Option<hir::Expr> {
+        let ast::ExprKind::Call {
+            callee,
+            type_args: None,
+            args,
+        } = &arg.kind
+        else {
+            return None;
+        };
+        let ast::ExprKind::Attribute { base, attr: method } = &callee.kind else {
+            return None;
+        };
+        let ast::ExprKind::Name(target) = &base.kind else {
+            return None;
+        };
+        if self.fn_state.scope.contains(target.as_str()) {
+            return None;
+        }
+        let key = self.key_of(target);
+        let template = self.generics.enums.get(&key)?;
+        if template.poisoned {
+            return None;
+        }
+        let decl = Rc::clone(&template.decl);
+        let v_idx = decl
+            .variants
+            .iter()
+            .position(|v| v.name.name == method.name)?;
+        let (decl_name, decl_args) = named_type_parts(declared)?;
+        if self.key_of(decl_name.last()) != key || decl_args.len() != decl.generics.len() {
+            return None;
+        }
+        let initial: Vec<Option<TypeId>> = decl_args
+            .iter()
+            .map(|te| self.subst(te, generics, bindings))
+            .collect();
+        let call = VariantCall {
+            key: &key,
+            target_span: target.span,
+            method_span: method.span,
+            span: arg.span,
+        };
+        let value = self.infer_variant_call(&call, &decl, v_idx, args, &initial);
+        self.unify_from(declared, &value, generics, bindings, origin);
+        Some(value)
     }
 
     /// Infers the type arguments of `E.V(args)` from its payload arguments
-    /// when `expected` did not already fix an instance of `E`.
+    /// (seeded with any already-known `initial` bindings) when `expected` did
+    /// not already fix a complete instance of `E`.
     fn infer_variant_call(
         &mut self,
-        key: &str,
-        target: &ast::Ident,
+        call: &VariantCall<'_>,
         decl: &ast::EnumDecl,
         v_idx: usize,
         args: &[ast::Arg],
-        span: Span,
+        initial: &[Option<TypeId>],
     ) -> hir::Expr {
-        let display = self.display_item(key, target.span);
+        let display = self.display_item(call.key, call.target_span);
         let variant = &decl.variants[v_idx];
         let path = format!("{display}.{}", variant.name.as_str());
         let Some(inferred) = (match &variant.payload {
             ast::VariantPayload::Unit => {
                 self.error(
                     Diagnostic::error(format!("unit variant `{path}` takes no arguments"))
-                        .with_label(span, "called with `()`")
+                        .with_label(call.span, "called with `()`")
                         .with_help(format!("write `{path}` without `()`")),
                 );
-                return self.discard_call(args, span);
+                return self.discard_call(args, call.span);
             }
             ast::VariantPayload::Tuple(types) => {
-                self.infer_tuple_variant(&display, variant, &decl.generics, types, args, span)
+                let field_tys: Vec<&ast::TypeExpr> = types.iter().collect();
+                let site = VariantSite {
+                    display: &display,
+                    variant,
+                    params: &decl.generics,
+                    field_tys: &field_tys,
+                    callee_span: call.method_span,
+                    span: call.span,
+                };
+                self.infer_tuple_variant(&site, args, initial)
             }
             ast::VariantPayload::Named(fields) => {
-                self.infer_named_variant(&display, variant, &decl.generics, fields, args, span)
+                let field_tys: Vec<&ast::TypeExpr> = fields.iter().map(|f| &f.ty).collect();
+                let site = VariantSite {
+                    display: &display,
+                    variant,
+                    params: &decl.generics,
+                    field_tys: &field_tys,
+                    callee_span: call.method_span,
+                    span: call.span,
+                };
+                self.infer_named_variant(&site, fields, args, initial)
             }
         }) else {
-            return self.error_expr(span);
+            return self.error_expr(call.span);
         };
-        let ty = self.instantiate_enum(key, inferred.bindings, span);
+        let ty = self.instantiate_enum(call.key, inferred.bindings, call.span);
         let Type::Enum(id) = self.types.get(ty) else {
-            return self.error_expr(span);
+            return self.error_expr(call.span);
         };
         let field_tys = self.types.enum_info(id).variants[v_idx].shape.field_types();
         let Some((values, eval_order)) = self.finish_variant_args(&field_tys, inferred.checked)
         else {
-            return self.error_expr(span);
+            return self.error_expr(call.span);
         };
-        self.enum_ctor(id, v_idx as u32, values, eval_order, span)
+        self.enum_ctor(id, v_idx as u32, values, eval_order, call.span)
     }
 
     /// Infers type arguments for a positional tuple variant `E.V(a, b)`.
     fn infer_tuple_variant(
         &mut self,
-        display: &str,
-        variant: &ast::VariantDecl,
-        params: &[ast::GenericParam],
-        types: &[ast::TypeExpr],
+        site: &VariantSite<'_>,
         args: &[ast::Arg],
-        span: Span,
+        initial: &[Option<TypeId>],
     ) -> Option<VariantInference> {
-        let path = format!("{display}.{}", variant.name.as_str());
+        let path = format!("{}.{}", site.display, site.variant.name.as_str());
         if let Some(arg) = args.iter().find(|a| a.name.is_some()) {
             self.error(
                 Diagnostic::error(format!(
@@ -352,44 +446,39 @@ impl Checker<'_> {
             self.check_args_plain(args);
             return None;
         }
-        if args.len() != types.len() {
-            let at = args.get(types.len()).map_or(variant.name.span, |a| a.span);
+        if args.len() != site.field_tys.len() {
+            let at = args
+                .get(site.field_tys.len())
+                .map_or(site.callee_span, |a| a.span);
             self.error(
                 Diagnostic::error(format!(
                     "`{path}` takes {} argument{} but {} {} supplied",
-                    types.len(),
-                    if types.len() == 1 { "" } else { "s" },
+                    site.field_tys.len(),
+                    if site.field_tys.len() == 1 { "" } else { "s" },
                     args.len(),
                     if args.len() == 1 { "was" } else { "were" }
                 ))
-                .with_label(at, format!("`{path}` has {} field(s)", types.len())),
+                .with_label(
+                    at,
+                    format!("`{path}` has {} field(s)", site.field_tys.len()),
+                ),
             );
             self.check_args_plain(args);
             return None;
         }
         let assigned: Vec<Option<usize>> = (0..args.len()).map(Some).collect();
-        let field_tys: Vec<&ast::TypeExpr> = types.iter().collect();
-        let site = VariantSite {
-            display,
-            variant,
-            params,
-            field_tys: &field_tys,
-            span,
-        };
-        self.solve_variant_args(&site, &assigned, args)
+        self.solve_variant_args(site, &assigned, args, initial)
     }
 
     /// Infers type arguments for a named-field variant `E.V(x=1, y=2)`.
     fn infer_named_variant(
         &mut self,
-        display: &str,
-        variant: &ast::VariantDecl,
-        params: &[ast::GenericParam],
+        site: &VariantSite<'_>,
         fields: &[ast::VariantField],
         args: &[ast::Arg],
-        span: Span,
+        initial: &[Option<TypeId>],
     ) -> Option<VariantInference> {
-        let path = format!("{display}.{}", variant.name.as_str());
+        let path = format!("{}.{}", site.display, site.variant.name.as_str());
         if let Some(arg) = args.iter().find(|a| a.name.is_none()) {
             self.error(
                 Diagnostic::error(format!("named variant `{path}` requires keyword arguments"))
@@ -436,18 +525,10 @@ impl Checker<'_> {
             .collect();
         if !missing.is_empty() && ok {
             self.check_args_plain(args);
-            self.missing_fields(&path, &missing, span);
+            self.missing_fields(&path, &missing, site.span);
             return None;
         }
-        let field_tys: Vec<&ast::TypeExpr> = fields.iter().map(|f| &f.ty).collect();
-        let site = VariantSite {
-            display,
-            variant,
-            params,
-            field_tys: &field_tys,
-            span,
-        };
-        let solved = self.solve_variant_args(&site, &assigned, args);
+        let solved = self.solve_variant_args(site, &assigned, args, initial);
         ok.then_some(solved).flatten()
     }
 
@@ -457,9 +538,10 @@ impl Checker<'_> {
         site: &VariantSite<'_>,
         assigned: &[Option<usize>],
         args: &[ast::Arg],
+        initial: &[Option<TypeId>],
     ) -> Option<VariantInference> {
         let generics: Vec<&str> = site.params.iter().map(|p| p.name.as_str()).collect();
-        let mut bindings: Vec<Option<TypeId>> = vec![None; generics.len()];
+        let mut bindings: Vec<Option<TypeId>> = initial.to_vec();
         let mut origin: Vec<Option<Span>> = vec![None; generics.len()];
         let mut checked: Vec<Option<hir::Expr>> = vec![None; args.len()];
         let mut deferred = Vec::new();
@@ -791,5 +873,28 @@ impl Checker<'_> {
             return None;
         }
         Some((name, attr))
+    }
+}
+
+/// The path and type arguments of `te` when it is a named type (or `T | None`
+/// of one).
+fn named_type_parts(te: &ast::TypeExpr) -> Option<(&ast::Path, &[ast::TypeExpr])> {
+    match &te.kind {
+        ast::TypeExprKind::Named { name, args } => Some((name, args)),
+        ast::TypeExprKind::Union(members) => {
+            let [a, b] = members.as_slice() else {
+                return None;
+            };
+            let inner = match (&a.kind, &b.kind) {
+                (ast::TypeExprKind::None, _) => b,
+                (_, ast::TypeExprKind::None) => a,
+                _ => return None,
+            };
+            match &inner.kind {
+                ast::TypeExprKind::Named { name, args } => Some((name, args)),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }

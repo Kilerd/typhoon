@@ -145,7 +145,9 @@ impl Checker<'_> {
         let hint = declared.and_then(|te| self.subst(te, generics, bindings));
         if hint.is_none()
             && let Some(te) = declared
-            && let Some(value) = self.deferred_result_ctor(te, arg, generics, bindings, origin)
+            && let Some(value) = self
+                .deferred_result_ctor(te, arg, generics, bindings, origin)
+                .or_else(|| self.deferred_enum_ctor(te, arg, generics, bindings, origin))
         {
             return value;
         }

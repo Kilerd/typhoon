@@ -139,9 +139,7 @@ fn main() {
     assert!(atomic < scanned, "{main}");
 }
 
-#[test]
-fn generic_enum_field_allocations_hold_in_either_declaration_order_and_box() {
-    let wat = wat("\
+const GENERIC_ENUM_ALLOC_SRC: &str = "\
 struct BeforePtr {
     p: Pair<WithStr>
 }
@@ -151,18 +149,17 @@ struct BeforeFlat {
 }
 
 enum Pair<T> {
-    One(T)
-    Two(T)
+    Both(T, T)
 }
 
 enum WithStr {
     Text(str)
-    Flag(bool)
+    Flag
 }
 
 enum OnlyScalar {
     Num(int)
-    Flag(bool)
+    Flag
 }
 
 struct AfterPtr {
@@ -177,68 +174,124 @@ struct Box<T> {
     item: T
 }
 
+struct Holder<T> {
+    p: Pair<T>
+}
+
+enum Ping<T> {
+    Stop(T)
+    ToPong(Pong<T>)
+}
+
+enum Pong<T> {
+    Leaf(T)
+    ToPing(Ping<T>)
+}
+
 fn make_before_ptr(s: str) -> BeforePtr {
-    return BeforePtr(p=Pair.One(WithStr.Text(s)));
+    return BeforePtr(p=Pair.Both(WithStr.Text(s), WithStr.Flag));
 }
 
 fn make_after_ptr(s: str) -> AfterPtr {
-    return AfterPtr(p=Pair.One(WithStr.Text(s)));
-}
-
-fn make_box_ptr(s: str) -> Box<Pair<WithStr>> {
-    return Box(item=Pair.One(WithStr.Text(s)));
+    return AfterPtr(p=Pair.Both(WithStr.Text(s), WithStr.Flag));
 }
 
 fn make_before_flat(n: int) -> BeforeFlat {
-    return BeforeFlat(p=Pair.One(OnlyScalar.Num(n)));
+    return BeforeFlat(p=Pair.Both(OnlyScalar.Num(n), OnlyScalar.Flag));
 }
 
 fn make_after_flat(n: int) -> AfterFlat {
-    return AfterFlat(p=Pair.One(OnlyScalar.Num(n)));
+    return AfterFlat(p=Pair.Both(OnlyScalar.Num(n), OnlyScalar.Flag));
 }
 
-fn make_box_flat(n: int) -> Box<Pair<OnlyScalar>> {
-    return Box(item=Pair.One(OnlyScalar.Num(n)));
+fn make_box_ptr(s: str) -> bool {
+    let b: Box<Pair<WithStr>> = Box(item=Pair.Both(WithStr.Text(s), WithStr.Flag));
+    return b is b;
+}
+
+fn make_box_flat(n: int) -> bool {
+    let b: Box<Pair<OnlyScalar>> = Box(item=Pair.Both(OnlyScalar.Num(n), OnlyScalar.Flag));
+    return b is b;
+}
+
+fn make_holder_str(s: str) -> bool {
+    let h: Holder<str> = Holder(p=Pair.Both(s, s));
+    return h is h;
+}
+
+fn make_ping_cycle(n: int) -> bool {
+    let p: Ping<int> = Ping.Stop(n);
+    return match p {
+        Ping.Stop(_) => { True }
+        Ping.ToPong(_) => { False }
+    };
+}
+
+fn make_pong_cycle(n: int) -> bool {
+    let q: Pong<int> = Pong.Leaf(n);
+    return match q {
+        Pong.Leaf(_) => { True }
+        Pong.ToPing(_) => { False }
+    };
 }
 
 fn main() {
     let _ = make_before_ptr(\"a\");
     let _ = make_after_ptr(\"b\");
-    let _ = make_box_ptr(\"c\");
     let _ = make_before_flat(1);
     let _ = make_after_flat(2);
-    let _ = make_box_flat(3);
+    print(
+        make_box_ptr(\"c\"),
+        make_box_flat(3),
+        make_holder_str(\"d\"),
+        make_ping_cycle(4),
+        make_pong_cycle(5),
+    );
 }
-");
-    let body = |name: &str| {
-        let marker = format!("(func $ty_user_{name} ");
-        let start = wat
-            .find(&marker)
-            .unwrap_or_else(|| panic!("missing {name}"));
-        let rest = &wat[start..];
-        let end = rest.find("\n  )\n").map_or(rest.len(), |i| i + 5);
-        &rest[..end]
+";
+
+fn fn_body<'a>(wat: &'a str, name: &str) -> &'a str {
+    let marker = format!("(func $ty_user_{name} ");
+    let start = wat
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing {name}"));
+    let rest = &wat[start..];
+    let end = rest.find("\n  )\n").map_or(rest.len(), |i| i + 5);
+    &rest[..end]
+}
+
+fn assert_alloc(wat: &str, name: &str, scanned: bool) {
+    let fn_wat = fn_body(wat, name);
+    let (want, forbid) = if scanned {
+        ("call $ty_alloc\n", "call $ty_alloc_atomic")
+    } else {
+        ("call $ty_alloc_atomic", "call $ty_alloc\n")
     };
-    for name in ["make_before_ptr", "make_after_ptr", "make_box_ptr"] {
-        let fn_wat = body(name);
-        assert!(
-            fn_wat.contains("call $ty_alloc\n"),
-            "{name} must use scanned ty_alloc:\n{fn_wat}"
-        );
-        assert!(
-            !fn_wat.contains("call $ty_alloc_atomic"),
-            "{name} must not use ty_alloc_atomic:\n{fn_wat}"
-        );
+    assert!(fn_wat.contains(want), "{name} must call {want}:\n{fn_wat}");
+    assert!(
+        !fn_wat.contains(forbid),
+        "{name} must not call {forbid}:\n{fn_wat}"
+    );
+}
+
+#[test]
+fn generic_enum_field_allocations_hold_in_either_declaration_order_and_box() {
+    let wat = wat(GENERIC_ENUM_ALLOC_SRC);
+    for name in [
+        "make_before_ptr",
+        "make_after_ptr",
+        "make_box_ptr",
+        "make_holder_str",
+    ] {
+        assert_alloc(&wat, name, true);
     }
-    for name in ["make_before_flat", "make_after_flat", "make_box_flat"] {
-        let fn_wat = body(name);
-        assert!(
-            fn_wat.contains("call $ty_alloc_atomic"),
-            "{name} must use ty_alloc_atomic:\n{fn_wat}"
-        );
-        assert!(
-            !fn_wat.contains("call $ty_alloc\n"),
-            "{name} must not use scanned ty_alloc:\n{fn_wat}"
-        );
+    for name in [
+        "make_before_flat",
+        "make_after_flat",
+        "make_box_flat",
+        "make_ping_cycle",
+        "make_pong_cycle",
+    ] {
+        assert_alloc(&wat, name, false);
     }
 }
