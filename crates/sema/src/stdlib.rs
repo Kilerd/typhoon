@@ -5,8 +5,10 @@
 //! system, and `sema` resolves them against the static table below.
 
 pub(crate) mod net;
+pub(crate) mod process;
 
 pub use net::NetFn;
+pub use process::ProcessFn;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 pub(crate) use typhoon_std_sources::Targets;
@@ -57,6 +59,8 @@ pub enum StdFn {
     IoErrorWouldBlock,
     /// A `std.net` free function or opaque method (native only, RFC-0013 §4.1).
     Net(NetFn),
+    /// A `std.process` subprocess function or opaque method (native only, RFC-0017 §4.1).
+    Process(ProcessFn),
     /// `std.process.exit(code: int)` (diverging statement, RFC-0010 §4.3).
     ProcessExit,
     /// `std.signal.catch_shutdown()` (native only, RFC-0010 §4.5 #1).
@@ -95,7 +99,7 @@ impl StdFn {
             | StdFn::FsExists
             | StdFn::FsIsFile
             | StdFn::FsIsDir => "std.fs",
-            StdFn::ProcessExit => "std.process",
+            StdFn::Process(_) | StdFn::ProcessExit => "std.process",
             StdFn::SignalCatchShutdown | StdFn::SignalShutdownRequested => "std.signal",
             StdFn::TimeTime | StdFn::TimeTimeNs | StdFn::TimeMonotonic | StdFn::TimeMonotonicNs => {
                 "std.time"
@@ -125,6 +129,7 @@ impl StdFn {
             StdFn::IoErrorMessage => "message",
             StdFn::IoErrorWouldBlock => "would_block",
             StdFn::Net(f) => f.name(),
+            StdFn::Process(f) => f.name(),
             StdFn::ProcessExit => "exit",
             StdFn::SignalCatchShutdown => "catch_shutdown",
             StdFn::SignalShutdownRequested => "shutdown_requested",
@@ -157,6 +162,7 @@ impl StdFn {
             StdFn::IoErrorMessage => "std.io.IoError.message",
             StdFn::IoErrorWouldBlock => "std.io.IoError.would_block",
             StdFn::Net(f) => f.qualified_name(),
+            StdFn::Process(f) => f.qualified_name(),
             StdFn::ProcessExit => "std.process.exit",
             StdFn::SignalCatchShutdown => "std.signal.catch_shutdown",
             StdFn::SignalShutdownRequested => "std.signal.shutdown_requested",
@@ -199,6 +205,7 @@ impl StdFn {
             StdFn::IoErrorMessage => (vec![types.opaque_ty(OpaqueKind::IoError)], TypeId::STR),
             StdFn::IoErrorWouldBlock => (vec![types.opaque_ty(OpaqueKind::IoError)], TypeId::BOOL),
             StdFn::Net(f) => f.signature(types),
+            StdFn::Process(f) => f.signature(types),
             StdFn::ProcessExit => (vec![TypeId::INT], TypeId::UNIT),
             StdFn::SignalCatchShutdown => (Vec::new(), TypeId::UNIT),
             StdFn::SignalShutdownRequested => (Vec::new(), TypeId::BOOL),
@@ -392,6 +399,30 @@ pub(crate) const STD_ITEMS: &[StdItem] = &[
         name: "exit",
         kind: StdItemKind::Fn(StdFn::ProcessExit),
         targets: Targets::Both,
+    },
+    StdItem {
+        module: "std.process",
+        name: "command",
+        kind: StdItemKind::Fn(StdFn::Process(ProcessFn::Command)),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.process",
+        name: "Command",
+        kind: StdItemKind::Type(OpaqueKind::Command),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.process",
+        name: "Output",
+        kind: StdItemKind::Type(OpaqueKind::Output),
+        targets: Targets::NativeOnly,
+    },
+    StdItem {
+        module: "std.process",
+        name: "ExitStatus",
+        kind: StdItemKind::Type(OpaqueKind::ExitStatus),
+        targets: Targets::NativeOnly,
     },
     StdItem {
         module: "std.signal",
@@ -673,8 +704,63 @@ impl Checker<'_> {
         }
     }
 
+    /// Records a native-only method call on a native-only opaque standard type
+    /// (RFC-0017 §4.9 #2).
+    fn record_opaque_native_only(&mut self, kind: OpaqueKind, func: StdFn, span: Span) {
+        if !kind.is_native_only() {
+            return;
+        }
+        let module = self.module_of(span);
+        let entry_import = self.modules.entry_import_of(module);
+        let display = func
+            .qualified_name()
+            .strip_prefix("std.")
+            .unwrap_or(func.qualified_name())
+            .to_string();
+        self.record_native_only(
+            module,
+            crate::ffi::NativeOnlyUse {
+                display,
+                source: func.module().to_string(),
+                span,
+                entry_import,
+                kind: crate::ffi::NativeOnlyKind::StdVirtual,
+                form: crate::ffi::NativeOnlyForm::Call,
+            },
+        );
+    }
+
+    /// Type-checks the non-receiver arguments of an opaque method call.
+    fn check_opaque_method_args(
+        &mut self,
+        kind: OpaqueKind,
+        func: StdFn,
+        name: &str,
+        args: &[ast::Arg],
+        param_tys: &[TypeId],
+        span: Span,
+    ) -> Option<Vec<hir::Expr>> {
+        match func {
+            StdFn::Net(NetFn::StreamWrite)
+            | StdFn::Process(ProcessFn::CmdArg | ProcessFn::CmdStdin) => self
+                .check_bytes_or_str_arg(kind.qualified_name(), name, args, span)
+                .map(|data| vec![data]),
+            StdFn::Net(NetFn::StreamWriteFrom) => self.check_bytes_or_str_plus_args(
+                kind.qualified_name(),
+                name,
+                args,
+                &[TypeId::INT],
+                span,
+            ),
+            _ => {
+                let tail = param_tys.get(1..).unwrap_or(&[]);
+                self.builtin_args(kind.qualified_name(), name, args, tail, span)
+            }
+        }
+    }
+
     /// Checks a method call on an opaque built-in type (RFC-0006 §4.5 #2, §4.7 #5,
-    /// RFC-0013 §4.1, §4.3).
+    /// RFC-0013 §4.1, §4.3, RFC-0017 §4.9 #2).
     pub(crate) fn check_opaque_method(
         &mut self,
         recv: hir::Expr,
@@ -697,37 +783,12 @@ impl Checker<'_> {
             );
             return self.error_expr(span);
         };
+        self.record_opaque_native_only(kind, func, span);
         let (param_tys, ret_ty) = func.signature(&mut self.types);
-        let checked = match func {
-            StdFn::Net(NetFn::StreamWrite) => {
-                let Some(data) =
-                    self.check_bytes_or_str_arg(kind.qualified_name(), name.as_str(), args, span)
-                else {
-                    return self.error_expr(span);
-                };
-                vec![data]
-            }
-            StdFn::Net(NetFn::StreamWriteFrom) => {
-                let Some(pair) = self.check_bytes_or_str_plus_args(
-                    kind.qualified_name(),
-                    name.as_str(),
-                    args,
-                    &[TypeId::INT],
-                    span,
-                ) else {
-                    return self.error_expr(span);
-                };
-                pair
-            }
-            _ => {
-                let tail = param_tys.get(1..).unwrap_or(&[]);
-                let Some(checked) =
-                    self.builtin_args(kind.qualified_name(), name.as_str(), args, tail, span)
-                else {
-                    return self.error_expr(span);
-                };
-                checked
-            }
+        let Some(checked) =
+            self.check_opaque_method_args(kind, func, name.as_str(), args, &param_tys, span)
+        else {
+            return self.error_expr(span);
         };
         let mut all_args = Vec::with_capacity(1 + checked.len());
         all_args.push(recv);
@@ -755,6 +816,9 @@ fn lookup_opaque_method(kind: OpaqueKind, name: &str) -> Option<StdFn> {
         | OpaqueKind::TcpStream
         | OpaqueKind::Poller
         | OpaqueKind::PollEvent => net::lookup_opaque_method(kind, name).map(StdFn::Net),
+        OpaqueKind::Command | OpaqueKind::Output | OpaqueKind::ExitStatus => {
+            process::lookup_opaque_method(kind, name).map(StdFn::Process)
+        }
     }
 }
 

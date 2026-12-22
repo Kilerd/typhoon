@@ -136,6 +136,8 @@ pub enum NativeOnlyForm {
     ModuleImport,
     /// An item import (`import std.<mod>.<Item>`).
     ItemImport,
+    /// A type annotation referencing a native-only type (`process.Command`).
+    TypeRef,
     /// A call expression (`extern` function or native-only `std` function).
     Call,
 }

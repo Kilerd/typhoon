@@ -1,0 +1,54 @@
+# std.process Command.stdin(), env_clear(), env() last-write-wins, and Command reuse (RFC-0017).
+# milestone: M4
+# wasm: error only available on the native target
+# expect: stdin-str:hello-from-str
+# expect: stdin-bytes:hello-from-bytes
+# expect: empty-eof:0
+# expect: unset-eof:0
+# expect: True hello
+# expect: 0 again
+
+import std.io;
+import std.process;
+
+fn main() -> Result<None, io.IoError> {
+    let o1 = process.command("/bin/sh")
+        .args(["-c", "IFS= read -r line; printf 'stdin-str:%s' \"$line\""])
+        .stdin("hello-from-str\n")
+        .output()?;
+    print(o1.stdout().decode_lossy());
+
+    let mut buf = b"hello-from-bytes\n";
+    let cmd_bytes = process.command("/bin/sh")
+        .args(["-c", "IFS= read -r line; printf 'stdin-bytes:%s' \"$line\""])
+        .stdin(buf);
+    buf.clear();
+    let o2 = cmd_bytes.output()?;
+    print(o2.stdout().decode_lossy());
+
+    let o3 = process.command("/bin/sh")
+        .args(["-c", "if IFS= read -r line; then printf 'got:%s' \"$line\"; else printf 'empty-eof:0'; fi"])
+        .stdin("")
+        .output()?;
+    print(o3.stdout().decode_lossy());
+
+    let o4 = process.command("/bin/sh")
+        .args(["-c", "if IFS= read -r line; then printf 'got:%s' \"$line\"; else printf 'unset-eof:0'; fi"])
+        .output()?;
+    print(o4.stdout().decode_lossy());
+
+    let cmd = process.command("/bin/sh");
+    cmd.args(["-c", "printf '%s' \"$GREETING\""]);
+    cmd.env("STALE", "1");
+    cmd.env_clear();
+    cmd.env("GREETING", "old");
+    cmd.env("GREETING", "hello");
+
+    let first = cmd.output()?;
+    print(first.status().success(), first.stdout().decode_lossy());
+
+    cmd.env("GREETING", "again");
+    let second = cmd.output()?;
+    print(second.status().code(), second.stdout().decode_lossy());
+    return Ok(None);
+}

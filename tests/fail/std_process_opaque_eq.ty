@@ -1,0 +1,23 @@
+# Opaque std.process types cannot be compared with == or != (RFC-0017 §4.1 #4).
+# milestone: M4
+# error: `std.process.Command` values cannot be compared with `==`
+# error: `std.process.Output` values cannot be compared with `!=`
+# error: `std.process.ExitStatus` values cannot be compared with `==`
+# errors: 3
+
+import std.process;
+
+fn check(
+    a: process.Command,
+    b: process.Command,
+    o1: process.Output,
+    o2: process.Output,
+    s1: process.ExitStatus,
+    s2: process.ExitStatus,
+) {
+    let _ = a == b;
+    let _ = o1 != o2;
+    let _ = s1 == s2;
+}
+
+fn main() {}

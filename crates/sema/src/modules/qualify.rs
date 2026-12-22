@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
+use super::qualify_reflect::QualifyReflect;
 use super::{Binding, ItemKind, ModuleId, ModuleInfo, UNRESOLVED};
 use crate::check::Checker;
 use crate::ffi::{NativeOnlyForm, NativeOnlyKind, NativeOnlyUse};
@@ -44,12 +45,8 @@ pub(crate) struct Qualify<'q, 'a> {
     /// body, so local variables shadowing imported `std` items do not count as
     /// name-resolvable native-only calls (RFC-0012 §4.6 #3).
     pub(super) locals: HashSet<String>,
-    /// Active compile-time descriptors (`f`, `m`) in enclosing reflection
-    /// scopes (RFC-0016 §4.2 #2, §4.3 #4).
-    pub(super) descriptors: Vec<String>,
-    /// Active `const match` type-pattern binders (`E`, `K`, `V`, `U`) in
-    /// enclosing arm scopes (RFC-0016 §4.4 #2).
-    pub(super) type_binders: Vec<String>,
+    /// Active reflection descriptor and type-pattern binder stacks (RFC-0016).
+    pub(super) reflect: QualifyReflect,
     /// Whether the walk is currently inside a function or method body, where
     /// C calls count as native-only uses (RFC-0007 §4.10 #1).
     in_fn_body: bool,
@@ -62,8 +59,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
             module,
             shadowed: HashSet::new(),
             locals: HashSet::new(),
-            descriptors: Vec::new(),
-            type_binders: Vec::new(),
+            reflect: QualifyReflect::default(),
             in_fn_body: false,
         }
     }
@@ -142,8 +138,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
     fn function(&mut self, decl: &mut ast::FnDecl) {
         self.shadowed.clear();
         self.locals.clear();
-        self.descriptors.clear();
-        self.type_binders.clear();
+        self.reflect.clear();
         self.generics(&mut decl.generics);
         for param in &mut decl.params {
             if !param.is_self {
@@ -165,8 +160,7 @@ impl<'q, 'a> Qualify<'q, 'a> {
         self.in_fn_body = saved;
         self.shadowed.clear();
         self.locals.clear();
-        self.descriptors.clear();
-        self.type_binders.clear();
+        self.reflect.clear();
     }
 
     fn generics(&mut self, generics: &mut [ast::GenericParam]) {
@@ -859,12 +853,21 @@ impl<'q, 'a> Qualify<'q, 'a> {
                 if self.is_descriptor_type_proj(name) {
                     return;
                 }
+                let qualified = if name.as_ident().is_none() {
+                    Some((name.to_string(), name.span()))
+                } else {
+                    None
+                };
                 let resolved = match name.as_ident() {
                     Some(ident) => self.plain_type(ident),
                     None => self.resolve(name),
                 };
                 if !resolved {
                     ty.kind = ast::TypeExprKind::Error;
+                } else if let Some((display, span)) = qualified
+                    && let Some(ident) = name.as_ident()
+                {
+                    self.record_native_only_type_ref(ident.as_str(), display, span);
                 }
             }
             ast::TypeExprKind::Union(members) => {
@@ -874,6 +877,33 @@ impl<'q, 'a> Qualify<'q, 'a> {
             }
             ast::TypeExprKind::None | ast::TypeExprKind::Error => {}
         }
+    }
+
+    /// Records a qualified type annotation targeting a native-only virtual
+    /// standard library type (RFC-0017 §4.9 #2). Runs unconditionally across
+    /// all type positions (signatures, struct fields, generic arguments), not
+    /// gated on `in_fn_body`.
+    fn record_native_only_type_ref(&mut self, key: &str, display: String, span: Span) {
+        let Some(item) = crate::stdlib::lookup_key(key) else {
+            return;
+        };
+        if item.targets != crate::stdlib::Targets::NativeOnly
+            || !matches!(item.kind, crate::stdlib::StdItemKind::Type(_))
+        {
+            return;
+        }
+        let entry_import = self.checker.modules.entry_import_of(self.module);
+        self.checker.record_native_only(
+            self.module,
+            NativeOnlyUse {
+                display,
+                source: item.module.to_string(),
+                span,
+                entry_import,
+                kind: NativeOnlyKind::StdVirtual,
+                form: NativeOnlyForm::TypeRef,
+            },
+        );
     }
 
     /// Whether the plain type name `name` may stand: a builtin type, which

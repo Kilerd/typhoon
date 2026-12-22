@@ -1,0 +1,12 @@
+# Builtin opaque std.process types reject impl blocks (RFC-0017 §4.1 #4).
+# milestone: M4
+# error: cannot implement anything for the builtin type `std.process.Command`
+# errors: 1
+
+import std.process;
+
+impl process.Command {
+    fn run_it(self) {}
+}
+
+fn main() {}

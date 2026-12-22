@@ -1,0 +1,18 @@
+# Command.output() and Command.status() return Result and cannot be discarded (RFC-0017 §4.1 #6).
+# milestone: M4
+# error: unused `Result` value
+# errors: 2
+
+import std.process;
+
+fn discard_all(cmd: process.Command) {
+    cmd.arg("a");
+    cmd.args(["b"]);
+    cmd.stdin("c");
+    cmd.env("K", "V");
+    cmd.env_clear();
+    cmd.output();
+    cmd.status();
+}
+
+fn main() {}

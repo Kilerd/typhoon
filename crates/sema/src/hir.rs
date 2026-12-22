@@ -25,7 +25,7 @@ pub use crate::ffi::{
     ExternAbi, ExternCall, ExternRet, ExternType, LinkInput, LinkKind, NativeOnlyForm,
     NativeOnlyKind, NativeOnlyUse,
 };
-pub use crate::stdlib::{NetFn, StdFn};
+pub use crate::stdlib::{NetFn, ProcessFn, StdFn};
 pub use typhoon_ast::Variant;
 
 mod bytes;

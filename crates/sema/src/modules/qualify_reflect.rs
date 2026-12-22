@@ -13,17 +13,35 @@ use typhoon_diag::{Diagnostic, Span};
 use super::Binding;
 use super::qualify::Qualify;
 
+/// Lexical reflection-scope stacks held on [`Qualify`] (RFC-0016 §4.2 #2,
+/// §4.3 #4, §4.4 #2).
+#[derive(Default)]
+pub(super) struct QualifyReflect {
+    /// Active compile-time descriptors (`f`, `m`).
+    descriptors: Vec<String>,
+    /// Active `const match` type-pattern binders (`E`, `K`, `V`, `U`).
+    type_binders: Vec<String>,
+}
+
+impl QualifyReflect {
+    /// Clears both stacks at function boundaries.
+    pub(super) fn clear(&mut self) {
+        self.descriptors.clear();
+        self.type_binders.clear();
+    }
+}
+
 impl Qualify<'_, '_> {
     /// Whether `name` is an active compile-time descriptor in this lexical
     /// scope.
     pub(super) fn is_descriptor(&self, name: &str) -> bool {
-        self.descriptors.iter().any(|d| d == name)
+        self.reflect.descriptors.iter().any(|d| d == name)
     }
 
     /// Whether `name` is an active `const match` type-pattern binder in this
     /// lexical scope.
     pub(super) fn is_type_binder(&self, name: &str) -> bool {
-        self.type_binders.iter().any(|b| b == name)
+        self.reflect.type_binders.iter().any(|b| b == name)
     }
 
     /// Whether `path` is a two-segment descriptor type projection (`f.Type`).
@@ -57,14 +75,14 @@ impl Qualify<'_, '_> {
             ast::ConstMatchKind::Type { subject, arms } => {
                 self.ty(subject);
                 for arm in arms {
-                    let binder_mark = self.type_binders.len();
+                    let binder_mark = self.reflect.type_binders.len();
                     let saved_shadowed = self.shadowed.clone();
                     let saved_locals = self.locals.clone();
                     self.qualify_type_pattern(&mut arm.pattern);
                     self.block(&mut arm.body);
                     self.locals = saved_locals;
                     self.shadowed = saved_shadowed;
-                    self.type_binders.truncate(binder_mark);
+                    self.reflect.type_binders.truncate(binder_mark);
                 }
             }
             ast::ConstMatchKind::Variant { .. } => {
@@ -90,12 +108,12 @@ impl Qualify<'_, '_> {
         match &mut unrolled.iter {
             ast::ConstIter::Fields(ty) | ast::ConstIter::TupleFields(ty) => {
                 self.ty(ty);
-                let desc_mark = self.descriptors.len();
+                let desc_mark = self.reflect.descriptors.len();
                 let saved_shadowed = self.shadowed.clone();
                 self.declare_descriptor(&unrolled.var);
                 self.block(&mut unrolled.body);
                 self.shadowed = saved_shadowed;
-                self.descriptors.truncate(desc_mark);
+                self.reflect.descriptors.truncate(desc_mark);
             }
             ast::ConstIter::Variants(_) => {
                 self.checker
@@ -115,12 +133,12 @@ impl Qualify<'_, '_> {
             return;
         };
         self.ty(&mut build.target);
-        let desc_mark = self.descriptors.len();
+        let desc_mark = self.reflect.descriptors.len();
         let saved_shadowed = self.shadowed.clone();
         self.declare_descriptor(&fields.var);
         self.block(&mut fields.body);
         self.shadowed = saved_shadowed;
-        self.descriptors.truncate(desc_mark);
+        self.reflect.descriptors.truncate(desc_mark);
     }
 
     fn qualify_meta_expr(&mut self, meta: &mut ast::MetaExpr, span: Span) {
@@ -188,7 +206,7 @@ impl Qualify<'_, '_> {
             );
             self.shadowed.insert(text.to_string());
         }
-        self.descriptors.push(text.to_string());
+        self.reflect.descriptors.push(text.to_string());
     }
 
     /// Declares a `const match` type-pattern binder in the current arm scope,
@@ -221,6 +239,6 @@ impl Qualify<'_, '_> {
             );
             self.shadowed.insert(text.to_string());
         }
-        self.type_binders.push(text.to_string());
+        self.reflect.type_binders.push(text.to_string());
     }
 }
