@@ -1,0 +1,108 @@
+# Recursive generic enums and batch layout freezing (RFC-0008 §4.2 #3):
+# 1. Cross-generic cycle `A -> Pair<A> -> A` automatically classifies both as
+#    Tier 3;
+# 2. Non-recursive `Pair<B>` inside `struct S { p: Pair<B> }` in both
+#    declaration orders (before and after `B`) and `Box<Pair<B>>` computes
+#    `has_pointers = true` so Boehm GC scans live strings inside `Pair<B>`;
+# 3. Recursive generic `Tree<T>` with Unit, Tuple, and Named variants plus
+#    `Tree<T> | None`.
+# milestone: M4
+# expect: 10 True
+# expect: hello-0 hello-63 hello-0 hello-63 hello-0 hello-63
+# expect: 15 Tree.Branch(left=Tree.Leaf(2), value=5, right=Tree.Branch(left=Tree.Empty, value=8, right=Tree.Empty)) True
+
+@derive(Eq, Repr)
+struct SBefore {
+    p: Pair<B>
+}
+
+@derive(Eq, Repr)
+enum Pair<T> {
+    Both(T, T)
+}
+
+@derive(Eq, Repr)
+enum B {
+    Text(str)
+    Flag(bool)
+}
+
+@derive(Eq, Repr)
+struct SAfter {
+    p: Pair<B>
+}
+
+struct Box<T> {
+    item: T
+}
+
+@derive(Eq, Repr)
+enum A {
+    Leaf(int)
+    Node(Pair<A>)
+}
+
+@derive(Eq, Repr)
+enum Tree<T> {
+    Empty
+    Leaf(T)
+    Branch(left: Tree<T>, value: T, right: Tree<T>)
+}
+
+fn sum_a(x: A) -> int {
+    match x {
+        A.Leaf(n) => { return n; }
+        A.Node(Pair.Both(l, r)) => { return sum_a(l) + sum_a(r); }
+    }
+}
+
+fn first_text(p: Pair<B>) -> str {
+    match p {
+        Pair.Both(B.Text(s), _) => { return s; }
+        _ => { return ""; }
+    }
+}
+
+fn sum_tree(t: Tree<int>) -> int {
+    match t {
+        Tree.Empty => { return 0; }
+        Tree.Leaf(n) => { return n; }
+        Tree.Branch(left=l, value=v, right=r) => {
+            return sum_tree(l) + v + sum_tree(r);
+        }
+    }
+}
+
+fn main() {
+    let a = A.Node(Pair.Both(A.Leaf(3), A.Node(Pair.Both(A.Leaf(4), A.Leaf(3)))));
+    let maybe_a: A | None = a;
+    print(sum_a(a), maybe_a is not None);
+
+    # Exercise Boehm GC scanning of `SBefore`, `SAfter`, and `Box<Pair<B>>`.
+    let mut bs: list<SBefore> = [];
+    let mut as_: list<SAfter> = [];
+    let mut boxes: list<Box<Pair<B>>> = [];
+    for i in range(64) {
+        let s = f"hello-{i}";
+        let p = Pair.Both(B.Text(s), B.Flag(i % 2 == 0));
+        bs.append(SBefore(p=p));
+        as_.append(SAfter(p=p));
+        boxes.append(Box(item=p));
+    }
+    print(
+        first_text(bs[0].p),
+        first_text(bs[63].p),
+        first_text(as_[0].p),
+        first_text(as_[63].p),
+        first_text(boxes[0].item),
+        first_text(boxes[63].item),
+    );
+
+    let t = Tree.Branch(
+        left=Tree.Leaf(2),
+        value=5,
+        right=Tree.Branch(left=Tree.Empty, value=8, right=Tree.Empty),
+    );
+    let maybe_t: Tree<int> | None = t;
+    print(sum_tree(t), t, maybe_t is not None);
+}

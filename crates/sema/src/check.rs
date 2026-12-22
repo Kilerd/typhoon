@@ -63,11 +63,10 @@ pub(crate) struct ConstEntry {
     pub(crate) span: Span,
 }
 
-/// A declared struct: its id, the type of its instances, and the constant
-/// defaults of its fields (one slot per field, in declaration order).
+/// A declared struct: its id, name span, and the constant defaults of its
+/// fields (one slot per field, in declaration order).
 pub(crate) struct StructEntry {
     pub(crate) id: StructId,
-    pub(crate) ty: TypeId,
     pub(crate) name_span: Span,
     pub(crate) defaults: Vec<Option<ConstValue>>,
 }

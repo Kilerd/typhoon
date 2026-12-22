@@ -470,9 +470,11 @@ impl Checker<'_> {
     /// standard-library item, which a call by that name reaches.
     pub(crate) fn names_item(&self, key: &str) -> bool {
         self.classes.contains_key(key)
+            || self.enums.by_key.contains_key(key)
             || self.fn_index.contains_key(key)
             || self.consts.contains_key(key)
             || self.generics.has_fn(key)
+            || self.generics.has_enum(key)
             || self.ffi.blocks.contains_key(key)
             || crate::stdlib::lookup_key(key).is_some()
     }
@@ -506,6 +508,17 @@ impl Checker<'_> {
     /// Whether `name` names a generic struct.
     pub(crate) fn has_template(&self, name: &ast::Ident) -> bool {
         self.generics.has_class(&self.key_of(name))
+    }
+
+    /// Whether `name` names a generic enum.
+    pub(crate) fn has_enum_template(&self, name: &ast::Ident) -> bool {
+        self.generics.has_enum(&self.key_of(name))
+    }
+
+    /// Whether `name` names a generic struct or enum.
+    pub(crate) fn has_type_template(&self, name: &ast::Ident) -> bool {
+        let key = self.key_of(name);
+        self.generics.has_class(&key) || self.generics.has_enum(&key)
     }
 
     /// The key the declaration named `name` registers.

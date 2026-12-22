@@ -58,3 +58,35 @@ fn counts_are_pluralized() {
     assert_eq!(count(2, "argument"), "2 arguments");
     assert_eq!(count(0, "argument"), "0 arguments");
 }
+
+#[test]
+fn generic_enum_uninferrable_type_arg_help_matches_rfc() {
+    let src = "\
+enum Either<L, R> {
+    Left(L)
+    Right(R)
+}
+
+fn main() {
+    let x = Either.Left(42);
+}
+";
+    let mut sources = typhoon_diag::SourceMap::new();
+    let file = sources.add("main.ty", src);
+    let mut diags = typhoon_diag::Diagnostics::new();
+    let module = typhoon_parser::parse_module(file, src, &mut diags);
+    assert!(crate::check_module(&module, file, &mut diags).is_none());
+    assert_eq!(diags.len(), 1);
+    let diag = &diags.as_slice()[0];
+    assert_eq!(
+        diag.message,
+        "cannot infer type argument `R` for `Either.Left`"
+    );
+    assert!(
+        diag.help
+            .iter()
+            .any(|h| h == "annotate the type or write `Either<int, R>.Left(...)`"),
+        "unexpected help: {:?}",
+        diag.help
+    );
+}

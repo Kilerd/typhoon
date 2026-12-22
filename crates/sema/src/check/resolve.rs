@@ -145,9 +145,9 @@ impl Checker<'_> {
                 self.unsupported(span, &what, "M3");
                 TypeId::ERROR
             }
-            // DESIGN §3.9: a type parameter in scope, or a generic class.
+            // DESIGN §3.9, RFC-0008 §4.2 #2: a type parameter, or a generic type.
             _ if self.type_param(text).is_some() => self.resolve_type_param(name, args, span),
-            _ if self.has_template(name) => self.resolve_generic_class(name, args, span),
+            _ if self.has_type_template(name) => self.resolve_generic_nominal(name, args, span),
             // RFC-0006 §4.5: an opaque type of the standard library.
             _ if let Some(kind) = crate::stdlib::lookup_type(&self.key_of(name)) => {
                 if !args.is_empty() {
@@ -190,6 +190,19 @@ impl Checker<'_> {
                     TypeId::ERROR
                 }
             },
+        }
+    }
+
+    fn resolve_generic_nominal(
+        &mut self,
+        name: &ast::Ident,
+        args: &[TypeId],
+        span: Span,
+    ) -> TypeId {
+        if self.has_enum_template(name) {
+            self.resolve_generic_enum(name, args, span)
+        } else {
+            self.resolve_generic_class(name, args, span)
         }
     }
 }

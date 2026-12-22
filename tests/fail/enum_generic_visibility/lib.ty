@@ -1,0 +1,16 @@
+struct Secret {
+    x: int
+}
+
+trait PrivateTrait {
+    fn tag(self) -> int;
+}
+
+pub enum LeakPayload<T> {
+    Item(T)
+    Hidden(Secret)
+}
+
+pub enum LeakBound<T: PrivateTrait> {
+    One(T)
+}

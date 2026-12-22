@@ -430,7 +430,7 @@ fn main() {
 | 错误处理 | `Result<T, E>`、`Ok(x)` / `Err(e)`、后缀 `?`、`is Ok` / `is Err`（RFC-0004，取代 `try` / `except E as e` / `finally` / `raise`，这四个词仍是保留字） | M4（已提前实现） |
 | 模块 | `import a.b`（绑定 `b`）、`import a.b as x`、`import a.b.Item`（导入一个 `pub` 条目）；`from foo import bar` 写作 `import foo.bar`（RFC-0005） | M4（已提前实现） |
 | C FFI | `@link("...")` 与 `extern Name { fn ... }` 具名外部块，调用写作 `Name.f(...)`（RFC-0007，仅原生后端） | M4（已实现） |
-| `enum` 与模式匹配 | `enum E { A, B(int), C(x: int) }`、`match x { P => { ... } }`（语句与整句位置表达式，RFC-0008、RFC-0015 §4.7）；`enum` 是保留字，`case` 保留并报 `` `case` is not used in `match` `` | B1（实现中：非泛型 `enum` 与 `match` 语句/表达式已实现，见 3.4、3.11 与 4.1；泛型 `enum` 暂报 `not supported yet`） |
+| `enum` 与模式匹配 | `enum E { A, B(int), C(x: int) }`、`match x { P => { ... } }`（语句与整句位置表达式，RFC-0008、RFC-0015 §4.7）；`enum` 是保留字，`case` 保留并报 `` `case` is not used in `match` `` | B1（实现中：非泛型与泛型 `enum` 及 `match` 语句/表达式已实现，见 3.4、3.11、4.1 与 4.5；`dict`/`set` 枚举键待后续合入） |
 
 ```typhoon
 # M3
@@ -699,7 +699,7 @@ fn main() {
 
 ### 4.5 泛型的实现：单态化
 
-每个 `(泛型函数, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。入口模块的条目保持这些裸名字；非入口模块 `a.b` 的条目在符号里凡是出现条目名的地方都写作 `a$b$Name`（RFC-0005）：`ty_user_geo$area`、`ty_method_geo$shapes$Circle.area`、类型实参里的 `ty_user_first.Lgeo$Point.G`。`$` 可以出现在不加引号的 LLVM 标识符里，却不会出现在 Typhoon 标识符里，所以限定的符号之间、与裸符号之间都不会冲突，单文件程序的输出也不变。`extern` 块里的函数不改名，原样使用其 C 符号名；`main`、`GC_*`、`__*` 与 `_[A-Z]*` 在所有模块禁止声明，`ty_*` 仅保留给 `std` 模块（RFC-0007 §4.6 #3–#4）。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
+每个 `(泛型函数/结构体/枚举, 类型实参元组)` 组合生成一份特化代码，符号名做 name mangling：函数是 `ty_user_<名字>`，方法与关联函数是 `ty_method_<struct/enum 名>.<名字>`（`.` 不会出现在标识符里，所以方法与函数、`A.b__c` 与 `A__b.c` 互不冲突），类型实参里的 `<` `>` `,` `|` 转义成 `.L` `.G` `.C` `.U`，sema 自己写的辅助函数是 `ty_builtin_…`。入口模块的条目保持这些裸名字；非入口模块 `a.b` 的条目在符号里凡是出现条目名的地方都写作 `a$b$Name`（RFC-0005）：`ty_user_geo$area`、`ty_method_geo$shapes$Circle.area`、类型实参里的 `ty_user_first.Lgeo$Point.G`。`$` 可以出现在不加引号的 LLVM 标识符里，却不会出现在 Typhoon 标识符里，所以限定的符号之间、与裸符号之间都不会冲突，单文件程序的输出也不变。泛型 `enum`（RFC-0008）按同样的记忆化与深度/实例数上限单态化，支持变体构造双向推断、显式类型实参（含无括号单元变体 `Opt<int>.Empty`）、`impl<T>` 与 `@derive(Eq, Ord, Hash, Repr)`；其三档布局在收集结束与函数体检查期按批经 Tarjan SCC 冻结后再计算依赖它的 `StructInfo.has_pointers`，使档位与 GC 扫描判定不受声明顺序影响。`extern` 块里的函数不改名，原样使用其 C 符号名；`main`、`GC_*`、`__*` 与 `_[A-Z]*` 在所有模块禁止声明，`ty_*` 仅保留给 `std` 模块（RFC-0007 §4.6 #3–#4）。好处是零抽象开销、可完全内联、数值代码可向量化；代价是编译时间与二进制体积随实例化数量增长（后续可加实例化缓存与代码去重）。
 
 ### 4.6 内建函数与输出格式
 

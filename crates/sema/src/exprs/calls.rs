@@ -94,7 +94,7 @@ impl Checker<'_> {
             .get(&(Nominal::Struct(class), name.name.clone()))
             .copied()
             // The methods of a generic class are instantiated on first call.
-            .or_else(|| self.instantiate_method(class, name))
+            .or_else(|| self.instantiate_method(Nominal::Struct(class), name))
         {
             // A bounded type parameter only promises its traits' parameter
             // types, not their names (DESIGN §3.11).
@@ -107,7 +107,7 @@ impl Checker<'_> {
             }
             Some(func) => self.check_user_call(func, name.span, args, span, Some(recv)),
             // It exists but could not be instantiated; that was reported.
-            None if self.is_generic_method(class, name.as_str()) => {
+            None if self.is_generic_method(Nominal::Struct(class), name.as_str()) => {
                 for arg in args {
                     self.check_expr(&arg.value);
                 }

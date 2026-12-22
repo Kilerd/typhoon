@@ -7,7 +7,7 @@ use typhoon_diag::{Diagnostic, Span};
 use super::Builtin;
 use crate::check::Checker;
 use crate::hir;
-use crate::types::{Nominal, StructId, Type, TypeId, VariantShape};
+use crate::types::{Nominal, Type, TypeId, VariantShape};
 
 impl Checker<'_> {
     /// Checks that every field of `class` implements `builtin`, which a
@@ -87,11 +87,11 @@ impl Checker<'_> {
         }
     }
 
-    /// The derived method `name` of an instance of the generic struct
+    /// The derived method `name` of an instance of the generic struct or enum
     /// `template`, when the template derives the trait.
     pub(crate) fn derive_for_instance(
         &mut self,
-        class: StructId,
+        class: Nominal,
         template: &str,
         name: &ast::Ident,
     ) -> Option<hir::FuncId> {
@@ -99,7 +99,6 @@ impl Checker<'_> {
         if !self.template_derives(template, name.as_str()) {
             return None;
         }
-        let class = Nominal::Struct(class);
         let (_, span) = self
             .traits
             .template_declared

@@ -40,15 +40,24 @@ impl Checker<'_> {
             ast::CmpOp::NotIn => return self.check_in(left, &entry.rhs, true, entry.op_span, span),
         };
 
-        // `Ok(1) == r` checks `r` first (RFC-0004 §4.2 #2).
-        let (lhs, rhs) = match self.ctor_first_operands(left, &entry.rhs) {
+        // `Ok(1) == r` and `Either.Left(1) == x` check the right operand first
+        // (RFC-0004 §4.2 #2, RFC-0008 §4.2 #2).
+        let (lhs, mut rhs) = match self.ctor_first_operands(left, &entry.rhs) {
             Some((lhs, rhs)) => (lhs, Some(rhs)),
             None => (self.check_expr(left), None),
         };
-        // DESIGN §3.11: on a class instance a comparison calls `__eq__` or
+        // DESIGN §3.11: on a class or enum a comparison calls `__eq__` or
         // `__lt__`.
-        if self.types.nominal_of(lhs.ty).is_some() && rhs.is_none() {
-            return self.class_compare(entry.op, op, entry.op_span, lhs, &entry.rhs, span);
+        if self.types.nominal_of(lhs.ty).is_some() {
+            match rhs.take() {
+                None => {
+                    return self.class_compare(entry.op, op, entry.op_span, lhs, &entry.rhs, span);
+                }
+                Some(r) if self.types.as_optional(r.ty).is_none() => {
+                    return self.class_compare_checked(entry.op, op, entry.op_span, lhs, r, span);
+                }
+                Some(r) => rhs = Some(r),
+            }
         }
         let rhs = match rhs {
             Some(rhs) => rhs,

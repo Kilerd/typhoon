@@ -132,3 +132,79 @@ fn value_recursion_through_other_enums_is_tier_3() {
     assert!(!info(&program, "Leaf").is_recursive);
     assert_eq!(inline(&program, "Leaf").slots, [SlotClass::Ptr]);
 }
+
+#[test]
+fn generic_tuple_variant_too_few_args_points_to_call_site() {
+    let src = concat!(
+        "enum Either<L, R> {\n",
+        "    Left(L)\n",
+        "    Right(R)\n",
+        "}\n",
+        "\n",
+        "fn main() {\n",
+        "    let _ = Either.Left();\n",
+        "}\n",
+    );
+    let mut sources = SourceMap::new();
+    let file = sources.add("main.ty", src);
+    let mut diags = Diagnostics::new();
+    let module = typhoon_parser::parse_module(file, src, &mut diags);
+    assert!(check_module(&module, file, &mut diags).is_none());
+    let diag = diags
+        .iter()
+        .find(|d| {
+            d.message
+                .contains("`Either.Left` takes 1 argument but 0 were supplied")
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "unexpected diagnostics:\n{}",
+                render_all(&diags, &sources, false)
+            )
+        });
+    let label = diag.labels.first().expect("primary label");
+    let call_pos = src.find("Either.Left()").expect("call site") + "Either.".len();
+    assert_eq!(label.span.start as usize, call_pos);
+    assert_eq!(label.span.end as usize, call_pos + "Left".len());
+}
+
+#[test]
+fn on_demand_batch_freezes_generic_cycle_and_pair_tier_2() {
+    let program = ok(concat!(
+        "enum Pair<T> {\n    Both(T, T)\n}\n\n",
+        "enum WithStr {\n    Text(str)\n    Flag\n}\n\n",
+        "enum OnlyScalar {\n    Num(int)\n    Flag\n}\n\n",
+        "struct Holder<T> {\n    p: Pair<T>\n}\n\n",
+        "enum Ping<T> {\n    Stop(T)\n    ToPong(Pong<T>)\n}\n\n",
+        "enum Pong<T> {\n    Leaf(T)\n    ToPing(Ping<T>)\n}\n\n",
+        "fn main() {\n",
+        "    let _: Pair<WithStr> = Pair.Both(WithStr.Text(\"a\"), WithStr.Flag);\n",
+        "    let _: Pair<OnlyScalar> = Pair.Both(OnlyScalar.Num(1), OnlyScalar.Flag);\n",
+        "    let _: Holder<str> = Holder(p=Pair.Both(\"a\", \"b\"));\n",
+        "    let _: Ping<int> = Ping.Stop(1);\n",
+        "}\n",
+    ));
+    for name in ["Ping", "Pong"] {
+        let e = info(&program, name);
+        assert!(e.is_recursive, "{name}");
+        assert_eq!(e.layout, EnumLayout::Heap, "{name}");
+    }
+    let pairs: Vec<_> = program
+        .types
+        .enums()
+        .iter()
+        .filter(|e| e.name == "Pair")
+        .collect();
+    assert_eq!(pairs.len(), 3);
+    for pair in pairs {
+        assert!(!pair.is_recursive);
+        assert!(matches!(pair.layout, EnumLayout::Inline(_)));
+    }
+    let holder = program
+        .types
+        .classes()
+        .iter()
+        .find(|c| c.name == "Holder<str>")
+        .expect("Holder<str> instantiated");
+    assert!(holder.has_pointers);
+}
