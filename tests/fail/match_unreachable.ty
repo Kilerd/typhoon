@@ -11,7 +11,7 @@
 # error: unreachable pattern in `|`
 # error: this pattern is already covered by an earlier pattern
 
-enum Color {
+union Color {
     Red
     Green
     Blue

@@ -157,8 +157,10 @@ impl Checker<'_> {
                     .collect();
                 ResolvedIter::Descriptors(list)
             }
-            // Enum iterables were already reported by Qualify.
-            ast::ConstIter::Variants(_) | ast::ConstIter::VariantFields(_) => ResolvedIter::Error,
+            // Union/enum iterables were already reported by Qualify.
+            ast::ConstIter::Variants(_)
+            | ast::ConstIter::VariantFields(_)
+            | ast::ConstIter::Members(_) => ResolvedIter::Error,
         }
     }
 }

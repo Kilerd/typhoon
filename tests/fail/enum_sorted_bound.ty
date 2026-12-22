@@ -6,7 +6,7 @@
 # error: the type `Rank` does not implement the trait `Ord`
 
 @derive(Eq, Hash, Repr)
-enum Rank {
+union Rank {
     Two
     Ace
 }

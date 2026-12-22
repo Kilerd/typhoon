@@ -7,7 +7,7 @@
 # error: type pattern binding `Opt` shadows type `Opt` in scope
 # error: compile-time descriptor `Opt` shadows an existing `Opt` in scope
 
-enum Opt<T> {
+union Opt<T> {
     Empty
     Some(T)
 }

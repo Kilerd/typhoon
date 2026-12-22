@@ -802,7 +802,8 @@ impl Checker<'_> {
                     .with_label(value.span, format!("the elements are `{name}`"))
                     .with_help(
                         "`sorted` orders `int`, `float`, `bool`, `str`, tuples, and \
-                         structs and enums with `__lt__` and `__eq__` (derive `Eq` and `Ord`)",
+                         structs, unions and enums with `__lt__` and `__eq__` (derive `Eq` and \
+                         `Ord`)",
                     )
                     .with_note("see DESIGN.md section 3.11"),
             );

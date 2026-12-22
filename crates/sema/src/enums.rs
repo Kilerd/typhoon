@@ -47,6 +47,7 @@ impl Checker<'_> {
             base: decl.name.name.clone(),
             args: Vec::new(),
         });
+        self.types.set_enum_kind(id, decl.kind);
         let entry = EnumEntry {
             id,
             name_span: decl.name.span,
@@ -74,12 +75,13 @@ impl Checker<'_> {
                 .iter()
                 .find(|v| v.name.name == variant.name.name)
             {
+                let item_noun = crate::types::enum_item_noun(decl.kind);
                 self.error(
                     Diagnostic::error(format!(
-                        "the variant `{}` is declared twice",
+                        "the {item_noun} `{}` is declared twice",
                         variant.name.as_str()
                     ))
-                    .with_label(variant.name.span, "duplicate variant")
+                    .with_label(variant.name.span, format!("duplicate {item_noun}"))
                     .with_secondary(first.name.span, "first declared here"),
                 );
             }

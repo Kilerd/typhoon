@@ -3,11 +3,11 @@
 # identity (RFC-0008 4.2 #1, 4.5 #3).
 # milestone: M4
 # errors: 1
-# error: `is` cannot compare enum values
+# error: `is` cannot compare union values
 # error: use `==` or `match` instead
 
 @derive(Eq)
-enum Color {
+union Color {
     Red
     Green
 }

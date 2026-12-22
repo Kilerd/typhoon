@@ -147,7 +147,7 @@ fn a_payload_of_ten_thousand_fields_no_arm_names() {
     let ty = join(MEMBERS, ", ", |_| "E".to_string());
     let arm = join(MEMBERS, ", ", |_| "E.A".to_string());
     let src = format!(
-        "enum E {{\n    A\n    B({fields})\n}}\n\nfn f(t: tuple<{ty}>) {{\n    match t {{\n        ({arm}) => {{}}\n    }}\n}}\n"
+        "union E {{\n    A\n    B({fields})\n}}\n\nfn f(t: tuple<{ty}>) {{\n    match t {{\n        ({arm}) => {{}}\n    }}\n}}\n"
     );
     let (messages, _) = check(&src);
     assert_eq!(messages, ["non-exhaustive match"]);
@@ -162,7 +162,7 @@ fn ten_thousand_alternatives_that_leave_out_named_fields() {
     let fields = join(FIELDS - 1, ", ", |i| format!("f{i}: int"));
     let alternatives = join(ALTERNATIVES, " | ", |i| format!("E.V(k={i}, ..)"));
     let src = format!(
-        "enum E {{\n    V(k: int, {fields})\n}}\n\nfn f(e: E) {{\n    match e {{\n        {alternatives} => {{}}\n        _ => {{}}\n    }}\n}}\n"
+        "union E {{\n    V(k: int, {fields})\n}}\n\nfn f(e: E) {{\n    match e {{\n        {alternatives} => {{}}\n        _ => {{}}\n    }}\n}}\n"
     );
     let (messages, _) = check(&src);
     assert_eq!(messages, [TOO_COMPLEX]);
@@ -190,7 +190,7 @@ fn a_long_name_in_the_help_of_many_unreachable_arms() {
     let name = format!("R{}", "x".repeat((64 << 10) - 1));
     let arms = join(10_000, "\n", |_| "        _ => {}".to_string());
     let src = format!(
-        "enum Color {{\n    {name}\n    Blue\n}}\n\nfn f(c: Color) {{\n    match c {{\n        {name} => {{}}\n{arms}\n    }}\n}}\n"
+        "union Color {{\n    {name}\n    Blue\n}}\n\nfn f(c: Color) {{\n    match c {{\n        {name} => {{}}\n{arms}\n    }}\n}}\n"
     );
     let (messages, _) = check(&src);
     assert_eq!(messages, [TOO_COMPLEX]);
@@ -261,7 +261,7 @@ fn ten_thousand_arms_that_name_a_variant_the_enum_does_not_have() {
     let variants = join(VARIANTS, "\n", |i| format!("    V{i}"));
     let arms = join(10_000, "\n", |_| "        E.Nope => {}".to_string());
     let src = format!(
-        "enum E {{\n{variants}\n}}\n\nfn f(e: E) {{\n    match e {{\n{arms}\n        _ => {{}}\n    }}\n}}\n"
+        "union E {{\n{variants}\n}}\n\nfn f(e: E) {{\n    match e {{\n{arms}\n        _ => {{}}\n    }}\n}}\n"
     );
     let (messages, _) = check(&src);
     assert_eq!(messages, [TOO_COMPLEX]);
@@ -274,7 +274,7 @@ fn ten_thousand_arms_that_name_a_field_the_variant_does_not_have() {
     let fields = join(16, ", ", |i| format!("f{i}{}: int", "x".repeat(4 << 10)));
     let arms = join(10_000, "\n", |_| "        E.V(nope=0) => {}".to_string());
     let src = format!(
-        "enum E {{\n    V({fields})\n}}\n\nfn f(e: E) {{\n    match e {{\n{arms}\n        _ => {{}}\n    }}\n}}\n"
+        "union E {{\n    V({fields})\n}}\n\nfn f(e: E) {{\n    match e {{\n{arms}\n        _ => {{}}\n    }}\n}}\n"
     );
     let (messages, _) = check(&src);
     assert_eq!(messages, [TOO_COMPLEX]);
@@ -289,7 +289,7 @@ fn every_field_of_a_wide_variant(order: impl Fn(usize) -> usize) -> String {
     let fields = join(WIDE_FIELDS, ", ", |i| format!("f{i}: int"));
     let written = join(WIDE_FIELDS, ", ", |k| format!("f{}=0", order(k)));
     format!(
-        "enum E {{\n    V({fields})\n}}\n\nfn f(e: E) {{\n    match e {{\n        E.V({written}) => {{}}\n        _ => {{}}\n    }}\n}}\n"
+        "union E {{\n    V({fields})\n}}\n\nfn f(e: E) {{\n    match e {{\n        E.V({written}) => {{}}\n        _ => {{}}\n    }}\n}}\n"
     )
 }
 
@@ -324,7 +324,7 @@ fn alternatives_with_rest_list_no_missing_fields() {
     let first = name(0);
     let alternatives = join(ALTERNATIVES, " | ", |i| format!("E.V({first}={i}, ..)"));
     let src = format!(
-        "enum E {{\n    V({fields})\n}}\n\nfn f(e: E) {{\n    match e {{\n        {alternatives} => {{}}\n        _ => {{}}\n    }}\n}}\n"
+        "union E {{\n    V({fields})\n}}\n\nfn f(e: E) {{\n    match e {{\n        {alternatives} => {{}}\n        _ => {{}}\n    }}\n}}\n"
     );
     let (messages, heap) = check(&src);
     assert!(messages.is_empty(), "{:?}", distinct(&messages));

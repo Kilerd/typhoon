@@ -14,22 +14,22 @@ struct Raw {
     x: int
 }
 
-enum Either<L, R> {
+union Either<L, R> {
     Left(L)
     Right(R)
 }
 
-enum Opt<T> {
+union Opt<T> {
     Empty
     Some(T)
 }
 
-enum Boxed<T: Repr> {
+union Boxed<T: Repr> {
     Empty
     Full(T)
 }
 
-enum Poly<T> {
+union Poly<T> {
     Done
     More(Poly<list<T>>)
 }

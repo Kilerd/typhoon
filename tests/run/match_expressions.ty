@@ -22,7 +22,7 @@
 # expect: None 2
 # expect: [1, 2]
 
-enum Shape {
+union Shape {
     Point
     Circle(float)
     Rect(w: float, h: float)
@@ -38,7 +38,7 @@ impl Shape {
     }
 }
 
-enum Color {
+union Color {
     Red
     Green
     Blue

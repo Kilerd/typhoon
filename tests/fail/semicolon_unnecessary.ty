@@ -15,7 +15,7 @@ struct Point {
     y: int
 }
 
-enum Shape {
+union Shape {
     Dot;
     Line
 }

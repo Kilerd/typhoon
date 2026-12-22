@@ -175,7 +175,7 @@ fn methods_cannot_be_imported() {
 fn variants_cannot_be_imported() {
     let (_, diags, _) = load_files(&[
         ("main.ty", "import geo.Shape.Circle;\n\nfn main() {}\n"),
-        ("geo.ty", "pub enum Shape {\n    Circle\n}\n"),
+        ("geo.ty", "pub union Shape {\n    Circle\n}\n"),
     ]);
     assert_eq!(
         messages(&diags),
@@ -184,8 +184,8 @@ fn variants_cannot_be_imported() {
     assert_eq!(
         diags[0].help,
         [
-            "variants cannot be imported individually; import the enum with `import geo.Shape` \
-          and write `Shape.Circle`"
+            "variants/members cannot be imported individually; import the union or enum with \
+          `import geo.Shape` and write `Shape.Circle`"
         ]
     );
 }

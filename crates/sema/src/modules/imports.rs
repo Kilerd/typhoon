@@ -365,7 +365,7 @@ impl Checker<'_> {
                 .items
                 .get(bare)
                 .map(|item| item.kind),
-            Some(ItemKind::Struct | ItemKind::Enum | ItemKind::Trait | ItemKind::Type)
+            Some(ItemKind::Struct | ItemKind::Enum(_) | ItemKind::Trait | ItemKind::Type)
         )
     }
 }

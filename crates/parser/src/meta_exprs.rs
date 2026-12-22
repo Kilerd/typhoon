@@ -11,10 +11,16 @@ use typhoon_lexer::TokenKind;
 use crate::parser::Parser;
 
 /// The meta-primitives that are expressions.
-const META_PRIMITIVES: [&str; 4] = ["field", "type_name", "enum_tag", "compile_error"];
+const META_PRIMITIVES: [&str; 4] = ["field", "type_name", "union_tag", "compile_error"];
 
 /// The meta-primitives that are only the iterable of a `const for`.
-const ITERABLES: [&str; 4] = ["fields", "tuple_fields", "variants", "variant_fields"];
+const ITERABLES: [&str; 5] = [
+    "fields",
+    "tuple_fields",
+    "variants",
+    "variant_fields",
+    "members",
+];
 
 impl Parser<'_> {
     /// A statement at `@`: an expression statement or a block's tail for a
@@ -45,7 +51,7 @@ impl Parser<'_> {
         let meta = match name.as_str() {
             "field" => self.parse_field_meta(),
             "type_name" => self.parse_meta_args(|p| Some(MetaExpr::TypeName(p.parse_type()))),
-            "enum_tag" => self.parse_meta_args(|p| Some(MetaExpr::EnumTag(p.parse_expr()))),
+            "union_tag" => self.parse_meta_args(|p| Some(MetaExpr::UnionTag(p.parse_expr()))),
             "compile_error" => {
                 self.parse_meta_args(|p| Some(MetaExpr::CompileError(p.parse_expr())))
             }
@@ -119,8 +125,8 @@ impl Parser<'_> {
         let Some(name) = name else {
             self.expected_with_help(
                 "a compile-time iterable",
-                "`const for` iterates over `@fields(T)`, `@tuple_fields(T)`, `@variants(T)`, or \
-                 `@variant_fields(v)`",
+                "`const for` iterates over `@fields(T)`, `@tuple_fields(T)`, `@variants(T)`, \
+                 `@variant_fields(v)`, or `@members(T)`",
             );
             return None;
         };
@@ -135,6 +141,7 @@ impl Parser<'_> {
                 .map(ConstIter::VariantFields),
             "fields" => Some(ConstIter::Fields(p.parse_type())),
             "tuple_fields" => Some(ConstIter::TupleFields(p.parse_type())),
+            "members" => Some(ConstIter::Members(p.parse_type())),
             _ => Some(ConstIter::Variants(p.parse_type())),
         });
         let closed = iter.is_some() && self.expect(&TokenKind::RParen, "`)`");
@@ -171,11 +178,11 @@ impl Parser<'_> {
         let decl = usize::from(self.at(&TokenKind::Pub));
         if matches!(
             self.kind_at(decl),
-            TokenKind::Struct | TokenKind::Enum | TokenKind::Extern
+            TokenKind::Struct | TokenKind::Union | TokenKind::Enum | TokenKind::Extern
         ) {
             diag = diag.with_help(
                 "attributes are only allowed at the top level, on the line above a `struct`, \
-                 an `enum` or an `extern` block",
+                 a `union`, an `enum` or an `extern` block",
             );
         }
         self.report(diag);
@@ -233,8 +240,8 @@ fn unknown_primitive(name: &str, span: Span) -> Diagnostic {
     Diagnostic::error(format!("unknown compile-time primitive `@{name}`"))
         .with_label(span, "not a compile-time primitive")
         .with_help(
-            "the compile-time primitives are `@field`, `@type_name`, `@enum_tag`, \
+            "the compile-time primitives are `@field`, `@type_name`, `@union_tag`, \
              `@compile_error`, and, as the iterable of `const for`, `@fields`, \
-             `@tuple_fields`, `@variants` and `@variant_fields`",
+             `@tuple_fields`, `@variants`, `@variant_fields` and `@members`",
         )
 }

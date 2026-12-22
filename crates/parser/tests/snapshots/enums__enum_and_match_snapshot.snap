@@ -1,44 +1,44 @@
 ---
 source: crates/parser/tests/enums.rs
-expression: "typhoon_ast::dump(&module(\"@derive(Eq, Repr)\\npub enum Expr<T> {\\n    Int(int)\\n    Bin(op: BinOp, lhs: Expr<T>)\\n    Empty\\n}\\n\\nfn eval(e: Expr<int>) -> int {\\n    match e {\\n        Expr.Int(mut n) | Expr.Empty => { return 0; }\\n        Expr.Bin(op=BinOp.Add, ..) => {}\\n        _ => {}\\n    }\\n    return 1;\\n}\\n\"))"
+expression: "typhoon_ast::dump(&module(\"@derive(Eq, Repr)\\npub union Expr<T> {\\n    Int(int)\\n    Bin(op: BinOp, lhs: Expr<T>)\\n    Empty\\n}\\n\\nfn eval(e: Expr<int>) -> int {\\n    match e {\\n        Expr.Int(mut n) | Expr.Empty => { return 0; }\\n        Expr.Bin(op=BinOp.Add, ..) => {}\\n        _ => {}\\n    }\\n    return 1;\\n}\\n\"))"
 ---
-Module @0..274
-  pub EnumDecl `Expr` @0..94
+Module @0..275
+  pub EnumDecl `Expr` @0..95
     derive `Eq` @8..10
     derive `Repr` @12..16
-    generic `T` @32..33
-    variant `Int` (tuple) @41..49
-      field Named `int` @45..48
-    variant `Bin` (named) @54..82
-      field `op` @58..67
-        type Named `BinOp` @62..67
-      field `lhs` @69..81
-        type Named `Expr` @74..81
-          arg Named `T` @79..80
-    variant `Empty` @87..92
-  FnDecl `eval` @96..273
-    param `e` @104..116
-      type Named `Expr` @107..116
-        arg Named `int` @112..115
-    ret Named `int` @121..124
-    body Block @125..273
-      Match @131..257
-        keyword `match` @131..136
-        subject Name `e` @137..138
-        arm MatchArm @149..194
-          pattern Or @149..177
-            Variant `Expr`.`Int` (tuple) @149..164
-              Binding mut `n` @158..163
-            Variant `Expr`.`Empty` @167..177
-          body Block @181..194
-            Return @183..191
-              Int 0 @190..191
-        arm MatchArm @203..235
-          pattern Variant `Expr`.`Bin` (named, ..) @203..229
-            `op` Variant `BinOp`.`Add` @215..224
-          body Block @233..235
-        arm MatchArm @244..251
-          pattern Wildcard @244..245
-          body Block @249..251
-      Return @262..270
-        Int 1 @269..270
+    generic `T` @33..34
+    variant `Int` (tuple) @42..50
+      field Named `int` @46..49
+    variant `Bin` (named) @55..83
+      field `op` @59..68
+        type Named `BinOp` @63..68
+      field `lhs` @70..82
+        type Named `Expr` @75..82
+          arg Named `T` @80..81
+    variant `Empty` @88..93
+  FnDecl `eval` @97..274
+    param `e` @105..117
+      type Named `Expr` @108..117
+        arg Named `int` @113..116
+    ret Named `int` @122..125
+    body Block @126..274
+      Match @132..258
+        keyword `match` @132..137
+        subject Name `e` @138..139
+        arm MatchArm @150..195
+          pattern Or @150..178
+            Variant `Expr`.`Int` (tuple) @150..165
+              Binding mut `n` @159..164
+            Variant `Expr`.`Empty` @168..178
+          body Block @182..195
+            Return @184..192
+              Int 0 @191..192
+        arm MatchArm @204..236
+          pattern Variant `Expr`.`Bin` (named, ..) @204..230
+            `op` Variant `BinOp`.`Add` @216..225
+          body Block @234..236
+        arm MatchArm @245..252
+          pattern Wildcard @245..246
+          body Block @250..252
+      Return @263..271
+        Int 1 @270..271

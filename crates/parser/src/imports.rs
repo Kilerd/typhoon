@@ -211,10 +211,14 @@ impl Parser<'_> {
                 decl.is_pub = true;
                 Some(Item::Struct(decl))
             }
-            TokenKind::Enum => {
+            TokenKind::Union => {
                 let mut decl = self.parse_enum_decl(Vec::new(), Some(start))?;
                 decl.is_pub = true;
                 Some(Item::Enum(decl))
+            }
+            TokenKind::Enum => {
+                self.reject_pure_enum_decl();
+                None
             }
             TokenKind::Trait => {
                 let mut decl = self.parse_trait_decl()?;
@@ -265,7 +269,7 @@ impl Parser<'_> {
                 }
             }
             _ => {
-                self.expected("`fn`, `struct`, `enum`, `trait` or `const` after `pub`");
+                self.expected("`fn`, `struct`, `union`, `enum`, `trait` or `const` after `pub`");
                 self.sync_to_item();
                 None
             }

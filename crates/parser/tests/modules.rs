@@ -122,7 +122,7 @@ fn rejected_import_forms() {
 #[test]
 fn pub_marks_top_level_items() {
     let module = module(
-        "pub fn f() {}\npub const N: int = 1;\n@derive(Repr)\npub struct P {\n    x: int\n}\npub trait T {\n    fn m(self);\n}\nfn g() {}\nstruct Q {}\n@derive(Eq)\npub enum E { A }\nenum F { B }\n",
+        "pub fn f() {}\npub const N: int = 1;\n@derive(Repr)\npub struct P {\n    x: int\n}\npub trait T {\n    fn m(self);\n}\nfn g() {}\nstruct Q {}\n@derive(Eq)\npub union E { A }\nunion F { B }\n",
     );
     let flags: Vec<(String, bool)> = module
         .items
@@ -221,7 +221,7 @@ fn misplaced_pub_gets_a_dedicated_diagnostic() {
 fn pub_before_something_that_is_not_an_item() {
     let message = only_message("pub x = 1\n\nfn main() {}\n");
     assert!(
-        message.contains("`fn`, `struct`, `enum`, `trait` or `const` after `pub`"),
+        message.contains("`fn`, `struct`, `union`, `enum`, `trait` or `const` after `pub`"),
         "{message}"
     );
 }

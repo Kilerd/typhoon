@@ -12,7 +12,7 @@ struct Tag {
 }
 
 @derive(Eq, Repr)
-enum Boxed<T: Repr> {
+union Boxed<T: Repr> {
     Empty
     Full(T)
 }

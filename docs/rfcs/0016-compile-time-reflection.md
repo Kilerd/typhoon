@@ -2,7 +2,7 @@
 
 - **RFC Number**: 0016
 - **Title**: Compile-Time Reflection
-- **Status**: Accepted
+- **Status**: Accepted *(partially superseded by [RFC-0018](0018-tagged-unions-and-pure-enums.md): `const match T` splits `union =>` and `enum =>`, `@enum_tag` renamed to `@union_tag`, pure `enum` uses `@members(T)` and `const build m {}`)*
 - **Start Date**: 2026-12-21
 - **Decision Date**: 2026-12-21
 - **Depends on**: RFC-0001 (Accepted, [#55](https://github.com/Kilerd/typhoon/pull/55)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0005 (Accepted, [#60](https://github.com/Kilerd/typhoon/pull/60)), RFC-0008 (Accepted, [#72](https://github.com/Kilerd/typhoon/pull/72)), RFC-0012 (Accepted, [#82](https://github.com/Kilerd/typhoon/pull/82)), RFC-0015 (Accepted, [#119](https://github.com/Kilerd/typhoon/pull/119))

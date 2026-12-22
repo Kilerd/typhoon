@@ -11,7 +11,7 @@
 # expect: log
 # expect: done
 
-enum Color {
+union Color {
     Red
     Green
 }

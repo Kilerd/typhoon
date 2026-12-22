@@ -1,27 +1,38 @@
-//! `enum` declarations (RFC-0008 §4.1).
+//! Tagged `union` and pure `enum` declarations (RFC-0008 §4.1, RFC-0018 §4.2).
 
 use typhoon_diag::Span;
 
 use super::{GenericParam, Ident, TypeExpr};
 
-/// An `enum` declaration (RFC-0008): a closed set of variants, each a unit,
-/// a positional tuple or a set of named fields. Its behavior lives in
-/// separate `impl` blocks, as for a `struct`.
+/// Whether an [`EnumDecl`] was declared with `union` or `enum` (RFC-0018).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnumKind {
+    /// Tagged sum type declared with `union`.
+    Union,
+    /// Pure enumeration declared with `enum`.
+    Pure,
+}
+
+/// A tagged `union` or pure `enum` declaration (RFC-0008, RFC-0018): a closed
+/// set of variants or members. Its behavior lives in separate `impl` blocks, as
+/// for a `struct`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnumDecl {
+    /// Whether this is a tagged `union` or a pure `enum`.
+    pub kind: EnumKind,
     /// Whether it was declared `pub`, which exposes the type, every variant
     /// and every payload field (RFC-0008 §4.3 #2).
     pub is_pub: bool,
-    /// The traits of the `@derive(...)` line above the enum, in source
+    /// The traits of the `@derive(...)` line above the declaration, in source
     /// order; empty when there is none.
     pub derives: Vec<Ident>,
-    /// The enum name.
+    /// The type name.
     pub name: Ident,
-    /// Generic parameters, empty for a non-generic enum.
+    /// Generic parameters, empty for a non-generic declaration.
     pub generics: Vec<GenericParam>,
-    /// Variants, in declaration order; their index is their tag.
+    /// Variants or members, in declaration order; their index is their tag.
     pub variants: Vec<VariantDecl>,
-    /// Span from the `@derive` attribute (or `pub` / `enum` when there is
+    /// Span from the `@derive` attribute (or `pub` / keyword when there is
     /// none) to the closing `}`.
     pub span: Span,
 }

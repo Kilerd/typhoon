@@ -206,7 +206,7 @@ fn nested_attributes_keep_their_diagnostic() {
     ] {
         let messages = body_messages(stmts);
         assert_eq!(
-            messages[0], "attributes are only allowed on top-level structs and enums",
+            messages[0], "attributes are only allowed on top-level structs, unions and enums",
             "{stmts}"
         );
     }
@@ -219,6 +219,7 @@ fn an_iterable_outside_const_for_is_reported() {
         ("@variants(T);", "variants"),
         ("for f in @tuple_fields(T) {}", "tuple_fields"),
         ("print(@variant_fields(v));", "variant_fields"),
+        ("@members(T);", "members"),
     ];
     for (stmts, name) in cases {
         let (src, diags) = body_diags(stmts);
@@ -285,8 +286,8 @@ fn an_unknown_meta_primitive_is_reported() {
         assert!(
             has_help(
                 &diags[0],
-                "attributes are only allowed at the top level, on the line above a `struct`, an \
-                 `enum` or an `extern` block"
+                "attributes are only allowed at the top level, on the line above a `struct`, a \
+                 `union`, an `enum` or an `extern` block"
             ),
             "{stmts}"
         );
@@ -312,7 +313,7 @@ fn a_broken_meta_primitive_is_reported_once() {
             "let a = @type_name;",
             "expected `(` after `@type_name`, found `;`",
         ),
-        ("let a = @enum_tag(x y);", "expected `)`, found `y`"),
+        ("let a = @union_tag(x y);", "expected `)`, found `y`"),
     ] {
         assert_eq!(body_messages(stmts), [message], "{stmts}");
     }

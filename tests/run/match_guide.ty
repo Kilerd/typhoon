@@ -17,7 +17,7 @@
 # expect: err=invalid digit
 
 @derive(Eq, Repr)
-enum Shape {
+union Shape {
     Point
     Circle(float)
     Rect(w: float, h: float)
@@ -40,10 +40,10 @@ impl Shape {
 }
 
 @derive(Eq, Repr)
-enum BinOp { Add, Sub, Mul }
+union BinOp { Add, Sub, Mul }
 
 @derive(Eq, Repr)
-enum Expr {
+union Expr {
     Int(int)
     Neg(Expr)
     Bin(op: BinOp, lhs: Expr, rhs: Expr)

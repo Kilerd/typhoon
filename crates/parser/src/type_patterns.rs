@@ -30,6 +30,7 @@ impl Parser<'_> {
         let start = self.span();
         let shape = match self.kind() {
             TokenKind::Struct => Some(TypePatternKind::Struct),
+            TokenKind::Union => Some(TypePatternKind::Union),
             TokenKind::Enum => Some(TypePatternKind::Enum),
             // Not `tuple<int, str>`, nor a module named `tuple`.
             TokenKind::Ident(name)

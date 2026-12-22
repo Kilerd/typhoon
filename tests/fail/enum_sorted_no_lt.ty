@@ -3,10 +3,10 @@
 # milestone: M4
 # errors: 1
 # error: `sorted` cannot order `Color` values
-# error: structs and enums with `__lt__` and `__eq__`
+# error: structs, unions and enums with `__lt__` and `__eq__`
 
 @derive(Eq, Hash)
-enum Color {
+union Color {
     Red
     Green
 }

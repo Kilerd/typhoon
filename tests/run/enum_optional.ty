@@ -14,20 +14,20 @@
 # expect: Dir.South Shape.Dot None
 
 @derive(Eq, Repr)
-enum Dir {
+union Dir {
     North
     South
 }
 
 @derive(Eq, Repr)
-enum Shape {
+union Shape {
     Circle(r: float)
     Square(side: int)
     Dot
 }
 
 @derive(Eq, Repr)
-enum Tree {
+union Tree {
     Leaf(int)
     Node(Tree, Tree)
 }

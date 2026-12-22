@@ -28,7 +28,7 @@
 # error: help: add `;` to discard the result
 # error: unused `Result` value
 
-enum Color {
+union Color {
     Red
     Green
 }

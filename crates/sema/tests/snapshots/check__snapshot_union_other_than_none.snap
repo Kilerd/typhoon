@@ -2,11 +2,11 @@
 source: crates/sema/tests/check.rs
 expression: "err(\"fn main() {\\n    let n: int | str = 1;\\n    print(n);\\n}\\n\")"
 ---
-error: the union `int | str` is not supported
+error: `int | str` is not a valid optional type
  --> main.ty:2:12
   |
 2 |     let n: int | str = 1;
-  |            ^^^^^^^^^ only `T | None` may be written as a union
+  |            ^^^^^^^^^ only `T | None` is allowed with `|`
   |
-  = note: typhoon's only union is `T | None`, see DESIGN.md section 3.10
-  = help: use `T | None` for a value that may be absent, or a struct to hold the alternatives
+  = note: `|` only forms optional types `T | None`; see DESIGN.md section 3.10
+  = help: use `T | None` for an optional value, or declare a `union` for other sum types

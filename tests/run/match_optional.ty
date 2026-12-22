@@ -17,18 +17,18 @@
 # expect: 5 5
 # expect: absent present 4 | ok absent ok 2 bad
 
-enum Color {
+union Color {
     Red
     Green
     Blue
 }
 
-enum Shape {
+union Shape {
     Dot
     Square(int)
 }
 
-enum Tree {
+union Tree {
     Leaf(int)
     Node(Tree, Tree)
 }

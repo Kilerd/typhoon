@@ -9,19 +9,19 @@
 # expect: Either.Left(1) Wrap.Boxed(Either.Left(5))
 
 @derive(Eq, Repr)
-enum Either<L, R> {
+union Either<L, R> {
     Left(L)
     Right(R)
 }
 
 @derive(Eq, Repr)
-enum Opt<T> {
+union Opt<T> {
     Empty
     Some(T)
 }
 
 @derive(Repr)
-enum Wrap<T> {
+union Wrap<T> {
     Boxed(Either<T, str>)
 }
 
@@ -31,7 +31,7 @@ struct Holder<T> {
 
 fn describe<T>(x: T) -> str {
     const match T {
-        enum => { "enum:" + @type_name(T) }
+        union => { "enum:" + @type_name(T) }
         list<E> => { "list:" + @type_name(T) }
         _ => { "other:" + @type_name(T) }
     }

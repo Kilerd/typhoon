@@ -119,7 +119,7 @@ fn a_deferred_local_is_judged_by_what_the_arms_assign() {
 
 #[test]
 fn an_arm_shared_through_alternatives_stores_its_value_once() {
-    let src = "enum C {\n    R\n    G\n    B\n}\n\nfn f(c: C) -> str {\n    let s = match c {\n        C.R | C.G => { \"warm\" }\n        C.B => { \"cool\" }\n    };\n    s\n}\n\nfn main() {}\n";
+    let src = "union C {\n    R\n    G\n    B\n}\n\nfn f(c: C) -> str {\n    let s = match c {\n        C.R | C.G => { \"warm\" }\n        C.B => { \"cool\" }\n    };\n    s\n}\n\nfn main() {}\n";
     let dump = ok(src);
     assert!(dump.contains("match.arm"), "{dump}");
     assert_eq!(dump.matches("\"warm\"").count(), 1, "{dump}");
@@ -230,7 +230,7 @@ fn a_dropped_arm_value_is_reported_once_across_instances_and_copies() {
 #[test]
 fn a_non_exhaustive_match_value_reports_only_what_is_missing() {
     let rendered = rejects(
-        "enum C {\n    R\n    G\n}\n\nfn f(c: C) -> int {\n    let n = match c {\n        C.R => { 1 }\n    };\n    n + 1\n}\n\nfn main() {}\n",
+        "union C {\n    R\n    G\n}\n\nfn f(c: C) -> int {\n    let n = match c {\n        C.R => { 1 }\n    };\n    n + 1\n}\n\nfn main() {}\n",
         1,
     );
     assert!(rendered.contains("non-exhaustive"), "{rendered}");

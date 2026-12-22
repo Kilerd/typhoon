@@ -22,7 +22,7 @@ trait Describe {
 }
 
 @derive(Eq, Repr)
-enum Light {
+union Light {
     Red
     Amber
     Green
@@ -55,7 +55,7 @@ impl Describe for Light {
 }
 
 @derive(Eq)
-enum Money {
+union Money {
     Cents(int)
     Free
 }

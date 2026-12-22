@@ -10,7 +10,7 @@ use std::fmt;
 use typhoon_diag::{FileId, Span};
 
 pub use block::Block;
-pub use enums::{EnumDecl, VariantDecl, VariantField, VariantPayload};
+pub use enums::{EnumDecl, EnumKind, VariantDecl, VariantField, VariantPayload};
 pub use patterns::{MatchArm, Pattern, PatternKind, VariantPatArgs};
 pub use reflect::{
     BuildFields, ConstBuild, ConstFor, ConstIf, ConstIter, ConstMatch, ConstMatchArm,

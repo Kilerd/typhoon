@@ -123,6 +123,10 @@ impl Qualify<'_, '_> {
                 self.checker
                     .reject_enum_reflection("`@variant_fields`", unrolled.iter_span);
             }
+            ast::ConstIter::Members(_) => {
+                self.checker
+                    .reject_enum_reflection("`@members`", unrolled.iter_span);
+            }
         }
     }
 
@@ -146,8 +150,8 @@ impl Qualify<'_, '_> {
             ast::MetaExpr::Field { target, .. } => self.expr(target),
             ast::MetaExpr::TypeName(ty) => self.ty(ty),
             ast::MetaExpr::CompileError(msg) => self.expr(msg),
-            ast::MetaExpr::EnumTag(_) => {
-                self.checker.reject_enum_reflection("`@enum_tag`", span);
+            ast::MetaExpr::UnionTag(_) => {
+                self.checker.reject_enum_reflection("`@union_tag`", span);
             }
         }
     }
@@ -165,6 +169,7 @@ impl Qualify<'_, '_> {
             }
             ast::TypePatternKind::Wildcard
             | ast::TypePatternKind::Struct
+            | ast::TypePatternKind::Union
             | ast::TypePatternKind::Enum
             | ast::TypePatternKind::Tuple
             | ast::TypePatternKind::Error => {}

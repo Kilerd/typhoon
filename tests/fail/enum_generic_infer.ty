@@ -5,12 +5,12 @@
 # error: cannot infer type argument `R` for `Either.Left`
 # error: cannot infer type argument `T` for `Opt.Empty`
 
-enum Either<L, R> {
+union Either<L, R> {
     Left(L)
     Right(R)
 }
 
-enum Opt<T> {
+union Opt<T> {
     Empty
     Some(T)
 }

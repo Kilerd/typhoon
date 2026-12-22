@@ -2,10 +2,10 @@ struct Secret {
     x: int
 }
 
-pub enum Leaky {
+pub union Leaky {
     Holds(Secret)
 }
 
-enum Private {
+union Private {
     A
 }

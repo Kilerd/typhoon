@@ -11,7 +11,7 @@ use common::{assert_contains, ir};
 #[test]
 fn an_enum_match_is_one_switch_on_the_tag() {
     let ir = ir("\
-enum Dir {
+union Dir {
     North
     East
     South

@@ -10,7 +10,7 @@
 # expect: both-none leaf node-5 rest False rest True
 # expect: 1 0 0
 
-enum Tree {
+union Tree {
     Leaf
     Node(Tree, int)
 }

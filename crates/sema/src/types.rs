@@ -15,7 +15,10 @@ use std::collections::HashMap;
 mod enums;
 mod opaque;
 
-pub use enums::{EnumId, EnumInfo, EnumLayout, InlineLayout, SlotClass, VariantInfo, VariantShape};
+pub use enums::{
+    EnumId, EnumInfo, EnumKind, EnumLayout, InlineLayout, SlotClass, VariantInfo, VariantShape,
+    enum_item_noun, enum_kind_article, enum_kind_noun,
+};
 pub use opaque::OpaqueKind;
 
 /// A structural type, the key the [`TypeTable`] interns.
@@ -942,7 +945,7 @@ pub fn type_name(ty: Type) -> &'static str {
         Type::Result(..) => "Result",
         Type::Opaque(kind) => kind.name(),
         Type::CPtr => "c_ptr",
-        Type::Enum(_) => "enum",
+        Type::Enum(_) => "union",
     }
 }
 

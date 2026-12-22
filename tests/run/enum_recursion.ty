@@ -10,7 +10,7 @@
 # expect: Expr.Call(Stmt.Opt(None)) Expr.Call(Stmt.Opt(Expr.Lit(3)))
 
 @derive(Repr)
-enum Json {
+union Json {
     Null
     Bool(bool)
     Num(float)
@@ -20,13 +20,13 @@ enum Json {
 }
 
 @derive(Eq, Repr)
-enum Expr {
+union Expr {
     Lit(int)
     Call(Stmt)
 }
 
 @derive(Eq, Repr)
-enum Stmt {
+union Stmt {
     Eval(Expr)
     Let(name: str, value: Expr)
     Block(list<Stmt>)

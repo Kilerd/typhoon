@@ -2,10 +2,10 @@
 # 4.4 #1).
 # milestone: M4
 # errors: 2
-# error: an `enum` must declare at least one variant
+# error: a `union` must declare at least one variant
 # error: `match` must have at least one arm
 
-enum Empty {}
+union Empty {}
 
 fn main() {
     match 1 {}

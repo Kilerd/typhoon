@@ -14,13 +14,13 @@
 # error: missing pattern: `Expr.Bin(..)`
 # error: missing pattern: `Expr.Bin(op=BinOp.Mul, ..)`
 
-enum Color {
+union Color {
     Red
     Green
     Blue
 }
 
-enum Dir {
+union Dir {
     North
     East
     South
@@ -28,18 +28,18 @@ enum Dir {
     Up
 }
 
-enum Shape {
+union Shape {
     Dot
     Line(int)
 }
 
-enum BinOp {
+union BinOp {
     Add
     Sub
     Mul
 }
 
-enum Expr {
+union Expr {
     Int(int)
     Bin(op: BinOp, lhs: Expr, rhs: Expr)
 }

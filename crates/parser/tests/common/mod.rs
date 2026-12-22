@@ -303,7 +303,7 @@ fn sreflect(reflect: &ReflectExpr) -> String {
             format!("(@field {} {})", sexpr(target), desc.name)
         }
         ReflectExpr::Meta(MetaExpr::TypeName(ty)) => format!("(@type_name {})", stype(ty)),
-        ReflectExpr::Meta(MetaExpr::EnumTag(value)) => format!("(@enum_tag {})", sexpr(value)),
+        ReflectExpr::Meta(MetaExpr::UnionTag(value)) => format!("(@union_tag {})", sexpr(value)),
         ReflectExpr::Meta(MetaExpr::CompileError(message)) => {
             format!("(@compile_error {})", sexpr(message))
         }

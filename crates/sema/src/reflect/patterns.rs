@@ -5,12 +5,13 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::Checker;
-use crate::types::{Type, TypeId};
+use crate::types::{EnumKind, Type, TypeId};
 
 /// A validated type pattern for one arm of `const match T`.
 pub(super) enum ResolvedTypePat {
     Wildcard,
     Struct,
+    Union,
     Enum,
     Tuple,
     List(ResolvedPatArg),
@@ -96,6 +97,7 @@ impl Checker<'_> {
         match &pat.kind {
             ast::TypePatternKind::Wildcard => ResolvedTypePat::Wildcard,
             ast::TypePatternKind::Struct => ResolvedTypePat::Struct,
+            ast::TypePatternKind::Union => ResolvedTypePat::Union,
             ast::TypePatternKind::Enum => ResolvedTypePat::Enum,
             ast::TypePatternKind::Tuple => ResolvedTypePat::Tuple,
             ast::TypePatternKind::List(inner) => {
@@ -281,11 +283,19 @@ impl Checker<'_> {
             (P::Wildcard, _) => true,
             (P::Dependent { key: a, .. }, P::Dependent { key: b, .. }) => a == b,
             (P::Dependent { .. }, _) | (_, P::Dependent { .. }) => false,
-            (P::Struct, P::Struct) | (P::Enum, P::Enum) | (P::Tuple, P::Tuple) => true,
+            (P::Struct, P::Struct)
+            | (P::Union, P::Union)
+            | (P::Enum, P::Enum)
+            | (P::Tuple, P::Tuple) => true,
             (P::Struct, P::Concrete(ty)) => {
                 matches!(self.types.get(*ty), Type::Struct(sid) if !self.is_opaque(sid))
             }
-            (P::Enum, P::Concrete(ty)) => matches!(self.types.get(*ty), Type::Enum(_)),
+            (P::Union, P::Concrete(ty)) => {
+                matches!(self.types.get(*ty), Type::Enum(id) if self.types.enum_info(id).kind == EnumKind::Union)
+            }
+            (P::Enum, P::Concrete(ty)) => {
+                matches!(self.types.get(*ty), Type::Enum(id) if self.types.enum_info(id).kind == EnumKind::Pure)
+            }
             (P::Tuple, P::Concrete(ty)) => matches!(self.types.get(*ty), Type::Tuple(_)),
             (P::List(a), P::List(b))
             | (P::Set(a), P::Set(b))
@@ -347,7 +357,12 @@ impl Checker<'_> {
             ResolvedTypePat::Struct => {
                 matches!(self.types.get(subject), Type::Struct(sid) if !self.is_opaque(sid))
             }
-            ResolvedTypePat::Enum => matches!(self.types.get(subject), Type::Enum(_)),
+            ResolvedTypePat::Union => {
+                matches!(self.types.get(subject), Type::Enum(id) if self.types.enum_info(id).kind == EnumKind::Union)
+            }
+            ResolvedTypePat::Enum => {
+                matches!(self.types.get(subject), Type::Enum(id) if self.types.enum_info(id).kind == EnumKind::Pure)
+            }
             ResolvedTypePat::Tuple => matches!(self.types.get(subject), Type::Tuple(_)),
             ResolvedTypePat::List(arg) => self
                 .types

@@ -435,7 +435,7 @@ fn wide_tuples_with_bool_and_enum_fallbacks_stay_below_wasm_local_limit() {
     let enum_m =
         "    match c {\n        C.A | C.B => {}\n        C.C => {}\n        C.D => {}\n    }\n";
     let enum_src = format!(
-        "enum C {{ A, B, C, D }}\n\nfn f(k: int, c: C) {{\n{}{}    let w = ({ints});\n{}}}\n\nfn main() {{\n    f(1, C.A);\n}}\n",
+        "union C {{ A, B, C, D }}\n\nfn f(k: int, c: C) {{\n{}{}    let w = ({ints});\n{}}}\n\nfn main() {{\n    f(1, C.A);\n}}\n",
         spread.repeat(64),
         enum_m.repeat(1_500),
         wide.repeat(78),

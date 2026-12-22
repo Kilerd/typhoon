@@ -5,7 +5,7 @@
 # expect: 2016 64
 # expect: K00 K31 K63 other
 
-enum Key {
+union Key {
     K00
     K01
     K02

@@ -4,7 +4,7 @@
 # expected type is already unknown.
 # milestone: M4
 # errors: 5
-# error: member `Some` conflicts with variant `Some` of enum `Opt`
+# error: member `Some` conflicts with variant `Some` of union `Opt`
 # error: cannot derive `Eq` for `Boxed`: field 0 of variant `Val` has type `Raw`, which does not implement `Eq`
 # error: `Opt.Some` takes 1 argument but 0 were supplied
 # error: `KeyOpt<int>` cannot be a dict key
@@ -14,7 +14,7 @@ struct Raw {
     x: int
 }
 
-enum Opt<T> {
+union Opt<T> {
     Empty
     Some(T)
 }
@@ -26,17 +26,17 @@ impl<T> Opt<T> {
 }
 
 @derive(Eq)
-enum Boxed<T> {
+union Boxed<T> {
     Val(T)
 }
 
 @derive(Eq, Hash)
-enum KeyOpt<T> {
+union KeyOpt<T> {
     Empty
     Some(T)
 }
 
-enum Either<L, R> {
+union Either<L, R> {
     Left(L)
     Right(R)
 }

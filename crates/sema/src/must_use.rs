@@ -350,7 +350,7 @@ pub(crate) fn contains(expr: &ast::Expr, pred: &dyn Fn(&ast::Expr) -> bool) -> b
         | K::Error => false,
         K::Reflect(reflect) => match reflect.as_ref() {
             ast::ReflectExpr::Meta(ast::MetaExpr::Field { target, .. })
-            | ast::ReflectExpr::Meta(ast::MetaExpr::EnumTag(target))
+            | ast::ReflectExpr::Meta(ast::MetaExpr::UnionTag(target))
             | ast::ReflectExpr::Meta(ast::MetaExpr::CompileError(target)) => contains(target, pred),
             _ => false,
         },

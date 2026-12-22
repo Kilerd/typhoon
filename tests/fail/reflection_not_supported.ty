@@ -1,17 +1,18 @@
-# Compile-time enum reflection (RFC-0016 part 3) parses, but is not checked yet:
-# every enum reflection construct is reported once, including in generic
-# functions that are never instantiated (RFC-0016 §4.16 #2-#3).
+# Compile-time union/enum reflection (RFC-0016 part 3, RFC-0018 §4.7) parses,
+# but is not checked yet: every union/enum reflection construct is reported
+# once, including in generic functions that are never instantiated.
 # milestone: M4
-# errors: 5
-# error: compile-time enum reflection is not supported yet
-# error: `const match ... as v(payload)` is compile-time enum reflection
-# error: `@variants` is compile-time enum reflection
-# error: `@variant_fields` is compile-time enum reflection
-# error: `const build v {}` is compile-time enum reflection
-# error: `@enum_tag` is compile-time enum reflection
-# error: note: compile-time enum reflection (RFC-0016) will land after generic enums
+# errors: 6
+# error: compile-time union/enum reflection is not supported yet
+# error: `const match ... as v(payload)` is compile-time union/enum reflection
+# error: `@variants` is compile-time union/enum reflection
+# error: `@variant_fields` is compile-time union/enum reflection
+# error: `@members` is compile-time union/enum reflection
+# error: `const build v {}` is compile-time union/enum reflection
+# error: `@union_tag` is compile-time union/enum reflection
+# error: note: compile-time union/enum reflection (RFC-0016, RFC-0018) is not supported yet
 
-enum Shape {
+union Shape {
     Dot
     Circle(float)
 }
@@ -22,12 +23,15 @@ fn tag(s: Shape) -> int {
     }
 }
 
-fn inspect_enum<T>(x: T) {
+fn inspect_union<T>(x: T) {
     const for v in @variants(T) {
         print(v.name);
     }
     const for f in @variant_fields(v) {
         print(f.index);
+    }
+    const for m in @members(T) {
+        print(m.name);
     }
 }
 
@@ -36,7 +40,7 @@ fn build_unit() -> Shape {
 }
 
 fn main() {
-    print(@enum_tag(Shape.Dot));
+    print(@union_tag(Shape.Dot));
     print(tag(Shape.Dot));
     let _ = build_unit();
 }

@@ -109,10 +109,19 @@ impl Checker<'_> {
                 Target::Struct(class) => self.check_construct(class, name.span, args, span),
                 Target::Enum(id) => {
                     let enum_name = self.types.nominal_name(Nominal::Enum(id));
+                    let info = self.types.enum_info(id);
+                    let kind = info.kind_noun();
+                    let article = info.kind_article();
+                    let help = match info.kind {
+                        crate::types::EnumKind::Union => {
+                            "construct a variant such as `Self.Name(...)`"
+                        }
+                        crate::types::EnumKind::Pure => "access a member such as `Self.Name`",
+                    };
                     self.error(
-                        Diagnostic::error(format!("enum `{enum_name}` cannot be called"))
-                            .with_label(name.span, "`Self` is an enum here")
-                            .with_help("construct a variant such as `Self.Name(...)`"),
+                        Diagnostic::error(format!("{kind} `{enum_name}` cannot be called"))
+                            .with_label(name.span, format!("`Self` is {article} here"))
+                            .with_help(help),
                     );
                     self.discard_call(args, span)
                 }
@@ -168,9 +177,9 @@ impl Checker<'_> {
                 let struct_name = self.types.struct_name(class);
                 let name = member.as_str();
                 let mut diag = Diagnostic::error(format!(
-                    "`{struct_name}` is a struct, not an enum, and has no variant `{name}`"
+                    "`{struct_name}` is a struct, not a union or enum, and has no variant `{name}`"
                 ))
-                .with_label(member.span, "not an enum variant");
+                .with_label(member.span, "not a union variant");
                 if self.is_generic_method(Nominal::Struct(class), name) {
                     diag = diag.with_help(format!("`{name}` is a function; call it with `()`"));
                 }
@@ -210,9 +219,13 @@ impl Checker<'_> {
         } else if self.classes.contains_key(&key) || self.has_template(name) {
             format!("struct `{text}`")
         } else if self.enum_by_key(&key).is_some() || self.generics.has_enum(&key) {
-            // RFC-0008 §4.3 #1.
-            let first = self
-                .enum_by_key(&key)
+            // RFC-0008 §4.3 #1, RFC-0018 §4.3 #2.
+            let enum_id = self.enum_by_key(&key);
+            let kind = enum_id
+                .map(|id| self.types.enum_info(id).kind)
+                .unwrap_or(crate::types::EnumKind::Union);
+            let kind_noun = crate::types::enum_kind_noun(kind);
+            let first = enum_id
                 .and_then(|id| self.types.enum_info(id).variants.first())
                 .map(|v| v.name.as_str())
                 .or_else(|| {
@@ -223,10 +236,18 @@ impl Checker<'_> {
                         .map(|v| v.name.as_str())
                 })
                 .unwrap_or("Name");
+            let help = match kind {
+                crate::types::EnumKind::Union => {
+                    format!("construct a variant such as `{text}.{first}`")
+                }
+                crate::types::EnumKind::Pure => {
+                    format!("access a member such as `{text}.{first}`")
+                }
+            };
             self.error(
-                Diagnostic::error(format!("enum `{text}` is a type, not a value"))
+                Diagnostic::error(format!("{kind_noun} `{text}` is a type, not a value"))
                     .with_label(name.span, "a type cannot be used as a value")
-                    .with_help(format!("construct a variant such as `{text}.{first}`")),
+                    .with_help(help),
             );
             return Some(self.error_expr(name.span));
         } else {

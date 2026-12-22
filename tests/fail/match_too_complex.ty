@@ -14,7 +14,7 @@
 # error: split it into smaller matches, or match on fewer fields at once
 # error: missing pattern: `True`
 
-enum Key {
+union Key {
     K0
     K1
     K2
@@ -57,7 +57,7 @@ enum Key {
     K39
 }
 
-enum Row {
+union Row {
     V(x0: bool, x1: bool, x2: bool, x3: bool, x4: bool, x5: bool, x6: bool, x7: bool, x8: bool, x9: bool, x10: bool, x11: bool, x12: bool, x13: bool, x14: bool, x15: bool, x16: bool, x17: bool, x18: bool, x19: bool, k: Key, z: bool)
 }
 

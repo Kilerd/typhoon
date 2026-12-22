@@ -624,8 +624,8 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Expr::new(ExprKind::Error, span)
             }
-            // RFC-0008 §4.1 #1: reported with its note, then skipped.
-            TokenKind::Enum => {
+            // RFC-0008 §4.1 #1 / RFC-0018 §4.2 #1: reported with its note, then skipped.
+            TokenKind::Enum | TokenKind::Union => {
                 self.expected("an expression");
                 self.bump();
                 Expr::new(ExprKind::Error, span)

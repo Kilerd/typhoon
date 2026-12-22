@@ -136,7 +136,7 @@
               <div class="file-tabs" role="tablist" aria-label="Code examples">
                 <button class="file-tab active" type="button" role="tab" aria-selected="true" data-hero-file="main">main.ty</button>
                 <button class="file-tab" type="button" role="tab" aria-selected="false" data-hero-file="stats">stats.ty</button>
-                <button class="file-tab" type="button" role="tab" aria-selected="false" data-hero-file="match">enum_match.ty</button>
+                <button class="file-tab" type="button" role="tab" aria-selected="false" data-hero-file="match">union_match.ty</button>
               </div>
               <span class="file-meta">static · zero Any</span>
             </div>
@@ -232,7 +232,7 @@ pub struct Route {
               <span class="feature-badge">M4</span>
             </div>
             <h3>Errors as Values &amp; Narrowing</h3>
-            <p><code>Result&lt;T, E&gt;</code> with postfix <code>?</code> and flow-sensitive <code>is Ok</code> / <code>is None</code> narrowing. Unboxed value unions, zero hidden exceptions, unused <code>Result</code> rejected at compile time.</p>
+            <p><code>Result&lt;T, E&gt;</code> with postfix <code>?</code> and flow-sensitive <code>is Ok</code> / <code>is None</code> narrowing. Unboxed optionals and <code>Result</code>, zero hidden exceptions, unused <code>Result</code> rejected at compile time.</p>
             <pre class="mini-code" data-highlight>fn port(raw: str) -&gt; Result&lt;int, str&gt; {
     let n = int.parse(raw)?;
     if n &lt; 1 or n &gt; 65535 { return Err("range"); }
@@ -243,10 +243,10 @@ pub struct Route {
           <article class="feature-card">
             <div class="feature-top">
               <span class="feature-idx">04</span>
-              <span class="feature-badge">RFC-0008</span>
+              <span class="feature-badge">RFC-0008 / 0018</span>
             </div>
-            <h3>Enums &amp; Maranget Decision Trees</h3>
-            <p>Non-generic data-carrying <code>enum</code> (unit, tuple, and named variants) with exhaustive <code>match</code> compiled into bounded decision trees with reachability checks.</p>
+            <h3>Tagged Unions &amp; Maranget Decision Trees</h3>
+            <p>Generic and non-generic tagged <code>union</code> (unit, tuple, and named variants) with exhaustive <code>match</code> compiled into bounded decision trees with reachability checks.</p>
             <pre class="mini-code" data-highlight>match token {
     Token.Plus | Token.Minus =&gt; { return "op"; }
     Token.Num(0) =&gt; { return "zero"; }
@@ -483,7 +483,7 @@ typhoon build --target wasm main.ty</pre>
               <span class="rm-count">B1–B5</span>
             </div>
             <ul class="rm-list">
-              <li><span class="rm-id active">B1</span><div><strong>Bootstrap Prerequisites</strong><p>Non-generic <code>enum</code> + <code>match</code> decision trees landed; <code>std.process</code>, compile-time reflection &amp; ~30k LOC bench next.</p></div></li>
+              <li><span class="rm-id active">B1</span><div><strong>Bootstrap Prerequisites</strong><p>Tagged <code>union</code> + <code>match</code> decision trees &amp; core reflection landed; pure <code>enum</code>, <code>std.process</code> &amp; ~30k LOC bench in progress.</p></div></li>
               <li><span class="rm-id next">B2</span><div><strong>Frontend Port</strong><p>Port <code>lexer</code>, <code>parser</code>, and <code>ast</code> to Typhoon with canonical dump diffing.</p></div></li>
               <li><span class="rm-id next">B3</span><div><strong>Sema Port</strong><p>Port <code>loader</code> and <code>sema</code> with HIR &amp; diagnostic parity checks.</p></div></li>
               <li><span class="rm-id next">B4</span><div><strong>Native Backend &amp; Driver</strong><p>Port native codegen, diagnostics, and CLI driver (runtime stays in Rust).</p></div></li>

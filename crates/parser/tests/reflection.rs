@@ -62,6 +62,7 @@ fn spat(pattern: &TypePattern) -> String {
     match &pattern.kind {
         TypePatternKind::Wildcard => "_".to_string(),
         TypePatternKind::Struct => "struct".to_string(),
+        TypePatternKind::Union => "union".to_string(),
         TypePatternKind::Enum => "enum".to_string(),
         TypePatternKind::Tuple => "tuple".to_string(),
         TypePatternKind::List(elem) => format!("list<{}>", spat(elem)),
@@ -86,7 +87,7 @@ fn arm_patterns(dispatch: &ConstMatch) -> Vec<String> {
 #[test]
 fn a_const_match_on_a_type_reads_every_kind_of_type_pattern() {
     let dispatch = const_match(
-        "const match T {\n    struct => { 1 }\n    enum => { 2 }\n    tuple => { 3 }\n    \
+        "const match T {\n    struct => { 1 }\n    union => { 1 }\n    enum => { 2 }\n    tuple => { 3 }\n    \
          list<E> => { 4 }\n    set<_> => { 5 }\n    dict<str, V> => { 6 }\n    \
          Result<None, E> => { 7 }\n    U | None => { 8 }\n    int | None => { 9 }\n    \
          _ | None => { 10 }\n    tuple<int, str> => { 11 }\n    User => { 12 }\n    \
@@ -102,6 +103,7 @@ fn a_const_match_on_a_type_reads_every_kind_of_type_pattern() {
         arm_patterns(&dispatch),
         [
             "struct",
+            "union",
             "enum",
             "tuple",
             "list<$E>",
@@ -267,7 +269,7 @@ fn a_const_for_iterates_over_each_compile_time_iterable() {
     let block = main_body(
         "const for f in @fields(T) {\n    g(f.name);\n}\nconst for m in @tuple_fields(tuple<int, str>) {}\n\
          const for v in @variants(geo.Shape) {}\nconst for f in @variant_fields(v) {}\n\
-         const for _ in @tuple_fields(T) {}",
+         const for m in @members(Color) {}\nconst for _ in @tuple_fields(T) {}",
     );
     let iters: Vec<String> = block
         .stmts
@@ -279,6 +281,7 @@ fn a_const_for_iterates_over_each_compile_time_iterable() {
                     ConstIter::TupleFields(ty) => format!("tuple_fields {}", stype(ty)),
                     ConstIter::Variants(ty) => format!("variants {}", stype(ty)),
                     ConstIter::VariantFields(v) => format!("variant_fields {}", v.name),
+                    ConstIter::Members(ty) => format!("members {}", stype(ty)),
                 };
                 format!("{} in {iter}", unrolled.var.name)
             }
@@ -292,6 +295,7 @@ fn a_const_for_iterates_over_each_compile_time_iterable() {
             "m in tuple_fields tuple<int,str>",
             "v in variants geo.Shape",
             "f in variant_fields v",
+            "m in members Color",
             "_ in tuple_fields T",
         ]
     );
@@ -424,7 +428,7 @@ fn a_const_statement_takes_one_optional_semicolon() {
 #[test]
 fn meta_primitives_are_expressions() {
     let block = main_body(
-        "let a = @field(x, f);\nlet b = @type_name(list<int>);\nlet c = @enum_tag(shape);\n\
+        "let a = @field(x, f);\nlet b = @type_name(list<int>);\nlet c = @union_tag(shape);\n\
          @compile_error(\"no \" + @type_name(T));\nprint(@type_name(f.Type), @field(p, g).x);\n\
          let s = f\"{@field(x, f)}\";",
     );
@@ -444,7 +448,7 @@ fn meta_primitives_are_expressions() {
         [
             "(@field x f)",
             "(@type_name list<int>)",
-            "(@enum_tag shape)",
+            "(@union_tag shape)",
             "(@compile_error (+ \"no \" (@type_name T)))",
             "(call print (@type_name f.Type) (. (@field p g) x))",
             "(fstr {(@field x f)})",

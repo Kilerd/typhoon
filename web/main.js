@@ -122,9 +122,9 @@ impl<K: Hash + Ord> Counter<K> {
     out: `pub struct Route + Counter<K: Hash + Ord> compiled statically`,
   },
   match: {
-    code: `# Non-generic enum + exhaustive match decision tree (RFC-0008)
+    code: `# Tagged union + exhaustive match decision tree (RFC-0008, RFC-0018)
 @derive(Repr)
-enum Token {
+union Token {
     Plus
     Minus
     Num(int)
@@ -165,6 +165,7 @@ function escapeHtml(text) {
 const TYPHOON_KEYWORDS = new Set([
   "fn",
   "struct",
+  "union",
   "enum",
   "impl",
   "trait",

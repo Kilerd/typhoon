@@ -14,6 +14,7 @@ fn every_keyword_is_its_own_token() {
     let keywords = [
         ("fn", K::Fn),
         ("struct", K::Struct),
+        ("union", K::Union),
         ("enum", K::Enum),
         ("impl", K::Impl),
         ("let", K::Let),

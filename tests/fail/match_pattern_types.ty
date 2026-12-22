@@ -20,18 +20,18 @@
 # error: pattern for `Expr.Bin` is missing fields: `lhs`, `rhs`
 # error: list the remaining fields or add `, ..` to ignore them
 # error: `Color` has no variant `Purple`
-# error: cannot find enum `Shade`
+# error: cannot find union or enum `Shade`
 
-enum Color {
+union Color {
     Red
     Green
 }
 
-enum Pair {
+union Pair {
     Both(int, int)
 }
 
-enum Expr {
+union Expr {
     Int(int)
     Bin(op: int, lhs: int, rhs: int)
 }

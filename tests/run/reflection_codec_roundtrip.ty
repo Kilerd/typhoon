@@ -7,7 +7,7 @@
 # expect: tree=1+2+3
 # expect: mutual=5
 
-enum Val {
+union Val {
     Null
     Bool(bool)
     Int(int)

@@ -174,7 +174,7 @@ impl Parser<'_> {
             // Reported with the reserved-keyword note and read past, so the
             // arm's `=>` is not reported missing as well; `..` (RFC-0008
             // §4.1 #1: it only ends a list of named fields) likewise.
-            TokenKind::Enum | TokenKind::DotDot => {
+            TokenKind::Enum | TokenKind::Union | TokenKind::DotDot => {
                 self.expected("a pattern");
                 PatternKind::Error
             }
@@ -438,8 +438,10 @@ impl Parser<'_> {
     /// Whether the current sub-pattern is `name=pattern`; `enum=` counts, so
     /// `expect_ident` reports the keyword once.
     fn at_named_pattern_field(&self) -> bool {
-        matches!(self.kind(), TokenKind::Ident(_) | TokenKind::Enum)
-            && self.kind_at(1) == &TokenKind::Eq
+        matches!(
+            self.kind(),
+            TokenKind::Ident(_) | TokenKind::Enum | TokenKind::Union
+        ) && self.kind_at(1) == &TokenKind::Eq
     }
 
     /// Reports a float literal in a pattern, spanning `span`.

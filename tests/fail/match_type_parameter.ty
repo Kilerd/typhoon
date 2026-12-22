@@ -4,10 +4,10 @@
 # and not the enum `E` of the module.
 # milestone: M4
 # errors: 1
-# error: cannot find enum `E`
-# error: a type parameter, not an enum
+# error: cannot find union or enum `E`
+# error: a type parameter, not a union or enum
 
-enum E {
+union E {
     A
     B
 }

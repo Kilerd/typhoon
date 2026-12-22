@@ -3,7 +3,7 @@
 # milestone: M4
 # errors: 1
 # error: top-level statements are not allowed
-# error: only `fn`, `struct`, `enum`, `impl`, `trait` and `const` declarations may appear here
+# error: only `fn`, `struct`, `union`, `enum`, `impl`, `trait` and `const` declarations may appear here
 
 match 1 {
     _ => {}

@@ -21,7 +21,7 @@ impl Checker<'_> {
                 self.error_expr(span)
             }
             // Already reported by Qualify.
-            ast::MetaExpr::EnumTag(_) => self.error_expr(span),
+            ast::MetaExpr::UnionTag(_) => self.error_expr(span),
         }
     }
 
@@ -128,10 +128,10 @@ impl Checker<'_> {
             (Type::Enum(_), _) => {
                 self.error(
                     Diagnostic::error(
-                        "`@field` on an enum requires a payload handle from \
+                        "`@field` on a union requires a payload handle from \
                          `const match ... as v(payload)`",
                     )
-                    .with_label(target.span, "this is an enum value, not a payload handle"),
+                    .with_label(target.span, "this is a union value, not a payload handle"),
                 );
                 self.error_expr(span)
             }

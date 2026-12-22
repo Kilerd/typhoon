@@ -1,13 +1,15 @@
-# `enum` is a top-level declaration and `@derive` applies to a `struct` or an
-# `enum` (RFC-0008 4.1 #3).
+# `union` and `enum` are top-level declarations and `@derive` applies to a
+# `struct`, `union`, or `enum` (RFC-0008 4.1 #3, RFC-0018 4.2 #1).
 # milestone: M4
-# errors: 2
-# error: `@derive(...)` can only be applied to a `struct` or `enum`
+# errors: 3
+# error: `@derive(...)` can only be applied to a `struct`, `union`, or `enum`
+# error: nested `union` declarations are not supported
 # error: nested `enum` declarations are not supported
 
 @derive(Eq)
 fn helper() {}
 
 fn main() {
-    enum Local { A }
+    union LocalU { A }
+    enum LocalE { A }
 }

@@ -61,22 +61,22 @@ impl Checker<'_> {
         let (message, label) = if others.is_empty() {
             (
                 "`None | None` is not a type".to_string(),
-                "a union needs a member besides `None`",
+                "an optional type needs a member besides `None`",
             )
         } else {
             (
-                format!("the union `{}` is not supported", written.join(" | ")),
-                "only `T | None` may be written as a union",
+                format!("`{}` is not a valid optional type", written.join(" | ")),
+                "only `T | None` is allowed with `|`",
             )
         };
         self.error(
             Diagnostic::error(message)
                 .with_label(span, label)
                 .with_help(
-                    "use `T | None` for a value that may be absent, \
-                     or a struct to hold the alternatives",
+                    "use `T | None` for an optional value, \
+                     or declare a `union` for other sum types",
                 )
-                .with_note("typhoon's only union is `T | None`, see DESIGN.md section 3.10"),
+                .with_note("`|` only forms optional types `T | None`; see DESIGN.md section 3.10"),
         );
         TypeId::ERROR
     }

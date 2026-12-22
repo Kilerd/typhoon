@@ -87,7 +87,7 @@ fn a_mistake_in_a_pattern_stays_one_diagnostic() {
     // reads the binding of the failed pattern silently.
     rejects(
         concat!(
-            "enum Color {\n    Red\n    Green\n}\n\n",
+            "union Color {\n    Red\n    Green\n}\n\n",
             "fn f(c: Color) {\n    match c {\n        Color.Red(x) => { print(x + 1); }\n    }\n}\n\n",
             "fn main() {}\n",
         ),
@@ -97,7 +97,7 @@ fn a_mistake_in_a_pattern_stays_one_diagnostic() {
     // An unknown subject reports itself only.
     rejects(
         concat!(
-            "enum Color {\n    Red\n    Green\n}\n\n",
+            "union Color {\n    Red\n    Green\n}\n\n",
             "fn f() {\n    match nothing {\n        Color.Red => {}\n        n => { print(n); }\n    }\n}\n\n",
             "fn main() {}\n",
         ),
@@ -119,7 +119,7 @@ fn a_match_in_a_generic_function_is_checked_per_instance() {
 #[test]
 fn every_arm_body_is_lowered_once() {
     let program = ok(concat!(
-        "enum Tok {\n    Plus\n    Minus\n    Star\n    Num(int)\n}\n\n",
+        "union Tok {\n    Plus\n    Minus\n    Star\n    Num(int)\n}\n\n",
         "fn f(t: Tok) {\n    match t {\n        Tok.Plus | Tok.Minus | Tok.Num(0 | 1) => { print(\"small\"); }\n",
         "        _ => { print(\"other\"); }\n    }\n}\n\nfn main() {}\n",
     ));

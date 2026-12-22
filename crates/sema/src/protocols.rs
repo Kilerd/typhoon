@@ -950,7 +950,7 @@ impl Checker<'_> {
             diag = diag.with_note("`c_ptr` is an opaque C pointer and cannot be printed");
         } else {
             let kind = match self.types.enum_of(value.ty) {
-                Some(_) => "enum",
+                Some(id) => self.types.enum_info(id).kind_noun(),
                 None => "struct",
             };
             diag = diag

@@ -4,7 +4,7 @@
 # milestone: M4
 # errors: 2
 # error: cannot find module or item `shapes.Shape.Circle`
-# error: variants cannot be imported individually; import the enum with `import shapes.Shape` and write `Shape.Circle`
+# error: variants/members cannot be imported individually; import the union or enum with `import shapes.Shape` and write `Shape.Circle`
 # error: cannot find module or item `shapes.Shape.unit`
 # error: methods and associated functions cannot be imported; write `import shapes.Shape` and call `Shape.unit(...)`
 

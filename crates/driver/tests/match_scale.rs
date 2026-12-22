@@ -209,7 +209,7 @@ fn a_payload_no_arm_names() {
     let ty = format!("tuple<{}>", join(MEMBERS, ", ", |_| "W".to_string()));
     let arm = format!("({})", join(MEMBERS, ", ", |_| "W.A".to_string()));
     let source = format!(
-        "enum W {{\n    A\n    B({fields})\n}}\n\n\
+        "union W {{\n    A\n    B({fields})\n}}\n\n\
          fn f(t: {ty}) {{\n    match t {{\n        {arm} => {{}}\n    }}\n}}\n\nfn main() {{}}\n"
     );
     let err = typhoon_driver::compile_to_ir("payload.ty", &source)

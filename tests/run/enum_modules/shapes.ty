@@ -1,5 +1,5 @@
 @derive(Eq, Repr)
-pub enum Shape {
+pub union Shape {
     Circle(r: int)
     Square(int)
     Empty
