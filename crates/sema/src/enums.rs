@@ -19,9 +19,11 @@ use std::rc::Rc;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use crate::check::Checker;
+use crate::check::{Checker, ConstValue};
 use crate::structs::TypeDef;
-use crate::types::{EnumId, FieldInfo, Nominal, StructPath, TypeId, VariantInfo, VariantShape};
+use crate::types::{
+    EnumBacking, EnumId, FieldInfo, Nominal, StructPath, TypeId, VariantInfo, VariantShape,
+};
 
 /// A declared enum.
 pub(crate) struct EnumEntry {
@@ -61,7 +63,8 @@ impl Checker<'_> {
         self.enums.by_key.insert(key, entry);
     }
 
-    /// Resolves the payload types of the variants of a non-generic enum.
+    /// Resolves the payload types of the variants of a non-generic enum, and
+    /// validates optional `: int` / `: str` backing values on a pure `enum`.
     pub(crate) fn collect_enum_variants(&mut self, decl: &ast::EnumDecl) {
         let Some(id) = self.enum_by_key(&self.decl_key(&decl.name)) else {
             return;
@@ -69,6 +72,9 @@ impl Checker<'_> {
         self.display_from(decl.name.span);
         let variants = self.resolve_enum_variants(decl);
         self.types.set_variants(id, variants);
+        if decl.kind == ast::EnumKind::Pure {
+            self.resolve_pure_enum_backing(id, decl);
+        }
     }
 
     /// Resolves the payload types of the variants of `decl` under the current
@@ -105,7 +111,14 @@ impl Checker<'_> {
                 shape,
             });
         }
-        if decl.kind == ast::EnumKind::Pure && decl.backing.is_none() {
+        variants
+    }
+
+    /// Validates optional `: int` / `: str` backing type and explicit constant
+    /// member values on a pure `enum` (RFC-0018 §4.4 #2, §4.8 #8–#12).
+    fn resolve_pure_enum_backing(&mut self, id: EnumId, decl: &ast::EnumDecl) {
+        let enum_name = decl.name.as_str();
+        let Some(backing_expr) = &decl.backing else {
             for variant in &decl.variants {
                 if let Some(value) = &variant.value {
                     self.error(
@@ -114,12 +127,129 @@ impl Checker<'_> {
                             variant.name.as_str()
                         ))
                         .with_label(value.span, "unexpected member value")
-                        .with_help("remove `= ...`"),
+                        .with_help(format!(
+                            "declare a backing type such as `enum {enum_name}: int` or \
+                             `enum {enum_name}: str`"
+                        )),
                     );
                 }
             }
+            return;
+        };
+        let backing_ty = self.resolve_type(backing_expr);
+        if backing_ty == TypeId::ERROR {
+            self.types.set_enum_backing_invalid(id);
+            return;
         }
-        variants
+        let backing = match backing_ty {
+            TypeId::INT => self.eval_int_backing(decl),
+            TypeId::STR => self.eval_str_backing(decl),
+            _ => {
+                let ty_name = self.types.name(backing_ty);
+                self.error(
+                    Diagnostic::error(format!(
+                        "invalid backing type `{ty_name}` for enum `{enum_name}`"
+                    ))
+                    .with_label(backing_expr.span, "expected `int` or `str`")
+                    .with_help("an `enum` backing type must be `int` or `str`"),
+                );
+                self.types.set_enum_backing_invalid(id);
+                return;
+            }
+        };
+        self.types.set_enum_backing(id, Some(backing));
+    }
+
+    /// Evaluates and checks uniqueness of `: int` backing values.
+    fn eval_int_backing(&mut self, decl: &ast::EnumDecl) -> EnumBacking {
+        let enum_name = decl.name.as_str();
+        let mut values = Vec::with_capacity(decl.variants.len());
+        let mut seen: HashMap<i64, (&str, Span)> = HashMap::with_capacity(decl.variants.len());
+        for variant in &decl.variants {
+            let Some(ConstValue::Int(v)) = self.eval_member_const(enum_name, TypeId::INT, variant)
+            else {
+                values.push(0);
+                continue;
+            };
+            let span = variant.value.as_ref().map_or(variant.name.span, |e| e.span);
+            if let Some(&(first_name, first_span)) = seen.get(&v) {
+                self.report_dup_backing(enum_name, &v.to_string(), span, first_name, first_span);
+            } else {
+                seen.insert(v, (variant.name.as_str(), span));
+            }
+            values.push(v);
+        }
+        EnumBacking::Int(values)
+    }
+
+    /// Evaluates and checks uniqueness of `: str` backing values (quoting
+    /// duplicate string values in diagnostics, RFC-0018 §4.8 #12).
+    fn eval_str_backing(&mut self, decl: &ast::EnumDecl) -> EnumBacking {
+        let enum_name = decl.name.as_str();
+        let mut values = Vec::with_capacity(decl.variants.len());
+        let mut seen: HashMap<String, (&str, Span)> = HashMap::with_capacity(decl.variants.len());
+        for variant in &decl.variants {
+            let Some(ConstValue::Str(s)) = self.eval_member_const(enum_name, TypeId::STR, variant)
+            else {
+                values.push(String::new());
+                continue;
+            };
+            let span = variant.value.as_ref().map_or(variant.name.span, |e| e.span);
+            if let Some(&(first_name, first_span)) = seen.get(&s) {
+                self.report_dup_backing(enum_name, &format!("{s:?}"), span, first_name, first_span);
+            } else {
+                seen.insert(s.clone(), (variant.name.as_str(), span));
+            }
+            values.push(s);
+        }
+        EnumBacking::Str(values)
+    }
+
+    /// Evaluates one backed pure `enum` member's `= const_expr` initializer
+    /// and verifies its type matches `want_ty` (RFC-0018 §4.8 #9, #11).
+    fn eval_member_const(
+        &mut self,
+        enum_name: &str,
+        want_ty: TypeId,
+        variant: &ast::VariantDecl,
+    ) -> Option<ConstValue> {
+        let want_name = if want_ty == TypeId::INT { "int" } else { "str" };
+        let Some(value_expr) = &variant.value else {
+            self.error(
+                Diagnostic::error(format!(
+                    "enum `{enum_name}` has backing type `{want_name}`, so member `{}` must \
+                     specify a value",
+                    variant.name.as_str()
+                ))
+                .with_label(variant.name.span, "missing backing value")
+                .with_help(format!("write `{} = <{want_name}>`", variant.name.as_str())),
+            );
+            return None;
+        };
+        let val = self.eval_const(value_expr)?;
+        if val.ty() != want_ty {
+            self.mismatch(value_expr.span, want_ty, val.ty());
+            return None;
+        }
+        Some(val)
+    }
+
+    /// Reports a duplicate backing value on a pure `enum` (RFC-0018 §4.8 #12).
+    fn report_dup_backing(
+        &mut self,
+        enum_name: &str,
+        display_val: &str,
+        span: Span,
+        first_name: &str,
+        first_span: Span,
+    ) {
+        self.error(
+            Diagnostic::error(format!(
+                "duplicate backing value `{display_val}` in enum `{enum_name}`"
+            ))
+            .with_label(span, "duplicate backing value")
+            .with_secondary(first_span, format!("first used by `{first_name}` here")),
+        );
     }
 
     /// The fields of a named variant, a repeated name reported and dropped.

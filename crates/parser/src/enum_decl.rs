@@ -132,9 +132,8 @@ impl Parser<'_> {
     }
 
     /// Parses an optional `: type_expr` on a pure `enum` header, distinguishing
-    /// legacy `enum E:\n` (left to `expect_lbrace`), `enum E: {` (RFC-0018
-    /// §4.2 #2), and the PR 2 -> PR 3 transitional `: <type>` diagnostic
-    /// (RFC-0018 §4.3 #3).
+    /// legacy `enum E:\n` (left to `expect_lbrace`) and `enum E: {`
+    /// (RFC-0018 §4.2 #2).
     fn parse_pure_enum_backing(&mut self) -> Option<TypeExpr> {
         if !self.at(&TokenKind::Colon) || self.line_start_at(1) {
             return None;
@@ -151,17 +150,7 @@ impl Parser<'_> {
             );
             return Some(TypeExpr::new(TypeExprKind::Error, colon));
         }
-        let ty = self.parse_type();
-        let span = colon.merge(ty.span);
-        self.report(
-            Diagnostic::error("backing types on `enum` are not supported yet")
-                .with_label(span, "backing types are not supported yet")
-                .with_help(
-                    "remove `: ...` for a pure-label `enum`; `: int` and `: str` backing types \
-                     arrive in a follow-up PR",
-                ),
-        );
-        Some(ty)
+        Some(self.parse_type())
     }
 
     /// The `{ ... }` of a pure `enum`, after its `{`: members separated by

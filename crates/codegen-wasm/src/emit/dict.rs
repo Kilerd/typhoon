@@ -6,18 +6,21 @@
 //! runtime's table header; `len` is read inline and everything else is a
 //! `ty_dict_*` call that returns the address of a value slot.
 //!
-//! The key word is an `i64`: an `int` as is, a `bool` or a `str` address
-//! zero-extended, and a tuple as the address of [`Rt::KeyBuf`] — the runtime's
-//! static key buffer — after its members have been stored there. The native
-//! backend uses a stack slot instead; wasm has no addressable stack, and the
-//! buffer is filled immediately before the one call that reads it.
+//! The key word is an `i64`: an `int` as is, a `bool` or reference address
+//! (`str`, `struct`, Tier 3 `union`) zero-extended, and a tuple, `KEY_I32`, or
+//! `KEY_VALUE` key as the address of [`Rt::KeyBuf`] after its bytes have been
+//! stored there immediately before the single runtime call that reads it.
 //!
-//! A class key (DESIGN §3.11) goes through the class's `__hash__`, the probe
-//! function sema wrote for it and one `ty_dict_probe_*` call, exactly like the
-//! native backend.
+//! Probed keys (`struct`, Tier 3 `KEY_CLASS`, and Tier 2 / hand-written Tier 1
+//! `KEY_VALUE`, DESIGN §3.11, RFC-0008 §4.6 #3) call `__hash__` and the
+//! synthesized probe function in wasm locals without touching [`Rt::KeyBuf`];
+//! `KEY_VALUE` writes [`Rt::KeyBuf`] only on an insert miss immediately before
+//! `ty_dict_probe_insert`. Derived Tier 1 (`KEY_I32`) hashes and compares in
+//! the runtime with zero callbacks and reports missing keys inline via
+//! `ty_dict_key_missing`.
 
 use typhoon_sema::hir;
-use typhoon_sema::types::{StructId, Type, TypeId};
+use typhoon_sema::types::{EnumLayout, Nominal, TargetLayout, Type, TypeId};
 use wasm_encoder::{BlockType, Instruction, MemArg, ValType};
 
 use super::Emitter;
@@ -29,15 +32,20 @@ impl<'p> Emitter<'p> {
     /// The runtime descriptor of the key type `ty`.
     fn desc_of(&self, ty: TypeId) -> i64 {
         self.types
-            .table_key_desc(ty)
+            .table_key_desc(ty, TargetLayout::WASM32)
             .expect("sema only lets hashable types through") as i64
     }
 
-    /// The class of a class key, whose operations go through its `__hash__`
-    /// and probe function.
-    fn class_key(&self, ty: TypeId) -> Option<StructId> {
+    /// The nominal type of a key whose table operations go through its
+    /// `__hash__` and probe function (structs, Tier 3 `KEY_CLASS`, Tier 2 and
+    /// hand-written Tier 1 `KEY_VALUE`). Derived Tier 1 (`KEY_I32`) hashes and
+    /// compares in the runtime without callbacks.
+    fn probe_key(&self, ty: TypeId) -> Option<Nominal> {
         match self.types.get(ty) {
-            Type::Struct(class) => Some(class),
+            Type::Struct(class) => Some(Nominal::Struct(class)),
+            Type::Enum(id) if !self.types.enum_info(id).is_derived_unit() => {
+                Some(Nominal::Enum(id))
+            }
             _ => None,
         }
     }
@@ -47,6 +55,10 @@ impl<'p> Emitter<'p> {
         match self.types.get(ty) {
             Type::Int => self.ins(Instruction::LocalGet(value[0])),
             Type::Bool | Type::Str | Type::Struct(_) => {
+                self.ins(Instruction::LocalGet(value[0]));
+                self.ins(Instruction::I64ExtendI32U);
+            }
+            Type::Enum(id) if self.types.enum_info(id).layout == EnumLayout::Heap => {
                 self.ins(Instruction::LocalGet(value[0]));
                 self.ins(Instruction::I64ExtendI32U);
             }
@@ -70,8 +82,24 @@ impl<'p> Emitter<'p> {
     /// `rt(table, key word)`, leaving the returned slot address in a fresh
     /// local.
     fn table_call(&mut self, rt: Rt, table: u32, key_ty: TypeId, key: &[u32]) -> u32 {
-        if let Some(class) = self.class_key(key_ty) {
-            return self.class_table_call(rt, class, table, key_ty, key);
+        if let Some(nominal) = self.probe_key(key_ty) {
+            return self.class_table_call(rt, nominal, table, key_ty, key);
+        }
+        if let Type::Enum(id) = self.types.get(key_ty) {
+            let raw_rt = match rt {
+                Rt::DictGet => Rt::DictFind,
+                Rt::DictPop => Rt::DictRemove,
+                other => other,
+            };
+            self.ins(Instruction::LocalGet(table));
+            self.push_key_word(key_ty, key);
+            self.call_rt(raw_rt);
+            let slot = self.scratch(ValType::I32);
+            self.ins(Instruction::LocalSet(slot));
+            if matches!(rt, Rt::DictGet | Rt::DictPop) {
+                self.missing_class_key(slot, Nominal::Enum(id), key);
+            }
+            return slot;
         }
         self.ins(Instruction::LocalGet(table));
         self.push_key_word(key_ty, key);
@@ -81,18 +109,25 @@ impl<'p> Emitter<'p> {
         slot
     }
 
-    /// [`Emitter::table_call`] for a class key: `__hash__`, the probe
+    /// [`Emitter::table_call`] for a probed key: `__hash__`, the probe
     /// function, then the `ty_dict_probe_*` call standing for `rt`, with the
     /// `key not found` panic inline.
+    ///
+    /// For `KEY_VALUE` keys, `ty_key_buf()` is never touched during `__hash__`
+    /// or probing (RFC-0008 §4.6 #3): it is written only in the insert-miss
+    /// branch immediately before `ty_dict_probe_insert`.
     fn class_table_call(
         &mut self,
         rt: Rt,
-        class: StructId,
+        nominal: Nominal,
         table: u32,
         key_ty: TypeId,
         key: &[u32],
     ) -> u32 {
-        let (h, pos) = self.class_probe(class, table, key);
+        let (h, pos) = self.class_probe(nominal, table, key);
+        if rt == Rt::DictInsert && !self.types.is_reference(key_ty) {
+            return self.value_probe_insert(table, key_ty, key, h, pos);
+        }
         self.ins(Instruction::LocalGet(table));
         let probe = match rt {
             Rt::DictInsert => {
@@ -108,25 +143,63 @@ impl<'p> Emitter<'p> {
         let slot = self.scratch(ValType::I32);
         self.ins(Instruction::LocalSet(slot));
         if matches!(rt, Rt::DictGet | Rt::DictPop) {
-            self.missing_class_key(slot, class, key);
+            self.missing_class_key(slot, nominal, key);
         }
         slot
     }
 
-    /// `(hash, position)` locals of a class key: its `__hash__`, then the
+    /// Reentrancy-safe `KEY_VALUE` insertion after `__hash__` and probing have
+    /// finished: reuses an existing slot if found, and otherwise writes `key`
+    /// into `ty_key_buf()` immediately before `ty_dict_probe_insert`.
+    fn value_probe_insert(
+        &mut self,
+        table: u32,
+        key_ty: TypeId,
+        key: &[u32],
+        h: u32,
+        pos: u32,
+    ) -> u32 {
+        let slot = self.scratch(ValType::I32);
+        self.ins(Instruction::I32Const(0));
+        self.ins(Instruction::LocalSet(slot));
+        self.ins(Instruction::LocalGet(pos));
+        self.ins(Instruction::I64Const(0));
+        self.ins(Instruction::I64GeS);
+        self.open_if(BlockType::Empty);
+        self.ins(Instruction::LocalGet(table));
+        self.ins(Instruction::LocalGet(h));
+        self.ins(Instruction::LocalGet(pos));
+        self.call_rt(Rt::DictProbeSlot);
+        self.ins(Instruction::LocalSet(slot));
+        self.end();
+        self.ins(Instruction::LocalGet(slot));
+        self.ins(Instruction::I32Eqz);
+        self.open_if(BlockType::Empty);
+        self.ins(Instruction::LocalGet(table));
+        self.push_key_word(key_ty, key);
+        self.ins(Instruction::LocalGet(h));
+        self.ins(Instruction::I64Const(-1));
+        self.call_rt(Rt::DictProbeInsert);
+        self.ins(Instruction::LocalSet(slot));
+        self.end();
+        slot
+    }
+
+    /// `(hash, position)` locals of a probed key: its `__hash__`, then the
     /// probe function, whose position is -1 when the key is absent.
-    fn class_probe(&mut self, class: StructId, table: u32, key: &[u32]) -> (u32, u32) {
+    fn class_probe(&mut self, nominal: Nominal, table: u32, key: &[u32]) -> (u32, u32) {
         let protocols = &self.program.protocols;
-        let (Some(hash_fn), Some(probe_fn)) = (protocols.hash_of(class), protocols.probe_of(class))
+        let (Some(hash_fn), Some(probe_fn)) =
+            (protocols.hash_of(nominal), protocols.probe_of(nominal))
         else {
-            panic!("sema registers the probe of every key class");
+            panic!("sema registers the probe of every probed key type");
         };
-        self.ins(Instruction::LocalGet(key[0]));
+        self.push_locals(key);
         self.call_protocol(hash_fn);
         let h = self.scratch(ValType::I64);
         self.ins(Instruction::LocalSet(h));
         self.ins(Instruction::LocalGet(table));
-        self.ins(Instruction::LocalGet(key[0]));
+        self.push_locals(key);
         self.ins(Instruction::LocalGet(h));
         self.call_protocol(probe_fn);
         let pos = self.scratch(ValType::I64);
@@ -135,18 +208,18 @@ impl<'p> Emitter<'p> {
     }
 
     /// Panics with `key not found: <repr>` when `slot` is 0: the key's
-    /// `__repr__`, or `<Name object>` for a class without one.
-    fn missing_class_key(&mut self, slot: u32, class: StructId, key: &[u32]) {
+    /// `__repr__`, or `<Name object>` for a nominal without one.
+    fn missing_class_key(&mut self, slot: u32, nominal: Nominal, key: &[u32]) {
         self.ins(Instruction::LocalGet(slot));
         self.ins(Instruction::I32Eqz);
         self.open_if(BlockType::Empty);
-        match self.program.protocols.repr_of(class) {
+        match self.program.protocols.repr_of(nominal) {
             Some(repr) => {
-                self.ins(Instruction::LocalGet(key[0]));
+                self.push_locals(key);
                 self.call_protocol(repr);
             }
             None => {
-                let name = format!("<{} object>", self.types.class(class).name);
+                let name = format!("<{} object>", self.types.nominal_bare_name(nominal));
                 self.push_string(&name);
             }
         }
@@ -307,8 +380,8 @@ impl<'p> Emitter<'p> {
     ) {
         let t = self.spill_expr(func, table)[0];
         let k = self.spill_expr(func, key);
-        if let Some(class) = self.class_key(key.ty) {
-            let (_, pos) = self.class_probe(class, t, &k);
+        if let Some(nominal) = self.probe_key(key.ty) {
+            let (_, pos) = self.class_probe(nominal, t, &k);
             self.ins(Instruction::LocalGet(pos));
             self.ins(Instruction::I64Const(0));
             self.ins(if negated {

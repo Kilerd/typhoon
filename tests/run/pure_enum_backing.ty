@@ -1,0 +1,236 @@
+# Pure `enum` optional `: int` and `: str` backing values (RFC-0018 §4.4 #2,
+# §4.6): dense `: int` (Wasm `br_table`), sparse/negative/`i64::MIN`/`9_000_000_000`/
+# `i64::MAX`, const arithmetic/bitwise/string `+`, `N == 1` (`: int` and `: str`),
+# empty & UTF-8 & punctuation strings, `print` vs `.value` vs `.name` vs `.ordinal`,
+# `@derive(Ord)` (declaration order) vs `impl Ord` (`.value` order), `Self.from_value`,
+# single evaluation of side effects, and `E.values()` fresh-list isolation.
+# milestone: M4
+# expect: IoErrorKind.NotFound 1 IoErrorKind.Other 6 None
+# expect: Status.Success 200 Success 0
+# expect: Status.Success Status.NotFound Status.ServerError None
+# expect: Sparse.Min -9223372036854775808 Sparse.Big 9000000000 Sparse.Max 9223372036854775807
+# expect: Sparse.Min Sparse.Neg Sparse.Zero Sparse.Mask Sparse.Big Sparse.Max None
+# expect: Method.Empty "" Method.Utf8 你好 Method.Path /api/v1 Method.Sym a/b:c=d
+# expect: Method.Empty Method.Utf8 Method.Cafe Method.Path Method.Sym None
+# expect: OneInt.Only -42 OneInt.Only None OneStr.Blank "" OneStr.Blank None
+# expect: True False True False
+# expect: Status.NotFound 404
+# expect: 200 1 Status.ServerError 2 Method.Utf8 3
+# expect: 3 3
+# expect: 201 LaterConst.Created
+# expect: ok-200 True 2 {Status.Success, Status.NotFound}
+# expect: 2 True 2 {Method.Empty, Method.Utf8}
+
+const BASE_ERR: int = 500;
+const API_PREFIX: str = "/api";
+
+enum IoErrorKind: int {
+    NotFound = 1
+    PermissionDenied = 2
+    AlreadyExists = 3
+    InvalidData = 4
+    TimedOut = 5
+    Other = 6
+}
+
+@derive(Ord)
+enum Status: int {
+    Success = 200
+    NotFound = 404
+    ServerError = BASE_ERR + 0
+}
+
+impl Status {
+    fn lookup(code: int) -> Self | None {
+        Self.from_value(code)
+    }
+
+    fn code(self) -> int {
+        self.value
+    }
+}
+
+enum Sparse: int {
+    Min = -9223372036854775808
+    Neg = -7 * 3
+    Zero = 0
+    Mask = (1 << 10) | 5
+    Big = 9_000_000_000
+    Max = 9223372036854775807
+}
+
+enum Method: str {
+    Empty = ""
+    Utf8 = "你好"
+    Cafe = "café"
+    Path = API_PREFIX + "/v1"
+    Sym = "a/b:c=d"
+}
+
+enum OneInt: int {
+    Only = -42
+}
+
+enum OneStr: str {
+    Blank = ""
+}
+
+enum LaterConst: int {
+    Created = LATER_CODE
+}
+
+const LATER_CODE: int = 201;
+
+@derive(Ord)
+enum DeclOrder: int {
+    High = 500
+    Low = 100
+}
+
+enum ValueOrder: int {
+    High = 500
+    Low = 100
+}
+
+impl Ord for ValueOrder {
+    fn __lt__(self, other: Self) -> bool {
+        self.value < other.value
+    }
+}
+
+struct Counter {
+    n: int
+}
+
+fn next_status(c: Counter) -> Status {
+    c.n += 1;
+    Status.Success
+}
+
+fn next_code(c: Counter) -> int {
+    c.n += 1;
+    500
+}
+
+fn next_verb(c: Counter) -> str {
+    c.n += 1;
+    "你好"
+}
+
+fn main() {
+    # Dense `: int` (`IoErrorKind` 1..=6)
+    print(
+        IoErrorKind.from_value(1),
+        IoErrorKind.NotFound.value,
+        IoErrorKind.from_value(6),
+        IoErrorKind.Other.value,
+        IoErrorKind.from_value(7),
+    );
+
+    # Repr vs `.value` vs `.name` vs `.ordinal`
+    let ok = Status.Success;
+    print(ok, ok.value, ok.name, ok.ordinal);
+    print(
+        Status.from_value(200),
+        Status.from_value(404),
+        Status.from_value(500),
+        Status.from_value(418),
+    );
+
+    # Sparse / negative / i64::MIN / >32-bit / i64::MAX / bitwise const
+    print(
+        Sparse.Min,
+        Sparse.Min.value,
+        Sparse.Big,
+        Sparse.Big.value,
+        Sparse.Max,
+        Sparse.Max.value,
+    );
+    print(
+        Sparse.from_value(-9223372036854775808),
+        Sparse.from_value(-21),
+        Sparse.from_value(0),
+        Sparse.from_value(1029),
+        Sparse.from_value(9_000_000_000),
+        Sparse.from_value(9223372036854775807),
+        Sparse.from_value(12345),
+    );
+
+    # `: str` with empty, UTF-8, const concatenation, punctuation
+    print(
+        Method.Empty,
+        f"\"{Method.Empty.value}\"",
+        Method.Utf8,
+        Method.Utf8.value,
+        Method.Path,
+        Method.Path.value,
+        Method.Sym,
+        Method.Sym.value,
+    );
+    print(
+        Method.from_value(""),
+        Method.from_value("你好"),
+        Method.from_value("café"),
+        Method.from_value("/api/v1"),
+        Method.from_value("a/b:c=d"),
+        Method.from_value("missing"),
+    );
+
+    # N == 1 for both `: int` and `: str`
+    print(
+        OneInt.Only,
+        OneInt.Only.value,
+        OneInt.from_value(-42),
+        OneInt.from_value(0),
+        OneStr.Blank,
+        f"\"{OneStr.Blank.value}\"",
+        OneStr.from_value(""),
+        OneStr.from_value("x"),
+    );
+
+    # `@derive(Ord)` uses declaration order; `impl Ord` uses `.value`
+    print(
+        DeclOrder.High < DeclOrder.Low,
+        DeclOrder.Low < DeclOrder.High,
+        ValueOrder.Low < ValueOrder.High,
+        ValueOrder.High < ValueOrder.Low,
+    );
+
+    # `impl` block `Self.from_value` and `self.value`
+    let found = Status.lookup(404);
+    if found is None {
+        panic("expected NotFound");
+    }
+    print(found, found.code());
+
+    # Single evaluation of side effects
+    let ctr = Counter(n=0);
+    let v1 = next_status(ctr).value;
+    let c1 = ctr.n;
+    let v2 = Status.from_value(next_code(ctr));
+    let c2 = ctr.n;
+    let v3 = Method.from_value(next_verb(ctr));
+    let c3 = ctr.n;
+    print(v1, c1, v2, c2, v3, c3);
+
+    # `E.values()` fresh-list isolation on backed enum
+    let xs = Status.values();
+    let n1 = len(xs);
+    xs.clear();
+    let n2 = len(Status.values());
+    print(n1, n2);
+
+    # Backing value referencing a `const` declared later in the file
+    print(LaterConst.Created.value, LaterConst.from_value(201));
+
+    # Integration with RFC-0008 part 5: backed `: int` and `: str` pure enums
+    # work out of the box as `dict` keys and `set` elements (`KEY_I32 = 6`).
+    let labels: dict<Status, str> = {Status.Success: "ok", Status.NotFound: "miss"};
+    labels[Status.Success] = "ok-200";
+    let seen_st: set<Status> = {Status.Success, Status.NotFound, Status.Success};
+    print(labels[Status.Success], Status.NotFound in labels, len(seen_st), seen_st);
+
+    let counts: dict<Method, int> = {Method.Empty: 1, Method.Utf8: 2};
+    let seen_m: set<Method> = {Method.Empty, Method.Utf8, Method.Empty};
+    print(counts[Method.Utf8], Method.Empty in counts, len(seen_m), seen_m);
+}

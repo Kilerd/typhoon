@@ -1,0 +1,17 @@
+# Missing-key panic on Tier 3 (`KEY_CLASS`) without `__repr__` (RFC-0008 §4.6 #3).
+# milestone: M4
+# expect: 1
+# exit: 101
+# stderr: key not found: <Node object>
+
+@derive(Eq, Hash)
+union Node {
+    Leaf(int)
+    Next(Node)
+}
+
+fn main() {
+    let mut s = {Node.Leaf(0)};
+    print(len(s));
+    s.remove(Node.Leaf(1));
+}

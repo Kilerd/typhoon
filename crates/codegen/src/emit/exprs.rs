@@ -423,7 +423,7 @@ impl<'p> Emitter<'p> {
             hir::ExprKind::TableProbe { table, hash, after } => {
                 self.table_probe(func, table, hash, after)
             }
-            hir::ExprKind::TableKey { table, pos } => self.table_key(func, table, pos),
+            hir::ExprKind::TableKey { table, pos } => self.table_key(func, table, pos, expr.ty),
             hir::ExprKind::Sorted(list) => self.sorted(func, list),
             hir::ExprKind::StrSlice {
                 string,

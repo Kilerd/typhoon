@@ -24,6 +24,14 @@ pub const KEY_STR: u64 = 4;
 /// The runtime never hashes or compares such a key itself; see
 /// [class keys](super#class-keys).
 pub const KEY_CLASS: u64 = 5;
+/// Descriptor kind of a Tier 1 derived unit union/enum key: 4 bytes (`i32`
+/// tag), 4-aligned, pointer-free (RFC-0008 §4.6 #3).
+pub const KEY_I32: u64 = 6;
+/// Descriptor kind of a custom value key (Tier 2 inline union or Tier 1 with
+/// hand-written `Eq`/`Hash`): nibble 0 is `7`, bits `4..=11` hold `size: u8`,
+/// bits `12..=15` hold `align: u4` (`1`, `4`, or `8`), and bit `16` holds
+/// `has_pointers` (RFC-0008 §4.6 #3).
+pub const KEY_VALUE: u64 = 7;
 
 /// The most members a descriptor can describe: 16 nibbles in a `u64`.
 pub const MAX_KEY_FIELDS: usize = 16;
@@ -61,6 +69,7 @@ fn kind_size(kind: u8) -> usize {
     match u64::from(kind) {
         KEY_INT | KEY_FLOAT => 8,
         KEY_BOOL => 1,
+        KEY_I32 => 4,
         _ => PTR_SIZE,
     }
 }
@@ -68,6 +77,31 @@ fn kind_size(kind: u8) -> usize {
 impl KeyShape {
     /// Decodes a descriptor.
     pub fn of(desc: u64) -> KeyShape {
+        if desc & 0xF == KEY_VALUE {
+            let size = ((desc >> 4) & 0xFF) as usize;
+            let align = ((desc >> 12) & 0xF) as usize;
+            let has_pointers = ((desc >> 16) & 1) != 0;
+            if !matches!(align, 1 | 4 | 8)
+                || size == 0
+                || size > MAX_KEY_FIELDS * 8
+                || !size.is_multiple_of(align)
+                || (desc >> 17) != 0
+            {
+                let msg = b"invalid dict value key descriptor";
+                // SAFETY: `msg` is a static byte slice that outlives `ty_panic`.
+                unsafe { crate::ty_panic(msg.as_ptr(), msg.len()) };
+            }
+            let mut shape = KeyShape {
+                kinds: [0; MAX_KEY_FIELDS],
+                offsets: [0; MAX_KEY_FIELDS],
+                count: 1,
+                size,
+                align,
+                has_pointers,
+            };
+            shape.kinds[0] = KEY_VALUE as u8;
+            return shape;
+        }
         let mut shape = KeyShape {
             kinds: [0; MAX_KEY_FIELDS],
             offsets: [0; MAX_KEY_FIELDS],
@@ -127,6 +161,14 @@ impl KeyShape {
 // ---------------------------------------------------------------------------
 // Raw memory access
 // ---------------------------------------------------------------------------
+
+/// # Safety
+///
+/// `p` must be valid for reading 4 initialised bytes, at any alignment.
+pub(super) unsafe fn read_u32(p: *const u8) -> u32 {
+    // SAFETY: guaranteed by the caller; `read_unaligned` needs no alignment.
+    unsafe { std::ptr::read_unaligned(p as *const u32) }
+}
 
 /// # Safety
 ///
@@ -261,12 +303,19 @@ pub(super) unsafe fn hash_fields(shape: &KeyShape, p: *const u8) -> u64 {
         let fh = match kind {
             // SAFETY: a `bool` member is one byte, read as a `u8` (any value).
             KEY_BOOL => hash_int(u64::from(unsafe { *field })),
+            // SAFETY: a `KEY_I32` member is 4 bytes, read as a `u32`.
+            KEY_I32 => hash_int(u64::from(unsafe { read_u32(field) })),
             // SAFETY: a `str` member is one pointer to a well-formed string.
             KEY_STR => hash_bytes(unsafe { str_bytes(read_ptr(field)) }),
             // Never reached through a table (the generated code hashes class
             // keys), but identity keeps it well defined.
             // SAFETY: a class member is one pointer, read but not followed.
             KEY_CLASS => hash_int(unsafe { read_ptr(field) } as usize as u64),
+            // Never reached through a table (generated code hashes `KEY_VALUE`).
+            KEY_VALUE => {
+                debug_assert!(false, "KEY_VALUE keys must use ty_dict_probe*");
+                0
+            }
             // SAFETY: the kinds left are `KEY_INT` and `KEY_FLOAT`, 8 bytes.
             _ => hash_int(unsafe { read_u64(field) }),
         };
@@ -287,8 +336,13 @@ pub(super) unsafe fn fields_equal(shape: &KeyShape, a: *const u8, b: *const u8) 
         let (x, y) = (a.add(offset), b.add(offset));
         match kind {
             KEY_BOOL => *x == *y,
+            KEY_I32 => read_u32(x) == read_u32(y),
             KEY_STR => str_bytes(read_ptr(x)) == str_bytes(read_ptr(y)),
             KEY_CLASS => read_ptr(x) == read_ptr(y),
+            KEY_VALUE => {
+                debug_assert!(false, "KEY_VALUE keys must use ty_dict_probe*");
+                false
+            }
             _ => read_u64(x) == read_u64(y),
         }
     })
@@ -306,9 +360,10 @@ pub(super) unsafe fn write_field(w: &mut Vec<u8>, kind: u64, p: *const u8) {
     unsafe {
         let _ = match kind {
             KEY_BOOL => w.write_all(if *p != 0 { b"True" } else { b"False" }),
+            KEY_I32 => crate::write_int(w, i64::from(read_u32(p))),
             KEY_STR => crate::write_str_repr(w, str_bytes(read_ptr(p))),
             KEY_FLOAT => crate::write_float(w, f64::from_bits(read_u64(p))),
-            KEY_CLASS => w.write_all(b"<object>"),
+            KEY_CLASS | KEY_VALUE => w.write_all(b"<object>"),
             _ => crate::write_int(w, read_u64(p) as i64),
         };
     }

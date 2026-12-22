@@ -20,13 +20,15 @@
 //!   gives every class used as a key its `__hash__` and probe function in
 //!   [`hir::Protocols`].
 
+use std::collections::HashSet;
+
 use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::{Checker, FnSig, ParamSig, a_type};
 use crate::hir;
 use crate::symbols::symbol_safe;
 use crate::traits::{Builtin, SynthJob, SynthKind};
-use crate::types::{Nominal, StructId, Type, TypeId};
+use crate::types::{Nominal, Type, TypeId};
 
 pub(crate) mod build;
 mod enums;
@@ -432,13 +434,11 @@ impl Checker<'_> {
                 let list = self.types.list_of(ty);
                 ("sorted", vec![("xs", list)], list)
             }
-            SynthKind::EnumName => ("enum_name", vec![("self", ty)], TypeId::STR),
-            SynthKind::EnumValues => ("enum_values", Vec::new(), self.types.list_of(ty)),
-            SynthKind::EnumFromName => (
-                "enum_from_name",
-                vec![("name", TypeId::STR)],
-                self.types.optional_of(ty),
-            ),
+            SynthKind::EnumName
+            | SynthKind::EnumValue
+            | SynthKind::EnumValues
+            | SynthKind::EnumFromName
+            | SynthKind::EnumFromValue => self.pure_enum_synth_sig(kind, ty),
             SynthKind::Derive(_) => unreachable!("derived methods use `register_derived`"),
         };
         let display = format!("{label}<{name}>");
@@ -514,8 +514,10 @@ impl Checker<'_> {
             SynthKind::KeyProbe => self.key_probe_body(ty, &mut locals, span),
             SynthKind::Sort => self.sort_body(ty, &mut locals, span),
             SynthKind::EnumName => self.pure_enum_name_body(ty, span),
+            SynthKind::EnumValue => self.pure_enum_value_body(ty, span),
             SynthKind::EnumValues => self.pure_enum_values_body(ty, span),
             SynthKind::EnumFromName => self.pure_enum_from_name_body(ty, span),
+            SynthKind::EnumFromValue => self.pure_enum_from_value_body(ty, span),
         };
         self.modules.exempt = exempt;
         hir::Function {
@@ -572,7 +574,7 @@ impl Checker<'_> {
         stmts
     }
 
-    /// The probe function of the key class `class_ty` (see
+    /// The probe function of the probed key type `class_ty` (see
     /// [`hir::Protocols::key_probe`] and `crates/runtime/src/dict.rs`):
     ///
     /// ```text
@@ -580,13 +582,14 @@ impl Checker<'_> {
     ///     pos = probe(table, hash, -1)
     ///     while pos >= 0:
     ///         stored = key_at(table, pos)
-    ///         if stored is key or stored == key: return pos
+    ///         if [stored is key or] stored == key: return pos
     ///         pos = probe(table, hash, pos)
     ///     return -1
     /// ```
     ///
-    /// The stored key is the receiver of `__eq__`, and the same instance
-    /// matches without calling it, as in CPython.
+    /// The stored key is the receiver of `__eq__`. Reference keys (`struct`
+    /// and Tier 3 `union`) short-circuit on pointer identity (`stored is key`)
+    /// before calling `__eq__`; value keys (`KEY_VALUE`) compare directly.
     fn key_probe_body(
         &mut self,
         class_ty: TypeId,
@@ -616,21 +619,28 @@ impl Checker<'_> {
             class_ty,
             span,
         );
-        let same = expr(
-            hir::ExprKind::RefEq {
-                lhs: Box::new(local(stored, class_ty, span)),
-                rhs: Box::new(local(key, class_ty, span)),
-                negated: false,
-            },
-            TypeId::BOOL,
-            span,
-        );
         let equal = self.eq_values(
             local(stored, class_ty, span),
             local(key, class_ty, span),
             span,
         );
-        let matches = or(same, equal);
+        // Only heap-allocated keys (structs and Tier 3 unions) have a pointer
+        // identity short-circuit; Tier 2 and hand-written Tier 1 unions are
+        // compared directly by value (RFC-0008 §4.6 #3).
+        let matches = if self.types.is_reference(class_ty) {
+            let same = expr(
+                hir::ExprKind::RefEq {
+                    lhs: Box::new(local(stored, class_ty, span)),
+                    rhs: Box::new(local(key, class_ty, span)),
+                    negated: false,
+                },
+                TypeId::BOOL,
+                span,
+            );
+            or(same, equal)
+        } else {
+            equal
+        };
         let found = int_cmp(hir::CmpOp::Ge, local(pos, TypeId::INT, span), int(0, span));
         vec![
             assign(pos, probe(int(-1, span))),
@@ -816,27 +826,36 @@ impl Checker<'_> {
 
     // -- class keys -------------------------------------------------------------
 
-    /// Registers, for every class used as a dict key or a set element, the
-    /// `__hash__` and the probe function codegen calls for each table
-    /// operation (see [`hir::Protocols::key_probe`]), and its `__repr__` when
-    /// it has one, for the `key not found` panic.
+    /// Registers, for every struct or enum used as a dict key or a set
+    /// element, the `__hash__` and the probe function codegen calls for each
+    /// table operation (see [`hir::Protocols::key_probe`]), and its `__repr__`
+    /// when it has one, for the `key not found` panic. Tier 1 derived enums
+    /// (`KEY_I32 = 6`) hash and compare in the runtime with zero callbacks and
+    /// only register `__repr__`.
     ///
-    /// Run once every body is checked, over every interned table type: the
-    /// definition-time checks have been rolled back by then, so only real
-    /// key classes are left.
-    pub(crate) fn register_class_keys(&mut self, span: Span) {
-        let classes: Vec<StructId> = (0..self.types.len() as u32)
+    /// Returns whether any unseen key nominal was processed.
+    pub(crate) fn register_class_keys(&mut self, seen: &mut HashSet<Nominal>, span: Span) -> bool {
+        let keys: Vec<Nominal> = (0..self.types.len() as u32)
             .filter_map(|index| match self.types.get(TypeId(index)) {
-                Type::Dict(key, _) | Type::Set(key) => match self.types.get(key) {
-                    Type::Struct(class) => Some(class),
-                    _ => None,
-                },
+                Type::Dict(key, _) | Type::Set(key) => self.types.nominal_of(key),
                 _ => None,
             })
             .collect();
-        for class in classes {
-            let key = Nominal::Struct(class);
-            if self.traits.key_probes.contains_key(&key) || self.is_opaque(class) {
+        let mut added = false;
+        for key in keys {
+            if matches!(key, Nominal::Struct(class) if self.is_opaque(class)) || !seen.insert(key) {
+                continue;
+            }
+            added = true;
+            let key_ty = self.types.nominal_ty(key);
+            let derived_unit =
+                matches!(key, Nominal::Enum(id) if self.types.enum_info(id).is_derived_unit());
+            if derived_unit {
+                if self.satisfies(key_ty, Builtin::Hash.id())
+                    && self.satisfies(key_ty, Builtin::Eq.id())
+                {
+                    self.register_key_repr(key, key_ty, span);
+                }
                 continue;
             }
             let hash = self.proto_method(key, Builtin::Hash, span);
@@ -846,25 +865,27 @@ impl Checker<'_> {
                 continue;
             };
             self.traits.hash_fns.insert(key, hash);
-            // The `key not found` panic shows the key through its `__repr__`:
-            // a written one — on a generic class, instantiated now if nothing
-            // called it yet — or a derived one whose fields allow it.
-            let class_ty = self.types.class_ty(class);
-            let repr = Builtin::Repr.method();
-            let written = self.methods.contains_key(&(key, repr.to_string()))
-                || self
-                    .generics
-                    .origins
-                    .get(&key)
-                    .and_then(|(template, _)| self.generics.classes.get(template))
-                    .is_some_and(|t| t.methods.iter().any(|m| m.decl.name.as_str() == repr));
-            if (written || self.satisfies(class_ty, Builtin::Repr.id()))
-                && self.class_method(key, repr, span).is_some()
-            {
-                self.ensure_repr(class_ty, span);
-            }
-            let probe = self.synth_fn(SynthKind::KeyProbe, class_ty, span);
+            self.register_key_repr(key, key_ty, span);
+            let probe = self.synth_fn(SynthKind::KeyProbe, key_ty, span);
             self.traits.key_probes.insert(key, probe);
+        }
+        added
+    }
+
+    /// Registers a key nominal's `__repr__` (written or derived) so the
+    /// `key not found` panic renders it.
+    fn register_key_repr(&mut self, key: Nominal, key_ty: TypeId, span: Span) {
+        let repr = Builtin::Repr.method();
+        let written = self.methods.contains_key(&(key, repr.to_string()))
+            || self
+                .generics
+                .origins
+                .get(&key)
+                .is_some_and(|(template, _)| self.template_has_method(template, repr));
+        if (written || self.satisfies(key_ty, Builtin::Repr.id()))
+            && self.class_method(key, repr, span).is_some()
+        {
+            self.ensure_repr(key_ty, span);
         }
     }
 

@@ -1,0 +1,143 @@
+# Backed pure `enum` validation & access errors (RFC-0018 §4.4 #2, §4.6,
+# §4.8 #8–#12, #18–#19): invalid backing types, missing member values,
+# `Checker::mismatch` type errors, referencing same-enum members (`A`/`E.A`/`Self.A`),
+# duplicate `: int` and quoted `: str` (including `""`) backing values,
+# no implicit conversion to/from `int`/`str`, keyword/arity/type errors on
+# `from_value`, and read-only/property misuse on backed enums.
+# milestone: M4
+# errors: 39
+# error: invalid backing type `float` for enum `BadFloat`
+# error: an `enum` backing type must be `int` or `str`
+# error: invalid backing type `bool` for enum `BadBool`
+# error: invalid backing type `bytes` for enum `BadBytes`
+# error: invalid backing type `Point` for enum `BadStruct`
+# error: invalid backing type `int | None` for enum `BadOpt`
+# error: invalid backing type `None` for enum `BadNone`
+# error: cannot find type `NoSuchType` in this scope
+# error: enum `MissingInt` has backing type `int`, so member `B` must specify a value
+# error: write `B = <int>`
+# error: enum `MissingStr` has backing type `str`, so member `B` must specify a value
+# error: write `B = <str>`
+# error: mismatched types: expected `int`, found `str`
+# error: mismatched types: expected `int`, found `bool`
+# error: mismatched types: expected `int`, found `float`
+# error: mismatched types: expected `str`, found `int`
+# error: mismatched types: expected `str`, found `bool`
+# error: mismatched types: expected `str`, found `float`
+# error: expected a constant expression
+# error: duplicate backing value `200` in enum `DupInt`
+# error: first used by `A` here
+# error: duplicate backing value `"GET"` in enum `DupStr`
+# error: duplicate backing value `""` in enum `DupEmpty`
+# error: mismatched types: expected `int`, found `Status`
+# error: mismatched types: expected `str`, found `Method`
+# error: mismatched types: expected `Status`, found `int`
+# error: `==` calls `Status.__eq__`, whose operand is `Status`
+# error: mismatched types: expected `Method`, found `str`
+# error: `==` calls `Method.__eq__`, whose operand is `Method`
+# error: `Status.from_value` takes a positional argument only
+# error: `Method.from_value` takes a positional argument only
+# error: `Status.from_value` takes 1 argument but 0 were supplied
+# error: `Status.from_value` takes 1 argument but 2 were supplied
+# error: cannot assign to built-in property `value` of enum `Status`
+# error: `value` is a property of enum `Status`, not a method
+# error: remove `()` to read `.value`
+# error: property `value` must be accessed on a value of enum `Status`, not the type
+# error: `from_value` is an associated function of `Status`, not a method
+
+struct Point {
+    x: int
+}
+
+enum BadFloat: float { A = 1.0 }
+enum BadBool: bool { A = True }
+enum BadBytes: bytes { A = b"a" }
+enum BadStruct: Point { A = 1 }
+enum BadOpt: int | None { A = 1 }
+enum BadNone: None { A = 1 }
+enum BadUnknown: NoSuchType { A = 1 }
+
+enum MissingInt: int {
+    A = 1
+    B
+}
+
+enum MissingStr: str {
+    A = "a"
+    B
+}
+
+enum WrongInt: int {
+    A = "x"
+    B = True
+    C = 1.0
+}
+
+enum WrongStr: str {
+    A = 1
+    B = True
+    C = 1.0
+}
+
+enum SelfRef: int {
+    A = 1
+    B = A
+    C = SelfRef.A
+    D = Self.A
+}
+
+enum DupInt: int {
+    A = 200
+    B = 100 + 100
+}
+
+enum DupStr: str {
+    A = "GET"
+    B = "G" + "ET"
+}
+
+enum DupEmpty: str {
+    A = ""
+    B = "" + ""
+}
+
+enum Status: int {
+    Success = 200
+    NotFound = 404
+}
+
+enum Method: str {
+    Get = "GET"
+    Post = "POST"
+}
+
+fn main() {
+    let n: int = Status.Success;
+    let s: str = Method.Get;
+    let st: Status = 200;
+    let _ = Status.Success == 200;
+    let _ = Method.Get == "GET";
+
+    let _ = Status.from_value(value=200);
+    let _ = Method.from_value(value="GET");
+    let _ = Status.from_value();
+    let _ = Status.from_value(1, 2);
+    let _ = Status.from_value("200");
+    let _ = Method.from_value(200);
+
+    let cur = Status.Success;
+    cur.value = 1;
+    cur.value += 1;
+    let mut other = 0;
+    cur.value, other = 1, 2;
+    let _ = cur.value();
+    let _ = Status.Success.value();
+    let _ = Status.value;
+    let _ = cur.from_value(200);
+
+    # Invalid/unresolved backing headers must not cascade into #16/#17 errors.
+    let _ = BadFloat.A.value;
+    let _ = BadFloat.from_value(1.0);
+    let _ = BadUnknown.A.value;
+    let _ = BadUnknown.from_value(1);
+}

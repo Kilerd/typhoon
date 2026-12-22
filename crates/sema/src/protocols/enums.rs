@@ -7,8 +7,8 @@ use typhoon_diag::Span;
 use super::build::{HASH_SEED, and, boolean, expr, int, int_cmp, local, mix, ret, when};
 use crate::check::Checker;
 use crate::hir;
-use crate::traits::Builtin;
-use crate::types::{EnumId, Type, TypeId, VariantShape};
+use crate::traits::{Builtin, SynthKind};
+use crate::types::{EnumBacking, EnumId, Type, TypeId, VariantShape};
 
 /// `self` and `other`, the parameters of a derived method.
 const THIS: hir::LocalId = hir::LocalId(0);
@@ -213,45 +213,81 @@ impl Checker<'_> {
         }
     }
 
+    /// Signature `(label, params, ret)` for pure `enum` lazy built-in helpers.
+    pub(super) fn pure_enum_synth_sig(
+        &mut self,
+        kind: SynthKind,
+        ty: TypeId,
+    ) -> (&'static str, Vec<(&'static str, TypeId)>, TypeId) {
+        match kind {
+            SynthKind::EnumName => ("enum_name", vec![("self", ty)], TypeId::STR),
+            SynthKind::EnumValue => (
+                "enum_value",
+                vec![("self", ty)],
+                self.pure_enum_backing_ty(ty),
+            ),
+            SynthKind::EnumValues => ("enum_values", Vec::new(), self.types.list_of(ty)),
+            SynthKind::EnumFromName => (
+                "enum_from_name",
+                vec![("name", TypeId::STR)],
+                self.types.optional_of(ty),
+            ),
+            SynthKind::EnumFromValue => (
+                "enum_from_value",
+                vec![("value", self.pure_enum_backing_ty(ty))],
+                self.types.optional_of(ty),
+            ),
+            _ => unreachable!("only pure enum built-in kinds use `pure_enum_synth_sig`"),
+        }
+    }
+
+    /// The backing type (`int` or `str`) of a backed pure `enum`.
+    pub(super) fn pure_enum_backing_ty(&self, ty: TypeId) -> TypeId {
+        let id = self.pure_enum_id(ty);
+        self.types
+            .enum_info(id)
+            .backing_type()
+            .unwrap_or_else(|| unreachable!("backing helpers require a backed pure `enum`"))
+    }
+
     /// `(self: E) -> str`: `Stmt::Switch` on `EnumTag(self)` with cases `0..N-2`
     /// and `default` returning the last member's name (RFC-0018 §4.6 #2).
     pub(super) fn pure_enum_name_body(&self, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
         let id = self.pure_enum_id(ty);
-        let names: Vec<String> = self
+        let values = self
             .types
             .enum_info(id)
             .variants
             .iter()
-            .map(|v| v.name.clone())
+            .map(|v| expr(hir::ExprKind::Str(v.name.clone()), TypeId::STR, span))
             .collect();
-        let Some((last, head)) = names.split_last() else {
-            return vec![ret(expr(
-                hir::ExprKind::Str(String::new()),
-                TypeId::STR,
-                span,
-            ))];
-        };
+        let fallback = expr(hir::ExprKind::Str(String::new()), TypeId::STR, span);
+        pure_enum_tag_switch_body(Subject { id, ty, span }, values, fallback)
+    }
+
+    /// `(self: E) -> B`: `Stmt::Switch` on `EnumTag(self)` with cases `0..N-2`
+    /// and `default` returning the last member's backing value (RFC-0018 §4.6 #2).
+    pub(super) fn pure_enum_value_body(&self, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+        let id = self.pure_enum_id(ty);
         let subject = Subject { id, ty, span };
-        let cases = head
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                (
-                    i as i64,
-                    vec![ret(expr(
-                        hir::ExprKind::Str(name.clone()),
-                        TypeId::STR,
-                        span,
-                    ))],
-                )
-            })
-            .collect();
-        let default = vec![ret(expr(
-            hir::ExprKind::Str(last.clone()),
-            TypeId::STR,
-            span,
-        ))];
-        vec![switch(subject.tag(THIS), cases, default)]
+        match &self.types.enum_info(id).backing {
+            Some(EnumBacking::Int(vals)) => {
+                let values = vals
+                    .iter()
+                    .map(|&v| expr(hir::ExprKind::Int(v), TypeId::INT, span))
+                    .collect();
+                pure_enum_tag_switch_body(subject, values, int(0, span))
+            }
+            Some(EnumBacking::Str(vals)) => {
+                let values = vals
+                    .iter()
+                    .map(|s| expr(hir::ExprKind::Str(s.clone()), TypeId::STR, span))
+                    .collect();
+                let fallback = expr(hir::ExprKind::Str(String::new()), TypeId::STR, span);
+                pure_enum_tag_switch_body(subject, values, fallback)
+            }
+            None => unreachable!("`.value` helper is only synthesized for backed pure `enum`"),
+        }
     }
 
     /// `() -> list<E>`: fresh `ListNew` of all members in declaration order
@@ -293,34 +329,92 @@ impl Checker<'_> {
             .iter()
             .map(|v| v.name.clone())
             .collect();
+        self.pure_enum_str_lookup_body(id, ty, names, span)
+    }
+
+    /// `(value: B) -> E | None`: `Stmt::Switch` on `Local(0)` for `: int`,
+    /// flat sequential `N` `Stmt::If` statements (depth 1) for `: str`
+    /// (RFC-0018 §4.6 #2).
+    pub(super) fn pure_enum_from_value_body(&mut self, ty: TypeId, span: Span) -> Vec<hir::Stmt> {
+        let id = self.pure_enum_id(ty);
+        match self.types.enum_info(id).backing.clone() {
+            Some(EnumBacking::Int(vals)) => {
+                let opt_ty = self.types.optional_of(ty);
+                let cases = vals
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, val)| (val, vec![ret(some_enum_ctor(id, idx, ty, opt_ty, span))]))
+                    .collect();
+                let default = vec![ret(expr(hir::ExprKind::NoneRef, opt_ty, span))];
+                vec![switch(local(THIS, TypeId::INT, span), cases, default)]
+            }
+            Some(EnumBacking::Str(vals)) => self.pure_enum_str_lookup_body(id, ty, vals, span),
+            None => unreachable!("`from_value` helper is only synthesized for backed pure `enum`"),
+        }
+    }
+
+    /// Flat sequential `N` `Stmt::If` string equality checks (Wasm block depth
+    /// 1), shared by `from_name` and `: str` `from_value` (RFC-0018 §4.6 #2).
+    fn pure_enum_str_lookup_body(
+        &mut self,
+        id: EnumId,
+        ty: TypeId,
+        keys: Vec<String>,
+        span: Span,
+    ) -> Vec<hir::Stmt> {
         let opt_ty = self.types.optional_of(ty);
-        let mut stmts = Vec::with_capacity(names.len() + 1);
-        for (idx, name) in names.into_iter().enumerate() {
+        let mut stmts = Vec::with_capacity(keys.len() + 1);
+        for (idx, key) in keys.into_iter().enumerate() {
             let cond = expr(
                 hir::ExprKind::StrCmp {
                     op: hir::CmpOp::Eq,
                     lhs: Box::new(local(THIS, TypeId::STR, span)),
-                    rhs: Box::new(expr(hir::ExprKind::Str(name), TypeId::STR, span)),
+                    rhs: Box::new(expr(hir::ExprKind::Str(key), TypeId::STR, span)),
                 },
                 TypeId::BOOL,
                 span,
             );
-            let ctor = expr(
-                hir::ExprKind::EnumCtor {
-                    enum_id: id,
-                    variant_idx: idx as u32,
-                    args: Vec::new(),
-                    eval_order: Vec::new(),
-                },
-                ty,
-                span,
-            );
-            let some = expr(hir::ExprKind::OptionalSome(Box::new(ctor)), opt_ty, span);
-            stmts.push(when(cond, vec![ret(some)]));
+            stmts.push(when(
+                cond,
+                vec![ret(some_enum_ctor(id, idx, ty, opt_ty, span))],
+            ));
         }
         stmts.push(ret(expr(hir::ExprKind::NoneRef, opt_ty, span)));
         stmts
     }
+}
+
+/// `OptionalSome(EnumCtor(id, idx))` typed as `opt_ty` (`E | None`).
+fn some_enum_ctor(id: EnumId, idx: usize, ty: TypeId, opt_ty: TypeId, span: Span) -> hir::Expr {
+    let ctor = expr(
+        hir::ExprKind::EnumCtor {
+            enum_id: id,
+            variant_idx: idx as u32,
+            args: Vec::new(),
+            eval_order: Vec::new(),
+        },
+        ty,
+        span,
+    );
+    expr(hir::ExprKind::OptionalSome(Box::new(ctor)), opt_ty, span)
+}
+
+/// `Stmt::Switch` on `EnumTag(self)` returning `values[0..N-1]` in cases and
+/// `values[N-1]` (or `fallback` if empty) in `default`.
+fn pure_enum_tag_switch_body(
+    subject: Subject,
+    mut values: Vec<hir::Expr>,
+    fallback: hir::Expr,
+) -> Vec<hir::Stmt> {
+    let Some(last) = values.pop() else {
+        return vec![ret(fallback)];
+    };
+    let cases = values
+        .into_iter()
+        .enumerate()
+        .map(|(i, val)| (i as i64, vec![ret(val)]))
+        .collect();
+    vec![switch(subject.tag(THIS), cases, vec![ret(last)])]
 }
 
 /// `switch scrutinee { cases } default`.

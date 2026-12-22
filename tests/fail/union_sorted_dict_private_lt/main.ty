@@ -1,0 +1,13 @@
+# `sorted(d)` over a `dict<cards.Suit, int>` needs a visible `__lt__`
+# (RFC-0008 §4.6 #4, RFC-0005 §4.4).
+# milestone: M4
+# errors: 1
+# error: method `__lt__` of `cards.Suit` is private
+# error: mark it `pub`
+
+import cards;
+
+fn main() {
+    let d: dict<cards.Suit, int> = {cards.Suit.Spades: 2, cards.Suit.Clubs: 1};
+    print(sorted(d));
+}

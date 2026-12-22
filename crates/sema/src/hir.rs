@@ -881,7 +881,9 @@ pub enum ExprKind {
         after: Box<Expr>,
     },
     /// The key stored at a position [`ExprKind::TableProbe`] has just
-    /// returned, `ty_dict_probe_key`; the expression has the key type.
+    /// returned (`ty_dict_probe_key` for reference keys, `ty_dict_probe_key_ptr`
+    /// plus an inline load for `KEY_VALUE` keys); the expression has the key
+    /// type.
     TableKey {
         /// The `dict<C, V>` or `set<C>`.
         table: Box<Expr>,

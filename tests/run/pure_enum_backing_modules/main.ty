@@ -1,0 +1,48 @@
+# Cross-module `const` backing values (RFC-0018 §4.4 #2, §4.9 PR 3):
+# exercises both module-qualified constants (`import errs; ... = errs.CODE`)
+# and item-imported constants (`import errs.GET_VERB; ... = GET_VERB`) in
+# `: int` and `: str` pure enums.
+# milestone: M4
+# expect: 404 503 -34
+# expect: HttpErr.NotFound HttpErr.Unavailable HttpErr.Custom None
+# expect: GET GET_ALL err:io
+# expect: Verb.Get Verb.GetAll Verb.ErrIo None
+# expect: 200 404 RemoteCode.OkCode None
+
+import errs;
+import errs.GET_VERB;
+
+enum HttpErr: int {
+    NotFound = errs.NOT_FOUND
+    Unavailable = errs.BASE_ERR + 3
+    Custom = errs.NEG_CODE * 2
+}
+
+enum Verb: str {
+    Get = GET_VERB
+    GetAll = GET_VERB + "_ALL"
+    ErrIo = errs.PREFIX + "io"
+}
+
+fn main() {
+    print(HttpErr.NotFound.value, HttpErr.Unavailable.value, HttpErr.Custom.value);
+    print(
+        HttpErr.from_value(404),
+        HttpErr.from_value(503),
+        HttpErr.from_value(-34),
+        HttpErr.from_value(200),
+    );
+    print(Verb.Get.value, Verb.GetAll.value, Verb.ErrIo.value);
+    print(
+        Verb.from_value("GET"),
+        Verb.from_value("GET_ALL"),
+        Verb.from_value("err:io"),
+        Verb.from_value("POST"),
+    );
+    print(
+        errs.RemoteCode.OkCode.value,
+        errs.RemoteCode.ErrCode.value,
+        errs.RemoteCode.from_value(200),
+        errs.RemoteCode.from_value(500),
+    );
+}

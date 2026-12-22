@@ -86,11 +86,14 @@ pub extern "C" fn ty_dict_new(
 ///
 /// * `d` must come from [`ty_dict_new`], called with the layout of the
 ///   table's key and value types (`val_atomic` 1 only for pointer-free
-///   values), and not be a [`KEY_CLASS`] table, whose keys go through
-///   [`ty_dict_probe`] and the other `ty_dict_probe_*` calls.
+///   values), and must not be a [`KEY_CLASS`] or [`KEY_VALUE`](super::KEY_VALUE)
+///   table, whose keys go through [`ty_dict_probe`] and the other
+///   `ty_dict_probe_*` calls.
 /// * `key` must be a key word of that key type (module docs): an `int`, a
-///   `bool` as 0 or 1, a well-formed `str`'s address, or a tuple key laid out
-///   in a stack slot natively, [`ty_key_buf`] on wasm, unchanged meanwhile.
+///   `bool` as 0 or 1, a well-formed `str`'s address, or — for a tuple or
+///   [`KEY_I32`](super::KEY_I32) key — the address of `key_size` initialised
+///   bytes laid out as `desc` describes (a stack slot natively, [`ty_key_buf`]
+///   on wasm), unchanged meanwhile.
 /// * Nothing else may use `d` during the call: Typhoon programs are
 ///   single-threaded and these entry points never call generated code, so
 ///   the `&mut TyDict` they create is the header's only reference.
@@ -257,9 +260,10 @@ fn class_hash(h: i64) -> u64 {
 ///
 /// # Safety
 ///
-/// `d` must come from [`ty_dict_new`] with the [`KEY_CLASS`] descriptor, and
-/// nothing else may use it during the call, as for [`ty_dict_find`]. `h` and
-/// `after` may be anything: a position is masked before it is read.
+/// `d` must come from [`ty_dict_new`] with a [`KEY_CLASS`] or
+/// [`KEY_VALUE`](super::KEY_VALUE) descriptor, and nothing else may use it
+/// during the call, as for [`ty_dict_find`]. `h` and `after` may be anything:
+/// a position is masked before it is read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_probe(d: *const TyDict, h: i64, after: i64) -> i64 {
     // SAFETY: `d` is a live header, only read. `len > 0` means the index is
@@ -296,19 +300,21 @@ pub unsafe extern "C" fn ty_dict_probe(d: *const TyDict, h: i64, after: i64) -> 
     }
 }
 
-/// The key of the entry at `pos`, a position [`ty_dict_probe`] just returned:
-/// the instance the generated code hands to `__eq__`.
+/// The address of the key slot of the entry at `pos`, a position
+/// [`ty_dict_probe`] just returned, for [`KEY_VALUE`](super::KEY_VALUE) tables
+/// whose keys are stored inline inside each entry without dereferencing a
+/// pointer (RFC-0008 §4.6 #3).
 ///
 /// # Safety
 ///
 /// As for [`ty_dict_probe`]. `pos` may be any value: one that does not
-/// reference a live entry panics instead of being read.
+/// reference a live entry panics instead of returning an invalid address.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ty_dict_probe_key(d: *const TyDict, pos: i64) -> *const u8 {
+pub unsafe extern "C" fn ty_dict_probe_key_ptr(d: *const TyDict, pos: i64) -> *const u8 {
     // SAFETY: `d` is a live header, only read; the index is read only at a
     // checked `pos`. A slot past the panic check holds `i + 1` for a live
-    // entry `i < used` (index invariant), whose key is the instance address
-    // `store_key` wrote; `ty_panic` gets a static message and never returns.
+    // entry `i < used` (index invariant), whose `key_size`-byte key begins at
+    // `ENTRY_HASH`; `ty_panic` gets a static message and never returns.
     unsafe {
         let d = &*d;
         let slot = if pos >= 0 && !d.index.is_null() && pos as u64 <= d.mask {
@@ -323,8 +329,25 @@ pub unsafe extern "C" fn ty_dict_probe_key(d: *const TyDict, pos: i64) -> *const
             let msg = b"dict changed during a key lookup";
             ty_panic(msg.as_ptr(), msg.len());
         }
-        read_ptr(d.entry(idx as usize - 1).add(ENTRY_HASH))
+        d.entry(idx as usize - 1).add(ENTRY_HASH)
     }
+}
+
+/// The key of the entry at `pos`, a position [`ty_dict_probe`] just returned:
+/// the instance the generated code hands to `__eq__` (for [`KEY_CLASS`] tables
+/// only; [`KEY_VALUE`](super::KEY_VALUE) tables use [`ty_dict_probe_key_ptr`]).
+///
+/// # Safety
+///
+/// `d` must come from [`ty_dict_new`] with the [`KEY_CLASS`] descriptor, as
+/// for [`ty_dict_probe`]. `pos` may be any value: one that does not reference
+/// a live entry panics instead of being read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ty_dict_probe_key(d: *const TyDict, pos: i64) -> *const u8 {
+    // SAFETY: `ty_dict_probe_key_ptr` validates `pos` and returns the key
+    // slot of a live entry, holding the instance address `store_key` wrote for
+    // a `KEY_CLASS` table.
+    unsafe { read_ptr(ty_dict_probe_key_ptr(d, pos)) }
 }
 
 /// The value slot of the entry at `pos` — the position whose key `__eq__`
@@ -348,15 +371,20 @@ pub unsafe extern "C" fn ty_dict_probe_slot(d: *mut TyDict, h: i64, pos: i64) ->
     }
 }
 
-/// The value slot of the class key `key`: the entry at `pos` when the lookup
+/// The value slot of the probed key `key`: the entry at `pos` when the lookup
 /// found it, otherwise a new entry for `key` whose value slot is
 /// uninitialised, as for [`ty_dict_insert`]: `d[k] = v` and `s.add(x)`.
 ///
 /// # Safety
 ///
-/// As for [`ty_dict_probe_slot`]; `key` is the looked-up instance's address,
-/// which a miss stores as the new key. As for [`ty_dict_insert`], the caller
-/// must store the value before `d` is used again.
+/// As for [`ty_dict_probe_slot`]; for [`KEY_CLASS`], `key` is the looked-up
+/// instance's address stored directly as the new key; for
+/// [`KEY_VALUE`](super::KEY_VALUE), `key` must be the address of `key_size`
+/// initialised, readable bytes laid out as `desc` describes (a stack slot
+/// natively or [`ty_key_buf`] on wasm, non-overlapping with `d`'s entries),
+/// which a miss dereferences and copies into the new entry. As for
+/// [`ty_dict_insert`], the caller must store the value before `d` is used
+/// again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ty_dict_probe_insert(
     d: *mut TyDict,
@@ -423,14 +451,17 @@ pub unsafe extern "C" fn ty_dict_key_missing(repr: *const u8) -> ! {
     unsafe { ty_panic(msg.as_ptr(), msg.len()) }
 }
 
-/// The buffer the wasm backend lays a tuple key out in before passing its
-/// address as the key word.
+/// The buffer the wasm backend lays a tuple, [`KEY_I32`](super::KEY_I32), or
+/// [`KEY_VALUE`](super::KEY_VALUE) key out in before passing its address as
+/// the key word.
 ///
 /// The native backend uses a stack slot instead; wasm has no addressable
 /// stack, and a heap block per lookup would never be freed there (DESIGN
 /// §6.2.1). A Typhoon program is single-threaded and the buffer is filled
-/// immediately before the one call that reads it, so one static buffer is
-/// enough. It holds the largest key a descriptor can describe.
+/// immediately before the single non-reentrant runtime call that reads it
+/// (for `KEY_VALUE`, only on an insertion miss after `__hash__` and all
+/// `__eq__` probes have finished), so one static buffer is enough. It holds
+/// the largest key a descriptor can describe (128 bytes).
 #[unsafe(no_mangle)]
 pub extern "C" fn ty_key_buf() -> *mut u8 {
     // `&raw mut` takes the address without creating a reference, so no
@@ -438,16 +469,19 @@ pub extern "C" fn ty_key_buf() -> *mut u8 {
     (&raw mut KEY_BUF) as *mut u8
 }
 
-/// Storage behind [`ty_key_buf`]: 16 members of at most 8 bytes each.
+/// Storage behind [`ty_key_buf`]: 16 members of at most 8 bytes each (128 B).
 #[repr(C, align(8))]
 struct KeyBuf([u8; MAX_KEY_FIELDS * 8]);
 
 // Only generated wasm code writes this buffer, and only the `ty_dict_*` call
 // it makes next reads it, through the key word; Rust code only takes its
 // address. One static buffer is sound because a Typhoon program is
-// single-threaded and the use is not reentrant: the members are evaluated
-// into locals before they are stored, nothing runs between the stores and
-// the call, and that call runs no user code and keeps no pointer into the
-// buffer (an insertion copies the key). As every tuple key word on wasm is
-// this one address, the lookup cache never serves a `FAST_GENERIC` table.
+// single-threaded and the use is not reentrant: for tuple and `KEY_I32` keys,
+// the value is evaluated into locals before it is stored; for `KEY_VALUE`
+// keys, `__hash__` and the entire probe loop finish in locals before the
+// insert-miss branch writes here immediately ahead of `ty_dict_probe_insert`.
+// Nothing runs between the stores and the runtime call, and that call runs no
+// user code and keeps no pointer into the buffer (an insertion copies the
+// key). Because every by-address key word on wasm is this one address, the
+// lookup cache never serves a `FAST_GENERIC` table.
 static mut KEY_BUF: KeyBuf = KeyBuf([0; MAX_KEY_FIELDS * 8]);

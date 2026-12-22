@@ -1,0 +1,6 @@
+const SECRET: int = 99;
+
+pub enum Unbacked {
+    A
+    B
+}

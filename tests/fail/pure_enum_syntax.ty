@@ -1,14 +1,17 @@
-# Pure `enum` syntax restrictions (RFC-0018 §4.8 #3, #4, #5, #7): empty enum,
-# generic parameters, member payloads (tuple, named, empty parens, braces), and
-# per-member `pub`.
+# Pure `enum` syntax restrictions (RFC-0018 §4.2 #2, §4.8 #3, #4, #5, #7):
+# empty enum, generic parameters, member payloads (tuple, named, empty parens,
+# braces), per-member `pub`, missing backing type `enum E: {`, and legacy
+# colon header `enum E:\n`.
 # milestone: M4
-# errors: 7
+# errors: 9
 # error: an `enum` must declare at least one member
 # error: pure `enum` declarations cannot have generic parameters
 # error: use `union Gen<T>` for generic tagged sum types
 # error: pure `enum` members cannot carry payloads
 # error: use `union` for variants with payloads: `union Pay { ... }`
 # error: members take the visibility of their enum
+# error: expected a backing type after `:` in `enum` header
+# error: expected `{` after the enum header, found `:`
 
 enum Empty {}
 
@@ -26,5 +29,12 @@ enum Pay {
 enum Vis {
     pub A
 }
+
+enum MissingType: {
+    A
+}
+
+enum Legacy:
+    A
 
 fn main() {}
