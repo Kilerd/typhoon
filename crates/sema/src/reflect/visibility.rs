@@ -14,13 +14,13 @@ use crate::types::StructId;
 
 impl Checker<'_> {
     /// Checks whether `class` may be reflected upon at `at` under Option V1,
-    /// reporting §4.14 #18 when forbidden. Returns `true` when reflectable.
-    pub(super) fn check_reflect_struct_visibility(&mut self, class: StructId, at: Span) -> bool {
+    /// reporting §4.14 #18 when forbidden.
+    pub(super) fn check_reflect_struct_visibility(&mut self, class: StructId, at: Span) {
         if self.modules.exempt || at.is_dummy() || self.is_opaque(class) {
-            return true;
+            return;
         }
         let Some((home, decl_span)) = self.hidden_reflect_struct(class, at) else {
-            return true;
+            return;
         };
         if self.modules.reported.insert((at, decl_span)) {
             let base = self.types.class(class).path.base.clone();
@@ -40,7 +40,6 @@ impl Checker<'_> {
             };
             self.error(diag);
         }
-        false
     }
 
     /// Returns `Some((home, decl_span))` when `class` is private and neither

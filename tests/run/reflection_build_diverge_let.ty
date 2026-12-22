@@ -1,0 +1,38 @@
+# A `const build` whose field body diverges in an unannotated `let` knows its
+# target type statically and must compile without a `cannot infer` error
+# (RFC-0016 §4.8 #2).
+# milestone: M4
+# expect: 7
+# expect: 9
+
+struct Pair {
+    a: int
+    b: int
+}
+
+fn early_struct() -> int {
+    let built = const build Pair for f {
+        const if f.index == 0 {
+            return 7;
+        } else {
+            0
+        }
+    };
+    built.a
+}
+
+fn early_tuple() -> int {
+    let (x, y) = const build tuple<int, int> for m {
+        const if m.index == 0 {
+            return 9;
+        } else {
+            0
+        }
+    };
+    x + y
+}
+
+fn main() {
+    print(early_struct());
+    print(early_tuple());
+}

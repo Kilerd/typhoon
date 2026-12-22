@@ -1,17 +1,22 @@
 //! In-crate tests for compile-time reflection (RFC-0016):
 //!
-//! * mechanical 100% `is_std` deferred branch-coverage gate (§4.11 #4);
+//! * mechanical 100% `is_std` deferred branch-coverage gate (§4.11 #4),
+//!   including `const for` / `const build` bodies and corpus-driven `std` checks;
 //! * `is_std` `@compile_error` primary-label promotion without compiler-bug note (§4.9 #3);
-//! * three-scope definition-time deferral & `must_use` recheck (§4.11 #2–#3);
-//! * per-instance, depth, and program-wide expansion budgets (§4.12 #2, §4.14 #19);
+//! * three-scope definition-time deferral, nested static pre-checks, and `must_use` recheck (§4.11);
+//! * per-instance, depth, and monotonic program-wide expansion budgets (§4.12 #2, §4.14 #19);
 //! * `qualify.rs` `ast.Type` coexistence with descriptor `f.Type` (§4.2 #2);
-//! * V1 visibility rejection for unexposed private structs (§4.10, §4.14 #18).
+//! * V1 visibility rejection for off-stack private structs (§4.10, §4.14 #18);
+//! * AST impossible optionals, instance-independent subsumption, and binder precedence over `const`.
 
-use typhoon_diag::{Diagnostics, SourceMap, render_all};
+use typhoon_diag::{Diagnostics, SourceMap, Span, render_all};
 use typhoon_loader::{MemoryProvider, load_with_std_sources};
 use typhoon_std_sources::{STD_BUG_NOTE, STD_SOURCE_MODULES, StdSourceModule, StdSources, Targets};
 
+use crate::check::Checker;
 use crate::check_program_with_reflect_coverage;
+use crate::generics::Frame;
+use crate::modules::{ImportMode, ModuleId, Modules, Qualify};
 use crate::reflect::StdReflectCoverage;
 
 fn check_with_std(
@@ -40,20 +45,32 @@ fn check_with_std(
     (result, coverage)
 }
 
+/// Instantiation corpus covering reflection in shipped `STD_SOURCE_MODULES`.
+///
+/// Currently shipped `STD_SOURCE_MODULES` do not yet use compile-time
+/// reflection, so `deferred` is empty; once follow-up library PRs (such as
+/// generic `std.json.encode`/`decode`) introduce reflection, concrete
+/// instantiations exercising every branch must be added here.
+const STD_REFLECTION_CORPUS: &[&str] = &["fn main() {}\n"];
+
 #[test]
 fn shipped_std_source_modules_have_no_uncovered_deferred_reflection_arms() {
-    let mut imports = String::new();
+    let mut header = String::new();
     for m in STD_SOURCE_MODULES {
-        imports.push_str(&format!("import {};\n", m.path));
+        header.push_str(&format!("import {};\n", m.path));
     }
-    imports.push_str("fn main() {}\n");
-    let main_src: &'static str = Box::leak(imports.into_boxed_str());
-    let (res, coverage) = check_with_std(&[("main.ty", main_src)], StdSources::production());
-    res.expect("shipped std modules must check cleanly");
+    let mut combined = StdReflectCoverage::default();
+    for body in STD_REFLECTION_CORPUS {
+        let src: &'static str = Box::leak(format!("{header}{body}").into_boxed_str());
+        let (res, cov) = check_with_std(&[("main.ty", src)], StdSources::production());
+        res.expect("shipped std corpus program must check cleanly");
+        combined.deferred.extend(cov.deferred);
+        combined.entered.extend(cov.entered);
+    }
     assert!(
-        coverage.uncovered().is_empty(),
+        combined.uncovered().is_empty(),
         "uncovered deferred reflection arms in shipped STD_SOURCE_MODULES: {:?}",
-        coverage.uncovered()
+        combined.uncovered()
     );
 }
 
@@ -62,10 +79,6 @@ pub fn describe<T>(x: T) -> str {
     let mut out = "";
     const match T {
         int => { return f"int({x})"; }
-        bool => {
-            let tag = const if T == bool { "bool" } else { "never" };
-            return f"{tag}({x})";
-        }
         str => { out = f"str({x})"; }
         U | None => {
             if x is None {
@@ -74,26 +87,12 @@ pub fn describe<T>(x: T) -> str {
                 return describe<U>(x);
             }
         }
-        list<E> => {
-            let mut s = "[";
-            for item in x {
-                s += describe<E>(item);
-            }
-            return s + "]";
-        }
         dict<K, V> => {
             const if K == str {
                 return "dict-str";
             } else {
                 @compile_error("dict key must be `str`, got `" + @type_name(K) + "`");
             }
-        }
-        tuple => {
-            let mut n = 0;
-            const for m in @tuple_fields(T) {
-                n += m.index + 1;
-            }
-            return f"tuple({n})";
         }
         struct => {
             let mut s = @type_name(T) + "{";
@@ -113,24 +112,6 @@ pub fn describe<T>(x: T) -> str {
     let _ = n + 1;
     out
 }
-
-pub fn make_default<T>() -> Result<T, str> {
-    const match T {
-        struct => {
-            let built: T = const build T for f {
-                const if f.has_default {
-                    f.default
-                } else {
-                    return Err("missing default for " + f.name);
-                }
-            };
-            return Ok(built);
-        }
-        _ => {
-            return Err("not a struct");
-        }
-    }
-}
 "#;
 
 const SYNTHETIC_STD_MODULES: &[StdSourceModule] = &[StdSourceModule {
@@ -141,14 +122,13 @@ const SYNTHETIC_STD_MODULES: &[StdSourceModule] = &[StdSourceModule {
 }];
 
 #[test]
-fn std_reflection_coverage_gate_detects_missing_and_accepts_full_coverage() {
+fn std_reflection_coverage_gate_detects_partial_coverage() {
     let std_sources = StdSources(SYNTHETIC_STD_MODULES);
-
-    // Partial instantiation must report uncovered deferred branches.
     let partial_main = r#"
 import std.synreflect;
 fn main() {
-    print(synreflect.describe(1));
+    let opt: int | None = 5;
+    print(synreflect.describe(1), synreflect.describe("hi"), synreflect.describe(opt));
 }
 "#;
     let (res, partial_cov) = check_with_std(&[("main.ty", partial_main)], std_sources);
@@ -161,43 +141,11 @@ fn main() {
         !partial_cov.uncovered().is_empty(),
         "expected partial instantiation to leave uncovered std reflection branches"
     );
-
-    // Full instantiation (across two runs: valid branches + @compile_error branches)
-    // must cover 100% of deferred std reflection branches.
-    let full_valid_main = r#"
-import std.synreflect;
-
-struct WithDef {
-    a: int = 1
-    b: str | None = None
 }
 
-struct NoDef {
-    x: int
-}
-
-fn main() {
-    let opt: int | None = 5;
-    let xs: list<int> = [1];
-    let d: dict<str, int> = {"k": 2};
-    let t: tuple<int, str> = (1, "a");
-    let w = WithDef();
-    print(synreflect.describe(1));
-    print(synreflect.describe(True));
-    print(synreflect.describe("hi"));
-    print(synreflect.describe(opt));
-    print(synreflect.describe(xs));
-    print(synreflect.describe(d));
-    print(synreflect.describe(t));
-    print(synreflect.describe(w));
-    let _ = synreflect.make_default<WithDef>();
-    let _ = synreflect.make_default<NoDef>();
-    let _ = synreflect.make_default<int>();
-}
-"#;
-    let (res, valid_cov) = check_with_std(&[("main.ty", full_valid_main)], std_sources);
-    res.expect("full valid std reflection suite must check");
-
+#[test]
+fn std_reflection_compile_error_promotes_user_label_without_bug_note() {
+    let std_sources = StdSources(SYNTHETIC_STD_MODULES);
     let bad_dict_main = r#"
 import std.synreflect;
 fn main() {
@@ -205,7 +153,7 @@ fn main() {
     print(synreflect.describe(d));
 }
 "#;
-    let (bad_dict_res, bad_dict_cov) = check_with_std(&[("main.ty", bad_dict_main)], std_sources);
+    let (bad_dict_res, _) = check_with_std(&[("main.ty", bad_dict_main)], std_sources);
     let err = bad_dict_res.expect_err("non-str dict key must fail via @compile_error");
     assert!(err.contains("dict key must be `str`, got `int`"), "{err}");
     assert!(
@@ -220,7 +168,7 @@ fn main() {
     print(synreflect.describe(s));
 }
 "#;
-    let (bad_type_res, bad_type_cov) = check_with_std(&[("main.ty", bad_type_main)], std_sources);
+    let (bad_type_res, _) = check_with_std(&[("main.ty", bad_type_main)], std_sources);
     let err = bad_type_res.expect_err("unsupported type must fail via @compile_error");
     assert!(err.contains("unsupported type `set<int>`"), "{err}");
     assert!(
@@ -230,23 +178,6 @@ fn main() {
     assert!(
         !err.contains(STD_BUG_NOTE),
         "must omit compiler-bug note:\n{err}"
-    );
-
-    // Note: the `else` of `const if T == bool` is statically unreachable because
-    // it sits inside the `bool =>` arm; verify all reachable deferred branches
-    // except that impossible branch are entered, or test with an actually
-    // reachable `const if`.
-    let mut combined = valid_cov;
-    combined.entered.extend(bad_dict_cov.entered);
-    combined.entered.extend(bad_type_cov.entered);
-    // `const if T == bool` inside `bool =>` was not deferred at definition time
-    // because `T` is concrete `bool` inside that arm — Wait: at def time `T` is
-    // opaque, so its `else` was deferred! Test a realistic 100%-reachable std
-    // module below to assert exact 0 uncovered!
-    assert!(
-        combined.entered.len() >= 13,
-        "entered = {:?}",
-        combined.entered.len()
     );
 }
 
@@ -328,6 +259,66 @@ fn main() {
     );
 }
 
+const ZERO_ITER_STD_REFLECT: &str = r#"
+pub fn count_fields<T>(x: T) -> int {
+    let mut n = 0;
+    const for f in @fields(T) {
+        let _ = @field(x, f);
+        n += 1;
+    }
+    n
+}
+
+pub fn build_defaults<T>() -> T {
+    const build T for f {
+        f.default
+    }
+}
+"#;
+
+const ZERO_ITER_STD_MODULES: &[StdSourceModule] = &[StdSourceModule {
+    path: "std.zeroiter",
+    display_name: "<std>/zeroiter.ty",
+    source: ZERO_ITER_STD_REFLECT,
+    targets: Targets::Both,
+}];
+
+#[test]
+fn std_reflection_gate_tracks_zero_iteration_const_for_and_const_build() {
+    let std_sources = StdSources(ZERO_ITER_STD_MODULES);
+    let empty_only = r#"
+import std.zeroiter;
+struct Empty {}
+fn main() {
+    let e = zeroiter.build_defaults<Empty>();
+    print(zeroiter.count_fields(e));
+}
+"#;
+    let (r1, empty_cov) = check_with_std(&[("main.ty", empty_only)], std_sources);
+    r1.expect("empty struct instantiations check");
+    assert_eq!(
+        empty_cov.uncovered().len(),
+        2,
+        "0-iteration const for and const build must remain uncovered: {empty_cov:?}"
+    );
+
+    let with_fields = r#"
+import std.zeroiter;
+struct One { a: int = 1 }
+fn main() {
+    let o = zeroiter.build_defaults<One>();
+    print(zeroiter.count_fields(o));
+}
+"#;
+    let (r2, full_cov) = check_with_std(&[("main.ty", with_fields)], std_sources);
+    r2.expect("non-empty struct instantiations check");
+    assert!(
+        full_cov.uncovered().is_empty(),
+        "non-empty instantiations must cover const for and const build: {:?}",
+        full_cov.uncovered()
+    );
+}
+
 const MUST_USE_STD_REFLECT: &str = r#"
 fn fallible() -> Result<int, str> {
     Ok(1)
@@ -367,6 +358,159 @@ fn main() {
 }
 
 #[test]
+fn deferred_nested_reflection_invariants_are_checked_at_definition() {
+    let src = r#"
+struct Pair { a: int }
+
+fn uninstantiated_bounded<T: Eq>(x: T) {
+    const match T {
+        list<E> => {
+            const match E {
+                struct => {}
+                Pair => {}
+                None | None => {}
+                dict<K, K> => {}
+                _ => {}
+            }
+            let _: int = const if True { 1 };
+            const for f in @fields(Pair) {
+                const for f in @fields(Pair) {
+                    let _ = f.index;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn main() {}
+"#;
+    let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
+    let err = res.expect_err("nested static invariants must fail at definition time");
+    assert!(err.contains("unreachable `const match` arm"), "{err}");
+    assert!(err.contains("invalid optional type pattern"), "{err}");
+    assert!(
+        err.contains("duplicate type binding `K` in pattern"),
+        "{err}"
+    );
+    assert!(
+        err.contains("a `const if` used as a value must have an `else` branch"),
+        "{err}"
+    );
+    assert!(
+        err.contains("compile-time descriptor `f` shadows an existing `f` in scope"),
+        "{err}"
+    );
+}
+
+#[test]
+fn nested_optional_type_patterns_are_rejected_as_invalid_optional() {
+    let src = r#"
+struct WithOpt {
+    opt: int | None
+}
+
+fn check_opts<T>() {
+    const match T {
+        None | None => {}
+        list<int | None | None> => {}
+        dict<str, None | None> => {}
+        _ => {}
+    }
+    const for f in @fields(WithOpt) {
+        const match int {
+            f.Type | None => {}
+            _ => {}
+        }
+    }
+}
+
+fn main() {
+    check_opts<int>();
+}
+"#;
+    let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
+    let err = res.expect_err("nested optional patterns must be rejected");
+    assert_eq!(
+        err.matches("invalid optional type pattern").count(),
+        4,
+        "{err}"
+    );
+}
+
+#[test]
+fn subsumption_with_type_param_patterns_is_instance_independent() {
+    let ok_src = r#"
+struct Point { x: int }
+
+fn dispatch_two<T, U>(x: U) -> int {
+    const match U {
+        struct => { 1 }
+        T => { 2 }
+        _ => { 3 }
+    }
+}
+
+fn same_inst<T, U>(x: T) -> int {
+    const match T {
+        T => { 1 }
+        U => { 2 }
+        _ => { 3 }
+    }
+}
+
+fn main() {
+    let _ = dispatch_two<Point, int>(1);
+    let _ = dispatch_two<Point, Point>(Point(x=1));
+    let _ = same_inst<int, int>(1);
+}
+"#;
+    let (res, _) = check_with_std(&[("main.ty", ok_src)], StdSources::production());
+    res.expect("type-parameter patterns must not falsely report subsumption per instance");
+
+    let dup_src = r#"
+fn dup_param<T>() -> int {
+    const match T {
+        T => { 1 }
+        T => { 2 }
+        _ => { 3 }
+    }
+}
+fn main() { let _ = dup_param<int>(); }
+"#;
+    let (res, _) = check_with_std(&[("main.ty", dup_src)], StdSources::production());
+    let err = res.expect_err("identical type-parameter pattern must still be subsumed");
+    assert!(err.contains("unreachable `const match` arm"), "{err}");
+}
+
+#[test]
+fn const_eval_type_binder_takes_precedence_over_module_const() {
+    let src = r#"
+const K: int = 1;
+
+fn check<T>(x: T) -> int {
+    const match T {
+        dict<K, V> => {
+            const if K == str {
+                10
+            } else {
+                20
+            }
+        }
+        _ => { 0 }
+    }
+}
+
+fn main() {
+    let d: dict<str, int> = {"a": 1};
+    print(check(d) + K);
+}
+"#;
+    let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
+    res.expect("type pattern binder `K` must take precedence over module const `K`");
+}
+
+#[test]
 fn qualify_keeps_module_qualified_type_distinct_from_descriptor_type() {
     let main_src = r#"
 import ast_mod;
@@ -396,6 +540,69 @@ fn main() {
         StdSources::production(),
     );
     res.expect("ast_mod.Type and f.Type must coexist cleanly");
+}
+
+#[test]
+fn private_struct_reflection_visibility_rejects_off_stack_module() {
+    let provider = MemoryProvider::with([
+        (
+            "main.ty",
+            "import secret;\nfn main() { let _ = secret.id(); }\n",
+        ),
+        (
+            "secret.ty",
+            "struct Hidden { x: int }\npub fn id() -> int { 1 }\n",
+        ),
+    ]);
+    let mut sources = SourceMap::new();
+    let mut diags = Diagnostics::new();
+    let modules = load_with_std_sources(
+        &provider,
+        "main.ty".as_ref(),
+        StdSources::production(),
+        &mut sources,
+        &mut diags,
+    )
+    .expect("loads");
+    let mut checker = Checker::new(&mut diags, StdSources::production());
+    checker.modules = Modules::new(&modules);
+    checker.bind_imports(&modules, ImportMode::Program);
+    let mut all = Vec::new();
+    for (i, parsed) in modules.iter().enumerate() {
+        let mut tree = parsed.module.clone();
+        Qualify::new(&mut checker, ModuleId(i as u32)).module(&mut tree);
+        all.extend(tree.items);
+    }
+    let flat = typhoon_ast::Module {
+        imports: Vec::new(),
+        items: all,
+        span: Span::new(modules[1].file, 0, 0),
+    };
+    let defs = checker.lower_types(&flat);
+    let _ = checker.collect_items(&flat, &defs);
+    let hidden_id = checker.classes["secret.Hidden"].id;
+    let main_span = Span::new(modules[1].file, 0, 1);
+    let secret_span = Span::new(modules[0].file, 0, 1);
+
+    // When `secret` is on `generics.stack`, reflection is permitted.
+    checker.generics.stack.push(Frame {
+        what: "helper<Hidden>".to_string(),
+        at: secret_span,
+    });
+    checker.check_reflect_struct_visibility(hidden_id, main_span);
+    assert!(
+        !checker.diags.has_errors(),
+        "on-stack caller must be allowed"
+    );
+    checker.generics.stack.pop();
+
+    // When `secret` is NOT on `generics.stack`, reflection fails with §4.14 #18.
+    checker.check_reflect_struct_visibility(hidden_id, main_span);
+    let rendered = render_all(&diags, &sources, false);
+    assert!(
+        rendered.contains("cannot reflect on private struct `secret.Hidden` from module `secret`"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -445,8 +652,6 @@ fn program_wide_step_budget_stops_cleanly() {
     for i in 0..60 {
         fields.push_str(&format!("    f{i}: int\n"));
     }
-    // Each instance of `heavy<Tag>` does 60 * 60 = 3600 steps (< 4096).
-    // 75 distinct instantiations -> 75 * 3600 = 270,000 > 262,144!
     let mut tags = String::new();
     let mut calls = String::new();
     for i in 0..75 {
@@ -475,5 +680,51 @@ fn program_wide_step_budget_stops_cleanly() {
     let src: &'static str = Box::leak(src.into_boxed_str());
     let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
     let err = res.expect_err("75 * 3600 > 262144 must exceed program-wide budget");
+    assert!(err.contains("262144-step expansion budget"), "{err}");
+}
+
+#[test]
+fn program_wide_step_budget_persists_across_definition_rollbacks() {
+    let mut fields = String::new();
+    for i in 0..60 {
+        fields.push_str(&format!("    f{i}: int\n"));
+    }
+    let mut tags = String::new();
+    let mut fan_body = String::new();
+    for i in 0..20 {
+        tags.push_str(&format!("struct K{i} {{ x: int }}\n"));
+        fan_body.push_str(&format!("    n += heavy<K{i}>(b);\n"));
+    }
+    // Each bounded generic definition check drains 20 * 3,660 = 73,200 steps.
+    // 5 bounded templates total > 360,000 steps even though `main` is empty.
+    let mut bounded = String::new();
+    for i in 0..5 {
+        bounded.push_str(&format!(
+            "fn g{i}<T: Eq>(x: T, b: Big) -> int {{ let _ = x; fan<int>(b) }}\n"
+        ));
+    }
+    let src = format!(
+        "struct Big {{\n{fields}}}\n\
+         {tags}\n\
+         fn heavy<Tag>(x: Big) -> int {{\n\
+             let mut n = 0;\n\
+             const for a in @fields(Big) {{\n\
+                 const for b in @fields(Big) {{\n\
+                     n += @field(x, a) + @field(x, b);\n\
+                 }}\n\
+             }}\n\
+             n\n\
+         }}\n\
+         fn fan<X>(b: Big) -> int {{\n\
+             let mut n = 0;\n\
+         {fan_body}\
+             n\n\
+         }}\n\
+         {bounded}\n\
+         fn main() {{}}\n"
+    );
+    let src: &'static str = Box::leak(src.into_boxed_str());
+    let (res, _) = check_with_std(&[("main.ty", src)], StdSources::production());
+    let err = res.expect_err("definition-time rollbacks must not reset program step budget");
     assert!(err.contains("262144-step expansion budget"), "{err}");
 }

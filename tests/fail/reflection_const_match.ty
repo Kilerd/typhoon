@@ -2,6 +2,7 @@
 # unreachable subsumed arm, impossible optional `None | None`, type pattern
 # binder shadowing visible type, and duplicate type pattern binder.
 # milestone: M4
+# errors: 5
 # error: `const match` on type `float` has no matching arm
 # error: unreachable `const match` arm
 # error: invalid optional type pattern `None | None`

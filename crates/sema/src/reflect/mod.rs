@@ -18,10 +18,10 @@ mod defer;
 mod descriptors;
 mod meta;
 mod patterns;
+mod precheck;
 mod type_name;
 mod visibility;
 
-#[cfg(test)]
 use std::collections::HashSet;
 
 use typhoon_ast as ast;
@@ -101,6 +101,12 @@ pub(crate) struct ReflectFnState {
     pub(crate) saw_deferred_const: bool,
     pub(crate) step_limit_reported: bool,
     pub(crate) depth_limit_reported: bool,
+    /// Deduplicates identical diagnostics across unrolled reflection
+    /// iterations in non-generic functions (RFC-0016 §4.6 #2).
+    pub(crate) seen_diags: HashSet<(String, Option<Span>)>,
+    /// Target type of the most recently checked `const build`, used so a
+    /// diverging `const build` in an unannotated `let` keeps its known type.
+    pub(crate) last_build_ty: Option<TypeId>,
 }
 
 /// Mechanical `std` deferred reflection branch-coverage report (RFC-0016
@@ -130,6 +136,9 @@ impl StdReflectCoverage {
 pub(crate) struct ProgramReflect {
     pub(crate) program_steps: usize,
     pub(crate) program_limit_reported: bool,
+    /// `const match` keyword spans whose static pairwise subsumption has
+    /// already been verified once (RFC-0016 §4.4 #3).
+    pub(crate) checked_subsumption: HashSet<Span>,
     #[cfg(test)]
     pub(crate) std_deferred_arms: HashSet<Span>,
     #[cfg(test)]
@@ -141,7 +150,7 @@ pub(crate) struct ProgramReflect {
 pub(crate) enum ReflectValue<'a> {
     Match(&'a ast::ConstMatch, Span),
     If(&'a ast::ConstIf, Span),
-    Build(&'a ast::ConstBuild, Span),
+    Build(&'a ast::Expr, &'a ast::ConstBuild),
 }
 
 impl<'a> ReflectValue<'a> {
@@ -172,7 +181,7 @@ impl<'a> ReflectValue<'a> {
                 Some(ReflectValue::Match(dispatch, expr.span))
             }
             ast::ReflectExpr::ConstIf(chain) => Some(ReflectValue::If(chain, expr.span)),
-            ast::ReflectExpr::ConstBuild(build) => Some(ReflectValue::Build(build, expr.span)),
+            ast::ReflectExpr::ConstBuild(build) => Some(ReflectValue::Build(expr, build)),
             ast::ReflectExpr::Meta(_) => None,
         }
     }
@@ -180,9 +189,8 @@ impl<'a> ReflectValue<'a> {
     /// Source span of the construct.
     pub(crate) fn span(self) -> Span {
         match self {
-            ReflectValue::Match(_, span)
-            | ReflectValue::If(_, span)
-            | ReflectValue::Build(_, span) => span,
+            ReflectValue::Match(_, span) | ReflectValue::If(_, span) => span,
+            ReflectValue::Build(expr, _) => expr.span,
         }
     }
 }
@@ -201,12 +209,11 @@ impl Checker<'_> {
     pub(crate) fn check_reflect_stmt(
         &mut self,
         stmt: &ast::ReflectStmt,
-        span: Span,
     ) -> (Option<hir::Stmt>, Flow) {
         match stmt {
             ast::ReflectStmt::ConstMatch(dispatch) => self.check_const_match_stmt(dispatch),
             ast::ReflectStmt::ConstIf(chain) => self.check_const_if_stmt(chain),
-            ast::ReflectStmt::ConstFor(unrolled) => self.check_const_for_stmt(unrolled, span),
+            ast::ReflectStmt::ConstFor(unrolled) => self.check_const_for_stmt(unrolled),
         }
     }
 
@@ -215,33 +222,30 @@ impl Checker<'_> {
         match value {
             ReflectValue::Match(dispatch, _) => self.check_const_match_value(dispatch, ctx),
             ReflectValue::If(chain, span) => self.check_const_if_value(chain, span, ctx),
-            ReflectValue::Build(build, span) => self.check_const_build(build, span, ctx),
+            ReflectValue::Build(expr, build) => self.check_const_build(expr, build, ctx),
         }
     }
 
     /// Checks a reflection expression in ordinary expression position.
-    pub(crate) fn check_reflect_expr(&mut self, expr: &ast::ReflectExpr, span: Span) -> hir::Expr {
-        match expr {
-            ast::ReflectExpr::Meta(meta) => self.check_meta_expr(meta, span),
+    pub(crate) fn check_reflect_expr(
+        &mut self,
+        expr: &ast::Expr,
+        reflect: &ast::ReflectExpr,
+    ) -> hir::Expr {
+        let span = expr.span;
+        let misplaced = match reflect {
+            ast::ReflectExpr::Meta(meta) => return self.check_meta_expr(meta, span),
             // Misplaced value forms were already reported by the parser.
-            ast::ReflectExpr::ConstMatch(_)
-            | ast::ReflectExpr::ConstIf(_)
-            | ast::ReflectExpr::ConstBuild(_) => {
-                if let Some(val) = match expr {
-                    ast::ReflectExpr::ConstMatch(d) => Some(ReflectValue::Match(d, span)),
-                    ast::ReflectExpr::ConstIf(c) => Some(ReflectValue::If(c, span)),
-                    ast::ReflectExpr::ConstBuild(b) => Some(ReflectValue::Build(b, span)),
-                    ast::ReflectExpr::Meta(_) => None,
-                } {
-                    let unknown = Context::Target {
-                        ty: TypeId::ERROR,
-                        returns: false,
-                    };
-                    let _ = self.check_reflect_value(val, unknown);
-                }
-                self.error_expr(span)
-            }
-        }
+            ast::ReflectExpr::ConstMatch(d) => ReflectValue::Match(d, span),
+            ast::ReflectExpr::ConstIf(c) => ReflectValue::If(c, span),
+            ast::ReflectExpr::ConstBuild(b) => ReflectValue::Build(expr, b),
+        };
+        let unknown = Context::Target {
+            ty: TypeId::ERROR,
+            returns: false,
+        };
+        let _ = self.check_reflect_value(misplaced, unknown);
+        self.error_expr(span)
     }
 
     /// Charges one compile-time expansion step against both the per-instance

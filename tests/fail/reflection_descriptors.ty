@@ -1,6 +1,7 @@
 # Descriptor diagnostics (RFC-0016 §4.14 #4-#7): escape to runtime,
 # unavailable properties, `f.Type` as value, and descriptor shadowing.
 # milestone: M4
+# errors: 6
 # error: compile-time descriptor `f` cannot be used as a runtime value
 # error: tuple member descriptor `m` has no `.name` property
 # error: field `a` of `Pair` has no default value

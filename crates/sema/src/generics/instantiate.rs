@@ -351,6 +351,15 @@ impl Checker<'_> {
             self.generics.errors += 1;
         }
         if !self.generics.validating && self.generics.stack.is_empty() {
+            if self.fn_state.reflect.depth > 0
+                && !self
+                    .fn_state
+                    .reflect
+                    .seen_diags
+                    .insert((diag.message.clone(), diag.span()))
+            {
+                return None;
+            }
             return Some(diag);
         }
         if !self

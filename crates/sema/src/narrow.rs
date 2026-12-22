@@ -191,20 +191,43 @@ impl Checker<'_> {
         self.assume_assigned(names);
     }
 
-    /// The state after a compile-time reflection statement that was
-    /// rejected without being checked, as after [`Checker::assume_arms_ran`].
-    pub(crate) fn assume_reflection_stmt_ran(&mut self, stmt: &ast::ReflectStmt) {
+    /// The state after a `const match` that was deferred or rejected without
+    /// being checked, as after [`Checker::assume_arms_ran`].
+    pub(crate) fn assume_const_match_ran(&mut self, dispatch: &ast::ConstMatch) {
         let mut names = HashSet::new();
-        reflect_stmt_names(stmt, &mut Vec::new(), &mut names);
+        dispatch_names(dispatch, &mut Vec::new(), &mut names);
         self.assume_assigned(names);
     }
 
-    /// The state after a compile-time reflection expression that was
-    /// rejected without being checked, as after [`Checker::assume_arms_ran`].
-    pub(crate) fn assume_reflection_expr_ran(&mut self, expr: &ast::ReflectExpr) {
+    /// The state after a `const if` that was deferred without being checked.
+    pub(crate) fn assume_const_if_ran(&mut self, chain: &ast::ConstIf) {
         let mut names = HashSet::new();
-        reflect_expr_names(expr, &mut Vec::new(), &mut names);
+        branch_names(
+            &chain.then,
+            &chain.elifs,
+            chain.else_.as_ref(),
+            &mut Vec::new(),
+            &mut names,
+        );
         self.assume_assigned(names);
+    }
+
+    /// The state after a `const for` that was deferred or rejected without
+    /// being checked.
+    pub(crate) fn assume_const_for_ran(&mut self, unrolled: &ast::ConstFor) {
+        let mut names = HashSet::new();
+        assigned_names(&unrolled.body, &mut Vec::new(), &mut names);
+        self.assume_assigned(names);
+    }
+
+    /// The state after a `const build` that was deferred or rejected without
+    /// being checked.
+    pub(crate) fn assume_const_build_ran(&mut self, build: &ast::ConstBuild) {
+        if let Some(fields) = &build.fields {
+            let mut names = HashSet::new();
+            assigned_names(&fields.body, &mut Vec::new(), &mut names);
+            self.assume_assigned(names);
+        }
     }
 
     /// Counts every local of `names` as assigned, and forgets its

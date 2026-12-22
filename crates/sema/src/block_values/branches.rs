@@ -346,9 +346,14 @@ impl Checker<'_> {
             Construct::Match => ("arm", "a `match` statement"),
             Construct::ConstMatch => ("arm", "a `const match` statement"),
             Construct::ConstIf => ("branch", "a `const if` statement"),
-            Construct::ConstBuild => ("field", "a type annotation"),
+            Construct::ConstBuild => ("field", "an explicit type annotation"),
         };
         let keyword = parts.construct().keyword();
+        let help = if matches!(parts.construct(), Construct::ConstBuild) {
+            "annotate the variable type explicitly".to_string()
+        } else {
+            format!("use {statement}, or annotate the type")
+        };
         self.error(
             Diagnostic::error(format!(
                 "cannot infer the type of this `{keyword}`: every branch exits"
@@ -357,7 +362,7 @@ impl Checker<'_> {
                 parts.span(),
                 format!("no {part} of this `{keyword}` produces a value"),
             )
-            .with_help(format!("use {statement}, or annotate the type")),
+            .with_help(help),
         );
     }
 }

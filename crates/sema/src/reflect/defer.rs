@@ -61,11 +61,22 @@ impl Checker<'_> {
     }
 
     /// Marks the current definition-time check as having deferred a reflection
-    /// construct, registering `must_use.recheck` spans and (under `#[cfg(test)]`)
-    /// `is_std` deferred branch spans for `block`.
-    pub(super) fn defer_block(&mut self, block: &ast::Block) {
+    /// construct, running immediate static pre-checks on nested reflection
+    /// constructs (§4.11 #2.1), registering `must_use.recheck` spans (§4.11
+    /// #3), and (under `#[cfg(test)]`) recording `is_std` deferred branch
+    /// spans (§4.11 #4) for `block`.
+    pub(super) fn defer_block_with(
+        &mut self,
+        block: &ast::Block,
+        desc: Option<&ast::Ident>,
+        binders: &[String],
+        in_value: bool,
+    ) {
         self.fn_state.reflect.saw_deferred_const = true;
         self.register_deferred_must_use_block(block);
+        if self.generics.validating && !self.generics.must_use.in_pass {
+            self.precheck_deferred_block(block, desc, binders, in_value);
+        }
         #[cfg(test)]
         self.record_std_deferred_in_block(block);
     }
@@ -259,6 +270,7 @@ impl Checker<'_> {
                     self.record_std_deferred_in_const_if(chain);
                 }
                 ast::ReflectStmt::ConstFor(unrolled) => {
+                    self.record_std_deferred_arm(unrolled.body.span);
                     self.record_std_deferred_in_block(&unrolled.body);
                 }
             },
@@ -294,6 +306,7 @@ impl Checker<'_> {
                 }
                 ast::ReflectExpr::ConstBuild(build) => {
                     if let Some(fields) = &build.fields {
+                        self.record_std_deferred_arm(fields.body.span);
                         self.record_std_deferred_in_block(&fields.body);
                     }
                 }

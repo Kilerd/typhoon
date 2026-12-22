@@ -150,16 +150,19 @@ impl Checker<'_> {
     fn is_const_type_operand(&self, expr: &ast::Expr) -> bool {
         match &expr.kind {
             ast::ExprKind::Name(ident) => {
-                if self.consts.contains_key(&self.key_of(ident))
-                    || self.fn_state.reflect.bindings.contains(ident.as_str())
-                {
+                if self.fn_state.reflect.bindings.contains(ident.as_str()) {
+                    return false;
+                }
+                if self.type_param(ident.as_str()).is_some() {
+                    return true;
+                }
+                if self.consts.contains_key(&self.key_of(ident)) {
                     return false;
                 }
                 matches!(
                     ident.as_str(),
                     "int" | "float" | "bool" | "str" | "bytes" | "c_ptr"
-                ) || self.type_param(ident.as_str()).is_some()
-                    || self.nominal_by_key(&self.key_of(ident)).is_some()
+                ) || self.nominal_by_key(&self.key_of(ident)).is_some()
                     || crate::stdlib::lookup_type(&self.key_of(ident)).is_some()
             }
             ast::ExprKind::Attribute { base, attr } if attr.as_str() == "Type" => {
@@ -175,10 +178,14 @@ impl Checker<'_> {
     fn resolve_const_type_operand(&mut self, expr: &ast::Expr) -> Option<TypeId> {
         match &expr.kind {
             ast::ExprKind::Name(ident) => {
+                if self.fn_state.reflect.bindings.contains(ident.as_str()) {
+                    return None;
+                }
+                if let Some(ty) = self.type_param(ident.as_str()) {
+                    return Some(ty);
+                }
                 let key = self.key_of(ident);
-                if self.consts.contains_key(&key)
-                    || self.fn_state.reflect.bindings.contains(ident.as_str())
-                {
+                if self.consts.contains_key(&key) {
                     return None;
                 }
                 match ident.as_str() {
@@ -188,12 +195,9 @@ impl Checker<'_> {
                     "str" => Some(TypeId::STR),
                     "bytes" => Some(TypeId::BYTES),
                     "c_ptr" => Some(self.types.c_ptr()),
-                    name => self
-                        .type_param(name)
-                        .or_else(|| {
-                            self.nominal_by_key(&key)
-                                .map(|nom| self.types.nominal_ty(nom))
-                        })
+                    _ => self
+                        .nominal_by_key(&key)
+                        .map(|nom| self.types.nominal_ty(nom))
                         .or_else(|| {
                             crate::stdlib::lookup_type(&key).map(|kind| self.types.opaque_ty(kind))
                         }),

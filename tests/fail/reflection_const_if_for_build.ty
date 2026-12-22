@@ -1,6 +1,7 @@
 # `const if`, `const for`, `@field`, `const build`, and `@compile_error`
 # diagnostics (RFC-0016 §4.6 #2, §4.14 #12-#14, #17, #20).
 # milestone: M4
+# errors: 6
 # error: a `const if` used as a value must have an `else` branch
 # error: `break` outside of a loop
 # error: `const for` is unrolled at compile time and is not a loop target

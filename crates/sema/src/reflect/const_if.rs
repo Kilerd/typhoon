@@ -87,9 +87,13 @@ impl Checker<'_> {
         self.record_std_entered_arm(body.span);
         let Some(checked) = self.in_const_depth(keyword, |checker| {
             let entry_assigned = checker.fn_state.assigned.clone();
+            let errors_before = checker.generics.errors;
             let mut checked = checker.check_block_in(body, ctx);
             if checked.outcome.flow().diverges() {
                 checker.fn_state.assigned = entry_assigned;
+                if matches!(ctx, Context::NoTarget) && checker.generics.errors > errors_before {
+                    checked.outcome = Outcome::reported(keyword);
+                }
             }
             if matches!(checked.outcome, Outcome::NoValue(_)) && !matches!(ctx, Context::Discard(_))
             {
@@ -110,15 +114,16 @@ impl Checker<'_> {
         chain: &ast::ConstIf,
         ctx: Context,
     ) -> Checked {
+        let in_value = !matches!(ctx, Context::Discard(_));
         for (_, body, _) in remaining {
             self.record_std_deferred_arm(body.span);
-            self.defer_block(body);
+            self.defer_block_with(body, None, &[], in_value);
         }
         if let Some(else_block) = else_ {
             self.record_std_deferred_arm(else_block.span);
-            self.defer_block(else_block);
+            self.defer_block_with(else_block, None, &[], in_value);
         }
-        self.assume_reflection_stmt_ran(&ast::ReflectStmt::ConstIf(chain.clone()));
+        self.assume_const_if_ran(chain);
         self.deferred_value_checked(ctx, chain.keyword)
     }
 

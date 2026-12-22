@@ -5,7 +5,7 @@
 //! already reported by `Qualify`.
 
 use typhoon_ast as ast;
-use typhoon_diag::{Diagnostic, Span};
+use typhoon_diag::Diagnostic;
 
 use super::ConstDescriptor;
 use crate::block_values::Discarded;
@@ -28,23 +28,24 @@ impl Checker<'_> {
     pub(super) fn check_const_for_stmt(
         &mut self,
         unrolled: &ast::ConstFor,
-        _span: Span,
     ) -> (Option<hir::Stmt>, Flow) {
         let descriptors = match self.resolve_const_iter(unrolled) {
             ResolvedIter::Descriptors(list) => list,
             ResolvedIter::Deferred => {
-                self.defer_block(&unrolled.body);
-                self.assume_reflection_stmt_ran(&ast::ReflectStmt::ConstFor(unrolled.clone()));
+                self.record_std_deferred_arm(unrolled.body.span);
+                self.defer_block_with(&unrolled.body, Some(&unrolled.var), &[], false);
+                self.assume_const_for_ran(unrolled);
                 return (None, Flow::Diverges);
             }
             ResolvedIter::Error => {
-                self.assume_reflection_stmt_ran(&ast::ReflectStmt::ConstFor(unrolled.clone()));
+                self.assume_const_for_ran(unrolled);
                 return (None, Flow::Diverges);
             }
         };
         if descriptors.is_empty() {
             return (Some(hir::Stmt::Group(hir::Block::default())), Flow::Falls);
         }
+        self.record_std_entered_arm(unrolled.body.span);
         let bind_name = unrolled.var.as_str() != "_";
         let Some((stmts, flow)) = self.in_const_depth(unrolled.keyword, |checker| {
             checker.fn_state.reflect.const_for_depth += 1;
@@ -109,7 +110,14 @@ impl Checker<'_> {
                     return ResolvedIter::Error;
                 };
                 if self.is_opaque(sid) {
-                    return ResolvedIter::Deferred;
+                    if self.generics.validating {
+                        return ResolvedIter::Deferred;
+                    }
+                    self.error(
+                        Diagnostic::error("`@fields(...)` requires a concrete `struct` type")
+                            .with_label(ty_expr.span, "type parameter is not concrete"),
+                    );
+                    return ResolvedIter::Error;
                 }
                 self.check_reflect_struct_visibility(sid, unrolled.iter_span);
                 let count = self.types.class(sid).fields.len();

@@ -33,11 +33,16 @@ impl Checker<'_> {
     ) -> Checked {
         let ast::ConstMatchKind::Type { subject, arms } = &dispatch.kind else {
             // Enum variant dispatch was already reported by Qualify.
-            self.assume_reflection_stmt_ran(&ast::ReflectStmt::ConstMatch(dispatch.clone()));
-            return Checked::bare(Outcome::Diverges);
+            self.assume_const_match_ran(dispatch);
+            let outcome = if matches!(ctx, Context::Discard(_)) {
+                Outcome::Diverges
+            } else {
+                Outcome::reported(dispatch.keyword)
+            };
+            return Checked::bare(outcome);
         };
         let subject_ty = self.resolve_type(subject);
-        let resolved = self.resolve_type_patterns(arms);
+        let resolved = self.resolve_type_patterns(dispatch.keyword, arms);
         if self.generics.validating && self.contains_opaque_param(subject_ty) {
             return self.defer_const_match(dispatch, arms, ctx);
         }
@@ -68,12 +73,16 @@ impl Checker<'_> {
         self.record_std_entered_arm(arm.body.span);
         let Some(checked) = self.in_const_depth(dispatch.keyword, |checker| {
             let entry_assigned = checker.fn_state.assigned.clone();
+            let errors_before = checker.generics.errors;
             let mark = checker.generics.env.len();
             checker.generics.env.extend(bindings);
             let mut checked = checker.check_block_in(&arm.body, ctx);
             checker.generics.env.truncate(mark);
             if checked.outcome.flow().diverges() {
                 checker.fn_state.assigned = entry_assigned;
+                if matches!(ctx, Context::NoTarget) && checker.generics.errors > errors_before {
+                    checked.outcome = Outcome::reported(dispatch.keyword);
+                }
             }
             if matches!(checked.outcome, Outcome::NoValue(_)) && !matches!(ctx, Context::Discard(_))
             {
@@ -93,11 +102,28 @@ impl Checker<'_> {
         arms: &[ast::ConstMatchArm],
         ctx: Context,
     ) -> Checked {
+        let in_value = !matches!(ctx, Context::Discard(_));
         for arm in arms {
+            let mut binders = Vec::new();
+            collect_pat_binders(&arm.pattern, &mut binders);
             self.record_std_deferred_arm(arm.body.span);
-            self.defer_block(&arm.body);
+            self.defer_block_with(&arm.body, None, &binders, in_value);
         }
-        self.assume_reflection_stmt_ran(&ast::ReflectStmt::ConstMatch(dispatch.clone()));
+        self.assume_const_match_ran(dispatch);
         self.deferred_value_checked(ctx, dispatch.keyword)
+    }
+}
+
+fn collect_pat_binders(pat: &ast::TypePattern, out: &mut Vec<String>) {
+    match &pat.kind {
+        ast::TypePatternKind::Binder(ident) => out.push(ident.name.clone()),
+        ast::TypePatternKind::List(inner)
+        | ast::TypePatternKind::Set(inner)
+        | ast::TypePatternKind::Optional(inner) => collect_pat_binders(inner, out),
+        ast::TypePatternKind::Dict(a, b) | ast::TypePatternKind::Result(a, b) => {
+            collect_pat_binders(a, out);
+            collect_pat_binders(b, out);
+        }
+        _ => {}
     }
 }

@@ -18,7 +18,16 @@ pub(super) enum ResolvedTypePat {
     Dict(ResolvedPatArg, ResolvedPatArg),
     Result(ResolvedPatArg, ResolvedPatArg),
     Optional(ResolvedPatArg),
+    /// A concrete type that does not depend on any type parameter or
+    /// descriptor projection.
     Concrete(TypeId),
+    /// A concrete type whose AST mentions a type parameter or descriptor
+    /// projection; matched by `ty` at instantiation time, but compared by
+    /// source key `key` for instance-independent subsumption.
+    Dependent {
+        ty: TypeId,
+        key: String,
+    },
     Error,
 }
 
@@ -28,15 +37,18 @@ pub(super) enum ResolvedPatArg {
     Wildcard,
     Binder(String),
     Concrete(TypeId),
+    Dependent { ty: TypeId, key: String },
     Error,
 }
 
 impl Checker<'_> {
     /// Resolves and validates every arm pattern of `const match T`, checking
-    /// impossible optionals, binder shadowing, duplicate binders, and static
-    /// pairwise subsumption (RFC-0016 §4.4 #2–#3, §4.14 #9–#11).
+    /// impossible optionals, binder shadowing, duplicate binders, and cached
+    /// instance-independent pairwise subsumption (RFC-0016 §4.4 #2–#3,
+    /// §4.14 #9–#11).
     pub(super) fn resolve_type_patterns(
         &mut self,
+        keyword: Span,
         arms: &[ast::ConstMatchArm],
     ) -> Vec<ResolvedTypePat> {
         let mut resolved = Vec::with_capacity(arms.len());
@@ -45,6 +57,20 @@ impl Checker<'_> {
             let pat = self.resolve_type_pat(&arm.pattern, &mut seen_binders);
             resolved.push(pat);
         }
+        if !self.generics.must_use.in_pass
+            && self.generics.reflect.checked_subsumption.insert(keyword)
+        {
+            self.check_type_pat_subsumption(arms, &resolved);
+        }
+        resolved
+    }
+
+    /// Runs pairwise subsumption checks across `arms` and `resolved`.
+    pub(super) fn check_type_pat_subsumption(
+        &mut self,
+        arms: &[ast::ConstMatchArm],
+        resolved: &[ResolvedTypePat],
+    ) {
         for j in 0..resolved.len() {
             for i in 0..j {
                 if self.type_pat_subsumes(&resolved[i], &resolved[j]) {
@@ -60,7 +86,6 @@ impl Checker<'_> {
                 }
             }
         }
-        resolved
     }
 
     fn resolve_type_pat(
@@ -89,29 +114,37 @@ impl Checker<'_> {
             ast::TypePatternKind::Optional(inner) => {
                 self.resolve_optional_pat(inner, pat.span, seen)
             }
-            ast::TypePatternKind::Type(ty_expr) => {
-                let ty = self.resolve_type(ty_expr);
-                if ty == TypeId::ERROR {
-                    ResolvedTypePat::Error
-                } else {
-                    ResolvedTypePat::Concrete(ty)
-                }
-            }
+            ast::TypePatternKind::Type(ty_expr) => self.resolve_concrete_pat(ty_expr, pat.span),
             ast::TypePatternKind::Binder(ident) => {
-                let ty = self.resolve_type(&ast::TypeExpr::new(
+                let expr = ast::TypeExpr::new(
                     ast::TypeExprKind::Named {
                         name: ident.clone().into(),
                         args: Vec::new(),
                     },
                     ident.span,
-                ));
-                if ty == TypeId::ERROR {
-                    ResolvedTypePat::Error
-                } else {
-                    ResolvedTypePat::Concrete(ty)
-                }
+                );
+                self.resolve_concrete_pat(&expr, ident.span)
             }
             ast::TypePatternKind::Error => ResolvedTypePat::Error,
+        }
+    }
+
+    fn resolve_concrete_pat(&mut self, ty_expr: &ast::TypeExpr, span: Span) -> ResolvedTypePat {
+        if has_nested_optional_union(ty_expr) {
+            self.report_invalid_optional_pattern(span, &brief_type_expr(ty_expr));
+            return ResolvedTypePat::Error;
+        }
+        let dependent = self.type_expr_is_dependent(ty_expr);
+        let ty = self.resolve_type(ty_expr);
+        if ty == TypeId::ERROR {
+            ResolvedTypePat::Error
+        } else if dependent {
+            ResolvedTypePat::Dependent {
+                ty,
+                key: brief_type_expr(ty_expr),
+            }
+        } else {
+            ResolvedTypePat::Concrete(ty)
         }
     }
 
@@ -121,23 +154,35 @@ impl Checker<'_> {
         pat_span: Span,
         seen: &mut Vec<(String, Span)>,
     ) -> ResolvedTypePat {
-        let arg = self.resolve_pat_arg(inner, seen);
-        if let ResolvedPatArg::Concrete(ty) = arg
-            && (ty == TypeId::UNIT || self.types.as_optional(ty).is_some())
+        if let ast::TypePatternKind::Type(ty_expr) = &inner.kind
+            && is_none_or_optional_ast(ty_expr)
         {
-            let inner_name = self.types.name(ty);
-            self.error(
-                Diagnostic::error(format!(
-                    "invalid optional type pattern `{inner_name} | None`"
-                ))
-                .with_label(
-                    pat_span,
-                    "an optional type never wraps `None` or another optional",
-                ),
+            self.report_invalid_optional_pattern(
+                pat_span,
+                &format!("{} | None", brief_type_expr(ty_expr)),
             );
             return ResolvedTypePat::Error;
         }
+        let arg = self.resolve_pat_arg(inner, seen);
+        if let ResolvedPatArg::Concrete(ty) | ResolvedPatArg::Dependent { ty, .. } = arg
+            && (ty == TypeId::UNIT || self.types.as_optional(ty).is_some())
+        {
+            let inner_name = self.types.name(ty);
+            self.report_invalid_optional_pattern(pat_span, &format!("{inner_name} | None"));
+            return ResolvedTypePat::Error;
+        }
         ResolvedTypePat::Optional(arg)
+    }
+
+    /// Reports §4.14 #9 for an impossible optional type pattern (`None | None`,
+    /// `(U | None) | None`, or nested optional union).
+    pub(super) fn report_invalid_optional_pattern(&mut self, span: Span, text: &str) {
+        self.error(
+            Diagnostic::error(format!("invalid optional type pattern `{text}`")).with_label(
+                span,
+                "an optional type never wraps `None` or another optional",
+            ),
+        );
     }
 
     fn resolve_pat_arg(
@@ -149,9 +194,19 @@ impl Checker<'_> {
             ast::TypePatternKind::Wildcard => ResolvedPatArg::Wildcard,
             ast::TypePatternKind::Binder(ident) => self.validate_type_binder(ident, seen),
             ast::TypePatternKind::Type(ty_expr) => {
+                if has_nested_optional_union(ty_expr) {
+                    self.report_invalid_optional_pattern(arg.span, &brief_type_expr(ty_expr));
+                    return ResolvedPatArg::Error;
+                }
+                let dependent = self.type_expr_is_dependent(ty_expr);
                 let ty = self.resolve_type(ty_expr);
                 if ty == TypeId::ERROR {
                     ResolvedPatArg::Error
+                } else if dependent {
+                    ResolvedPatArg::Dependent {
+                        ty,
+                        key: brief_type_expr(ty_expr),
+                    }
                 } else {
                     ResolvedPatArg::Concrete(ty)
                 }
@@ -197,6 +252,25 @@ impl Checker<'_> {
         ResolvedPatArg::Binder(name.to_string())
     }
 
+    /// Whether `ty_expr` mentions an active type parameter or descriptor
+    /// projection (`f.Type`).
+    fn type_expr_is_dependent(&self, ty_expr: &ast::TypeExpr) -> bool {
+        match &ty_expr.kind {
+            ast::TypeExprKind::None | ast::TypeExprKind::Error => false,
+            ast::TypeExprKind::Union(members) => {
+                members.iter().any(|m| self.type_expr_is_dependent(m))
+            }
+            ast::TypeExprKind::Named { name, args } => {
+                let head_dep = match name.segments.as_slice() {
+                    [ident] => self.type_param(ident.as_str()).is_some(),
+                    [desc, _] => self.fn_state.reflect.bindings.contains(desc.as_str()),
+                    _ => false,
+                };
+                head_dep || args.iter().any(|a| self.type_expr_is_dependent(a))
+            }
+        }
+    }
+
     /// Whether `earlier` statically subsumes `later` (RFC-0016 §4.4 #3).
     fn type_pat_subsumes(&self, earlier: &ResolvedTypePat, later: &ResolvedTypePat) -> bool {
         use ResolvedTypePat as P;
@@ -205,6 +279,8 @@ impl Checker<'_> {
         }
         match (earlier, later) {
             (P::Wildcard, _) => true,
+            (P::Dependent { key: a, .. }, P::Dependent { key: b, .. }) => a == b,
+            (P::Dependent { .. }, _) | (_, P::Dependent { .. }) => false,
             (P::Struct, P::Struct) | (P::Enum, P::Enum) | (P::Tuple, P::Tuple) => true,
             (P::Struct, P::Concrete(ty)) => {
                 matches!(self.types.get(*ty), Type::Struct(sid) if !self.is_opaque(sid))
@@ -293,10 +369,71 @@ impl Checker<'_> {
                     match_pat_arg(o, ot, &mut out) && match_pat_arg(e, et, &mut out)
                 })
             }
-            ResolvedTypePat::Concrete(ty) => *ty == subject && subject != TypeId::ERROR,
+            ResolvedTypePat::Concrete(ty) | ResolvedTypePat::Dependent { ty, .. } => {
+                *ty == subject && subject != TypeId::ERROR
+            }
             ResolvedTypePat::Error => false,
         };
         matched.then_some(out)
+    }
+}
+
+/// Whether `ty_expr` is syntactically `None` or a union containing `None`
+/// (used to reject `None | None` and `(U | None) | None` before resolution).
+pub(super) fn is_none_or_optional_ast(ty_expr: &ast::TypeExpr) -> bool {
+    match &ty_expr.kind {
+        ast::TypeExprKind::None => true,
+        ast::TypeExprKind::Union(members) => members.iter().any(is_none_or_optional_ast),
+        _ => false,
+    }
+}
+
+/// Whether `ty_expr` is syntactically an invalid nested optional union such as
+/// `None | None`, `int | None | None`, or `(int | None) | None`.
+pub(super) fn has_nested_optional_union(ty_expr: &ast::TypeExpr) -> bool {
+    match &ty_expr.kind {
+        ast::TypeExprKind::Union(members) => {
+            let mut none_parts = 0usize;
+            for member in members {
+                if is_none_or_optional_ast(member) {
+                    none_parts += 1;
+                }
+                if has_nested_optional_union(member) {
+                    return true;
+                }
+            }
+            none_parts >= 2
+        }
+        ast::TypeExprKind::Named { args, .. } => args.iter().any(has_nested_optional_union),
+        ast::TypeExprKind::None | ast::TypeExprKind::Error => false,
+    }
+}
+
+/// Renders a written [`ast::TypeExpr`] concisely for diagnostics and dependent
+/// subsumption keys.
+pub(super) fn brief_type_expr(ty_expr: &ast::TypeExpr) -> String {
+    match &ty_expr.kind {
+        ast::TypeExprKind::None => "None".to_string(),
+        ast::TypeExprKind::Error => "{unknown}".to_string(),
+        ast::TypeExprKind::Named { name, args } => {
+            let base = name.to_string();
+            if args.is_empty() {
+                base
+            } else {
+                let inner: Vec<String> = args.iter().map(brief_type_expr).collect();
+                format!("{base}<{}>", inner.join(", "))
+            }
+        }
+        ast::TypeExprKind::Union(members) => {
+            let parts: Vec<String> = members
+                .iter()
+                .map(|m| match m.kind {
+                    ast::TypeExprKind::Union(_) => format!("({})", brief_type_expr(m)),
+                    _ => brief_type_expr(m),
+                })
+                .collect();
+            parts.join(" | ")
+        }
     }
 }
 
@@ -305,7 +442,10 @@ fn arg_subsumes(earlier: &ResolvedPatArg, later: &ResolvedPatArg) -> bool {
         (_, ResolvedPatArg::Error) | (ResolvedPatArg::Error, _) => false,
         (ResolvedPatArg::Wildcard | ResolvedPatArg::Binder(_), _) => true,
         (ResolvedPatArg::Concrete(a), ResolvedPatArg::Concrete(b)) => a == b && *a != TypeId::ERROR,
-        (ResolvedPatArg::Concrete(_), _) => false,
+        (ResolvedPatArg::Dependent { key: a, .. }, ResolvedPatArg::Dependent { key: b, .. }) => {
+            a == b
+        }
+        (ResolvedPatArg::Concrete(_) | ResolvedPatArg::Dependent { .. }, _) => false,
     }
 }
 
@@ -316,7 +456,7 @@ fn arg_subsumes_ty(earlier: &ResolvedPatArg, ty: TypeId) -> bool {
     match earlier {
         ResolvedPatArg::Wildcard | ResolvedPatArg::Binder(_) => true,
         ResolvedPatArg::Concrete(a) => *a == ty,
-        ResolvedPatArg::Error => false,
+        ResolvedPatArg::Dependent { .. } | ResolvedPatArg::Error => false,
     }
 }
 
@@ -327,7 +467,9 @@ fn match_pat_arg(arg: &ResolvedPatArg, ty: TypeId, out: &mut Vec<(String, TypeId
             out.push((name.clone(), ty));
             true
         }
-        ResolvedPatArg::Concrete(expected) => *expected == ty && ty != TypeId::ERROR,
+        ResolvedPatArg::Concrete(expected) | ResolvedPatArg::Dependent { ty: expected, .. } => {
+            *expected == ty && ty != TypeId::ERROR
+        }
         ResolvedPatArg::Error => false,
     }
 }

@@ -443,7 +443,7 @@ impl<'a> Checker<'a> {
                 keyword: *span,
                 span: stmt.span,
             }),
-            ast::StmtKind::Reflect(reflect) => self.check_reflect_stmt(reflect, stmt.span),
+            ast::StmtKind::Reflect(reflect) => self.check_reflect_stmt(reflect),
         }
     }
 

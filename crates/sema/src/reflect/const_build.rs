@@ -36,10 +36,12 @@ impl Checker<'_> {
     /// Checks and lowers `const build T for f { ... }` in `ctx`.
     pub(super) fn check_const_build(
         &mut self,
+        expr: &ast::Expr,
         build: &ast::ConstBuild,
-        span: Span,
         ctx: Context,
     ) -> Checked {
+        self.fn_state.reflect.last_build_ty = None;
+        let span = expr.span;
         let Some(fields_ast) = &build.fields else {
             // `const build v {}` was already reported by Qualify.
             return Checked::bare(Outcome::reported(build.keyword));
@@ -47,20 +49,23 @@ impl Checker<'_> {
         let (target, target_ty, fields) = match self.resolve_build_target(build, fields_ast) {
             ResolvedBuild::Ready { target, ty, fields } => (target, ty, fields),
             ResolvedBuild::Deferred => {
-                self.defer_block(&fields_ast.body);
-                self.assume_reflection_expr_ran(&ast::ReflectExpr::ConstBuild(build.clone()));
+                self.record_std_deferred_arm(fields_ast.body.span);
+                self.defer_block_with(&fields_ast.body, Some(&fields_ast.var), &[], true);
+                self.assume_const_build_ran(build);
                 return self.deferred_value_checked(ctx, build.keyword);
             }
             ResolvedBuild::Error => {
-                self.assume_reflection_expr_ran(&ast::ReflectExpr::ConstBuild(build.clone()));
+                self.assume_const_build_ran(build);
                 return Checked::bare(Outcome::reported(build.keyword));
             }
         };
+        self.fn_state.reflect.last_build_ty = Some(target_ty);
         if fields.is_empty() {
             let ctor = build_ctor_expr(target, target_ty, Vec::new(), span);
-            let outcome = self.adapt_build_outcome(ctor, ctx);
+            let outcome = self.adapt_build_outcome(expr, ctor, ctx);
             return Checked::bare(outcome);
         }
+        self.record_std_entered_arm(fields_ast.body.span);
         let bind_name = fields_ast.var.as_str() != "_";
         let Some(built) = self.in_const_depth(build.keyword, |checker| {
             checker.eval_build_fields(build, fields_ast, fields, bind_name, span)
@@ -77,7 +82,7 @@ impl Checker<'_> {
             };
         }
         let ctor = build_ctor_expr(target, target_ty, args, span);
-        let outcome = self.adapt_build_outcome(ctor, ctx);
+        let outcome = self.adapt_build_outcome(expr, ctor, ctx);
         Checked {
             block: hir::Block { stmts },
             outcome,
@@ -221,9 +226,14 @@ impl Checker<'_> {
         }
     }
 
-    fn adapt_build_outcome(&mut self, ctor: hir::Expr, ctx: Context) -> Outcome {
+    fn adapt_build_outcome(&mut self, expr: &ast::Expr, ctor: hir::Expr, ctx: Context) -> Outcome {
         match ctx {
-            Context::Discard(_) | Context::NoTarget => {
+            Context::Discard(by) => {
+                self.check_discarded_tail(expr, &ctor, by);
+                let ty = ctor.ty;
+                Outcome::Value(Tail::Expr(ctor), ty)
+            }
+            Context::NoTarget => {
                 let ty = ctor.ty;
                 Outcome::Value(Tail::Expr(ctor), ty)
             }

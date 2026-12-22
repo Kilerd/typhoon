@@ -1,6 +1,7 @@
 # Descriptors and type-pattern binders cannot share a name with an imported
 # module alias (RFC-0016 §4.3 #4, §4.4 #2, §4.14 #7, #10).
 # milestone: M4
+# errors: 2
 # error: compile-time descriptor `m` cannot share a name with imported module `m`
 # error: type pattern binding `m` cannot share a name with imported module `m`
 

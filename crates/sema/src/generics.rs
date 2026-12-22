@@ -129,13 +129,15 @@ pub(crate) struct Generics {
 
 /// What [`Generics::snapshot`] records, so that the definition-time check of
 /// a bounded item leaves no instance behind (DESIGN §3.11).
+///
+/// `reflect.program_steps` is intentionally NOT rolled back so the
+/// program-wide expansion budget stays strictly monotonic across definition
+/// checks and concrete instantiations (RFC-0016 §4.12 #2).
 pub(crate) struct GenericsMark {
     templates: usize,
     /// The queued bodies, set aside so that the check only drains its own.
     pending: VecDeque<Pending>,
     count: usize,
-    reflect_steps: usize,
-    reflect_limit_reported: bool,
 }
 
 impl Generics {
@@ -146,8 +148,6 @@ impl Generics {
             templates: self.templates.len(),
             pending: std::mem::take(&mut self.pending),
             count: self.count,
-            reflect_steps: self.reflect.program_steps,
-            reflect_limit_reported: self.reflect.program_limit_reported,
         }
     }
 
@@ -166,8 +166,6 @@ impl Generics {
         }
         self.origins.retain(|class, _| class.index() < classes);
         (self.pending, self.count) = (mark.pending, mark.count);
-        self.reflect.program_steps = mark.reflect_steps;
-        self.reflect.program_limit_reported = mark.reflect_limit_reported;
     }
 
     /// The record of reported diagnostics, which a pass whose diagnostics
