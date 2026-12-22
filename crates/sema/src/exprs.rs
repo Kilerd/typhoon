@@ -117,6 +117,7 @@ impl Checker<'_> {
             ast::ExprKind::If { .. } | ast::ExprKind::Match { .. } => {
                 self.check_misplaced_branching(expr)
             }
+            ast::ExprKind::Reflect(reflect) => self.check_reflect_expr(reflect, span),
             ast::ExprKind::Int(v) => self.lit(hir::ExprKind::Int(*v), TypeId::INT, span),
             ast::ExprKind::Float(v) => self.lit(hir::ExprKind::Float(*v), TypeId::FLOAT, span),
             ast::ExprKind::Bool(v) => self.lit(hir::ExprKind::Bool(*v), TypeId::BOOL, span),

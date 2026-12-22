@@ -3,15 +3,21 @@
 //! assigned to a single name, the whole operand of `return`, or a block's
 //! tail. One anywhere else in an expression is reported once its statement
 //! has been parsed, and the parse goes on as if it were allowed, so the rest
-//! of the expression is still checked.
+//! of the expression is still checked. The same holds for a `const match`,
+//! a `const if` and a `const build` (RFC-0016 §4.2 #2, §4.14 #2), and a
+//! `const build` is never a statement of its own either.
 //!
 //! The blocks of an `if` or `match` expression are not visited again: their
 //! statements and tails were checked as they were parsed.
 
-use typhoon_ast::{CompClause, ElifBranch, Expr, ExprKind, FStringPart, Stmt, StmtKind};
+use typhoon_ast::{
+    CompClause, ConstMatch, ConstMatchKind, ElifBranch, Expr, ExprKind, FStringPart, MetaExpr,
+    ReflectExpr, ReflectStmt, Stmt, StmtKind,
+};
 use typhoon_diag::{Diagnostic, Span};
 
 use crate::parser::Parser;
+use crate::reflect::is_const_build;
 
 impl Parser<'_> {
     /// Reports every `if` and `match` expression of `stmt` that is not in a
@@ -36,12 +42,18 @@ impl Parser<'_> {
                 self.check_nested_values(target);
                 self.check_nested_values(value);
             }
+            StmtKind::Expr(expr) if is_const_build(expr) => self.report_discarded_build(expr),
             StmtKind::Expr(expr)
             | StmtKind::While { cond: expr, .. }
             | StmtKind::For { iter: expr, .. }
             | StmtKind::Match { subject: expr, .. } => self.check_nested_values(expr),
             StmtKind::If { cond, elifs, .. } => self.check_conditions(cond, elifs),
             StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Reflect(reflect) => match &**reflect {
+                ReflectStmt::ConstMatch(dispatch) => self.check_dispatch_subject(dispatch),
+                ReflectStmt::ConstIf(chain) => self.check_conditions(&chain.cond, &chain.elifs),
+                ReflectStmt::ConstFor(_) => {}
+            },
         }
     }
 
@@ -51,8 +63,35 @@ impl Parser<'_> {
         match &expr.kind {
             ExprKind::If { cond, elifs, .. } => self.check_conditions(cond, elifs),
             ExprKind::Match { subject, .. } => self.check_nested_values(subject),
+            ExprKind::Reflect(reflect) => match &**reflect {
+                ReflectExpr::ConstMatch(dispatch) => self.check_dispatch_subject(dispatch),
+                ReflectExpr::ConstIf(chain) => self.check_conditions(&chain.cond, &chain.elifs),
+                ReflectExpr::ConstBuild(_) => {}
+                ReflectExpr::Meta(_) => self.check_nested_values(expr),
+            },
             _ => self.check_nested_values(expr),
         }
+    }
+
+    /// The subject of a `const match x as v(p)`, which is a header; a type
+    /// holds no expression.
+    fn check_dispatch_subject(&mut self, dispatch: &ConstMatch) {
+        if let ConstMatchKind::Variant { subject, .. } = &dispatch.kind {
+            self.check_nested_values(subject);
+        }
+    }
+
+    /// `` `const build` produces a value and cannot be used as a statement ``
+    /// (RFC-0016 §4.14 #2), for the expression statement `expr`.
+    fn report_discarded_build(&mut self, expr: &Expr) {
+        self.report(
+            Diagnostic::error("`const build` produces a value and cannot be used as a statement")
+                .with_label(expr.span, "the value of this `const build` is discarded")
+                .with_help(
+                    "bind it, `let v = const build ...;`, or make it the last expression of \
+                     the block",
+                ),
+        );
     }
 
     /// The expression of a declaration (a constant, a default value), in
@@ -96,6 +135,9 @@ impl Parser<'_> {
                     self.report_misplaced(Construct::Match, *span, evaluation);
                     pending.push((subject, evaluation));
                 }
+                ExprKind::Reflect(reflect) => {
+                    self.misplaced_reflection(reflect, evaluation, &mut pending);
+                }
                 ExprKind::BoolOp { lhs, rhs, .. } => {
                     pending.push((lhs, evaluation));
                     pending.push((rhs, Evaluation::Conditional));
@@ -120,18 +162,59 @@ impl Parser<'_> {
         }
     }
 
+    /// Reports the `const match`, `const if` or `const build` that
+    /// `reflect` is, which `evaluation` evaluates, and pushes its parts onto
+    /// `pending`; the operands of a meta-primitive may hold anything.
+    fn misplaced_reflection<'e>(
+        &mut self,
+        reflect: &'e ReflectExpr,
+        evaluation: Evaluation,
+        pending: &mut Vec<(&'e Expr, Evaluation)>,
+    ) {
+        match reflect {
+            ReflectExpr::ConstMatch(dispatch) => {
+                self.report_misplaced(Construct::ConstMatch, dispatch.keyword, evaluation);
+                if let ConstMatchKind::Variant { subject, .. } = &dispatch.kind {
+                    pending.push((subject, evaluation));
+                }
+            }
+            ReflectExpr::ConstIf(chain) => {
+                self.report_misplaced(Construct::ConstIf, chain.keyword, evaluation);
+                pending.push((&chain.cond, evaluation));
+                pending.extend(chain.elifs.iter().map(|elif| (&elif.cond, evaluation)));
+            }
+            ReflectExpr::ConstBuild(build) => {
+                self.report_misplaced(Construct::ConstBuild, build.keyword, evaluation);
+            }
+            ReflectExpr::Meta(MetaExpr::Field { target: e, .. })
+            | ReflectExpr::Meta(MetaExpr::EnumTag(e) | MetaExpr::CompileError(e)) => {
+                pending.push((e, evaluation));
+            }
+            ReflectExpr::Meta(MetaExpr::TypeName(_)) => {}
+        }
+    }
+
     /// `` an `if` expression cannot be used here `` or `` a `match`
-    /// expression cannot be used here `` (RFC-0015 §4.10 #14), at the
-    /// `keyword` of the expression.
+    /// expression cannot be used here `` (RFC-0015 §4.10 #14), and likewise
+    /// for `const match`, `const if` and `const build` (RFC-0016 §4.14 #2),
+    /// at the `keyword` of the expression.
     fn report_misplaced(&mut self, construct: Construct, keyword: Span, evaluation: Evaluation) {
         let (what, bind) = match construct {
             Construct::If => ("an `if`", "`let v = if ... { ... } else { ... };`"),
             Construct::Match => ("a `match`", "`let v = match ... { ... };`"),
+            Construct::ConstMatch => ("a `const match`", "`let v = const match ... { ... };`"),
+            Construct::ConstIf => (
+                "a `const if`",
+                "`let v = const if ... { ... } else { ... };`",
+            ),
+            Construct::ConstBuild => ("a `const build`", "`let v = const build ...;`"),
         };
-        let help = match evaluation {
-            Evaluation::Once => format!("bind it first: {bind}"),
-            // Binding it first would evaluate it every time.
-            Evaluation::Conditional => format!("use {what} statement around the whole expression"),
+        // Binding it first would evaluate it every time, but a `const
+        // build` has no statement form to put around the expression.
+        let help = if evaluation == Evaluation::Once || construct == Construct::ConstBuild {
+            format!("bind it first: {bind}")
+        } else {
+            format!("use {what} statement around the whole expression")
         };
         self.report(
             Diagnostic::error(format!("{what} expression cannot be used here"))
@@ -148,11 +231,14 @@ impl Parser<'_> {
     }
 }
 
-/// The two expressions that hold blocks.
+/// The expressions that hold blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Construct {
     If,
     Match,
+    ConstMatch,
+    ConstIf,
+    ConstBuild,
 }
 
 /// How often an expression runs when its statement does.
@@ -188,7 +274,8 @@ fn comprehension_parts<'a>(
 }
 
 /// Passes the direct subexpressions of `expr` to `push`, apart from those
-/// of an `if`, a `match`, a short-circuit operator, and a comprehension.
+/// of an `if`, a `match`, compile-time reflection, a short-circuit
+/// operator, and a comprehension.
 fn children<'a>(expr: &'a Expr, mut push: impl FnMut(&'a Expr)) {
     match &expr.kind {
         ExprKind::Int(_)
@@ -201,6 +288,7 @@ fn children<'a>(expr: &'a Expr, mut push: impl FnMut(&'a Expr)) {
         | ExprKind::Error
         | ExprKind::If { .. }
         | ExprKind::Match { .. }
+        | ExprKind::Reflect(_)
         | ExprKind::BoolOp { .. }
         | ExprKind::ListComp { .. }
         | ExprKind::SetComp { .. }

@@ -1,0 +1,19 @@
+# A `const build` produces a value, so it cannot be a statement of its
+# own, with a `;` or without one (RFC-0016 §4.2 #2, §4.14 #2).
+# milestone: M4
+# errors: 2
+# error: `const build` produces a value and cannot be used as a statement
+# error: help: bind it, `let v = const build ...;`, or make it the last expression of the block
+
+struct Point {
+    x: int
+    y: int
+}
+
+fn main() {
+    const build Point for f {
+        0
+    };
+    const build Point for f { 1 }
+    print(1);
+}

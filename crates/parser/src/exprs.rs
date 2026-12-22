@@ -610,6 +610,7 @@ impl<'a> Parser<'a> {
                 Expr::new(ExprKind::Error, span)
             }
             TokenKind::Match => self.parse_match_expr(),
+            TokenKind::At | TokenKind::Const => self.parse_reflect_expr(),
             TokenKind::Case => {
                 self.report_case();
                 self.bump();

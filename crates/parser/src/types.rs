@@ -40,7 +40,8 @@ impl Parser<'_> {
         Some(TypeExpr::new(TypeExprKind::Union(members), span))
     }
 
-    fn try_parse_type_atom(&mut self) -> Option<TypeExpr> {
+    /// Parses a type without `|`, like [`Parser::try_parse_type`].
+    pub(crate) fn try_parse_type_atom(&mut self) -> Option<TypeExpr> {
         let start = self.span();
         match self.kind().clone() {
             TokenKind::None => {

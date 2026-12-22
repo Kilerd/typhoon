@@ -292,6 +292,9 @@ pub(crate) fn contains(expr: &ast::Expr, pred: &dyn Fn(&ast::Expr) -> bool) -> b
         | K::Bool(_)
         | K::None
         | K::Name(_)
+        // Compile-time reflection has the error type for now, so it never
+        // reaches the must-use rule (RFC-0016).
+        | K::Reflect(_)
         | K::Error => false,
         K::FString(parts) => parts.iter().any(
             |part| matches!(part, ast::FStringPart::Expr { expr, .. } if contains(expr, pred)),
