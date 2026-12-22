@@ -6,6 +6,7 @@ import std.process;
 
 import ast.dump_test;
 import ast.self_test;
+import diag.render;
 import diag.types;
 import lexer.mod as lexer_mod;
 import lexer.tests as lexer_tests;
@@ -483,6 +484,7 @@ fn run_self_test() {
     lexer_tests.run_lexer_self_test();
     self_test.run_ast_self_test();
     dump_test.run_ast_dump_self_test();
+    render.run_render_self_test();
     print("bootstrap self-test ok");
 }
 
