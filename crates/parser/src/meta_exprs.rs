@@ -1,5 +1,5 @@
-//! `@` inside a function body (RFC-0016 §4.2 #2): the compile-time
-//! meta-primitives `@field`, `@type_name`, `@enum_tag` and
+//! `@` inside a function body (RFC-0016 §4.2 #2, RFC-0018 §4.7): the
+//! compile-time meta-primitives `@field`, `@type_name`, `@union_tag` and
 //! `@compile_error`, and the iterables of `const for`. A nested `@derive`
 //! or `@link` attribute is reported as before; at the top level, `@` only
 //! ever starts an attribute.

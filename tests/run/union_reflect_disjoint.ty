@@ -1,0 +1,28 @@
+# `const match T` keeps `enum =>` and `union =>` disjoint: placing `enum =>`
+# before `union =>` still dispatches a tagged `union` to the `union =>` arm
+# (RFC-0018 §4.7 #1).
+# milestone: M4
+# expect: union:Dir union:Either<int, str> other:int
+
+union Dir {
+    North
+    South
+}
+
+union Either<L, R> {
+    Left(L)
+    Right(R)
+}
+
+fn classify<T>(x: T) -> str {
+    const match T {
+        enum => { "enum:" + @type_name(T) }
+        union => { "union:" + @type_name(T) }
+        _ => { "other:" + @type_name(T) }
+    }
+}
+
+fn main() {
+    let e: Either<int, str> = Either.Left(7);
+    print(classify(Dir.North), classify(e), classify(42));
+}

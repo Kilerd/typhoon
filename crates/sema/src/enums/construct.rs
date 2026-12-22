@@ -110,8 +110,8 @@ impl Checker<'_> {
     pub(crate) fn enum_called(&mut self, id: EnumId, callee_span: Span, span: Span) -> hir::Expr {
         let enum_name = self.types.nominal_name(Nominal::Enum(id));
         let info = self.types.enum_info(id);
-        let kind = info.kind_noun();
-        let article = info.kind_article();
+        let kind = info.kind.noun();
+        let article = info.kind.article();
         let first = info
             .variants
             .first()
@@ -205,7 +205,7 @@ impl Checker<'_> {
     /// Reports `E.name` where `E` has no variant `name`.
     pub(crate) fn no_variant(&mut self, id: EnumId, name: &ast::Ident) {
         let enum_name = self.types.nominal_name(Nominal::Enum(id));
-        let item_noun = self.types.enum_info(id).item_noun();
+        let item_noun = self.types.enum_info(id).kind.item_noun();
         let text = name.as_str();
         let mut diag = Diagnostic::error(format!("`{enum_name}` has no {item_noun} `{text}`"))
             .with_label(name.span, format!("unknown {item_noun}"));
@@ -234,8 +234,8 @@ impl Checker<'_> {
         let enum_name = self.types.nominal_name(Nominal::Enum(id));
         let text = name.as_str();
         let info = self.types.enum_info(id);
-        let kind_noun = info.kind_noun();
-        let item_noun = info.item_noun();
+        let kind_noun = info.kind.noun();
+        let item_noun = info.kind.item_noun();
         let is_variant = info.variants.iter().any(|v| v.name == text);
         let is_field = info.variants.iter().any(
             |v| matches!(&v.shape, VariantShape::Named(fields) if fields.iter().any(|f| f.name == text)),
@@ -369,8 +369,8 @@ impl Checker<'_> {
     /// Reports `is` between union or enum values (RFC-0008 §4.2 #1, RFC-0018 §4.8 #15).
     pub(crate) fn is_on_enums(&mut self, id: EnumId, op_span: Span) {
         let info = self.types.enum_info(id);
-        let kind = info.kind_noun();
-        let article = info.kind_article();
+        let kind = info.kind.noun();
+        let article = info.kind.article();
         self.error(
             Diagnostic::error(format!("`is` cannot compare {kind} values"))
                 .with_label(op_span, format!("{article} value has no identity"))

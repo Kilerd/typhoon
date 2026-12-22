@@ -215,7 +215,7 @@ impl Checker<'_> {
             }
             crate::types::Type::Enum(id) => {
                 let name = self.types.name(lhs.ty);
-                let kind = self.types.enum_info(id).kind_noun();
+                let kind = self.types.enum_info(id).kind.noun();
                 self.error(
                     Diagnostic::error(format!(
                         "`{name}` values cannot be compared with `{}`",
@@ -371,15 +371,8 @@ impl Checker<'_> {
             }
             (Some(a), Some(b)) if a == b => self.ref_eq(lhs, rhs, negated, span),
             // RFC-0008 §4.2 #1: a tier is not an identity.
-            _ if self
-                .types
-                .enum_of(lhs.ty)
-                .or(self.types.enum_of(rhs.ty))
-                .is_some() =>
-            {
-                if let Some(id) = self.types.enum_of(lhs.ty).or(self.types.enum_of(rhs.ty)) {
-                    self.is_on_enums(id, op_span);
-                }
+            _ if let Some(id) = self.types.enum_of(lhs.ty).or(self.types.enum_of(rhs.ty)) => {
+                self.is_on_enums(id, op_span);
                 self.error_expr(span)
             }
             _ => {

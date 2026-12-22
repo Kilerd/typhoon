@@ -177,7 +177,7 @@ impl Checker<'_> {
     }
 
     /// Reports §4.14 #9 for an impossible optional type pattern (`None | None`,
-    /// `(U | None) | None`, or nested optional union).
+    /// `(U | None) | None`, or nested optional type).
     pub(super) fn report_invalid_optional_pattern(&mut self, span: Span, text: &str) {
         self.error(
             Diagnostic::error(format!("invalid optional type pattern `{text}`")).with_label(
@@ -290,12 +290,8 @@ impl Checker<'_> {
             (P::Struct, P::Concrete(ty)) => {
                 matches!(self.types.get(*ty), Type::Struct(sid) if !self.is_opaque(sid))
             }
-            (P::Union, P::Concrete(ty)) => {
-                matches!(self.types.get(*ty), Type::Enum(id) if self.types.enum_info(id).kind == EnumKind::Union)
-            }
-            (P::Enum, P::Concrete(ty)) => {
-                matches!(self.types.get(*ty), Type::Enum(id) if self.types.enum_info(id).kind == EnumKind::Pure)
-            }
+            (P::Union, P::Concrete(ty)) => self.is_enum_kind(*ty, EnumKind::Union),
+            (P::Enum, P::Concrete(ty)) => self.is_enum_kind(*ty, EnumKind::Pure),
             (P::Tuple, P::Concrete(ty)) => matches!(self.types.get(*ty), Type::Tuple(_)),
             (P::List(a), P::List(b))
             | (P::Set(a), P::Set(b))
@@ -357,12 +353,8 @@ impl Checker<'_> {
             ResolvedTypePat::Struct => {
                 matches!(self.types.get(subject), Type::Struct(sid) if !self.is_opaque(sid))
             }
-            ResolvedTypePat::Union => {
-                matches!(self.types.get(subject), Type::Enum(id) if self.types.enum_info(id).kind == EnumKind::Union)
-            }
-            ResolvedTypePat::Enum => {
-                matches!(self.types.get(subject), Type::Enum(id) if self.types.enum_info(id).kind == EnumKind::Pure)
-            }
+            ResolvedTypePat::Union => self.is_enum_kind(subject, EnumKind::Union),
+            ResolvedTypePat::Enum => self.is_enum_kind(subject, EnumKind::Pure),
             ResolvedTypePat::Tuple => matches!(self.types.get(subject), Type::Tuple(_)),
             ResolvedTypePat::List(arg) => self
                 .types
@@ -391,10 +383,16 @@ impl Checker<'_> {
         };
         matched.then_some(out)
     }
+
+    /// Whether `ty` is a `Type::Enum` whose declaration kind is `kind`.
+    fn is_enum_kind(&self, ty: TypeId, kind: EnumKind) -> bool {
+        matches!(self.types.get(ty), Type::Enum(id) if self.types.enum_info(id).kind == kind)
+    }
 }
 
-/// Whether `ty_expr` is syntactically `None` or a union containing `None`
-/// (used to reject `None | None` and `(U | None) | None` before resolution).
+/// Whether `ty_expr` is syntactically `None` or an optional-pipe type
+/// containing `None` (used to reject `None | None` and `(U | None) | None`
+/// before resolution).
 pub(super) fn is_none_or_optional_ast(ty_expr: &ast::TypeExpr) -> bool {
     match &ty_expr.kind {
         ast::TypeExprKind::None => true,
@@ -403,7 +401,7 @@ pub(super) fn is_none_or_optional_ast(ty_expr: &ast::TypeExpr) -> bool {
     }
 }
 
-/// Whether `ty_expr` is syntactically an invalid nested optional union such as
+/// Whether `ty_expr` is syntactically an invalid nested optional type such as
 /// `None | None`, `int | None | None`, or `(int | None) | None`.
 pub(super) fn has_nested_optional_union(ty_expr: &ast::TypeExpr) -> bool {
     match &ty_expr.kind {

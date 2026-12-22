@@ -72,7 +72,7 @@ impl TypeDecl {
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             TypeDecl::Struct(_) => "a struct",
-            TypeDecl::Enum(decl) => crate::types::enum_kind_article(decl.kind),
+            TypeDecl::Enum(decl) => decl.kind.article(),
         }
     }
 
@@ -763,19 +763,7 @@ impl Checker<'_> {
         match (earlier.origin, later.origin) {
             // RFC-0008 §4.2 #4, RFC-0018 §4.3 #2: so that `E.Name` is never ambiguous.
             (Origin::Variant, _) | (_, Origin::Variant) => {
-                let (variant, member) = match earlier.origin {
-                    Origin::Variant => (earlier.span, later.span),
-                    _ => (later.span, earlier.span),
-                };
-                let kind = enum_kind.unwrap_or(ast::EnumKind::Union);
-                let kind_noun = crate::types::enum_kind_noun(kind);
-                let item_noun = crate::types::enum_item_noun(kind);
-                Diagnostic::error(format!(
-                    "member `{name}` conflicts with {item_noun} `{name}` of {kind_noun} \
-                     `{struct_name}`"
-                ))
-                .with_label(member, "the member is declared here")
-                .with_secondary(variant, format!("the {item_noun} is declared here"))
+                variant_conflict(struct_name, enum_kind, earlier, later)
             }
             (Origin::Inherent { .. }, Origin::Inherent { .. }) => Diagnostic::error(format!(
                 "the method `{name}` is declared twice on `{struct_name}`"
@@ -865,4 +853,27 @@ impl Checker<'_> {
             ),
         }
     }
+}
+
+/// Formats a flat-namespace conflict between a variant/member and another
+/// member of a `union` or `enum` (RFC-0008 §4.2 #4, RFC-0018 §4.3 #2).
+fn variant_conflict(
+    struct_name: &str,
+    enum_kind: Option<ast::EnumKind>,
+    earlier: &Member,
+    later: &Member,
+) -> Diagnostic {
+    let name = later.name.as_str();
+    let (variant, member) = match earlier.origin {
+        Origin::Variant => (earlier.span, later.span),
+        _ => (later.span, earlier.span),
+    };
+    let kind = enum_kind.unwrap_or(ast::EnumKind::Union);
+    let kind_noun = kind.noun();
+    let item_noun = kind.item_noun();
+    Diagnostic::error(format!(
+        "member `{name}` conflicts with {item_noun} `{name}` of {kind_noun} `{struct_name}`"
+    ))
+    .with_label(member, "the member is declared here")
+    .with_secondary(variant, format!("the {item_noun} is declared here"))
 }

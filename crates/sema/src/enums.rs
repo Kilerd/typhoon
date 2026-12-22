@@ -75,7 +75,7 @@ impl Checker<'_> {
                 .iter()
                 .find(|v| v.name.name == variant.name.name)
             {
-                let item_noun = crate::types::enum_item_noun(decl.kind);
+                let item_noun = decl.kind.item_noun();
                 self.error(
                     Diagnostic::error(format!(
                         "the {item_noun} `{}` is declared twice",

@@ -424,8 +424,9 @@ impl Parser<'_> {
         None
     }
 
-    /// Reports a disallowed nested declaration (`fn`, `struct`, `enum`,
-    /// `impl` or `trait`) inside a function body and recovers past its block.
+    /// Reports a disallowed nested declaration (`fn`, `struct`, `union`,
+    /// `enum`, `impl` or `trait`) inside a function body and recovers past its
+    /// block.
     fn reject_nested_decl(&mut self, plural: &str, subject: &str, singular: &str) -> Option<Stmt> {
         let span = self.span();
         self.report(

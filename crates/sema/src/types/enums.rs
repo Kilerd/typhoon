@@ -133,47 +133,6 @@ pub struct EnumInfo {
     pub layout: EnumLayout,
 }
 
-impl EnumInfo {
-    /// `"union"` or `"enum"`, for user-facing diagnostics (RFC-0018 §4.3 #2).
-    pub fn kind_noun(&self) -> &'static str {
-        enum_kind_noun(self.kind)
-    }
-
-    /// `"a union"` or `"an enum"`, for user-facing diagnostics.
-    pub fn kind_article(&self) -> &'static str {
-        enum_kind_article(self.kind)
-    }
-
-    /// `"variant"` or `"member"`, for user-facing diagnostics.
-    pub fn item_noun(&self) -> &'static str {
-        enum_item_noun(self.kind)
-    }
-}
-
-/// `"union"` or `"enum"`, for user-facing diagnostics (RFC-0018 §4.3 #2).
-pub fn enum_kind_noun(kind: EnumKind) -> &'static str {
-    match kind {
-        EnumKind::Union => "union",
-        EnumKind::Pure => "enum",
-    }
-}
-
-/// `"a union"` or `"an enum"`, for user-facing diagnostics.
-pub fn enum_kind_article(kind: EnumKind) -> &'static str {
-    match kind {
-        EnumKind::Union => "a union",
-        EnumKind::Pure => "an enum",
-    }
-}
-
-/// `"variant"` or `"member"`, for user-facing diagnostics.
-pub fn enum_item_noun(kind: EnumKind) -> &'static str {
-    match kind {
-        EnumKind::Union => "variant",
-        EnumKind::Pure => "member",
-    }
-}
-
 /// A type being measured by [`TypeTable::leaf_count`]: the types whose
 /// leaves follow its own, the next of them to add, and its leaves so far.
 struct LeafFrame<'t> {

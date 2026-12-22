@@ -412,6 +412,9 @@ fn top_level_enum_reports_pr1_transitional_diagnostic_and_recovers() {
         "enum Color { Red, Blue }\nfn main() {}\n",
         "pub enum Color {\n    Red\n}\nfn main() {}\n",
         "@derive(Eq)\nenum Color {\n    Red\n}\nfn main() {}\n",
+        "enum E: int { A = 1 }\nfn main() {}\n",
+        "enum E {}\nfn main() {}\n",
+        "enum E:\n    A\nfn main() {}\n",
     ] {
         let (module, diags) = module_with_diags(src);
         let found: Vec<_> = diags.iter().collect();
@@ -424,6 +427,19 @@ fn top_level_enum_reports_pr1_transitional_diagnostic_and_recovers() {
         assert_eq!(module.items.len(), 1, "{src:?}");
         assert!(matches!(module.items[0], Item::Fn(_)), "{src:?}");
     }
+
+    let src = "@derive(Eq) enum E {}\nfn main() {}\n";
+    let (module, diags) = module_with_diags(src);
+    let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "`@derive(...)` must be on a line of its own",
+            "pure `enum` is not supported yet",
+        ]
+    );
+    assert_eq!(module.items.len(), 1);
+    assert!(matches!(module.items[0], Item::Fn(_)));
 }
 
 #[test]

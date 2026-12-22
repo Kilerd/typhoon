@@ -13,6 +13,32 @@ pub enum EnumKind {
     Pure,
 }
 
+impl EnumKind {
+    /// `"union"` or `"enum"`, for user-facing diagnostics (RFC-0018 §4.3 #2).
+    pub fn noun(self) -> &'static str {
+        match self {
+            EnumKind::Union => "union",
+            EnumKind::Pure => "enum",
+        }
+    }
+
+    /// `"a union"` or `"an enum"`, for user-facing diagnostics.
+    pub fn article(self) -> &'static str {
+        match self {
+            EnumKind::Union => "a union",
+            EnumKind::Pure => "an enum",
+        }
+    }
+
+    /// `"variant"` or `"member"`, for user-facing diagnostics.
+    pub fn item_noun(self) -> &'static str {
+        match self {
+            EnumKind::Union => "variant",
+            EnumKind::Pure => "member",
+        }
+    }
+}
+
 /// A tagged `union` or pure `enum` declaration (RFC-0008, RFC-0018): a closed
 /// set of variants or members. Its behavior lives in separate `impl` blocks, as
 /// for a `struct`.

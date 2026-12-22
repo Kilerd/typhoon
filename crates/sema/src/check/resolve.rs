@@ -31,7 +31,7 @@ impl Checker<'_> {
         }
     }
 
-    /// `T | None`, the only union typhoon has (DESIGN §3.8, §3.10).
+    /// `T | None`, the optional type formed with `|` (DESIGN §3.8, §3.10; RFC-0018 §4.2 #4).
     fn resolve_union(&mut self, members: &[ast::TypeExpr], span: Span) -> TypeId {
         let resolved: Vec<TypeId> = members.iter().map(|m| self.resolve_type(m)).collect();
         if resolved.contains(&TypeId::ERROR) {

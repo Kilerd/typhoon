@@ -657,9 +657,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Ends a declaration with a body (`fn`, `struct`, `enum`, `impl`,
-    /// `trait`, `extern`) after its closing `}`: it takes no `;`, so every
-    /// `;` right after it is reported (RFC-0015 §4.10 #2). Another
+    /// Ends a declaration with a body (`fn`, `struct`, `union`, `enum`,
+    /// `impl`, `trait`, `extern`) after its closing `}`: it takes no `;`, so
+    /// every `;` right after it is reported (RFC-0015 §4.10 #2). Another
     /// declaration may follow on the same line.
     pub(crate) fn end_decl(&mut self) {
         while self.at(&TokenKind::Semi) {
@@ -778,8 +778,8 @@ impl<'a> Parser<'a> {
     }
 
     /// Skips forward to the next plausible top-level item at the start of a
-    /// line and at brace depth `<= 0`: `fn`, `struct`, `enum`, `impl`, `trait`,
-    /// `const`, an `@` attribute, or a declaration that gets its own
+    /// line and at brace depth `<= 0`: `fn`, `struct`, `union`, `enum`, `impl`,
+    /// `trait`, `const`, an `@` attribute, or a declaration that gets its own
     /// diagnostic: a top-level `let`, a constant `NAME :` without `const`, or
     /// a legacy `def` / `class Name` (so that a file full of them gets one
     /// diagnostic each).

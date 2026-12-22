@@ -110,8 +110,8 @@ impl Checker<'_> {
                 Target::Enum(id) => {
                     let enum_name = self.types.nominal_name(Nominal::Enum(id));
                     let info = self.types.enum_info(id);
-                    let kind = info.kind_noun();
-                    let article = info.kind_article();
+                    let kind = info.kind.noun();
+                    let article = info.kind.article();
                     let help = match info.kind {
                         crate::types::EnumKind::Union => {
                             "construct a variant such as `Self.Name(...)`"
@@ -224,7 +224,7 @@ impl Checker<'_> {
             let kind = enum_id
                 .map(|id| self.types.enum_info(id).kind)
                 .unwrap_or(crate::types::EnumKind::Union);
-            let kind_noun = crate::types::enum_kind_noun(kind);
+            let kind_noun = kind.noun();
             let first = enum_id
                 .and_then(|id| self.types.enum_info(id).variants.first())
                 .map(|v| v.name.as_str())

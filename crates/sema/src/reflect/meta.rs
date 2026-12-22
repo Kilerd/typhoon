@@ -11,7 +11,7 @@ use crate::types::{Type, TypeId};
 
 impl Checker<'_> {
     /// Checks a meta-primitive expression (`@field`, `@type_name`,
-    /// `@compile_error`, or placeholder `@enum_tag`).
+    /// `@compile_error`, or placeholder `@union_tag`).
     pub(super) fn check_meta_expr(&mut self, meta: &ast::MetaExpr, span: Span) -> hir::Expr {
         match meta {
             ast::MetaExpr::Field { target, desc } => self.check_field_read(target, desc, span),

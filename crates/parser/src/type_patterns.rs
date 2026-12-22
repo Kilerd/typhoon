@@ -1,7 +1,7 @@
 //! The type patterns of `const match T` arms (RFC-0016 §4.2 #2, §4.4 #2).
 //!
 //! ```text
-//! type_pattern ::= '_' | 'struct' | 'enum' | 'tuple'
+//! type_pattern ::= '_' | 'struct' | 'union' | 'enum' | 'tuple'
 //!                | 'list' '<' type_pat_arg '>' | 'set' '<' type_pat_arg '>'
 //!                | 'dict' '<' type_pat_arg ',' type_pat_arg '>'
 //!                | 'Result' '<' type_pat_arg ',' type_pat_arg '>'

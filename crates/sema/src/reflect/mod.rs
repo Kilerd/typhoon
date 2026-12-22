@@ -4,10 +4,10 @@
 //!
 //! All reflection constructs expand completely during `sema` monomorphization
 //! into existing HIR nodes (`Stmt::Group`, `GetField`, `TupleGet`, `SetField`,
-//! `New`, `TupleNew`, literals), with zero backend or runtime changes. Enum
-//! reflection (`@variants`, `@variant_fields`, `const match x as v(payload)`,
-//! `const build v {}`, `@enum_tag`) stays rejected with a placeholder
-//! diagnostic until generic enums land.
+//! `New`, `TupleNew`, literals), with zero backend or runtime changes.
+//! Union/enum reflection (`@variants`, `@variant_fields`, `@members`,
+//! `const match x as v(payload)`, `const build d {}`, `@union_tag`) stays
+//! rejected with a placeholder diagnostic until reflection part 3 lands.
 
 mod const_build;
 mod const_eval;

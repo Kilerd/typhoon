@@ -47,12 +47,12 @@ fn unit_only_enums_are_tier_1() {
 
 #[test]
 fn const_match_union_and_enum_arms_are_disjoint() {
-    let _program = ok(concat!(
+    let program = ok(concat!(
         "union Dir { North, South }\n\n",
         "fn classify<T>(x: T) -> str {\n",
         "    const match T {\n",
+        "        enum => { @compile_error(\"enum arm must not match union\"); }\n",
         "        union => { \"union\" }\n",
-        "        enum => { \"enum\" }\n",
         "        _ => { \"other\" }\n",
         "    }\n",
         "}\n\n",
@@ -60,6 +60,8 @@ fn const_match_union_and_enum_arms_are_disjoint() {
         "    print(classify(Dir.North));\n",
         "}\n",
     ));
+    let dumped = typhoon_sema::dump_program(&program);
+    assert!(dumped.contains("\"union\""), "{dumped}");
 }
 
 #[test]

@@ -173,12 +173,12 @@ impl Checker<'_> {
                     .with_help(format!("add the bound `{name}: {bound}`"))
             }
             Type::Enum(id) if equality => {
-                let kind = self.types.enum_info(id).kind_noun();
+                let kind = self.types.enum_info(id).kind.noun();
                 diag.with_label(op_span, format!("no equality for {kind} values"))
                     .with_help("derive or implement `Eq`")
             }
             Type::Enum(id) => {
-                let kind = self.types.enum_info(id).kind_noun();
+                let kind = self.types.enum_info(id).kind.noun();
                 diag.with_label(op_span, format!("no ordering for {kind} values"))
                     .with_help("derive or implement `Ord`")
             }

@@ -1,6 +1,6 @@
 //! Top-level declarations: `fn`, `struct`, `impl`, `trait` and `const`
-//! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001, RFC-0003); `enum` is in
-//! `enum_decl.rs`.
+//! (DESIGN 3.2, 3.3, 3.8, 3.11; RFC-0001, RFC-0003); `union` and `enum` are
+//! in `enum_decl.rs`.
 
 use typhoon_ast::{
     Block, ConstDecl, Field, FnDecl, Ident, ImplDecl, Item, LinkAttr, Param, Path, StructDecl,
@@ -17,11 +17,7 @@ impl Parser<'_> {
         match self.kind() {
             TokenKind::Fn => self.parse_fn_decl(true).map(Item::Fn),
             TokenKind::Struct => self.parse_struct_decl(Vec::new(), None).map(Item::Struct),
-            TokenKind::Union => self.parse_enum_decl(Vec::new(), None).map(Item::Enum),
-            TokenKind::Enum => {
-                self.reject_pure_enum_decl();
-                None
-            }
+            TokenKind::Union | TokenKind::Enum => self.parse_enum_item(Vec::new(), None, false),
             TokenKind::Impl => self.parse_impl_decl().map(Item::Impl),
             TokenKind::Trait => self.parse_trait_decl().map(Item::Trait),
             TokenKind::Const => {
@@ -268,8 +264,9 @@ impl Parser<'_> {
     }
 
     /// The `@derive(...)` or `@link(...)` line(s) above an item, then the item.
-    /// `@derive` applies to a `struct` (RFC-0001) or an `enum` (RFC-0008) and
-    /// `@link` applies to an `extern` block (RFC-0007).
+    /// `@derive` applies to a `struct` (RFC-0001), a `union` (RFC-0018), or an
+    /// `enum` (RFC-0008, RFC-0018) and `@link` applies to an `extern` block
+    /// (RFC-0007).
     fn parse_attributed_item(&mut self) -> Option<Item> {
         let start = self.span();
         let (derives, first_derive, links) = self.parse_item_attributes();
@@ -293,15 +290,8 @@ impl Parser<'_> {
                         .with_secondary(first_link.span, "attribute written here"),
                 );
             }
-            if self.at(&TokenKind::Union) {
-                return self.parse_enum_decl(derives, Some(start)).map(|mut decl| {
-                    decl.is_pub = is_pub;
-                    Item::Enum(decl)
-                });
-            }
-            if self.at(&TokenKind::Enum) {
-                self.reject_pure_enum_decl();
-                return None;
+            if matches!(self.kind(), TokenKind::Union | TokenKind::Enum) {
+                return self.parse_enum_item(derives, Some(start), is_pub);
             }
             return self
                 .parse_struct_decl(derives, Some(start))
@@ -392,8 +382,25 @@ impl Parser<'_> {
         (derives, first_derive, links)
     }
 
+    /// Dispatches a top-level `union` or `enum` declaration (RFC-0018 §4.2–§4.3).
+    fn parse_enum_item(
+        &mut self,
+        derives: Vec<Ident>,
+        attr_start: Option<Span>,
+        is_pub: bool,
+    ) -> Option<Item> {
+        if self.at(&TokenKind::Enum) {
+            self.reject_pure_enum_decl();
+            return None;
+        }
+        self.parse_enum_decl(derives, attr_start).map(|mut decl| {
+            decl.is_pub = is_pub;
+            Item::Enum(decl)
+        })
+    }
+
     /// Reports `@derive` / `@link` attributes that precede neither `struct`,
-    /// `enum` nor `extern`.
+    /// `union`, `enum` nor `extern`.
     fn report_misplaced_attrs(&mut self, first_derive: Option<Span>, links: &[LinkAttr]) {
         if let Some(first) = first_derive {
             let span = self.error_span();

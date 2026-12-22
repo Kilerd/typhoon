@@ -1,5 +1,5 @@
 # Private structs and traits cannot leak into the payload or generic bounds
-# of a `pub enum E<T>` (RFC-0005 §4.4 #4, RFC-0008 §4.3 #2).
+# of a `pub union E<T>` (RFC-0005 §4.4 #4, RFC-0008 §4.3 #2, RFC-0018).
 # milestone: M4
 # errors: 2
 # error: private struct `Secret` in the public interface of `LeakPayload`

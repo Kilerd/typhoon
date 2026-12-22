@@ -81,7 +81,7 @@ impl ItemKind {
         match self {
             ItemKind::Fn => "function",
             ItemKind::Struct => "struct",
-            ItemKind::Enum(kind) => crate::types::enum_kind_noun(kind),
+            ItemKind::Enum(kind) => kind.noun(),
             ItemKind::Trait => "trait",
             ItemKind::Const => "constant",
             ItemKind::Type => "type",
