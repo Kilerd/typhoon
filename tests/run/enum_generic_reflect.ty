@@ -1,0 +1,82 @@
+# Generic `enum` × compile-time reflection (`@type_name`, `const match T`,
+# `const if`) and partial expected-type inference across generic calls,
+# generic struct constructors, optional parameters, and nested generic enums
+# (RFC-0008 §4.2 #2, RFC-0016 §4.9 #1).
+# milestone: M4
+# expect: enum:Either<int, str> list:list<Either<int, str>> enum:Opt<Either<int, str>> other:int
+# expect: True False Either.Left(42)
+# expect: Either.Left(1) Either.Left(True) Either.Left(7) Either.Left(9) ok
+# expect: Either.Left(1) Wrap.Boxed(Either.Left(5))
+
+@derive(Eq, Repr)
+enum Either<L, R> {
+    Left(L)
+    Right(R)
+}
+
+@derive(Eq, Repr)
+enum Opt<T> {
+    Empty
+    Some(T)
+}
+
+@derive(Repr)
+enum Wrap<T> {
+    Boxed(Either<T, str>)
+}
+
+struct Holder<T> {
+    e: Either<T, str>
+}
+
+fn describe<T>(x: T) -> str {
+    const match T {
+        enum => { "enum:" + @type_name(T) }
+        list<E> => { "list:" + @type_name(T) }
+        _ => { "other:" + @type_name(T) }
+    }
+}
+
+fn is_either_int_str<T>(x: T) -> bool {
+    const if @type_name(T) == "Either<int, str>" {
+        return True;
+    } else {
+        return False;
+    }
+}
+
+fn show<T: Repr>(e: Either<T, str>) -> str {
+    return repr(e);
+}
+
+fn show_opt<T: Repr>(e: Either<T, str> | None) -> str {
+    if e is None {
+        return "none";
+    }
+    return repr(e);
+}
+
+fn flip<A: Repr, B: Repr>(e: Either<A, B>, b: B) -> str {
+    return f"{repr(e)} {b}";
+}
+
+fn main() {
+    let e: Either<int, str> = Either.Left(42);
+    let xs: list<Either<int, str>> = [e];
+    let nested: Opt<Either<int, str>> = Opt.Some(e);
+    print(describe(e), describe(xs), describe(nested), describe(1));
+
+    let swapped: Either<str, int> = Either.Left("a");
+    print(is_either_int_str(e), is_either_int_str(swapped), repr(e));
+
+    print(
+        show(Either.Left(1)),
+        show(Either.Left(True)),
+        show_opt(Either.Left(7)),
+        flip(Either.Left(9), "ok"),
+    );
+
+    let h = Holder(e=Either.Left(1));
+    let w = Wrap.Boxed(Either.Left(5));
+    print(repr(h.e), repr(w));
+}

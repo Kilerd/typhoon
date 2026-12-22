@@ -1,0 +1,39 @@
+# Bounded generic `enum` checked once at definition time (RFC-0008 §4.2 #2).
+# milestone: M4
+# expect: <empty>
+# expect: [42]
+# expect: ["hi"]
+# expect: [Tag(label="ok")]
+# expect: Boxed.Full(Tag(label="ok")) True
+
+@derive(Eq, Repr)
+struct Tag {
+    label: str
+}
+
+@derive(Eq, Repr)
+enum Boxed<T: Repr> {
+    Empty
+    Full(T)
+}
+
+impl<T: Repr> Boxed<T> {
+    fn show(self) -> str {
+        match self {
+            Self.Empty => { return "<empty>"; }
+            Self.Full(v) => { return f"[{repr(v)}]"; }
+        }
+    }
+}
+
+fn main() {
+    let e = Boxed<int>.Empty;
+    let a = Boxed.Full(42);
+    let b = Boxed.Full("hi");
+    let c = Boxed.Full(Tag(label="ok"));
+    print(e.show());
+    print(a.show());
+    print(b.show());
+    print(c.show());
+    print(c, c == Boxed.Full(Tag(label="ok")));
+}

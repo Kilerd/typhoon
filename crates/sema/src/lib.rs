@@ -407,7 +407,7 @@ impl<'a> Checker<'a> {
         for def in structs {
             match &def.decl {
                 TypeDecl::Struct(decl) => self.collect_struct_name(decl, def),
-                TypeDecl::Enum(decl) => self.collect_enum_name(decl),
+                TypeDecl::Enum(decl) => self.collect_enum_name(decl, def),
             }
         }
         for item in &module.items {
@@ -425,6 +425,7 @@ impl<'a> Checker<'a> {
             self.collect_struct_traits(def);
         }
         self.validate_generic_classes();
+        self.validate_generic_enums();
         for def in structs {
             match &def.decl {
                 TypeDecl::Struct(decl) => self.collect_struct_fields(decl),
@@ -490,7 +491,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let module = self.modules.path_of_key(&key).to_string();
-        let (id, ty) = self.types.declare_struct(StructPath {
+        let (id, _) = self.types.declare_struct(StructPath {
             module,
             base: decl.name.name.clone(),
             args: Vec::new(),
@@ -499,7 +500,6 @@ impl<'a> Checker<'a> {
             key,
             StructEntry {
                 id,
-                ty,
                 name_span: decl.name.span,
                 defaults: Vec::new(),
             },

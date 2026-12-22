@@ -11,8 +11,8 @@
 //! of their own: `(a + b)` is just the `a + b` node.
 
 use typhoon_ast::{
-    Arg, AssocCall, BinOp, BoolOp, CmpOp, CompClause, CompareTail, Expr, ExprKind, FStringPart,
-    Ident, Path, TypeExpr, UnaryOp, Variant,
+    Arg, AssocCall, AssocValue, BinOp, BoolOp, CmpOp, CompClause, CompareTail, Expr, ExprKind,
+    FStringPart, Ident, Path, TypeExpr, UnaryOp, Variant,
 };
 use typhoon_diag::{Diagnostic, Diagnostics, Span};
 use typhoon_lexer::{RawFStringPart, TokenKind};
@@ -369,20 +369,32 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    /// `.method(args)` after `Name<T, ...>`: an associated function called on
-    /// an explicitly instantiated struct (RFC-0001), e.g. `Stack<int>.empty()`.
+    /// `.member` or `.method(args)` after `Name<T, ...>`: an associated
+    /// function or payload variant call (`Stack<int>.empty()`,
+    /// `Either<int, str>.Left(1)`), or a unit variant (`Opt<int>.Empty`,
+    /// RFC-0008 §4.1 #2).
     fn parse_assoc_call(&mut self, target: Path, type_args: Vec<TypeExpr>, start: Span) -> Expr {
         self.bump(); // `.`
         let Some(method) = self.expect_ident("an associated function name") else {
             return Expr::new(ExprKind::Error, self.span_from(start));
         };
-        let args = self.parse_call_args();
+        if self.at(&TokenKind::LParen) && !self.line_start() {
+            let args = self.parse_call_args();
+            return Expr::new(
+                ExprKind::AssocCall(Box::new(AssocCall {
+                    target,
+                    type_args,
+                    method,
+                    args,
+                })),
+                self.span_from(start),
+            );
+        }
         Expr::new(
-            ExprKind::AssocCall(Box::new(AssocCall {
+            ExprKind::AssocValue(Box::new(AssocValue {
                 target,
                 type_args,
-                method,
-                args,
+                member: method,
             })),
             self.span_from(start),
         )
@@ -391,11 +403,10 @@ impl<'a> Parser<'a> {
     /// Speculatively parses `<T, U>` in expression context (DESIGN 3.9 point 3,
     /// the C# rule): it is a type-argument list only if the whole list parses as
     /// types and the matching `>` is immediately followed by `(`, or — when
-    /// `assoc` says the base is a name, bare or dotted — by `.name(` (RFC-0001,
-    /// RFC-0005 §4.1 #3). `.` cannot
-    /// start the right operand of `>`, so neither reading clashes with a
-    /// comparison chain. Otherwise the parser rewinds and `<` stays a
-    /// comparison operator.
+    /// `assoc` says the base is a name, bare or dotted — by `.name` (RFC-0001,
+    /// RFC-0005 §4.1 #3, RFC-0008 §4.1 #2). `.` cannot start the right operand
+    /// of `>`, so neither reading clashes with a comparison chain. Otherwise
+    /// the parser rewinds and `<` stays a comparison operator.
     ///
     /// Line breaks are whitespace here, but the call's `(` must be on the line
     /// of the `>` (RFC-0015 §4.4 #5), and in a tuple without parentheses the
@@ -432,12 +443,9 @@ impl<'a> Parser<'a> {
             if p.at(&TokenKind::LParen) && !p.line_start() {
                 return Some((args, TypeArgsEnd::Call));
             }
-            let assoc_call = assoc
-                && p.at(&TokenKind::Dot)
-                && matches!(p.kind_at(1), TokenKind::Ident(_))
-                && matches!(p.kind_at(2), TokenKind::LParen)
-                && !p.line_start_at(2);
-            assoc_call.then_some((args, TypeArgsEnd::AssocCall))
+            let assoc_member =
+                assoc && p.at(&TokenKind::Dot) && matches!(p.kind_at(1), TokenKind::Ident(_));
+            assoc_member.then_some((args, TypeArgsEnd::AssocCall))
         });
         if args.is_none() {
             self.rewind(cp);

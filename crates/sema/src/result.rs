@@ -267,15 +267,16 @@ impl Checker<'_> {
         })
     }
 
-    /// `Ok(1) == r`: a constructor on the left takes its type from the
-    /// right operand, which is therefore checked first. `None` unless the
-    /// left operand alone is a constructor.
+    /// `Ok(1) == r` and `Either.Left(1) == x`: an inferred constructor on the
+    /// left takes its type from the right operand, which is therefore checked
+    /// first. `None` unless the left operand alone needs a hint.
     pub(crate) fn ctor_first_operands(
         &mut self,
         left: &ast::Expr,
         right: &ast::Expr,
     ) -> Option<(hir::Expr, hir::Expr)> {
-        if !is_ctor(left) || is_ctor(right) {
+        let needs = |e: &ast::Expr| is_ctor(e) || self.enum_ctor_needs_hint(e);
+        if !needs(left) || needs(right) {
             return None;
         }
         let rhs = self.check_expr(right);

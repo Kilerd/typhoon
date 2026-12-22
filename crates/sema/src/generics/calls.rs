@@ -9,13 +9,13 @@ use typhoon_diag::{Diagnostic, Span};
 use super::{FnTemplate, Site, Slot, bind, count};
 use crate::check::{Checker, ConstValue};
 use crate::hir;
-use crate::types::{Nominal, StructId, Type, TypeId};
+use crate::types::{Nominal, Type, TypeId};
 
 impl Checker<'_> {
     // -- calls ------------------------------------------------------------------
 
     /// Whether a call has to go through [`Checker::check_generic_call`]: it
-    /// has explicit type arguments, or it names a generic function or class.
+    /// has explicit type arguments, or it names a generic function, class or enum.
     pub(crate) fn is_generic_call(&self, callee: &ast::Expr, explicit: bool) -> bool {
         if explicit {
             return true;
@@ -23,7 +23,9 @@ impl Checker<'_> {
         match &callee.kind {
             ast::ExprKind::Name(name) => {
                 !self.fn_state.scope.contains(name.as_str())
-                    && (self.generics.has_fn(&self.key_of(name)) || self.has_template(name))
+                    && (self.generics.has_fn(&self.key_of(name))
+                        || self.has_template(name)
+                        || self.has_enum_template(name))
             }
             _ => false,
         }
@@ -72,6 +74,10 @@ impl Checker<'_> {
         if !self.fn_state.scope.contains(text) {
             if self.generics.has_class(&key) {
                 return self.check_generic_construct(name, type_args, args, expected, span);
+            }
+            if self.generics.has_enum(&key) {
+                self.check_args_plain(args);
+                return self.generic_enum_called(&key, name, span);
             }
             if let Some(index) = self.generics.fns.get(&key).copied() {
                 return self.check_generic_fn_call(index, name, type_args, args, expected, span);
@@ -282,11 +288,11 @@ impl Checker<'_> {
         }
     }
 
-    /// The method `name` of an instance of a generic class, instantiated on
-    /// its first call. `None` when the class has no such method.
+    /// The method `name` of an instance of a generic struct or enum,
+    /// instantiated on its first call. `None` when the type has no such method.
     pub(crate) fn instantiate_method(
         &mut self,
-        class: StructId,
+        class: Nominal,
         name: &ast::Ident,
     ) -> Option<hir::FuncId> {
         let key = (class, name.name.clone());
@@ -294,27 +300,21 @@ impl Checker<'_> {
             Some(index) => *index,
             None => {
                 let (template, args) = self.generics.origins.get(&class)?.clone();
-                let entry = self.generics.classes.get(&template)?;
-                let Some(method) = entry
-                    .methods
-                    .iter()
-                    .find(|m| m.decl.name.name == name.name && m.decl.generics.is_empty())
-                else {
-                    // `@derive(Eq) struct Box<T>` derives `__eq__` per
-                    // instance (DESIGN §3.11).
+                let Some(method) = self.template_method(&template, name.as_str()) else {
+                    // `@derive(Eq)` derives `__eq__` per instance (DESIGN §3.11).
                     return self.derive_for_instance(class, &template, name);
                 };
                 // The type parameters as the method's `impl` block names them.
                 let outer = bind(&method.params, &args);
                 let method = Rc::clone(&method.decl);
-                let class_name = self.types.qualified_struct_name(class);
+                let class_name = self.types.qualified_nominal_name(class);
                 let index = self.generics.templates.len();
                 self.generics.templates.push(FnTemplate {
                     decl: method,
                     class: Some(class),
                     outer,
                     name: format!("{class_name}.{}", name.as_str()),
-                    symbol: crate::method_symbol(&self.types.struct_symbol(class), name.as_str()),
+                    symbol: crate::method_symbol(&self.types.nominal_symbol(class), name.as_str()),
                     poisoned: false,
                     instances: HashMap::new(),
                 });
@@ -323,21 +323,17 @@ impl Checker<'_> {
             }
         };
         let id = self.instantiate_fn(index, Vec::new(), name.span)?;
-        self.methods.insert((Nominal::Struct(class), key.1), id);
+        self.methods.insert((class, key.1), id);
         Some(id)
     }
 
-    /// Whether `name` is a method of the generic class `class` is an instance
-    /// of, whether or not it has been instantiated yet.
-    pub(crate) fn is_generic_method(&self, class: StructId, name: &str) -> bool {
+    /// Whether `name` is a method of the generic struct or enum `class` is an
+    /// instance of, whether or not it has been instantiated yet.
+    pub(crate) fn is_generic_method(&self, class: Nominal, name: &str) -> bool {
         let Some((template, _)) = self.generics.origins.get(&class) else {
             return false;
         };
-        self.generics
-            .classes
-            .get(template)
-            .is_some_and(|t| t.methods.iter().any(|m| m.decl.name.name == name))
-            || self.template_derives(template, name)
+        self.template_has_method(template, name) || self.template_derives(template, name)
     }
 
     /// Resolves explicitly written type arguments, checking their number.
@@ -381,7 +377,7 @@ impl Checker<'_> {
     /// instance of the generic class `template`.
     fn instance_args_of(&self, template: &str, ty: TypeId) -> Option<Vec<TypeId>> {
         let class = self.types.class_of(ty)?;
-        let (origin, args) = self.generics.origins.get(&class)?;
+        let (origin, args) = self.generics.origins.get(&Nominal::Struct(class))?;
         (origin == template).then(|| args.clone())
     }
 }

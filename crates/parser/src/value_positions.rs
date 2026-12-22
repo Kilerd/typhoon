@@ -285,6 +285,7 @@ fn children<'a>(expr: &'a Expr, mut push: impl FnMut(&'a Expr)) {
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Name(_)
+        | ExprKind::AssocValue(_)
         | ExprKind::Error
         | ExprKind::If { .. }
         | ExprKind::Match { .. }

@@ -1,0 +1,20 @@
+@derive(Eq, Ord, Hash, Repr)
+pub enum Opt<T> {
+    Empty
+    Some(T)
+}
+
+impl<T> Opt<T> {
+    pub fn is_empty(self) -> bool {
+        match self {
+            Self.Empty => { return True; }
+            Self.Some(_) => { return False; }
+        }
+    }
+}
+
+@derive(Eq, Repr)
+pub enum Either<L, R> {
+    Left(L)
+    Right(R)
+}

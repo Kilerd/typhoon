@@ -164,7 +164,7 @@ impl Checker<'_> {
         ok.then(|| (values, (0..types.len() as u32).collect()))
     }
 
-    fn enum_ctor(
+    pub(crate) fn enum_ctor(
         &mut self,
         id: EnumId,
         variant: u32,
@@ -202,6 +202,7 @@ impl Checker<'_> {
         if self
             .methods
             .contains_key(&(Nominal::Enum(id), text.to_string()))
+            || self.is_generic_method(Nominal::Enum(id), text)
         {
             diag = diag.with_help(format!("`{text}` is a function; call it"));
         } else {
@@ -242,6 +243,7 @@ impl Checker<'_> {
         } else if self
             .methods
             .contains_key(&(Nominal::Enum(id), text.to_string()))
+            || self.is_generic_method(Nominal::Enum(id), text)
         {
             Diagnostic::error(format!("`{enum_name}` has no field `{text}`"))
                 .with_label(name.span, "unknown field")
@@ -268,6 +270,7 @@ impl Checker<'_> {
                 self.assoc_on_instance(class, name, args, span)
             }
             Some(func) => self.check_user_call(func, name.span, args, span, Some(recv)),
+            None if self.is_generic_method(class, name.as_str()) => self.discard_call(args, span),
             None if self.types.variant_index(id, name.as_str()).is_some() => {
                 self.enum_member_on_value(id, name);
                 self.discard_call(args, span)
@@ -294,12 +297,7 @@ impl Checker<'_> {
         op_span: Span,
         span: Span,
     ) -> Option<hir::Expr> {
-        let is_variant = |e: &ast::Expr| {
-            variant_path(e).is_some_and(|(base, attr)| {
-                self.enum_named_by(base)
-                    .is_some_and(|id| self.types.variant_index(id, attr.as_str()).is_some())
-            })
-        };
+        let is_variant = |e: &ast::Expr| self.is_enum_variant_expr(e);
         let variants = [is_variant(left), is_variant(right)];
         if variants == [false, false] {
             return None;
@@ -314,6 +312,38 @@ impl Checker<'_> {
                 .with_label(op_span, "`is` compares struct and `bytes` references"),
         );
         Some(self.error_expr(span))
+    }
+
+    /// Whether `expr` is written as an enum variant (`E.V`, `E.V(...)`,
+    /// `E<T>.V`, `E<T>.V(...)`).
+    fn is_enum_variant_expr(&self, expr: &ast::Expr) -> bool {
+        match &expr.kind {
+            ast::ExprKind::AssocValue(val) => {
+                self.template_has_variant(val.target.last(), &val.member)
+            }
+            ast::ExprKind::AssocCall(call) => {
+                self.template_has_variant(call.target.last(), &call.method)
+            }
+            _ => variant_path(expr).is_some_and(|(base, attr)| {
+                self.enum_named_by(base)
+                    .is_some_and(|id| self.types.variant_index(id, attr.as_str()).is_some())
+                    || matches!(&base.kind, ast::ExprKind::Name(name)
+                        if !self.fn_state.scope.contains(name.as_str())
+                            && self.template_has_variant(name, attr))
+            }),
+        }
+    }
+
+    fn template_has_variant(&self, target: &ast::Ident, variant: &ast::Ident) -> bool {
+        self.generics
+            .enums
+            .get(&self.key_of(target))
+            .is_some_and(|t| {
+                t.decl
+                    .variants
+                    .iter()
+                    .any(|v| v.name.as_str() == variant.as_str())
+            })
     }
 
     /// Reports `is` between enum values (RFC-0008 §4.2 #1).

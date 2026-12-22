@@ -197,28 +197,58 @@ impl TypeTable {
             .map(|i| i as u32)
     }
 
+    /// Opens an instantiation batch: any enums and structs created before the
+    /// matching [`TypeTable::end_instantiation`] freeze together once the
+    /// outermost instantiation completes (RFC-0008 §4.2 #3).
+    pub fn begin_instantiation(&mut self) {
+        self.batch_depth += 1;
+    }
+
+    /// Closes an instantiation batch, freezing all newly created enums and
+    /// updating `has_pointers` for all newly created structs when the
+    /// outermost instantiation returns after item collection has finished.
+    pub fn end_instantiation(&mut self) {
+        debug_assert!(self.batch_depth > 0);
+        self.batch_depth -= 1;
+        if self.frozen && self.batch_depth == 0 {
+            self.freeze_pending();
+        }
+    }
+
     /// Classifies every enum and computes what depends on the tiers: the
     /// `has_pointers` of every struct registered so far. Runs once, when
-    /// item collection ends (RFC-0008 §4.2 #3); afterwards both are
-    /// computed as soon as a type is complete.
+    /// item collection ends (RFC-0008 §4.2 #3); afterwards each outermost
+    /// instantiation freezes its own batch before returning.
     pub fn freeze_layouts(&mut self) {
-        for scc in self.containment_sccs() {
-            let cyclic = scc.len() > 1 || scc.iter().any(|id| self.contains_by_value(*id, *id));
-            for id in scc {
-                let layout = if cyclic {
-                    EnumLayout::Heap
-                } else {
-                    self.classify(id)
-                };
-                let info = &mut self.enums[id.index()];
-                info.is_recursive = cyclic;
-                info.layout = layout;
-            }
-        }
         self.frozen = true;
-        for index in 0..self.classes.len() {
+        self.freeze_pending();
+    }
+
+    /// Freezes every enum in `self.frozen_enums..` with Tarjan's SCC
+    /// algorithm, then computes `has_pointers` for every struct in
+    /// `self.frozen_structs..`.
+    fn freeze_pending(&mut self) {
+        let start = self.frozen_enums;
+        if start < self.enums.len() {
+            for scc in self.containment_sccs_from(start) {
+                let cyclic = scc.len() > 1 || scc.iter().any(|id| self.contains_by_value(*id, *id));
+                for id in scc {
+                    let layout = if cyclic {
+                        EnumLayout::Heap
+                    } else {
+                        self.classify(id)
+                    };
+                    let info = &mut self.enums[id.index()];
+                    info.is_recursive = cyclic;
+                    info.layout = layout;
+                }
+            }
+            self.frozen_enums = self.enums.len();
+        }
+        for index in self.frozen_structs..self.classes.len() {
             self.update_has_pointers(index);
         }
+        self.frozen_structs = self.classes.len();
     }
 
     /// The canonical slots of a value of `ty` inside a Tier 2 enum, in the
@@ -454,11 +484,20 @@ impl TypeTable {
     }
 
     /// The strongly connected components of the value-containment graph of
-    /// every enum, by Tarjan's algorithm: each component comes after every
-    /// component it contains by value.
-    fn containment_sccs(&self) -> Vec<Vec<EnumId>> {
-        let n = self.enums.len();
-        let edges: Vec<Vec<EnumId>> = (0..n).map(|i| self.contained(EnumId(i as u32))).collect();
+    /// every enum in `start..self.enums.len()`, by Tarjan's algorithm: each
+    /// component comes after every component it contains by value. Edges to
+    /// already-frozen enums (`< start`) are external and cannot close a cycle.
+    fn containment_sccs_from(&self, start: usize) -> Vec<Vec<EnumId>> {
+        let n = self.enums.len() - start;
+        let edges: Vec<Vec<usize>> = (0..n)
+            .map(|i| {
+                self.contained(EnumId((start + i) as u32))
+                    .into_iter()
+                    .filter(|e| e.index() >= start)
+                    .map(|e| e.index() - start)
+                    .collect()
+            })
+            .collect();
         let mut index = vec![u32::MAX; n];
         let mut low = vec![0u32; n];
         let mut on_stack = vec![false; n];
@@ -478,7 +517,7 @@ impl TypeTable {
             stack.push(root);
             on_stack[root] = true;
             while let Some(&(node, edge)) = calls.last() {
-                if let Some(to) = edges[node].get(edge).map(|e| e.index()) {
+                if let Some(&to) = edges[node].get(edge) {
                     if let Some(top) = calls.last_mut() {
                         top.1 += 1;
                     }
@@ -502,7 +541,7 @@ impl TypeTable {
                     let mut scc = Vec::new();
                     while let Some(member) = stack.pop() {
                         on_stack[member] = false;
-                        scc.push(EnumId(member as u32));
+                        scc.push(EnumId((start + member) as u32));
                         if member == node {
                             break;
                         }

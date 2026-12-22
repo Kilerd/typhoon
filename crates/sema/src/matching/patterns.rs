@@ -417,7 +417,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Pat {
         let (outer, optional) = self.present_layer(ty);
-        let Some(id) = self.pattern_enum(type_path) else {
+        let Some(id) = self.pattern_enum(cx, type_path, outer, ty, span) else {
             cx.failed = true;
             self.check_failed_args(cx, args);
             return Pat::wild(span);
@@ -443,10 +443,16 @@ impl Checker<'_> {
     }
 
     /// The enum the type path of a variant pattern names: `E`, `mod.E`
-    /// (which the qualify pass made a key) or `Self`. A type parameter, and
-    /// `Self` among them, comes before an item of its name (RFC-0005 §4.3
-    /// #3): it names an enum only when it stands for one.
-    fn pattern_enum(&mut self, type_path: &ast::Path) -> Option<EnumId> {
+    /// (which the qualify pass made a key), `Self`, or a generic enum whose
+    /// type arguments come from the scrutinee `outer` (RFC-0008 §4.2 #2).
+    fn pattern_enum(
+        &mut self,
+        cx: &mut PatCx,
+        type_path: &ast::Path,
+        outer: TypeId,
+        ty: TypeId,
+        span: Span,
+    ) -> Option<EnumId> {
         let name = type_path.as_ident()?;
         let text = name.as_str();
         if text == UNRESOLVED {
@@ -460,6 +466,23 @@ impl Checker<'_> {
                 let key = self.key_of(name);
                 if let Some(id) = self.enum_by_key(&key) {
                     return Some(id);
+                }
+                if let Some(template) = self.generics.enums.get(&key) {
+                    if template.poisoned || outer == TypeId::ERROR {
+                        return None;
+                    }
+                    if let Type::Enum(id) = self.types.get(outer)
+                        && self
+                            .generics
+                            .origins
+                            .get(&Nominal::Enum(id))
+                            .is_some_and(|(origin, _)| origin == &key)
+                    {
+                        return Some(id);
+                    }
+                    let shown = self.display_item(&key, type_path.span());
+                    self.pattern_mismatch(cx, span, ty, &format!("`{shown}`"));
+                    return None;
                 }
                 if self.poisoned.contains(&key) {
                     return None;
@@ -724,9 +747,9 @@ impl Checker<'_> {
         );
     }
 
-    /// The name of the enum `id` as diagnostics read it here.
+    /// The name of the enum `id` as patterns and witnesses spell it here.
     pub(crate) fn enum_display(&self, id: EnumId) -> String {
-        self.types.nominal_name(Nominal::Enum(id))
+        self.types.enum_pattern_name(id)
     }
 }
 

@@ -396,6 +396,7 @@ impl Dumper {
                 args,
             } => self.call(label, callee, type_args.as_deref(), args, span),
             ExprKind::AssocCall(call) => self.assoc_call(label, call, span),
+            ExprKind::AssocValue(value) => self.assoc_value(label, value, span),
             ExprKind::Index { base, index } => self.index(label, base, index, span),
             ExprKind::Slice { base, start, stop } => {
                 self.slice(label, base, start.as_deref(), stop.as_deref(), span);
@@ -676,6 +677,17 @@ impl Dumper {
                 d.ty("typearg", ty);
             }
             d.args(&call.args);
+        });
+    }
+
+    /// `Name<T, ...>.Variant`.
+    fn assoc_value(&mut self, label: &str, value: &AssocValue, span: Span) {
+        let header = format!("AssocValue `{}`.`{}`", value.target, value.member.name);
+        self.line(label, &header, span);
+        self.nested(|d| {
+            for ty in &value.type_args {
+                d.ty("typearg", ty);
+            }
         });
     }
 
